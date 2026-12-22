@@ -14,7 +14,7 @@ const app = vi.hoisted(() => ({
     status: new Map(),
     beads: new Map(),
     rooms: new Map(),
-    joined: { room: "room", member: "g", access: "viewer", name: "Sam", outbox: [] },
+    joined: [{ room: "room", member: "g", access: "viewer", name: "Sam", outbox: [] }],
   },
 }));
 vi.mock("../app", () => app);
@@ -84,14 +84,14 @@ it("shares the selected chat row in toolbar order without including neighboring 
   expect(open).toHaveBeenCalledTimes(9);
 
   const keptShare = view.querySelector<HTMLButtonElement>(shareSelector)!;
-  app.state.joined.room = project.id;
+  app.state.joined[0].room = project.id;
   keptShare.click();
   expect(open).toHaveBeenCalledTimes(9);
   const joinedView = chatView(project);
   expect(joinedView.querySelector('[data-msg="ask#1"] button[aria-label="Copy message"]')).not.toBeNull();
   expect(joinedView.querySelector(shareSelector)).toBeNull();
 
-  app.state.joined.room = "room";
+  app.state.joined[0].room = "room";
   app.state.role = "guest";
   keptShare.click();
   expect(open).toHaveBeenCalledTimes(9);

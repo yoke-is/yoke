@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
-const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), select: vi.fn(), showNotice: vi.fn(), state: { role: "host", joined: null, projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
+const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), select: vi.fn(), showNotice: vi.fn(), state: { role: "host", joined: [], projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
 vi.mock("../app", () => app);
 const openLive = vi.fn();
 vi.mock("./liveView", () => ({ openLive, liveCook: () => null, liveView: () => null }));

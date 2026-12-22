@@ -27,7 +27,7 @@ const app = {
   state: {
     role: "host",
     relayUp: true,
-    joined: null as unknown,
+    joined: [] as unknown[],
     projects: [p],
     selected: "p" as string | null,
     status: new Map<string, unknown>(),

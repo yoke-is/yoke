@@ -239,7 +239,7 @@ function sayUnsaid() {
 /** The viewer is looking at the selected thread (after a render, or when the window comes to the front). */
 export function noteSeen(threads: Iterable<string>) {
   attention.keepOnly(new Set(threads));
-  const shown = state.role === "guest" ? state.joined?.room : state.selected;
+  const shown = state.selected;
   if (shown && looking(shown)) attention.read(shown);
   showBadge();
 }

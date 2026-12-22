@@ -3,13 +3,14 @@
 // own sign-in.
 
 import { Link } from "lucide";
-import { call, render, state } from "./app";
+import { call, render } from "./app";
 import { writeClipboard } from "./components/copyButton";
 import { icon } from "./components/icons";
 import { button, h } from "./dom";
 import type { UiError } from "./logic";
 import { initials } from "./memberAvatarsLogic";
 import { memberAvatar, photoAt } from "./photos";
+import { joinedIn } from "./role";
 import { ROLES, type Member, type RoomRole } from "./room";
 import { ASKED_AGAIN, ROLE_CARDS, joinedText, linkFor, type LinkView } from "./shareLogic";
 
@@ -106,7 +107,7 @@ export function ownerPeople(at: At, me: string, readOnly = false): HTMLElement {
   const key = readOnly ? JSON.stringify([at.room, me]) : at.room;
   const st = sharing(key);
   const { people, note, busy, removing } = st;
-  const host = state.joined?.host;
+  const host = joinedIn(at.room)?.host;
   const photo = (address: string | null | undefined) => readOnly ? null : photoAt(address);
   const show = button(people ? "Check again" : "See who's here", () => void members(key, at, "list"), "link");
   show.disabled = busy;

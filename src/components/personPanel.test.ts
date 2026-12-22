@@ -1,14 +1,14 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const app = vi.hoisted(() => ({ render: vi.fn(), setMode: vi.fn(), state: { role: "host", joined: null as unknown, projects: [] as unknown[], mode: { kind: "view" } as { kind: string } } }));
+const app = vi.hoisted(() => ({ render: vi.fn(), setMode: vi.fn(), state: { role: "host", joined: [] as unknown[], projects: [] as unknown[], mode: { kind: "view" } as { kind: string } } }));
 vi.mock("../app", () => app);
 const room = vi.hoisted(() => ({ members: [{ id: "g1", name: "Mark Ku", admitted: true, role: "collaborator" }] as unknown, shared: true }));
 vi.mock("../room", () => ({ roomMembers: () => room.members, isShared: () => room.shared }));
 const dm = vi.hoisted(() => ({ lists: new Map<string, unknown>(), openDm: vi.fn() }));
 vi.mock("../dm", () => ({ dmLists: dm.lists, openDm: dm.openDm }));
 const role = vi.hoisted(() => ({ guest: false }));
-vi.mock("../role", () => ({ isGuestIn: () => role.guest, featuresIn: () => ({ library: true }) }));
+vi.mock("../role", () => ({ joinedIn: (id: string) => (app.state.joined as { room: string }[]).find((v) => v.room === id), isGuestIn: () => role.guest, featuresIn: () => ({ library: true }) }));
 const chat = vi.hoisted(() => ({ events: [] as unknown[], turns: [] as unknown[] }));
 vi.mock("../chat", () => ({ chat: { threads: { get: () => chat.events } }, threadTurns: () => chat.turns, writableAgents: () => new Set(["ap"]), beadPriority: () => null }));
 const jump = vi.hoisted(() => ({ showInChat: vi.fn(), showAnswerInChat: vi.fn() }));
@@ -136,11 +136,11 @@ describe("person panel", () => {
     expect(personDetails(p as never, mark)[3].textContent).toContain("Open the Library to see what Mark Ku added.");
     // There a list read earlier may be out of date, and says so.
     role.guest = true;
-    app.state.joined = { member: "me", host: { name: "DROdio" } };
+    app.state.joined = [{ room: "p", member: "me", host: { name: "DROdio" } }];
     library.items = [{ id: "i1", title: "Onboarding.png", added_by: "Mark Ku", added_at: 1 }];
     expect(personDetails(p as never, mark)[3].textContent).toContain("As of when you last opened the Library.");
     role.guest = false;
-    app.state.joined = null;
+    app.state.joined = [];
     library.items = "disk full";
     expect(personDetails(p as never, mark)[3].textContent).toContain("Couldn't read the Library: disk full");
   });

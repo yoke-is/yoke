@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { boardView, openBead, stopBoard } from "./board";
 import { choicesBehindX, pickBehindX, selectedPerson } from "./boardPeopleTestHelpers";
 
-const app = vi.hoisted(() => ({ state: { relayUp: true, joined: { access: "collaborator" } } }));
+const app = vi.hoisted(() => ({ state: { relayUp: true, joined: [{ room: "p", access: "collaborator" }] } }));
 vi.mock("./components/dialogs", () => ({ openDialog: vi.fn() }));
 vi.mock("./app", () => app);
 

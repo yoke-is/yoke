@@ -850,11 +850,11 @@ async fn ensure_project_swarms(
     .await
 }
 
-/// What this copy of Yoke is, and the room it joined, if any.
+/// What this copy of Yoke is, and the rooms it joined.
 #[derive(Serialize)]
 struct AppMode {
     mode: guest::Mode,
-    room: Option<guest::GuestView>,
+    rooms: Vec<guest::GuestView>,
 }
 
 /// ⌃⌥⌘. from anywhere, and Stop Everything in the app menu. Both only stop: pressing either
@@ -1304,7 +1304,7 @@ async fn person_photo(photo: String) -> Option<String> {
 fn app_mode(g: GuestState<'_>) -> AppMode {
     AppMode {
         mode: g.mode(),
-        room: g.view(),
+        rooms: g.views(),
     }
 }
 
@@ -1443,15 +1443,15 @@ fn keep_opened_links(app: &tauri::AppHandle, urls: &[tauri::Url]) {
 }
 
 #[tauri::command]
-fn guest_view(g: GuestState<'_>) -> Option<guest::GuestView> {
-    g.view()
+fn guest_view(g: GuestState<'_>, id: String) -> Option<guest::GuestView> {
+    g.view(&id)
 }
 
-/// Leave the room: this Mac forgets its key and token.
+/// Leave the room `id`: this Mac forgets its key and token.
 #[tauri::command]
-async fn guest_leave(b: State<'_, Bridge>, g: GuestState<'_>) -> R<()> {
+async fn guest_leave(b: State<'_, Bridge>, g: GuestState<'_>, id: String) -> R<()> {
     let g = Arc::clone(g.inner());
-    blocking(&b, move |_| from_room(g.leave())).await
+    blocking(&b, move |_| from_room(g.leave(&id))).await
 }
 
 /// Canvas parts from the host since the last call, and whether to sync again.
@@ -9336,7 +9336,7 @@ pub fn run() {
             let a = app.clone();
             let c = app.clone();
             joined.start(
-                Arc::new(move || drop(a.emit("guest-changed", ""))),
+                Arc::new(move |id| drop(a.emit("guest-changed", id))),
                 Arc::new(move || drop(c.emit("guest-canvas", ""))),
             );
             // Whatever the mode: a guest who leaves, or a first launch, may host in

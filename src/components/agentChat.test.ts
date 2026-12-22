@@ -3,7 +3,7 @@ import { beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { Person } from "../signin";
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
-const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), selectedProject: () => p, state: { role: "host", projects: [p], selected: "p", view: "chat", joined: null as { member: string } | null, mode: { kind: "view" }, status: new Map(), beads: new Map(), rooms: new Map() } };
+const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), selectedProject: () => p, state: { role: "host", projects: [p], selected: "p", view: "chat", joined: [] as { member: string }[], mode: { kind: "view" }, status: new Map(), beads: new Map(), rooms: new Map() } };
 vi.mock("../app", () => app);
 const session = { person: null as Person | null };
 vi.mock("../signin", () => ({ signedInPerson: () => session.person }));
@@ -27,7 +27,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   session.person = null;
   app.state.role = "host";
-  app.state.joined = null;
+  app.state.joined = [];
   document.body.replaceChildren();
 });
 
@@ -111,7 +111,7 @@ it("separates unsigned guests from the local host", async () => {
   const { chatPreferencePerson } = await import("../agentChatPreference");
   expect(chatPreferencePerson()).toBe("local-host");
   app.state.role = "guest";
-  app.state.joined = { member: "guest-1" };
+  app.state.joined = [{ member: "guest-1" }];
   expect(chatPreferencePerson()).toBe("guest:guest-1");
 });
 

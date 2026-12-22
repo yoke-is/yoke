@@ -1,10 +1,9 @@
 // A person's name as a pill: pressing it opens their side panel (personPanel.ts), and pressing it
 // again closes it.
 
-import { state } from "../app";
 import { button, h } from "../dom";
 import type { Project } from "../logic";
-import { isGuestIn } from "../role";
+import { isGuestIn, joinedIn } from "../role";
 import { isShared } from "../room";
 import { dmLists } from "../dm";
 import { mayWrite } from "../dmLogic";
@@ -38,8 +37,8 @@ export function repaintPersonPills(p: Project, nodes: readonly Node[]): void {
 export function messageTarget(p: Project, who: Author, note: string | null): string | null {
   const guest = isGuestIn(p.id);
   if (note || !(guest || isShared(p.id))) return null;
-  const to = who.role === "host" ? (guest ? state.joined?.host_id ?? null : null) : who.id ?? null;
-  if (!to || (guest && to === state.joined?.member)) return null;
-  const viewer = guest && state.joined?.access === "viewer";
+  const to = who.role === "host" ? (guest ? joinedIn(p.id)?.host_id ?? null : null) : who.id ?? null;
+  if (!to || (guest && to === joinedIn(p.id)?.member)) return null;
+  const viewer = guest && joinedIn(p.id)?.access === "viewer";
   return mayWrite(viewer, dmLists.get(p.id), to) ? to : null;
 }

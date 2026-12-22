@@ -1,14 +1,14 @@
 // Keeping an attachment or message saves a copy in the project's
 // Library, so a good file or answer stays findable after the chat moves on.
 import { Library } from "lucide";
-import { call, render, state } from "../app";
+import { call, render } from "../app";
 import { blobToBase64 } from "../base64";
 import { libraryRights, replyTitle, type LibraryItem } from "../libraryLogic";
 import { plainWords } from "../logic";
 import { iconButton } from "./icons";
 import { keptInLibrary } from "./libraryView";
 import { toast } from "./toast";
-import { roleIn } from "../role";
+import { joinedIn, roleIn } from "../role";
 import { browserGuest } from "../platform";
 
 /** What's being kept right now, so a second click doesn't keep a second copy. */
@@ -45,7 +45,7 @@ export function keepSketchSnapshot(project: string, name: string, png: () => Pro
 
 /** A desktop message menu can save text when the person's role allows it. */
 export function keepMessageAction(project: string, message: string, text: () => string, fallbackTitle?: string): (() => void) | null {
-  if (browserGuest || !libraryRights(roleIn(project), state.joined?.access).add) return null;
+  if (browserGuest || !libraryRights(roleIn(project), joinedIn(project)?.access).add) return null;
   return () => {
     const words = text();
     const title = replyTitle(words, fallbackTitle);

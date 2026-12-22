@@ -16,7 +16,7 @@ import { personFacts, type PersonFacts } from "../personLogic";
 import { isPersonMention } from "../peopleMentionLogic";
 import { addedBy, asksFor, sentBy } from "../personPanelLogic";
 import { memberAvatar, photoAt } from "../photos";
-import { featuresIn, isGuestIn } from "../role";
+import { featuresIn, isGuestIn, joinedIn } from "../role";
 import { roomMembers } from "../room";
 import { authorName, type Author, type ChatEvent } from "../thread";
 import { beadChip } from "./beadChip";
@@ -34,12 +34,12 @@ const ITEMS_SHOWN = 12;
 /** What this window knows of `who` in `p`: name, role, photo, and a note such as not being let in. */
 export function factsIn(p: Project, who: Author): PersonFacts {
   const guest = isGuestIn(p.id);
-  return personFacts(who, guest ? null : roomMembers(p), guest ? state.joined?.host ?? null : null);
+  return personFacts(who, guest ? null : roomMembers(p), guest ? joinedIn(p.id)?.host ?? null : null);
 }
 
 /** Whether `who` is the person at this window. */
 function isViewer(p: Project, who: Author): boolean {
-  return isGuestIn(p.id) ? who.role === "guest" && !!who.id && who.id === state.joined?.member : who.role === "host";
+  return isGuestIn(p.id) ? who.role === "guest" && !!who.id && who.id === joinedIn(p.id)?.member : who.role === "host";
 }
 
 /** Whether each collapsible section is open, kept across redraws; Needs starts open, Only closed. */

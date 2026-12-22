@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { expect, it, vi } from "vitest";
-const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", joined: null, projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map(), notice: "" as string | null } };
+const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", joined: [], projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map(), notice: "" as string | null } };
 vi.mock("../app", () => app);
 vi.mock("./composer", () => ({ composer: () => document.createElement("div"), writeDecisionChange: vi.fn(), referTo: vi.fn() }));
 vi.mock("../chat", async (real) => ({ ...await real<typeof import("../chat")>(), reviewNotice: () => "Reply review: waiting for its reviewer (Project)" }));

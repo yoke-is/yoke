@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), setMode: vi.fn(), showNotice: vi.fn(), state: { role: "fresh", joined: null as unknown, status: new Map(), relayUp: true } }));
+const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), setMode: vi.fn(), showNotice: vi.fn(), state: { role: "fresh", joined: [] as unknown[], status: new Map(), relayUp: true } }));
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 vi.mock("./chat", () => ({ agentGroupsFrom: vi.fn(), replaceThread: vi.fn(), chat: {}, threadTurns: () => [] }));

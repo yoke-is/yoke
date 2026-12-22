@@ -12,7 +12,7 @@ import { openLinear } from "./dialogs";
 import { button, focusKeyed, h } from "../dom";
 import { taskStartReason } from "../taskStartLogic";
 import type { Project, UiError } from "../logic";
-import { accessIn, isGuestIn, onServer, roleIn } from "../role";
+import { accessIn, isGuestIn, joinedIn, onServer, roleIn } from "../role";
 import { beadMentions } from "../thread";
 import { taskMedia } from "../taskMediaLogic";
 import { memoryChip, showInChat } from "./chatView";
@@ -68,7 +68,7 @@ function content(p: Project, presentation?: DetailPresentation) {
   return beadsBoard(p, call, isGuestIn(p.id), async (text) => !!onServer(p.id) || tellConcierge(p, text), (beads, read) => onBeads(p.id, beads, read), {
     server: () => {
       const s = onServer(p.id);
-      return s && { write: !!state.joined?.admitted && accessIn(p.id) !== "viewer", people: s.people.filter((x) => x.admitted && x.role !== "viewer").map((x) => x.name) };
+      return s && { write: !!joinedIn(p.id)?.admitted && accessIn(p.id) !== "viewer", people: s.people.filter((x) => x.admitted && x.role !== "viewer").map((x) => x.name) };
     },
     pageAccess: () => pageDeployAccess(p.id, roleIn(p.id) !== "host"),
     mentions: (id) => beadMentions(threadTurns(p.id), id),
@@ -88,7 +88,7 @@ function content(p: Project, presentation?: DetailPresentation) {
     refer: (id) => referTo(p, id),
     secretLink: (read) => secretLinkButton(p.id, read),
     memory: isGuestIn(p.id) ? undefined : (key) => { focusMemory(key); setView("memory"); },
-    omittedBeads: () => (isGuestIn(p.id) ? (state.joined?.omitted_open_beads ?? state.joined?.omitted_beads ?? 0) : 0),
+    omittedBeads: () => (isGuestIn(p.id) ? (joinedIn(p.id)?.omitted_open_beads ?? joinedIn(p.id)?.omitted_beads ?? 0) : 0),
   }, () => workers(p), () => taskStartReason(state.status.get(p.id)), presentation, () => roster(p), () => informedAgents(p));
 }
 
@@ -202,7 +202,7 @@ function copyNote(p: Project): HTMLElement | null {
 /** Mockup C's board (epic strip, four lanes, card drawer) under the shared toolbar. */
 export function boardView(p: Project): HTMLElement {
   const problem = unreachableProblem(p);
-  const omitted = isGuestIn(p.id) ? (state.joined?.omitted_beads ?? 0) : 0;
+  const omitted = isGuestIn(p.id) ? (joinedIn(p.id)?.omitted_beads ?? 0) : 0;
   const note = omitted ? h("p", { class: "notice" }, `${omitted} more task${omitted === 1 ? "" : "s"} on the host's board didn't fit and aren't shown here.`) : null;
   const linear = p.task_tracker === "linear";
   const tracker = isGuestIn(p.id) ? null :

@@ -35,7 +35,7 @@ const app = {
     return null;
   }),
   render: vi.fn(),
-  state: { role: "host", joined: null as unknown, status: new Map<string, unknown>() },
+  state: { role: "host", joined: [] as unknown[], status: new Map<string, unknown>() },
 };
 let told: (e: { payload: string }) => void = () => undefined;
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async (_name: string, fn: typeof told) => { told = fn; return () => undefined; }) }));
@@ -475,7 +475,7 @@ describe("an invited person's Channels panel", () => {
 
   it("lists the channels the host shared, without asking for them or offering to change them", () => {
     app.call.mockClear();
-    app.state.joined = joined(shared);
+    app.state.joined = [joined(shared)];
     app.state.status.set("r", { agents: [] });
     expect(panel.hasChannels("r")).toBe(true);
     drawGuest(["m2"]);
@@ -488,7 +488,7 @@ describe("an invited person's Channels panel", () => {
   });
 
   it("shows each message only in its channel, one still on its way included", () => {
-    app.state.joined = joined(shared, [{ id: "o1", channel: "c-launch" }, { id: "o2" }]);
+    app.state.joined = [joined(shared, [{ id: "o1", channel: "c-launch" }, { id: "o2" }])];
     const all = [...turns, { id: "o1" }, { id: "o2" }];
     document.querySelector<HTMLButtonElement>('[data-channel="c-launch"]')!.click();
     expect(panel.channelTurns("r", all).map((t) => t.id)).toEqual(["m2", "o1"]);
@@ -497,14 +497,14 @@ describe("an invited person's Channels panel", () => {
   });
 
   it("keeps a steer in its channel until the host's app says where it is", () => {
-    app.state.joined = joined(shared);
+    app.state.joined = [joined(shared)];
     panel.placeSent("r", "s1", launch.id);
     document.querySelector<HTMLButtonElement>('[data-channel="c-launch"]')!.click();
     expect(panel.channelTurns("r", [{ id: "s1" }])).toHaveLength(1);
   });
 
   it("stays on a channel taken from them, showing nothing of General there, until they choose another", () => {
-    app.state.joined = joined({ ...shared, channels: [general] });
+    app.state.joined = [joined({ ...shared, channels: [general] })];
     expect(panel.currentChannel("r")).toBe(launch.id);
     expect(panel.waitingWords("r")).toEqual({ channel: launch.id, gone: true });
     expect(panel.channelName("r", launch.id)).toBe("launch");
@@ -517,11 +517,11 @@ describe("an invited person's Channels panel", () => {
 
   it("isn't there when the host's Yoke doesn't share channels, and the thread is whole", () => {
     for (const none of [undefined, null]) {
-      app.state.joined = joined(none);
+      app.state.joined = [joined(none)];
       expect(panel.hasChannels("r")).toBe(false);
       expect(panel.channelTurns("r", turns)).toEqual(turns);
     }
-    app.state.joined = null;
+    app.state.joined = [];
   });
 });
 

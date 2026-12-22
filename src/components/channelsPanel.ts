@@ -1,12 +1,12 @@
 // The chat's Channels panel: General, which every project starts with, the channels the host
 // added, and + to add one. An invited person has the ones they can read, as the host's app shares
-// them (`state.joined.channels`), and can't change them.
+// them (`GuestView.channels`), and can't change them.
 import { listen } from "@tauri-apps/api/event";
 import { call, render, state, type GuestView } from "../app";
 import { button, h } from "../dom";
 import { refusedWhilePreparing, type Project, type UiError } from "../logic";
 import { GENERAL, ONLY_GENERAL, channelAgentsLine, channelGoneLine, channelOf, channelOldLine, channelPeopleLine, cleanChannelName, goneAgents, guestChannels, inChannel, readChannels, waitingByChannel, type Channel, type ChannelsView } from "../channelsLogic";
-import { isGuestIn } from "../role";
+import { isGuestIn, joinedIn } from "../role";
 import { Settings, Lock, Hash } from "lucide";
 import { icon } from "./icons";
 import { sidePanel } from "./sidePanel";
@@ -69,16 +69,17 @@ const pickOf = (list: readonly string[] | undefined): Pick => (list ? { every: f
 /** Why the last Undo in a project was refused. */
 const problems = new Map<string, string>();
 
-/** The joined project's channels, worked out once per answer from the backend. */
-let guest: { of: GuestView; shared: ReturnType<typeof guestChannels> } | null = null;
+/** Each joined project's channels, worked out once per answer from the backend. */
+const guests = new Map<string, { of: GuestView; shared: ReturnType<typeof guestChannels> }>();
 /** Where an invited Owner's steers went, until the host's app says so. */
 const steered = new Map<string, Record<string, string>>();
 
 function guestShared(project: string) {
-  const of = state.joined;
-  if (!of || of.room !== project) return null;
+  const of = joinedIn(project);
+  if (!of) return null;
+  let guest = guests.get(project);
   if (guest?.of !== of) {
-    guest = { of, shared: guestChannels(of) };
+    guests.set(project, (guest = { of, shared: guestChannels(of) }));
     noteNames(project, guest.shared?.view);
   }
   return guest.shared;

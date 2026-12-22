@@ -2,10 +2,10 @@
 // admitted to the project's room; in a guest's window, the host, the guest, and the Owners and
 // Collaborators the host's app sends with the tasks (Viewers aren't sent).
 
-import { call, render, state } from "./app";
+import { call, render } from "./app";
 import type { Project } from "./logic";
 import { personMentions, type Person, type PersonMention } from "./peopleMentionLogic";
-import { isGuestIn } from "./role";
+import { isGuestIn, joinedIn } from "./role";
 import { admittedMembers } from "./room";
 import { signedInPerson } from "./signin";
 
@@ -59,8 +59,8 @@ function roomNames(p: Project): string[] {
 /** The project's people, the person at this Mac marked `self`. */
 export function projectPeople(p: Project): Person[] {
   if (isGuestIn(p.id)) {
-    const room = state.joined;
-    if (!room || room.room !== p.id) return [];
+    const room = joinedIn(p.id);
+    if (!room) return [];
     const host = room.host?.name.trim() ? [{ name: room.host.name, photo: room.host.photo }] : [];
     return [...host, { name: room.name, self: true }, ...roomNames(p).map((name) => ({ name }))];
   }

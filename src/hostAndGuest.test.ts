@@ -26,6 +26,9 @@ const OTHER_LINK = "yoke://join/fedcba9876543210fedcba9876543210#k=key&i=secret"
 const own = { id: "own", name: "Harbor", folder: "/Users/me/harbor", kitchen: { host: "local", name: "harbor" }, chief: "" };
 const shared = { id: ROOM, name: "Rocket", folder: "", kitchen: { host: "the host's Mac", name: "kitchen" }, chief: "" };
 const room: GuestView = { room: ROOM, member: "user_ana", name: "Ana Lee", connected: true, host_online: true, admitted: true, access: "owner", removed: false, problem: null, omitted_beads: 0, outbox: [], host: { name: "Lena Ortiz" } };
+const OTHER = "fedcba9876543210fedcba9876543210";
+const other = { ...shared, id: OTHER, name: "Comet" };
+const otherRoom: GuestView = { ...room, room: OTHER, access: "collaborator", host: { name: "Omar Diaz" } };
 const ana = { id: "user_ana", name: "Ana Lee", role: "guest" as const };
 const lena = { name: "Lena Ortiz", role: "host" as const };
 const agents = (worker: string) => ({ kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "idle", active: null, backend: "claude" }, { name: worker, role: "eng", state: "idle", active: null, backend: "claude" }] });
@@ -34,6 +37,8 @@ const names = "\n\nOpened PR #12.\n\n```preview\n{\"url\":\"http://localhost:300
 const reply = (id: string, text: string): ChatEvent => ({ type: "reply", id, at: 2_000, file: "f", seq: null, is_final: true, text });
 
 let joined = false;
+/** This Mac is in `other` too. */
+let inOther = false;
 let opened: string | null = null;
 /** Each project's Concierge is stopped at a numbered choice on its screen. */
 let asking = false;
@@ -48,7 +53,7 @@ const more: unknown[] = [];
 const asked: { cmd: string; args: Record<string, unknown> }[] = [];
 /** What the backend lets a guest run; on a hosting Mac it refuses the rest when they name the joined project. */
 const guestSafe = new Set([...readFileSync("src-tauri/src/lib.rs", "utf8").match(/const GUEST_SAFE: &\[&str\] = &\[([\s\S]*?)\n\];/)![1].replace(/\/\/.*/g, "").matchAll(/"(\w+)"/g)].map((m) => m[1]));
-const refused = ({ cmd, args }: (typeof asked)[number]) => !guestSafe.has(cmd) && JSON.stringify(args).includes(ROOM);
+const refused = ({ cmd, args }: (typeof asked)[number]) => !guestSafe.has(cmd) && [ROOM, OTHER].some((id) => JSON.stringify(args).includes(id));
 const sent = () => asked.filter((a) => a.cmd === "chat_send").map((a) => a.args);
 const libraryReads = () => asked.filter((a) => a.cmd === "library_list" && a.args.id === ROOM).length;
 /** A picture in this Mac's own thread, as its backend sends it: by reference to the thread's file. */
@@ -62,32 +67,33 @@ const threads: Record<string, ChatEvent[]> = {
     reply("r1", `Planned.\n\n\`\`\`sh\nnpm run launch\n\`\`\`${names}\n\n![Yours](${pier})`),
     { type: "sent", id: "r2", at: 3_000, text: "Add a countdown", to: ROOM, label: "Concierge", author: ana },
   ],
+  [OTHER]: [{ type: "sent", id: "t1", at: 1_000, text: "Map the coast", to: OTHER, label: "Concierge", author: { name: "Omar Diaz", role: "host" as const } }],
 };
 
 async function backend(cmd: string, args: Record<string, unknown>): Promise<unknown> {
   if (joined && refused({ cmd, args })) throw { kind: "host_only", message: "Only the host can do that." };
   const id = args.id as string;
-  const view = joined ? { ...room } : null;
+  const views = [...(joined ? [{ ...room }] : []), ...(inOther ? [{ ...otherRoom }] : [])];
   switch (cmd) {
-    case "app_mode": return { mode: "host", room: view };
-    case "guest_view": return view;
-    case "guest_join": return ((joined = true), { ...room });
-    case "guest_leave": return void (joined = false);
+    case "app_mode": return { mode: "host", rooms: views };
+    case "guest_view": return views.find((v) => v.room === id) ?? null;
+    case "guest_join": return String(args.link).includes(OTHER) ? ((inOther = true), { ...otherRoom }) : ((joined = true), { ...room });
+    case "guest_leave": return void (id === OTHER ? (inOther = false) : (joined = false));
     case "take_join_link": {
       const link = opened;
       opened = null;
       return link;
     }
-    case "list_projects": return [...more, own, ...(joined ? [shared] : [])];
+    case "list_projects": return [...more, own, ...(joined ? [shared] : []), ...(inOther ? [other] : [])];
     // As the backend's report does, it lists only this Mac's own projects.
     case "ensure_project_swarms": return { projects: [...more, own], ready: [...more, own], failed: [], blocked: [], message: null };
-    case "kitchen_status": return (asking ? busy : agents)(id === ROOM ? "comet" : "gull");
+    case "kitchen_status": return (asking ? busy : agents)(id === ROOM ? "comet" : id === OTHER ? "tern" : "gull");
     case "agent_prompts": return { prompts: asking ? [{ id: `ask-${id}`, project: id, agent: "sous", question: "Do you want to proceed?", options: ["Yes", "No"] }] : [], unread: [] };
     case "has_beads": return true;
     case "chat_history": return [...threads[id]];
     case "chat_poll":
     case "chat_outbox": return { events: [...threads[id]], errors: [], agent_requests: [], cursor: 1, full: true };
-    case "chat_send": return { type: "sent", id: `s${asked.length}`, at: Date.now(), text: args.text, to: args.to, label: "Concierge", ...(id === ROOM ? { author: ana } : {}) };
+    case "chat_send": return { type: "sent", id: `s${asked.length}`, at: Date.now(), text: args.text, to: args.to, label: "Concierge", ...(id === "own" ? {} : { author: ana }) };
     // As the backend: the list itself unless asked with `known`.
     case "beads_list": return "known" in args ? { version: 1, beads: [] } : [];
     case "library_list": return [];
@@ -116,7 +122,7 @@ const row = (name: string) => (projectsOpen(".projects"), [...root().querySelect
 /** Opens a project from the sidebar. */
 async function open(name: string) {
   row(name).querySelector<HTMLButtonElement>(".proj")!.click();
-  await waitFor(() => expect(texts(".agents .name")).toContain(name === "Harbor" ? "gull" : "comet"));
+  await waitFor(() => expect(texts(".agents .name")).toContain(name === "Harbor" ? "gull" : name === "Comet" ? "tern" : "comet"));
 }
 /** The system hands Yoke an invite link. */
 async function openLink(link: string) {
@@ -143,7 +149,7 @@ async function launch() {
   asked.length = 0;
   document.body.innerHTML = '<div id="app"></div>';
   await import("./main");
-  await waitFor(() => expect(texts(".projects .name").length).toBe(joined ? 2 : 1));
+  await waitFor(() => expect(texts(".projects .name").length).toBe(1 + Number(joined) + Number(inOther)));
   // The own project's swarm is checked before it can be written to.
   await waitFor(() => expect(texts(".agents .name")).toContain("gull"));
 }
@@ -332,16 +338,15 @@ describe("a Mac that hosts a project, invited to someone else's", TESTS, () => {
     expect(new Set(asked.filter((a) => a.cmd === "ensure_project_swarms").map((a) => a.args.host))).toEqual(new Set(["local"]));
   });
 
-  it("opens the project when its own invite is opened again, and says what to do about another", async () => {
+  it("opens the project when its own invite is opened again, and opens the Join form for another", async () => {
     await open("Harbor");
     await openLink(LINK);
     await waitFor(() => expect(texts(".app-bar h1")).toEqual(["Rocket"]));
     expect(document.querySelector(".toast")?.textContent).toContain("You're already in Rocket. Yoke opened it.");
     document.querySelector(".toast")?.remove();
     await openLink(OTHER_LINK);
-    await waitFor(() => expect(document.querySelector(".toast")?.textContent).toContain("You're still in Rocket. Leave it to join the new project."));
-    await waitFor(() => expect(has("main", "Leave Rocket…")).toBe(true));
-    // Its own invite again drops the other one: no Leave offer is left behind.
+    await waitFor(() => expect(root().querySelector<HTMLTextAreaElement>("main textarea[name=link]")?.value).toBe(OTHER_LINK));
+    expect(document.querySelector(".toast")).toBeNull();
     await openLink(LINK);
     await waitFor(() => expect(texts(".app-bar h1")).toEqual(["Rocket"]));
   });
@@ -398,6 +403,78 @@ describe("a Mac that hosts a project, invited to someone else's", TESTS, () => {
       more.pop();
       await app.loadProjects();
     }
+  });
+});
+
+describe("a Mac in two shared projects at once", TESTS, () => {
+  beforeAll(async () => {
+    joined = true;
+    inOther = false;
+    await launch();
+  }, 60_000);
+  afterAll(() => void (inOther = false));
+
+  it("joins the second without leaving the first, and lists both", async () => {
+    await open("Rocket");
+    await openLink(OTHER_LINK);
+    await waitFor(() => expect(has("main form", "Join")).toBe(true));
+    press("main form", "Join");
+    await waitFor(() => expect(texts(".app-bar h1")).toEqual(["Comet"]));
+    expect(asked.some((a) => a.cmd === "guest_leave")).toBe(false);
+    expect(texts(".projects .name-text")).toEqual(["Harbor", "Rocket", "Comet"]);
+    expect(texts(".projects .sub").slice(1)).toEqual(["Shared by Lena Ortiz", "Shared by Omar Diaz"]);
+  });
+
+  it("is its own person in each, and sends each message to the project it was written in", async () => {
+    await open("Comet");
+    expect(texts(".app-bar .meta")).toEqual(["The project owner's Concierge · you're Ana Lee, Collaborator"]);
+    expect(await say("For Omar")).toMatchObject({ id: OTHER, to: OTHER });
+    await open("Rocket");
+    expect(texts(".app-bar .meta")).toEqual(["The project owner's Concierge · you're Ana Lee, Owner"]);
+    expect(await say("For Lena")).toMatchObject({ id: ROOM, to: ROOM });
+    await open("Harbor");
+    expect(await say("For me")).toMatchObject({ id: "own", to: "own" });
+    // Nothing that only a host may run was asked of either shared project.
+    expect(new Set(asked.filter(refused).map((a) => a.cmd))).toEqual(new Set(["pull_request"]));
+  });
+
+  it("takes in what one of them says while another is on screen", async () => {
+    await open("Rocket");
+    const { chat } = await import("./chat");
+    threads[OTHER].push(reply("t1", "The coast is mapped."));
+    asked.length = 0;
+    listeners.get("guest-changed")!({ payload: OTHER });
+    await waitFor(() => expect(chat.threads.get(OTHER)?.at(-1)).toMatchObject({ text: "The coast is mapped." }));
+    // The event names the project that changed: the others aren't read again for it.
+    expect(asked.filter((a) => a.cmd === "guest_view").map((a) => a.args.id)).toEqual([OTHER]);
+  });
+
+  it("leaves one and stays in the other, also after a restart", async () => {
+    await open("Rocket");
+    press("main", "Leave project…");
+    press("main", "Leave project");
+    await waitFor(() => expect(texts(".projects .name-text")).toEqual(["Harbor", "Comet"]));
+    expect(asked.filter((a) => a.cmd === "guest_leave").map((a) => a.args)).toEqual([{ id: ROOM }]);
+    await launch();
+    expect(texts(".projects .name-text")).toEqual(["Harbor", "Comet"]);
+    await open("Comet");
+    expect(texts(".app-bar .meta")).toEqual(["The project owner's Concierge · you're Ana Lee, Collaborator"]);
+  });
+
+  it("follows a project its host moved to a new room", async () => {
+    const { state } = await import("./app");
+    await open("Comet");
+    const to = "e".repeat(32);
+    const was = { ...otherRoom };
+    threads[to] = threads[OTHER];
+    Object.assign(otherRoom, { room: to });
+    Object.assign(other, { id: to });
+    listeners.get("guest-changed")!({ payload: to });
+    await waitFor(() => expect(state.selected).toBe(to));
+    expect(state.joined.map((v) => v.room)).toEqual([to]);
+    expect(texts(".projects .name-text")).toEqual(["Harbor", "Comet"]);
+    Object.assign(otherRoom, was);
+    Object.assign(other, { id: OTHER });
   });
 });
 

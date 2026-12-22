@@ -208,7 +208,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   else if (state.mode.kind === "settings") {
     main = settingsMain ??= h("main", { class: "form-view" }, settingsView(call, setLimitSwitchAt, setLimitAccountsFromSettings, setLimitMovePaused));
   } else if (state.mode.kind === "add") main = state.role === "guest"
-    ? h("main", { class: "form-view" }, guestAddProject(() => startHosting(loadProjects())))
+    ? h("main", { class: "form-view" }, ...guestAddProject(() => startHosting(loadProjects())))
     : h("main", { class: "form-view" }, ...addOrJoin(cachedForm("add", addForm)));
   else if (state.mode.kind === "inbox" && state.role !== "guest") main = inboxView();
   else if (state.mode.kind === "people" && (state.role !== "guest" || featuresIn(state.selected).people)) main = directoryView();
@@ -368,7 +368,7 @@ function start() {
   startPolling();
   startDmPolling();
   startHandsPolling();
-  if (state.joined) watchGuest(browserGuest ? openReadySharedItem : undefined);
+  if (state.joined.length) watchGuest(browserGuest ? openReadySharedItem : undefined);
   if (state.role !== "guest") startHosting(loaded);
   if (!browserGuest) installDragToChat();
   openTaskChatWith(chatAboutTask);
@@ -387,11 +387,11 @@ function startHosting(loaded: Promise<unknown>) {
 }
 
 async function boot() {
-  const m = await call<{ mode: "host" | "guest" | "fresh"; room: GuestView | null }>("app_mode");
+  const m = await call<{ mode: "host" | "guest" | "fresh"; rooms: GuestView[] }>("app_mode");
   // A guest whose room couldn't be opened chooses again.
   state.role = m.mode === "guest" ? "fresh" : m.mode;
   // The viewer is known before the first render, so a guest's own messages are drawn as theirs.
-  if (m.room) becomeGuest(m.room);
+  m.rooms.forEach(becomeGuest);
   // A project this window left on its own before reloading: say why it's gone.
   tellShutOut();
   if (browserGuest) {
@@ -409,9 +409,9 @@ async function boot() {
         void openBrowserRoom(target.project, () => {
           browserSharedItem = target;
           const loaded = needsStart ? start() : loadProjects();
-          if (state.joined) openReadySharedItem(state.joined);
+          if (state.joined.length) openReadySharedItem(state.joined[0]);
           void loaded.then(() => {
-            if (state.joined) openReadySharedItem(state.joined);
+            if (state.joined.length) openReadySharedItem(state.joined[0]);
           });
         });
       });

@@ -74,9 +74,9 @@
 //   hire=signedout|missing|error  Add agents → Claude and Codex tiles; default: the agent is hired
 //   hooli               Hooli's tasks and moments replace the sample tasks
 //   instructions=old    app, mock and reviewer can't take changed instructions
-//   invite              the Join form starts with an invite link
+//   invite[=2]          the Join form starts with an invite link (2: to Arcanist's room)
 //   itemsapart          secret links go to a room apart from the members (first shared on the test server)
-//   joined              this Mac has already joined Sam's room
+//   joined[=2]          this Mac has already joined Sam's room (2: and Arcanist's)
 //   joinerror=CODE      Join fails with the relay's redeem code (dev/mockJoinErrors.ts)
 //   knightwatch=unreadable  Knightwatch's settings can't be read
 //   erases              with signedin: Delete account lists three projects on the server that go with the account
@@ -888,9 +888,13 @@ let ownerGuests = [
   { id: "user_ana", name: "Ana", admitted: true, role: "collaborator" },
 ];
 /** Set once the Join form's link is redeemed: from then on a first run answers as Sam's room, and a Mac
- *  with projects of its own has Sam's room, `INVITED`, next to them. `?joined` starts that way. */
-let joined = params.has("joined");
+ *  with projects of its own has Sam's room, `INVITED`, next to them. `?joined` starts that way. A
+ *  Mac can join another too: `SECOND`, Arcanist's room. */
 const INVITED = "a".repeat(32);
+const SECOND = "b".repeat(32);
+let joined: string[] = params.has("joined") ? (params.get("joined") === "2" ? [INVITED, SECOND] : [INVITED]) : [];
+/** The rooms this Mac is a guest in, first joined first. */
+const roomsIn = (): string[] => params.get("mode") === "guest" ? [load()[0].id, ...joined] : joined.length && firstRun ? [load()[0].id, ...joined.slice(1)] : joined;
 /** Each task's newest comment, counted back from now in turn: 1 h, 2 days, 21 min, 17 s. */
 const commentTimes = (ids: string[]) => {
   const ages = [3_600_000, 2 * 86_400_000, 21 * 60_000, 17_000];
@@ -903,7 +907,7 @@ const withLastComments = (list: Record<string, unknown>[]) => {
 };
 /** Whether this Mac is a guest in project `id`. A `?mode=guest` Mac that chose to host owns the
  *  projects it adds from then on. */
-const guestIn = (id: unknown) => (params.get("mode") === "guest" && !(hostsToo && added(id))) || (joined && id === INVITED);
+const guestIn = (id: unknown) => (params.get("mode") === "guest" && !(hostsToo && added(id))) || joined.includes(String(id));
 /** Set when a `?mode=guest` Mac chooses to host, as from a joined guest's Add project. */
 let hostsToo = false;
 /** Sam's messages the host hasn't approved yet (`held`). */
@@ -917,7 +921,7 @@ const mockRegistry = (id: string) => {
 let rejoined = false;
 /** An Owner guest's new agents the mock host keeps for its Approve (`mode=guest&access=owner&held`). */
 const guestHires: { id: string; name: string; state: "waiting" }[] = [];
-const guestView = () => ({ hires: [...guestHires], registry: mockRegistry("01MOCKHOSTPROJECT"), room: joined && !firstRun ? INVITED : load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff || params.has("removed") || removedBy !== null, revoked: removedBy !== null && removedBy !== "deleted", deleted: removedBy === "deleted", left_org: cutOff, not_let_in: params.has("notletin") && !rejoined, problem: null, omitted_beads: 0, outbox: [...guestOutbox], host: { name: "DROdio", ...photoOf(4) }, host_id: "host-me", channels: params.has("oldhost") ? null : channelsForGuest(joined && !firstRun ? INVITED : load()[0].id) });
+const guestView = (room = roomsIn()[0]) => ({ hires: [...guestHires], registry: mockRegistry("01MOCKHOSTPROJECT"), room, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff || params.has("removed") || removedBy !== null, revoked: removedBy !== null && removedBy !== "deleted", deleted: removedBy === "deleted", left_org: cutOff, not_let_in: params.has("notletin") && !rejoined, problem: null, omitted_beads: 0, outbox: [...guestOutbox], host: { name: "DROdio", ...photoOf(4) }, host_id: "host-me", channels: params.has("oldhost") ? null : channelsForGuest(room) });
 /** A guest reads the host's own messages under the name the host shares, as guest.rs `thread` gives them. */
 const asRead = (id: string, events: ChatEvent[]): ChatEvent[] =>
   !guestIn(id) ? events : events.filter((e) => !(mockChannels(id).placed[e.id] && !params.has("oldhost") && !channelsForGuest(id).placed[e.id])).map((e) => (e.type === "sent" && e.author?.role !== "guest" ? { ...e, author: { name: guestView().host.name, role: "host" as const } } : e));
@@ -1253,7 +1257,7 @@ function fillInvited() {
   record(INVITED, { type: "sent", id: "01INVITED", at, text: "Who is on the launch page?", to: INVITED, label: "AD" });
   record(INVITED, { type: "reply", id: "01INVITED", at: at + 60_000, file: "01INVITED.md", seq: null, is_final: true, text: "app is writing it now, as launch-1. The launch day, launch-2, is still open." });
 }
-if (joined) fillInvited();
+if (joined.length) fillInvited();
 
 // `?prompts=120`: the local project's thread starts with that many answered prompts, for the prompt rail.
 const longThread = Number(params.get("prompts") ?? 0);
@@ -1453,10 +1457,10 @@ const added = (id: unknown) => typeof id === "string" && id.startsWith("01MOCK")
 /** Host setup steps installed so far; on a first run, none. */
 const setupDone = new Set(params.get("mode") === "fresh" ? [] : ["kitchen", "bd", "claude", "tmux", "sign_in"]);
 const save = (p: Project[]) => (firstRun ? (firstRun = p) : localStorage.setItem(KEY, JSON.stringify(p)));
-const find = (id: unknown) => load().find((p) => p.id === id) ?? (id === INVITED ? { ...seed[0], id: INVITED } : undefined);
+const find = (id: unknown) => load().find((p) => p.id === id) ?? (id === INVITED || id === SECOND ? { ...seed[0], id } : undefined);
 // The joined project borrows seed[0]'s fields (find), but its swarm is on the host's Mac: agents
 // added there never join this Mac's own swarm.
-const swarmOf = (p: Project | undefined) => !p ? "" : p.id === INVITED ? "invited" : JSON.stringify([p.kitchen.host, p.kitchen.name]);
+const swarmOf = (p: Project | undefined) => !p ? "" : p.id === INVITED || p.id === SECOND ? "invited" : JSON.stringify([p.kitchen.host, p.kitchen.name]);
 
 // `?voice=1`: a build with voice; the mic replays dev/voice-events.json (see dev/voice.ts).
 // `?voice=denied`: the mic fails to start, as when access was refused.
@@ -1764,30 +1768,31 @@ mockIPC(async (cmd, args) => {
           document.documentElement.dataset.appModePaused = "";
         });
       }
-      if (removedBy !== null && sessionStorage.getItem(LEFT_REMOVED)) return { mode: "fresh", room: null };
-      if (params.get("mode") === "guest" || (joined && firstRun)) return { mode: "guest", room: guestView() };
-      return { mode: params.get("mode") === "fresh" ? "fresh" : "host", room: joined ? guestView() : null };
+      if (removedBy !== null && sessionStorage.getItem(LEFT_REMOVED)) return { mode: "fresh", rooms: [] };
+      if (params.get("mode") === "guest" || (joined.length && firstRun)) return { mode: "guest", rooms: roomsIn().map(guestView) };
+      return { mode: params.get("mode") === "fresh" ? "fresh" : "host", rooms: roomsIn().map(guestView) };
     case "guest_view":
-      return params.get("mode") === "guest" || joined ? guestView() : null;
+      return roomsIn().includes(String(a.id)) ? guestView(String(a.id)) : null;
     // Join as Sam; `?joinerror=CODE` fails with the relay's CODE, worded as the core words it.
     case "guest_join": {
       await new Promise((r) => setTimeout(r, 400));
       const code = params.get("joinerror");
       if (code) throw { kind: "failed", message: JOIN_ERRORS[code] ?? "Yoke couldn't join this project just now. Try again, or ask the host for a new link." };
-      joined = true;
+      const room = String(a.link).includes(SECOND) ? SECOND : INVITED;
+      joined = [...joined.filter((id) => id !== room), room];
       rejoined = true;
       fillInvited();
       // A first run that joins sees the host's projects.
       if (firstRun) firstRun = [...seed];
-      return guestView();
+      return guestView(firstRun && joined.length === 1 ? undefined : room);
     }
     case "guest_leave":
-      joined = false;
+      joined = joined.filter((id) => id !== a.id);
       if (removedBy !== null) sessionStorage.setItem(LEFT_REMOVED, "1");
       return null;
     // `?invite=1`: Yoke was opened with an invite link, which the window takes once.
     case "take_join_link": {
-      const link = params.has("invite") && !inviteTaken ? `yoke://join/${INVITED}#k=mock-key&i=mock-secret` : null;
+      const link = params.has("invite") && !inviteTaken ? `yoke://join/${params.get("invite") === "2" ? SECOND : INVITED}#k=mock-key&i=mock-secret` : null;
       inviteTaken = true;
       return link;
     }
@@ -1803,10 +1808,10 @@ mockIPC(async (cmd, args) => {
       save(p);
       // A guest's window lists only the room, shaped as guest.rs GuestRoom::project draws it.
       // ?project=NAME names it. Other commands still find the first seeded project by this id.
-      const shared = (id: string) => ({ id, name: params.get("project") ?? "Shared project", folder: "", kitchen: { host: "the host's Mac", name: "kitchen" }, chief: p[0].chief ?? "", subtitle: "", improving: false });
-      if (params.get("mode") === "guest") return [shared(p[0].id), ...(hostsToo ? p.filter((q) => added(q.id)) : [])];
-      if (joined && firstRun) return [shared(p[0].id)];
-      return joined ? [...p, shared(INVITED)] : p;
+      const shared = (id: string) => ({ id, name: id === SECOND ? "Arcanist" : params.get("project") ?? "Shared project", folder: "", kitchen: { host: "the host's Mac", name: "kitchen" }, chief: p[0].chief ?? "", subtitle: "", improving: false });
+      if (params.get("mode") === "guest") return [...roomsIn().map(shared), ...(hostsToo ? p.filter((q) => added(q.id)) : [])];
+      if (joined.length && firstRun) return roomsIn().map(shared);
+      return [...p, ...joined.map(shared)];
     }
     case "set_environment":
     case "change_memory_provider": {

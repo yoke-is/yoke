@@ -368,7 +368,7 @@ it("never reads a guest's replies automatically", async () => {
 });
 
 it("on a Mac that hosts, reads its own project's replies and not those in one it joined", async () => {
-  Object.assign(app.state, { joined: { room: "p" } });
+  Object.assign(app.state, { joined: [{ room: "p" }] });
   try {
     const mod = await load(); (await import("../speech/playback")).setSpeakMode(true);
     mod.readNewReply("p:theirs", Date.now() + 1, "theirs", () => body("Theirs.")); await flush();
@@ -384,7 +384,7 @@ it("on a Mac that hosts, reads its own project's replies and not those in one it
     mod.readNewReply("own:reply", Date.now() + 1, "reply", () => body("Ours.")); await flush();
     expect(spoken().map((x) => x.text)).toEqual(["Ours."]);
   } finally {
-    Object.assign(app.state, { joined: null });
+    Object.assign(app.state, { joined: [] });
   }
 });
 

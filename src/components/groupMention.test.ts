@@ -29,7 +29,7 @@ const app = {
   state: {
     role: "host",
     relayUp: true,
-    joined: null as unknown,
+    joined: [] as unknown[],
     projects: [p],
     selected: "p" as string | null,
     status: new Map<string, unknown>(),
@@ -69,7 +69,7 @@ describe("@all, @all-people and @all-agents", () => {
     store.clear();
     document.body.replaceChildren();
     app.state.role = "host";
-    app.state.joined = null;
+    app.state.joined = [];
     app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }, { name: "marble", role: "eng" }, { name: "quill", role: "eng" }] });
   });
 
@@ -118,7 +118,7 @@ describe("@all, @all-people and @all-agents", () => {
 
   it("offers a guest only @all-people: a guest's message reaches one agent", async () => {
     app.state.role = "guest";
-    app.state.joined = { room: "p", member: "m9", name: "Sam", host: { name: "Ana Lee" }, access: "collaborator", admitted: true };
+    app.state.joined = [{ room: "p", member: "m9", name: "Sam", host: { name: "Ana Lee" }, access: "collaborator", admitted: true }];
     const { type, rows } = await composerOn();
     await type("hi @al");
     expect(rows()).toEqual(["@all-people Every person here"]);

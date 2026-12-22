@@ -7,7 +7,7 @@ const { state, auth, call, apart, showDialog, clipboard, signInAgain, signedIn, 
   signInAgain: vi.fn((_e: unknown, _what: string, _then: () => void) => false),
   signedIn: vi.fn((_title: string, then: () => void) => then()),
   state: {
-    role: "host", joined: null as { room: string } | null,
+    role: "host", joined: [] as { room: string }[],
     mode: { kind: "view" }, selected: "project", projects: [{ id: "project" }, { id: "other" }],
     status: new Map([["project", { agents: [{ name: "dragon-7", backend: "claude" }] }]]),
   },
@@ -60,7 +60,7 @@ beforeEach(() => {
   auth.current = { user_id: "user_first" };
   Object.defineProperty(navigator, "clipboard", { value: { writeText: clipboard }, configurable: true });
   state.role = "host";
-  state.joined = null;
+  state.joined = [];
   state.selected = "project";
   document.body.replaceChildren();
 });
@@ -144,7 +144,7 @@ it.each(["project", "role", "joined room", "opener", "account"] as const)("disca
   itemSharePublisher.open(selected, control);
   if (changed === "project") state.selected = "other";
   if (changed === "role") state.role = "guest";
-  if (changed === "joined room") state.joined = { room: selected.project };
+  if (changed === "joined room") state.joined = [{ room: selected.project }];
   if (changed === "opener") control.remove();
   if (changed === "account") auth.current = { user_id: "user_second" };
   didLoad(link);
@@ -153,7 +153,7 @@ it.each(["project", "role", "joined room", "opener", "account"] as const)("disca
 });
 
 it("does not publish from a joined room on a Mac that also hosts projects", () => {
-  state.joined = { room: selected.project };
+  state.joined = [{ room: selected.project }];
   const control = opener();
   expect(itemSharePublisher.canShare(selected.project)).toBe(false);
   itemSharePublisher.open(selected, control);

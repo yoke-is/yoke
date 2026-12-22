@@ -18,7 +18,7 @@ import { inviteOffer } from "./inviteOffer";
 import { memberAvatars, type Member } from "../room";
 import { personPanelOpen, togglePersonPanel } from "./personPanel";
 import type { Author } from "../thread";
-import { admittedOwner, featuresIn, guestHere, onServer } from "../role";
+import { admittedOwner, featuresIn, guestHere, joinedIn, onServer } from "../role";
 import { browserGuest } from "../platform";
 import { shownPerson } from "./directoryView";
 
@@ -36,6 +36,7 @@ export function toolbar(): HTMLElement {
   if (!p) return h("header", { class: "app-bar" }, h("h1", {}, "Yoke"), h("span", { class: "spacer" }), availabilityControl());
 
   const guest = guestHere();
+  const room = joinedIn(p.id);
   const toggle = h("div", { class: "modes view-toggle", role: "group", "aria-label": "View" });
   const tab = (glyph: Icon, word: string, says: string, pressed: boolean, go: () => void, key?: string) => {
     // Each tab names itself: an icon alone is easy to miss.
@@ -78,7 +79,7 @@ export function toolbar(): HTMLElement {
       open: (m) => togglePersonPanel(p, memberAuthor(m)),
       pressed: (m) => personPanelOpen(p.id, memberAuthor(m)),
     }),
-    h("span", { class: "meta", ...(guest ? {} : { title: `${conciergeName(p)} · ${kitchenLabel(p)}` }) }, guest ? `${onServer(p.id) ? "" : `The project owner's ${conciergeName(p)}`}${state.joined ? `${onServer(p.id) ? "You're" : " · you're"} ${state.joined.name}${state.joined.access ? `, ${state.joined.access[0].toUpperCase()}${state.joined.access.slice(1)}` : ""}` : ""}` : conciergeName(p)),
+    h("span", { class: "meta", ...(guest ? {} : { title: `${conciergeName(p)} · ${kitchenLabel(p)}` }) }, guest ? `${onServer(p.id) ? "" : `The project owner's ${conciergeName(p)}`}${room ? `${onServer(p.id) ? "You're" : " · you're"} ${room.name}${room.access ? `, ${room.access[0].toUpperCase()}${room.access.slice(1)}` : ""}` : ""}` : conciergeName(p)),
     h("span", { class: "spacer" }),
     availability(),
     can.invite ? h("span", { class: "bar-acts" },

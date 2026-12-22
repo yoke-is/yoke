@@ -24,7 +24,7 @@ const app = {
   call,
   render: vi.fn(),
   showNotice: vi.fn(),
-  state: { role: "host", joined: null as { room: string } | null },
+  state: { role: "host", joined: [] as { room: string }[] },
 };
 vi.mock("../app", () => app);
 
@@ -41,7 +41,7 @@ describe("connected sessions", () => {
     unreachable = false;
     stopped = false;
     app.state.role = "host";
-    app.state.joined = null;
+    app.state.joined = [];
     document.body.replaceChildren();
   });
   const load = () => import("./sessionMembers");
@@ -203,7 +203,7 @@ describe("connected sessions", () => {
 
   it("offers setup only in the owned project when the Mac also joined a project", async () => {
     const { sessionGroup } = await load();
-    app.state.joined = { room: "other" };
+    app.state.joined = [{ room: "other" }];
     const joined = { ...p, id: "other" };
     connected = [{ name: "Dragon", by: "Me", at: 1 }];
     expect(sessionGroup(joined, vi.fn())).toBeNull();

@@ -3,7 +3,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 
 const app = vi.hoisted(() => ({
   call: vi.fn(async (..._args: unknown[]): Promise<unknown> => null), render: vi.fn(), select: vi.fn(), setView: vi.fn(), setMode: vi.fn(), loadProjects: vi.fn(), removeProject: vi.fn(), forgetMac: vi.fn(), showNotice: vi.fn(), refreshProject: vi.fn(), selectedProject: vi.fn(),
-  state: { role: "host", selected: "local", projects: [] as unknown[], status: new Map<string, unknown>(), mode: { kind: "view" }, view: "chat", beads: new Map(), rooms: new Map(), joined: null as { room: string } | null },
+  state: { role: "host", selected: "local", projects: [] as unknown[], status: new Map<string, unknown>(), mode: { kind: "view" }, view: "chat", beads: new Map(), rooms: new Map(), joined: [] as { room: string }[] },
 }));
 const board = vi.hoisted(() => ({ openBead: vi.fn(), filterBoardLabel: vi.fn() }));
 const details = vi.hoisted(() => ({ showLabel: null as ((label: string) => void) | null }));
@@ -32,7 +32,7 @@ beforeEach(() => {
   vi.resetModules(); vi.clearAllMocks();
   const saved = new Map<string, string>();
   vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v) });
-  app.state.role = "host"; app.state.selected = "local"; app.state.projects = [local, other, remote]; app.state.joined = null; app.state.view = "chat";
+  app.state.role = "host"; app.state.selected = "local"; app.state.projects = [local, other, remote]; app.state.joined = []; app.state.view = "chat";
   app.state.status = new Map([["remote", { kitchen_id: "r", agents: structuredClone(cooks) }]]);
   app.select.mockImplementation((id: string) => { app.state.selected = id; });
   app.selectedProject.mockImplementation(() => app.state.projects.find((p) => (p as { id: string }).id === app.state.selected));
@@ -83,7 +83,7 @@ it("a remote cook's task pill opens the task over the chat on screen, which stay
 
 it("another Mac's task stays over the project it was opened over only", async () => {
   const { chatTaskPanel, chatTaskRequest, openProjectTask } = await import("./chatTaskPanel");
-  const open = () => { app.state.selected = "local"; app.state.projects = [local, other, remote]; app.state.joined = null; openProjectTask("remote", "yoke-ph1", null); };
+  const open = () => { app.state.selected = "local"; app.state.projects = [local, other, remote]; app.state.joined = []; openProjectTask("remote", "yoke-ph1", null); };
   open();
   expect(chatTaskPanel(local as never)).not.toBeNull();
   // Another project of this Mac's.
@@ -91,7 +91,7 @@ it("another Mac's task stays over the project it was opened over only", async ()
   expect(chatTaskRequest("other")).toBeNull();
   open();
   // A project the person joined, on screen.
-  app.state.joined = { room: "local" };
+  app.state.joined = [{ room: "local" }];
   expect(chatTaskRequest("local")).toBeNull();
   open();
   // The Mac forgotten.
@@ -192,7 +192,7 @@ it.each([
 });
 
 it.each([
-  ["a project the person joined is on screen", () => { app.state.joined = { room: "local" }; }],
+  ["a project the person joined is on screen", () => { app.state.joined = [{ room: "local" }]; }],
   ["the Mac is forgotten", () => { app.state.projects = [local, other]; }],
 ])("another Mac's agent dialog closes when %s", async (_case, change) => {
   const { dialogOverlay, openInstructions } = await import("./dialogs");

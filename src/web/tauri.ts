@@ -215,7 +215,8 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
           const first = here.find(p => p.project === last) ?? (invites.length ? undefined : here.find(p => p.admitted));
           if (first) await openServer(first, person).catch(() => {});
         }
-        result = { mode: 'guest', room: server?.view() ?? room?.view() ?? null }; break;
+        const open = server?.view() ?? room?.view();
+        result = { mode: 'guest', rooms: open ? [open] : [] }; break;
       }
       case 'web_invites': {
         const { invites, failed } = await listMine(person);

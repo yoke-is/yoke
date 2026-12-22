@@ -617,7 +617,7 @@ class Board {
     const gen = this.accountableGen;
     const [sent, access] = await Promise.all([
       this.call<{ host?: unknown; people?: unknown; choices?: unknown; chosen?: unknown; chosen_ids?: unknown; defaults?: unknown; project?: unknown } | null>("room_accountable", { id: this.project.id }).catch(() => null),
-      import("./app").then((m) => m.state?.joined?.access, () => undefined),
+      import("./app").then((m) => m.state?.joined?.find((v) => v.room === this.project.id)?.access, () => undefined),
     ]);
     const before = JSON.stringify([this.roomAccountable, this.accountable]);
     if (!sent || typeof sent.host !== "string" || !Array.isArray(sent.people)) this.roomAccountable = null;

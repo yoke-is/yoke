@@ -11,7 +11,7 @@ import { stopBoard } from "../board";
 import { loadBots, resetTracker } from "../chat";
 import { button, focusAgain, h } from "../dom";
 import type { KitchenStatus, Project, UiError } from "../logic";
-import { admittedOwner, isGuestIn, ownProjects } from "../role";
+import { admittedOwner, isGuestIn, joinedIn, ownProjects } from "../role";
 import { ownerLinks, ownerPeople } from "../guestOwner";
 import { browserGuest } from "../platform";
 import { prepareInvite, roomFacts } from "../room";
@@ -251,8 +251,9 @@ function ownerAddAgentForm(p: Project): HTMLElement {
       say(guestHireText(r));
       // The request the host keeps is listed below at once, not only at the room's next change.
       if (r.state === "waiting") {
-        const v = await call<GuestView | null>("guest_view").catch(() => null);
-        if (v && state.joined?.room === v.room) state.joined.hires = v.hires;
+        const v = await call<GuestView | null>("guest_view", { id: p.id }).catch(() => null);
+        const room = joinedIn(p.id);
+        if (v && room) room.hires = v.hires;
       }
       drawHeld();
     } catch (err) {
@@ -265,13 +266,14 @@ function ownerAddAgentForm(p: Project): HTMLElement {
   // host may answer at any time.
   const held = h("ul", { class: "held-agents", "aria-label": "Waiting for the host" });
   const drawHeld = () => {
-    const hires = (state.joined?.room === p.id ? state.joined.hires : null) ?? [];
+    const hires = joinedIn(p.id)?.hires ?? [];
     held.replaceChildren(...hires.map((x) => h(
       "li",
       {},
       heldHireText(x),
       ...(x.state === "waiting" ? [] : [" ", button("Dismiss", () => void call("guest_dismiss", { id: p.id, msg: x.id }).then(() => {
-        if (state.joined?.room === p.id) state.joined.hires = (state.joined.hires ?? []).filter((y) => y.id !== x.id);
+        const room = joinedIn(p.id);
+        if (room) room.hires = (room.hires ?? []).filter((y) => y.id !== x.id);
         drawHeld();
       }), "link held-agent-dismiss")]),
     )));

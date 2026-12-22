@@ -82,11 +82,12 @@ export interface GuestView {
 }
 
 export const state = {
-  /** What this copy of Yoke is: it hosts projects, only joined one, or hasn't chosen yet. A host
-   *  may have joined one too; what it is in a project is `roleIn` in role.ts. */
+  /** What this copy of Yoke is: it hosts projects, only joined some, or hasn't chosen yet. A host
+   *  may have joined some too; what it is in a project is `roleIn` in role.ts. */
   role: "host" as "host" | "guest" | "fresh",
-  /** The room this Mac joined, if any. */
-  joined: null as GuestView | null,
+  /** The rooms this Mac joined, first joined first; the web app opens one at a time. Read one by its
+   *  project with `joinedIn` in role.ts. */
+  joined: [] as GuestView[],
   /** Host setup's checklist is on screen: after choosing to host, until a folder is opened or it is skipped. */
   setup: false,
   /** The room relay answered its last check; until then, Invite and Join stay hidden. */
@@ -246,7 +247,7 @@ export async function loadProjects() {
     state.projects = projects;
     state.loaded = true;
     if (!projects.some(p => p.id === state.selected)) state.selected = projects[0]?.id ?? null;
-    // The project this Mac joined has its swarm on the host's Mac: nothing here to check, and the
+    // A project this Mac joined has its swarm on the host's Mac: nothing here to check, and the
     // reports below list only this Mac's own.
     const joined = projects.filter((p) => isGuestIn(p.id));
     const own = projects.filter((p) => !isGuestIn(p.id));

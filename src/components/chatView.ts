@@ -94,7 +94,7 @@ import type { AgentState } from "../logic";
 import { readAloudVoice } from "../voices";
 import { browserGuest } from "../platform";
 import { requestLine } from "../serverProjectLogic";
-import { admittedOwner, isGuestIn, onServer, ownProjects, roleIn, viewerIn } from "../role";
+import { admittedOwner, isGuestIn, joinedIn, onServer, ownProjects, roleIn, viewerIn } from "../role";
 import { mayCancel } from "../steerLogic";
 import { withSettingsLinks } from "../settingsLink";
 
@@ -430,7 +430,7 @@ export function chatView(p: Project): HTMLElement {
     });
   }
   // What waits on the person, by message id, so a channel not on screen still says it has some.
-  const unsent = guest ? state.joined?.outbox ?? [] : [];
+  const unsent = guest ? joinedIn(p.id)?.outbox ?? [] : [];
   // A message that @-mentions them is counted apart, in blue: it asks for their attention, not their answer.
   const waitingIds = new Set([...unsent.filter(notSent).map((m) => m.id), ...answerIds, ...waitingAsks(chat.threads.get(p.id) ?? [], viewer, writableAgents(p)).map((e) => e.id)]);
   const mentionIds = new Set(mentionMarks(chatTurns(p), viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p)).map((t) => t.id));
@@ -597,10 +597,10 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
     readingsVersion(),
     canShareSecretItem(p.id),
     // Who the host is, on their messages to a guest; their photo loads after those are first drawn.
-    state.joined?.host,
+    joinedIn(p.id)?.host,
     // The other people's names and photos, on their messages to the host.
     isGuestIn(p.id) ? null : (roomMembers(p) ?? []).map((m) => [m.id, m.name, m.photo ?? null]),
-    !!photoAt(state.joined?.host?.photo),
+    !!photoAt(joinedIn(p.id)?.host?.photo),
   ]);
 }
 
@@ -1447,7 +1447,7 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
   const st = target ? state.status.get(target.id) : undefined;
   const all = st && st !== "loading" && !("kind" in st) ? (st as KitchenStatus).agents : undefined;
   // Only this person's own messages; in a joined project the project owner's app drops it for them.
-  const cancel = mine && mayCancel(roleIn(p.id), isGuestIn(p.id) ? state.joined : null, browserGuest) ? withContext(iconButton(Trash2, grouped ? `Cancel message to ${name}` : "Cancel this message", () => void cancelMessage(p, t), "cancel"), controlContext(`Cancel this message to ${name}`, p)) : null;
+  const cancel = mine && mayCancel(roleIn(p.id), isGuestIn(p.id) ? joinedIn(p.id) ?? null : null, browserGuest) ? withContext(iconButton(Trash2, grouped ? `Cancel message to ${name}` : "Cancel this message", () => void cancelMessage(p, t), "cancel"), controlContext(`Cancel this message to ${name}`, p)) : null;
   if (cancel && isCancelling(t.id)) (cancel as HTMLButtonElement).disabled = true;
   if (t.cook) {
     // A cook works its tickets in turn: busy may be on something else, so this says only that.

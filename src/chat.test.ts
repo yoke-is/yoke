@@ -362,7 +362,7 @@ describe("sendMessage", () => {
     const channels = { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "room", at: 1, agents: ["gone", "dragon"] }], placed: {}, names: {} };
     const joined = { room: fanHome.id, member: "user_sam", name: "Sam", access: "collaborator", admitted: true, outbox: [], host: { name: "Dan" }, channels };
     const before = (app.state as { joined?: unknown }).joined;
-    Object.assign(app.state, { joined });
+    Object.assign(app.state, { joined: [joined] });
     const typed = (text: string, context?: string) => sendMessage(p, text, context, true, text, [], true);
     try {
       expect(composerAgent(p)).toBeUndefined();
@@ -426,7 +426,7 @@ describe("sendMessage", () => {
     state.projects.push(room);
     state.status.set(room.id, { agents: [{ name: "room-agent", role: "eng" }] });
     const joined = { room: room.id, member: "guest", name: "Sam", access: "collaborator" };
-    Object.assign(state, { joined });
+    Object.assign(state, { joined: [joined] });
     const sent: { id: string; to: string; cook?: string; groupId?: string }[] = [];
     app.call.mockImplementation(async (cmd: string, args) => {
       if (cmd === "chat_send") sent.push(args);
@@ -442,7 +442,7 @@ describe("sendMessage", () => {
         [room.id, room.id, "room-agent", false],
       ]);
     } finally {
-      Object.assign(state, { joined: null });
+      Object.assign(state, { joined: [] });
       app.call.mockReset();
     }
   });

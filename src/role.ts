@@ -1,5 +1,5 @@
-// What this window is in each project. A Mac that hosts projects can also join one on someone
-// else's Mac: there it is a guest, and nothing this Mac runs applies to that project. A Mac that
+// What this window is in each project. A Mac that hosts projects can also join ones on other
+// people's Macs: there it is a guest, and nothing this Mac runs applies to that project. A Mac that
 // hosts nothing is a guest everywhere.
 
 import { state, type GuestView } from "./app";
@@ -10,12 +10,15 @@ import type { Author } from "./thread";
 
 type Id = string | null | undefined;
 
+/** The joined room of project `id`, if this Mac joined it. */
+export const joinedIn = (id: Id): GuestView | undefined => (id ? state.joined?.find((v) => v.room === id) : undefined);
+
 export function isGuestIn(id: Id): boolean {
-  return state.role === "guest" || (state.role === "host" && !!id && state.joined?.room === id);
+  return state.role === "guest" || (state.role === "host" && !!joinedIn(id));
 }
 
 /** The server's side of project `id`, when it is on the server rather than someone's Mac; else undefined. */
-export const onServer = (id: Id) => (id && state.joined?.room === id ? state.joined.server : undefined);
+export const onServer = (id: Id) => joinedIn(id)?.server;
 
 export function roleIn(id: Id): typeof state.role {
   return isGuestIn(id) ? "guest" : state.role;
@@ -26,8 +29,8 @@ export const guestHere = () => isGuestIn(state.selected);
 
 /** The current room's Owner controls depend on admission, even on a Mac that hosts elsewhere. */
 export function admittedOwner(id: Id): GuestView | null {
-  const room = state.joined;
-  return room && room.room === id && isGuestIn(id) && room.access === "owner" && room.admitted
+  const room = joinedIn(id);
+  return room && isGuestIn(id) && room.access === "owner" && room.admitted
     && !room.removed && !room.deleted && !room.left_org ? room : null;
 }
 
@@ -36,10 +39,10 @@ export function shutOut(v: GuestView): boolean {
   return !!(v.deleted || v.left_org || v.removed);
 }
 
-/** Whether `id` is the joined project and this guest is shut out of it. */
+/** Whether `id` is a joined project and this guest is shut out of it. */
 export function guestShutOut(id: Id): boolean {
-  const v = state.joined;
-  return !!v && v.room === id && isGuestIn(id) && shutOut(v);
+  const v = joinedIn(id);
+  return !!v && isGuestIn(id) && shutOut(v);
 }
 
 /** Who the viewer is in project `id`: its host, an admitted Owner, or else the room role the host
@@ -47,14 +50,14 @@ export function guestShutOut(id: Id): boolean {
 export function accessIn(id: Id): Access {
   if (!isGuestIn(id)) return "host";
   if (admittedOwner(id)) return "owner";
-  const access = state.joined?.access;
+  const access = joinedIn(id)?.access;
   return access === "viewer" ? "viewer" : "collaborator";
 }
 
 /** What the viewer sees in project `id` beyond Build. */
 export const featuresIn = (id: Id): Features => onServer(id) ? ON_SERVER : featuresFor(accessIn(id));
 
-/** The projects this Mac hosts, without the one it joined. */
+/** The projects this Mac hosts, without the ones it joined. */
 export const ownProjects = (): Project[] => state.projects.filter((p) => !isGuestIn(p.id));
 
 export function viewerOf(v: GuestView): Author {
@@ -63,5 +66,6 @@ export function viewerOf(v: GuestView): Author {
 
 /** Who "me" is in project `id`'s thread. */
 export function viewerIn(id: Id): Author {
-  return state.role === "host" && isGuestIn(id) ? viewerOf(state.joined!) : chat.viewer;
+  const room = state.role === "fresh" ? undefined : joinedIn(id);
+  return room ? viewerOf(room) : chat.viewer;
 }

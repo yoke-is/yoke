@@ -45,7 +45,7 @@ import type { SavedMemory } from "../memoryLogic";
 import { matchesWords, menuGroups, menuRows, shortDate, stepRow, type MentionItem, type MentionKind, type MenuRow } from "../mentionMenuLogic";
 import { Bot, Folder, Hash, Layers, Library, SquareCheck, User } from "lucide";
 import { pastedPill } from "./pastedPill";
-import { guestShutOut, isGuestIn, onServer, ownProjects, roleIn } from "../role";
+import { guestShutOut, isGuestIn, joinedIn, onServer, ownProjects, roleIn } from "../role";
 import { voicePrefs } from "../voicePrefs";
 import { browserGuest } from "../platform";
 import { newMessageId } from "../messageIdLogic";
@@ -246,7 +246,7 @@ let waitingSends = 0;
 let lettingGo = false;
 export function hasComposerDrafts(): boolean {
   // A Viewer's composer shows no draft, so none holds anything up.
-  if (state.role === "guest" && state.joined?.access === "viewer") return false;
+  if (state.role === "guest" && !!state.joined?.length && state.joined.every((v) => v.access === "viewer")) return false;
   return hasSketchDrafts() || hasReplies() || switching || lettingGo || waitingSends > 0 || [...pastes.values()].some((list) => list.length > 0) || !!built?.text.value.trim() || [...drafts].some(([id, text]) => (id !== current?.id || !built) && !!text.trim()) || [...taskMentions.values()].some(ids => ids.length > 0);
 }
 
@@ -331,7 +331,7 @@ function shutOutNote(): HTMLElement {
 
 export function composer(p: Project): HTMLElement {
   if (guestShutOut(p.id)) return shutOutNote();
-  if (isGuestIn(p.id) && state.joined?.access === "viewer") return viewOnly(p);
+  if (isGuestIn(p.id) && joinedIn(p.id)?.access === "viewer") return viewOnly(p);
   if (mic.parked) return h("div", { class: "composer-wrap" }, h("div", { class: "col" }, h("p", { class: "handoff note" }, "Writing in the selection’s chat…")));
   built ??= build();
   shown = p;

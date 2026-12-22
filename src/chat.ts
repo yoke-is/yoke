@@ -23,7 +23,7 @@ import type { SavedMemory } from "./memoryLogic";
 import { agents } from "./agents";
 import { cooksOf } from "./agentLogic";
 import { steerRefusal } from "./steerLogic";
-import { isGuestIn, ownProjects, roleIn, viewerIn } from "./role";
+import { isGuestIn, joinedIn, ownProjects, roleIn, viewerIn } from "./role";
 import { ALL_AGENTS } from "./groupMentionLogic";
 import { asShown, HOST, answeredCook, authoredMentions, mentionKey, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, routeOf, isBotRoute, turns, waitingSince, type Author, type ChatEvent, type Routes, type SwarmTarget, type Target, type Turn } from "./thread";
 import { forgetList, keepList } from "./beadLists";
@@ -510,7 +510,7 @@ export async function sendMessage(p: Project, text: string, context?: string, he
  * them into the work under way, rather than queueing them as a ticket behind it. The host, or an Owner guest through the host's app.
  */
 export async function steerMessage(p: Project, text: string, context?: string): Promise<boolean> {
-  const why = steerRefusal(roleIn(p.id), routeIn(p, text), context, state.joined?.access);
+  const why = steerRefusal(roleIn(p.id), routeIn(p, text), context, joinedIn(p.id)?.access);
   if (typeof why === "string") {
     chat.sendError.set(p.id, why);
     render();
@@ -858,8 +858,8 @@ async function deliver(p: Project, to: string, text: string, options: { context?
     const current = chat.threads.get(p.id) ?? [];
     if (!current.some((item) => item.type === e.type && item.id === e.id)) chat.threads.set(p.id, [...current, e]);
   } else {
-    const joined = await call<GuestView | null>("guest_view");
-    if (joined?.room === p.id && state.joined?.room === p.id) state.joined = joined;
+    const joined = await call<GuestView | null>("guest_view", { id: p.id });
+    if (joined?.room === p.id) state.joined = state.joined.map((v) => (v.room === p.id ? joined : v));
   }
   render();
   if (to !== p.id) refreshProject(to);

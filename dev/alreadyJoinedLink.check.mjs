@@ -1,6 +1,6 @@
 // python3 scripts/check-ui.py --base origin/main -- node dev/alreadyJoinedLink.check.mjs
 // Opening the invite link of a project this Mac already joined opens it and says so; one for another
-// project, while still in the joined one, says which to leave and offers Leave.
+// project, while still in the joined one, is put in the Join form, with nothing to leave first.
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -49,8 +49,10 @@ try {
   await other.waitForTimeout(300);
   await other.screenshot({ path: join(out, `other-invite-${tag}.png`) });
   if (tag !== 'before') {
-    await other.locator('.toast').filter({ hasText: "You're still in" }).waitFor({ timeout: 3000 });
-    await other.getByRole('button', { name: /^Leave .*…$/ }).waitFor({ timeout: 3000 });
+    const link = other.locator('main textarea[name=link]');
+    await link.waitFor({ timeout: 3000 });
+    assert.match(await link.inputValue(), /harbor-two/);
+    assert.equal(await other.getByRole('button', { name: /^Leave .*…$/ }).count(), 0);
   }
   console.log(`shots in ${out}`);
 } finally {

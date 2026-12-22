@@ -234,7 +234,7 @@ it("offers the open project's people and chats, and opens a person's page or the
   key("Enter"); expect(app.select).toHaveBeenCalledWith("local"); expect(app.setView).toHaveBeenCalledWith("chat"); expect(channels.choose).toHaveBeenCalledWith("local", "c2");
 });
 it("leaves people out of a project this Mac joined", () => {
-  app.state.selected = "remote"; (app.state as any).joined = { room: "remote" };
+  app.state.selected = "remote"; (app.state as any).joined = [{ room: "remote" }];
   people.known = [{ handle: "Mark", label: "Mark Ku", project: "remote", person: { id: "u1", name: "Mark Ku" } }];
   openCommandPalette(); search("mark");
   expect(document.querySelector('[aria-label="People"]')).toBeNull();

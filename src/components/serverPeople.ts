@@ -1,10 +1,11 @@
 // Who is in a project on the server, and for the person who made it: inviting by email address,
 // letting in, and removing. The server checks each of these; this only draws and asks.
-import { call, render, state } from "../app";
+import { call, render } from "../app";
 import { button, h } from "../dom";
 import { initials } from "../memberAvatarsLogic";
 import { photoAt, memberAvatar } from "../photos";
 import type { UiError } from "../logic";
+import { joinedIn } from "../role";
 import { ROLES, type RoomRole } from "../room";
 import type { ServerPerson } from "../serverProjectLogic";
 import { confirmDialog } from "./confirmDialog";
@@ -16,7 +17,7 @@ const panels = new Map<string, Panel>();
 const roleName = (r: RoomRole) => ROLES.find((x) => x.role === r)?.label ?? r;
 
 function panel(room: string): Panel {
-  const key = `${room}/${state.joined?.member}`;
+  const key = `${room}/${joinedIn(room)?.member}`;
   let s = panels.get(key);
   if (!s) panels.set(key, (s = { who: "", email: "", role: "collaborator", invites: null, note: null, failed: false, busy: false }));
   return s;

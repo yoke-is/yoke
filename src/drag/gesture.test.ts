@@ -4,7 +4,7 @@ import { withContext } from "../context";
 import { registerTextSelection } from "./textSelection";
 
 const project = { id: "p", name: "Demo", folder: "/demo", kitchen: { host: "local", name: "demo" } };
-const app = vi.hoisted(() => ({ call: vi.fn(), state: { role: "host", joined: null as unknown, selected: "p", mode: { kind: "view" }, view: "chat" } }));
+const app = vi.hoisted(() => ({ call: vi.fn(), state: { role: "host", joined: [] as unknown[], selected: "p", mode: { kind: "view" }, view: "chat" } }));
 vi.mock("../app", () => ({ selectedProject: () => project.id === app.state.selected ? project : undefined, ...app }));
 const ask = vi.fn((..._args: unknown[]) => ({ el: document.createElement("div"), close: async () => {} }));
 vi.mock("./popover", () => ({ openPopover: (...args: unknown[]) => ask(...args) }));
@@ -105,14 +105,14 @@ it("a box drawn in someone else's project says nothing of this Mac's own: not th
   row("own", "Harbor", "/Users/me/harbor", document.body);
   const drawn = () => collect({ left: 10, top: 10, right: 90, bottom: 30 }).map((c) => (c as { name: string }).name);
   expect(drawn()).toEqual(["Demo", "Harbor"]);
-  app.state.joined = { room: "p" };
+  app.state.joined = [{ room: "p" }];
   try {
     expect(drawn()).toEqual(["Demo"]);
     app.state.mode = { kind: "settings" };
     expect(drawn()).toEqual([]);
   } finally {
     app.state.mode = { kind: "view" };
-    app.state.joined = null;
+    app.state.joined = [];
   }
 });
 

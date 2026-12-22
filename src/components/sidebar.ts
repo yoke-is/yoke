@@ -18,7 +18,7 @@ import { icon, iconButton, MemoryIcon } from "./icons";
 import { trashDialogButton } from "./trash";
 import { accountMenu } from "./accountMenu";
 import { withShortcut } from "../shortcuts";
-import { featuresIn, isGuestIn, onServer } from "../role";
+import { featuresIn, isGuestIn, joinedIn, onServer } from "../role";
 import { guestLeaveButton, openBrowserRoom } from "../guest";
 import { browserGuest } from "../platform";
 import { setSideCollapsed, sideCollapsed } from "./panes";
@@ -348,7 +348,7 @@ function subtitle(p: Project): string {
   const at = onServer(p.id)?.at;
   // Someone else's project on their Mac says whose it is.
   if (isGuestIn(p.id) && !at) {
-    const host = state.joined?.host?.name;
+    const host = joinedIn(p.id)?.host?.name;
     return own || (host ? `Shared by ${host}` : kitchenLabel(p));
   }
   const rest = own || (!at && !p.kitchen.name ? "finding swarm" : "");

@@ -184,13 +184,13 @@ describe("selection popover", () => {
     app.state.projects = [p];
     const general = { id: "general", name: "General", at: 0 };
     const joined = (channels: unknown[]) => ({ room: "p", member: "sam", outbox: [], host: { name: "Dan" }, channels: { channels, placed: {}, names: {} } });
-    Object.assign(app.state, { view: "chat", role: "guest", joined: joined([general, { id: "c1", name: "secret", at: 1 }]) });
+    Object.assign(app.state, { view: "chat", role: "guest", joined: [joined([general, { id: "c1", name: "secret", at: 1 }])] });
     try {
       choose(p.id, "c1");
       sent.mockClear();
       const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] secret", () => {});
       await vi.waitFor(() => expect(composerSend).not.toBeNull());
-      Object.assign(app.state, { joined: joined([general]) });
+      Object.assign(app.state, { joined: [joined([general])] });
       await expect(composerSend!("What is this?")).rejects.toMatchObject({ message: "secret is gone, or you’re not in it any more." });
       expect(sent).not.toHaveBeenCalled();
       expect(pop.el.querySelector(".words-for-said")?.textContent).toContain("secret is gone");
@@ -201,7 +201,7 @@ describe("selection popover", () => {
       await pop.close();
     } finally {
       choose(p.id, "general");
-      Object.assign(app.state, { view: undefined, role: "host", joined: undefined });
+      Object.assign(app.state, { view: undefined, role: "host", joined: [] });
     }
   });
 
@@ -211,13 +211,13 @@ describe("selection popover", () => {
     app.state.projects = [p];
     const general = { id: "general", name: "General", at: 0 };
     const joined = (channels: unknown[]) => ({ room: "p", member: "sam", outbox: [], host: { name: "Dan" }, channels: { channels, placed: {}, names: {} } });
-    Object.assign(app.state, { view: "chat", role: "guest", joined: joined([general, { id: "c1", name: "secret", at: 1 }]) });
+    Object.assign(app.state, { view: "chat", role: "guest", joined: [joined([general, { id: "c1", name: "secret", at: 1 }])] });
     choose(p.id, "c1");
     sent.mockClear();
     vi.useFakeTimers();
     try {
       const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] our secret", () => {});
-      Object.assign(app.state, { joined: joined([general]) });
+      Object.assign(app.state, { joined: [joined([general])] });
       await vi.advanceTimersByTimeAsync(600);
       pop.el.querySelector<HTMLButtonElement>('.words-for [data-to="general"]')!.click();
       await vi.advanceTimersByTimeAsync(OPENING_GRACE_MS * 4);
@@ -225,7 +225,7 @@ describe("selection popover", () => {
       await pop.close();
     } finally {
       choose(p.id, "general");
-      Object.assign(app.state, { view: undefined, role: "host", joined: undefined });
+      Object.assign(app.state, { view: undefined, role: "host", joined: [] });
     }
   });
 

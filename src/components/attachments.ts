@@ -16,7 +16,7 @@ import { CanvasIcon, iconButton } from "./icons";
 import { attachmentTile } from "./attachmentTile";
 import { currentChannel, wroteIn } from "./channelsPanel";
 import { keepSketchSnapshot } from "./keepInLibrary";
-import { isGuestIn } from "../role";
+import { isGuestIn, joinedIn } from "../role";
 import { fitRoomImages, ROOM_PICTURES, TOO_MANY_PICTURES } from "../roomImage";
 
 const files = new Map<string, DraftAttachment[]>();
@@ -42,7 +42,7 @@ export function messageFor(id: string, text: string): Outgoing {
 }
 
 /** A Viewer in a joined project only views it. */
-const viewing = (id: string) => isGuestIn(id) && state.joined?.access === "viewer";
+const viewing = (id: string) => isGuestIn(id) && joinedIn(id)?.access === "viewer";
 
 export interface Outgoing {
   message: string;

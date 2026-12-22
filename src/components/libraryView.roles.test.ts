@@ -8,7 +8,7 @@ const call = vi.fn(answer);
 const app = {
   call,
   render: vi.fn(),
-  state: { role: "host", joined: null as { access: string } | null },
+  state: { role: "host", joined: [] as { room: string; access: string }[] },
 };
 vi.mock("../app", () => app);
 let browserGuest = false;
@@ -20,7 +20,7 @@ const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name:
 async function page(role: "host" | "guest", access?: string) {
   vi.resetModules();
   app.state.role = role;
-  app.state.joined = access ? { access } : null;
+  app.state.joined = access ? [{ room: "p", access }] : [];
   const { libraryView } = await import("./libraryView");
   libraryView(p as never);
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("library_list", { id: "p" }));
@@ -171,7 +171,7 @@ describe("the Library's items for another view", () => {
   it("reads the host's own Library, and again when asked fresh", async () => {
     vi.resetModules();
     app.state.role = "host";
-    app.state.joined = null;
+    app.state.joined = [];
     const { libraryItemsIn } = await import("./libraryView");
     expect(libraryItemsIn(p as never)).toBe("loading");
     await vi.waitFor(() => expect(libraryItemsIn(p as never)).toEqual([item]));
@@ -183,7 +183,7 @@ describe("the Library's items for another view", () => {
   it("never asks the host's app from an invited person's window, where the Library isn't open", async () => {
     vi.resetModules();
     app.state.role = "guest";
-    app.state.joined = { access: "collaborator" };
+    app.state.joined = [{ room: "p", access: "collaborator" }];
     const { libraryItemsIn } = await import("./libraryView");
     expect(libraryItemsIn(p as never, true)).toBe("unread");
     expect(call).not.toHaveBeenCalledWith("library_list", expect.anything());

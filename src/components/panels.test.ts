@@ -204,7 +204,7 @@ describe("agents panel", () => {
       // Mark joined DROdio's project as an admitted Owner and has no agents in it yet.
       who.mockReturnValue({ user_id: "user_mark", name: "Mark", email: "mark@example.com", org: null, org_name: null });
       for (const a of app.state.status.get("p").agents) a.owner = dro;
-      Object.assign(app.state, { role: "guest", joined: { room: "p", access: "owner", admitted: true } });
+      Object.assign(app.state, { role: "guest", joined: [{ room: "p", access: "owner", admitted: true }] });
       expect(heads(await panel())).toEqual(["Mark Add agents to Yoke", "DROdio -"]);
       // In a project with no agents at all, the Owner's row is still there to add from.
       st.agents = [];
@@ -219,7 +219,7 @@ describe("agents panel", () => {
         channel.mockRestore();
       }
       // A Collaborator can't add agents: their own row on top has no button.
-      Object.assign(app.state, { joined: { room: "p", access: "collaborator", admitted: true } });
+      Object.assign(app.state, { joined: [{ room: "p", access: "collaborator", admitted: true }] });
       expect(heads(await panel())).toEqual(["Mark -", "DROdio -"]);
       roster.find((a: { name: string }) => a.name === "rev").owner = { name: "Mark", user_id: "user_mark", this_mac: false };
       expect(heads(await panel())).toEqual(["Mark -", "DROdio -"]);
@@ -1130,9 +1130,9 @@ describe("remote agents", () => {
     const lv = await import("./liveView");
     expect([lv.liveCook(), app.select.mock.calls.length, lv.liveOverlay()?.getAttribute("aria-label")]).toEqual([{ project: "ph", cook: "sous" }, 0, "Live view of AP"]);
     // Not over a project this Mac only joined, whose panel doesn't list the Mac.
-    Object.assign(app.state, { joined: { room: "p" } });
+    Object.assign(app.state, { joined: [{ room: "p" }] });
     expect([lv.liveOverlay(), lv.liveCook()]).toEqual([null, null]);
-    Object.assign(app.state, { joined: null });
+    Object.assign(app.state, { joined: [] });
     // Nor once the Mac is forgotten.
     lv.openLive(ph as never, "sous");
     app.state.projects = [p, repo];
@@ -1145,9 +1145,9 @@ describe("remote agents", () => {
     expect(app.select).toHaveBeenCalledWith("ph");
     // Its own panel doesn't list it again, nor does that of a project this Mac only joined.
     expect(agentsPanel(ph as never).querySelector(".remote-mac")).toBeNull();
-    Object.assign(app.state, { joined: { room: "p" } });
+    Object.assign(app.state, { joined: [{ room: "p" }] });
     expect(agentsPanel(p as never).querySelector(".remote-mac")).toBeNull();
-    Object.assign(app.state, { joined: null });
+    Object.assign(app.state, { joined: [] });
   });
 
   it("counts working and idle agents on each Mac's row, and all of them on the person's row, as their rows are drawn", async () => {

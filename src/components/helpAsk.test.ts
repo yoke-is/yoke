@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const project = { id: "p", name: "Demo", folder: "/demo", kitchen: { host: "local", name: "demo" } };
-const app = vi.hoisted(() => ({ call: vi.fn(async () => null), render: vi.fn(), state: { role: "host", joined: null as unknown, selected: "p" as string | null, projects: [] as unknown[], mode: { kind: "settings" }, view: "chat" } }));
+const app = vi.hoisted(() => ({ call: vi.fn(async () => null), render: vi.fn(), state: { role: "host", joined: [] as unknown[], selected: "p" as string | null, projects: [] as unknown[], mode: { kind: "settings" }, view: "chat" } }));
 vi.mock("../app", () => ({ selectedProject: () => (app.state.selected === project.id ? project : undefined), ...app }));
 vi.mock("./composer", () => ({ parkComposer: async () => {}, unparkComposer: async (_t: unknown, release: () => Promise<void>) => release() }));
 const sent = vi.fn(async (..._args: unknown[]) => true);

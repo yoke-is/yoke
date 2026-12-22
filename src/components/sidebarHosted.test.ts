@@ -5,7 +5,7 @@ const app = vi.hoisted(() => ({
   state: {
     role: "host",
     projects: [] as unknown[],
-    joined: null as unknown,
+    joined: [] as unknown[],
     mode: { kind: "view" },
     view: "chat",
     selected: "a",
@@ -25,7 +25,7 @@ const { setProjectMenu, sidebar } = await import("./sidebar");
 
 beforeEach(() => {
   app.state.role = "host";
-  app.state.joined = null;
+  app.state.joined = [];
   setProjectMenu(false);
   setProjectMenu(true);
 });
@@ -46,12 +46,12 @@ it("names the server for a joined project on the server, and the host for one on
     { id: "s", name: "Launch", folder: "", kitchen: { host: "local", name: "" } },
     { id: "m", name: "Their app", folder: "", kitchen: { host: "local", name: "" } },
   ];
-  app.state.joined = { room: "s", server: { requests: {}, mine: false, people: [], at: "yoke.is" }, host: { name: "Mark" } };
+  app.state.joined = [{ room: "s", server: { requests: {}, mine: false, people: [], at: "yoke.is" }, host: { name: "Mark" } }];
   expect(subtitles()[0]).toBe("Hosted on yoke.is");
-  app.state.joined = { room: "m", host: { name: "Mark" } };
+  app.state.joined = [{ room: "m", host: { name: "Mark" } }];
   expect(subtitles()[1]).toBe("Shared by Mark");
   // A host who never named themselves: where their swarm runs.
   app.state.projects = [{ id: "m", name: "Their app", folder: "", kitchen: { host: "local", name: "theirs" } }];
-  app.state.joined = { room: "m", host: null };
+  app.state.joined = [{ room: "m", host: null }];
   expect(subtitles()).toEqual(["theirs on this Mac"]);
 });

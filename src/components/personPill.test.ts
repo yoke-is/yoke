@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
 
-const app = vi.hoisted(() => ({ render: vi.fn(), state: { role: "host", joined: null as unknown, projects: [] as unknown[] } }));
+const app = vi.hoisted(() => ({ render: vi.fn(), state: { role: "host", joined: [] as unknown[], projects: [] as unknown[] } }));
 vi.mock("../app", () => app);
 const room = vi.hoisted(() => ({ members: null as unknown, shared: false }));
 vi.mock("../room", () => ({ roomMembers: () => room.members, isShared: () => room.shared }));
@@ -11,7 +11,7 @@ vi.mock("../dm", () => ({ dmLists: dm.lists, openDm: dm.openDm }));
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
 const sam = { id: "g1", name: "Sam", role: "guest" as const };
 
-vi.mock("../role", () => ({ isGuestIn: () => app.state.role === "guest", featuresIn: () => ({ library: false }) }));
+vi.mock("../role", () => ({ joinedIn: (id: string) => (app.state.joined as { room: string }[]).find((v) => v.room === id), isGuestIn: () => app.state.role === "guest", featuresIn: () => ({ library: false }) }));
 // The panel's sections read the chat, the Inbox's lists and the Library, which these tests don't.
 vi.mock("../chat", () => ({ chat: { threads: new Map() }, threadTurns: () => [], writableAgents: () => new Set(), beadPriority: () => null }));
 vi.mock("./chatView", () => ({ showInChat: vi.fn(), showAnswerInChat: vi.fn() }));
@@ -41,7 +41,7 @@ describe("person pill", () => {
   it("in an invited person's window, names the host from what the room gave it", async () => {
     const { personPill } = await import("./personPill");
     app.state.role = "guest";
-    app.state.joined = { host: { name: "DROdio", photo: null } };
+    app.state.joined = [{ room: "p", host: { name: "DROdio", photo: null } }];
     room.members = [{ id: "g1", name: "Should not be read", admitted: true }];
     expect(personPill(p as never, { name: "", role: "host" }).textContent).toBe("DROdio");
     app.state.role = "host";
@@ -50,7 +50,7 @@ describe("person pill", () => {
   it("offers Message to someone let in to a shared project", async () => {
     const { messageTarget } = await import("./personPill");
     app.state.role = "host";
-    app.state.joined = null;
+    app.state.joined = [];
     room.members = [{ id: "g1", name: "Sam Lee", admitted: true, role: "collaborator" }];
     // Not shared: no one to write to.
     room.shared = false;
@@ -65,18 +65,18 @@ describe("person pill", () => {
   it("in an invited person's window, writes to the host by the id the relay named, never to themselves", async () => {
     const { messageTarget } = await import("./personPill");
     app.state.role = "guest";
-    app.state.joined = { member: "me", host_id: "h1", access: "collaborator", host: { name: "DROdio" } };
+    app.state.joined = [{ room: "p", member: "me", host_id: "h1", access: "collaborator", host: { name: "DROdio" } }];
     expect(messageTarget(p as never, { name: "DROdio", role: "host" }, null)).toBe("h1");
     expect(messageTarget(p as never, { id: "me", name: "Me", role: "guest" }, null)).toBeNull();
     // A host on an older relay has no id yet: nothing to write to.
-    app.state.joined = { member: "me", access: "collaborator" };
+    app.state.joined = [{ room: "p", member: "me", access: "collaborator" }];
     expect(messageTarget(p as never, { name: "DROdio", role: "host" }, null)).toBeNull();
   });
 
   it("lets a Viewer answer a conversation but not start one", async () => {
     const { messageTarget } = await import("./personPill");
     app.state.role = "guest";
-    app.state.joined = { member: "me", host_id: "h1", access: "viewer" };
+    app.state.joined = [{ room: "p", member: "me", host_id: "h1", access: "viewer" }];
     dm.lists.clear();
     expect(messageTarget(p as never, sam, null)).toBeNull();
     dm.lists.set("p", { me: "me", conversations: [{ with: "g1", last: { from: "g1" }, unread: 1 }] });
