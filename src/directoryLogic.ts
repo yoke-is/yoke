@@ -113,8 +113,8 @@ function status(a: DirAgent): string {
  * Everyone in the host's projects, the host first, then by name; each with their roles and their
  * agents. An agent belongs to its recorded owner; it is the host's when that owner is the signed-in
  * host (`viewer`) under any account of theirs (`isViewer`) or this Mac's own account, and when no
- * owner is recorded; a shared name never makes it so. Room members supply the display name and
- * photo for their account, while the owners' records may carry an older name.
+ * owner is recorded; a shared name never makes it so in the host's own window. Room members supply
+ * the display name and photo for their account, while the owners' records may carry an older name.
  *
  * With `joined`, the viewer is an invited person and `projects` is the one project they joined:
  * the host still comes first, not as "you", and the viewer is the member `joined.member`.
