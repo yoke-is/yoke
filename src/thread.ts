@@ -888,7 +888,8 @@ export function waitingAsksAt(...args: Parameters<typeof findWaitingAsks>): { as
   const [events, ...asked] = args;
   return kept(events, askedKey("waitingAsksAt", asked), () => {
     const { talk, at } = talkIn(events);
-    return findWaitingAsks(talk, ...asked).map((w) => ({ ...w, at: at[w.at] }));
+    // Worked out once for the chat, which asks of the thread, and the Inbox, which asks of its talk.
+    return talk === events ? findWaitingAsks(...args) : waitingAsksAt(talk, ...asked).map((w) => ({ ...w, at: at[w.at] }));
   }).slice();
 }
 

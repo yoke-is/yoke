@@ -71,3 +71,14 @@ it("the Inbox still lists a new report that mentions the viewer, and marks only 
   expect(inbox.mentions.map((i) => i.key)).toEqual(["r2"]);
   expect(inbox.answer.map((i) => [i.key, !!i.fresh])).toEqual([["q1", true], ["q0", false]]);
 });
+
+it("works out what waits once for the chat and the Inbox", () => {
+  let looks = 0;
+  const ask = Object.defineProperty({ type: "posted", id: "q", at: 1, file: "q.md" }, "text", { enumerable: true, get: () => (looks++, `${ASK}\nMerge it?`) }) as ChatEvent;
+  const events = [record("r"), ask];
+  const { talk } = talkIn(events);
+  waitingAsksAt(events, HOST, reachable);
+  looks = 0;
+  expect(waitingAsksAt(talk, HOST, reachable).map((w) => w.at)).toEqual([0]);
+  expect(looks).toBe(0);
+});
