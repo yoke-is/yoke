@@ -232,19 +232,10 @@ impl Threads {
             }
             return Ok(());
         }
-        // The answer to the host's iMessage goes to a reviewer only in a swarm whose screens Memory
-        // never reads; the project may have changed swarms since it was written.
         let private = {
             let events = self.load(thread)?;
             let ids = private_ids(&events);
             matches!(&pending.anchor, Anchor::Reply { id, .. } if ids.contains(id.as_str()))
-        };
-        let held;
-        let project = if private && !expired {
-            held = bridge.hold_imessage_session(project)?;
-            &held
-        } else {
-            project
         };
         let sender = pending.sender.as_deref();
         let candidate = reply_review::Candidate {
@@ -254,6 +245,7 @@ impl Threads {
             hash: &hash,
             sender,
             can_dispatch: !expired,
+            private,
         };
         let verdict = match reply_review::check_in_background(bridge, self, project, candidate) {
             Ok(reply_review::VerdictPoll::Ready(verdict)) => Some(verdict),

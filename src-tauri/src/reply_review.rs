@@ -457,6 +457,8 @@ pub(crate) struct Candidate<'a> {
     pub hash: &'a str,
     pub sender: Option<&'a str>,
     pub can_dispatch: bool,
+    /// It answers the host's iMessage.
+    pub private: bool,
 }
 
 pub(crate) fn check_in_background(
@@ -472,6 +474,7 @@ pub(crate) fn check_in_background(
         hash,
         sender,
         can_dispatch,
+        private,
     } = candidate;
     let path = review_path(bridge, hash);
     if let Some(review) = in_flight(&path)? {
@@ -489,6 +492,15 @@ pub(crate) fn check_in_background(
         {
             return Ok(VerdictPoll::Waiting);
         }
+        // It goes to a reviewer only in a swarm whose screens Memory never reads; the project may
+        // have changed swarms since it was written.
+        let held;
+        let project = if private {
+            held = bridge.hold_imessage_session(project)?;
+            &held
+        } else {
+            project
+        };
         let Some(reviewer) = available_reviewer(bridge, project, |name| sender == Some(name))?
         else {
             return Ok(VerdictPoll::Waiting);
@@ -1718,6 +1730,16 @@ mod failure_tests {
         let reviews = reviews();
         assert_eq!(reviews.len(), 1);
         assert_eq!(reviews[0][1..3], ["--kitchen-id", "i9"]);
+        // Its verdict is read without marking the swarm the project uses by then.
+        rig.kitchen_cases(r#"  ls) echo '{"kitchens":[]}' ;;"#);
+        let source = format!("~/.yoke/replies/{id}.md");
+        let (_, review, hash) = record(&rig, &project, &source, "The clinic is booked.");
+        answer(&rig, &review, &hash, None, false);
+        threads
+            .check_ready_replies(&rig.bridge, &project.id)
+            .unwrap();
+        assert_eq!(queued(&rig.bridge, &project).unwrap(), 0);
+        assert_eq!(rig.bridge.config().imessage_swarms, ["i9"]);
     }
 
     #[test]
