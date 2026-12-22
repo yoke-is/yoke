@@ -38,7 +38,7 @@ function draw(el: HTMLElement, said: HTMLElement, target: () => VoiceTarget | nu
     const clock = h("span", { class: "voice-note-clock", role: "timer", "aria-label": elsewhere ? "Recording a voice note for another box" : "Recording" }, `${clockText(Date.now() - ph.started)} / ${LIMIT}`);
     if (elsewhere) clock.title = "Recording a voice note for another message box. Its words go there.";
     // Said in words too: a clock in this box would otherwise read as this box's own note.
-    const where = elsewhere ? h("span", { class: "voice-note-where", "aria-hidden": "true" }, n.key.startsWith("chat:") ? "for the chat" : "for another card") : "";
+    const where = elsewhere ? h("span", { class: "voice-note-where", "aria-hidden": "true" }, whereText(n.key, t)) : "";
     return void el.replaceChildren(h("span", { class: "voice-note-dot", "aria-hidden": "true" }), clock, where, button([icon(Square, 13), "Stop"], () => stopVoiceNote(), "voice-note-stop"), cancel());
   }
   if (ph?.kind === "asking") return void el.replaceChildren(h("span", { class: "voice-note-state", role: "status" }, "Asking for the microphone…"), cancel());
@@ -84,6 +84,12 @@ export type VoiceNoteControl = HTMLElement & {
 
 /** The control for the box `target` names. `lasting` keeps it drawn across absences from the page,
  *  for a control its caller builds once and shows again later. */
+/** Whose box a recording made elsewhere belongs to, as this box's control says it. */
+function whereText(key: string, t: VoiceTarget | null | undefined): string {
+  if (!key.startsWith("chat:")) return "for another card";
+  return t && key === `chat:${t.project.id}` ? "for the chat" : "for another chat";
+}
+
 export function voiceNoteButton(target: () => VoiceTarget | null, lasting = false): VoiceNoteControl {
   if (!watching) {
     watching = true;

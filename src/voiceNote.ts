@@ -116,7 +116,6 @@ export async function startVoiceNote(key: string, p: Project, insert: (text: str
   changed();
 }
 
-/** Stop recording and keep the note. */
 /** Stop recording and keep the note; `why`, when the person didn't press Stop, is said with it. */
 export function stopVoiceNote(why?: string) {
   if (live?.recorder?.state !== "recording") return;

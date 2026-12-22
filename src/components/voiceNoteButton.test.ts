@@ -6,7 +6,7 @@ vi.mock("../app", () => ({ call: (...a: unknown[]) => call(...a) }));
 vi.mock("./libraryView", () => ({ keptInLibrary: vi.fn() }));
 
 import { observeStop } from "../stopSignal";
-import { resetVoiceNote, voiceNote, voiceOutcome } from "../voiceNote";
+import { cancelVoiceNote, resetVoiceNote, voiceNote, voiceOutcome } from "../voiceNote";
 import { resetVoiceNoteButtons, voiceNoteButton, type VoiceTarget } from "./voiceNoteButton";
 import type { Project } from "../logic";
 
@@ -74,7 +74,7 @@ describe("the voice note control", () => {
     chat.remove();
     await vi.advanceTimersByTimeAsync(3000);
     expect(card.querySelector('[role="timer"]')?.textContent).toBe("0:03 / 30:00");
-    expect(card.querySelector(".voice-note-where")?.textContent).toBe("for the chat");
+    expect(card.querySelector(".voice-note-where")?.textContent).toBe("for another chat");
     expect(named(card, "Cancel the voice note recording for another box")).toBeTruthy();
     named(card, "Stop")!.click();
     await settle();
@@ -82,6 +82,25 @@ describe("the voice note control", () => {
     expect(call.mock.calls.find((c) => c[0] === "library_add")?.[1]).toMatchObject({ id: "P1" });
     expect(insert).toHaveBeenCalledWith("lib-01NOTE ship it");
     expect(voiceOutcome("chat:P1")).toBeNull();
+  });
+
+  it("names whose box a recording elsewhere is for: this project's chat, another chat, or another card", async () => {
+    const chat = voiceNoteButton(() => box("chat:P1", site, vi.fn()), true);
+    const sameCard = voiceNoteButton(() => box("card:P1:yoke-1", site));
+    const otherChat = voiceNoteButton(() => box("chat:P2", other));
+    document.body.append(chat, sameCard, otherChat);
+    named(chat, "Record a voice note")!.click();
+    await settle();
+    expect(sameCard.querySelector(".voice-note-where")?.textContent).toBe("for the chat");
+    expect(otherChat.querySelector(".voice-note-where")?.textContent).toBe("for another chat");
+    expect(chat.querySelector(".voice-note-where")).toBeNull();
+    cancelVoiceNote();
+    const card = voiceNoteButton(() => box("card:P1:yoke-2", site, vi.fn()));
+    document.body.append(card);
+    named(card, "Record a voice note")!.click();
+    await settle();
+    expect(sameCard.querySelector(".voice-note-where")?.textContent).toBe("for another card");
+    cancelVoiceNote();
   });
 
   it("stops and keeps a recording once no box is on screen, and its box says why", async () => {
