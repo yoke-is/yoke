@@ -178,8 +178,9 @@ fn numbers(text: &str) -> String {
     static BARE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(^|[^\w&#])#[0-9]{2,}\b").unwrap());
     let text = NAMED.replace_all(text, format!("${{1}}${{2}}{MASK}"));
-    let text = PATH.replace_all(&text, format!("${{1}}/{MASK}"));
+    // REPO first: once PATH has masked `pull/123`, the `#4` after it is no longer REPO's.
     let text = REPO.replace_all(&text, format!("${{1}}#{MASK}"));
+    let text = PATH.replace_all(&text, format!("${{1}}/{MASK}"));
     BARE.replace_all(&text, format!("${{1}}#{MASK}"))
         .into_owned()
 }
@@ -345,6 +346,7 @@ mod tests {
             ),
             "PR-••• and PR:•••, #•••/#•••, see pull/•••, pulls/•••, issues/•••, issue/••• and pr/•••"
         );
+        assert_eq!(ids().text("see pull/123#4"), "see pull/•••#•••");
     }
 
     #[test]
