@@ -1,8 +1,15 @@
 /** What a project's video call is and how it changes, as a pure function: the state and an event
  *  give the next state. The caller saves each state before it acts on it, then does what the state
- *  asks for: deletes each room in `closing` on the call server and says `closed` once the server
- *  confirms it is gone, then, while the call is `changing`, makes `call.room` and says `made`.
- *  Nothing else is remembered, so a relay that restarts partway carries on from the saved state. */
+ *  asks for, and answers may come back late and in any order:
+ *  - Deletes each room in `closing` on the call server, again until the server confirms it is gone,
+ *    and says `closed` with the `id` the entry had when it sent that request.
+ *  - While the call is `changing` and not `made`, makes `call.room` with one request, never a second
+ *    for the same name, and says `made`. When it can't tell whether that worked (an error, no
+ *    answer, or it restarted since) it says `unmade`, and the call gets a room with a new name. So a
+ *    room someone has a pass to was made once, and no request still on its way can bring it back.
+ *  Nothing else is remembered, so a relay that restarts partway carries on from the saved state.
+ *  Known limit: a room whose only request reaches the server after its last deletion stays until the
+ *  server closes it for being empty. Nobody was ever given a pass to it. */
 import type { Call as SharedCall, CallFrame, CallRefusal, Can, Ended } from "../../src/callFormats";
 
 /** How long the call server has to make a call's room, or replace it, before the call ends. */
@@ -24,6 +31,8 @@ export type Call = {
   state: SharedCall["state"];
   /** Its room on the call server; each generation's is new. */
   room: string;
+  /** The call server has made `room`. The call is live once every older room is gone too. */
+  made: boolean;
   started_by: string;
   started_at: number;
   /** Who makes the key: the relay, or the app of someone in the call (a project shared from a Mac). */
@@ -47,8 +56,12 @@ export type Call = {
 export type State = {
   call: Call | null;
   /** Rooms the call server still has to confirm gone, an ended call's included. */
-  closing: string[];
+  closing: Closing[];
 };
+
+/** `id` is new each time the room may have been made since the last deletion was asked for, so an
+ *  answer to an earlier deletion doesn't count for it. */
+export type Closing = { id: string; room: string };
 
 export const NO_CALL: State = { call: null, closing: [] };
 
@@ -61,7 +74,9 @@ export type CallEvent =
   | { is: "key_held" | "key_missing"; member: string; id: string; gen: number }
   /** A member's role changed, or they are out of the project (`can: null`), however that came about. */
   | { is: "role"; member: string; can: Can | null }
-  | { is: "closed" | "made"; room: string }
+  /** The call server confirmed a deletion: `id` is its entry's in `closing`. */
+  | { is: "closed"; id: string }
+  | { is: "made" | "unmade"; room: string }
   /** Time passed: see `due`. */
   | { is: "tick" };
 
@@ -74,16 +89,18 @@ export function step(state: State, event: CallEvent, at: number, fresh: (prefix:
   const same: Next = { state };
   const refuse = (refused: CallRefusal): Next => ({ state, refused });
   const to = (next: Call): Next => ({ state: { call: next, closing } });
+  /** `room` is to be deleted, by a request sent from now on. */
+  const close = (room: string): Closing[] => [...closing.filter((x) => x.room !== room), { id: fresh("d_"), room }];
   const end = (over: Call, why: Ended["why"]): Next =>
-    ({ state: { call: null, closing: add(closing, over.room) }, ended: { id: over.id, why } });
+    ({ state: { call: null, closing: close(over.room) }, ended: { id: over.id, why } });
   /** The next generation, in a room nobody has a pass to. */
   const replace = (old: Call, change?: Partial<Call>): Next => ({
     state: {
       call: {
-        ...old, gen: old.gen + 1, state: "changing", room: fresh("r_"), keeper: null, people: [], passes: {},
+        ...old, gen: old.gen + 1, state: "changing", room: fresh("r_"), made: false, keeper: null, people: [], passes: {},
         changing_since: at, empty_since: null, ...change,
       },
-      closing: add(closing, old.room),
+      closing: close(old.room),
     },
   });
 
@@ -93,7 +110,7 @@ export function step(state: State, event: CallEvent, at: number, fresh: (prefix:
       // Two people pressed Call at once, or it was on already: the same call for both.
       if (call) return same;
       return to({
-        id: fresh("c_"), gen: 1, state: "changing", room: fresh("r_"), started_by: event.member, started_at: at,
+        id: fresh("c_"), gen: 1, state: "changing", room: fresh("r_"), made: false, started_by: event.member, started_at: at,
         key_from: event.key_from, keeper: null, keeper_since: at, not_keeper: null, key_misses: 0,
         people: [], passes: {}, changing_since: at, empty_since: null,
       });
@@ -159,6 +176,9 @@ export function step(state: State, event: CallEvent, at: number, fresh: (prefix:
       // them, and nobody else's call is touched.
       const other = call.people.find((x) => x.key && x.member !== call.keeper && speaks(call, x));
       if (other) return to({ ...call, keeper: other.member, keeper_since: at });
+      // Nobody else who may speak can hand it on, but it works, and a new one would cut off whoever
+      // is using it. The keeper's app sees who still has none, and sends it to them again.
+      if (call.people.some((x) => x.key)) return same;
       const key_misses = call.key_misses + 1;
       return key_misses >= KEY_TRIES ? end(call, "no_key") : replace(call, { key_misses, not_keeper: call.keeper });
     }
@@ -171,15 +191,20 @@ export function step(state: State, event: CallEvent, at: number, fresh: (prefix:
       return to(withKeeper({ ...call, passes: { ...call.passes, [event.member]: { ...held, can: "speak" } } }, at));
     }
 
-    case "closed":
-      return closing.includes(event.room) ? { state: { call, closing: closing.filter((r) => r !== event.room) } } : same;
+    case "closed": {
+      const left = closing.filter((x) => x.id !== event.id);
+      return left.length === closing.length ? same : { state: opened(call, left, at) };
+    }
 
     case "made":
-      // Made after its call ended: nothing else would ever delete it.
-      if (call?.room !== event.room) return { state: { call, closing: add(closing, event.room) } };
-      // Live promises that no older room is left to open.
-      if (call.state === "live" || closing.length) return same;
-      return to({ ...call, state: "live", changing_since: null, empty_since: at });
+    case "unmade":
+      // Its call has moved on: nothing else would ever delete it, and no deletion asked for so far
+      // is sure to have come after it was made.
+      if (call?.room !== event.room) return { state: { call, closing: close(event.room) } };
+      if (call.made) return same;
+      return { state: event.is === "made"
+        ? opened({ ...call, made: true }, closing, at)
+        : { call: { ...call, room: fresh("r_") }, closing: close(call.room) } };
 
     case "tick":
       if (!call) return same;
@@ -188,7 +213,12 @@ export function step(state: State, event: CallEvent, at: number, fresh: (prefix:
   }
 }
 
-const add = (rooms: string[], room: string) => (rooms.includes(room) ? rooms : [...rooms, room]);
+/** The call goes live once its room is made and no older room is left to open. */
+const opened = (call: Call | null, closing: Closing[], at: number): State => ({
+  call: call?.state === "changing" && call.made && !closing.length
+    ? { ...call, state: "live", changing_since: null, empty_since: at } : call,
+  closing,
+});
 const speaks = (call: Call, x: Person) => call.passes[x.member]?.can === "speak";
 
 /** Names whoever has been in the call longest and may speak, when nobody is. */

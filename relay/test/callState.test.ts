@@ -26,9 +26,12 @@ class Project {
   held(member: string, gen = this.gen) { return this.do({ is: "key_held", member, id: this.call.id, gen }); }
   missing(member: string, gen = this.gen) { return this.do({ is: "key_missing", member, id: this.call.id, gen }); }
   role(member: string, can: Can | null) { return this.do({ is: "role", member, can }); }
+  get closing(): string[] { return this.state.closing.map((x) => x.room); }
+  /** The call server confirms every deletion asked for so far. */
+  closed() { for (const { id } of this.state.closing) this.do({ is: "closed", id }); }
   /** The call server does what the state asks. */
   serve() {
-    for (const room of this.state.closing) this.do({ is: "closed", room });
+    this.closed();
     return this.do({ is: "made", room: this.call.room });
   }
   later(ms: number) { this.at += ms; return this.do({ is: "tick" }); }
@@ -84,12 +87,11 @@ it("removing someone in the call replaces it, and it is live only once the old r
   p.role("bo", null);
   expect(p.call).toMatchObject({ id: old.id, gen: 2, state: "changing", keeper: null, people: [], passes: {} });
   expect(p.call.room).not.toBe(old.room);
-  expect(p.state.closing).toEqual([old.room]);
+  expect(p.closing).toEqual([old.room]);
   expect(p.join("ada").refused).toMatchObject({ error: "changing" });
   p.do({ is: "made", room: p.call.room });
   expect(p.call.state).toBe("changing");
-  p.do({ is: "closed", room: old.room });
-  p.do({ is: "made", room: p.call.room });
+  p.closed();
   expect(p.call.state).toBe("live");
   p.join("ada");
   // A new name for the call server, and a new key to make.
@@ -210,7 +212,8 @@ it("a key that doesn't come moves on to another keeper, and the third time in a 
   p.at += 10_000;
   const { id, room } = p.call;
   expect(p.missing("bo").ended).toEqual({ id, why: "no_key" });
-  expect(p.state).toEqual({ call: null, closing: [room] });
+  expect(p.state.call).toBeNull();
+  expect(p.closing).toEqual([room]);
 });
 
 it("what an app says about the key of a generation that is gone counts for nothing", () => {
@@ -292,6 +295,22 @@ it("one person whose key never comes can't disturb those who have it", () => {
   expect(new Set([keeper, p.call.keeper])).toEqual(new Set(["ada", "bo"]));
 });
 
+it("a Viewer whose key never comes can't disturb a call whose one speaker has it", () => {
+  const p = project();
+  p.start("ada");
+  p.serve();
+  p.join("ada");
+  p.held("ada");
+  p.join("vi", "watch");
+  p.join("wu", "watch");
+  p.held("wu");
+  for (let i = 0; i < 5; i++) {
+    p.at += 10_000;
+    expect(p.missing("vi").ended).toBeUndefined();
+    expect(p.call).toMatchObject({ gen: 1, state: "live", keeper: "ada", key_misses: 0 });
+  }
+});
+
 it("someone who joins again may have lost the key, so the relay no longer says they have it", () => {
   const p = talking();
   p.join("bo");
@@ -325,9 +344,9 @@ it("a call server that doesn't answer for 60 seconds ends the call, and its room
   expect(p.later(59_999).ended).toBeUndefined();
   expect(due(p.state)).toBe(p.at + 1);
   expect(p.later(1).ended).toEqual({ id, why: "server_unreachable" });
-  expect(p.state).toEqual({ call: null, closing: [old, room] });
-  p.do({ is: "closed", room: old });
-  p.do({ is: "closed", room });
+  expect(p.state.call).toBeNull();
+  expect(p.closing).toEqual([old, room]);
+  p.closed();
   expect(p.state).toEqual(NO_CALL);
 });
 
@@ -336,9 +355,104 @@ it("a room made after its call ended is deleted", () => {
   p.start("ada");
   const { id, room } = p.call;
   p.do({ is: "end", member: "ada", owner: false, id });
-  p.do({ is: "closed", room });
+  p.closed();
+  expect(p.state).toEqual(NO_CALL);
   p.do({ is: "made", room });
-  expect(p.state).toEqual({ call: null, closing: [room] });
+  expect(p.state.call).toBeNull();
+  expect(p.closing).toEqual([room]);
+});
+
+it("a deletion confirmed late doesn't clear a room made after it", () => {
+  for (const is of ["made", "unmade"] as const) {
+    const p = project();
+    p.start("ada");
+    const { id, room } = p.call;
+    p.do({ is: "end", member: "ada", owner: false, id });
+    const early = p.state.closing[0].id;
+    // The server had nothing to delete, then made the room, and the first answer comes last.
+    p.do({ is, room });
+    p.do({ is: "closed", id: early });
+    expect(p.closing).toEqual([room]);
+    p.closed();
+    expect(p.state).toEqual(NO_CALL);
+  }
+});
+
+it("a room the call server may or may not have made is given up for one with a new name", () => {
+  const p = project();
+  p.start("ada");
+  const { room } = p.call;
+  p.at += 5000;
+  p.do({ is: "unmade", room });
+  expect(p.call).toMatchObject({ gen: 1, state: "changing", made: false });
+  expect(p.call.room).not.toBe(room);
+  expect(p.closing).toEqual([room]);
+  // Trying again gives the call no longer to be made.
+  expect(due(p.state)).toBe(1_060_000);
+  p.do({ is: "made", room });
+  expect(p.call.state).toBe("changing");
+  p.serve();
+  expect(p.call.state).toBe("live");
+  const before = p.state;
+  p.do({ is: "unmade", room: p.call.room });
+  expect(p.state).toEqual(before);
+});
+
+it("whatever order the call server works and answers in, no old pass opens a room and none is left", () => {
+  // A small repeatable random source, so a failure names its seed.
+  const random = (seed: number) => () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+  let lives = 0;
+  for (let seed = 1; seed <= 500; seed++) {
+    const next = random(seed);
+    const p = project("relay");
+    const rooms = new Set<string>();
+    const asked = new Set<string>();
+    const old = new Set<string>();
+    let requests: (() => void)[] = [];
+    let answers: CallEvent[] = [];
+    const take = <T>(from: T[]): T | undefined => from.splice(Math.floor(next() * from.length), 1)[0];
+    /** What the caller asks of the server for the state as it is. */
+    const act = () => {
+      for (const { id, room } of p.state.closing) {
+        requests.push(() => { rooms.delete(room); answers.push({ is: "closed", id }); });
+      }
+      const call = p.state.call;
+      if (call?.state !== "changing" || call.made) return;
+      const { room } = call;
+      if (asked.has(room)) return;
+      asked.add(room);
+      requests.push(() => { rooms.add(room); answers.push({ is: "made", room }); });
+    };
+    const check = () => {
+      if (p.state.call?.state !== "live") return;
+      lives++;
+      expect(rooms.has(p.call.room), `seed ${seed}`).toBe(true);
+      expect([...old].filter((x) => rooms.has(x)), `seed ${seed}`).toEqual([]);
+    };
+    p.start("ada");
+    for (let i = 0; i < 60; i++) {
+      const roll = next();
+      if (roll < 0.3) act();
+      else if (roll < 0.6) take(requests)?.();
+      else if (roll < 0.85) { const answer = take(answers); if (answer) p.do(answer); }
+      else if (roll < 0.92 && p.state.call?.state === "changing" && asked.has(p.call.room)) p.do({ is: "unmade", room: p.call.room });
+      else if (p.state.call?.state === "live") {
+        p.join("bo");
+        old.add(p.call.room);
+        p.role("bo", null);
+      }
+      check();
+    }
+    p.do({ is: "end", member: "ada", owner: false, id: p.call.id });
+    while (requests.length || answers.length || p.state.closing.length) {
+      if (!requests.length && !answers.length) act();
+      take(requests)?.();
+      const answer = take(answers);
+      if (answer) p.do(answer);
+    }
+    expect([...rooms], `seed ${seed}`).toEqual([]);
+  }
+  expect(lives).toBeGreaterThan(500);
 });
 
 it("a call ends a minute after the last person leaves, unless someone comes back", () => {
@@ -380,7 +494,7 @@ it("tells everyone the state in the shared format", () => {
   const state: State = {
     closing: [],
     call: {
-      ...at, ...rest, state: "live", room: "r_secret",
+      ...at, ...rest, state: "live", room: "r_secret", made: true,
       people: people.map(({ member, key }) => ({ member, key, since: 1 })),
       passes: Object.fromEntries(people.map(({ member, p, can }) => [member, { p, can: can as Can }])),
     },
