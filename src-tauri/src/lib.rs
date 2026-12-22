@@ -31,6 +31,7 @@ pub mod capture;
 pub mod channels;
 pub mod chat;
 pub mod claude_pointer;
+mod codex_update;
 mod concierge_brief;
 pub mod control;
 pub mod deploy;
