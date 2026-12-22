@@ -100,6 +100,14 @@ it("Keep draft while expanded reopens the sketch inline",async()=>{
  [...root.querySelectorAll<HTMLButtonElement>("button")].find(button=>button.textContent==="Keep draft")!.click();
  root=await r.open();expect(root.classList.contains("expanded")).toBe(false);
 });
+it("expanding takes the focus and the caret out of the message box it covers, and leaves the note's focus alone",async()=>{
+ const r=rig();const root=await r.open();const box=document.createElement("div");box.contentEditable="true";box.tabIndex=0;box.textContent="draft";document.body.append(box);
+ const expander=root.querySelector<HTMLButtonElement>(".sketch-expand")!;
+ // A click on a button doesn't focus it in WebKit, so the box still has the focus when expanding.
+ box.focus();getSelection()!.selectAllChildren(box);expander.click();
+ expect(document.activeElement).toBe(expander);expect(getSelection()!.rangeCount).toBe(0);
+ expander.click();const note=root.querySelector("input")!;note.focus();expander.click();expect(document.activeElement).toBe(note);
+});
 it("while expanded, focus that lands behind the sketch comes back to it; collapsed or destroyed, it doesn't",async()=>{
  const r=rig();const root=await r.open();const behind=document.createElement("button");document.body.append(behind);
  const expander=root.querySelector<HTMLButtonElement>(".sketch-expand")!;

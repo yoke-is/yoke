@@ -48,8 +48,15 @@ class Sketch {
    *  A native modal opened over it (the emergency-stop confirmation) keeps its focus. */
   private readonly keepFocus = (e: FocusEvent) => {
     const target = e.target as Element;
-    if (this.root.isConnected && !this.root.contains(target) && !target.closest?.("dialog[open]")) this.expander.focus();
+    if (this.root.isConnected && !this.root.contains(target) && !target.closest?.("dialog[open]")) this.takeFocus();
   };
+  /** WebKit keeps a text box's caret when a button is focused, and typing then still goes into the
+   *  box, so the caret goes too. */
+  private takeFocus() {
+    this.expander.focus();
+    const caret = getSelection();
+    if (caret?.anchorNode && !this.root.contains(caret.anchorNode)) caret.removeAllRanges();
+  }
   private readonly expander = iconButton(Maximize2, "Expand sketch to the whole window", () => this.expand(!this.expanded), "btn sketch-expand");
 
   constructor(readonly id: string, readonly io: SketchIO) {
@@ -95,6 +102,8 @@ class Sketch {
     this.expander.replaceChildren(icon(on ? Minimize2 : Maximize2));
     this.expander.setAttribute("aria-label", label);
     this.expander.setAttribute("title", label);
+    // WebKit doesn't focus a clicked button, so the message box may still have the focus.
+    if (on && !this.root.contains(document.activeElement)) this.takeFocus();
   }
 
   private async start() {

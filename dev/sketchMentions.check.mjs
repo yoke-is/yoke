@@ -68,6 +68,9 @@ async function run(name, browser) {
     return hit?.closest('.inline-sketch.expanded') ? [] : [el.className || el.textContent];
   }));
   assert.deepEqual(exposed, [], `${name}: the expanded sketch covers the message box and its menu`);
+  // Typed right after the click: WebKit doesn't focus a clicked button, so the box could still have the caret.
+  await page.keyboard.type('@');
+  assert.equal(await text.innerText(), before, `${name}: typing right after expanding doesn't reach the covered box`);
   await text.evaluate((el) => el.focus());
   assert.ok(await page.evaluate(() => !!document.activeElement?.closest('.inline-sketch.expanded')), `${name}: focus sent to the covered box comes back to the sketch`);
   await page.keyboard.type('@');
