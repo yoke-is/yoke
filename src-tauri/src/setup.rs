@@ -825,7 +825,7 @@ pub(crate) fn trust(config: &mut serde_json::Value, folder: &str) -> bool {
     serde_json::Value::Object(c.clone()) != before
 }
 
-fn get(url: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn get(url: &str) -> Result<Vec<u8>, String> {
     let r = ureq::get(url)
         .timeout(Duration::from_secs(600))
         .call()

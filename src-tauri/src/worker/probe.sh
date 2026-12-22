@@ -21,6 +21,7 @@ for t in codex rustc node kitchen tmux claude bd; do
     if [ "$at" = "$HOME/.local/bin/$t" ] && sed -n 2p "$at" 2>/dev/null | grep -qx '# Yoke worker tool shim'; then printf '%s_for_yoke=1\n' "$t"; fi ;;
   esac
 done
+if [ -n "$(yoke_app)" ]; then printf 'app=1\n'; elif yoke_app_runs; then printf 'app=0\n'; fi
 # Setup finished here within a day, so these are the latest tools it installs.
 [ -L "$root/latest" ] || [ -z "$(find "$root/latest" -prune -type f -mmin -1440 -print 2>/dev/null)" ] || printf 'latest=1\n'
 [ ! -d "$folder" ] || printf 'folder_real=%s\n' "$(cd "$folder" && pwd -P)"

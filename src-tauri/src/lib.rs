@@ -9,6 +9,7 @@ pub mod agent_sessions;
 pub mod agent_transport;
 pub mod agents;
 pub mod ai;
+mod app_release;
 pub mod applog;
 pub mod arci_lists;
 pub mod asks;

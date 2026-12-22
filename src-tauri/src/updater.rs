@@ -265,10 +265,7 @@ async fn fetch<R: Runtime>(
 ) -> Result<Option<(Update, Vec<u8>)>, String> {
     let s = |e: &dyn std::fmt::Display| e.to_string();
     // one-shot: reads this app's own signature
-    let own = tauri::async_runtime::spawn_blocking(|| {
-        let exe = std::env::current_exe().ok()?;
-        team_of(&codesign_info(&bundle_of(&exe)?))
-    });
+    let own = tauri::async_runtime::spawn_blocking(own_team);
     let team = own
         .await
         .map_err(|e| s(&e))?
@@ -297,6 +294,12 @@ async fn fetch<R: Runtime>(
     Ok(Some((update, bytes)))
 }
 
+/// The Developer ID team this copy of Yoke is signed by; none for a dev build.
+pub(crate) fn own_team() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    team_of(&codesign_info(&bundle_of(&exe)?))
+}
+
 /// The app bundle holding `exe` (`X.app/Contents/MacOS/exe`), if it is in one.
 fn bundle_of(exe: &Path) -> Option<PathBuf> {
     let app = exe.ancestors().nth(3)?;
@@ -312,14 +315,14 @@ fn app_in(dir: &Path) -> Option<PathBuf> {
 }
 
 /// Unpack the update and check what Gatekeeper and codesign say about it.
-fn vet(tar_gz: &[u8], team: &str) -> Result<(), String> {
+pub(crate) fn vet(tar_gz: &[u8], team: &str) -> Result<(), String> {
     struct Gone(PathBuf);
     impl Drop for Gone {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
-    let dir = Gone(std::env::temp_dir().join(format!("yoke-update-{}", std::process::id())));
+    let dir = Gone(std::env::temp_dir().join(format!("yoke-update-{}", ulid::Ulid::new())));
     let _ = std::fs::remove_dir_all(&dir.0);
     std::fs::create_dir_all(&dir.0).map_err(|e| e.to_string())?;
     let archive = dir.0.join("update.tar.gz");
