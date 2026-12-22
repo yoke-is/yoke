@@ -295,7 +295,7 @@ impl Bd {
     }
 
     /// Whether bd refuses writes because it was shut for this project.
-    fn shut_here(&self) -> Result<bool, String> {
+    pub(crate) fn shut_here(&self) -> Result<bool, String> {
         let (_, config) = self.settings()?;
         Ok(config
             .lines()
@@ -671,6 +671,16 @@ fn try_import(
         memories,
         seq: done["seq"].as_u64().unwrap_or_default(),
     })
+}
+
+/// Whether an import finished, so the project is the server's. bd's own read-only line can't say: it
+/// is there from the import's start, and stays when the end of one couldn't be learned.
+pub(crate) fn finished(server: &dyn Server) -> Result<bool, String> {
+    match server.ask("GET", "/import?after=0", None) {
+        Ok(_) => Ok(false),
+        Err(r) if r.code.as_deref() == Some("tasks_on_server") => Ok(true),
+        Err(r) => Err(r.why),
+    }
 }
 
 /// Sends every task and memory to the server and compares what it holds with bd. Returns its counts of them.
