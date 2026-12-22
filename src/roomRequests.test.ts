@@ -139,21 +139,80 @@ it("an open Share drops the error of a failed read once the next read works, tho
   }
 });
 
-it("doesn't read again by itself after a read that failed with no change since", async () => {
-  const p = await openProject();
-  answers((cmd) => {
-    if (cmd === "room_view") throw new Error("Sharing store is locked");
-    return cmd === "chat_history" ? [] : null;
-  });
-  app.call.mockClear();
-  app.render.mockImplementation(() => void roomFacts(p as never));
+it("after a read that failed with no change since, reads again by itself later, not at once", async () => {
+  vi.useFakeTimers();
   try {
+    const p = await openProject();
+    let held: object[] | null = null;
+    answers((cmd) => {
+      if (cmd === "room_view") {
+        if (!held) throw new Error("Sharing store is locked");
+        return room(...held);
+      }
+      return cmd === "chat_history" ? [] : null;
+    });
+    app.call.mockClear();
+    app.render.mockImplementation(() => void roomFacts(p as never));
+    const reads = () => app.call.mock.calls.filter(([cmd]) => cmd === "room_view").length;
     await changed(p.id);
-    await new Promise((r) => setTimeout(r, 20));
+    // No fast loop: an open Share that draws the error doesn't read again.
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(reads()).toBe(1);
+    expect(roomFacts(p as never).textContent).toContain("Could not read this project's sharing state. Try again.");
+    // A request held meanwhile, with no room change to say so.
+    held = [hire("h1", "builder-andi", Date.now() + 1000)];
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(reads()).toBe(2);
+    expect(listed(p)).toEqual(["h1"]);
+    expect(banners().length).toBe(1);
+    expect(roomFacts(p as never).textContent).not.toContain("Could not read");
+    // Read, it isn't read again, or told of again.
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(reads()).toBe(2);
+    expect(banners().length).toBe(1);
   } finally {
     app.render.mockReset();
+    vi.useRealTimers();
   }
-  expect(app.call.mock.calls.filter(([cmd]) => cmd === "room_view").length).toBe(1);
+});
+
+it("a read that keeps failing is tried less and less often, and one timer at a time", async () => {
+  vi.useFakeTimers();
+  try {
+    const p = await openProject();
+    answers((cmd) => {
+      if (cmd === "room_view") throw new Error("Sharing store is locked");
+      return cmd === "chat_history" ? [] : null;
+    });
+    app.call.mockClear();
+    let draws = 0;
+    app.render.mockImplementation(() => void (++draws, roomFacts(p as never)));
+    const reads = () => app.call.mock.calls.filter(([cmd]) => cmd === "room_view").length;
+    // Two changes that both fail leave one retry, not two.
+    await changed(p.id);
+    await changed(p.id);
+    expect(reads()).toBe(2);
+    // 30 s, then 1 min, then 2 min after that.
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(reads()).toBe(3);
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(reads()).toBe(3);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(reads()).toBe(4);
+    await vi.advanceTimersByTimeAsync(119_000);
+    expect(reads()).toBe(4);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(reads()).toBe(5);
+    // Never more than one every 15 minutes, however long it fails.
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    // At 4, 8, 15, 15 and 15 minutes after each.
+    expect(reads()).toBe(10);
+    expect(draws).toBeLessThan(20);
+    expect(roomFacts(p as never).textContent).toContain("Could not read this project's sharing state. Try again.");
+  } finally {
+    app.render.mockReset();
+    vi.useRealTimers();
+  }
 });
 
 it("lists a request kept from before Yoke opened, once a swarm that was being prepared is ready", async () => {
