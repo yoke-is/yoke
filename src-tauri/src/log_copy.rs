@@ -73,6 +73,24 @@ fn words(text: &str) -> Vec<(usize, usize, String)> {
         .collect()
 }
 
+/// The words the chat match reads, the same way in the log and in a record: every word but those
+/// of a path or a link (a stretch without spaces holding a `/`), whose words name folders and
+/// sites a log needs to show and which a link in a message would otherwise break runs across.
+fn chat_words(text: &str) -> Vec<(usize, usize, String)> {
+    words(text)
+        .into_iter()
+        .filter(|(start, end, _)| {
+            let from = text[..*start]
+                .rfind(char::is_whitespace)
+                .map_or(0, |i| i + 1);
+            let to = text[*end..]
+                .find(char::is_whitespace)
+                .map_or(text.len(), |i| end + i);
+            !text[from..to].contains('/')
+        })
+        .collect()
+}
+
 fn hash(ws: &[String]) -> u64 {
     let mut h = DefaultHasher::new();
     ws.hash(&mut h);
@@ -88,7 +106,7 @@ pub struct ChatMatch {
 
 impl ChatMatch {
     pub fn new(log: &str) -> Self {
-        let ws: Vec<String> = words(log).into_iter().map(|w| w.2).collect();
+        let ws: Vec<String> = chat_words(log).into_iter().map(|w| w.2).collect();
         let mut want = HashSet::new();
         for n in 2..=RUN {
             for run in ws.windows(n) {
@@ -109,14 +127,7 @@ impl ChatMatch {
         if !text.trim().contains(char::is_whitespace) && !unspaced(text) {
             return;
         }
-        let kept: Vec<&str> = text
-            .split_whitespace()
-            .filter(|w| !w.contains('/'))
-            .collect();
-        let ws: Vec<String> = words(&plain(&kept.join(" ")))
-            .into_iter()
-            .map(|w| w.2)
-            .collect();
+        let ws: Vec<String> = chat_words(&plain(text)).into_iter().map(|w| w.2).collect();
         for run in ws.windows(RUN) {
             let h = hash(run);
             if self.want.contains(&h) {
@@ -128,7 +139,7 @@ impl ChatMatch {
     /// `log` with each run some record held shown as `[chat]`, once on each line it spans, so the
     /// copy keeps its lines.
     pub fn hide(&self, log: &str) -> String {
-        let ws = words(log);
+        let ws = chat_words(log);
         let lower: Vec<String> = ws.iter().map(|w| w.2.clone()).collect();
         let mut spans: Vec<(usize, usize)> = Vec::new();
         for n in 2..=RUN {
@@ -468,17 +479,17 @@ pub fn clean(
     static MEMBER: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(^|[^A-Za-z0-9])(?:user|org|sess|client)_[A-Za-z0-9]{8,}").unwrap()
     });
-    let mut text = plain(
-        &lines
-            .iter()
-            .map(|l| crate::report::redact(l, home))
-            .collect::<Vec<_>>()
-            .join("\n"),
-    );
-    text = quotes_hidden(&text);
+    // Chat first, on the log as written: a redactor that takes a word for a token (`token
+    // tomorrow`) would otherwise break a run the records hold.
+    let mut text = quotes_hidden(&plain(&lines.join("\n")));
     let mut matcher = ChatMatch::new(&text);
     chat(&mut matcher);
     text = matcher.hide(&text);
+    text = text
+        .split('\n')
+        .map(|l| crate::report::redact(l, home))
+        .collect::<Vec<_>>()
+        .join("\n");
     // Longest first, so a project named inside another's name doesn't split it.
     let mut projects: Vec<(usize, String)> = known
         .projects
@@ -903,6 +914,9 @@ mod tests {
                 r#"{"text":"see https://example.com/doc then fire bob quietly before the board meeting"}"#,
                 r#"{"text":"/review move the launch party to friday"}"#,
                 r#"{"text":"明日の取締役会でボブを解雇してください"}"#,
+                r#"{"text":"please review https://x.io/a/b before standup tomorrow morning"}"#,
+                r#"{"text":"ship the billing fix and/or the export today"}"#,
+                r#"{"text":"please send the token tomorrow so we can finish"}"#,
                 r#"{"path":"~/Library/Application Support/is.yoke.app/replies/P1/abc.md"}"#,
             ]
             .join("\n"),
@@ -912,11 +926,26 @@ mod tests {
             "yoke: kitchen said fire bob quietly before the board meeting".to_string(),
             "yoke: agent said move the launch party to friday".to_string(),
             "yoke: kitchen said 明日の取締役会でボブを解雇してください".to_string(),
+            "yoke: agent said please review https://x.io/a/b before standup tomorrow morning"
+                .to_string(),
+            "yoke: agent said ship the billing fix and/or the export today".to_string(),
+            "yoke: agent said please send the token tomorrow so we can finish".to_string(),
             "yoke: reading ~/Library/Application Support/is.yoke.app/replies/P1/abc.md failed"
                 .to_string(),
         ];
         let out = copy_text("1", "mac", &lines, &Known::default(), None, d.path()).unwrap();
-        for gone in ["fire bob", "launch party", "取締役会", "ボブ"] {
+        for gone in [
+            "fire bob",
+            "launch party",
+            "取締役会",
+            "ボブ",
+            "standup tomorrow",
+            "please review",
+            "billing fix",
+            "the export today",
+            "send the",
+            "we can finish",
+        ] {
             assert!(!out.contains(gone), "{gone} in:\n{out}");
         }
         // The path is no one's words: the existing redactor's [link] is all that changes in it.
