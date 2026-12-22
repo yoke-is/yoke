@@ -258,9 +258,13 @@ function changeProvider(p: Project, apply: () => Promise<void>) {
     if ([...drafts.keys()].some(id => JSON.parse(id)[0] === p.id)) {
       throw new Error("Save or cancel your memory edits before switching storage.");
     }
+    // Set-aside edits were made against the storage being left, wherever they are once it's done.
+    const stale = [...(parked?.drafts ?? [])].filter(([id]) => JSON.parse(id)[0] === p.id);
     await apply();
-    // Set-aside edits were made against the storage just left.
-    for (const id of [...(parked?.drafts.keys() ?? [])]) if (JSON.parse(id)[0] === p.id) parked!.drafts.delete(id);
+    for (const [id, d] of stale) {
+      if (parked?.drafts.get(id) === d) parked.drafts.delete(id);
+      if (drafts.get(id) === d) drafts.delete(id);
+    }
     memoryRevision.set(p.id, (memoryRevision.get(p.id) ?? 0) + 1);
     loaded.delete(p.id);
     forPills.delete(p.id);
@@ -399,6 +403,9 @@ async function write(p: Project, key: string, text: string, priority: number | n
   const unchanged = !current || (current.text === text && current.priority === priority);
   // A completed save must not consume typing done after the person pressed Save.
   if (unchanged) drafts.delete(id);
+  // Its typist may have signed out meanwhile.
+  const aside = parked?.drafts.get(id);
+  if (aside && aside.text === text && aside.priority === priority) parked!.drafts.delete(id);
   if (session === mine && unchanged) edit(null);
   loaded.get(p.id)?.failed?.delete(key);
   await reloadSaved(p, "Saved", who);

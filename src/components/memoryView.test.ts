@@ -14,7 +14,7 @@ let saveFails = false;
 let forgetFails = false;
 /** memory_restore answers with an error. */
 let restoreFails = false;
-/** When set, memory_forget, memory_restore and allow_memory_agents wait for it before answering. */
+/** When set, memory_forget, memory_restore, allow_memory_agents and change_memory_provider wait for it before answering. */
 let holdForget: Promise<void> | null = null;
 /** When set, each memory_save waits here until the test lets it finish. */
 let gated: (() => void)[] | null = null;
@@ -46,6 +46,7 @@ vi.mock("../app", () => ({
       if (holdRead) await holdRead;
       return answer;
     }
+    if (cmd === "change_memory_provider" && holdForget) await holdForget;
     if (cmd === "allow_memory_agents") {
       if (holdForget) await holdForget;
       if (allowFails) throw { kind: "failed", message: "Couldn't save Settings" };
@@ -1344,6 +1345,68 @@ describe("Memory left open while the account changes", () => {
     await drawn();
     focusMemory("crawl-cap");
     expect((await drawn()).querySelector<HTMLTextAreaElement>('.mem-edit[data-id="mem:crawl-cap"] textarea')!.value).toBe("Ana's later words");
+  });
+
+  it("keeps no unsaved edit for Ana once her save lands after she signed out", async () => {
+    memory = { state: "no_key" };
+    focusMemory("crawl-cap");
+    const el = await drawn();
+    const box = el.querySelector<HTMLTextAreaElement>('.mem-edit[data-id="mem:crawl-cap"] textarea')!;
+    box.value = "Ana saved this";
+    box.dispatchEvent(new Event("input"));
+    let land!: () => void;
+    holdSave = new Promise((r) => (land = r));
+    [...el.querySelectorAll<HTMLButtonElement>(".mem-edit button")].find((b) => b.textContent === "Save")!.click();
+    account = null;
+    await drawn();
+    land();
+    await flush(); await flush(); await flush();
+    account = "ana";
+    await drawn();
+    expect(memoryBlocksRestart()).toBe(false);
+  });
+
+  it("keeps what Ana typed after pressing Save when the save lands after she signed out", async () => {
+    memory = { state: "no_key" };
+    focusMemory("crawl-cap");
+    const el = await drawn();
+    const box = el.querySelector<HTMLTextAreaElement>('.mem-edit[data-id="mem:crawl-cap"] textarea')!;
+    box.value = "Ana saved this";
+    box.dispatchEvent(new Event("input"));
+    let land!: () => void;
+    holdSave = new Promise((r) => (land = r));
+    [...el.querySelectorAll<HTMLButtonElement>(".mem-edit button")].find((b) => b.textContent === "Save")!.click();
+    box.value = "Ana kept typing";
+    box.dispatchEvent(new Event("input"));
+    account = null;
+    await drawn();
+    land();
+    await flush(); await flush(); await flush();
+    account = "ana";
+    await drawn();
+    focusMemory("crawl-cap");
+    expect((await drawn()).querySelector<HTMLTextAreaElement>('.mem-edit[data-id="mem:crawl-cap"] textarea')!.value).toBe("Ana kept typing");
+  });
+
+  it("drops Ana's set-aside edit when she signs in again while a storage switch runs", async () => {
+    memory = { state: "no_key" };
+    await typeUnsaved("Ana typed this, unsaved");
+    account = null;
+    const el = await drawn();
+    let release!: () => void;
+    holdForget = new Promise<void>((done) => { release = done; });
+    [...el.querySelectorAll("button")].find((b) => b.textContent === "Connect Memory Stack")!.click();
+    const dialog = document.querySelector("dialog.project-registry")!;
+    dialog.querySelector("input")!.value = "fixture";
+    dialog.querySelector<HTMLButtonElement>("button.primary")!.click();
+    await flush();
+    account = "ana";
+    memoryView(p);
+    release();
+    await flush(); await flush(); await flush();
+    dialog.remove();
+    expect(calls.filter(([c]) => c === "change_memory_provider")).toHaveLength(1);
+    expect(memoryBlocksRestart()).toBe(false);
   });
 
   it("drops Ana's set-aside edit when the project's storage is switched while she is signed out", async () => {
