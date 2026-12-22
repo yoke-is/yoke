@@ -143,6 +143,14 @@ fn re(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
     cell.get_or_init(|| Regex::new(pattern).expect("static pattern"))
 }
 
+const AUTH_PATTERN: &str = r"(?i)\b(authorization|cookie|set-cookie)\s*[:=]\s*[^\r\n]+";
+const BEARER_PATTERN: &str = r"(?i)\b(bearer|basic|token)\s+[A-Za-z0-9._~+/=-]{8,}";
+const JWT_PATTERN: &str = r"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]+";
+const URL_PASS_PATTERN: &str = r"(://[^/\s:@]+:)[^@\s/]+@";
+const PREFIXED_PATTERN: &str = r"\b(sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|xox[abpr]-[A-Za-z0-9-]{8,}|re_[A-Za-z0-9_]{16,}|AKIA[A-Z0-9]{16}|ops_[A-Za-z0-9_-]{16,}|xai-[A-Za-z0-9_-]{16,})";
+const KEY_VALUE_PATTERN: &str = r#"(?i)((?:api[_-]?key|secret|password|passwd|token|credential|private[_-]?key)[A-Za-z0-9_-]*["']?\s*[:=]\s*)("(?:[^"\\\n]|\\.)*"?|'(?:[^'\\\n]|\\.)*'?|[^\s"',}&]+)"#;
+const OPAQUE_PATTERN: &str = r"[A-Za-z0-9+/_=-]{32,}";
+
 /// Remove secrets by shape, and the home folder's user name. Order matters: the specific patterns run
 /// before the catch-all for long opaque tokens.
 pub fn redact(input: &str, home: Option<&str>) -> String {
@@ -158,51 +166,90 @@ pub fn redact(input: &str, home: Option<&str>) -> String {
     if let Some(home) = home.filter(|h| h.len() > 1) {
         s = s.replace(home, "~");
     }
-    s = re(
-        &AUTH,
-        r"(?i)\b(authorization|cookie|set-cookie)\s*[:=]\s*[^\r\n]+",
-    )
-    .replace_all(&s, format!("$1: {R}"))
-    .into();
-    s = re(
-        &BEARER,
-        r"(?i)\b(bearer|basic|token)\s+[A-Za-z0-9._~+/=-]{8,}",
-    )
-    .replace_all(&s, format!("$1 {R}"))
-    .into();
-    s = re(
-        &JWT,
-        r"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]+",
-    )
-    .replace_all(&s, R)
-    .into();
-    s = re(&URL_PASS, r"(://[^/\s:@]+:)[^@\s/]+@")
+    s = re(&AUTH, AUTH_PATTERN)
+        .replace_all(&s, format!("$1: {R}"))
+        .into();
+    s = re(&BEARER, BEARER_PATTERN)
+        .replace_all(&s, format!("$1 {R}"))
+        .into();
+    s = re(&JWT, JWT_PATTERN).replace_all(&s, R).into();
+    s = re(&URL_PASS, URL_PASS_PATTERN)
         .replace_all(&s, format!("${{1}}{R}@"))
         .into();
-    s = re(&PREFIXED, r"\b(sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|xox[abpr]-[A-Za-z0-9-]{8,}|re_[A-Za-z0-9_]{16,}|AKIA[A-Z0-9]{16}|ops_[A-Za-z0-9_-]{16,}|xai-[A-Za-z0-9_-]{16,})")
-        .replace_all(&s, R)
-        .into();
+    s = re(&PREFIXED, PREFIXED_PATTERN).replace_all(&s, R).into();
     // A quoted value is redacted whole, spaces and escaped quotes included, up to its closing quote or the
     // end of the line when there is none (a line cut short by the ring's cap); the quotes stay.
-    s = re(&KEY_VALUE, r#"(?i)((?:api[_-]?key|secret|password|passwd|token|credential|private[_-]?key)[A-Za-z0-9_-]*["']?\s*[:=]\s*)("(?:[^"\\\n]|\\.)*"?|'(?:[^'\\\n]|\\.)*'?|[^\s"',}&]+)"#)
+    s = re(&KEY_VALUE, KEY_VALUE_PATTERN)
         .replace_all(&s, |c: &regex::Captures| {
-            let q = if c[2].starts_with(['"', '\'']) { &c[2][..1] } else { "" };
+            let q = if c[2].starts_with(['"', '\'']) {
+                &c[2][..1]
+            } else {
+                ""
+            };
             format!("{}{q}{R}{q}", &c[1])
         })
         .into();
     // Long opaque runs with both letters and digits (keys, tokens); plain words, paths and ids pass.
-    re(&OPAQUE, r"[A-Za-z0-9+/_=-]{32,}")
+    re(&OPAQUE, OPAQUE_PATTERN)
         .replace_all(&s, |c: &regex::Captures| {
             let t = &c[0];
-            let mixed =
-                t.bytes().any(|b| b.is_ascii_alphabetic()) && t.bytes().any(|b| b.is_ascii_digit());
-            if mixed {
+            if mixed(t) {
                 R.to_string()
             } else {
                 t.to_string()
             }
         })
         .into()
+}
+
+/// Whether a long run holds both letters and digits, as keys and tokens do.
+fn mixed(t: &str) -> bool {
+    t.bytes().any(|b| b.is_ascii_alphabetic()) && t.bytes().any(|b| b.is_ascii_digit())
+}
+
+/// The parts of `line` that hold what `redact` takes for a secret, each looked for in the line as
+/// it is written.
+pub(crate) fn secrets(line: &str) -> Vec<std::ops::Range<usize>> {
+    static ALL: OnceLock<Vec<Regex>> = OnceLock::new();
+    let all = ALL.get_or_init(|| {
+        [
+            AUTH_PATTERN,
+            BEARER_PATTERN,
+            JWT_PATTERN,
+            URL_PASS_PATTERN,
+            PREFIXED_PATTERN,
+            KEY_VALUE_PATTERN,
+            OPAQUE_PATTERN,
+        ]
+        .map(|p| Regex::new(p).expect("static pattern"))
+        .into()
+    });
+    let mut out = Vec::new();
+    for (i, re) in all.iter().enumerate() {
+        for c in re.captures_iter(line) {
+            let whole = c.get(0).expect("the whole match").range();
+            out.push(match i {
+                // Past `authorization:`, `bearer ` or `://user:`; its last `@` stays.
+                0 | 1 => {
+                    let name = c.get(1).map_or(whole.start, |m| m.end());
+                    let value = &line[name..whole.end];
+                    let skipped = value.trim_start_matches([' ', '\t', ':', '=']);
+                    whole.end - skipped.len()..whole.end
+                }
+                3 => c.get(1).map_or(whole.start, |m| m.end())..whole.end - 1,
+                5 => {
+                    let value = c.get(2).map_or(whole.clone(), |m| m.range());
+                    let text = &line[value.clone()];
+                    let quote = text.chars().next().filter(|q| matches!(q, '"' | '\''));
+                    let closed = quote.is_some_and(|q| text.len() > 1 && text.ends_with(q));
+                    value.start + usize::from(quote.is_some())..value.end - usize::from(closed)
+                }
+                6 if !mixed(&line[whole.clone()]) => continue,
+                _ => whole,
+            });
+        }
+    }
+    out
 }
 
 pub(crate) fn os_line() -> String {

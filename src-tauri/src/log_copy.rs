@@ -3,14 +3,16 @@
 //! `redact::Level::Full` (email addresses, phone numbers, street and IP addresses, home folder
 //! names, the names of the people this Mac knows), shows each project's name as `project-N`, hides
 //! member ids, and hides any run of words that a record on this Mac also holds: patterns can't
-//! tell chat from a log line, but the records themselves can. Each line is cleaned whole and only
-//! then cut, so a cut can't split something a pattern would have hidden.
+//! tell chat from a log line, but the records themselves can. Every redactor reads the
+//! log as it was written and says which parts to hide, and all of them are replaced at once; only
+//! then is each line cut, so a cut can't split something a pattern would have hidden.
 
-use crate::redact::{self, Level, People, CLOSE, OPEN};
+use crate::redact::{self, Kind, Level, People};
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufRead, Read};
+use std::ops::Range;
 use std::path::Path;
 use std::sync::LazyLock;
 use unicode_normalization::UnicodeNormalization;
@@ -37,6 +39,24 @@ pub struct Known {
     pub projects: Vec<String>,
     /// Each project's folder name, with that project's place in `projects`.
     pub folders: Vec<(usize, String)>,
+}
+
+impl Known {
+    /// Projects whose name or folder has changed or which are gone: the log still has the old one.
+    pub fn with_retired(mut self, retired: Vec<(String, String)>) -> Known {
+        for (name, folder) in retired {
+            if let Some(folder) = folder_name(&folder) {
+                self.folders.push((self.projects.len(), folder));
+            }
+            self.projects.push(name);
+        }
+        self
+    }
+}
+
+fn folder_name(folder: &str) -> Option<String> {
+    let name = Path::new(folder).file_name()?;
+    Some(name.to_string_lossy().into_owned())
 }
 
 /// One spelling for text that reads the same: composed accents, plain apostrophes and quotes,
@@ -110,10 +130,8 @@ impl ChatMatch {
     pub fn new(log: &str) -> Self {
         let ws: Vec<String> = chat_words(log).into_iter().map(|w| w.2).collect();
         let mut want = HashSet::new();
-        for n in 2..=RUN {
-            for run in ws.windows(n) {
-                want.insert(hash(run));
-            }
+        for run in ws.windows(RUN) {
+            want.insert(hash(run));
         }
         ChatMatch {
             want,
@@ -138,37 +156,21 @@ impl ChatMatch {
         }
     }
 
-    /// `log` with each run some record held shown as `[chat]`, once on each line it spans, so the
-    /// copy keeps its lines.
-    pub fn hide(&self, log: &str) -> String {
+    /// Each stretch of `log` that some record's runs cover.
+    fn spans(&self, log: &str) -> Vec<Range<usize>> {
         let ws = chat_words(log);
         let lower: Vec<String> = ws.iter().map(|w| w.2.clone()).collect();
-        let mut spans: Vec<(usize, usize)> = Vec::new();
-        for n in 2..=RUN {
-            for (i, run) in lower.windows(n).enumerate() {
-                if self.found.contains(&hash(run)) {
-                    spans.push((ws[i].0, ws[i + n - 1].1));
+        let mut spans: Vec<Range<usize>> = Vec::new();
+        for (i, run) in lower.windows(RUN).enumerate() {
+            if self.found.contains(&hash(run)) {
+                let (start, end) = (ws[i].0, ws[i + RUN - 1].1);
+                match spans.last_mut() {
+                    Some(last) if start < last.end => last.end = end,
+                    _ => spans.push(start..end),
                 }
             }
         }
-        spans.sort();
-        let mut out = String::with_capacity(log.len());
-        let mut at = 0;
-        for (start, end) in spans {
-            if end <= at {
-                continue;
-            }
-            if start >= at {
-                out.push_str(&log[at..start]);
-                let lines = log[start..end].matches('\n').count();
-                out.push_str(&vec!["[chat]"; lines + 1].join("\n"));
-            } else {
-                out.push_str(&"\n[chat]".repeat(log[at..end].matches('\n').count()));
-            }
-            at = end;
-        }
-        out.push_str(&log[at..]);
-        out
+        spans
     }
 }
 
@@ -344,12 +346,11 @@ pub fn gather(
         .iter()
         .filter_map(|p| {
             let at = names.iter().position(|n| same(n) == same(&p.name))?;
-            let folder = Path::new(&p.folder).file_name()?.to_string_lossy();
-            Some((at, folder.into_owned()))
+            Some((at, folder_name(&p.folder)?))
         })
         .collect();
     Ok(Known {
-        people: spellings(people),
+        people: tidy(people),
         agents: tidy(agents),
         projects: names,
         folders,
@@ -367,45 +368,9 @@ fn tidy(names: Vec<String>) -> Vec<String> {
     names
 }
 
-/// Each name and each of its words of 3 letters or more (a surname alone). The redactor adds the
-/// spellings without accents (`mention::handles`).
-fn spellings(names: Vec<String>) -> Vec<String> {
-    let mut out = Vec::new();
-    for name in tidy(names) {
-        let parts: Vec<String> = name
-            .split(|c: char| c.is_whitespace() || c == '-')
-            .filter(|p| p.chars().filter(|c| c.is_alphabetic()).count() >= 3)
-            .map(str::to_string)
-            .collect();
-        out.push(name);
-        out.extend(parts);
-    }
-    tidy(out)
-}
-
-/// Each placeholder the redactor leaves as a word a reader understands.
-fn readable(text: &str) -> String {
-    static MARK: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(&format!("{OPEN}([a-z])[0-9]+{CLOSE}")).unwrap());
-    MARK.replace_all(text, |c: &regex::Captures| {
-        match &c[1] {
-            "e" => "[email]",
-            "n" => "[name]",
-            "h" => "[user]",
-            "p" => "[phone]",
-            "a" => "[address]",
-            "i" => "[ip]",
-            "k" | "u" => "[link]",
-            _ => "[hidden]",
-        }
-        .to_string()
-    })
-    .into_owned()
-}
-
 /// What may stand between the words of a project's name: `moon-base` is also `moon_base`,
 /// `moon.base`, `Moon\ Base`, `moon%20base` and `moonbase` in a log.
-const BETWEEN: &str = r"(?:[-_.+\\\s]|%20){0,3}";
+const BETWEEN: &str = r"(?:[-_.,+\\\s]|%20){0,3}";
 
 fn between(c: char) -> bool {
     c.is_whitespace() || matches!(c, '-' | '_' | '.')
@@ -418,7 +383,7 @@ fn between(c: char) -> bool {
 fn project_pattern(name: &str) -> Regex {
     let chars: Vec<char> = name.chars().collect();
     let long = chars.len() >= INSIDE_WORDS;
-    let mut pattern = String::from(if long { "(?i)()" } else { r"(?i)(^|[^\p{L}])" });
+    let mut pattern = String::from("(?i)");
     for (i, &c) in chars.iter().enumerate() {
         if between(c) {
             if !between(chars[i - 1]) {
@@ -434,168 +399,459 @@ fn project_pattern(name: &str) -> Regex {
         }
         pattern.push_str(&regex::escape(&c.to_string()));
     }
-    // The letter after a short name is checked by `project_marked` rather than matched, so
-    // `Zed/Zed` gives both a match.
     Regex::new(&pattern).expect("an escaped name is a valid pattern")
 }
 
-/// Stands for project N while the others are looked for, so that one named `project` or `1`
-/// isn't found inside a `project-1` already written.
-const PROJECT_MARK: u32 = 0xF0000;
-
-/// `text` with each match of `name`'s pattern as project `n`'s mark; a short name followed by a
-/// letter is part of another word and stays.
-fn project_marked(text: &str, name: &str, n: usize) -> String {
-    let Some(mark) = char::from_u32(PROJECT_MARK + n as u32) else {
-        return text.to_string();
-    };
-    let inside = name.chars().count() >= INSIDE_WORDS;
-    let mut out = String::with_capacity(text.len());
-    let mut from = 0;
-    for c in project_pattern(name).captures_iter(text) {
-        let (all, lead) = (c.get(0).unwrap(), c.get(1).unwrap());
-        if !inside
-            && text[all.end()..]
-                .chars()
-                .next()
-                .is_some_and(char::is_alphabetic)
-        {
-            continue;
-        }
-        out.push_str(&text[from..lead.end()]);
-        out.push(mark);
-        from = all.end();
-    }
-    out.push_str(&text[from..]);
-    out
+/// `text` with some characters respelled, and for each of its bytes the offset of the character it
+/// stands for in the log, so what a redactor finds in it can be hidden there.
+struct View {
+    text: String,
+    at: Vec<usize>,
 }
 
-/// `text` with every known project's name and folder name as `project-N`.
-fn projects_numbered(text: &str, known: &Known) -> String {
+impl View {
+    fn new(text: &str) -> View {
+        View {
+            text: text.to_string(),
+            at: (0..=text.len()).collect(),
+        }
+    }
+
+    /// The part of the log that `r` of this view stands for.
+    fn log(&self, r: &Range<usize>) -> Range<usize> {
+        self.at[r.start]..self.at[r.end]
+    }
+
+    /// One level of escaping taken off (`\"` is `"`, `\\` is `\`), as in JSON quoted inside JSON;
+    /// None when nothing is escaped.
+    fn unescaped(&self) -> Option<View> {
+        let mut out = View {
+            text: String::with_capacity(self.text.len()),
+            at: Vec::with_capacity(self.at.len()),
+        };
+        let mut chars = self.text.char_indices().peekable();
+        while let Some((i, mut c)) = chars.next() {
+            if c == '\\' {
+                if let Some((_, next)) = chars.next_if(|(_, n)| matches!(n, '\\' | '"' | '\'')) {
+                    c = next;
+                }
+            }
+            out.text.push(c);
+            out.at.extend(std::iter::repeat_n(self.at[i], c.len_utf8()));
+        }
+        out.at.push(self.at[self.text.len()]);
+        (out.text.len() < self.text.len()).then_some(out)
+    }
+
+    /// Any mark another tool may quote with, as the `"` or `'` it stands for: backticks,
+    /// guillemets, low and fullwidth quotes.
+    fn plain_quotes(&self) -> View {
+        let mut out = View {
+            text: String::with_capacity(self.text.len()),
+            at: Vec::with_capacity(self.at.len()),
+        };
+        for (i, c) in self.text.char_indices() {
+            let c = match c {
+                '`' | '«' | '»' | '‹' | '›' | '„' | '‟' | '“' | '”' | '＂' | '「' | '」' | '『'
+                | '』' | '〝' | '〞' | '〟' => '"',
+                '‚' | '‛' | '＇' => '\'',
+                c => c,
+            };
+            out.text.push(c);
+            out.at.extend(std::iter::repeat_n(self.at[i], c.len_utf8()));
+        }
+        out.at.push(self.at[self.text.len()]);
+        out
+    }
+}
+
+/// How deep escaping is read: JSON inside JSON inside a quoted log line is three.
+const ESCAPES: usize = 6;
+
+/// What one part of the log is shown as.
+type Hit = (Range<usize>, String);
+
+/// On each line, everything from its first quote mark to its last, both included, when that holds
+/// more than one word: a log line that quotes a message, its own or inside another tool's error,
+/// shows none of it, however short, and however the message nests quotes of its own. A line whose
+/// quotes hold one word (a file name, an id, a status) stays readable, and so does one where the
+/// chat match hides all of it. A `'` between two letters is an apostrophe (`it's`), not a quote
+/// mark, unless it follows a Python string prefix (`u'`).
+fn quoted(view: &View, chat: &[Range<usize>]) -> Vec<Hit> {
+    let alnum = |c: Option<&(usize, char)>| c.is_some_and(|c| c.1.is_alphanumeric());
+    let mut hits = Vec::new();
+    let mut from = 0;
+    for line in view.text.split('\n') {
+        let chars: Vec<(usize, char)> = line.char_indices().map(|(i, c)| (from + i, c)).collect();
+        from += line.len() + 1;
+        let at = |i: usize, back: usize| i.checked_sub(back).and_then(|p| chars.get(p));
+        let prefix =
+            |i: usize| at(i, 1).is_some_and(|c| "ubrfUBRF".contains(c.1)) && !alnum(at(i, 2));
+        let mark = |i: usize| match chars[i].1 {
+            '"' => true,
+            '\'' => !(alnum(at(i, 1)) && alnum(chars.get(i + 1))) || prefix(i),
+            _ => false,
+        };
+        let marks: Vec<usize> = (0..chars.len()).filter(|&i| mark(i)).collect();
+        let (Some(&a), Some(&b)) = (marks.first(), marks.last()) else {
+            continue;
+        };
+        let inner: String = chars[a..=b]
+            .iter()
+            .skip(1)
+            .take((b - a).saturating_sub(1))
+            .filter(|(i, _)| !chat.iter().any(|r| r.contains(&view.at[*i])))
+            .map(|c| c.1)
+            .collect();
+        let several = inner.contains(char::is_whitespace)
+            || inner.contains("\\n")
+            || inner.contains("\\t")
+            || unspaced(&inner);
+        if several {
+            let end = chars[b].0 + chars[b].1.len_utf8();
+            hits.push((view.log(&(chars[a].0..end)), "\"[quoted]\"".to_string()));
+        }
+    }
+    hits
+}
+
+/// What a placeholder of the full redactor reads as.
+fn label(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Email => "[email]",
+        Kind::Person => "[name]",
+        Kind::Path => "[user]",
+        Kind::Phone => "[phone]",
+        Kind::Address => "[address]",
+        Kind::Ip => "[ip]",
+        Kind::Link | Kind::Url => "[link]",
+        Kind::Secret | Kind::Env | Kind::Card | Kind::Withheld => "[hidden]",
+    }
+}
+
+/// The words of a hidden `value` to look for again on its line: a secret may stand there without
+/// its name too. A value can run to the end of the line, ordinary words included, so past its
+/// first word only one with both letters and digits counts.
+fn repeated(value: &str) -> Vec<&str> {
+    let words = value.split(|c: char| c.is_whitespace() || "\"'`,;&{}()[]<>«»".contains(c));
+    words
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
+        .filter(|w| !w.is_empty())
+        .enumerate()
+        .filter(|(i, w)| {
+            let len = w.chars().count();
+            let letters = w.chars().all(char::is_alphabetic);
+            let mixed = w.contains(char::is_alphabetic) && w.contains(|c: char| c.is_numeric());
+            if *i == 0 {
+                len >= if letters { 8 } else { 4 }
+            } else {
+                len >= 6 && mixed
+            }
+        })
+        .map(|(_, w)| w)
+        .collect()
+}
+
+/// Every secret in the log, and everything else `Level::Full` hides but names: found in the log
+/// as written and with each level of its escaping taken off, since a redactor knows `"password":`
+/// and not `\"password\":`.
+fn redactions(text: &str, views: &[View]) -> (Vec<Hit>, Vec<Hit>) {
+    let mut secrets: Vec<Range<usize>> = Vec::new();
+    let mut others: Vec<Hit> = Vec::new();
+    for view in views {
+        for (r, kind) in redact::spans(&view.text, Level::Full, &People::default()) {
+            match kind {
+                Kind::Secret | Kind::Env => secrets.push(view.log(&r)),
+                _ => others.push((view.log(&r), label(kind).to_string())),
+            }
+        }
+        // Named another way than the redactors know: a command's flag, a URL-encoded `=`, a tag.
+        static NAMED: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(
+                r#"(?i)(?:--[\w-]*(?:password|passwd|secret|token|key)[ \t]+|(?:password|passwd|secret|token|key)(?:%3D|%3A|>))([^\s"'`&<]+)"#,
+            )
+            .unwrap()
+        });
+        let named = NAMED.captures_iter(&view.text).filter_map(|c| c.get(1));
+        secrets.extend(named.map(|m| view.log(&m.range())));
+        let mut from = 0;
+        for line in view.text.split('\n') {
+            for r in crate::report::secrets(line) {
+                secrets.push(view.log(&(from + r.start..from + r.end)));
+            }
+            from += line.len() + 1;
+        }
+    }
+    for r in &mut secrets {
+        // A token's pattern can stop at a mark inside a password (`abcdefgh1!Rest`).
+        if text[r.end..].starts_with(['!', '@', '#', '$', '%', '^', '*', '?', '~', '|']) {
+            r.end += text[r.end..]
+                .find(|c: char| c.is_whitespace() || "\"'`,;&{}()[]<>".contains(c))
+                .unwrap_or(text.len() - r.end);
+        }
+    }
+    secrets.sort_by_key(|r| (r.start, r.end));
+    secrets.dedup();
+    let mut again = Vec::new();
+    for r in &secrets {
+        let start = text[..r.start].rfind('\n').map_or(0, |i| i + 1);
+        let end = text[r.start..]
+            .find('\n')
+            .map_or(text.len(), |i| r.start + i);
+        for word in repeated(&text[r.start..r.end.min(end).max(r.start)]) {
+            for (i, w) in text[start..end].match_indices(word) {
+                again.push(start + i..start + i + w.len());
+            }
+        }
+    }
+    let hidden = secrets.into_iter().chain(again);
+    (
+        hidden.map(|r| (r, "[hidden]".to_string())).collect(),
+        others,
+    )
+}
+
+/// Where `re` matches `text` with no letter right before or after it, or anywhere when `inside`.
+fn alone<'a>(
+    re: &'a Regex,
+    text: &'a str,
+    inside: bool,
+) -> impl Iterator<Item = Range<usize>> + 'a {
+    let letter = |c: Option<char>| c.is_some_and(char::is_alphabetic);
+    let mut from = 0;
+    std::iter::from_fn(move || {
+        while let Some(m) = re.find_at(text, from) {
+            let r = m.range();
+            let part =
+                letter(text[..r.start].chars().next_back()) || letter(text[r.end..].chars().next());
+            if inside || !part {
+                from = r.end.max(r.start + 1);
+                return Some(r);
+            }
+            from = r.start + text[r.start..].chars().next().map_or(1, char::len_utf8);
+        }
+        None
+    })
+}
+
+/// `name` without its accents (`Zoë` as `Zoe`).
+fn bare(name: &str) -> String {
+    name.nfd()
+        .filter(|c| !unicode_normalization::char::is_combining_mark(*c))
+        .collect()
+}
+
+/// Every known project's name and folder name, as `project-N`.
+fn project_hits(text: &str, known: &Known) -> Vec<Hit> {
     let names = known.projects.iter().enumerate();
     let folders = known.folders.iter().map(|(i, f)| (*i, f));
     let mut spelled: Vec<(usize, String)> = names
         .chain(folders)
-        .map(|(i, p)| (i, plain(p).trim_matches(between).to_string()))
+        // Yoke makes ids and handles of a name's letters and digits (`dana-s-site`).
+        .flat_map(|(i, p)| {
+            let p = plain(p);
+            [(i, bare(&p)), (i, crate::chat::agent::slug(&p)), (i, p)]
+        })
+        .map(|(i, p)| (i, p.trim_matches(between).to_string()))
         .filter(|(_, p)| !p.is_empty())
         .collect();
-    // Longest first, so a project named inside another's name doesn't split it.
-    spelled.sort_by_key(|(_, p)| std::cmp::Reverse(p.chars().count()));
-    // What a redactor wrote stays as it is, so a folder called `user` doesn't rewrite `[user]`.
-    static MARK: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"\[(?:email|user|phone|address|ip|link|hidden|member|chat|quoted)\]").unwrap()
-    });
-    let marked = |part: &str| {
-        spelled.iter().fold(part.to_string(), |t, (i, name)| {
-            project_marked(&t, name, i + 1)
-        })
-    };
-    let mut out = String::with_capacity(text.len());
-    let mut at = 0;
-    for m in MARK.find_iter(text) {
-        out.push_str(&marked(&text[at..m.start()]));
-        out.push_str(m.as_str());
-        at = m.end();
-    }
-    out.push_str(&marked(&text[at..]));
-    let last = PROJECT_MARK + known.projects.len() as u32;
-    out.chars().fold(String::new(), |mut out, c| {
-        match c as u32 {
-            m if m > PROJECT_MARK && m <= last => {
-                out.push_str(&format!("project-{}", m - PROJECT_MARK))
-            }
-            _ => out.push(c),
-        }
-        out
-    })
-}
-
-/// Any mark another tool may quote with, as the `"` or `'` it stands for: an escaped `\"` (a JSON
-/// body inside a log line), backticks, guillemets, low and fullwidth quotes.
-fn quote_marks(text: &str) -> String {
-    text.replace("\\\"", "\"")
-        .chars()
-        .map(|c| match c {
-            '`' | '«' | '»' | '‹' | '›' | '„' | '‟' | '“' | '”' | '＂' | '「' | '」' | '『'
-            | '』' | '〝' | '〞' | '〟' => '"',
-            '‚' | '‛' | '＇' => '\'',
-            c => c,
+    // Shortest first: a later hit is shown over an earlier one, so a project named inside
+    // another's name doesn't split it.
+    spelled.sort_by_key(|(i, p)| (p.chars().count(), std::cmp::Reverse(*i)));
+    spelled.dedup();
+    spelled
+        .iter()
+        .flat_map(|(i, name)| {
+            let re = project_pattern(name);
+            let inside = name.chars().count() >= INSIDE_WORDS;
+            alone(&re, text, inside)
+                .map(|r| (r, format!("project-{}", i + 1)))
+                .collect::<Vec<_>>()
         })
         .collect()
 }
 
-/// `text` with, on each line, everything from its first quote mark to its last shown as
-/// `"[quoted]"` when that holds more than one word: a log line that quotes a message, its own or
-/// inside another tool's error, shows none of it, however short, and however the message nests
-/// quotes of its own. A line whose quotes hold one word (a file name, an id, a status) stays
-/// readable. A `'` between two letters is an apostrophe (`it's`), not a quote mark, unless it
-/// follows a Python string prefix (`u'`).
-fn quotes_hidden(text: &str) -> String {
-    let alnum = |c: Option<&char>| c.is_some_and(|c| c.is_alphanumeric());
-    quote_marks(text)
-        .split('\n')
-        .map(|line| {
-            let chars: Vec<char> = line.chars().collect();
-            let at = |i: usize, back: usize| i.checked_sub(back).and_then(|p| chars.get(p));
-            let prefix =
-                |i: usize| at(i, 1).is_some_and(|c| "ubrfUBRF".contains(*c)) && !alnum(at(i, 2));
-            let mark = |i: usize| match chars[i] {
-                '"' => true,
-                '\'' => !(alnum(at(i, 1)) && alnum(chars.get(i + 1))) || prefix(i),
-                _ => false,
-            };
-            let marks: Vec<usize> = (0..chars.len()).filter(|&i| mark(i)).collect();
-            match (marks.first(), marks.last()) {
-                (Some(&a), Some(&b)) if a < b => {
-                    let inner: String = chars[a + 1..b].iter().collect();
-                    let several = inner.contains(char::is_whitespace)
-                        || inner.contains("\\n")
-                        || inner.contains("\\t")
-                        || unspaced(&inner);
-                    if several {
-                        let head: String = chars[..a].iter().collect();
-                        let tail: String = chars[b + 1..].iter().collect();
-                        format!("{head}\"[quoted]\"{tail}")
-                    } else {
-                        line.to_string()
-                    }
-                }
-                _ => line.to_string(),
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+/// Whether words run on without spaces in `name`'s script, so a letter beside it doesn't mean it
+/// is part of another word (`山田さん`, `김철수가`).
+fn runs_on(name: &str) -> bool {
+    static HANGUL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Hangul}").unwrap());
+    name.chars().count() >= 2 && (unspaced(name) || HANGUL.is_match(name))
 }
 
-/// The log lines cleaned: chat hidden, projects numbered, member ids and everything
-/// `Level::Full` hides removed, then each line cut. `chat` gives the records to compare with.
+/// The people this Mac knows, as `[name]`. A full name is hidden however it is written: in any
+/// capitals, its words joined or split, first or last name first. One word of it (`May`, `Will`,
+/// a surname) is hidden only where it starts with a capital, follows an `@` or names a Mac
+/// (`danas-macbook-pro`), so the words it also is stay readable; a first name someone recorded in
+/// lower case is hidden in lower case too. An agent's name stays.
+fn name_hits(text: &str, known: &Known) -> Vec<Hit> {
+    let agent = |n: &str| {
+        let n = n.to_lowercase();
+        known.agents.iter().any(|a| a.trim().to_lowercase() == n)
+    };
+    let pattern = |words: &[&str]| {
+        // An account name drops an apostrophe (`oneil`).
+        let words: Vec<String> = words
+            .iter()
+            .map(|w| regex::escape(w).replace('\'', "'?"))
+            .collect();
+        Regex::new(&format!("(?i){}", words.join(BETWEEN))).expect("escaped words are a pattern")
+    };
+    let mut hits: Vec<Range<usize>> = Vec::new();
+    let mut one: HashMap<String, bool> = HashMap::new();
+    let mut forms: HashSet<Vec<String>> = HashSet::new();
+    for name in &known.people {
+        let name = plain(name.trim());
+        for name in [bare(&name), name] {
+            let words: Vec<&str> = name
+                .split(|c: char| c.is_whitespace() || c == '-')
+                .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
+                .filter(|w| !w.is_empty())
+                .collect();
+            // `Mary-Jane` alone is a name in full too.
+            for part in name.split_whitespace().filter(|p| !agent(p)) {
+                let part: Vec<String> = part
+                    .split('-')
+                    .map(|w| {
+                        w.trim_matches(|c: char| !c.is_alphanumeric())
+                            .to_lowercase()
+                    })
+                    .filter(|w| !w.is_empty())
+                    .collect();
+                if part.len() > 1 {
+                    forms.insert(part);
+                }
+            }
+            let (Some(first), Some(last)) = (words.first(), words.last()) else {
+                continue;
+            };
+            if words.len() > 1 && !agent(&name) {
+                for form in [&words[..], &[first, last], &[last, first]] {
+                    forms.insert(form.iter().map(|w| w.to_lowercase()).collect());
+                }
+            }
+            let lower = words.len() > 1 && first.starts_with(char::is_lowercase);
+            // The first name up to its first mark, as an @mention has it, and without ł and ø.
+            let handle = crate::mention::handles(&name).pop().unwrap_or_default();
+            let firsts = [first.to_string(), handle].into_iter().map(|w| (w, lower));
+            let rest = words[1..]
+                .iter()
+                .filter(|w| w.chars().count() >= 3 || runs_on(w))
+                .map(|w| (w.to_string(), false));
+            for (w, lower) in firsts.chain(rest) {
+                if !agent(&w) && !w.contains('-') && !w.is_empty() {
+                    *one.entry(w.to_lowercase()).or_default() |= lower;
+                }
+            }
+        }
+    }
+    for form in &forms {
+        let words: Vec<&str> = form.iter().map(String::as_str).collect();
+        let re = pattern(&words);
+        hits.extend(alone(&re, text, runs_on(&words.concat())));
+    }
+    for (word, lower) in &one {
+        let re = pattern(&[word]);
+        hits.extend(alone(&re, text, runs_on(word)).filter(|r| {
+            *lower
+                || !text[r.clone()].starts_with(char::is_lowercase)
+                || text[..r.start].ends_with('@')
+        }));
+        static MAC: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"(?i)^'?s[- _](?:macbook|imac|mac|iphone|ipad)").unwrap());
+        hits.extend(re.find_iter(text).filter_map(|m| {
+            let start = !text[..m.start()].ends_with(char::is_alphabetic);
+            (start && MAC.is_match(&text[m.end()..])).then(|| m.start()..m.end() + 1)
+        }));
+    }
+    hits.into_iter()
+        .map(|r| (r, "[name]".to_string()))
+        .collect()
+}
+
+/// `text` with every hit shown as its label, a later hit over an earlier one. What a later hit
+/// leaves of an earlier one is still hidden, under its own label; the space around it and the
+/// line breaks inside it stay.
+fn replaced(text: &str, hits: &[Hit]) -> String {
+    let mut owner: Vec<Option<&str>> = vec![None; text.len()];
+    for (r, label) in hits {
+        owner[r.clone()].fill(Some(label));
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    while at < text.len() {
+        let len = owner[at..].iter().take_while(|o| **o == owner[at]).count();
+        let part = &text[at..at + len];
+        match owner[at] {
+            None => out.push_str(part),
+            Some(label) => {
+                let lines: Vec<String> = part
+                    .split('\n')
+                    .map(|l| {
+                        let inner = l.trim();
+                        if inner.is_empty() {
+                            return l.to_string();
+                        }
+                        let start = l.len() - l.trim_start().len();
+                        format!("{}{label}{}", &l[..start], &l[start + inner.len()..])
+                    })
+                    .collect();
+                out.push_str(&lines.join("\n"));
+            }
+        }
+        at += len;
+    }
+    out
+}
+
+/// The log lines cleaned: chat and quoted phrases hidden, projects numbered, and member ids,
+/// names and everything `Level::Full` hides removed, then each line cut. `chat` gives the records
+/// to compare with. Every redactor reads the log as it was written and says which parts to hide;
+/// they are all replaced at once, so none can take away what another looks for.
 pub fn clean(
     lines: &[String],
     known: &Known,
     home: Option<&str>,
     chat: &mut dyn FnMut(&mut ChatMatch),
 ) -> String {
-    // Chat first, on the log as written: a redactor that takes a word for a token (`token
-    // tomorrow`) would otherwise break a run the records hold.
-    let text = plain(&lines.join("\n"));
+    static MEMBER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?:^|[^A-Za-z0-9])((?:user|org|sess|client)_[A-Za-z0-9]{8,})").unwrap()
+    });
+    let mut text = plain(&lines.join("\n"));
+    if let Some(home) = home.filter(|h| h.len() > 1) {
+        text = text.replace(home, "~");
+    }
     let mut matcher = ChatMatch::new(&text);
     chat(&mut matcher);
-    // Quoted phrases go before the redactors, while the line's closing quote mark still stands (a
-    // redactor whose value runs to the end of the line takes it). The chat match and a quoted
-    // phrase can each take the name away from the secret after it (`password: …`), so the log is
-    // also redacted as it was written, and any word that pass hid is hidden in the copy too. Then
-    // once more with its escaped quote marks plain: the redactors don't know `\"password\": …`.
-    let mut kept = redacted(&quotes_hidden(&matcher.hide(&text)), home);
-    for text in [text.replace("\\\"", "\""), text] {
-        kept = hidden_by_either(&text, &kept, &redacted(&text, home));
+    let chat = matcher.spans(&text);
+    let mut views = vec![View::new(&text)];
+    while let Some(next) = views.last().and_then(View::unescaped) {
+        views.push(next);
+        if views.len() > ESCAPES {
+            break;
+        }
     }
-    // Projects are numbered once ids, secrets, paths and links are hidden: a folder called `org`
-    // or `user` would break up `org_…` or `/Users/…` before it was found. Names go last. The words
-    // of either (`will may`) hide only there, not wherever the line has them.
-    let both = names_hidden(&projects_numbered(&kept, known), known);
-    // The report redactor's own mark, also as `quote_marks` spells one the log already held.
-    both.replace("«redacted»", "[hidden]")
-        .replace("\"redacted\"", "[hidden]")
+    views.extend(views.last().map(View::plain_quotes));
+    let quotes = views.last().map_or(Vec::new(), |v| quoted(v, &chat));
+    let (secrets, others) = redactions(&text, &views);
+    // The report redactor's own mark, in a line redacted before it was logged.
+    let marks = text
+        .match_indices("«redacted»")
+        .map(|(i, m)| (i..i + m.len(), "[hidden]".to_string()));
+    let members = MEMBER
+        .captures_iter(&text)
+        .filter_map(|c| c.get(1))
+        .map(|m| (m.range(), "[member]".to_string()));
+    let hits: Vec<Hit> = project_hits(&text, known)
+        .into_iter()
+        .chain(name_hits(&text, known))
+        .chain(marks)
+        .chain(secrets)
+        .chain(others)
+        .chain(members)
+        .chain(chat.iter().map(|r| (r.clone(), "[chat]".to_string())))
+        .chain(quotes)
+        .collect();
+    replaced(&text, &hits)
         .lines()
         .map(|l| match l.char_indices().nth(LINE_CHARS) {
             Some((at, _)) => format!("{}…", &l[..at]),
@@ -603,165 +859,6 @@ pub fn clean(
         })
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-/// `kept` with each word hidden that `cleaned` hid anywhere in `text`, line by line, so a word one
-/// line's redactor took stays readable on the others; whole, if a redactor changed how many lines
-/// there are.
-fn hidden_by_either(text: &str, kept: &str, cleaned: &str) -> String {
-    let lines = |t: &str| t.split('\n').count();
-    if lines(text) != lines(kept) || lines(text) != lines(cleaned) {
-        return line_hidden_by_either(text, kept, cleaned);
-    }
-    text.split('\n')
-        .zip(kept.split('\n'))
-        .zip(cleaned.split('\n'))
-        .map(|((t, k), c)| line_hidden_by_either(t, k, c))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-/// A word is hidden when `cleaned` holds it fewer times than `text` does. Which of its places the
-/// redactor hid isn't known, so every place goes.
-fn line_hidden_by_either(text: &str, kept: &str, cleaned: &str) -> String {
-    static WORD: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#"[^\s"'`,;:=&{}()\[\]<>«»]+"#).unwrap());
-    fn count(t: &str) -> HashMap<&str, usize> {
-        let mut n: HashMap<&str, usize> = HashMap::new();
-        for w in WORD.find_iter(t) {
-            *n.entry(w.as_str()).or_default() += 1;
-        }
-        n
-    }
-    fn bare(w: &str) -> &str {
-        w.trim_matches(|c: char| !c.is_alphanumeric())
-    }
-    let (before, after) = (count(text), count(cleaned));
-    let taken: HashSet<&str> = before
-        .iter()
-        .filter(|(w, n)| after.get(*w).copied().unwrap_or(0) < **n)
-        .map(|(w, _)| bare(w))
-        .filter(|w| !w.is_empty())
-        .collect();
-    // A word that may be part of a secret: it holds more than letters. A piece of a redacted path
-    // (`Support/`) isn't one.
-    let mixed =
-        |w: &str| w.chars().count() >= 4 && !w.chars().all(char::is_alphabetic) && !w.contains('/');
-    // The start of a hidden word that one pass left standing goes too (`Winter77!` before a
-    // redacted run), and so does a word with a hidden one inside it (`hunter2\nthen`).
-    let part = |w: &str| {
-        taken
-            .iter()
-            .any(|g| (mixed(w) && g.starts_with(w)) || (mixed(g) && w.contains(g)))
-    };
-    WORD.replace_all(kept, |c: &regex::Captures| {
-        if taken.contains(bare(&c[0])) || part(&c[0]) {
-            "[hidden]".to_string()
-        } else {
-            c[0].to_string()
-        }
-    })
-    .into_owned()
-}
-
-/// Every redactor but the chat match, projects and names: Yoke's report redactor, member ids and
-/// everything else `Level::Full` hides.
-fn redacted(text: &str, home: Option<&str>) -> String {
-    static MEMBER: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(^|[^A-Za-z0-9])(?:user|org|sess|client)_[A-Za-z0-9]{8,}").unwrap()
-    });
-    let text = text
-        .split('\n')
-        .map(|l| crate::report::redact(l, home))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let text = MEMBER.replace_all(&text, "${1}[member]");
-    readable(&redact::redact(&text, Level::Full, &People::default()))
-}
-
-/// `text` with the names of the people this Mac knows as `[name]`.
-fn names_hidden(text: &str, known: &Known) -> String {
-    // A name of one word (a surname alone, `May`, `Will`) is hidden only where it starts with a
-    // capital, so the words it also is stay readable; a full name is hidden however it is written.
-    let (full, mut words): (Vec<String>, Vec<String>) = known
-        .people
-        .iter()
-        .cloned()
-        .partition(|n| n.contains(|c: char| c.is_whitespace() || c == '-'));
-    // The redactor would hide a full name's first name however it is written (`may`, `will`), but
-    // leaves an agent's name, so first names go to it as agents' and follow the capitals rule;
-    // not those of a name recorded in lower case, which a log writes that way too.
-    let first = |n: &str| n.split_whitespace().next().unwrap_or("").to_lowercase();
-    let lower: HashSet<String> = full
-        .iter()
-        .filter(|n| n.starts_with(char::is_lowercase))
-        .map(|n| first(n))
-        .collect();
-    let firsts: Vec<String> = full
-        .iter()
-        .filter(|n| !lower.contains(&first(n)))
-        .flat_map(|n| {
-            let first = n.split_whitespace().next().map(str::to_string);
-            first.into_iter().chain(crate::mention::handles(n))
-        })
-        .filter(|f| !f.contains(|c: char| c.is_whitespace() || c == '-'))
-        .collect();
-    words.extend(firsts.iter().cloned());
-    let people = People {
-        host: None,
-        names: full,
-        agents: [known.agents.clone(), firsts].concat(),
-    };
-    // Full names first, so `Rafe Odum` is one `[name]`.
-    let text = readable(&redact::redact(text, Level::Full, &people));
-    capitalized_hidden(&text, &words, &known.agents)
-}
-
-/// `text` with each of `words` as `[name]` where it stands as a word starting with a capital or
-/// after an `@`, spelled with or without its accents; an agent's name stays.
-fn capitalized_hidden(text: &str, words: &[String], agents: &[String]) -> String {
-    use unicode_normalization::char::is_combining_mark;
-    let bare = |w: &str| -> String { w.nfd().filter(|c| !is_combining_mark(*c)).collect() };
-    let mut forms: Vec<String> = Vec::new();
-    for w in words {
-        let w = plain(w.trim());
-        if w.is_empty() || agents.iter().any(|a| a.trim().eq_ignore_ascii_case(&w)) {
-            continue;
-        }
-        for f in [w.clone(), bare(&w)] {
-            let mut cs = f.chars();
-            let Some(first) = cs.next() else { continue };
-            let head: String = first.to_uppercase().collect();
-            forms.push(format!(
-                r"\b{}(?i:{})\b",
-                regex::escape(&head),
-                regex::escape(cs.as_str())
-            ));
-            forms.push(format!(r"@(?i:{})\b", regex::escape(&f)));
-        }
-    }
-    if forms.is_empty() {
-        return text.to_string();
-    }
-    forms.sort_by_key(|f| std::cmp::Reverse(f.len()));
-    forms.dedup();
-    let hide = |re: &Regex, t: &str| {
-        re.replace_all(t, |c: &regex::Captures| {
-            if c[0].starts_with('@') {
-                "@[name]"
-            } else {
-                "[name]"
-            }
-        })
-        .into_owned()
-    };
-    match Regex::new(&forms.join("|")) {
-        Ok(re) => hide(&re, text),
-        // Too many names for one pattern: one at a time.
-        Err(_) => forms.iter().fold(text.to_string(), |t, f| {
-            Regex::new(f).map_or(t.clone(), |re| hide(&re, &t))
-        }),
-    }
 }
 
 /// The text Copy logs puts on the clipboard: what it holds, then the cleaned lines.
@@ -991,7 +1088,7 @@ mod tests {
     #[test]
     fn a_name_is_hidden_by_its_surname_and_without_accents_and_a_project_inside_words() {
         let known = Known {
-            people: spellings(vec![
+            people: tidy(vec![
                 "Dana Whitfield".into(),
                 "Zoë Ångström".into(),
                 "Mary-Jane O'Neil".into(),
@@ -1163,7 +1260,7 @@ mod tests {
         assert!(!out.contains(&pw), "{out}");
         assert_eq!(
             out,
-            "yoke: cfg {\"[quoted]\": [hidden]}\nyoke: error \"[quoted]\": [hidden]\nyoke: opts \"[quoted]\": [hidden] [hidden]"
+            "yoke: cfg {\"[quoted]\": [hidden]\nyoke: error \"[quoted]\": [hidden]\nyoke: opts \"[quoted]\": [hidden]"
         );
     }
 
@@ -1236,7 +1333,7 @@ mod tests {
     #[test]
     fn a_name_of_one_word_is_hidden_only_where_it_starts_with_a_capital() {
         let known = Known {
-            people: spellings(vec!["Will May".into(), "Ångström".into()]),
+            people: tidy(vec!["Will May".into(), "Ångström".into()]),
             ..Known::default()
         };
         let lines: Vec<String> = [
@@ -1519,7 +1616,7 @@ mod tests {
         );
         assert_eq!(
             cleaned(&format!("yoke: at {sha} and `{sha}`"), &Known::default()),
-            "yoke: at [hidden] and \"[hidden]\""
+            "yoke: at [hidden] and `[hidden]`"
         );
         // A line redacted before it reached the log.
         assert_eq!(
@@ -1606,5 +1703,188 @@ mod tests {
             cleaned("yoke: Moonbase Ops: Ops agent idle", &known),
             "yoke: project-1: Ops agent idle"
         );
+    }
+
+    /// Lines a log could hold, each with a word that must not reach the copy.
+    fn none_left(known: &Known, lines: &[(String, &str)]) {
+        for (line, gone) in lines {
+            let out = cleaned(line, known);
+            let out = out.to_lowercase();
+            assert!(!out.contains(&gone.to_lowercase()), "{gone} in {out}");
+        }
+    }
+
+    #[test]
+    fn a_full_name_is_hidden_however_its_words_are_joined() {
+        let known = from_records(
+            "Odum",
+            "/tmp/x9",
+            &["Dana Whitfield", "Rafe Odum", "Zoë O'Neil"],
+        );
+        assert_eq!(cleaned("yoke: zoe.oneil left", &known), "yoke: [name] left");
+        let lines = [
+            "dana.whitfield@macmini: denied",
+            "dana  whitfield",
+            r"dana\ whitfield",
+            "dana%20whitfield",
+            "whitfield, dana",
+            "danawhitfield",
+            "DanaWhitfield2",
+            "user_dana_whitfield",
+        ]
+        .map(|l| (format!("yoke: {l} failed"), "whitfield"));
+        none_left(&known, &lines);
+        assert_eq!(
+            cleaned(
+                "yoke: rafe odum left; rafe-odum; danas-macbook-pro.local",
+                &known
+            ),
+            "yoke: [name] left; [name]; [name]-macbook-pro.local"
+        );
+    }
+
+    #[test]
+    fn a_name_in_a_script_without_spaces_is_hidden_as_it_is_written() {
+        let known = from_records("Moonbase", "/tmp/x9", &["山田 太郎", "王小明", "김 철수"]);
+        assert_eq!(
+            cleaned(
+                "yoke: 山田太郎 joined; 山田さんが参加; 王小明离开了; 김철수가 left",
+                &known
+            ),
+            "yoke: [name] joined; [name]さんが参加; [name]离开了; [name]가 left"
+        );
+    }
+
+    #[test]
+    fn a_secret_is_hidden_at_any_depth_of_escaping_and_whatever_it_starts_or_ends_with() {
+        let pw = ["hunter", "2xq"].concat();
+        let run: String = "aB3".repeat(14).chars().take(40).collect();
+        let lines = [
+            (
+                format!(r#"yoke: body={{\\\"password\\\":\\\"{pw}\\\"}} sent"#),
+                pw.as_str(),
+            ),
+            (
+                format!(r#"yoke: said "{{\"body\":\"{{\\\"password\\\":\\\"{pw}\\\"}}\"}}""#),
+                pw.as_str(),
+            ),
+            (
+                format!(r#"yoke: body={{\\\"password\\\":\\\"a\\\\\\\"{pw}\\\"}}"#),
+                pw.as_str(),
+            ),
+            (
+                format!(r#"yoke: cfg {{"label": "two words", "password": $Winter77!{run}}}"#),
+                "winter77",
+            ),
+            (
+                "yoke: token abcdefgh1!Rest99word sent".to_string(),
+                "rest99",
+            ),
+            (
+                r"yoke: tried correcthorse\nthen; password: correcthorse".to_string(),
+                "correcthorse",
+            ),
+            (
+                format!("yoke: tried ab12/{pw}\\nthen; password: ab12/{pw}"),
+                pw.as_str(),
+            ),
+            (format!("yoke: ran op --db-password {pw} --ok"), pw.as_str()),
+            (format!("yoke: body password%3D{pw}&a"), pw.as_str()),
+            (format!("yoke: body <password>{pw}</password>"), pw.as_str()),
+        ];
+        none_left(&Known::default(), &lines);
+        // The digits of a link aren't a secret to look for again.
+        assert_eq!(
+            cleaned(
+                "yoke: task-2468 started; GET https://api.example.com/pull?n=2468 failed",
+                &Known::default()
+            ),
+            "yoke: task-2468 started; GET [link] failed"
+        );
+    }
+
+    #[test]
+    fn no_part_of_a_projects_name_is_left_where_another_redactor_takes_the_rest() {
+        for (name, line, want) in [
+            (
+                "55 Oak Street Remodel",
+                "for 55 Oak Street Remodel: late",
+                "for [address] project-1: late",
+            ),
+            (
+                "Token Exchange",
+                "Token Exchange: reopened",
+                "project-1 [hidden]: reopened",
+            ),
+            (
+                "Harbor Lights",
+                "Harbor Lights: GET https://a.example.com/x?name=Lights failed",
+                "project-1: GET [link] failed",
+            ),
+            (
+                "Dana's Site & Shop",
+                "~/dana-s-site-shop/a",
+                "~/project-1/a",
+            ),
+            (
+                "Café Olé",
+                "Cafe Ole ok; Café Olé ok",
+                "project-1 ok; project-1 ok",
+            ),
+        ] {
+            let known = from_records(name, "/tmp/x9", &[]);
+            assert_eq!(
+                cleaned(&format!("yoke: {line}"), &known),
+                format!("yoke: {want}")
+            );
+        }
+    }
+
+    #[test]
+    fn a_renamed_and_a_removed_project_are_hidden_under_their_old_names() {
+        let d = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::new(d.path().to_path_buf());
+        let kitchen = crate::store::KitchenRef {
+            host: "local".into(),
+            name: String::new(),
+        };
+        let a = store
+            .add_project("Globex Merger", "/tmp/gm", kitchen.clone())
+            .unwrap();
+        let b = store
+            .add_project("Falcon Heavyside", "/tmp/secret-falcon", kitchen)
+            .unwrap();
+        store.rename_project(&a.id, "Quiet", None).unwrap();
+        store.remove_project(&b.id).unwrap();
+        let projects = store.load_projects().unwrap().unwrap();
+        let known = gather(d.path(), &projects, &|_| Vec::new(), None)
+            .unwrap()
+            .with_retired(store.retired_projects());
+        assert_eq!(
+            cleaned(
+                "yoke: Globex Merger timed out; Falcon Heavyside in ~/secret-falcon; Quiet",
+                &known
+            ),
+            "yoke: project-2 timed out; project-3 in ~/project-3; project-1"
+        );
+    }
+
+    #[test]
+    fn an_ordinary_log_stays_readable() {
+        let known = from_records(
+            "Moonbase",
+            "/tmp/moonbase",
+            &["Dana Whitfield", "Will Carter"],
+        );
+        for line in [
+            "2026-12-21 10:02:14 -0800 yoke: kitchen status for otter: ok (exit 0)",
+            "yoke: task-7k2.5 in_progress; model claude-opus-5-6; v0.1.30",
+            "yoke: message to AP was unconfirmed: connection reset by peer (os error 54)",
+            "yoke: git: fatal: not a git repository; bd: no issue found",
+            "yoke: reading ~/Library/Application Support/x.json failed: No such file",
+            "yoke: wrote `config.json`; it will retry and may fail",
+        ] {
+            assert_eq!(cleaned(line, &known), line);
+        }
     }
 }

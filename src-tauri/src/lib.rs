@@ -3977,8 +3977,9 @@ fn log_copy_for(version: &str, b: &KitchenBridge, r: &rooms::Rooms) -> Result<St
         .unwrap_or_default();
     let dir = b.store().dir();
     let members = |id: &str| r.members(id).into_iter().map(|m| m.name).collect();
-    let known =
-        log_copy::gather(dir, &projects, &members, audit::host_name(dir)).map_err(refused)?;
+    let known = log_copy::gather(dir, &projects, &members, audit::host_name(dir))
+        .map_err(refused)?
+        .with_retired(b.store().retired_projects());
     let home = std::env::var("HOME").ok();
     log_copy::copy_text(
         version,
