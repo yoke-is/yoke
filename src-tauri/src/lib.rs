@@ -8877,6 +8877,7 @@ pub fn run() {
     report::capture_stderr();
     let store = Store::new(Store::default_dir());
     let threads = Arc::new(Threads::new(store.dir()));
+    threads.ask_again_on_its_own();
     let store_dir = store.dir().to_path_buf();
     // Before any Memory read, so no cache made after the upgrade is mistaken for an earlier one.
     // A failure is logged, tried again next launch, and reported by a later clear.
