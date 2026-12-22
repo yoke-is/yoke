@@ -185,7 +185,7 @@ pub const SHARING_THROTTLED: &str = "Sharing is busy right now. Wait a minute, t
 
 /// The relay refused the access token; the window asks the person to sign in again.
 pub const SIGN_IN_REFUSED: &str =
-    "The relay didn't accept your sign-in. Sign out and log in again.";
+    "Yoke's server didn't accept your sign-in. Sign out and log in again.";
 
 /// Known sign-in, permission and temporary sharing problems; other errors as `why`.
 fn identity(e: ureq::Error) -> String {
@@ -221,7 +221,7 @@ fn identity(e: ureq::Error) -> String {
 
 /// The relay answered, but the project's room on it failed (`room_unavailable`): not a sign-in problem.
 pub const ROOM_UNAVAILABLE: &str =
-    "Yoke's relay can't reach this project right now. Try again in a minute.";
+    "Yoke's server can't reach this project right now. Try again in a minute.";
 
 /// Shown when the relay refuses a new room for the quota without saying why.
 pub const ROOM_QUOTA: &str =
@@ -401,7 +401,7 @@ fn invite_answer(
     }
     match (r["id"].as_str(), r["secret"].as_str()) {
         (Some(id), Some(secret)) => Ok((id.into(), secret.into())),
-        _ => Err("the relay sent no invite".into()),
+        _ => Err("Yoke's server sent no invite".into()),
     }
 }
 
@@ -525,6 +525,16 @@ impl Api {
         id: &str,
         may_send: &dyn Fn() -> bool,
     ) -> Result<ureq::Request, String> {
+        self.item_request_at(method, id, "", may_send)
+    }
+
+    fn item_request_at(
+        &self,
+        method: &str,
+        id: &str,
+        sub: &str,
+        may_send: &dyn Fn() -> bool,
+    ) -> Result<ureq::Request, String> {
         if id.len() != 32
             || !id
                 .bytes()
@@ -542,7 +552,7 @@ impl Api {
         }
         let (base, room) = self.url.rsplit_once("/api/rooms/").ok_or(SHARING_FAILED)?;
         let url = format!(
-            "{}/api/rooms/{room}/shares/{id}",
+            "{}/api/rooms/{room}/shares/{id}{sub}",
             base.trim_end_matches('/')
         );
         Ok(ureq::AgentBuilder::new()
@@ -662,6 +672,29 @@ impl Api {
             Some(serde_json::json!({ "visibility": visibility })),
             may_send,
         )
+    }
+
+    /// Sends a link's full copy for members.
+    pub(crate) fn put_item_share_full(
+        &self,
+        id: &str,
+        sealed: &str,
+        half: &str,
+        may_send: &dyn Fn() -> bool,
+    ) -> Result<(), String> {
+        let body = serde_json::json!({ "sealed": sealed, "half": half });
+        match self
+            .item_request_at("PUT", id, "/full", may_send)?
+            .send_json(body)
+        {
+            Ok(response) if response.status() == 204 => Ok(()),
+            // An older relay has no such path, a link no longer for anyone with Hide on takes no
+            // full copy, and one whose half the relay holds differs from this Mac's keeps none:
+            // either way members read the hidden one, and sending again changes nothing.
+            Err(ureq::Error::Status(404 | 405 | 409, _)) => Ok(()),
+            Ok(_) => Err(SHARING_FAILED.into()),
+            Err(error) => Err(item_share_error(error)),
+        }
     }
 
     pub(crate) fn revoke_item_share(&self, id: &str) -> Result<(), String> {
@@ -1416,8 +1449,10 @@ pub fn post_frames(relay: &str, room: &str, token: &Token, frames: &[Frame]) -> 
 }
 
 pub(crate) fn connect(url: &str) -> Result<Socket, String> {
-    let uri: tungstenite::http::Uri = url.parse().map_err(|e| format!("bad relay address: {e}"))?;
-    let host = uri.host().ok_or("bad relay address")?;
+    let uri: tungstenite::http::Uri = url
+        .parse()
+        .map_err(|e| format!("bad server address: {e}"))?;
+    let host = uri.host().ok_or("bad server address")?;
     let port = uri
         .port_u16()
         .unwrap_or(if uri.scheme_str() == Some("wss") {
@@ -1425,7 +1460,7 @@ pub(crate) fn connect(url: &str) -> Result<Socket, String> {
         } else {
             80
         });
-    let mut last = String::from("the relay's address didn't resolve");
+    let mut last = String::from("the server's address didn't resolve");
     let mut tcp = None;
     for addr in (host, port).to_socket_addrs().map_err(|e| e.to_string())? {
         match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {

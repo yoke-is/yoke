@@ -425,6 +425,12 @@ describe("a sent message's attachments", () => {
     await redraw();
     const first = root.querySelector<HTMLButtonElement>("button.attach-caption")!;
     first.focus();
+    // A redraw that draws the message the same leaves its name, and the focus, where they are.
+    await redraw();
+    expect(root.querySelector("button.attach-caption")).toBe(first);
+    expect(document.activeElement).toBe(first);
+    // One that changes the message draws it anew: focus goes to the new name.
+    chat.threads.set("p", [{ type: "sent", id: "m1", at: 1, text: text.replace("Look", "Look here"), to: "p", label: "Concierge" }]);
     await redraw();
     expect(root.querySelector("button.attach-caption")).not.toBe(first);
     expect(document.activeElement?.classList.contains("attach-caption")).toBe(true);

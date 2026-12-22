@@ -969,15 +969,13 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 /* Board view: board.css draws the board itself (mockup C) */
 .window > main.board { display: flex; flex-direction: column; overflow: hidden; }
 .board-tracker { display: flex; align-items: center; gap: 10px; padding: 8px 22px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--line); }
-.board-tracker .link, .linear-form .link { font-size: inherit; }
+.board-tracker .link { font-size: inherit; }
 .board-sync { display: inline-flex; align-items: center; gap: 10px; min-width: 0; }
 .board-sync-outcome { color: var(--muted); }
 .board-sync-outcome.failed { color: var(--danger); }
 .dialog .linear-form { display: grid; gap: 12px; margin-top: 14px; }
 .dialog .linear-form .help, .dialog .linear-form .hire-status { margin: 0; }
 .dialog .linear-form .hire-status:empty { display: none; }
-.dialog .linear-form label { min-width: 0; font-weight: 600; }
-.dialog .linear-form input, .dialog .linear-form select { display: block; margin-top: 5px; box-sizing: border-box; width: 100%; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; font: inherit; font-weight: 400; }
 .board > .notice { margin: 16px 20px 0; }
 .board .board-view { margin: 0; flex: 1; }
 .form-view .settings { width: min(940px, 100% - 64px); margin-inline: auto; }
@@ -1688,3 +1686,16 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .term-help:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
 .term-help-text { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--muted); font-weight: 400; }
 .term-help-text[hidden] { display: none; }
+
+/* Camera bubble over a screen video's area. Its controls are recorded with it, so they show only
+   while the pointer or focus is on the bubble. */
+.camera-bubble { position: absolute; z-index: 30; width: 160px; height: 160px; border-radius: 50%; background: var(--side); box-shadow: 0 2px 12px rgb(0 0 0 / 0.35), 0 0 0 3px var(--white); }
+.camera-bubble-video { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; transform: scaleX(-1); display: block; }
+.camera-bubble-note { position: absolute; inset: 12%; margin: 0; display: none; align-items: center; justify-content: center; text-align: center; font-size: 11px; line-height: 1.3; color: var(--muted); }
+.camera-bubble.failed .camera-bubble-video { display: none; }
+.camera-bubble.failed .camera-bubble-note { display: flex; }
+.camera-bubble-resize, .camera-bubble-off { position: absolute; width: 22px; height: 22px; padding: 0; border-radius: 50%; border: 1px solid var(--rule); background: var(--paper); color: var(--ink); font-size: 14px; line-height: 1; cursor: pointer; opacity: 0; transition: opacity 0.12s; }
+.camera-bubble-resize { top: 4%; right: 4%; cursor: nesw-resize; touch-action: none; }
+.camera-bubble-resize::after { content: ""; position: absolute; inset: 6px; border-top: 2px solid currentColor; border-right: 2px solid currentColor; }
+.camera-bubble-off { top: 4%; left: 4%; }
+.camera-bubble:hover .camera-bubble-resize, .camera-bubble:hover .camera-bubble-off, .camera-bubble:focus-within .camera-bubble-resize, .camera-bubble:focus-within .camera-bubble-off { opacity: 1; }
