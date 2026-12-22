@@ -455,7 +455,7 @@ function ticketSection(items: TicketUpdate[], now: number, more: string | null):
   return h(
     "section",
     { class: "inbox-section", "aria-label": title },
-    h("h2", {}, title, h("span", { class: "inbox-count" }, String(items.length))),
+    h("h2", {}, title, items.length ? h("span", { class: "inbox-count" }, String(items.length)) : null),
     h("ul", { class: "inbox-items" }, ...items.map((t) => {
       const row = button([
         inboxKindIcon("chat"),
@@ -466,7 +466,7 @@ function ticketSection(items: TicketUpdate[], now: number, more: string | null):
       row.setAttribute("title", `Open ticket #${t.number} on yoke.is`);
       return h("li", {}, row);
     })),
-    more ? h("p", { class: "muted ticket-more" }, "Only the newest tickets are listed here. ", button("See them all on yoke.is", () => void openPage(more, "your tickets"), "link")) : null,
+    more ? h("p", { class: "muted ticket-more" }, items.length ? "Only the newest tickets are listed here. " : "Older tickets aren't listed here. ", button("See them all on yoke.is", () => void openPage(more, "your tickets"), "link")) : null,
   );
 }
 

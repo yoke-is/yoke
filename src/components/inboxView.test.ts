@@ -857,6 +857,7 @@ it("lists support tickets with news, opens one's page in the browser and lets it
     [...inboxView().querySelectorAll("button")].find((b) => b.textContent === "Mark all read")!.click();
     // The site has more than it listed: the section stays to say where they are.
     expect(sections(inboxView())["Support tickets"]).toEqual([]);
+    expect(inboxView().querySelector("section[aria-label='Support tickets']")!.textContent).toBe("Support ticketsOlder tickets aren't listed here. See them all on yoke.is");
     inboxView().querySelector<HTMLButtonElement>(".ticket-more button")!.click();
     expect(calls).toHaveBeenLastCalledWith("open_url", { url: "https://yoke.is/admin" });
     expect([inboxBadge(), inboxUnreadCount()]).toEqual(before);
