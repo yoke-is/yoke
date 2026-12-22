@@ -2797,6 +2797,13 @@ mod tests {
             cleaned("yoke voice: listening on Jabra Link\nyoke: link ok", &known),
             "yoke voice: listening on [name] [name]\nyoke: link ok"
         );
+        assert_eq!(
+            cleaned(
+                "yoke: ssh: pat@danaserver: Permission denied (publickey)",
+                &known
+            ),
+            "yoke: ssh: [user]@[name]: Permission denied (publickey)"
+        );
         let line = "yoke: Host key verification failed; host is up; yoke-mac-arm64.dmg; .env.local; repair the pair; chair";
         assert_eq!(cleaned(line, &known), line);
     }
