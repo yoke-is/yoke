@@ -41,16 +41,21 @@ function problems(body: string, divider = false): string[] {
   }
   return bad;
 }
-/** Every rule in `css` (comments taken out) with its own declarations, innermost first: a rule nested
- *  in another, or in an at-rule, is taken out of it before the outer one is read. */
-function rules(css: string): { selector: string; body: string; line: number }[] {
-  const found: { selector: string; body: string; line: number }[] = [];
-  for (let rest = css, before = ""; rest !== before;) {
-    before = rest;
-    rest = before.replace(/([^{};]+)\{([^{}]*)\}/g, (rule, selector: string, body: string, at: number) => {
-      found.push({ selector: selector.trim(), body, line: before.slice(0, at + selector.search(/\S/)).split("\n").length });
-      return `;${rule.replace(/[^\n]/g, "")}`;
-    });
+/** `css` with its comments blanked, and the marks that end a block, a declaration or a comment blanked
+ *  where they are only text: in a string, an unquoted url() or an escape. Lines keep their numbers. */
+function plain(css: string): string {
+  const text = /\/\*[\s\S]*?(?:\*\/|$)|"(?:\\[\s\S]|[^"\\\n])*"|'(?:\\[\s\S]|[^'\\\n])*'|url\((?:\\[\s\S]|[^"'()\\])*\)|\\[\s\S]/g;
+  return css.replace(text, (t) => t.replace(t.startsWith("/*") ? /[^\n]/g : /[{};*]/g, " "));
+}
+/** Every declaration in `css` (as plain() leaves it) with the selector of the block it is directly in. */
+function declarations(css: string): { selector: string; text: string; line: number }[] {
+  const found: { selector: string; text: string; line: number }[] = [];
+  const open: string[] = [];
+  for (const { 1: raw, 2: end, index } of css.matchAll(/([^{};]*)([{};]|$)/g)) {
+    const text = raw.trim();
+    if (end === "{") { open.push(text); continue; }
+    if (text) found.push({ selector: open.at(-1) ?? "", text, line: css.slice(0, index + raw.search(/\S/)).split("\n").length });
+    if (end === "}") open.pop();
   }
   return found;
 }
@@ -66,11 +71,21 @@ describe("no decorative left-edge accents", () => {
     expect(problems("border-left: 1px solid var(--rule); box-shadow: inset 0 0 0 1px var(--rule);", true)).toEqual([]);
     expect(problems("border-left: 3px solid var(--amber);", true)).not.toEqual([]);
   });
-  it("reads a rule's own declarations before and after one nested in it", () => {
-    const seen = (css: string) => rules(css).filter((r) => problems(r.body).length).map((r) => `${r.line} ${r.selector}`);
-    expect(seen(".a {\n  border-left: 3px solid red;\n  .b { color: red; }\n}")).toEqual(["1 .a"]);
-    expect(seen(".a {\n  .b { color: red; }\n  border-left: 3px solid red;\n}")).toEqual(["1 .a"]);
-    expect(seen("@media (width < 9px) {\n  .a { color: red; }\n  .b { border-left: 3px solid red; }\n}\n.c { color: red; }")).toEqual(["3 .b"]);
+  it("finds a bar wherever its declaration sits in a stylesheet", () => {
+    const seen = (css: string) => declarations(withoutQuoteBars("x.css", plain(css)).css).filter((d) => problems(d.text).length).map((d) => `${d.line} ${d.selector}`);
+    const bar = "border-left: 3px solid red;";
+    expect(seen(`.a {\n  ${bar}\n  .b { color: red; }\n}`)).toEqual(["2 .a"]);
+    expect(seen(`.a {\n  .b { color: red; }\n  ${bar}\n}`)).toEqual(["3 .a"]);
+    expect(seen(`@media (width < 9px) {\n  .a { color: red; }\n  .b { ${bar} }\n}\n.c { color: red; }`)).toEqual(["3 .b"]);
+    // Marks that are only text end nothing.
+    for (const text of ['content: "}"', 'content: "{"', "content: '};'", 'content: "\\"}"', 'content: "/*"', "background: url(a}b.png)", "/* } */ color: red"]) {
+      expect(seen(`.a::before { ${text}; ${bar} }`), text).toEqual(["1 .a::before"]);
+      expect(seen(`@media print {\n.a { .b { ${text}; } ${bar} } }`), text).toEqual(["2 .a"]);
+    }
+    expect(seen(`.a\\{b { ${bar} }`)).toEqual(["1 .a\\ b"]);
+    expect(seen(`.a { content: "/*"; ${bar} } .b { content: "*/"; }`)).toEqual(["1 .a"]);
+    expect(seen(".a { border-left: 3px solid red")).toEqual(["1 .a"]);
+    expect(seen(`/* .a { ${bar} } */ .b::after { content: "; ${bar}"; }`)).toEqual([]);
   });
   it("has no left accent borders or inset stripes in application styles", () => {
     const bad: string[] = [];
@@ -78,12 +93,12 @@ describe("no decorative left-edge accents", () => {
     const usedQuotes: string[] = [];
     for (const file of files(SRC).filter((f) => f.endsWith(".css"))) {
       const name = relative(SRC, file);
-      const { css, found } = withoutQuoteBars(name, readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, (comment) => comment.replace(/[^\n]/g, " ")));
+      const { css, found } = withoutQuoteBars(name, plain(readFileSync(file, "utf8")));
       usedQuotes.push(...found);
-      for (const { selector, body, line } of rules(css)) {
+      for (const { selector, text, line } of declarations(css)) {
         const key = `${name}:${selector}`;
         if (DIVIDERS.has(key)) usedDividers.add(key);
-        for (const problem of problems(body, DIVIDERS.has(key))) bad.push(`${name}:${line} ${selector}: ${problem}`);
+        for (const problem of problems(text, DIVIDERS.has(key))) bad.push(`${name}:${line} ${selector}: ${problem}`);
       }
     }
     expect(bad).toEqual([]);
