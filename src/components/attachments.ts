@@ -292,6 +292,8 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
         keep: async (keep, thumb) => call<{ id: string }>("sketch_history_keep", { id: p.id, keep, thumb: await blobToBase64(thumb) }),
         scene: entry => call<string>("sketch_history_scene", { id: p.id, entry }),
       },
+      // It is no longer the sketch that was drawn in another channel, or kept for one.
+      reopened: () => sketchedIn.set(p.id, currentChannel(p.id)),
       snapshot: (draft, png) => keepSketchSnapshot(p.id, sketchName(draft), png),
       adapter: () => canvasAdapter(),
       changed: render,

@@ -16,12 +16,17 @@ let answer: (a: Send) => Promise<unknown> = async () => null;
 let hostChannels: object[] = [];
 /** The sketch draft kept on this Mac, as the backend keeps it across a restart. */
 let keptSketch: unknown = null;
+/** The past sketches in the project's history. */
+let pastSketches: object[] = [];
 const call = vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> => {
   if (cmd === "sketch_draft") {
     if (a!.clear) return (keptSketch = null);
     if (a!.draft) keptSketch = a!.draft;
     return keptSketch;
   }
+  if (cmd === "sketch_history") return pastSketches;
+  if (cmd === "sketch_history_keep") return { id: "h2" };
+  if (cmd === "sketch_history_scene") return JSON.stringify({ type: "excalidraw", elements: [{ id: "past" }], files: {} });
   if (cmd === "chat_send") {
     sends.push(a as unknown as Send);
     return answer(a as unknown as Send);
@@ -80,6 +85,7 @@ beforeEach(async () => {
   vi.resetModules();
   sends = [];
   keptSketch = null;
+  pastSketches = [];
   answer = async () => null;
   hear = null;
   store.clear();
@@ -1021,6 +1027,34 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     expect(asks()).toBe("You wrote this message for secret. Choose where it goes:");
     await enter();
     expect(went()).toEqual([]);
+  });
+
+  it("a past sketch opened over one kept for General counts as drawn in the channel on screen, also on disk", async () => {
+    keptSketch = { scene, note: "Move the logo", channel: "general" };
+    pastSketches = [{ id: "h1", name: "Secret plan", kind: "attached", at: 1, thumb: null }];
+    await launch();
+    panel.choose("p", "c1");
+    await canvas();
+    document.querySelector<HTMLButtonElement>(".sketch-history-item")!.click();
+    await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>(".inline-sketch input")!.value).toBe("Secret plan"));
+    await flush();
+    expect(keptSketch).toMatchObject({ note: "Secret plan", channel: "c1" });
+    panel.choose("p", "general");
+    await attach();
+    expect(asks()).toBe("You wrote this message for secret. Choose where it goes:");
+    await enter();
+    expect(went()).toEqual([]);
+  });
+
+  it("kept before its channel was saved, is kept again without one", async () => {
+    keptSketch = { scene, note: "Move the logo" };
+    await launch();
+    await canvas();
+    const note = document.querySelector<HTMLInputElement>(".inline-sketch input")!;
+    note.value = "Move the logo left";
+    note.dispatchEvent(new Event("input"));
+    await vi.waitFor(() => expect(keptSketch).toMatchObject({ note: "Move the logo left" }));
+    expect(keptSketch).not.toHaveProperty("channel");
   });
 
   it("kept before its channel was saved, asks where it goes before Send", async () => {
