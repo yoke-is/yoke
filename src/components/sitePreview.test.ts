@@ -447,3 +447,24 @@ it("tells the owner how to keep their project's own preview when it went missing
   expect(button(undefined, true).disabled, "while the project deploys").toBe(true);
   expect(button().disabled).toBe(false);
 });
+
+it("reads a preview again after Resume, so a card read while stopped doesn't keep saying so", async () => {
+  const { observeStop } = await import("../stopSignal");
+  observeStop(true);
+  const p = { id: "site-stopped" } as Project;
+  let stopped = true;
+  vi.mocked(call).mockImplementation(async (cmd: string) => cmd === "site_deploy_state"
+    ? stopped
+      ? { local: true, site: null, worker: null, refused: "Everything is stopped. Resume to check whether Yoke's server can host this project's Worker.", live: null }
+      : { local: true, site: "", worker: "wrangler.jsonc", live: null }
+    : null);
+  sitePreview(p);
+  await vi.waitFor(() => expect(sitePreview(p)!.textContent).toContain("Everything is stopped. Resume to check whether Yoke's server can host this project's Worker."));
+  expect(sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-site")!.disabled).toBe(true);
+  stopped = false;
+  observeStop(false);
+  sitePreview(p);
+  await vi.waitFor(() => expect(sitePreview(p)!.textContent).toContain("Builds the Worker in wrangler.jsonc with the project's own wrangler, then publishes it. New previews are Permissioned."));
+  expect(sitePreview(p)!.textContent).not.toContain("Everything is stopped");
+  expect(sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-site")!.disabled).toBe(false);
+});
