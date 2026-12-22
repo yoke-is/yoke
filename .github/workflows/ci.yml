@@ -567,11 +567,9 @@ jobs:
         env:
           YOKE_REAL_HDIUTIL: '1'
         run: |
+          set -o pipefail
           log="$RUNNER_TEMP/real-hdiutil.log"
-          code=0
-          cargo test --locked ${{ matrix.features }} --lib private_image::tests::real -- --ignored > "$log" 2>&1 || code=$?
-          cat "$log"
-          [ "$code" = 0 ] || exit "$code"
+          cargo test --locked ${{ matrix.features }} --lib private_image::tests::real -- --ignored 2>&1 | tee "$log"
           grep -q '^test result: ok\. 2 passed; 0 failed' "$log" || { echo "expected both real hdiutil tests to run"; exit 1; }
       - name: Clippy
         if: matrix.rust
