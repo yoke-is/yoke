@@ -3879,6 +3879,16 @@ describe("device chains", () => {
     const many = Array.from({ length: CHAIN_MEMBER_MAX + 1 }, (_, i) => row(ada.member, device(i)));
     expect((await put(r, r.hostToken, many.slice(0, CHAIN_MEMBER_MAX))).status).toBe(204);
     expect((await put(r, r.hostToken, many.slice(CHAIN_MEMBER_MAX))).status).toBe(409);
+    // Nor past it by countersigning a device Ada's Mac added.
+    expect((await put(r, ada.token, many.slice(CHAIN_MEMBER_MAX))).status).toBe(204);
+    const countersigned = await put(r, r.hostToken, many.slice(CHAIN_MEMBER_MAX));
+    expect(countersigned.status).toBe(409);
+    expect(await error(countersigned)).toBe("too_many_rows");
+    // At its limit, the host still confirms a revocation and changes a row it holds.
+    expect((await put(r, r.hostToken, [row(ada.member, device(0), "R".repeat(200))])).status).toBe(204);
+    // Ada's own row stays hers, and the host still confirms its revocation.
+    expect((await put(r, r.hostToken, [row(ada.member, device(CHAIN_MEMBER_MAX), "R".repeat(200))])).status).toBe(204);
+    expect((await put(r, r.hostToken, [row(ada.member, device(1), null, "U".repeat(300))])).status).toBe(204);
   });
   it("a member's own rows never keep out the host's", async () => {
     const r = await createRoom();

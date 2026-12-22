@@ -1128,10 +1128,13 @@ export class Room extends DurableObject<RoomEnv> {
     return new Response(null, { status: 204 });
   }
 
-  /** Ends someone's membership and everything the room held of it. The addresses whose invites it
-   *  ended, for `unnote`, or null when they had no membership. */
-  private takeOut(member: string, code: number, reason: string): string[] | null {
+  /** Ends someone's membership and everything the room held of it, their device chain too unless
+   *  `chain` keeps it (a leave). The addresses whose invites it ended, for `unnote`, or null when
+   *  they had no membership. */
+  private takeOut(member: string, code: number, reason: string, chain: "keep" | "forget" = "forget"): string[] | null {
     const had = this.access(member);
+    // A chain kept from a leave still ends at a removal that comes after it.
+    if (chain === "forget") forgetMemberKeys(this.sql, member, "forget");
     if (!this.sql.exec("DELETE FROM members WHERE id = ?", member).rowsWritten) return null;
     // An invite still waiting for an address of theirs would let them straight back in from another account.
     const ended = this.sql.exec<{ address: string }>(
@@ -1139,7 +1142,7 @@ export class Room extends DurableObject<RoomEnv> {
       member,
     ).toArray();
     this.sql.exec("DELETE FROM people WHERE id = ?", member);
-    forgetMemberKeys(this.sql, member);
+    forgetMemberKeys(this.sql, member, chain);
     this.sql.exec(
       "DELETE FROM frames WHERE json_extract(frame, '$.from') = ?1 OR json_extract(frame, '$.member') = ?1 OR json_extract(frame, '$.to') = ?1",
       member,
@@ -1261,7 +1264,7 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (path === "/leave" && method === "POST") {
       if (caller.user === this.meta("owner")) return error("is_host", 409);
-      const ended = this.takeOut(caller.user, 4001, "unauthorized");
+      const ended = this.takeOut(caller.user, 4001, "unauthorized", "keep");
       this.forward({ v: 1, from: RELAY, type: "member", body: "", member: caller.user, left: true });
       await this.unnote(ended ?? []);
       await this.schedule();

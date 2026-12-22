@@ -205,7 +205,7 @@ it("never names the host by an email address in anyone's list", async () => {
   for (const who of [vic, ada]) expect(JSON.stringify(await list(who))).not.toContain(mail(p.host));
 });
 
-it("forgets the relay's copy of a member's device chain when they leave, or are removed", async () => {
+it("keeps a member's device chain through a leave, and ends it at a removal", async () => {
   const p = await project();
   const row = (who: Someone) => ({ member: who.user, device: `dev${"0".repeat(19)}`, statement: "T".repeat(300), signature: "G".repeat(86), signer: "S".repeat(22), revoked: null });
   const count = () => runInDurableObject(p.stub, (_, state) =>
@@ -216,10 +216,16 @@ it("forgets the relay's copy of a member's device chain when they leave, or are 
     expect((await call(who, "PUT", `/api/rooms/${p.room}/chain`, { rows: [{ ...row(who), revoked: "R".repeat(200) }] })).status).toBe(204);
   }
   expect(await count()).toEqual([2, 2]);
-  // The host's app keeps the chain itself, and writes it here again if they come back.
+  // A leave keeps Ada's chain and what waits on it (K7); a Remove ends Bo's.
   expect((await p.api(ada, "POST", "/leave")).status).toBe(204);
-  expect(await count()).toEqual([1, 1]);
+  expect(await count()).toEqual([2, 2]);
   expect((await p.rooms("DELETE", `/members/${bo.user}`)).status).toBe(204);
+  expect(await count()).toEqual([1, 1]);
+  // Back in, Ada finds her chain; a Remove after a leave ends it too.
+  await p.join(ada, "collaborator");
+  expect((await call(ada, "GET", `/api/rooms/${p.room}/chain`)).body.rows.map((r: Msg) => r.pending)).toEqual([["R".repeat(200)]]);
+  expect((await p.api(ada, "POST", "/leave")).status).toBe(204);
+  await p.rooms("DELETE", `/members/${ada.user}`);
   expect(await count()).toEqual([0, 0]);
 });
 

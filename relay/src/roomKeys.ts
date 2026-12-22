@@ -157,10 +157,11 @@ export function readEpochs(sql: SqlStorage): { epoch: number; announcement: stri
 }
 
 /** A removed member's rows go with them, their device chain's too (§6). */
-export function forgetMemberKeys(sql: SqlStorage, member: string) {
+export function forgetMemberKeys(sql: SqlStorage, member: string, chain: "keep" | "forget") {
   sql.exec("DELETE FROM room_keys WHERE member = ?", member);
-  // Only the relay's copy: the host's app keeps each chain (K7) and writes it here again when
-  // someone who left is let back in.
+  // Only a removal ends a member's chain, with the revocations waiting on it (K7, §6): one who
+  // left and comes back keeps theirs.
+  if (chain === "keep") return;
   sql.exec("DELETE FROM device_chain WHERE member = ?", member);
   sql.exec("DELETE FROM chain_revocations WHERE member = ?", member);
 }
@@ -256,7 +257,8 @@ export function writeChainRows(
           if (had?.revoked) throw new ChainRollback("revoked");
           if (had?.host) throw new ChainRollback("row_held");
         }
-        added ||= !had;
+        // A row new to the writer's count: a new one, or the host countersigning a member's.
+        added ||= !had || (isHost && !had.host && !r.revoked);
         sql.exec(
           `INSERT INTO device_chain (member, device, statement, signature, signer, revoked, created, host) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT (member, device) DO UPDATE SET statement = excluded.statement, signature = excluded.signature,
@@ -264,8 +266,9 @@ export function writeChainRows(
           r.member, r.device, r.statement, r.signature, r.signer, r.revoked, now, isHost ? 1 : 0,
         );
       }
-      // Only a write that adds a row is held to the limits, so a room past one (when people who
-      // left come back) still takes revocations and changes to rows it holds.
+      // Only a write that adds a row to its count is held to the limits, so a room past one (when
+      // people who left, whose chains it kept, come back) still takes revocations and changes to
+      // rows it holds.
       if (!added) return "ok";
       const mine = isHost ? 1 : 0;
       const count = (where: string, ...args: SqlStorageValue[]) =>
