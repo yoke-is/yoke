@@ -225,7 +225,7 @@ it("a draft left by an attach whose clean-up failed is kept as a sketch of its o
 });
 it("a discard's question says a copy stays for a sketch reopened from an attached one, and one edited after attaching",async()=>{
  const detail=()=>document.querySelector("dialog.confirm-dialog p")!.textContent;
- const stays="Its drawing and note are deleted from this Mac. Any copy of it in your sketches below stays.";
+ const stays="Its drawing and note are deleted from this Mac. Any copy of it in your sketches stays.";
  const r=rig();withHistory(r,[{id:"a1",name:"Red button",kind:"attached",at:2,thumb:null}]);
  const root=await r.open();root.querySelector<HTMLButtonElement>('[aria-label="Open attached sketch Red button"]')!.click();await flush();
  discardX(root).click();expect(detail()).toBe(stays);
@@ -238,15 +238,15 @@ it("a discard's question says a copy stays for a sketch reopened from an attache
  expect(other.textContent).toContain("Your later edits remain a draft.");
  discardX(other).click();expect(detail()).toBe(stays);
 });
-it("a discard's question says a copy kept in the sketch history stays, and only when there is one",async()=>{
+it("a discard's question says any copy in the sketch history stays, whether or not the history could be read",async()=>{
  const detail=()=>document.querySelector("dialog.confirm-dialog p")!.textContent;
  // Reopened from disk as a draft kept in the history.
  const kept=rig({scene:scene("saved"),note:"Move the heading",entry:"h1"});const root=await kept.open();
  discardX(root).click();
- expect(detail()).toBe("Its drawing and note are deleted from this Mac. Any copy of it in your sketches below stays.");
+ expect(detail()).toBe("Its drawing and note are deleted from this Mac. Any copy of it in your sketches stays.");
  document.querySelector<HTMLButtonElement>("dialog.confirm-dialog .confirm-dialog-cancel")!.click();
  dropSketches(new Set());
- const fresh=rig({scene:scene("saved"),note:"Move the heading"});const other=await fresh.open();
+ const unread=rig({scene:scene("saved"),note:"Move the heading"});withHistory(unread,[]).list=vi.fn(async()=>{throw Error("disk busy");});const other=await unread.open();
  discardX(other).click();
- expect(detail()).toBe("Its drawing and note are deleted from this Mac.");
+ expect(detail()).toBe("Its drawing and note are deleted from this Mac. Any copy of it in your sketches stays.");
 });

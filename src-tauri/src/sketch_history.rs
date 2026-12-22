@@ -111,7 +111,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     result
 }
 
-/// What the window asks to keep: entry `id` again when given, else a new one.
+/// What the window asks to keep: entry `id` again when given and not attached, else a new one.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Keep {
