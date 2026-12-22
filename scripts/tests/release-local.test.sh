@@ -153,9 +153,15 @@ mkdir -p "$tmp/site/tools"
 stub "$tmp/fake/python3" 'while [ "$1" != -- ]; do shift; done; shift; YOKE_MOCK_URL=http://127.0.0.1:1/dev/mock.html exec "$@"'
 stub "$tmp/fake/node" 'echo "$YOKE_APP_DIR $YOKE_APP_URL $PLAYWRIGHT_MODULE $*"'
 app="$(cd "$repo" && pwd -P)"
-check "the export step runs yoke-site's exporter on this checkout, with the tag and the notes" \
+check "the export step runs yoke-website's exporter on this checkout, with the tag and the notes" \
   "$app http://127.0.0.1:1/dev/mock.html $app/node_modules/playwright-core/index.mjs $tmp/site/tools/export-release-visuals.mjs vX.Y.Z $tmp/notes.md" \
-  "$(cd "$app" && step export-release-visuals.mjs | sed "s|YOKE_SITE_CHECKOUT|$tmp/site|" | PATH="$tmp/fake:$PATH" /bin/bash)"
+  "$(cd "$app" && step export-release-visuals.mjs | sed "s|YOKE_WEBSITE_CHECKOUT|$tmp/site|" | PATH="$tmp/fake:$PATH" /bin/bash)"
+tip=0123456789abcdef0123456789abcdef01234567
+stub "$tmp/fake/gh" 'if [ "$1" = api ]; then echo '"$tip"'; fi'
+: > "$log"; step 'gh workflow run' | PATH="$tmp/fake:$PATH" /bin/bash
+check "the deploy step dispatches yoke-site's Deploy with yoke-website main's full sha" \
+  "gh api repos/yoke-is/yoke-website/commits/main -q .sha
+gh workflow run deploy.yml -R yoke-is/yoke-site -f sha=$tip" "$(cat "$log")"
 stub "$tmp/fake/node" ''
 stub "$tmp/fake/curl" '[ -n "$LIVE" ] || exit 22
 printf "{\n  \"tag\": \"vX.Y.Z\",\n  \"source\": \"%s\",\n" "$LIVE"'
