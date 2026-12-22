@@ -35,6 +35,37 @@ for (const engine of [chromium, webkit]) {
     await page.waitForFunction(() => [...document.querySelectorAll('.thread .message-image img')].at(-2).naturalWidth === 300);
     assert.equal(await said('Before (actual)'), 'Before (actual)', `${name}: a picture that draws isn't flagged`);
     assert.equal(await said('Far (actual)'), 'Far (actual)', `${name}: one far out of view isn't read yet`);
+    // A redraw makes the picture again: it is flagged from the start, not once it has failed again.
+    const redrawn = await page.evaluate(async () => {
+      const last = () => [...document.querySelectorAll('.thread .message-media')].at(-1);
+      const { messageImage } = await import('/src/components/messageImage.ts');
+      const { parseMarkdown } = await import('/src/markdown.ts');
+      const events = JSON.parse(localStorage.getItem('yoke-mock-thread-01SEEDLOCAL'));
+      const src = window.__broken = parseMarkdown(events.at(-1).text).findLast((b) => b.kind === 'image').src;
+      const draw = () => { const el = messageImage(src, 'After (actual)', null); last().after(el); const said = el.querySelector('.media-caption').textContent; return { el, said }; };
+      const first = draw();
+      await new Promise((ok) => setTimeout(ok, 500));
+      const failed = first.el.querySelector('.media-caption').textContent;
+      first.el.remove();
+      const again = draw();
+      again.el.remove();
+      return [first.said, failed, again.said];
+    });
+    assert.deepEqual(redrawn, ['After (actual)', "After (actual) (couldn't load)", "After (actual) (couldn't load)"], `${name}: a redraw stays flagged`);
+    // Among small pictures it takes a small picture's room.
+    const sizes = await page.evaluate(async () => {
+      const { messageImage } = await import('/src/components/messageImage.ts');
+      return ['task-media-grid', 'mention-media'].map((cls) => {
+        const box = Object.assign(document.createElement('div'), { className: cls });
+        const board = Object.assign(document.createElement('div'), { className: 'board-view' });
+        board.append(box); document.body.append(board);
+        box.append(messageImage(window.__broken, 'Small', null));
+        const height = box.querySelector('img').getBoundingClientRect().height;
+        board.remove();
+        return height;
+      });
+    });
+    assert.deepEqual(sizes, [90, 60], `${name}: a broken thumbnail keeps the others' height`);
     await page.screenshot({ path: join(out, `broken-picture-${name}.png`) });
     await picture('Far (actual)').scrollIntoViewIfNeeded();
     await picture('Far (actual)').locator('.message-image.missing').waitFor({ timeout: 5000 });

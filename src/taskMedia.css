@@ -4,6 +4,7 @@
 .task-media-grid .message-media { margin: 0; display: flex; flex-direction: column; align-items: flex-start; min-width: 64px; max-width: 200px; }
 .task-media-grid .message-image { width: auto; }
 .task-media-grid .message-image img { width: auto; height: 90px; max-width: 200px; object-fit: contain; }
+.task-media-grid .message-image:not(.sized).missing img { width: 120px; height: 90px; }
 
 .task-media-grid .media-caption { display: block; font-size: 11px; line-height: 1.4; margin-top: 4px; overflow-wrap: anywhere; }
 /* Captions wrap to their picture instead of widening the column; source pills keep their compact width. */

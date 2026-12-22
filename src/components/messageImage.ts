@@ -26,6 +26,9 @@ export function whenNear(el: Element, show: () => void) {
 /** Controls to show on a message's image (its `index`th, from 1), or null for none. */
 export type ImageTools = (image: { src: string; alt: string; index: number; img: HTMLImageElement }) => HTMLElement | null;
 
+/** Pictures the browser couldn't draw, so a redraw shows them flagged at once and nothing moves. */
+const undrawable = new Set<string>();
+
 /** Embedded raster images never fetch a remote URL or depend on the sender's filesystem.
  *  `project`: whose thread the message is in. `missing` is told when the picture can't be shown. */
 export function messageImage(src: string, alt: string, project: string | null, tools?: ImageTools, index = 1, missing?: () => void): HTMLElement {
@@ -41,7 +44,7 @@ export function messageImage(src: string, alt: string, project: string | null, t
   const media = h("div", { class: "message-media" }, button, tools?.({ src, alt, index, img }) ?? null, alt ? caption : null);
   let shown = ready ?? null;
   /** Its bytes didn't arrive, or the browser can't draw them: say so, in the room it already has. */
-  const fail = () => {
+  const flag = () => {
     shown = null;
     button.classList.remove("loading");
     button.classList.add("missing");
@@ -49,11 +52,18 @@ export function messageImage(src: string, alt: string, project: string | null, t
     if (stand) { img.src = stand; button.classList.add("sized"); }
     img.alt = caption.textContent = `${alt || "Image"} (couldn't load)`;
     media.append(caption);
-    missing?.();
   };
-  // Only drawing it finds a picture whose header is right and whose data isn't.
-  img.addEventListener("error", fail, { once: true });
-  if (lazy) {
+  const fail = () => { flag(); missing?.(); };
+  const known = undrawable.has(src);
+  if (known) {
+    flag();
+    // Its caller hasn't placed it yet.
+    if (missing) queueMicrotask(missing);
+  } else {
+    // Only drawing it finds a picture whose header is right and whose data isn't.
+    img.addEventListener("error", () => { undrawable.add(src); fail(); }, { once: true });
+  }
+  if (lazy && !known) {
     whenNear(button, () => {
       imageData(src, project).then(
         (data) => { shown = data; img.src = data; button.classList.remove("loading", "sized"); },

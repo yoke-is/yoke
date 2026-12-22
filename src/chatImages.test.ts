@@ -127,10 +127,10 @@ describe("a message's referenced image", () => {
     expect(call).not.toHaveBeenCalled();
   });
 
-  it("says it couldn't load when the browser can't draw its bytes, embedded, fetched or redrawn", async () => {
+  it("says it couldn't load when the browser can't draw its bytes, embedded or fetched", async () => {
     call.mockResolvedValue(PNG);
-    const sized = `${REF}.900.3201`;
-    for (const src of [PNG, sized, sized]) {
+    const embedded = "data:image/png;base64,YnJva2Vu", sized = `yoke-image:01T.7.0.${PNG.length}.900.3201`;
+    for (const src of [embedded, sized]) {
       const missing = vi.fn();
       const shown = messageImage(src, "shot", "01T", undefined, 1, missing);
       near();
@@ -146,9 +146,24 @@ describe("a message's referenced image", () => {
       expect(button.classList.contains("sized")).toBe(src === sized);
       expect(img.getAttribute("src")!.startsWith("data:image/svg+xml,")).toBe(src === sized);
     }
-    const unnamed = messageImage(PNG, "", null);
+    const unnamed = messageImage("data:image/png;base64,YmFkZGVy", "", null);
     expect(unnamed.querySelector(".media-caption")).toBeNull();
     unnamed.querySelector("img")!.dispatchEvent(new Event("error"));
     expect(unnamed.querySelector(".media-caption")!.textContent).toBe("Image (couldn't load)");
+  });
+
+  it("drawn twice, flags each copy the browser can't draw, and any redraw at once", async () => {
+    const src = "data:image/png;base64,dHdpY2U=";
+    const said = (el: HTMLElement) => el.querySelector(".media-caption")!.textContent;
+    const copies = [messageImage(src, "shot", null), messageImage(src, "shot", null)];
+    copies.forEach((c) => c.querySelector("img")!.dispatchEvent(new Event("error")));
+    expect(copies.map(said)).toEqual(["shot (couldn't load)", "shot (couldn't load)"]);
+    const missing = vi.fn();
+    const redrawn = messageImage(src, "shot", null, undefined, 1, missing);
+    expect(said(redrawn)).toBe("shot (couldn't load)");
+    expect(missing).not.toHaveBeenCalled();
+    await tick();
+    redrawn.querySelector("img")!.dispatchEvent(new Event("error"));
+    expect(missing).toHaveBeenCalledOnce();
   });
 });
