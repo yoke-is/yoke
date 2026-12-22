@@ -52,6 +52,7 @@ Two pages. **Project settings** opens from the gear and is about the current pro
 | Usage limits | You |
 | Credits | You; AI Enabled inside it is labelled "On this Mac" |
 | Guidelines | You |
+| (new) New projects: the staffing, instructions, idle agents and backlog review a new project starts with | You |
 | Your phone | You |
 | Read aloud | You |
 | Your voice | You |
@@ -99,11 +100,12 @@ Keep improving, Memory sending and Knightwatch are already stored per project; o
 
 The new values go in places no older version writes: `project-settings.json` in Yoke's data folder, and `yoke.autoRetire.projects` in local storage. An older version rewrites `autoscaler.json`, the config and `yoke.autoRetire` without fields it doesn't know, so a map kept inside them would be lost by a downgrade, and a project turned off could turn back on.
 
-One rule for all of them: **a project with no saved value of its own uses the old value.** Nothing is copied or deleted at update time, so every project behaves the day after the update as it did the day before, an older version still finds its value, and there is no migration to fail halfway. Saving on a project's page writes that project only. No screen writes the old value any more, so it cannot shift under a project later.
+One rule for all of them: **a project that existed at the update and has no value of its own uses the old value.** The first start after the update saves the ids of those projects. Their values are not copied or deleted, so every project behaves the day after the update as it did the day before, and an older version still finds its value. Saving on a project's page writes that project only. No screen writes the old values any more, so they cannot shift under a project later.
 
-- **New projects don't inherit the old switches.** Creating or joining a project writes its values: staffing off, backlog review off, idle agents at Yoke's default, and the old shared text as its instructions. Someone who turned staffing off everywhere doesn't find it on in the next project.
-- **Suggested instruction updates** that target the shared text show on each project's page for the text that project uses. Accepting writes that project's text only. Undo puts back what it had, including having no text of its own.
-- An unreadable file is an error the page shows. It never falls back to a value that acts more: staffing, retiring and the backlog review stay off until it reads.
+- **New projects start from the New projects section.** It shows the old values until the person changes them, so a choice made before the update stays picked. Creating or joining a project copies the section's values to that project. Changing the section never changes a project that exists.
+- A project with no value that isn't among the saved ids, such as one whose first save failed or one added by an older version, has staffing, retiring and backlog review off, and its page says they aren't set yet.
+- **Suggested instruction updates** that target the shared text are decided per project: accepted, skipped and the text before are kept under the update and the project, in `project-settings.json`. Accepting or skipping in one project leaves the suggestion open in the others. Undo puts back what that project had, including having no text of its own. The New projects text is one more target with its own decision. Decisions made before the update count for every project that existed then.
+- An unreadable file, or an unreadable `yoke.autoRetire.projects`, is an error the page shows. It never falls back to a value that acts more: staffing, retiring and the backlog review stay off until it reads.
 - Removing a project removes its entries from the new places.
 - Turning staffing off in one project leaves the others staffed. The number of agents a Mac can run stays one limit for the Mac.
 - Until the per-project policy ships, Autonomy on this page says "Applies to all your projects", because it does.
@@ -120,15 +122,15 @@ The host and owner rename changes words in these same sections, so step 2 starts
 
 ## 7. Tests
 
-- Six projects: the open menu shows three when none needs the person, and also each one that does; it doesn't scroll, and no row is taller than two lines. Long names, no subtitle, two-digit counts.
+- Six projects: the open menu shows three when none needs the person, and also each one that does; at those sizes it doesn't scroll, and no row is taller than two lines. Long names, no subtitle, two-digit counts. With twenty projects that all need the person, the menu keeps today's height limit and scrolls, and Browse all, New project and Project settings stay in view below the list.
 - A project becoming more recent, or getting a message, while the menu is open doesn't move a row.
 - Rename in the Browse window offers Project folder when the folder is missing.
 - Counts on Browse all are exactly those of the unlisted projects.
 - Arrows, Return and Escape in the menu, the window and the collapsed sidebar.
 - Inventory: every title rendered on either page is in the table once, every title in the table is rendered on its page once, and every section title that exists before the change is in the table or its aliases.
 - Every existing "Settings → X" link lands on its section; search on each page finds a section on the other.
-- For each value in section 5: with only the old value saved, two projects both read it; saving in one leaves the other and the old value unchanged; an unreadable file turns nothing on; a project added after the update starts with staffing and backlog review off; an older version saving its own files leaves the new values as they were.
-- Accepting and undoing a suggested instruction update changes one project.
+- For each value in section 5: with only the old value saved, two projects both read it; saving in one leaves the other and the old value unchanged; an unreadable file turns nothing on; a project added after the update starts with the New projects values, including idle retiring turned off before the update; a project with no value and no saved id has all three off; an older version saving its own files leaves the new values as they were.
+- The same suggested instruction update can be accepted in one project, skipped in a second and undone in the first, each without touching the other.
 - Both pages at 760 px wide have no sideways scroll.
 
 The app has one light appearance, so there are no dark pictures to compare.
