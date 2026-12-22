@@ -56,7 +56,7 @@ try {
     // Closed and opened again while the room is still on its way.
     await page.keyboard.press('Escape');
     await invite.click();
-    await page.getByRole('button', { name: 'Create secret link' }).first().waitFor();
+    await page.locator('.dialog .room.share:not([aria-busy]) button.share-create').waitFor();
     await page.screenshot({ path: `${out}/invite-${name}-ready-${tag}.png` });
     const frames = (await page.evaluate(() => window.__frames)).map((f) => JSON.parse(f));
     console.log(name, JSON.stringify(frames));
