@@ -11,7 +11,7 @@ try {
   await page.goto(`${process.env.YOKE_MOCK_URL}?members=3&heldoffer&relay=up&silent=1&update=none`);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
 
-  await page.locator('.people-invite').click();
+  await page.locator('.side button.people-invite').click();
   const held = page.locator('.room-held', { hasText: 'scout' });
   await held.waitFor();
   const share = await held.innerText();
