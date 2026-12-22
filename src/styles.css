@@ -1269,42 +1269,6 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 
 .side .person-welcome { margin: 0; padding: 4px 10px; font-size: 13px; font-weight: 600; }
 
-/* Share of agents per project: the sidebar badge and the split dialog. */
-/* The badge rests left of the trash button's slot, so the trash appearing on hover moves nothing. */
-.projects li > .alloc-badge { position: absolute; top: 7px; right: 30px; padding: 1px 5px; border-radius: 4px; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--muted); background: rgba(21, 20, 15, 0.05); }
-.projects li > .alloc-badge:hover { color: var(--ink); background: rgba(21, 20, 15, 0.1); }
-.projects li:has(> .alloc-badge) > .proj { padding-right: 72px; }
-/* Too narrow for a name beside the badge: the share moves to the row's tooltip; the trash keeps its slot. */
-@container side (max-width: 199px) {
-  .projects li > .alloc-badge { display: none; }
-  .projects li:has(> .alloc-badge) > .proj { padding-right: 30px; }
-}
-.dialog.alloc { width: min(640px, calc(100vw - 48px)); }
-.alloc-capacity { min-height: 1.4em; margin: -4px 0 16px; color: var(--muted); }
-/* The bar doesn't clip, so a divider beside a 0% share, on the bar's edge, stays whole and grabbable;
-   the end segments carry the bar's rounding instead. */
-.alloc-bar { display: flex; height: 44px; margin: 8px 0 0; border-radius: 6px; background: var(--side); user-select: none; touch-action: none; }
-.alloc-seg:first-child { border-radius: 6px 0 0 6px; }
-.alloc-seg:last-child { border-radius: 0 6px 6px 0; }
-.alloc-seg { flex: 0 0 auto; min-width: 0; display: flex; flex-wrap: wrap; align-content: center; align-items: center; justify-content: center; overflow: hidden; font: 600 12px/1 var(--display); color: var(--ink); white-space: nowrap; }
-.alloc-seg small { flex-basis: 100%; margin-top: 2px; text-align: center; font: 400 11px/1.2 var(--display); }
-/* A divider is a dark pull-bar: a line reaching past the bar's edges, with a tab at its foot. */
-.alloc-divider { flex: 0 0 2px; margin: 0 -1px; position: relative; z-index: 1; cursor: col-resize; }
-.alloc-divider::before { content: ""; position: absolute; inset: 0 -6px; }
-.alloc-divider::after { content: ""; position: absolute; top: -7px; bottom: -9px; left: 0; width: 2px; border-radius: 1px; background: var(--ink); }
-.alloc-tab { position: absolute; left: 50%; bottom: -15px; width: 10px; height: 7px; transform: translateX(-50%); background: var(--ink); clip-path: polygon(50% 0, 100% 100%, 0 100%); pointer-events: none; }
-.alloc-divider:hover::after, .alloc-divider:focus-visible::after { left: -1px; width: 4px; }
-.alloc-divider:hover .alloc-tab, .alloc-divider:focus-visible .alloc-tab { width: 12px; height: 8px; }
-.alloc-divider:focus-visible { outline: none; }
-/* Percents are buttons: click one to type the share. */
-.alloc-pct { padding: 2px 3px; border: 0; border-radius: 4px; background: none; font: inherit; color: inherit; cursor: text; }
-.alloc-pct:hover, .alloc-pct:focus-visible { background: rgba(255, 255, 255, 0.6); outline: none; box-shadow: 0 0 0 1px rgba(21, 20, 15, 0.35); }
-.alloc-edit { width: 4ch; padding: 1px 2px; font: inherit; text-align: center; color: var(--ink); background: var(--white); border: 1px solid var(--ink); border-radius: 4px; outline: none; }
-/* Names sit under their segments; a thin slice's name drops a row rather than collide. */
-.alloc-names { position: relative; margin: 22px 0 4px; }
-.alloc-name { position: absolute; white-space: nowrap; font: 600 12px/18px var(--display); color: var(--ink); }
-.alloc-name .alloc-pct { padding: 0 1px; margin: 0 -1px; }
-.alloc-tick { position: absolute; top: -20px; width: 1px; margin-left: -0.5px; background: var(--faint); }
 /* Wide reply tables scroll inside their message instead of widening the chat. */
 .markdown-table { max-width: 100%; overflow-x: auto; margin: 8px 0; }
 .markdown-table table { border-collapse: collapse; width: max-content; min-width: 100%; }

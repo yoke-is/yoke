@@ -176,19 +176,6 @@ export const SCENES = {
       return { selector: ".inbox section[aria-label='Tasks that need you']", pad: 40 };
     },
   },
-  'swarm-share': {
-    alt: 'Each project’s share of the agents, and the split between them',
-    steps: [
-      { text: 'Drag a divider to give a project a bigger share of the agents.', at: '.alloc-divider' },
-      { text: 'Click a share to type it.', at: '.alloc-pct' },
-    ],
-    run: async ({ page }) => {
-      // The shares sit on the projects in the sidebar's dropdown.
-      await page.locator('nav.side .project-switch').click();
-      await page.locator('.alloc-badge').first().click();
-      return { selector: '.alloc' };
-    },
-  },
   'memory-kinds': {
     alt: 'Memory, with a label and icon for each kind of moment, filtered by kind',
     steps: [

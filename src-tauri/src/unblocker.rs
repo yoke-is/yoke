@@ -168,7 +168,7 @@ what to do and why. Skip duplicate comments on unchanged items.
 
 const HANDOFF_INSTRUCTIONS: &str = "
 After checking blockers, read the authoritative ready list and live swarm status. Use the
-preamble's work order, allocation and Mac capacity check. Give work only to existing
+preamble's work order and Mac capacity check. Give work only to existing
 implementation agents that are idle with no active ticket, queue, pause or block. Leave
 reviewers, the Concierge and the improver on their existing duties. Exclude epics, tasks with an
 open child, assigned work, retros, explicit blockers, needs-you, one-reading (on the task or any bead above it), discussion
@@ -488,7 +488,6 @@ impl Port for LivePort<'_> {
         if !store
             .storage(&p.id)
             .is_ok_and(|s| s.tasks == crate::storage::Tasks::Beads)
-            || store.allocation().shares.get(&p.id) == Some(&0)
             || !risk::for_ticket(store.dir()).is_ok_and(|r| r.action_threshold() > risk::Level::Low)
         {
             return false;

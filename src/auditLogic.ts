@@ -74,6 +74,8 @@ export function linkText(link: string | undefined): string {
   if (!link) return "";
   const [kind, ...rest] = link.split(":");
   const id = rest.join(":");
+  // A task goes by the name people see, not the tracker's own prefix.
+  if (kind === "task") return `task-${id.slice(id.lastIndexOf("-") + 1)}`;
   const word = { message: "Message", agent: "Agent message", posted: "Post", bot: "Bot line", reaction: "Reaction" }[kind] ?? kind;
   return `${word} ${id}`;
 }

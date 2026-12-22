@@ -376,7 +376,6 @@ fn list_since_within(
     if let Some(store) = TaskStore::for_project(b.store(), &project.id)? {
         let tasks = store.list()?;
         let version = version_of(&serde_json::to_string(&tasks).map_err(std::io::Error::other)?);
-        b.note_idle(&project.id, is_idle(&tasks));
         let held = known == Some(version.as_str());
         return Ok((version, (!held).then_some(tasks)));
     }
@@ -397,21 +396,15 @@ fn list_since_within(
             })
             .map(|c| {
                 let held = known == Some(c.version.as_str());
-                (
-                    c.version.clone(),
-                    is_idle(&c.beads),
-                    (!held).then(|| c.beads.clone()),
-                )
+                (c.version.clone(), (!held).then(|| c.beads.clone()))
             });
-        if let Some((version, idle, beads)) = cached {
-            b.note_idle(&project.id, idle);
+        if let Some((version, beads)) = cached {
             return Ok((version, beads));
         }
     }
     let (out, key, writes) = shared_list(b, project, key, writes, timeout, recent)?;
     let beads = parse_list(&out)?;
     let version = version_of(&out);
-    b.note_idle(&project.id, is_idle(&beads));
     let mut lists = b.bead_lists.lock().unwrap_or_else(|e| e.into_inner());
     match key {
         Some(key) => lists.insert(
@@ -630,44 +623,6 @@ fn store_key(folder: &std::path::Path) -> Option<Vec<u8>> {
         }
     }
     Some(key)
-}
-
-/// Whether the project has nothing for its agents: no ready work and no task in progress.
-/// A project whose agents are all busy keeps its share, so lending never runs the Macs past
-/// the person's total.
-pub fn is_idle(beads: &[Bead]) -> bool {
-    !has_ready_work(beads)
-        && !beads
-            .iter()
-            .any(|b| b.status == "in_progress" && b.issue_type != "epic")
-}
-
-/// Whether an agent could pick up one of these beads now: an open, unassigned task (not an
-/// epic) that waits on no person (`needs-you`, `discussion` for a design question to decide, or
-/// `one-reading` until people agree one reading of their asks, on it or a bead above it), isn't a retro lesson, and has no open blocker and no open child (the work left is in its children). This is the work order's
-/// `bd ready --unassigned --exclude-label retro,one-reading`, minus tasks only a person can move.
-fn has_ready_work(beads: &[Bead]) -> bool {
-    let open: std::collections::HashSet<&str> = beads
-        .iter()
-        .filter(|b| b.status != "closed")
-        .map(|b| b.id.as_str())
-        .collect();
-    beads.iter().any(|b| {
-        b.status == "open"
-            && b.issue_type != "epic"
-            && b.assignee.as_deref().is_none_or(str::is_empty)
-            && !b.labels.iter().any(|l| {
-                matches!(
-                    l.as_str(),
-                    "retro" | "needs-you" | "one-reading" | "discussion"
-                )
-            })
-            && clear_to_take(b, beads)
-            && !b
-                .dependencies
-                .iter()
-                .any(|d| d.dep_type == "blocks" && open.contains(d.depends_on_id.as_str()))
-    })
 }
 
 /// Whether nothing above or below `b` among `beads` keeps it from an agent: it isn't held for one
@@ -2785,81 +2740,6 @@ mod tests {
         assert_eq!(updates(), 2);
     }
 
-    #[test]
-    fn ready_work_is_an_open_unassigned_unblocked_task_an_agent_can_take() {
-        assert!(has_ready_work(&[task("a", "open")]));
-        assert!(!has_ready_work(&[]));
-        for not_ready in [
-            task("a", "in_progress"),
-            task("a", "closed"),
-            task("a", "blocked"),
-            Bead {
-                issue_type: "epic".into(),
-                ..task("a", "open")
-            },
-            Bead {
-                assignee: Some("cl-1".into()),
-                ..task("a", "open")
-            },
-            Bead {
-                labels: vec!["needs-you".into()],
-                ..task("a", "open")
-            },
-            Bead {
-                labels: vec!["retro".into()],
-                ..task("a", "open")
-            },
-            Bead {
-                labels: vec!["one-reading".into()],
-                ..task("a", "open")
-            },
-            Bead {
-                labels: vec!["discussion".into()],
-                ..task("a", "open")
-            },
-        ] {
-            assert!(
-                !has_ready_work(std::slice::from_ref(&not_ready)),
-                "{not_ready:?}"
-            );
-        }
-        let waits = |on: &str| Bead {
-            dependencies: vec![Dep {
-                depends_on_id: on.into(),
-                dep_type: "blocks".into(),
-            }],
-            ..task("a", "open")
-        };
-        assert!(!has_ready_work(&[waits("b"), task("b", "in_progress")]));
-        assert!(has_ready_work(&[waits("b"), task("b", "closed")]));
-        let child = Bead {
-            dependencies: vec![Dep {
-                depends_on_id: "e".into(),
-                dep_type: "parent-child".into(),
-            }],
-            ..task("a", "open")
-        };
-        let epic = Bead {
-            issue_type: "epic".into(),
-            ..task("e", "open")
-        };
-        assert!(
-            has_ready_work(&[child, epic]),
-            "an open parent epic blocks nothing"
-        );
-    }
-
-    #[test]
-    fn a_task_with_an_open_child_is_not_ready_work_but_its_ready_child_is() {
-        let child = |status: &str| Bead {
-            parent: Some("a".into()),
-            ..task("a.1", status)
-        };
-        assert!(!has_ready_work(&[task("a", "open"), child("blocked")]));
-        assert!(has_ready_work(&[task("a", "in_progress"), child("open")]));
-        assert!(has_ready_work(&[task("a", "open"), child("closed")]));
-    }
-
     /// A held epic is often assigned, in progress or blocked, so not in `bd ready`'s list: the
     /// ready work is checked against the epic list too.
     #[test]
@@ -2954,12 +2834,7 @@ mod tests {
             parent: Some("s".into()),
             ..task("b", "open")
         };
-        assert!(!has_ready_work(&[held.clone(), child.clone()]));
-        assert!(!has_ready_work(&[
-            held.clone(),
-            sub.clone(),
-            grandchild.clone()
-        ]));
+        assert!(!clear_to_take(&child, &[held.clone(), child.clone()]));
         assert!(held_for_one_reading(
             &grandchild,
             &[held.clone(), sub.clone(), grandchild.clone()]
@@ -2968,7 +2843,7 @@ mod tests {
             labels: vec![],
             ..held
         };
-        assert!(has_ready_work(&[released, child]));
+        assert!(clear_to_take(&child, &[released, child.clone()]));
         // A parent loop ends instead of spinning.
         let a = Bead {
             parent: Some("b".into()),
@@ -2980,22 +2855,6 @@ mod tests {
             ..task("b", "open")
         };
         assert!(!held_for_one_reading(&a, &[a.clone(), b]));
-    }
-
-    #[test]
-    fn a_project_is_idle_only_with_no_ready_work_and_nothing_in_progress() {
-        assert!(is_idle(&[]));
-        assert!(is_idle(&[task("a", "closed"), task("b", "blocked")]));
-        assert!(!is_idle(&[task("a", "open")]), "ready work");
-        assert!(
-            !is_idle(&[task("a", "in_progress")]),
-            "its agents are busy: lending their share would run past the total"
-        );
-        let epic = Bead {
-            issue_type: "epic".into(),
-            ..task("e", "in_progress")
-        };
-        assert!(is_idle(&[epic]), "an epic in progress is no agent's work");
     }
 
     #[test]

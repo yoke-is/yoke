@@ -2,6 +2,7 @@ pub mod account_launch;
 pub mod account_signin;
 pub mod accountable;
 pub mod accounts;
+mod activity;
 pub mod adapters;
 pub mod agent_autonomy;
 pub mod agent_models;
@@ -162,9 +163,7 @@ pub mod yoked;
 use bridge::{BridgeError, KitchenBridge, KitchenInfo};
 use chat::{Event, Polled, Threads};
 use serde::Serialize;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 use store::{Project, Store};
 use tauri::State;
 
@@ -229,7 +228,6 @@ const HOST_ONLY: &[&str] = &[
     "pull_request",
     "pull_request_stage",
     "set_agent_sessions",
-    "set_allocation",
     "set_autonomy_instructions",
     "set_backlog_sweep",
     "set_knightwatch_mode",
@@ -3922,12 +3920,9 @@ async fn bead_field_changes(
 #[tauri::command]
 async fn bead_set_priority(b: State<'_, Bridge>, id: String, bead: String, priority: u8) -> R<()> {
     blocking(&b, move |b| {
-        Ok(beads::set_priority(
-            b,
-            &b.store().get_project(&id)?,
-            &bead,
-            priority,
-        )?)
+        beads::set_priority(b, &b.store().get_project(&id)?, &bead, priority)?;
+        audit::host_changed_task(b.store().dir(), &id, &bead, chat::now_ms());
+        Ok(())
     })
     .await
 }
@@ -3995,6 +3990,7 @@ async fn bead_write(
     blocking(&b, move |b| {
         let actor = b.host_author().name;
         beads::write(b, &b.store().get_project(&id)?, &bead, &write, &actor)?;
+        audit::host_changed_task(b.store().dir(), &id, &bead, chat::now_ms());
         Ok(actor)
     })
     .await
@@ -4674,33 +4670,6 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
     })
     .await
 }
-
-/// Save the person's split of agents across projects, which every sous's preamble reads.
-#[tauri::command]
-async fn set_allocation(
-    b: State<'_, Bridge>,
-    s: State<'_, Arc<stop::Stop>>,
-    allocation: store::Allocation,
-) -> R<()> {
-    blocking(&b, move |b| Ok(b.store().set_allocation(&allocation)?)).await?;
-    // Dragging a divider saves on every step; tell the Concierges once the split settles.
-    let mine = SPLIT_SAVES.fetch_add(1, Ordering::SeqCst) + 1;
-    let b = Arc::clone(b.inner());
-    let stop = Arc::clone(s.inner());
-    // one-shot: waits for the split to settle, then announces it once unless stopped.
-    std::thread::spawn(move || {
-        std::thread::sleep(SPLIT_SETTLE);
-        // Stopped: nothing is told now; SplitNotices announces it on Resume.
-        if SPLIT_SAVES.load(Ordering::SeqCst) == mine && !stop.is_stopped() {
-            b.announce_split();
-        }
-    });
-    Ok(())
-}
-
-/// Saves of the split so far; only the last one in a burst announces it.
-static SPLIT_SAVES: AtomicU64 = AtomicU64::new(0);
-const SPLIT_SETTLE: Duration = Duration::from_secs(3);
 
 #[tauri::command]
 async fn set_guidelines(b: State<'_, Bridge>, text: String) -> R<()> {
@@ -9318,15 +9287,14 @@ pub fn run() {
             stop.govern(Arc::clone(&project_chat_loop) as Arc<dyn stop::Halt>);
             drop(chat_window.set(app.handle().clone()));
             project_chat_loop.start();
-            // A split saved while stopped, or just before the last quit, is told on Resume or now.
-            let split = Arc::clone(app.state::<Bridge>().inner());
+            let shares = Arc::clone(app.state::<Bridge>().inner());
             stop.govern(
-                Arc::new(bridge::SplitNotices(Arc::clone(&split), Arc::clone(&stop)))
+                Arc::new(bridge::ShareNotices(Arc::clone(&shares), Arc::clone(&stop)))
                     as Arc<dyn stop::Halt>,
             );
             if !stop.is_stopped() {
-                // one-shot: tells each Concierge a split it hasn't heard yet
-                std::thread::spawn(move || split.announce_split());
+                // one-shot: tells each Concierge once that its old share of agents is gone
+                std::thread::spawn(move || shares.retire_shares());
             }
             let accounts_bridge = Arc::clone(app.state::<Bridge>().inner());
             if !stop.is_stopped() {
@@ -9576,7 +9544,6 @@ pub fn run() {
             autoscale_set,
             autoscale_kept,
             autoscale_undo,
-            set_allocation,
             ai_status,
             set_ai_enabled,
             forget_builder_index,
@@ -11454,13 +11421,13 @@ mod tests {
             refused(&g, "session_launch", json!({ "project": room })),
             no
         );
-        // Named as where a message goes, or as a key in the agent split.
+        // Named as where a message goes, or as a key.
         assert_eq!(
             refused(&g, "chat_interrupt", json!({ "id": "mine", "to": room })),
             no
         );
-        let split = json!({ "allocation": { "shares": { "mine": 50, room: 50 } } });
-        assert_eq!(refused(&g, "set_allocation", split), no);
+        let keyed = json!({ "order": { "ranks": { "mine": 1, room: 2 } } });
+        assert_eq!(refused(&g, "set_knightwatch_mode", keyed), no);
         // Words that only mention it, such as a pasted invite, are this Mac's to send.
         let pasted = json!({ "id": "mine", "text": format!("yoke://join/{room}#k=key") });
         assert_eq!(refused(&g, "sketch_draft", pasted), None);

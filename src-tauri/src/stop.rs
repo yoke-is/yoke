@@ -1468,7 +1468,6 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "session_members",
     "set_agent_alias",
     "set_ai_enabled",
-    "set_allocation",
     "set_auto_update",
     "set_autonomy_instructions",
     "set_backlog_sweep",

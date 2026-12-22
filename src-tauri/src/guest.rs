@@ -7769,7 +7769,7 @@ pub(crate) mod tests {
             serde_json::json!({ "id": ROOM }),
             serde_json::json!({ "id": "mine", "to": ROOM }),
             serde_json::json!({ "ids": ["mine", ROOM] }),
-            serde_json::json!({ "allocation": { "shares": { "mine": 60, ROOM: 40 } } }),
+            serde_json::json!({ "order": { "ranks": { "mine": 1, ROOM: 2 } } }),
         ] {
             assert!(g.names_joined(&args), "{args}");
         }

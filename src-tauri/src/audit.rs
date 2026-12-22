@@ -2,7 +2,8 @@
 //! `audit/<project>.jsonl` in Yoke's own folder. Every event the project's
 //! thread records is entered here as it is written (`Threads::append`), chat
 //! messages and agent replies included, and the approval gate enters each
-//! request, approval, denial and automatic approval with `record`.
+//! request, approval, denial and automatic approval with `record`. A task the host changes on the
+//! Board is entered with `host_changed_task`.
 //!
 //! An entry says who acted, which agent and whose agent it is, who is
 //! Accountable for the project, who asked, the approval in force, the kind of
@@ -35,6 +36,9 @@ use std::sync::Mutex;
 
 /// Appends from different threads of the app must not interleave or chain off the same line.
 static WRITE: Mutex<()> = Mutex::new(());
+
+/// The kind of an entry for a task the host changed on the Board.
+pub(crate) const TASK: &str = "task";
 
 /// What the project keeps entries for. Nothing deletes them yet.
 pub const RETENTION: &str = "keep";
@@ -198,7 +202,7 @@ pub fn hash(text: &str) -> String {
 
 /// The log's file. A project id is letters and digits only, as a thread's is, so no id can
 /// name a file outside `audit/`.
-fn path(app_dir: &Path, project: &str) -> io::Result<PathBuf> {
+pub(crate) fn path(app_dir: &Path, project: &str) -> io::Result<PathBuf> {
     if project.is_empty() || !project.chars().all(|c| c.is_ascii_alphanumeric()) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -354,6 +358,21 @@ fn record_as(
     f.write_all(buf.as_bytes())
 }
 
+/// Enter that the host changed `task` on the Board. The change is already made, so a failed write
+/// is noted and doesn't fail it.
+pub(crate) fn host_changed_task(app_dir: &Path, project: &str, task: &str, at: u64) {
+    let host = Actor {
+        name: host_name(app_dir).unwrap_or_else(|| "The host".into()),
+        kind: "person".into(),
+        id: None,
+    };
+    let mut f = Fact::new(at, TASK, format!("{} changed a task", host.name), host);
+    f.link = Some(format!("task:{task}"));
+    if let Err(e) = record(app_dir, project, &[f]) {
+        crate::applog::write(&format!("audit log for {project} not written: {e}"));
+    }
+}
+
 /// `project`'s log, oldest first, and where its chain first breaks.
 pub fn read(app_dir: &Path, project: &str) -> io::Result<Log> {
     let file = path(app_dir, project)?;
@@ -475,7 +494,10 @@ pub fn from_event(e: &Event) -> Fact {
                 *at,
                 kind,
                 format!("{} wrote to {}", from.name, to.name),
-                Actor::agent(&from.name),
+                Actor {
+                    kind: if from.person { "person" } else { "agent" }.into(),
+                    ..Actor::agent(&from.name)
+                },
             );
             f.agent = Some(from.name.clone());
             f.requester = Some(from.name.clone());

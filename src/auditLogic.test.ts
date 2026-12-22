@@ -37,6 +37,7 @@ describe("audit log rows", () => {
     expect(approvalText(undefined)).toBe("");
     expect(auditRows({ broken_at: null, entries: [entry({})] })[0].terms).toBe("");
     expect(linkText("reaction:r1:message|m1")).toBe("Reaction r1:message|m1");
+    expect(linkText("task:my-app-7k2.4")).toBe("task-7k2.4");
   });
 
   it("says where the log stops checking out", () => {

@@ -12,7 +12,6 @@ import { hiddenAttention, hiddenText, type MenuProject } from "../projectMenuLog
 import { inboxBadge, inboxUnreadCount, mentionCounts, unreadCount } from "./inboxView";
 import { dmLists, openDm } from "../dm";
 import { guestDmPick } from "../dmLogic";
-import { allocationBadge, shareLabel, syncAllocation } from "./allocation";
 import { cachedForm } from "./forms";
 import { icon, iconButton, MemoryIcon } from "./icons";
 import { trashDialogButton } from "./trash";
@@ -71,7 +70,6 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
   const rail = !drawer && sideCollapsed();
   if (rail || (menuOpen && state.mode.kind !== "rename" && where() !== openedOn)) menuOpen = false;
   ensureLights();
-  syncAllocation();
   const list = h("ul", { class: "projects" });
   const mentions = mentionCounts();
   const rows: MenuProject[] = [];
@@ -98,14 +96,12 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
       if (i < 9) withShortcut(row, `project-${i + 1}`);
       if (current) row.setAttribute("aria-current", "true");
       li.append(row);
-      const badge = allocationBadge(p.id);
-      if (badge) li.append(badge);
       // A guest's project is the host's: renaming and forgetting it are the host's (D9).
-      // A name cut short, and the share a narrow sidebar hides, are in the row's tooltip.
+      // A name cut short is in the row's tooltip.
       const counts = rail ? [unread ? `${unread} new` : "", mentioned ? `${mentioned} mentioning you` : ""].filter(Boolean).join(", ") : "";
-      row.setAttribute("title", [p.name, counts, shareLabel(p.id)].filter(Boolean).join(". "));
+      row.setAttribute("title", [p.name, counts].filter(Boolean).join(". "));
       if (!rail && !isGuestIn(p.id)) {
-        row.setAttribute("title", [p.name, shareLabel(p.id), "Double-click (or F2) to rename"].filter(Boolean).join(". "));
+        row.setAttribute("title", `${p.name}. Double-click (or F2) to rename`);
         row.addEventListener("dblclick", () => setMode({ kind: "rename", id: p.id }));
         row.addEventListener("keydown", (ev) => {
           if (ev.key === "F2") setMode({ kind: "rename", id: p.id });
