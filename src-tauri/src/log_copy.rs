@@ -746,7 +746,7 @@ fn runs_on(name: &str) -> bool {
 
 /// The people this Mac knows, as `[name]`. A full name is hidden however it is written: in any
 /// capitals, its words joined or split, first or last name first. One word of it (`May`, `Will`,
-/// a surname) is hidden only where it starts with a capital, follows an `@` or names a Mac
+/// a surname) is hidden only where it starts with a capital, follows an `@` or names a device
 /// (`danas-macbook-pro`), so the words it also is stay readable, however it was recorded; only
 /// a full name's first word, recorded in lower case, is hidden in lower case. An agent's name stays.
 fn name_hits(text: &str, known: &Known) -> Vec<Hit> {
@@ -838,14 +838,18 @@ fn name_hits(text: &str, known: &Known) -> Vec<Hit> {
                 || text[..r.start].ends_with('@')
         }));
         static MAC: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"(?i)^'?(?-i:[sS])[- _](?:airpods|macbook|macmini|macstudio|macpro|imac|iphone|ipad|(?:mac|mini|mbp|air)(?:[^a-z]|$))")
+            Regex::new(r"(?i)^'?(?-i:[sS])[-_\s](?:airpods|macbook|macmini|macstudio|macpro|imac|iphone|ipad|(?:mac|mini|mbp|air)(?:[^a-z]|$))")
                 .unwrap()
         });
         hits.extend(re.find_iter(text).filter_map(|m| {
             let start = !text[..m.start()].ends_with(char::is_alphabetic);
             let after = &text[m.end()..];
             let end = m.end() + usize::from(after.starts_with(['s', 'S']));
-            (start && MAC.is_match(after)).then(|| m.start()..end)
+            // `Danas Beats`: a capital is enough, as it is for the name alone.
+            let owns = end > m.end()
+                && !text[end..].starts_with(char::is_alphabetic)
+                && !m.as_str().starts_with(char::is_lowercase);
+            (start && (owns || MAC.is_match(after))).then(|| m.start()..end)
         }));
     }
     hits.into_iter()
@@ -2221,6 +2225,8 @@ mod tests {
             ("Dana의 AirPods Pro", "[name]의 AirPods Pro"),
             ("Dana Whitfield的AirPods", "[name]的AirPods"),
             ("Danas AirPods Pro", "[name] AirPods Pro"),
+            ("Danas Beats Studio Pro", "[name] Beats Studio Pro"),
+            ("danas\u{A0}airpods", "[name]\u{A0}airpods"),
             (
                 "İrem\u{2019}s AirPods; İREM; Irem",
                 "[name]'s AirPods; [name]; [name]",
