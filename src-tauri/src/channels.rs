@@ -550,7 +550,7 @@ pub(crate) fn take(
         save(dir, project, &saved)?;
     }
     for c in saved.channels.iter().filter(|c| lost.contains(&c.id)) {
-        log_put_back(dir, project, c);
+        log_add_again(dir, project, c);
     }
     Ok(if lost.is_empty() {
         Took::All
@@ -590,7 +590,7 @@ pub fn remove_from(
         if there.is_some() && saved.on_server.get(id).map(String::as_str) == there {
             saved.on_server.remove(id);
             save(dir, project, &saved)?;
-            log_put_back(dir, project, &saved.channels[at]);
+            log_add_again(dir, project, &saved.channels[at]);
         }
         return Err(BridgeError::Invalid(format!(
             "Messages were sent in {}, so it stays.",
@@ -632,21 +632,23 @@ fn still_there(saved: &Saved, id: &str, there: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-/// Log that `channel`, removed on the project's server, goes back there for the messages in it.
-fn log_put_back(dir: &Path, project: &str, channel: &Channel) {
+/// Log that `channel`, removed on the project's server, is to be added there again for the messages
+/// in it. The server may yet refuse it.
+fn log_add_again(dir: &Path, project: &str, channel: &Channel) {
     logged(
         dir,
         &Logged {
             at: crate::chat::now_ms(),
             project,
-            action: "channel_put_back",
+            action: "channel_add_again",
             channel: &channel.id,
             name: &channel.name,
             by: "Yoke",
             agents: channel.agents.as_deref().map(Some),
             people: Some(channel.people.as_deref()),
             before: None,
-            undo: "none: messages were sent in the channel, so it stays",
+            undo:
+                "none: messages were sent in the channel, so Yoke asks the server to add it again",
         },
     );
 }

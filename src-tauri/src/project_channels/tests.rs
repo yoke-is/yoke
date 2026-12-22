@@ -1123,13 +1123,13 @@ fn a_change_to_a_channel_put_back_meanwhile_isnt_said_to_be_made() {
     // What the window shows is what the server has: open to everyone.
     assert_eq!((&here(d)[0].people, &here(d)[0].agents), (&None, &None));
     assert_eq!(log.channels.borrow()[0]["people"], Value::Null);
-    // Each time it was put back is in the log.
+    // Each time it had to be added again is in the log.
     assert_eq!(
         done(d),
         [
             "\"channel_add\"",
-            "\"channel_put_back\"",
-            "\"channel_put_back\""
+            "\"channel_add_again\"",
+            "\"channel_add_again\""
         ]
     );
 }
@@ -1159,6 +1159,7 @@ fn nothing_goes_to_the_server_once_everything_is_stopped() {
     let log = Log::new();
     let on = Some(&log as &dyn Server);
     let (c, _) = add(d, PROJECT, on, "Plans", None, None, "Hana").unwrap();
+    let (old, _) = channels::add(d, PROJECT, "Old", None, None, "Hana").unwrap();
     // Pressed after the change began.
     std::fs::write(d.join(crate::stop::FILE), "{}").unwrap();
     let asked = log.events.borrow().len();
@@ -1166,7 +1167,10 @@ fn nothing_goes_to_the_server_once_everything_is_stopped() {
     set_people(d, PROJECT, on, &c.id, some(&[]), "Hana").unwrap_err();
     set_agents(d, PROJECT, on, &c.id, some(&["ada"]), "Hana").unwrap_err();
     remove(d, PROJECT, on, &c.id, "Hana").unwrap_err();
-    assert_eq!((log.events.borrow().len(), here(d).len()), (asked, 1));
+    // One that isn't there yet isn't added for it either.
+    let why = set_people(d, PROJECT, on, &old.id, some(&[]), "Hana").unwrap_err();
+    assert!(why.to_string().contains("Everything is stopped"), "{why}");
+    assert_eq!((log.events.borrow().len(), here(d).len()), (asked, 2));
 }
 
 #[test]

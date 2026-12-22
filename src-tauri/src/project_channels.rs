@@ -193,11 +193,13 @@ fn id_there(dir: &Path, project: &str, server: &dyn Server, id: &str) -> Result<
     if !channels::has(dir, project, id)? {
         return Err(BridgeError::Invalid("That channel is gone.".into()));
     }
-    let carried = carry(dir, project, server, Some(id), &|| !stopped(dir));
-    if stopped(dir) {
-        return Err(refused_stopped());
-    }
-    carried.map_err(BridgeError::Refused)?;
+    carry(dir, project, server, Some(id), &|| !stopped(dir)).map_err(|why| {
+        if stopped(dir) {
+            refused_stopped()
+        } else {
+            BridgeError::Refused(why)
+        }
+    })?;
     channels::on_server(dir, project)?
         .remove(id)
         .ok_or_else(|| refused("no_channel", String::new()))
