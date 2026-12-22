@@ -1305,10 +1305,12 @@ fn attached_files_pictures_and_yokes_markers_stay_here() {
 }
 
 /// This Mac keeps `room` as the project's: its log is the server's.
+/// The project moved to its server in `room`, as the move's record says.
 fn in_room(dir: &Path, room: &str) {
     write_json(
-        &crate::room::path(dir, PROJECT),
-        &json!({"relay": "https://yoke.is", "room": room}),
+        &dir.join(format!("project-server/{PROJECT}.json")),
+        &json!({"relay": "https://yoke.is", "room": room, "by": "Ada", "asked": 1, "moved": 2,
+            "nothing_there": false, "chat_from": null}),
     )
     .unwrap();
 }

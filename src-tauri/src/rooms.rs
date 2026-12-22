@@ -859,14 +859,17 @@ impl Rooms {
         if !same_relay(&on, server) || !self.trusts(&relay) {
             return Err("That project is no longer shared on that server.".into());
         }
+        // Every room this deletes is checked before the first goes: a project's server refused
+        // after its old room was deleted would still have lost that one.
+        for r in from.iter().map(|f| f.room.as_str()).chain([now.as_str()]) {
+            crate::server_move::keep_room_id(&self.dir, r)?;
+        }
         if let Some(f) = from.as_ref().filter(|f| self.trusts(&f.relay)) {
-            crate::server_move::keep_room_id(&self.dir, &f.room)?;
             relay::delete_room(&f.relay, &self.token, &f.room).map_err(|e| {
                 eprintln!("yoke: deleting the room a project moved from: {e}");
                 OLD_ROOM_KEPT.to_string()
             })?;
         }
-        crate::server_move::keep_room_id(&self.dir, &now)?;
         relay::delete_room(&relay, &self.token, &now)?;
         self.forget(&now);
         Ok(from.map(|f| f.room).into_iter().chain([now]).collect())
@@ -2550,6 +2553,33 @@ mod tests {
             "the other server's room stays"
         );
         assert!(!room::path(d.path(), "Test").exists(), "forgotten here");
+    }
+
+    #[test]
+    fn deleting_the_room_a_project_moved_from_deletes_nothing_when_its_new_room_is_its_server() {
+        let d = tempfile::tempdir().unwrap();
+        let (own_down, test_down) = (Arc::default(), Arc::default());
+        let (own, own_held) = server(&[ROOM], &own_down);
+        let (test, test_held) = server(&[OLD_ROOM, TEST_ROOM], &test_down);
+        let r = on_servers(d.path(), &own, &test);
+        let old = room::new_room("Moved", &test, OLD_ROOM, "org_1", 0);
+        HostRoom::new(d.path(), old.moved_to(&own, ROOM, "org_1", "host", 0)).unwrap();
+        // The move's record names the new room alone.
+        let record = d.path().join("project-server/Moved.json");
+        std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+        let binding = serde_json::json!({"relay": own, "room": ROOM, "by": "Ada", "asked": 1,
+            "moved": 2, "nothing_there": false, "chat_from": null});
+        std::fs::write(&record, binding.to_string()).unwrap();
+        assert_eq!(
+            r.delete(OLD_ROOM, &test),
+            Err(crate::server_move::KEPT.to_string())
+        );
+        assert_eq!(
+            *test_held.lock().unwrap(),
+            [OLD_ROOM, TEST_ROOM],
+            "the old room is still there"
+        );
+        assert_eq!(*own_held.lock().unwrap(), [ROOM]);
     }
 
     #[test]

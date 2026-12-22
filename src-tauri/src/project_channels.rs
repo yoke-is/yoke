@@ -20,8 +20,9 @@ pub(crate) fn server_of(dir: &Path, project: &Project) -> Result<Option<Box<dyn 
         // can't be read would leave a channel made private open on the server.
         if channels::any_there(dir, &project.id)? {
             return Err(BridgeError::Refused(
-                "Yoke can't tell whether this project is still on its server, so nothing was \
-                 changed. Check that the project's folder is there, then try again."
+                "Yoke can't read its record of where this project moved, in its data folder, so \
+                 it can't tell whether the project is still on its server, and nothing was \
+                 changed."
                     .into(),
             ));
         }
@@ -32,9 +33,9 @@ pub(crate) fn server_of(dir: &Path, project: &Project) -> Result<Option<Box<dyn 
     Ok(is.then_some(server))
 }
 
-/// Whether `server` has `project`'s channels yet. Its folder says it moved from the start of a
-/// move, which can still fail: until the server says it finished, a channel is changed on this Mac,
-/// and goes there with the first pass after.
+/// Whether `server` has `project`'s channels yet: once the server's chat has had its first pass, or
+/// the server says the move finished. Until then a channel is changed on this Mac, and goes there
+/// with the first pass after.
 fn holds_channels(dir: &Path, project: &str, server: &dyn Server) -> Result<bool> {
     if crate::project_chat::synced(dir, project) {
         return Ok(true);
