@@ -504,6 +504,48 @@ describe("following the end", () => {
     app.call.mockImplementation(async () => null);
   });
 
+  it("keeps the reader's place in each channel, and offers what came in while they were in another", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const { choose } = await import("./channelsPanel");
+    const r = { ...p, id: "r" };
+    app.call.mockImplementation(((cmd: string) => Promise.resolve(cmd === "channels_list" ? { channels: [{ id: "general", name: "General", at: 0 }, { id: "c-launch", name: "launch", at: 2 }], placed: { l1: "c-launch" } } : null)) as never);
+    const events: ChatEvent[] = [...thread(60), { type: "sent", id: "l1", at: 700, to: "r", label: "AD", text: "Launch" }];
+    chat.threads.set("r", events);
+    document.body.replaceChildren(chatView(r as never));
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    const box = document.querySelector<HTMLElement>(".thread")!;
+    Object.defineProperty(box, "scrollHeight", { get: () => 1000 });
+    Object.defineProperty(box, "clientHeight", { get: () => 100 });
+    // The browser scrolls no further than the end.
+    box.scrollBy = ((o: ScrollToOptions) => { box.scrollTop = Math.min(900, box.scrollTop + (o.top ?? 0)); }) as typeof box.scrollBy;
+    const show = async (channel: string) => {
+      app.render.mockImplementationOnce(() => { chatView(r as never); });
+      choose("r", channel);
+      await Promise.resolve();
+      return box.scrollTop;
+    };
+    const read = (top: number) => {
+      box.scrollTop = top;
+      box.dispatchEvent(new Event("scroll"));
+    };
+    const pill = () => document.querySelector<HTMLButtonElement>(".chat-new-messages")!;
+    read(400);
+    expect(await show("c-launch")).toBe(900);
+    read(250);
+    expect(await show("general")).toBe(400);
+    expect(pill().hidden).toBe(true);
+    expect(await show("c-launch")).toBe(250);
+    // Left at its end, a channel follows its end.
+    read(900);
+    chat.threads.set("r", [...events, { type: "posted", id: "g1", at: 800, file: "g1.md", text: "Came in meanwhile" }]);
+    expect(await show("general")).toBe(400);
+    expect(pill().hidden).toBe(false);
+    expect(await show("c-launch")).toBe(900);
+    expect(pill().hidden).toBe(true);
+    app.call.mockImplementation(async () => null);
+  });
+
   it("leaves a scroll under way alone when a redraw keeps the thread on the page", async () => {
     const { box } = await setup();
     const { chatView } = await import("./chatView");

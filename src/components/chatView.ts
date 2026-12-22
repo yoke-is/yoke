@@ -117,8 +117,9 @@ const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: 
  *  `next` puts the latest redraw's messages on the page, once the reader's position can be trusted
  *  (see `step`); `callOff` stops waiting for that. `pressed`: something in the thread is being
  *  pressed, whose redraw doesn't wait for a scroll to end. `filling` calls off the
- *  wait to draw older turns above a reader who left the end (see `fillAbove`). `slowAt`: when the last slow redraw ended. */
-interface Scroller { el: HTMLElement; rail: Rail; top: number; win: ListWindow; fromBottom: number | null; filling?: () => void; reading?: Anchor | null; below: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; unseen: boolean; seen?: { channel: string; ids: Set<string> }; pill?: HTMLButtonElement; main?: HTMLElement; box?: HTMLElement; col?: HTMLElement; inputAt?: number; pressed?: boolean; next?: Next; callOff?: () => void; slowAt?: number; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
+ *  wait to draw older turns above a reader who left the end (see `fillAbove`). `slowAt`: when the last slow redraw ended.
+ *  `places`: where the reader left each channel, by its id (see `changeChannel`). */
+interface Scroller { el: HTMLElement; rail: Rail; top: number; win: ListWindow; places: Map<string, Place>; fromBottom: number | null; filling?: () => void; reading?: Anchor | null; below: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; unseen: boolean; seen?: { channel: string; ids: Set<string> }; pill?: HTMLButtonElement; main?: HTMLElement; box?: HTMLElement; col?: HTMLElement; inputAt?: number; pressed?: boolean; next?: Next; callOff?: () => void; slowAt?: number; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
 /** `kept`: the thread was on the page when the redraw began, so a redraw leaves it mounted, and
  *  `at` its scroll when `anchor` was read: a scroll under way (a trackpad's glide) moves it on. */
 interface ScrollRestore { anchor: Anchor | null; target: string | null; refocus: boolean; kept: boolean; at: number }
@@ -132,6 +133,9 @@ interface Back { anchor: Anchor; top: number; at: number }
  *  `id` names a reply by its event, not its place: a late progress note sorts before a turn's
  *  final reply, so `key` (`turn#n`) can name a different reply after a redraw. */
 interface Anchor { id: string; key: string; offset: number }
+/** Where the reader left a channel: the messages drawn and their place among them, and which they
+ *  had there then, so what came in while they were away is offered as new. */
+type Place = Pick<Scroller, "win" | "top" | "anchor" | "seen" | "unseen">;
 const scrollers = new Map<string, Scroller>();
 /** Where the browser clamps a view at the end: rounding a fractional scrollTop leaves up to a
  *  pixel, and any real scroll up moves further than that. */
@@ -308,14 +312,16 @@ export function chatView(p: Project): HTMLElement {
   const pendingRestore = s.restore;
   // A reply can redraw the thread before the browser dispatches the user's scroll event.
   rememberScroll(s, true);
-  const place = pendingRestore ?? placeNow(s);
+  const left = pendingRestore ?? placeNow(s);
   const known = knownMentions(p, "host");
   // A message asked for from elsewhere opens the channel it is in.
   const channelsRead = jump?.project !== p.id || revealChannel(p.id, jump.key, jump);
+  const switched = !!s.seen && s.seen.channel !== currentChannel(p.id);
+  const place = switched ? changeChannel(s, left, currentChannel(p.id)) : left;
   // What the reader asked for doesn't wait for a scroll before it to end: another channel, a
   // message to go to, what a press in the thread changed. Older messages already waiting for it
   // (`next`) go on waiting.
-  const asked = !!s.pressed || (s.fromBottom !== null && !s.next) || jump?.project === p.id || (!!s.seen && s.seen.channel !== currentChannel(p.id));
+  const asked = !!s.pressed || (s.fromBottom !== null && !s.next) || jump?.project === p.id || switched;
   if (asked) s.inputAt = undefined;
   const turns = mainTurns(p);
   const { groups, firstId } = groupTurns(turns);
@@ -413,13 +419,16 @@ export function chatView(p: Project): HTMLElement {
     return target?.dataset.msg ?? null;
   };
   if (!place.kept || (!STILL.ms && !readerScrolling(s))) {
-    // Nobody is scrolling a thread that is only now coming onto the page.
+    // Nobody is scrolling a thread, or a channel, that is only now coming onto the page.
     s.next = undefined;
     const target = show();
     // Selection can redraw a reattached thread before its scroll is restored. Use the
     // final draw's elements and keep the reader's place from before the first redraw.
     s.restore = { ...place, target: target ?? place.target, refocus: refocus || place.refocus };
-    if (!pendingRestore) queueMicrotask(() => putBack(s));
+    if (!pendingRestore) queueMicrotask(() => {
+      if (switched) tookLong(s, began);
+      putBack(s);
+    });
   } else {
     noteUnseen(s, seen);
     s.next = { show, refocus: refocus || !!s.next?.refocus };
@@ -779,9 +788,27 @@ function holdAnchor(el: HTMLElement, anchor: Anchor) {
 /** Where the reader is, read before a redraw changes the thread.
  *  Turns above the reader can grow in a redraw (a late note, a re-rendered pill), so the place
  *  is kept by the message at the top of the view rather than by a distance from the top. A
- *  reader at the very top stays there, to see the notice and project details above the turns. */
+ *  reader at the very top stays there, to see the notice and project details above the turns.
+ *  A thread off the page has the place last read: it can come back at another width, where its old
+ *  scroll position is another message, or past the end. */
 function placeNow(s: Scroller): ScrollRestore {
-  return { anchor: s.win.atBottom || s.top <= AT_END_PX ? null : steadyAnchor(s), target: null, refocus: false, kept: s.el.isConnected, at: s.el.scrollTop };
+  return { anchor: s.win.atBottom || s.top <= AT_END_PX ? null : s.el.isConnected ? steadyAnchor(s) : s.anchor, target: null, refocus: false, kept: s.el.isConnected, at: s.el.scrollTop };
+}
+
+/** Keep the reader's place (`left`) in the channel on screen, and take up the one they left in
+ *  channel `to`: its end, the first time. */
+function changeChannel(s: Scroller, left: ScrollRestore, to: string): ScrollRestore {
+  const { win, top, seen, unseen } = s;
+  s.places.set(seen!.channel, { win, top, seen, unseen, anchor: left.anchor });
+  const back: Place = s.places.get(to) ?? { win: listWindow(CHAT_PAGE, CHAT_OPENING), top: 0, anchor: null, unseen: false };
+  s.filling?.();
+  s.filling = undefined;
+  s.fromBottom = s.reading = s.anchor = null;
+  s.win = back.win;
+  s.top = back.top;
+  s.seen = back.seen;
+  s.unseen = back.unseen;
+  return { anchor: back.anchor, target: null, refocus: false, kept: false, at: 0 };
 }
 
 // The chat moves by itself in one step only (`step`): it puts what a redraw made on the page and
@@ -916,9 +943,7 @@ function regrow(s: Scroller) {
 /** Offer New messages when `seen` holds one that wasn't there before, to a reader further up:
  *  whatever arrives, their own message too, leaves them where they are. */
 function noteUnseen(s: Scroller, seen: NonNullable<Scroller["seen"]>) {
-  // Another channel's messages aren't new to the reader.
-  if (s.seen && s.seen.channel !== seen.channel) s.unseen = false;
-  else if (s.seen && !s.win.atBottom && [...seen.ids].some((id) => !s.seen!.ids.has(id))) s.unseen = true;
+  if (s.seen && !s.win.atBottom && [...seen.ids].some((id) => !s.seen!.ids.has(id))) s.unseen = true;
   if (s.pill) s.pill.hidden = !s.unseen || s.win.atBottom;
 }
 
@@ -1007,7 +1032,7 @@ function scroller(id: string): Scroller {
   if (!s) {
     // Its scroll is this file's to keep (see `ScrollRestore`), not the window redraw's.
     const el = h("div", { class: "thread", "data-scroll-managed": "true" });
-    const made: Scroller = { el, rail: promptRail(el, []), top: 0, win: listWindow(CHAT_PAGE, CHAT_OPENING), fromBottom: null, factsOpen: false, pinned: null, anchor: null, below: null, restore: null, back: null, unseen: false };
+    const made: Scroller = { el, rail: promptRail(el, []), top: 0, win: listWindow(CHAT_PAGE, CHAT_OPENING), places: new Map(), fromBottom: null, factsOpen: false, pinned: null, anchor: null, below: null, restore: null, back: null, unseen: false };
     let still: ReturnType<typeof setTimeout> | undefined;
     const reading = () => { made.inputAt = performance.now(); };
     el.addEventListener("wheel", reading, { passive: true });
