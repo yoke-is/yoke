@@ -1729,11 +1729,11 @@ async fn remove_project(
         b.store()
             .remove_project_with_preview_cleanup(&id, &relay::base())?;
         preview_cleanup::start(bridge, stop);
-        // Its chat stops going to Sparkle, and what was kept from it goes too.
-        project_forget::forget_memory(b, &id);
         if let Err(e) = epic_deploy::forget_project(b.store().dir(), &id) {
             eprintln!("yoke: couldn't forget where the removed project's epics deploy: {e}");
         }
+        // Its chat stops going to Sparkle, and what was kept from it goes too.
+        project_forget::forget_memory(b, &id);
         // The Forget prompt promises this, so a failure is said, not only logged.
         let library = library::forget_project(b.store().dir(), &id)
             .err()
