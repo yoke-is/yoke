@@ -157,6 +157,9 @@
 .remote-switch { margin: -4px 0 10px; }
 .keep-improving { display: flex; gap: 6px; align-items: center; margin: -4px 0 10px; font-size: 12px; color: var(--muted); cursor: pointer; }
 /* ⋯ shows on a hovered or focused row, and while its menu is open, so at rest the name keeps the room. */
+/* An agent row's ⋯ isn't displayed until then, so `getByRole` skips it. A headless check waits for it `attached`,
+   selects `button.more-btn[aria-label="More for NAME"]` and presses it with
+   `locator.evaluate((b) => b.click())`, as dev/keepPaused.check.mjs does. */
 .more-btn { display: none; width: 24px; height: 22px; border-radius: 5px; color: var(--faint); align-items: center; justify-content: center; }
 .agent:hover .more-btn, .agent:focus-within .more-btn, .more-btn[aria-expanded="true"], .session-group .more-btn { display: inline-flex; }
 .more-btn svg { width: 15px; height: 15px; }
