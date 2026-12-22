@@ -9152,7 +9152,7 @@ pub fn run() {
                 (Ok(snap), Ok(projects)) => (snap, projects.unwrap_or_default()),
                 _ => return,
             };
-            let json = presence::for_agents(&snap, &b.owner_merge_keys(&projects));
+            let json = b.presence_for_agents(&snap, &projects);
             let hosts: Vec<&str> = projects.iter().map(|p| p.kitchen.host.as_str()).collect();
             let go = || !host_work_paused(&s, &g);
             let outcomes = copies.publish(

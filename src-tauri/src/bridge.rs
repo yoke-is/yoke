@@ -2087,12 +2087,17 @@ impl KitchenBridge {
             && crate::risk::load(self.store.dir()).is_ok_and(|r| r.owners_merge())
     }
 
-    /// Everyone [`Self::owner_merges`] says yes to now, as [`crate::presence::merge_key`]s: what
-    /// agents check again right before they merge.
-    pub(crate) fn owner_merge_keys(
+    /// The presence file for the Macs of `projects`' agents, with everyone
+    /// [`Self::owner_merges`] says yes to now, which agents check again right before they merge.
+    pub(crate) fn presence_for_agents(
         &self,
+        snap: &crate::presence::Snapshot,
         projects: &[Project],
-    ) -> std::collections::BTreeSet<String> {
+    ) -> String {
+        crate::presence::for_agents(snap, &self.owner_merge_keys(projects))
+    }
+
+    fn owner_merge_keys(&self, projects: &[Project]) -> std::collections::BTreeSet<String> {
         if !crate::risk::load(self.store.dir()).is_ok_and(|r| r.owners_merge()) {
             return Default::default();
         }

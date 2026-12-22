@@ -4085,8 +4085,13 @@ mod tests {
             };
             crate::risk::save(&dir, &d).unwrap();
         };
-        let may_merge = || rig.bridge.owner_merge_keys(std::slice::from_ref(&p));
-        let owner = std::collections::BTreeSet::from([crate::presence::merge_key(&p.id, "owner")]);
+        // Who the file on the agents' Macs says may have a PR merged now.
+        let may_merge = || {
+            let snap = crate::presence::Presence::new(dir.clone()).state(0, false);
+            let file = (rig.bridge).presence_for_agents(&snap.unwrap(), std::slice::from_ref(&p));
+            serde_json::from_str::<serde_json::Value>(&file).unwrap()["owner_merges"].clone()
+        };
+        let owner = serde_json::json!([crate::presence::merge_key(&p.id, "owner")]);
         save(Some(Autonomy::Yolo), None);
         assert!(told("owner"));
         assert_eq!(may_merge(), owner);
@@ -4098,19 +4103,19 @@ mod tests {
         // The setting off, a YOLO the host never picked, and every level below it.
         save(Some(Autonomy::Yolo), Some(false));
         assert!(!told("owner"));
-        assert!(may_merge().is_empty());
+        assert!(may_merge().is_null());
         save(None, None);
         assert!(!told("owner"));
         save(Some(Autonomy::Senior), Some(true));
         assert!(!told("owner"));
-        assert!(may_merge().is_empty());
+        assert!(may_merge().is_null());
         // Told they may, then no longer an Owner by the time of the merge.
         save(Some(Autonomy::Yolo), None);
         assert_eq!(may_merge(), owner);
         let mut listed = room.room.members.clone();
         listed[0].role = RoomRole::Collaborator;
         room.merge(listed);
-        assert!(may_merge().is_empty());
+        assert!(may_merge().is_null());
     }
 
     /// A busy agent and a way to steer it as `guest`, returning what was typed or the refusal.
