@@ -220,26 +220,8 @@ struct Logged<'a> {
     after: &'a Policy,
 }
 
-/// The key `owner`'s policy is saved under, or would be. The person who uses this Mac is the same
-/// one signed in and signed out: signed in, a policy saved signed out is theirs until they save
-/// one; signed out, theirs is the only one there is. With several, which is theirs can't be told.
-fn key(saved: &Saved, owner: &Who) -> io::Result<String> {
-    let has = |k: &str| saved.owners.contains_key(k);
-    match &owner.user_id {
-        Some(id) if !has(id) && has(THIS_MAC) => Ok(THIS_MAC.into()),
-        Some(id) => Ok(id.clone()),
-        None if has(THIS_MAC) => Ok(THIS_MAC.into()),
-        None => {
-            let mut keys = saved.owners.keys();
-            match (keys.next(), keys.next()) {
-                (None, _) => Ok(THIS_MAC.into()),
-                (Some(only), None) => Ok(only.clone()),
-                _ => Err(io::Error::other(
-                    "several people have an autonomy policy here; sign in to use yours",
-                )),
-            }
-        }
-    }
+fn key(owner: &Who) -> &str {
+    owner.user_id.as_deref().unwrap_or(THIS_MAC)
 }
 
 /// `project`'s file with `ext`. A project id is letters and digits, so it can't name a file
@@ -270,17 +252,41 @@ fn read(dir: &Path, project: &str) -> io::Result<Saved> {
     Ok(saved)
 }
 
+fn from_setting(dir: &Path) -> io::Result<Policy> {
+    Ok(Policy::from_setting(
+        crate::risk::load(dir)?,
+        crate::risk::saved_instructions(dir)?,
+    ))
+}
+
 /// `owner`'s policy in `project`: their saved one, or else the one setting for every project.
+/// When only other people saved one here it starts at Intern: one of them may be the same person
+/// signed in another way, whose policy may be stricter than that setting.
 pub fn load(dir: &Path, project: &str, owner: &Who) -> io::Result<Policy> {
     let mut saved = read(dir, project)?;
-    let key = key(&saved, owner)?;
-    match saved.owners.remove(&key) {
-        Some(policy) => Ok(policy),
-        None => Ok(Policy::from_setting(
-            crate::risk::load(dir)?,
-            crate::risk::saved_instructions(dir)?,
-        )),
+    if let Some(policy) = saved.owners.remove(key(owner)) {
+        return Ok(policy);
     }
+    let mut policy = from_setting(dir)?;
+    if !saved.owners.is_empty() {
+        policy.own = Rule {
+            instructions: policy.own.instructions,
+            ..Rule::at(Autonomy::Intern)
+        };
+    }
+    Ok(policy)
+}
+
+/// The policies that all bind `owner`'s agents in `project`. An agent recorded with no sign-in
+/// may belong to anyone who signs in on this Mac, so every policy saved here binds it.
+fn binding(dir: &Path, project: &str, owner: &Who) -> io::Result<Vec<Policy>> {
+    if owner.user_id.is_none() {
+        let saved = read(dir, project)?.owners;
+        if !saved.is_empty() {
+            return Ok(saved.into_values().collect());
+        }
+    }
+    Ok(vec![load(dir, project, owner)?])
 }
 
 /// Save `after` as `owner`'s policy in `project`, as `by`, if it is still `before`.
@@ -298,12 +304,9 @@ pub fn save(
     }
     after.check()?;
     let mut saved = read(dir, project)?;
-    let old = key(&saved, owner)?;
-    // Signed in, one saved signed out moves to their account, so signing out can't bring it back.
-    let now = owner.user_id.as_ref().unwrap_or(&old);
     let line = serde_json::to_string(&Logged {
         at: crate::chat::now_ms(),
-        owner: now,
+        owner: key(owner),
         by,
         before,
         after: &after,
@@ -313,8 +316,7 @@ pub fn save(
     let mut log = (std::fs::OpenOptions::new().create(true).append(true))
         .open(path(dir, project, "jsonl")?)?;
     writeln!(log, "{line}")?;
-    saved.owners.remove(&old);
-    saved.owners.insert(now.clone(), after);
+    saved.owners.insert(key(owner).into(), after);
     write_json(&path(dir, project, "json")?, &saved)
 }
 
@@ -402,24 +404,24 @@ pub fn decide(dir: &Path, roster: &dyn Roster, r: &Request) -> Decision {
     if role == Some(RoomRole::Viewer) {
         return undecided(r, Verdict::AnswerOnly, "viewer");
     }
-    let read = load(dir, r.project, r.owner)
+    let read = binding(dir, r.project, r.owner)
         .map_err(|e| e.to_string())
-        .and_then(|policy| {
+        .and_then(|policies| {
             let own = crate::agent_autonomy::own_level(dir, r.project, r.agent)
                 .map_err(|e| e.to_string())?;
-            Ok((policy, own))
+            Ok((policies, own))
         });
-    let (policy, agent) = match read {
+    let (policies, agent) = match read {
         Ok(read) => read,
         Err(e) => {
             eprintln!("yoke: autonomy policy: {e}; asking the agent's owner");
             return undecided(r, Verdict::NeedsApproval, "unreadable");
         }
     };
-    let mut limits = match role {
-        None => policy.own.limits(),
-        Some(role) => policy.for_role(role),
-    };
+    let mut limits = (policies.iter())
+        .map(|p| role.map_or_else(|| p.own.limits(), |role| p.for_role(role)))
+        .reduce(Limits::lowest)
+        .expect("at least one policy binds");
     // Only a level below the rest lowers anything: at the same one, the owner's fine-tuning stays.
     if let Some(level) = agent.filter(|a| *a < limits.level) {
         limits = limits.lowest(Rule::at(level).limits());
@@ -432,7 +434,7 @@ pub fn decide(dir: &Path, roster: &dyn Roster, r: &Request) -> Decision {
         },
         level: Some(limits.level),
         approver: r.owner.clone(),
-        revision: revision(&(policy, role, agent)),
+        revision: revision(&(policies, role, agent)),
     }
 }
 
@@ -691,11 +693,20 @@ mod tests {
         let act = |project| ask(d.path(), project, ADMIN, Area::Act, Level::Low);
         assert_eq!(act("P").verdict, Verdict::NeedsApproval);
         assert_eq!(act("Q").verdict, Verdict::Allowed);
+        // Nor does one owner's save change another's.
         let ana = Who {
             name: "Ana".into(),
             user_id: Some("user_ana".into()),
         };
-        assert_eq!(load(d.path(), "P", &ana).unwrap().own.level, Yolo);
+        let start = load(d.path(), "P", &ana).unwrap();
+        let picked = Policy {
+            own: Rule::at(Senior),
+            ..start.clone()
+        };
+        save(d.path(), "P", &ana, &start, picked, "Ana").unwrap();
+        change(d.path(), "P", |p| p.own = Rule::at(Apprentice));
+        change(d.path(), "P", |p| p.own = Rule::at(Intern));
+        assert_eq!(load(d.path(), "P", &ana).unwrap().own.level, Senior);
         // Its agents' own levels are per project too.
         cap(d.path(), "Q", "eng1", Teammate);
         assert_eq!(act("Q").level, Some(Teammate));
@@ -703,12 +714,16 @@ mod tests {
     }
 
     #[test]
-    fn signing_in_or_out_keeps_the_policy_saved_on_this_mac() {
+    fn signing_in_or_out_or_as_someone_else_never_loosens_a_saved_policy() {
         let d = tempfile::tempdir().unwrap();
         setting(d.path(), Yolo);
         let out = Who {
             name: "Dan".into(),
             user_id: None,
+        };
+        let ana = Who {
+            name: "Ana".into(),
+            user_id: Some("user_ana".into()),
         };
         let put = |who: &Who, level| {
             let before = load(d.path(), "P", who).unwrap();
@@ -718,31 +733,31 @@ mod tests {
             };
             save(d.path(), "P", who, &before, after, "Dan").unwrap();
         };
-        let own = |who: &Who| load(d.path(), "P", who).map(|p| p.own.level);
-        put(&out, Teammate);
-        assert_eq!(own(&dan()).unwrap(), Teammate, "saved signed out");
-        put(&dan(), Intern);
-        assert_eq!(own(&out).unwrap(), Intern, "saved signed in");
+        let at = |who: &Who| {
+            let r = Request {
+                project: "P",
+                owner: who,
+                agent: "eng1",
+                asker: Asker::AgentOwner,
+                area: Area::Act,
+                risk: Level::Low,
+            };
+            decide(d.path(), &here(), &r).level.unwrap()
+        };
+        assert_eq!([at(&out), at(&dan()), at(&ana)], [Yolo; 3], "none saved");
         put(&out, Apprentice);
-        assert_eq!(own(&dan()).unwrap(), Apprentice, "signed out again");
-        // Someone else who signs in here has their own, and then signed out is anyone's.
-        let ana = Who {
-            name: "Ana".into(),
-            user_id: Some("user_ana".into()),
-        };
+        assert_eq!(at(&out), Apprentice);
+        assert_eq!([at(&dan()), at(&ana)], [Intern; 2], "saved signed out");
+        // Someone else's save doesn't take over the first person's.
         put(&ana, Senior);
-        assert_eq!(own(&dan()).unwrap(), Apprentice);
-        assert!(own(&out).is_err());
-        let r = Request {
-            project: "P",
-            owner: &out,
-            agent: "eng1",
-            asker: Asker::AgentOwner,
-            area: Area::Act,
-            risk: Level::Low,
-        };
-        let got = decide(d.path(), &here(), &r);
-        assert_eq!(got.verdict, Verdict::NeedsApproval);
+        assert_eq!([at(&ana), at(&dan())], [Senior, Intern]);
+        assert_eq!(at(&out), Apprentice, "the strictest saved here");
+        // Lowered signed in: an agent recorded signed out is lowered with it.
+        put(&dan(), Intern);
+        assert_eq!(at(&out), Intern);
+        // Their own pick is all it takes to raise it for the agents that are theirs.
+        put(&dan(), Yolo);
+        assert_eq!([at(&dan()), at(&out)], [Yolo, Apprentice]);
     }
 
     #[test]
