@@ -252,9 +252,9 @@ else
   notes_file="${notes:-docs/releases/$tag.md}"
   q() { printf '%q' "$1"; }
   echo "To publish it, from this checkout (publishing, the last step, can't be undone):"
-  echo "  gh release create $tag --draft --target $sha --title 'Yoke $tag' --notes-file $(q "$notes_file")"
-  echo "  gh release upload $tag $(q "$dmg") $(q "$bundle/Yoke.dmg") $(q "$bundle/updater")/* --clobber"
-  echo "  gh release view $tag --json assets -q '.assets[].name'   # Yoke.dmg, latest.json, the .app.tar.gz and its .sig"
+  echo "  gh release create $tag --draft --target $sha --title 'Yoke $tag' --notes-file $(q "$notes_file") -R yoke-is/yoke"
+  echo "  gh release upload $tag $(q "$dmg") $(q "$bundle/Yoke.dmg") $(q "$bundle/updater")/* --clobber -R yoke-is/yoke"
+  echo "  gh release view $tag --json assets -q '.assets[].name' -R yoke-is/yoke   # Yoke.dmg, latest.json, the .app.tar.gz and its .sig"
   echo "The release email shows this release's banners and demo stills only if yoke.is has them when it"
   echo "goes out. yoke.is ships from yoke-is/yoke-website. Export them into a checkout of it and open a PR there:"
   # shellcheck disable=SC2016 # expanded by the shell check-ui.py starts
@@ -265,5 +265,5 @@ else
   # shellcheck disable=SC2016 # run by the person, who pastes it
   echo '  gh workflow run deploy.yml -R yoke-is/yoke-site -f sha="$(gh api repos/yoke-is/yoke-website/commits/main -q .sha)"'
   echo "Publish. This does nothing until yoke.is serves the export made from this commit:"
-  echo "  curl -fsS https://yoke.is/release-visuals/$tag.json | grep -F '\"source\": \"$sha\"' && gh release edit $tag --draft=false"
+  echo "  curl -fsS https://yoke.is/release-visuals/$tag.json | grep -F '\"source\": \"$sha\"' && gh release edit $tag --draft=false -R yoke-is/yoke"
 fi
