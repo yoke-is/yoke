@@ -2159,7 +2159,7 @@ fn rehire(
     let (note, ask) = concierge_note(m, &name, sent, tasks, &left, old_runs);
     let unreached = match h.tell_concierge(&note, ask) {
         Ok(Told::Reached) => None,
-        // Queued for a lead that can't act until its limit resets: the person hears it waits.
+        // Queued for a paused lead that can't act until it resumes: the person hears it waits.
         Ok(Told::Paused) => Some(true),
         Err(e) => {
             eprintln!(
