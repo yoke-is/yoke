@@ -2986,8 +2986,17 @@ mod tests {
         assert!(std::fs::read_to_string(instance.join("bin/claude"))
             .unwrap()
             .contains(crate::account_launch::LAUNCHER));
-        // Renewing changes nothing more; this Mac's own login and Codex can't take one.
-        assert_eq!(use_token_in(&s, "work", &root).unwrap(), after);
+        // Renewing changes nothing more than when the token was filed, which a second may have
+        // moved on; this Mac's own login and Codex can't take one.
+        let renewed = use_token_in(&s, "work", &root).unwrap();
+        assert!(renewed.token_filed_at >= after.token_filed_at);
+        assert_eq!(
+            Account {
+                token_filed_at: after.token_filed_at,
+                ..renewed
+            },
+            after
+        );
         assert!(use_token_in(&s, "claude-default", &root).is_err());
         assert!(use_token_in(&s, "codex-default", &root).is_err());
 

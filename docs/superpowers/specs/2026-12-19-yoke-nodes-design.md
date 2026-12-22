@@ -58,7 +58,7 @@ What this unlocks:
 - The server holds, per project: the task log (the single source of truth for tasks), chat and channels, the mailbox, leases, and membership.
 - The relay's current copy of tasks becomes this log. Once a project moves, keep exactly one copy of it and delete any duplicate. Projects not yet moved keep the old path, the relay's sealed task copy included, until Chunk 7 moves them, and the one fallback project keeps it until Yoke's own project has run on the new path for 3 days (§12). Chunk 7 then moves the fallback too and deletes the old copy.
 - Code and working files stay on the Macs. The server never holds code.
-- Each person's home view shows which of their Macs are online and what each is working on.
+- Settings → Macs shows each person which of their Macs are online and what each is working on.
 - **The server reads project content.** It is the only writer of chat, channels, tasks and mailbox, so it holds them readable. For a moved project this ends today's sealed relay (multiplayer decision D7, `src-tauri/src/seal.rs`) and the host-as-authority rule (D3), and changes D2 and D14; D16 adds the node's key. Private channels are enforced by the server's access checks, not by per-channel keys. The operator, Yoke or a self-hoster, can read every channel. `docs/multiplayer-decisions.md` already says what holds in a moved project and in one not moved for D2, D3, D7 and D14; D16 holds in both. For a moved project:
   - D2: "a Mac that only joins runs no tools" becomes "any member's Mac may run that person's own agents, and takes only requests addressed to that person's agents".
   - D3: "the host's app is the sole authority" becomes "the server is the one writer" of tasks, chat, channels and requests.
@@ -76,7 +76,7 @@ What this unlocks:
 - **Takeover:** if a lease isn't renewed for **10 minutes** (a setting), the work returns to the board, and any member's agents may take it, within what the project grants them.
 - **Fencing:** each lease carries a fencing number. When the first Mac returns, its stale lease is refused, so two Macs never complete the same work.
 - **Ids run once:** every request carries an id, and an id runs only once. A returning Mac can't repeat work someone else took over.
-- **Stop wins:** stopped work is never put back on the board by takeover. Only the requester or the agent's owner can allow stopped work again, as a deliberate action. A removed Mac's pending Stops end as unconfirmed.
+- **Stop wins:** stopped work is never put back on the board by takeover. Only the requester or the agent's owner can allow stopped work again, as a deliberate action. Once neither may still write in the project, its creator can. A removed Mac's pending Stops end as unconfirmed.
 - **No wider access:** taking over work never gives an agent files or tools it didn't already have.
 - **Work in progress:** the node, not the agent, pushes the agent's committed work (never untracked files) to the project's git remote, on a per-task branch, at each commit and at least every 10 minutes. Before the first push to a public remote, the node asks the project owner once. The next agent continues from that branch. Without a push, takeover starts from scratch.
 - **Visible:** each takeover shows who took what, and when.
@@ -87,15 +87,19 @@ What this unlocks:
 - The node starts and stops agents itself: Claude Code first, then Codex.
 - **Adapters:** the code that drives each vendor's agent becomes a shared library in Kitchen, which is open source. Kitchen and the node both use it, if the Kitchen maintainers agree. If they don't, Yoke copies the adapters and owns the copy. Pushing to the Kitchen repo needs DROdio's yes.
 - A daily check runs the adapters against new Claude Code and Codex versions.
-- **Per-agent connection:** each agent gets its own connection from the node at spawn, limited to its own tools in its own project. Identity comes from the connection, not a token, and there's no socket path other agents can find.
+- **Per-agent connection:** each agent gets its own connection from the node at spawn, limited to its own tools in its own project. Identity comes from the connection, not a token, and there's no socket path other agents can find. Claude Code's own tools can't use an inherited descriptor (its Bash tool and the MCP servers it starts get none), so for it the same tools go over the agent's stdin and stdout, which the node also holds from spawn: Claude Code hosts them as an in-process tool server in its stream-json protocol. That list is fixed when the agent starts, so a Concierge is offered starting agents at any level, and the node answers each ask by the level the person has set at that moment, as on the connection.
 - **Nothing acts as the user:** the node has no endpoint that acts as the person, such as approving, inviting or changing licenses.
 - **Autonomy:** the Concierge starts agents and assigns work only within the autonomy level the person chose, enforced in code.
 - **Codex:** use a permission profile wherever an agent should see one folder only, because Codex's read-only mode can read the whole home folder.
+- **Sandboxing a whole agent:** don't wrap it in its own `sandbox-exec` (Seatbelt) profile, because macOS refuses a second, different profile inside the first.
+  - Checked on macOS 27.3: an inner `sandbox-exec` whose profile differs from the outer one, running `/usr/bin/true`, exits 71 with `sandbox-exec: sandbox_apply: Operation not permitted`. Two identical profiles do nest, so test with different ones.
+  - Codex's own sandbox (`codex sandbox -- /usr/bin/true`, codex-cli 0.179.0) fails the same way inside an outer profile, even one that allows everything. Claude Code's program also names `/usr/bin/sandbox-exec`, so expect its sandboxed Bash to fail too; that wasn't run.
+  - Reported when Stop was built (#1721), not checked again here: without root, another process's audit session can't be created or read (`setaudit_addr` and `auditon(A_GETPINFO_ADDR)` return EPERM), and processes started outside launchd don't inherit the responsible pid. Its conclusion was that a real boundary needs a separate user per agent, which needs root to set up.
 
 ## 10. Stop and the mailbox
 
 - **Stop on the server first:** it is recorded on the server, so it works even when the Mac is offline. A Mac sees the stop before it runs anything after reconnecting.
-- **Stop ends everything:** every command the agent started, its whole process tree, not only the agent. Known limit until agents are sandboxed: a process that deliberately detaches (double fork plus setsid) can outlive Stop.
+- **Stop ends everything:** every command the agent started, its whole process tree, not only the agent. Known limit until each agent runs as its own user (§9 says why a sandbox around it doesn't work): Stop finds a process that detaches (double fork plus setsid) by the `YOKE_AGENT` tag in its environment, so one that clears the tag, or one of Apple's own programs, whose environment macOS hides, can outlive Stop.
 - **Four outcomes:** cancelled, already finished, not found, or unconfirmed. Unconfirmed means the node stopped between taking the work and saving that it had. Yoke shows "unconfirmed" and doesn't resend.
 - An unreachable Mac shows as "not stopped" until it reconnects.
 - Only the requester or the agent's owner can cancel a request.
@@ -158,7 +162,7 @@ Review: plain, adversarial on membership checks.
 ### Chunk 4: Node connection and pairing by sign-in
 Implements: §4, §5, §6
 Interfaces: consumes Chunk 1's node and Chunk 3's server · produces paired, online nodes the server can lease work to
-Done when: reusing `yoked/key.rs` (adding the separate dev-build service name), signing in on the Mac app and confirming with Touch ID pairs the node's Keychain key to the Clerk identity; the node keeps one outbound connection, pings every 15 s, and the server marks it offline after 45 s; reconnect uses attach-since-N; a reinstall makes a new key and revokes the old one; data connections are separate from the control connection (test: a large transfer doesn't delay a Stop); raising an agent's access needs Touch ID; the node never opens a Keychain prompt and waits if locked; the home view shows each of the person's Macs online and what it's working on; AGENTS.md's "Nodes" and "Pairing this Mac's node" entries say what pairing and the node's connections send. Net code budget: about 1,000 lines.
+Done when: reusing `yoked/key.rs` (adding the separate dev-build service name), signing in on the Mac app and confirming with Touch ID pairs the node's Keychain key to the Clerk identity; the node keeps one outbound connection, pings every 15 s, and the server marks it offline after 45 s; reconnect uses attach-since-N; a reinstall makes a new key and revokes the old one; data connections are separate from the control connection (test: a large transfer doesn't delay a Stop); raising an agent's access needs Touch ID; the node never opens a Keychain prompt and waits if locked; Settings → Macs shows each of the person's Macs online and what it's working on; AGENTS.md's "Nodes" and "Pairing this Mac's node" entries say what pairing and the node's connections send. Net code budget: about 1,000 lines.
 Review: adversarial (identity, keys).
 
 ### Chunk 5: Leases, takeover and Stop on the server

@@ -1,14 +1,15 @@
 // Settings: Plow home, trying a bot, and this Mac's tool paths. Bots are added from the toolbar's Add agent.
 import { settingsHelp, settingsDetails, bindSettingsDetails } from "./settingsDetails";
 import { settingsSearch } from "./settingsSearch";
-import { capacitySection } from "./capacity";
+import { scrollToShow } from "./settingsNavLogic";
+import { fleetSection } from "./fleet";
 import { autoscaleSection } from "./autoscale";
 import { aiSettings } from "./aiSettings";
 import { readAloudSection } from "./readAloudSettings";
 import "./settings.css";
-import { AUTONOMY_LEVELS, autonomyState, autonomyOverrides, instructionsToSave, shownInstructions, type InstructionDrafts, type LevelInstructions, type RiskCode, type RiskSettings } from "./autonomyLogic";
+import { AUTONOMY_LEVELS, autonomyState, autonomyOverrides, instructionsToSave, shownInstructions, slideTo, type InstructionDrafts, type LevelInstructions, type RiskCode, type RiskSettings } from "./autonomyLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
-import type { UiError } from "./logic";
+import { plainSentence, plainWords } from "./logic";
 import { autoRetire } from "./agents";
 import { saveAutoRetire, setDelay, shortTime } from "./autoRetire";
 import { openReport } from "./components/reportProblem";
@@ -29,6 +30,7 @@ import { momentNoise } from "./momentNoise";
 import { otherMemory } from "./otherMemory";
 import { orphanPreviews } from "./orphanPreviews";
 import { stopNote } from "./stopLogic";
+import { withHelpAsk } from "./components/helpAsk";
 import { keepImprovingSection } from "./components/keepImproving";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -59,6 +61,14 @@ interface SettingsData {
   backlog_sweep: boolean;
   /** Whether the Shipped chart counts this Mac's Claude Code and Codex sessions, the host's own and their agents'. */
   agent_sessions?: boolean;
+  /** Whether this Mac's Claude Code and Codex token use goes to the Builder Index; off unless turned on. */
+  builder_index?: boolean;
+  /** The Builder Index username; the API key itself never comes to the page. */
+  builder_index_username?: string | null;
+  /** Whether a Builder Index API key is saved in the Keychain. */
+  builder_index_has_key?: boolean;
+  /** While the switch is on, what still keeps reporting from starting. */
+  builder_index_waiting?: string | null;
   guidelines: string;
   risk_levels_error?: string | null;
   risk_levels?: RiskSettings;
@@ -70,7 +80,7 @@ interface SettingsData {
   replacements_moved?: string | null;
   /** What new agents start with. */
   instructions: string;
-  sparkle?: { projects: string[]; agent_projects?: string[]; has_key: boolean };
+  sparkle?: { projects: string[]; agent_projects?: string[]; transcript_projects?: string[]; has_key: boolean };
 }
 
 const TOOLS = ["kitchen", "bd", "plow", "ssh"] as const;
@@ -95,7 +105,6 @@ function btn(label: string, onClick: () => void, cls = ""): HTMLButtonElement {
 /** The yoke.is docs section on who answers for agent work and what YOLO means. */
 const AUTONOMY_DOCS_URL = "https://yoke.is/docs/agents#accountability";
 
-const msg = (e: unknown) => (e && typeof e === "object" && "message" in e ? String((e as UiError).message) : String(e));
 
 let view: HTMLElement | null = null;
 let removeScrollListener: (() => void) | null = null;
@@ -132,6 +141,11 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   let sections: HTMLElement[] = [];
   const updateNav = () => {
     const next = [...content.children].filter((part): part is HTMLElement => part instanceof HTMLElement && part.tagName === "SECTION" && !part.hidden && !!part.querySelector("h2"));
+    // Integrations draw their sections later, so each heading gets its ? the first time it shows.
+    for (const section of next) {
+      const heading = section.querySelector("h2")!;
+      if (!heading.querySelector(":scope > .help-ask")) withHelpAsk(section, heading, `the ${heading.textContent} settings`);
+    }
     if (next.length === sections.length && next.every((section, index) => section === sections[index])) return;
     sections = next;
     if (!sections.some((section) => section.querySelector("h2")!.textContent === currentSection)) currentSection = sections[0]?.querySelector("h2")!.textContent ?? "";
@@ -154,6 +168,13 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       if (button.textContent === label) button.setAttribute("aria-current", "location");
       else button.removeAttribute("aria-current");
     }
+    // A window too short for every section scrolls the list: keep the current one in it.
+    const current = nav.querySelector<HTMLElement>('[aria-current="location"]');
+    if (!current || nav.scrollHeight <= nav.clientHeight) return;
+    const row = current.getBoundingClientRect();
+    const offset = row.top - nav.getBoundingClientRect().top + nav.scrollTop;
+    const to = scrollToShow(offset, offset + row.height, nav.scrollTop, nav.clientHeight);
+    if (to !== null) nav.scrollTop = to;
   };
   const search = settingsSearch(nav, () => sections, highlight);
   focusSearch = search.focus;
@@ -168,7 +189,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       requestedSection = null;
       target.scrollIntoView({ block: "start" });
       highlight(label);
-      const focus = target.querySelector<HTMLElement>("input:not([disabled]), textarea:not([disabled]), button:not([disabled]), select:not([disabled])") ?? target;
+      const focus = target.querySelector<HTMLElement>("input:not([disabled]), textarea:not([disabled]), button:not([disabled], .help-ask), select:not([disabled])") ?? target;
       if (focus === target) target.setAttribute("tabindex", "-1");
       for (let parent = focus.parentElement; parent && parent !== target; parent = parent.parentElement) {
         if (parent instanceof HTMLDetailsElement) parent.open = true;
@@ -212,7 +233,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     try {
       data = await call<SettingsData>("get_settings");
     } catch (e) {
-      status = `Can't load settings: ${msg(e)}`;
+      status = `Can't load settings: ${plainWords(call, e, { from: "Yoke", failed: "something went wrong." })}`;
     }
     settingsLoaded = true;
     beforeDraw?.();
@@ -224,12 +245,15 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       await fn();
       status = done;
     } catch (e) {
-      status = msg(e);
+      status = plainSentence(call, e, { from: "Yoke", failed: "Yoke couldn't save that." });
     }
     await load(beforeDraw);
   };
 
   // Inputs that keep their text across redraws.
+  const builderUser = h("input", { name: "builder_index_username", "aria-label": "Builder Index username", autocomplete: "off", spellcheck: "false" });
+  const builderKey = h("input", { type: "password", name: "builder_index_key", "aria-label": "Builder Index API key", autocomplete: "off", spellcheck: "false" });
+  let builderLoaded = false;
   const home = h("input", { name: "plow_home", placeholder: "default (~/.plow)", "aria-label": "Plow home", spellcheck: "false" });
   const toolInputs = Object.fromEntries(TOOLS.map((t) => [t, h("input", { name: t, "aria-label": `${t} path`, spellcheck: "false" })])) as Record<
     (typeof TOOLS)[number],
@@ -247,7 +271,6 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   const macs = macsSection(call, { list: ownProjects, forget: async (p) => (await import("./app")).forgetMac(p) });
   stopMacs = macs.stop;
   const knightwatch = knightwatchSection(call, ownProjects);
-  const capacity = capacitySection(call);
   const phone = phoneSection(call);
   const roomList = roomListSection(call);
   const onePassword = onePasswordSection(call);
@@ -262,7 +285,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   let risksLoaded = false;
   let risksSaving = false;
   let switchSaving = false;
-  const autonomySlider = h("input", { type: "range", min: "0", max: "4", step: "1", value: "2", "aria-label": "How autonomous should Yoke be?", "aria-describedby": "autonomy-level-help" });
+  const autonomySlider = h("input", { type: "range", class: "autonomy-slider", min: "0", max: "4", step: "1", value: "2", "aria-label": "How autonomous should Yoke be?", "aria-describedby": "autonomy-level-help" });
   const actionThreshold = h("select", { "aria-label": "Ask before other actions at" }, ...Object.entries(riskNames).map(([key, name]) => h("option", { value: key.replace("_", "-") }, name)));
   const automaticDeploys = h("input", { type: "checkbox", "aria-label": "Automatic deploys" });
   const autonomyTitle = h("strong", { class: "autonomy-title" });
@@ -313,7 +336,8 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     drawInstructions();
   };
   autonomySlider.addEventListener("input", () => {
-    const profile = AUTONOMY_LEVELS[Number(autonomySlider.value)];
+    slideTo(autonomySlider, Number(autonomySlider.value));
+    const profile = shownLevel();
     mergeThreshold.value = profile.merge;
     actionThreshold.value = profile.act;
     automaticDeploys.checked = profile.deploy;
@@ -353,8 +377,11 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     docsNote.textContent = "";
     void call("open_url", { url: AUTONOMY_DOCS_URL }).catch(() => (docsNote.textContent = ` Couldn't open it: ${AUTONOMY_DOCS_URL.replace("https://", "")}`));
   }, "link");
+  // Not a label: a click on the field's name would press its ? rather than reach the slider.
+  const autonomyName = h("span", { class: "field-name" }, "Autonomy level");
+  const autonomyField = withHelpAsk(h("div", { class: "field" }, autonomyName, autonomyTitle, track), autonomyName, "the autonomy level");
   const autonomySection = h("section", { class: "autonomy" },
-    h("h2", {}, "Autonomy"), h("label", { class: "field" }, "Autonomy level", autonomyTitle, track),
+    h("h2", {}, "Autonomy"), autonomyField,
     h("div", { class: "autonomy-levels", "aria-hidden": "true" }, ...AUTONOMY_LEVELS.map(p => h("span", {}, p.name))),
     autonomyDescription, overrides,
     h("label", { class: "field autonomy-instructions" }, levelInstructionsLabel, levelInstructions),
@@ -396,7 +423,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
           replacements!.splice(i, 1);
           drawReplacements();
           saveReplacements();
-        });
+        }, "danger");
         remove.setAttribute("aria-label", `Remove row ${i + 1}`);
         return h("tr", {}, cell("heard", "Heard"), cell("write", "Write"), h("td", {}, remove));
       }),
@@ -468,7 +495,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     }
     if (d?.risk_levels && !autonomyLoaded) {
       const saved = autonomyState(d.risk_levels);
-      autonomySlider.value = String(saved.index);
+      slideTo(autonomySlider, saved.index);
       mergeThreshold.value = saved.merge;
       actionThreshold.value = saved.act;
       automaticDeploys.checked = saved.deploy;
@@ -483,6 +510,11 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       instructions.value = instructionsShown = d.instructions;
       instructionsLoaded = true;
     }
+    if (d && !builderLoaded) {
+      builderUser.value = d.builder_index_username ?? "";
+      builderLoaded = true;
+    }
+    builderKey.placeholder = d?.builder_index_has_key ? "Saved in the Keychain" : "Paste your API key";
     if (d && !homeLoaded) {
       home.value = d.bots.plow_home ?? "";
       homeLoaded = true;
@@ -568,23 +600,56 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         () => { pendingSessions = null; });
     });
 
+    const builderBox = h("input", { type: "checkbox", name: "builder_index" });
+    builderBox.checked = d?.builder_index ?? false;
+    builderBox.disabled = typeof d?.builder_index !== "boolean";
+    builderBox.addEventListener("change", () => {
+      const on = builderBox.checked;
+      builderBox.disabled = true;
+      void save(() => call("set_builder_index", { on }), on ? "Saved. Yoke reports this Mac's token use about every two hours while this is on." : "Saved. Yoke won't report this Mac's token use.");
+    });
+
+    const builderReload = () => { builderLoaded = false; };
+    const builderSave = btn("Save account", () => {
+      const username = builderUser.value;
+      const key = builderKey.value;
+      void save(async () => {
+        await call("set_builder_index_account", { username, key });
+        builderKey.value = "";
+      }, "Saved your Builder Index account.", builderReload);
+    }, "builder-index-save");
+    builderSave.disabled = typeof d?.builder_index !== "boolean";
+    const builderKnown = !!(d?.builder_index || d?.builder_index_username || d?.builder_index_has_key);
+    const builderForget = builderKnown
+      ? btn("Turn off and forget", () => {
+          builderKey.value = "";
+          void save(() => call("forget_builder_index"), "Turned off. Your Builder Index username and API key are gone from this Mac. Reports already sent stay on the Builder Index.", builderReload);
+        }, "builder-index-forget danger")
+      : null;
+    const builderWaiting = d?.builder_index_waiting ? h("p", { class: "notice builder-index-waiting", role: "status" }, d.builder_index_waiting) : null;
+
     const sendBoxes = ownProjects().map((p) => {
       const box = h("input", { type: "checkbox", name: `sparkle_${p.id}` });
       box.checked = d?.sparkle?.projects.includes(p.id) ?? false;
       box.addEventListener("change", () => {
         const on = box.checked;
-        save(() => call("set_sparkle", { id: p.id, on }), on ? `${p.name}'s chat and agent conversations will go to Sparkle when you open Memory.` : `${p.name}'s chat and agent conversations no longer go to Sparkle.`);
+        save(() => call("set_sparkle", { id: p.id, on }), on ? `${p.name}'s chat, agent conversations and their terminal sessions will go to Sparkle when you open Memory.` : `${p.name}'s chat, agent conversations and their terminal sessions no longer go to Sparkle.`);
       });
-      // Ticked before agents' conversations with each other were sent: its chat goes without them until the host allows them in Memory.
-      const chatOnly = box.checked && !(d?.sparkle?.agent_projects ?? []).includes(p.id);
-      const label = chatOnly ? `${p.name}: chat (approve agents in Memory)` : `${p.name}: chat + agents`;
-      box.setAttribute("aria-label", `${label}. ` + (chatOnly ? `Send ${p.name}'s chat to Sparkle; agents' conversations wait for approval in Memory` : `Send ${p.name}'s chat and agent conversations to Sparkle`));
+      // Ticked before agents' conversations or terminal sessions were named: those wait for the host's OK in Memory.
+      const agentsWait = box.checked && !(d?.sparkle?.agent_projects ?? []).includes(p.id);
+      const sessionsWait = box.checked && !(d?.sparkle?.transcript_projects ?? []).includes(p.id);
+      const label = agentsWait ? `${p.name}: chat (approve agents in Memory)`
+        : sessionsWait ? `${p.name}: chat + agents (approve sessions in Memory)`
+        : `${p.name}: chat + agents + sessions`;
+      box.setAttribute("aria-label", `${label}. ` + (agentsWait ? `Send ${p.name}'s chat to Sparkle; agents' conversations and their terminal sessions wait for approval in Memory`
+        : sessionsWait ? `Send ${p.name}'s chat and agent conversations to Sparkle; their terminal sessions wait for approval in Memory`
+        : `Send ${p.name}'s chat, agent conversations and their terminal sessions to Sparkle`));
       return h("label", { class: "check" }, box, label);
     });
     const keyControl = d?.sparkle?.has_key
       ? h("div", { class: "field" }, "Legacy Sparkle key", h("div", { class: "row" },
           h("span", { role: "status", "aria-label": "Sparkle API key status" }, "Saved in Keychain; used when credits aren't available"),
-          btn("Remove", () => void save(() => call("set_sparkle_key", { key: "" }), "Removed the legacy Sparkle key.")),
+          btn("Remove", () => void save(() => call("set_sparkle_key", { key: "" }), "Removed the legacy Sparkle key."), "danger"),
         ))
       : null;
 
@@ -629,7 +694,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         replacementTable,
         h("div", { class: "row" }, btn("Add replacement", addReplacement)),
       ),
-      capacity,
+      fleetSection(call),
       autoscaleSection(call),
       yourVoice,
       pushToTalk,
@@ -650,11 +715,28 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         {},
         h("h2", {}, "Memory"),
         h("p", { class: "help" }, "Send selected projects to Sparkle."),
-        settingsHelp("Memory sends a project's chat to Sparkle (sparkle.ai), including your agents' conversations, tickets and reports, only when someone opens Memory. It sends Library text only when the host chooses to find memories in it. For either, turn a project on here and make sure AI Enabled is on. Library text also requires Yoke credits. Chat is sent if credits are available or you saved a Sparkle key in an earlier version. Memory costs 3 credits per minute of Sparkle's measured text use. With your own key, Sparkle bills your own account for chat. Sparkle keeps what it's sent."),
+        settingsHelp("Memory sends a project's chat to Sparkle (sparkle.ai), including your agents' conversations, tickets and reports, and their terminal sessions, only when someone opens Memory. Words that look like keys or tokens are hidden before any of it is kept or sent. It sends Library text only when the host chooses to find memories in it. For either, turn a project on here and make sure AI Enabled is on. Library text also requires Yoke credits. Chat is sent if credits are available or you saved a Sparkle key in an earlier version. Memory costs 3 credits per minute of Sparkle's measured text use. With your own key, Sparkle bills your own account for chat. Sparkle keeps what it's sent."),
         ...sendBoxes,
         keyControl,
         momentNoise(call, ownProjects()),
         otherMemory(call),
+      ),
+      h(
+        "section",
+        { class: "integrations" },
+        h("h2", {}, "Integrations"),
+        h("h3", {}, "Builder Index"),
+        h("p", { class: "help" }, "Share how much you use Claude Code and Codex with the Builder Index on aiworthusing.com."),
+        h("label", { class: "check" }, builderBox, "Report this Mac's token use to the Builder Index"),
+        builderWaiting,
+        h("label", { class: "field" }, "Username", builderUser),
+        h("label", { class: "field" }, "API key", builderKey),
+        h("p", { class: "help" }, "Reporting needs your Builder Index username and API key. The key is kept in this Mac's Keychain, never in Yoke's files, and Yoke never shows it again."),
+        h("div", { class: "row" }, builderSave, builderForget),
+        settingsHelp(
+          "About every two hours while this is on, Yoke sends the Builder Index your username, an id for this Mac made from its hardware id and your username, and for each of the last 7 days the input, output and cached tokens of every Claude Code and Codex account it finds on this Mac, totalled per model and marked Claude Code or Codex.",
+          "It never sends a prompt, a reply, a folder, a file name, a sign-in, a cost or anything else about this Mac, and nothing while this is off, while everything is stopped, or while AI Enabled is off. What it sent stays on the Builder Index: turning this off stops new reports but doesn't delete those. Each report is a line in builder-index.jsonl in Yoke's folder.",
+        ),
       ),
       knightwatch,
       onePassword,

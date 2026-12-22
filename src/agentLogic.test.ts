@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cooksOf, enterFailed, typedOutcome, agentName, retireQuestion, agentTone, blockReason, heldDetails, heldLine, inYokeWords, notTakingTickets, stateWord, clockSeconds, conciergeName, displayName, duration, tickClock, kindOf, liveHeader, shouldFollow, statusLight, toneColor, agentColor, colorWhy, unknownTickets, workingLine, leadingBead, taskBead, claimsOf, guestWorkingLine, rowTask } from "./agentLogic";
+import { cooksOf, enterFailed, typedOutcome, agentName, retireQuestion, agentTone, blockReason, heldDetails, heldLine, inYokeWords, notTakingTickets, stateWord, heldTone, clockSeconds, conciergeName, displayName, duration, tickClock, kindOf, liveHeader, shouldFollow, statusLight, toneColor, agentColor, colorWhy, unknownTickets, workingLine, leadingBead, taskBead, claimsOf, guestWorkingLine, rowTask, waitingOnYouLine } from "./agentLogic";
 import { readFileSync } from "node:fs";
 import type { AgentState } from "./logic";
 
@@ -224,6 +224,16 @@ describe("an agent kitchen stopped handing tickets to", () => {
     expect(heldLine({ blocked: null })).toBe("");
     expect(blockReason({ blocked: " waiting on a login " })).toBe("waiting on a login");
   });
+
+  it("says an agent held only at an optional tip is at it, keeping kitchen's words as the details", () => {
+    const atTip = { ...GUEST_STALL, state: "busy", blocked: { reason: "Claude blocked, needs approval: Bash" } };
+    expect(heldLine(atTip, true)).toBe("At an optional tip");
+    expect(heldDetails(atTip, true)).toBe("Claude blocked, needs approval: Bash");
+    expect(heldLine(atTip)).toBe("Needs your OK: Bash");
+    // Not held, or held for another reason: the tip changes nothing.
+    expect(heldLine({ blocked: null }, true)).toBe("");
+    expect(heldLine(GUEST_STALL, true)).toBe("Not taking tickets: Claude stopped picking up tickets; ticket requeued; restart the agent.");
+  });
 });
 
 describe("a held agent's row, in plain words", () => {
@@ -287,6 +297,13 @@ describe("the Concierge", () => {
     expect(agentName({}, { name: "sous", role: "sous" }, { sous: "Chef" })).toBe("Concierge");
     expect(agentName({}, { name: "app", role: "eng" }, { app: "Ada" })).toBe("Ada");
     expect(agentName({}, { name: "app", role: "eng" }, undefined)).toBe("app");
+  });
+  it("calls a researcher by its number, unless the host renamed it", () => {
+    expect(agentName({}, { name: "researcher-1", role: "researcher" }, undefined)).toBe("researcher 1");
+    expect(agentName({}, { name: "researcher_12", role: "researcher" }, {})).toBe("researcher 12");
+    expect(agentName({}, { name: "researcher-2", role: "researcher" }, { "researcher-2": "Scout" })).toBe("Scout");
+    expect(agentName({}, { name: "hazel", role: "researcher" }, undefined)).toBe("hazel");
+    expect(agentName({}, { name: "researcher-3", role: "eng" }, undefined)).toBe("researcher-3");
   });
 });
 
@@ -431,6 +448,29 @@ describe("an agent's mark colour", () => {
     expect(colorWhy(stalled, { column: "blocked" })).toBe("not taking tickets");
     expect(colorWhy(stalled, { needsYou: true })).toBe("not taking tickets, its task needs you");
   });
+
+  it("draws an agent held only at an optional tip amber, not as blocked on the person", () => {
+    // Kitchen reports the agent at Claude Code's tip as blocked ('needs approval: Bash').
+    const atTip = { ...idle, blocked: "needs approval: Bash" };
+    expect(agentColor(atTip, { tip: true })).toBe("amber");
+    expect(colorWhy(atTip, { tip: true })).toBe("at an optional tip");
+    // Its own task or question still makes it red, and says why.
+    expect(agentColor(atTip, { tip: true, needsYou: true })).toBe("red");
+    expect(colorWhy(atTip, { tip: true, needsYou: true })).toBe("at an optional tip, its task needs you");
+    expect(colorWhy(atTip, { tip: true, asked: true })).toBe("at an optional tip, waiting on your answer");
+    // A blocked task adds nothing to an agent already amber.
+    expect(colorWhy(atTip, { tip: true, column: "blocked" })).toBe("at an optional tip");
+    // The tip fact alone doesn't calm an agent kitchen doesn't hold.
+    expect(agentColor(busy, { tip: true })).toBe("green");
+    expect(colorWhy(busy, { tip: true })).toBe("working");
+    expect(colorWhy(stalled, { tip: true })).toBe("not taking tickets");
+    expect(agentColor({ ...atTip, state: "stopped" }, { tip: true })).toBe("gray");
+    // The row's tone class follows the same rule.
+    expect(heldTone(atTip, true)).toBe("problem");
+    expect(heldTone(atTip, false)).toBe("blocked");
+    expect(heldTone(stalled, true)).toBe("problem");
+    expect(heldTone(busy, true)).toBe("ok");
+  });
 });
 
 describe("inYokeWords", () => {
@@ -463,5 +503,16 @@ describe("rowTask", () => {
     expect(rowTask(null, undefined, "imac", "yoke", panelIds)).toBeNull();
     expect(rowTask(null, "yoke-7k2.4: Detect", "yoke", "yoke", panelIds)).toBeNull();
     expect(rowTask(null, "yoke-7k2.4: Detect", "imac", null, panelIds)).toBeNull();
+  });
+});
+
+describe("waitingOnYouLine", () => {
+  const at = (d: number, h: number, min = 0) => new Date(2026, 11, d, h, min).getTime();
+  it("says how many questions wait and since when: the day, or the time for one asked today", () => {
+    const now = at(20, 18);
+    expect(waitingOnYouLine([], now)).toBe("");
+    expect(waitingOnYouLine([{ at: at(18, 9) }, { at: at(19, 9) }, { at: at(20, 9) }], now)).toBe(`Waiting on your answer · 3 questions since ${new Date(at(18, 9)).toLocaleDateString([], { month: "short", day: "numeric" })}`);
+    const today = at(20, 15, 4);
+    expect(waitingOnYouLine([{ at: today }], now)).toBe(`Waiting on your answer · 1 question since ${new Date(today).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`);
   });
 });

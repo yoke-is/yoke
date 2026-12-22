@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { ProjectApi, ServerProject, type Listed } from './project';
+import { ProjectApi, ServerProject, relayHost, type Listed } from './project';
 
 const RELAY = 'https://yoke.is', ME = 'user_me';
 const listed: Listed = { project: 'p'.repeat(32), name: 'Garden', role: 'collaborator', admitted: true, host: 'Hana' };
@@ -16,9 +16,9 @@ function fixture(over: Partial<Listed> = {}) {
   };
   const writes: { path: string; body: any }[] = [];
   const sockets: any[] = [];
-  const net = { refuse: null as null | { status: number; error: string }, down: false, reply: {}, mine: { projects: [] as object[], invites: [] } };
+  const net = { now: 1000, refuse: null as null | { status: number; error: string }, down: false, reply: {}, mine: { projects: [] as object[], invites: [] } };
   const env = {
-    token: async () => 'token', now: () => 1000, changed: vi.fn(), persist: async () => {}, stale: () => {},
+    token: async () => 'token', now: () => net.now, changed: vi.fn(), persist: async () => {}, stale: () => {},
     socket: () => { const s = { send: vi.fn(), close: vi.fn() }; sockets.push(s); return s as unknown as WebSocket; },
     fetch: (async (url: string, init: RequestInit) => {
       if (url.endsWith('/api/projects')) return Response.json(net.mine);
@@ -70,6 +70,19 @@ it('sends a message again under the same id after a lost answer, and shows it on
   expect(f.texts().filter(t => t === 'hello')).toHaveLength(1);
 });
 
+it('sends a message waiting for the server to its own channel after the person is taken out of it', async () => {
+  const f = fixture(); await f.start();
+  f.net.down = true;
+  await f.p.send('our secret', undefined, undefined, 'c1');
+  f.answers['/channels'] = { channels: [{ id: 'general', name: 'General', agents: null, people: null }], seq: 9 };
+  f.say({ type: 'event', seq: 9, at: 9, by: 'user_hana', kind: 'channel_left', ref: 'c1', data: {} });
+  await vi.waitFor(() => expect(f.p.view().channels?.channels.map(c => c.id)).toEqual(['general']));
+  f.net.down = false; f.net.refuse = { status: 404, error: 'no_channel' };
+  f.say({ type: 'hello', role: 'collaborator', admitted: true });
+  await vi.waitFor(() => expect(f.p.view().outbox).toMatchObject([{ text: 'our secret', channel: 'c1', ack: { status: 'refused' } }]));
+  expect(f.writes.map(w => w.body.channel)).toEqual(['c1', 'c1']);
+});
+
 it('keeps a refused message with the reason until it is dismissed', async () => {
   const f = fixture(); await f.start();
   f.net.refuse = { status: 404, error: 'no_channel' };
@@ -95,6 +108,12 @@ it('forgets the project, and stops trying, once the person is removed', async ()
   expect([f.p.thread(), f.p.beads(), f.p.members()]).toEqual([[], [], []]);
   await expect(f.p.send('hi')).rejects.toThrow('no longer lets');
   expect(f.sockets).toHaveLength(1);
+});
+
+it('names the server it is on, so the sidebar can say where the project is hosted', async () => {
+  const f = fixture(); await f.start();
+  expect(f.p.view().server?.at).toBe('yoke.is');
+  expect([relayHost('https://relay.example.org'), relayHost('yoke.is'), relayHost('')]).toEqual(['relay.example.org', undefined, undefined]);
 });
 
 it('names someone the relay sends with no name, and the person themselves by their own name', async () => {
@@ -189,4 +208,23 @@ it("keeps the server's own fields when a new task's event beats the answer", asy
   f.net.reply = { id: 't2', seq: 9 };
   await f.p.create('Water');
   expect(f.p.beads().find(b => b.id === 't2')).toMatchObject({ priority: 1, labels: ['garden'] });
+});
+
+it('connects again after a minute of silence without waiting for the browser to finish closing the socket', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  try {
+    const f = fixture(); await f.p.open(); await vi.advanceTimersByTimeAsync(0);
+    expect(f.sockets).toHaveLength(1);
+    // Its close() never reports back, as on a dead network.
+    const pass = async (ms: number) => { f.net.now += ms; await vi.advanceTimersByTimeAsync(ms); };
+    await pass(61_000);
+    expect(f.sockets).toHaveLength(2);
+    f.sockets[1].onopen();
+    expect(JSON.parse(f.sockets[1].send.mock.calls[0][0])).toEqual({ type: 'auth', token: 'token', since: 5 });
+    f.sockets[0].onclose({ code: 1006 }); await pass(45_000);
+    expect(f.sockets).toHaveLength(2);
+    // What the given-up socket still says doesn't count as hearing from the new one.
+    f.say({ type: 'live', seq: 5 }, f.sockets[0]); await pass(19_000);
+    expect(f.sockets).toHaveLength(3);
+  } finally { vi.useRealTimers(); }
 });

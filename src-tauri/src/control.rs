@@ -9,6 +9,7 @@
 use crate::asks::{self, Ask, Kind};
 use crate::bridge::{AgentState, KitchenBridge};
 use crate::chat::{Event, Role, Threads};
+use crate::mention::{handles, mention_key};
 use crate::seal::{valid_id, RoomKey, Sender};
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
@@ -21,7 +22,6 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 use tungstenite::Message;
 use unicode_normalization::char::is_combining_mark;
-use unicode_normalization::UnicodeNormalization;
 
 /// Commands remembered with their answer, so a resent or replayed one is answered, not redone.
 const DONE_MAX: usize = 500;
@@ -58,7 +58,10 @@ pub trait Host {
     /// The host's own name, to notice a person @-mentioning them.
     fn name(&self) -> String;
     fn agents(&self, project: &str) -> Result<Vec<AgentState>, String>;
+    /// The tasks to show: they can be `beads::LIST_GAP` behind what others changed.
     fn beads(&self, project: &str) -> Result<Vec<crate::beads::Bead>, String>;
+    /// The tasks as they are now, for a command that decides a write from one.
+    fn beads_now(&self, project: &str) -> Result<Vec<crate::beads::Bead>, String>;
     fn thread(&self, project: &str) -> Result<Vec<Event>, String>;
     /// A message from the host to the project's Concierge.
     fn send(&self, project: &str, text: &str) -> Result<(), String>;
@@ -249,7 +252,8 @@ fn look_while(host: &dyn Host, go: &dyn Fn() -> bool) -> Option<Look> {
             let mut unread = agents.is_err();
             for a in agents.iter().flatten().filter(|a| a.blocked.is_some()) {
                 match host.screen(&id, &a.name) {
-                    Ok(s) => prompts.extend(asks::prompt(&s).map(|p| {
+                    // An optional offer or tip waits on nobody: the phone isn't told of it.
+                    Ok(s) => prompts.extend(asks::prompt(&s).filter(|p| !p.optional).map(|p| {
                         let p = p.answerable(|| a.backend.clone());
                         asks::prompt_ask(&id, &a.name, &p)
                     })),
@@ -293,67 +297,6 @@ fn mentions(text: &str, name: &str) -> bool {
                     .is_some_and(part)
         })
     })
-}
-
-/// The handles `personMentions` (src/peopleMentionLogic.ts) makes from `name`, as `mention_key`s:
-/// the whole name with hyphens between its words ("Zoë Smith" is `zoe-smith`), and the first name
-/// up to its first mark (`zoe`; "Jean-Luc" is `jean`) unless that leaves one letter.
-/// Known limits: the first name is kept even when someone else in the room shares it, which the
-/// app would drop, and the app's CJK space-joining and script-change hyphens (`scriptRuns`) and
-/// its dropping of script-less letters (ʻokina) aren't ported, so those names don't match yet.
-pub(crate) fn handles(name: &str) -> Vec<String> {
-    let key = mention_key(name);
-    let word = |c: char| {
-        c.is_alphanumeric()
-            || is_combining_mark(c)
-            || c == '_'
-            || c == '\u{200C}'
-            || c == '\u{200D}'
-    };
-    let words: Vec<&str> = key
-        .split(|c: char| !word(c))
-        .map(|w| {
-            w.trim_start_matches(|c: char| {
-                is_combining_mark(c) || c == '\u{200C}' || c == '\u{200D}'
-            })
-        })
-        .map(|w| w.trim_end_matches(['\u{200C}', '\u{200D}']))
-        .filter(|w| !w.is_empty())
-        .collect();
-    let mut out = vec![words.join("-")];
-    if words.len() > 1 && words[0].chars().count() > 1 {
-        out.push(words[0].to_string());
-    }
-    out.retain(|h| !h.is_empty());
-    out
-}
-
-/// `mentionKey` in src/thread.ts: lowercase, with accents gone from Latin letters ("Zoë" is
-/// `zoe`) while other scripts keep their marks, and ł ø đ ς folded as there. "Latin" here is the
-/// Basic, Latin-1, Extended-A/B and Extended Additional letters, not all of Script=Latin.
-fn mention_key(s: &str) -> String {
-    let latin = |c: char| matches!(c, 'A'..='Z' | 'a'..='z' | '\u{C0}'..='\u{24F}' | '\u{1E00}'..='\u{1EFF}');
-    let mut out = String::new();
-    let mut after_latin = false;
-    for c in s.nfd() {
-        if is_combining_mark(c) && after_latin {
-            continue;
-        }
-        after_latin = latin(c);
-        out.push(c);
-    }
-    out.nfc()
-        .collect::<String>()
-        .to_lowercase()
-        .chars()
-        .map(|c| match c {
-            'ł' => 'l',
-            'ø' => 'o',
-            'đ' => 'd',
-            'ς' => 'σ',
-            c => c,
-        })
-        .collect()
 }
 
 /// Where an undo puts a card back: its column, read as the Board does, so a task bd marks in
@@ -404,6 +347,92 @@ fn computer_name() -> String {
         .unwrap_or_default()
 }
 
+/// `text` as it goes to the phone: secret-looking words hidden, wrapped ones included
+/// (`secrets::redact_lines`), except on a line the chat draws as an image, whose base64 would
+/// otherwise read as a key; its alt text is still screened, with the marker's brackets dropped so
+/// the line stays a picture. An image line also breaks the wrap: the lines around it aren't glued.
+fn phone_text(text: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut run: Vec<&str> = Vec::new();
+    for line in text.split('\n') {
+        let bare = line.strip_suffix('\r').unwrap_or(line);
+        if let Some((alt, _)) = crate::chat::image_line(bare) {
+            out.extend(crate::secrets::redact_lines(&run));
+            run.clear();
+            let words = crate::secrets::redact(&line[alt.clone()]).replace(
+                crate::secrets::MARKER,
+                crate::secrets::MARKER.trim_matches(['[', ']']),
+            );
+            out.push(format!("{}{words}{}", &line[..alt.start], &line[alt.end..]));
+        } else {
+            run.push(line);
+        }
+    }
+    out.extend(crate::secrets::redact_lines(&run));
+    out.join("\n")
+}
+
+/// A thread event as it goes to the phone: the words of a message, reply or post can quote an
+/// agent's screen, so each is passed through `phone_text`. Ids, names and files go as they are.
+fn phone_event(e: &Event) -> Event {
+    let mut e = e.clone();
+    match &mut e {
+        Event::Sent { text, context, .. } => {
+            *text = phone_text(text);
+            if let Some(c) = context {
+                *c = phone_text(c);
+            }
+        }
+        Event::AgentChat { text, .. }
+        | Event::Reply { text, .. }
+        | Event::Posted { text, .. }
+        | Event::Bot { text, .. }
+        | Event::Steered { text, .. } => *text = phone_text(text),
+        Event::Interrupted { .. }
+        | Event::Cancelled { .. }
+        | Event::Reaction { .. }
+        | Event::AskedAgain { .. } => {}
+    }
+    e
+}
+
+/// A value as it goes to the phone: each text in it through `phone_text`, since kitchen's
+/// `blocked` reason can carry a failed command's output and a task's title or description can
+/// quote a pasted key. Its ids (`id`, a task's `parent` and `depends_on_id`) stay, for matching.
+fn phone_value(v: &serde_json::Value) -> serde_json::Value {
+    match v {
+        serde_json::Value::String(s) => phone_text(s).into(),
+        serde_json::Value::Array(a) => a.iter().map(phone_value).collect(),
+        serde_json::Value::Object(o) => o
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.clone(),
+                    if matches!(k.as_str(), "id" | "parent" | "depends_on_id") {
+                        v.clone()
+                    } else {
+                        phone_value(v)
+                    },
+                )
+            })
+            .collect(),
+        v => v.clone(),
+    }
+}
+
+/// The agents as the roster sends them to the phone: kitchen's `blocked` and `paused` reasons,
+/// the two texts it fills from what went wrong, with keys hidden.
+fn phone_agents(agents: &[AgentState]) -> Vec<AgentState> {
+    agents
+        .iter()
+        .map(|a| AgentState {
+            blocked: a.blocked.as_ref().map(phone_value),
+            paused: a.paused.as_deref().map(phone_text),
+            ..a.clone()
+        })
+        .collect()
+}
+
 fn fresh_id() -> String {
     ulid::Ulid::new().to_string()
 }
@@ -411,7 +440,7 @@ fn fresh_id() -> String {
 impl Control {
     pub fn new(app_dir: &Path, rec: Record) -> io::Result<Control> {
         let key = RoomKey::decode(&rec.key)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad room key"))?;
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "unreadable key"))?;
         Ok(Control {
             key,
             path: path(app_dir),
@@ -714,7 +743,18 @@ impl Control {
                 .any(|(id, p)| id == ask && self.unread.contains(p))
     }
 
+    /// The phone's ack for command `id`. A command's error can quote what kitchen or bd printed,
+    /// so its secret-looking strings are replaced before it leaves the Mac.
     fn ack(&self, id: &str, ack: &Ack) -> Wire {
+        let ack = match ack {
+            Ack::Refused { error } => Ack::Refused {
+                error: crate::secrets::redact(error),
+            },
+            Ack::Failed { error } => Ack::Failed {
+                error: crate::secrets::redact(error),
+            },
+            other => other.clone(),
+        };
         self.out("ack", id, &serde_json::json!({"id": id, "ack": ack}))
     }
 
@@ -754,7 +794,7 @@ impl Control {
                     return refuse("No such project on this Mac.");
                 }
                 let Some(card) = host
-                    .beads(&project)
+                    .beads_now(&project)
                     .ok()
                     .and_then(|bs| bs.into_iter().find(|b| b.id == bead))
                 else {
@@ -908,8 +948,9 @@ impl Control {
             roster.push(serde_json::json!({
                 "id": p.id,
                 "name": p.name,
-                "agents": p.agents.as_ref().ok(),
-                "error": p.agents.as_ref().err(),
+                "agents": p.agents.as_ref().ok().map(|a| phone_agents(a)),
+                // A failed read's message can quote the command's output.
+                "error": p.agents.as_ref().err().map(|e| phone_text(e)),
             }));
             found.extend(p.prompts);
             if p.unread {
@@ -920,9 +961,10 @@ impl Control {
                     beads
                         .iter()
                         .filter(|b| b.status != "closed" && asks::waits_on_person(&b.labels))
-                        .map(|b| asks::task_ask(&p.id, &b.id, &b.title)),
+                        .map(|b| asks::task_ask(&p.id, &b.id, &phone_text(&b.title))),
                 );
-                let v = serde_json::to_value(beads).unwrap_or_default();
+                // Screened before it is fitted: a hidden key can change a task's size.
+                let v = phone_value(&serde_json::to_value(beads).unwrap_or_default());
                 let mut fitted = crate::room::fit_beads(&v);
                 fitted["project"] = p.id.clone().into();
                 out.extend(self.snapshot("beads", format!("beads:{}", p.id), fitted));
@@ -971,7 +1013,7 @@ impl Control {
             out.push(self.out(
                 "event",
                 &fresh_id(),
-                &serde_json::json!({"project": project, "event": e}),
+                &serde_json::json!({"project": project, "event": phone_event(e)}),
             ));
             if first || me.is_empty() {
                 continue;
@@ -1122,17 +1164,20 @@ pub mod api {
 
     fn why(e: ureq::Error) -> String {
         match e {
-            ureq::Error::Status(401, _) => "the relay didn't accept your sign-in".into(),
+            ureq::Error::Status(401, _) => "Yoke's server didn't accept your sign-in".into(),
             ureq::Error::Status(403, _) => {
-                "the relay refused: you're not in that organization".into()
+                "Yoke's server refused: you're not in that organization".into()
             }
             // The relay answered, but the phones' room on it failed: not a sign-in problem.
             ureq::Error::Status(503, r) if r.header("x-yoke-error") == Some("room_unavailable") => {
-                "the relay can't open your phone pairing right now. Try again in a minute.".into()
+                "Yoke's server can't open your phone pairing right now. Try again in a minute."
+                    .into()
             }
-            ureq::Error::Status(503, _) => "the relay can't reach Yoke's sign-in service".into(),
-            ureq::Error::Status(c, _) => format!("the relay answered {c}"),
-            ureq::Error::Transport(t) => format!("couldn't reach the relay: {t}"),
+            ureq::Error::Status(503, _) => {
+                "Yoke's server can't reach Yoke's sign-in service".into()
+            }
+            ureq::Error::Status(c, _) => format!("Yoke's server answered {c}"),
+            ureq::Error::Transport(t) => format!("couldn't reach Yoke's server: {t}"),
         }
     }
 
@@ -1251,8 +1296,16 @@ impl Host for AppHost {
             .map(|s| s.agents)
             .map_err(|e| e.to_string())
     }
-    fn beads(&self, project: &str) -> Result<Vec<crate::beads::Bead>, String> {
+    fn beads_now(&self, project: &str) -> Result<Vec<crate::beads::Bead>, String> {
         crate::beads::list(&self.bridge, &self.project(project)?).map_err(|e| e.to_string())
+    }
+    fn beads(&self, project: &str) -> Result<Vec<crate::beads::Bead>, String> {
+        crate::beads::recent(
+            &self.bridge,
+            &self.project(project)?,
+            crate::beads::READ_TIMEOUT,
+        )
+        .map_err(|e| e.to_string())
     }
     fn thread(&self, project: &str) -> Result<Vec<Event>, String> {
         self.threads
@@ -1344,9 +1397,9 @@ impl Host for AppHost {
 /// The organization the signed-in person picked at sign-in: a room belongs to one.
 fn signed_in_org() -> Result<String, String> {
     match crate::auth::person().map_err(|e| e.to_string())? {
-        None => Err("Sign in first to pair a phone.".into()),
+        None => Err("Sign up or log in first to pair a phone.".into()),
         Some(p) => p.org.filter(|o| !o.is_empty()).ok_or_else(|| {
-            "Your sign-in has no organization. Sign out, sign in again and pick your team's organization.".into()
+            "Your sign-in has no organization. Sign out, log in again and pick your team's organization.".into()
         }),
     }
 }
@@ -1780,7 +1833,9 @@ fn pump(
             }
             Ok(Message::Close(c)) => {
                 let code = c.map(|c| u16::from(c.code));
-                return Err(format!("the relay closed the control room ({code:?})"));
+                return Err(format!(
+                    "the relay closed the phone's connection ({code:?})"
+                ));
             }
             Ok(_) => heard = Instant::now(),
             Err(tungstenite::Error::Io(e))
@@ -2087,9 +2142,12 @@ mod tests {
         };
         assert_eq!(
             listed("x-yoke-error: room_unavailable\r\n"),
-            "the relay can't open your phone pairing right now. Try again in a minute."
+            "Yoke's server can't open your phone pairing right now. Try again in a minute."
         );
-        assert_eq!(listed(""), "the relay can't reach Yoke's sign-in service");
+        assert_eq!(
+            listed(""),
+            "Yoke's server can't reach Yoke's sign-in service"
+        );
     }
 
     #[test]
@@ -2127,6 +2185,8 @@ mod tests {
     struct Fake {
         agents: RefCell<serde_json::Value>,
         beads: RefCell<serde_json::Value>,
+        /// The tasks as an agent has since changed them, which `beads` doesn't show yet.
+        changed: RefCell<Option<serde_json::Value>>,
         screen: RefCell<String>,
         thread: RefCell<Vec<Event>>,
         calls: RefCell<Vec<String>>,
@@ -2134,6 +2194,8 @@ mod tests {
         fail_screen: RefCell<bool>,
         fail_press: RefCell<bool>,
         fail_move: RefCell<bool>,
+        move_error: RefCell<Option<String>>,
+        agents_error: RefCell<Option<String>>,
     }
 
     impl Fake {
@@ -2162,6 +2224,9 @@ mod tests {
             "Dan Rodio".into()
         }
         fn agents(&self, _: &str) -> Result<Vec<AgentState>, String> {
+            if let Some(e) = self.agents_error.borrow().clone() {
+                return Err(e);
+            }
             Ok(serde_json::from_value(self.agents.borrow().clone()).unwrap())
         }
         fn beads(&self, _: &str) -> Result<Vec<crate::beads::Bead>, String> {
@@ -2169,6 +2234,12 @@ mod tests {
                 return Err("bd failed".into());
             }
             Ok(serde_json::from_value(self.beads.borrow().clone()).unwrap())
+        }
+        fn beads_now(&self, project: &str) -> Result<Vec<crate::beads::Bead>, String> {
+            match self.changed.borrow().clone() {
+                Some(now) => Ok(serde_json::from_value(now).unwrap()),
+                None => self.beads(project),
+            }
         }
         fn thread(&self, _: &str) -> Result<Vec<Event>, String> {
             Ok(self.thread.borrow().clone())
@@ -2178,6 +2249,9 @@ mod tests {
             Ok(())
         }
         fn move_card(&self, p: &str, bead: &str, column: &str) -> Result<(), String> {
+            if let Some(e) = self.move_error.borrow().clone() {
+                return Err(e);
+            }
             if *self.fail_move.borrow() {
                 return Err("bd failed".into());
             }
@@ -2382,6 +2456,9 @@ mod tests {
             Ok(Vec::new())
         }
         fn beads(&self, _: &str) -> Result<Vec<crate::beads::Bead>, String> {
+            Ok(Vec::new())
+        }
+        fn beads_now(&self, _: &str) -> Result<Vec<crate::beads::Bead>, String> {
             Ok(Vec::new())
         }
         fn thread(&self, _: &str) -> Result<Vec<Event>, String> {
@@ -3225,6 +3302,19 @@ mod tests {
     }
 
     #[test]
+    fn an_optional_offer_on_a_blocked_agent_is_not_an_ask() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        h.blocked(&format!(
+            "{}\n Teach auto mode about your environment?\n\n ❯ 1. Yes\n   2. Not now\n   3. Don't show again",
+            "─".repeat(40)
+        ));
+        let out = c.tick(&h);
+        assert!(!kinds(&out).contains(&"ask") && !kinds(&out).contains(&"notify"));
+        assert!(c.asks().is_empty());
+    }
+
+    #[test]
     fn a_prompt_cut_off_after_it_was_offered_is_not_pressed() {
         let d = tempfile::tempdir().unwrap();
         let (mut c, h) = (control(d.path()), Fake::new());
@@ -3361,6 +3451,30 @@ mod tests {
     }
 
     #[test]
+    fn the_phone_moves_a_task_from_where_it_is_now_not_where_it_was_shown() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let task = |id: &str, status: &str, who: Option<&str>| serde_json::json!({"id": id, "title": "T", "status": status, "issue_type": "task", "assignee": who, "labels": []});
+        *h.beads.borrow_mut() =
+            serde_json::json!([task("yoke-1", "open", None), task("yoke-2", "open", None)]);
+        *h.changed.borrow_mut() = Some(serde_json::json!([
+            task("yoke-1", "open", Some("eng1")),
+            task("yoke-2", "closed", None)
+        ]));
+        let mv = |b: &str, to: &str| serde_json::json!({"op": "move", "project": "P", "bead": b, "to": to});
+        let out = c.on_frame(cmd(&c, 1, "m1", mv("yoke-1", "in_progress")), &h);
+        assert_eq!(
+            acks(&c, &out)[0]["status"],
+            "done",
+            "eng1 has just taken it"
+        );
+        c.on_frame(cmd(&c, 2, "m2", mv("yoke-2", "backlog")), &h);
+        let log = std::fs::read_to_string(log_path(d.path())).unwrap();
+        let last: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        assert_eq!(last["undo"]["to"], "done", "it was closed since");
+    }
+
+    #[test]
     fn every_command_is_logged_and_a_move_says_how_to_undo_it() {
         let d = tempfile::tempdir().unwrap();
         let (mut c, h) = (control(d.path()), Fake::new());
@@ -3424,6 +3538,38 @@ mod tests {
             );
         }
         assert!(kinds(&c.tick(&h)).contains(&"notify"), "and then ran out");
+    }
+
+    #[test]
+    fn a_failed_command_s_error_reaches_the_phone_with_its_key_redacted() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let key = format!("sk-ant-api03-{}", "a1B2c3D4e5F6g7H8i9J0".repeat(4));
+        *h.move_error.borrow_mut() = Some(format!("bd update: auth failed for {key}"));
+        let op = serde_json::json!({"op": "move", "project": "P", "bead": "yoke-1", "to": "done"});
+        let out = c.on_frame(cmd(&c, 1, "m1", op), &h);
+        let ack = &acks(&c, &out)[0];
+        assert_eq!(ack["status"], "failed");
+        let error = ack["error"].as_str().unwrap();
+        assert!(!error.contains(&key), "{error}");
+        assert!(error.contains(crate::secrets::MARKER), "{error}");
+        assert!(error.starts_with("bd update: auth failed for"), "{error}");
+    }
+
+    #[test]
+    fn a_refused_command_s_error_is_redacted_on_its_retry_too() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let key = format!("sk-ant-api03-{}", "a1B2c3D4e5F6g7H8i9J0".repeat(4));
+        let op = serde_json::json!({"op": key});
+        for seq in [1, 2] {
+            let out = c.on_frame(cmd(&c, seq, "r1", op.clone()), &h);
+            let ack = &acks(&c, &out)[0];
+            assert_eq!(ack["status"], "refused", "{seq}");
+            let error = ack["error"].as_str().unwrap();
+            assert!(!error.contains(&key), "{seq}: {error}");
+            assert!(error.contains(crate::secrets::MARKER), "{seq}: {error}");
+        }
     }
 
     #[test]
@@ -3630,6 +3776,218 @@ mod tests {
         let events: Vec<_> = out.iter().filter(|f| f.kind == "event").collect();
         assert_eq!(events.len(), 1, "the message goes, the reaction doesn't");
         assert_eq!(open(&c, events[0])["event"]["type"], "sent");
+    }
+
+    /// A key split over two lines the way a terminal wraps it. Built here so no raw text in the
+    /// file matches a provider's key pattern.
+    fn wrapped_key() -> (String, &'static str) {
+        (format!("sk{}ant", '-'), "-api03-Q7xZ9kLm")
+    }
+
+    #[test]
+    fn a_key_in_a_thread_event_is_hidden_from_the_phone_even_wrapped_over_two_lines() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let (head, tail) = wrapped_key();
+        let image = "![chart](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==)";
+        let screen = format!(
+            "I ran it:\n  curl -H 'x-api-key: {head}\n  {tail}' https://api.example.com\n{image}"
+        );
+        let mut with_context = sent("m2", &screen, Author::default());
+        if let Event::Sent { context, .. } = &mut with_context {
+            *context = Some(screen.clone());
+        }
+        h.thread.borrow_mut().extend([
+            serde_json::from_value(serde_json::json!({
+                "type": "reply", "id": "m1", "at": 2, "file": "r1.md", "seq": null,
+                "is_final": true, "text": screen
+            }))
+            .unwrap(),
+            serde_json::from_value(serde_json::json!({
+                "type": "posted", "id": "p1", "at": 3, "file": "o1.md", "text": screen
+            }))
+            .unwrap(),
+            with_context,
+        ]);
+        let out = c.tick(&h);
+        let events: Vec<_> = out
+            .iter()
+            .filter(|f| f.kind == "event")
+            .map(|f| open(&c, f)["event"].clone())
+            .collect();
+        assert_eq!(events.len(), 3);
+        let texts = events
+            .iter()
+            .flat_map(|e| [&e["text"], &e["context"]])
+            .filter_map(|t| t.as_str());
+        for text in texts {
+            assert!(!text.contains(&head), "{text}");
+            assert!(!text.contains("Q7xZ9kLm"), "{text}");
+            assert!(text.contains(crate::secrets::MARKER), "{text}");
+            assert!(text.contains("https://api.example.com"), "{text}");
+            assert!(text.contains(image), "an image still shows: {text}");
+        }
+        // Only the phone's copy is hidden: the thread keeps the text as written.
+        assert!(h
+            .thread
+            .borrow()
+            .iter()
+            .any(|e| matches!(e, Event::Reply { text, .. } if *text == screen)));
+    }
+
+    #[test]
+    fn an_image_line_passes_to_the_phone_as_is_and_breaks_a_wrap() {
+        let image = "![chart](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==)";
+        // Each half alone looks like nothing; glued across the image they would read as a key.
+        let (head, tail) = (format!("gh{}_Q7xZ", 'p'), "9kLmP2wR8tY4");
+        assert_eq!(
+            phone_text(&format!("{head}\n{image}\n{tail}")),
+            format!("{head}\n{image}\n{tail}")
+        );
+        assert_eq!(
+            phone_text(&format!("{head}\n{tail}")),
+            "[REDACTED SECRET]\n[REDACTED SECRET]"
+        );
+    }
+
+    #[test]
+    fn a_key_in_an_images_alt_text_is_hidden_and_the_picture_still_shows() {
+        let data = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+        // Built here so no raw text in the file matches a provider's key pattern.
+        let key = format!("gh{}_Q7xZ9kLmP2wR8tY4uN6v", 'p');
+        let shown = phone_text(&format!("![token {key}]({data})"));
+        assert_eq!(shown, format!("![token REDACTED SECRET]({data})"));
+        assert!(
+            crate::chat::image_line(&shown).is_some(),
+            "still a picture: {shown}"
+        );
+        // A CRLF line ending keeps the line a picture, its base64 untouched.
+        assert_eq!(
+            phone_text(&format!("![chart]({data})\r")),
+            format!("![chart]({data})\r")
+        );
+        assert_eq!(
+            phone_text(&format!("![token {key}]({data})\r")),
+            format!("![token REDACTED SECRET]({data})\r")
+        );
+    }
+
+    #[test]
+    fn a_key_in_kitchens_blocked_or_paused_reason_is_hidden_from_the_phone() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let (head, tail) = wrapped_key();
+        let reason = format!("restart failed: curl -H 'x-api-key: {head}\n{tail}' exited 1");
+        *h.agents.borrow_mut() = serde_json::json!([
+            {"name": "eng1", "state": "busy", "blocked": {"id": "startup", "reason": reason, "since": 5}},
+            {"name": "eng2", "state": "paused", "paused": reason},
+        ]);
+        let out = c.tick(&h);
+        let f = out.iter().find(|f| f.kind == "agents").expect("a roster");
+        let agents = open(&c, f)["projects"][0]["agents"].clone();
+        let text = agents.to_string();
+        assert!(!text.contains(&head), "{text}");
+        assert!(!text.contains("Q7xZ9kLm"), "{text}");
+        assert_eq!(agents[0]["blocked"]["id"], "startup");
+        assert_eq!(agents[0]["blocked"]["since"], 5);
+        let shown = agents[0]["blocked"]["reason"].as_str().unwrap();
+        assert!(
+            shown.starts_with("restart failed: curl") && shown.ends_with("exited 1"),
+            "{shown}"
+        );
+        assert!(shown.contains(crate::secrets::MARKER), "{shown}");
+        let paused = agents[1]["paused"].as_str().unwrap();
+        assert!(paused.contains(crate::secrets::MARKER), "{paused}");
+        // The prompt card still comes from the screen: the agent stays blocked.
+        assert!(agents[0]["blocked"].is_object());
+    }
+
+    #[test]
+    fn a_key_in_a_task_its_ask_or_the_rosters_error_is_hidden_from_the_phone() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let (head, tail) = wrapped_key();
+        let key = format!("{head}{tail}");
+        *h.beads.borrow_mut() = serde_json::json!([{
+            "id": "yoke-9", "title": format!("Rotate {key} today"), "status": "open",
+            "labels": ["needs-you"], "description": format!("The old key was {key}, pasted here.")
+        }]);
+        *h.agents_error.borrow_mut() = Some(format!("kitchen status: token {key} refused"));
+        let out = c.tick(&h);
+        let frames: Vec<(String, serde_json::Value)> =
+            out.iter().map(|f| (f.kind.clone(), open(&c, f))).collect();
+        for (kind, v) in &frames {
+            let text = v.to_string();
+            assert!(!text.contains("Q7xZ9kLm"), "{kind}: {text}");
+        }
+        let beads = &frames
+            .iter()
+            .find(|(k, _)| k == "beads")
+            .expect("a board")
+            .1["beads"];
+        assert_eq!(beads[0]["id"], "yoke-9");
+        assert_eq!(beads[0]["title"], "Rotate [REDACTED SECRET] today");
+        assert_eq!(
+            beads[0]["description"],
+            "The old key was [REDACTED SECRET], pasted here."
+        );
+        let ask = &frames
+            .iter()
+            .find(|(k, _)| k == "ask")
+            .expect("the task's ask")
+            .1["ask"];
+        assert_eq!(ask["bead"], "yoke-9");
+        assert_eq!(ask["question"], "Rotate [REDACTED SECRET] today");
+        let roster = &frames
+            .iter()
+            .find(|(k, _)| k == "agents")
+            .expect("a roster")
+            .1;
+        assert_eq!(
+            roster["projects"][0]["error"],
+            "kitchen status: token [REDACTED SECRET] refused"
+        );
+        // Only the phone's copy is hidden: the task keeps its words as written.
+        assert!(h.beads.borrow().to_string().contains(&key));
+    }
+
+    #[test]
+    fn a_tasks_ids_reach_the_phone_as_they_are_however_long() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        // Long and varied enough that the screen would hide them as words.
+        let (id, parent, dep) = (
+            "proj-Q7xZ9kLmP2wR8tY4uN6vB3cD5eF1gH0j",
+            "proj-A1bC2dE3fG4hI5jK6lM7nO8pQ9rS0tUv",
+            "proj-Zy9Xw8Vu7Ts6Rq5Po4Nm3Lk2Ji1Hg0Fe",
+        );
+        assert!(phone_text(id).contains(crate::secrets::MARKER));
+        *h.beads.borrow_mut() = serde_json::json!([{
+            "id": id, "title": "Ship", "status": "open", "parent": parent,
+            "dependencies": [{"depends_on_id": dep, "type": "blocks"}],
+            "labels": ["needs-you", "risk:very-high", "size:XS"], "issue_type": "feature",
+            "assignee": "imac-ph-42-researcher-2", "created_by": "Dan Rodio",
+            "created_at": "2026-12-20T14:28:41.123456789-08:00", "defer_until": "2026-12-21T09:00:00Z"
+        }]);
+        let out = c.tick(&h);
+        let f = out.iter().find(|f| f.kind == "beads").expect("a board");
+        let b = open(&c, f)["beads"][0].clone();
+        assert_eq!(b["id"], "proj-Q7xZ9kLmP2wR8tY4uN6vB3cD5eF1gH0j");
+        assert_eq!(b["parent"], "proj-A1bC2dE3fG4hI5jK6lM7nO8pQ9rS0tUv");
+        assert_eq!(
+            b["dependencies"][0]["depends_on_id"],
+            "proj-Zy9Xw8Vu7Ts6Rq5Po4Nm3Lk2Ji1Hg0Fe"
+        );
+        // The board's other fields are short words the screen leaves alone.
+        assert_eq!(
+            b["labels"],
+            serde_json::json!(["needs-you", "risk:very-high", "size:XS"])
+        );
+        assert_eq!(b["issue_type"], "feature");
+        assert_eq!(b["assignee"], "imac-ph-42-researcher-2");
+        assert_eq!(b["created_by"], "Dan Rodio");
+        assert_eq!(b["created_at"], "2026-12-20T14:28:41.123456789-08:00");
+        assert_eq!(b["defer_until"], "2026-12-21T09:00:00Z");
     }
 
     #[test]

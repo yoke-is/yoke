@@ -29,6 +29,21 @@ describe("inboxOf", () => {
     expect(inboxCount(inbox)).toBe(4);
   });
 
+  it("leaves out answers to a question asked about a selection, read in its Ask window, but not a question they ask you", () => {
+    const sel = "[Selected in Yoke]\nSettings: the user dragged a box\n[End of selection]";
+    const asked: ChatEvent[] = [
+      { type: "sent", id: "k0", at: 1, text: "Earlier", to: "p", label: "AD" },
+      { type: "sent", id: "k1", at: 10, text: "Tell me about this.", to: "p", label: "AD", context: sel },
+      { type: "reply", id: "k1", at: 20, file: "f", seq: 1, is_final: true, text: "It sets how freely @DROdio's agents act." },
+      { type: "sent", id: "k2", at: 30, text: "And this?", to: "p", label: "AD", context: sel },
+      { type: "reply", id: "k2", at: 40, file: "g", seq: 1, is_final: true, text: ask("Want me to change it?") },
+    ];
+    const inbox = inboxOf([project("p")], new Map([["p", asked]]), HOST, ["DROdio"], { p: { k: eventKey(asked[0]), n: 0 } });
+    expect(inbox.replies).toEqual([]);
+    expect(inbox.mentions).toEqual([]);
+    expect(inbox.answer.map((i) => i.key)).toEqual(["k2"]);
+  });
+
   it("counts as unread what came after the cursor, a question included; one seen before still waits, read", () => {
     const fresh = inboxOf([project("p", ["fern"])], new Map([["p", events]]), HOST, ["DROdio"], after(0));
     expect(fresh.answer.map((i) => i.fresh)).toEqual([true]);
@@ -89,6 +104,28 @@ describe("inboxOf", () => {
     expect(counted("Shipped it.")).toBe(1);
     // Only a leading marker makes a reply quiet: one quoted further down is just text.
     expect(counted(`Done. Agents mark quiet replies with\n${QUIET_MARKER}`)).toBe(1);
+  });
+
+  it("counts Yoke's notes on one message to many agents once, and none once each agent has answered", () => {
+    const agents = ["fern", "basil", "sage"];
+    const told: ChatEvent[] = agents.map((cook, i) => ({ type: "sent", id: `m${i}`, at: i, text: "@all I'm away tonight", to: "p", label: cook, cook, group_id: "g" }));
+    const notes: ChatEvent[] = agents.map((cook, i) => ({ type: "agent_chat", id: `not-picked-up-m${i}`, at: 10 + i, from: { name: "Yoke", project: "p" }, to: { name: "you", project: "p" }, reply_to: `m${i}`, is_final: false, text: ask(`Not picked up: ${cook} is paused.`) }));
+    const work: ChatEvent[] = agents.map((cook, i) => ({ type: "sent", id: `w${i}`, at: i, text: "Check the build", to: "p", label: cook, cook, author: ana }));
+    const done: ChatEvent[] = agents.map((_, i) => ({ type: "reply", id: `w${i}`, at: 20 + i, file: `w${i}`, seq: null, is_final: true, text: "It passes." }));
+    const count = (thread: ChatEvent[]) => inboxCount(inboxOf([project("p", agents)], new Map([["p", thread]]), HOST, ["DROdio"], { p: seenAll(thread) }));
+    expect(count([...work, ...told, ...notes])).toBe(1);
+    expect(count([...work, ...told, ...notes, done[0]])).toBe(1);
+    expect(count([...work, ...told, ...notes, ...done])).toBe(0);
+  });
+
+  it("keeps Yoke's note that the agents are paused through its own setup message and its handoff to Plow", () => {
+    const paused: ChatEvent = { type: "posted", id: "y1", at: 1, file: "agent-thread-paused-0a1b2c3d4e5f6071.md", text: ask("**Agents paused, waiting for you.**") };
+    const setup: ChatEvent = { type: "sent", id: "u1", at: 2, text: "Keep improving is off.", to: "p", label: "sous", cook: "sous", unwatched: true };
+    const handoff: ChatEvent = { type: "bot", id: "plow-outbox-1.md", at: 3, alias: "ops", role: "me", from: "Concierge", text: "@ops restart the runner", author: { name: "Concierge", role: "host" } };
+    const answer = (thread: ChatEvent[]) => inboxOf([project("p")], new Map([["p", thread]]), HOST, ["DROdio"], {}).answer.map((i) => i.key);
+    expect(answer([paused, setup])).toEqual(["y1"]);
+    expect(answer([paused, handoff])).toEqual(["y1"]);
+    expect(answer([paused, setup, { type: "sent", id: "h1", at: 4, text: "Go on", to: "p", label: "AD" }])).toEqual([]);
   });
 
   it("a question a reviewer's correction asks is listed once, as the post the chat draws, in the corrected words", () => {

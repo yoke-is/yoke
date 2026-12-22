@@ -1,4 +1,4 @@
-// The sidebar's bottom row: who is signed in (or Sign up / Sign in), and a menu above it with
+// The sidebar's bottom row: who is signed in (or Sign up or log in), and a menu above it with
 // Settings, Help, Sign out and Yoke's version and updates.
 import { ChevronDown, ChevronRight, CloudOff, LogIn } from "lucide";
 import { call, render, setMode, state } from "../app";
@@ -10,6 +10,7 @@ import { openHelp } from "./helpCard";
 import { icon, iconButton } from "./icons";
 import { updateMenuItems, updateReady } from "./versionLabel";
 import { menuFocusKey } from "./menuFocus";
+import { closeOnPressOutside } from "./pressOutside";
 import { browserGuest } from "../platform";
 import { askForNotifications, mayAskForNotifications } from "../web/attention";
 
@@ -28,10 +29,11 @@ function setOpen(on: boolean, byPointer = false) {
   outside = null;
   if (on) {
     // A press anywhere outside the menu and its row closes it.
-    outside = new AbortController();
-    document.addEventListener("pointerdown", (e) => {
-      if (!(e.target instanceof Element && e.target.closest(".account"))) setOpen(false, true);
-    }, { capture: true, signal: outside.signal });
+    const ctl = new AbortController();
+    outside = ctl;
+    closeOnPressOutside((t) => t instanceof Element && !!t.closest(".account"), () => {
+      if (open && outside === ctl) setOpen(false, true);
+    }, ctl.signal);
   }
   render();
   // Keyboard focus goes into the menu when it opens and back to the row when it closes.
@@ -134,7 +136,7 @@ export function accountMenu(): HTMLElement {
     // The saved sign-in couldn't be checked: it may well still work, so this doesn't offer a new one.
     const main = signInUnchecked()
       ? withTitle(button([icon(CloudOff), h("span", { class: "label" }, "Couldn't reach sign-in")], () => { close(); void recheckSignIn(); }, "btn sign-in-unchecked"), "Try again")
-      : button([icon(LogIn), h("span", { class: "label" }, "Sign up / Sign in")], () => { close(); startSignIn(); }, "btn sign-in");
+      : button([icon(LogIn), h("span", { class: "label" }, "Sign up or log in")], () => { close(); startSignIn(); }, "btn sign-in");
     row = h("div", { class: "account-row signed-out" }, main, more);
   }
   // A ready update marks the row, so it is seen without opening the menu.

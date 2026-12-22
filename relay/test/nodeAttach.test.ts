@@ -117,7 +117,7 @@ it("tells a following node when the project is deleted", async () => {
   const p = await project();
   const conn = await (await mac(p.host)).open();
   await conn.attach(p.room);
-  expect((await call(p.host, "DELETE", `/api/rooms/${p.room}`)).status).toBe(204);
+  expect((await call(p.host, "DELETE", `/api/rooms/${p.room}?erase=project`)).status).toBe(204);
   expect(await conn.until("detached")).toEqual({ type: "detached", project: p.room, reason: "no_project" });
 });
 
@@ -168,13 +168,13 @@ it("still reads for a node while Clerk can't be reached, but not for someone it 
   await task(p, p.host, "written");
   gone.add(ada.user);
   await askAgain(p, ada.user);
-  expect(await p.stub.nodeSince(ada.user, 0)).toEqual({ error: "not_member" });
+  expect(await p.stub.nodeSince(ada.user, 0, "n-0")).toEqual({ error: "not_member" });
 
   await askAgain(p, p.host.user);
   const down = vi.spyOn(globalThis, "fetch").mockClear().mockRejectedValue(new Error("down"));
-  const read = (await p.stub.nodeSince(p.host.user, 0)) as unknown as { page: { events: Msg[] } };
+  const read = (await p.stub.nodeSince(p.host.user, 0, "n-0")) as unknown as { page: { events: Msg[] } };
   expect(titles(read.page.events)).toEqual(["written"]);
-  expect(await p.stub.nodeSince(ada.user, 0)).toEqual({ error: "not_member" });
+  expect(await p.stub.nodeSince(ada.user, 0, "n-0")).toEqual({ error: "not_member" });
   expect(down).toHaveBeenCalledTimes(2);
 });
 
@@ -210,11 +210,12 @@ it("reads again for a node that reconnected while a read for its old connection 
   const m = await mac(p.host);
   const first = await m.open();
   await first.attach(p.room);
-  // The read waits for `fail`, then fails; a promise made out here can't be awaited in the Durable Object.
-  let reading = false, fail = false;
+  // The read waits for `fail`, then fails.
+  let reading = false, fail!: () => void;
+  const failing = new Promise<void>((r) => (fail = r));
   vi.spyOn(Room.prototype, "nodeSince").mockImplementationOnce(async () => {
     reading = true;
-    while (!fail) await new Promise((r) => setTimeout(r, 5));
+    await failing;
     throw new Error("read failed");
   });
   const { body: { id } } = await p.api(p.host, "POST", "/messages", { text: "build it", to: { member: p.host.user, agent: "app" } });
@@ -225,7 +226,7 @@ it("reads again for a node that reconnected while a read for its old connection 
   const hub = env.NODES.get(env.NODES.idFromName(p.host.user));
   const since = () => runInDurableObject(hub, (_, state) => state.storage.sql.exec("SELECT since FROM cursors WHERE node = ? AND project = ?", m.node, p.room).toArray().map((r) => r.since));
   await vi.waitFor(async () => expect(await since()).toEqual([0]), { timeout: 3000 });
-  fail = true;
+  fail();
   await second.until("live", (x) => x.project === p.room);
   await p.api(p.host, "POST", "/requests/stop", {});
   await vi.waitFor(() => expect(second.events(p.room).map((e) => e.data)).toContainEqual({ id, state: "expired", reason: "stopped" }), { timeout: 3000 });
@@ -238,11 +239,12 @@ it("reads again when the node attaches again from another number while a read fa
   await conn.attach(p.room);
   await task(p, p.host, "first");
   await vi.waitFor(() => expect(titles(conn.events(p.room))).toEqual(["first"]), { timeout: 3000 });
-  // The read waits for `fail`, then fails; a promise made out here can't be awaited in the Durable Object.
-  let reading = false, fail = false;
+  // The read waits for `fail`, then fails.
+  let reading = false, fail!: () => void;
+  const failing = new Promise<void>((r) => (fail = r));
   vi.spyOn(Room.prototype, "nodeSince").mockImplementationOnce(async () => {
     reading = true;
-    while (!fail) await new Promise((r) => setTimeout(r, 5));
+    await failing;
     throw new Error("read failed");
   });
   await task(p, p.host, "second");
@@ -254,10 +256,37 @@ it("reads again when the node attaches again from another number while a read fa
   const hub = env.NODES.get(env.NODES.idFromName(p.host.user));
   const since = () => runInDurableObject(hub, (_, state) => state.storage.sql.exec("SELECT since FROM cursors WHERE node = ? AND project = ?", m.node, p.room).toArray().map((r) => r.since));
   await vi.waitFor(async () => expect(await since()).toEqual([0]), { timeout: 3000 });
-  fail = true;
+  fail();
   await vi.waitFor(() => expect(lives()).toBe(before + 1), { timeout: 3000 });
   expect(conn.got.filter((x) => x.type === "detached")).toEqual([]);
   expect(titles(conn.events(p.room))).toEqual(["first", "first", "second"]);
+});
+
+it("says live again to a node that attaches again from the same number while a read is out", async () => {
+  const p = await project();
+  const m = await mac(p.host);
+  const conn = await m.open();
+  await conn.attach(p.room);
+  const hub = env.NODES.get(env.NODES.idFromName(p.host.user));
+  const cursor = () => runInDurableObject(hub, (_, state) => state.storage.sql.exec("SELECT since, live FROM cursors WHERE node = ? AND project = ?", m.node, p.room).one());
+  const { since } = await cursor();
+  const real = Room.prototype.nodeSince;
+  let reading = false, go!: () => void;
+  const gate = new Promise<void>((r) => (go = r));
+  vi.spyOn(Room.prototype, "nodeSince").mockImplementationOnce(async function (this: Room, ...args: Parameters<Room["nodeSince"]>) {
+    reading = true;
+    await gate;
+    return real.apply(this, args);
+  });
+  await task(p, p.host, "meanwhile");
+  await vi.waitFor(() => expect(reading).toBe(true));
+  const lives = () => conn.got.filter((x) => x.type === "live" && x.project === p.room).length;
+  expect(lives()).toBe(1);
+  conn.send({ type: "attach", project: p.room, since });
+  await vi.waitFor(async () => expect(await cursor()).toEqual({ since, live: 0 }), { timeout: 3000 });
+  go();
+  await vi.waitFor(() => expect(lives()).toBe(2), { timeout: 3000 });
+  expect(titles(conn.events(p.room))).toEqual(["meanwhile"]);
 });
 
 const logTables = (p: { stub: DurableObjectStub<Room> }) => runInDurableObject(p.stub, (_, state) =>
@@ -300,4 +329,38 @@ it("refuses a moved project whose room has already erased its log", async () => 
   expect(await conn.until("detached")).toEqual({ type: "detached", project: p.room, reason: "no_project" });
   expect(titles(conn.events(p.room))).toEqual([]);
   expect(await logTables(p)).toEqual([]);
+});
+
+it("tells the other Mac of a round when one Mac's read fails, and answers an attach whose first read fails", async () => {
+  const p = await project();
+  const [one, two] = [await (await mac(p.host)).open(), await (await mac(p.host)).open()];
+  await one.attach(p.room);
+  await two.attach(p.room);
+  const real = Room.prototype.nodeSince;
+  // The round's first read fails: that Mac is told, and the other still gets the task.
+  vi.spyOn(Room.prototype, "nodeSince").mockRejectedValueOnce(new Error("read failed"));
+  await task(p, p.host, "for both");
+  const told = (c: typeof one) => c.got.some((m) => m.type === "detached" && m.project === p.room && m.reason === "unread");
+  await vi.waitFor(() => expect([one, two].map((c) => told(c) || titles(c.events(p.room)).includes("for both")).every(Boolean)).toBe(true), { timeout: 3000 });
+  expect([one, two].filter(told)).toHaveLength(1);
+  const [failed] = [one, two].filter(told);
+  // A Mac that attaches and can't be read at all is told, not left waiting for the next change.
+  const late = await (await mac(p.host)).open();
+  // An attach reads every Mac in the round; only the new one reads from the start.
+  let failed0 = false;
+  vi.mocked(Room.prototype.nodeSince).mockImplementation(function (this: Room, ...args: Parameters<Room["nodeSince"]>) {
+    if (args[1] === 0 && !failed0) {
+      failed0 = true;
+      return Promise.reject(new Error("read failed"));
+    }
+    return real.apply(this, args);
+  });
+  late.send({ type: "attach", project: p.room, since: 0 });
+  expect(await late.until("detached", (d) => d.project === p.room)).toEqual({ type: "detached", project: p.room, reason: "unread" });
+  vi.mocked(Room.prototype.nodeSince).mockRestore();
+  // Both attach again and catch up on what they missed.
+  for (const c of [failed, late]) {
+    await c.attach(p.room);
+    await vi.waitFor(() => expect(titles(c.events(p.room))).toContain("for both"), { timeout: 3000 });
+  }
 });

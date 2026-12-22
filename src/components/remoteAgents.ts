@@ -1,5 +1,6 @@
 // The agents panel's other Macs: each of the host's other Macs, with its lead and its agents,
-// shown in every project this Mac hosts. Opening one shows its chat, as selecting a project does.
+// shown in every project this Mac hosts. A Mac's name shows its lead's live screen over the chat
+// that is open; its chat opens from the row's menu, as selecting a project does.
 
 import { forgetMac, select, setMode, state } from "../app";
 import { conciergeName } from "../agentLogic";
@@ -19,9 +20,22 @@ import { CircleAlert, Monitor, Unplug } from "lucide";
 import { icon } from "./icons";
 import { menuItem, rowMenu } from "./rowMenu";
 import { isGuestIn } from "../role";
+import { openLive } from "./liveView";
 
 /** Draws one of another Mac's agents: the Agents panel's row, passed in so this module needn't import it. */
 export type AgentRowOf = (r: Project, a: AgentState) => HTMLElement;
+
+/** How each other Mac's agents fold under its row. */
+export interface MacFold {
+  /** The button that folds or shows the Mac's agents, beside its mark. */
+  caret: (r: Project) => HTMLElement;
+  /** Whether the Mac's agents are folded, by its own caret or its person's. */
+  shut: (r: Project) => boolean;
+  /** The rows still shown while folded: those that need the person, unless the Mac itself is folded. */
+  keep: (r: Project, a: AgentState) => boolean;
+  /** The person's own group is folded: a Mac's row shows only for a problem or a row it keeps. */
+  personShut: boolean;
+}
 
 /** The Mac the person opened from a project's panel, and that project, for the Mac's way back. */
 let openedFrom: { from: string; to: string } | null = null;
@@ -34,12 +48,19 @@ export function otherMacs(here: Project): Project[] {
 
 /** Each other Mac's row, with `counts` of its agents (how many are working and idle), then its lead
  *  with its agents nested under it. */
-export function macRows(here: Project, agentRow: AgentRowOf, counts?: (r: Project) => HTMLElement | null): HTMLElement[] {
+export function macRows(here: Project, agentRow: AgentRowOf, counts?: (r: Project) => HTMLElement | null, fold?: MacFold): HTMLElement[] {
   return otherMacs(here).flatMap((r) => {
     const head = remoteRow(r, here);
+    const who = head.querySelector(":scope > .who");
     const badge = counts?.(r);
-    if (badge) head.querySelector(":scope > .who")?.append(badge);
-    return [head, remoteCooks(r, agentRow)].filter((x): x is HTMLElement => !!x);
+    if (badge) who?.append(badge);
+    // A row being renamed has no caret to show its agents again, so it folds nothing meanwhile.
+    const kind = who?.querySelector(":scope > .kind");
+    if (fold && kind) kind.after(fold.caret(r));
+    const shut = !!fold && !!kind && fold.shut(r);
+    const cooks = remoteCooks(r, agentRow, shut ? (a) => fold.keep(r, a) : undefined);
+    if (shut && fold.personShut && !cooks && !head.matches(".problem, .disconnected")) return [];
+    return [head, cooks].filter((x): x is HTMLElement => !!x);
   });
 }
 
@@ -50,17 +71,19 @@ export function thisMacHead(p: Project): HTMLElement {
 }
 
 /** Status is already polled for every project; read task facts without opening its chat. */
-function remoteCooks(r: Project, agentRow: AgentRowOf): HTMLElement | null {
+function remoteCooks(r: Project, agentRow: AgentRowOf, keep?: (a: AgentState) => boolean): HTMLElement | null {
   const st = state.status.get(r.id);
   const wrap = (...children: HTMLElement[]) => h("li", { class: "remote-cooks" }, ...children);
-  if (!st || st === "loading") return wrap(h("p", { class: "note remote-cook-state" }, "Checking agents…"));
+  if (!st || st === "loading") return keep ? null : wrap(h("p", { class: "note remote-cook-state" }, "Checking agents…"));
   if ("kind" in st) return wrap(h("p", { class: "note remote-cook-state" }, isUnreachable(st) ? `Can't reach ${r.kitchen.host}.` : `Couldn't read agents on ${r.kitchen.host}.`));
   if (state.role !== "guest") {
     ensureBrief(r.id, st.agents);
     ensureBeadIds(r.id);
   }
   // The Mac's lead is drawn as this Mac's is, with its agents nested under it.
-  const all = orderAgents(st.agents);
+  // Folded, only the rows `keep` picks stay, nested only under a lead that is drawn.
+  const listed = orderAgents(st.agents);
+  const all = keep ? listed.filter(keep) : listed;
   if (!all.length) return null;
   const lead = all.some((a) => a.role === "sous");
   const rows = all.map((a) => {
@@ -71,7 +94,8 @@ function remoteCooks(r: Project, agentRow: AgentRowOf): HTMLElement | null {
   return wrap(h("ul", { class: "agents remote-cook-list", "aria-label": `Agents on ${r.name}` }, ...rows));
 }
 
-/** The Mac's own row: its name opens its chat; how it is connected shows here, and its lead's
+/** The Mac's own row: its name shows its lead's live screen in place, leaving the window in the
+ *  project it was in, and its menu opens its chat; how it is connected shows here, and its lead's
  *  state on the lead's row under it. */
 function remoteRow(r: Project, here: Project): HTMLElement {
   const st = state.status.get(r.id);
@@ -80,21 +104,27 @@ function remoteRow(r: Project, here: Project): HTMLElement {
   const sous = !problem && st && typeof st === "object" && "agents" in st ? st.agents.find((a) => a.role === "sous") : undefined;
   const mark = h("span", { class: "kind" }, icon(problem ? problem.connected ? CircleAlert : Unplug : Monitor));
   mark.setAttribute("title", `${r.kitchen.host}${problem ? `, ${problem.label}` : checking ? ", checking connection" : sous ? `, ${conciergeName(r)} leads it` : ", no Concierge in swarm"}`);
-  const open = withContext(button(r.name, () => { openedFrom = { from: here.id, to: r.id }; select(r.id); }, "name"), controlContext(`Open the chat with ${r.name}, an agent on ${r.kitchen.host}`));
-  open.setAttribute("title", `Message ${conciergeName(r)} on ${r.kitchen.host}`);
   const host = state.role !== "guest";
+  const lead = conciergeName(r);
+  const openChat = () => { openedFrom = { from: here.id, to: r.id }; select(r.id); };
+  const open = sous && host
+    ? withContext(button(r.name, () => openLive(r, sous.name), "name"), controlContext(`Show ${lead}'s live screen on ${r.kitchen.host}`, r))
+    : h("span", { class: "name" }, r.name);
+  if (sous && host) open.setAttribute("title", `Show ${lead}'s live screen`);
   // Renamed here because the sidebar, where projects are renamed, doesn't list it.
   const renaming = host && state.mode.kind === "rename" && state.mode.id === r.id;
   // The sidebar doesn't list it, so forgetting it is here; its question takes a line of its own.
   const forget = host ? trashButton(`remove:${r.id}`, `Remove ${r.name}`, `Forget ${r.name}?`, "Forget", async () => { await forgetMac(r); }) : null;
   const asking = !!forget?.classList.contains("ask-del");
-  // Its name opens the chat, so Rename is in the ⋯ menu, which leaves the name as it is on hover.
+  // Its name shows the lead's live screen, so Open its chat and Rename are in the ⋯ menu, which
+  // leaves the name as it is on hover.
   const more =
     host && !renaming
       ? rowMenu(
           `remote:${r.id}`,
           r.name,
           [
+            withContext(menuItem("Open its chat", openChat, sous ? `Message ${lead} on ${r.kitchen.host}` : `Open the chat with ${r.name}`), controlContext(`Open the chat with ${r.name}, an agent on ${r.kitchen.host}`)),
             withContext(menuItem("Rename", () => setMode({ kind: "rename", id: r.id }), "Change its name in Yoke"), controlContext(`Rename ${r.name}`)),
             forget && !asking
               ? withContext(menuItem("Forget this Mac", () => forget.click(), `Remove it from Yoke; ${r.kitchen.host} keeps its agents`), controlContext(`Remove ${r.name}`))

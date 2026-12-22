@@ -6,16 +6,28 @@ import type { Call } from "./settings";
 
 export interface OwnedRoom {
   room: string;
+  /** The server it is on, which its Stop sharing names back. */
+  relay: string;
+  /** On Yoke's test server, not this app's own: not counted against the limit. */
+  test_server: boolean;
   /** Milliseconds since the epoch. */
   created: number;
   /** The project on this Mac the room serves, if it is still here. */
   project: string | null;
+  /** Its name, when it is on this Mac or kept on the server. */
   name: string | null;
+  /** Its project is kept on Yoke's server, the only live copy, so it has no Stop sharing here. */
+  on_server?: boolean;
+  /** The room its project moved from: the project stays shared from Yoke's server without it. */
+  old_room?: boolean;
 }
 
 export interface OwnedRooms {
   rooms: OwnedRoom[];
-  quota: number;
+  /** Null when this app's own server couldn't be read. */
+  quota: number | null;
+  /** Each server that couldn't be read, and why. */
+  unlisted: string[];
 }
 
 const message = (e: unknown) =>
@@ -32,10 +44,14 @@ export function roomCount(rooms: number, quota: number): string {
   return `${rooms} of ${quota} shared project${quota === 1 ? "" : "s"}`;
 }
 
+const oldEnded = (what: string) =>
+  `Ended the old sharing for ${what}. Its old links no longer work. The project is still shared from Yoke's server.`;
+
 export function roomListSection(call: Call): HTMLElement {
   const el = h("section", { class: "room-list" });
   let rooms: OwnedRoom[] = [];
-  let quota = 0;
+  let quota: number | null = null;
+  let unlisted: string[] = [];
   let loaded = false;
   let listError = "";
   let status = "";
@@ -47,7 +63,8 @@ export function roomListSection(call: Call): HTMLElement {
     try {
       const r = await call<OwnedRooms>("room_owned");
       rooms = Array.isArray(r?.rooms) ? r.rooms : [];
-      quota = typeof r?.quota === "number" ? r.quota : 0;
+      quota = typeof r?.quota === "number" ? r.quota : null;
+      unlisted = Array.isArray(r?.unlisted) ? r.unlisted : [];
       listError = "";
       loaded = true;
     } catch (e) {
@@ -62,10 +79,13 @@ export function roomListSection(call: Call): HTMLElement {
     confirming = null;
     draw();
     try {
-      await call("room_delete", { room: r.room });
+      // Whether only the old room ended, which the list may not have known when it was pressed.
+      const stillShared = await call<boolean>("room_delete", { room: r.room, relay: r.relay });
       rooms = rooms.filter((x) => x.room !== r.room);
       const what = r.name ? r.name : "that project";
-      status = `Stopped sharing ${what}. Everyone who joined was disconnected, and its links no longer work.`;
+      status = stillShared
+        ? oldEnded(what)
+        : `Stopped sharing ${what}. Everyone who joined was disconnected, and its links no longer work.`;
     } catch (e) {
       status = `Couldn't stop sharing: ${message(e)}`;
     }
@@ -84,8 +104,24 @@ export function roomListSection(call: Call): HTMLElement {
       "span",
       { class: "room-name" },
       roomLabel(r),
-      h("span", { class: "help" }, ` · shared ${when}`),
+      h(
+        "span",
+        { class: "help" },
+        ` · shared ${when}${r.test_server ? " on Yoke's test server" : ""}${r.old_room ? ", before it moved" : ""}`,
+      ),
     );
+    if (r.on_server) {
+      return h(
+        "li",
+        {},
+        label,
+        h(
+          "span",
+          { class: "help" },
+          "This project is kept on Yoke's server, so sharing can't be stopped here. Open it at app.yoke.is to choose who is in it.",
+        ),
+      );
+    }
     if (confirming === r.room) {
       return h(
         "li",
@@ -97,9 +133,11 @@ export function roomListSection(call: Call): HTMLElement {
           h(
             "span",
             { class: "help" },
-            "Stop sharing for good? Everyone who joined is disconnected, and its links stop working.",
+            r.old_room
+              ? "End the old sharing for good? Its old links stop working, and anyone who hasn't moved over yet needs a new invite. The project stays shared from Yoke's server."
+              : "Stop sharing for good? Everyone who joined is disconnected, and its links stop working.",
           ),
-          button("Stop sharing", () => void remove(r), "danger"),
+          button(r.old_room ? "End old sharing" : "Stop sharing", () => void remove(r), "danger"),
           button("Cancel", () => {
             confirming = null;
             draw();
@@ -107,7 +145,7 @@ export function roomListSection(call: Call): HTMLElement {
         ),
       );
     }
-    const b = button(deleting === r.room ? "Stopping…" : "Stop sharing…", () => {
+    const b = button(deleting === r.room ? "Stopping…" : r.old_room ? "End old sharing…" : "Stop sharing…", () => {
       confirming = r.room;
       draw();
     });
@@ -119,14 +157,21 @@ export function roomListSection(call: Call): HTMLElement {
     const kids: (HTMLElement | null)[] = [
       h("h2", {}, "Shared projects"),
       h("p", { class: "help" }, "Stopping disconnects everyone."),
-      settingsHelp("Each project you invite people to is shared through Yoke's relay. Stop sharing one you no longer use: everyone in it is disconnected, and you can share it again later."),
+      settingsHelp("Each project you invite people to is shared through Yoke's server. Stop sharing one you no longer use: everyone in it is disconnected, and you can share it again later."),
       status ? h("p", { class: "notice" }, status) : null,
       listError ? h("p", { class: "notice" }, listError) : null,
-      loaded ? h("p", { class: "help" }, roomCount(rooms.length, quota)) : null,
+      ...unlisted.map((u) => h("p", { class: "notice" }, u)),
+      loaded && quota !== null
+        ? h(
+            "p",
+            { class: "help" },
+            roomCount(rooms.filter((r) => !r.test_server).length, quota),
+          )
+        : null,
       loaded && rooms.length
         ? h("ul", { class: "room-rows" }, ...rooms.map(row))
         : null,
-      loaded && !rooms.length
+      loaded && !rooms.length && !unlisted.length
         ? h("p", { class: "help" }, "You haven't shared any projects.")
         : null,
     ];

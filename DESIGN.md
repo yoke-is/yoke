@@ -20,6 +20,8 @@ Give each person an autonomy dial: an explicit choice of how much agents may do 
 
 Colour carries status, not decoration; use words or icons too. The exceptions are the Memory map, whose groups may use distinct accessible colours to tell categories apart, and the ARCI letters in chat (A purple, R blue, C green, I yellow), which always show their letter and name their role on hover. Navigation motion settles and respects reduced motion. Keep counts consistent. Queued and done are different states. Never hide something a person must act on behind a “+N more” count.
 
+An ask that names a new shape for a mark that already exists (a red dot where a red bar is) adds the new shape and keeps the old one, unless the ask says to drop it. Say in the PR which reading you took.
+
 ## References are controls
 
 Write IDs by kind: `task-xxxx`, `epic-xxxx`, `msg-<id>` and `mem-<key>`. Use the same clickable pill wherever a known reference appears, including message prose, bold text, lists, Filed as, agent rows, Board cards and task details. Resolve display aliases to the real record; do not invent links for unknown references. Raw storage prefixes such as `yoke-` belong in code and commands, not the displayed label.
@@ -34,11 +36,13 @@ Use familiar words and short, direct copy. Remove text that does not help the pe
 
 Use **swarm** for a team of agents in the app, site, docs and replies, with software-factory language. “Kitchen” remains an internal CLI and implementation term.
 
-Everything on screen must be true. Do not claim a capability the code does not have. Keep branch names and raw errors out of user-facing copy; explain the useful next step. Preserve a person's selected settings.
+Everything on screen must be true. Do not claim a capability the code does not have. Say whose activity a number counts: on a Mac where agents run under the person's login, their sessions, commits and GitHub activity are the agents' too, so a count that includes them says "you and your agents" or "on this Mac", not "your". Keep branch names and raw errors out of user-facing copy; explain the useful next step. Preserve a person's selected settings.
 
 ## Small corners, clear type
 
 Use 4–6px corner radii for standard buttons, inputs, chips, badges and switches. No capsule-shaped buttons or fully rounded pills. Tiny task-status squares use 2px corners; true circles such as avatars and a switch knob may remain circular. `src/radius.test.ts` rejects capsule shapes and any control corner outside 4–6px.
+
+A regular button is ink with white text, never a white background. Amber with ink text is for the one button a view calls out, such as Approve, and solid red for the press that actually deletes or stops something. Tabs, menu items, icon buttons, filter chips and links are not regular buttons. `dev/buttonColours.check.mjs` checks a sample.
 
 Use ink `#15140F`, light surfaces and amber `#FFB200` as the primary accent. Amber is for marks and fills, never text. Text meets WCAG 4.5:1; see `src/contrast.test.ts`. Do not use emoji as interface decoration. Keep labels, focus and controls readable at compact widths.
 

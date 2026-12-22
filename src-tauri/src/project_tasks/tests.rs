@@ -3,7 +3,7 @@ use std::cell::{Cell, RefCell};
 
 /// The project server's rules for an import, its log and its tasks, in memory.
 #[derive(Default)]
-struct Fake {
+pub(crate) struct Fake {
     staged: RefCell<Vec<Value>>,
     staged_memories: RefCell<Vec<Value>>,
     /// The id of the import the batches started, which its finish must name.
@@ -14,15 +14,20 @@ struct Fake {
     events: RefCell<Vec<Value>>,
     moved: Cell<bool>,
     /// Damages what `GET /import` reads back.
-    spoil: Cell<bool>,
+    pub(crate) spoil: Cell<bool>,
     /// Takes nothing more, as when the network goes half way.
     offline: Cell<bool>,
     /// Finishes, and loses the answer.
     lose_answer: Cell<bool>,
+    /// The code every write is refused with.
+    refusing: RefCell<Option<String>>,
+    /// How many more changes someone else makes to a task just before a change made from what it
+    /// held reaches it.
+    races: Cell<u32>,
 }
 
 impl Fake {
-    fn change(&self, id: &str, fields: Value) {
+    pub(crate) fn change(&self, id: &str, fields: Value) {
         let mut tasks = self.tasks.borrow_mut();
         let seq = self.events.borrow().len() as u64 + 1;
         let at = match tasks.iter().position(|t| t["id"] == id) {
@@ -41,8 +46,48 @@ impl Fake {
             .push(json!({ "seq": seq, "kind": "task", "ref": id, "data": fields }));
     }
 
+    /// Refuses every write from now on with `code`, as the relay names its refusals.
+    pub(crate) fn refuse(&self, code: &str) {
+        *self.refusing.borrow_mut() = Some(code.into());
+    }
+
+    /// Has someone else change a task `n` times, each just before one of the next changes made
+    /// from what the task held reaches it.
+    pub(crate) fn race(&self, n: u32) {
+        self.races.set(n);
+    }
+
+    /// Task `id` as the server holds it, with its newest change's seq.
+    pub(crate) fn task(&self, id: &str) -> Value {
+        let tasks = self.tasks.borrow();
+        tasks
+            .iter()
+            .find(|t| t["id"] == id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// The texts of task `id`'s comments, oldest first.
+    pub(crate) fn comments(&self, id: &str) -> Vec<String> {
+        let comments = self.about("comment", Some(id));
+        comments
+            .iter()
+            .map(|c| c["data"]["text"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    /// The memories the server holds, key to text.
+    pub(crate) fn memories(&self) -> BTreeMap<String, String> {
+        let memories = self.memories.borrow();
+        let text = |m: &Value| m["text"].as_str().unwrap().to_string();
+        memories
+            .iter()
+            .map(|m| (m["key"].as_str().unwrap().to_string(), text(m)))
+            .collect()
+    }
+
     /// Saves a memory, or forgets it without `text`.
-    fn remember(&self, key: &str, text: Option<&str>) {
+    pub(crate) fn remember(&self, key: &str, text: Option<&str>) {
         let seq = self.events.borrow().len() + 1;
         let mut memories = self.memories.borrow_mut();
         memories.retain(|m| m["key"] != key);
@@ -78,6 +123,11 @@ impl Server for Fake {
         };
         if path.starts_with("/import") && self.moved.get() {
             return refuse("tasks_on_server");
+        }
+        if method != "GET" && !path.starts_with("/import") {
+            if let Some(code) = self.refusing.borrow().clone() {
+                return refuse(&code);
+            }
         }
         let after = |name: &str| {
             path.split_once(name)
@@ -188,11 +238,55 @@ impl Server for Fake {
                 Ok(json!({ "tasks": *self.tasks.borrow(), "comments": comments }))
             }
             ("GET", "/memories") => Ok(json!({ "memories": *self.memories.borrow() })),
+            // As relay/src/projectLog.ts task(): a task it doesn't have is refused.
             ("GET", one) if one.starts_with("/tasks/") => {
                 let id = one.strip_prefix("/tasks/");
+                let task = self.task(id.unwrap());
+                if task.is_null() {
+                    return refuse("no_task");
+                }
                 Ok(
-                    json!({ "changes": self.about("task", id), "comments": self.about("comment", id) }),
+                    json!({ "task": task, "changes": self.about("task", id), "comments": self.about("comment", id) }),
                 )
+            }
+            // As relay/src/projectLog.ts changeTask, comment and remember.
+            ("PATCH", one) if one.starts_with("/tasks/") => {
+                let id = one.strip_prefix("/tasks/").unwrap();
+                let mut body = body.unwrap();
+                let if_seq = body.as_object_mut().unwrap().remove("if_seq");
+                body.as_object_mut().unwrap().remove("id");
+                if self.task(id).is_null() {
+                    return refuse("no_task");
+                }
+                if if_seq.is_some() && self.races.get() > 0 {
+                    self.races.set(self.races.get() - 1);
+                    let mut labels = self.task(id)["labels"].as_array().cloned().unwrap();
+                    labels.push(json!(format!("other-{}", labels.len())));
+                    self.change(id, json!({ "labels": labels }));
+                }
+                if if_seq.is_some_and(|s| s != self.task(id)["seq"]) {
+                    return refuse("changed");
+                }
+                self.change(id, body);
+                Ok(json!({ "id": id, "seq": self.task(id)["seq"] }))
+            }
+            ("POST", one) if one.starts_with("/tasks/") && one.ends_with("/comments") => {
+                let id = &one["/tasks/".len()..one.len() - "/comments".len()];
+                if self.task(id).is_null() {
+                    return refuse("no_task");
+                }
+                let text = body.unwrap()["text"].clone();
+                self.comment(id, json!({ "by": "user_host" }), json!({ "text": text }));
+                Ok(json!({ "id": id, "seq": self.events.borrow().len() }))
+            }
+            ("POST", "/memories") => {
+                let body = body.unwrap();
+                let key = body["key"].as_str().unwrap();
+                if body["text"].is_null() && !self.memories().contains_key(key) {
+                    return refuse("no_memory");
+                }
+                self.remember(key, body["text"].as_str());
+                Ok(json!({ "key": key, "seq": self.events.borrow().len() }))
             }
             ("GET", "/events") => {
                 let since = after("since=").unwrap();
@@ -206,7 +300,21 @@ impl Server for Fake {
     }
 }
 
+impl Server for std::rc::Rc<Fake> {
+    fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+        self.as_ref().ask(method, path, body)
+    }
+}
+
 impl Bd {
+    /// The title bd holds for task `id`.
+    pub(crate) fn title(&self, id: &str) -> String {
+        self.tasks().unwrap()[id].fields["title"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    }
+
     fn tasks(&self) -> Result<BTreeMap<String, Task>, String> {
         Ok(self.export()?.0)
     }
@@ -337,7 +445,7 @@ fn a_time_reads_as_bd_writes_it() {
 
 /// A tracker of its own in a temporary folder, or none on a machine without bd. CI installs bd
 /// and sets `CI`, so there a missing bd fails the test rather than skipping what it checks.
-fn tracker() -> Option<(tempfile::TempDir, Bd)> {
+pub(crate) fn tracker() -> Option<(tempfile::TempDir, Bd)> {
     tracker_with(&[
         &["create", "Epic", "--id", "tt-1", "-t", "epic"],
         &[
@@ -854,6 +962,53 @@ fn a_whole_tracker_moves_to_a_live_server() {
     assert!(refused.contains("read-only"), "{refused}");
 }
 
+#[test]
+fn a_status_with_no_code_is_still_an_answer_but_a_busy_server_or_a_refused_sign_in_is_not() {
+    use crate::site_deploy::tests::{relay, token};
+    // The project server at a stand-in relay that answers each request in turn, and records it.
+    let answering = |answers| {
+        let (url, seen) = relay(answers);
+        (Project::new(&url, "r1", token()), seen)
+    };
+    let asked =
+        |seen: &std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>| seen.lock().unwrap().len();
+    let (server, seen) = answering(vec![("403 Forbidden", "")]);
+    let r = server
+        .ask("POST", "/memories", Some(json!({})))
+        .unwrap_err();
+    assert_eq!(r.code.as_deref(), Some("http_403"));
+    assert_eq!(asked(&seen), 1);
+
+    // A sign-in it didn't take is like being signed out: not asked, so worth asking again.
+    let (server, seen) = answering(vec![("401 Unauthorized", "")]);
+    let r = server
+        .ask("POST", "/memories", Some(json!({})))
+        .unwrap_err();
+    assert_eq!(r.code, None, "{r:?}");
+    assert_eq!(asked(&seen), 1);
+
+    // The person who made the change is told what to do about it, not the status.
+    let (server, _) = answering(vec![("401 Unauthorized", r#"{"error":"unauthorized"}"#)]);
+    assert_eq!(
+        board::priority(&server, "p-1", 1),
+        Err(SIGN_IN_AGAIN.to_string())
+    );
+
+    let (server, _) = answering(vec![("404 Not Found", r#"{"error":"no_memory"}"#)]);
+    let r = server
+        .ask("POST", "/memories", Some(json!({})))
+        .unwrap_err();
+    assert_eq!(r.code.as_deref(), Some("no_memory"));
+
+    let busy = ("429 Too Many Requests", r#"{"error":"slow_down"}"#);
+    let (server, seen) = answering(vec![busy, busy, busy]);
+    let r = server
+        .ask("POST", "/memories", Some(json!({})))
+        .unwrap_err();
+    assert_eq!(r.code, None, "{r:?}");
+    assert_eq!(asked(&seen), 3);
+}
+
 /// Records each write and answers it as `answer` says.
 struct Records {
     sent: RefCell<Vec<(String, String, Value)>>,
@@ -882,7 +1037,7 @@ fn remember_saves_a_memory_on_the_server_as_the_agent_under_the_given_id() {
     remember(
         &server,
         "memory-0123456789abcdef",
-        "atlas",
+        Some("atlas"),
         "deploy-day",
         Some("Fridays"),
     )
@@ -898,13 +1053,35 @@ fn remember_saves_a_memory_on_the_server_as_the_agent_under_the_given_id() {
 }
 
 #[test]
+fn the_person_signed_in_saves_a_memory_naming_no_agent() {
+    let server = records(Ok(json!({ "key": "deploy-day", "seq": 7 })));
+    board::remember(&server, "deploy-day", Some("Fridays")).unwrap();
+    let body = &server.sent.take()[0].2;
+    assert_eq!(body["key"], "deploy-day");
+    assert_eq!(body["text"], "Fridays");
+    assert!(body.get("agent").is_none(), "{body}");
+    assert!(
+        body["id"].as_str().is_some_and(|id| !id.is_empty()),
+        "{body}"
+    );
+}
+
+#[test]
 fn remember_forgets_with_a_null_text_and_names_a_missing_memory() {
     let server = records(Err(Refusal {
         code: Some("no_memory".into()),
         why: "The project server refused (404 no_memory).".into(),
     }));
-    let why = remember(&server, "memory-0123456789abcdef", "atlas", "gone", None).unwrap_err();
-    assert_eq!(why, "No memory is saved under mem-gone.");
+    let why = remember(
+        &server,
+        "memory-0123456789abcdef",
+        Some("atlas"),
+        "gone",
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(why.why, "No memory is saved under mem-gone.");
+    assert_eq!(why.code.as_deref(), Some("no_memory"));
     assert_eq!(server.sent.take()[0].2["text"], Value::Null);
 }
 
@@ -1037,4 +1214,70 @@ fn a_comment_held_by_another_task_gets_an_id_of_its_own() {
         task("tt-23", vec![c("moved")]),
     ]);
     assert!(twice[0].is_some() && twice[0] != once[0]);
+}
+
+#[test]
+fn a_mirror_told_to_stop_writes_nothing_to_bd() {
+    let Some((_dir, bd)) = tracker() else { return };
+    let server = Fake::default();
+    let moved = import(&bd, &server).unwrap();
+    server.change(
+        "tt-3",
+        json!({ "title": "Renamed", "updated_at": "2026-12-04T00:00:00Z" }),
+    );
+    let before = bd.tasks().unwrap();
+    let stopped = mirror_while(&bd, &server, moved.seq, &|| false).unwrap_err();
+    assert_eq!(stopped, NotMirrored::Stopped);
+    assert_eq!(bd.tasks().unwrap(), before);
+    // Going on, the change reaches bd.
+    mirror_while(&bd, &server, moved.seq, &|| true).unwrap();
+    assert_eq!(bd.title("tt-3"), "Renamed");
+}
+
+#[test]
+fn a_mirror_stopped_after_reading_its_tasks_writes_nothing_to_bd() {
+    let Some((_dir, bd)) = tracker() else { return };
+    let server = Fake::default();
+    let moved = import(&bd, &server).unwrap();
+    // A label taken off on the server: bd's copy has its own label to remove before the import.
+    server.change(
+        "tt-2",
+        json!({ "title": "Renamed", "labels": ["b"], "updated_at": "2026-12-04T00:00:00Z" }),
+    );
+    let before = bd.tasks().unwrap();
+    // Going on through all three tasks and the memories, then told to stop before any write.
+    let asked = Cell::new(0);
+    let go_on = || {
+        asked.set(asked.get() + 1);
+        asked.get() <= 4
+    };
+    let stopped = mirror_while(&bd, &server, moved.seq, &go_on).unwrap_err();
+    assert_eq!((stopped, asked.get()), (NotMirrored::Stopped, 5));
+    assert_eq!(
+        bd.tasks().unwrap()["tt-2"].labels(),
+        before["tt-2"].labels()
+    );
+    assert_eq!(bd.tasks().unwrap(), before);
+    // The next pass finds nothing anyone changed in bd.
+    let done = mirror(&bd, &server, moved.seq).unwrap();
+    assert!(done.put_back.is_empty(), "{done:?}");
+    assert_eq!(bd.title("tt-2"), "Renamed");
+}
+
+#[test]
+fn what_a_mirror_found_is_kept_when_bd_wont_take_a_memory() {
+    let Some((_dir, bd)) = tracker() else { return };
+    let server = Fake::default();
+    let moved = import(&bd, &server).unwrap();
+    bd.write(&["update", "tt-3", "--title", "Forced"], None)
+        .unwrap();
+    // bd keeps no empty memory.
+    server.remember("empty", Some(""));
+    let done = mirror(&bd, &server, moved.seq).unwrap();
+    assert_eq!(done.put_back, ["tt-3"]);
+    assert_eq!(bd.title("tt-3"), "Other");
+    assert_eq!(
+        done.error.as_deref(),
+        Some("bd didn't take the project server's version of empty.")
+    );
 }

@@ -1,4 +1,4 @@
-import { call, render, select, setMode, setView, state } from "../app";
+import { call, inboxShown, render, select, setMode, setView, state } from "../app";
 import { agentReviewBadge, reviewBadge } from "./reviewBadge";
 import { conciergeName } from "../agentLogic";
 import { beadPriority, beadTitle, chat, savedThread, writableAgents } from "../chat";
@@ -6,8 +6,8 @@ import { button, h } from "../dom";
 import { agentsCursor, inboxCount, inboxOf, inboxUnread, isAhead, lastKey, seenAll, startCursors, unreadIn, withoutOwnName, type Inbox, type InboxItem, type UnreadKind } from "../inboxLogic";
 import { readCursors, saveCursors } from "../inboxRead";
 import { isRemoteAgent, projectLabel } from "../logic";
-import { turns as turnsOf, type ChatEvent } from "../thread";
-import { firstLine } from "../attention";
+import { stripMarkers, turns as turnsOf, type ChatEvent } from "../thread";
+import { firstLine, REF_LINE } from "../attention";
 import { ownHandles, selfHandles, showAnswerInChat, showInChat } from "./chatView";
 import { browserStore, markOpened, mentionMarks, openedIn, withMentionMarks } from "../mentionMarksLogic";
 import { agentChatLogOpen } from "./agentChatLogPanel";
@@ -23,7 +23,7 @@ import { openInboxCard } from "./inboxCard";
 import { beadKind, inboxKindIcon } from "./inboxKind";
 import { decodeCardChat, type CardChat } from "../cardChatLogic";
 import { answerHeld, heldRequests, type HeldRequest } from "../room";
-import { approveTip, denyTip, heldTo } from "../heldLogic";
+import { approveTip, denyTip, heldTo, heldSince } from "../heldLogic";
 import { matchesAll, searchSummary, searchWords } from "../inboxSearchLogic";
 import { priorityIcon } from "./chiclet";
 import { priorityLabel } from "../boardLogic";
@@ -46,7 +46,7 @@ function savedFilter(): InboxFilter {
   return picked;
 }
 
-/** The filter for this visit when a project's red count opened the Inbox: that project's items,
+/** The filter for this visit when the Inbox was opened on one project: that project's items,
  *  whatever was picked before. Leaving the Inbox ends it, and the pick stays as it was. */
 let visit: InboxFilter | null = null;
 
@@ -254,7 +254,7 @@ function reviewMerge(a: MergeAsk) {
   });
 }
 
-/** Each of the host's projects' open tasks labelled needs-you: what the Board's red count counts.
+/** Each of the host's projects' open tasks labelled needs-you, as `needsYouTasks` counts them.
  *  A task an unhandled Hands item stands for is listed there, with its steps, and not again here;
  *  one listed as blocked news is listed once, as that. */
 function tasksNeedingYou(): { project: string; id: string }[] {
@@ -358,7 +358,7 @@ function requestsSection(all: HeldRequest[], f: InboxFilter): HTMLElement | null
     h("ul", { class: "inbox-items" }, ...items.map((x) => {
       const key = `${x.project.id} ${x.held.member} ${x.held.id}`;
       // The who column is cut short, so a new agent's name goes with the request's words.
-      const to = x.held.hire ? "a new agent" : heldTo(x.held);
+      const to = x.held.hire ? "a new agent" : x.held.offer ? "their own agent" : heldTo(x.held);
       const busy = answering.has(key);
       const approve = button("Approve", () => answerRequest(x, true), "btn primary");
       approve.title = `${approveTip(x.held)}, in ${x.project.name}`;
@@ -367,6 +367,7 @@ function requestsSection(all: HeldRequest[], f: InboxFilter): HTMLElement | null
       deny.title = denyTip(x.held, x.who);
       deny.disabled = busy;
       const why = requestErrors.get(key);
+      const since = heldSince(x.held);
       return h(
         "li",
         { class: "inbox-request" },
@@ -374,9 +375,9 @@ function requestsSection(all: HeldRequest[], f: InboxFilter): HTMLElement | null
         priorityIcon(null),
         h("span", { class: "inbox-project" }, x.project.name),
         h("span", { class: "inbox-who" }, `${x.who} → ${to}`),
-        h("span", { class: "inbox-request-text" }, x.held.hire ? `${x.held.text}. It would run on your Mac and your agent login.` : x.held.text, x.held.context ? h("pre", { class: "room-context" }, x.held.context) : null),
-        h("span", { class: "inbox-request-actions" }, x.admitted ? null : h("span", { class: "muted" }, "Admit them first, in Share. "), approve, deny),
-        why ? h("p", { class: "room-note", role: "alert" }, why) : null,
+        h("span", { class: "inbox-request-text" }, x.held.hire ? `${x.held.text}. It would run on your Mac and your agent login.` : x.held.offer ? `${x.held.text}. It runs on their Mac, on their login.` : x.held.text, x.held.context ? h("pre", { class: "room-context" }, x.held.context) : null),
+        h("span", { class: "inbox-request-actions" }, since ? h("span", { class: "inbox-held-since muted", "data-held-at": String(x.held.held_at) }, since) : null, x.admitted ? null : h("span", { class: "muted" }, "Admit them first, in Share. "), approve, deny),
+        why ? h("p", { class: "room-note", role: "alert" }, why) : x.held.capped ? h("p", { class: "room-note inbox-held-capped" }, x.held.capped) : null,
       );
     })),
   );
@@ -419,11 +420,12 @@ function dmSection(all: DmInboxItem[], now: number, f: InboxFilter): HTMLElement
 /** The project on screen in Chat has been seen up to its newest message. */
 export function noteInboxSeen() {
   // A search ends when the Inbox is left, so coming back never hides an item that needs you.
-  if (state.mode.kind !== "inbox" && query) {
+  const inInbox = inboxShown();
+  if (!inInbox && query) {
     query = "";
     if (field) field.value = "";
   }
-  if (state.mode.kind !== "inbox") visit = null;
+  if (!inInbox) visit = null;
   if (state.role === "guest" || state.mode.kind !== "view" || !state.selected) return;
   // Seen means looked at, as attention counts it: the window visible and in front.
   if (typeof document !== "undefined" && (document.visibilityState !== "visible" || !document.hasFocus())) return;
@@ -534,7 +536,7 @@ function ago(at: number, now: number): string {
 /** An Inbox row's line: the message's first line without a greeting of the viewer, or, when that
  *  line is only the greeting ("@Dan" and the question below it), the next line. */
 export function inboxLine(text: string, names: readonly string[], max = 160): string {
-  const lines = text.split("\n").map((l) => firstLine(l, max)).filter(Boolean);
+  const lines = stripMarkers(text).replace(REF_LINE, "").split("\n").map((l) => firstLine(l, max)).filter(Boolean);
   const greeting = (l: string) => names.some((n) => {
     const name = n.trim().replace(/^@/, "").toLowerCase();
     return !!name && l.replace(/^\[[ARCI]\]\s*/, "").replace(/^@/, "").replace(/[\s,:—–!-]+$/, "").toLowerCase() === name;

@@ -1,8 +1,10 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
-const app = vi.hoisted(() => ({call:vi.fn()}));
-vi.mock("../app",()=>app);
-beforeEach(()=>{vi.resetModules(); app.call.mockReset();document.body.replaceChildren();});
+const app = vi.hoisted(() => ({call:vi.fn(), contact:vi.fn()}));
+const ready = {step:'ready',address:'fake-worker.local',fingerprint:null,key_type:null,undo:[]};
+// First contact answers apart from the setup steps, so each test's queue of setup answers holds.
+vi.mock("../app",()=>({call:(cmd:string,args:unknown)=>/^worker_(contact|trust|authorize)/.test(cmd)?app.contact(cmd,args):app.call(cmd,args)}));
+beforeEach(()=>{vi.resetModules(); app.call.mockReset(); app.contact.mockReset(); app.contact.mockResolvedValue(ready); document.body.replaceChildren();});
 const flush=async()=>{for(let i=0;i<4;i++)await new Promise(r=>setTimeout(r,0));};
 async function form(){const {workerSetup}=await import('./workerSetup');const view=workerSetup();document.body.append(view);const inputs=view.querySelectorAll('input');['fake-worker.local','/Users/fake/project','Worker'].forEach((v,i)=>inputs[i].value=v);return view;}
 const click=(view:HTMLElement,text:string)=>[...view.querySelectorAll('button')].find(b=>b.textContent===text)!.click();
@@ -27,6 +29,10 @@ it('checks, installs, signs in and starts through the worker commands, without t
  } finally {poll.stop();}
  expect(app.call.mock.calls.filter(c=>c[0]==='worker_setup').map(c=>c[1].action)).toEqual(['check','install','login','status','start']);
 });
+it('draws Clean old setup downloads, which deletes on its press, red',async()=>{
+ const view=await form();app.call.mockResolvedValueOnce({phase:'blocked',free_gb:2,tools:[{id:'Codex',ready:false}],detail:'Low disk'});click(view,'Check this Mac');await flush();
+ expect([...view.querySelectorAll('button')].find(b=>b.textContent==='Clean old setup downloads')!.classList.contains('danger')).toBe(true);
+});
 it("shows the worker's own refusal instead of blaming the connection",async()=>{
  const view=await form();app.call.mockResolvedValueOnce({phase:'ready',free_gb:40,tools:[{id:'Codex',ready:true}],detail:'Ready'});click(view,'Check this Mac');await flush();
  app.call.mockRejectedValueOnce({kind:'refused',message:'This folder has a stopped swarm. Resume it before connecting a worker.'});
@@ -43,7 +49,7 @@ it('does not contact local or option-like SSH targets',async()=>{
  const view=await form();view.querySelector('input')!.value='-oProxyCommand=bad';click(view,'Check this Mac');await flush();expect(app.call).not.toHaveBeenCalled();expect(view.textContent).toContain("other Mac's SSH address");
 });
 it('keeps cancellation visible when an earlier request finishes late',async()=>{
- const view=await form();let finish!:(v:unknown)=>void;app.call.mockReturnValueOnce(new Promise(r=>finish=r));click(view,'Check this Mac');
+ const view=await form();let finish!:(v:unknown)=>void;app.call.mockReturnValueOnce(new Promise(r=>finish=r));click(view,'Check this Mac');await flush();
  app.call.mockResolvedValueOnce({phase:'blocked',free_gb:0,tools:[],detail:'Cancelled'});click(view,'Cancel setup');await flush();
  finish({phase:'ready',free_gb:40,tools:[],detail:'Ready'});await flush();expect(view.textContent).toContain('Cancelled');expect(view.textContent).not.toContain('Start worker agents');
 });
@@ -52,6 +58,7 @@ it('offers disconnect after a partial start and never invents disk facts on disc
  app.call.mockRejectedValueOnce(new Error('start confirmation failed'));
  app.call.mockResolvedValueOnce({phase:'ready',free_gb:40,tools:[],detail:'Check worker',project:'owned-project'});
  click(view,'Start worker agents');await flush();expect(view.textContent).toContain('Disconnect worker');
+ expect([...view.querySelectorAll('button')].find(b=>b.textContent==='Disconnect worker')!.classList.contains('danger')).toBe(true);
  app.call.mockResolvedValueOnce({phase:'blocked',free_gb:0,tools:[],detail:'Disconnected'});click(view,'Disconnect worker');await flush();
  expect(view.textContent).toContain('Disconnected');expect(view.textContent).not.toContain('0.0 GB');
 });
@@ -168,7 +175,7 @@ it('shows the address field, filled in, when a picked Mac cannot be checked or n
  const view=await opened([{name:'Pool House iMac',host:'Pool-House-iMac.local'},{name:'Studio Mac mini',host:'Studio-Mac-mini.local'}]);
  click(view,'Check this Mac');await flush();
  expect(address(view).closest('label')!.hidden).toBe(false);expect(view.textContent).toContain('Pick a Mac');
- view.querySelectorAll<HTMLInputElement>('.worker-mac input')[0].click();view.querySelectorAll<HTMLInputElement>('input[placeholder="/Users/you/projects/app"]')[0].value='/Users/fake/p';
+ view.querySelectorAll<HTMLInputElement>('.worker-mac input')[0].click();view.querySelectorAll<HTMLInputElement>('input[placeholder="~/Projects"]')[0].value='/Users/fake/p';
  const {workerSetup}=await import('./workerSetup');expect(workerSetup()).toBe(view);
  address(view).closest('label')!.hidden=true;
  app.call.mockRejectedValueOnce(new Error('ssh: permission denied'));click(view,'Check this Mac');await flush();
@@ -180,7 +187,7 @@ it('forgets the swarm name it filled in when the picked Mac is gone, and says ho
  view.querySelectorAll<HTMLInputElement>('.worker-mac input')[1].click();
  app.call.mockResolvedValueOnce([{name:'Pool House iMac',host:'Pool-House-iMac.local'},{name:'Attic Mac',host:'Attic-Mac.local'}]);click(view,'Look again');await flush();
  expect(nameInput.value).toBe('');expect(address(view).value).toBe('');
- view.querySelectorAll<HTMLInputElement>('.worker-mac input')[1].click();view.querySelector<HTMLInputElement>('input[placeholder="/Users/you/projects/app"]')!.value='/Users/fake/p';
+ view.querySelectorAll<HTMLInputElement>('.worker-mac input')[1].click();view.querySelector<HTMLInputElement>('input[placeholder="~/Projects"]')!.value='/Users/fake/p';
  app.call.mockRejectedValueOnce(new Error('ssh: permission denied'));click(view,'Check this Mac');await flush();
  expect(view.querySelector('.worker-error')!.textContent).toContain('name@address');
 });
@@ -196,7 +203,7 @@ it('browses the picked Mac\'s folders and fills in the one chosen',async()=>{
  expect(app.call.mock.calls.at(-1)?.[1].path).toBe('/Users/fake/Projects');
  app.call.mockResolvedValueOnce({path:'/Users/fake/Projects/shop-app',folders:[]});click(view,'shop-app');await flush();
  click(view,'Use this folder');
- expect(view.querySelector<HTMLInputElement>('input[placeholder="/Users/you/projects/app"]')!.value).toBe('/Users/fake/Projects/shop-app');
+ expect(view.querySelector<HTMLInputElement>('input[placeholder="~/Projects"]')!.value).toBe('/Users/fake/Projects/shop-app');
  expect(view.querySelector<HTMLElement>('.worker-browser')!.hidden).toBe(true);
 });
 it('asks for a Mac before browsing and explains a folder listing that fails',async()=>{
@@ -206,6 +213,7 @@ it('asks for a Mac before browsing and explains a folder listing that fails',asy
  address(view).value='fake-worker.local';
  app.call.mockRejectedValueOnce(new Error('ssh failed'));click(view,'Choose a folder');await flush();
  expect(view.textContent).toContain("couldn't open folders on that Mac");
+ expect(view.querySelector('.worker-browser .worker-pic, .worker-browser .code-block')).toBeNull();
 });
 it('drops a folder listing from one Mac when another is picked, and can start again from home',async()=>{
  const view=await opened([{name:'Pool House iMac',host:'Pool-House-iMac.local'},{name:'Studio Mac mini',host:'Studio-Mac-mini.local'}]);
@@ -213,7 +221,7 @@ it('drops a folder listing from one Mac when another is picked, and can start ag
  let late!:(v:unknown)=>void;app.call.mockReturnValueOnce(new Promise(r=>late=r));click(view,'Choose a folder');
  radios()[1].click();late({path:'/Users/pool',folders:['PoolOnly']});await flush();
  expect(view.textContent).not.toContain('PoolOnly');expect(view.querySelector<HTMLElement>('.worker-browser')!.hidden).toBe(true);
- view.querySelector<HTMLInputElement>('input[placeholder="/Users/you/projects/app"]')!.value='/Users/me/not-yet';
+ view.querySelector<HTMLInputElement>('input[placeholder="~/Projects"]')!.value='/Users/me/not-yet';
  app.call.mockRejectedValueOnce(new Error('exit 3'));click(view,'Choose a folder');await flush();
  app.call.mockResolvedValueOnce({path:'/Users/studio',folders:['Projects']});click(view,'Start from the home folder');await flush();
  expect(app.call.mock.calls.at(-1)).toEqual(['worker_folders',{host:'Studio-Mac-mini.local',path:''}]);expect(view.textContent).toContain('/Users/studio');
@@ -232,7 +240,7 @@ it('closes the folder browser when an address is typed, and goes up from a folde
 });
 it('treats a typed relative folder as the home folder, with no way up from a failure',async()=>{
  const view=await opened([]);address(view).value='fake-worker.local';
- view.querySelector<HTMLInputElement>('input[placeholder="/Users/you/projects/app"]')!.value='projects';
+ view.querySelector<HTMLInputElement>('input[placeholder="~/Projects"]')!.value='projects';
  app.call.mockRejectedValueOnce(new Error('ssh'));click(view,'Choose a folder');await flush();
  expect(app.call.mock.calls.at(-1)?.[1]).toEqual({host:'fake-worker.local',path:''});
  expect(view.textContent).not.toContain('Up one folder');
@@ -302,7 +310,7 @@ describe('plain-words sign-in',()=>{
  const codex={phase:'signin',provider:'codex',free_gb:40,tools:[],detail:'Sign in',code:'FAKE-CODE',url:'https://auth.openai.com/codex/device'};
  it('names the app and the Mac picked from the list, with one button and no check buttons',async()=>{
   const view=await opened([{name:'Pool House iMac',host:'Pool-House-iMac.local'}]);
-  view.querySelector<HTMLInputElement>('input[placeholder="/Users/you/projects/app"]')!.value='/Users/fake/p';
+  view.querySelector<HTMLInputElement>('input[placeholder="~/Projects"]')!.value='/Users/fake/p';
   app.call.mockResolvedValueOnce({phase:'signin',provider:'codex',free_gb:40,tools:[],detail:'Tools are ready.'});click(view,'Check this Mac');await flush();
   const inStep=[...view.querySelectorAll('.worker-signin button')].map(b=>b.textContent);
   expect(inStep).toEqual(['Sign in to Codex for Pool House iMac']);
@@ -413,9 +421,281 @@ describe('plain-words sign-in',()=>{
   expect(input.value).toBe('');
  });
 });
+const REMOTE_LOGIN_OFF="Remote Login is off on that Mac. Turn it on in System Settings → General → Sharing → Remote Login. Remote Management and Screen Sharing don't let Yoke in.";
+it('shows where Remote Login is, and its one line, when a folder listing finds it off',async()=>{
+ const view=await opened([]);address(view).value='fake-worker.local';
+ app.call.mockRejectedValueOnce({kind:'refused',message:REMOTE_LOGIN_OFF});click(view,'Choose a folder');await flush();
+ const browser=view.querySelector<HTMLElement>('.worker-browser')!;
+ expect(browser.textContent).toContain(REMOTE_LOGIN_OFF);expect(browser.textContent).not.toContain("couldn't open folders");
+ expect(browser.querySelector('.worker-pic')!.getAttribute('aria-label')).toBe('System Settings, General, Sharing, with Remote Login turned on');
+ expect(browser.querySelector('.worker-pic-row.on')!.textContent).toBe('Remote Login');
+ expect(browser.querySelector('.code-block code')!.textContent).toBe('sudo systemsetup -setremotelogin on');
+});
+it('offers the key line for a turned-down sign-in, and no fix for a Mac that is asleep',async()=>{
+ const view=await form();const fix=()=>view.querySelector<HTMLElement>('.worker-fix')!;
+ app.call.mockRejectedValueOnce({kind:'refused',message:"That Mac turned down the sign-in. Check the account name before the @. If it's right, that Mac doesn't accept this Mac's key yet."});
+ click(view,'Check this Mac');await flush();
+ expect(view.querySelector('.worker-error')!.textContent).toContain('That Mac turned down the sign-in.');
+ expect(fix().querySelector('code')!.textContent).toContain('ssh-copy-id -i ~/.ssh/id_ed25519.pub fake-worker.local');
+ expect(fix().querySelector('.worker-pic')).toBeNull();
+ app.call.mockRejectedValueOnce({kind:'refused',message:"That Mac didn't answer. It may be asleep, turned off or on another network. Wake it, then try again."});
+ click(view,'Check this Mac');await flush();
+ expect(view.querySelector('.worker-error')!.textContent).toContain("That Mac didn't answer.");
+ expect(fix().children.length).toBe(0);
+});
+
+describe('a Mac Yoke has never reached', () => {
+ const fp='SHA256:q2B8m3cT7yVx1LkPz0FhR9wJdA6sNeUoGi4XbM5tKc';
+ it('shows the key it offers, trusts it only at the press, then asks for the password once and goes on to the check', async () => {
+  const view=await form();
+  app.contact.mockResolvedValueOnce({...ready,step:'trust',fingerprint:fp,key_type:'ssh-ed25519'});
+  click(view,'Check this Mac');await flush();
+  expect(view.querySelector('.worker-contact h4')!.textContent).toBe('Is this your fake-worker.local?');
+  expect(view.querySelector('.worker-fingerprint')!.textContent).toBe(fp);
+  expect(view.querySelector('.worker-key-command code')!.textContent).toBe('ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub');
+  expect(app.call).not.toHaveBeenCalled();
+  app.contact.mockResolvedValueOnce({...ready,step:'login',undo:['trust']});
+  click(view,'Trust this Mac');await flush();
+  expect(app.contact.mock.calls.at(-1)).toEqual(['worker_trust',{host:'fake-worker.local',fingerprint:fp}]);
+  expect(view.querySelector('.worker-contact h4')!.textContent).toBe('Let this Mac connect to fake-worker.local');
+  expect(buttons(view)).toContain("Forget this Mac's key");
+  click(view,'Connect');await flush();
+  expect(view.textContent).toContain('Type the password');
+  expect(app.contact.mock.calls.filter(c=>c[0]==='worker_authorize')).toEqual([]);
+  const field=view.querySelector<HTMLInputElement>('.worker-password')!;field.value='pw';
+  app.contact.mockResolvedValueOnce({...ready,undo:['authorize']});
+  app.call.mockResolvedValueOnce({phase:'missing',free_gb:42,tools:[{id:'Codex',ready:false}],detail:'Missing tools'});
+  click(view,'Connect');await flush();
+  expect(app.contact.mock.calls.filter(c=>c[0]==='worker_authorize')).toEqual([['worker_authorize',{host:'fake-worker.local',password:'pw'}]]);
+  expect([field.value,field.isConnected],'the password leaves the field once sent').toEqual(['',false]);
+  expect(app.call.mock.calls.filter(c=>c[0]==='worker_setup').map(c=>c[1].action)).toEqual(['check']);
+  expect(view.textContent).toContain('42.0 GB');
+  expect(view.querySelector('.worker-contact h4')).toBeNull();
+  expect(buttons(view)).toContain('Remove this Mac\'s key there');
+  app.call.mockResolvedValueOnce({phase:'missing',free_gb:42,tools:[],detail:'Missing tools'});
+  click(view,'Check again');await flush();
+  expect(app.contact.mock.calls.filter(c=>c[0]==='worker_contact').length,'a ready Mac is not asked again').toBe(1);
+ });
+ it('asks to trust the key before making ~/Projects when the folder is left empty', async () => {
+  const view=await form();
+  const folderInput=view.querySelector<HTMLInputElement>('input[placeholder="~/Projects"]')!;
+  folderInput.value='';
+  app.contact.mockResolvedValueOnce({...ready,step:'trust',fingerprint:fp,key_type:'ssh-ed25519'});
+  click(view,'Check this Mac');await flush();
+  expect(view.querySelector('.worker-contact h4')!.textContent).toBe('Is this your fake-worker.local?');
+  expect(app.call).not.toHaveBeenCalled();
+  expect(view.querySelector('.worker-error')!.textContent).toBe('');
+  app.contact.mockResolvedValueOnce({...ready,step:'login',undo:['trust']});
+  click(view,'Trust this Mac');await flush();
+  // A Mac that still asks for a password lets this Mac's key in first; nothing is made there yet.
+  expect(app.call).not.toHaveBeenCalled();
+  view.querySelector<HTMLInputElement>('.worker-password')!.value='pw';
+  app.contact.mockResolvedValueOnce({...ready,undo:['authorize']});
+  app.call.mockResolvedValueOnce({path:'/Users/fake/Projects',made:true});
+  app.call.mockResolvedValueOnce({phase:'ready',free_gb:40,tools:[],detail:'Ready'});
+  click(view,'Connect');await flush();
+  expect(app.call.mock.calls.map(c=>c[0])).toEqual(['worker_default_folder','worker_setup']);
+  expect(app.call.mock.calls[1][1].target.folder).toBe('/Users/fake/Projects');
+  expect(app.contact.mock.calls.filter(c=>c[0]==='worker_contact').length).toBe(1);
+ });
+ it("refuses a Mac whose key changed before making ~/Projects there", async () => {
+  const view=await form();
+  view.querySelector<HTMLInputElement>('input[placeholder="~/Projects"]')!.value='';
+  app.contact.mockResolvedValueOnce({...ready,step:'changed'});
+  click(view,'Check this Mac');await flush();
+  expect(view.textContent).toContain("won't connect until you check why");
+  expect(app.call).not.toHaveBeenCalled();
+ });
+ it('asks an unreachable Mac again on the next check', async () => {
+  const view=await form();
+  app.contact.mockResolvedValueOnce({...ready,step:'unreachable'});
+  app.call.mockRejectedValueOnce({kind:'unreachable',message:'no route'});
+  click(view,'Check this Mac');await flush();
+  app.contact.mockResolvedValueOnce({...ready,step:'trust',fingerprint:fp,key_type:'ssh-ed25519'});
+  click(view,'Check this Mac');await flush();
+  expect(view.querySelector('.worker-contact h4')!.textContent).toBe('Is this your fake-worker.local?');
+ });
+ it('clears the password as it is sent, and shows the undo when a failed connect still added the key', async () => {
+  const view=await form();
+  app.contact.mockResolvedValueOnce({...ready,step:'login'});
+  click(view,'Check this Mac');await flush();
+  const field=view.querySelector<HTMLInputElement>('.worker-password')!;field.value='pw';
+  app.contact.mockRejectedValueOnce({kind:'refused',message:"This Mac's key is on that Mac now, but that Mac still asks for a password."});
+  app.contact.mockResolvedValueOnce({...ready,step:'login',undo:['authorize']});
+  click(view,'Connect');await flush();
+  expect(field.value).toBe('');
+  expect(view.textContent).toContain('still asks for a password');
+  expect(buttons(view)).toContain("Remove this Mac's key there");
+ });
+ it("keeps to 'I'll set up the key myself' when the folder is left empty", async () => {
+  const view=await form();
+  view.querySelector<HTMLInputElement>('input[placeholder="~/Projects"]')!.value='';
+  app.contact.mockResolvedValueOnce({...ready,step:'login'});
+  click(view,'Check this Mac');await flush();
+  expect(app.call).not.toHaveBeenCalled();
+  app.call.mockResolvedValueOnce({path:'/Users/fake/Projects',made:false});
+  app.call.mockResolvedValueOnce({phase:'ready',free_gb:40,tools:[],detail:'Ready'});
+  click(view,"I'll set up the key myself");await flush();
+  expect(app.call.mock.calls.map(c=>c[0])).toEqual(['worker_default_folder','worker_setup']);
+  expect(app.contact.mock.calls.filter(c=>c[0]==='worker_contact').length,'the password step isn\'t asked again').toBe(1);
+  expect(view.querySelector('.worker-password')).toBeNull();
+ });
+ it('lets a Mac that takes no password go on to setup\'s own check', async () => {
+  const view=await form();
+  app.contact.mockResolvedValueOnce({...ready,step:'login'});
+  click(view,'Check this Mac');await flush();
+  app.call.mockRejectedValueOnce({kind:'unreachable',message:'Permission denied'});
+  click(view,"I'll set up the key myself");await flush();
+  expect(app.call.mock.calls.filter(c=>c[0]==='worker_setup').map(c=>c[1].action)).toEqual(['check']);
+  expect(app.contact.mock.calls.filter(c=>c[0]==='worker_contact').length).toBe(1);
+ });
+ it('refuses to go on with a Mac whose key changed, and offers no way to trust it', async () => {
+  const view=await form();
+  app.contact.mockResolvedValueOnce({...ready,step:'changed'});
+  click(view,'Check this Mac');await flush();
+  expect(view.textContent).toContain("won't connect until you check why");
+  expect(buttons(view)).not.toContain('Trust this Mac');
+  expect(app.call).not.toHaveBeenCalled();
+ });
+ it('gives a Mac behind a proxy one copyable command and Check again, never Trust', async () => {
+  const view=await form();
+  app.contact.mockResolvedValueOnce({...ready,step:'proxied'});
+  click(view,'Check this Mac');await flush();
+  expect(view.querySelector('.worker-first-ssh code')!.textContent).toBe('ssh -- fake-worker.local true');
+  expect(buttons(view)).not.toContain('Trust this Mac');
+  app.call.mockResolvedValueOnce({phase:'ready',free_gb:40,tools:[],detail:'Ready'});
+  click(view,'Check again');await flush();
+  expect(app.call.mock.calls.filter(c=>c[0]==='worker_setup').map(c=>c[1].action)).toEqual(['check']);
+ });
+ it("offers neither undo while that Mac's workers run", async () => {
+  const view=await form();
+  app.contact.mockResolvedValue({...ready,undo:['authorize']});
+  app.call.mockResolvedValueOnce({phase:'running',free_gb:40,tools:[],detail:'Workers running'});
+  click(view,'Check this Mac');await flush();
+  expect(buttons(view)).not.toContain("Forget this Mac's key");
+  expect(buttons(view)).not.toContain("Remove this Mac's key there");
+ });
+ it('clears a check made before an undo', async () => {
+  const view=await form();
+  app.contact.mockResolvedValue({...ready,undo:['authorize']});
+  app.call.mockResolvedValueOnce({phase:'ready',free_gb:40,tools:[],detail:'Ready'});
+  click(view,'Check this Mac');await flush();
+  expect(view.textContent).toContain('Ready');
+  app.contact.mockResolvedValueOnce({...ready,step:'login',undo:['trust']});
+  click(view,"Remove this Mac's key there");await flush();
+  expect(view.textContent).not.toContain('Ready');
+  expect(view.querySelector('.worker-contact h4')!.textContent).toBe('Let this Mac connect to fake-worker.local');
+ });
+});
+
+describe('a check with no folder chosen',()=>{
+ const empty=async()=>{const view=await form();view.querySelector<HTMLInputElement>('input[placeholder="~/Projects"]')!.value='';return view;};
+ it('makes ~/Projects on that Mac and checks it there',async()=>{
+  const view=await empty();
+  app.call.mockResolvedValueOnce({path:'/Users/fake/Projects',made:true});
+  app.call.mockResolvedValueOnce({phase:'ready',free_gb:40,tools:[],detail:'Ready'});
+  click(view,'Check this Mac');await flush();
+  expect(app.call.mock.calls[0]).toEqual(['worker_default_folder',{host:'fake-worker.local'}]);
+  expect(app.call.mock.calls[1]).toEqual(['worker_setup',{target:{host:'fake-worker.local',folder:'/Users/fake/Projects',name:'Worker'},action:'check'}]);
+  expect(view.querySelector<HTMLInputElement>('input[placeholder="~/Projects"]')!.value).toBe('/Users/fake/Projects');
+  expect(view.querySelector('.worker-made-folder')!.textContent).toBe("Yoke made /Users/fake/Projects on fake-worker.local for this swarm's projects.");
+ });
+ it('says nothing was made when ~/Projects was already there',async()=>{
+  const view=await empty();
+  app.call.mockResolvedValueOnce({path:'/Users/fake/Projects',made:false});
+  app.call.mockResolvedValueOnce({phase:'ready',free_gb:40,tools:[],detail:'Ready'});
+  click(view,'Check this Mac');await flush();
+  expect(view.querySelector('.worker-made-folder')!.textContent).toBe('');
+  expect(app.call.mock.calls[1][1].target.folder).toBe('/Users/fake/Projects');
+ });
+ it('stops before checking when the folder can\'t be made, and says so',async()=>{
+  const view=await empty();
+  app.call.mockRejectedValueOnce({kind:'refused',message:"Yoke couldn't make a Projects folder on that Mac. Choose a folder instead."});
+  click(view,'Check this Mac');await flush();
+  expect(app.call.mock.calls.map(c=>c[0])).toEqual(['worker_default_folder']);
+  expect(view.querySelector('.worker-error')!.textContent).toBe("Yoke couldn't make a Projects folder on that Mac. Choose a folder instead.");
+  expect(view.querySelector<HTMLInputElement>('input[placeholder="~/Projects"]')!.disabled).toBe(false);
+ });
+ it('shows the fix for a refusal while it makes ~/Projects, and clears it on the next check',async()=>{
+ const view=await empty();const fix=()=>view.querySelector<HTMLElement>('.worker-fix')!;
+ app.call.mockRejectedValueOnce({kind:'refused',message:REMOTE_LOGIN_OFF});
+ click(view,'Check this Mac');await flush();
+ expect(app.call.mock.calls.map(c=>c[0])).toEqual(['worker_default_folder']);
+ expect(view.querySelector('.worker-error')!.textContent).toBe(REMOTE_LOGIN_OFF);
+ expect(fix().querySelector('.code-block code')!.textContent).toBe('sudo systemsetup -setremotelogin on');
+ app.call.mockRejectedValueOnce({kind:'refused',message:"That Mac didn't answer. It may be asleep, turned off or on another network. Wake it, then try again."});
+ click(view,'Check this Mac');await flush();
+ expect(fix().children.length).toBe(0);
+ });
+ it('keeps a raw error off the screen when the Mac can\'t be reached for the folder',async()=>{
+  const view=await empty();
+  app.call.mockRejectedValueOnce({kind:'failed',message:'command failed: ssh: raw stderr'});
+  click(view,'Check this Mac');await flush();
+  expect(view.querySelector('.worker-error')!.textContent).toBe("Yoke couldn't reach that Mac to get ~/Projects ready. Check the connection and try again. If your account name is different on that Mac, type its address as name@address.");
+  expect(view.textContent).not.toContain('raw stderr');
+ });
+ it('opens the address field on a picked Mac it can\'t reach, as a failed check does',async()=>{
+  const view=await opened([{name:'Pool House iMac',host:'Pool-House-iMac.local'}]);
+  app.call.mockRejectedValueOnce(new Error('ssh: permission denied'));
+  click(view,'Check this Mac');await flush();
+  expect(address(view).closest('label')!.hidden).toBe(false);
+  expect(view.querySelector('.worker-error')!.textContent).toContain('name@address');
+ });
+ it('drops the note about the folder it made once the person types another',async()=>{
+  const view=await empty();
+  app.call.mockResolvedValueOnce({path:'/Users/fake/Projects',made:true});
+  app.call.mockResolvedValueOnce({phase:'ready',free_gb:40,tools:[],detail:'Ready'});
+  click(view,'Check this Mac');await flush();
+  const input=view.querySelector<HTMLInputElement>('input[placeholder="~/Projects"]')!;
+  click(view,'Choose another Mac');
+  input.value='/Users/fake/apps';input.dispatchEvent(new Event('input'));
+  expect(view.querySelector('.worker-made-folder')!.textContent).toBe('');
+ });
+ it('offers no Cancel setup while it asks for the folder, since nothing of setup runs yet',async()=>{
+  const view=await empty();
+  let answer!:(v:unknown)=>void;app.call.mockReturnValueOnce(new Promise(r=>answer=r));
+  click(view,'Check this Mac');await flush();
+  expect(view.querySelector<HTMLElement>('.worker-error')!.textContent).toBe('Getting ~/Projects ready on fake-worker.local…');
+  expect([...view.querySelectorAll('button')].find(b=>b.textContent==='Cancel setup')!.hidden).toBe(true);
+  app.call.mockResolvedValueOnce({phase:'ready',free_gb:40,tools:[],detail:'Ready'});
+  answer({path:'/Users/fake/Projects',made:true});await flush();
+  expect(app.call.mock.calls.map(c=>c[0])).toEqual(['worker_default_folder','worker_setup']);
+ });
+ it('works it out again on another Mac, but keeps a folder the person chose',async()=>{
+  const view=await opened([{name:'Pool House iMac',host:'Pool-House-iMac.local'},{name:'Studio Mac mini',host:'Studio-Mac-mini.local'}]);
+  const radios=()=>view.querySelectorAll<HTMLInputElement>('.worker-mac input');
+  const folderInput=view.querySelector<HTMLInputElement>('input[placeholder="~/Projects"]')!;
+  radios()[0].click();
+  app.call.mockResolvedValueOnce({path:'/Users/pool/Projects',made:true});
+  app.call.mockRejectedValueOnce(new Error('ssh'));
+  click(view,'Check this Mac');await flush();
+  expect(folderInput.value).toBe('/Users/pool/Projects');
+  radios()[1].click();
+  expect(folderInput.value).toBe('');expect(view.querySelector('.worker-made-folder')!.textContent).toBe('');
+  folderInput.value='/Users/studio/apps';radios()[0].click();
+  expect(folderInput.value).toBe('/Users/studio/apps');
+ });
+});
 it("says a tool setup installed for Yoke is Yoke's, with its folder on hover, and leaves the Mac's own tools plain",async()=>{
  const view=await form();app.call.mockResolvedValueOnce({phase:'ready',free_gb:40,tools:[{id:'Codex',ready:true,for_yoke:true},{id:'Rust',ready:true},{id:'Swarm engine',ready:false,for_yoke:true}],detail:'Ready'});click(view,'Check this Mac');await flush();
  const rows=[...view.querySelectorAll('.worker-tools li')];
  expect(rows.map(r=>r.textContent)).toEqual(['ReadyCodex · installed for Yoke','ReadyRust','NeededSwarm engine']);
  expect(rows[0].querySelector<HTMLElement>('.worker-private')!.title).toBe('~/.local/share/yoke-worker');
+});
+it('keeps the line above the sign-in step still while it checks in the background',async()=>{
+ const view=await form();
+ app.call.mockResolvedValueOnce({phase:'signin',free_gb:40,tools:[],detail:'Sign in',provider:'codex'});click(view,'Check this Mac');await flush();
+ app.call.mockResolvedValueOnce({phase:'signin',free_gb:40,tools:[],detail:'Sign in',code:'FAKE-CODE',url:'https://auth.openai.com/codex/device',provider:'codex'});app.call.mockResolvedValueOnce(undefined);
+ const poll=polls();
+ try {
+  click(view,'Sign in to Codex for fake-worker.local');await flush();
+  let answer!:(v:unknown)=>void;app.call.mockReturnValueOnce(new Promise(r=>answer=r));
+  await poll.next();
+  expect(app.call.mock.calls.at(-1)?.[1].action).toBe('status');
+  expect(view.querySelector('.worker-error')!.textContent).toBe('');
+  const before=poll.count();
+  answer({phase:'signin',free_gb:40,tools:[],detail:'Sign in',code:'FAKE-CODE',url:'https://auth.openai.com/codex/device',provider:'codex'});await flush();
+  // Still waiting: the line stays empty and the next check is on its way.
+  expect(view.querySelector('.worker-error')!.textContent).toBe('');expect(poll.count()).toBe(before+1);
+ } finally {poll.stop();}
 });

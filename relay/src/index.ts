@@ -8,6 +8,7 @@ import { ownProfile } from "./profile";
 import { joinResponse, webAppForRelay } from "./join";
 import { inviteRoom } from "../../src/invitePath";
 import { sharedItemPage, sharedItemSignIn } from "./sharedItemPage";
+import { messageLinkPage } from "./messageLinkPage";
 import { Directory, Mailbox, mail, type MailEnv } from "./mail";
 import { deploys, type DeployEnv } from "./deploy";
 import { previewAccess, previewLogin } from "./deployAccess";
@@ -20,8 +21,10 @@ import { jsonWithin } from "./body";
 import { myProjects } from "./projects";
 import { NodeHub, nodes, type NodeEnv } from "./nodes";
 import { NodeData } from "./nodeData";
+import { Identity } from "./identity";
 
-export { Room, CreditAccount, Directory, Mailbox, DeployMeter, NodeHub, NodeData };
+// Identity is an RPC entrypoint for yoke.is's site Worker (a service binding), not a route.
+export { Room, CreditAccount, Directory, Mailbox, DeployMeter, NodeHub, NodeData, Identity };
 
 interface RateLimiter {
   limit(options: { key: string }): Promise<{ success: boolean }>;
@@ -93,14 +96,25 @@ async function createRoom(request: Request, env: Env): Promise<Response> {
   return json({ room, org, kind, ...(guestScope === "project" ? { guest_scope: "project" } : {}) }, 201);
 }
 
-/** The rooms the caller created and hasn't deleted, with the quota their project rooms count against. */
+/** The rooms the caller created and hasn't deleted, with the quota their project rooms count against.
+ *  Each project room says itself whether its project is kept on the server. */
 async function listRooms(request: Request, env: Env): Promise<Response> {
   const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
   const token = await verifyToken(bearer, env);
   if (!token) return json({ error: "unauthorized" }, 401);
   if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `rooms:${token.user}` })).success) return json({ error: "rate_limited" }, 429);
   const rooms = await env.DIRECTORY.get(env.DIRECTORY.idFromName(token.user)).rooms();
-  return json({ rooms, quota: ROOM_QUOTA });
+  const listed = await Promise.all(rooms.map(async (r) => {
+    if (r.kind !== "project") return r;
+    try {
+      return { ...r, ...(await env.ROOMS.get(env.ROOMS.idFromName(r.room)).keptOnServer(token.user)) };
+    } catch (e) {
+      // It lists without that, and its delete still refuses.
+      console.error("asking a room whether it keeps its project failed:", e);
+      return r;
+    }
+  }));
+  return json({ rooms: listed, quota: ROOM_QUOTA });
 }
 
 /** The name of an org the caller belongs to: Clerk's token names it only when two or more orgs were granted. */
@@ -170,6 +184,7 @@ const handler = {
     if (sharedItem && request.method === "GET") {
       return sharedItemPage(sharedItem[1], sharedItem[2], webAppForRelay(env.WEB_JOIN_RELAY), await sharePreview(env, sharedItem[1], sharedItem[2]));
     }
+    if (pathname.startsWith("/m/") && request.method === "GET") return messageLinkPage(pathname.slice(3), request.headers.get("user-agent"));
     const sharedSignIn = pathname.match(/^\/s\/auth\/([0-9a-f]{32})(\/token)?$/);
     if (sharedSignIn && request.method === "GET") return sharedItemSignIn(env, sharedSignIn[1], !!sharedSignIn[2], webAppForRelay(env.WEB_JOIN_RELAY));
     const login = pathname.match(/^\/preview(-open)?\/(ydp-[0-9a-f]{20})$/);
