@@ -123,8 +123,8 @@ trait Remote {
     fn app_release(&self) -> Result<AppRelease> {
         Err(failed("No verified Yoke app is available."))
     }
-    /// Setup put the Yoke app at `path` there.
-    fn app_placed(&self, _target: &Target, _version: &str, _path: &str) -> Result<()> {
+    /// Records what setup does with the Yoke app there.
+    fn log_app(&self, _target: &Target, _what: &str) -> Result<()> {
         Ok(())
     }
 }
@@ -264,10 +264,10 @@ fn inspect_with(remote: &impl Remote, target: &Target, mac: &Mac) -> Result<Chec
         ("ready", "Signed in. Ready to start worker agents.")
     };
     // No worker needs the app, so a Mac without one isn't held up for it: the next press of
-    // Set up this Mac installs it, and it is listed as needed only then.
+    // Set up this Mac installs it.
     let mut detail = detail.to_string();
-    let lacks_app = fields.get("app") == Some(&"0") && phase == "missing";
-    if lacks_app {
+    let lacks_app = fields.get("app") == Some(&"0");
+    if lacks_app && phase == "missing" {
         detail.push_str(" The latest Yoke app goes in that Mac's Applications folder, unopened.");
     }
     if yes("app") || lacks_app {
@@ -345,9 +345,6 @@ fn prepare_with(remote: &impl Remote, target: &Target, mac: &Mac) -> Result<Chec
     if before.phase != "missing" {
         return Ok(before);
     }
-    if before.tools.iter().any(|t| t.id == APP && !t.ready) {
-        place_app(remote, target)?;
-    }
     let mut own_kitchen = None;
     let engine = [("Swarm engine", "kitchen"), ("Session host", "tmux")];
     let works = |id: &str| before.tools.iter().any(|t| t.id == id && t.ready);
@@ -382,11 +379,24 @@ fn prepare_with(remote: &impl Remote, target: &Target, mac: &Mac) -> Result<Chec
             "Tool installation didn't finish. Existing tools and project files were kept.",
         ));
     }
-    let Some(path) = own_kitchen else {
-        return inspect_with(remote, target, mac);
+    if let Some(path) = &own_kitchen {
+        remote.use_kitchen(path)?;
+    }
+    // Last, and never in the way of the agents: no worker needs the app.
+    let lacks_app = before.tools.iter().any(|t| t.id == APP && !t.ready);
+    let app = if lacks_app {
+        place_app(remote, target)
+    } else {
+        Ok(())
     };
-    remote.use_kitchen(&path)?;
     let mut after = inspect_with(remote, target, mac)?;
+    if let Err(e) = app {
+        // Its row then says Not installed.
+        eprintln!("yoke: the app wasn't put on a worker Mac: {e}");
+    }
+    if own_kitchen.is_none() {
+        return Ok(after);
+    }
     if after.phase == "missing" && after.detail == KITCHEN_CANT_LIST {
         after.phase = "blocked";
         after.detail = "Yoke installed its own swarm engine (kitchen) here, but it can't list its swarms either. Check again in a moment.".into();
@@ -397,6 +407,14 @@ fn prepare_with(remote: &impl Remote, target: &Target, mac: &Mac) -> Result<Chec
 /// or not, keeps itself up to date and is left alone. The app is never opened.
 fn place_app(remote: &impl Remote, target: &Target) -> Result<()> {
     let app = remote.app_release()?;
+    // Before it goes there, so one placed as the connection drops is on record too.
+    remote.log_app(
+        target,
+        &format!(
+            "put Yoke {} in that Mac's Applications folder; to undo, move it to the Trash there",
+            app.version
+        ),
+    )?;
     let out = remote.run(
         &script(
             target,
@@ -409,13 +427,13 @@ fn place_app(remote: &impl Remote, target: &Target) -> Result<()> {
         Duration::from_secs(900),
     )?;
     if !out.success() {
-        return Err(failed("The Yoke app couldn't be installed on that Mac. Nothing there was changed. Set up this Mac again to retry."));
+        return Err(failed("The Yoke app couldn't be installed on that Mac."));
     }
     match (out.stdout.lines())
         .find_map(|l| l.strip_prefix("app_placed="))
         .filter(|p| p.starts_with('/') && !p.chars().any(char::is_control))
     {
-        Some(path) => remote.app_placed(target, &app.version, path),
+        Some(path) => remote.log_app(target, &format!("Yoke {} is at {path}", app.version)),
         None => Ok(()),
     }
 }
@@ -634,14 +652,11 @@ impl Remote for BridgeRemote<'_> {
     fn app_release(&self) -> Result<AppRelease> {
         self.obtain(crate::app_release::latest)?.map_err(|why| {
             eprintln!("yoke: the latest app for a worker Mac was refused: {why}");
-            failed("The latest Yoke app couldn't be downloaded and checked. Nothing was installed on that Mac. Set up this Mac again to retry.")
+            failed("The latest Yoke app couldn't be downloaded and checked.")
         })
     }
-    fn app_placed(&self, target: &Target, version: &str, path: &str) -> Result<()> {
-        let label = format!(
-            "installed Yoke {version} at {path}; to undo, move it to the Trash on that Mac"
-        );
-        log_request(self.bridge, self.host, &target.folder, &label)
+    fn log_app(&self, target: &Target, what: &str) -> Result<()> {
+        log_request(self.bridge, self.host, &target.folder, what)
     }
     fn run(&self, script: &str, timeout: Duration) -> Result<Output> {
         let kitchen = self.bridge.tools(self.host).ok().and_then(|t| t.kitchen);
@@ -2119,11 +2134,8 @@ mod tests {
                 sha256: "abc".into(),
             })
         }
-        fn app_placed(&self, _: &Target, version: &str, path: &str) -> Result<()> {
-            self.placed
-                .lock()
-                .unwrap()
-                .push(format!("{version} {path}"));
+        fn log_app(&self, _: &Target, what: &str) -> Result<()> {
+            self.placed.lock().unwrap().push(what.into());
             Ok(())
         }
         fn run(&self, body: &str, _: Duration) -> Result<Output> {
@@ -5437,7 +5449,8 @@ echo wrong-kitchen >> {}
                 "uname",
                 "case \"$1\" in -s) echo Darwin ;; *) echo arm64 ;; esac",
             );
-            mac.tool("ps", "cat \"$HOME/running\" 2>/dev/null");
+            // Like macOS's, it cuts a line at 79 columns unless told not to.
+            mac.tool("ps", "case \"$1\" in *ww*) w=9999 ;; *) w=79 ;; esac; cut -c1-$w \"$HOME/running\" 2>/dev/null");
             mac.tool("sw_vers", "echo 15.2");
             std::fs::create_dir(home.join("sys-apps")).unwrap();
             mac.tool("df", "echo 'disk 99999999 0 41943040 1% /'");
@@ -5607,7 +5620,7 @@ chmod 755 "$root/bin/$t""#,
                 }
                 "running elsewhere" => std::fs::write(
                     home.join("running"),
-                    "/sbin/launchd\n/Users/x/Downloads/Yoke.app/Contents/MacOS/yoke\n",
+                    "/sbin/launchd\n/private/var/folders/tt/x/T/AppTranslocation/0A1B2C3D-0000-4000-8000-000000000000/d/Yoke.app/Contents/MacOS/yoke\n",
                 )
                 .unwrap(),
                 dir => {
@@ -5665,6 +5678,13 @@ chmod 755 "$root/bin/$t""#,
         std::fs::set_permissions(&system, std::fs::Permissions::from_mode(0o555)).unwrap();
         assert_eq!(mac.place_app().0, Some(0));
         assert_eq!(mac.apps(), ["Applications/Yoke.app"]);
+        // An admin adds one to /Applications during the download.
+        let mac = FakeMac::new(&[]);
+        let system = mac.0.path().join("sys-apps");
+        std::fs::set_permissions(&system, std::fs::Permissions::from_mode(0o555)).unwrap();
+        mac.tool("tar", "chmod 755 \"$HOME/sys-apps\"; mkdir \"$HOME/sys-apps/Yoke.app\"; exec /usr/bin/tar \"$@\"");
+        assert_eq!(mac.place_app(), (Some(0), String::new()));
+        assert_eq!(mac.apps(), ["sys-apps/Yoke.app"]);
     }
     #[test]
     fn a_mac_the_app_cant_run_on_isnt_offered_it() {
@@ -5683,41 +5703,48 @@ chmod 755 "$root/bin/$t""#,
         }
     }
     #[test]
-    fn one_press_places_the_app_first_and_a_failure_changes_nothing_else() {
-        let lacking = || out(facts(false, false).replace("app=1", "app=0"));
+    fn one_press_places_the_app_last_and_its_failure_keeps_no_agent_waiting() {
+        let lacking = |text: String| out(text.replace("app=1", "app=0"));
         let f = fake(vec![
-            lacking(),
-            out("app_placed=/Applications/Yoke.app\n".into()),
+            lacking(facts(false, false)),
             out(String::new()),
+            out("app_placed=/Applications/Yoke.app\n".into()),
             out(facts(true, false)),
         ]);
         let check = prepare(&f, &target()).unwrap();
         assert_eq!(check.phase, "signin");
-        assert_eq!(*f.placed.lock().unwrap(), ["9.9.9 /Applications/Yoke.app"]);
+        assert!(!check.detail.contains("Yoke app"), "{}", check.detail);
+        assert_eq!(
+            *f.placed.lock().unwrap(),
+            [
+                "put Yoke 9.9.9 in that Mac's Applications folder; to undo, move it to the Trash there",
+                "Yoke 9.9.9 is at /Applications/Yoke.app"
+            ]
+        );
         let scripts = f.scripts.lock().unwrap();
-        assert!(scripts[1].contains(&format!(
+        assert!(scripts[1].contains("@openai/codex"));
+        assert!(scripts[2].contains(&format!(
             "app_url={}\napp_sha256={}\n",
             sh_quote("https://example.test/yoke.tar.gz"),
             sh_quote("abc")
         )));
-        assert!(scripts[2].contains("@openai/codex"));
         let f = fake(vec![
-            lacking(),
+            lacking(facts(false, false)),
+            out(String::new()),
             Output {
                 code: Some(1),
                 stdout: String::new(),
                 stderr: "raw".into(),
             },
+            lacking(facts(true, false)),
         ]);
-        let said = prepare(&f, &target()).unwrap_err().to_string();
-        assert!(
-            said.contains("The Yoke app couldn't be installed"),
-            "{said}"
-        );
-        assert_eq!(f.scripts.lock().unwrap().len(), 2);
+        let check = prepare(&f, &target()).unwrap();
+        assert_eq!(check.phase, "signin");
+        assert!(check.detail.starts_with("Tools are ready."));
+        assert!(check.tools.iter().any(|t| t.id == APP && !t.ready));
     }
     #[test]
-    fn only_a_mac_that_needs_setup_is_told_it_lacks_the_app() {
+    fn a_mac_without_the_app_says_so_and_only_setup_offers_it() {
         let app = |text: String| {
             let check = inspect(&fake(vec![out(text)]), &target()).unwrap();
             let row = check
@@ -5730,7 +5757,7 @@ chmod 755 "$root/bin/$t""#,
         let ready = || facts(true, true);
         let lacks = |text: String| text.replace("app=1", "app=0");
         assert_eq!(app(ready()), ("ready", Some(true), false));
-        assert_eq!(app(lacks(ready())), ("ready", None, false));
+        assert_eq!(app(lacks(ready())), ("ready", Some(false), false));
         assert_eq!(
             app(lacks(facts(false, false))),
             ("missing", Some(false), true)

@@ -5,7 +5,7 @@ yoke_app() {
   for at in "$apps/Yoke.app" "$HOME/Applications/Yoke.app"; do
     if [ -e "$at" ] || [ -L "$at" ]; then printf '%s\n' "$at"; return 0; fi
   done
-  ps -axo comm= 2>/dev/null | grep -m 1 '\.app/Contents/MacOS/yoke$'
+  ps -axww -o comm= 2>/dev/null | grep -m 1 '\.app/Contents/MacOS/yoke$'
 }
 # The release is for Apple silicon and macOS 13 (tauri.conf.json's minimumSystemVersion).
 yoke_app_runs() {

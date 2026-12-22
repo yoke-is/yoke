@@ -699,3 +699,12 @@ it('keeps the line above the sign-in step still while it checks in the backgroun
   expect(view.querySelector('.worker-error')!.textContent).toBe('');expect(poll.count()).toBe(before+1);
  } finally {poll.stop();}
 });
+it("lists a missing Yoke app as needed only while setup would install it, and never in the agents' way",async()=>{
+ const view=await form();const tools=[{id:'Codex',ready:true},{id:'Yoke app',ready:false}];
+ const rows=()=>[...view.querySelectorAll('.worker-tools li')].map(li=>li.textContent);
+ app.call.mockResolvedValueOnce({phase:'missing',free_gb:40,tools,detail:'x'});click(view,'Check this Mac');await flush();
+ expect(rows()).toEqual(['ReadyCodex','NeededYoke app']);
+ app.call.mockResolvedValueOnce({phase:'signin',free_gb:40,tools,detail:'x'});click(view,'Set up this Mac');await flush();
+ expect(rows()).toEqual(['ReadyCodex',"Not installedYoke app · agents don't need it; get it from yoke.is on that Mac if you want it there"]);
+ expect(buttons(view)).toContain('Sign in to Codex for fake-worker.local');
+});
