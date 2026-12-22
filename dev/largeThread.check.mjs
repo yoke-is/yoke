@@ -6,8 +6,8 @@
 //   python3 scripts/check-ui.py --timeout 300 -- node dev/largeThread.check.mjs [OUT_DIR]
 // The budget is 100 ms for every step, the longest block that still feels immediate.
 // LARGE_THREAD_OPEN_MS and LARGE_THREAD_ADD_MS set a looser one for opening and for adding a
-// message: CI sets them to just above what main takes on its runners, so a change that makes a
-// large thread slower fails there while the work to bring it under 100 ms is still going on.
+// message: CI sets them to about twice what main takes on its runners, so a change that makes a
+// large thread much slower fails there while the work to bring it under 100 ms is still going on.
 // LARGE_THREAD_EVENTS (default 30000) sets the thread's length.
 import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
