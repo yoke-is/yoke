@@ -57,6 +57,7 @@ mod item_share_preview;
 mod item_share_snapshots;
 mod item_shares;
 pub mod jobs;
+pub mod keep_busy;
 pub mod keychain;
 pub mod keywrap;
 pub mod kitchen_revive;
@@ -858,8 +859,8 @@ struct AppMode {
 }
 
 /// ⌃⌥⌘. from anywhere, and Stop Everything in the app menu. Both only stop: pressing either
-/// while stopped changes nothing. A key macOS refuses is noted for Settings; the menu item, the
-/// toolbar button and ⌘. in the window still work.
+/// while stopped changes nothing. A key macOS refuses is noted for Settings; the menu item and ⌘.
+/// in the window still work.
 fn stop_key_and_menu(app: &tauri::App, stop: &Arc<stop::Stop>) {
     use tauri::menu::{Menu, MenuItem, MenuItemKind, PredefinedMenuItem};
     use tauri::{Emitter, Manager};
@@ -873,7 +874,7 @@ fn stop_key_and_menu(app: &tauri::App, stop: &Arc<stop::Stop>) {
             }
         });
     if let Err(e) = &key {
-        eprintln!("stop: macOS refused ⌃⌥⌘. ({e}); the menu item and the Stop button still work");
+        eprintln!("stop: macOS refused ⌃⌥⌘. ({e}); the menu item and ⌘. in the window still work");
     }
     stop.set_global_key(key.is_ok());
     let menu = (|| {
@@ -999,7 +1000,7 @@ fn stop_state(s: State<'_, Arc<stop::Stop>>) -> stop::StopState {
     s.state()
 }
 
-/// Stop everything, from the window's key, Stop button or a kitchen's Retry: kitchens not yet
+/// Stop everything, from the window's key, Emergency Stop… or a kitchen's Retry: kitchens not yet
 /// suspended are asked again.
 #[tauri::command]
 fn stop_all(s: State<'_, Arc<stop::Stop>>, by: String) -> stop::StopState {
@@ -3023,8 +3024,10 @@ async fn undo_project_action(
 ) -> R<store::ProjectAction> {
     let (r, stop) = (Arc::clone(r.inner()), Arc::clone(s.inner()));
     let (shares, streams) = (Arc::clone(shares.inner()), Arc::clone(streams.inner()));
+    let bridge = Arc::clone(b.inner());
     blocking(&b, move |b| {
         Ok(undo_closing(b, &action, |id| {
+            preview_cleanup::start(bridge, Arc::clone(&stop));
             close_removed_project(r, shares, streams, stop, id)
         })?)
     })
@@ -9133,6 +9136,12 @@ pub fn run() {
         let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
         let copies = presence::AgentCopies::default();
         let logged = std::sync::Mutex::new(std::collections::BTreeMap::<String, String>::new());
+        // The idle check and backlog drain scripts go to each agent Mac once a launch, a failed
+        // write again after `AGENT_RETRY`.
+        let scripts = std::sync::Mutex::new(std::collections::BTreeMap::<
+            String,
+            (bool, std::time::Instant),
+        >::new());
         presence::PresenceLoop::new(presence::TICK_EVERY, move || {
             if host_work_paused(&s, &g) {
                 return;
@@ -9152,6 +9161,20 @@ pub fn run() {
                 go,
                 |h, j| b.publish_presence(h, j),
             );
+            let mut scripts = scripts.lock().unwrap_or_else(|e| e.into_inner());
+            for h in &hosts {
+                let done = scripts
+                    .get(*h)
+                    .is_some_and(|(ok, at)| *ok || at.elapsed() < presence::AGENT_RETRY);
+                if done || !go() {
+                    continue;
+                }
+                let wrote = b.publish_keep_busy(h);
+                if let Err(e) = &wrote {
+                    applog::write(&format!("Idle check scripts on {h}: {e}"));
+                }
+                scripts.insert(h.to_string(), (wrote.is_ok(), std::time::Instant::now()));
+            }
             // Logged once until that Mac's error changes, it is written again or it leaves the
             // projects, not on every retry.
             let mut logged = logged.lock().unwrap_or_else(|e| e.into_inner());
