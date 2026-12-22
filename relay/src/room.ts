@@ -1178,7 +1178,7 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   /** Everyone let in, the creator first. An Owner also sees who waits for Admit, and everyone's email. */
-  private members(role: RoomRole): unknown[] {
+  private members(role: RoomRole): { id: string }[] {
     const host = this.meta("owner")!;
     const owner = role === "owner";
     return this.sql
@@ -1289,7 +1289,11 @@ export class Room extends DurableObject<RoomEnv> {
     };
     if (path === "/events") return { status: 200, body: this.log.since(user, seq("since", 0)) };
     if (path === "/channels") return { status: 200, body: { channels: this.log.channels(user), seq: this.log.head() } };
-    if (path === "/members") return { status: 200, body: { host: this.meta("owner"), members: this.members(role), seq: this.log.head() } };
+    if (path === "/members") {
+      const members = this.members(role);
+      const here = new Set(members.map((m) => m.id));
+      return { status: 200, body: { host: this.meta("owner"), members, former: this.log.recorded().filter((p) => !here.has(p.id)), seq: this.log.head() } };
+    }
     if (path === "/requests") return { status: 200, body: { requests: this.log.requests(user), seq: this.log.head() } };
     const channel = /^\/channels\/([\w-]+)\/messages$/.exec(path);
     if (channel) return { status: 200, body: this.log.messages(user, channel[1], seq("before", Number.MAX_SAFE_INTEGER)) };

@@ -228,3 +228,25 @@ it('connects again after a minute of silence without waiting for the browser to 
     expect(f.sockets).toHaveLength(3);
   } finally { vi.useRealTimers(); }
 });
+
+it("names someone taken out on what they wrote, until their account is deleted", async () => {
+  const f = fixture();
+  f.answers['/channels/general/messages'] = { messages: [message(1, 'general', 'hi', {}, undefined, 'user_rio')] };
+  f.answers['/members'].former = [{ id: 'user_rio', name: 'Rio' }];
+  await f.start();
+  const writer = () => (f.p.thread()[0] as any).author.name;
+  expect(writer()).toBe('Rio');
+  // Named on what they wrote, and nowhere as someone still here.
+  expect(f.p.members().map(m => m.name)).toEqual(['Hana', 'Me']);
+  f.answers['/members'] = { ...f.answers['/members'], former: [] };
+  f.say({ type: 'event', seq: 9, at: 9, by: 'server', kind: 'member', ref: 'user_rio', data: { role: null } });
+  await vi.waitFor(() => expect(writer()).toBe('Someone who left'));
+});
+
+it("keeps the name of someone who goes while the project is open, from a server that doesn't say who left", async () => {
+  const f = fixture(); await f.start();
+  f.say({ type: 'event', ...message(6, 'general', 'bye', {}, undefined, 'user_rio') });
+  f.say({ type: 'event', seq: 7, at: 7, by: 'server', kind: 'member', ref: 'user_rio', data: { role: 'viewer', name: 'Rio' } });
+  f.say({ type: 'event', seq: 8, at: 8, by: 'server', kind: 'member', ref: 'user_rio', data: { role: null } });
+  await vi.waitFor(() => expect((f.p.thread().at(-1) as any).author.name).toBe('Rio'));
+});

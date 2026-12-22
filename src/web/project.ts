@@ -24,6 +24,8 @@ export interface MyProjects { projects: Listed[]; invites: Invited[]; incomplete
 type Json = Record<string, any>;
 interface LogEvent { seq: number; at: number; by: string; agent?: string; kind: string; ref: string; data: Json }
 type Task = Bead & { seq: number };
+/** `former`: who has left, by the names the server still has. An older server doesn't say. */
+interface People { host: string; seq: number; members: Person[]; former?: { id: string; name: string }[] }
 interface Sending { id: string; text: string; at: number; channel: string; cook?: string; error?: string; posted?: boolean }
 
 export const UNNAMED = 'Untitled project';
@@ -130,20 +132,22 @@ export class ServerProject {
   private read(): Promise<void> {
     return (this.reading ??= (async () => {
       const [c, t, m, r] = await Promise.all([
-        this.call('GET', '/channels'), this.call('GET', '/tasks'), this.call('GET', '/members'), this.call('GET', '/requests'),
+        this.call('GET', '/channels'), this.call('GET', '/tasks'), this.call<People>('GET', '/members'), this.call('GET', '/requests'),
       ]);
       const from = Math.min(c.seq, t.seq, m.seq, r.seq);
       this.tasks = new Map(t.tasks.map((task: Task) => [task.id, task]));
       for (const q of r.requests) this.requests[q.id] = { state: q.state, reason: q.reason };
       this.host = m.host;
-      this.takePeople(m.members);
+      this.takePeople(m);
       await this.takeChannels(c.channels);
       this.seq = from; this.loaded = true;
     })().finally(() => { this.reading = undefined; }));
   }
-  private takePeople(members: Person[]) {
+  /** From a server that doesn't say who has left, the names heard while this was open stay. */
+  private takePeople({ members, former }: People) {
     const named = members.map(p => ({ ...p, name: p.name || (p.id === this.sub && this.me.name) || 'Someone with no name' }));
     this.people = new Map(named.map(p => [p.id, p]));
+    if (former) this.names = new Map(former.map(p => [p.id, p.name]));
     for (const p of named) this.names.set(p.id, p.name);
   }
   /** The channels this person can read now. What was said in one they can't any more goes at once. */
@@ -245,7 +249,7 @@ export class ServerProject {
       case 'channel': case 'channel_left': return this.takeChannels((await this.call('GET', '/channels')).channels);
       case 'member':
         if (e.data.name) this.names.set(e.ref, e.data.name);
-        this.takePeople((await this.call('GET', '/members')).members);
+        this.takePeople(await this.call('GET', '/members'));
         return;
       case 'project': this.listed = { ...this.listed, name: e.data.name }; return;
     }
@@ -346,7 +350,7 @@ export class ServerProject {
   async invites() { return (await this.call('GET', '/invites')).invites; }
   async remove(member: string) { await this.call('DELETE', `/members/${member}`); await this.readPeople(); }
   async admit(member: string) { await this.write('POST', `/members/${member}/admit`, {}); await this.readPeople(); }
-  private async readPeople() { this.takePeople((await this.call('GET', '/members')).members); this.env.changed(); }
+  private async readPeople() { this.takePeople(await this.call('GET', '/members')); this.env.changed(); }
   members(): Person[] { return [...this.people.values()]; }
 
   view(): GuestView {

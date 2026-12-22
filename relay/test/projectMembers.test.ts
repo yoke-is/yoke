@@ -184,3 +184,31 @@ it("says a log erased with its creator's account apart from one the caller isn't
   expect((await live.rooms("DELETE", "?erase=project")).status).toBe(204);
   expect(await live.api(live.host, "GET", "/events")).toEqual({ status: 404, body: { error: "no_room" } });
 });
+
+it("names those taken out, as the log holds their names, until their account is deleted", async () => {
+  const p = await project();
+  const [vic, ada, bo] = [await p.member("vic", "viewer"), await p.member("ada"), await p.member("bo")];
+  await p.member("wim", "collaborator", false);
+  const former = async (who = vic) => (await p.api(who, "GET", "/members")).body.former;
+  expect(await former()).toEqual([]);
+  const { members } = (await p.api(vic, "GET", "/members")).body;
+  const [adas, bos] = [ada, bo].map((x) => ({ id: x.user, name: members.find((m: Msg) => m.id === x.user).name }));
+  for (const who of [ada, bo]) expect((await p.rooms("DELETE", `/members/${who.user}`)).status).toBe(204);
+  // Nothing but the id and name: no email, for an Owner either.
+  for (const who of [vic, p.host]) expect((await former(who)).sort((a: Msg, b: Msg) => a.name.localeCompare(b.name))).toEqual([adas, bos]);
+  await p.stub.forgetJoined(ada.user);
+  expect(await former()).toEqual([bos]);
+  // Back in, they are a member again.
+  await p.join(bo, "collaborator");
+  expect(await former()).toEqual([]);
+});
+
+it("names someone taken out by the last name the log recorded for them", async () => {
+  const p = await project();
+  const [vic, ada] = [await p.member("vic", "viewer"), await p.member("ada")];
+  await p.rooms("DELETE", `/members/${ada.user}`);
+  named.set(ada.user, { first_name: "Adele", last_name: null });
+  await p.join(ada, "viewer");
+  await p.rooms("DELETE", `/members/${ada.user}`);
+  expect((await p.api(vic, "GET", "/members")).body.former).toEqual([{ id: ada.user, name: "Adele" }]);
+});

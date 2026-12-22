@@ -223,7 +223,8 @@ impl Server for Log {
             }),
             ("GET", "/members") => Ok(json!({"host": "user_host", "members": [
                 {"id": "user_host", "name": "Hana"}, {"id": "user_web", "name": "Robin"},
-                {"id": "user_eve", "name": "Eve"}]})),
+                {"id": "user_eve", "name": "Eve"}],
+                "former": [{"id": "user_rio", "name": "Rio"}]})),
             ("GET", "/channels") => {
                 let general = json!({"id": "general", "name": "General", "agents": null,
                     "people": null});
@@ -1004,6 +1005,57 @@ fn an_answer_here_to_a_request_from_the_web_is_posted_to_that_request() {
     assert_eq!(posted.len(), 1, "{posted:?}");
     assert_eq!(posted[0]["re"], "01WEBMESSAGE00000000000001");
     assert_eq!(posted[0]["agent"], "ada");
+}
+
+#[test]
+fn someone_taken_out_is_named_on_what_they_wrote_while_the_server_has_their_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let threads = Threads::new(dir.path());
+    let log = Log::new();
+    for (by, agent, id, to) in [
+        ("user_rio", None, "01WEBMESSAGE00000000000001", Value::Null),
+        (
+            "user_rio",
+            Some("bo"),
+            "01WEBMESSAGE00000000000002",
+            Value::Null,
+        ),
+        (
+            "user_web",
+            None,
+            "01WEBMESSAGE00000000000003",
+            json!({"member": "user_rio", "agent": "bo"}),
+        ),
+        (
+            "user_erased",
+            None,
+            "01WEBMESSAGE00000000000004",
+            Value::Null,
+        ),
+    ] {
+        let mut data = json!({"id": id, "text": "hi"});
+        if !to.is_null() {
+            data["to"] = to;
+        }
+        log.say(by, agent, "general", data);
+    }
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    let shown: Vec<(String, String)> = (threads.load(PROJECT).unwrap().into_iter())
+        .filter_map(|e| match e {
+            Event::Sent { author, label, .. } => Some((author.name, label)),
+            _ => None,
+        })
+        .collect();
+    let row = |name: &str, label: &str| (name.to_string(), label.to_string());
+    assert_eq!(
+        shown,
+        [
+            row("Rio", ""),
+            row("bo (Rio)", ""),
+            row("Robin", "bo (Rio)"),
+            row("Someone who left", ""),
+        ]
+    );
 }
 
 #[test]

@@ -449,6 +449,15 @@ export class ProjectLog {
     this.commit(() => this.append(SERVER, "member", id, { role, ...(name && { name }) }));
   }
 
+  /** Everyone the log has a name for, by the last one it recorded. Deleting an account takes the
+   *  person's name out of it (`forgetJoined`). */
+  recorded(): { id: string; name: string }[] {
+    // With max(), SQLite reads the other columns from the row that has it.
+    return this.sql.exec<{ id: string; name: string; seq: number }>(
+      "SELECT ref AS id, json_extract(data, '$.name') AS name, max(seq) AS seq FROM events WHERE kind = 'member' AND json_extract(data, '$.name') IS NOT NULL GROUP BY ref",
+    ).toArray().map(({ id, name }) => ({ id, name }));
+  }
+
   /** Records that the creator opened the project to `domain` at `role`, or closed it (`role` null),
    *  taking out the `removed` people it had let in. */
   domain(author: Author, domain: string, role: string | null, removed?: number) {
