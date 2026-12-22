@@ -271,43 +271,42 @@ describe("on a real checkout", () => {
     expect(status).toBe(1);
   }, 60_000);
 
-  it("says how to get the target that builds redact.wasm instead of running the relay tests without it", () => {
-    const dir = checkout({ "package.json": '{"scripts":{"test":"echo ui:"}}', "scripts/slot.sh": '#!/bin/sh\necho "slot: $*"\n' });
+  it("runs the relay tests, and when they fail without the target that builds redact.wasm, says how to get it", () => {
+    const dir = checkout({ "package.json": '{"scripts":{"test":"echo ui:"}}', "scripts/slot.sh": '#!/bin/sh\necho "slot: $*"\nexit "${SLOT_STATUS:-0}"\n' });
     // Rust only where rustup puts it, which this shell doesn't have on its PATH.
-    const home = `${dir}-home`, bin = join(home, ".cargo/bin"), node = join(home, "node");
+    const home = `${dir}-home`, bin = join(home, ".cargo/bin"), node = join(home, "node"), other = join(home, "other");
     made.push(home);
     write(bin, { rustc: '#!/bin/sh\necho "$*" > "$(dirname "$0")/asked"\necho "$(dirname "$0")/wasm-libs"\n' });
-    chmodSync(join(bin, "rustc"), 0o755);
+    write(other, { rustc: '#!/bin/sh\necho "$(dirname "$0")"\n' });
+    for (const at of [bin, other]) chmodSync(join(at, "rustc"), 0o755);
     mkdirSync(node);
     for (const tool of ["node", "npm"]) symlinkSync(realpathSync(join(dirname(process.execPath), tool)), join(node, tool));
     for (const folder of ["node_modules", "relay/node_modules"]) mkdirSync(join(dir, folder));
     write(dir, { "relay/src/room.ts": "export const room = 2;" });
-    const run = (env = {}) => spawnSync("node", [script, "--base", "main"], { cwd: dir, encoding: "utf8", env: gitFixtureEnv({ HOME: home, PATH: `${node}:/usr/bin:/bin`, RUSTC: "", CARGO_BUILD_RUSTC: "", ...env }) });
-    const without = run();
+    /** What the run says under its verdict. The relay tests run each time. */
+    const verdict = (env = {}) => {
+      const { stdout, status } = spawnSync("node", [script, "--base", "main"], { cwd: dir, encoding: "utf8", env: gitFixtureEnv({ HOME: home, PATH: `${node}:/usr/bin:/bin`, RUSTC: "", CARGO_BUILD_RUSTC: "", ...env }) });
+      expect(stdout).toContain("\nslot: -- npm test\n");
+      return { status, said: stdout.slice(Math.max(stdout.lastIndexOf("\nFailed:"), stdout.lastIndexOf("\nEverything picked"))) };
+    };
+    const fails = { SLOT_STATUS: "1" }, plain = { status: 1, said: "\nFailed: relay tests\n" };
+    const without = verdict(fails);
     expect(readFileSync(join(bin, "asked"), "utf8")).toContain("--target wasm32-unknown-unknown");
-    expect(without.stdout).not.toContain("slot:");
-    expect(without.stdout).toContain("\nFailed: relay tests\n");
-    expect(without.stdout.slice(without.stdout.lastIndexOf("\nFailed:"))).toContain("`rustup target add wasm32-unknown-unknown`");
+    expect(without.said).toContain("\nFailed: relay tests\n");
+    expect(without.said).toContain("`rustup target add wasm32-unknown-unknown`");
     expect(without.status).toBe(1);
 
-    const runs = (env = {}) => {
-      const { stdout, status } = run(env);
-      expect(stdout).toContain("\nslot: -- npm test\n");
-      expect(stdout).toContain("\nEverything picked passed.\n");
-      expect(status).toBe(0);
-    };
-    // The Rust that Cargo is told to use has the target, though the usual one doesn't.
-    const other = join(home, "other");
-    write(other, { rustc: '#!/bin/sh\necho "$(dirname "$0")"\n' });
-    chmodSync(join(other, "rustc"), 0o755);
-    runs({ RUSTC: join(other, "rustc"), CARGO_BUILD_RUSTC: join(bin, "rustc") });
-    runs({ CARGO_BUILD_RUSTC: join(other, "rustc") });
+    // Cargo is set to use a Rust that has the target, though the usual one doesn't: the tests can pass.
+    write(home, { ".cargo/config.toml": `[build]\nrustc = "${join(other, "rustc")}"\n` });
+    expect(verdict()).toEqual({ status: 0, said: "\nEverything picked passed.\n" });
 
+    // Tests that fail for another reason get no advice about the target.
+    expect(verdict({ ...fails, RUSTC: join(other, "rustc"), CARGO_BUILD_RUSTC: join(bin, "rustc") })).toEqual(plain);
+    expect(verdict({ ...fails, CARGO_BUILD_RUSTC: join(other, "rustc") })).toEqual(plain);
     mkdirSync(join(bin, "wasm-libs"));
-    runs();
-    // A rustc that can't answer leaves it to the build.
+    expect(verdict(fails)).toEqual(plain);
     write(bin, { rustc: "#!/bin/sh\nexit 1\n" });
-    runs();
+    expect(verdict(fails)).toEqual(plain);
   }, 60_000);
 
   it("names this repository's integration tests with the features each needs, those that share a build together", () => {
