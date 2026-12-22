@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Check a built Yoke for iPhone carries the APNs environment and build number its kind needs.
+# Check a built Yoke for iPhone carries the APNs environment and build number its kind needs, and was
+# built with an iOS SDK App Store Connect takes (scripts/ios-xcode.sh selects the Xcode it comes from).
 #   scripts/ios-check-signing.sh APP sandbox|production [BUILD_NUMBER]
 # For production it also checks the aps-environment entitlement: in the signature of a signed app,
 # and in the settings signing would use.
@@ -15,6 +16,8 @@ if [ -n "$build" ]; then
   version=$(read_key CFBundleVersion "$plist")
   [ "${version##*.}" = "$build" ] || fail "CFBundleVersion is '$version', expected it to end in .$build"
 fi
+sdk=$(read_key DTPlatformVersion "$plist")
+[ "${sdk%%.*}" -ge 26 ] 2>/dev/null || fail "the app was built with the iOS '$sdk' SDK, App Store Connect needs 26 or later"
 if [ "$want" = production ]; then
   # Uses only standard encryption (TLS, XChaCha20-Poly1305): exempt, so App Store Connect asks
   # nothing about export compliance at upload.
@@ -48,4 +51,4 @@ if [ "$want" = production ]; then
   ent=$(setting YOKE_APS_ENTITLEMENT)
   [ "$ent" = production ] || fail "a Release device build's aps-environment would be '$ent', expected 'production'"
 fi
-echo "ios-check-signing: $app is $want${build:+, build $build}"
+echo "ios-check-signing: $app is $want${build:+, build $build}, built with the iOS $sdk SDK"

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # ios-xcode.sh VERSION: build the rest of this GitHub Actions job with Xcode VERSION, as the runner
-# image installs it (/Applications/Xcode_VERSION.app), by setting DEVELOPER_DIR in $GITHUB_ENV.
+# image installs it (/Applications/Xcode_VERSION.app), by selecting it for the whole machine: the
+# Tauri CLI starts xcodebuild without DEVELOPER_DIR, so setting that would not reach the app's build.
 # App Store Connect refuses an app built with an iOS SDK older than MIN_SDK, and the image's
 # default Xcode can be older, so the workflows name the one they build with. Fails, naming the
 # Xcodes the runner has, when VERSION isn't installed, reports another version, or ships an older
@@ -39,5 +40,5 @@ if [ "$major" -lt "$MIN_SDK" ]; then
   exit 1
 fi
 
-echo "DEVELOPER_DIR=$dev" >>"${GITHUB_ENV:?ios-xcode: GITHUB_ENV is unset}"
+sudo xcode-select -s "$dev"
 echo "Xcode $version with the iOS $sdk SDK ($dev)"

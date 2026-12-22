@@ -29,14 +29,18 @@ esac
 EOF
   chmod +x "$bin/xcodebuild"
 }
-# run DIR VERSION: the script against apps folder DIR, with a fresh GITHUB_ENV; prints its output
-# and, last, its exit status and what it wrote to GITHUB_ENV.
+# A fake sudo records what it was asked to run, so the test never changes this machine's Xcode.
+mkdir -p "$tmp/bin"
+printf '#!/usr/bin/env bash\necho "$*" >>"%s/sudo"\n' "$tmp" >"$tmp/bin/sudo"
+chmod +x "$tmp/bin/sudo"
+# run DIR VERSION: the script against apps folder DIR; prints its output and, last, its exit
+# status and what it ran with sudo.
 run() {
-  : >"$tmp/env"
+  : >"$tmp/sudo"
   local out status
-  out=$(YOKE_XCODE_APPS="$1" GITHUB_ENV="$tmp/env" bash scripts/ios-xcode.sh "$2" 2>&1)
+  out=$(PATH="$tmp/bin:$PATH" YOKE_XCODE_APPS="$1" bash scripts/ios-xcode.sh "$2" 2>&1)
   status=$?
-  printf '%s\nstatus=%s\nenv=%s\n' "$out" "$status" "$(cat "$tmp/env")"
+  printf '%s\nstatus=%s\nsudo=%s\n' "$out" "$status" "$(cat "$tmp/sudo")"
 }
 
 apps="$tmp/Applications"
@@ -44,7 +48,7 @@ xcode "$apps" 16.4 16.4 18.5
 xcode "$apps" 26.3 26.3 26.2
 
 out=$(run "$apps" 26.3)
-check "the named Xcode is used for the rest of the job" "env=DEVELOPER_DIR=$apps/Xcode_26.3.app/Contents/Developer" "$out"
+check "the named Xcode is selected machine-wide" "sudo=xcode-select -s $apps/Xcode_26.3.app/Contents/Developer" "$out"
 check "and its version and SDK are printed" "Xcode 26.3 with the iOS 26.2 SDK" "$out"
 check "and it succeeds" "status=0" "$out"
 
@@ -53,7 +57,7 @@ check "a missing Xcode fails" "status=1" "$out"
 check "and says which it wanted" "Xcode 26.4 isn't on this runner" "$out"
 check "and lists the ones the runner has" "$apps/Xcode_16.4.app" "$out"
 check "and why the version matters" "iOS 26 SDK or later" "$out"
-refute "and sets nothing" "DEVELOPER_DIR" "$(sed -n '/^env=/p' <<<"$out")"
+refute "and selects nothing" "xcode-select" "$out"
 
 out=$(run "$tmp/none" 26.3)
 check "a runner with no Xcode says so" "no Xcode at all" "$out"
@@ -66,7 +70,7 @@ check "and exits 1" "status=1" "$out"
 xcode "$tmp/old" 16.4 16.4 18.5
 out=$(run "$tmp/old" 16.4)
 check "an iOS SDK older than 26 fails" "iOS SDK is 18.5; App Store Connect needs 26 or later" "$out"
-refute "and names no developer folder" "DEVELOPER_DIR" "$(sed -n '/^env=/p' <<<"$out")"
+refute "and selects nothing" "xcode-select" "$out"
 
 xcode "$tmp/nosdk" 26.3 26.3 ""
 out=$(run "$tmp/nosdk" 26.3)
