@@ -120,6 +120,9 @@ fn key(project: &str, kitchen: &str, kind: &str, source: &str) -> String {
 /// How often a project's agent activity is read outside the chat poll of a swarm on this Mac:
 /// on another Mac each read is an SSH call, and the polls run every few seconds.
 const REMOTE_EVERY: Duration = Duration::from_secs(30);
+/// How often the activity of a swarm on this Mac is read at most: each read is a `kitchen`
+/// process its supervisor answers, and the chat poll runs every few seconds.
+const LOCAL_EVERY: Duration = Duration::from_secs(15);
 /// How long the paced reads leave a project alone after one failed: its Mac is asleep, out of
 /// reach, or runs a kitchen too old for full status.
 const REMOTE_BACKOFF: Duration = Duration::from_secs(300);
@@ -262,8 +265,11 @@ impl Threads {
         {
             return;
         }
-        // The chat poll reads this Mac's swarm each time; any other read waits its turn.
+        // The chat poll reads this Mac's swarm whenever it is due; any other read waits its turn.
         if (remote || every_project) && !self.remote_due(thread, stopped()) {
+            return;
+        }
+        if !remote && !self.local_due(thread) {
             return;
         }
         let read = self.capture_from(bridge, &project, thread, stopped);
@@ -281,10 +287,11 @@ impl Threads {
         };
         // A read Stop cut short isn't a failure, and is due again after Resume.
         if stopped() {
-            self.remote_activity
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(thread);
+            for next in [&self.remote_activity, &self.local_activity] {
+                next.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(thread);
+            }
             return;
         }
         // A swarm that isn't open has no agents running: nothing to show or log, and nothing to
@@ -335,6 +342,20 @@ impl Threads {
             set: &self.audit,
             thread: thread.to_string(),
         })
+    }
+
+    /// Whether a project on this Mac may have its activity read now, and if so, when next.
+    fn local_due(&self, thread: &str) -> bool {
+        let now = Instant::now();
+        let mut next = self
+            .local_activity
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if next.get(thread).is_some_and(|at| now < *at) {
+            return false;
+        }
+        next.insert(thread.into(), now + LOCAL_EVERY);
+        true
     }
 
     /// Whether a project on another Mac may have its activity read now, and if so, when next.
@@ -1197,6 +1218,36 @@ mod polling_tests {
     }
 
     #[test]
+    fn polls_seconds_apart_read_a_local_swarm_once_and_the_every_project_poll_takes_no_turn_unread()
+    {
+        let value = serde_json::json!({"kitchen_id":"K", "cursor":"c.1", "agents":[], "tickets":[], "reports":[]});
+        let rig = Rig::with_status(&value.to_string());
+        let p = rig.project(LOCAL, "local", "/");
+        let t = Threads::new(rig.bridge.store().dir());
+        let reads = || rig.calls().iter().filter(|c| c[0] == "status").count();
+        let poll = || {
+            t.poll_with_activity(&rig.bridge, &p.id, None, &|| false)
+                .unwrap()
+        };
+        poll();
+        poll();
+        assert_eq!(reads(), 1);
+        let next = t.local_activity.lock().unwrap()[&p.id];
+        assert!(next > Instant::now() + Duration::from_secs(10));
+        assert!(next <= Instant::now() + LOCAL_EVERY);
+        // The every-project poll isn't due: the chat poll still gets its turn.
+        t.local_activity.lock().unwrap().clear();
+        t.remote_activity
+            .lock()
+            .unwrap()
+            .insert(p.id.clone(), Instant::now() + REMOTE_EVERY);
+        t.poll_every_activity(&rig.bridge, &p.id, &|| false);
+        assert_eq!(reads(), 1);
+        poll();
+        assert_eq!(reads(), 2);
+    }
+
+    #[test]
     fn a_swarm_that_isnt_open_counts_as_no_agents_and_is_left_alone_until_it_may_have_opened() {
         let value = serde_json::json!({"kitchen_id":"K", "cursor":"c.1", "agents":[], "tickets":[
             {"id":"t1","cook":"eng","from":"lead","text":"Local ticket", "queued_at":100}
@@ -1235,6 +1286,7 @@ mod polling_tests {
             .lock()
             .unwrap()
             .insert(p.id.clone(), Instant::now());
+        t.local_activity.lock().unwrap().clear();
         let polled = t
             .poll_with_activity(&rig.bridge, &p.id, None, &|| false)
             .unwrap();
