@@ -12,6 +12,8 @@ let listFails = false;
 let holdSave: Promise<void> | null = null;
 let saveFails = false;
 let forgetFails = false;
+/** When set, memory_forget (and memory_restore) waits for it before answering. */
+let holdForget: Promise<void> | null = null;
 /** When set, each memory_save waits here until the test lets it finish. */
 let gated: (() => void)[] | null = null;
 type Said = { by: string; at: number; message: string | null } | null;
@@ -66,12 +68,14 @@ vi.mock("../app", () => ({
       return null;
     }
     if (cmd === "memory_forget") {
+      if (holdForget) await holdForget;
       if (forgetFails) throw { kind: "failed", message: "bd is locked" };
       const was = saved.find((m) => m.key === a?.key)!;
       saved = saved.filter((m) => m !== was);
       return was;
     }
     if (cmd === "memory_restore") {
+      if (holdForget) await holdForget;
       const m = a?.memory as (typeof saved)[number];
       if (saved.some((x) => x.key === m.key)) throw { kind: "invalid", message: `mem:${m.key} was saved again after it was deleted` };
       saved = [...saved, m];
@@ -106,6 +110,9 @@ afterEach(async () => {
   resetMemory();
   account = "ana";
   holdRead = null;
+  holdForget = null;
+  saveFails = false;
+  holdSave = null;
   byAccount.clear();
   forgetFails = false;
   holdFeedback = null;
@@ -1009,6 +1016,110 @@ describe("Memory left open while the account changes", () => {
     account = "ben";
     el = await drawn();
     expect(el.textContent).not.toContain("Could not keep feedback");
+  });
+
+  it("closes the editor Ana had open when Ben signs in with Memory on screen", async () => {
+    memory = { state: "no_key" };
+    focusMemory("crawl-cap");
+    expect((await drawn()).querySelector('.mem-edit[data-id="mem:crawl-cap"]')).not.toBeNull();
+    account = "ben";
+    expect((await drawn()).querySelector(".mem-edit")).toBeNull();
+  });
+
+  it("opens the memory a pill asks for after the account changed while Memory was closed", async () => {
+    memory = { state: "no_key" };
+    await drawn();
+    leaveMemory();
+    account = "ben";
+    focusMemory("never-idle");
+    const el = await drawn();
+    expect(el.querySelector('.mem-edit[data-id="mem:never-idle"] textarea')).not.toBeNull();
+  });
+
+  it("keeps the error of Ana's dismissal that fails after Ben signed in out of Ben's view", async () => {
+    byAccount.set("ana", { ...anas, feedback: [] });
+    byAccount.set("ben", { ...bens, feedback: [] });
+    const el = await drawn();
+    let release!: () => void;
+    holdFeedback = new Promise<void>((done) => { release = done; });
+    feedbackFails = true;
+    [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Dismiss find")!.click();
+    await flush();
+    account = "ben";
+    memoryView(p);
+    await flush();
+    release();
+    await flush(); await flush();
+    const after = memoryView(p);
+    expect(after.textContent).toContain("Ben's own find");
+    expect(after.textContent).not.toContain("Could not keep feedback");
+  });
+
+  it.each([
+    ["it goes through", false, false],
+    ["it fails", true, false],
+    ["the list can't be read again after it", false, true],
+  ])("keeps Ana's delete that settles after Ben signed in out of Ben's view, when %s", async (_when, fails, listAfter) => {
+    const before = saved;
+    memory = { state: "no_key" };
+    try {
+      const el = await drawn();
+      let release!: () => void;
+      holdForget = new Promise<void>((done) => { release = done; });
+      forgetFails = fails;
+      el.querySelector<HTMLButtonElement>('[aria-label="Delete mem:crawl-cap"]')!.click();
+      // Before the queued delete starts: it is still Ana's.
+      account = "ben";
+      memoryView(p);
+      await flush();
+      listFails = listAfter;
+      release();
+      await flush(); await flush();
+      const after = memoryView(p);
+      expect(after.querySelector(".mem-deleted")).toBeNull();
+      expect(after.textContent).not.toContain("Couldn't delete mem:crawl-cap");
+      expect(after.textContent).not.toContain("Deleted, but couldn't reload the list");
+    } finally { saved = before; listFails = false; }
+  });
+
+  it("keeps Ana's save that fails after Ben signed in out of Ben's view", async () => {
+    memory = { state: "no_key" };
+    focusMemory("crawl-cap");
+    const el = await drawn();
+    let land!: () => void;
+    holdSave = new Promise((r) => (land = r));
+    saveFails = true;
+    [...el.querySelectorAll<HTMLButtonElement>(".mem-edit button")].find((b) => b.textContent === "Save")!.click();
+    account = "ben";
+    memoryView(p);
+    await flush();
+    land();
+    await flush(); await flush();
+    const after = memoryView(p);
+    expect(after.textContent).not.toContain("Couldn't save mem:crawl-cap");
+    expect(after.querySelector(".mem-edit .mem-error")).toBeNull();
+  });
+
+  it("keeps the note of Ana's Undo that settles after Ben signed in out of Ben's view", async () => {
+    const before = saved;
+    memory = { state: "no_key" };
+    try {
+      const el = await drawn();
+      el.querySelector<HTMLButtonElement>('[aria-label="Delete mem:crawl-cap"]')!.click();
+      await flush(); await flush();
+      let release!: () => void;
+      holdForget = new Promise<void>((done) => { release = done; });
+      [...memoryView(p).querySelectorAll<HTMLButtonElement>(".mem-deleted button")].find((b) => b.textContent === "Undo")!.click();
+      await flush();
+      expect(calls.some(([cmd]) => cmd === "memory_restore")).toBe(true);
+      account = "ben";
+      memoryView(p);
+      await flush();
+      listFails = true;
+      release();
+      await flush(); await flush();
+      expect(memoryView(p).textContent).not.toContain("Restored, but couldn't reload the list");
+    } finally { saved = before; listFails = false; }
   });
 
   it("drops a read asked for Ana that answers after she signs out, before anything draws again", async () => {

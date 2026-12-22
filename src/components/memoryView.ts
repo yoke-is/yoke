@@ -83,12 +83,13 @@ async function writeFeedback(p: Project, moment: string, dismissed: boolean, exp
   feedbackPending.add(p.id);
   feedbackErrors.delete(p.id);
   render();
+  const who = account();
   try {
     const feedback = await call<MomentFeedback[]>("memory_feedback", { id: p.id, moment, dismissed, expected });
     const current = loaded.get(p.id)?.memory;
     if (current && current !== "loading" && current.state === "ready") current.feedback = feedback;
   } catch (error) {
-    feedbackErrors.set(p.id, (error as UiError).message);
+    if (who === account()) feedbackErrors.set(p.id, (error as UiError).message);
   } finally {
     feedbackPending.delete(p.id);
     render();
@@ -164,10 +165,14 @@ const account = () => signedInPerson()?.user_id ?? null;
 /** The account the reads on hand were made for; undefined before the view first draws. */
 let readFor: string | null | undefined;
 
-function forgetAccountReads() {
+function forgetAccountReads(was: string | null) {
   loaded.clear();
   feedbackErrors.clear();
-  leaveMemory();
+  allowErrors.clear();
+  // What the last person had open on screen closes. A memory asked for while the view was
+  // closed (a pill clicked after the change), or before anyone was signed in, stays asked for.
+  if (shown !== null && was !== null) leaveMemory();
+  else shown = null;
 }
 
 const memoryRevision = new Map<string, number>();
@@ -244,7 +249,7 @@ function changeProvider(p: Project, apply: () => Promise<void>) {
 }
 
 /** Read the saved list again after a write; a failed read leaves the old list and says so. */
-async function reloadSaved(p: Project, what: string) {
+async function reloadSaved(p: Project, what: string, who: string | null) {
   try {
     const saved = await call<SavedMemory[]>("memories_list", { id: p.id });
     const got = loaded.get(p.id);
@@ -255,7 +260,8 @@ async function reloadSaved(p: Project, what: string) {
     }
   } catch (e) {
     const got = loaded.get(p.id);
-    if (got) got.stale = `${what}, but couldn't reload the list: ${(e as UiError).message}`;
+    // The list is the project's, for anyone; the note is about the last person's action.
+    if (got && who === account()) got.stale = `${what}, but couldn't reload the list: ${(e as UiError).message}`;
   }
 }
 
@@ -267,9 +273,12 @@ function forget(p: Project, key: string): Promise<void> {
   if (deleting.has(id)) return Promise.resolve();
   deleting.add(id);
   render();
+  // Whose action this is, taken at the click: the queue may run it after the account changed.
+  const who = account();
   return queue(p, async () => {
     // A reload while bd runs replaces the project's entry: always write to the current one.
-    const current = () => loaded.get(p.id);
+    // A reload for another account replaces the entry with that person's: leave it theirs.
+    const current = () => (who === account() ? loaded.get(p.id) : undefined);
     const before = current();
     if (before) delete before.deleteError;
     let memory: SavedMemory;
@@ -290,12 +299,13 @@ function forget(p: Project, key: string): Promise<void> {
       got.deleted = { memory };
       got.failed?.delete(key);
     }
-    await reloadSaved(p, "Deleted");
+    await reloadSaved(p, "Deleted", who);
     render();
   });
 }
 
 function undoForget(p: Project): Promise<void> {
+  const who = account();
   return queue(p, async () => {
     const got = loaded.get(p.id);
     const memory = got?.deleted?.memory;
@@ -308,20 +318,21 @@ function undoForget(p: Project): Promise<void> {
       return;
     }
     delete got.deleted;
-    await reloadSaved(p, "Restored");
+    await reloadSaved(p, "Restored", who);
     render();
   });
 }
 
 function save(p: Project, key: string, text: string, priority: number | null): Promise<void> {
   const mine = session;
+  const who = account();
   const id = draftKey(p.id, key);
   const pending = pendingDrafts.get(id) ?? new Set<symbol>();
   const request = Symbol();
   pending.add(request);
   pendingDrafts.set(id, pending);
   // One that went wrong still lets the next one through.
-  const next = queue(p, () => write(p, key, text, priority, mine));
+  const next = queue(p, () => write(p, key, text, priority, mine, who));
   const settled = () => {
     pending.delete(request);
     if (!pending.size && pendingDrafts.get(id) === pending) pendingDrafts.delete(id);
@@ -330,10 +341,12 @@ function save(p: Project, key: string, text: string, priority: number | null): P
   return next;
 }
 
-async function write(p: Project, key: string, text: string, priority: number | null, mine: number) {
+async function write(p: Project, key: string, text: string, priority: number | null, mine: number, who: string | null) {
   try {
     await call("memory_save", { id: p.id, provider: provider(p), key, text, priority });
   } catch (e) {
+    // The failure is the last person's, and says what they typed: not for whoever is signed in now.
+    if (who !== account()) { render(); return; }
     // The editor that saved shows its own failure; if the person has moved on, the list says it.
     if (session === mine) saveError = (e as UiError).message;
     else {
@@ -350,7 +363,7 @@ async function write(p: Project, key: string, text: string, priority: number | n
   if (unchanged) drafts.delete(id);
   if (session === mine && unchanged) edit(null);
   loaded.get(p.id)?.failed?.delete(key);
-  await reloadSaved(p, "Saved");
+  await reloadSaved(p, "Saved", who);
   render();
 }
 
@@ -418,7 +431,7 @@ const toSettings = () => button("Open Settings", () => setMode({ kind: "settings
 
 export function memoryView(p: Project): HTMLElement {
   const who = account();
-  if (readFor !== undefined && readFor !== who) forgetAccountReads();
+  if (readFor !== undefined && readFor !== who) forgetAccountReads(readFor);
   readFor = who;
   if (shown !== p.id) {
     // Another project, picked while this view was open: what was open here doesn't carry over.
@@ -757,6 +770,7 @@ function timeline(p: Project, items: Item[], selected: string | null, guest: boo
 
 /** For tests. */
 export function resetMemory() {
+  readFor = undefined;
   feedbackWrites.clear();
   feedbackPending.clear();
   feedbackErrors.clear();
