@@ -201,6 +201,11 @@ describe("copy logs", () => {
     call.mockImplementationOnce(() => Promise.reject("Couldn't read this Mac's list of log links."));
     const mod = await opened();
     await vi.waitFor(() => expect(text(mod)).toContain("Couldn't read this Mac's list of log links."));
+    // A copy afterwards doesn't take the warning away.
+    press(mod);
+    answer.resolve(LOG);
+    await vi.waitFor(() => expect(mod.copyLogsModal()!.querySelector("pre")).not.toBeNull());
+    expect(text(mod)).toContain("Couldn't read this Mac's list of log links.");
   });
 
   it("a copy that fails takes the link button away, so no link holds less than what is shown", async () => {

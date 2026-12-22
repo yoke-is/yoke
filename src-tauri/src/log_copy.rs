@@ -53,9 +53,21 @@ pub fn plain(text: &str) -> String {
         .collect()
 }
 
+/// Scripts written without spaces between words, where each character counts as a word.
+const UNSPACED: &str = r"\p{Han}\p{Hiragana}\p{Katakana}\p{Thai}\p{Lao}\p{Khmer}\p{Myanmar}";
+
+fn unspaced(text: &str) -> bool {
+    static ANY: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!("[{UNSPACED}]")).unwrap());
+    ANY.is_match(text)
+}
+
 fn words(text: &str) -> Vec<(usize, usize, String)> {
-    static WORD: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"[\p{L}\p{N}]+(?:'[\p{L}]+)?").unwrap());
+    static WORD: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(&format!(
+            r"[{UNSPACED}]|[[\p{{L}}\p{{N}}]--[{UNSPACED}]]+(?:'[\p{{L}}]+)?"
+        ))
+        .unwrap()
+    });
     WORD.find_iter(text)
         .map(|m| (m.start(), m.end(), m.as_str().to_lowercase()))
         .collect()
@@ -90,15 +102,21 @@ impl ChatMatch {
     }
 
     /// Note one record: each RUN-word run of it. A value with no space in it (an id, a status, a
-    /// date) and a path or link, whose words name folders and sites a log needs to show, add
-    /// none. Shorter messages are hidden where a log quotes them (`clean`).
+    /// date) adds none, unless it is in a script written without spaces; nor does a word with a
+    /// `/` in it (a path or a link), whose words name folders and sites a log needs to show.
+    /// Shorter messages are hidden where a log quotes them (`clean`).
     pub fn message(&mut self, text: &str) {
-        let t = text.trim();
-        let address = t.starts_with('/') || t.starts_with("~/") || t.contains("://");
-        if !t.contains(char::is_whitespace) || address {
+        if !text.trim().contains(char::is_whitespace) && !unspaced(text) {
             return;
         }
-        let ws: Vec<String> = words(&plain(text)).into_iter().map(|w| w.2).collect();
+        let kept: Vec<&str> = text
+            .split_whitespace()
+            .filter(|w| !w.contains('/'))
+            .collect();
+        let ws: Vec<String> = words(&plain(&kept.join(" ")))
+            .into_iter()
+            .map(|w| w.2)
+            .collect();
         for run in ws.windows(RUN) {
             let h = hash(run);
             if self.want.contains(&h) {
@@ -388,7 +406,8 @@ fn quote_marks(text: &str) -> String {
     text.replace("\\\"", "\"")
         .chars()
         .map(|c| match c {
-            '`' | '«' | '»' | '‹' | '›' | '„' | '‟' | '“' | '”' | '＂' => '"',
+            '`' | '«' | '»' | '‹' | '›' | '„' | '‟' | '“' | '”' | '＂' | '「' | '」' | '『'
+            | '』' | '〝' | '〞' | '〟' => '"',
             '‚' | '‛' | '＇' => '\'',
             c => c,
         })
@@ -419,7 +438,11 @@ fn quotes_hidden(text: &str) -> String {
             match (marks.first(), marks.last()) {
                 (Some(&a), Some(&b)) if a < b => {
                     let inner: String = chars[a + 1..b].iter().collect();
-                    if inner.contains(char::is_whitespace) || inner.contains("\\n") {
+                    let several = inner.contains(char::is_whitespace)
+                        || inner.contains("\\n")
+                        || inner.contains("\\t")
+                        || unspaced(&inner);
+                    if several {
                         let head: String = chars[..a].iter().collect();
                         let tail: String = chars[b + 1..].iter().collect();
                         format!("{head}\"[quoted]\"{tail}")
@@ -837,6 +860,9 @@ mod tests {
             "yoke: ticket 'tell the agents' plan to bob' failed",
             "yoke: screen 5\" wide; ticket \"fire bob quietly\" failed",
             "yoke: wrote \"config.json\" and 'P2' ok",
+            "yoke: ticket \"明日の会議\" failed",
+            "yoke: ticket 「fire bob quietly」 sent",
+            "yoke: ticket \"fire\\tbob\" sent",
         ]
         .into_iter()
         .map(String::from)
@@ -858,11 +884,46 @@ mod tests {
                 "yoke: ticket \"[quoted]\" failed",
                 "yoke: screen 5\"[quoted]\" failed",
                 "yoke: wrote \"[quoted]\" ok",
+                "yoke: ticket \"[quoted]\" failed",
+                "yoke: ticket \"[quoted]\" sent",
+                "yoke: ticket \"[quoted]\" sent",
             ]
             .join("\n")
         );
         let kept = vec!["yoke: wrote \"config.json\" ok".to_string()];
         assert_eq!(clean(&kept, &Known::default(), None, &mut |_| {}), kept[0]);
+    }
+
+    #[test]
+    fn a_message_with_a_link_or_in_a_script_without_spaces_is_compared_too() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(
+            d.path().join("t.jsonl"),
+            [
+                r#"{"text":"see https://example.com/doc then fire bob quietly before the board meeting"}"#,
+                r#"{"text":"/review move the launch party to friday"}"#,
+                r#"{"text":"明日の取締役会でボブを解雇してください"}"#,
+                r#"{"path":"~/Library/Application Support/is.yoke.app/replies/P1/abc.md"}"#,
+            ]
+            .join("\n"),
+        )
+        .unwrap();
+        let lines = vec![
+            "yoke: kitchen said fire bob quietly before the board meeting".to_string(),
+            "yoke: agent said move the launch party to friday".to_string(),
+            "yoke: kitchen said 明日の取締役会でボブを解雇してください".to_string(),
+            "yoke: reading ~/Library/Application Support/is.yoke.app/replies/P1/abc.md failed"
+                .to_string(),
+        ];
+        let out = copy_text("1", "mac", &lines, &Known::default(), None, d.path()).unwrap();
+        for gone in ["fire bob", "launch party", "取締役会", "ボブ"] {
+            assert!(!out.contains(gone), "{gone} in:\n{out}");
+        }
+        // The path is no one's words: the existing redactor's [link] is all that changes in it.
+        assert!(
+            out.ends_with("yoke: reading ~/Library/Application Support/[link] failed"),
+            "{out}"
+        );
     }
 
     #[test]

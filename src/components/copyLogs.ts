@@ -15,6 +15,8 @@ type State = {
   error: string;
   /** The live links, newest first; null until this Mac's list has been read. */
   links: LogLink[] | null;
+  /** Why this Mac's list of links couldn't be read; kept until the dialog closes. */
+  listError: string;
   making: boolean;
   /** Links whose delete is on its way. */
   deleting: Set<string>;
@@ -41,7 +43,7 @@ function loadLinks(s: State) {
     },
     (e: unknown) => {
       s.links = [];
-      s.error = message(e, "Couldn't read this Mac's list of log links.");
+      s.listError = message(e, "Couldn't read this Mac's list of log links.");
       if (state === s) render();
     },
   );
@@ -49,7 +51,7 @@ function loadLinks(s: State) {
 
 export function openCopyLogs() {
   if (state) return;
-  state = { copying: false, text: null, error: "", links: null, making: false, deleting: new Set(), made: null, linkCopied: false };
+  state = { copying: false, text: null, error: "", links: null, listError: "", making: false, deleting: new Set(), made: null, linkCopied: false };
   loadLinks(state);
   render();
 }
@@ -188,6 +190,7 @@ export function copyLogsModal(): HTMLElement | null {
       status ? h("p", { class: `status${s.error ? " error" : ""}`, role: "status" }, status) : null,
       s.text !== null ? h("pre", { class: "copy-logs-text", "aria-label": "What was copied" }, s.text) : null,
       s.text !== null ? h("p", { class: "help copy-logs-link-note" }, LINK_NOTE) : null,
+      s.listError ? h("p", { class: "status error copy-logs-list-error" }, s.listError) : null,
       links.length
         ? h("div", {}, h("h3", {}, "Your log links"), h("ul", { class: "copy-logs-links" }, ...links.map((l) => linkRow(s, l))))
         : null,
