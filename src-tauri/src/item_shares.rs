@@ -18,6 +18,8 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 const FILE: &str = "item-shares.json";
+/// How long an address given out waits for its own create before the refresh loop sends the item.
+const SEND_AGAIN_MS: u64 = 60_000;
 const BAD_ROOM: &str = "This project's sharing isn't available.";
 const NO_LINK: &str = "This item has no working share link. Create a new one to share it.";
 /// A message link sealed at one level can't be sealed at another: its text isn't kept here.
@@ -152,6 +154,9 @@ pub struct LinkView {
     /// A link for anyone sealed before Hide sensitive data, which still shows the original text.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     made_before: bool,
+    /// The address is given out, and the relay doesn't have the item yet.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sending: bool,
 }
 
 /// A link for anyone that still shows its item's original text, for the host to revoke.
@@ -176,6 +181,10 @@ enum Publication {
         /// A message link's card preview, sent with the same create.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         preview: Option<Preview>,
+        /// When its address was given out ahead of the create (ms), so the create is tried until
+        /// it lands. Absent for one whose create was never answered: nobody has its address.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        given: Option<u64>,
     },
     Live,
     Revoking,
@@ -243,8 +252,17 @@ impl Saved {
             && self.relay == room.relay.trim_end_matches('/')
     }
 
+    /// When this link's address was given out, while the relay doesn't have the item.
+    fn given(&self) -> Option<u64> {
+        match self.publication {
+            Publication::Pending { given, .. } => given,
+            _ => None,
+        }
+    }
+
     fn view(&self) -> Option<LinkView> {
-        if !matches!(self.publication, Publication::Live) {
+        let sending = self.given().is_some();
+        if !sending && !matches!(self.publication, Publication::Live) {
             return None;
         }
         if self.pending_visibility.is_some() {
@@ -256,6 +274,7 @@ impl Saved {
             hide: self.hide,
             pending: None,
             made_before: self.made_before(),
+            sending,
         })
     }
 
@@ -266,6 +285,7 @@ impl Saved {
             hide: self.hide,
             pending: Some(pending),
             made_before: self.made_before(),
+            sending: false,
         }
     }
 
@@ -410,6 +430,80 @@ impl Shares {
             }))
     }
 
+    /// The link's address, before the relay has the item: made and saved here alone, so it can be
+    /// shown and copied at once. [`Shares::create`] then sends the item, and `send_again` does if
+    /// that fails. One already made is returned as it is.
+    #[allow(clippy::too_many_arguments)]
+    pub fn address(
+        &self,
+        project: &str,
+        target: &Target,
+        snapshot: &Snapshot,
+        visibility: Visibility,
+        hide: bool,
+        room: &Room,
+        api: &Api,
+        may_send: &dyn Fn() -> bool,
+    ) -> Result<LinkView, String> {
+        let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
+        check_room(project, room, api)?;
+        if !may_send() {
+            return Err(ITEM_SHARE_STOPPED.into());
+        }
+        let mut shares = self.load()?;
+        let at = self.ready(
+            &mut shares,
+            project,
+            target,
+            snapshot,
+            visibility,
+            hide,
+            room,
+            api,
+        )?;
+        if let Publication::Pending { given, .. } = &mut shares[at].publication {
+            given.get_or_insert_with(crate::chat::now_ms);
+            self.save(&shares)?;
+        }
+        shares[at].view().ok_or_else(|| NO_LINK.into())
+    }
+
+    /// The items whose address was given out but whose create hasn't landed, once whoever made the
+    /// link has had time to send it.
+    pub fn unsent(&self) -> Result<Vec<(String, Target)>, String> {
+        let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
+        let now = crate::chat::now_ms();
+        Ok((self.load()?.into_iter())
+            .filter(|share| share.given().is_some_and(|at| now >= at + SEND_AGAIN_MS))
+            .map(|share| (share.project, share.target))
+            .collect())
+    }
+
+    /// Sends the item of an address given out earlier, exactly as it was sealed then.
+    pub fn send_again(
+        &self,
+        project: &str,
+        target: &Target,
+        room: &Room,
+        api: &Api,
+        may_send: &dyn Fn() -> bool,
+    ) -> Result<(), String> {
+        let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
+        check_room(project, room, api)?;
+        let mut shares = self.load()?;
+        let Some(at) = (shares.iter())
+            .position(|share| share.given().is_some() && share.matches(project, target, room))
+        else {
+            return Ok(());
+        };
+        self.post(&mut shares, at, api, may_send)?;
+        let share = &mut shares[at];
+        share.full_pending = share.visibility == Visibility::Anyone && share.hide;
+        self.save(&shares)?;
+        self.log(&shares[at], "item_create", "revoke the link");
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn create(
         &self,
@@ -428,96 +522,20 @@ impl Shares {
             return Err(ITEM_SHARE_STOPPED.into());
         }
         let mut shares = self.load()?;
-        let at = shares
-            .iter()
-            .position(|share| share.matches(project, target, room));
-        let asked = || {
-            redaction(
-                visibility,
-                hide,
-                &snapshot.host,
-                &snapshot.who,
-                &snapshot.names,
-            )
-        };
-        let at = if let Some(at) = at {
-            if let Some(link) = shares[at].view() {
-                return Ok(link);
-            }
-            let share = &shares[at];
-            let superseded = match &share.publication {
-                Publication::Pending { preview, .. } => {
-                    share.visibility != visibility
-                        || share.hide != hide
-                        || preview.as_ref() != card_preview(target, snapshot)
-                        || share.digest
-                            != fingerprint(
-                                &snapshot_bytes(target, snapshot, &snapshot.who, &asked())?.0,
-                            )
-                }
-                _ => false,
-            };
-            if superseded {
-                // The earlier POST may have landed with what the host no longer asks for. Its
-                // record stays until the relay confirms the id is gone.
-                api.revoke_item_share(&share.id)?;
-                self.prepare(
-                    &mut shares,
-                    project,
-                    target,
-                    snapshot,
-                    visibility,
-                    hide,
-                    room,
-                )?
-            } else if matches!(shares[at].publication, Publication::Revoking) {
-                // Finish an earlier explicit revoke before a new link can be made.
-                self.finish_revoke(&mut shares, at, api)?;
-                self.prepare(
-                    &mut shares,
-                    project,
-                    target,
-                    snapshot,
-                    visibility,
-                    hide,
-                    room,
-                )?
-            } else {
-                at
-            }
-        } else {
-            self.prepare(
-                &mut shares,
-                project,
-                target,
-                snapshot,
-                visibility,
-                hide,
-                room,
-            )?
-        };
-        let share = &shares[at];
-        let Publication::Pending { sealed, preview } = &share.publication else {
-            return Err(NO_LINK.into());
-        };
-        let hidden = sealed.clone();
-        if let ItemShareCreated::IdUsed = api.create_item_share(
-            &share.id,
-            share.visibility,
-            sealed,
-            share.redaction().level(),
-            preview.as_ref(),
-            may_send,
-        )? {
-            // The previous POST may have landed before a crash or timeout. An id alone
-            // also names a tombstone or a conflicting share, so verify the actual bytes.
-            if api.read_item_share(&share.id, may_send)?.as_deref() != Some(sealed.as_str()) {
-                shares.remove(at);
-                self.save(&shares)?;
-                return Err(NO_LINK.into());
-            }
+        let at = self.ready(
+            &mut shares,
+            project,
+            target,
+            snapshot,
+            visibility,
+            hide,
+            room,
+            api,
+        )?;
+        if matches!(shares[at].publication, Publication::Live) {
+            return shares[at].view().ok_or_else(|| NO_LINK.into());
         }
-        shares[at].publication = Publication::Live;
+        let hidden = self.post(&mut shares, at, api, may_send)?;
         self.send_full(
             &mut shares,
             at,
@@ -532,6 +550,93 @@ impl Shares {
         let share = &shares[at];
         self.log(share, "item_create", "revoke the link");
         share.view().ok_or_else(|| NO_LINK.into())
+    }
+
+    /// Creates the prepared link `at` on the relay, and marks it live: the bytes it sent.
+    fn post(
+        &self,
+        shares: &mut Vec<Saved>,
+        at: usize,
+        api: &Api,
+        may_send: &dyn Fn() -> bool,
+    ) -> Result<String, String> {
+        let share = &shares[at];
+        let Publication::Pending {
+            sealed, preview, ..
+        } = &share.publication
+        else {
+            return Err(NO_LINK.into());
+        };
+        let sent = sealed.clone();
+        if let ItemShareCreated::IdUsed = api.create_item_share(
+            &share.id,
+            share.visibility,
+            sealed,
+            share.redaction().level(),
+            preview.as_ref(),
+            may_send,
+        )? {
+            // The previous POST may have landed before a crash or timeout. An id alone
+            // also names a tombstone or a conflicting share, so verify the actual bytes.
+            if api.read_item_share(&share.id, may_send)?.as_deref() != Some(sealed.as_str()) {
+                shares.remove(at);
+                self.save(shares)?;
+                return Err(NO_LINK.into());
+            }
+        }
+        shares[at].publication = Publication::Live;
+        Ok(sent)
+    }
+
+    /// The link to `target` as asked for: the live one, or one saved and ready to create.
+    #[allow(clippy::too_many_arguments)]
+    fn ready(
+        &self,
+        shares: &mut Vec<Saved>,
+        project: &str,
+        target: &Target,
+        snapshot: &Snapshot,
+        visibility: Visibility,
+        hide: bool,
+        room: &Room,
+        api: &Api,
+    ) -> Result<usize, String> {
+        let found = shares
+            .iter()
+            .position(|share| share.matches(project, target, room));
+        if let Some(at) = found {
+            let share = &shares[at];
+            match &share.publication {
+                Publication::Live => return Ok(at),
+                // Finish an earlier explicit revoke before a new link can be made.
+                Publication::Revoking => self.finish_revoke(shares, at, api)?,
+                Publication::Pending { preview, given, .. } => {
+                    // An address given out stays: only another audience takes a new one.
+                    let asked = redaction(
+                        visibility,
+                        hide,
+                        &snapshot.host,
+                        &snapshot.who,
+                        &snapshot.names,
+                    );
+                    let superseded = share.visibility != visibility
+                        || share.hide != hide
+                        || (given.is_none()
+                            && (preview.as_ref() != card_preview(target, snapshot)
+                                || share.digest
+                                    != fingerprint(
+                                        &snapshot_bytes(target, snapshot, &snapshot.who, &asked)?.0,
+                                    )));
+                    if !superseded {
+                        return Ok(at);
+                    }
+                    // The earlier POST may have landed with what the host no longer asks for. Its
+                    // record stays until the relay confirms the id is gone.
+                    api.revoke_item_share(&share.id)?;
+                }
+            }
+        }
+        self.prepare(shares, project, target, snapshot, visibility, hide, room)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -578,6 +683,7 @@ impl Shares {
             publication: Publication::Pending {
                 sealed,
                 preview: card_preview(target, snapshot).cloned(),
+                given: None,
             },
             who: snapshot.who.clone(),
             redacted: true,
@@ -1614,6 +1720,162 @@ mod tests {
         assert!(!restarted
             .refresh(PROJECT, &target, &changed, &[], &room, &api, &|| true)
             .unwrap());
+    }
+
+    #[test]
+    fn a_links_address_is_given_before_the_relay_has_the_item_and_never_changes() {
+        for (visibility, hide) in [(Visibility::Members, true), (Visibility::Anyone, true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let (room, api, requests) = serve(2, |at, _| match at {
+                0 => reply("503 Service Unavailable", "{}"),
+                _ => reply("201 Created", ""),
+            });
+            let store = Shares::new(dir.path().into());
+            let (target, selected) = item(Kind::Message, CONTENT);
+            let address = |visibility| {
+                store.address(
+                    PROJECT,
+                    &target,
+                    &selected,
+                    visibility,
+                    hide,
+                    &room,
+                    &api,
+                    &|| true,
+                )
+            };
+            let given = address(visibility).unwrap();
+            assert!(given.sending && given.url.contains("#k="));
+            assert!(requests.try_recv().is_err(), "nothing was sent");
+            assert_eq!(address(visibility).unwrap().url, given.url);
+
+            // Its task pills moved on before the item went: the address stands, and so does what
+            // was sealed for it.
+            let (_, later) = item(Kind::Message, "read again since");
+            let create = || {
+                Shares::new(dir.path().into()).create(
+                    PROJECT,
+                    &target,
+                    &later,
+                    visibility,
+                    hide,
+                    &room,
+                    &api,
+                    &|| true,
+                )
+            };
+            assert!(create().is_err());
+            incoming(&requests);
+            let shown = store.get(PROJECT, &target, &room).unwrap().unwrap();
+            assert!(shown.sending && shown.url == given.url);
+            let live = create().unwrap();
+            assert!(!live.sending && live.url == given.url);
+            let sent = body(&incoming(&requests));
+            assert_eq!(sent["visibility"], serde_json::json!(visibility));
+            let plain = decrypt(&given, sent["sealed"].as_str().unwrap());
+            assert_eq!(plain["text"], CONTENT);
+            assert_eq!(log(dir.path()).lines().count(), 1);
+        }
+    }
+
+    #[test]
+    fn an_address_given_for_another_audience_is_revoked_before_a_new_one_is_made() {
+        let dir = tempfile::tempdir().unwrap();
+        let (room, api, requests) = serve(1, |_, _| reply("204 No Content", ""));
+        let store = Shares::new(dir.path().into());
+        let (target, selected) = item(Kind::Message, CONTENT);
+        let address = |visibility| {
+            let link = store.address(
+                PROJECT,
+                &target,
+                &selected,
+                visibility,
+                true,
+                &room,
+                &api,
+                &|| true,
+            );
+            link.unwrap()
+        };
+        let anyone = address(Visibility::Anyone);
+        let members = address(Visibility::Members);
+        assert!(incoming(&requests).starts_with("DELETE "));
+        assert_ne!(anyone.url, members.url);
+        assert!(members.visibility == Visibility::Members);
+    }
+
+    #[test]
+    fn an_item_that_didnt_go_is_sent_again_only_when_its_address_was_given_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let (room, api, requests) = serve(3, |at, _| match at {
+            0 | 1 => reply("503 Service Unavailable", "{}"),
+            _ => reply("201 Created", ""),
+        });
+        let store = Shares::new(dir.path().into());
+        let (target, selected) = item(Kind::Message, CONTENT);
+        // Refused with no address given: nobody has the link, so it is never sent by itself.
+        let refused = Target {
+            kind: Kind::Message,
+            id: "refused".into(),
+        };
+        let mut other = selected.clone();
+        other.id = "refused".into();
+        assert!(store
+            .create(
+                PROJECT,
+                &refused,
+                &other,
+                Visibility::Anyone,
+                true,
+                &room,
+                &api,
+                &|| true
+            )
+            .is_err());
+        incoming(&requests);
+        let given = store
+            .address(
+                PROJECT,
+                &target,
+                &selected,
+                Visibility::Members,
+                true,
+                &room,
+                &api,
+                &|| true,
+            )
+            .unwrap();
+        assert!(
+            store.unsent().unwrap().is_empty(),
+            "its own create goes first"
+        );
+
+        let mut saved = store.load().unwrap();
+        for share in &mut saved {
+            if let Publication::Pending {
+                given: Some(at), ..
+            } = &mut share.publication
+            {
+                *at -= SEND_AGAIN_MS;
+            }
+        }
+        store.save(&saved).unwrap();
+        assert!(store.unsent().unwrap() == [(PROJECT.to_string(), target.clone())]);
+        let again = |may: bool| store.send_again(PROJECT, &target, &room, &api, &|| may);
+        assert!(again(false).is_err(), "never while everything is stopped");
+        assert!(requests.try_recv().is_err());
+        assert!(again(true).is_err());
+        incoming(&requests);
+        again(true).unwrap();
+        let sent = body(&incoming(&requests));
+        assert_eq!(
+            decrypt(&given, sent["sealed"].as_str().unwrap())["text"],
+            CONTENT
+        );
+        let live = store.get(PROJECT, &target, &room).unwrap().unwrap();
+        assert!(!live.sending && live.url == given.url);
+        assert!(store.unsent().unwrap().is_empty());
+        assert_eq!(log(dir.path()).lines().count(), 1);
     }
 
     #[test]

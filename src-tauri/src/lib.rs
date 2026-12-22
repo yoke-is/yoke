@@ -7279,6 +7279,8 @@ fn share_host_name(bridge: &KitchenBridge) -> String {
         .unwrap_or_else(|| "Owner".into())
 }
 
+/// Make the link to an item. With `address`, only its address, saved on this Mac before the relay
+/// has the item, so the window can show and copy it at once; it calls again without to send it.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn item_share_create(
@@ -7296,6 +7298,7 @@ async fn item_share_create(
     who: Option<Vec<item_shares::Mention>>,
     author: Option<String>,
     people: Option<Vec<String>>,
+    address: Option<bool>,
 ) -> R<item_shares::LinkView> {
     let (shares, bridge) = (Arc::clone(shares.inner()), Arc::clone(b.inner()));
     let (stop, guest) = (Arc::clone(s.inner()), Arc::clone(g.inner()));
@@ -7317,6 +7320,11 @@ async fn item_share_create(
             .ok_or("This project’s sharing is unavailable.")?;
         // Hidden unless the host says otherwise: a missing choice never shows more.
         let hide = hide.unwrap_or(true);
+        if address == Some(true) {
+            return shares.address(
+                &id, &target, &snapshot, visibility, hide, &room, &api, &may_send,
+            );
+        }
         shares.create(
             &id, &target, &snapshot, visibility, hide, &room, &api, &may_send,
         )

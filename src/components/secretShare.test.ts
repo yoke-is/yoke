@@ -81,9 +81,9 @@ it("says only the owner can open a members-only link when the project's links ar
 it("remembers a draft choice without publishing and uses each existing link's own visibility", async () => {
   const actions = service();
   const draft = open(item, actions);
+  expect(visibility(draft).value, "a new link is for project members until the person says otherwise").toBe("members");
+  choose(draft, "anyone");
   expect(visibility(draft).value).toBe("anyone");
-  choose(draft, "members");
-  expect(visibility(draft).value).toBe("members");
   expect(actions.createLink).not.toHaveBeenCalled();
   expect(actions.setVisibility).not.toHaveBeenCalled();
   expect(actions.emailLink).not.toHaveBeenCalled();
@@ -95,17 +95,17 @@ it("remembers a draft choice without publishing and uses each existing link's ow
   const { observeStop } = await import("../stopSignal");
   observeStop(false);
   const { openSecretShare } = await import("./secretShare");
-  const existing = openSecretShare({ ...item, link: { url, visibility: "anyone" } }, actions);
-  expect(visibility(existing).value).toBe("anyone");
+  const existing = openSecretShare({ ...item, link: { url, visibility: "members" } }, actions);
+  expect(visibility(existing).value).toBe("members");
   button(existing, "Close").click();
 
   const another = openSecretShare({ ...item, title: "Another task" }, actions);
-  expect(visibility(another).value).toBe("members");
+  expect(visibility(another).value).toBe("anyone");
   expect(actions.createLink).not.toHaveBeenCalled();
   expect(actions.setVisibility).not.toHaveBeenCalled();
   button(another, "Create link").click();
   await vi.waitFor(() => expect(button(another, "Copied").disabled).toBe(false));
-  expect(actions.createLink).toHaveBeenCalledExactlyOnceWith("members", true, expect.any(AbortSignal));
+  expect(actions.createLink).toHaveBeenCalledExactlyOnceWith("anyone", true, expect.any(AbortSignal));
 });
 
 it("restores the confirmed visibility after a failed change and keeps the default", async () => {
@@ -271,7 +271,7 @@ it("closes on Stop without exposing a link from an in-flight request", async () 
   const { stopped } = await import("../stopSignal");
   const dialog = open(item, actions);
   button(dialog, "Create link").click();
-  await vi.waitFor(() => expect(actions.createLink).toHaveBeenCalledExactlyOnceWith("anyone", true, expect.any(AbortSignal)));
+  await vi.waitFor(() => expect(actions.createLink).toHaveBeenCalledExactlyOnceWith("members", true, expect.any(AbortSignal)));
   const signal = actions.createLink.mock.calls[0][2];
   expect(signal.aborted).toBe(false);
 
@@ -290,7 +290,7 @@ it("opened to create, makes the link at once and hands its address on to be copi
   const made = vi.fn();
   let copy!: (copied: boolean) => void;
   const dialog = open(item, actions, { create: true, made, copied: new Promise<boolean>((resolve) => { copy = resolve; }) });
-  expect(actions.createLink).toHaveBeenCalledExactlyOnceWith("anyone", true, expect.any(AbortSignal));
+  expect(actions.createLink).toHaveBeenCalledExactlyOnceWith("members", true, expect.any(AbortSignal));
   expect(button(dialog, "Create link").disabled).toBe(true);
   // It says it is making the link while it does, as pressing Create link does.
   expect(dialog.querySelector("span.secret-share-muted")!.textContent).toBe("Making the link…");
@@ -491,6 +491,8 @@ function hideBox(dialog: HTMLDialogElement): HTMLInputElement | null {
 it("offers Hide sensitive data, checked, only for anyone with the link: members get no checkbox at all", async () => {
   const actions = service();
   const dialog = open(item, actions);
+  expect(hideBox(dialog)).toBeNull();
+  choose(dialog, "anyone");
   expect(hideBox(dialog)?.checked).toBe(true);
   expect(dialog.textContent).toContain("It can miss some.");
   choose(dialog, "members");
@@ -557,6 +559,8 @@ it("for a live stream, locks Hide sensitive data on for anyone with the link and
   const actions = service();
   const dialog = open(stream, actions);
   expect(dialog.getAttribute("aria-label")).toBe("Live stream this project");
+  expect(visibility(dialog).value).toBe("members");
+  choose(dialog, "anyone");
   expect(hideBox(dialog)?.checked).toBe(true);
   expect(hideBox(dialog)?.disabled).toBe(true);
   choose(dialog, "members");
@@ -571,7 +575,6 @@ it("for a live stream, locks Hide sensitive data on for anyone with the link and
 it("for a live stream, makes a members stream with no Hide and never offers to open it to anyone", async () => {
   const actions = service();
   const dialog = open(stream, actions);
-  choose(dialog, "members");
   button(dialog, "Create link").click();
   await vi.waitFor(() => expect(actions.createLink).toHaveBeenCalledOnce());
   expect(actions.createLink.mock.calls[0][0]).toBe("members");
@@ -600,4 +603,62 @@ it("stops a live stream only after confirmation, and says Stopping… until the 
   button(dialog, "Stop").click();
   await vi.waitFor(() => expect(dialog.textContent).toContain("Live stream stopped."));
   expect(actions.revokeLink).toHaveBeenCalledTimes(2);
+});
+
+it("starts again at project members when only the older default was saved", () => {
+  localStorage.setItem("yoke.secret-share.visibility", "anyone");
+  expect(visibility(open(item, service())).value).toBe("members");
+});
+
+/** A service that gives the address first, and sends the item when `settle` says. */
+function addressFirst() {
+  let settle!: (link: Link) => void;
+  let refuse!: (error: unknown) => void;
+  const actions = {
+    ...service(),
+    addressLink: vi.fn(async (visibility: Visibility, hide: boolean, _signal: AbortSignal): Promise<Link> => ({ url, visibility, hide, sending: true })),
+  };
+  actions.createLink.mockImplementation(() => new Promise<Link>((resolve, reject) => { settle = resolve; refuse = reject; }));
+  return { actions, settle: (link: Link) => settle(link), refuse: (error: unknown) => refuse(error) };
+}
+
+it.each(["opened to create", "Create link"])("shows and copies the address before the item is sent (%s)", async (how) => {
+  const { actions, settle } = addressFirst();
+  const made = vi.fn();
+  const dialog = open(item, actions, how === "opened to create" ? { create: true, made } : {});
+  if (how === "Create link") button(dialog, "Create link").click();
+  const row = linkRow(dialog);
+  await vi.waitFor(() => expect(row.address.value).toBe(url));
+  expect(row.address.hidden).toBe(false);
+  expect(actions.createLink, "the item goes behind it").toHaveBeenCalledExactlyOnceWith("members", true, expect.any(AbortSignal));
+  if (how === "opened to create") expect(made).toHaveBeenCalledExactlyOnceWith(url);
+  else await vi.waitFor(() => expect(button(dialog, "Copied")).toBeDefined());
+  // Copying works meanwhile; who can open it doesn't change until the item is there.
+  clipboard.mockClear();
+  dialog.querySelector<HTMLButtonElement>(".link-action")!.click();
+  expect(clipboard).toHaveBeenCalledExactlyOnceWith(url);
+  expect(visibility(dialog).disabled).toBe(true);
+  settle({ url, visibility: "members", hide: true });
+  await vi.waitFor(() => expect(visibility(dialog).disabled).toBe(false));
+  expect(dialog.querySelector('[role="status"]')!.textContent).toBe("");
+  if (how === "opened to create") expect(made).toHaveBeenCalledOnce();
+});
+
+it("says a link given out doesn't open yet when its item couldn't be sent, and sends it when opened again", async () => {
+  const { actions, refuse } = addressFirst();
+  const dialog = open(item, actions, { create: true });
+  await vi.waitFor(() => expect(actions.createLink).toHaveBeenCalledOnce());
+  refuse({ kind: "failed", message: "Yoke can't reach the sharing service." });
+  await vi.waitFor(() => expect(dialog.querySelector('[role="status"]')!.textContent)
+    .toBe("This link doesn't open yet. Yoke keeps trying. Yoke can't reach the sharing service."));
+  expect(linkRow(dialog).address.value).toBe(url);
+  expect(visibility(dialog).disabled).toBe(true);
+  expect(button(dialog, "Revoke link").disabled).toBe(false);
+  button(dialog, "Close").click();
+
+  const again = addressFirst();
+  const reopened = open({ ...item, link: { url, visibility: "members", hide: true, sending: true } }, again.actions, { create: true });
+  await vi.waitFor(() => expect(again.actions.createLink).toHaveBeenCalledOnce());
+  again.settle({ url, visibility: "members", hide: true });
+  await vi.waitFor(() => expect(visibility(reopened).disabled).toBe(false));
 });

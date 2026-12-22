@@ -111,8 +111,8 @@ pub struct BeadDetail {
 pub(crate) type ListCache = std::collections::HashMap<String, CachedList>;
 
 pub(crate) struct CachedList {
-    /// The `store_key` the list was read at.
-    key: Vec<u8>,
+    /// The `store_key` the list was read at. With none, only [`held`] gives this list again.
+    key: Option<Vec<u8>>,
     /// `writes_to` the project's folder when its read started.
     writes: OwnWrites,
     read: std::time::Instant,
@@ -160,6 +160,14 @@ pub fn recent(b: &KitchenBridge, project: &Project, timeout: Duration) -> Result
     Ok(list_since_within(b, project, None, timeout, true)?
         .1
         .unwrap_or_default())
+}
+
+/// The last list Yoke read of `project`, however old, without waiting for `bd`: the Board keeps it
+/// near current while the project is open. None until one is read, and for a project whose tasks
+/// aren't in a bd store.
+pub(crate) fn held(b: &KitchenBridge, project: &Project) -> Option<Vec<Bead>> {
+    let lists = b.bead_lists.lock().unwrap_or_else(|e| e.into_inner());
+    lists.get(&project.id).map(|c| c.beads.clone())
 }
 
 /// The tracker decides readiness, including deferrals and dependency state.
@@ -391,8 +399,9 @@ fn list_since_within(
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&project.id)
+            .filter(|c| c.key.is_some())
             .filter(|c| {
-                c.key == *key
+                c.key.as_ref() == Some(key)
                     || (recent && c.writes == writes && c.read.elapsed() < b.bead_list_gap)
             })
             .map(|c| {
@@ -413,19 +422,16 @@ fn list_since_within(
     let version = version_of(&out);
     b.note_idle(&project.id, is_idle(&beads));
     let mut lists = b.bead_lists.lock().unwrap_or_else(|e| e.into_inner());
-    match key {
-        Some(key) => lists.insert(
-            project.id.clone(),
-            CachedList {
-                key,
-                writes,
-                read: std::time::Instant::now(),
-                version: version.clone(),
-                beads: beads.clone(),
-            },
-        ),
-        None => lists.remove(&project.id),
-    };
+    lists.insert(
+        project.id.clone(),
+        CachedList {
+            key,
+            writes,
+            read: std::time::Instant::now(),
+            version: version.clone(),
+            beads: beads.clone(),
+        },
+    );
     let held = known == Some(version.as_str());
     Ok((version, (!held).then_some(beads)))
 }

@@ -45,6 +45,8 @@ try {
   await open({});
   await dialogOpen();
   await dialog.waitFor();
+  assert.equal(await visibility.inputValue(), 'members', 'A new stream is for project members');
+  await visibility.selectOption('anyone');
   assert.equal(await hide.isChecked(), true);
   assert.equal(await hide.isDisabled(), true, 'Hide is locked on for anyone with the link');
   await shot('live-stream-anyone-hide-locked.png');
