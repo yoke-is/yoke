@@ -17,6 +17,8 @@ pub(crate) struct Log {
     pub(crate) lose_answer: Cell<bool>,
     page: usize,
     pub(crate) down: Cell<bool>,
+    /// An import of the project's tasks was started and never finished.
+    pub(crate) importing: Cell<bool>,
     pub(crate) refuse: RefCell<Option<&'static str>>,
 }
 
@@ -33,6 +35,7 @@ impl Log {
             lose_answer: Cell::new(false),
             page: 500,
             down: Cell::new(false),
+            importing: Cell::new(false),
             refuse: RefCell::default(),
         }
     }
@@ -198,6 +201,13 @@ impl Server for Log {
                 }
                 Ok(json!({}))
             }
+            ("GET", "/import?after=0") if self.importing.get() => {
+                Ok(json!({"tasks": [], "memories": [], "next": null}))
+            }
+            ("GET", "/import?after=0") => Err(Refusal {
+                code: Some("tasks_on_server".into()),
+                why: "tasks_on_server".into(),
+            }),
             ("GET", "/members") => Ok(json!({"host": "user_host", "members": [
                 {"id": "user_host", "name": "Hana"}, {"id": "user_web", "name": "Robin"},
                 {"id": "user_eve", "name": "Eve"}]})),
@@ -1557,4 +1567,109 @@ fn an_ask_whose_agent_left_the_channel_is_set_aside_in_words() {
         said[0].contains("isn't in that channel any more"),
         "{said:?}"
     );
+}
+
+/// A project server that holds both the tasks and the chat, with a chat pass while each batch of an
+/// import is under way, as the app's loop makes one: bd is read-only by then.
+struct Moving<'a> {
+    tasks: crate::project_tasks::tests::Fake,
+    chat: Log,
+    pass: &'a dyn Fn(&dyn Server),
+}
+
+impl Server for Moving<'_> {
+    fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+        if path.starts_with("/import") {
+            if method == "POST" {
+                (self.pass)(&Both(self));
+            }
+            return self.tasks.ask(method, path, body);
+        }
+        self.chat.ask(method, path, body)
+    }
+}
+
+/// [`Moving`] as the chat pass asks it.
+struct Both<'a>(&'a Moving<'a>);
+
+impl Server for Both<'_> {
+    fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+        match path.starts_with("/import") {
+            true => self.0.tasks.ask(method, path, body),
+            false => self.0.chat.ask(method, path, body),
+        }
+    }
+}
+
+#[test]
+fn a_move_that_fails_and_is_made_again_posts_nothing_said_before_it_worked() {
+    let Some((folder, bd)) = crate::project_tasks::tests::tracker() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let threads = Threads::new(dir.path());
+    let say = |id: &str, text: &str| {
+        let answer = reply(id, &format!("{id}.md"), &format!("Answer to {text}"));
+        threads
+            .add_from_server(PROJECT, &[host_message(id, text, Some("ada")), answer])
+            .unwrap();
+    };
+    let n = Cell::new(0);
+    let looks = Cell::new(0);
+    let pass = |server: &dyn Server| {
+        assert!(crate::project_tasks::moved(folder.path()));
+        // Said while the move is under way, which may yet fail.
+        n.set(n.get() + 1);
+        say(&format!("01DURING{}", n.get()), "during a move");
+        sync(dir.path(), &threads, PROJECT, server, &always).unwrap();
+        looks.set(looks.get() + 1);
+    };
+    let server = Moving {
+        tasks: Default::default(),
+        chat: Log::new(),
+        pass: &pass,
+    };
+    say("01BEFORE", "before any move");
+    server.tasks.spoil.set(true);
+    crate::project_tasks::import(&bd, &server).unwrap_err();
+    assert!(looks.get() > 0);
+    assert!(!crate::project_tasks::moved(folder.path()));
+    assert!(!synced(dir.path(), PROJECT));
+
+    say("01LOCAL", "while the project is local only");
+    server.tasks.spoil.set(false);
+    crate::project_tasks::import(&bd, &server).unwrap();
+    sync(dir.path(), &threads, PROJECT, &Both(&server), &always).unwrap();
+    assert_eq!(posted_texts(&server.chat), Vec::<Value>::new());
+
+    // What is said from then on goes.
+    say("01AFTER", "after the move");
+    sync(dir.path(), &threads, PROJECT, &Both(&server), &always).unwrap();
+    assert_eq!(
+        posted_texts(&server.chat),
+        [json!("after the move"), json!("Answer to after the move")]
+    );
+}
+
+#[test]
+fn a_project_whose_server_cant_say_whether_it_moved_waits() {
+    let dir = tempfile::tempdir().unwrap();
+    let threads = Threads::new(dir.path());
+    let log = Log::new();
+    // Out of reach, or the import's end never reached it: bd stays read-only either way.
+    log.down.set(true);
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap_err();
+    assert!(!synced(dir.path(), PROJECT));
+    log.down.set(false);
+    log.importing.set(true);
+    threads
+        .add_from_server(PROJECT, &[host_message(ASKED, "Not moved yet", None)])
+        .unwrap();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    assert!(!synced(dir.path(), PROJECT));
+
+    log.importing.set(false);
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    assert!(synced(dir.path(), PROJECT));
+    assert!(log.posted.borrow().is_empty());
 }

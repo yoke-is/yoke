@@ -38,6 +38,8 @@ const PING_EVERY: Duration = Duration::from_secs(20);
 const PRESENCE_EVERY: Duration = Duration::from_secs(5);
 /// How often the host's app reads the requests to join, while the room is connected.
 const JOIN_REQUESTS_EVERY: Duration = Duration::from_secs(60);
+/// How often a room's key change that stopped is tried again while its socket stays up.
+const KEY_CHANGE_EVERY: Duration = Duration::from_secs(60);
 /// The longest one read of the requests to join may hold up the room's connection.
 const JOIN_REQUESTS_WAIT: Duration = Duration::from_secs(5);
 /// No frame and no pong for this long: the connection is taken as dead.
@@ -48,7 +50,7 @@ pub fn base() -> String {
 }
 
 /// Yoke's own relays: production and staging.
-const KNOWN_RELAYS: [&str; 2] = [PRODUCTION_RELAY, STAGING_RELAY];
+pub(crate) const KNOWN_RELAYS: [&str; 2] = [PRODUCTION_RELAY, STAGING_RELAY];
 
 /// Whether `relay` may be sent a Clerk access token: one of Yoke's own, or the
 /// one this app is configured with (`base`).
@@ -254,7 +256,7 @@ pub fn owned_rooms(base: &str, token: &Token) -> Result<OwnedRooms, String> {
 /// [`CLOSE_DELETED`] and its links stop working. One already gone is fine.
 pub fn delete_room(base: &str, token: &Token, room: &str) -> Result<(), String> {
     if room.len() != 32 || !room.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err("that isn't a room id".into());
+        return Err("that isn't a shared project's id".into());
     }
     gone(
         agent()
@@ -851,6 +853,30 @@ impl crate::room::Links for Api {
     }
 }
 
+impl crate::room::KeyRelay for Api {
+    fn put_rows(&self, rows: &[crate::device::epochs::KeyRow], signer: &str) -> Result<(), String> {
+        let rows: Vec<_> = rows.iter().map(|r| r.wire(signer)).collect();
+        agent()
+            .put(&format!("{}/keys", self.url))
+            .set("Authorization", &bearer(&self.token)?)
+            .send_json(serde_json::json!({ "rows": rows }))
+            .map_err(identity)
+            .map(drop)
+    }
+    fn put_epoch(
+        &self,
+        epoch: u64,
+        announcement: &crate::device::epochs::Announcement,
+    ) -> Result<(), String> {
+        agent()
+            .put(&format!("{}/epochs/{epoch}", self.url))
+            .set("Authorization", &bearer(&self.token)?)
+            .send_json(serde_json::json!({ "announcement": announcement.wire() }))
+            .map_err(identity)
+            .map(drop)
+    }
+}
+
 impl Members for Api {
     fn list(&self) -> Result<Vec<Member>, String> {
         #[derive(serde::Deserialize)]
@@ -893,6 +919,9 @@ impl Members for Api {
         Api::drop_invite(self, invite)
     }
     fn links(&self) -> Option<&dyn crate::room::Links> {
+        Some(self)
+    }
+    fn keys(&self) -> Option<&dyn crate::room::KeyRelay> {
         Some(self)
     }
     fn invite(&self, role: crate::room::RoomRole) -> Result<(String, String), String> {
@@ -1384,6 +1413,7 @@ fn session(
     let presence = || Message::text(serde_json::to_string(&lock().presence()).unwrap_or_default());
     let mut resnapped = Instant::now() - RESNAPSHOT_EVERY;
     let mut polled = Instant::now() - JOIN_REQUESTS_EVERY;
+    let mut rekeyed = Instant::now();
     let end = |greeted: bool, r: Result<(), String>| (greeted, r);
     loop {
         if stop.load(Ordering::Relaxed) {
@@ -1406,6 +1436,14 @@ fn session(
             polled = Instant::now();
             poll_requests(room, members, changed);
             send_name(room, sous, members);
+        }
+        if greeted && rekeyed.elapsed() >= KEY_CHANGE_EVERY {
+            rekeyed = Instant::now();
+            // A change that stopped (the relay refused or timed out) leaves the room frozen; it
+            // goes on here, not only at the next connect.
+            if let Err(e) = lock().retry_key_change(members) {
+                eprintln!("yoke: changing the room's key: {e}");
+            }
         }
         if greeted && resnapped.elapsed() >= RESNAPSHOT_EVERY {
             resnapped = Instant::now();
@@ -1545,10 +1583,11 @@ fn closed(greeted: bool, c: Option<&tungstenite::protocol::CloseFrame>) -> Resul
     match c.map(|c| u16::from(c.code)) {
         Some(4002) => Err("the relay's sign-in expired; reconnecting with a fresh one".into()),
         Some(4004) => Err(
-            "the relay says you're no longer in the room's organization; not reconnecting".into(),
+            "the relay says you're no longer in the project's organization; not reconnecting"
+                .into(),
         ),
         Some(4013) => Err("the relay can't reach Yoke's sign-in service; retrying".into()),
-        Some(CLOSE_DELETED) => Err("the room was deleted; not reconnecting".into()),
+        Some(CLOSE_DELETED) => Err("sharing for this project was deleted; not reconnecting".into()),
         Some(4001) if !greeted => Err("the relay refused the host's sign-in".into()),
         _ if greeted => Ok(()),
         _ => Err("the relay closed the connection before saying hello".into()),

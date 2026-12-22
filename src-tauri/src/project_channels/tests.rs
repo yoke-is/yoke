@@ -402,6 +402,42 @@ fn no_channel_changes_while_the_folder_that_says_the_project_moved_cant_be_read(
 }
 
 #[test]
+fn a_channel_changed_while_the_project_moves_stays_here_until_the_move_finished() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let threads = Threads::new(d);
+    let log = Log::new();
+    let server = || {
+        let there = holds_channels(d, PROJECT, &log).unwrap();
+        there.then_some(&log as &dyn Server)
+    };
+    channels::add(d, PROJECT, "Quiet", None, None, "Hana").unwrap();
+    log.importing.set(true);
+    let ada = some(&["user_web"]);
+    let (plans, _) = add(d, PROJECT, server(), "Plans", None, None, "Hana").unwrap();
+    set_people(d, PROJECT, server(), &plans.id, ada.clone(), "Hana").unwrap();
+    // The move may yet fail, so nothing of the project's channels is there, or said to be.
+    assert_eq!(*log.channels.borrow(), Vec::<Value>::new());
+    assert!(!channels::any_there(d, PROJECT).unwrap());
+    // Out of reach, it can't say: nothing is changed.
+    log.down.set(true);
+    assert!(holds_channels(d, PROJECT, &log).is_err());
+    log.down.set(false);
+
+    log.importing.set(false);
+    sync(d, &threads, PROJECT, &log, &always).unwrap();
+    let there: Vec<Value> = (log.channels.borrow().iter())
+        .map(|c| json!([c["name"], c["people"]]))
+        .collect();
+    assert_eq!(
+        there,
+        [json!(["Quiet", null]), json!(["Plans", ["user_web"]])]
+    );
+    set_people(d, PROJECT, server(), &plans.id, some(&[]), "Hana").unwrap();
+    assert_eq!(log.channels.borrow()[1]["people"], json!([]));
+}
+
+#[test]
 fn a_list_read_before_the_hosts_change_doesnt_undo_it() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();

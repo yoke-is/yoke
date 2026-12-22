@@ -38,6 +38,7 @@ button { font: inherit; color: inherit; border: 0; background: none; padding: 0;
 .settings .hint { color: var(--muted); font-size: 15px; }
 .settings .error { color: var(--danger); }
 .action { min-height: 44px; padding: 0 16px; border-radius: 6px; background: var(--ink); color: var(--white); font-weight: 600; }
+.action.danger { background: var(--danger); }
 /* Scanning: the camera is behind the web view, so the page goes see-through. */
 html.scanning, html.scanning body { background: transparent; }
 .scan { display: flex; flex-direction: column; align-items: center; justify-content: space-between; height: 100%; padding: calc(env(safe-area-inset-top) + 24px) 20px calc(env(safe-area-inset-bottom) + 24px); }
