@@ -39,11 +39,15 @@ export function safeHref(href: string): string | null {
 
 /**
  * The path a link's destination names when it is a Markdown or text document's: from the project's
- * folder, or absolute. Null for any scheme, a hidden name, a ".." or another kind of file. Whether
- * the file may be read is the core's to decide (`document.rs`).
+ * folder, or absolute. Null for any scheme, a web address without one (yoke.is/robots.txt), a
+ * hidden name, a ".." or another kind of file. Whether the file may be read is the core's to decide
+ * (`document.rs`).
  */
 export function docPath(dest: string): string | null {
   if (dest.length > 1024 || /^[a-z][a-z0-9+.-]*:/i.test(dest)) return null;
+  DOMAIN.lastIndex = 0;
+  const site = DOMAIN.exec(dest);
+  if (site && dest[site[0].length] === "/") return null;
   let path: string;
   try {
     path = decodeURIComponent(dest.replace(/#.*$/, "")).replace(/^\.\//, "");

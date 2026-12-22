@@ -15,6 +15,15 @@ const ENDINGS: [&str; 3] = ["md", "markdown", "txt"];
 /// The most of a document the window shows.
 pub const MAX_BYTES: u64 = 1024 * 1024;
 
+/// Refuses a symlink anywhere in the path, in the open itself, so a folder swapped for a link
+/// can't slip in after a check. Yoke runs on macOS; elsewhere this file is only linted.
+#[cfg(target_os = "macos")]
+const NO_LINKS: i32 = libc::O_NOFOLLOW_ANY;
+#[cfg(not(target_os = "macos"))]
+const NO_LINKS: i32 = libc::O_NOFOLLOW;
+
+const NO_FOLDER: &str = "Yoke can't find this project's folder on this Mac.";
+const UNREADABLE: &str = "Yoke couldn't read this document.";
 const OUTSIDE: &str = "Yoke only opens documents inside the project's folder.";
 const NOT_ONE: &str = "Yoke only opens Markdown and text documents here.";
 const MISSING: &str = "There is no such document in the project's folder.";
@@ -37,7 +46,7 @@ fn unread(e: io::Error) -> BridgeError {
     match e.raw_os_error() {
         Some(libc::ENOENT | libc::ENOTDIR) => refused(MISSING),
         Some(libc::ELOOP) => refused(LINKED),
-        _ => BridgeError::Refused(format!("Yoke couldn't read this document: {e}")),
+        _ => refused(UNREADABLE),
     }
 }
 
@@ -66,25 +75,12 @@ fn from_root(root: &Path, real: &Path, link: &str) -> Result<PathBuf, BridgeErro
 
 /// The document `link` names in the project folder `root`.
 pub fn read(root: &Path, link: &str) -> Result<Document, BridgeError> {
-    let real = root.canonicalize().map_err(|e| {
-        BridgeError::Refused(format!("Yoke couldn't open the project's folder: {e}"))
-    })?;
-    let rel = from_root(root, &real, link)?;
-    let mut at = real;
-    for part in rel.components() {
-        at.push(part);
-        if fs::symlink_metadata(&at)
-            .map_err(unread)?
-            .file_type()
-            .is_symlink()
-        {
-            return Err(refused(LINKED));
-        }
-    }
+    let real = root.canonicalize().map_err(|_| refused(NO_FOLDER))?;
+    let at = real.join(from_root(root, &real, link)?);
     // Not blocking, so a pipe with a document's name can't hold the read.
     let file = fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .custom_flags(NO_LINKS | libc::O_NONBLOCK)
         .open(&at)
         .map_err(unread)?;
     if !file.metadata().map_err(unread)?.is_file() {
@@ -188,6 +184,8 @@ mod tests {
         }
         assert_eq!(why(&root, "docs/gone.md"), MISSING);
         assert_eq!(why(&root, "docs/plan.md/a.md"), MISSING);
+        assert_eq!(why(Path::new(""), "docs/plan.md"), NO_FOLDER);
+        assert_eq!(why(&root.join("gone"), "docs/plan.md"), NO_FOLDER);
     }
 
     #[test]

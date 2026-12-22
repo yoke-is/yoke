@@ -145,6 +145,27 @@ describe("live view", () => {
     } finally { lv.closeLive(); app.state.status.delete("p"); }
   });
 
+  it("keeps a focused link to a document in the status line across clock updates", async () => {
+    const report = "Wrote [the plan](docs/plan.md).";
+    Object.assign(app.state, { role: "host" });
+    call.mockImplementation(async (cmd: string) => cmd === "agent_brief" ? { tickets: {}, last_reports: { app: report } } : cmd === "agent_peek" ? { state: "busy", lines: ["one"] } : null);
+    const { lv, el } = await open();
+    try {
+      await vi.waitFor(() => { lv.liveOverlay(); expect(el.querySelector(".live-line a")).not.toBeNull(); });
+      const link = el.querySelector<HTMLElement>(".live-line a")!;
+      link.focus();
+      const { agents } = await import("../agents");
+      agents.briefs.set("p", { tickets: {}, last_reports: { app: "Finished another thing. " + report } });
+      lv.liveOverlay();
+      expect(el.querySelector(".live-line")!.textContent).toContain("inished another thing");
+      expect(el.querySelector(".live-line a")).toBe(link);
+      expect(document.activeElement).toBe(link);
+    } finally {
+      lv.closeLive();
+      Object.assign(app.state, { role: undefined });
+    }
+  });
+
   it("renders safe Markdown links in the status line and keeps the focused link across clock updates", async () => {
     const report = "Finished **site** [PR #58](https://example.com/pull/58).";
     call.mockImplementation(async (cmd: string) => cmd === "agent_brief" ? { tickets: {}, last_reports: { app: report } } : cmd === "agent_peek" ? { state: "busy", lines: ["one"] } : null);

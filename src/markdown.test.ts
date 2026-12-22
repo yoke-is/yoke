@@ -189,6 +189,15 @@ describe("links to a document in the project's folder", () => {
     expect(docPath("docs/a%2523.md")).toBe("docs/a%23.md");
   });
 
+  it("keeps a web address written without https:// as the address, not a document", () => {
+    for (const dest of ["github.com/yoke-is/yoke/blob/main/README.md", "yoke.is/robots.txt", "www.example.com/notes.md"]) {
+      expect(docPath(dest)).toBeNull();
+      expect(inline(`[x](${dest})`).some((n) => n.kind === "link" && n.href === `https://${dest}`)).toBe(true);
+    }
+    expect(docPath("./site.dev/plan.md")).toBe("site.dev/plan.md");
+    expect(docPath("README.md")).toBe("README.md");
+  });
+
   it.each([
     "file:///Users/ada/site/docs/plan.md", "javascript:x.md", "data:text/plain,x.md", "yoke-image:a.md", "//server/share/plan.md",
     "../plan.md", "docs/../../plan.md", "docs/%2e%2e/plan.md", "docs/%2E%2E%2Fplan.md", "~/plan.md", "docs//plan.md", "docs/./plan.md",
