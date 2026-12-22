@@ -116,6 +116,29 @@ it("reads the room again when a request comes during a read that fails, and tell
   expect(roomFacts(p as never).textContent).not.toContain("Could not read");
 });
 
+it("an open Share drops the error of a failed read once the next read works, though the room is as it was", async () => {
+  const p = await openProject();
+  const reads: { ok: (v: object) => void; fail: (e: Error) => void }[] = [];
+  answers((cmd) => (cmd === "room_view" ? new Promise((ok, fail) => reads.push({ ok, fail })) : cmd === "chat_history" ? [] : null));
+  let drawn = "";
+  const draw = () => void (drawn = roomFacts(p as never).textContent ?? "");
+  app.render.mockImplementation(draw);
+  try {
+    const both = [changed(p.id), changed(p.id)];
+    await vi.waitFor(() => expect(reads.length).toBe(1));
+    reads[0]!.fail(new Error("Sharing store is locked"));
+    await vi.waitFor(() => expect(reads.length).toBe(2));
+    // Something else redraws between the two reads.
+    draw();
+    expect(drawn).toContain("Could not read");
+    reads[1]!.ok(room());
+    await Promise.all(both);
+    expect(drawn).not.toContain("Could not read");
+  } finally {
+    app.render.mockReset();
+  }
+});
+
 it("doesn't read again by itself after a read that failed with no change since", async () => {
   const p = await openProject();
   answers((cmd) => {

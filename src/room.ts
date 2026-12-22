@@ -180,6 +180,8 @@ async function load(id: string, ifNew = false) {
   if (loading.has(id)) return void changedSince.add(id);
   loading.add(id);
   const before = [JSON.stringify(rooms.get(id)), notes.get(id)];
+  // A redraw between two reads may have shown the first one's error.
+  let failed = false;
   try {
     // A change that came during a read is read too, whether that read worked or failed.
     do {
@@ -192,12 +194,13 @@ async function load(id: string, ifNew = false) {
         // No redraw here: an open Share reads an unknown room as it draws, and would be refused again.
         if (refusedWhilePreparing(e)) return void rooms.delete(id);
         readFailed(id, e);
+        failed = true;
       }
     } while (changedSince.has(id));
   } finally {
     loading.delete(id);
   }
-  if (!ifNew || before[0] !== JSON.stringify(rooms.get(id)) || before[1] !== notes.get(id)) render();
+  if (!ifNew || failed || before[0] !== JSON.stringify(rooms.get(id)) || before[1] !== notes.get(id)) render();
 }
 
 /** Room changes so far, and per project the latest one whose chat is shown: a slower, older read
