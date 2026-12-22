@@ -23,6 +23,8 @@ routes = [{ pattern = "relay-staging.yoke.is", custom_domain = true }]
 #   CLERK_ALT_ISSUER, CLERK_ALT_AUDIENCE (and optionally CLERK_ALT_JWT_KEY, CLERK_ALT_MAC_AUDIENCE), with its secret key in
 #   CLERK_ALT_SECRET_KEY (a Worker secret). Each person is looked up in the instance they signed in with.
 #   With CLERK_ALT_PUBLISHABLE_KEY too, /sign-in serves that instance when it resumes one of its authorizations.
+# CLERK_DOMAIN_ISSUERS names the issuers (production instances, separated by spaces or commas) whose
+#   verified addresses count for a project open to an email domain. Until it is set, none do.
 # Until they are set, every sign-in is refused.
 # APNs (push to the owner's phone). Public config, per environment: APNS_KEY_ID, APNS_TEAM_ID,
 # APNS_TOPIC (the iOS bundle id). APNS_KEY (the .p8) is a Worker secret only:
@@ -36,6 +38,8 @@ routes = [{ pattern = "relay-staging.yoke.is", custom_domain = true }]
 # waits before it expires, and how long one taken has to be done before it ends unconfirmed,
 # PROJECT_ID_DAYS (default 14) how long an id is remembered. Ids are kept as long
 # as a request can last, waiting then taken: one set under twice the wait becomes twice the wait.
+# LEASE_MINUTES (default 10) is how long a task a Mac took stays its own without being renewed.
+# Keep it well over NODE_PING_SECONDS, since only pings renew it.
 # A person's Macs (optional vars): NODE_PING_SECONDS (default 15) is how often a node pings,
 # NODE_OFFLINE_SECONDS (default 45) the silence after which it is offline. One shorter than two pings
 # becomes three.
@@ -140,6 +144,7 @@ routes = [
   # A person's Macs: the reads and changes take no query, but /connect names the person in one.
   { pattern = "yoke.is/api/nodes*", zone_name = "yoke.is" },
   { pattern = "yoke.is/s/*", zone_name = "yoke.is" },
+  { pattern = "yoke.is/m/*", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/health", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/orgs/*", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/memory/*", zone_name = "yoke.is" },

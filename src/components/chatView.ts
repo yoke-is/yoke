@@ -9,8 +9,10 @@ import { agentPill, agentReferences, pillWords, repaintAgentPills } from "./agen
 import { mentionedAgent, type MentionWorld } from "../agentMentionLogic";
 import { agents, autoRetire } from "../agents";
 import { openLive } from "./liveView";
+import { openAgentPanel } from "./agentPanel";
 import { messagePill, messageReferences } from "./messageReference";
 import { call, initBeads, render, setView, state } from "../app";
+import { refreshRequestCap, requestCapField } from "../requestCap";
 import { keepAttachmentButton, keepMessageAction } from "./keepInLibrary";
 import { drewAllAfterPress, earlierLabel, laterLabel, listWindow, showAround, showEarlier, showLater, windowEnd, windowStart, type ListWindow } from "../listWindow";
 import { beadIdsIn, beadLabel, pillDot, type Column } from "../boardLogic";
@@ -21,7 +23,7 @@ import { agentGroupsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMes
 import { controlContext, factsContext, withContext } from "../context";
 import { inCardOnly } from "../cardChatLogic";
 import { isSelectionBlock } from "../drag/selection";
-import { channelTurns, channelsOf, channelsPanel, choose as openChannel, currentChannel, hasChannels, revealChannel } from "./channelsPanel";
+import { channelTurns, channelsOf, channelsPanel, currentChannel, hasChannels, revealChannel, showChannel } from "./channelsPanel";
 import { splitChannelTags } from "../channelsLogic";
 import { button, focusKeyed, h, mount, type Child } from "../dom";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
@@ -40,14 +42,14 @@ import { memberAvatar, photoAt } from "../photos";
 import { composer, replyTo, writeDecisionChange } from "./composer";
 import { unblockDecision } from "./unblockDecision";
 import { runAction, terminalDrawer } from "./terminalDrawer";
-import { helpCard, helpName } from "./helpCard";
-import { HELP, isHelpTurn, pendingTicket, withoutTicket } from "../help";
+import { helpCard, helpName, helpOffers, isGreeting } from "./helpCard";
+import { HELP, isHelpTurn, pendingTicket, readyHelpOffers, withoutTicket } from "../help";
 import { markdown } from "./markdownView";
 import { prText } from "./prPill";
 import { saysPr } from "../prReferenceLogic";
 import { withArci } from "./arciPill";
 import { agentReviewBadge, reviewBadge } from "./reviewBadge";
-import { personPill } from "./personPill";
+import { personPill, repaintPersonPills } from "./personPill";
 import { factsIn, togglePersonPanel } from "./personPanel";
 import { kindIcon } from "./kindIcon";
 import { foldLabel, foldReplies } from "../chatFoldLogic";
@@ -92,6 +94,7 @@ import { browserGuest } from "../platform";
 import { requestLine } from "../serverProjectLogic";
 import { admittedOwner, isGuestIn, onServer, ownProjects, roleIn, viewerIn } from "../role";
 import { mayCancel } from "../steerLogic";
+import { withSettingsLinks } from "../settingsLink";
 
 /** Which board column's colour each work state's mark takes. */
 const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: "backlog", working: "in_progress", blocked: "blocked", done: "done" };
@@ -231,7 +234,7 @@ function agentMentionPill(p: Project, written: string): HTMLElement | null {
   if (!found) return null;
   const said = `@${found.name}`;
   const project = state.projects.find((x) => x.id === found.project);
-  if (found.agent && project) return agentPill(project, found.agent, said, openLive);
+  if (found.agent && project) return agentPill(project, found.agent, said, openAgentPanel);
   // One whose roster isn't read here (or a Plow chat's) has no live view or state to show.
   return h("span", { class: "chip agent-pill", title: found.name }, ...pillWords(kindOf(found.kind), said));
 }
@@ -486,7 +489,10 @@ function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], pro
       let at = t.at;
       const key = keepTurns.on && settled(t) ? JSON.stringify(t) : null;
       let k = key === null ? undefined : last?.get(t.id);
-      if (k && k.key === key) repaintAgentPills(p, k.nodes, roster, projectRoster);
+      if (k && k.key === key) {
+        repaintAgentPills(p, k.nodes, roster, projectRoster);
+        repaintPersonPills(p, k.nodes);
+      }
       else {
         const after: Replay[] = [];
         k = { key, nodes: [...turn(p, t, known, after, group).childNodes], after };
@@ -502,8 +508,8 @@ function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], pro
   }
   // Routine agent traffic lives in the agent-to-agent chat log; only lines waiting on this viewer stay here.
   const stored = chat.threads.get(p.id) ?? [];
-  const shown = new Set(projectChatEvents(stored, viewerIn(p.id), writableAgents(p)).filter((e) => e.type === "agent_chat").map((e) => e.id));
-  const asks = agentChatLog(stored).filter((e) => shown.has(e.id) || answerIds.has(e.id));
+  const shown = new Map(agentChatLog(projectChatEvents(stored, viewerIn(p.id), writableAgents(p))).map((e) => [e.id, e]));
+  const asks = agentChatLog(stored).filter((e) => shown.has(e.id) || answerIds.has(e.id)).map((e) => shown.get(e.id) ?? e);
   kept.set(p.id, { world, turns: now });
   for (const id of kept.keys()) if (!state.projects.some((x) => x.id === id)) kept.delete(id);
   return interleaveByTime(rows, asks.map((e) => ({ at: e.at, node: agentMessage(p, e, true) }))).map((r) => r.node);
@@ -516,7 +522,8 @@ export const keepTurns = { on: true };
 type Replay = (prompts: RailPrompt[]) => void;
 interface Kept { key: string | null; nodes: Node[]; after: Replay[] }
 /** Each project's settled turns from its last draw, by turn id, and the world they were drawn in.
- *  A turn is kept only while it and its world are the same; agent pill colours are repainted. */
+ *  A turn is kept only while it and its world are the same; agent pill colours and whether a
+ *  person pill's panel is open are repainted. */
 const kept = new Map<string, { world: string; turns: Map<string, Kept> }>();
 
 const ids = new WeakMap<object, number>();
@@ -550,6 +557,7 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
     Object.keys(chat.bots.aliases),
     known.map((m) => m.handle),
     roster.map((a) => [a.name, a.role, a.backend]),
+    readyHelpOffers().map((o) => o.key),
     agents.aliases[p.id] ?? null,
     state.projects.map((x) => beadMaps.map((m) => identity(m.get(x.id)))),
     [...chat.beadReadPending].sort(),
@@ -1020,6 +1028,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
         })),
       reading ? readingCardView(target ?? p, reading, who, (id) => showInChat(p.id, id)) : null,
       h("div", { class: "reply-body" }, ...paragraphs(p, display, `${p.id}:${replyKey}`, imageTools(p, replyKey))),
+      who === HELP && isGreeting(r.text) ? helpOffers(p) : null,
       reactionRow(p, replyKey),
       roleIn(p.id) === "host" && !t.bot && r.isFinal ? unblockDecision(r.text, summary => writeDecisionChange(p, replyKey, summary)) : null,
     );
@@ -1312,7 +1321,7 @@ function channelRuns(p: Project, text: string): (Node | string)[] {
   if (!hasChannels(p.id) || !text.includes("#")) return [text];
   return splitChannelTags(text, channelsOf(p.id).channels).map(({ text: t, channel }) => {
     if (!channel) return t;
-    const pill = button(t, () => openChannel(p.id, channel), "mention channel-mention");
+    const pill = button(t, () => showChannel(p.id, channel), "mention channel-mention");
     pill.title = "Show this channel";
     return pill;
   });
@@ -1323,7 +1332,7 @@ function agentRuns(p: Project, runs: (Node | string)[]): (Node | string)[] {
   const status = state.status.get(p.id);
   const roster = status && typeof status === "object" && "agents" in status ? status.agents : [];
   return runs.flatMap((run) => (typeof run === "string" ? channelRuns(p, run) : [run]))
-    .flatMap(run => typeof run === "string" ? agentReferences(p, run, roster, agents.aliases[p.id], openLive) : [run]);
+    .flatMap(run => typeof run === "string" ? agentReferences(p, run, roster, agents.aliases[p.id], openAgentPanel) : [run]);
 }
 
 /** Text an agent wrote, with each @-mention the chat knows drawn as a typed message draws it:
@@ -1399,7 +1408,8 @@ function startHere(p: Project): HTMLElement | null {
     h("h2", {}, `Ask ${p.chief?.trim() || "the Concierge"} for something`),
     h("p", { class: "muted" }, state.relayUp
       ? "Type below, or invite people."
-      : "Type below. Yoke isn't connected to sharing right now. It keeps trying, and Invite people appears here when it connects."),
+      // relayUp is also false before the first check has answered, so this can't say sharing is down.
+      : "Type below. You can invite people once Yoke connects to sharing."),
     // Until the room relay answers, an invite could only fail.
     state.relayUp ? h(
       "div",
@@ -1416,7 +1426,7 @@ function activityProblem(p: Project): HTMLElement | null {
 
 function sendProblem(p: Project): HTMLElement | null {
   const e = chat.sendError.get(p.id);
-  return e ? h("p", { class: "error" }, `Couldn't send: ${e}`) : null;
+  return e ? h("p", { class: "error" }, "Couldn't send: ", ...withSettingsLinks(e)) : null;
 }
 
 /** Keep every "working…" clock and auto-retire countdown current without a full render. */
@@ -1434,6 +1444,16 @@ export function tickClocks() {
     const ring = el.dataset.show === "ring" ? el.previousElementSibling : null;
     if (ring?.classList.contains("ring")) ring.replaceWith(countdownRing(left / autoRetire.delayMs));
   }
+}
+
+// One field per project, kept across redraws so a number being typed isn't lost. One whose
+// last read failed reads again at each redraw until it can.
+const requestCaps = new Map<string, HTMLElement>();
+function requestCapFor(id: string): HTMLElement {
+  let field = requestCaps.get(id);
+  if (!field) requestCaps.set(id, (field = requestCapField(call, id)));
+  else if (field.dataset.unread) refreshRequestCap(field);
+  return field;
 }
 
 function facts(p: Project): HTMLElement {
@@ -1465,6 +1485,8 @@ function facts(p: Project): HTMLElement {
       ...(isGuestIn(p.id) ? [] : [
         h("dt", {}, "Audit log"),
         h("dd", {}, withContext(button("Open the audit log", () => openAudit(p.id), "link"), controlContext("Everything that happened in this project, and who answers for it", p))),
+        h("dt", {}, "Requests from others"),
+        h("dd", {}, requestCapFor(p.id)),
       ]),
       h("dt", {}, "Accountable"),
       h("dd", {}, projectAccountableHost(p)),
@@ -1475,5 +1497,11 @@ function facts(p: Project): HTMLElement {
   const details = h("details", { class: "project-facts" }, h("summary", {}, "Project details"), content);
   details.open = saved.factsOpen || beads === false || (beads !== undefined && typeof beads === "object");
   details.addEventListener("toggle", () => { if (details.isConnected) saved.factsOpen = details.open; });
+  // Opened by the person (a redraw that rebuilds it open fires toggle too, so not on toggle): the
+  // limit is read again, so one changed elsewhere shows as it is now.
+  details.querySelector("summary")?.addEventListener("click", () => {
+    const cap = requestCaps.get(p.id);
+    if (!details.open && cap) refreshRequestCap(cap);
+  });
   return details;
 }

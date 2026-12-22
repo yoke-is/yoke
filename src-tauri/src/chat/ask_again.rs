@@ -261,6 +261,7 @@ impl Threads {
             message,
             thread,
             self,
+            false,
         )?;
         // A retry is Yoke's doing, not the person's: it never counts as them writing.
         let author = match retry {
