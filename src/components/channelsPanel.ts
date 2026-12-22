@@ -96,7 +96,8 @@ function noteNames(project: string, view: ChannelsView | undefined) {
 }
 
 /** Kept once a project has had a channel beside General, not which: it outlasts the channel and a
- *  restart, so a sketch from it is never taken for one drawn in General. */
+ *  restart, so a sketch from it is never taken for one drawn in General. A forgotten project leaves
+ *  its mark, which says nothing about it. */
 const SEVERAL_KEY = "yoke.severalChannels.";
 function everSeveral(project: string): boolean {
   if ([...(names.get(project)?.keys() ?? [])].some((id) => id !== GENERAL)) return true;

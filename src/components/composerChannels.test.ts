@@ -971,6 +971,13 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
   const scene = JSON.stringify({ type: "excalidraw", elements: [{ id: "stroke" }], files: {} });
   let change: (value: { text: string; empty: boolean }) => void = () => {};
   /** This window's modules, as a fresh launch loads them: nothing in memory but what the backend kept. */
+  /** A Mac that never saw this project's channels: what the fixture's own session noted is gone. */
+  const unseen = async () => {
+    // It notes them once more as it draws what the test just set.
+    draw();
+    await flush();
+    store.clear();
+  };
   const unknown = "Yoke doesn’t know which channel this sketch was drawn in. Choose where your message goes:";
   const launch = async () => {
     vi.resetModules();
@@ -1059,7 +1066,7 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
   });
 
   it("a past sketch asks nothing in a project that only ever had one channel", async () => {
-    store.clear();
+    await unseen();
     hostChannels = [general];
     pastSketches = [{ id: "h1", name: "Logo", kind: "draft", at: 1, thumb: null }];
     await launch();
@@ -1102,8 +1109,8 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
   it("an invited person's, whose channel nobody knows, asks nothing when only General, or the whole thread, was ever shared", async () => {
     app.state.role = "guest";
     for (const channels of [[general], null]) {
-      store.clear();
       app.state.joined = view(channels);
+      await unseen();
       keptSketch = { scene, note: "Move the logo" };
       await launch();
       await canvas();
@@ -1116,6 +1123,7 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     it(`an invited person's past sketch asks when ${how}: ${first} first`, async () => {
       app.state.role = "guest";
       app.state.joined = view([general, secret]);
+      await unseen();
       pastSketches = [{ id: "h1", name: "Secret plan", kind: "attached", at: 1, thumb: null }];
       await launch();
       if (first !== "attached") (lose(), draw());
@@ -1135,6 +1143,22 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
       expect(went()).toEqual([[expect.any(String), "general"]]);
     });
   }
+
+  it("the host's past sketch asks after a restart once every other channel is gone", async () => {
+    await unseen();
+    pastSketches = [{ id: "h1", name: "Secret plan", kind: "attached", at: 1, thumb: null }];
+    await launch();
+    hostChannels = [general];
+    await launch();
+    await canvas();
+    document.querySelector<HTMLButtonElement>(".sketch-history-item")!.click();
+    await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>(".inline-sketch input")!.value).toBe("Secret plan"));
+    await flush();
+    await attach();
+    expect(asks()).toBe(unknown);
+    await enter();
+    expect(went()).toEqual([]);
+  });
 
   it("kept before its channel was saved, is kept again without one", async () => {
     keptSketch = { scene, note: "Move the logo" };
