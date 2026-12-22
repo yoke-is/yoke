@@ -23,7 +23,7 @@ export interface AutoRetire {
 }
 
 export const DEFAULT_DELAY_MS = 2 * 60_000;
-/** The least a reviewer, or an agent waiting on a job it left running, is given. */
+/** The least a reviewer, an agent whose role is bare, or one waiting on a job it left running, is given. */
 export const STANDBY_MS = 2 * 3600_000;
 /** The default until version 2 of the saved settings, which any Keep saved along with the pin:
  *  read from an older save, it isn't a choice. */
@@ -84,7 +84,8 @@ export function observe(s: AutoRetire, project: string, list: AgentState[], now:
     const keep = spared(s, k, a.name, improving);
     if (!c || now - c.seen > GAP_MS || !s.on || keep) s.idleSince.set(k, { since: now, seen: now });
     else c.seen = now;
-    if (a.role === "reviewer") standBy(s, k);
+    // A bare role says nothing of what the agent is for, so it may be a reviewer.
+    if (a.role === "reviewer" || a.role === "bare") standBy(s, k);
     const { since, looked } = s.idleSince.get(k)!;
     // Found waiting, it is next looked at when that look is old, past the long wait too.
     const ready = looked === undefined ? now - since >= waitOf(s, k) : now - looked >= LOOK_AGAIN_MS;

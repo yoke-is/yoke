@@ -131,6 +131,17 @@ describe("auto-retire", () => {
     expect(retiresIn(s, "p", "rev", 2 * H + 3 * M)).toBe(4 * H);
   });
 
+  it("gives an agent whose role is bare a reviewer's 2 hours", () => {
+    const s = fresh();
+    s.delayMs = 2 * M;
+    const list = [agent("sable", { role: "bare" }), agent("done")];
+    expect(watch(s, list, 0, 2 * H - M)).toEqual(["done"]);
+    expect(observe(s, "p", list, 2 * H)).toEqual(["sable", "done"]);
+    // Kept, it is never retired.
+    s.kept.add(clockKey("p", "sable"));
+    expect(watch(s, list, 2 * H + M, 5 * H)).toEqual(["done"]);
+  });
+
   it("says the time left in hours and minutes, rounding up", () => {
     expect([shortTime(80 * M), shortTime(2 * H), shortTime(9 * M - 1), shortTime(M), shortTime(35_200), shortTime(0)]).toEqual(["1h 20m", "2h", "9m", "1m", "36s", "1s"]);
   });
