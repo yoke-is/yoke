@@ -1144,6 +1144,52 @@ mod failure_tests {
     }
 
     #[test]
+    fn stop_during_a_sweeps_look_opens_no_more_connections_and_loses_no_answer() {
+        use std::os::unix::fs::PermissionsExt;
+        // Stop lands during the first read, then during the second; the record is looked at for
+        // the first time, then for the last time before it goes.
+        for (reads, last) in [(1, false), (2, false), (1, true), (2, true)] {
+            let (rig, project, threads, _) = setup();
+            let source = format!("task/{}/late-5", project.id);
+            let text = "Rotate the deploy key.";
+            assert!(reviewed_text(&rig.bridge, &threads, &project, &source, text).is_err());
+            let (path, mut review, hash) = record(&rig, &project, &source, text);
+            review.at = crate::chat::now_ms().saturating_sub(WAIT_MS + 1);
+            review.retried = true;
+            review.swept = last;
+            review.earlier = Some(store::new_id());
+            store::write_json(&path, &review).unwrap();
+            aged(&path, if last { 30 } else { 0 });
+            answer(&rig, &review, &hash, None, false);
+            let before = fs::read_to_string(&path).unwrap();
+            let reply = rig
+                .dir
+                .path()
+                .join(format!(".yoke/replies/{}.md", review.id));
+            // Count each connection, then make it as usual.
+            let (ssh, log) = (rig.dir.path().join("ssh"), rig.dir.path().join("ssh.log"));
+            fs::rename(&ssh, rig.dir.path().join("ssh-real")).unwrap();
+            fs::write(
+                &ssh,
+                "#!/bin/sh\nd=$(dirname \"$0\")\necho >>\"$d/ssh.log\"\nexec \"$d/ssh-real\" \"$@\"\n",
+            )
+            .unwrap();
+            fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
+            let opened = || fs::read_to_string(&log).unwrap_or_default().lines().count();
+
+            let stopped = || opened() >= reads;
+            sweep(&rig.bridge, std::time::SystemTime::now(), &stopped).unwrap();
+            assert_eq!(opened(), reads, "last: {last}");
+            assert!(reply.exists(), "reads: {reads}, last: {last}");
+            assert_eq!(fs::read_to_string(&path).unwrap(), before);
+
+            // Once Yoke goes on, the next sweep reads the answer.
+            sweep(&rig.bridge, std::time::SystemTime::now(), &|| false).unwrap();
+            assert!(!reply.exists(), "reads: {reads}, last: {last}");
+        }
+    }
+
+    #[test]
     fn a_sweep_never_loses_an_answer_when_the_rest_of_its_look_fails() {
         for unread in [true, false] {
             let (rig, project, threads, _) = setup();
@@ -2751,7 +2797,7 @@ pub(crate) fn sweep(
             }
             swept.polled += 1;
             // A failed read (an unreachable Mac) leaves it for the next sweep.
-            let late = collect_late(bridge, &hash, &review);
+            let late = collect_late(bridge, &hash, &review, stopped);
             if late.is_err() {
                 unreachable.insert(review.project.clone());
             } else {
@@ -2799,7 +2845,7 @@ pub(crate) fn sweep(
                 return Ok(swept);
             }
             swept.polled += 1;
-            if collect_late(bridge, &hash, &review).is_err() {
+            if collect_late(bridge, &hash, &review, stopped).is_err() {
                 unreachable.insert(review.project.clone());
                 continue;
             }
@@ -2818,8 +2864,14 @@ fn abandoned(review: &Review) -> bool {
 }
 
 /// Reads a late answer to `review` and moves every final reply file for it to `shown/`,
-/// returning the verdict if one matches. Nothing goes to a thread. `Err` when it couldn't look.
-fn collect_late(bridge: &KitchenBridge, hash: &str, review: &Review) -> Result<Option<Verdict>> {
+/// returning the verdict if one matches. Nothing goes to a thread. `Err` when it couldn't look, or
+/// `stopped` said so before anything moved: a later sweep then looks again.
+fn collect_late(
+    bridge: &KitchenBridge,
+    hash: &str,
+    review: &Review,
+    stopped: &dyn Fn() -> bool,
+) -> Result<Option<Verdict>> {
     // A project removed from Yoke has no reviewer left to read; its record just ages out. A
     // project list that can't be read is an error, so nothing is dropped on its account.
     let projects = bridge.store().load_projects()?.unwrap_or_default();
@@ -2828,12 +2880,18 @@ fn collect_late(bridge: &KitchenBridge, hash: &str, review: &Review) -> Result<O
     };
     // Every read comes before any file moves: a file in `shown/` is never read again, so a read
     // that fails after one moved would lose its verdict.
+    let go_on = || match stopped() {
+        true => Err(BridgeError::Failed("Everything is stopped.".into())),
+        false => Ok(()),
+    };
     let mut found = Vec::new();
     for id in review.ids() {
+        go_on()?;
         let mut finals = bridge.poll_replies(&project, id)?;
         finals.retain(|r| r.is_final);
         found.push((id, finals));
     }
+    go_on()?;
     let verdict = found.iter().find_map(|(id, finals)| {
         finals.iter().find_map(|r| {
             parsed(&r.text).filter(|v| v.review_id == **id && v.candidate_hash == hash)
