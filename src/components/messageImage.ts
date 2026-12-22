@@ -43,7 +43,8 @@ export function messageImage(src: string, alt: string, project: string | null, t
   const toolbar = tools?.({ src, alt, index, img }) ?? null;
   const media = h("div", { class: "message-media" }, button, toolbar, alt ? h("span", { class: "media-caption" }, alt) : null);
   // A box that can't show its image is blank at the image's size when that is known, offers
-  // nothing to enlarge, react to or annotate, and says why after its caption.
+  // nothing to enlarge, and says why after its caption. What `tools` added stays: its own
+  // stylesheet hides what needs the picture.
   const cantShow = () => {
     if (button.classList.contains("missing")) return;
     shown = null;
@@ -57,7 +58,6 @@ export function messageImage(src: string, alt: string, project: string | null, t
     img.alt = `${alt || "Image"} (couldn't load)`;
     // The picture is hidden, so the button's own name says it.
     button.setAttribute("aria-label", img.alt);
-    toolbar?.remove();
     media.append(h("span", { class: "media-missing" }, "This image can't be shown."));
   };
   if (known) {

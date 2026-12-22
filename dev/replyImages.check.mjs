@@ -68,30 +68,39 @@ try {
   await page.locator("html[data-mock-ready]").waitFor({ state: "attached" });
   const first = await read();
   console.log(JSON.stringify(first));
-  // The chat draws its messages again as it runs: a box that can't be shown is drawn that way
-  // each time, never first as a broken or loading picture.
-  const flashes = await page.evaluate(() => new Promise((done) => {
+  // Drawn again (here by leaving the chat and coming back), a box that can't be shown is drawn
+  // that way at once, never first as a broken or loading picture.
+  const redraw = await page.evaluate(() => new Promise((done) => {
     const seen = [];
+    let drawn = 0;
     const watch = new MutationObserver((records) => {
       for (const r of records) for (const n of r.addedNodes) {
         if (!(n instanceof HTMLElement)) continue;
         for (const m of [n, ...n.querySelectorAll(".message-media")].filter((e) => e.matches(".message-media"))) {
           const caption = m.querySelector(".media-caption")?.textContent ?? "";
-          if (/Option [BC]/.test(caption) && !m.querySelector(".message-image.missing")) seen.push(caption);
+          if (!/Option [BC]/.test(caption)) continue;
+          drawn += 1;
+          if (!m.querySelector(".message-image.missing")) seen.push(caption);
         }
       }
     });
     watch.observe(document.body, { childList: true, subtree: true });
-    setTimeout(() => { watch.disconnect(); done(seen); }, 1500);
+    import("/src/app.ts").then(async ({ setView }) => {
+      setView("board");
+      await new Promise((r) => setTimeout(r, 200));
+      setView("chat");
+      setTimeout(() => { watch.disconnect(); done({ drawn, seen }); }, 1500);
+    });
   }));
-  console.log(`redrawn not as missing: ${JSON.stringify(flashes)}`);
+  console.log(`redrawn: ${redraw.drawn}, not as missing: ${JSON.stringify(redraw.seen)}`);
   await page.locator(".thread .msg").filter({ hasText: "Option A keeps the title." }).last().screenshot({ path: `${out}/reply-images-${tag}.png` });
   await page.reload();
   await page.locator("html[data-mock-ready]").waitFor({ state: "attached" });
   const again = await read();
   console.log(JSON.stringify(again));
 
-  assert.deepEqual(flashes, []);
+  assert.ok(redraw.drawn >= 2, "B and C were drawn again");
+  assert.deepEqual(redraw.seen, []);
   for (const r of [first, again]) {
     assert.deepEqual([r.a.settled, r.b.settled, r.c.settled], [true, true, true]);
     // The agent's own bytes, drawn, under its caption, and enlarged on a press.
@@ -103,6 +112,8 @@ try {
   // A screen reader hears that the picture couldn't load, with the note after the caption.
   const spoken = await media("Option B: wide header").ariaSnapshot();
   console.log(spoken);
+  // Nothing to react with or annotate: the picture isn't there.
+  assert.doesNotMatch(spoken, /Thumbs up|Thumbs down|Annotate/);
   assert.match(spoken, /button "Option B: wide header \(couldn'?'t load\)" \[disabled\]/);
   assert.match(spoken, /text: "Option B: wide header This image can't be shown\."/);
   await media("Option A: tighter header").locator("button.message-image").click();

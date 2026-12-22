@@ -172,22 +172,23 @@ describe("a message's referenced image", () => {
     }
   });
 
-  it("offers no reactions or Annotate on an image it can't show, and draws a known one that way at once", async () => {
+  it("draws an image known not to show that way at once, keeping what its caller added beside it", async () => {
     const BAD = "data:image/png;base64,aGVsbG8=";
     const tools = () => Object.assign(document.createElement("div"), { className: "image-feedback" });
     const first = messageImage(BAD, "Option B", "01T", tools);
     expect(first.querySelector(".image-feedback")).not.toBeNull();
     first.querySelector("img")!.dispatchEvent(new Event("error"));
-    expect([first.querySelector(".image-feedback"), first.querySelector(".media-missing")?.textContent]).toEqual([null, "This image can't be shown."]);
-    // Drawn again: missing before any event, with no toolbar and the bytes not tried again.
+    // The stylesheet hides what needs the picture (checked in dev/replyImages.check.mjs).
+    expect([first.querySelector(".image-feedback") !== null, first.querySelector(".media-missing")?.textContent]).toEqual([true, "This image can't be shown."]);
+    // Drawn again: missing before any event, with the bytes not tried again.
     const missing = vi.fn();
     const again = messageImage(BAD, "Option B", "01T", tools, 1, missing);
-    expect([again.querySelector(".message-image")!.className, again.querySelector("img")!.getAttribute("src"), again.querySelector(".image-feedback"), again.querySelector(".media-missing")?.textContent]).toEqual(["message-image missing", null, null, "This image can't be shown."]);
+    expect([again.querySelector(".message-image")!.className, again.querySelector("img")!.getAttribute("src"), again.querySelector(".image-feedback") !== null, again.querySelector(".media-missing")?.textContent]).toEqual(["message-image missing", null, true, "This image can't be shown."]);
     await tick();
     expect(missing).toHaveBeenCalledOnce();
     // Another thread's image: missing at once, at its own size, and never asked for.
     const other = messageImage("yoke-image:01OTHER.0.0.100.640.480", "Option C", "01T", tools);
-    expect([other.querySelector(".message-image")!.className, other.querySelector(".image-feedback"), other.querySelector(".media-missing")?.textContent]).toEqual(["message-image sized missing", null, "This image can't be shown."]);
+    expect([other.querySelector(".message-image")!.className, other.querySelector(".media-missing")?.textContent]).toEqual(["message-image sized missing", "This image can't be shown."]);
     near();
     await tick();
     expect(call).not.toHaveBeenCalled();

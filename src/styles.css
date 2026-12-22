@@ -1222,6 +1222,8 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .message-media:has(> .image-feedback) { position: relative; width: fit-content; max-width: 100%; }
 .image-tools { position: absolute; top: 6px; right: 6px; display: flex; gap: 2px; padding: 2px; border: 1px solid var(--rule); border-radius: 6px; background: var(--white); opacity: 0; pointer-events: none; }
 .message-media:hover .image-tools, .image-tools:focus-within { opacity: 1; pointer-events: auto; }
+/* Reacting to or annotating a picture that can't be shown means nothing; its earlier reactions stay. */
+.message-media:has(> .message-image.missing) .image-tools { display: none; }
 .image-tool { display: inline-grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--ink); cursor: pointer; }
 .image-tool:hover { background: var(--side-hover); }
 .image-tool[aria-pressed="true"] { background: var(--amber); }
