@@ -52,7 +52,7 @@ impl Vault for Box<dyn Vault + Send + Sync> {
 pub enum Why {
     /// The first launch on a version with epochs: epoch 0 may be held outside the room.
     Migration,
-    /// The host removed this member.
+    /// The host removed this member, or a domain took them out.
     Remove(String),
 }
 
@@ -165,8 +165,24 @@ impl HostRoom {
             .collect()
     }
 
+    /// The relay took `member` out because the domain that let them in was closed, or no longer
+    /// holds a mailbox of theirs. For the key that is a Remove (K7): it changes, and their devices
+    /// are trusted no more. An ordinary leave does neither. The change waits for the next
+    /// `retry_key_change`, so a domain that let in many people changes the key once, not once each.
+    /// Not saved here: `on_frame` saves it with the leave itself.
+    pub(super) fn taken_out(&mut self, member: &str) {
+        if self.host_keys.is_none() {
+            return;
+        }
+        if !self.room.taken_out.iter().any(|m| m == member) {
+            self.room.taken_out.push(member.into());
+        }
+        self.room.rekey = true;
+    }
+
     /// What the relay loop calls every minute: go on with a key change only when one is due
-    /// (under way, at migration, after a Remove, or a replaced link not yet retired).
+    /// (under way, at migration, after a Remove or a domain's take-out, or a replaced link not yet
+    /// retired).
     pub fn retry_key_change(&mut self, members: &dyn Members) -> Result<(), String> {
         let due = self.room.key_change.is_some()
             || !self.room.migrated
@@ -180,7 +196,7 @@ impl HostRoom {
     }
 
     /// Start or resume the key change this room needs: the migration until it is recorded, or
-    /// one after a Remove. Runs every step it can; what stopped it is in
+    /// one after a Remove or a domain's take-out. Runs every step it can; what stopped it is in
     /// [`KeyState::failed`] and it goes on from there at the next try.
     pub fn drive_key_change(&mut self, members: &dyn Members, now: u64) -> Result<(), String> {
         if self.host_keys.is_none() || self.closed {
@@ -196,7 +212,8 @@ impl HostRoom {
                 let why = match (self.room.migrated, self.room.rekey) {
                     (false, _) => Why::Migration,
                     (true, true) => {
-                        Why::Remove(self.room.revoked.last().cloned().unwrap_or_default())
+                        let out = self.room.taken_out.last().or(self.room.revoked.last());
+                        Why::Remove(out.cloned().unwrap_or_default())
                     }
                     (true, false) => {
                         self.key_failed = None;
@@ -222,8 +239,8 @@ impl HostRoom {
     }
 
     /// Record a new key change: the next epoch's key, its rows and the links to make again, with
-    /// every removed member's chain ended, in one write through the room's number (K2a). A key
-    /// change takes trust away, so a Keychain that can't be written doesn't hold it up.
+    /// the chain of every member removed or taken out ended, in one write through the room's number
+    /// (K2a). A key change takes trust away, so a Keychain that can't be written doesn't hold it up.
     fn start_key_change(&mut self, why: Why, now: u64) -> Result<(), String> {
         let Some(keys) = self.host_keys.clone() else {
             return Ok(());
@@ -233,15 +250,15 @@ impl HostRoom {
         }
         let epoch = self.key.epoch() + 1;
         let key = RoomKey::random().at(epoch);
-        let revoked = self.room.revoked.clone();
+        let out = [&self.room.revoked[..], &self.room.taken_out[..]].concat();
         let mut chains = self
             .room
             .chains
             .clone()
             .unwrap_or_else(|| HostChains::new(&self.room.room));
-        // The rows are for the chains the change stores: without the removed members.
+        // The rows are for the chains the change stores: without the members who are out.
         let mut after = chains.clone();
-        for m in &revoked {
+        for m in &out {
             after.remove_member(m);
         }
         let rows = after
@@ -266,6 +283,7 @@ impl HostRoom {
         let mut room = self.room.clone();
         room.key_change = Some(change);
         room.rekey = false;
+        room.taken_out.clear();
         room.key_missed = rows.missed;
         let changed = chains
             .change(
@@ -277,7 +295,7 @@ impl HostRoom {
                 },
                 now,
                 |c, _| {
-                    for m in &revoked {
+                    for m in &out {
                         c.remove_member(m);
                     }
                 },

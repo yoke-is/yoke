@@ -135,6 +135,10 @@ it("takes out a member whose verified address at the domain is gone, at the next
   await stale();
   expect((await p.api(ada, "GET", "/tasks")).body).toEqual({ error: "not_member" });
   expect((await p.api(p.host, "GET", "/domains")).body.domains[0].joined).toBe(0);
+  const left = await runInDurableObject(p.stub, (_, ctx) =>
+    ctx.storage.sql.exec<{ frame: string }>("SELECT frame FROM frames ORDER BY seq").toArray().map((r) => JSON.parse(r.frame)).filter((f) => f.left),
+  );
+  expect(left).toEqual([expect.objectContaining({ from: "relay", type: "member", member: ada.user, left: true, left_domain: "ibm.com" })]);
 });
 
 it("tells the host's app each person a domain's removal took out, so People drops them", async () => {
@@ -147,6 +151,6 @@ it("tells the host's app each person a domain's removal took out, so People drop
   const left = await runInDurableObject(p.stub, (_, ctx) =>
     ctx.storage.sql.exec<{ frame: string }>("SELECT frame FROM frames ORDER BY seq").toArray().map((r) => JSON.parse(r.frame)).filter((f) => f.left),
   );
-  expect(left).toEqual([expect.objectContaining({ from: "relay", type: "member", member: ada.user, left: true })]);
+  expect(left).toEqual([expect.objectContaining({ from: "relay", type: "member", member: ada.user, left: true, taken_out: true })]);
   expect(left[0].left_domain).toBeUndefined();
 });

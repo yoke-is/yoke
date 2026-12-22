@@ -91,6 +91,10 @@ pub struct Frame {
     /// says they hold a verified mailbox, so the relay took them out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left_domain: Option<String>,
+    /// A relay `member` frame with `left`: the creator closed the domain that let them in, which
+    /// takes them out as Remove does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taken_out: Option<bool>,
     /// A relay `member` frame: the host removed them, and they redeemed an invite since. The
     /// relay keeps that mark until the host's app admits them; it lets them in meanwhile only
     /// through a reusable link (`admitted`).
@@ -504,9 +508,13 @@ pub struct Room {
     /// Devices the last key change couldn't wrap its key to, by member and device id.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     key_missed: Vec<(String, String)>,
-    /// The host removed someone since the last key change began: another one is due.
+    /// The host removed someone, or a domain took them out, since the last key change began:
+    /// another one is due.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     rekey: bool,
+    /// Members a domain took out since the last key change began, whose device chains it ends.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    taken_out: Vec<String>,
     /// Links a key change replaced that the relay hasn't retired yet: tried again until it does.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     retire_links: Vec<String>,
@@ -1899,6 +1907,10 @@ impl HostRoom {
             "member" if from == RELAY => match (&f.member, &f.name) {
                 (Some(id), _) if f.left == Some(true) => {
                     let was = self.member(id).cloned();
+                    let by_domain = f.taken_out == Some(true) || f.left_domain.is_some();
+                    if was.is_some() && by_domain {
+                        self.taken_out(id);
+                    }
                     self.left(id, members);
                     if let (Some(domain), Some(m)) = (&f.left_domain, was) {
                         if self.member(id).is_none() {
@@ -6555,6 +6567,7 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         migrated: false,
         key_missed: Vec::new(),
         rekey: false,
+        taken_out: Vec::new(),
         retire_links: Vec::new(),
         moved_from: None,
         name_sent: None,

@@ -166,6 +166,9 @@ export interface Frame {
   left?: true;
   /** On a `member` frame with `left`: the domain that let them in, where they no longer hold a verified mailbox. */
   left_domain?: string;
+  /** On a `member` frame with `left`: the creator closed the domain that let them in, which takes them out as
+   *  Remove does, so the host's app changes the room's key as after one. */
+  taken_out?: true;
   /** On a `member` frame for someone who just redeemed one: how they came in, so the host's app
    *  needn't guess which kind of invite it was. */
   by?: "link" | "reusable" | "address" | "domain";
@@ -1463,7 +1466,7 @@ export class Room extends DurableObject<RoomEnv> {
       this.sql.exec("INSERT OR IGNORE INTO removed (id) VALUES (?)", member);
       const gone = this.takeOut(member, 4003, "revoked");
       // The host's People list drops them, as a leave tells it.
-      this.forward({ v: 1, from: RELAY, type: "member", body: "", member, left: true });
+      this.forward({ v: 1, from: RELAY, type: "member", body: "", member, left: true, taken_out: true });
       return gone ?? [];
     });
     this.log.domain({ user }, domain, null, through.length);
