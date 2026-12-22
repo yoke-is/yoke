@@ -270,6 +270,28 @@ it("ends every invite to someone when they join, so none can raise them later", 
   expect((await p.api(p.host, "GET", "/invites")).body).toEqual({ invites: [] });
 });
 
+it("ends the invites to someone who comes in another way, so the creator doesn't see them still invited", async () => {
+  const p = await project();
+  expect((await p.api(p.host, "POST", "/domains", { domain: "ibm.com", role: "viewer" })).status).toBe(201);
+  const [ada, bo, cy] = [await person("ada"), await person("bo"), await person("cy")];
+  addresses.set(cy.user, [{ id: "more", email_address: "cy@ibm.com", verification: { status: "verified", strategy: "email_code" } }]);
+  for (const who of [ada, bo]) await p.invite(mail(who), "owner");
+  await p.invite("cy@ibm.com", "owner");
+  const reusable = (await p.rooms("POST", "/invites", { role: "viewer", reusable: true })).body;
+  expect((await call(ada, "POST", `/api/rooms/${p.room}/redeem`, { invite: reusable.secret })).status).toBe(201);
+  const single = (await p.rooms("POST", "/invites", { role: "viewer" })).body;
+  expect((await call(bo, "POST", `/api/rooms/${p.room}/redeem`, { invite: single.secret })).status).toBe(201);
+  expect((await p.api(cy, "POST", "/join", { domain: "ibm.com" })).status).toBe(201);
+  expect((await p.api(p.host, "GET", "/invites")).body).toEqual({ invites: [] });
+  // Nor is the project still noted under the address as one it was invited to (read before any
+  // list of theirs, which would settle the note itself).
+  const noted = async (address: string) => (await env.DIRECTORY.get(env.DIRECTORY.idFromName(`email:${address}`)).notedProjects()).map((r) => r.room);
+  for (const address of [mail(ada), mail(bo), "cy@ibm.com"]) expect(await noted(address), address).toEqual([]);
+  for (const who of [ada, bo, cy]) expect((await list(who)).invites, who.user).toEqual([]);
+  // The invite that would have raised them is gone: each keeps the role they came in at.
+  for (const who of [ada, cy]) expect((await p.api(who, "POST", "/join")).body, who.user).toEqual({ error: "not_invited" });
+});
+
 it("ends the invites to someone the host removes, so another account of theirs can't use one", async () => {
   for (const through of ["address", "link"]) {
     const p = await project();

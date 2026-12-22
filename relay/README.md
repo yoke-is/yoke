@@ -596,6 +596,7 @@ and each one open to a domain where they hold a verified mailbox (below), with `
 An invite is to an address, not to whoever holds a link: only someone Clerk says has **verified** that address can see
 or take it, primary or not. Taking it ends every invite to any address of theirs, and so does leaving or being removed. They are let in at once, with no Admit, unless the creator removed them
 before: then they wait for Admit, as with a single-use link. It stands for 30 days or until withdrawn.
+Joining another way, by a secret link or a domain, also ends every invite to an address of theirs.
 Addresses are compared in lower case and must be plain ASCII (400 `bad_email`), so no lookalike letter passes for another.
 The room keeps the address until then. The email names the project, who invited them and the web app's address, and
 carries no secret. It counts toward the limits on emailed invite links; past them, or with no Resend key, the

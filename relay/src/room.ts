@@ -548,10 +548,7 @@ export class Room extends DurableObject<RoomEnv> {
     if (!this.exists() || !this.meta("owner") || this.meta("owner") === user) return;
     // Invites waiting for their addresses go even with no membership left, read before the person
     // row that holds those addresses.
-    const waiting = this.sql.exec<{ address: string }>(
-      "DELETE FROM address_invites WHERE address IN (SELECT lower(email) FROM people WHERE id = ?1 UNION SELECT value FROM people, json_each(people.addresses) WHERE people.id = ?1) RETURNING address",
-      user,
-    ).toArray().map((r) => r.address);
+    const waiting = this.endInvitesTo(user);
     const ended = this.takeOut(user, 4003, "revoked");
     // The host's app keeps its own list of who is in: it hears they left, by id, as from `/leave`.
     if (ended) this.forward({ v: 1, from: RELAY, type: "member", body: "", member: user, left: true });
@@ -1129,10 +1126,7 @@ export class Room extends DurableObject<RoomEnv> {
     const had = this.access(member);
     if (!this.sql.exec("DELETE FROM members WHERE id = ?", member).rowsWritten) return null;
     // An invite still waiting for an address of theirs would let them straight back in from another account.
-    const ended = this.sql.exec<{ address: string }>(
-      "DELETE FROM address_invites WHERE address IN (SELECT lower(email) FROM people WHERE id = ?1 UNION SELECT value FROM people, json_each(people.addresses) WHERE people.id = ?1) RETURNING address",
-      member,
-    ).toArray();
+    const ended = this.endInvitesTo(member);
     this.sql.exec("DELETE FROM people WHERE id = ?", member);
     forgetMemberKeys(this.sql, member);
     this.sql.exec(
@@ -1145,7 +1139,16 @@ export class Room extends DurableObject<RoomEnv> {
     }
     this.openLog()?.forget(member);
     this.noteRole(member, had);
-    return ended.map((r) => r.address);
+    return ended;
+  }
+
+  /** Ends every invite waiting for an address the room keeps for `member`: their account email and
+   *  the verified addresses kept with them. The addresses whose invites it ended, for `unnote`. */
+  private endInvitesTo(member: string): string[] {
+    return this.sql.exec<{ address: string }>(
+      "DELETE FROM address_invites WHERE address IN (SELECT lower(email) FROM people WHERE id = ?1 UNION SELECT value FROM people, json_each(people.addresses) WHERE people.id = ?1) RETURNING address",
+      member,
+    ).toArray().map((r) => r.address);
   }
 
   /** The project's log, made when the project first uses it. */
@@ -1937,6 +1940,9 @@ export class Room extends DurableObject<RoomEnv> {
     const removed = this.isRemoved(member);
     const changed = this.remember(member, person);
     this.sql.exec("DELETE FROM join_requests WHERE id = ?", member);
+    // However they came in, an invite still waiting for an address of theirs would show the creator
+    // someone already here as invited, and could change their role later.
+    const ended = this.endInvitesTo(member);
     const role = invite.role;
     const was = this.sql.exec<{ role: RoomRole; admitted: number; invite: string | null }>("SELECT role, admitted, invite FROM members WHERE id = ?", member).toArray()[0];
     // A member redeeming another invite takes the role the host gave that one, up or down. Going up
@@ -1981,6 +1987,7 @@ export class Room extends DurableObject<RoomEnv> {
       await this.schedule();
     }
     await this.listFor(member);
+    await this.unnote(ended);
     return json({ member, name, email, role, admitted }, 201);
   }
 
