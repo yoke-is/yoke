@@ -1131,7 +1131,7 @@ mod tests {
         for reason in [
             "Very high risk or higher",
             "money",
-            "acting as the host with people outside",
+            "acting as the owner with people outside",
             "a step only a person can do",
             "\"Approve?\"",
         ] {
