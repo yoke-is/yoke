@@ -159,9 +159,11 @@ async function check(name, type, viewport, host, visitor) {
     await fits(); await shot('4-board');
 
     // They work on it: a new task, then who has it, where it stands and a message about it.
+    await page.getByRole('button', { name: 'New task', exact: true }).click();
     await page.getByRole('textbox', { name: 'New task' }).fill('Paint the fence');
-    await page.getByRole('button', { name: 'Add task' }).click();
-    await page.locator('.card').getByText('Paint the fence').click();
+    await page.getByRole('button', { name: 'Add task', exact: true }).click();
+    // Adding it opens it.
+    await page.locator('.drawer .title-edit[title="Paint the fence"]').waitFor();
     await page.getByRole('combobox', { name: 'Responsible' }).selectOption('Vera Visitor');
     const made = async () => (await api(host, 'GET', `${p.at}/tasks`)).tasks.find(t => t.title === 'Paint the fence');
     await until('who has the task', async () => (await made()).assignee === 'Vera Visitor');
