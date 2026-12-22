@@ -906,7 +906,7 @@ impl GuestRoom {
         // always pressed, so it goes on.
         let unpicked = |o: &Offer| !o.chosen && o.ask.as_ref().is_some_and(|a| !a.withdraw);
         g.j.offers
-            .retain(|o| !unpicked(o) || o.state == OfferState::Waiting);
+            .retain(|o| !unpicked(o) || o.state != OfferState::Asking);
         // An agent of theirs the host has, by its last list, though no answer reached here.
         let listed = g.listed_as_theirs(g.j.agents.as_ref().unwrap_or(&serde_json::Value::Null));
         g.show_listed(listed);
@@ -1414,10 +1414,9 @@ impl GuestRoom {
                     if o.chosen || o.state != OfferState::Waiting {
                         continue;
                     }
+                    // Its ask stays: a list saved before the offer was made again is out of
+                    // date, and the host's answer then puts this right.
                     o.state = OfferState::Approved;
-                    if let Some(a) = o.ask.take() {
-                        self.forget_ask(&a.id);
-                    }
                 }
             }
             changed = true;
