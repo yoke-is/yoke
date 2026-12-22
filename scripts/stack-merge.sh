@@ -18,14 +18,15 @@
 #
 # -m MESSAGE or -F FILE is the message of the commit that merges MAIN, as for git commit; without
 # one it gets git's own. When conflicts are left, it is kept for the commit you make after
-# resolving them. A merge of the base PR's later review fixes keeps git's message.
+# resolving them. A branch only behind MAIN fast-forwards, with no commit to carry it, and the run
+# says so. A merge of the base PR's later review fixes keeps git's message.
 set -euo pipefail
 usage="usage: stack-merge.sh [-m MESSAGE | -F FILE] BASE_HEAD [MAIN]"
 message=; has_message=0
 while getopts ':m:F:' opt; do
   case $opt in
     m|F)
-      [ "$has_message" -eq 0 ] || { echo "stack-merge: give the merge message with -m or -F, not both"; exit 2; }
+      [ "$has_message" -eq 0 ] || { echo "stack-merge: give one -m or one -F for the merge message"; exit 2; }
       has_message=1
       if [ "$opt" = m ]; then message=$OPTARG
       else
@@ -101,17 +102,32 @@ if ! git merge-base --is-ancestor "$base" HEAD; then
 fi
 mine=$(git rev-parse HEAD)
 
+# git commit --no-edit, here or by hand after resolving, takes the message from MERGE_MSG.
+keep_message() {
+  if [ "$has_message" -eq 1 ] && git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+    printf '%s\n' "$message" >"$(git rev-parse --git-path MERGE_MSG)"
+  fi
+}
+
 conflicted=0
 if git merge-base --is-ancestor "$mine" "$main_sha"; then
-  merge "$main"
+  if [ "$has_message" -eq 0 ]; then
+    merge "$main"
+  else
+    # A fast-forward makes no commit; with merge.ff=false git leaves one for the message.
+    merge "$main" --no-commit
+    if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+      keep_message
+      git commit -q --no-edit || { echo "stack-merge: committing the merge of $main failed (above); git merge --abort undoes it"; exit 2; }
+    else
+      echo "stack-merge: $main fast-forwarded with no merge commit, so the message you passed went unused"
+    fi
+  fi
   echo "stack-merge: $main merged with no conflicts"
 elif ! merge "$main" --no-commit; then
   conflicted=1
 fi
-# git commit --no-edit, here or by hand after resolving, takes the message from MERGE_MSG.
-if [ "$has_message" -eq 1 ] && git rev-parse -q --verify MERGE_HEAD >/dev/null; then
-  printf '%s\n' "$message" >"$(git rev-parse --git-path MERGE_MSG)"
-fi
+keep_message
 if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
   left=()
   # Each file git left conflicted, then each file your branch changed that git merged on its own.

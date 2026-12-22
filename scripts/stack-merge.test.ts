@@ -419,7 +419,8 @@ it.each([
   [["BASE", "main", "-m"], "usage"],
   [["-m", "", "BASE", "main"], "the merge message is empty"],
   [["-m", " \t\n ", "BASE", "main"], "the merge message is empty"],
-  [["-m", "one", "-F", "msg.txt", "BASE", "main"], "-m or -F, not both"],
+  [["-m", "one", "-F", "msg.txt", "BASE", "main"], "give one -m or one -F"],
+  [["-m", "one", "-m", "two", "BASE", "main"], "give one -m or one -F"],
   [["-F", "no-such-file.txt", "BASE", "main"], "can't read no-such-file.txt"],
   [["-x", "BASE", "main"], "usage"],
   [["BASE", "main", "extra"], "usage"],
@@ -433,6 +434,28 @@ it.each([
     expect(run.stdout + run.stderr).toContain(says);
     expect(git("rev-parse", "HEAD")).toBe(before);
     expect(spawnSync("git", ["rev-parse", "-q", "--verify", "MERGE_HEAD"], { cwd: dir, env }).status).not.toBe(0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it.each([true, false])("with merge.ff %s, says what became of the message when the stack is only behind main", (ff) => {
+  const { dir, git } = fixture({ "mock.ts": "mock, other PR\n" });
+  try {
+    // A stack with no commits of its own, two behind main.
+    git("switch", "-qC", "behind", "main~2");
+    const fork = git("rev-parse", "HEAD");
+    git("config", "merge.ff", String(ff));
+    const run = spawnSync("bash", [script, "-m", "Catch up with main", fork, "main"], { cwd: dir, encoding: "utf8", env });
+    expect(run.status).toBe(0);
+    if (ff) {
+      expect(git("rev-parse", "HEAD")).toBe(git("rev-parse", "main"));
+      expect(run.stdout).toContain("main fast-forwarded with no merge commit, so the message you passed went unused");
+    } else {
+      expect(git("log", "-1", "--format=%B", "HEAD")).toBe("Catch up with main");
+      expect(git("rev-parse", "HEAD^2")).toBe(git("rev-parse", "main"));
+    }
+    expect(git("status", "--porcelain")).toBe("");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
