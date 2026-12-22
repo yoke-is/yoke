@@ -22,6 +22,11 @@ pub const RUN: usize = 5;
 pub const LINE_CHARS: usize = 300;
 /// A project name this long or longer is hidden inside longer words too (`moonbase_app`).
 const INSIDE_WORDS: usize = 4;
+/// Who speaks for Yoke itself in its records: its notices, the Concierge's notes, the Help bot.
+/// They aren't people, and their names are in nearly every log line.
+const OWN_SPEAKERS: [&str; 3] = ["Yoke", "Concierge", "Help"];
+/// Keys that say who wrote an object: everything inside it was said by someone.
+const SAID_BY: [&str; 4] = ["author", "from", "sender", "by"];
 
 /// What this Mac knows that the log must not show.
 #[derive(Default)]
@@ -86,13 +91,28 @@ impl ChatMatch {
         }
     }
 
-    /// Note one record: each RUN-word run of it, or the whole of one of 2 to RUN-1 words.
+    /// Note what someone said: each RUN-word run of it, or the whole of a message of 2 to RUN-1
+    /// words written with a space (`ship it`, not `in_progress` or `2026-12-21`).
     pub fn message(&mut self, text: &str) {
+        self.note(text, text.trim().contains(char::is_whitespace));
+    }
+
+    /// Note a stored value no one is known to have said: only its RUN-word runs, and none of a
+    /// path or a link, whose words name folders and sites a log needs to show.
+    pub fn stored(&mut self, text: &str) {
+        let t = text.trim();
+        let address = t.starts_with('/') || t.starts_with("~/") || t.contains("://");
+        if t.contains(char::is_whitespace) && !address {
+            self.note(text, false);
+        }
+    }
+
+    fn note(&mut self, text: &str, whole: bool) {
         let ws: Vec<String> = words(&plain(text)).into_iter().map(|w| w.2).collect();
         let runs: Vec<&[String]> = match ws.len() {
-            0 | 1 => Vec::new(),
-            n if n < RUN => vec![&ws[..]],
-            _ => ws.windows(RUN).collect(),
+            n if n >= RUN => ws.windows(RUN).collect(),
+            n if n >= 2 && whole => vec![&ws[..]],
+            _ => Vec::new(),
         };
         for run in runs {
             let h = hash(run);
@@ -102,7 +122,8 @@ impl ChatMatch {
         }
     }
 
-    /// `log` with each run some record held shown as `[chat]`.
+    /// `log` with each run some record held shown as `[chat]`, once on each line it spans, so the
+    /// copy keeps its lines.
     pub fn hide(&self, log: &str) -> String {
         let ws = words(log);
         let lower: Vec<String> = ws.iter().map(|w| w.2.clone()).collect();
@@ -123,7 +144,10 @@ impl ChatMatch {
             }
             if start >= at {
                 out.push_str(&log[at..start]);
-                out.push_str("[chat]");
+                let lines = log[start..end].matches('\n').count();
+                out.push_str(&vec!["[chat]"; lines + 1].join("\n"));
+            } else {
+                out.push_str(&"\n[chat]".repeat(log[at..end].matches('\n').count()));
             }
             at = end;
         }
@@ -142,24 +166,30 @@ pub struct Found {
 
 /// Every string of every JSON file and JSON line under `dir` (threads, direct messages, rooms, a
 /// joined project's copy, memory finds, the Library's lists), whatever field holds it, given to
-/// `each`; a line or file that isn't JSON goes to `each` as text. Files are read whatever their
-/// size, a linked file too. One that can't be read is an error, so nothing it holds slips past.
+/// `each` with whether someone said it (it sits in an object that names who wrote it); a line or
+/// file that isn't JSON goes to `each` as text no one is known to have said. Files are read
+/// whatever their size, and links are followed, each folder once. A file or folder that can't be
+/// read is an error, so nothing it holds slips past; a link to nothing holds nothing.
 pub fn read_records(
     dir: &Path,
-    each: &mut dyn FnMut(&str),
+    each: &mut dyn FnMut(&str, bool),
     found: &mut Found,
 ) -> std::io::Result<()> {
     let mut stack = vec![dir.to_path_buf()];
+    let mut seen = HashSet::new();
     while let Some(d) = stack.pop() {
+        if !seen.insert(std::fs::canonicalize(&d)?) {
+            continue;
+        }
         for entry in std::fs::read_dir(&d)? {
             let path = entry?.path();
             let linked = std::fs::symlink_metadata(&path)?.file_type().is_symlink();
-            let meta = std::fs::metadata(&path)?;
+            let meta = match std::fs::metadata(&path) {
+                Err(e) if linked && e.kind() == std::io::ErrorKind::NotFound => continue,
+                m => m?,
+            };
             if meta.is_dir() {
-                // A linked folder could lead back here; its records aren't Yoke's.
-                if !linked {
-                    stack.push(path);
-                }
+                stack.push(path);
                 continue;
             }
             match path.extension().and_then(|e| e.to_str()) {
@@ -169,8 +199,8 @@ pub fn read_records(
                     while lines.read_until(b'\n', &mut line)? > 0 {
                         let text = String::from_utf8_lossy(&line);
                         match serde_json::from_str::<serde_json::Value>(&text) {
-                            Ok(v) => walk(&v, None, each, found),
-                            Err(_) => each(&text),
+                            Ok(v) => walk(&v, None, false, each, found),
+                            Err(_) => each(&text, false),
                         }
                         line.clear();
                     }
@@ -180,8 +210,8 @@ pub fn read_records(
                     std::fs::File::open(&path)?.read_to_end(&mut bytes)?;
                     let text = String::from_utf8_lossy(&bytes);
                     match serde_json::from_str::<serde_json::Value>(&text) {
-                        Ok(v) => walk(&v, None, each, found),
-                        Err(_) => text.lines().for_each(&mut *each),
+                        Ok(v) => walk(&v, None, false, each, found),
+                        Err(_) => text.lines().for_each(|l| each(l, false)),
                     }
                 }
                 _ => {}
@@ -195,7 +225,7 @@ pub fn read_records(
 /// author, a room member, a joined project's own record.
 fn named(o: &serde_json::Map<String, serde_json::Value>, key: Option<&str>) -> Option<bool> {
     let role = o.get("role").and_then(|r| r.as_str());
-    if role == Some("agent") {
+    if matches!(role, Some("agent" | "notice")) {
         return Some(true);
     }
     let person = key == Some("author")
@@ -209,11 +239,18 @@ fn named(o: &serde_json::Map<String, serde_json::Value>, key: Option<&str>) -> O
     person.then_some(false)
 }
 
-fn walk(v: &serde_json::Value, key: Option<&str>, each: &mut dyn FnMut(&str), found: &mut Found) {
+fn walk(
+    v: &serde_json::Value,
+    key: Option<&str>,
+    said: bool,
+    each: &mut dyn FnMut(&str, bool),
+    found: &mut Found,
+) {
     match v {
-        serde_json::Value::String(s) => each(s),
-        serde_json::Value::Array(a) => a.iter().for_each(|v| walk(v, key, each, found)),
+        serde_json::Value::String(s) => each(s, said),
+        serde_json::Value::Array(a) => a.iter().for_each(|v| walk(v, key, said, each, found)),
         serde_json::Value::Object(o) => {
+            let said = said || SAID_BY.iter().any(|k| o.contains_key(*k));
             let text = |k: &str| o.get(k).and_then(|v| v.as_str()).map(str::trim);
             if let Some(name) = text("name").filter(|n| !n.is_empty()) {
                 match named(o, key) {
@@ -235,7 +272,7 @@ fn walk(v: &serde_json::Value, key: Option<&str>, each: &mut dyn FnMut(&str), fo
                 }
             }
             for (k, v) in o {
-                walk(v, Some(k), each, found);
+                walk(v, Some(k), said, each, found);
             }
         }
         _ => {}
@@ -266,11 +303,16 @@ pub fn gather(
     host: Option<String>,
 ) -> std::io::Result<Known> {
     let mut found = Found::default();
-    read_records(dir, &mut |_| {}, &mut found)?;
+    read_records(dir, &mut |_, _| {}, &mut found)?;
     let mut people: Vec<String> = projects.iter().flat_map(|p| members(&p.id)).collect();
     people.extend(host);
     people.extend(account_name());
     people.extend(found.people);
+    people.retain(|p| {
+        !OWN_SPEAKERS
+            .iter()
+            .any(|o| o.eq_ignore_ascii_case(p.trim()))
+    });
     let mut agents = found.agents;
     agents.extend(projects.iter().map(|p| p.chief.clone()));
     let mut names: Vec<String> = projects.iter().map(|p| p.name.clone()).collect();
@@ -433,7 +475,8 @@ pub fn copy_text(
 ) -> std::io::Result<String> {
     let mut failed = None;
     let out = text(version, os, lines, known, home, &mut |m| {
-        if let Err(e) = read_records(dir, &mut |t| m.message(t), &mut Found::default()) {
+        let mut each = |t: &str, said: bool| if said { m.message(t) } else { m.stored(t) };
+        if let Err(e) = read_records(dir, &mut each, &mut Found::default()) {
             failed = Some(e);
         }
     });
@@ -571,14 +614,22 @@ mod tests {
         .unwrap();
         let mut seen = Vec::new();
         let mut found = Found::default();
-        read_records(d.path(), &mut |t| seen.push(t.to_string()), &mut found).unwrap();
-        for text in [
-            "move the launch party to thursday",
-            "my bank pin is the usual one",
-            "approve deleting the staging database now",
-            "not json\n",
+        read_records(
+            d.path(),
+            &mut |t, said| seen.push((t.to_string(), said)),
+            &mut found,
+        )
+        .unwrap();
+        for (text, said) in [
+            ("move the launch party to thursday", true),
+            ("my bank pin is the usual one", true),
+            ("approve deleting the staging database now", false),
+            ("not json\n", false),
         ] {
-            assert!(seen.iter().any(|s| s == text), "{text} not in {seen:?}");
+            assert!(
+                seen.iter().any(|s| s.0 == text && s.1 == said),
+                "{text} ({said}) not in {seen:?}"
+            );
         }
         found.people.sort();
         assert_eq!(found.people, ["Guesty McGuest", "Petra Vance", "Rafe Odum"]);
@@ -670,6 +721,85 @@ mod tests {
         let lines = vec!["yoke: id=user_2xYzAbCdEfGh123x_y org_2abcdefghij".to_string()];
         let out = clean(&lines, &Known::default(), None, &mut |_| {});
         assert_eq!(out, "yoke: id=[member]_y [member]");
+    }
+
+    #[test]
+    fn yokes_own_speakers_and_stored_values_stay_readable() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("threads")).unwrap();
+        std::fs::write(
+            d.path().join("threads/P1.jsonl"),
+            concat!(
+                r#"{"type":"sent","text":"Stop is on","author":{"name":"Yoke","role":"notice"}}"#,
+                "\n",
+                r#"{"type":"bot","from":"Concierge","text":"noted","author":{"name":"Concierge"}}"#,
+                "\n",
+                r#"{"type":"bot","from":"Help","text":"hi there"}"#,
+                "\n",
+                r#"{"type":"sent","text":"ship it","state":"in_progress","author":{"name":"Rafe Odum","role":"guest"}}"#,
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            d.path().join("board.json"),
+            r#"{"status":"in_progress","label":"needs-you","day":"2026-12-21","model":"claude-opus-4","error":"connection refused","dir":"/Users/dwhit/Library/Application Support/is.yoke.app/threads"}"#,
+        )
+        .unwrap();
+        let known = gather(d.path(), &[], &|_| Vec::new(), None).unwrap();
+        let lines = vec![
+            "yoke: Concierge brief sent; help menu opened; Yoke.app ok".to_string(),
+            "yoke: task-1 in_progress needs-you on 2026-12-21 with claude-opus-4".to_string(),
+            "yoke: kitchen said connection".to_string(),
+            "refused by peer".to_string(),
+            "yoke: reading ~/Library/Application Support/is.yoke.app/threads/P2.jsonl failed"
+                .to_string(),
+            "yoke: agent said ship it".to_string(),
+        ];
+        let out = copy_text("1", "mac", &lines, &known, None, d.path()).unwrap();
+        let body = out.split("\n\n").last().unwrap();
+        assert_eq!(
+            body,
+            [
+                "yoke: Concierge brief sent; help menu opened; Yoke.app ok",
+                "yoke: task-1 in_progress needs-you on 2026-12-21 with claude-opus-4",
+                "yoke: kitchen said connection",
+                "refused by peer",
+                "yoke: reading ~/Library/Application Support/[link] failed",
+                "yoke: agent said [chat]",
+            ]
+            .join("\n")
+        );
+    }
+
+    #[test]
+    fn a_hidden_run_across_lines_keeps_the_lines() {
+        let lines = vec![
+            "yoke: kitchen said please move the".to_string(),
+            "launch party to friday then".to_string(),
+        ];
+        let out = clean(&lines, &Known::default(), None, &mut chat_of(CHAT));
+        assert_eq!(out, "yoke: kitchen said [chat]\n[chat] friday then");
+    }
+
+    #[test]
+    fn links_are_followed_once_and_a_link_to_nothing_holds_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        std::fs::write(
+            elsewhere.path().join("P1.jsonl"),
+            r#"{"text":"the merger with acme closes on friday","author":{"name":"Rafe Odum"}}"#,
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), d.path().join("threads")).unwrap();
+        std::os::unix::fs::symlink(d.path(), d.path().join("loop")).unwrap();
+        std::os::unix::fs::symlink("/nonexistent/x", d.path().join("stale")).unwrap();
+        let known = gather(d.path(), &[], &|_| Vec::new(), None).unwrap();
+        let lines =
+            vec!["yoke: ticket the merger with acme closes on friday from Rafe Odum".to_string()];
+        let out = copy_text("1", "mac", &lines, &known, None, d.path()).unwrap();
+        for gone in ["merger", "acme", "Rafe", "Odum"] {
+            assert!(!out.contains(gone), "{gone} in:\n{out}");
+        }
     }
 
     #[test]
