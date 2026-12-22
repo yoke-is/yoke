@@ -197,6 +197,7 @@ def run_check(repo, command, timeout=120, startup_timeout=30, port=None, server_
         "--port", str(port), "--strictPort",
     ]
     server = checker = log = kept = shown = None
+    started = False
     done = threading.Event()
     try:
         # With log_dir, the run's whole output stays in NAME.log and the server's in NAME-vite.log, so
@@ -207,6 +208,7 @@ def run_check(repo, command, timeout=120, startup_timeout=30, port=None, server_
                                   stdout=log, stderr=subprocess.STDOUT,
                                   env={**os.environ, "NO_COLOR": "1"}, start_new_session=True)
         wait_ready(server, log, port, startup_timeout)
+        started = True
         url = f"http://127.0.0.1:{port}/dev/mock.html"
         print(f"Dev mock ready: {url}", flush=True)
         # Kept, stdout and stderr share one file in the order they were written, shown on stdout.
@@ -232,7 +234,7 @@ def run_check(repo, command, timeout=120, startup_timeout=30, port=None, server_
         return 1, False
     except (OSError, RuntimeError, TimeoutError) as error:
         print(str(error), file=sys.stderr)
-        return 1, server is not None and checker is not None
+        return 1, started
     finally:
         stop(checker)
         stop(server)
@@ -303,6 +305,10 @@ def main():
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     if not command or args.timeout <= 0 or args.startup_timeout <= 0:
         parser.error("a check command and positive timeouts are required")
+    too_old = node_too_old(args.repo.resolve())
+    if too_old:
+        print(too_old, file=sys.stderr, flush=True)
+        return 2
     signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
     def interrupted(signum, _frame):
         # Later stop signals must not interrupt the owned-child cleanup.
@@ -311,10 +317,6 @@ def main():
         raise SystemExit(128 + signum)
     previous = {item: signal.signal(item, interrupted) for item in signals
                 if signal.getsignal(item) != signal.SIG_IGN}
-    too_old = node_too_old(args.repo.resolve())
-    if too_old:
-        print(too_old, file=sys.stderr, flush=True)
-        return 2
     log_dir = args.log_dir or Path(tempfile.mkdtemp(prefix="check-ui-logs-"))
     log_dir.mkdir(parents=True, exist_ok=True)
     hint = browser_hint(chromium_path(args.repo.resolve()), os.environ)
