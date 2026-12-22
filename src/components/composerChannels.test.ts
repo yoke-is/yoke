@@ -1113,7 +1113,7 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
   it("a sketch whose channel nobody knows asks while the project's channels can't be read", async () => {
     channelsUnread = true;
     keptSketch = { scene, note: "Move the logo" };
-    await launch();
+    await launch(true);
     await canvas();
     await attach();
     expect(asks()).toBe(unknown);
@@ -1121,7 +1121,7 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     expect(went()).toEqual([]);
   });
 
-  it("an invited person's, whose channel nobody knows, asks until the project's channels have arrived, and once there was more than one", async () => {
+  it("an invited person's, whose channel nobody knows, asks once there was more than one channel", async () => {
     app.state.role = "guest";
     app.state.joined = view([general, secret, other]);
     keptSketch = { scene, note: "Move the logo" };
@@ -1136,7 +1136,7 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     expect(asked(view(null))).toBe("");
   });
 
-  it("an invited person's, whose channel nobody knows, asks nothing when only General, or the whole thread, was ever shared", async () => {
+  it("an invited person's, whose channel nobody knows, asks nothing when only General, or the whole thread, was ever shared, once that has arrived", async () => {
     app.state.role = "guest";
     for (const channels of [[general], null]) {
       app.state.joined = view(channels);
@@ -1145,6 +1145,8 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
       await canvas();
       await attach();
       expect(asks()).toBe("");
+      app.state.joined = null;
+      expect(panel.waitingWords("p")).toEqual({ channel: "", gone: true });
     }
   });
 
