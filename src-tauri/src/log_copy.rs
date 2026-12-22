@@ -744,6 +744,12 @@ fn runs_on(name: &str) -> bool {
     name.chars().count() >= 2 && letters_run_on(name)
 }
 
+/// Words a short name and an s spell, which start many a log line.
+const ORDINARY: [&str; 14] = [
+    "as", "does", "gets", "has", "is", "its", "lets", "os", "runs", "says", "sees", "this", "uses",
+    "was",
+];
+
 /// The people this Mac knows, as `[name]`. A full name is hidden however it is written: in any
 /// capitals, its words joined or split, first or last name first. One word of it (`May`, `Will`,
 /// a surname) is hidden only where it starts with a capital, follows an `@` or names a device
@@ -845,16 +851,15 @@ fn name_hits(text: &str, known: &Known) -> Vec<Hit> {
             let start = !text[..m.start()].ends_with(char::is_alphabetic);
             let after = &text[m.end()..];
             let end = m.end() + usize::from(after.starts_with(['s', 'S']));
-            // `Danas Beats`: a capital is enough. `Thi` and an s are `This`, so a short name counts
-            // only in a Mac's own name for itself (`zoes-macbook`).
-            let long = m.as_str().chars().count() >= 4;
-            let spaced = text[end..].starts_with(char::is_whitespace);
-            let owns = long
-                && end > m.end()
+            // `Danas Beats`: a capital is enough. `Thi` and an s are `This`, though, so an ordinary
+            // word counts only in a Mac's own name for itself (`this-mac`).
+            let word = text[m.start()..end].to_lowercase();
+            let ordinary =
+                ORDINARY.contains(&word.as_str()) && text[end..].starts_with(char::is_whitespace);
+            let owns = end > m.end()
                 && !text[end..].starts_with(char::is_alphabetic)
                 && !m.as_str().starts_with(char::is_lowercase);
-            let mac = (long || !spaced) && MAC.is_match(after);
-            (start && (owns || mac)).then(|| m.start()..end)
+            (start && !ordinary && (owns || MAC.is_match(after))).then(|| m.start()..end)
         }));
     }
     hits.into_iter()
@@ -2211,8 +2216,12 @@ mod tests {
         let known = from_records("Moonbase", "/tmp/x9", &["Mark A. Jones", "Grant Lowe"]);
         let line = "yoke: mark a task done; grants minimum access";
         assert_eq!(cleaned(line, &known), line);
-        let known = from_records("Moonbase", "/tmp/x9", &["Nguyen Thi Ha", "John Doe"]);
-        let line = "yoke: This Mac's node didn't answer; Has it? Does it?";
+        let known = from_records(
+            "Moonbase",
+            "/tmp/x9",
+            &["Nguyen Thi Ha", "John Doe", "Ha Nguyen", "O. Khan"],
+        );
+        let line = "yoke: This Mac's node didn't answer; Has it? Does it? OS 15";
         assert_eq!(cleaned(line, &known), line);
     }
 
@@ -2233,7 +2242,11 @@ mod tests {
 
     #[test]
     fn a_microphone_named_after_its_owner_doesnt_show_the_name() {
-        let known = from_records("Moonbase", "/tmp/x9", &["Dana Whitfield", "İrem Yıldız"]);
+        let known = from_records(
+            "Moonbase",
+            "/tmp/x9",
+            &["Dana Whitfield", "İrem Yıldız", "Zoe Park", "Ben Carter"],
+        );
         for (device, want) in [
             ("DanaのAirPods Pro", "[name]のAirPods Pro"),
             ("Dana的AirPods Pro", "[name]的AirPods Pro"),
@@ -2241,6 +2254,8 @@ mod tests {
             ("Dana Whitfield的AirPods", "[name]的AirPods"),
             ("Danas AirPods Pro", "[name] AirPods Pro"),
             ("Danas Beats Studio Pro", "[name] Beats Studio Pro"),
+            ("Zoes AirPods Pro", "[name] AirPods Pro"),
+            ("Bens Beats Studio Pro", "[name] Beats Studio Pro"),
             ("danas\u{A0}airpods", "[name]\u{A0}airpods"),
             (
                 "İrem\u{2019}s AirPods; İREM; Irem",
