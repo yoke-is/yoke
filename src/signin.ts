@@ -10,6 +10,7 @@ import { lostProjects, lostWith, readLost, type Lost } from "./components/lostPr
 import { agreement } from "./projectExportLogic";
 import { browserGuest } from "./platform";
 import { connectionsRunning } from "./stopSignal";
+import { ASK_NAME_EVENT } from "./joinNameLogic";
 
 /** What the Sign in step says when this build can't sign in; the reason is in the log. */
 export const UNAVAILABLE = "Sign-in isn't available yet. We'll turn it on soon.";
@@ -66,7 +67,7 @@ export function loadPerson(): Promise<void> {
     await readPerson();
     render();
     // The project open at launch can be shared and wait on knowing who is signed in.
-    void import("./guest").then((g) => g.askNameOnOpen()).catch((e) => console.warn("Yoke: asking for a name:", e));
+    window.dispatchEvent(new Event(ASK_NAME_EVENT));
   })());
 }
 

@@ -8,7 +8,7 @@ import { replaceThread } from "./chat";
 import { controlContext, withContext } from "./context";
 import { button, focusKeyed, h } from "./dom";
 import { isRemote, refusedWhilePreparing, type Project, type UiError } from "./logic";
-import { joinedLine, type Came } from "./joinNameLogic";
+import { ASK_NAME_EVENT, joinedLine, type Came } from "./joinNameLogic";
 import { isGuestIn } from "./role";
 import type { ChatEvent } from "./thread";
 import { signedIn, signInAgain } from "./signin";
@@ -101,7 +101,7 @@ const rooms = new Map<string, RoomView | null>();
 function setRoom(id: string, view: RoomView | null) {
   rooms.set(id, view);
   // The project open at launch learns only now that it is shared.
-  if (view && id === state.selected) void import("./guest").then((g) => g.askNameOnOpen(id)).catch((e) => console.warn("Yoke: asking for a name:", e));
+  if (view && id === state.selected) window.dispatchEvent(new Event(ASK_NAME_EVENT));
   // Any change to the room may be someone joining, leaving or being removed, or an Owner making
   // or revoking a link: the invites are read again the next time Share draws (only it reads them).
   staleInvites.add(id);

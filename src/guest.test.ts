@@ -531,13 +531,14 @@ describe("opening a shared project with no name on the account", () => {
   it("asks about the project open at launch once what it waits on arrives, and once only until it is opened again", async () => {
     const askNameOnOpen = await signIn(nameless);
     app.state.selected = "r";
-    // The room, the account or the guest's project arriving: whichever comes last asks.
-    void askNameOnOpen();
-    expect(document.querySelector("dialog.join-name")).not.toBeNull();
+    // The room, the account or the project list arriving says so; whichever comes last asks.
+    window.dispatchEvent(new Event("yoke:ask-name"));
+    await vi.waitFor(() => expect(document.querySelector("dialog.join-name")).not.toBeNull());
     document.querySelector<HTMLButtonElement>("dialog.join-name .join-name-cancel")!.click();
     await new Promise((r) => setTimeout(r));
-    void askNameOnOpen();
+    window.dispatchEvent(new Event("yoke:ask-name"));
     void askNameOnOpen("r");
+    await new Promise((r) => setTimeout(r));
     expect(document.querySelector("dialog.join-name")).toBeNull();
     void opened("r");
     await vi.waitFor(() => expect(document.querySelector("dialog.join-name")).not.toBeNull());

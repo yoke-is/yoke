@@ -23,7 +23,7 @@ import { SETUP_PENDING, startSetup } from "./setup";
 import { mayCancel } from "./steerLogic";
 import { AUTO_KEY } from "./voice/controller";
 import { accountFailure, personEdited, shownName, signedIn, signInAgain, signedInPerson, startSignIn, type Person } from "./signin";
-import { needsName } from "./joinNameLogic";
+import { ASK_NAME_EVENT, needsName } from "./joinNameLogic";
 import { ALREADY_IN, askJoinName, askingName } from "./components/joinName";
 import { toast } from "./components/toast";
 import { ownerLinks, ownerPeople } from "./guestOwner";
@@ -325,6 +325,8 @@ export async function askNameOnOpen(id: string | null = state.selected): Promise
   askedOn = id;
   await askJoinName(saveName, ALREADY_IN);
 }
+
+window.addEventListener(ASK_NAME_EVENT, () => void askNameOnOpen().catch((e) => console.warn("Yoke: asking for a name:", e)));
 
 /** The person opened project `id`: it may ask again. */
 export function projectOpened(id: string): Promise<void> {

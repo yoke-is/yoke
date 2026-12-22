@@ -11,6 +11,7 @@ import { noteLatest } from "./components/team";
 import { toast } from "./components/toast";
 import { isGuestIn } from "./role";
 import { plainWords, toUiError, type KitchenStatus, type Project, type UiError } from "./logic";
+import { ASK_NAME_EVENT } from "./joinNameLogic";
 
 export interface KitchenInfo {
   id: string;
@@ -271,7 +272,7 @@ export async function loadProjects() {
   state.loaded = true;
   render();
   // The project open at launch is chosen here, not by `select`.
-  void import("./guest").then((g) => g.askNameOnOpen()).catch((e) => console.warn("Yoke: asking for a name:", e));
+  window.dispatchEvent(new Event(ASK_NAME_EVENT));
   void loadThreads(state.projects);
   if (state.selected) refreshProject(state.selected);
 }

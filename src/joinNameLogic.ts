@@ -34,3 +34,7 @@ export function joinedLine(c: Came): string {
   const how = c.by === "link" || c.by === "reusable" ? "by secret link " : c.by === "address" ? "by email invite " : c.by === "domain" && c.domain ? `through ${c.domain} ` : "";
   return `Joined ${how}on ${day}`;
 }
+
+/** Fired on `window` when something the ask for a name waits on arrives (the room, the account, the
+ *  project list); `guest.ts` listens. An event, not an import, so the senders add no import cycle. */
+export const ASK_NAME_EVENT = "yoke:ask-name";
