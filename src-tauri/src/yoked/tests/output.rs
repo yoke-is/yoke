@@ -214,6 +214,30 @@ impl Sender {
         write(&self.n, id, text);
     }
 
+    /// The node stops and starts again on its own folder, while the app stays open and isn't told.
+    fn restart(&mut self) {
+        self.cut();
+        let key = match &self.n.shared.lock().node_key {
+            super::super::server::KeyState::Ready(k) => k.clone(),
+            _ => panic!("the node had its key"),
+        };
+        let n = node(self._home.path(), Arc::default(), Timing::default());
+        n.shared.lock().node_key = super::super::server::KeyState::Ready(key);
+        self.c = Client::connected(&n);
+        self.n = n;
+        self.quit = Arc::new(AtomicBool::new(false));
+        let waits = super::super::uplink::Waits {
+            drop: (Duration::from_millis(50), Duration::from_millis(100)),
+            ..Default::default()
+        };
+        let (s, q) = (self.n.shared.clone(), self.quit.clone());
+        // one-shot: ends when the test drops this.
+        std::thread::spawn(move || super::super::uplink::uplink_with(&s, &q, waits));
+        let (s, q) = (self.n.shared.clone(), self.quit.clone());
+        // one-shot: ends when the test drops this.
+        std::thread::spawn(move || super::super::data::data_with(&s, &q, waits));
+    }
+
     /// End both connections. From here the server has only what the test says it has.
     fn cut(&self) -> super::super::pairing::Paired {
         let shared = &self.n.shared;
@@ -601,4 +625,44 @@ fn a_part_read_as_everything_stops_isnt_sent() {
     assert_eq!(read(next), None, "stopped after the agent was listed");
     d.c.ask("s2", "resume", json!({}));
     assert_eq!(read(listed(&shared, &p)).unwrap().bytes, b"text");
+}
+
+#[test]
+fn a_restarted_node_sends_nothing_until_the_app_says_again_what_it_follows() {
+    let mut d = Sender::new();
+    let a = room('a');
+    d.relay.answer(&a, "live");
+    d.follow(&[("01APP", &a)]);
+    d.agent("b", "01APP");
+    d.write("b", "one,");
+    d.arrives("b", &a, 0, "one,");
+    // The project is removed from the app while the node is down, so the node isn't told.
+    d.restart();
+    d.write("b", "two,");
+    let shared = &d.n.shared;
+    wait_for("the server to have the project again", &|| {
+        (shared.lock().live.as_ref()).is_some_and(|(_, live)| live.contains(&a))
+    });
+    let paired = super::super::pairing::Paired::unverified(&d.n.dir).unwrap();
+    let b = shared.lock().agents.get("b").cloned().unwrap();
+    assert_eq!(shared.lock().sends(&paired, &b), None);
+    // Told again, without the project: none of what was written since goes.
+    d.follow(&[]);
+    d.looked();
+    d.sent("b", &[(&a, 0, "one,")]);
+}
+
+#[test]
+fn a_restarted_node_told_its_projects_again_sends_what_was_written_meanwhile() {
+    let mut d = Sender::new();
+    let a = room('a');
+    d.relay.answer(&a, "live");
+    d.follow(&[("01APP", &a)]);
+    d.agent("b", "01APP");
+    d.write("b", "one,");
+    d.arrives("b", &a, 0, "one,");
+    d.restart();
+    d.write("b", "two");
+    d.follow(&[("01APP", &a)]);
+    d.arrives("b", &a, 4, "two");
 }
