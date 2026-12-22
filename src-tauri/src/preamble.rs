@@ -227,8 +227,9 @@ const CARD_DISCUSSION: &str =
     "- This message was posted in a card's Discussion: the \"re: epic-…\" or
   \"re: task-…\" at its start names the card. Your reply shows there under it, and
   the person's answer comes back as another message from that Discussion. An
-  answer that names no agent goes to whoever has the card, so end each reply by
-  asking them to start their answer with @ and your name.
+  answer that names no agent may go to another agent, so when a reply asks the
+  person something, ask them to start their answer with @ and your name, before
+  your questions, and still end the reply with a question.
   When it asks you to grill an idea or a plan, or to brainstorm it, use your own
   grilling or brainstorming skill if you have one; otherwise:
   Grill: walk the decisions the card leaves open, one round at a time. Ask a few
@@ -1332,7 +1333,7 @@ mod tests {
             );
             // An answer that names no agent goes to the card's holder, not necessarily this agent.
             assert!(
-                t.contains("asking them to start their answer with @ and your name"),
+                t.contains("ask them to start their answer with @ and your name, before your questions, and still end the reply with a question"),
                 "{text}"
             );
         }

@@ -111,6 +111,7 @@ impl Threads {
             thread,
             self,
             false,
+            resent && crate::preamble::in_card_discussion(&words),
         )?;
         let e = Event::AskedAgain {
             id: message.to_string(),
