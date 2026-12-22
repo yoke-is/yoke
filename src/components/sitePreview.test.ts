@@ -96,7 +96,7 @@ it("says a project deploys as its own Worker, with its assets folder or none", (
 });
 it("says a Worker project's static site goes without its Worker where the relay can't host it", () => {
   const view = previewSection({ ...idle, value: { local: true, site: "public", without_worker: "wrangler.toml", live: null } }, vi.fn(), vi.fn())!;
-  expect(view.textContent).toContain("Publishes public/ without the Worker in wrangler.toml: Yoke's relay can't host a project's own Worker yet. New previews are Permissioned.");
+  expect(view.textContent).toContain("Publishes public/ without the Worker in wrangler.toml: Yoke's server can't host a project's own Worker yet. New previews are Permissioned.");
   expect(view.querySelector<HTMLButtonElement>(".deploy-site")!.disabled).toBe(false);
 });
 it("says why a project with a wrangler config can't deploy, in place of no site found", () => {
