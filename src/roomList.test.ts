@@ -103,6 +103,28 @@ describe("room list", () => {
     expect(el.textContent).toContain("2 of 50 shared projects");
   });
 
+  it.each([true, false])("says a moved project stays shared when only its old room ends (known before the press: %s)", async (known) => {
+    const kept = { ...HERE, on_server: true };
+    const old = { ...TEST, project: "p1", name: "Website", old_room: known };
+    const { call, state } = fake(known ? [kept, old] : [old]);
+    const el = await mount(call);
+    state.rooms = [kept, old];
+    if (known) expect(el.textContent).toContain("on Yoke's test server, before it moved");
+    buttons(el, known ? "End old sharing…" : "Stop sharing…")[0].click();
+    await flush();
+    if (known) {
+      expect(el.textContent).toContain("The project stays shared from Yoke's server.");
+      expect(el.textContent).not.toContain("Everyone who joined is disconnected");
+    }
+    buttons(el, known ? "End old sharing" : "Stop sharing")[0].click();
+    await flush();
+    await flush();
+    expect(call).toHaveBeenCalledWith("room_delete", { room: TEST.room, relay: TEST.relay });
+    expect(el.querySelector(".notice")?.textContent).toBe(
+      "Ended the old sharing for Website. Its old links no longer work. The project is still shared from Yoke's server.",
+    );
+  });
+
   it("deletes a room only on a second, explicit press", async () => {
     const { call, state } = fake();
     const el = await mount(call);

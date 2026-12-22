@@ -1001,6 +1001,7 @@ let ownedRooms = [
     test_server: true,
   },
   { room: "8899aabbccddeeff0011223344556677", created: Date.UTC(2026, 11, 9), project: null, name: "Launch plan", on_server: true, ...onLiveServer },
+  { room: "7788990011aabbccddeeff2233445566", created: Date.UTC(2026, 6, 20), project: null, name: "Launch plan", old_room: true, relay: "https://relay-staging.yoke.is", test_server: true },
 ];
 /** Cooks `agent_retire` clocked out; they leave the mock's status. */
 const retired = new Set<string>(params.has("agentnames") ? ["app", "mock", "ops", "guest", "reviewer"] : []);

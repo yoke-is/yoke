@@ -18,6 +18,8 @@ export interface OwnedRoom {
   name: string | null;
   /** Its project is kept on Yoke's server, the only live copy, so it has no Stop sharing here. */
   on_server?: boolean;
+  /** The room its project moved from: the project stays shared from Yoke's server without it. */
+  old_room?: boolean;
 }
 
 export interface OwnedRooms {
@@ -41,6 +43,9 @@ export function roomLabel(r: OwnedRoom): string {
 export function roomCount(rooms: number, quota: number): string {
   return `${rooms} of ${quota} shared project${quota === 1 ? "" : "s"}`;
 }
+
+const oldEnded = (what: string) =>
+  `Ended the old sharing for ${what}. Its old links no longer work. The project is still shared from Yoke's server.`;
 
 export function roomListSection(call: Call): HTMLElement {
   const el = h("section", { class: "room-list" });
@@ -72,18 +77,27 @@ export function roomListSection(call: Call): HTMLElement {
     if (deleting) return;
     deleting = r.room;
     confirming = null;
+    let ended = "";
     draw();
     try {
       await call("room_delete", { room: r.room, relay: r.relay });
       rooms = rooms.filter((x) => x.room !== r.room);
       const what = r.name ? r.name : "that project";
-      status = `Stopped sharing ${what}. Everyone who joined was disconnected, and its links no longer work.`;
+      status = r.old_room
+        ? oldEnded(what)
+        : `Stopped sharing ${what}. Everyone who joined was disconnected, and its links no longer work.`;
+      ended = what;
     } catch (e) {
       status = `Couldn't stop sharing: ${message(e)}`;
     }
     deleting = null;
     draw();
     await load();
+    // The list may not have known, when it was pressed, that the server keeps the project.
+    if (ended && r.project && rooms.some((x) => x.on_server && x.project === r.project)) {
+      status = oldEnded(ended);
+      draw();
+    }
   };
 
   function row(r: OwnedRoom) {
@@ -99,7 +113,7 @@ export function roomListSection(call: Call): HTMLElement {
       h(
         "span",
         { class: "help" },
-        ` · shared ${when}${r.test_server ? " on Yoke's test server" : ""}`,
+        ` · shared ${when}${r.test_server ? " on Yoke's test server" : ""}${r.old_room ? ", before it moved" : ""}`,
       ),
     );
     if (r.on_server) {
@@ -125,9 +139,11 @@ export function roomListSection(call: Call): HTMLElement {
           h(
             "span",
             { class: "help" },
-            "Stop sharing for good? Everyone who joined is disconnected, and its links stop working.",
+            r.old_room
+              ? "End the old sharing for good? Its old links stop working, and anyone who hasn't moved over yet needs a new invite. The project stays shared from Yoke's server."
+              : "Stop sharing for good? Everyone who joined is disconnected, and its links stop working.",
           ),
-          button("Stop sharing", () => void remove(r), "danger"),
+          button(r.old_room ? "End old sharing" : "Stop sharing", () => void remove(r), "danger"),
           button("Cancel", () => {
             confirming = null;
             draw();
@@ -135,7 +151,7 @@ export function roomListSection(call: Call): HTMLElement {
         ),
       );
     }
-    const b = button(deleting === r.room ? "Stopping…" : "Stop sharing…", () => {
+    const b = button(deleting === r.room ? "Stopping…" : r.old_room ? "End old sharing…" : "Stop sharing…", () => {
       confirming = r.room;
       draw();
     });

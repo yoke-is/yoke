@@ -289,6 +289,9 @@ pub struct OwnedRoomView {
     pub name: Option<String>,
     /// Its project is kept on the server: Stop sharing would erase it, so the server refuses.
     pub on_server: bool,
+    /// The room its project moved from, while the server keeps the project in the new one:
+    /// ending it leaves the project shared.
+    pub old_room: bool,
 }
 
 /// The host's project rooms, oldest first, and how many they may have on this app's server
@@ -788,15 +791,16 @@ impl Rooms {
             return Err(unlisted.join(" "));
         }
         // One kept on the server has no Stop sharing, so the room it moved from keeps its own.
-        let ids: Vec<String> = (listed.iter().filter(|(_, r)| !r.on_server))
-            .map(|(_, r)| r.room.clone())
-            .collect();
+        let (kept, ids): (Vec<_>, Vec<_>) = (listed.iter())
+            .map(|(_, r)| (r.on_server, r.room.clone()))
+            .partition(|(on_server, _)| *on_server);
+        let has = |rooms: &[(bool, String)], id: &String| rooms.iter().any(|(_, r)| r == id);
         let old_of = |room: &str| {
             shared
                 .iter()
                 .find(|(_, _, _, f)| f.as_ref().is_some_and(|f| f.room == room))
         };
-        listed.retain(|(_, r)| !old_of(&r.room).is_some_and(|(_, _, now, _)| ids.contains(now)));
+        listed.retain(|(_, r)| !old_of(&r.room).is_some_and(|(_, _, now, _)| has(&ids, now)));
         listed.sort_by_key(|(_, r)| r.created);
         let projects = self
             .bridge
@@ -816,6 +820,7 @@ impl Rooms {
                     .map(|p| p.name.clone())
                     .or(r.name);
                 OwnedRoomView {
+                    old_room: old_of(&r.room).is_some_and(|(_, _, now, _)| has(&kept, now)),
                     room: r.room,
                     test_server: !same_relay(&relay, &self.relay)
                         && same_relay(&relay, relay::STAGING_RELAY),
@@ -2544,6 +2549,10 @@ mod tests {
                 (ROOM.to_string(), own.clone(), name),
             ]
         );
+        let old: Vec<bool> = (r.owned().unwrap().rooms.iter())
+            .map(|o| o.old_room)
+            .collect();
+        assert_eq!(old, [true, false], "ending the old one leaves it shared");
         assert_eq!(r.delete(OLD_ROOM, &test).unwrap(), [OLD_ROOM]);
         assert!(test_held.lock().unwrap().is_empty());
         assert!(
