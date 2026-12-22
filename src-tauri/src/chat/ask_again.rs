@@ -278,7 +278,15 @@ impl Threads {
         // screens Memory never reads, as the message itself did. The project may have changed
         // swarms since. They go as the thread holds them, with the mark that says they're private.
         if private.is_some() {
-            project = bridge.hold_imessage_session(&project)?;
+            project = match bridge.hold_imessage_session(&project) {
+                Ok(pinned) => pinned,
+                // Nothing went, so a later look may still send it.
+                Err(e) if retry.is_some() => {
+                    eprintln!("yoke: asking again for {message} in {thread} waits: {e}");
+                    return Ok(None);
+                }
+                Err(e) => return Err(e),
+            };
         }
         let (resent, words) = if has {
             let mut words = reminder(message, at, now, imessage_words(text));
@@ -552,6 +560,21 @@ mod tests {
             assert!(matches!(line, Event::AskedAgain { retry: Some(1), .. }));
             assert!(host_only(line, &private_ids(&thread)), "{status}");
         }
+    }
+
+    #[test]
+    fn yokes_own_retry_of_an_imessage_waits_out_a_swarm_that_cant_be_marked() {
+        let s = Swarm::on(LOCAL);
+        imessage(&s);
+        s.says(&[("sous", idle())], &[("t0", "sous", "failed")]);
+        s.rig.kitchen_cases("  ls) exit 1 ;;");
+        assert_eq!(retries(&s, 0, 2), Vec::<f64>::new());
+        assert!(ask(&s).is_err(), "asked by hand, it says so");
+        s.rig.kitchen_cases(
+            r#"  ls) echo '{"kitchens":[{"id":"i9","name":"k","running":true}]}' ;;"#,
+        );
+        assert_eq!(retries(&s, 3, 3), vec![3.0]);
+        assert_eq!(s.rig.bridge.config().imessage_swarms, ["i9"]);
     }
 
     #[test]
