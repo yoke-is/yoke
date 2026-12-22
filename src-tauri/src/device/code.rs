@@ -237,10 +237,15 @@ impl Answerer {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shown {
     subject: String,
-    pub compared: Compared,
+    compared: Compared,
 }
 
 impl Shown {
+    /// The six digits this screen shows. The keys come only from [`Shown::confirmed`].
+    pub fn code(&self) -> &str {
+        &self.compared.code
+    }
+
     /// The person said the codes match: the new device's keys, which may now be signed in,
     /// unless that person's exchanges closed while this one was open.
     pub fn confirmed(self, count: &dyn Count, now: u64) -> Result<Compared, Refused> {
@@ -321,9 +326,10 @@ impl<V: Vault> KeptMismatches<V> {
     }
 
     fn read(&self) -> Result<Mismatches, Refused> {
-        match self.vault.get().map_err(|_| Refused::Unreadable)? {
+        match self.vault.get().map_err(|e| unreadable("read", &e))? {
             None => Ok(Mismatches::default()),
-            Some(bytes) => serde_json::from_slice(&bytes).map_err(|_| Refused::Unreadable),
+            Some(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|_| unreadable("parse", "not a mismatch count")),
         }
     }
 
@@ -338,10 +344,18 @@ impl<V: Vault> KeptMismatches<V> {
             m.note(subject, *at)?;
         }
         let bytes = serde_json::to_vec(&m).expect("the count serializes");
-        self.vault.set(&bytes).map_err(|_| Refused::Unreadable)?;
+        self.vault
+            .set(&bytes)
+            .map_err(|e| unreadable("write", &e))?;
         pending.clear();
         Ok(m)
     }
+}
+
+/// Logs why the kept count failed, which the refusal doesn't carry.
+fn unreadable(step: &str, why: &str) -> Refused {
+    eprintln!("[device-links] mismatch count {step} failed: {why}");
+    Refused::Unreadable
 }
 
 impl<V: Vault> Count for KeptMismatches<V> {

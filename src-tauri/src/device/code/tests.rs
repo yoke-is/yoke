@@ -44,7 +44,7 @@ fn exchange(new: &DeviceKey, old: &DeviceKey, count: &dyn Count) -> (Compared, S
 fn both_screens_show_one_six_digit_code_over_both_devices_keys() {
     let (new, old) = (DeviceKey::random(), DeviceKey::random());
     let (mine, theirs) = exchange(&new, &old, &Mismatches::default());
-    assert_eq!(mine.code, theirs.compared.code);
+    assert_eq!(mine.code, theirs.code());
     assert_eq!(mine.code.len(), 6);
     assert!(mine.code.bytes().all(|b| b.is_ascii_digit()));
     assert_eq!(mine.new, new.public());
@@ -71,7 +71,7 @@ fn a_relay_that_swaps_the_old_devices_key_gets_another_code() {
     answer.keys = relay.public();
     let (reveal, mine) = n.answered(&answer).unwrap();
     let theirs = a.revealed(&reveal).unwrap();
-    assert_ne!(mine.code, theirs.compared.code);
+    assert_ne!(mine.code, theirs.code());
 }
 
 #[test]
@@ -103,7 +103,7 @@ fn a_relay_in_the_middle_with_keys_and_nonces_of_its_own_gets_other_codes() {
     let (fake_reveal, _) = fake_n.answered(&answer).unwrap();
     let theirs = a.revealed(&fake_reveal).unwrap();
     assert!(fake_a.revealed(&reveal).is_ok());
-    assert_ne!(mine.code, theirs.compared.code);
+    assert_ne!(mine.code, theirs.code());
     // What the old device would sign in is the relay's key, never the new device's: the code
     // that would have to match covers it.
     assert_eq!(theirs.compared.new, relay_new.public());
@@ -332,6 +332,7 @@ fn the_kept_count_is_its_own_keychain_item_never_the_device_keys() {
     assert_ne!(SERVICE, crate::device::SERVICE);
     assert_ne!(DEV_SERVICE, crate::device::DEV_SERVICE);
     assert_ne!(SERVICE, crate::device::numbers::SERVICE);
+    assert_ne!(DEV_SERVICE, crate::device::numbers::DEV_SERVICE);
 }
 
 #[test]
