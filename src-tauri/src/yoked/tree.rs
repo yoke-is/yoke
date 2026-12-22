@@ -978,6 +978,8 @@ int main(int argc, char **argv) {
     #[test]
     fn a_real_child_of_an_agent_is_the_agents_and_this_process_isnt() {
         let f = Family::start();
+        // macOS hides the tag of an Apple program such as this child, so only the walk can tell.
+        assert!(in_any(f.child, &[f.root()]));
         assert!(descends(&info, f.child, &[f.root()]));
         assert!(!descends(&info, std::process::id() as i32, &[f.root()]));
     }
