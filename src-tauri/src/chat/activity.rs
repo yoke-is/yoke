@@ -265,6 +265,17 @@ impl Threads {
         {
             return;
         }
+        // Looked at before either turn is taken, so a read that must wait uses up neither.
+        if !remote
+            && self
+                .local_activity
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(thread)
+                .is_some_and(|at| Instant::now() < *at)
+        {
+            return;
+        }
         // The chat poll reads this Mac's swarm whenever it is due; any other read waits its turn.
         if (remote || every_project) && !self.remote_due(thread, stopped()) {
             return;
@@ -1062,6 +1073,13 @@ mod polling_tests {
             "this Mac's swarm too, paced"
         );
         assert_eq!(rig.calls().len(), 1);
+        // Just read by the chat poll: this one waits, and keeps its own turn for when it needn't.
+        t.remote_activity.lock().unwrap().clear();
+        t.poll_every_activity(&rig.bridge, &local.id, &|| false);
+        assert_eq!(rig.calls().len(), 1);
+        t.local_activity.lock().unwrap().clear();
+        t.poll_every_activity(&rig.bridge, &local.id, &|| false);
+        assert_eq!(rig.calls().len(), 2);
         fs::remove_file(rig.dir.path().join("kitchen.log")).unwrap();
         let remote = rig.project("box", "remote", "/");
         t.poll_every_activity(&rig.bridge, &remote.id, &|| true);
