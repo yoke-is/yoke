@@ -773,7 +773,7 @@ const ORDINARY: [&str; 14] = [
     "was",
 ];
 
-/// Words that name a device wherever they stand; `mac`, `mini`, `mbp` and `air` need an end.
+/// Words that name a device wherever they stand; `mac`, `mini`, `mbp`, `mba` and `air` need an end.
 const DEVICES: &str = "airpods|macbook|mac-?mini|mac-?studio|mac-?pro|imac|iphone|ipad|laptop";
 
 /// Where the name `re` finds starts a word that says whose something is. A device's name has it
@@ -782,7 +782,7 @@ const DEVICES: &str = "airpods|macbook|mac-?mini|mac-?studio|mac-?pro|imac|iphon
 /// capital, a bare s is enough (`Danas Beats`).
 fn owners<'a>(re: &'a Regex, text: &'a str) -> impl Iterator<Item = Range<usize>> + 'a {
     static DEVICE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(&format!(r"(?i)^(?:'?s[-_\s]|([a-z]{{0,3}})[-_]?)(?:{DEVICES}|((?:mac|mini|mbp|air)(?:[^a-z]|$)))"))
+        Regex::new(&format!(r"(?i)^(?:'?s[-_\s]|([a-z]{{0,3}})[-_]?)(?:{DEVICES}|((?:mac|mini|mbp|mba|air)(?:[^a-z]|$)))"))
         .unwrap()
     });
     re.find_iter(text).filter_map(|m| {
@@ -821,7 +821,7 @@ fn devices(text: &str) -> Vec<Range<usize>> {
     static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{L}\p{N}\p{M}._-]+").unwrap());
     static DEVICE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(&format!(
-            r"(?i){DEVICES}|(?:^|[^a-z])(?:mac|mini|mbp|air)(?:[^a-z]|$)"
+            r"(?i){DEVICES}|(?:^|[^a-z])(?:mac|mini|mbp|mba|air)(?:[^a-z]|$)"
         ))
         .unwrap()
     });
@@ -831,13 +831,14 @@ fn devices(text: &str) -> Vec<Range<usize>> {
 }
 
 /// Where the name `re` finds stands in one of `devices`, first or last or between, as each
-/// language puts it: `macbook-pro-de-dana`, `MacBook-Pro-dEmma`, `dana-work-mbp`. It may have a
-/// French or Italian `d` or `l` before it and an ending of up to three letters. A name of two
+/// language puts it: `macbook-pro-de-dana`, `MacBook-Pro-dEmma`, `dana-work-mbp`. It may have
+/// one or two letters before it (`dEmma`, the initial in `jsmith-mbp`) and up to three after it.
+/// A name of two
 /// letters counts only between marks, and an initial never: both are in too many other words.
 fn in_devices(re: &Regex, text: &str, devices: &[Range<usize>]) -> Vec<Range<usize>> {
     static ENDING: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(&format!(
-            r"(?i)^([a-z]{{0,3}}?)(?:[^\p{{L}}]|$|{DEVICES}|mac|mini|mbp)"
+            r"(?i)^([a-z]{{0,3}}?)(?:[^\p{{L}}]|$|{DEVICES}|mac|mini|mbp|mba)"
         ))
         .unwrap()
     });
@@ -854,7 +855,7 @@ fn in_devices(re: &Regex, text: &str, devices: &[Range<usize>]) -> Vec<Range<usi
             // `Min` and an i are `mini`.
             let found = format!("{}{}", m.as_str(), ending.as_str()).to_lowercase();
             let own = !whole && ["mini", "studio", "local", "tail"].contains(&found.as_str());
-            let starts = matches!(glued, "" | "d" | "l" | "D" | "L");
+            let starts = glued.chars().count() <= 2;
             let long = m.as_str().chars().count() >= if whole { 2 } else { 3 };
             if starts && long && !own {
                 hits.push(d.start + m.start()..d.start + m.end() + ending.len());
@@ -2427,6 +2428,11 @@ mod tests {
             ("danas-14-macbook-pro", "[name]-14-macbook-pro"),
             ("dana-laptop", "[name]-laptop"),
             ("macmini-de-dana", "macmini-de-[name]"),
+            ("jweiss-mbp", "j[name]-mbp"),
+            ("JWeiss-MBP.local", "J[name]-MBP.local"),
+            ("wkjaers-macbook-pro.ts.net", "w[name]-macbook-pro.ts.net"),
+            ("mjkaya-mba", "mj[name]-mba"),
+            ("weissj-mbp", "[name]-mbp"),
             ("dana-work-macmini", "[name]-work-macmini"),
             ("imac-de-dana-whitfields", "imac-de-[name]"),
             ("dana whitfields airpods", "[name] airpods"),
