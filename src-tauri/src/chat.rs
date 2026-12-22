@@ -2807,7 +2807,8 @@ impl OpenIndex {
                     }
                     m.asked = m.asked.max(*at);
                     m.interrupted = false;
-                    if *resent {
+                    // One that wasn't confirmed names no ticket: the last known one is still watched.
+                    if *resent && ticket.is_some() {
                         m.ticket.clone_from(ticket);
                     }
                 }

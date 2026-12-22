@@ -119,14 +119,7 @@ impl Threads {
         member: &str,
     ) -> Result<MayAsk> {
         let events = self.load(thread)?;
-        member_may(&events, message, member, now_ms())?;
-        // It waits beside its agent's turn, which answers it next. A reminder in this person's name
-        // would wait there under the same id, in place of their words.
-        if crate::waiting::ticket_of(bridge.store().dir(), message).is_some() {
-            return Err(BridgeError::Invalid(
-                "That message is still waiting in line for its agent, so it can't be asked again yet.".into(),
-            ));
-        }
+        self.member_ready(bridge, &events, message, member, now_ms())?;
         let Some(sent) = find_sent(&events, message) else {
             return Err(BridgeError::Invalid(NOT_THEIRS.into()));
         };
@@ -148,6 +141,25 @@ impl Threads {
         })
     }
 
+    /// [`member_may`], and the message isn't waiting in line for its agent, where Yoke itself sends
+    /// it again if it must ([`crate::waiting`]).
+    fn member_ready(
+        &self,
+        bridge: &KitchenBridge,
+        events: &[Event],
+        message: &str,
+        member: &str,
+        now: u64,
+    ) -> Result<()> {
+        member_may(events, message, member, now)?;
+        match crate::waiting::ticket_of(bridge.store().dir(), message) {
+            Some(_) => Err(BridgeError::Invalid(
+                "That message is still waiting in line for its agent, so it can't be asked again yet.".into(),
+            )),
+            None => Ok(()),
+        }
+    }
+
     /// `ask_again` for room member `member`, about their own open message. What goes is what this
     /// Mac's thread holds of it, and words that go again are theirs, never the host's.
     pub fn ask_again_by(
@@ -160,9 +172,10 @@ impl Threads {
         let _active = self.agent_enter(thread, message).map_err(|_| {
             BridgeError::Invalid("That message is being asked again or cancelled.".into())
         })?;
-        self.may_ask_again(bridge, thread, message, member)?;
         let events = self.load(thread)?;
         let now = now_ms();
+        // Again under this message's lock: another ask may have gone since `may_ask_again`.
+        self.member_ready(bridge, &events, message, member, now)?;
         let Some((text, context)) = words_of(&events, message) else {
             return Err(BridgeError::Invalid(NOT_THEIRS.into()));
         };
@@ -344,20 +357,15 @@ impl Threads {
         // theirs, it would count as their new ask wherever their messages are kept apart (a
         // waiting list keeps one entry per message id, which the reminder's words would replace).
         // An invited person's goes as theirs all the same: whatever asks an agent on their account
-        // carries the lines that say so, and declines no prompt of the host's. `may_ask_again` has
-        // turned away one that is waiting there.
-        let from_person = resent || theirs;
-        let sent = bridge.send_ticket_in_thread(
-            &project,
-            &agent,
-            &words,
-            if resent { context } else { None },
-            if from_person { &me } else { &notice },
-            message,
-            thread,
-            self,
-            false,
-        );
+        // carries the lines that say so, and declines no prompt of the host's.
+        let sent = if resent {
+            bridge.send_ticket_in_thread(
+                &project, &agent, &words, context, &me, message, thread, self, false,
+            )
+        } else {
+            let by = if theirs { &me } else { &notice };
+            bridge.send_reminder_in_thread(&project, &agent, &words, by, message, thread, self)
+        };
         // It may have gone: kept, so an invited person's next ask waits as if it had.
         let (ticket, unconfirmed) = match sent {
             Ok(sent) => (sent.ticket_id(), false),
@@ -963,6 +971,22 @@ mod tests {
             a["state"] = "idle".into();
         }
         std::fs::write(file, status.to_string()).unwrap();
+    }
+
+    #[test]
+    fn a_members_reminder_never_waits_in_line_in_place_of_their_words() {
+        let s = Swarm::on(LOCAL);
+        from_sam(&s, 11);
+        s.says(&[("sous", idle())], &[("t0", "sous", "queued")]);
+        // Their message is the last a person sent this agent, and still queued: the next person's
+        // message would wait behind it.
+        let dir = s.rig.bridge.store().dir();
+        crate::waiting::set_last_ticket(dir, &s.project.id, "sous", "t0").unwrap();
+        assert!(!resent(&sam_asks(&s).unwrap()));
+        assert_eq!(crate::waiting::ticket_of(dir, "m1"), None);
+        assert_eq!(tickets(&s).len(), 1);
+        let last = crate::waiting::last_ticket(dir, &s.project.id, "sous");
+        assert_eq!(last.as_deref(), Some("t0"));
     }
 
     #[test]

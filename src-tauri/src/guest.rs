@@ -391,7 +391,7 @@ pub struct Joined {
     /// The latest time this person asked again about each of their messages, as the host answered.
     /// The host's app sends the room no such lines, so only this Yoke has them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    asked_again: Vec<Event>,
+    asked_again: Vec<AskedAgain>,
     /// The channels the host's app says this person can read; none from an older one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     shared: Option<crate::dm::SharedChannels>,
@@ -657,6 +657,14 @@ const LIBRARY_HOST_UPDATE: &str =
 
 /// What the guest says when the host answers an ask with the wrong kind of answer.
 const OTHER_ANSWER: &str = "The host answered with something else; try again.";
+/// That this person asked again about a message, and the last of the room's events then: the line
+/// keeps that place, since what comes after the last line in a thread is what they haven't read.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct AskedAgain {
+    after: u64,
+    line: Event,
+}
+
 /// What a guest does when its Accountable change is refused with `error`: a host from before
 /// the "still what this window showed" check refuses the field it doesn't know.
 #[derive(Debug, PartialEq)]
@@ -1121,15 +1129,39 @@ impl GuestRoom {
         self.persist();
     }
 
-    /// Keep that this person asked again about a message, in place of any earlier time they did.
-    fn keep_asked_again(&mut self, asked: Event) {
+    /// The thread line the host answered an Ask again with, kept in place of any earlier one for
+    /// that message.
+    fn take_asked_again(&mut self, answer: Answer) -> Result<Event, String> {
+        let Answer::AskedAgain(line) = answer else {
+            return Err(OTHER_ANSWER.into());
+        };
         let of = |e: &Event| crate::channels::message_of(e).map(str::to_string);
-        let message = of(&asked);
-        self.j.asked_again.retain(|e| of(e) != message);
-        self.j.asked_again.push(asked);
+        let message = of(&line);
+        self.j.asked_again.retain(|a| of(&a.line) != message);
+        self.j.asked_again.push(AskedAgain {
+            after: self.j.events.keys().next_back().copied().unwrap_or(0),
+            line: (*line).clone(),
+        });
         let over = self.j.asked_again.len().saturating_sub(ASKED_AGAIN_MAX);
         self.j.asked_again.drain(..over);
         self.persist();
+        Ok(*line)
+    }
+
+    /// The room's events in the order they came, each kept [`AskedAgain`] line where it was made.
+    fn lines(&self) -> Vec<Event> {
+        let mut kept: Vec<&AskedAgain> = self.j.asked_again.iter().collect();
+        kept.sort_by_key(|a| a.after);
+        let mut kept = kept.into_iter().peekable();
+        let mut out = Vec::with_capacity(self.j.events.len() + kept.len());
+        for (n, e) in &self.j.events {
+            while let Some(a) = kept.next_if(|a| a.after < *n) {
+                out.push(a.line.clone());
+            }
+            out.push(e.clone());
+        }
+        out.extend(kept.map(|a| a.line.clone()));
+        out
     }
 
     /// Drop a message of ours the host's app just cancelled before its Approve. False when it
@@ -2228,16 +2260,13 @@ impl GuestRoom {
                 .any(|e| matches!(e, Event::Cancelled { id, .. } if id == c))
         };
         let cancelled = self.cancelled.iter().filter(|(id, _)| !came(id));
-        self.j
-            .events
-            .values()
-            .cloned()
+        self.lines()
+            .into_iter()
             .chain(cancelled.map(|(id, at)| Event::Cancelled {
                 id: id.clone(),
                 at: *at,
                 deleted: false,
             }))
-            .chain(self.j.asked_again.iter().cloned())
             .filter(|e| !closed(e))
             .map(|mut e| {
                 if let Event::Sent { to, .. }
@@ -3177,11 +3206,7 @@ impl Guest {
             message: message.into(),
         };
         match self.ask_host(room, ask, ASK_WAIT) {
-            Ok(Answer::AskedAgain(e)) => {
-                self.with(room, |r| r.keep_asked_again((*e).clone()))?;
-                Ok(*e)
-            }
-            Ok(_) => Err(OTHER_ANSWER.into()),
+            Ok(answer) => self.with(room, |r| r.take_asked_again(answer))?,
             Err(e) if e == HOST_TOO_OLD => Err(ASK_AGAIN_TOO_OLD.into()),
             Err(e) => Err(e),
         }
@@ -8921,8 +8946,22 @@ pub(crate) mod tests {
             author: crate::chat::Author::guest("m1", "Sam"),
         };
         // The host's app never sends these lines, so this Yoke keeps its own, the latest per message.
-        g.keep_asked_again(asked(5));
-        g.keep_asked_again(asked(9));
+        let answer = |at| Answer::AskedAgain(Box::new(asked(at)));
+        let said = |id: &str| Event::Posted {
+            id: id.into(),
+            at: 1,
+            file: format!("{id}.md"),
+            text: id.into(),
+        };
+        g.j.events.insert(3, said("before"));
+        assert_eq!(g.take_asked_again(answer(5)), Ok(asked(5)));
+        assert_eq!(g.take_asked_again(answer(9)), Ok(asked(9)));
+        assert!(g.take_asked_again(Answer::Cancelled).is_err());
+        // What comes after it is unread: the line never becomes the last one again, whatever the
+        // clocks say.
+        g.j.events.insert(4, said("after"));
+        g.persist();
+        assert_eq!(g.thread(), [said("before"), asked(9), said("after")]);
         let lines = |g: &GuestRoom| -> Vec<Event> {
             (g.thread().into_iter())
                 .filter(|e| matches!(e, Event::AskedAgain { .. }))
