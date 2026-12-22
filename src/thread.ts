@@ -42,7 +42,10 @@ export type ChatEvent =
    *  any agent replied, so it isn't shown to anyone. */
   | { type: "cancelled"; id: string; at: number; deleted?: boolean }
   /** `author` put `emoji` on the message whose reply source is `target`; `on` false takes it back. */
-  | { type: "reaction"; id: string; at: number; target: string; emoji: string; on: boolean; author?: ReactionAuthor };
+  | { type: "reaction"; id: string; at: number; target: string; emoji: string; on: boolean; author?: ReactionAuthor }
+  /** `author` asked again for an answer to message `id`, which waits afresh from `at`. `resent`: its
+   *  words went again, since its agent no longer had it; otherwise its agent was reminded of it. */
+  | { type: "asked_again"; id: string; at: number; resent: boolean; ticket?: string; author?: Author };
 
 /** Who reacted: a person, as any author, or an agent by its roster name. */
 export type ReactionAuthor = Author | { id?: string; name: string; role: "agent" };
@@ -97,6 +100,8 @@ export interface Turn {
   steered?: "entered" | "typed";
   /** The host pressed Escape on the cook mid-turn; the turn has no words of its own. */
   interrupted?: boolean;
+  /** The latest time someone asked again for an answer, and whether the words went again. */
+  askedAgain?: { at: number; resent: boolean };
 }
 
 /** Whether `viewer` wrote the turn, so it is drawn as "me". */
@@ -179,6 +184,11 @@ export function turns(events: ChatEvent[]): Turn[] {
       byId.get(e.id)?.replies.push({ key: eventKey(e), at: e.at, text: e.text, isFinal: true, from: e.from, note: e.role === "note" });
       continue;
     }
+    if (e.type === "asked_again") {
+      const asked = byId.get(e.id);
+      if (asked && e.at >= (asked.askedAgain?.at ?? 0)) asked.askedAgain = { at: e.at, resent: e.resent };
+      continue;
+    }
     if (e.type === "cancelled") {
       const c = byId.get(e.id);
       if (c) c.cancelled = true;
@@ -226,7 +236,23 @@ export function turns(events: ChatEvent[]): Turn[] {
 export function waitState(t: Turn, now: number): "answered" | "cancelled" | "working" | "slow" {
   if (t.answered) return "answered";
   if (t.cancelled) return "cancelled";
-  return now - t.at >= SLOW_MS ? "slow" : "working";
+  return now - waitingSince(t) >= SLOW_MS ? "slow" : "working";
+}
+
+/** When the turn's current wait began: when it was sent, or last asked again. */
+export function waitingSince(t: Turn): number {
+  return Math.max(t.at, t.askedAgain?.at ?? 0);
+}
+
+/** Past this, an unanswered message no longer counts as waiting: Yoke stops polling for its reply long before. */
+const WAIT_COUNTED_MS = 24 * 3600 * 1000;
+
+/** How long the oldest message a person sent `project`'s Concierge has waited for its answer, or
+ *  null when none waits. Messages to one of its agents by name, steers and Yoke's notices aren't
+ *  in its queue. */
+export function oldestWaiting(all: readonly Turn[], project: string, now: number): number | null {
+  const open = all.filter((t) => t.to === project && !t.cook && !t.bot && !t.posted && !t.steered && !t.interrupted && !t.handedOff && t.author.role !== "notice" && !t.answered && !t.cancelled && !t.deleted && now - t.at < WAIT_COUNTED_MS);
+  return open.length ? now - Math.min(...open.map((t) => t.at)) : null;
 }
 
 /** "45 s", "1 min 12 s", "1 h 3 min". */
@@ -605,6 +631,7 @@ export function eventKey(e: ChatEvent): string {
   if (e.type === "posted") return `posted|${e.id}`;
   if (e.type === "cancelled") return `cancelled|${e.id}`;
   if (e.type === "reaction") return `reaction|${e.id}`;
+  if (e.type === "asked_again") return `asked_again|${e.id}|${e.at}`;
   return `sent|${e.id}`;
 }
 

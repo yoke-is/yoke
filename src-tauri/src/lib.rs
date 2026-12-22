@@ -38,6 +38,7 @@ pub mod desktop;
 pub mod device;
 pub mod devserver;
 pub mod dm;
+pub mod domains;
 pub mod envbackup;
 pub mod envfiles;
 pub mod envrestore;
@@ -148,6 +149,7 @@ pub mod updater;
 #[cfg(feature = "voice")]
 pub mod voice;
 pub mod voices;
+pub mod waiting;
 pub mod whatsnew;
 pub mod worker;
 pub mod worker_deploy;
@@ -328,6 +330,7 @@ const HOST_ONLY: &[&str] = &[
     "canvas_stamp",
     "change_memory_provider",
     "change_task_tracker",
+    "chat_ask_again",
     "chat_interrupt",
     "claude_pointer_offer",
     "dismiss_project_action",
@@ -377,6 +380,9 @@ const HOST_ONLY: &[&str] = &[
     "room_act",
     "room_create",
     "room_delete",
+    "room_domain_add",
+    "room_domain_remove",
+    "room_domains",
     "room_invite",
     "room_invite_email",
     "room_invites",
@@ -1903,7 +1909,7 @@ async fn site_deploy_state(
             )
         });
         // The same choice the deploy makes, with the relay's answer to whether it hosts Workers
-        // from the read above (None, when it couldn't be read, tries the Worker as a deploy does).
+        // from the read above (None, when it couldn't be read, refuses as a deploy does).
         let hosts = pack.as_ref().map(|p| p.workers.unwrap_or(false));
         let site_deploy::Shown {
             site,
@@ -3333,6 +3339,32 @@ async fn chat_cancel(
         } else {
             t.cancel(b, &id, &message)?
         })
+    })
+    .await
+}
+
+/// Ask again for an answer to the host's open message `message` in project `id`: its agent is
+/// reminded of it while it still has it, and only otherwise gets `text` (and `context`), the
+/// message's words with its images inlined, again. Returns the thread line that says which.
+#[tauri::command]
+async fn chat_ask_again(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    g: GuestState<'_>,
+    id: String,
+    message: String,
+    text: String,
+    context: Option<String>,
+) -> R<Event> {
+    if !g.hosts(&id) {
+        return Err(UiError {
+            kind: "invalid".into(),
+            message: "Only the project owner can ask an agent again.".into(),
+        });
+    }
+    let t = Arc::clone(t.inner());
+    blocking(&b, move |b| {
+        Ok(t.ask_again(b, &id, &message, &text, context.as_deref())?)
     })
     .await
 }
@@ -6758,6 +6790,86 @@ async fn item_share_members_apart(r: RoomsState<'_>, id: String) -> R<bool> {
     on_rooms(r, move |r| r.item_links_apart(&id)).await
 }
 
+/// The project server of project `id`, when this Mac hosts it and it has moved there; none
+/// otherwise, since only a project on the server can be open to a domain.
+fn domain_server(
+    b: &KitchenBridge,
+    g: &guest::Guest,
+    id: &str,
+) -> Result<Option<project_tasks::Project>, String> {
+    if !g.hosts(id) {
+        return Ok(None);
+    }
+    let project = b.store().get_project(id).map_err(|e| e.to_string())?;
+    if !bd_mirror::kept_here(&project) {
+        return Ok(None);
+    }
+    project_tasks::server_for(b.store().dir(), id).map(Some)
+}
+
+/// The email domains project `id` is open to, each with how many joined through it; none when it
+/// isn't a project on the server this Mac hosts, so Share shows no Domain row.
+#[tauri::command]
+async fn room_domains(
+    r: RoomsState<'_>,
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+) -> R<Option<Vec<domains::Domain>>> {
+    let (b, guest) = (Arc::clone(b.inner()), Arc::clone(g.inner()));
+    on_rooms(r, move |_| match domain_server(&b, &guest, &id)? {
+        Some(server) => domains::list(&server).map(Some),
+        None => Ok(None),
+    })
+    .await
+}
+
+/// Open project `id` to everyone with a verified mailbox at `domain`, at `role`.
+#[tauri::command]
+async fn room_domain_add(
+    r: RoomsState<'_>,
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    domain: String,
+    role: String,
+) -> R<domains::Domain> {
+    let (b, guest, stop) = (
+        Arc::clone(b.inner()),
+        Arc::clone(g.inner()),
+        Arc::clone(s.inner()),
+    );
+    on_rooms(r, move |_| {
+        let role = room::RoomRole::parse(&role).ok_or("Pick a role for the domain.")?;
+        let may_send = || !stop.is_stopped();
+        if !may_send() {
+            return Err(domains::STOPPED.into());
+        }
+        let server = domain_server(&b, &guest, &id)?.ok_or(domains::NOT_ON_SERVER)?;
+        domains::add(b.store().dir(), &id, &server, &domain, role, &may_send)
+    })
+    .await
+}
+
+/// Close project `id` to `domain`, taking out the people it let in. It only ends access, so it
+/// goes while everything is stopped.
+#[tauri::command]
+async fn room_domain_remove(
+    r: RoomsState<'_>,
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    domain: String,
+) -> R<domains::Removed> {
+    let (b, guest) = (Arc::clone(b.inner()), Arc::clone(g.inner()));
+    on_rooms(r, move |_| {
+        let server = domain_server(&b, &guest, &id)?.ok_or(domains::NOT_ON_SERVER)?;
+        domains::remove(b.store().dir(), &id, &server, &domain)
+    })
+    .await
+}
+
 type StreamsState<'a> = State<'a, Arc<streams::Streams>>;
 
 /// The relay routes of the room stream `id` of `project` was made in.
@@ -6765,15 +6877,21 @@ fn stream_api(streams: &streams::Streams, project: &str, id: &str) -> Result<rel
     let (relay, room) = streams
         .place(project, id)?
         .ok_or("That live stream has ended.")?;
-    Ok(relay::Api::at(&relay, &room, relay::clerk_token()))
+    stream_api_at(&relay, &room)
+}
+
+/// The relay routes of room `room` on `relay`. It reads nothing of `streams.json`, so it may be
+/// called while the streams are locked.
+fn stream_api_at(relay: &str, room: &str) -> Result<relay::Api, String> {
+    Ok(relay::Api::at(relay, room, relay::clerk_token()))
 }
 
 /// Ends the live streams `marked` picks (a project's, or a room's): they are marked in one save,
 /// so each is only ever ended from then on, then tried once at once, off the window's wait,
 /// through the relay and room each was made in. Like revoking a forgotten project's links, that
 /// try runs while everything is stopped: the person asked for it, and it only ends exposure. One
-/// the relay doesn't confirm is left to the background retry (its own thread), which waits for
-/// Resume. An error is only logged, so sharing still stops.
+/// the relay doesn't confirm is left to the background retry (its own thread), which keeps
+/// trying, while everything is stopped too. An error is only logged, so sharing still stops.
 fn end_streams(
     streams: &Arc<streams::Streams>,
     stop: &Arc<stop::Stop>,
@@ -6837,8 +6955,9 @@ async fn stream_create(
     .await
 }
 
-/// Stop stream `stream` of project `id`. It ends exposure, so it goes once even while everything is
-/// stopped; when the relay doesn't confirm, it reads as stopping and is tried again after Resume.
+/// Stop stream `stream` of project `id`. It ends exposure, so it goes even while everything is
+/// stopped; when the server doesn't confirm, it reads as stopping and the background retry keeps
+/// trying.
 #[tauri::command]
 async fn stream_stop(
     r: RoomsState<'_>,
@@ -6873,9 +6992,10 @@ fn next_stream_retry(wait: u64, new_work: bool) -> u64 {
     }
 }
 
-/// Ends every stream whose stop the relay hasn't confirmed, and any a create left unsure, until
-/// each is confirmed. New work is tried within a second, then after 30 s, then less often. It
-/// waits while everything is stopped.
+/// Ends every stream whose stop the server hasn't confirmed, and any a create left unsure, until
+/// each is confirmed, and pauses or resumes each stream as everything being stopped asks. New work
+/// is tried within a second, then after 30 s, then less often. Both go while everything is
+/// stopped: a pause holds a stream then, and an end only ends exposure.
 fn retry_stream_stops(streams: Arc<streams::Streams>, stop: Arc<stop::Stop>) {
     use std::sync::atomic::Ordering;
     STREAM_RETRY_NOW.store(true, Ordering::SeqCst);
@@ -6893,27 +7013,18 @@ fn retry_stream_stops(streams: Arc<streams::Streams>, stop: Arc<stop::Stop>) {
                 }
             }
             wait = next_stream_retry(wait, STREAM_RETRY_NOW.swap(false, Ordering::SeqCst));
-            if stop.is_stopped() {
+            let stopped = || stop.is_stopped();
+            if streams.retry_once(&stopped, stream_api_at) {
                 continue;
             }
-            let Ok(left) = streams.unfinished() else {
+            STREAM_RETRIES.store(false, Ordering::SeqCst);
+            // Work that came while it was finishing starts it again.
+            if STREAM_RETRY_NOW.load(Ordering::SeqCst)
+                && !STREAM_RETRIES.swap(true, Ordering::SeqCst)
+            {
                 continue;
-            };
-            if left.is_empty() {
-                STREAM_RETRIES.store(false, Ordering::SeqCst);
-                // Work that came while it was finishing starts it again.
-                if STREAM_RETRY_NOW.load(Ordering::SeqCst)
-                    && !STREAM_RETRIES.swap(true, Ordering::SeqCst)
-                {
-                    continue;
-                }
-                break;
             }
-            for (project, id) in left {
-                if let Ok(api) = stream_api(&streams, &project, &id) {
-                    let _ = streams.stop(&project, &id, &api);
-                }
-            }
+            break;
         }
     });
 }
@@ -6942,15 +7053,30 @@ async fn stream_set_visibility(
     .await
 }
 
-/// Project `id`'s live streams, from this Mac's file alone: nothing goes to the network.
+/// Project `id`'s live streams, from this Mac's file, with how many watch each. The server is
+/// asked that at most every 30 s while a stream runs, never while everything is stopped; a read
+/// that fails keeps the last count.
 #[tauri::command]
 async fn stream_state(
     r: RoomsState<'_>,
     streams: StreamsState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
     id: String,
 ) -> R<Vec<streams::StreamView>> {
     let streams = Arc::clone(streams.inner());
-    on_rooms(r, move |_| streams.list(&id)).await
+    let stop = Arc::clone(s.inner());
+    on_rooms(r, move |_| {
+        let now = std::time::Instant::now();
+        if let Some((project, stream)) = streams.due(&id, now).filter(|_| !stop.is_stopped()) {
+            let read = stream_api(&streams, &project, &stream)
+                .and_then(|api| streams.read_viewers(&id, &stream, &api, now));
+            if let Err(e) = read {
+                eprintln!("yoke: reading live stream viewers: {e}");
+            }
+        }
+        streams.list(&id)
+    })
+    .await
 }
 
 /// What the window sends to seal an item for a link: a message's own words and sender, and the
@@ -8580,9 +8706,29 @@ pub fn run() {
     storage::watch_stop(&stop);
     let item_shares = Arc::new(item_shares::Shares::new(store_dir.clone()));
     let live_streams = Arc::new(streams::Streams::new(store_dir.clone()));
-    // A stop the relay never confirmed before Yoke quit, or a start a crash left half made, ends now.
-    if live_streams.unfinished().is_ok_and(|left| !left.is_empty()) {
+    // A stop the server never confirmed before Yoke quit, or a start a crash left half made, ends
+    // now; a pause owed by a Stop made while offline goes too.
+    if live_streams.unfinished().is_ok_and(|left| !left.is_empty())
+        || live_streams.pause_pending(stop.is_stopped())
+    {
         retry_stream_stops(Arc::clone(&live_streams), Arc::clone(&stop));
+    }
+    {
+        // The global Stop pauses every live stream on its server, and Resume sets them live: a
+        // stream is served without this Mac, so nothing else would hold it.
+        let (streams, resumed) = (Arc::clone(&live_streams), Arc::clone(&stop));
+        stop.subscribe(move |_| {
+            let (streams, stop) = (Arc::clone(&streams), Arc::clone(&resumed));
+            // It reads whether everything is stopped when it runs, so a Stop and a Resume close
+            // together leave the streams as the later one asks.
+            // one-shot: one try at each stream's pause or resume, and at each stop still owed
+            std::thread::spawn(move || {
+                let stopped = || stop.is_stopped();
+                if streams.retry_once(&stopped, stream_api_at) {
+                    retry_stream_stops(streams, stop);
+                }
+            });
+        });
     }
     // Reports only while the person has it on in Settings → Integrations; each cycle checks.
     builder_index_report::start(Arc::clone(&bridge), Arc::clone(&stop), agent_sessions_homes);
@@ -9190,6 +9336,7 @@ pub fn run() {
             chat_outbox,
             chat_record,
             chat_cancel,
+            chat_ask_again,
             chat_react,
             chat_agent_action,
             agent_thread_post,
@@ -9408,6 +9555,9 @@ pub fn run() {
             room_link_revoke,
             room_links_revoke_all,
             room_old_link_revoke,
+            room_domains,
+            room_domain_add,
+            room_domain_remove,
             room_old_links,
             room_act,
             app_mode,

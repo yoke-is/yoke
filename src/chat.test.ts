@@ -278,54 +278,21 @@ describe("sendMessage", () => {
     }
   });
 
-  it("asks again in the channel on screen, where the message was said", async () => {
-    const { askAgain } = await import("./chat");
+  it("refuses a message to a Plow chat said in another channel when the chat shows General by the time settings are read", async () => {
+    const { chat, sendMessage } = await import("./chat");
     const { channelsOf, choose } = await import("./components/channelsPanel");
     setupFanout();
-    const calls: { to?: string; cook?: string; channel?: string }[] = [];
-    app.call.mockImplementation(async (cmd: string, args) => {
-      if (cmd === "channels_list") return { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "room", at: 1, agents: ["gone", "dragon"] }], placed: {} };
-      if (cmd === "chat_send") calls.push(args);
-      return null;
-    });
-    try {
-      channelsOf(fanHome.id);
-      await vi.waitFor(() => expect(channelsOf(fanHome.id).channels).toHaveLength(2));
-      choose(fanHome.id, "c1");
-      await askAgain(fanHome as never, { text: "Secret plan?", to: fanHome.id, cook: "dragon" } as never);
-      expect(calls.map(({ to, cook, channel }) => [to, cook ?? null, channel ?? null])).toEqual([[fanHome.id, "dragon", "c1"]]);
-    } finally {
-      choose(fanHome.id, "general");
-      app.call.mockReset();
-    }
-  });
-
-  it("sends to the channel it was said in when the chat shows another while something is awaited", async () => {
-    const { askAgain, chat, sendMessage } = await import("./chat");
-    const { channelsOf, choose } = await import("./components/channelsPanel");
-    setupFanout();
-    const calls: { channel?: string }[] = [];
     let go!: (v: unknown) => void;
-    let hold = "";
     const before = chat.bots;
-    app.call.mockImplementation(async (cmd: string, args) => {
-      if (cmd === hold) return new Promise((r) => (go = r));
+    app.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_settings") return new Promise((r) => (go = r));
       if (cmd === "channels_list") return { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "room", at: 1 }], placed: {} };
-      if (cmd === "chat_send") calls.push(args);
       return null;
     });
     try {
       channelsOf(fanHome.id);
       await vi.waitFor(() => expect(channelsOf(fanHome.id).channels).toHaveLength(2));
-      choose(fanHome.id, "c1");
-      // Its pictures are read before it goes.
-      const again = askAgain(fanHome as never, { text: "Secret plan?", to: fanHome.id } as never);
-      choose(fanHome.id, "general");
-      await again;
-      expect(calls.map((c) => c.channel)).toEqual(["c1"]);
       // Settings are read again before saying a Plow chat isn't set up.
-      calls.length = 0;
-      hold = "get_settings";
       chat.bots = { aliases: {}, plow_home: null };
       choose(fanHome.id, "c1");
       const sending = sendMessage(fanHome as never, "@grok secret", undefined, true, "@grok secret", [], true);

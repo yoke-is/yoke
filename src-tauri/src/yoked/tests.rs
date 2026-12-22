@@ -1213,6 +1213,130 @@ fn a_concierge_starts_an_agent_and_is_refused_another_projects_report_over_stdio
     );
 }
 
+/// A stand-in Claude Code Concierge that, in its turn, lists the node's tools over its own stdout,
+/// then asks to start a helper each time `go1.txt`, `go2.txt` and `go3.txt` appear, and records
+/// each answer. The helper it starts (prompt "help") just ends its turn.
+const RAISED_CLAUDE: &str = r#"#!/bin/sh
+[ "$1" = auth ] && { echo '{"loggedIn": true}'; exit 0; }
+[ -f args.txt ] || printf '%s\n' "$*" > args.txt
+call() {
+  printf '{"type":"control_request","request_id":"%s","request":{"subtype":"mcp_message","server_name":"yoke","message":{"jsonrpc":"2.0","id":%s,"method":"tools/call","params":{"name":"%s","arguments":%s}}}}\n' "$1" "$2" "$3" "$4"
+}
+start_when() {
+  while [ ! -f "$1" ]; do sleep 0.05; done
+  call "$2" "$3" start_agent '{"name":"helper","prompt":"help"}'
+}
+while read -r line; do
+  case "$line" in
+    *'"request_id":"k0"'*) printf '%s\n' "$line" >> tools.txt; start_when go1.txt k1 1 ;;
+    *'"request_id":"k1"'*) printf '%s\n' "$line" >> tools.txt; start_when go2.txt k2 2 ;;
+    *'"request_id":"k2"'*) printf '%s\n' "$line" >> tools.txt; start_when go3.txt k3 3 ;;
+    *'"request_id":"k3"'*)
+      printf '%s\n' "$line" >> tools.txt
+      echo '{"type":"result","subtype":"success","is_error":false,"result":"done"}' ;;
+    *control_request*) echo '{"type":"control_response","response":{"subtype":"success","request_id":"open"}}' ;;
+    *'"content":"help"'*)
+      echo '{"type":"system","subtype":"init","session_id":"s2"}'
+      echo '{"type":"result","subtype":"success","is_error":false,"result":"helped"}' ;;
+    *'"type":"user"'*)
+      echo '{"type":"system","subtype":"init","session_id":"s1"}'
+      echo '{"type":"control_request","request_id":"k0","request":{"subtype":"mcp_message","server_name":"yoke","message":{"jsonrpc":"2.0","id":0,"method":"tools/list"}}}' ;;
+  esac
+done
+"#;
+
+#[test]
+fn a_concierge_raised_and_lowered_as_it_runs_is_answered_by_its_level_now_over_stdio() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let bin = home.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(bin.join("claude"), RAISED_CLAUDE).unwrap();
+    fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+    let n = node(
+        home.path(),
+        Arc::new(StandInKitchen::default()),
+        Timing::default(),
+    );
+    let _end = EndAgents(n.shared.clone());
+    let mut c = Client::connected(&n);
+    let work = home.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let r = c.ask(
+        "con",
+        "agent.start",
+        json!({"name": "Lead", "project": "p1", "folder": work, "prompt": "lead", "runtime": "claude",
+               "role": "concierge", "autonomy": "intern"}),
+    );
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    let tools = work.join("tools.txt");
+    let answer = |k: usize| -> Value {
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            let lines: Vec<String> = fs::read_to_string(&tools)
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_string)
+                .collect();
+            if lines.len() > k {
+                let a: Value = serde_json::from_str(&lines[k]).unwrap();
+                return a["response"]["response"]["mcp_response"].clone();
+            }
+            assert!(Instant::now() < until, "no answer {k}: {lines:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let refused = json!({"content": [{"type": "text",
+        "text": "At Intern, the Concierge asks its person before starting an agent."}], "isError": true});
+
+    // Started at Intern, it is still offered the tool, and allowed to ask for it unprompted.
+    let listed: Vec<Value> = answer(0)["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].clone())
+        .collect();
+    assert_eq!(
+        listed,
+        [json!("whoami"), json!("report"), json!("start_agent")]
+    );
+    let args = fs::read_to_string(work.join("args.txt")).unwrap();
+    assert!(args.contains("mcp__yoke__start_agent"), "{args}");
+    // At Intern the node refuses it.
+    fs::write(work.join("go1.txt"), "").unwrap();
+    assert_eq!(answer(1)["result"], refused);
+
+    // Raised as it runs, its next ask starts the helper.
+    let r = c.ask(
+        "up",
+        "agent.autonomy",
+        json!({"agent": "con", "autonomy": "teammate"}),
+    );
+    assert_eq!(body(&r)["result"], "Teammate", "{r:?}");
+    fs::write(work.join("go2.txt"), "").unwrap();
+    let started = answer(2);
+    assert_eq!(started["id"], 2);
+    assert_eq!(started["result"]["isError"], false, "{started}");
+    let list = body(&c.ask("l", "agent.list", json!({})));
+    let names: Vec<&str> = list["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|a| a["name"].as_str())
+        .collect();
+    assert!(names.contains(&"helper"), "{list}");
+
+    // Lowered again, its next ask is refused.
+    let r = c.ask(
+        "down",
+        "agent.autonomy",
+        json!({"agent": "con", "autonomy": "intern"}),
+    );
+    assert_eq!(body(&r)["result"], "Intern", "{r:?}");
+    fs::write(work.join("go3.txt"), "").unwrap();
+    assert_eq!(answer(3)["result"], refused);
+}
+
 #[test]
 fn the_node_drives_claude_code_and_codex_through_one_interface() {
     use std::os::unix::fs::PermissionsExt;
@@ -3063,7 +3187,8 @@ fn the_node_works_with_the_real_relay() {
     assert!(base.starts_with("http://127.0.0.1:"), "only a local relay");
     let home = tempfile::tempdir().unwrap();
     let n = node(home.path(), Arc::default(), Timing::default());
-    n.shared.lock().node_key = super::server::KeyState::Ready(Arc::new(super::key::for_test()));
+    let key = Arc::new(super::key::for_test());
+    n.shared.lock().node_key = super::server::KeyState::Ready(key.clone());
     let ends = RelayAndNode {
         relay: crate::node_server::Live {
             base: &base,
@@ -3103,28 +3228,49 @@ fn the_node_works_with_the_real_relay() {
     assert!(!online(), "paired, not yet connected");
 
     ask("f1", "node.follow", json!({"projects": [room]}));
+    // An agent in the followed project, with output to send and no process.
+    let start = json!({"name": "a1", "project": room, "folder": home.path(), "prompt": "work"});
+    let start = serde_json::from_value(start).unwrap();
+    n.shared.lock().agents.begin("a1", &start).unwrap();
+    let out = n.shared.lock().agents.output("a1");
+    fs::create_dir_all(out.parent().unwrap()).unwrap();
+    fs::write(&out, "one\n").unwrap();
+    // Saved only once the relay acknowledged it.
+    let sent = || {
+        let to = super::pairing::Paired::read(&n.dir, &key)?;
+        let sent = super::data::Sent::read(&n.dir, &to);
+        sent.agents.get("a1").map(|a| a.bytes)
+    };
     let quit = Arc::new(AtomicBool::new(false));
+    let (s, q) = (n.shared.clone(), quit.clone());
+    // one-shot: ends when the test sets `quit`.
+    let data = std::thread::spawn(move || super::data::data_loop(&s, &q));
     let (s, q) = (n.shared.clone(), quit.clone());
     // one-shot: ends when the test sets `quit`.
     let up = std::thread::spawn(move || super::uplink::uplink_loop(&s, &q));
     wait_for("the relay to list the node online", &online);
     say("before Stop");
     wait_for("the message", &|| kept() == ["before Stop"]);
+    wait_for("the relay to take the output", &|| sent() == Some(4));
 
     ask("x1", "stop", json!({}));
     wait_for("the relay to list the node offline", &|| !online());
     say("while stopped");
+    fs::write(&out, "one\ntwo\n").unwrap();
     // Longer than an idle node waits to look again.
     std::thread::sleep(Duration::from_secs(3));
     assert!(!online(), "a stopped node stays away");
     assert_eq!(kept(), ["before Stop"]);
+    assert_eq!(sent(), Some(4), "a stopped node sends no output");
 
     ask("x2", "resume", json!({}));
     wait_for("the relay to list the node online again", &online);
     wait_for("what it missed", &|| {
         kept() == ["before Stop", "while stopped"]
     });
+    wait_for("the relay to take the rest", &|| sent() == Some(8));
     quit.store(true, Ordering::SeqCst);
+    data.join().unwrap();
     up.join().unwrap();
 }
 
@@ -5029,28 +5175,11 @@ fn a_call_whose_id_isnt_a_request_id_is_refused_before_it_starts_anything() {
 }
 
 #[test]
-fn only_a_concierge_that_may_start_agents_is_offered_the_tool() {
+fn a_concierge_is_offered_start_agent_whatever_its_level_and_an_agent_never() {
     use super::agents::{tools_for, Role};
-    use crate::risk::Autonomy;
-    let names = |role, level| {
-        tools_for(role, level)
-            .iter()
-            .map(|t| t.name)
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(
-        names(Role::Agent, Some(Autonomy::Yolo)),
-        ["whoami", "report"]
-    );
-    assert_eq!(
-        names(Role::Concierge, Some(Autonomy::Apprentice)),
-        ["whoami", "report"]
-    );
-    assert_eq!(names(Role::Concierge, None), ["whoami", "report"]);
-    assert_eq!(
-        names(Role::Concierge, Some(Autonomy::Teammate)),
-        ["whoami", "report", "start_agent"]
-    );
+    let names = |role| tools_for(role).iter().map(|t| t.name).collect::<Vec<_>>();
+    assert_eq!(names(Role::Agent), ["whoami", "report"]);
+    assert_eq!(names(Role::Concierge), ["whoami", "report", "start_agent"]);
 }
 
 /// Ends the session `pid` leads when the test ends, whatever it asserted.
@@ -5088,6 +5217,88 @@ fn a_failed_listing_at_start_up_keeps_a_running_agent_running() {
     super::tree::end(pid, None, Duration::ZERO);
     assert_eq!(after.list()[0].life, Life::Exited);
     assert!(after.running_listed().unwrap().is_empty());
+}
+
+#[test]
+fn an_agent_that_ended_after_a_restart_frees_its_place_in_the_start_budget() {
+    use super::agents::{Agents, Life};
+    let home = tempfile::tempdir().unwrap();
+    let pid = survivor(home.path(), "sleep 60\n");
+    let _end = EndSession(pid);
+    let dir = home.path().join("yoked");
+    // Found running at start-up, so no thread waits for it to end.
+    let mut agents = Agents::open(&dir).unwrap();
+    let ids = |a: &Agents| -> Vec<String> { a.live().iter().map(|a| a.id.clone()).collect() };
+    assert_eq!(ids(&agents), ["a1"]);
+
+    super::tree::end(pid, None, Duration::ZERO);
+    // Still saved as running, but nothing of it runs.
+    let saved: Value =
+        serde_json::from_slice(&fs::read(dir.join("agents/agents.json")).unwrap()).unwrap();
+    assert_eq!(saved["a1"]["life"], "running");
+    assert!(ids(&agents).is_empty());
+
+    // A listing that fails can't tell it ended, so it keeps its place.
+    agents.set_listing(unlisted);
+    assert_eq!(ids(&agents), ["a1"]);
+    agents.set_listing(super::tree::listed);
+
+    // An agent started at the same moment counts, before its spawn and once it runs.
+    let start: super::agents::Start = serde_json::from_value(json!({
+        "name": "a2", "project": "p1", "folder": "/", "prompt": "go",
+    }))
+    .unwrap();
+    agents.begin("a2", &start).unwrap();
+    assert_eq!(ids(&agents), ["a2"]);
+    let other = tempfile::tempdir().unwrap();
+    let pid2 = survivor(other.path(), "sleep 60\n");
+    let _end2 = EndSession(pid2);
+    agents.set("a2", Life::Running, Some(pid2), None).unwrap();
+    assert_eq!(ids(&agents), ["a2"]);
+}
+
+/// A listing that came back empty, which a real one can't be: it would hold the node.
+fn listed_empty() -> Option<Vec<super::tree::Proc>> {
+    Some(Vec::new())
+}
+
+/// A listing that skipped every process but this one, as one does a process it can't read.
+fn listed_only_this() -> Option<Vec<super::tree::Proc>> {
+    let this = std::process::id() as i32;
+    Some(
+        super::tree::listed()?
+            .into_iter()
+            .filter(|p| p.pid == this)
+            .collect(),
+    )
+}
+
+#[test]
+fn an_empty_listing_frees_no_place_in_the_start_budget() {
+    use super::agents::Agents;
+    let home = tempfile::tempdir().unwrap();
+    let pid = survivor(home.path(), "sleep 60\n");
+    let _end = EndSession(pid);
+    let mut agents = Agents::open(&home.path().join("yoked")).unwrap();
+    super::tree::end(pid, None, Duration::ZERO);
+    agents.set_listing(listed_empty);
+    let live: Vec<&str> = agents.live().iter().map(|a| a.id.as_str()).collect();
+    assert_eq!(live, ["a1"]);
+}
+
+#[test]
+fn an_agent_a_listing_skipped_keeps_its_place_while_its_pid_runs() {
+    use super::agents::Agents;
+    let home = tempfile::tempdir().unwrap();
+    let pid = survivor(home.path(), "sleep 60\n");
+    let _end = EndSession(pid);
+    let mut agents = Agents::open(&home.path().join("yoked")).unwrap();
+    agents.set_listing(listed_only_this);
+    let live: Vec<&str> = agents.live().iter().map(|a| a.id.as_str()).collect();
+    assert_eq!(live, ["a1"]);
+    // Once its pid has ended too, the same listing frees its place.
+    super::tree::end(pid, None, Duration::ZERO);
+    assert!(agents.live().is_empty());
 }
 
 #[test]
@@ -5366,6 +5577,14 @@ fn once_paired_the_app_has_the_node_follow_the_projects_this_mac_hosts_there() {
     fs::create_dir_all(dev.join("rooms")).unwrap();
     crate::node_server::follow(&dev, home.path()).unwrap();
     assert_eq!(n.shared.lock().follow.projects.len(), 1, "it still follows");
+
+    // Its project removed, but its room not closed yet: the node stops following it all the same.
+    fs::write(app.join("projects.json"), r#"{"projects": []}"#).unwrap();
+    crate::node_server::follow(&app, home.path()).unwrap();
+    assert!(n.shared.lock().follow.projects.is_empty());
+    fs::remove_file(app.join("projects.json")).unwrap();
+    crate::node_server::follow(&app, home.path()).unwrap();
+    assert_eq!(n.shared.lock().follow.projects.len(), 1);
 
     // A room closed: the node stops following it.
     fs::remove_file(app.join("rooms").join("p1.json")).unwrap();

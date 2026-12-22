@@ -385,7 +385,10 @@ fn phone_event(e: &Event) -> Event {
         | Event::Posted { text, .. }
         | Event::Bot { text, .. }
         | Event::Steered { text, .. } => *text = phone_text(text),
-        Event::Interrupted { .. } | Event::Cancelled { .. } | Event::Reaction { .. } => {}
+        Event::Interrupted { .. }
+        | Event::Cancelled { .. }
+        | Event::Reaction { .. }
+        | Event::AskedAgain { .. } => {}
     }
     e
 }
