@@ -228,13 +228,18 @@ def main():
     ap.add_argument("--fleet-lead", action="store_true", help="also pass on the other Macs' reports (on the lead's Mac only)")
     ap.add_argument("--state", type=Path, default=Path.home() / ".yoke" / "tracker-sync-watch.json")
     args = ap.parse_args()
+    beads = Path.cwd() / ".beads"
+    if not (beads / "metadata.json").is_file():
+        print(f"tracker-sync-watch: {Path.cwd()} has no task list (.beads), so nothing is being watched. "
+              "Give the schedule --cwd with the task list's folder.")
+        return 2
     # A schedule's PATH can lack Homebrew and the folders gh, bd and dolt sit in.
     os.environ["PATH"] = os.environ.get("PATH", "/usr/bin:/bin") + f":/opt/homebrew/bin:/usr/local/bin:{Path.home()}/.local/bin"
     try:
         state = json.loads(args.state.read_text())
     except (OSError, ValueError):
         state = {}
-    say = watch(Path.cwd() / ".beads", state, mac_name(), args.fleet_lead, time.time())
+    say = watch(beads, state, mac_name(), args.fleet_lead, time.time())
     args.state.parent.mkdir(parents=True, exist_ok=True)
     tmp = args.state.with_suffix(".tmp")
     tmp.write_text(json.dumps(state))

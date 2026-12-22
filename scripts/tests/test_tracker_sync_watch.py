@@ -110,6 +110,16 @@ class TrackerSyncWatch(unittest.TestCase):
         self.assertEqual(self.run_watch(pull="")[0], 0)
         self.assertEqual(self.world["issues"], [])
 
+    def test_a_folder_without_a_task_list_is_refused_at_once(self):
+        elsewhere = self.dir / "elsewhere"
+        elsewhere.mkdir()
+        p = subprocess.run([sys.executable, str(SCRIPT), "--state", str(self.dir / "state.json")], cwd=elsewhere,
+                           env={**os.environ, "PATH": f"{self.dir}/bin:/usr/bin:/bin", "WORLD": str(self.dir)}, capture_output=True, text=True, timeout=30)
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("elsewhere has no task list", p.stdout)
+        self.assertFalse((self.dir / "calls.log").exists(), "nothing was asked")
+        self.assertFalse((self.dir / "state.json").exists())
+
     def test_a_push_that_fails_and_changes_that_pile_up_are_told(self):
         self.run_watch(unsent=[100, ago(3)], push="Error: push rejected")
         code, said = self.run_watch()

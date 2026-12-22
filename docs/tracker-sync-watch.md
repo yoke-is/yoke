@@ -29,10 +29,15 @@ A Mac that is off or runs no schedule reports nothing.
 
 ## Setup
 
-On each Mac, in the folder that holds `.beads`, with the path of a stable checkout:
+On each Mac there are two paths to fill in: the folder that holds the task list's `.beads`, and a
+stable checkout of this repository, which has the script.
 
 ```
-kitchen schedule add tracker-sync-watch --every 5m --to sous --run "python3 -I /path/to/yoke/scripts/tracker-sync-watch.py"
+kitchen schedule add tracker-sync-watch --every 5m --to sous --cwd /path/to/task-list-folder --run "python3 -I /path/to/yoke/scripts/tracker-sync-watch.py"
 ```
+
+`--cwd` picks the list that is watched. Without it the schedule runs in the kitchen's own folder,
+whatever folder you add it from. `kitchen schedule ls` shows the folder it was given. In a folder
+with no task list, the script stops at once and says so.
 
 Add `--fleet-lead` after the script's path on the Mac whose lead coordinates the others.
