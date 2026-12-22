@@ -32,7 +32,16 @@ describe("showWindowTitle", () => {
       show(p);
       await settled();
     }
-    expect(titles()).toEqual(["A: one", "B", "B2", "B2: two", "Yoke"]);
+    expect(titles()).toEqual(["Yoke", "A: one", "B", "B2", "B2: two", "Yoke"]);
+  });
+
+  it("takes the last project's name off a window that outlives the page, as when someone leaves their project", async () => {
+    show(project("Garden", "Plans"));
+    await settled();
+    vi.resetModules();
+    (await import("./windowTitle")).showWindowTitle(undefined);
+    await settled();
+    expect(titles()).toEqual(["Garden: Plans", "Yoke"]);
   });
 
   it("ends on the project on screen when the switch comes before the last title is set", async () => {

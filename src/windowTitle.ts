@@ -9,8 +9,8 @@ export function windowTitle(p: Pick<Project, "name" | "subtitle"> | null | undef
   return subtitle ? `${name}: ${subtitle}` : name;
 }
 
-/** What the window is called now, as far as it has said; the app opens as "Yoke". */
-let shown = "Yoke";
+/** The last title sent; none at first, since the Mac's window keeps its title when the page reloads. */
+let shown = "";
 let wanted = "Yoke";
 let sending = false;
 
