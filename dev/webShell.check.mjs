@@ -81,6 +81,8 @@ const libraryItem = {
 function libraryReply(frame) {
   if (frame.type !== 'presence' || !frame.body.startsWith('lib-')) return null;
   const [id, , sealed] = frame.body.split('.');
+  // A guest says it came with `lib-here` (GUEST_HERE in src/web/guest.ts): that asks nothing.
+  if (id === 'lib-here') return null;
   const raw = Buffer.from(sealed, 'base64url');
   const aad = sender => Buffer.from(`yoke-room-v2\0${sender}\0presence\0${room}\0${id}`);
   const part = JSON.parse(Buffer.from(xchacha20poly1305(key, raw.subarray(0, 24), aad('guest')).decrypt(raw.subarray(24))));
