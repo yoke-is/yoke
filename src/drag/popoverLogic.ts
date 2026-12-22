@@ -12,7 +12,7 @@ export interface Placed {
   maxHeight: number;
 }
 
-/** `need` is how tall the popover is now. Below the selection if it fits, else above it; when
+/** `need` is how tall the popover would be with nothing capping it. Below the selection if it fits, else above it; when
  *  neither side has room it covers part of the selection, as its composer must stay reachable. */
 export function placePopover(sel: Rect, vw: number, vh: number, need: number, maxWidth = 520, gap = 8): Placed {
   const width = Math.max(0, Math.min(maxWidth, vw - 2 * gap));

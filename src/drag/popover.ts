@@ -256,7 +256,9 @@ function place(el: HTMLElement, sel: Rect, extra: number) {
   const thread = el.querySelector<HTMLElement>(".yk-pop-thread");
   const threadCap = thread ? parseFloat(getComputedStyle(thread).maxHeight) : NaN;
   const threadWhole = thread ? Math.min(thread.scrollHeight, Number.isNaN(threadCap) ? Infinity : threadCap) : 0;
-  const need = el.scrollHeight - (thread?.clientHeight ?? 0) + threadWhole + extra;
+  // scrollHeight leaves out the border, which max-height counts, and rounds down.
+  const border = el.offsetHeight - el.clientHeight;
+  const need = Math.ceil(el.scrollHeight - (thread?.clientHeight ?? 0) + threadWhole + border + 1) + extra;
   const p = placePopover(sel, window.innerWidth, window.innerHeight, need, WIDTH, GAP);
   const placed: [string, string][] = [
     ["width", `${p.width}px`],
