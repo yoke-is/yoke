@@ -53,7 +53,7 @@ import { prText } from "./prPill";
 import { saysPr } from "../prReferenceLogic";
 import { withArci } from "./arciPill";
 import { agentReviewBadge, reviewBadge } from "./reviewBadge";
-import { personPill, repaintPersonPills } from "./personPill";
+import { personPill, pressesPanel, repaintPersonPills } from "./personPill";
 import { factsIn, togglePersonPanel } from "./personPanel";
 import { kindIcon } from "./kindIcon";
 import { foldLabel, foldReplies } from "../chatFoldLogic";
@@ -228,7 +228,7 @@ function personMentionPill(p: Project, m: PersonMention, written: string): HTMLE
   const face = memberAvatar(initials(m.label), m.label, photoAt(m.person.photo), null);
   const who = mentionAuthor(m.person, isGuestIn(p.id));
   if (!who) return h("span", { class: "mention person-mention", title: m.label }, face, written);
-  const pill = button([face, written], () => togglePersonPanel(p, who), "mention person-mention");
+  const pill = pressesPanel(button([face, written], () => togglePersonPanel(p, who), "mention person-mention"), p, who);
   pill.setAttribute("title", m.label);
   return pill;
 }
