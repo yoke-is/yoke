@@ -343,8 +343,10 @@ export function select(id: string) {
   // Started, not waited for, and before the draw: it marks an unread status as loading, so the
   // switch is drawn once. A second redraw of a long chat would keep the first off the screen.
   void refreshProject(id, false);
-  ensureBeadIds(id);
   render();
+  // After the draw: it holds the task list as empty until it's read, and a draw then would call
+  // every answered ask not filed yet.
+  ensureBeadIds(id);
 }
 
 export async function renameProject(id: string, name: string, subtitle: string, folder?: string) {

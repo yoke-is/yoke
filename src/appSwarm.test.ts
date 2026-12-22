@@ -139,11 +139,15 @@ it("forgetMac says why it couldn't, and leaves the person and the list as they w
 
 it("draws a project once when it's selected, without waiting for any read of it",async()=>{
  const {select,onRender}=await import("./app");
+ const {ensureBeadIds}=await import("./chat");
+ vi.mocked(ensureBeadIds).mockClear();
  state.role="host";state.projects=[projects[0],{...projects[0],id:"next",name:"Next"}];state.selected="p";
  invoke.mockImplementation(()=>new Promise(()=>{}));
  const drawn: unknown[]=[];
- onRender(()=>drawn.push([state.selected,state.status.get("next")]));
+ // Its task list counts as empty until read, so it is asked for after the draw: before it, answered asks look unfiled.
+ onRender(()=>drawn.push([state.selected,state.status.get("next"),vi.mocked(ensureBeadIds).mock.calls.length]));
  try { select("next"); } finally { onRender(()=>{}); }
- expect(drawn).toEqual([["next","loading"]]);
+ expect(drawn).toEqual([["next","loading",0]]);
+ expect(ensureBeadIds).toHaveBeenCalledWith("next");
  expect(invoke).toHaveBeenCalledWith("kitchen_status",{id:"next"});
 });

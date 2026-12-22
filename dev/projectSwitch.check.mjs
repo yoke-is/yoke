@@ -11,6 +11,8 @@ import { ID } from './threadFixture.mjs';
 
 const limit = Number(process.env.LIMIT_MS ?? 100);
 const runs = Number(process.env.RUNS ?? 9);
+/** No redraw for this long: the switch before has finished drawing. */
+const QUIET_MS = 300;
 const LAST = 'The last thing said in the large project.';
 const task = (i) => `yoke-big${i}`;
 const events = Array.from({ length: 1500 }, (_, i) => [
@@ -43,8 +45,14 @@ try {
   for (let i = 0; i < runs; i++) {
     await page.keyboard.press('Meta+2');
     await page.locator('.project-switch .name-text').getByText('Site', { exact: true }).waitFor();
-    // Let what that switch read land, so each ⌘1 is timed alone.
+    // Let what that switch read land and its last redraw pass, so each ⌘1 is timed alone.
     await page.waitForFunction(async () => { const { state } = await import('/src/app.ts'); return typeof state.status.get(state.selected) === 'object'; });
+    await page.evaluate(async (quiet) => {
+      for (let seen = -1; seen !== window.__draws; ) {
+        seen = window.__draws;
+        await new Promise((r) => setTimeout(r, quiet));
+      }
+    }, QUIET_MS);
     await page.evaluate((last) => {
       window.__hold = true;
       window.__draws = 0;
