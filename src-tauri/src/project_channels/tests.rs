@@ -1192,3 +1192,56 @@ fn a_late_answer_to_an_earlier_adding_doesnt_move_a_channel_added_anew() {
     channels::now_on_server(d, PROJECT, &c.id, &first, "c-dead").unwrap();
     assert_eq!(channels::on_server(d, PROJECT).unwrap()[&c.id], "c-1");
 }
+
+#[test]
+fn a_channel_put_back_on_the_server_keeps_who_joined_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    moved(d);
+    let log = Log::new();
+    let (c, _) = add(d, PROJECT, Some(&log), "Plans", None, None, "Hana").unwrap();
+    channels::join(d, PROJECT, &c.id, "user_web", "Wes").unwrap();
+    channels::place(d, PROJECT, "01OLD", &c.id).unwrap();
+    log.ask("DELETE", "/channels/c-0", Some(json!({}))).unwrap();
+    refresh(d, PROJECT, &log, &always).unwrap();
+    assert_eq!(log.channels.borrow().len(), 1);
+    assert!(done(d).contains(&"\"channel_add_again\"".to_string()));
+    let now = &here(d)[0];
+    assert_eq!(
+        (&now.id, &now.joined, &now.people),
+        (&c.id, &some(&["user_web"]), &None)
+    );
+}
+
+/// Someone joins the channel while the server's list is on its way, the first time it is asked for.
+struct JoinedMeanwhile<'a>(&'a Log, &'a Path, &'a str, std::cell::Cell<bool>);
+
+impl Server for JoinedMeanwhile<'_> {
+    fn ask(&self, m: &str, p: &str, b: Option<Value>) -> std::result::Result<Value, Refusal> {
+        let said = self.0.ask(m, p, b);
+        if (m, p) == ("GET", "/channels") && !self.3.replace(true) {
+            channels::join(self.1, PROJECT, self.2, "user_web", "Wes").unwrap();
+        }
+        said
+    }
+}
+
+#[test]
+fn someone_who_joins_while_the_servers_list_is_read_stays_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    moved(d);
+    let log = Log::new();
+    let (c, _) = add(d, PROJECT, Some(&log), "Plans", None, None, "Hana").unwrap();
+    let agents = json!({"agents": ["ada"]});
+    log.ask("PATCH", "/channels/c-0", Some(agents)).unwrap();
+    let server = JoinedMeanwhile(&log, d, &c.id, Default::default());
+    refresh(d, PROJECT, &server, &always).unwrap();
+    let now = &here(d)[0];
+    assert_eq!(now.joined, some(&["user_web"]));
+    assert_eq!(
+        now.agents,
+        some(&["ada"]),
+        "and the server's change is here"
+    );
+}

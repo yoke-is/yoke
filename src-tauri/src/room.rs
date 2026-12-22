@@ -1184,6 +1184,15 @@ pub enum OwnerAsk {
     WithdrawAgent {
         name: String,
     },
+    /// Put the asker in public channel `channel`. Anyone's who is let in but a Viewer, whose
+    /// asks the relay doesn't carry; everyone can read a public one either way.
+    JoinChannel {
+        channel: String,
+    },
+    /// Take the asker out of public channel `channel`: the undo of `JoinChannel`.
+    LeaveChannel {
+        channel: String,
+    },
 }
 
 /// Told how an Owner's new agent's start went.
@@ -1316,6 +1325,11 @@ pub enum Answer {
     AgentJoined(String),
     /// An Owner's own agent taken back, by name.
     AgentWithdrawn(String),
+    /// Whether the asker is in `channel` after joining or leaving it.
+    Channel {
+        channel: String,
+        joined: bool,
+    },
 }
 
 /// The frame kind an answer is sealed as, inside its `answered` ack.
@@ -1422,6 +1436,12 @@ pub const STEER_HELD: &str =
 pub const CHANNEL_GONE: &str = "That channel is gone. Choose another one.";
 const CHANNEL_AGENTS: &str =
     "That agent can't be asked in this channel. Write to one that is in it, or send this in General.";
+/// Why the host turns down joining or leaving a channel from a Viewer or anyone it hasn't let in.
+pub const CHANNEL_JOIN_ROLE: &str =
+    "Only someone who has been let in, and isn't a Viewer, can join or leave a channel";
+/// Why joining or leaving a channel changed nothing.
+const CHANNEL_JOIN_FAILED: &str =
+    "The host's Yoke couldn't change who is in that channel. Try again";
 const CHANNELS_UNREAD: &str =
     "The host's Yoke couldn't read this project's channels, so the message didn't go. Try again.";
 /// An Owner's new agent under a name another one waiting for the host's Approve holds.
@@ -2497,8 +2517,17 @@ impl HostRoom {
         );
         // Who is Accountable is a Collaborator's (or Team lead's) to change too, and so is
         // cancelling their own message; inviting, admitting and removing people is a Team
-        // lead's too, within the checks below; every other ask is an Owner's.
+        // lead's too, within the checks below; joining or leaving a channel is anyone's who is
+        // let in but a Viewer; every other ask is an Owner's.
+        let seat = matches!(
+            a.ask,
+            OwnerAsk::JoinChannel { .. } | OwnerAsk::LeaveChannel { .. }
+        );
         let allowed = |h: &HostRoom| {
+            if seat {
+                return h.let_in(member)
+                    && h.member(member).is_some_and(|m| m.role != RoomRole::Viewer);
+            }
             h.member(member).is_some_and(|m| {
                 m.admitted
                     && (m.role == RoomRole::Owner
@@ -2538,6 +2567,8 @@ impl HostRoom {
                 OWNERS_HIRE
             } else if offer {
                 OWNERS_OFFER
+            } else if seat {
+                CHANNEL_JOIN_ROLE
             } else if matches!(a.ask, OwnerAsk::RevokeLink { .. }) {
                 OWNERS_REVOKE
             } else if people {
@@ -2838,6 +2869,12 @@ impl HostRoom {
                     }
                 }
                 OwnerAsk::WithdrawAgent { name } => self.withdraw_agent(member, name),
+                OwnerAsk::JoinChannel { channel } => {
+                    (Vec::new(), self.set_joined(member, channel, true))
+                }
+                OwnerAsk::LeaveChannel { channel } => {
+                    (Vec::new(), self.set_joined(member, channel, false))
+                }
                 // Only an id from the host's own list: it goes into a request the host signs.
                 OwnerAsk::RevokeLink { link } if !self.room.links.iter().any(|l| &l.id == link) => {
                     (Vec::new(), Err(NOT_A_LINK.into()))
@@ -2864,6 +2901,38 @@ impl HostRoom {
         self.log_ask(member, &a.ask, &done);
         frames.push(self.answer(member, id, &reply, done));
         frames
+    }
+
+    /// Put `member` in public channel `id`, or take them out, logged under their name as the host
+    /// knows it. A private channel they aren't in answers as one that doesn't exist.
+    fn set_joined(&mut self, member: &str, id: &str, join: bool) -> Result<Answer, String> {
+        let by = self.member(member).map_or("", |m| m.name.as_str());
+        let (dir, project) = (&self.store_dir, &self.room.project);
+        let failed = |e: crate::bridge::BridgeError| match e {
+            crate::bridge::BridgeError::Invalid(why) => why,
+            e => {
+                eprintln!("yoke: a member's join or leave of a channel: {e}");
+                CHANNEL_JOIN_FAILED.to_string()
+            }
+        };
+        let view = crate::channels::view(dir, project).map_err(failed)?;
+        if !(view.channels.iter()).any(|c| c.id == id && c.open_to(member)) {
+            return Err(CHANNEL_GONE.into());
+        }
+        let change = if join {
+            crate::channels::join
+        } else {
+            crate::channels::leave
+        };
+        let view = change(dir, project, id, member, by).map_err(failed)?;
+        let joined = (view.channels.iter()).any(|c| c.id == id && c.joined_by(member));
+        // Handed their channels again at the next round, even when they are back to what they were
+        // last told: their window shows its own change until then.
+        self.room.channel_told.remove(member);
+        Ok(Answer::Channel {
+            channel: id.into(),
+            joined,
+        })
     }
 
     /// Start an Owner's new agent; answered by `hired` once started, which can take a while on

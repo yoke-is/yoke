@@ -546,6 +546,7 @@ const GUEST_SAFE: &[&str] = &[
     "guest_canvas_cursor",
     "guest_canvas_send",
     "guest_canvas_take",
+    "guest_channel_join",
     "guest_hire",
     "guest_invite",
     "guest_link",
@@ -1536,6 +1537,20 @@ async fn guest_hire(
 ) -> R<crate::guest::Hired> {
     let g = Arc::clone(g.inner());
     blocking(&b, move |_| from_room(g.hire(&id, name.trim(), &backend))).await
+}
+
+/// An invited person joins public channel `channel` of a joined project (`join`), or leaves it,
+/// which undoes it: the host's app checks they were let in, and does it.
+#[tauri::command]
+async fn guest_channel_join(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    channel: String,
+    join: bool,
+) -> R<()> {
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| from_room(g.set_joined(&id, &channel, join))).await
 }
 
 /// The host's reusable secret link for `role`, made by the host's app for an Owner guest if
@@ -9602,6 +9617,7 @@ pub fn run() {
             guest_dismiss,
             guest_invite,
             guest_members,
+            guest_channel_join,
             guest_hire,
             guest_link,
             guest_links,
