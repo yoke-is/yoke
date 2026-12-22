@@ -3293,6 +3293,7 @@ async fn chat_send(
                 cook.as_deref(),
                 &text,
                 context.as_deref(),
+                channel.as_deref(),
                 message.as_deref(),
                 || placed(message.clone()),
             )?
