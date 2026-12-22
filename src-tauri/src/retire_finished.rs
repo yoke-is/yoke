@@ -207,7 +207,8 @@ pub fn look(
     if ask_now {
         let beads = match beads::list(b, project) {
             Ok(beads) => beads,
-            Err(_) if !waited => return Ok(Look::Waiting),
+            // An unanswered ask keeps it too: its tasks may still need the handoff.
+            Err(_) if !waited || asked != Asked::No => return Ok(Look::Waiting),
             Err(_) => Vec::new(),
         };
         let mine: Vec<_> = beads
@@ -650,6 +651,18 @@ mod tests {
                 assert!(s.calls("ticket").is_empty());
             }
         }
+    }
+
+    #[test]
+    fn a_handoff_cut_short_keeps_the_agent_while_the_board_cant_be_read() {
+        let s = Swarm::new(TASK);
+        assert_eq!(s.look(false).unwrap(), Look::Asked);
+        s.answered("interrupted");
+        std::fs::write(s.rig.dir.path().join("list.json"), "not json").unwrap();
+        assert_eq!(s.look(true).unwrap(), Look::Waiting);
+        assert!(s.calls("clock-out").is_empty());
+        std::fs::write(s.rig.dir.path().join("list.json"), TASK).unwrap();
+        assert_eq!(s.look(true).unwrap(), Look::Asked);
     }
 
     #[test]
