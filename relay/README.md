@@ -1056,6 +1056,15 @@ Do not set the partner secret until that upstream contract and migration are dep
   Reusing a settled operation refuses. Callers cannot supply a price, usage count,
   member, scope or expiration. Requested content seconds can only lower the
   funded ceiling; authoritative counts determine the actual charge.
+- Before `authorize` answers, the relay puts Yoke's enabled moments
+  ([docs/moment-catalog.md](../docs/moment-catalog.md)) in the member's organization, once
+  per catalog version. It uses a separate key that permits only custom-moment
+  view/create/edit, expires in a minute, is never returned, stored or logged, and is
+  revoked afterwards. Twelve seconds after `authorize` began it stops,
+  apart from revoking that key, and a failure never fails the read: the relay logs which moments are still
+  missing (no person, organization or key), and the first `authorize` ten minutes or
+  more later goes on from there. Set the var `SPARKLE_MOMENTS` to `dry-run` to log what each
+  organization needs and write nothing.
 - `POST /api/memory/settle` takes the same operation. It closes the upstream ceiling
   and revokes keys before releasing unused credit. Ledger reservation and settlement
   entries together equal Sparkle's authoritative incremental seconds. An uncertain
