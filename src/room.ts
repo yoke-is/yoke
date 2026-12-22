@@ -1,6 +1,7 @@
 // The host's Share this Project dialog: secret links per role, email invites, and the people in
 // the project's room.
 
+import type { SharedOwnerAgent } from "./ownerAgentsLogic";
 import { listen } from "@tauri-apps/api/event";
 import { approveTip, denyTip, heldTo, heldSince } from "./heldLogic";
 import { call, render, state } from "./app";
@@ -85,6 +86,8 @@ export interface RoomView {
   /** The members whose Yoke has said it can read private channels; null while the relay can't carry it. */
   channel_readers?: string[] | null;
   held: Held[];
+  /** Owners' own agents: those the host approved, and those waiting for Approve. */
+  owner_agents?: SharedOwnerAgent[];
   requests?: JoinRequest[];
   /** People a sharing domain let in whom the relay took out once their mailbox there lapsed. */
   left_domain?: { id: string; name: string; photo?: string | null; domain: string }[];
@@ -788,7 +791,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
         ? h(
             "span",
             {},
-            "Forget it? Links to items shared from this project stop working, and people who joined can't be removed from the relay without it. ",
+            "Forget it? Links to items shared from this project stop working, and people who joined can't be removed from Yoke's server without it. ",
             button("Forget", () => {
               closing.delete(p.id);
               unreadable.delete(p.id);
@@ -1037,6 +1040,28 @@ export async function answerHeld(x: HeldRequest, approve: boolean): Promise<stri
   } catch (e) {
     // The room may have moved on meanwhile (sent, denied, or its sender left): read it again.
     void load(x.project.id);
+    return (e as UiError)?.message || "That didn't go through. Try again.";
+  }
+}
+
+/** The Owners' own agents in the host's project `p`, approved or waiting for Approve; none in a
+ *  project the viewer joined, whose list comes with the host's agents. */
+export function hostOwnerAgents(p: Project): SharedOwnerAgent[] {
+  if (isGuestIn(p.id)) return [];
+  const r = rooms.get(p.id);
+  if (r === undefined && state.relayUp) void peek(p.id);
+  return r?.owner_agents ?? [];
+}
+
+/** The host's Remove of an Owner's approved agent: it leaves the project's agents for everyone.
+ *  Resolves to why it failed, if it did. */
+export async function removeOwnerAgent(p: Project, a: SharedOwnerAgent): Promise<string | null> {
+  try {
+    setRoom(p.id, await call<RoomView | null>("room_act", { id: p.id, act: "remove_agent", member: a.member, agent: a.name }));
+    render();
+    return null;
+  } catch (e) {
+    void load(p.id);
     return (e as UiError)?.message || "That didn't go through. Try again.";
   }
 }
