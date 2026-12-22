@@ -1015,9 +1015,10 @@ if (params.has("realthread")) {
   const lines = r?.ok ? (await r.text()).split("\n").filter(Boolean) : [];
   heldThreads.set(seed[0].id, lines.map((l) => JSON.parse(l) as ChatEvent));
 }
-// `?bigthread=N`: a thread as long as a busy project's after months, shaped like a real one: each
-// turn is an ask, two progress notes and a final answer of several paragraphs, all answered, and
-// an hour apart from the next turn back from now.
+// `?bigthread=N`: a thread as long as a busy project's after months, but all questions and answers,
+// the heaviest kind for the chat (a real one is mostly agents' tickets and reports): each turn is
+// an ask, two progress notes and a final answer of several paragraphs, all answered, and an hour
+// apart from the next turn back from now.
 if (params.has("bigthread")) {
   const n = Math.max(4, Number(params.get("bigthread")) || 30_000);
   const turns = Math.floor(n / 4);

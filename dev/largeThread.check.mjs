@@ -1,8 +1,9 @@
 // Speed check on a large thread: the mock opens a chat of tens of thousands of events
-// (`?bigthread=N`, held in memory, shaped like a busy project's), then the person sends a message
-// and an agent's answer arrives. For each step it records the longest stretch the page's main
-// thread was blocked (Chromium's long tasks), and fails when one is over the budget: while that
-// stretch runs, the window takes no click, key or scroll.
+// (`?bigthread=N`, held in memory, all questions and answers, the heaviest kind for the chat; it
+// has no agent tickets or reports), then the person sends a message and an agent's answer
+// arrives. For each step it records the longest stretch the page's main thread was blocked
+// (Chromium's long tasks), and fails when one is over the budget: while that stretch runs, the
+// window takes no click, key or scroll.
 //   python3 scripts/check-ui.py --timeout 300 -- node dev/largeThread.check.mjs [OUT_DIR]
 // The budget is 100 ms for every step, the longest block that still feels immediate.
 // LARGE_THREAD_OPEN_MS and LARGE_THREAD_ADD_MS set a looser one for opening and for adding a
