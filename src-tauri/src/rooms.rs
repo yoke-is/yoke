@@ -2770,7 +2770,7 @@ mod tests {
             };
             let live = vec![task("Here"), task("Well")];
             let fresh = crate::item_share_snapshots::to_refresh(&r, live);
-            assert_eq!(fresh.into_keys().collect::<Vec<_>>(), ["Well"]);
+            assert_eq!(fresh.map(|(p, _)| p).collect::<Vec<_>>(), ["Well"]);
         };
         assert!(r.view("Here").is_none());
         check();

@@ -360,15 +360,15 @@ const EVERY: Duration = Duration::from_secs(20);
 pub(crate) fn to_refresh(
     rooms: &Rooms,
     live: Vec<(String, Target)>,
-) -> BTreeMap<String, Vec<Target>> {
+) -> impl Iterator<Item = (String, Vec<Target>)> + '_ {
     let mut projects: BTreeMap<String, Vec<Target>> = BTreeMap::new();
     for (project, target) in live {
         if !matches!(target.kind, Kind::Message) {
             projects.entry(project).or_default().push(target);
         }
     }
-    projects.retain(|project, _| rooms.host_can_act(project).is_ok());
-    projects
+    // Asked as each project's turn comes: a pass can be long, and a room can halt during it.
+    (projects.into_iter()).filter(move |(project, _)| rooms.host_can_act(project).is_ok())
 }
 
 struct Publisher {
