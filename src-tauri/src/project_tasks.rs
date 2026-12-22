@@ -14,7 +14,6 @@ pub mod board;
 
 const BD_TIMEOUT: Duration = Duration::from_secs(180);
 const SERVER_TIMEOUT: Duration = Duration::from_secs(60);
-
 /// What the server takes in one batch is 200 tasks and 2 MB.
 const BATCH_TASKS: usize = 200;
 const BATCH_BYTES: usize = 1_500_000;
@@ -1028,8 +1027,9 @@ pub fn room_of(dir: &Path, project: &str) -> Option<String> {
 
 /// The server of `project`, whose room this Mac keeps, asked with the signed-in person's token.
 pub fn server_for(dir: &Path, project: &str) -> Result<Project, String> {
-    let saved = saved_room(dir, project)
-        .ok_or("This Mac doesn't keep the project's room, so Yoke can't reach its server.")?;
+    let saved = saved_room(dir, project).ok_or(
+        "This Mac doesn't keep this project's sharing details, so Yoke can't reach its server.",
+    )?;
     if !crate::relay::trusted(&saved.relay, &crate::relay::base()) {
         return Err(crate::rooms::UNTRUSTED.into());
     }
