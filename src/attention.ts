@@ -169,7 +169,7 @@ let badge = 0;
 
 /** Whether Yoke is the app in front, its window showing. */
 export const inFront = () => document.visibilityState === "visible" && document.hasFocus();
-const looking = (thread: string) => inFront() && state.mode.kind === "view" && state.view === "chat" && (state.role === "guest" || state.selected === thread);
+const looking = (thread: string) => inFront() && state.mode.kind === "view" && state.view === "chat" && state.selected === thread;
 
 function showBadge() {
   const n = attention.count();

@@ -610,10 +610,12 @@ async function rereadRooms() {
   const gone = state.joined.filter((v) => !m.rooms!.some((x) => x.room === v.room));
   const came = m.rooms.filter((v) => !joinedIn(v.room));
   if (!gone.length && !came.length) return;
-  const moved = gone.some((v) => v.room === state.selected);
+  const from = gone.find((v) => v.room === state.selected)?.room;
   for (const v of gone) forgetGuestRoom(v.room);
   for (const v of came) becomeGuest(v);
-  if (moved && came.length === 1) state.selected = came[0].room;
+  // It moved to a room this Mac was already in, or to a new one.
+  const to = from && (m.rooms.find((v) => v.moved_from?.includes(from)) ?? (came.length === 1 ? came[0] : undefined));
+  if (to) state.selected = to.room;
   await loadProjects();
   await Promise.all(came.map((v) => refreshGuest(v.room)));
 }

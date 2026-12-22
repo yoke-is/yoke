@@ -487,6 +487,9 @@ pub struct GuestView {
     /// This Owner's new agents the host kept for their Approve, with how each went. Kept in
     /// memory only, so a quit forgets them.
     pub hires: Vec<HeldHire>,
+    /// The rooms this project moved here from while this Mac was already in this one, so the
+    /// window goes on showing the project it had open. Kept in memory only.
+    pub moved_from: Vec<String>,
 }
 
 /// A joined project's channels as the window draws them.
@@ -520,6 +523,8 @@ pub struct GuestRoom {
     closed: bool,
     /// Left for good: nothing reads or changes it any more.
     left: bool,
+    /// The rooms `fold` put into this one.
+    moved_from: Vec<String>,
     /// The relay refused this Yoke's sign-in: another account than the one that joined. Not
     /// saved, and cleared by the next `hello`: signing in as that account lets the guest back.
     other_account: bool,
@@ -829,6 +834,7 @@ impl GuestRoom {
             problem: None,
             newer: None,
             closed: false,
+            moved_from: Vec::new(),
             left: false,
             other_account: false,
             not_let_in: false,
@@ -2186,6 +2192,7 @@ impl GuestRoom {
             outbox: self.j.outbox.clone(),
             host: self.shared_host(),
             host_id: self.j.host.clone(),
+            moved_from: self.moved_from.clone(),
             channels: self.j.shared.as_ref().map(|s| GuestChannels {
                 view: crate::channels::view_from(&s.channels, self.placed()),
                 names: s.names.clone(),
@@ -2727,15 +2734,16 @@ enum Beside {
     No,
     /// It is, and it is the same project: that one stays open and this one is gone.
     Folded,
-    /// It is, but it has no key yet to tell by.
-    Unknown,
-    /// It is another project's room.
-    Other,
+    /// It is, but it has no key yet to tell by, or what this one holds couldn't be saved there.
+    NotYet,
+    /// It is, but this one can't go into it, for the reason given.
+    Apart(&'static str),
 }
 
 /// Before `this` moves to the room `to`: if that room is joined already, keep one of the two. A
 /// move keeps the room key, so only the same key makes it the same project: without that, a host
-/// could have what this person wrote to them go to another project.
+/// could have what this person wrote to them go to another project. This one goes only once the
+/// other holds its direct messages and unsent messages on disk.
 fn fold(rooms: &Rooms, this: &Arc<Mutex<GuestRoom>>, to: &str) -> Beside {
     let other = rooms
         .lock()
@@ -2746,43 +2754,47 @@ fn fold(rooms: &Rooms, this: &Arc<Mutex<GuestRoom>>, to: &str) -> Beside {
     let Some(other) = other else {
         return Beside::No;
     };
-    let (key, member, outbox) = {
+    let (from, key, member, outbox, dms) = {
         let r = lock_room(this);
-        (r.j.key.clone(), r.j.member.clone(), r.j.outbox.clone())
+        let j = &r.j;
+        let (from, key, member) = (j.room.clone(), j.key.clone(), j.member.clone());
+        (from, key, member, j.outbox.clone(), r.dms())
     };
-    let same_person = {
+    {
         let mut o = lock_room(&other);
         if o.j.key.is_empty() || o.left {
-            return Beside::Unknown;
+            return Beside::NotYet;
         }
         if o.j.key != key {
-            return Beside::Other;
+            return Beside::Apart("the new room is another project this Mac joined");
         }
-        let same = o.j.member == member;
-        if same {
+        if o.j.member == member {
+            if let Err(e) = o.dms().take_in(&dms) {
+                eprintln!("yoke: bringing direct messages along with a move: {e}");
+                return Beside::NotYet;
+            }
+            let was = o.j.outbox.clone();
             for p in outbox {
                 if !o.j.outbox.iter().any(|q| q.id == p.id) {
                     o.j.outbox.push(p);
                 }
             }
-            o.persist();
+            if let Err(e) = o.save() {
+                eprintln!("yoke: bringing unsent messages along with a move: {e}");
+                o.j.outbox = was;
+                return Beside::NotYet;
+            }
+        } else if !outbox.is_empty() {
+            return Beside::Apart("this Mac joined the new room as another account, and what this one wrote is unsent");
         }
-        same
-    };
+        o.moved_from.push(from);
+    }
     let mut list = rooms.lock().unwrap();
     if let Some(i) = list.iter().position(|l| Arc::ptr_eq(&l.room, this)) {
         list.remove(i).stop.store(true, Ordering::Relaxed);
     }
     drop(list);
-    let mut r = lock_room(this);
-    let dm = r.dir.join("dm");
-    let (from, to) = (dm.join(&r.j.room), dm.join(to));
-    if same_person && from.exists() && !to.exists() {
-        if let Err(e) = std::fs::rename(&from, &to) {
-            eprintln!("yoke: bringing direct messages along with a move: {e}");
-        }
-    }
-    if let Err(e) = r.close() {
+    if let Err(e) = lock_room(this).close() {
         eprintln!("yoke: forgetting the room a project moved from: {e}");
     }
     Beside::Folded
@@ -2802,9 +2814,9 @@ fn follow_joined(
     match fold(rooms, room, &to) {
         Beside::No => {}
         // Tried again on the next pass, when the key may have come.
-        Beside::Folded | Beside::Unknown => return None,
-        Beside::Other => {
-            lock_room(room).move_refused("the new room is another project this Mac joined");
+        Beside::Folded | Beside::NotYet => return None,
+        Beside::Apart(why) => {
+            lock_room(room).move_refused(why);
             return None;
         }
     }
@@ -7386,6 +7398,7 @@ pub(crate) mod tests {
         let before = room(1);
         g.reconnect(&second);
         assert!(!Arc::ptr_eq(&before, &room(1)), "connected afresh");
+        assert_eq!(stops(), [true, true], "and still stopped");
         assert_eq!(rooms_of(&g), [ROOM, SECOND]);
         let first = g.dir.join(FILE);
         let saved = std::fs::read(&first).unwrap();
@@ -7396,6 +7409,37 @@ pub(crate) mod tests {
         std::fs::write(&first, saved).unwrap();
         g.reconnect(&first);
         assert_eq!(rooms_of(&g), [SECOND], "a reconnect can't bring it back");
+    }
+
+    #[test]
+    fn resume_connects_every_stopped_project_again() {
+        use crate::stop::Halt;
+        let d = tempfile::tempdir().unwrap();
+        let g = in_two(d.path());
+        // The host removed them from both, so each connection ends before it reaches a relay.
+        for id in [ROOM, SECOND] {
+            g.with(id, |r| {
+                r.j.removed = true;
+                r.j.revoked = true;
+                r.persist();
+            })
+            .unwrap();
+        }
+        let open = || -> Vec<(Arc<Mutex<GuestRoom>>, bool)> {
+            let list = g.rooms.lock().unwrap();
+            list.iter()
+                .map(|l| (Arc::clone(&l.room), l.stop.load(Ordering::Relaxed)))
+                .collect()
+        };
+        g.halt();
+        let before = open();
+        g.resume();
+        g.settle();
+        assert_eq!(rooms_of(&g), [ROOM, SECOND]);
+        for ((old, was), (new, now)) in before.iter().zip(open()) {
+            assert!(!Arc::ptr_eq(old, &new), "connected afresh");
+            assert_eq!((*was, now), (true, false));
+        }
     }
 
     #[test]
@@ -11112,6 +11156,56 @@ pub(crate) mod tests {
         again.connect_saved();
         assert_eq!(rooms_of(&again), [NEW_ROOM]);
         assert_eq!(outbox(&again, NEW_ROOM), ["not gone yet"]);
+    }
+
+    #[test]
+    fn a_project_moved_to_a_room_already_joined_brings_its_direct_messages_beside_the_ones_there() {
+        let d = tempfile::tempdir().unwrap();
+        let g = moving_beside(d.path(), None);
+        let (dms, me) = g.dms(NEW_ROOM).unwrap();
+        let there = crate::dm::compose(&me, "host-me", "written in the new room", 1).unwrap();
+        dms.keep(&me, &there, 1).unwrap();
+        assert!(follow_first(&g, &MoveRelay::default()).is_none());
+        assert_eq!(rooms_of(&g), [NEW_ROOM]);
+        let mut texts: Vec<_> = dms
+            .conversation(&me, "host-me")
+            .unwrap()
+            .into_iter()
+            .map(|m| m.message.text)
+            .collect();
+        texts.sort();
+        assert_eq!(texts, ["before the move", "written in the new room"]);
+        assert_eq!(g.view(NEW_ROOM).unwrap().moved_from, [ROOM]);
+    }
+
+    #[test]
+    fn a_moved_project_stays_as_it_was_until_the_joined_room_has_saved_what_was_unsent() {
+        let d = tempfile::tempdir().unwrap();
+        let g = moving_beside(d.path(), None);
+        let path = g.with(NEW_ROOM, |r| r.path.clone()).unwrap();
+        // A folder in the way of the file it saves through.
+        let tmp = path.with_extension("tmp");
+        std::fs::create_dir(&tmp).unwrap();
+        assert!(follow_first(&g, &MoveRelay::default()).is_none());
+        assert_eq!(rooms_of(&g), [ROOM, NEW_ROOM]);
+        assert_eq!(outbox(&g, ROOM), ["not gone yet"]);
+        assert!(outbox(&g, NEW_ROOM).is_empty());
+        std::fs::remove_dir(&tmp).unwrap();
+        assert!(follow_first(&g, &MoveRelay::default()).is_none());
+        assert_eq!(rooms_of(&g), [NEW_ROOM]);
+        assert_eq!(outbox(&g, NEW_ROOM), ["not gone yet"]);
+    }
+
+    #[test]
+    fn a_move_to_a_room_joined_as_another_account_keeps_what_the_first_left_unsent() {
+        let d = tempfile::tempdir().unwrap();
+        let g = moving_beside(d.path(), None);
+        g.with(NEW_ROOM, |r| r.j.member = "m9".into()).unwrap();
+        assert!(follow_first(&g, &MoveRelay::default()).is_none());
+        assert_eq!(rooms_of(&g), [ROOM, NEW_ROOM]);
+        assert_eq!(outbox(&g, ROOM), ["not gone yet"]);
+        assert!(outbox(&g, NEW_ROOM).is_empty());
+        assert_eq!(g.view(ROOM).unwrap().problem.as_deref(), Some(MOVE_FAILED));
     }
 
     #[test]

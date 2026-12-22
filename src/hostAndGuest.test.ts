@@ -461,6 +461,60 @@ describe("a Mac in two shared projects at once", TESTS, () => {
     expect(texts(".app-bar .meta")).toEqual(["The project owner's Concierge · you're Ana Lee, Collaborator"]);
   });
 
+  it("counts what comes in the shared project not on screen as unread, and not what comes in the one that is", async () => {
+    const { state } = await import("./app");
+    const front = [vi.spyOn(document, "hasFocus").mockReturnValue(true), vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible")];
+    const role = state.role;
+    try {
+      // A Mac with no project of its own has the same several rooms.
+      state.role = "guest";
+      await open("Comet");
+      const badges = () => asked.filter((a) => a.cmd === "set_badge").map((a) => a.args.count);
+      const { chat } = await import("./chat");
+      asked.length = 0;
+      threads[OTHER].push(reply("t2", "Seen as it came."));
+      listeners.get("guest-changed")!({ payload: OTHER });
+      await waitFor(() => expect(chat.threads.get(OTHER)?.at(-1)).toMatchObject({ text: "Seen as it came." }));
+      expect(badges()).toEqual([]);
+      const { noteThread } = await import("./attention");
+      const before = chat.threads.get(OTHER)!;
+      // Rocket is behind: this Mac has left it in this test, so its thread is told directly.
+      noteThread(ROOM, before, ana);
+      noteThread(ROOM, [...before, { type: "sent", id: "t3", at: 9_000, text: "Not seen yet", to: ROOM, label: "Concierge", author: lena }], ana);
+      expect(badges()).toEqual([1]);
+    } finally {
+      state.role = role;
+      front.forEach((s) => s.mockRestore());
+    }
+  });
+
+  it("reads the registry of the shared project it was opened for", async () => {
+    // happy-dom has no modal dialogs.
+    HTMLDialogElement.prototype.showModal ??= () => {};
+    const { openRegistry } = await import("./components/projectRegistry");
+    asked.length = 0;
+    openRegistry(other);
+    const dialog = document.querySelector("dialog.project-registry")!;
+    await waitFor(() => expect(dialog.textContent).toContain("No registry received yet."));
+    expect(asked.filter((a) => a.cmd === "guest_view").map((a) => a.args)).toEqual([{ id: OTHER }]);
+    dialog.remove();
+  });
+
+  it("goes on showing a project its host moved to a room this Mac was already in", async () => {
+    const { state } = await import("./app");
+    joined = true;
+    await launch();
+    const { state: now } = await import("./app");
+    await open("Rocket");
+    joined = false;
+    Object.assign(otherRoom, { moved_from: [ROOM] });
+    listeners.get("guest-changed")!({ payload: ROOM });
+    await waitFor(() => expect(now.joined.map((v) => v.room)).toEqual([OTHER]));
+    await waitFor(() => expect(now.selected).toBe(OTHER));
+    delete otherRoom.moved_from;
+    expect(state).not.toBe(now);
+  });
+
   it("follows a project its host moved to a new room", async () => {
     const { state } = await import("./app");
     await open("Comet");

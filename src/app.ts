@@ -79,6 +79,8 @@ export interface GuestView {
   channels?: (import("./channelsLogic").ChannelsView & { names: Record<string, string> }) | null;
   /** This Owner's new agents the host kept for their Approve, and how each went; none from an older Yoke. */
   hires?: import("./addAgent").HeldHire[];
+  /** The rooms this project moved here from while this Mac was already in this one. */
+  moved_from?: string[];
 }
 
 export const state = {

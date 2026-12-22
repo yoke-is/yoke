@@ -574,6 +574,50 @@ impl Store {
         std::fs::rename(&tmp, &file)
     }
 
+    /// Adds everything `from` holds to this copy: its conversations, each message once, its read
+    /// marks, and what was deleted there with its day to undo. `from` goes once all of it is here,
+    /// so one that failed can be tried again.
+    pub fn take_in(&self, from: &Store) -> io::Result<()> {
+        let entries = match std::fs::read_dir(&from.dir) {
+            Ok(e) => e,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        std::fs::create_dir_all(&self.dir)?;
+        for e in entries {
+            let e = e?;
+            let name = e.file_name();
+            let other = name.to_str().and_then(|n| n.strip_suffix(".jsonl"));
+            if let Some(other) = other.filter(|o| file_name_ok(o)) {
+                self.merge_back(other, &e.path())?;
+            }
+        }
+        let mut marks = self.read_marks();
+        for (other, at) in from.read_marks() {
+            let mark = marks.entry(other).or_default();
+            *mark = (*mark).max(at);
+        }
+        self.write_marks(&marks)?;
+        if from.deleted_dir().exists() {
+            std::fs::create_dir_all(self.deleted_dir())?;
+            let had = self.changes();
+            for c in from.changes() {
+                let (kept, to) = (from.kept(&c.with, c.at), self.kept(&c.with, c.at));
+                if c.what == "delete" && kept.exists() && !to.exists() {
+                    std::fs::copy(kept, to)?;
+                }
+                if !had.contains(&c) {
+                    self.note(&c)?;
+                }
+            }
+        }
+        // All of it is here: a copy left behind is only space.
+        if let Err(e) = std::fs::remove_dir_all(&from.dir) {
+            eprintln!("yoke: couldn't delete the direct messages of a room a project left: {e}");
+        }
+        Ok(())
+    }
+
     /// Brings back the latest copy of the conversation with `other` deleted within the day at
     /// `now`, beside anything that arrived since, with its read mark. False when there is none.
     pub fn unforget(&self, other: &str, now: u64) -> io::Result<bool> {
@@ -623,6 +667,38 @@ mod tests {
 
     fn tmp() -> tempfile::TempDir {
         tempfile::tempdir().unwrap()
+    }
+
+    #[test]
+    fn taking_in_another_copy_keeps_each_message_once_with_its_read_marks_and_deletes() {
+        let d = tmp();
+        let (a, b) = (Store::new(d.path(), "a"), Store::new(d.path(), "b"));
+        let said = |text: &str, at| compose("me", "bo", text, at).unwrap();
+        let both = said("in both", 1);
+        a.keep("me", &both, 1).unwrap();
+        b.keep("me", &both, 1).unwrap();
+        a.keep("me", &said("only there", 2), 2).unwrap();
+        b.keep("me", &said("only here", 3), 3).unwrap();
+        a.mark_read("bo", 9).unwrap();
+        b.mark_read("bo", 4).unwrap();
+        a.keep("me", &compose("me", "cy", "deleted there", 5).unwrap(), 5)
+            .unwrap();
+        a.forget("cy", 6).unwrap();
+        b.take_in(&a).unwrap();
+        let texts = |with: &str| -> Vec<String> {
+            let c = b.conversation("me", with).unwrap();
+            c.into_iter().map(|s| s.message.text).collect()
+        };
+        assert_eq!(texts("bo"), ["in both", "only there", "only here"]);
+        assert_eq!(b.read_marks()["bo"], 9);
+        assert!(texts("cy").is_empty(), "still deleted");
+        assert!(b.wrote_to("me", "cy").unwrap());
+        assert!(b.unforget("cy", 7).unwrap());
+        assert_eq!(texts("cy"), ["deleted there"]);
+        assert!(!a.dir.exists());
+        // Nothing left to take in changes nothing.
+        b.take_in(&a).unwrap();
+        assert_eq!(texts("bo").len(), 3);
     }
 
     #[test]
