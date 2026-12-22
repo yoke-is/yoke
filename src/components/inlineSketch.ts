@@ -65,7 +65,8 @@ class Sketch {
   private adapter: CanvasAdapter | null = null;
   private revision = 0;
   private attached: SketchDraft | null = null;
-  /** The history entry this sketch is a draft of; null until it's kept, or once it's attached. */
+  /** The history entry this sketch is a draft of; null until it's kept, or once it's attached. One
+   *  the person removed stays here: Undo brings it back, and keeping makes a new entry instead. */
   private entry: string | null = null;
   private keeping: Promise<unknown> = Promise.resolve();
   /** Counts reads of the history, so an older answer never redraws a removed sketch. */
@@ -79,8 +80,6 @@ class Sketch {
   private readonly changing = new Set<string>();
   /** Why the last Remove or Undo didn't go through, until the next one. */
   private failure = "";
-  /** The entry this sketch was a draft of until it was removed: Undo makes it that again. */
-  private unlinked: string | null = null;
   /** What the editor held when it was last opened from or kept in the history: switching away
    *  from it unchanged keeps nothing. */
   private kept: SketchDraft | null = null;
@@ -102,7 +101,7 @@ class Sketch {
       if (this.busy) return;
       if (this.editor && this.empty && !this.note.value.trim()) { void this.discard(); return; }
       // Discard deletes the working draft; a copy Keep draft put in the history stays there.
-      const detail = this.entry && !this.gone.some(item => item.id === this.entry) ? "Its drawing and note are deleted from this Mac. The copy kept in your sketches below stays." : "Its drawing and note are deleted from this Mac.";
+      const detail = this.items.some(item => item.id === this.entry) ? "Its drawing and note are deleted from this Mac. The copy kept in your sketches below stays." : "Its drawing and note are deleted from this Mac.";
       confirmDialog({ title: "Discard this sketch?", detail, yes: "Discard sketch", from: discard, act: () => void this.discard() });
     }, "sketch-discard");
     this.root = h("section", { class: "inline-sketch", "aria-label": "Sketch feedback", "data-draft": "" },
@@ -224,7 +223,11 @@ class Sketch {
     const keepCurrent = async () => {
       // A Remove under way may be about to say this drawing is the one removed.
       await this.keeping;
+      // A draft read from disk whose entry was removed: what the entry held tells whether it changed.
+      const removed = this.kept ? undefined : this.gone.find(gone => gone.id === this.entry);
+      const held = removed && await history.scene(removed.id).catch(() => null);
       if (this.disposed) return false;
+      if (removed && held && !this.kept) this.kept = { scene: held, note: removed.name };
       const current = this.draft();
       return !draftInProgress(current) || unchanged(current, this.kept) || await this.remember("draft", current);
     };
@@ -243,12 +246,11 @@ class Sketch {
       if (!draftInProgress(now) || unchanged(now, this.kept)) break;
       if (round === 3 || !(await keepCurrent())) return;
     }
-    // Removed while it was being opened.
-    if (!this.items.some(kept => kept.id === item.id)) return;
+    // Removed, or being removed, since it was pressed.
+    if (this.changing.has(item.id) || !this.items.some(kept => kept.id === item.id)) return;
     clearTimeout(this.timer);
     this.editor.destroy();
     this.host.replaceChildren();
-    this.unlinked = null;
     // An attached sketch stays as it was sent: editing it again makes a new draft.
     this.entry = item.kind === "draft" ? item.id : null;
     this.attached = null;
@@ -275,23 +277,16 @@ class Sketch {
   }
 
   /** Take `item` out of the history, after any keep already under way. What is open in the editor
-   *  stays there; keeping it again makes a new entry. Opening another sketch doesn't keep it again
-   *  unless it changed since it was kept: the person has just removed that drawing. */
+   *  stays there. Opening another sketch doesn't keep it again unless it changed since it was
+   *  kept: the person has just removed that drawing. */
   private async remove(item: SketchHistoryItem) {
     const history = this.io.history;
     if (!history) return;
     const at = this.rows().findIndex(row => row.dataset.entry === item.id);
     await this.change(item.id, async () => {
-      // A draft read from disk isn't known to match its entry: read what the entry holds while it
-      // can be, to tell later whether the drawing changed.
-      const held = this.entry === item.id && !this.kept ? await history.scene(item.id).catch(() => null) : null;
       await history.remove(item.id);
       this.items = this.items.filter(kept => kept.id !== item.id);
       this.gone = [item, ...this.gone];
-      if (this.disposed || this.entry !== item.id) return;
-      if (held !== null) this.kept = { scene: held, note: item.name };
-      this.unlinked = item.id;
-      this.linkTo(null);
     }, `Couldn't remove ${item.name || UNTITLED}`, () => {
       const rows = this.rows();
       return (rows[Math.min(at, rows.length - 1)] ?? this.removed).querySelector<HTMLElement>(".sketch-history-remove, .sketch-history-undo");
@@ -306,19 +301,8 @@ class Sketch {
       const back = this.gone.find(item => item.id === id);
       this.gone = this.gone.filter(item => item !== back);
       if (back) this.items = [...this.items, { thumb: null, ...back }].sort((a, b) => b.at - a.at);
-      if (this.disposed || this.entry || this.unlinked !== id) return;
-      this.unlinked = null;
-      this.linkTo(id);
     }, "Couldn't bring that sketch back",
       () => (this.rows().find(row => row.dataset.entry === id) ?? this.removed).querySelector<HTMLElement>("button"));
-  }
-
-  /** Make this sketch a draft of `entry`, on disk too. An attach under way keeps its own message. */
-  private linkTo(entry: string | null) {
-    this.entry = entry;
-    const said = this.status.textContent;
-    this.persist(true);
-    if (this.busy) this.status.textContent = said;
   }
 
   /** Make one change to entry `id` in turn with the keeps, then draw the history again. */
@@ -386,7 +370,7 @@ class Sketch {
         this.attached = draft;
         // The draft it was kept as is now the attached sketch; later edits start a new draft.
         const entry = this.entry;
-        this.entry = this.unlinked = null;
+        this.entry = null;
         void this.remember("attached", draft, entry);
       }
       if (!this.io.running()) throw new Error("stopped");

@@ -64,7 +64,7 @@ it("acknowledges a staged sketch when Stop wins before draft cleanup",async()=>{
 function withHistory(r:ReturnType<typeof rig>,items:SketchHistoryItem[]=[]){
  const scenes=new Map<string,string>(items.map(i=>[i.id,scene(`kept-${i.id}`)]));let next=0;let gone:SketchHistoryItem[]=[];
  const history:SketchHistory={list:vi.fn(async()=>items.map(i=>({...i}))),scene:vi.fn(async(id:string)=>scenes.get(id)!),
-  keep:vi.fn(async(keep,_thumb)=>{const id=keep.id??`new-${++next}`;scenes.set(id,keep.scene);items=[{id,name:keep.name,kind:keep.kind,at:1,thumb:"data:image/png;base64,AA=="},...items.filter(i=>i.id!==id)];return{id};}),
+  keep:vi.fn(async(keep,_thumb)=>{const id=(gone.some(g=>g.id===keep.id)?null:keep.id)??`new-${++next}`;scenes.set(id,keep.scene);items=[{id,name:keep.name,kind:keep.kind,at:1,thumb:"data:image/png;base64,AA=="},...items.filter(i=>i.id!==id)];return{id};}),
   remove:vi.fn(async(id:string)=>{gone=[items.find(i=>i.id===id)!,...gone];items=items.filter(i=>i.id!==id);}),
   restore:vi.fn(async(id:string)=>{items=[...items,gone.find(i=>i.id===id)!].sort((a,b)=>b.at-a.at);gone=gone.filter(i=>i.id!==id);}),
   removed:vi.fn(async()=>gone.map(({thumb:_,...rest})=>rest))};
@@ -138,6 +138,7 @@ const discardX=(root:HTMLElement)=>root.querySelector<HTMLButtonElement>('button
 const dialogButton=(label:string)=>[...document.querySelectorAll<HTMLButtonElement>("dialog.confirm-dialog button")].find(b=>b.textContent===label)!;
 const three:SketchHistoryItem[]=[{id:"d3",name:"Header",kind:"draft",at:3,thumb:null},{id:"a2",name:"Red button",kind:"attached",at:2,thumb:null},{id:"d1",name:"",kind:"draft",at:1,thumb:null}];
 const bin=(root:HTMLElement,name:string)=>root.querySelector<HTMLButtonElement>(`[aria-label="Remove sketch ${name}"]`)!;
+const ids=(root:HTMLElement)=>[...root.querySelectorAll<HTMLElement>("[data-entry]")].map(row=>row.dataset.entry);
 const removedLine=(root:HTMLElement)=>root.querySelector<HTMLElement>(".sketch-history-removed")!;
 it("removes a past sketch, offers Undo for the last one removed, and Undo puts it back where it was",async()=>{
  const r=rig();const history=withHistory(r,[...three]);const root=await r.open();
@@ -163,9 +164,10 @@ it("removing the entry of the sketch that is open leaves the sketch, and keeping
  const r=rig({scene:scene("saved"),note:"Header",entry:"d3"});const history=withHistory(r,[...three]);const root=await r.open();
  bin(root,"Header").click();await flush();
  expect(inlineSketch("p1")).toBe(root);expect(root.querySelector("input")!.value).toBe("Header");
- expect(vi.mocked(r.io.save).mock.calls.at(-1)![0]).toEqual({scene:scene("saved"),note:"Header"});
  press(root,"Keep draft");await flush();
- expect(vi.mocked(history.keep).mock.calls[0][0].id).toBeNull();
+ expect(history.keep).toHaveBeenCalledTimes(1);expect(ids(root)).toEqual(["new-1","a2","d1"]);
+ // Undo still has the one removed, and later keeps update the new one.
+ press(root,"Undo");await flush();expect(ids(root)).toContain("d3");
 });
 it("says why a sketch couldn't be removed or brought back, and keeps showing it",async()=>{
  const r=rig();const history=withHistory(r,[...three]);const root=await r.open();
@@ -189,6 +191,27 @@ it("a sketch removed while it is being opened isn't opened",async()=>{
  bin(root,"Header").click();await flush();expect(history.remove).toHaveBeenCalledWith("d3");
  read();await flush();
  expect(root.querySelector("input")!.value).toBe("");expect(vi.mocked(r.io.save).mock.calls.some(([d])=>d?.entry==="d3")).toBe(false);
+});
+it("a sketch whose bin was pressed while the current one was being kept isn't opened, and the Remove isn't called failed",async()=>{
+ const r=rig();const history=withHistory(r,[...three]);const root=await r.open();r.edit("current");
+ // The canvas can't be read just after it mounts, as the real one can't.
+ const mount=r.mount.getMockImplementation()!;r.mount.mockImplementation((host,initial,change)=>({...mount(host,initial,change),toScene:()=>{throw Error("The canvas isn't ready yet.");}}));
+ const keep=held(history.keep),remove=held(history.remove);
+ openIt(root,"Open attached sketch Red button");await flush();bin(root,"Red button").click();await flush();
+ keep();await flush();expect(root.querySelector("input")!.value).toBe("");
+ remove();await flush();
+ expect(r.mount).toHaveBeenCalledTimes(1);expect(removedLine(root).textContent).toBe("Removed Red button. You can undo this for a day. Undo");
+});
+it("after a restart the open sketch still knows which entry was removed",async()=>{
+ for(const then of ["switch","undo"]){
+  let disk:SketchDraft|null={scene:scene("kept-d3"),note:"Header",entry:"d3"};const r=rig(disk);const history=withHistory(r,[...three]);
+  r.io.load=vi.fn(async()=>disk);r.io.save=vi.fn(async draft=>{disk=draft;});
+  let root=await r.open();bin(root,"Header").click();await flush();
+  dropSketches(new Set());root=await r.open();
+  if(then==="switch"){openIt(root,"Open attached sketch Red button");await flush();expect(history.keep).not.toHaveBeenCalled();expect(ids(root)).toEqual(["a2","d1"]);}
+  else{press(root,"Undo");await flush();r.edit("more");press(root,"Keep draft");await flush();expect(ids(await r.open())).toEqual(["d3","a2","d1"]);}
+  dropSketches(new Set());
+ }
 });
 it("a second press of the bin or of Undo does nothing while the first is under way",async()=>{
  const r=rig();const history=withHistory(r,[...three]);const root=await r.open();
@@ -224,19 +247,12 @@ it("opening another sketch right after the bin doesn't put the removed one back"
  bin(root,"Header").click();openIt(root,"Open attached sketch Red button");await flush();
  expect(root.querySelector("input")!.value).toBe("Red button");expect(history.keep).not.toHaveBeenCalled();
 });
-it("a Remove or an Undo during an attach leaves its message, and the saved draft follows it when the attach fails",async()=>{
- for(const undo of [false,true]){
-  const r=rig({scene:scene("kept-d3"),note:"Header",entry:"d3"});withHistory(r,[...three]);const root=await r.open();
-  const status=()=>root.querySelector('[role="status"]')!.textContent;
-  if(undo){bin(root,"Header").click();await flush();}
-  let fail:()=>void=()=>{};r.io.attach=vi.fn(()=>new Promise<void>((_,reject)=>{fail=()=>reject(Error("offline"));}));
-  press(root,"Attach sketch");await flush();
-  if(undo)press(root,"Undo");else bin(root,"Header").click();
-  await flush();expect(status()).toBe("Attaching this revision…");
-  fail();await flush();expect(status()).toContain("Couldn't finish attaching.");
-  expect(vi.mocked(r.io.save).mock.calls.at(-1)![0]).toEqual({scene:scene("kept-d3"),note:"Header",...(undo?{entry:"d3"}:{})});
-  dropSketches(new Set());
- }
+it("a Remove during an attach leaves its message",async()=>{
+ const r=rig({scene:scene("kept-d3"),note:"Header",entry:"d3"});withHistory(r,[...three]);const root=await r.open();
+ let done:()=>void=()=>{};r.io.attach=vi.fn(()=>new Promise<void>(resolve=>{done=resolve;}));
+ press(root,"Attach sketch");await flush();bin(root,"Header").click();await flush();
+ expect(root.querySelector('[role="status"]')!.textContent).toBe("Attaching this revision…");expect(ids(root)).toEqual(["a2","d1"]);
+ done();await flush();const again=await r.open();expect(ids(again)).toEqual(["new-1","a2","d1"]);
 });
 it("a discard's question promises no copy below when that copy was removed",async()=>{
  const r=rig({scene:scene("saved"),note:"Header",entry:"d3"});const history=withHistory(r,[...three]);
@@ -277,7 +293,8 @@ it("a removed sketch reopened from its saved draft isn't brought back either, un
   bin(root,"Header").click();await flush();
   root.querySelector<HTMLButtonElement>('[aria-label="Open attached sketch Red button"]')!.click();await flush();
   expect(root.querySelector("input")!.value).toBe("Red button");
-  expect(vi.mocked(history.keep).mock.calls.map(([k])=>[k.id,k.scene])).toEqual(later?[[null,scene("later")]]:[]);
+  expect(vi.mocked(history.keep).mock.calls.map(([k])=>k.scene)).toEqual(later?[scene("later")]:[]);
+  expect(ids(root)).toEqual([...(later?["new-1"]:[]),"a2","d1"]);
   dropSketches(new Set());
  }
 });
@@ -290,7 +307,7 @@ it("opening another sketch doesn't bring back the open one just removed, unless 
   if(drawnOn)r.edit("more");
   pick(root,"Open attached sketch Red button");await flush();
   expect(root.querySelector("input")!.value).toBe("Red button");
-  expect(vi.mocked(history.keep).mock.calls.map(([k])=>[k.id,k.name])).toEqual(drawnOn?[[null,"Header"]]:[]);
+  expect(history.keep).toHaveBeenCalledTimes(drawnOn?1:0);expect(strip(root).filter(name=>name==="HeaderDraft")).toHaveLength(drawnOn?1:0);
   dropSketches(new Set());
  }
 });
@@ -385,7 +402,7 @@ it("keeps an edit made just before the X when the delete then fails",async()=>{
 it("a discard's question says a copy kept in the sketch history stays, and only when there is one",async()=>{
  const detail=()=>document.querySelector("dialog.confirm-dialog p")!.textContent;
  // Reopened from disk as a draft kept in the history.
- const kept=rig({scene:scene("saved"),note:"Move the heading",entry:"h1"});const root=await kept.open();
+ const kept=rig({scene:scene("saved"),note:"Move the heading",entry:"h1"});withHistory(kept,[{id:"h1",name:"Move the heading",kind:"draft",at:1,thumb:null}]);const root=await kept.open();
  discardX(root).click();
  expect(detail()).toBe("Its drawing and note are deleted from this Mac. The copy kept in your sketches below stays.");
  document.querySelector<HTMLButtonElement>("dialog.confirm-dialog .confirm-dialog-cancel")!.click();

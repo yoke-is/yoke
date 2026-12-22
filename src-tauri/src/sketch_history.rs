@@ -12,6 +12,7 @@ use std::io::Read;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{Duration, SystemTime};
 
 /// The window draws a thumbnail at most 240 px on a side, far under this; it bounds what each
 /// listing reads.
@@ -286,12 +287,13 @@ pub fn removed(root: &Path, project: &str, now: u64) -> Result<Vec<Entry>> {
 
 /// Delete the files of every project's sketches removed over a day ago, for a Yoke that was closed
 /// when their day ended, and what a write cut short left behind: a `.tmp` can hold a drawing or a
-/// name that nothing lists. Every write here holds the lock, so none is under way.
+/// name that nothing lists. One under an hour old may be another copy of Yoke's, still writing.
 pub fn drop_all_expired(root: &Path, now: u64) {
     let history = root.join("sketches").join("history");
     if !fs::symlink_metadata(&history).is_ok_and(|m| m.is_dir()) {
         return;
     }
+    let hour_ago = SystemTime::now() - Duration::from_secs(3600);
     let _guard = INDEX.lock().unwrap_or_else(|e| e.into_inner());
     for project in fs::read_dir(&history).into_iter().flatten().flatten() {
         if project.file_type().is_ok_and(|t| t.is_dir()) {
@@ -299,7 +301,10 @@ pub fn drop_all_expired(root: &Path, now: u64) {
                 eprintln!("yoke: couldn't delete a project's removed sketches: {e:?}");
             }
             for file in fs::read_dir(project.path()).into_iter().flatten().flatten() {
-                if file.path().extension().is_some_and(|ext| ext == "tmp") {
+                let old = |m: fs::Metadata| m.modified().is_ok_and(|at| at < hour_ago);
+                if file.path().extension().is_some_and(|ext| ext == "tmp")
+                    && file.metadata().is_ok_and(old)
+                {
                     let _ = fs::remove_file(file.path());
                 }
             }
@@ -882,6 +887,17 @@ mod tests {
         ];
         for name in &left {
             fs::write(dir.join(name), "secret plan").unwrap();
+        }
+        drop_all_expired(root, 2);
+        let still = left.iter().all(|name| dir.join(name).exists());
+        assert!(still, "one just written may be in use");
+        for name in &left {
+            let file = fs::File::options()
+                .write(true)
+                .open(dir.join(name))
+                .unwrap();
+            file.set_modified(SystemTime::now() - Duration::from_secs(7200))
+                .unwrap();
         }
         drop_all_expired(root, 2);
         assert!(left.iter().all(|name| !dir.join(name).exists()));
