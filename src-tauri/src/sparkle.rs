@@ -1403,10 +1403,6 @@ impl Http {
     }
 
     /// Every custom moment the key's organization defines, in any status.
-    pub fn custom_moments(&self) -> Result<Vec<CustomMoment>, String> {
-        self.custom_moments_if(&|| Ok(()))
-    }
-
     pub fn custom_moments_if(
         &self,
         check: &dyn Fn() -> Result<(), String>,
