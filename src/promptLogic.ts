@@ -29,14 +29,12 @@ export interface PromptRead {
   unread: string[];
 }
 
-/** The first line a prompt's card shows: the first line above its options, else its question. */
-export function askTitle(ask: Pick<AgentPrompt, "subject" | "question">): string {
-  return (ask.subject ?? "").split("\n").find((l) => l.trim())?.trim() || ask.question.trim();
-}
-
-/** The line left after a press that found its prompt no longer on the agent's screen. */
-export function pressedTooLate(name: string, ask: Pick<AgentPrompt, "subject" | "question">): string {
-  return `Nothing was pressed: ${name}'s question \u201c${askTitle(ask)}\u201d was no longer on its screen.`;
+/**
+ * The line left after a press that found its prompt changed or gone, by its agent's shown name. It
+ * quotes no line of the prompt: a real prompt's subject can start with the agent's earlier output.
+ */
+export function pressedTooLate(name: string): string {
+  return `Nothing was pressed: ${name}'s question had changed or left its screen before the answer reached it.`;
 }
 
 /** The line left where real prompts were when they closed on their own, by the shown names of their agents. */

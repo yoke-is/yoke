@@ -102,19 +102,20 @@ describe("an agent waiting at a prompt", () => {
     await settle();
     const shown = promptCards(p as never);
     expect(shown.map((e) => e.className)).toEqual(["prompt-note"]);
-    expect(shown[0].textContent).toBe("Nothing was pressed: Concierge's question \u201cBash command\u201d was no longer on its screen.");
+    expect(shown[0].textContent).toBe("Nothing was pressed: Concierge's question had changed or left its screen before the answer reached it.");
     prompts.open.set("p", [ask]);
     app.state.role = "guest";
     expect(promptCards(p as never)).toEqual([]);
   });
 
-  it("names the agent and the card's first line when a press finds the prompt gone", async () => {
+  it("names the agent, never a line of its earlier output, when a press finds the prompt gone", async () => {
     const { prompts } = await import("../agentPrompts");
     const { promptCards } = await import("./promptCard");
     const update = {
       id: "pupd", project: "p", agent: "sous",
       question: "Release notes:\nhttps://github.com/openai/codex/releases/latest",
-      subject: "Update available · 0.177.4 → 0.179.0\nRelease notes:\nhttps://github.com/openai/codex/releases/latest",
+      // As asks.rs's EDIT fixture shows, a real prompt's subject can start with output above its box.
+      subject: "⏺ Updated the release notes for the room.\nUpdate available · 0.177.4 → 0.179.0\nRelease notes:\nhttps://github.com/openai/codex/releases/latest",
       options: ["Update now", "Skip", "Skip until next version"],
     };
     prompts.open.set("p", [update]);
@@ -124,7 +125,7 @@ describe("an agent waiting at a prompt", () => {
     card.querySelectorAll("button")[1].click();
     await settle();
     expect(promptCards(p as never).map((e) => e.textContent)).toEqual([
-      "Nothing was pressed: Concierge's question \u201cUpdate available · 0.177.4 → 0.179.0\u201d was no longer on its screen.",
+      "Nothing was pressed: Concierge's question had changed or left its screen before the answer reached it.",
     ]);
   });
 

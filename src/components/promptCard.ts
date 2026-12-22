@@ -7,7 +7,7 @@ import { agents } from "../agents";
 import { state } from "../app";
 import { button, h } from "../dom";
 import type { Project } from "../logic";
-import { askTitle, type AgentPrompt } from "../promptLogic";
+import type { AgentPrompt } from "../promptLogic";
 import { liveCook, openLive } from "./liveView";
 import { isGuestIn } from "../role";
 
@@ -32,7 +32,7 @@ function card(p: Project, ask: AgentPrompt, beforeOpenLive?: () => void): HTMLEl
   const who = agentName(p, { name: ask.agent, role }, agents.aliases[p.id]);
   if (ask.optional) {
     // The offer's own first line names it ("Teach auto mode about your environment?").
-    const title = askTitle(ask);
+    const title = (ask.subject ?? "").split("\n").find((l) => l.trim())?.trim() || ask.question;
     // Pressing the tip's own way out lets an agent go on that the tip holds.
     const n = dismissal(ask.options ?? []);
     const label = n ? ask.options![n - 1] : null;

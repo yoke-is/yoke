@@ -1,5 +1,5 @@
 // Headless check that a waiting-on-you card says the agent's terminal asks it, and that a press
-// arriving after the prompt left names the agent and the card's first line.
+// arriving after the prompt changed or left names the agent.
 //   python3 scripts/check-ui.py --base origin/main -- node dev/promptSource.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -28,7 +28,7 @@ try {
   await note.screenshot({ path: `${out}/prompt-note-${tag}.png` });
   console.log('note:', JSON.stringify(await note.textContent()));
   assert.equal(source, "Asked on AD's terminal. Pick an answer here and Yoke presses it there.");
-  assert.match(await note.textContent(), /^Nothing was pressed: AD's question \u201c.+\u201d was no longer on its screen\.$/);
+  assert.equal(await note.textContent(), "Nothing was pressed: AD's question had changed or left its screen before the answer reached it.");
   assert.deepEqual(errors, []);
   console.log('ok');
 } finally {
