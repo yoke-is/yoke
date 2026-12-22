@@ -413,9 +413,32 @@ export class ProjectLog {
     return { status: was ? 200 : 201, body: { id: ref, seq } };
   }
 
+  /** Runs a change to one of the project's live streams and, in the same transaction, records what
+   *  it changed as a `stream` event every member reads, so no one learns from elsewhere that their
+   *  project is shown outside it. */
+  streamChange<T extends { event?: { id: string; data: Fields } }>(author: Author, run: () => T): T {
+    return this.commit(() => {
+      const answer = run();
+      if (answer.event) this.append(author, "stream", answer.event.id, answer.event.data);
+      return answer;
+    });
+  }
+
   /** The project is now called `name`, which the room keeps. */
   rename(author: Author, name: string): Answer {
     return { status: 200, body: { seq: this.append(author, "project", "name", { name }) } };
+  }
+
+  /** Removes a channel nothing was said in, which undoes adding it. */
+  deleteChannel(author: Author, id: string, body: Fields, members: string[]): Answer {
+    checked(body, {});
+    if (id === GENERAL) throw new Refused("general", 409);
+    const was = this.channel(author.user, id);
+    if (this.sql.exec("SELECT 1 FROM events WHERE kind = 'message' AND ref = ? LIMIT 1", id).toArray().length) throw new Refused("channel_used", 409);
+    this.sql.exec("DELETE FROM channels WHERE id = ?", id);
+    let seq = 0;
+    for (const member of new Set([this.host, ...(was.people ?? members)])) seq = this.append(author, "channel_left", id, { member });
+    return { status: 200, body: { id, seq } };
   }
 
   /** Records that someone's role in the project is now `role`, or that they are no longer let in. */
@@ -423,6 +446,12 @@ export class ProjectLog {
     const last = this.sql.exec<{ data: string }>("SELECT data FROM events WHERE kind = 'member' AND ref = ? ORDER BY seq DESC LIMIT 1", id).toArray()[0];
     if (last && JSON.parse(last.data).role === role) return;
     this.commit(() => this.append(SERVER, "member", id, { role, ...(name && { name }) }));
+  }
+
+  /** Records that the creator opened the project to `domain` at `role`, or closed it (`role` null),
+   *  taking out the `removed` people it had let in. */
+  domain(author: Author, domain: string, role: string | null, removed?: number) {
+    this.commit(() => this.append(author, "domain", domain, { role, ...(removed !== undefined && { removed }) }));
   }
 
   /** Takes someone who is out of the project out of its channels, so coming back doesn't put them in

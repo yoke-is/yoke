@@ -19,7 +19,7 @@ import { beadIdsIn, beadLabel, pillDot, type Column } from "../boardLogic";
 import { workLine, type WorkState } from "../workStateLogic";
 import { beadChip } from "./beadChip";
 import { markIcon } from "./beadMark";
-import { agentGroupsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMessage, goOn, inWindow, interruptCook, interruptState, isCancelling, projectCooks, threadTurns, writableAgents } from "../chat";
+import { agentGroupsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMessage, goOn, inWindow, interruptCook, interruptState, isAskingAgain, isCancelling, projectCooks, threadTurns, writableAgents } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
 import { inCardOnly } from "../cardChatLogic";
 import { isSelectionBlock } from "../drag/selection";
@@ -30,7 +30,7 @@ import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../l
 import { conciergeName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
-import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, authorPlace, queuedBehind, canDelete, SLOW_MS, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, canDelete, SLOW_MS, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { projectAccountableHost } from "./projectAccountable";
 import { peopleMentions } from "../people";
@@ -42,8 +42,8 @@ import { memberAvatar, photoAt } from "../photos";
 import { composer, replyTo, writeDecisionChange } from "./composer";
 import { unblockDecision } from "./unblockDecision";
 import { runAction, terminalDrawer } from "./terminalDrawer";
-import { helpCard, helpName } from "./helpCard";
-import { HELP, isHelpTurn, pendingTicket, withoutTicket } from "../help";
+import { helpCard, helpName, helpOffers, isGreeting } from "./helpCard";
+import { HELP, isHelpTurn, pendingTicket, readyHelpOffers, withoutTicket } from "../help";
 import { markdown } from "./markdownView";
 import { prText } from "./prPill";
 import { saysPr } from "../prReferenceLogic";
@@ -111,7 +111,7 @@ const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: 
  *  or beyond the window. `unseen`: one not among them came while the reader wasn't at the end,
  *  which the `pill` offers to go to. `main` and `box` hold the thread on the page across redraws
  *  (see `mount`). */
-interface Scroller { el: HTMLElement; rail: Rail; top: number; win: ListWindow; fromBottom: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; unseen: boolean; seen?: { channel: string; ids: Set<string> }; pill?: HTMLButtonElement; main?: HTMLElement; box?: HTMLElement; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
+interface Scroller { el: HTMLElement; rail: Rail; top: number; win: ListWindow; fromBottom: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; unseen: boolean; seen?: { channel: string; ids: Set<string> }; pill?: HTMLButtonElement; main?: HTMLElement; box?: HTMLElement; col?: HTMLElement; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
 /** `kept`: the thread was on the page when the redraw began, so a redraw leaves it mounted, and
  *  `at` its scroll when `anchor` was read: a scroll under way (a trackpad's glide) moves it on. */
 interface ScrollRestore { anchor: Anchor | null; target: string | null; refocus: boolean; kept: boolean; at: number }
@@ -332,7 +332,10 @@ export function chatView(p: Project): HTMLElement {
   const guest = isGuestIn(p.id);
   const prompts: RailPrompt[] = [];
   chatShown(p.id, s.el.isConnected);
-  s.el.replaceChildren(h("div", { class: "col" }, noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier] : []), ...windowed(p, groups, start, end, wanted, s.later, known, prompts, answerIds), startHere(p), ...pendingTurns(p), ...promptCards(p), ...waitingCards(p), activityProblem(p), sendProblem(p)));
+  // The column stays and only what changed in it is swapped, so the browser keeps the reader's place.
+  const col = (s.col ??= h("div", { class: "col" }));
+  mount(col, [noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier] : []), ...windowed(p, groups, start, end, wanted, s.later, known, prompts, answerIds), startHere(p), ...pendingTurns(p), ...promptCards(p), ...waitingCards(p), activityProblem(p), sendProblem(p)]);
+  if (s.el.firstChild !== col || s.el.childNodes.length !== 1) s.el.replaceChildren(col);
   s.grown?.disconnect();
   s.grown?.observe(s.el.firstElementChild!);
   // Whatever arrives, the person's own message too, leaves a reader further up where they are.
@@ -481,8 +484,9 @@ function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], pro
   const roster = rosterOf(p);
   // Image reactions and replies are events elsewhere in the thread. Each change sets a new array.
   const world = `${identity(chat.threads.get(p.id))} ${worldKey(p, known, roster)}`;
-  // Anything else changed: every turn is drawn anew.
-  const last = kept.get(p.id)?.world === world ? kept.get(p.id)!.turns : undefined;
+  // Anything else changed: every turn is drawn anew, and one that comes out as it was keeps its nodes.
+  const drawn = kept.get(p.id);
+  const last = drawn?.world === world ? drawn.turns : undefined;
   const now = new Map<string, Kept>();
   for (const group of groups) {
     for (const t of group) {
@@ -495,9 +499,13 @@ function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], pro
       }
       else {
         const after: Replay[] = [];
-        k = { key, nodes: [...turn(p, t, known, after, group).childNodes], after };
+        const nodes = [...turn(p, t, known, after, group).childNodes];
+        const was = drawn?.turns.get(t.id);
+        // Drawn the same as last time: the nodes on the page stay, so the message being read is never
+        // replaced, and with them the replays that point at them.
+        k = was && sameNodes(was.nodes, nodes) ? { key, nodes: was.nodes, after: was.after } : { key, nodes, after };
       }
-      if (key !== null) now.set(t.id, k);
+      now.set(t.id, k);
       for (const replay of k.after) replay(prompts);
       for (const node of k.nodes) {
         const msgKey = node instanceof HTMLElement ? node.dataset.msg : undefined;
@@ -520,11 +528,18 @@ export const keepTurns = { on: true };
 
 /** What a turn's build did besides making nodes, done again each draw it is kept. */
 type Replay = (prompts: RailPrompt[]) => void;
+/** A turn's nodes from a draw. `key` is null for a turn still changing, which is drawn anew. */
 interface Kept { key: string | null; nodes: Node[]; after: Replay[] }
-/** Each project's settled turns from its last draw, by turn id, and the world they were drawn in.
- *  A turn is kept only while it and its world are the same; agent pill colours and whether a
- *  person pill's panel is open are repainted. */
+/** Each project's turns from its last draw, by turn id, and the world they were drawn in. A settled
+ *  turn is kept without being drawn while it and its world are the same (agent pill colours and
+ *  whether a person pill's panel is open are repainted); any other turn is drawn, and keeps its old
+ *  nodes when it comes out the same. */
 const kept = new Map<string, { world: string; turns: Map<string, Kept> }>();
+
+/** Whether two draws of a turn made the same nodes. */
+function sameNodes(was: Node[], now: Node[]): boolean {
+  return was.length === now.length && was.every((n, i) => n.isEqualNode(now[i]));
+}
 
 const ids = new WeakMap<object, number>();
 let nextId = 0;
@@ -557,6 +572,7 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
     Object.keys(chat.bots.aliases),
     known.map((m) => m.handle),
     roster.map((a) => [a.name, a.role, a.backend]),
+    readyHelpOffers().map((o) => o.key),
     agents.aliases[p.id] ?? null,
     state.projects.map((x) => beadMaps.map((m) => identity(m.get(x.id)))),
     [...chat.beadReadPending].sort(),
@@ -1027,6 +1043,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
         })),
       reading ? readingCardView(target ?? p, reading, who, (id) => showInChat(p.id, id)) : null,
       h("div", { class: "reply-body" }, ...paragraphs(p, display, `${p.id}:${replyKey}`, imageTools(p, replyKey))),
+      who === HELP && isGreeting(r.text) ? helpOffers(p) : null,
       reactionRow(p, replyKey),
       roleIn(p.id) === "host" && !t.bot && r.isFinal ? unblockDecision(r.text, summary => writeDecisionChange(p, replyKey, summary)) : null,
     );
@@ -1072,6 +1089,8 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   }
   // A reaction is feedback: an answer may come, but nobody waits on one.
   const wait = isReaction(t) && !t.cancelled ? "answered" : waitState(t, Date.now());
+  // Shown above the wait it restarted, so the person sees their press took.
+  const again = wait === "working" || wait === "slow" ? askedAgainNote(t, name, grouped) : [];
   if (server) {
     // Only a message to an agent waits on anything; what people write to each other doesn't.
     const line = t.cook ? requestLine(server.requests[t.id], name, t.answered) : null;
@@ -1086,20 +1105,40 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
       f.append(h("div", { class: "working" }, cancel));
     }
   }
-  else if ((wait === "working" || wait === "slow") && t.cook && stoppedSince(chat.threads.get(p.id) ?? [], t)) f.append(interruptedWait(p, t, name, wait === "slow" && mine, grouped));
-  else if (wait === "working") f.append(working(p, t, target, mine, name, grouped));
+  else if ((wait === "working" || wait === "slow") && t.cook && stoppedSince(chat.threads.get(p.id) ?? [], t)) f.append(...again, interruptedWait(p, t, name, wait === "slow" && mine, grouped));
+  else if (wait === "working") f.append(...again, working(p, t, target, mine, name, grouped));
   else if (wait === "slow") {
     f.append(
+      ...again,
       h(
         "div",
         { class: "working slow" },
         `No answer from ${name} after 10 minutes.`,
-        // Asking again resends as the viewer, so only for their own messages.
-        mine ? withContext(button(grouped ? `Ask ${name} again` : "Ask again", () => void askAgain(p, t), "link"), controlContext(`Send this message to ${name} again`, p)) : null,
+        // Only on the viewer's own message, and only for the host (askAgainButton checks that).
+        mine ? askAgainButton(p, t, name, grouped) : null,
       ),
     );
   }
   return f;
+}
+
+/** The press that asks `name` again for an answer to `t`; held while that is under way. The host's
+ *  alone: their app reads the agent's queue to remind it instead of sending a second copy, which an
+ *  invited person's Yoke can't ask the host's app to do. */
+function askAgainButton(p: Project, t: Turn, name: string, grouped: boolean): HTMLElement | null {
+  if (roleIn(p.id) !== "host") return null;
+  const b = withContext(button(grouped ? `Ask ${name} again` : "Ask again", () => void askAgain(p, t), "link ask-again"), controlContext(`Ask ${name} again for an answer to this message`, p));
+  (b as HTMLButtonElement).disabled = isAskingAgain(t.id);
+  return b;
+}
+
+/** That `t` was asked again, and when: what the person sees right after pressing Ask again. */
+function askedAgainNote(t: Turn, name: string, grouped: boolean): HTMLElement[] {
+  const who = grouped ? `${name}: ` : "";
+  if (isAskingAgain(t.id)) return [h("div", { class: "working note asked-again" }, `${who}Asking again…`)];
+  if (!t.askedAgain) return [];
+  const how = t.askedAgain.resent ? `${name} no longer had it, so it was sent again` : `${name} still had it, so it was reminded of it`;
+  return [h("div", { class: "working note asked-again", title: how }, `${who}Asked again at ${time(t.askedAgain.at)}`)];
 }
 
 /** Which disclosures of routine updates are open, by project and first update: a redraw keeps them. */
@@ -1208,8 +1247,8 @@ function interruptedWait(p: Project, t: Turn, name: string, slow: boolean, group
   // lets that person's requests through and otherwise refuses with its reason. No steer goes from a browser.
   const steers = roleIn(p.id) === "host" || (!!admittedOwner(p.id) && !browserGuest);
   const back = steers && !later && !busy(t) ? button("Tell it to go on", () => void goOn(p, t.to, t.cook!), "link") : null;
-  // Past 10 minutes, the sender can still ask again, as for any message left unanswered.
-  const again = slow ? withContext(button(grouped ? `Ask ${name} again` : "Ask again", () => void askAgain(p, t), "link"), controlContext(`Send this message to ${name} again`, p)) : null;
+  // Past 10 minutes, the host can still ask again about their own message, as for any left unanswered.
+  const again = slow ? askAgainButton(p, t, name, grouped) : null;
   return h("div", { class: "working note interrupted-wait" }, `${name} was interrupted, so no answer will come until it's told to go on. `, back, back && again ? " " : null, again);
 }
 
@@ -1238,7 +1277,7 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
     const events = chat.threads.get(p.id) ?? [];
     const said = pickupConfirmed(events, t.id) || pickupUnsure(events, t.id);
     const lead = !all ? `Waiting for ${name}` : !cook ? `${name} isn't in this project's swarm any more` : cook.state === "busy" ? `Waiting for ${name}, who is busy` : said ? `Waiting for ${name}` : `Waiting for ${name} to pick it up`;
-    return waitingLine(lead, t.at, err ? ` · can't check for a reply right now (${err})` : null, cancel, cook?.state === "busy" ? interruptControl(p, t, name) : null);
+    return waitingLine(lead, waitingSince(t), err ? ` · can't check for a reply right now (${err})` : null, cancel, cook?.state === "busy" ? interruptControl(p, t, name) : null);
   }
   const sous = all?.find((a) => a.role === "sous");
   // An agent stuck at a sign-in screen looks busy with the very message it isn't working on.
@@ -1262,7 +1301,7 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
           ? `Waiting for ${name}, who is busy`
           : `Waiting for ${name} to pick it up`;
   const err = chat.pollError.get(t.id);
-  return waitingLine(lead, t.at, err ? ` · can't check for a reply right now (${err})` : null, cancel);
+  return waitingLine(lead, waitingSince(t), err ? ` · can't check for a reply right now (${err})` : null, cancel);
 }
 
 function waitingLine(lead: string, since: number, problem: string | null, cancel: HTMLElement | null = null, interrupt: HTMLElement | null = null): HTMLElement {

@@ -386,7 +386,8 @@ fn agent_autonomy(shared: &Arc<Shared>, params: &Map<String, Value>) -> Result<S
 }
 
 /// `agent.stop`: end the agent's whole process tree. The outcome is the response's result; it
-/// fails when some process of the agent still runs, or when the node can't tell or can't save it.
+/// fails when some process of the agent still runs, when the node can't tell, or when it can't
+/// save the stop of one still starting.
 fn stop_agent(shared: &Arc<Shared>, id: &str) -> (State, String) {
     let found = {
         let mut s = shared.lock();
@@ -453,9 +454,10 @@ fn record_stop(shared: &Shared, a: &Agent, outcome: Outcome, ended: bool) {
         (Outcome::AlreadyFinished, Life::Unconfirmed, true) => Life::Stopped,
         // Nothing of it was left to end: it had ended by itself.
         (Outcome::AlreadyFinished, Life::Running, true) => Life::Exited,
-        // Its own process's end may have been recorded meanwhile, while something it started
-        // runs. A later Stop that ended everything stands.
+        // Its own process's end may have been recorded meanwhile, or before this Stop read it,
+        // while something it started runs. A later Stop that ended everything stands.
         (Outcome::Cancelled, Life::Running, false)
+        | (Outcome::AlreadyFinished, Life::Exited, false)
             if s.agents
                 .get(&a.id)
                 .is_some_and(|now| now.life != Life::Stopped) =>
@@ -592,7 +594,8 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
         };
         return (State::Failed, why.into());
     }
-    // Its tools answer the same, asked on its connection or over its own stdin and stdout.
+    // Its tools answer the same, asked on its connection or over its own stdin and stdout, each by
+    // its level at the time of the ask.
     let served = agents::Served::new(agent.clone(), Arc::new(NodeTools(shared.clone())));
     // An agent already gone fails this write; its exit is recorded below all the same.
     if let Ok(live) = Live::open(Session::new(adapter.protocol(&want)), sp.stdin.clone()) {
@@ -608,7 +611,7 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
                     let later = move |m: Message| {
                         let _ = to.answer(&call, agents::as_tool_result(&m));
                     };
-                    if let Some(m) = served.handle(id.clone(), tool, args, later) {
+                    if let Some(m) = served.call(id.clone(), tool, args, later) {
                         let _ = live.answer(&id, agents::as_tool_result(&m));
                     }
                 }
@@ -661,6 +664,11 @@ fn heard(shared: &Shared, a: &Agent, stdin: &agents::Stdin, event: Event) {
     let _ = shared.lock().record(body);
 }
 
+/// The id of the agent `by` starts as request `id`.
+fn started_id(by: &Agent, id: &str) -> String {
+    format!("{}-{id}", by.id)
+}
+
 /// An agent's tools, done by the node that started it.
 struct NodeTools(Arc<Shared>);
 
@@ -673,11 +681,18 @@ impl agents::Tools for NodeTools {
         self.0.lock().agents.get(id).and_then(|a| a.autonomy)
     }
 
+    fn used(&self, by: &Agent, id: &str) -> Option<bool> {
+        let id = started_id(by, id);
+        let s = self.0.lock();
+        let live = s.agents.live().iter().any(|a| a.id == id);
+        (live || s.agents.get(&id).is_some() || s.has_request(&id)).then_some(live)
+    }
+
     /// A Concierge's start runs as `agent.start` does, once by its id, refused while everything
     /// is stopped, in the Concierge's own project and folder as a plain agent; only within the
     /// start budget.
     fn start(&self, by: &Agent, id: &str, name: &str, prompt: &str) -> Result<String, String> {
-        let id = format!("{}-{id}", by.id);
+        let id = started_id(by, id);
         let taken = {
             let s = self.0.lock();
             if s.agents.get(&id).is_some() {
