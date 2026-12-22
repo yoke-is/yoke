@@ -1,5 +1,6 @@
 // Headless check: a snapshot taken while the sketch is expanded over the window shows its toast on top
-// of the sketch, not hidden behind it, and over no control of the sketch. In Chromium and WebKit, in a
+// of the sketch, not hidden behind it, and over no control of the sketch, with and without kept sketches
+// listed under it; one of those opens there and leaves the sketch expanded. In Chromium and WebKit, in a
 // wide window and in one narrow enough that the sketch's footer wraps (1000 px tall: in a shorter one
 // the thread covers the inline sketch's header, a separate bug).
 //   python3 scripts/check-ui.py -- node dev/sketchSnapshotExpanded.check.mjs OUT_DIR
@@ -8,12 +9,16 @@ import assert from 'node:assert/strict';
 
 const out = process.argv[2] ?? '.';
 const tag = process.env.SHOT_TAG ?? 'after';
-for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) for (const [width, height] of [[1280, 900], [640, 1000]]) {
+for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) for (const [width, height] of [[1280, 900], [640, 1000]]) for (const kept of [0, 12]) {
   const browser = await type.launch({ headless: true });
   try {
     const page = await browser.newPage({ viewport: { width, height } });
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
+    await page.addInitScript((n) => {
+      const scene = JSON.stringify({ type: 'excalidraw', version: 2, elements: [], appState: {}, files: {} });
+      localStorage.setItem('yoke-mock-sketches-01SEEDLOCAL', JSON.stringify(Array.from({ length: n }, (_, i) => ({ id: `k${i}`, name: `Kept ${i}`, kind: 'draft', at: i, thumb: null, scene }))));
+    }, kept);
     await page.goto(`${process.env.YOKE_MOCK_URL}?update=none`);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
     await page.getByRole('button', { name: 'Draw on a canvas', exact: true }).click();
@@ -22,6 +27,12 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) for (
     await sketch.getByLabel('Sketch note', { exact: true }).fill('Give the title more room');
     await sketch.getByRole('button', { name: 'Expand sketch to the whole window', exact: true }).click();
     await page.waitForFunction(() => document.querySelector('.inline-sketch.expanded'));
+    const strip = sketch.locator('.sketch-history');
+    if (kept) {
+      await strip.waitFor();
+      const at = await strip.boundingBox();
+      assert.ok(at.y + at.height <= height && at.x + at.width <= width, `the kept sketches fit the window, got ${JSON.stringify(at)}`);
+    } else assert.equal(await strip.isHidden(), true, 'no strip with nothing kept');
     await sketch.locator('label:has([data-testid="toolbar-freedraw"])').click();
     const box = await sketch.locator('canvas').last().boundingBox();
     await page.mouse.move(box.x + 300, box.y + 200);
@@ -31,7 +42,7 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) for (
     await sketch.getByRole('button', { name: 'Add snapshot to library', exact: true }).click();
     const toast = page.locator('.toast', { hasText: 'Kept Give the title more room.png in the Library.' });
     await toast.waitFor();
-    await page.screenshot({ path: `${out}/${engine}-${width}-${tag}-expanded-toast.png` });
+    await page.screenshot({ path: `${out}/${engine}-${width}${kept ? '-kept' : ''}-${tag}-expanded-toast.png` });
     // The toast lets clicks through, so hit-testing skips it; let it take hits just for this probe,
     // then ask what is painted at its centre.
     await page.addStyleTag({ content: '.toast { pointer-events: auto !important; }' });
@@ -51,8 +62,16 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) for (
         .map(([c]) => c.getAttribute('aria-label') || c.getAttribute('title') || c.textContent.trim() || c.outerHTML.slice(0, 80));
     });
     assert.deepEqual(covered, [], 'controls under the toast');
+    if (kept) {
+      await sketch.getByRole('button', { name: 'Open draft sketch Kept 3', exact: true }).click();
+      await page.waitForFunction(() => document.querySelector('input[aria-label="Sketch note"]')?.value === 'Kept 3');
+      await sketch.locator('.excalidraw').waitFor();
+      assert.equal(await sketch.evaluate((el) => el.classList.contains('expanded')), true, 'opening a kept sketch leaves it expanded');
+      await page.keyboard.press('Tab');
+      assert.equal(await page.evaluate(() => !!document.activeElement.closest('.inline-sketch')), true, 'the keyboard stays in the sketch');
+    }
     assert.deepEqual(errors, []);
-    console.log(`${engine} ${width}x${height}: PASS toast over the expanded sketch, over no control`);
+    console.log(`${engine} ${width}x${height}, ${kept} kept: PASS toast over the expanded sketch, over no control`);
   } finally {
     await browser.close();
   }
