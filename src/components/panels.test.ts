@@ -709,12 +709,15 @@ describe("agents panel", () => {
   it("keeps the viewer's local ownership in the live header, while preserving other owners and remote machines on rows", async () => {
     const st = app.state.status.get("p") as { agents: Record<string, unknown>[] };
     st.agents[0].owner = { name: "DROdio", this_mac: false, user_id: "viewer" };
-    st.agents[1].owner = { name: "DROdio", this_mac: false, user_id: "someone-else" };
+    st.agents[1].owner = { name: "Erica", this_mac: false, user_id: "someone-else" };
     const signin = await import("../signin");
     vi.spyOn(signin, "signedInPerson").mockReturnValue({ user_id: "viewer", name: "DROdio", email: "viewer@example.com", org: null, org_name: null });
     const local = await panel();
     expect(row(local, "Concierge").querySelector(".owner")).toBeNull();
-    expect(row(local, "app").querySelector(".owner")!.textContent).toBe("DROdio's agent · this Mac");
+    expect(row(local, "app").querySelector(".owner")!.textContent).toBe("Erica's agent · this Mac");
+    // An earlier account of the viewer's is still them.
+    st.agents[1].owner = { name: "drodio", this_mac: false, user_id: "viewer-before" };
+    expect(row(await panel(), "app").querySelector(".owner")).toBeNull();
     const { agentsPanel } = await import("./agentsPanel");
     const remote = agentsPanel({ ...p, kitchen: { ...p.kitchen, host: "imac" } } as never);
     expect(row(remote, "Concierge").querySelector(".owner")!.textContent).toBe("DROdio's agent · imac");
