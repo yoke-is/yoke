@@ -7151,7 +7151,7 @@ fn retry_stream_stops(streams: Arc<streams::Streams>, stop: Arc<stop::Stop>) {
 }
 
 /// Change who can open stream `stream`. Narrowing ends exposure and may go while everything is
-/// stopped; widening may not.
+/// stopped or the host can do nothing else in the project's room; widening may not.
 #[tauri::command]
 async fn stream_set_visibility(
     r: RoomsState<'_>,
@@ -7164,9 +7164,12 @@ async fn stream_set_visibility(
 ) -> R<streams::StreamView> {
     let streams = Arc::clone(streams.inner());
     let (stop, guest) = (Arc::clone(s.inner()), Arc::clone(g.inner()));
-    on_rooms(r, move |_| {
+    on_rooms(r, move |r| {
         if !guest.hosts(&id) {
             return Err("Only the project's host can manage its live streams.".into());
+        }
+        if visibility == item_shares::Visibility::Anyone {
+            r.host_can_act(&id)?;
         }
         let api = stream_api(&streams, &id, &stream)?;
         streams.set_visibility(&id, &stream, visibility, &api, stop.is_stopped())
@@ -7348,6 +7351,8 @@ async fn item_share_visibility(
         if !may_send() {
             return Err("Resume Yoke on the host Mac to change link visibility.".into());
         }
+        // Before anything is revoked: a message's link is made again, and a task's sealed again.
+        r.host_can_act(&id)?;
         let (room, api) = r
             .item_share_room(&id, false, &may_send)?
             .ok_or("This project’s sharing is unavailable.")?;
@@ -11652,6 +11657,22 @@ mod tests {
                 "{cmd}"
             );
         }
+    }
+
+    #[test]
+    fn a_link_or_stream_is_shown_to_more_people_only_where_the_host_can_act() {
+        let before = |command: &str, act: &str| {
+            let src = include_str!("lib.rs");
+            let body = &src[src.find(&format!("async fn {command}(")).unwrap()..];
+            let body = &body[..body.find("\n}\n").unwrap()];
+            let asked = body
+                .find("r.host_can_act(&id)?;")
+                .unwrap_or_else(|| panic!("{command} doesn't ask"));
+            assert!(asked < body.find(act).unwrap(), "{command} asks too late");
+        };
+        before("item_share_visibility", "shares.revoke(");
+        before("item_share_visibility", "shares.set_visibility(");
+        before("stream_set_visibility", "streams.set_visibility(");
     }
 
     #[test]

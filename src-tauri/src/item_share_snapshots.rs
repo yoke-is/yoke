@@ -386,6 +386,10 @@ impl Publisher {
             if !may_send() {
                 return;
             }
+            // Its links keep what they last showed while the host can do nothing in the room.
+            if self.rooms.host_can_act(&project).is_err() {
+                continue;
+            }
             let Ok((name, beads)) = project_beads(&self.bridge, &project) else {
                 continue;
             };

@@ -691,9 +691,7 @@ impl Rooms {
             .map_err(|e| e.to_string())?;
         let _one = self.creating.lock().unwrap_or_else(|e| e.into_inner());
         if create {
-            if let Some(why) = self.room_halt(project)? {
-                return Err(why.into());
-            }
+            self.host_can_act(project)?;
         }
         let host = if let Some(room) = load_item_room(&self.dir, project)? {
             room
@@ -729,22 +727,25 @@ impl Rooms {
         Ok(Some((host, api)))
     }
 
-    /// Why the host can do nothing in the project's own room, whether it is running or only saved.
-    fn room_halt(&self, project: &str) -> Result<Option<&'static str>, String> {
+    /// Refuses, in the words to show, while the project's own room lets the host do nothing in it
+    /// (`HostRoom::halted`), running or only saved. What shares more of the project without going
+    /// through `with` asks this; what ends sharing (a revoke, Stop) doesn't.
+    pub(crate) fn host_can_act(&self, project: &str) -> Result<(), String> {
         let Some(keys) = self.keys.get() else {
-            return Ok(None);
+            return Ok(());
         };
-        if let Some((room, _, _)) = self.live(project) {
-            return Ok(room.lock().unwrap_or_else(|e| e.into_inner()).halted());
-        }
-        let saved = HostRoom::load(&self.dir, project).map_err(|_| UNREADABLE.to_string())?;
-        // One kept only for links never changes its key, so it has no number to be out of step.
-        Ok(saved
-            .filter(|h| !h.room.item_shares_only)
-            .and_then(|mut h| {
+        let why = if let Some((room, _, _)) = self.live(project) {
+            room.lock().unwrap_or_else(|e| e.into_inner()).halted()
+        } else {
+            let saved = HostRoom::load(&self.dir, project).map_err(|_| UNREADABLE.to_string())?;
+            // One kept only for links never changes its key, so it has no number to be out of step.
+            let saved = saved.filter(|h| !h.room.item_shares_only);
+            saved.and_then(|mut h| {
                 h.use_device_keys(Arc::clone(keys), crate::chat::now_ms() / 1000);
                 h.halted()
-            }))
+            })
+        };
+        why.map_or(Ok(()), |why| Err(why.into()))
     }
 
     /// Make an item-only room on this app's relay and keep it with `save`.
@@ -2742,6 +2743,8 @@ mod tests {
             assert_eq!(link("Here", true), Err(OUT_OF_STEP.to_string()));
             assert_eq!(link("Here", false), Ok(true), "a revoke still reaches it");
             assert_eq!(link("Well", true), Ok(true));
+            assert_eq!(r.host_can_act("Here"), Err(OUT_OF_STEP.to_string()));
+            assert_eq!(r.host_can_act("Well"), Ok(()));
         };
         assert!(r.view("Here").is_none());
         check();
