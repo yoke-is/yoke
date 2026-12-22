@@ -38,6 +38,7 @@ pub mod desktop;
 pub mod device;
 pub mod devserver;
 pub mod dm;
+pub mod document;
 pub mod domains;
 pub mod envbackup;
 pub mod envfiles;
@@ -277,6 +278,7 @@ const HOST_ONLY: &[&str] = &[
     "room_canvas_take",
     // Reads the host's files.
     "chat_record",
+    "document_read",
     "pdf_pages",
     "reveal_file",
     "short_clip_record",
@@ -8521,6 +8523,23 @@ async fn pdf_pages(
     .await
 }
 
+/// A document in project `id`'s folder that a message links to, by the path the message gives.
+#[tauri::command]
+async fn document_read(b: State<'_, Bridge>, id: String, path: String) -> R<document::Document> {
+    blocking(&b, move |b| {
+        let p = b.store().get_project(&id)?;
+        if !p.is_local() {
+            return Err(BridgeError::Refused(
+                "This document is on the Mac that runs the project, so it can't be opened here."
+                    .into(),
+            )
+            .into());
+        }
+        Ok(document::read(std::path::Path::new(&p.folder), &path)?)
+    })
+    .await
+}
+
 /// Show an attachment's file at `path` selected in Finder.
 #[tauri::command]
 async fn reveal_file(b: State<'_, Bridge>, path: String) -> R<()> {
@@ -9987,6 +10006,7 @@ pub fn run() {
             terminal::terminal_close,
             chat_attach,
             pdf_pages,
+            document_read,
             reveal_file,
             screenshot_access,
             screenshot_request_access,

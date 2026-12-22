@@ -1298,6 +1298,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     // Clears this Mac's list of tasks the bd copy put back; it reads and sends nothing.
     "bd_mirror_seen",
     "site_deploy_state",
+    // Reads one document in the project's folder; it starts nothing.
+    "document_read",
     // Reads deploys.jsonl and the thumbnails beside it.
     "product_thumbnail",
     "products",
