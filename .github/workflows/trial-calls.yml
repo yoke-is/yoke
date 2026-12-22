@@ -1,0 +1,42 @@
+# Throwaway: an encrypted LiveKit call between headless browsers, with made-up audio and video.
+# This branch is never merged.
+name: Trial - encrypted calls
+on:
+  push:
+    branches: [trial/call-server]
+permissions:
+  contents: read
+concurrency:
+  group: trial-calls
+  cancel-in-progress: true
+env:
+  LIVEKIT: 1.14.1
+  LIVEKIT_SHA256: 29343c0fec9fd0ef87e68fd339eb7aae4b8c9c22217db7b5695bb0290f91eb54
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        pair: ["chromium chromium", "chromium webkit", "webkit webkit", "chromium firefox"]
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Get the pinned call server
+        run: |
+          curl -fsSL -o lk.tgz "https://github.com/livekit/livekit/releases/download/v$LIVEKIT/livekit_${LIVEKIT}_linux_amd64.tar.gz"
+          echo "$LIVEKIT_SHA256  lk.tgz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/lk" && tar -xzf lk.tgz -C "$RUNNER_TEMP/lk"
+      - name: Install the harness and browsers
+        working-directory: trial/calls
+        run: |
+          npm install --ignore-scripts --no-audit --no-fund
+          npx playwright-core install --with-deps ${{ matrix.pair }}
+      - name: Run the trial
+        working-directory: trial/calls
+        run: node run.mjs ${{ matrix.pair }}
+        env:
+          LIVEKIT_BIN: ${{ runner.temp }}/lk/livekit-server
