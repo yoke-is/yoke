@@ -323,7 +323,73 @@ async function check(name, browser, viewport) {
       await done();
     }
   }
-  console.log(`${name} ${size}: landing, Open Yoke, sign out, a project on the Mac, refusal, signed-out visits and invite links passed.`);
+  {
+    // A shared task's link waits in the tab through its own sign-in, and only that one.
+    const link = `${app}/#${new URLSearchParams({ room: 'd'.repeat(32), kind: 'task', id: 'arrival-task' })}`;
+    const kept = page => page.evaluate(() => Object.values(sessionStorage).some(v => v.includes('arrival-task')));
+    // This browser never joined the project, so opening the item says so.
+    const opened = page => page.getByText(/this browser no longer has the key to this project/i);
+    const leave = async (when, uat) => {
+      const visit = await profile(browser, viewport, uat);
+      const page = await visit.open();
+      await page.goto(link);
+      await page.locator('.dialog.signin').getByRole('button', { name: 'Log in' }).click();
+      await page.getByRole('heading', { name: 'Continue as Sam' }).waitFor();
+      // The sign-in page is another origin, so read the app's own storage as the tab next opens it.
+      await page.addInitScript(() => { window.itemOnArrival = sessionStorage.getItem('yoke.web.pendingSharedItem'); });
+      return { ...visit, page, waited: async () => assert.ok(await page.evaluate(() => window.itemOnArrival), `${when}: the item was waiting in the tab`) };
+    };
+    const nothing = async (page, when) => {
+      await page.waitForLoadState('networkidle');
+      await page.waitForTimeout(1000);
+      assert.equal(await opened(page).count(), 0, `${when}: the next person isn't taken to the item`);
+      assert.equal(await kept(page), false, `${when}: nothing stays in the tab`);
+    };
+    {
+      const { page, waited, done } = await leave('shared item', 1797500000);
+      await pressContinue(page);
+      await signedIn(page);
+      await waited();
+      await opened(page).waitFor();
+      assert.equal(await kept(page), false, 'shared item: taken from the tab once read');
+      await done();
+    }
+    // `uat` is the yoke.is sign-in: with one, the app starts the next sign-in by itself.
+    for (const uat of [1797500000, 0]) {
+      const when = `shared item, sign-in abandoned, yoke.is sign-in ${uat}`;
+      const { page, waited, done } = await leave(when, uat);
+      if (uat) await page.goto(app, { waitUntil: 'commit' });
+      else {
+        await page.goto(app);
+        await signedOut(page);
+        await waited();
+        await nothing(page, `${when}, signed out`);
+        await page.locator('.web-welcome > button', { hasText: 'Sign up or log in' }).click();
+        await page.locator('.dialog.signin').getByRole('button', { name: 'Log in' }).click();
+      }
+      await pressContinue(page);
+      await signedIn(page);
+      await nothing(page, when);
+      await done();
+    }
+    {
+      const when = 'shared item, a start that fails';
+      const { page, waited, done, context } = await leave(when, null);
+      await context.route(`${app}/web-config.json`, route => route.fulfill({ status: 503 }));
+      await page.goto(app);
+      await page.getByText("Yoke couldn't start in this browser.").waitFor();
+      await waited();
+      assert.equal(await kept(page), false, `${when}: nothing stays in the tab`);
+      await context.unroute(`${app}/web-config.json`);
+      // Back to the first sign-in page, which the next person finishes.
+      await page.goBack();
+      await pressContinue(page);
+      await signedIn(page);
+      await nothing(page, when);
+      await done();
+    }
+  }
+  console.log(`${name} ${size}: landing, Open Yoke, sign out, a project on the Mac, refusal, signed-out visits, invite links and shared items passed.`);
 }
 
 await mkdir(out, { recursive: true });
