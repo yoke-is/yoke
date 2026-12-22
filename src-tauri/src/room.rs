@@ -10378,7 +10378,7 @@ pub(crate) mod tests {
         done.unwrap();
         assert!(matches!(&acks(&h, &out)[..], [Ack::Sent { .. }]));
         assert!(h.room.held.is_empty());
-        // Sending reads the roster first, to see whether the lead is busy.
+        // Sending can read the roster first.
         let calls: Vec<_> = rig
             .calls()
             .into_iter()
