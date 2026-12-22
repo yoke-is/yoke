@@ -131,8 +131,8 @@ const timedOut = (e) => !!e && (e.name === 'TimeoutError' || timedOut(e.cause));
  * Runs one scene on a page `open` loads and returns what `shoot` makes of it. A failure a new page
  * can undo gets one more try from one: the page navigated after the mock was ready (a dev-server
  * reload throws away everything the scene did, and a picture taken after one can't be trusted), a
- * redraw dropped what frame() marked, or a wait timed out, as any can on a loaded Mac. A control
- * that's really missing fails both times. `flaky` gets a line for a scene that needed its second try.
+ * redraw dropped what frame() marked or took a control away as it was measured, or a wait timed
+ * out, as any can on a loaded Mac. A control that's really missing fails both times. `flaky` gets a line for a scene that needed its second try.
  */
 export async function captureScene(id, scene, open, shoot, flaky = [], retried = false) {
   let page, navigated = null;
@@ -157,6 +157,10 @@ export async function captureScene(id, scene, open, shoot, flaky = [], retried =
         again = 'the page redrew what frame() marked; give this scene a stable selector instead of frame()';
       } else if (timedOut(e)) {
         again = `timed out (${e.message.split('\n')[0]})`;
+      } else if (/^Nothing (to capture|in the picture) for /.test(e.message)) {
+        again = `something in it had no size when it was measured (${e.message})`;
+      } else if (/not attached to the DOM/.test(e.message)) {
+        again = `the page redrew what the scene was using (${e.message.split('\n')[0]})`;
       }
     }
     if (again && !retried) {
