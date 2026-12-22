@@ -170,7 +170,8 @@
 //   requests            with members=N: two people asked to join from shared items, one already invited
 //   reopenfails         yesterday's run couldn't reopen an agent on another Mac
 //   restart=starting|failed  the local project's kitchen went down on its own (a Mac restart) and
-//                       Yoke is starting its agents again, or couldn't; Try again then brings them back
+//                       Yoke is starting its agents again, or couldn't; Try again then brings them back;
+//                       mac-starting|mac-failed: the same for the other Mac's agents
 //   sessions-pending    Memory: the local project hasn't allowed agents' terminal sessions yet
 //   settled             a Concierge question its later post marks settled
 //   shared              a second local project, DROdio's
@@ -343,7 +344,8 @@ if (params.has("members") && params.has("requests"))
   }
 };
 const unreachable = params.has("unreachable");
-/** `?restart=`: the local project's kitchen, as Yoke starts it again after it went down on its own. */
+/** `?restart=`: the local project's kitchen, or with `mac-` the other Mac's, as Yoke starts it again
+ *  after it went down on its own. */
 let mockRestart = params.get("restart");
 // `?slow=1`: kitchen_status takes 1.5s, to exercise late refreshes, and add_project 4s.
 const slow = params.has("slow");
@@ -1752,7 +1754,7 @@ mockIPC(async (cmd, args) => {
         not_reopened_at: params.has("reopenfails") ? Date.now() - 86_400_000 : undefined,
       });
     case "retry_kitchen_restart":
-      if (mockRestart !== "failed") return "These agents are already starting again.";
+      if (!mockRestart?.endsWith("failed")) return "These agents are already starting again.";
       mockRestart = null;
       return null;
     case "stop_retry_reopen":
@@ -2005,6 +2007,8 @@ mockIPC(async (cmd, args) => {
       }
       if (p && p.kitchen.host === "local" && mockRestart === "starting") throw { kind: "restarting", message: "This project's agents are starting again." };
       if (p && p.kitchen.host === "local" && mockRestart === "failed") throw { kind: "restart_failed", message: "command failed: kitchen open on local: Claude is not logged in. Run claude in Terminal to sign in." };
+      if (p?.id === "01SEEDREMOTE" && mockRestart === "mac-starting") throw { kind: "restarting", message: "This project's agents are starting again." };
+      if (p?.id === "01SEEDREMOTE" && mockRestart === "mac-failed") throw { kind: "restart_failed", message: "command failed: kitchen open on imac: Claude is not logged in. Run claude in Terminal to sign in." };
       if (p && p.kitchen.host !== "local" && unreachable) {
         throw { kind: "unreachable", message: `can't reach ${p.kitchen.host}: ssh: connect to host ${p.kitchen.host} port 22: Operation timed out` };
       }
