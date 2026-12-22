@@ -1029,12 +1029,15 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     // The Concierge's word that two people's asks need one reading: both asks show above its
     // proposal. Only for this project's own work, whose asks are in this thread.
     const reading = r.isFinal && !t.bot && !elsewhere && readingMarker(r.text) ? readingCard(r.text, t.id, r.at, chat.threads.get(p.id) ?? [], readingFacts(p.id), roleIn(p.id) === "host" ? answersIn(p.id) ?? [] : []) : null;
+    const agent = help ? undefined : agentFor(target ?? p, t, r.from);
+    const kind = kindOf(agent?.backend);
     const msg = h(
       "div",
-      { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}${reading ? " one-reading" : ""}${t.posted ? "" : " under-ask"}`, "data-msg": replyKey, "data-anchor": r.key },
+      { class: `msg${needsAnswer(r.text) ? " asks" : ""}${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}${reading ? " one-reading" : ""}${t.posted ? "" : " under-ask"}`, "data-msg": replyKey, "data-anchor": r.key },
       h("div", { class: "who" },
+        kind ? kindIcon(kind) : null,
         who === HELP ? helpName() : h("b", {}, who),
-        r.isFinal && !help ? answerRole(agentFor(target ?? p, t, r.from)) : null,
+        r.isFinal ? answerRole(agent) : null,
         h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`),
         reviewBadge(r.text, r.review),
         r.isFinal ? listenButton(`${p.id}:${replyKey}`, (): Element | null => msg.querySelector(":scope > .reply-body"), readAloudVoice) : null,
@@ -1151,7 +1154,7 @@ const openFolds = new Set<string>();
  *  each sender's kind; it opens in place to the updates themselves, in order, with their actions. */
 function updatesFold(key: string, names: string[], senders: (AgentState | undefined)[], nodes: Node[]): HTMLElement {
   const kinds = [...new Map(senders.flatMap((a) => { const k = kindOf(a?.backend); return k ? [[k.key, k] as const] : []; })).values()];
-  const summary = focusKeyed(h("summary", { class: "chat-fold-line" }, ...kinds.map(kindIcon), h("span", {}, foldLabel(names))), `chat-fold:${key}`);
+  const summary = focusKeyed(h("summary", { class: "chat-fold-line" }, ...kinds.map(kindIcon), ...foldLabel(names).split(/(?= · )/).map((part) => h("span", {}, part))), `chat-fold:${key}`);
   const box = h("details", { class: "chat-fold", "data-fold": key }, summary, h("div", { class: "chat-fold-body" }, ...nodes)) as HTMLDetailsElement;
   box.open = openFolds.has(key);
   const keep = (open: boolean) => void (open ? openFolds.add(key) : openFolds.delete(key));

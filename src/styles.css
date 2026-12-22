@@ -646,29 +646,37 @@ input, select { font: inherit; color: inherit; }
 .md-quote > :last-child { margin-bottom: 0; }
 .msg a { cursor: pointer; color: inherit; text-decoration: underline; text-decoration-color: var(--amber); text-underline-offset: 2px; }
 .msg.me { display: flex; justify-content: flex-end; }
-.msg.me .bubble, .msg.them .bubble { background: #f4f3ef; border-radius: 14px 14px 4px 14px; padding: 9px 13px; max-width: 70%; font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
-.msg.them .bubble { display: inline-block; border-radius: 14px 14px 14px 4px; }
+.msg.me .bubble { background: #f4f3ef; border-radius: 14px 14px 4px 14px; padding: 9px 13px; max-width: 70%; font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .bubble > :last-child, .bubble > :has(+ .copy) { margin-bottom: 0; }
 .msg.other { padding-left: 14px; }
 /* Other people speak loudest: a 34 px face, their name in bold and their words a size up. */
-.thread .msg.them > .who { align-items: center; gap: 10px; }
+.thread .msg.them > .who { align-items: center; gap: 10px; margin-bottom: -2px; }
 .thread .msg.them > .who .member-avatar { width: 34px; height: 34px; font-size: 13px; }
 .thread .msg.them > .who .person-pill b { font-weight: 700; }
-.thread .msg.them .bubble { font-size: 15px; }
+.thread .msg.them > :not(.who) { margin-left: 44px; }
+.thread .msg.them .bubble { line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.thread .msg.them .bubble, .thread .msg.them .bubble :is(p, ul, ol) { font-size: 15px; }
+/* A person speaking after agents' lines starts the next conversation. */
+.thread :is(.under-ask, .chat-fold, .working) + .msg.them { border-top: 1px solid var(--rule); padding-top: 20px; }
 .thread .msg.me { flex-wrap: wrap; }
 .thread .msg.me > .who.mine { flex-basis: 100%; justify-content: flex-end; }
 /* What agents do for an ask sits under it. */
-.thread .msg.under-ask, .thread .chat-fold { margin-left: 20px; }
+.thread .msg.under-ask, .thread .chat-fold { margin-left: 44px; }
 .thread .chat-fold .msg.under-ask { margin-left: 0; }
-.msg .who .answer-role { padding: 0 5px; border: 1px solid var(--rule); border-radius: var(--radius-chip); color: var(--muted); font-size: 11px; line-height: 16px; }
-.chat-fold { margin-bottom: 16px; }
-.chat-fold-line { display: inline-flex; align-items: center; gap: 6px; padding: 2px 6px; border-radius: 6px; color: var(--muted); font-size: 12.5px; cursor: pointer; list-style: none; }
+.msg .who .answer-role::after { content: " ·"; }
+.thread .msg.under-ask:not(.asks) > .reply-body { color: var(--muted); }
+.msg:has(> .who > .kind) { padding-left: 26px; }
+.msg > .who:has(> .kind) { margin-left: -26px; }
+.msg.other:has(> .who > .kind) { padding-left: 40px; }
+.chat-fold { margin-bottom: 10px; }
+.chat-fold-line { display: inline-flex; align-items: center; gap: 6px; margin-left: -6px; padding: 2px 6px; border-radius: 6px; color: var(--muted); font-size: 12.5px; font-weight: 500; cursor: pointer; list-style: none; }
 .chat-fold-line::-webkit-details-marker { display: none; }
 .chat-fold-line::before { content: "›"; display: inline-block; width: 8px; transition: transform 0.12s; }
 .chat-fold[open] > .chat-fold-line::before { transform: rotate(90deg); }
 .chat-fold-line:hover { color: var(--ink); background: var(--side); }
-.chat-fold-line .kind { display: inline-grid; width: 14px; height: 14px; }
-.chat-fold-line .kind > svg { width: 14px; height: 14px; }
+.chat-fold-line > span:last-child { color: var(--faint); font-weight: 400; }
+:is(.chat-fold-line, .msg > .who) > .kind { flex: none; align-self: center; display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: var(--radius-chip); background: var(--side); color: var(--ink); }
+:is(.chat-fold-line, .msg > .who) > .kind > svg { width: 12px; height: 12px; }
 .chat-fold-body { padding-top: 8px; }
 /* A line of the agent chat log: one short row in the log's own type (see .agent-chat-log). */
 .agent-chat > summary { position: relative; display: flex; align-items: center; gap: 5px; height: 22px; padding: 0 12px 0 18px; list-style: none; white-space: nowrap; cursor: pointer; }

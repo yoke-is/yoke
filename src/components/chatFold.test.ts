@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { readFileSync } from "node:fs";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", joined: { name: "Sam", outbox: [] }, projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
 vi.mock("../app", () => app);
@@ -96,4 +97,39 @@ it("labels an answer by who in the roster gave it, and not at all when the roste
   const el = draw();
   expect(el.querySelector('[data-msg="c#0"] .answer-role')!.textContent).toBe("Agent");
   expect(el.querySelector('[data-msg="d#0"] .answer-role')).toBeNull();
+});
+
+it("shows each answer's agent kind beside its name, and none when the roster doesn't have the agent", async () => {
+  const toCook = { ...asked("c", 1, "Fix the footer"), cook: "cx-g", label: "cx-g" };
+  const toGone = { ...asked("d", 3, "Fix the header"), cook: "old-agent", label: "old-agent" };
+  const { draw } = await setup([asked("a", 0, "Write the page"), answer("a", 1, "Done."), toCook, answer("c", 2, "Fixed."), toGone, answer("d", 4, "Fixed too.")]);
+  app.state.status.set("p", { kitchen_id: "k", agents: [lead, { name: "cx-g", role: "cook", backend: "codex", state: "idle", active: null }] });
+  const el = draw();
+  const kind = (key: string) => el.querySelector(`[data-msg="${key}"] > .who > .kind`)?.getAttribute("aria-label");
+  expect(["a#0", "c#0", "d#0"].map(kind)).toEqual(["Claude Code", "Codex", undefined]);
+});
+
+it("shows another person's words at 15 px with no bubble, and keeps the viewer's own in one", async () => {
+  const kim = { id: "m2", name: "Kim", role: "guest" };
+  const { draw } = await setup([asked("a", 1, "Write the page\n\n- first\n- second", kim), asked("b", 2, "And the logo")]);
+  const style = document.createElement("style");
+  style.textContent = readFileSync("src/styles.css", "utf8");
+  const thread = document.createElement("div");
+  thread.className = "thread";
+  thread.append(draw());
+  document.head.append(style);
+  document.body.append(thread);
+  const look = (selector: string) => getComputedStyle(thread.querySelector(selector)!);
+  expect(look('[data-msg="a"] .bubble p').fontSize).toBe("15px");
+  expect(look('[data-msg="a"] .bubble ul').fontSize).toBe("15px");
+  expect(look('[data-msg="a"] .bubble').backgroundColor).toBe("");
+  expect(look('[data-msg="b"] .bubble').backgroundColor).toBe("#f4f3ef");
+  thread.remove();
+  style.remove();
+});
+
+it("leaves an answer that asks the person something out of the quieter type", async () => {
+  const { draw } = await setup([asked("a", 1, "Write the page"), answer("a", 2, "The page is ready."), asked("b", 3, "Price it"), answer("b", 4, "<!-- yoke:needs-answer -->\nMonthly or yearly?")]);
+  const el = draw();
+  expect(["a#0", "b#0"].map((key) => el.querySelector(`[data-msg="${key}"]`)!.classList.contains("asks"))).toEqual([false, true]);
 });
