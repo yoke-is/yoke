@@ -369,6 +369,8 @@ fn feed(
             {
                 Ok(mut f) => {
                     let _ = f.write_all(&answer);
+                    // The helper may hold the pipe open a while after its one read.
+                    std::thread::sleep(Duration::from_millis(20));
                 }
                 Err(_) => std::thread::sleep(Duration::from_millis(50)),
             }

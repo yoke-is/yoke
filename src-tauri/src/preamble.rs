@@ -39,6 +39,8 @@ pub struct Scope {
     /// Who asked for, and who is Accountable for, the tasks the message names, when that is
     /// someone other than its author ([`crate::accountable::asked_lines`]).
     pub asked: Vec<String>,
+    /// For a person's message: where messages that join it wait ([`crate::waiting::brief`]).
+    pub waiting: Option<String>,
     /// The message is the host's, to a project lead with researchers it can hand slow
     /// questions to.
     pub hand_off: bool,
@@ -684,6 +686,7 @@ fn scope(id: &str) -> Scope {
         jobs: None,
         storage: Default::default(),
         asked: Vec::new(),
+        waiting: None,
         hand_off: false,
     }
 }
@@ -956,6 +959,7 @@ pub fn render_with_risks(
             ("share", &share),
             ("library", &library),
             ("jobs", project.jobs.as_deref().unwrap_or_default()),
+            ("waiting", project.waiting.as_deref().unwrap_or_default()),
             ("asked", &asked_brief(&project.asked)),
             ("agent_names", &agent_names),
             ("presence_read", &crate::presence::agent_read()),

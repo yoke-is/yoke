@@ -1198,7 +1198,9 @@ fn a_concierge_starts_an_agent_and_is_refused_another_projects_report_over_stdio
     )
     .unwrap();
     let helper = started["agent"].as_str().unwrap().to_string();
-    assert!(helper.starts_with("con-"), "{started}");
+    // Named after its work, not after the id Claude Code gave the call (k1).
+    assert_eq!(helper, "con-helper");
+    assert!(n.dir.join("agents/con-helper").is_dir());
     // A call that names another project is refused, as on its connection.
     assert_eq!(
         rpc(&answers[1])["result"],
@@ -3187,7 +3189,8 @@ fn the_node_works_with_the_real_relay() {
     assert!(base.starts_with("http://127.0.0.1:"), "only a local relay");
     let home = tempfile::tempdir().unwrap();
     let n = node(home.path(), Arc::default(), Timing::default());
-    n.shared.lock().node_key = super::server::KeyState::Ready(Arc::new(super::key::for_test()));
+    let key = Arc::new(super::key::for_test());
+    n.shared.lock().node_key = super::server::KeyState::Ready(key.clone());
     let ends = RelayAndNode {
         relay: crate::node_server::Live {
             base: &base,
@@ -3227,28 +3230,49 @@ fn the_node_works_with_the_real_relay() {
     assert!(!online(), "paired, not yet connected");
 
     ask("f1", "node.follow", json!({"projects": [room]}));
+    // An agent in the followed project, with output to send and no process.
+    let start = json!({"name": "a1", "project": room, "folder": home.path(), "prompt": "work"});
+    let start = serde_json::from_value(start).unwrap();
+    n.shared.lock().agents.begin("a1", &start).unwrap();
+    let out = n.shared.lock().agents.output("a1");
+    fs::create_dir_all(out.parent().unwrap()).unwrap();
+    fs::write(&out, "one\n").unwrap();
+    // Saved only once the relay acknowledged it.
+    let sent = || {
+        let to = super::pairing::Paired::read(&n.dir, &key)?;
+        let sent = super::data::Sent::read(&n.dir, &to);
+        sent.agents.get("a1").map(|a| a.bytes)
+    };
     let quit = Arc::new(AtomicBool::new(false));
+    let (s, q) = (n.shared.clone(), quit.clone());
+    // one-shot: ends when the test sets `quit`.
+    let data = std::thread::spawn(move || super::data::data_loop(&s, &q));
     let (s, q) = (n.shared.clone(), quit.clone());
     // one-shot: ends when the test sets `quit`.
     let up = std::thread::spawn(move || super::uplink::uplink_loop(&s, &q));
     wait_for("the relay to list the node online", &online);
     say("before Stop");
     wait_for("the message", &|| kept() == ["before Stop"]);
+    wait_for("the relay to take the output", &|| sent() == Some(4));
 
     ask("x1", "stop", json!({}));
     wait_for("the relay to list the node offline", &|| !online());
     say("while stopped");
+    fs::write(&out, "one\ntwo\n").unwrap();
     // Longer than an idle node waits to look again.
     std::thread::sleep(Duration::from_secs(3));
     assert!(!online(), "a stopped node stays away");
     assert_eq!(kept(), ["before Stop"]);
+    assert_eq!(sent(), Some(4), "a stopped node sends no output");
 
     ask("x2", "resume", json!({}));
     wait_for("the relay to list the node online again", &online);
     wait_for("what it missed", &|| {
         kept() == ["before Stop", "while stopped"]
     });
+    wait_for("the relay to take the rest", &|| sent() == Some(8));
     quit.store(true, Ordering::SeqCst);
+    data.join().unwrap();
     up.join().unwrap();
 }
 
@@ -4875,6 +4899,10 @@ impl super::agents::Tools for CountReports {
         None
     }
 
+    fn used(&self, _: &Agent, _: &str) -> Option<bool> {
+        None
+    }
+
     fn start(&self, _: &Agent, _: &str, _: &str, _: &str) -> Result<String, String> {
         Err("no".into())
     }
@@ -5023,6 +5051,10 @@ impl super::agents::Tools for SlowStarts {
         Some(crate::risk::Autonomy::Teammate)
     }
 
+    fn used(&self, _: &Agent, _: &str) -> Option<bool> {
+        None
+    }
+
     fn start(&self, _: &Agent, id: &str, _: &str, _: &str) -> Result<String, String> {
         if self.panics {
             panic!("a start broke");
@@ -5120,6 +5152,156 @@ fn a_start_that_breaks_is_still_answered() {
             "Starting the agent failed partway. Check the agent list before trying again."
         )
     );
+}
+
+/// Tools that keep each start asked for, and what became of each id.
+#[derive(Default)]
+struct Starts {
+    asked: Mutex<Vec<String>>,
+    /// Whether the agent of each id used so far is live.
+    used: Mutex<std::collections::BTreeMap<String, bool>>,
+    /// Holds a start until released.
+    hold: Mutex<()>,
+    fails: AtomicBool,
+}
+
+impl super::agents::Tools for Starts {
+    fn report(&self, _: Value) {}
+
+    fn autonomy(&self, _: &str) -> Option<crate::risk::Autonomy> {
+        Some(crate::risk::Autonomy::Teammate)
+    }
+
+    fn used(&self, _: &Agent, id: &str) -> Option<bool> {
+        self.used.lock().unwrap().get(id).copied()
+    }
+
+    fn start(&self, _: &Agent, id: &str, _: &str, _: &str) -> Result<String, String> {
+        self.asked.lock().unwrap().push(id.into());
+        let _held = self.hold.lock().unwrap();
+        let failed = self.fails.load(Ordering::SeqCst);
+        self.used.lock().unwrap().insert(id.into(), !failed);
+        match failed {
+            true => Err("not signed in".into()),
+            false => Ok(id.into()),
+        }
+    }
+}
+
+/// Ask `served` over stdio to start `name` on `prompt`, as a call with an id of its own, and wait
+/// for the answer.
+fn call_start(served: &super::agents::Served, name: &str, prompt: &str) -> Result<String, String> {
+    let (tx, answer) = std::sync::mpsc::channel();
+    let params = json!({"name": name, "prompt": prompt});
+    let call = "6f1c2f1e-0b1a-4c57-9f0e-3f1f5a0c9d11";
+    let now = served.call(
+        call.into(),
+        "start_agent".into(),
+        params.as_object().unwrap().clone(),
+        move |m| tx.send(m).unwrap(),
+    );
+    let m = now.unwrap_or_else(|| answer.recv_timeout(Duration::from_secs(30)).unwrap());
+    super::agents::as_tool_result(&m)
+}
+
+fn started(id: &str) -> Result<String, String> {
+    Ok(json!({ "agent": id }).to_string())
+}
+
+#[test]
+fn a_start_over_stdio_is_named_after_its_work_and_the_same_one_again_starts_nothing_new() {
+    let tools = Arc::new(Starts::default());
+    let served = super::agents::Served::new(a_concierge("c1"), tools.clone());
+    assert_eq!(call_start(&served, "docs", "write"), started("docs"));
+    // Asked again while that agent runs, with a call id of its own: the same agent.
+    assert_eq!(call_start(&served, "docs", "write"), started("docs"));
+    // The same name for other work is another agent.
+    assert_eq!(call_start(&served, "docs", "check"), started("docs-2"));
+    // Once the first has ended, the same work can be done again.
+    tools.used.lock().unwrap().insert("docs".into(), false);
+    assert_eq!(call_start(&served, "docs", "write"), started("docs-3"));
+    assert_eq!(call_start(&served, "docs", "check"), started("docs-2"));
+    // A Mac's disk takes Docs and docs for one folder, so neither id differs only in case.
+    assert_eq!(call_start(&served, "Docs", "read"), started("docs-4"));
+    // A long name leaves room for the number, and stays an id.
+    let long = "a".repeat(64);
+    let first = call_start(&served, &long, "x").unwrap();
+    let second = call_start(&served, &long, "y").unwrap();
+    assert_ne!(first, second);
+    for id in tools.asked.lock().unwrap().iter() {
+        assert!(super::contract::valid_id(id), "{id}");
+    }
+}
+
+#[test]
+fn the_same_start_again_while_the_first_is_under_way_starts_nothing() {
+    let tools = Arc::new(Starts::default());
+    let served = super::agents::Served::new(a_concierge("c1"), tools.clone());
+    let held = tools.hold.lock().unwrap();
+    // one-shot: one start, joined when the scope ends.
+    std::thread::scope(|t| {
+        let first = t.spawn(|| call_start(&served, "docs", "write"));
+        let until = Instant::now() + Duration::from_secs(5);
+        while tools.asked.lock().unwrap().is_empty() {
+            assert!(Instant::now() < until, "the first start never began");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            call_start(&served, "docs", "write"),
+            Err("That start is still running.".into())
+        );
+        drop(held);
+        assert_eq!(first.join().unwrap(), started("docs"));
+    });
+    // Asked again after that: the agent the first one started.
+    assert_eq!(call_start(&served, "docs", "write"), started("docs"));
+}
+
+#[test]
+fn the_node_gives_other_work_by_the_same_name_an_agent_of_its_own() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let bin = home.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(bin.join("claude"), FAKE_CLAUDE).unwrap();
+    fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+    let n = node(
+        home.path(),
+        Arc::new(StandInKitchen::default()),
+        Timing::default(),
+    );
+    let _end = EndAgents(n.shared.clone());
+    let work = home.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let r = Client::connected(&n).ask(
+        "con",
+        "agent.start",
+        json!({"name": "Lead", "project": "p1", "folder": work, "prompt": "lead", "runtime": "claude",
+               "role": "concierge", "autonomy": "teammate"}),
+    );
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    let con = n.shared.lock().agents.get("con").cloned().unwrap();
+    let tools = Arc::new(super::NodeTools(n.shared.clone()));
+    let served = super::agents::Served::new(con, tools);
+    assert_eq!(call_start(&served, "docs", "write"), started("con-docs"));
+    assert_eq!(call_start(&served, "docs", "check"), started("con-docs-2"));
+    assert_eq!(call_start(&served, "docs", "write"), started("con-docs"));
+    let live = n.shared.lock().agents.live().len();
+    assert_eq!(live, 3, "the Concierge and one agent for each work");
+}
+
+#[test]
+fn a_start_over_stdio_that_failed_can_be_tried_again() {
+    let tools = Arc::new(Starts::default());
+    let served = super::agents::Served::new(a_concierge("c1"), tools.clone());
+    tools.fails.store(true, Ordering::SeqCst);
+    assert_eq!(
+        call_start(&served, "docs", "write"),
+        Err("not signed in".into())
+    );
+    tools.fails.store(false, Ordering::SeqCst);
+    // The node answers a used id as it did before, so it takes the next one.
+    assert_eq!(call_start(&served, "docs", "write"), started("docs-2"));
 }
 
 #[test]
@@ -5555,6 +5737,14 @@ fn once_paired_the_app_has_the_node_follow_the_projects_this_mac_hosts_there() {
     fs::create_dir_all(dev.join("rooms")).unwrap();
     crate::node_server::follow(&dev, home.path()).unwrap();
     assert_eq!(n.shared.lock().follow.projects.len(), 1, "it still follows");
+
+    // Its project removed, but its room not closed yet: the node stops following it all the same.
+    fs::write(app.join("projects.json"), r#"{"projects": []}"#).unwrap();
+    crate::node_server::follow(&app, home.path()).unwrap();
+    assert!(n.shared.lock().follow.projects.is_empty());
+    fs::remove_file(app.join("projects.json")).unwrap();
+    crate::node_server::follow(&app, home.path()).unwrap();
+    assert_eq!(n.shared.lock().follow.projects.len(), 1);
 
     // A room closed: the node stops following it.
     fs::remove_file(app.join("rooms").join("p1.json")).unwrap();

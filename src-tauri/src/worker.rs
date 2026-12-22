@@ -1330,6 +1330,22 @@ fn list_folders(remote: &dyn Remote, path: &str) -> Result<Folders> {
     Ok(Folders { path, folders })
 }
 
+/// `act`, then `close` each project a Disconnect forgot: one its setup made, which may have been
+/// shared since, so its room is closed as Remove closes it.
+pub fn act_closing(
+    b: Arc<KitchenBridge>,
+    stop: Arc<crate::stop::Stop>,
+    target: Target,
+    action: Action,
+    close: impl FnMut(String),
+) -> Result<Check> {
+    let run = || act(Arc::clone(&b), stop, target, action);
+    if !matches!(action, Action::Disconnect) {
+        return run();
+    }
+    crate::closing_dropped(&b, run, close)
+}
+
 pub fn act(
     b: Arc<KitchenBridge>,
     stop: Arc<crate::stop::Stop>,
@@ -3871,7 +3887,14 @@ printf '%s\n' "$!" > "$1/helper""#,
                 .count(),
             1
         );
-        act(Arc::clone(&bridge), stop, target, Action::Disconnect).unwrap();
+        let mut closed = Vec::new();
+        let close = |id| closed.push(id);
+        act_closing(Arc::clone(&bridge), stop, target, Action::Disconnect, close).unwrap();
+        assert_eq!(
+            closed,
+            [made[0].id.clone()],
+            "the project its setup made is closed"
+        );
         assert!(!marker.exists());
         assert!(load(&bridge).unwrap().is_empty());
         assert!(folder.is_dir());
