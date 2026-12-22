@@ -29,7 +29,7 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
       };
     }, HAND_OFF);
     const box = page.locator('.composer-wrap .vc-text').first();
-    const send = async (text) => {
+    const send = async (text, shows = text) => {
       await box.click();
       await page.keyboard.type(text);
       // Timed in the page, from the key to the first frame that has the message.
@@ -44,12 +44,12 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
           };
           look();
         });
-      }, text);
+      }, shows);
       await page.keyboard.press('Enter');
       return page.evaluate(() => window.__took);
     };
     const mine = page.locator('.msg.me', { hasText: words });
-    const took = await send(words);
+    const took = await send(`${words} with **plenty** of \`rain water\``, words);
     console.log(`${name}: shown ${took} ms after Enter, with a ${HAND_OFF} ms hand-off`);
     assert.ok(took < 1000, `${name}: the message showed ${took} ms after Enter`);
     await page.getByText('Sending…', { exact: true }).waitFor();
@@ -65,7 +65,7 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
     const after = await bubble.boundingBox();
     console.log(`${name}: the message's top went from ${before.y} to ${after.y}`);
     await page.screenshot({ path: join(out, `${name}-sent.png`) });
-    assert.ok(Math.abs(after.y - before.y) <= 1 && Math.abs(after.x - before.x) <= 1, `${name}: the message moved from ${before.x},${before.y} to ${after.x},${after.y}`);
+    assert.ok(Math.abs(after.y - before.y) <= 1 && Math.abs(after.x - before.x) <= 1 && Math.abs(after.width - before.width) <= 1 && Math.abs(after.height - before.height) <= 1, `${name}: the message changed from ${JSON.stringify(before)} to ${JSON.stringify(after)}`);
 
     await page.evaluate(() => { window.__refuse = true; });
     await send('Feed the cat');

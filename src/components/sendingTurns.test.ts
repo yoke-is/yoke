@@ -23,3 +23,13 @@ it("shows a message on its way in the channel it was said in, and in no other", 
   at.channel = "01DESIGN";
   expect(bubbles()).toEqual(["Try the blue one"]);
 });
+
+it("draws what is attached as the thread does, never as raw paths or picture data", () => {
+  const picture = "![shot.png](data:image/png;base64,iVBORw0KGgo=)";
+  chat.sending.set("p", [{ id: "01C", at: 1, text: `Look at **this**\n\nAttached:\n- /tmp/yoke/shot.png\n\n${picture}`, channel: "general" }]);
+  const [message] = sendingTurns(p as never);
+  expect(message.querySelector("strong")?.textContent).toBe("this");
+  expect(message.textContent).not.toContain("base64");
+  expect(message.textContent).not.toContain("**");
+  expect(message.textContent).not.toContain("Attached:");
+});

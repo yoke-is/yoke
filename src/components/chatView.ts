@@ -1083,6 +1083,34 @@ function messageSecretLink(p: Project, id: string, author: string, read: () => s
   return share && focusKeyed(share, `message-secret-link:${p.id}:${id}`);
 }
 
+/** A sent message's words as its bubble draws them: Markdown, with people, agents, groups and tasks as pills. */
+export function sentWords(p: Project, body: string, roster: Mentionable[], scope: string, tools?: ReturnType<typeof imageTools>): HTMLElement[] {
+  // Mark whole source mentions before Markdown splits adjacent text into separate runs.
+  let marker = "\uE000";
+  for (let suffix = 0; body.includes(marker); suffix++) marker = `\uE000${suffix}\uE001`;
+  const handles: string[] = [];
+  const marked = splitMentions(body, roster).map((run) => {
+    if (!run.mention) return run.text;
+    return `${marker}${handles.push(run.text) - 1}${marker}`;
+  }).join("");
+  const markedMention = new RegExp(`${marker}(\\d+)${marker}`, "g");
+  const literal = (run: string) => run.replace(markedMention, (_, index) => handles[Number(index)]);
+  const paint = withArci((run) => run.split(marker).flatMap((part, i) => {
+    if (!part) return [];
+    if (i % 2) {
+      const written = handles[Number(part)];
+      const person = roster.filter(isPersonMention).find((k) => handleKey(k.handle) === handleKey(written.slice(1)));
+      const group = person ? undefined : roster.filter(isGroupMention).find((k) => k.handle === written.slice(1).toLowerCase());
+      if (person) return [personMentionPill(p, person, written)];
+      // An agent's @name is its pill, as a reply's mention of it is: pressing it opens the agent.
+      const agent = group ? undefined : agentMentionPill(p, written);
+      return [agent ?? h("span", { class: "mention", ...(group ? { title: group.label } : {}) }, written)];
+    }
+    return agentRuns(p, unwrapPills(beadRuns(p, part)));
+  }));
+  return markdown(marked, paint, undefined, scope, tools, p.id, literal);
+}
+
 /** A turn's nodes; each status line under the message (`.working`) names it in `data-for`, since it sits beside the message's node, not inside. */
 function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group: TurnGroup): DocumentFragment {
   const f = turnNodes(p, t, known, after, group);
@@ -1115,29 +1143,6 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const files = sentAttachments(t.text);
     const body = files ? files.body : t.text;
     const roster = t.author.role === "guest" ? knownMentions(p, "guest") : known;
-    // Mark whole source mentions before Markdown splits adjacent text into separate runs.
-    let marker = "\uE000";
-    for (let suffix = 0; body.includes(marker); suffix++) marker = `\uE000${suffix}\uE001`;
-    const handles: string[] = [];
-    const marked = splitMentions(body, roster).map((run) => {
-      if (!run.mention) return run.text;
-      return `${marker}${handles.push(run.text) - 1}${marker}`;
-    }).join("");
-    const markedMention = new RegExp(`${marker}(\\d+)${marker}`, "g");
-    const literal = (run: string) => run.replace(markedMention, (_, index) => handles[Number(index)]);
-    const paint = withArci((run) => run.split(marker).flatMap((part, i) => {
-      if (!part) return [];
-      if (i % 2) {
-        const written = handles[Number(part)];
-        const person = roster.filter(isPersonMention).find((k) => handleKey(k.handle) === handleKey(written.slice(1)));
-        const group = person ? undefined : roster.filter(isGroupMention).find((k) => k.handle === written.slice(1).toLowerCase());
-        if (person) return [personMentionPill(p, person, written)];
-        // An agent's @name is its pill, as a reply's mention of it is: pressing it opens the agent.
-        const agent = group ? undefined : agentMentionPill(p, written);
-        return [agent ?? h("span", { class: "mention", ...(group ? { title: group.label } : {}) }, written)];
-      }
-      return agentRuns(p, unwrapPills(beadRuns(p, part)));
-    }));
     // The host's own window, for a file the host attached: a guest can name any path.
     const hostFiles = roleIn(p.id) === "host" && t.author.role === "host";
     // Keep reads the file on this Mac, so only in a project here (`attached_in` in library.rs).
@@ -1171,7 +1176,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
       h(
         "div",
         { class: "bubble" },
-        ...markdown(marked, paint, undefined, `${p.id}:${t.id}`, mine ? undefined : imageTools(p, t.id), p.id, literal),
+        ...sentWords(p, body, roster, `${p.id}:${t.id}`, mine ? undefined : imageTools(p, t.id)),
         // A guest's message names its files itself: the host's Finder never goes where a guest points it.
         files ? sentAttachmentStrip(
           files.files, p.id, hostFiles, t.id,

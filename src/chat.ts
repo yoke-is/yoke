@@ -472,7 +472,7 @@ export async function sendMessage(p: Project, text: string, context?: string, he
   // Now, before anything is waited for: the chat can show another channel by then.
   inChannel = saidIn(p, inChannel);
   // `messageId` names a send to one recipient, so a retry of the same press reuses it.
-  const send = (to: string, words: string, cook?: string, attached: string[] = []) => sendTo(p, to, words, context, cook, false, attached, false, inChannel, messageId, recipientText.trim() ? recipientText : text);
+  const send = (to: string, words: string, cook?: string, attached: string[] = []) => sendTo(p, to, words, context, cook, false, attached, false, inChannel, messageId);
   if (isGuestIn(p.id)) {
     const { target: g, text: words } = guestTarget(p, text, recipientText, context, help, inChannel);
     if (g.kind !== "cook") return send(p.id, words);
@@ -509,7 +509,7 @@ export async function sendMessage(p: Project, text: string, context?: string, he
     render();
     return false;
   }
-  if (sent.to.length > 1) return sendGroup(p, sent.to, text, context, sketches, inChannel, recipientText.trim() ? recipientText : text);
+  if (sent.to.length > 1) return sendGroup(p, sent.to, text, context, sketches, inChannel);
   // Never empty: routes() names someone, and withoutFrontDesks drops a desk agent only beside its Concierge.
   const [r] = sent.to;
   return send(r.project, text, r.kind === "cook" ? r.cook : undefined, sketches);
@@ -847,11 +847,11 @@ export function stillSending(p: Project): Sending[] {
   return sending.filter((m) => !latest.some((e) => e.type === "sent" && (e.id === m.id || e.group_id === m.id)));
 }
 
-async function sendGroup(p: Project, recipients: SwarmTarget[], text: string, context: string | undefined, sketches: string[], inChannel: SaidIn, written = text): Promise<boolean> {
+async function sendGroup(p: Project, recipients: SwarmTarget[], text: string, context: string | undefined, sketches: string[], inChannel: SaidIn): Promise<boolean> {
   chat.sendError.delete(p.id);
   const channel = channelFor(p, inChannel);
   const groupId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
-  const taken = showSending(p, { id: groupId, at: Date.now(), text: written, context, channel: channel ?? GENERAL });
+  const taken = showSending(p, { id: groupId, at: Date.now(), text, context, channel: channel ?? GENERAL });
   const message = await withSavedKeys(p, text);
   const failures: string[] = [];
   // Record the sends in mention order. Each has its own ticket and awaits its own reply.
@@ -912,11 +912,11 @@ export function sendToLead(p: Project, text: string, context?: string, channel: 
   return sendTo(p, p.id, text, context, undefined, false, [], false, channel);
 }
 
-async function sendTo(p: Project, to: string, text: string, context?: string, cook?: string, steer = false, sketches: string[] = [], unwatched = false, inChannel: SaidIn = true, message?: string, written = text): Promise<boolean> {
+async function sendTo(p: Project, to: string, text: string, context?: string, cook?: string, steer = false, sketches: string[] = [], unwatched = false, inChannel: SaidIn = true, message?: string): Promise<boolean> {
   chat.sendError.delete(p.id);
   const channel = channelFor(p, inChannel);
   // Without an id of its own, the thread's copy couldn't be told from this one.
-  const taken = message ? showSending(p, { id: message, at: Date.now(), text: written, context, channel: channel ?? GENERAL }) : undefined;
+  const taken = message ? showSending(p, { id: message, at: Date.now(), text, context, channel: channel ?? GENERAL }) : undefined;
   try {
     await deliver(p, to, await withSavedKeys(p, text), { context, cook, steer, sketches, unwatched, channel, message, taken });
     return true;
