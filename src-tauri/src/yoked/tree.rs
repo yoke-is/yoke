@@ -458,7 +458,8 @@ fn freeze(
 /// tag, by its session and descendants alone, reading no environment): SIGTERM to the whole tree
 /// and up to `grace` to exit, then freeze and SIGKILL whatever is left, including anything it
 /// started meanwhile. Whether every process in the tree is gone; false too when the processes
-/// couldn't be listed, since one it never saw may still run.
+/// couldn't be listed, since one it never saw may still run. A later call can't find such a one
+/// either once its parent has gone, unless it is in the session or its tag can be read.
 pub fn end(root: i32, tag: Option<&str>, grace: Duration) -> bool {
     end_in(&listed, root, tag, grace)
 }
@@ -515,25 +516,34 @@ pub fn zombie(pid: i32) -> bool {
 }
 
 /// Whether `pid` was started for an agent, or is in the session or process tree of any agent
-/// whose root is in `roots`. True too when the processes can't be listed to tell.
+/// whose root is in `roots`. True too when that can't be told. It reads only `pid` and what it
+/// descends from, never a listing: the app's own Stop comes through this check, and has to get in
+/// while this Mac's processes can't be listed.
 pub fn in_any(pid: i32, roots: &[i32]) -> bool {
-    in_any_of(&listed, pid, roots)
+    tag_of(pid).is_some() || descends(&info, pid, roots)
 }
 
-/// [`in_any`], among the processes `procs` lists.
-fn in_any_of(procs: &dyn Fn() -> Option<Vec<Proc>>, pid: i32, roots: &[i32]) -> bool {
-    if tag_of(pid).is_some() {
-        return true;
-    }
+/// Whether `pid`, or a process it descends from, is in the session one of `roots` leads, as each
+/// root itself is, with each process read by `info`. True too when one of them can't be read.
+fn descends(info: &dyn Fn(i32) -> Option<Proc>, pid: i32, roots: &[i32]) -> bool {
     if roots.is_empty() {
         return false;
     }
-    let Some(procs) = procs() else {
-        return true;
-    };
-    roots
-        .iter()
-        .any(|&r| walk(&procs, r, None, &BTreeSet::from([r])).contains(&pid))
+    let mut at = pid;
+    // A chain this long is no real one: a pid given out again meanwhile closed a loop.
+    for _ in 0..1000 {
+        let Some(p) = info(at) else {
+            return true;
+        };
+        if roots.contains(&p.sid) {
+            return true;
+        }
+        if p.pid <= 1 || p.ppid <= 0 {
+            return false;
+        }
+        at = p.ppid;
+    }
+    true
 }
 
 /// Whether any process of session `sid` still runs, in `procs`, as the session of a leader that
@@ -812,6 +822,7 @@ int main(int argc, char **argv) {
     struct Family {
         root: std::process::Child,
         child: i32,
+        child_start: Option<u64>,
         _dir: tempfile::TempDir,
     }
 
@@ -827,6 +838,7 @@ int main(int argc, char **argv) {
             Family {
                 root,
                 child,
+                child_start: started(child),
                 _dir: dir,
             }
         }
@@ -840,8 +852,10 @@ int main(int argc, char **argv) {
         fn drop(&mut self) {
             let _ = self.root.kill();
             let _ = self.root.wait();
-            // SAFETY: kill only sends a signal, to the child this test started.
-            unsafe { libc::kill(self.child, libc::SIGKILL) };
+            if started(self.child).is_some_and(|s| Some(s) == self.child_start) {
+                // SAFETY: kill only sends a signal, to the child this test started.
+                unsafe { libc::kill(self.child, libc::SIGKILL) };
+            }
         }
     }
 
@@ -936,11 +950,36 @@ int main(int argc, char **argv) {
     }
 
     #[test]
-    fn a_process_that_cant_be_told_from_an_agents_is_taken_as_one() {
-        let me = std::process::id() as i32;
-        let other = || Some(vec![Proc::tagged(me, 1, me, 0, None)]);
-        assert!(!in_any_of(&other, me, &[i32::MAX]));
-        assert!(in_any_of(&|| None, me, &[i32::MAX]));
+    fn a_caller_is_an_agents_by_what_it_descends_from() {
+        // pid -> (parent, session)
+        let table = std::collections::BTreeMap::from([
+            (1, (0, 1)),
+            (10, (1, 10)),  // the agent
+            (11, (10, 11)), // a child in a session of its own
+            (12, (11, 11)), // ...and its child
+            (13, (1, 10)),  // adopted by launchd, still in the agent's session
+            (14, (13, 14)), // ...and its child
+            (20, (1, 1)),   // the app
+            (21, (20, 21)), // something the app started
+            (30, (99, 30)), // its parent can't be read
+            (40, (41, 40)), // a loop
+            (41, (40, 41)),
+        ]);
+        let info = |p: i32| table.get(&p).map(|&(up, sid)| Proc::new(p, up, sid, 0));
+        for pid in [10, 11, 12, 13, 14, 30, 40, 99] {
+            assert!(descends(&info, pid, &[10]), "{pid} passes for the person's");
+        }
+        for pid in [20, 21] {
+            assert!(!descends(&info, pid, &[10]), "{pid} is refused");
+        }
+        assert!(!descends(&info, 10, &[]));
+    }
+
+    #[test]
+    fn a_real_child_of_an_agent_is_the_agents_and_this_process_isnt() {
+        let f = Family::start();
+        assert!(descends(&info, f.child, &[f.root()]));
+        assert!(!descends(&info, std::process::id() as i32, &[f.root()]));
     }
 
     #[cfg(target_os = "macos")]
