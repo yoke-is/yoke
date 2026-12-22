@@ -88,7 +88,6 @@ import {
   type EpicSummary,
   type RankWrite,
   beadMark,
-  pillDot,
   statusColumn,
   unblockPlan,
   APPROVED,
@@ -2074,7 +2073,7 @@ class Board {
       epicBoard(s.strip, (id) => void this.open(id)),
       h("div", { class: "epic-foot" },
         h("p", { class: "line" }, s.line, h("span", { class: "n" }, ` · ${s.done}/${s.total}`)),
-        h("span", { class: "epic-status", style: `--dot: ${pillDot(column, needsYou(b) || s.needsYou > 0)}` }, h("i", { "aria-hidden": "true" }), columnTitle(column))),
+        h("span", { class: "epic-status", style: `--dot: ${beadMark(b, this.beads ?? [], byId).color}` }, h("i", { "aria-hidden": "true" }), columnTitle(column))),
     );
     el.addEventListener("click", () => this.open(b.id));
     el.addEventListener("pointerdown", (e) => this.press(e, b, el));

@@ -111,6 +111,18 @@ describe("the board's layout", () => {
     expect(card.textContent).toContain("2 of 3 done");
   });
 
+  it.each([
+    ["the epic itself needs you", ["needs-you"], [], "var(--bad, #a61b1b)"],
+    ["one of its tasks needs you", [], ["needs-you"], "var(--bad, #a61b1b)"],
+    ["a task is only blocked", [], ["blocked"], "var(--warn-mark, #b05e00)"],
+  ])("colours the status badge for what holds the epic: %s", async (_, own, task, dot) => {
+    const held = { ...beads[0], id: "e-1.4", parent: "e-1", labels: task };
+    const el = boardView(room, vi.fn(async () => [{ ...epic, labels: own }, held]) as never, true);
+    await vi.waitFor(() => expect(el.querySelector(".epic-status")).not.toBeNull());
+    const badge = el.querySelector<HTMLElement>(".epic-status")!;
+    expect([badge.textContent, badge.style.getPropertyValue("--dot")]).toEqual(["Blocked", dot]);
+  });
+
   it("opens a task from its bar on the epic's card, not the epic", async () => {
     const show = vi.fn(async (cmd: string, args?: { bead?: string }) =>
       cmd === "beads_list" ? [epic, ...kids] : cmd === "bead_show" ? { bead: [epic, ...kids].find((b) => b.id === args!.bead), comments: [] } : null,

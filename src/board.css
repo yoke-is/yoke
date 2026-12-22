@@ -27,8 +27,6 @@
 .board-view .card.epic-card:hover { --edge: #94b3d6; box-shadow: 0 0 0 1px var(--edge), 3px 3px 0 0 var(--epic-card), 3px 3px 0 1px var(--edge); }
 .board-view .card.epic-card .task-id-pill { background: #fff; }
 .board-view .card.epic-card i.no-tasks { background: #c1d4ea; }
-/* The epic's pill row on top; the right padding clears the rank badge. */
-.board-view .card.epic-card .s { padding-right: 30px; }
 .board-view .card.epic-card .t { font: 700 14px/1.25 ui-rounded, "SF Pro Rounded", system-ui, sans-serif; margin: 0 0 8px; }
 .board-view .card.epic-card .epic-kind { margin: 0 0 7px; font: 600 10.5px/1 system-ui, sans-serif; letter-spacing: 0.06em; color: var(--b-muted); }
 .board-view .card.epic-card .epic-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 8px; margin: 8px 0 0; }
