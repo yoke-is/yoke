@@ -661,22 +661,9 @@ impl Threads {
                     file,
                     seq: None,
                     is_final: true,
-                    text: crate::reply_review::published_text(b, &text),
+                    text: crate::reply_review::without_attention_markers(&text),
                     from: Some(dispatch.label.clone()),
                 };
-                // Checked like any reply to the person: shown now, its review edits it in place.
-                if let Err(error) = super::review_queue::stage(
-                    b,
-                    thread,
-                    project,
-                    &answer,
-                    &crate::reply_review::without_attention_markers(&text),
-                    Some(&dispatch.helper),
-                    completion.requester.role == Role::Host,
-                ) {
-                    // The answer still shows; only its later check is missing.
-                    crate::report::record(&format!("couldn't save a pending reply check: {error}"));
-                }
                 fresh.push(answer);
             }
             self.append(thread, &fresh)?;
@@ -1894,27 +1881,8 @@ mod tests {
         let answer = serde_json::to_value(&events[2]).unwrap();
         assert_eq!(answer["id"], id);
         assert_eq!(answer["from"], "Fern Helper");
-        // The helper's answer to the person is shown and checked like any other reply to them.
-        assert_eq!(
-            answer["text"],
-            "_Shown before review._\n\nThe release is ready."
-        );
+        assert_eq!(answer["text"], "The release is ready.");
         assert_eq!(answer["is_final"], true);
-        let pending: Vec<_> = fs::read_dir(
-            r.bridge
-                .store()
-                .dir()
-                .join("reply-review-pending")
-                .join(&p.id),
-        )
-        .unwrap()
-        .map(|e| fs::read_to_string(e.unwrap().path()).unwrap())
-        .collect();
-        assert_eq!(pending.len(), 1, "{pending:?}");
-        let staged: serde_json::Value = serde_json::from_str(&pending[0]).unwrap();
-        assert_eq!(staged["text"], "The release is ready.");
-        assert_eq!(staged["sender"], "fern");
-        assert_eq!(staged["owner"], true);
         assert_eq!(
             fs::read_to_string(replies.join("shown").join(format!("{file}.msg")))
                 .unwrap()

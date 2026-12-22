@@ -1,53 +1,76 @@
-// Run: python3 scripts/check-ui.py -- node dev/replyReview.check.mjs
+// Headless check: no message says whether it was reviewed, one an earlier version labelled
+// included, in the chat, the agent log and the Inbox; a reply a reviewer edited then still shows
+// the edit, marked Reviewed.
+//   python3 scripts/check-ui.py [--base origin/main] -- node dev/replyReview.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright-core';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-const out = process.env.REVIEW_SHOTS ?? mkdtempSync(join(tmpdir(), 'reply-review-'));
-const browser = await chromium.launch({ headless: true });
+import { chromium } from 'playwright-core';
+
+const out = process.argv[2] ?? mkdtempSync(join(tmpdir(), 'reply-review-'));
+const tag = process.env.SHOT_TAG ?? 'after';
+const HERE = '01SEEDLOCAL';
+const now = Date.now();
+const [ad, app, reviewer] = ['AD', 'app', 'reviewer'].map((name) => ({ name, project: HERE }));
+const reply = (id, at, file, text) => ({ type: 'reply', id, at, file, seq: null, is_final: true, text });
+const events = [
+  { type: 'sent', id: '01ASK', at: now - 900_000, text: 'Are the launch notes ready?', to: HERE, label: 'Concierge' },
+  reply('01ASK', now - 890_000, '01ASK.md', 'The launch notes are ready to share.'),
+  { type: 'sent', id: '01OLD', at: now - 800_000, text: 'Is legal done?', to: HERE, label: 'Concierge' },
+  reply('01OLD', now - 790_000, '01OLD.md', '_Shown before review._\n\nLegal has signed off.'),
+  { type: 'sent', id: '01EDIT', at: now - 700_000, text: 'Can we publish?', to: HERE, label: 'Concierge' },
+  reply('01EDIT', now - 690_000, '01EDIT.md', '_Shown before review._\n\nYes, publish now.'),
+  reply('01EDIT', now - 680_000, 'review-h.md', '_Reviewer edit: the build is still running_\n\nPublish once the build passes.\n\n<!-- yoke:reviews 01EDIT.md -->'),
+  { type: 'posted', id: 'review01', at: now - 600_000, file: 'review-x.md', text: '<!-- yoke:quiet -->\nUnreviewed: its reviewer is unavailable.\n\nReply check for msg-01OLDPOST.' },
+  { type: 'posted', id: '01POST', at: now - 500_000, file: 'p.md', text: '_Unreviewed: its reviewer is unavailable._\n\n<!-- yoke:needs-answer -->\nMerge PR #955 now?' },
+  { type: 'agent_chat', id: '01AC1', at: now - 400_000, from: app, to: reviewer, activity: 'ticket', is_final: true, text: 'Check yoke#952 at 4f1c2d9a0b7e, please.' },
+  { type: 'agent_chat', id: '01AC2', at: now - 200_000, from: app, to: ad, is_final: true, text: '_Shown before review._\n\nBoth Macs pass with PR #955.' },
+];
+const labels = /Shown before review|Unreviewed/;
+const browser = await chromium.launch();
 try {
-  const page = await browser.newPage({ viewport: { width: 1000, height: 800 } });
-  await page.goto(`${process.env.YOKE_MOCK_URL}?hooli=1&signedin=1&silent=1&update=none`);
-  await page.locator('html[data-mock-ready]').waitFor();
-  const replyText = 'The launch notes are ready to share.';
-  await page.evaluate((text) => {
-    const original = window.__TAURI_INTERNALS__.invoke;
-    window.__TAURI_INTERNALS__.invoke = async (cmd, args, options) => {
-      const result = await original(cmd, args, options);
-      if (cmd === 'chat_send' && result?.type === 'sent') {
-        window.__reviewed = { thread: args.id, sent: result, record: original };
-        await original('chat_record', { id: args.id, event: {
-          type: 'reply', id: result.id, at: result.at + 1, file: `${result.id}.md`,
-          seq: null, is_final: true, text: `_Shown before review._\n\n${text}`,
-        } });
-      }
-      return result;
-    };
-  }, replyText);
-  const composer = page.getByRole('textbox', { name: 'Message', exact: true });
-  await composer.fill('Are the launch notes ready?');
-  await composer.press('Enter');
-  const message = page.locator('.thread .msg', { hasText: replyText });
-  const badge = message.getByText('Shown before review', { exact: true });
-  await badge.waitFor({ timeout: 15000 });
-  assert.equal(await message.locator('.reply-body').innerText(), replyText);
-  await page.screenshot({ path: join(out, 'reply-before-review.png') });
-  console.log(`Reply and review badge are visible: ${join(out, 'reply-before-review.png')}`);
-  const edited = 'The launch notes are drafted; legal still has to approve them.';
-  await page.evaluate((text) => {
-    const { thread, sent, record } = window.__reviewed;
-    return record('chat_record', { id: thread, event: {
-      type: 'reply', id: sent.id, at: sent.at + 2, file: 'review-check.md',
-      seq: null, is_final: true, text: `_Reviewer edit: legal hasn't approved them yet_\n\n${text}\n\n<!-- yoke:reviews ${sent.id}.md -->`,
-    } });
-  }, edited);
-  const reviewed = page.locator('.thread .msg', { hasText: edited });
-  const pill = reviewed.getByText('Reviewed', { exact: true });
-  await pill.waitFor({ timeout: 15000 });
-  assert.equal(await reviewed.locator('.reply-body').innerText(), edited);
-  assert.equal(await page.locator('.thread .msg', { hasText: replyText }).count(), 0);
-  assert.equal(await pill.getAttribute('title'), `Reviewer’s note: legal hasn't approved them yet\n\nOriginal reply:\n${replyText}`);
-  await reviewed.screenshot({ path: join(out, 'reply-reviewed.png') });
-  console.log(`Reviewer's edit replaced the reply, marked Reviewed: ${join(out, 'reply-reviewed.png')}`);
-} finally { await browser.close(); }
+  const page = await browser.newPage({ viewport: { width: 1400, height: 900 }, deviceScaleFactor: 2 });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.addInitScript(([id, ev]) => localStorage.setItem(`yoke-mock-thread-${id}`, JSON.stringify(ev)), [HERE, events]);
+  await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&silent=1&update=none`);
+  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+
+  const thread = page.locator('.thread');
+  await thread.getByText('The launch notes are ready to share.').waitFor();
+  await page.screenshot({ path: join(out, `${tag}-chat.png`) });
+  const chat = await thread.innerText();
+
+  await page.getByRole('button', { name: 'Agent-to-agent chat log', exact: true }).first().click();
+  const log = page.locator('.agent-chat-log');
+  await log.locator('[data-msg="01AC2"]').waitFor();
+  await page.locator('.side-panel').first().screenshot({ path: join(out, `${tag}-agent-log.png`) });
+  const lines = await log.innerText();
+
+  await page.getByRole('button', { name: /^Inbox\b/ }).first().click();
+  const needs = page.locator('section[aria-label="Needs you"]');
+  const row = needs.locator('.inbox-item', { hasText: 'Merge PR #955 now?' });
+  await row.waitFor();
+  await needs.screenshot({ path: join(out, `${tag}-inbox.png`) });
+  const inbox = await row.innerText();
+  // The time ends the row, on its text's line.
+  const placed = await row.evaluate((el) => {
+    const [r, t, a] = [el, el.querySelector('.inbox-text'), el.querySelector('.inbox-ago')].map((x) => x.getBoundingClientRect());
+    return { sameLine: Math.abs(t.top - a.top) < 8, atEnd: r.right - a.right < 12 };
+  });
+
+  console.log(tag, JSON.stringify({ chat: labels.test(chat), log: labels.test(lines), inbox: labels.test(inbox), ...placed }));
+  assert.match(chat, /Legal has signed off\./);
+  assert.match(chat, /Publish once the build passes\./);
+  assert.doesNotMatch(chat, /Yes, publish now\./);
+  assert.match(chat, /Reviewed/);
+  assert.doesNotMatch(chat, labels, 'the chat labels no message');
+  assert.doesNotMatch(lines, labels, 'the agent log labels no line');
+  assert.doesNotMatch(inbox, labels, 'the Inbox labels no row');
+  assert.deepEqual(placed, { sameLine: true, atEnd: true });
+  assert.deepEqual(errors, []);
+  console.log(`No message carries a review label; an edited one says Reviewed: ${out}`);
+} finally {
+  await browser.close();
+}

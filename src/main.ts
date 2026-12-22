@@ -29,7 +29,7 @@ import { chatHidden } from "./components/readAloudSwitch";
 import { watchMentionsRead } from "./components/mentionReading";
 import { composerShown, dropComposers } from "./components/composer";
 import { startAvailability } from "./availability";
-import { chat, dropReviewStatus, loadBots, noteDraw, startPolling } from "./chat";
+import { chat, loadBots, noteDraw, startPolling } from "./chat";
 import { noteSeen, openTaskChatWith, watchBanners } from "./attention";
 import { chatAboutTask } from "./components/taskAsks";
 import { chatTaskPanel, chatTaskRequest, clearChatTask } from "./components/chatTaskPanel";
@@ -239,7 +239,6 @@ function draw(top: HTMLElement[]) {
   if (!main.classList.contains("library")) leaveLibrary();
   const ids = new Set(state.projects.map((x) => x.id));
   dropComposers(ids);
-  dropReviewStatus(ids);
   dropScrollers(ids);
   dropAgentChatLogs(ids);
   showPanel(!!panel && !side);

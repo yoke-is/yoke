@@ -5287,7 +5287,7 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
             };
             let mut config = Config {
                 user_name: "Pat".into(),
-                // Most fixtures test transport, not the asynchronous reply reviewer.
+                // Most fixtures test transport, not the review of tasks that need the person.
                 no_reply_review: true,
                 tools: tools.clone(),
                 ..Default::default()

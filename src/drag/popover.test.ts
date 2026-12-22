@@ -72,7 +72,7 @@ describe("selection popover", () => {
     await new Promise((r) => setTimeout(r, 600));
     expect(pop.el.textContent).toContain("Room talk; leaving it.");
     expect(pop.el.innerHTML).not.toContain("yoke:room-conversation");
-    expect(pop.el.querySelector(".review-badge")?.textContent).toBe("Unreviewed");
+    expect(pop.el.textContent).not.toMatch(/review/i);
 
     chat.threads.set("p", [
       { type: "sent", id: "m2", at, text: "@help why is this offline?", to: "p", label: "Concierge", context: "[Selected] x" },

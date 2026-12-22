@@ -300,6 +300,19 @@ describe("turns", () => {
       });
     });
 
+    it("drops an earlier version's notice that no reviewer came, and keeps the answer it was about", () => {
+      const gone = "<!-- yoke:quiet -->\nUnreviewed: its reviewer is unavailable.";
+      const shown = turns([
+        sent,
+        reply("A.md", 5, "_Shown before review._\n\nDone."),
+        reply("review-a.md", 6, `${gone}\n\n<!-- yoke:reviews A.md -->`),
+        { type: "posted", id: "P1", at: 7, file: "p.md", text: "_Shown before review._\n\nDeployed." },
+        { type: "posted", id: "reviewp", at: 8, file: "review-p.md", text: `${gone}\n\nReply check for msg-P1.` },
+        { type: "posted", id: "P2", at: 9, file: "q.md", text: "Unreviewed: its reviewer is unavailable. That is the text dana saw." },
+      ]);
+      expect(shown.flatMap((t) => t.replies.map((r) => stripMarkers(r.text)))).toEqual(["Done.", "Deployed.", "Unreviewed: its reviewer is unavailable. That is the text dana saw."]);
+    });
+
     it("folds an edit of a posted message into that message", () => {
       const out = turns([
         { type: "posted", id: "P1", at: 3, file: "p.md", text: "_Shown before review._\n\nDeployed." },

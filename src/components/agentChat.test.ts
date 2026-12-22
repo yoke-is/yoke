@@ -168,7 +168,7 @@ it("keeps marked needs-you agent lines expanded and full-color even when routine
   expect(view.querySelector('.agent-needs-you')?.textContent).toContain("AP is waiting on a permission prompt");
   expect(view.querySelector('details.agent-needs-you')).toBeNull();
   expect(view.querySelector('.agent-needs-you')?.textContent).not.toContain("yoke:needs-answer");
-  expect(view.querySelector(".agent-needs-you .review-badge")?.textContent).toBe("Unreviewed");
+  expect(view.textContent).not.toMatch(/review/i);
 });
 
 it("renders lifecycle and ticket/report labels with both Mac names in the log without changing human styling", async () => {

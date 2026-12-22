@@ -123,7 +123,8 @@ pub struct Config {
     /// Sending prepared replies to the natural-voice provider requires a separate opt-in.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub natural_speech: bool,
-    /// Escape hatch for reply review; ordinary replies are reviewed by default.
+    /// Escape hatch for the check of tasks that need the person, which is on by default. Replies
+    /// aren't checked.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_reply_review: bool,
     /// Project id to the existing cook the owner picked to handle incoming chat.

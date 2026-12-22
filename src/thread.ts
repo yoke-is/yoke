@@ -186,6 +186,7 @@ function buildTurns(events: ChatEvent[]): Turn[] {
       out.push({ id: e.id, at: e.at, text: e.text, to: e.to, label: e.label, cook: e.cook, replies: [], answered: true, steered: e.entered ? "entered" : "typed", author: e.author ?? HOST });
     } else if (e.type === "posted") {
       const reply = { key: eventKey(e), at: e.at, text: e.text, isFinal: true };
+      if (onlyExpired(e.text)) continue;
       const edit = POSTED_EDIT.exec(e.text);
       const target = edit && out.find((t) => t.posted && t.id === edit[2]);
       if (edit && target && applyEdit(target.replies[0], edit[1])) continue;
@@ -692,6 +693,11 @@ const REVIEWS = /\n\n<!-- yoke:reviews (\S+) -->$/;
 /** An edit made before the reply was shown arrives in one text with the original after it. */
 const EDITED = /^([\s\S]*?)\n\n_Reviewer edit: ([^\n]*)_\n\n\*\*Original reply\*\*\n\n([\s\S]*?)(\n\n_Your checklist couldn't be updated\._)?$/;
 
+/** Earlier versions posted this on its own when no reviewer checked a message in time. It says
+ *  nothing about the message, which is in the thread. */
+const EXPIRED = /^Unreviewed: its reviewer is unavailable\.(?:\n\nReply check for msg-\S+\.)?$/;
+const onlyExpired = (text: string) => EXPIRED.test(stripMarkers(text).trimEnd());
+
 /** Puts a follow-up edit's words in place of `reply`, which was shown before review. Its markers
  *  (quiet, urgent, needs an answer) are the reviewer's verdict, so they come along. */
 function applyEdit(reply: ReplyPart | undefined, followUp: string): boolean {
@@ -708,6 +714,7 @@ function applyEdit(reply: ReplyPart | undefined, followUp: string): boolean {
 function withEdits(turn: string, replies: ReplyPart[]): ReplyPart[] {
   const kept: ReplyPart[] = [];
   for (const r of replies) {
+    if (onlyExpired(r.text)) continue;
     const edited = EDITED.exec(leadingMarkers(r.text).rest);
     if (edited) {
       const { markers } = leadingMarkers(r.text);

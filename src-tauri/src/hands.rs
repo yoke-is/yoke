@@ -26,8 +26,9 @@ pub struct Item {
     pub need: Need,
     pub done: bool,
     pub active: bool,
-    /// For a reply's item: the one task the reply names (`task-<id>`, without the prefix), so
-    /// marking either one's item handled marks both: they ask for the same thing.
+    /// For the item of a reply, which earlier versions added: the one task the reply names
+    /// (`task-<id>`, without the prefix), so marking either one's item handled marks both: they
+    /// ask for the same thing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
     /// Why Yoke marked this item handled on its own, until someone marks it again.
@@ -84,57 +85,6 @@ pub fn read(bridge: &KitchenBridge) -> Result<Snapshot> {
     Ok(snapshot(load(bridge)?))
 }
 
-pub(crate) fn collect(
-    bridge: &KitchenBridge,
-    id: &str,
-    project: &str,
-    source: &str,
-    need: Need,
-) -> Result<()> {
-    collect_naming(bridge, id, project, source, need, None)
-}
-
-/// [`collect`] for a reply, `text` being what it said: one that names exactly one task is
-/// linked to that task's item.
-pub(crate) fn collect_reply(
-    bridge: &KitchenBridge,
-    id: &str,
-    project: &str,
-    source: &str,
-    need: Need,
-    text: &str,
-) -> Result<()> {
-    let task = if source.starts_with("task/") {
-        None
-    } else {
-        named_task(text)
-    };
-    collect_naming(bridge, id, project, source, need, task)
-}
-
-/// The one task `text` names as `task-<id>`, without the prefix; none when it names several. A
-/// reply that names one task in passing is linked too: both items stay in the change log.
-fn named_task(text: &str) -> Option<String> {
-    let mut named = BTreeSet::new();
-    let mut rest = text;
-    while let Some(at) = rest.find("task-") {
-        let before = rest[..at].chars().next_back();
-        let after = &rest[at + "task-".len()..];
-        let id: String = after
-            .chars()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == '.')
-            .collect();
-        let id = id.trim_end_matches('.').to_string();
-        if !before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '-') && !id.is_empty() {
-            named.insert(id);
-        }
-        rest = after;
-    }
-    (named.len() == 1)
-        .then(|| named.into_iter().next())
-        .flatten()
-}
-
 /// The task a task's item stands for, without its prefix: `task/p/yoke-7gx9l` → `7gx9l`.
 fn task_of(item: &Item) -> Option<&str> {
     let id = item.source.strip_prefix("task/")?.rsplit('/').next()?;
@@ -148,13 +98,12 @@ fn same_ask(a: &Item, b: &Item) -> bool {
     a.id != b.id && a.project == b.project && (linked(a, b) || linked(b, a))
 }
 
-fn collect_naming(
+pub(crate) fn collect(
     bridge: &KitchenBridge,
     id: &str,
     project: &str,
     source: &str,
     need: Need,
-    task: Option<String>,
 ) -> Result<()> {
     if need.title.trim().is_empty()
         || need.steps.is_empty()
@@ -200,38 +149,13 @@ fn collect_naming(
             need,
             done: handled,
             active: true,
-            task,
+            task: None,
             settled: None,
         },
     );
     store::write_json(&path(bridge), &saved)?;
     Ok(())
 }
-pub(crate) fn archive_source(bridge: &KitchenBridge, project: &str, source: &str) -> Result<()> {
-    if !load(bridge)?
-        .items
-        .values()
-        .any(|item| item.active && item.project == project && item.source == source)
-    {
-        return Ok(());
-    }
-    let _lock = bridge.store().lock();
-    let mut saved = load(bridge)?;
-    let mut changed = false;
-    for item in saved
-        .items
-        .values_mut()
-        .filter(|item| item.active && item.project == project && item.source == source)
-    {
-        item.active = false;
-        changed = true;
-    }
-    if changed {
-        store::write_json(&path(bridge), &saved)?;
-    }
-    Ok(())
-}
-
 /// Mark an item handled, or not, with the active items that ask for the same thing. A save
 /// that fails is logged, since the window only says it wasn't saved.
 pub fn set_done(bridge: &KitchenBridge, id: &str, done: bool) -> Result<Snapshot> {
@@ -453,6 +377,19 @@ mod tests {
         let saved: Saved = store::read_json(&path(&rig.bridge)).unwrap().unwrap();
         assert_eq!(saved.changes.len(), 2);
     }
+    /// A reply's item as earlier versions saved it, with the task the reply named.
+    fn saved_reply(
+        rig: &crate::bridge::tests::Rig,
+        id: &str,
+        source: &str,
+        need: Need,
+        task: Option<&str>,
+    ) {
+        collect(&rig.bridge, id, "p", source, need).unwrap();
+        let mut saved = load(&rig.bridge).unwrap();
+        saved.items.get_mut(id).unwrap().task = task.map(Into::into);
+        store::write_json(&path(&rig.bridge), &saved).unwrap();
+    }
     #[test]
     fn a_reply_and_the_task_it_names_are_handled_together() {
         let rig = crate::bridge::tests::Rig::new();
@@ -468,24 +405,20 @@ mod tests {
             ask("Approve the docs deploy for v0.1.25"),
         )
         .unwrap();
-        collect_reply(
-            &rig.bridge,
+        saved_reply(
+            &rig,
             "r",
-            "p",
             "~/.yoke/outbox/p/sent/v0126-live.md",
             ask("Approve the docs deploy"),
-            "Docs are ready: task-7gx9l.",
-        )
-        .unwrap();
-        collect_reply(
-            &rig.bridge,
+            Some("7gx9l"),
+        );
+        saved_reply(
+            &rig,
             "other",
-            "p",
             "~/.yoke/outbox/p/sent/both.md",
             ask("Two asks"),
-            "See task-7gx9l and task-abc.",
-        )
-        .unwrap();
+            None,
+        );
         collect(
             &rig.bridge,
             "elsewhere",
@@ -531,15 +464,13 @@ mod tests {
         )
         .unwrap();
         set_done(&rig.bridge, "t", true).unwrap();
-        collect_reply(
-            &rig.bridge,
+        saved_reply(
+            &rig,
             "r",
-            "p",
             "outbox/r.md",
             ask("Sign in to Cloudflare"),
-            "For task-7gx9l.",
-        )
-        .unwrap();
+            Some("7gx9l"),
+        );
         let reply = read(&rig.bridge)
             .unwrap()
             .items
@@ -554,15 +485,7 @@ mod tests {
     }
 
     #[test]
-    fn a_reply_names_one_task_by_its_alias() {
-        assert_eq!(named_task("Done: task-7gx9l."), Some("7gx9l".into()));
-        assert_eq!(
-            named_task("task-760w.1 and again task-760w.1"),
-            Some("760w.1".into())
-        );
-        assert_eq!(named_task("task-a and task-b"), None);
-        assert_eq!(named_task("a subtask-1 and epic-task-x"), None);
-        assert_eq!(named_task("nothing"), None);
+    fn a_task_items_alias_is_its_id_without_the_prefix() {
         let item = |source: &str| Item {
             id: "i".into(),
             project: "p".into(),
@@ -639,27 +562,6 @@ mod tests {
         collect(&rig.bridge, "b", "p", source, need("Open Accounts.")).unwrap();
         collect(&rig.bridge, "a", "p", source, need("Open Accounts.")).unwrap();
         assert_eq!(active(&rig.bridge), [("a".into(), true)]);
-    }
-
-    #[test]
-    fn archiving_a_source_clears_its_latest_item_without_affecting_other_items() {
-        let rig = crate::bridge::tests::Rig::new();
-        let need = Need {
-            title: "Restore review".into(),
-            steps: vec!["Check the Concierge.".into()],
-        };
-        collect(&rig.bridge, "old", "p", "reply", need.clone()).unwrap();
-        collect(&rig.bridge, "new", "p", "reply", need.clone()).unwrap();
-        collect(&rig.bridge, "other", "p", "other-reply", need).unwrap();
-        archive_source(&rig.bridge, "p", "reply").unwrap();
-        let active: Vec<_> = read(&rig.bridge)
-            .unwrap()
-            .items
-            .into_iter()
-            .filter(|item| item.active)
-            .map(|item| item.id)
-            .collect();
-        assert_eq!(active, ["other"]);
     }
 
     #[test]

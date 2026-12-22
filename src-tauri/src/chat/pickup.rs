@@ -1850,7 +1850,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn invalid_review_settings_do_not_hold_replies_or_stop_pickup_checks() {
+    fn unreadable_autonomy_instructions_do_not_affect_replies_or_pickup_checks() {
         let mut s = Swarm::on("box");
         s.sent = now_ms() - 5 * MINUTE;
         s.message("m1", "t1");
@@ -1871,10 +1871,9 @@ pub(crate) mod tests {
         fs::write(settings, "not JSON").unwrap();
         s.rig.review_replies();
         let polled = s.threads.poll(&s.rig.bridge, &s.project.id).unwrap();
-        assert!(matches!(&polled.errors[..], [(id, why)]
-            if id == "m1" && why.contains("Autonomy instructions could not be read")));
+        assert!(polled.errors.is_empty(), "{:?}", polled.errors);
         assert!(polled.events.iter().any(|event| {
-            matches!(event, Event::Reply { id, text, .. } if id == "m1" && text.contains("On it"))
+            matches!(event, Event::Reply { id, text, .. } if id == "m1" && text == "On it")
         }));
         let asked: Vec<_> = s
             .rig
