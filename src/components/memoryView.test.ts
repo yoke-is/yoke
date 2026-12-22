@@ -194,6 +194,23 @@ describe("the Memory view", () => {
     } finally { chat.threads.delete("p1"); }
   });
 
+  it("keeps focus on the same task pill when a message pill arrives before it", async () => {
+    const { chat } = await import("../chat");
+    const { keepingFocus } = await import("../dom");
+    document.body.replaceChildren(await drawn());
+    const pills = () => [...document.querySelectorAll<HTMLElement>('[data-id="mem:crawl-cap"] :is(.msg-pill, .bead-pill)')];
+    const task = pills().find((x) => x.textContent?.includes("task-44"))!;
+    task.focus();
+    expect(document.activeElement).toBe(task);
+    chat.threads.set("p1", [{ type: "sent", id: "m1", at: 1000, text: "Cap srch-44", to: "p1", label: "AD" }] as never);
+    try {
+      keepingFocus(() => document.body.replaceChildren(memoryView(p)));
+      expect(pills()[0].textContent).toBe("msg-m1");
+      expect(document.activeElement).not.toBe(task);
+      expect(document.activeElement?.textContent).toContain("task-44");
+    } finally { chat.threads.delete("p1"); }
+  });
+
   it("labels saved and found memories with brain pills and opens a saved pill", async () => {
     memory = { state: "ready", moments: [moment("crawl-cap", "memory", "A found memory", "person:Pat", 1000, "Pat"), moment("decision", "decision", "A decision", "person:Pat", 2000, "Pat")] };
     const el = await drawn();

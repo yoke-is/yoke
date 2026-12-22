@@ -663,9 +663,18 @@ function savedNotes(p: Project, got: Loaded, items: Item[], shown: boolean): HTM
   return list;
 }
 
-/** `row` with its pills keyed too, so a redraw keeps the keyboard on whichever had it. */
+/** `row` with its pills keyed too, by what each opens: a redraw may add one before the pill that has
+ *  the keyboard. The number tells apart two pills for the same thing. */
 function keyedRow(row: HTMLElement, id: string): HTMLElement {
-  row.querySelectorAll<HTMLElement>("button:not([data-focus-key]), a:not([data-focus-key])").forEach((el, i) => focusKeyed(el, `mem-row-${id}-${i}`, `mem-row-${id}`));
+  const seen = new Map<string, number>();
+  row.querySelectorAll<HTMLElement>("button:not([data-focus-key]), a:not([data-focus-key])").forEach((el) => {
+    const pill = el.closest<HTMLElement>("[data-bead-id], [data-library-item]") ?? el;
+    const opens = pill.dataset.beadId ?? pill.dataset.libraryItem ?? (el.title || el.textContent);
+    const key = JSON.stringify([id, opens]);
+    const n = seen.get(key) ?? 0;
+    seen.set(key, n + 1);
+    focusKeyed(el, `mem-pill-${n}-${key}`, `mem-row-${id}`);
+  });
   return row;
 }
 
