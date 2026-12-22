@@ -8,11 +8,13 @@ vi.mock("./app", () => ({ call: vi.fn(), render: vi.fn(), state: { projects: [],
 import { itemsIn } from "./attention";
 import { inboxOf, seenAll } from "./inboxLogic";
 import { readingsIn } from "./readingLogic";
-import { asksByAsker, drawnPlaces, HOST, mergePolled, roomConversationKeys, settledAsks, turns, waitingAsksAt, type ChatEvent } from "./thread";
+import { asksByAsker, drawnPlaces, HOST, mergePolled, takePolled, roomConversationKeys, settledAsks, turns, waitingAsksAt, type ChatEvent } from "./thread";
 
 const MARK = "<!-- yoke:needs-answer -->";
 const PICTURE = `![shot](data:image/png;base64,${"iVBORw0KGgo".repeat(50)})`;
 const agent = (name: string) => ({ name, project: "p" });
+
+const preview = (over: object) => `\`\`\`preview\n${JSON.stringify({ id: "landing", url: "http://localhost:3000/", title: "OLD page", ...over })}\n\`\`\``;
 
 /** `rounds` of everything a project's thread holds, each text carrying the word OLD. */
 function longThread(rounds: number): ChatEvent[] {
@@ -30,6 +32,8 @@ function longThread(rounds: number): ChatEvent[] {
     { type: "posted", id: `n${i}`, at: i, file: `n${i}.md`, text: `${MARK}\nOLD plain question ${i}?` },
     { type: "posted", id: `y${i}`, at: i, file: `y${i}.md`, text: `<!-- yoke:resolved msg-n${i} -->\nOLD settled too ${i}` },
     { type: "posted", id: `f${i}`, at: i, file: `f${i}.md`, text: `OLD first\n\n_Reviewer edit: OLD note_\n\n**Original reply**\n\nOLD before` },
+    { type: "posted", id: `d${i}`, at: i, file: `yoke-preview/${i}.json`, text: preview({ url: `https://built${i}.example.test/`, publishedFrom: "http://localhost:3000/" }) },
+    { type: "posted", id: `l${i}`, at: i, file: `l${i}.md`, text: `OLD page:\n\n${preview({})}` },
   ]).flat();
 }
 
@@ -90,6 +94,33 @@ it.each(arrivals)("%s costs a reading of its own words, not of the thread's", (_
   expect(cost(200)).toBe(cost(20));
 });
 
+it("a whole answer, as a joined room and the web app give, costs no more", () => {
+  const before = longThread(20);
+  const cursor = seenAll(before);
+  passes(before, before, cursor);
+  const answer = { events: structuredClone([...before, arrivals[1][1]]), errors: [], cursor: null, full: true };
+  const reads = searched(() => passes(takePolled(undefined, undefined, answer, before).copy!, before, cursor));
+  expect(reads.filter((s) => s.includes("OLD")).slice(0, 3).map((s) => s.slice(0, 80))).toEqual([]);
+  expect(reads.some((s) => s.includes("NEW"))).toBe(true);
+});
+
+it("a whole answer keeps an event only while it says the same, and each of two alike once", () => {
+  const line = (text: string): ChatEvent => ({ type: "bot", id: "b", at: 1, role: "bot", alias: "arci", text } as ChatEvent);
+  const shown = [line("one"), line("one"), line("two")];
+  const { copy } = takePolled(undefined, undefined, { events: [line("one"), line("one"), line("three")], errors: [], cursor: null, full: true }, shown);
+  expect(copy![0]).toBe(shown[0]);
+  expect(copy![1]).toBe(shown[1]);
+  expect(copy![2]).toEqual(line("three"));
+});
+
+it("who is named is asked again when the viewer's handles change", () => {
+  const thread: ChatEvent[] = [{ type: "sent", id: "m", at: 1, text: "@ana please look", to: "p", label: "AD", author: { name: "Sam", role: "guest", id: "u_sam" } }];
+  const named = (me: string[]) => itemsIn(thread, HOST, "AD", me).map((i) => !!i.mentionsYou);
+  expect(named(["drodio"])).toEqual([false]);
+  expect(named(["ana"])).toEqual([true]);
+  expect(named(["drodio"])).toEqual([false]);
+});
+
 it("what is kept answers as a first reading does", () => {
   const before = longThread(3);
   const cursor = seenAll(before);
@@ -100,5 +131,15 @@ it("what is kept answers as a first reading does", () => {
     expect(kept.turns.flat()).toContain("OLD edited 2");
     expect(kept.turns.flat()).toContain(`${MARK}\nOLD question 2?`);
     expect(kept.turns.flat()).toContain("OLD now");
+    // The page's card opens the newest build of it.
+    expect(kept.turns.flat().filter((t) => t.startsWith("OLD page:")).every((t) => t.includes("https://built2.example.test/"))).toBe(true);
   }
+});
+
+it("a page's card opens a newer build once one is published", () => {
+  const published = (n: number): ChatEvent => ({ type: "posted", id: `d${n}`, at: n, file: `yoke-preview/${n}.json`, text: preview({ url: `https://build${n}.example.test/`, publishedFrom: "http://localhost:3000/" }) });
+  const thread: ChatEvent[] = [{ type: "posted", id: "l", at: 0, file: "l.md", text: preview({}) }, published(1)];
+  const card = (events: ChatEvent[]) => turns(events).find((t) => t.id === "l")!.replies[0].text;
+  expect(card(thread)).toContain("https://build1.example.test/");
+  expect(card([...thread, published(2)])).toContain("https://build2.example.test/");
 });

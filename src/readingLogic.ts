@@ -3,7 +3,8 @@
  *  so no agent claims it. The chat draws the two asks side by side from the thread (each person's
  *  own words, never the agent's paraphrase) under the Concierge's proposed reading. */
 import type { Column } from "./boardLogic";
-import { HOST, markerLines, readOnce, resolves, type Author, type ChatEvent } from "./thread";
+import { readOnce } from "./readOnce";
+import { HOST, markerLines, resolves, type Author, type ChatEvent } from "./thread";
 
 /** The label that holds a bead until one reading of two people's asks is agreed. */
 export const ONE_READING = "one-reading";

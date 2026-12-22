@@ -1,16 +1,17 @@
 import { parseMarkdown } from "./markdown";
 import { hostOnlyPage, pageMedia, type PageMedia } from "./pageMediaLogic";
+import { readOnce } from "./readOnce";
 import type { ChatEvent } from "./thread";
 
 /** The slash reserves a namespace that ordinary outbox file names cannot occupy. Older
  * clients still render these as normal preview posts, without a new wire event type. */
 export function publishedPages(events: ChatEvent[]): PageMedia[] {
   return events.flatMap(event => event.type === "posted" && typeof event.file === "string" && event.file.startsWith("yoke-preview/")
-    ? parseMarkdown(event.text).flatMap(block => {
+    ? readOnce(event, event.text, "publishes", text => parseMarkdown(text).flatMap(block => {
       const page = pageMedia(block);
       const url = page && new URL(page.src);
       return page?.publishedFrom && url?.protocol === "https:" && !url.search && !url.hash && !hostOnlyPage(page.src) ? [page] : [];
-    }) : []);
+    })) : []);
 }
 
 export function publishedPage(page: PageMedia, publications: PageMedia[]): PageMedia {
@@ -19,6 +20,9 @@ export function publishedPage(page: PageMedia, publications: PageMedia[]): PageM
   if (!match || (page.src === match.src && page.publishedFrom === original)) return page;
   return { ...page, src: match.src, publishedFrom: original, snapshot: undefined, capturedAt: undefined };
 }
+
+/** Whether a text has a preview fence at all, which `withPublishedPages` may change. */
+export const holdsPage = (text: string) => /^\s*(?:`{3,}|~{3,})\s*preview(?![^\s`])/m.test(text);
 
 /** Change only actual preview fences, leaving ordinary links, examples and stored events
  * untouched. This also changes the turn's rendering key when a shared URL first arrives. */

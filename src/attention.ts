@@ -8,7 +8,8 @@ import { toast } from "./components/toast";
 import { mentionsAny } from "./peopleMentionLogic";
 import type { Project } from "./logic";
 import { readingMarker } from "./readingLogic";
-import { authorName, eventAsks, eventKey, isMine, isRoomConversation, needsAnswer, isQuiet, isUrgent, markerLines, readOnce, readPart, stripMarkers, turns, type Author, type ChatEvent } from "./thread";
+import { readOnce } from "./readOnce";
+import { authorName, eventAsks, eventKey, isMine, isRoomConversation, needsAnswer, isQuiet, isUrgent, markerLines, readPart, stripMarkers, turns, type Author, type ChatEvent } from "./thread";
 
 export interface Item {
   key: string;
@@ -48,7 +49,6 @@ export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concie
   const all = turns(events);
   const mine = new Map(all.filter((t) => isMine(t, viewer)).map((t) => [t.id, t]));
   const byId = new Map(all.map((t) => [t.id, t]));
-  const said = new Map(events.filter((e) => e.type === "sent" || e.type === "steered" || (e.type === "bot" && e.role === "me")).map((e) => [e.id, e]));
   // Kept per message, for these handles.
   const names = `names ${JSON.stringify(me)}`;
   const namesMe = (text: string) => mentionsAny(text, me);
@@ -60,7 +60,7 @@ export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concie
   };
   const out: Item[] = all
     .filter((t) => !isMine(t, viewer) && (!t.posted || (t.replies[0] && (readPart(t.replies[0], "forPerson", (s) => needsPerson(s) || asksUnmarked(s)) || readPart(t.replies[0], names, namesMe)))))
-    .map((t) => (t.posted ? { key: `posted|${t.id}`, who: concierge, text: t.replies[0]?.text ?? "", ...mention(!!t.replies[0] && readPart(t.replies[0], names, namesMe), `${t.id}#0`) } : { key: `sent|${t.id}`, who: authorName(t.author), text: t.text, ...mention(readOnce(said.get(t.id) ?? t, t.text, names, namesMe), t.id) }));
+    .map((t) => (t.posted ? { key: `posted|${t.id}`, who: concierge, text: t.replies[0]?.text ?? "", ...mention(!!t.replies[0] && readPart(t.replies[0], names, namesMe), `${t.id}#0`) } : { key: `sent|${t.id}`, who: authorName(t.author), text: t.text, ...mention(readPart(t, names, namesMe), t.id) }));
   for (const e of events) {
     if (e.type === "agent_chat" && (eventAsks(e, e.text) || isUrgent(e.text))) out.push({ key: `agent_chat|${e.id}`, who: e.from.name, text: e.text });
     const t = byId.get(e.id);

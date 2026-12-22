@@ -1,5 +1,6 @@
 import { pageSummary } from "./pageMediaLogic";
-import { publishedPages, withPublishedPages } from "./pagePublicationLogic";
+import { holdsPage, publishedPages, withPublishedPages } from "./pagePublicationLogic";
+import { readOnce } from "./readOnce";
 // Pure chat logic: the thread's events folded into turns, and @-mention routing.
 
 import { beadReferences, referenceTokens } from "./beadReferenceLogic";
@@ -34,24 +35,11 @@ function kept<T>(events: ChatEvent[], key: string, work: () => T): T {
   return held.answers.get(key) as T;
 }
 
-/** Per event, what a reading of its words found, by the words read: its own, or those the chat draws
- *  in their place. A thread that changes keeps the events it had, so each one's words are read once
- *  however long the thread grows, and a new message costs a reading of that message alone. */
-const readings = new WeakMap<object, { text: string; found: Map<string, unknown> }[]>();
-export function readOnce<T>(e: object, text: string, what: string, read: (text: string) => T): T {
-  let all = readings.get(e);
-  if (!all) readings.set(e, (all = []));
-  let of = all.find((r) => r.text === text);
-  if (!of) all.push((of = { text, found: new Map() }));
-  if (!of.found.has(what)) of.found.set(what, read(text));
-  return of.found.get(what) as T;
-}
+/** The event each drawn message's or reply's words came from, which `readPart` keeps its readings by. */
+const behind = new WeakMap<ReplyPart | Turn, ChatEvent>();
 
-/** The event each drawn reply's words came from, which `readPart` keeps its readings by. */
-const behind = new WeakMap<ReplyPart, ChatEvent>();
-
-/** `readOnce` for a reply as the chat draws it. */
-export const readPart = <T>(r: ReplyPart, what: string, read: (text: string) => T): T => readOnce(behind.get(r) ?? r, r.text, what, read);
+/** `readOnce` for a message or a reply as the chat draws it. */
+export const readPart = <T>(r: ReplyPart | Turn, what: string, read: (text: string) => T): T => readOnce(behind.get(r) ?? r, r.text, what, read);
 
 export type ChatEvent =
   | AgentChat
@@ -186,7 +174,7 @@ function buildTurns(events: ChatEvent[]): Turn[] {
   const out: Turn[] = [];
   const byId = new Map<string, Turn>();
   const posts = new Map<string, Turn>();
-  const part = (e: ChatEvent, r: ReplyPart): ReplyPart => {
+  const part = <T extends ReplyPart | Turn>(e: ChatEvent, r: T): T => {
     behind.set(r, e);
     return r;
   };
@@ -197,17 +185,17 @@ function buildTurns(events: ChatEvent[]): Turn[] {
       if (e.cook) t.cook = e.cook;
       if (e.group_id) t.group_id = e.group_id;
       byId.set(e.id, t);
-      out.push(t);
+      out.push(part(e, t));
     } else if (e.type === "bot" && e.role === "me") {
       // Bot exchanges are never polled for, so they count as answered.
       const t: Turn = { id: e.id, at: e.at, text: e.text, to: "", label: `@${e.alias}`, replies: [], answered: true, bot: e.alias, author: e.author ?? HOST };
       byId.set(e.id, t);
-      out.push(t);
+      out.push(part(e, t));
     } else if (e.type === "interrupted") {
       out.push({ id: e.id, at: e.at, text: "", to: e.to, label: e.label, cook: e.cook, replies: [], answered: true, interrupted: true, author: e.author ?? HOST });
     } else if (e.type === "steered") {
       // No ticket, so no report: nothing waits on an answer.
-      out.push({ id: e.id, at: e.at, text: e.text, to: e.to, label: e.label, cook: e.cook, replies: [], answered: true, steered: e.entered ? "entered" : "typed", author: e.author ?? HOST });
+      out.push(part(e, { id: e.id, at: e.at, text: e.text, to: e.to, label: e.label, cook: e.cook, replies: [], answered: true, steered: e.entered ? "entered" : "typed", author: e.author ?? HOST }));
     } else if (e.type === "posted") {
       const edit = postedEdit(e, e.text);
       const target = edit && posts.get(edit.of);
@@ -263,9 +251,14 @@ function buildTurns(events: ChatEvent[]): Turn[] {
     }
   }
   const publications = publishedPages(events);
-  for (const turn of out) {
-    turn.text = withPublishedPages(turn.text, publications);
-    for (const reply of turn.replies) reply.text = withPublishedPages(reply.text, publications);
+  if (publications.length) {
+    // The rewrite follows these fields alone (`publishedPage`).
+    const published = `published ${JSON.stringify(publications.map((p) => [p.id, p.src, p.publishedFrom, p.revision]))}`;
+    const withPages = (r: ReplyPart | Turn) => readPart(r, "holdsPage", holdsPage) ? readPart(r, published, (s) => withPublishedPages(s, publications)) : r.text;
+    for (const turn of out) {
+      turn.text = withPages(turn);
+      for (const reply of turn.replies) reply.text = withPages(reply);
+    }
   }
   if (!deleted.size) return out;
   // A message to several agents goes only once every send of it is deleted: one whose delete
@@ -1255,14 +1248,42 @@ export interface Polled {
   full?: boolean;
 }
 
+/** `events`, with each one that is in `shown` word for word given as the object there. */
+function asShown(events: ChatEvent[], shown: ChatEvent[]): ChatEvent[] {
+  if (!shown.length) return events;
+  const had = new Map<string, ChatEvent[]>();
+  for (const e of shown) {
+    const same = had.get(eventKey(e));
+    if (same) same.push(e);
+    else had.set(eventKey(e), [e]);
+  }
+  return events.map((e) => {
+    const same = had.get(eventKey(e));
+    const i = same ? same.findIndex((s) => sameEvent(s, e)) : -1;
+    // Each is given once: two lines can share a key and their words.
+    return i < 0 ? e : same!.splice(i, 1)[0];
+  });
+}
+
+function sameEvent(a: ChatEvent, b: ChatEvent): boolean {
+  const [x, y] = [a, b] as unknown as Record<string, unknown>[];
+  const keys = Object.keys(x);
+  return keys.length === Object.keys(y).length && keys.every((k) => x[k] === y[k] || (typeof x[k] === "object" && JSON.stringify(x[k]) === JSON.stringify(y[k])));
+}
+
 /**
  * The backend's copy of a thread after a poll that sent `sent`'s cursor, and what to hold next.
- * A whole answer is the copy. A partial one extends `sent`, if that is still what's held; if a
+ * A whole answer is the copy, made of the events in `shown` where they are the same: a joined room
+ * and the web app answer every poll whole, and what was read of an event is kept with it
+ * (`readOnce`). A partial one extends `sent`, if that is still what's held; if a
  * newer answer moved the cursor on meanwhile, it is dropped, as its lines come with the next
  * poll. `copy` is null when there is nothing new to show.
  */
-export function takePolled(held: Held | undefined, sent: Held | undefined, p: Polled): { copy: ChatEvent[] | null; held: Held | undefined } {
-  if (p.full !== false) return { copy: p.events, held: typeof p.cursor === "number" ? { cursor: p.cursor, events: p.events } : undefined };
+export function takePolled(held: Held | undefined, sent: Held | undefined, p: Polled, shown: ChatEvent[] = []): { copy: ChatEvent[] | null; held: Held | undefined } {
+  if (p.full !== false) {
+    const copy = asShown(p.events, shown);
+    return { copy, held: typeof p.cursor === "number" ? { cursor: p.cursor, events: copy } : undefined };
+  }
   if (!sent || held !== sent || typeof p.cursor !== "number") return { copy: null, held };
   if (!p.events.length) return { copy: null, held: p.cursor === sent.cursor ? sent : { cursor: p.cursor, events: sent.events } };
   const copy = [...sent.events, ...p.events];
