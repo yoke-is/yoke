@@ -37,8 +37,6 @@ interface Tab {
   writes: Promise<unknown>;
   /** When the shell last printed, and settles once its session is known (or failed). */
   lastOutput: number;
-  /** What a shell taken up again after a reload printed before it, drawn when its box opens. */
-  seen?: string;
   started: Promise<void>;
   markStarted: () => void;
 }
@@ -143,11 +141,7 @@ async function start(tab: Tab) {
   if (drawer.tabs[drawer.active] === tab) tab.term.focus();
   await listenOnce();
   if (tab.id !== null) {
-    // A shell this window had before it reloaded: it is still running.
-    tab.term.write(tab.seen ?? "");
-    tab.seen = undefined;
-    for (const e of early.get(tab.id) ?? []) deliver(e);
-    early.delete(tab.id);
+    // A shell this window had before it reloaded: what it printed is already written to it.
     void call("terminal_resize", { id: tab.id, cols: tab.term.cols, rows: tab.term.rows }).catch(() => {});
     tab.markStarted();
     render();
@@ -207,12 +201,14 @@ carry("terminal", () => drawer.tabs.filter((t) => t.id !== null && !t.ended).map
 
 async function takeUp(items: Carried[]) {
   await listenOnce();
-  let open: { id: number; folder: string; seen: string }[] = [];
+  let open: { id: number; folder: string; seen: string; ended?: boolean }[] = [];
   try {
     open = await call("terminal_still_open");
   } catch {
     return;
   }
+  // What each printed before this answer is in its `seen`, so what arrived early is never replayed.
+  for (const o of open) early.delete(o.id);
   for (const c of items) {
     const o = open.find((x) => String(x.id) === c.key);
     if (!o || !c.project || drawer.tabs.some((t) => t.id === o.id)) continue;
@@ -220,8 +216,10 @@ async function takeUp(items: Carried[]) {
     const tab = newTab(c.project, kept.title, o.folder);
     tab.id = o.id;
     tab.attach = kept.attach;
-    tab.seen = o.seen;
+    // Written now, before anything it prints next, which goes straight to the tab.
+    tab.term.write(o.seen);
     drawer.tabs.push(tab);
+    if (o.ended) deliver({ kind: "exit", id: o.id, code: null });
     if (drawer.active < 0) drawer.active = drawer.tabs.length - 1;
   }
   render();

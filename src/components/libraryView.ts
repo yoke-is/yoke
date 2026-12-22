@@ -94,7 +94,11 @@ let onScreen: string | null = null;
 /** The project a microphone request is pending for. */
 let asking: string | null = null;
 /** A finished recording waiting for Save or Discard. */
-let take: { project: string; blob: Blob; url: string; length: number; at: Date } | null = null;
+type Take = { project: string; blob: Blob; url: string; length: number; at: Date };
+let take: Take | null = null;
+/** Recordings a reload handed back, each until its project's Library opens and shows it. Leaving the
+ *  Library doesn't drop them. */
+const carriedTakes = new Map<string, Take>();
 
 function shelf(id: string): Shelf {
   let s = shelves.get(id);
@@ -424,9 +428,26 @@ async function undoRemove(p: Project) {
   }
 }
 
+/** The paste and link fields a reload carried, each until its project's fields are made. */
+const carriedFields = new Map<string, Typed>();
+interface Typed { paste: string; title: string; url: string; adder: Adder | null }
+carry("library-fields", () => {
+  const out = [...carriedFields].map(([project, t]) => ({ project, place: "library-fields", key: project, text: JSON.stringify(t) }));
+  for (const [project, f] of fields) {
+    const typed: Typed = { paste: f.paste.value, title: f.pasteTitle.value, url: f.url.value, adder: shelves.get(project)?.adder ?? null };
+    if ((typed.paste.trim() || typed.title.trim() || typed.url.trim()) && !carriedFields.has(project)) out.push({ project, place: "library-fields", key: project, text: JSON.stringify(typed) });
+  }
+  return out;
+}, (items) => {
+  for (const c of items) if (c.project && !fields.has(c.project)) carriedFields.set(c.project, JSON.parse(c.text) as Typed);
+  render();
+});
+
 function inputs(p: Project) {
   let f = fields.get(p.id);
   if (f) return f;
+  const typed = carriedFields.get(p.id);
+  carriedFields.delete(p.id);
   const search = h("input", { type: "search", class: "lib-search", placeholder: "Search the Library", "aria-label": "Search the Library" });
   search.addEventListener("input", () => render());
   const paste = h("textarea", { class: "lib-paste", rows: "6", placeholder: "Paste or type the content", "aria-label": "Content to add" });
@@ -450,6 +471,12 @@ function inputs(p: Project) {
   });
   f = { search, paste, pasteTitle, url, file, memoryFile };
   fields.set(p.id, f);
+  if (typed) {
+    paste.value = typed.paste;
+    pasteTitle.value = typed.title;
+    url.value = typed.url;
+    if (typed.adder === "paste" || typed.adder === "url") shelf(p.id).adder = typed.adder;
+  }
   return f;
 }
 
@@ -573,18 +600,26 @@ async function finishRecording(): Promise<void> {
 // Save or Discard, in its own project.
 carry("library-recording", async () => {
   await finishRecording();
-  const t = take;
-  if (!t) return [];
-  const data = await blobToBase64(t.blob);
-  return [{ project: t.project, place: "library-recording", key: t.project, text: JSON.stringify({ mime: t.blob.type, data, length: t.length, at: t.at.getTime() }) }];
+  const takes = [...(take ? [take] : []), ...[...carriedTakes.values()].filter((t) => t.project !== take?.project)];
+  return Promise.all(takes.map(async (t) => ({ project: t.project, place: "library-recording", key: t.project, text: JSON.stringify({ mime: t.blob.type, data: await blobToBase64(t.blob), length: t.length, at: t.at.getTime() }) })));
 }, (items) => {
-  const c = items[0];
-  if (!c?.project || take) return;
-  const kept = JSON.parse(c.text) as { mime: string; data: string; length: number; at: number };
-  const blob = new Blob([fromBase64(kept.data) as Uint8Array<ArrayBuffer>], { type: kept.mime });
-  take = { project: c.project, blob, url: URL.createObjectURL(blob), length: kept.length, at: new Date(kept.at) };
+  for (const c of items) {
+    if (!c.project || take?.project === c.project || carriedTakes.has(c.project)) continue;
+    const kept = JSON.parse(c.text) as { mime: string; data: string; length: number; at: number };
+    const blob = new Blob([fromBase64(kept.data) as Uint8Array<ArrayBuffer>], { type: kept.mime });
+    carriedTakes.set(c.project, { project: c.project, blob, url: URL.createObjectURL(blob), length: kept.length, at: new Date(kept.at) });
+  }
   render();
 });
+
+/** The recording a reload handed back for `project`, now its take, when nothing else is. */
+function showCarriedTake(project: string) {
+  const t = carriedTakes.get(project);
+  if (!t || take || recording) return;
+  carriedTakes.delete(project);
+  take = t;
+  shelf(project).adder = "record";
+}
 
 function stopRecording() {
   if (recording?.recorder.state === "recording") recording.recorder.stop();
@@ -1055,6 +1090,7 @@ export function libraryView(p: Project): HTMLElement {
   const s = shelf(p.id);
   // Another project picked while recording: the microphone doesn't stay on for the first one.
   if ((recording && recording.project !== p.id) || (take && take.project !== p.id) || (asking && asking !== p.id)) leaveLibrary();
+  showCarriedTake(p.id);
   checkMemoryAvailability(p);
   if (s.items === "loading") loadOnce(p);
   // Opening the Library reads it again, so what a teammate added since shows; a redraw doesn't.

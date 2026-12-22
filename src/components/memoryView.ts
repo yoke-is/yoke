@@ -128,12 +128,19 @@ let saveError: string | null = null;
 /** Unsaved work stays with its project and memory until saved or explicitly cancelled. */
 const drafts = new Map<string, { text: string; priority: number | null }>();
 const draftKey = (project: string, key: string) => JSON.stringify([project, key]);
-// Unsaved memory edits go across a reload; one typed since stays.
+// Unsaved memory edits go across a reload; words typed since stay, with the carried ones after them.
 carry("memory", () => [...drafts].map(([id, d]) => {
   const [project, key] = JSON.parse(id) as [string, string];
   return { project, place: "memory", key, text: JSON.stringify(d) };
 }), (items) => {
-  for (const c of items) if (c.project && !drafts.has(draftKey(c.project, c.key))) drafts.set(draftKey(c.project, c.key), JSON.parse(c.text));
+  for (const c of items) {
+    if (!c.project) continue;
+    const id = draftKey(c.project, c.key);
+    const kept = JSON.parse(c.text) as { text: string; priority: number | null };
+    const now = drafts.get(id);
+    if (!now) drafts.set(id, kept);
+    else if (now.text !== kept.text) drafts.set(id, { ...now, text: now.text.trim() ? `${now.text}\n${kept.text}` : kept.text });
+  }
   render();
 });
 

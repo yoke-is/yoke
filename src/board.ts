@@ -3096,6 +3096,12 @@ class Board {
     return out;
   }
 
+  /** The comments a reload carried that no task's comment box has taken yet. */
+  untaken(): Carried[] {
+    const project = this.project.id;
+    return [...this.carriedComments].map(([id, text]) => ({ project, place: "board", key: `comment:${id}`, text }));
+  }
+
   /** Puts back the unsent words a reload carried for this Board's project. */
   takeUnsent(items: Carried[]) {
     for (const c of items) {
@@ -3318,6 +3324,9 @@ export function boardView(
 }
 
 export function stopBoard() {
+  // A carried comment waits for its task's box on the next Board of its project.
+  const untaken = current?.untaken() ?? [];
+  if (current && untaken.length) carriedBoards.set(current.project.id, untaken);
   current?.stop();
   current = null;
 }

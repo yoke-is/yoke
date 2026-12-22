@@ -906,3 +906,12 @@ describe("editing and deleting a saved memory from its card", () => {
     expect(after.querySelector('[data-id="mem:never-idle"]')).not.toBeNull();
   });
 });
+
+it("keeps the words of a memory edit a reload carried after the words typed since, so neither is lost", async () => {
+  const { gather, restore } = await import("../carry");
+  const edit = (text: string) => ({ project: "carried-m", place: "memory", key: "k1", text: JSON.stringify({ text, priority: 2 }) });
+  restore([edit("Typed since the reload")]);
+  restore([edit("Carried from before")]);
+  const kept = (await gather()).filter((c) => c.place === "memory" && c.project === "carried-m").map((c) => JSON.parse(c.text));
+  expect(kept).toEqual([{ text: "Typed since the reload\nCarried from before", priority: 2 }]);
+});

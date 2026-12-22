@@ -38,6 +38,40 @@ describe("reply drafts in the composer", () => {
     store.clear();
     document.body.replaceChildren();
   });
+  it("keeps the reply, the task it is about and what is attached across a reload", async () => {
+    const before = await import("./composer");
+    const carry = await import("../carry");
+    const draw1 = () => document.body.replaceChildren(before.composer(p as never));
+    app.render.mockImplementation(draw1);
+    draw1();
+    const ref = { id: "original-123", source: "message|original-123", from: "Host", text: "Which release?" };
+    before.replyTo(p as never, ref);
+    before.referTo(p as never, "yoke-9");
+    open.mockResolvedValue(["/Users/me/shot.png"]);
+    document.querySelector<HTMLButtonElement>('[aria-label="Attach a file"]')!.click();
+    await flush();
+    const box = document.querySelector<TextBox>(".vc-text")!;
+    box.value = "The next release.";
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    const carried = await carry.gather();
+    // The reload: a new window, whose modules start empty.
+    vi.resetModules();
+    document.body.replaceChildren();
+    const after = await import("./composer");
+    (await import("../carry")).restore(carried);
+    const { decodeReply } = await import("../replyLogic");
+    const draw2 = () => document.body.replaceChildren(after.composer(p as never));
+    app.render.mockImplementation(draw2);
+    draw2();
+    await flush();
+    expect(document.querySelector<TextBox>(".vc-text")!.value).toBe("The next release.");
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await flush();
+    const sent = call.mock.calls.find(([cmd]) => cmd === "chat_send")?.[1];
+    expect(sent?.text).toBe("re: yoke-9 The next release.\n\nAttached:\n- /Users/me/shot.png");
+    expect(decodeReply(sent?.context as string)).toEqual(ref);
+  });
+
   it("shows RE and a message pill, sends the quote as persisted context, then clears it", async () => {
     const { composer, replyTo, hasComposerDrafts } = await import("./composer");
     const { decodeReply } = await import("../replyLogic");

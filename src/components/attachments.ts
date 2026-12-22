@@ -8,6 +8,7 @@ import { openInlineSketch, discardSketch, draftInProgress, dropSketches, sketchI
 import { connectionsRunning } from "../stopSignal";
 import { closeX } from "./closeX";
 import { call, render, state } from "../app";
+import { carry } from "../carry";
 import { adding, withAttachments, type Attachment, type DraftAttachment, type RoomPicture } from "../attachLogic";
 import { blobToBase64, PNG_URL, toBase64 } from "../base64";
 import { button, h } from "../dom";
@@ -29,6 +30,17 @@ const notes = new Map<string, Note>();
 const DENIED = "Turn on Screen Recording for Yoke, then reopen Yoke.";
 
 const attached = (id: string) => files.get(id) ?? [];
+
+// What is attached to each project's next message goes across a reload with its words.
+carry("attachments", () => [...files].filter(([, list]) => list.length).map(([project, list]) => ({ project, place: "attachments", key: project, text: JSON.stringify(list) })), (items) => {
+  for (const c of items) {
+    if (!c.project) continue;
+    const kept = JSON.parse(c.text) as DraftAttachment[];
+    const have = attached(c.project);
+    files.set(c.project, [...have, ...kept.filter((k) => !have.some((f) => f.name === k.name && f.path === k.path && f.image === k.image))]);
+  }
+  render();
+});
 /** An invited member's picture fitted again on a later paste, and the one it was first attached
  *  as, so a message sent before that paste still clears it. */
 const firstAttached = new WeakMap<DraftAttachment, DraftAttachment>();

@@ -428,3 +428,19 @@ it("tells the owner how to keep their project's own preview when it went missing
   expect(button(undefined, true).disabled, "while the project deploys").toBe(true);
   expect(button().disabled).toBe(false);
 });
+
+it("keeps a product a reload carried that meets a different one already typed, and shows it once that one is cancelled", async () => {
+  const { gather, restore } = await import("../carry");
+  const product = (name: string, folder: string) => ({ project: "carried-p", place: "deploy-product", key: "carried-p", text: JSON.stringify({ name, folder }) });
+  restore([product("Docs", "docs")]);
+  restore([product("Site", "site")]);
+  const kept = (await gather()).filter((c) => c.place === "deploy-product").map((c) => JSON.parse(c.text));
+  expect(kept).toEqual([{ name: "Docs", folder: "docs" }, { name: "Site", folder: "site" }]);
+  vi.mocked(call).mockResolvedValue({ local: true, site: "dist", live: null });
+  const p = { id: "carried-p" } as Project;
+  sitePreview(p);
+  const nameBox = () => sitePreview(p)?.querySelector<HTMLInputElement>("input[type=text]")?.value;
+  await vi.waitFor(() => expect(nameBox()).toBe("Docs"));
+  [...sitePreview(p)!.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Cancel")!.click();
+  expect(nameBox()).toBe("Site");
+});

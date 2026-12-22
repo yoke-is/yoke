@@ -76,6 +76,8 @@ pub struct Open {
     pub folder: PathBuf,
     /// Its latest output, at most `KEPT` bytes, cut at the start of a line where it can be.
     pub seen: String,
+    /// The shell has exited: the word that it ended may have reached no window.
+    pub ended: bool,
 }
 
 /// Adds `data` to `seen`, dropping its oldest output past `KEPT` bytes.
@@ -316,6 +318,7 @@ impl Terminals {
                 id: *id,
                 folder: s.folder.clone(),
                 seen: s.seen.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+                ended: *s.exited.lock().unwrap_or_else(|e| e.into_inner()),
             })
             .collect();
         open.sort_by_key(|o| o.id);
@@ -672,6 +675,20 @@ mod tests {
         t.close(id);
         t.close(other);
         assert!(t.still_open("main").is_empty());
+    }
+
+    #[test]
+    fn a_reloaded_window_learns_that_a_shell_ended_while_it_reloaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().canonicalize().unwrap();
+        let t = sh();
+        let (id, mut seen) = open(&t, "main", &folder);
+        assert!(!t.still_open("main")[0].ended, "running");
+        t.write(id, "exit\n").unwrap();
+        assert!(seen.until(|s| s.exit.is_some()));
+        let open = t.still_open("main");
+        assert_eq!((open.len(), open[0].ended), (1, true));
+        t.close(id);
     }
 
     #[test]

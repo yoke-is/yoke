@@ -94,6 +94,37 @@ describe("terminal drawer", () => {
     document.body.replaceChildren();
   });
 
+  describe("a shell taken up after a reload", () => {
+    const takeUpOne = async (still: { id: number; folder: string; seen: string; ended?: boolean }) => {
+      call.mockImplementation(async (cmd: string) => {
+        if (cmd === "terminal_still_open") {
+          // It printed this while the answer was on its way: the answer's `seen` already has it.
+          emitTerm?.({ payload: { kind: "output", id: still.id, data: "old\r\n" } });
+          return [still];
+        }
+        return null;
+      });
+      const { restore } = await import("../carry");
+      restore([{ project: "A", place: "terminal", key: String(still.id), text: JSON.stringify({ title: "Yoke", attach: false }) }]);
+      await flush();
+      return FakeTerminal.made.at(-1)!;
+    };
+
+    it("shows what it printed once, and what it prints next after it, before the drawer opens", async () => {
+      const term = await takeUpOne({ id: 3, folder: "/Users/me/yoke", seen: "old\r\n" });
+      emitTerm?.({ payload: { kind: "output", id: 3, data: "new" } });
+      expect(term.written).toBe("old\r\nnew");
+      td.toggleTerminal(here as never);
+      await flush();
+      expect(term.written).toBe("old\r\nnew");
+    });
+
+    it("says so when it ended during the reload", async () => {
+      const term = await takeUpOne({ id: 4, folder: "/Users/me/yoke", seen: "bye\r\n", ended: true });
+      expect(term.written).toBe("bye\r\n\r\n\x1b[2mThis shell has ended. Close the tab, or open a new one with +.\x1b[0m\r\n");
+    });
+  });
+
   it("opens the person's shell in the project's folder, at the drawer's size, from the composer icon", async () => {
     const icon = td.terminalIcon(() => here as never);
     expect(icon.getAttribute("aria-label")).toBe("Terminal");

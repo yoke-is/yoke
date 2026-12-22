@@ -182,7 +182,8 @@ carry("sketch", () => {
   }
   return out;
 }, (items) => {
-  for (const c of items) if (c.project && !sketches.has(c.project)) carriedSketches.set(c.project, JSON.parse(c.text) as SketchDraft);
+  // A sketch already open keeps its strokes; the carried one waits for the next time it opens.
+  for (const c of items) if (c.project && !carriedSketches.has(c.project)) carriedSketches.set(c.project, JSON.parse(c.text) as SketchDraft);
 });
 /** Whether a saved draft holds work to keep: strokes or a note. */
 export function draftInProgress(draft: SketchDraft | null): boolean {

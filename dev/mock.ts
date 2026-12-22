@@ -69,6 +69,7 @@
 //   heldhire            with members: an admitted Owner's new Codex agent Finch waits for the host's Approve
 //   heldoffer           with members: an admitted Owner's own Gemini agent Scout, on their Mac, waits for the host's Approve
 //   closed[=signed_out|not_a_member|not_confirmed|record_unreadable]  one project closed to the person, never by name; hides nothing
+//   draftslost  the window opens as one the core reloaded before it could hand over its unsent work; hides nothing
 //   hire=signedout|missing|error  Add agents → Claude and Codex tiles; default: the agent is hired
 //   hooli               Hooli's tasks and moments replace the sample tasks
 //   instructions=old    app, mock and reviewer can't take changed instructions

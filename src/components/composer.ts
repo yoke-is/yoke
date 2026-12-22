@@ -24,7 +24,7 @@ import { beadChip } from "./beadChip";
 import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
 import { X } from "lucide";
 import { isBareHelp } from "../help";
-import { chooseReply, clearReply, dropReplies, hasReplies, replyFor } from "../replyDrafts";
+import { allReplies, chooseReply, clearReply, dropReplies, hasReplies, replyFor } from "../replyDrafts";
 import { encodeReply, type ReplyReference } from "../replyLogic";
 import { sourceAnchor, sourceImage } from "../replySources";
 import { replyQuote } from "./replyQuote";
@@ -234,15 +234,40 @@ const taskMentions = new Map<string, string[]>();
 const pastes = new Map<string, { text: string }[]>();
 // Each project's unsent words and long pastes go across a reload; the words in the box are the
 // shown project's draft.
-carry("composer", () => {
+carry("composer", async () => {
+  // A project switch in progress still writes to the built composer.
+  while (switching) await new Promise((r) => setTimeout(r, 50));
   const words = new Map(drafts);
-  if (built && current) words.set(current.id, built.text.value);
+  const b = built;
+  const p = current;
+  if (b && p) {
+    // Words still being transcribed are finished first; the box keeps them if no reload follows.
+    const said = await b.vc.controller.handOff();
+    words.set(p.id, said);
+    if (built === b && current === p) setDraft(b, said);
+  }
   const out: Carried[] = [...words].map(([id, text]) => ({ project: id, place: "composer", key: id, text }));
   for (const [id, list] of pastes) list.forEach((x, i) => out.push({ project: id, place: "composer", key: `${id}#paste${i}`, text: x.text }));
+  for (const [id, ref] of refs) out.push({ project: id, place: "composer", key: `${id}#ref`, text: ref });
+  for (const [id, ids] of taskMentions) if (ids.length) out.push({ project: id, place: "composer", key: `${id}#mentions`, text: JSON.stringify(ids) });
+  for (const [id, reply] of allReplies()) out.push({ project: id, place: "composer", key: `${id}#reply`, text: JSON.stringify(reply) });
   return out;
 }, (items) => {
   for (const c of items) {
     if (!c.project) continue;
+    const part = c.key.startsWith(`${c.project}#`) ? c.key.slice(c.project.length + 1) : "";
+    if (part === "ref") {
+      if (!refs.has(c.project)) refs.set(c.project, c.text);
+      continue;
+    }
+    if (part === "mentions") {
+      taskMentions.set(c.project, [...new Set([...(taskMentions.get(c.project) ?? []), ...(JSON.parse(c.text) as string[])])]);
+      continue;
+    }
+    if (part === "reply") {
+      if (!replyFor(c.project)) chooseReply(c.project, JSON.parse(c.text));
+      continue;
+    }
     if (c.key !== c.project) {
       pastes.set(c.project, [...(pastes.get(c.project) ?? []), { text: c.text }]);
       continue;
