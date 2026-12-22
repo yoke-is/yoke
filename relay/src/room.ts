@@ -552,7 +552,7 @@ export class Room extends DurableObject<RoomEnv> {
       "DELETE FROM address_invites WHERE address IN (SELECT lower(email) FROM people WHERE id = ?1 UNION SELECT value FROM people, json_each(people.addresses) WHERE people.id = ?1) RETURNING address",
       user,
     ).toArray().map((r) => r.address);
-    const ended = this.takeOut(user, 4003, "revoked");
+    const ended = this.takeOut(user, 4003, "revoked", { nameless: true });
     // The host's app keeps its own list of who is in: it hears they left, by id, as from `/leave`.
     if (ended) this.forward({ v: 1, from: RELAY, type: "member", body: "", member: user, left: true });
     this.sql.exec("DELETE FROM people WHERE id = ?", user);
@@ -1123,10 +1123,13 @@ export class Room extends DurableObject<RoomEnv> {
     return new Response(null, { status: 204 });
   }
 
-  /** Ends someone's membership and everything the room held of it. The addresses whose invites it
-   *  ended, for `unnote`, or null when they had no membership. */
-  private takeOut(member: string, code: number, reason: string): string[] | null {
+  /** Ends someone's membership and everything the room held of it, but for their name, which the log
+   *  records as they go so what they wrote still says whose it is. `nameless` leaves it out, as every
+   *  open window and node is sent that event. The addresses whose invites it ended, for `unnote`, or
+   *  null when they had no membership. */
+  private takeOut(member: string, code: number, reason: string, { nameless = false } = {}): string[] | null {
     const had = this.access(member);
+    const name = nameless ? "" : this.nameOf(member);
     if (!this.sql.exec("DELETE FROM members WHERE id = ?", member).rowsWritten) return null;
     // An invite still waiting for an address of theirs would let them straight back in from another account.
     const ended = this.sql.exec<{ address: string }>(
@@ -1144,7 +1147,7 @@ export class Room extends DurableObject<RoomEnv> {
       if ((ws.deserializeAttachment() as Attachment).member === member) shut(ws, code, reason);
     }
     this.openLog()?.forget(member);
-    this.noteRole(member, had);
+    this.noteRole(member, had, name);
     return ended.map((r) => r.address);
   }
 
@@ -1170,11 +1173,14 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   /** Tells the log's clients when what `user` may do is no longer what it `was`. */
-  private noteRole(user: string, was: RoomRole | undefined) {
+  private noteRole(user: string, was: RoomRole | undefined, name = this.nameOf(user)) {
     const role = this.access(user);
     if (role === was) return;
-    const person = this.sql.exec<{ name: string }>("SELECT name FROM people WHERE id = ?", user).toArray()[0];
-    this.openLog()?.member(user, role ?? null, personName(person?.name ?? ""));
+    this.openLog()?.member(user, role ?? null, name);
+  }
+
+  private nameOf(user: string): string {
+    return personName(this.sql.exec<{ name: string }>("SELECT name FROM people WHERE id = ?", user).toArray()[0]?.name ?? "");
   }
 
   /** Everyone let in, the creator first. An Owner also sees who waits for Admit, and everyone's email. */
@@ -1292,7 +1298,9 @@ export class Room extends DurableObject<RoomEnv> {
     if (path === "/members") {
       const members = this.members(role);
       const here = new Set(members.map((m) => m.id));
-      return { status: 200, body: { host: this.meta("owner"), members, former: this.log.recorded().filter((p) => !here.has(p.id)), seq: this.log.head() } };
+      // The log's oldest events can have an email address for a name.
+      const former = this.log.recorded().map((p) => ({ ...p, name: personName(p.name) })).filter((p) => p.name && !here.has(p.id));
+      return { status: 200, body: { host: this.meta("owner"), members, former, seq: this.log.head() } };
     }
     if (path === "/requests") return { status: 200, body: { requests: this.log.requests(user), seq: this.log.head() } };
     const channel = /^\/channels\/([\w-]+)\/messages$/.exec(path);

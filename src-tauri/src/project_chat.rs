@@ -795,7 +795,6 @@ fn incoming(
 struct Members {
     /// The project's creator: this Mac's signed-in host.
     host: String,
-    /// Those who have left too, where the server still has their name.
     names: BTreeMap<String, String>,
 }
 
@@ -803,13 +802,19 @@ fn members(server: &dyn Server) -> Result<Members, String> {
     let said = server.ask("GET", "/members", None).map_err(String::from)?;
     Ok(Members {
         host: said["host"].as_str().unwrap_or_default().to_string(),
-        names: ["former", "members"]
-            .into_iter()
-            .filter_map(|list| said[list].as_array())
-            .flatten()
-            .filter_map(|m| Some((m["id"].as_str()?.into(), m["name"].as_str()?.into())))
-            .collect(),
+        names: names(&said),
     })
+}
+
+/// Each person's name by id, from what `GET /members` answers: those in the project, and those who
+/// have left where the server still has their name.
+pub(crate) fn names(said: &Value) -> BTreeMap<String, String> {
+    ["former", "members"]
+        .into_iter()
+        .filter_map(|list| said[list].as_array())
+        .flatten()
+        .filter_map(|m| Some((m["id"].as_str()?.into(), m["name"].as_str()?.into())))
+        .collect()
 }
 
 /// One pass over every moved project this Mac hosts. One project that can't be brought up to date

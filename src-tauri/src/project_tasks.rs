@@ -377,7 +377,7 @@ impl Task {
         .tidy())
     }
 
-    /// A task the server sent. `names` are its members', whose ids it may have for who made a task.
+    /// A task the server sent. `names` are of its people, those who left too, whose ids it may have for who made a task.
     fn from_server(row: &Value, names: &BTreeMap<String, String>) -> Result<Task, String> {
         let mut fields = row
             .as_object()
@@ -727,13 +727,7 @@ pub fn mirror_while(
         seq: since,
         ..Default::default()
     };
-    let members = server.ask("GET", "/members", None)?;
-    let names: BTreeMap<String, String> = members["members"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|m| Some((m["id"].as_str()?.into(), m["name"].as_str()?.into())))
-        .collect();
+    let names = crate::project_chat::names(&server.ask("GET", "/members", None)?);
 
     let mut comments: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     let mut forgotten = BTreeSet::new();

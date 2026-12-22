@@ -227,7 +227,9 @@ impl Server for Fake {
                 done["seq"] = json!(self.events.borrow().len());
                 Ok(done)
             }
-            ("GET", "/members") => Ok(json!({ "members": [{ "id": "user_ada", "name": "Ada" }] })),
+            ("GET", "/members") => Ok(
+                json!({ "members": [{ "id": "user_ada", "name": "Ada" }], "former": [{ "id": "user_rio", "name": "Rio" }] }),
+            ),
             ("GET", "/tasks") => {
                 let mut comments = BTreeMap::<String, usize>::new();
                 for e in self.about("comment", None) {
@@ -556,11 +558,16 @@ fn after_the_import_bd_refuses_writes_and_follows_the_server() {
         json!({ "by": "user_ada" }),
         json!({ "text": "By a person" }),
     );
+    server.comment(
+        "tt-3",
+        json!({ "by": "user_rio" }),
+        json!({ "text": "By someone since taken out" }),
+    );
     let done = mirror(&bd, &server, moved.seq).unwrap();
     assert_eq!(
         done,
         Mirrored {
-            seq: 8,
+            seq: 9,
             ..Default::default()
         }
     );
@@ -591,7 +598,12 @@ fn after_the_import_bd_refuses_writes_and_follows_the_server() {
         said,
         BTreeSet::from([
             ("\"fern\"".into(), "\"By an agent\"".into(), at.clone()),
-            ("\"Ada\"".into(), "\"By a person\"".into(), at)
+            ("\"Ada\"".into(), "\"By a person\"".into(), at.clone()),
+            (
+                "\"Rio\"".into(),
+                "\"By someone since taken out\"".into(),
+                at
+            )
         ])
     );
     // Getting the same events again, as after a crash, adds nothing.
@@ -601,14 +613,14 @@ fn after_the_import_bd_refuses_writes_and_follows_the_server() {
     // Every other field a task can lose is lost in bd too, and one closed can be opened again.
     let full = json!({ "design": "d", "acceptance_criteria": "a", "external_ref": "gh-9", "due_at": "2027-01-01T09:30:00Z", "defer_until": "2027-01-01T09:30:00Z", "status": "closed", "started_at": "2026-12-04T00:00:00Z", "closed_at": "2026-12-04T00:00:00Z", "close_reason": "done", "updated_at": "2026-12-05T00:00:00Z" });
     server.change("tt-2", full);
-    mirror(&bd, &server, 8).unwrap();
+    mirror(&bd, &server, 9).unwrap();
     assert_eq!(bd.tasks().unwrap()["tt-2"].fields["external_ref"], "gh-9");
     server.change("tt-2", json!({ "design": "", "acceptance_criteria": "", "external_ref": null, "due_at": null, "defer_until": null, "status": "open", "started_at": null, "closed_at": null, "close_reason": null, "updated_at": "2026-12-06T00:00:00Z" }));
-    let done = mirror(&bd, &server, 9).unwrap();
+    let done = mirror(&bd, &server, 10).unwrap();
     assert_eq!(
         done,
         Mirrored {
-            seq: 10,
+            seq: 11,
             ..Default::default()
         }
     );
@@ -640,7 +652,7 @@ fn after_the_import_bd_refuses_writes_and_follows_the_server() {
     assert_eq!(
         done,
         Mirrored {
-            seq: 10,
+            seq: 11,
             put_back: vec!["tt-3".into()],
             only_in_bd: vec!["tt-9".into()],
             ..Default::default()
