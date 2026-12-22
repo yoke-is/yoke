@@ -114,6 +114,8 @@ export function reloadPreview(p: Project) {
     const state = previews.get(id);
     if (state && !state.busy && !state.accessBusy && !state.loading) void load(id, state);
   }
+  const draft = drafts.get(p.id);
+  if (draft?.folder && !draft.busy) void readSends(p, draft, draft.folder);
 }
 
 /** Shipped just changed who can open preview `id`: this tab's copy says the same, or, when

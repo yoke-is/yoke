@@ -129,9 +129,9 @@ it("deploys once, shows the new address, and shows the relay's reason when refus
   sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-site")!.click();
   await vi.waitFor(() => expect(sitePreview(p)!.querySelector("[role=alert]")?.textContent).toBe("Deploys are open to invited people only for now."));
   expect(sitePreview(p)!.querySelector(".deploy-live")?.textContent).toBe("ydp-2.yoke-is.workers.dev");
-  vi.mocked(call).mockRejectedValue({ kind: "stopped", message: "Everything is stopped. Resume to check what a folder deploys." });
+  vi.mocked(call).mockRejectedValue({ kind: "stopped", message: "Everything is stopped. Resume to deploy a preview." });
   sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-site")!.click();
-  await vi.waitFor(() => expect(sitePreview(p)!.querySelector("[role=alert]")?.textContent).toBe("Everything is stopped. Resume to check what a folder deploys."));
+  await vi.waitFor(() => expect(sitePreview(p)!.querySelector("[role=alert]")?.textContent).toBe("Everything is stopped. Resume to deploy a preview."));
 });
 it("says how many files the deploy skipped, and which", () => {
   const live = { local: true, site: "dist", live: "https://ydp-1.yoke-is.workers.dev" };
@@ -488,11 +488,19 @@ it("says what a picked product folder deploys, a Worker's build included, and on
   vi.mocked(open).mockResolvedValueOnce("/code/yoke/apps/api");
   form()!.querySelector<HTMLButtonElement>('[aria-label="Choose folder"]')!.click();
   await vi.waitFor(() => expect(form()!.textContent).toContain("Everything is stopped. Resume to check what a folder deploys."));
-  vi.mocked(call).mockImplementation((cmd: string) => cmd === "site_product_plan"
-    ? Promise.resolve({ site: "apps/api/public", worker: "wrangler.toml", refused: null, without_worker: null })
-    : Promise.resolve({ local: true, site: "dist", live: null, products: [] }));
+  const plan = (answer: () => Promise<unknown>) => vi.mocked(call).mockImplementation((cmd: string) => cmd === "site_product_plan"
+    ? answer() : Promise.resolve({ local: true, site: "dist", live: null, products: [] }));
+  plan(() => Promise.resolve({ site: "apps/api/public", worker: "wrangler.toml", refused: null, without_worker: null }));
   vi.mocked(open).mockResolvedValueOnce("/code/yoke/apps/api");
   form()!.querySelector<HTMLButtonElement>('[aria-label="Choose folder"]')!.click();
+  await vi.waitFor(() => expect(form()!.textContent).toContain("Builds the Worker in wrangler.toml"));
+  await vi.waitFor(() => expect(form()!.querySelector<HTMLButtonElement>('[aria-label="Choose folder"]')!.disabled).toBe(false));
+  // Refresh reads the picked folder again too.
+  plan(() => Promise.reject({ kind: "stopped", message: "Everything is stopped. Resume to check what a folder deploys." }));
+  reloadPreview(p);
+  await vi.waitFor(() => expect(form()!.textContent).toContain("Everything is stopped. Resume to check what a folder deploys."));
+  plan(() => Promise.resolve({ site: "apps/api/public", worker: "wrangler.toml", refused: null, without_worker: null }));
+  reloadPreview(p);
   await vi.waitFor(() => expect(form()!.textContent).toContain("Builds the Worker in wrangler.toml"));
   // Two reads of one folder: the earlier answer, arriving last, doesn't replace the later one.
   const held: ((v: unknown) => void)[] = [];
