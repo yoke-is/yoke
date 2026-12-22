@@ -1284,6 +1284,8 @@ mod tests {
         assert!(t.contains("01JTEST.md.tmp"));
         assert!(t.contains("~/.yoke/outbox/01JPROJ/<name>.md"));
         assert!(t.contains("from Pat"));
+        assert!(t.contains("link it by its path from there: [Plan](docs/plan.md)"));
+        assert!(t.contains("Never link another local path or a file:// address"));
         assert!(t.ends_with("hello\n"));
     }
 

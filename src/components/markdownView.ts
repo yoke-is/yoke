@@ -15,6 +15,7 @@ import { messageImage, type ImageTools } from "./messageImage";
 import { codeBlock, codeChip, codeText } from "./codeSnippet";
 import { PASTED } from "../pasteLogic";
 import { sentPaste } from "./pastedPill";
+import { docLink } from "./docLink";
 
 /** Turns a run of plain text into nodes (e.g. bead chips); code and links are left alone. */
 export type Decorate = (text: string) => Child[];
@@ -73,6 +74,10 @@ function inline(x: Inline, decorate: Decorate, project: string | null, literal: 
       return [h(x.kind, {}, ...x.children.flatMap((c) => inline(c, decorate, project, literal, inLink)))];
     case "link":
       return [link(x.href, x.children.flatMap((c) => inline(c, (t) => [literal(t)], project, literal, true)), project)];
+    case "doc": {
+      const id = project ?? state.selected ?? "";
+      return [docLink(x.path, x.children.flatMap((c) => inline(c, (t) => [literal(t)], project, literal, true)), { call, project: id, guest: roleIn(id) !== "host" })];
+    }
   }
 }
 

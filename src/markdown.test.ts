@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { parseMarkdown, safeHref, type Block, type Inline } from "./markdown";
+import { docPath, parseMarkdown, safeHref, type Block, type Inline } from "./markdown";
 
 const text = (t: string): Inline => ({ kind: "text", text: t });
 const para = (...inline: Inline[]): Block => ({ kind: "p", inline });
@@ -166,6 +166,37 @@ describe("parseMarkdown inline", () => {
 
   it("honours backslash escapes", () => {
     expect(inline("\\*not em\\* and \\`tick")).toEqual([text("*not em* and `tick")]);
+  });
+});
+
+describe("links to a document in the project's folder", () => {
+  const inline = (s: string) => (parseMarkdown(s)[0] as { inline: Inline[] }).inline;
+  const doc = (path: string, label: string): Inline => ({ kind: "doc", path, children: [text(label)] });
+
+  it("reads a Markdown link to a local document as a document, not as literal Markdown", () => {
+    const path = "/Users/ada/site/docs/autonomy-by-role-evaluation.md";
+    expect(inline(`Written up in [autonomy-by-role-evaluation.md](${path}).`)).toEqual([
+      text("Written up in "), doc(path, "autonomy-by-role-evaluation.md"), text("."),
+    ]);
+    expect(inline("**[Plan](docs/plan.md)**")).toEqual([{ kind: "strong", children: [doc("docs/plan.md", "Plan")] }]);
+  });
+
+  it("reads ./, %20 and a heading's # in a path, decoding once", () => {
+    expect(docPath("./docs/a.md")).toBe("docs/a.md");
+    expect(docPath("docs/my%20plan.md")).toBe("docs/my plan.md");
+    expect(docPath("docs/plan.markdown#scope")).toBe("docs/plan.markdown");
+    expect(docPath("NOTES.TXT")).toBe("NOTES.TXT");
+    expect(docPath("docs/a%2523.md")).toBe("docs/a%23.md");
+  });
+
+  it.each([
+    "file:///Users/ada/site/docs/plan.md", "javascript:x.md", "data:text/plain,x.md", "yoke-image:a.md", "//server/share/plan.md",
+    "../plan.md", "docs/../../plan.md", "docs/%2e%2e/plan.md", "docs/%2E%2E%2Fplan.md", "~/plan.md", "docs//plan.md", "docs/./plan.md",
+    ".claude/notes.md", "docs/.private/plan.md", ".env", "docs/.md", ".env.txt", "docs/run.sh", "docs/plan", "docs/plan.md/", "/", "",
+    "docs\\plan.md", "docs/plan.md?raw=1", "docs/%00plan.md", "docs/%0aplan.md", "docs/%zz.md", `${"a".repeat(1025)}.md`,
+  ])("keeps %j as text", (dest) => {
+    expect(docPath(dest)).toBeNull();
+    if (dest) expect(inline(`[x](${dest})`).some((n) => n.kind === "doc" || n.kind === "link")).toBe(false);
   });
 });
 
