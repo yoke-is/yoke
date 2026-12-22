@@ -286,8 +286,8 @@ export const EVENT_RULES: Record<string, ((p: Projection, e: Event) => Fields) |
   domain: null,
   memory: null,
   channel_left: null,
-  // Who took, finished or lost a task names their node and account; the task event written with
-  // each says who has it and its status.
+  // Who took, finished or lost a task names their node and account; any change it makes to the
+  // task is sent as a task event.
   "lease.taken": null,
   "lease.takeover": null,
   "lease.done": null,

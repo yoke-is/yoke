@@ -1,7 +1,7 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { expect, it } from "vitest";
 import corpus from "../../test-fixtures/stream-redaction.json";
-import { LEASE_KINDS } from "../src/leases";
+import { LEASE_KINDS, OUTCOMES } from "../src/leases";
 import logSource from "../src/projectLog.ts?raw";
 import { HISTORY_FIELDS, ProjectLog, TASK_FIELDS } from "../src/projectLog";
 import type { Level } from "../src/redact";
@@ -463,6 +463,25 @@ it("leaves out who took, finished or lost a task, and sends that it was stopped 
         ["stop.lifted", {}],
       ]);
       expect(JSON.stringify(events)).not.toContain("node-of-dana");
+      if (level === "full") expect(JSON.stringify(events)).not.toContain("user_dana");
+    }
+  }));
+
+it("sends each way a Stop can end as it is", () =>
+  withLog((log, sql) => {
+    people(log);
+    const task = (log.createTask({ user: HOST }, { title: "One" }).body as { id: string }).id;
+    for (const outcome of OUTCOMES) {
+      sql.exec("INSERT INTO events (at, by, kind, ref, data) VALUES (1, ?, 'stop', ?, ?)", HOST, task, JSON.stringify({ outcome }));
+    }
+    for (const level of ["none", "full"] as const) {
+      const events = new StreamView(log, "s1").since(ctx(level), 0).events;
+      expect(events.filter((e) => e.kind === "stop").map((e) => e.data)).toEqual([
+        { outcome: "cancelled" },
+        { outcome: "already_finished" },
+        { outcome: "not_found" },
+        { outcome: "unconfirmed" },
+      ]);
     }
   }));
 
