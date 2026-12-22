@@ -77,15 +77,23 @@ Nothing in the log is edited or removed on its own: changing a task adds a versi
 Only deleting the project erases it, for everyone at once. Deleting the creator's account is to do the
 same (#1683).
 
-Someone who is removed or leaves stays named in the log, on purpose. Their email and photo go, but the
-`member` events recorded while they were in the project keep their name, with their id and each change of
-role, and everyone let in can read those. A stream that hides sensitive data learns a former member's name
-there, to hide it wherever others wrote it (`named` in `relay/src/projectLog.ts`), and the web app shows
-their old messages under it (`src/web/project.ts`). A project not moved has these events too, for changes
-made after its creator's app first sent the server the project's name. While the log itself is kept, only
-deleting their account takes the name out: the server clears it from the `member` events of each project
-on that person's list (`forgetJoined` in `relay/src/room.ts`), and what they wrote stays. A project they
-had already left or been removed from can be off that list by then, and keeps the name.
+The log keeps a former member's name on purpose. When someone is removed from a moved project or leaves it,
+the server deletes their email and photo, but the `member` events recorded while they were in keep their
+name, with their id and each change of role, and everyone let in can read those. The copy of a project that
+Delete account offers its creator names them from there (`src/projectExportLogic.ts`), and a stream that
+hides sensitive data is to learn the name there, to hide it wherever others wrote it (`named` in
+`relay/src/projectLog.ts`; nothing serves a stream yet). The apps don't look it up there: once the
+person has gone, their old messages say "Someone who left" in a web page opened after that, and in the Mac
+app where it reads them for the first time.
+
+A project that began on a Mac has these events only for changes made after its creator's app first sent the
+server the project's name. While it hasn't moved, a removal does the same as above, but someone already let
+in who leaves stays a member on the server, email and photo included, until the creator removes them.
+
+While the log itself is kept, only deleting their account takes a person's name out: the server clears it
+from the `member` events of each project on that person's list (`forgetJoined` in `relay/src/room.ts`), and
+what they wrote stays. A project they had already left or been removed from can be off that list by then,
+and so can one they joined before the list existed and haven't opened since. Those keep the name.
 
 What keeps a private channel private is the server's access check, not a key. One rule, `channels()` in
 `relay/src/projectLog.ts`, decides which channels a person reads, and every read, replay and live event goes
