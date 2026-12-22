@@ -142,6 +142,10 @@ const REMOTE_EVERY: Duration = Duration::from_secs(30);
 /// reach, or runs a kitchen too old for full status.
 const REMOTE_BACKOFF: Duration = Duration::from_secs(300);
 
+/// How long a project whose swarm isn't open is left alone before its activity is read again,
+/// on this Mac too: a closed swarm has no agents running, and each read is a process to start.
+const CLOSED_RECHECK: Duration = Duration::from_secs(300);
+
 /// Marks a project's activity as being read until dropped.
 struct Capturing<'a> {
     set: &'a Mutex<HashSet<String>>,
@@ -304,6 +308,15 @@ impl Threads {
         let Some(_capturing) = self.start_capture(thread) else {
             return;
         };
+        if self
+            .closed_swarms
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(thread)
+            .is_some_and(|at| Instant::now() < *at)
+        {
+            return;
+        }
         // The chat poll reads this Mac's swarm each time; any other read waits its turn.
         if (remote || every_project) && !self.remote_due(thread, stopped()) {
             return;
@@ -320,6 +333,10 @@ impl Threads {
         let Err(error) = read else {
             errors.remove(thread);
             stale.remove(thread);
+            self.closed_swarms
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(thread);
             return;
         };
         stale.insert(thread.into());
@@ -330,6 +347,16 @@ impl Threads {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(thread);
+            return;
+        }
+        // A swarm that isn't open has no agents running: nothing to show or log, and nothing to
+        // read until it may have opened.
+        if crate::kitchen_revive::not_open(&error).is_some() {
+            errors.remove(thread);
+            self.closed_swarms
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(thread.into(), Instant::now() + CLOSED_RECHECK);
             return;
         }
         // The runtime's own words can name another Mac's paths: the log keeps only the kind.
@@ -416,10 +443,12 @@ impl Threads {
         let cursor = previous.as_ref().and_then(|c| c.cursor.as_deref());
         let mut snapshot = match fetch(cursor) {
             Ok(snapshot) => snapshot,
-            // An expired cursor is refused; a Mac out of reach would only fail again.
+            // An expired cursor is refused; a Mac out of reach, or a swarm that isn't open, would
+            // only fail again.
             Err(error @ (BridgeError::Unreachable(_) | BridgeError::Timeout(_))) => {
                 return Err(error)
             }
+            Err(error) if crate::kitchen_revive::not_open(&error).is_some() => return Err(error),
             Err(_) if cursor.is_some() => fetch(None)?,
             Err(error) => return Err(error),
         };
@@ -1317,6 +1346,53 @@ mod polling_tests {
             .unwrap();
         assert!(!rig.calls().is_empty());
         assert!(shown.errors.is_empty(), "a read that works clears it");
+    }
+
+    #[test]
+    fn a_swarm_that_isnt_open_counts_as_no_agents_and_is_left_alone_until_it_may_have_opened() {
+        let value = serde_json::json!({"kitchen_id":"K", "cursor":"c.1", "agents":[], "tickets":[
+            {"id":"t1","cook":"eng","from":"lead","text":"Local ticket", "queued_at":100}
+        ], "reports":[]});
+        let rig = Rig::with_status(&value.to_string());
+        rig.kitchen_cases(
+            r#"  status)
+    if [ -e "$(dirname "$0")/closed-swarm" ]; then
+      echo "ERR_KITCHEN supervisor unavailable: kitchen local is not open; run kitchen open --resume in /work/local" >&2; exit 1
+    fi
+    exit 99 ;;"#,
+        );
+        let marker = rig.dir.path().join("closed-swarm");
+        std::fs::write(&marker, "").unwrap();
+        let p = rig.project(LOCAL, "local", "/");
+        let t = Threads::new(rig.bridge.store().dir());
+        let polled = t
+            .poll_with_activity(&rig.bridge, &p.id, None, &|| false)
+            .unwrap();
+        assert!(polled.errors.is_empty(), "{:?}", polled.errors);
+        assert_eq!(t.activity_error(&p.id), None);
+        assert_eq!(
+            rig.calls().iter().filter(|c| c[0] == "status").count(),
+            1,
+            "asked once, not again without the cursor"
+        );
+        // Neither poll asks again for five minutes.
+        t.poll_with_activity(&rig.bridge, &p.id, None, &|| false)
+            .unwrap();
+        t.poll_every_activity(&rig.bridge, &p.id, &|| false);
+        assert_eq!(rig.calls().iter().filter(|c| c[0] == "status").count(), 1);
+        assert!(t.closed_swarms.lock().unwrap()[&p.id] > Instant::now() + Duration::from_secs(240));
+        // Opened since, and due: read as usual.
+        std::fs::remove_file(&marker).unwrap();
+        t.closed_swarms
+            .lock()
+            .unwrap()
+            .insert(p.id.clone(), Instant::now());
+        let polled = t
+            .poll_with_activity(&rig.bridge, &p.id, None, &|| false)
+            .unwrap();
+        assert!(polled.errors.is_empty());
+        assert_eq!(t.load(&p.id).unwrap().len(), 1);
+        assert!(t.closed_swarms.lock().unwrap().is_empty());
     }
 
     #[test]
