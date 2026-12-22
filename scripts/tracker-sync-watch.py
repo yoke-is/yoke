@@ -142,11 +142,11 @@ def open_issues(repo):
     return [i for i in found if i["title"].startswith(TITLE)]
 
 
-def tell_fleet(beads, mac, text):
-    """The number of this Mac's open report, opened now if there was none."""
+def tell_fleet(beads, mac, text, number):
+    """The number of this Mac's open report, opened now if there is none."""
     repo = tracker_repo(beads)
     for issue in open_issues(repo):
-        if issue["title"] == TITLE + mac:
+        if issue["number"] == number or issue["title"] == TITLE + mac:
             return issue["number"]
     url = run(["gh", "issue", "create", "-R", repo, "--title", TITLE + mac, "--body", text], 30)
     return int(url.strip().rsplit("/", 1)[-1])
@@ -174,7 +174,7 @@ def watch(beads, state, mac, fleet_lead, now):
     if trouble is None:
         state.update(ok=now, failing=None, failed_runs=0, told=0)
         # "issue" is this Mac's open report, 0 for none; a state without it may have lost one.
-        if state.get("issue") != 0 and not fleet_lead:
+        if state.get("issue") != 0:
             try:
                 clear_fleet(beads, mac, state.get("issue"))
                 state["issue"] = 0
@@ -190,12 +190,16 @@ def watch(beads, state, mac, fleet_lead, now):
             since = datetime.fromtimestamp(state["ok"], timezone.utc).strftime("%Y-%m-%d %H:%MZ") if state.get("ok") else "none yet"
             text = f"{mac}: the task list isn't syncing ({what}). Last check with nothing overdue: {since}. Last error: {why}"
             unsent = ""
-            if not fleet_lead and not state.get("issue"):
+            due = now - state.get("told", 0) >= REPEAT
+            # Looked at again each hour: a Mac with the same name may have closed it.
+            if not fleet_lead and (due or not state.get("issue")):
+                # Unknown until GitHub answers, since a report can be opened and the answer lost.
+                number = state.pop("issue", None)
                 try:
-                    state["issue"] = tell_fleet(beads, mac, text)
+                    state["issue"] = tell_fleet(beads, mac, text, number)
                 except (Failed, OSError, ValueError, KeyError) as e:
                     unsent = f"\nThe lead of all the Macs hasn't been told ({e}). Tell them yourself."
-            if now - state.get("told", 0) >= REPEAT:
+            if due:
                 state["told"] = now
                 say.append(text + "\nAgents here may see no free tasks, or take one another Mac has. Back the list up before resolving conflicts." + unsent)
     if fleet_lead:

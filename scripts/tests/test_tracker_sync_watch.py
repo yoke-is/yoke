@@ -38,6 +38,7 @@ elif args[:2] == ["issue", "list"]: print(json.dumps(w["issues"]))
 elif args[:2] == ["repo", "view"]: print("true" if w["private"] else "false")
 elif args[:2] == ["issue", "create"]:
     w["issues"].append({"number": 7, "title": args[args.index("--title") + 1], "body": args[args.index("--body") + 1]}); save()
+    if w["lost_answer"]: fail("timeout")
     print("https://github.com/example/list/issues/7")
 elif args[:2] == ["issue", "close"]:
     w["issues"] = [i for i in w["issues"] if str(i["number"]) != args[2]]; save()
@@ -60,7 +61,7 @@ class TrackerSyncWatch(unittest.TestCase):
             (self.dir / "bin" / name).write_text(STAND_IN)
             (self.dir / "bin" / name).chmod(0o755)
         self.world = {"mac": "Test Mac", "fetch": "", "unsent": [0, None], "unread": [0, None], "pull": "", "push": "",
-                      "idle_bd": False, "gh": "", "private": True, "issues": [], "remote": "git+https://github.com/example/list.git"}
+                      "idle_bd": False, "lost_answer": False, "gh": "", "private": True, "issues": [], "remote": "git+https://github.com/example/list.git"}
 
     def run_watch(self, *args, **changes):
         self.world.update(changes)
@@ -147,16 +148,25 @@ class TrackerSyncWatch(unittest.TestCase):
         self.assertIn("bd's pull and push both said they worked", said)
         self.assertIn("nothing overdue: none yet", said)
 
-    def test_a_report_is_closed_after_a_rename_or_a_lost_state(self):
-        for change in ("renamed", "state lost"):
-            self.run_watch(mac="Test Mac", unsent=[3, ago(60)], pull=CONFLICT)
+    def test_a_report_closed_by_mistake_is_opened_again_within_the_hour(self):
+        self.run_watch(unsent=[3, ago(60)], pull=CONFLICT)
+        self.run_watch()
+        self.run_watch(issues=[])
+        self.assertEqual(self.world["issues"], [])
+        self.age_state(told=61)
+        self.run_watch()
+        self.assertEqual(len(self.world["issues"]), 1)
+
+    def test_a_report_is_closed_whatever_changed_meanwhile(self):
+        for change in ("renamed", "state lost", "answer lost", "now the lead's Mac"):
+            self.run_watch(mac="Test Mac", unsent=[3, ago(60)], pull=CONFLICT, lost_answer=change == "answer lost")
             self.run_watch()
             self.assertEqual(len(self.world["issues"]), 1)
             if change == "state lost":
                 (self.dir / "state.json").unlink()
-            else:
+            elif change == "renamed":
                 self.world["mac"] = "New name"
-            self.run_watch(pull="")
+            self.run_watch(*(["--fleet-lead"] if "lead" in change else []), pull="")
             self.assertEqual(self.world["issues"], [], change)
 
     def test_a_format_change_is_named_without_the_way_to_force_it(self):
