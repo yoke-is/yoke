@@ -322,6 +322,33 @@ describe("captureScene", () => {
     await expect(captureScene("card", still, pages(() => true), step)).resolves.toBe(1);
   });
 
+  it("measures again when a redraw took something away meanwhile, for a while, and not when frame()'s mark is gone", async () => {
+    const { framed } = await import("./screenshots/release-features.mjs");
+    const sized = { x: 10, y: 10, width: 20, height: 20 };
+    /** A page whose frame and control each show the next of `frames` and `controls`, then the last one again. */
+    const page = (frames: (typeof sized | null)[], controls: (typeof sized | null)[], marks = 1) => {
+      let f = 0, c = 0;
+      const next = <T>(from: T[], at: number) => from[Math.min(at, from.length - 1)];
+      const locator = (at: string) => ({
+        first: () => ({ boundingBox: async () => next(frames, f++) }),
+        all: async () => (at === ".go" ? [{ evaluate: async () => next(controls, c++) }] : []),
+        count: async () => marks,
+      });
+      return { measures: () => f, evaluate: async () => {}, viewportSize: () => ({ width: 160, height: 90 }), locator };
+    };
+    const steps = [{ text: "Press it.", at: ".go" }];
+    const run = (p: ReturnType<typeof page>, selector = ".card", forMs = 5000) => framed(p as never, "card", selector, 0, steps as never, forMs);
+
+    const redrawn = page([sized, null, sized], [null, sized]);
+    expect((await run(redrawn)).steps).toEqual([{ text: "Press it.", x: 50, y: 50 }]);
+    expect(redrawn.measures()).toBe(3);
+
+    await expect(run(page([sized], [null]), ".card", 120)).rejects.toThrow(/^Nothing in the picture for "Press it\."/);
+    const unmarked = page([null], [sized], 0);
+    await expect(run(unmarked, "[data-release-frame]")).rejects.toThrow(/^Nothing to capture for card$/);
+    expect(unmarked.measures()).toBe(1);
+  });
+
   it("says once that the page navigated when a quiet reload spoils both tries", async () => {
     const { captureScene } = await import("./screenshots/release-features.mjs");
     const { open, scene, shoot } = scenePages(["quiet", "quiet"]);

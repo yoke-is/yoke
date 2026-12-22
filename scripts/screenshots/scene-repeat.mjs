@@ -12,7 +12,7 @@ import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { SCENES } from './release-scenes.mjs';
-import { captureScene, measured, openMock, sceneClip } from './release-features.mjs';
+import { captureScene, framed, openMock } from './release-features.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -32,7 +32,7 @@ export function repeatArgs(args) {
 
 /** A release capture of one scene without the picture or the second try a capture can get. */
 export function runScene(id, scene, open) {
-  const shoot = async (page, _id, selector, pad, steps) => { await measured(page, steps, await sceneClip(page, id, selector, pad)); };
+  const shoot = async (page, _id, selector, pad, steps) => { await framed(page, id, selector, pad, steps); };
   return captureScene(id, scene, open, shoot, [], true);
 }
 

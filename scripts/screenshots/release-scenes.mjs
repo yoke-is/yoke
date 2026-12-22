@@ -205,15 +205,15 @@ export const SCENES = {
     alt: 'Share the project, with an email invite and someone waiting to be admitted',
     query: 'relay=up',
     steps: [
-      { text: 'Choose a role and enter the person’s email address.', at: '[data-release-frame] input.room-email' },
-      { text: 'Select Email invite to prepare the single-use invitation.', at: '[data-release-frame] button:text-is("Email invite")' },
-      { text: 'When the person joins, admitting them sends the project key.', at: '[data-release-frame] button:text-is("Admit Sam")' },
+      { text: 'Choose a role and enter the person’s email address.', at: '[aria-label^="Share the "] input.room-email' },
+      { text: 'Select Email invite to prepare the single-use invitation.', at: '[aria-label^="Share the "] button:text-is("Email invite")' },
+      { text: 'When the person joins, admitting them sends the project key.', at: '[aria-label^="Share the "] button:text-is("Admit Sam")' },
     ],
     run: async ({ page }) => {
       await page.locator('.side button.people-invite').click();
-      const dialog = page.locator('[role="dialog"][aria-label^="Share the "]');
-      await dialog.locator('select.room-role').selectOption('viewer');
-      return { selector: await frame(dialog) };
+      const dialog = '[role="dialog"][aria-label^="Share the "]';
+      await page.locator(`${dialog} select.room-role`).selectOption('viewer');
+      return { selector: dialog };
     },
   },
   'edit-profile': {
@@ -244,7 +244,7 @@ export const SCENES = {
       const form = dialog.getByRole('form', { name: 'Connect a session' });
       await form.getByRole('textbox', { name: 'Name' }).fill('editor');
       await form.getByRole('button', { name: 'Connect', exact: true }).click();
-      await form.locator('.session-setup code').scrollIntoViewIfNeeded();
+      await bring(form.locator('.session-setup code'));
       return { selector: '.session-setup', pad: 30 };
     },
   },
@@ -599,7 +599,7 @@ export const SCENES = {
     ],
     run: async ({ page }) => {
       const account = (await settings(page, 'Accounts')).locator('.account').first();
-      await account.scrollIntoViewIfNeeded();
+      await bring(account);
       return { selector: await frame(account) };
     },
   },
@@ -669,7 +669,7 @@ export const SCENES = {
       await settings(page, 'Autonomy');
       const text = page.locator('textarea[name="autonomy-instructions"]');
       await text.waitFor();
-      await text.scrollIntoViewIfNeeded();
+      await bring(text);
       return { selector: 'section.autonomy', pad: 0 };
     },
   },
@@ -1065,7 +1065,7 @@ export const SCENES = {
     run: async ({ page }) => {
       const group = page.locator('aside.panel .remote-cooks');
       await group.locator('.remote-cook').first().waitFor();
-      await group.scrollIntoViewIfNeeded();
+      await bring(group);
       await group.locator('.remote-cook.agent-child.busy button.agent-pill').first().click();
       await group.locator('.remote-cook span.agent-pill').first().waitFor();
       return { selector: 'aside.panel .remote-cooks', pad: 16 };
