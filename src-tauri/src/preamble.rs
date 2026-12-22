@@ -201,8 +201,10 @@ const HAND_OFF: &str =
   turn without writing {{id}}.md:
   {{marker}}
   {\"helper\":\"researcher\"}
-  Yoke gives the message to an idle researcher, tells the person who has it,
-  and tells you once it is answered. Answer quick questions yourself.
+  Yoke gives the message to an idle researcher and tells the person who has it.
+  The message stays yours: once the researcher's findings show in the chat, Yoke
+  asks you to answer from them. Answer quick questions, and start or queue work
+  you are asked for, yourself.
 ";
 
 /// Where this project's Library is, for a sous on the Mac that keeps it.
