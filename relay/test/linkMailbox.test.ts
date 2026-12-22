@@ -1,7 +1,7 @@
 // The pairing mailbox of Link a device: a person's two Macs pass each other a few frames.
 import { env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { LINK_FRAME_MAX } from "../src/link";
+import { LINK_FRAME_MAX, LINK_MS, linkExpiry } from "../src/link";
 import type { Directory } from "../src/mail";
 import { call, person, type Someone } from "./projectFixture";
 
@@ -72,11 +72,36 @@ describe("the pairing mailbox", () => {
     });
   });
 
-  it("is emptied when either Mac ends the exchange", async () => {
+  it("is emptied when either Mac ends the exchange, and a new one never reuses a frame's number", async () => {
     const ann = await person("ann");
     await put(ann, "new", "commit");
+    const last = (await put(ann, "new", "reveal")).body.n;
     expect((await call(ann, "DELETE", "/api/link")).status).toBe(204);
     expect((await read(ann, "old")).body.frames).toEqual([]);
+    // A Mac still reading from its old place sees the new exchange's first frame.
+    await put(ann, "new", "again");
+    expect((await read(ann, "old", last)).body.frames.map((f: { frame: string }) => f.frame)).toEqual(["again"]);
+  });
+
+  it("lapses at exactly 5 minutes", async () => {
+    const ann = await person("ann");
+    await put(ann, "new", "commit");
+    await runInDurableObject(directory(ann), (_: Directory, state) => {
+      const sql = state.storage.sql;
+      sql.exec("UPDATE link_frames SET at = 1000");
+      expect(linkExpiry(sql, 1000 + LINK_MS - 1)).toBe(1000 + LINK_MS);
+      expect(linkExpiry(sql, 1000 + LINK_MS)).toBeNull();
+      expect(sql.exec("SELECT count(*) AS c FROM link_frames").one().c).toBe(0);
+    });
+  });
+
+  it("takes a new exchange's frame once a full one has lapsed", async () => {
+    const ann = await person("ann");
+    for (const [side, frame] of [["new", "a"], ["old", "b"], ["new", "c"], ["old", "d"]]) await put(ann, side, frame);
+    await age(ann, LINK_MS);
+    const fresh = await put(ann, "new", "fresh");
+    expect(fresh.status).toBe(201);
+    expect(fresh.body.expires).toBeGreaterThan(Date.now());
   });
 
   it("refuses frames and reads it can't take", async () => {

@@ -205,6 +205,19 @@ it("never names the host by an email address in anyone's list", async () => {
   for (const who of [vic, ada]) expect(JSON.stringify(await list(who))).not.toContain(mail(p.host));
 });
 
+it("keeps the device chain of a member who left, for when they come back", async () => {
+  const p = await project();
+  const ada = await p.member("ada");
+  const row = { member: ada.user, device: `dev${"0".repeat(19)}`, statement: "T".repeat(300), signature: "G".repeat(86), signer: "S".repeat(22), revoked: null };
+  expect((await p.rooms("PUT", "/chain", { rows: [row] })).status).toBe(204);
+  expect((await p.api(ada, "POST", "/leave")).status).toBe(204);
+  expect((await p.rooms("GET", `/chain?member=${ada.user}`)).body.rows.map((r: Msg) => r.device)).toEqual([row.device]);
+  // A removal ends it.
+  await p.join(ada, "collaborator");
+  expect((await p.rooms("DELETE", `/members/${ada.user}`)).status).toBe(204);
+  expect((await p.rooms("GET", `/chain?member=${ada.user}`)).body.rows).toEqual([]);
+});
+
 it("lets a member leave, and the creator not", async () => {
   const p = await project();
   const ada = await p.member("ada");

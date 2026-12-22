@@ -157,9 +157,10 @@ export function readEpochs(sql: SqlStorage): { epoch: number; announcement: stri
 }
 
 /** A removed member's rows go with them, their device chain's too (§6). */
-export function forgetMemberKeys(sql: SqlStorage, member: string) {
+export function forgetMemberKeys(sql: SqlStorage, member: string, chain: "keep" | "forget") {
   sql.exec("DELETE FROM room_keys WHERE member = ?", member);
-  sql.exec("DELETE FROM device_chain WHERE member = ?", member);
+  // Only a removal ends a member's chain (K7): one who left and comes back keeps theirs.
+  if (chain === "forget") sql.exec("DELETE FROM device_chain WHERE member = ?", member);
 }
 
 /** Each member's devices (K2): one signed statement per device, such as the one a member's old Mac
@@ -206,7 +207,8 @@ export function chainRows(body: unknown): ChainRow[] | null {
 export type ChainResult = "ok" | "not_member" | "not_yours" | "row_held" | "revoked" | "too_many";
 
 /** Writes chain `rows` as `writer`, all or none: the host for any admitted member, anyone else only
- *  for their own member id and never over a row the host wrote. No write takes a revocation back.
+ *  for their own member id and never over a row the host wrote or one revoked. No write takes a
+ *  revocation back.
  *  `admitted` as in `writeKeyRows`: no await between it and here. */
 export function writeChainRows(
   storage: DurableObjectStorage, writer: string, isHost: boolean, rows: ChainRow[], admitted: (member: string) => boolean,
@@ -224,7 +226,7 @@ export function writeChainRows(
           .exec<{ host: number; revoked: string | null }>("SELECT host, revoked FROM device_chain WHERE member = ? AND device = ?", r.member, r.device)
           .toArray()[0];
         if (!isHost && had?.host) throw new ChainRollback("row_held");
-        if (had?.revoked && !r.revoked) throw new ChainRollback("revoked");
+        if (had?.revoked && (!r.revoked || !isHost)) throw new ChainRollback("revoked");
         sql.exec(
           `INSERT INTO device_chain (member, device, statement, signature, signer, revoked, created, host) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT (member, device) DO UPDATE SET statement = excluded.statement, signature = excluded.signature,

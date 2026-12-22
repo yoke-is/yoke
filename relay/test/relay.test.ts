@@ -9,7 +9,7 @@ import {
   AUTH_TIMEOUT_MS, BACKLOG_MAX, BACKLOG_MS, CLEANUP_SLACK_MS, DEVICES_MAX, HELD_MAX, INVITE_KEEP_MS, JOIN_REQUESTS_MAX, LINK_LASTS_MS, MEMBER_TTL_MS, Room, YJS_BACKLOG_MAX, DM_BACKLOG_MAX, BOARDS_BACKLOG_MAX,
   deliverable,
 } from "../src/room";
-import { CHAIN_MEMBER_MAX, MEMBERS_ROWS_MAX, MEMBER_ROWS_MAX, ROOM_ROWS_MAX, ROWS_PER_WRITE } from "../src/roomKeys";
+import { CHAIN_MEMBER_MAX, CHAIN_ROOM_MAX, MEMBERS_ROWS_MAX, MEMBER_ROWS_MAX, ROOM_ROWS_MAX, ROWS_PER_WRITE } from "../src/roomKeys";
 
 const BASE = "https://relay.test";
 type Msg = Record<string, any>;
@@ -3822,6 +3822,10 @@ describe("device chains", () => {
       expect(back.status).toBe(409);
       expect(await error(back)).toBe("chain_revoked");
     }
+    // Nor does a member swap it for another, which a stolen Mac of theirs could.
+    const swapped = await put(r, ada.token, [row(ada.member, device(1), "Z", "U".repeat(300))]);
+    expect(swapped.status).toBe(409);
+    expect(await error(swapped)).toBe("chain_revoked");
     expect(what((await read(r, ada.token)).rows)).toEqual([`${ada.member} ${device(1)} own T revoked`]);
   });
 
@@ -3867,6 +3871,19 @@ describe("device chains", () => {
     expect((await put(r, r.hostToken, [row(ada.member, device(2)), row(ben.member, device(3))])).status).toBe(204);
     expect((await call(`/api/rooms/${r.room}/members/${ada.member}`, { method: "DELETE", token: r.hostToken })).status).toBe(204);
     expect(what((await read(r, r.hostToken)).rows)).toEqual([`${ben.member} ${device(3)} host T`]);
+  });
+
+  it("holds 2,000 rows a room at most", async () => {
+    const r = await createRoom();
+    const ada = await guest(r);
+    await runInDurableObject(stub(r.room), (_: Room, state) => {
+      for (let i = 0; i < CHAIN_ROOM_MAX; i++) {
+        state.storage.sql.exec("INSERT INTO device_chain VALUES (?, ?, 'T', 'G', 'S', NULL, 0, 1)", `user_other${i % 60}x${i}`, device(i));
+      }
+    });
+    const over = await put(r, ada.token, [row(ada.member, device(1))]);
+    expect(over.status).toBe(409);
+    expect(await error(over)).toBe("too_many_rows");
   });
 
   it("isn't in a control room", async () => {

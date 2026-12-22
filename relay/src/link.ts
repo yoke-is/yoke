@@ -8,7 +8,7 @@ import { verifyToken } from "./clerk";
 import { jsonWithin } from "./body";
 import type { Env } from "./index";
 
-export const LINK_TABLE = "CREATE TABLE IF NOT EXISTS link_frames (n INTEGER PRIMARY KEY, side TEXT NOT NULL, frame TEXT NOT NULL, at INTEGER NOT NULL)";
+export const LINK_TABLE = "CREATE TABLE IF NOT EXISTS link_frames (n INTEGER PRIMARY KEY AUTOINCREMENT, side TEXT NOT NULL, frame TEXT NOT NULL, at INTEGER NOT NULL)";
 /** The commit, the answer and the reveal, and one more for the side that says how it ended. */
 export const LINK_FRAMES_MAX = 4;
 export const LINK_MS = 5 * 60 * 1000;
