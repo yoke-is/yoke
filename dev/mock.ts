@@ -204,6 +204,7 @@
 //   waiting=NAME:N,...  N people waiting to join each project, beside anyone members admitted;
 //                       with members, waiting=viewer makes the waiting person a Viewer, and
 //                       waiting=again one let in before who is asking to join again
+//   whose               with mode=guest: the room's agents are ones the host's app says whose they are, in place of the samples
 //   worker-cleanup-pending  Worker setup: a cleanup needs attention
 //   worker-code-fail    Worker setup: the Claude code exchange fails once
 //   worker-codex-waits  Worker setup: the Codex sign-in is never finished, so Yoke keeps checking

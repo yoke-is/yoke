@@ -188,12 +188,14 @@ function personHead(p: Project, g: OwnerGroup<AgentState>): HTMLElement {
   const signedIn = me ? shownName(me) : "";
   // A name recorded as an email shows as the email's local part, as a signed-in name does, unless
   // that would read as the viewer's own name on someone else's header.
-  const recorded = g.owner?.name.trim() ?? "";
+  // The host's agents recorded only under their Mac's account: a guest knows the host by name.
+  const host = guest && g.owner?.whose === "host" && g.owner.this_mac ? state.joined?.host?.name.trim() : "";
+  const recorded = host || (g.owner?.name.trim() ?? "");
   const local = /^[^@\s]+@[^@\s]+$/.test(recorded) ? recorded.split("@")[0] : recorded;
   const viewer = signedInPerson();
   const taken = !g.you && !!viewer && local.toLowerCase() === shownName(viewer).toLowerCase();
   const name = signedIn || (taken ? recorded : local) || (g.you ? "You" : "Owner unknown");
-  const title: Record<string, string> = me ? { title: signedIn ? `Your agents, signed in to Yoke as ${signedIn}` : "Your agents" } : g.owner ? { title: ownerTitle(g.owner, guest) } : {};
+  const title: Record<string, string> = me ? { title: signedIn ? `Your agents, signed in to Yoke as ${signedIn}` : "Your agents" } : host ? { title: `Owner: ${host}, the project's owner` } : g.owner ? { title: ownerTitle(g.owner, guest) } : {};
   const add = g.you && canAddAgents(p) ? iconButton(BotPlus, `Add agents to ${p.name}`, () => openDialog("bots", p.id), "owner-add-agent") : null;
   return h("li", { class: "owner-head", ...title }, g.owner || g.you ? avatar(name, me ? ownPhoto() : null) : null, foldCaret(p, `person:${g.key}`, g.you ? "your agents" : `${name}'s agents`), h("span", { class: "owner-name" }, name), add);
 }
