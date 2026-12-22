@@ -16,6 +16,11 @@ import tempfile
 
 DAY = 24 * 60 * 60
 ARTIFACTS = ("src-tauri/target", "node_modules")
+# The file each tool leaves in what it made. A directory without it may hold something a person put
+# there, whatever its name and .gitignore say, so it is kept.
+MADE_BY = {"src-tauri/target": "CACHEDIR.TAG", "node_modules": ".package-lock.json"}
+# How many artifacts one run removes at most, unless --most says otherwise.
+MOST = 20
 
 
 def run(args, cwd):
@@ -211,6 +216,21 @@ def artifact_info(path):
     return {"inode": (root.st_dev, root.st_ino), "latest": latest, "logical_bytes": size}
 
 
+def reproducible(artifact, name):
+    marker = artifact / MADE_BY[name]
+    return marker.is_file() and not marker.is_symlink()
+
+
+def record(manifest, row):
+    """One line of the manifest, on disk before the caller goes on."""
+    if manifest is None:
+        return
+    with open(manifest, "a", encoding="utf-8") as out:
+        out.write(json.dumps(row) + "\n")
+        out.flush()
+        os.fsync(out.fileno())
+
+
 def direct_artifact(tree, name):
     path = Path(tree["path"])
     for part in Path(name).parts:
@@ -265,11 +285,15 @@ def remove_artifact(path, expected, still_retired):
                     os.rename(quarantine, path.name)
 
 
-def clean(reader, apply=False, idle_seconds=2 * DAY, now=None):
+def clean(reader, apply=False, idle_seconds=2 * DAY, now=None, most=MOST, manifest=None):
     now = time.time() if now is None else now
     if idle_seconds < 2 * DAY:
         raise ValueError("the inactivity window must be at least two days")
+    if most < 1:
+        raise ValueError("the limit must be at least one artifact")
     snapshot = reader.snapshot()
+    free_before = shutil.disk_usage(reader.root).free
+    removals = 0
     report = {"mode": "apply" if apply else "dry-run", "inactivity_days": {"src-tauri/target": 0, "node_modules": idle_seconds / DAY}, "items": []}
     for tree in snapshot["worktrees"]:
         path = Path(tree["path"])
@@ -290,9 +314,14 @@ def clean(reader, apply=False, idle_seconds=2 * DAY, now=None):
                     source_reason = reason(reader, snapshot, tree, now, inactivity)
                     if source_reason:
                         item["reason"] = source_reason
+                    elif not reproducible(artifact, name):
+                        item["reason"] = f"no {MADE_BY[name]}: not known to be rebuildable"
                     elif now - info["latest"] < inactivity:
                         item["reason"] = "artifact used within idle window"
+                    elif removals >= most:
+                        item["reason"] = f"this run's limit of {most} is reached"
                     elif not apply:
+                        removals += 1
                         item.update(action="would-remove", logical_bytes=info["logical_bytes"])
                     else:
                         fresh = reader.snapshot()
@@ -311,6 +340,9 @@ def clean(reader, apply=False, idle_seconds=2 * DAY, now=None):
                                 return row == tree and not reason(reader, latest, row, time.time(), inactivity)
                             finally:
                                 reader._quarantine = None
+                        # Written first: a run cut off here still says what it was removing.
+                        record(manifest, {**item, "action": "removing", "head": tree["head"], "at": int(time.time())})
+                        removals += 1
                         deleting = True
                         remove_artifact(artifact, info["inode"], retired)
                         item.update(action="removed", logical_bytes=again["logical_bytes"])
@@ -318,9 +350,15 @@ def clean(reader, apply=False, idle_seconds=2 * DAY, now=None):
                     item["reason"] = str(error)
                     if deleting and not isinstance(error, ValueError):
                         item["action"] = "error"
+                if deleting:
+                    record(manifest, {**item, "head": tree["head"], "at": int(time.time())})
                 report["items"].append(item)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
             report["items"].append({"worktree": str(path), "action": "skip", "reason": str(error)})
+    if apply:
+        # What the disk gained, other programs' writes meanwhile included; APFS clones can make it
+        # far less than the logical bytes.
+        report["free_bytes"] = {"before": free_before, "after": shutil.disk_usage(reader.root).free}
     return report
 
 
@@ -332,11 +370,15 @@ def main():
     parser.add_argument("--retired-worktree", metavar="PATH=ISSUE", action="append", default=[],
                         help="bind an exact legacy worktree to its task; the task must remain closed at every recheck")
     parser.add_argument("--apply", action="store_true", help="remove only artifacts that still pass every guard")
+    parser.add_argument("--manifest", type=Path, help="file that gets a line before and after each removal; needed with --apply")
+    parser.add_argument("--most", type=int, default=MOST, help="artifacts one run removes at most (default %(default)s)")
     args = parser.parse_args()
+    if args.apply and args.manifest is None:
+        parser.error("--apply needs --manifest")
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", args.github_repo):
         parser.error("invalid GitHub repository")
     try:
-        report = clean(Reader(args.root.resolve(), args.repo.resolve(), args.github_repo, args.retired_worktree), args.apply)
+        report = clean(Reader(args.root.resolve(), args.repo.resolve(), args.github_repo, args.retired_worktree), args.apply, most=args.most, manifest=args.manifest)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         print(json.dumps({"mode": "refused", "reason": str(error)}))
         return 1

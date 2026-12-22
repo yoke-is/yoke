@@ -50,6 +50,7 @@ class CleanupTest(unittest.TestCase):
         self.artifact = self.path / "node_modules"
         self.artifact.mkdir()
         (self.artifact / "cache").write_text("generated")
+        (self.artifact / ".package-lock.json").touch()
         (self.path / "source.ts").write_text("keep this source")
 
     def tearDown(self):
@@ -73,6 +74,7 @@ class CleanupTest(unittest.TestCase):
         target = self.path / "src-tauri" / "target"
         target.mkdir(parents=True)
         (target / "binary").write_bytes(b"old executable")
+        (target / "CACHEDIR.TAG").touch()
         self.assertEqual({r.get("artifact") for r in self.actions()}, set(cleanup.ARTIFACTS))
         self.now += cleanup.DAY
         self.clock_mock.return_value = self.now
@@ -86,6 +88,40 @@ class CleanupTest(unittest.TestCase):
         self.assertEqual(target_row["action"], "removed")
         self.assertEqual(deps_row["action"], "skip")
         self.assertFalse(target.exists())
+        self.assertTrue(self.artifact.exists())
+
+    def test_a_directory_its_tool_did_not_mark_is_kept_whatever_its_name(self):
+        (self.artifact / ".package-lock.json").unlink()
+        row = self.actions(True)[0]
+        self.assertEqual((row["action"], row["reason"]), ("skip", "no .package-lock.json: not known to be rebuildable"))
+        self.assertTrue(self.artifact.exists())
+
+    def test_one_run_removes_no_more_than_its_limit(self):
+        target = self.path / "src-tauri" / "target"
+        target.mkdir(parents=True)
+        (target / "CACHEDIR.TAG").touch()
+        rows = cleanup.clean(self.reader, True, most=1)["items"]
+        self.assertEqual([r["action"] for r in rows], ["removed", "skip"])
+        self.assertEqual(rows[1]["reason"], "this run's limit of 1 is reached")
+        self.assertTrue(self.artifact.exists())
+        with self.assertRaises(ValueError):
+            cleanup.clean(self.reader, True, most=0)
+
+    def test_the_manifest_names_each_removal_before_and_after_and_the_report_measures_the_disk(self):
+        manifest = self.root / "manifest.jsonl"
+        free = iter((100, 175))
+        with patch.object(cleanup.shutil, "disk_usage", side_effect=lambda _: SimpleNamespace(free=next(free))):
+            with patch.object(cleanup, "remove_artifact", wraps=cleanup.remove_artifact) as remove:
+                remove.side_effect = lambda *a: (self.assertIn('"removing"', manifest.read_text()), cleanup.shutil.rmtree(a[0]))[1]
+                report = cleanup.clean(self.reader, True, manifest=manifest)
+        self.assertEqual(report["free_bytes"], {"before": 100, "after": 175})
+        rows = [cleanup.json.loads(line) for line in manifest.read_text().splitlines()]
+        self.assertEqual([r["action"] for r in rows], ["removing", "removed"])
+        self.assertEqual({(r["worktree"], r["artifact"], r["head"]) for r in rows}, {(str(self.path), "node_modules", "1" * 40)})
+
+    def test_nothing_is_removed_when_the_manifest_cannot_be_written(self):
+        report = cleanup.clean(self.reader, True, manifest=self.root / "missing" / "manifest.jsonl")
+        self.assertEqual(report["items"][0]["action"], "skip")
         self.assertTrue(self.artifact.exists())
 
     def test_live_cwd_or_executable_or_open_file_protects_the_entire_worktree(self):
@@ -175,6 +211,7 @@ class CleanupTest(unittest.TestCase):
         outside.mkdir()
         (outside / "precious").write_text("leave alone")
         (self.artifact / "cache").unlink()
+        (self.artifact / ".package-lock.json").unlink()
         self.artifact.rmdir()
         self.artifact.symlink_to(outside, target_is_directory=True)
         self.assertEqual(self.actions(True)[0]["action"], "skip")
