@@ -161,8 +161,9 @@ function panelHead(named: string): { heading: HTMLElement; head: HTMLElement } {
   return { heading, head: h("div", { class: "panel-head" }, h("div", { class: "panel-title" }, collapse, heading)) };
 }
 
-/** Every agent the agents panel lists for `p`, counted by its mark: its header's total, and what
- *  the button that opens it again shows while it is folded away. */
+/** The swarm's agents the agents panel lists for `p`, this Mac's and the person's other Macs',
+ *  counted by its mark: its header's total, and what the button that opens it again shows while it
+ *  is folded away. Owners' agents, node agents and sessions have groups of their own. */
 export function agentsTotal(p: Project): MarkCounts | null {
   if (onServer(p.id)) return null;
   const only = limitedChannel(p.id);
