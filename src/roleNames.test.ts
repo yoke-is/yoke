@@ -17,12 +17,19 @@ const CASED = /\b(role|access|r)(\[0\]|\.charAt\(0\))\.toUpperCase/;
 /** Matches the core's own error text, which never shows. */
 const MATCHED = '"only the host can update agent requests":';
 
+/** Rust that writes only what agents read, where the host's say is what counts, and a test rig. */
+const AGENTS = /src-tauri\/src\/(preamble|unblocker|reply_review|agent_transport|instructions|roundtrip)\.rs$|\/tests?(\/|\.rs$)|_tests?\.rs$/;
+/** A log line, or one inside a ticket to an agent. */
+const LOG_OR_AGENT = /eprintln|"yoke: |not the host|approval from the host|\(the host\)|"only the host can update/;
+/** A file without its Rust test module. */
+const shown = (f: string) => readFileSync(f, "utf8").split(/\n#\[cfg\(test\)\]\s*\n(?:#\[.*\n)*(?:pub(?:\(crate\))? )?mod \w+ \{/)[0];
+
 it("never shows people the word host, or the stored role's name", () => {
-  const files = execFileSync("git", ["ls-files", "src", "web", "relay/src", "src-tauri/src/risk.rs"], { encoding: "utf8" }).split("\n")
+  const files = execFileSync("git", ["ls-files", "src", "web", "relay/src", "src-tauri/src"], { encoding: "utf8" }).split("\n")
     .filter((f) => /\.(ts|js|mjs|html|rs)$/.test(f) && !/\.test\./.test(f) && f !== "src/roleNames.ts");
   expect(files.length).toBeGreaterThan(200);
-  const found = files.flatMap((f) => readFileSync(f, "utf8").split("\n").flatMap((line, i) => {
-    if (/^\s*(\/\/|\/?\*)/.test(line) || line.includes(MATCHED)) return [];
+  const found = files.filter((f) => !AGENTS.test(f)).flatMap((f) => shown(f).split("\n").flatMap((line, i) => {
+    if (/^\s*(\/\/|\/?\*)/.test(line) || line.includes(MATCHED) || (f.endsWith(".rs") && LOG_OR_AGENT.test(line))) return [];
     const code = line.replace(/\s\/\/ .*$/, "").replace(/\/\*.*?\*\//g, "");
     return OLD.test(code) || CASED.test(code) ? [`${f}:${i + 1}: ${code.trim().slice(0, 160)}`] : [];
   }));

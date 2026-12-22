@@ -572,7 +572,11 @@ impl Threads {
             .collect::<String>()
             .trim_end()
             .to_string();
-        let name = if name.is_empty() { "Host".into() } else { name };
+        let name = if name.is_empty() {
+            "Owner".into()
+        } else {
+            name
+        };
         let from = AgentPeer {
             name: name.clone(),
             project: source.id.clone(),

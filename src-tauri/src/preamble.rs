@@ -3391,6 +3391,7 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
         p.improving = true;
         let ticket = render_with("01J", &p, &host("Pat"), "", "hello", 0);
         assert!(ticket.contains("Use Linear.") && ticket.contains("Use Postgres."));
+        assert!(ticket.contains("The project's host is its one Owner"));
         assert!(ticket.contains("said by Pat"));
         assert!(!ticket.contains("bd ") && !ticket.contains("{{"));
         assert!(ticket.contains("Ask before merging"));
