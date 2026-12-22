@@ -66,12 +66,13 @@ describe("the attachment viewer", () => {
     expect(tab()).toBe(bugButton);
     helpButton.click();
     expect(help).toHaveBeenCalledExactlyOnceWith(page(0));
-    // Named for what is in it: no bugs while Bug is hidden.
+    // "Help and bugs" only while it holds both.
     viewer = open({ help });
     expect([...viewer.querySelectorAll(".viewer-support")].map((g) => [g.getAttribute("aria-label"), ...[...g.querySelectorAll("button")].map((b) => b.title)]))
       .toEqual([["Support", "Help"]]);
     viewer.querySelector<HTMLButtonElement>('[aria-label="Close image"]')!.click();
     viewer = open({ bug });
+    expect(viewer.querySelector(".viewer-support")!.getAttribute("aria-label")).toBe("Support");
     const alone = viewer.querySelector<HTMLButtonElement>('[aria-label="Bug"]')!;
     alone.click();
     alone.click();
