@@ -170,6 +170,10 @@ pub fn ready(config: &Config, keys: &dyn Keys) -> Result<(), Skip> {
     gate(true, true, true, keys.exists().unwrap_or(false))
 }
 
+/// The disclosure Settings shows now: each report covers the last 7 days, and the first one
+/// stored for this Mac the last 180. Consent given under it is recorded with this number.
+pub const CONSENT_TERMS: u32 = 1;
+
 /// Record consent when the switch is on and both account fields are set, the moment the
 /// person's own action completes that set. Returns whether it changed `config`.
 pub fn record_consent(config: &mut Config, has_key: bool, now: i64) -> bool {
@@ -179,6 +183,7 @@ pub fn record_consent(config: &mut Config, has_key: bool, now: i64) -> bool {
         && config.builder_index_consented_at.is_none()
     {
         config.builder_index_consented_at = Some(now);
+        config.builder_index_consent_terms = Some(CONSENT_TERMS);
         return true;
     }
     false
@@ -189,6 +194,7 @@ pub fn record_consent(config: &mut Config, has_key: bool, now: i64) -> bool {
 pub fn save_username(config: &mut Config, username: String, has_key: bool, now: i64) {
     if config.builder_index_username.as_deref() != Some(username.as_str()) {
         config.builder_index_consented_at = None;
+        config.builder_index_consent_terms = None;
         config.builder_index_client_id = None;
     }
     config.builder_index_username = Some(username);
@@ -328,8 +334,17 @@ pub mod tests {
         assert!(!record_consent(&mut c, false, 5), "no key");
         assert!(record_consent(&mut c, true, 5));
         assert_eq!(c.builder_index_consented_at, Some(5));
+        assert_eq!(
+            c.builder_index_consent_terms,
+            Some(1),
+            "under the 180-day wording"
+        );
         assert!(!record_consent(&mut c, true, 9), "kept, not moved");
         assert_eq!(c.builder_index_consented_at, Some(5));
+        // Consent saved before the wording was recorded isn't moved onto it.
+        c.builder_index_consent_terms = None;
+        assert!(!record_consent(&mut c, true, 9));
+        assert_eq!(c.builder_index_consent_terms, None);
     }
 
     #[test]
@@ -360,6 +375,7 @@ pub mod tests {
         c.builder_index = false;
         save_username(&mut c, "grace".into(), true, 20);
         assert_eq!(c.builder_index_consented_at, None);
+        assert_eq!(c.builder_index_consent_terms, None);
     }
 
     #[test]
