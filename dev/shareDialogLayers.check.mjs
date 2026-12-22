@@ -1,0 +1,106 @@
+// Run with: python3 scripts/check-ui.py -- node dev/shareDialogLayers.check.mjs OUT_DIR
+// The Share dialog: the note behind Hide sensitive data's ?, no empty headers row, no line about the
+// pasted card; and a box dragged over it, its viewer and its Ask window all in front, in both engines.
+import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { chromium, webkit } from 'playwright-core';
+
+assert.ok(process.env.YOKE_MOCK_URL, 'Start this check with scripts/check-ui.py.');
+const out = process.argv[2];
+assert.ok(out, 'Pass a directory for the screenshots.');
+await mkdir(out, { recursive: true });
+const tag = process.env.SHOT_TAG ? `-${process.env.SHOT_TAG}` : '';
+const mock = new URL(process.env.YOKE_MOCK_URL);
+mock.search = new URLSearchParams({ signedin: '1', silent: '1', update: 'none' });
+
+async function run(name, engine) {
+  const browser = await engine.launch({ headless: true });
+  try {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 2, colorScheme: 'light' });
+    await context.route('**/*', (route) =>
+      new URL(route.request().url()).origin === mock.origin ? route.continue() : route.abort());
+    const page = await context.newPage();
+    page.setDefaultTimeout(8_000);
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.goto(mock.href);
+    await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+    await page.waitForFunction(async () => (await import('/src/app.ts')).state.loaded);
+    await page.evaluate(async () => {
+      const app = await import('/src/app.ts');
+      app.setView('chat');
+      const { observeStop } = await import('/src/stopSignal.ts');
+      observeStop(false);
+      const { openSecretShare } = await import('/src/components/secretShare.ts');
+      const link = async (visibility, hide) => ({ url: 'https://yoke.is/shared/layers', visibility, hide });
+      window.openShare = () => openSecretShare({
+        title: 'Message', textBlock: 'Ship the release notes before the demo.', headers: '', cardPreview: true,
+        link: { url: 'https://yoke.is/shared/layers', visibility: 'anyone', hide: true },
+      }, { createLink: link, setVisibility: (_l, v, h) => link(v, h), revokeLink: async () => {} });
+      window.openShare();
+    });
+    const dialog = page.getByRole('dialog', { name: 'Share a secret link', exact: true });
+    await dialog.waitFor();
+    const shot = (what) => page.screenshot({ path: join(out, `share-${what}-${name}${tag}.png`), animations: 'disabled' });
+    await shot('1-dialog');
+
+    if (process.env.SHOT_TAG !== 'before') {
+      assert.equal(await dialog.getByText('Copy all headers').count(), 0, 'no headers row for a message without headers');
+      assert.equal(await dialog.getByText('encrypted', { exact: false }).count(), 0, 'nothing about the card');
+      const note = dialog.getByText('It can miss some.', { exact: false });
+      assert.equal(await note.isVisible(), false, 'the note waits behind the ?');
+      const why = dialog.getByRole('button', { name: 'What Hide sensitive data hides', exact: true });
+      const height = await dialog.evaluate((el) => el.offsetHeight);
+      await why.click();
+      await note.waitFor();
+      assert.equal(await dialog.evaluate((el) => el.offsetHeight), height, 'the popover moves nothing');
+      const onTop = await note.evaluate((el) => {
+        const b = el.getBoundingClientRect();
+        return [[b.left + 4, b.top + 4], [b.right - 4, b.bottom - 4]].every(([x, y]) => el.contains(document.elementFromPoint(x, y)));
+      });
+      assert.ok(onTop, 'the whole note is in front');
+      await shot('2-note');
+      await page.keyboard.press('Escape');
+      await note.waitFor({ state: 'hidden' });
+      assert.ok(await dialog.isVisible(), 'Escape closes the note alone');
+    }
+
+    // Drag from the header's empty right side, down over the visibility row.
+    const { x, y, width } = await dialog.boundingBox();
+    await page.mouse.move(x + width - 14, y + 14);
+    await page.mouse.down();
+    await page.mouse.move(x + 60, y + 190, { steps: 6 });
+    const box = page.locator('.yk-box');
+    await box.waitFor();
+    await shot('3-drag');
+    const front = await box.evaluate((el) => {
+      el.style.pointerEvents = 'auto';
+      const b = el.getBoundingClientRect();
+      const hit = document.elementFromPoint((b.left + b.right) / 2, (b.top + b.bottom) / 2);
+      el.style.pointerEvents = '';
+      return hit === el;
+    });
+    assert.ok(front, 'the drag box is in front of the dialog');
+    await page.mouse.up();
+    const viewer = page.getByRole('dialog', { name: 'Selection', exact: true });
+    await viewer.waitFor();
+    await shot('4-viewer');
+    await viewer.getByRole('button', { name: 'Chat', exact: true }).click();
+    const pop = page.locator('.yk-pop');
+    await pop.locator('.vc-text').waitFor();
+    await shot('5-ask');
+    await pop.locator('.vc-text').click();
+    await page.keyboard.press('Escape');
+    await pop.waitFor({ state: 'detached' });
+    assert.ok(await dialog.isVisible(), 'Escape closes the Ask window alone');
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    assert.deepEqual(errors, []);
+    console.log(`share dialog layers passed (${name})`);
+  } finally {
+    await browser.close();
+  }
+}
+
+await Promise.all([run('chromium', chromium), run('webkit', webkit)]);

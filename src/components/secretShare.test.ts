@@ -199,15 +199,19 @@ it("previews exactly what each copy option copies, collapsed until opened", asyn
   })).toEqual([["region", 0, "Share text block preview"], ["region", 0, "Copy all headers preview"]]);
 });
 
-it.each([
-  ["headers", { headers: "" }, 1, "No headers in this item.", "Copy headers"],
-  ["text", { textBlock: "" }, 0, "No text in this item.", "Copy text block"],
-] as const)("says there is nothing to copy when the item has no %s", (_kind, empty, index, note, label) => {
-  const dialog = open({ ...item, ...empty }, service());
-  const row = [...dialog.querySelectorAll("details")][index];
+it("says there is nothing to copy when the item has no text", () => {
+  const dialog = open({ ...item, textBlock: "" }, service());
+  const row = dialog.querySelector("details")!;
   expect(row.querySelector("pre")).toBeNull();
-  expect(row.textContent).toContain(note);
-  expect(button(dialog, label).disabled).toBe(true);
+  expect(row.textContent).toContain("No text in this item.");
+  expect(button(dialog, "Copy text block").disabled).toBe(true);
+});
+
+it("has no headers row when the item has no headers", () => {
+  const dialog = open({ ...item, headers: "" }, service());
+  expect([...dialog.querySelectorAll("summary")].map((s) => s.textContent?.trim())).toEqual(["Share text block"]);
+  expect(dialog.querySelector('button[aria-label="Copy headers"]')).toBeNull();
+  expect(dialog.textContent).not.toContain("headers");
 });
 
 it("offers only the link when the item has no text block or headers", () => {
@@ -405,17 +409,10 @@ it("says so when Create link makes the link but can't copy it", async () => {
   expect(button(dialog, "Copy link").classList.contains("copied")).toBe(false);
 });
 
-it("tells the person in one line that a message's pasted card isn't encrypted, with the whole of it on hover", () => {
-  const message = open({ ...item, cardPreview: true, link: { url, visibility: "members" } }, service());
-  const line = message.querySelector<HTMLElement>(".secret-share-card-note")!;
-  expect(line.textContent).toBe("Its pasted preview card, showing the sender and up to 140 characters of the message with sensitive data hidden, isn't encrypted: anyone who sees the link can read it.");
-  expect(line.title).toBe("Pasted, the link shows a card with who sent this and up to 140 characters of the message, with sensitive data hidden. Yoke's server keeps those unencrypted, and anyone who sees the link can read them, whatever its visibility.");
-  expect(message.textContent, "the long paragraph is no longer body text").not.toContain("Yoke's server keeps those");
-  expect(message.querySelector('input[role="switch"]'), "there is no switch: every message link has it").toBeNull();
-  message.close();
-  const task = open({ title: item.title, link: { url, visibility: "anyone" } }, service());
-  expect(task.querySelector(".secret-share-card-note")).toBeNull();
-  expect(task.textContent).not.toContain("isn't encrypted");
+it("says nothing about a pasted card's encryption", () => {
+  const message = open({ ...item, link: { url, visibility: "members" } }, service());
+  expect(message.textContent).not.toContain("encrypted");
+  expect(message.querySelector("[title*='encrypted']")).toBeNull();
 });
 
 function linkRow(dialog: HTMLDialogElement) {
@@ -504,6 +501,42 @@ it("offers Hide sensitive data, checked, only for anyone with the link: members 
   button(dialog, "Close").click();
   // The host's choice stays picked for the next link.
   expect(hideBox(open({ ...item, title: "Another task" }, service()))?.checked).toBe(false);
+});
+
+it("keeps what Hide sensitive data hides behind its ?, and Escape or a press elsewhere closes only that", () => {
+  const dialog = open(item, service());
+  const why = button(dialog, "What Hide sensitive data hides");
+  const note = dialog.querySelector<HTMLElement>(".hide-sensitive-note")!;
+  const shown = () => [note.hidden, why.getAttribute("aria-expanded")];
+  expect(note.textContent).toBe("Hides what Yoke can recognize: emails, phone numbers, street addresses, keys, links, and the names of people in this project. It can miss some.");
+  expect(hideBox(dialog)!.getAttribute("aria-describedby"), "a screen reader hears it without opening it").toBe(note.id);
+  expect(shown()).toEqual([true, "false"]);
+  why.click();
+  expect(shown()).toEqual([false, "true"]);
+  why.dispatchEvent(new KeyboardEvent("keydown", { key: "Shift", bubbles: true }));
+  expect(shown(), "another key leaves it").toEqual([false, "true"]);
+  const escape = () => {
+    const e = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    why.dispatchEvent(e);
+    return e.defaultPrevented;
+  };
+  expect(escape(), "the dialog doesn't see it").toBe(true);
+  expect(shown()).toEqual([true, "false"]);
+  expect(escape(), "the next one is the dialog's").toBe(false);
+  why.click();
+  note.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+  expect(note.hidden, "a press on the note keeps it").toBe(false);
+  visibility(dialog).dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+  expect(shown()).toEqual([true, "false"]);
+  why.click();
+  why.click();
+  expect(shown(), "the ? closes it too").toEqual([true, "false"]);
+  // Open when its dialog went: the next Escape is someone else's.
+  why.click();
+  dialog.close();
+  const after = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+  document.body.dispatchEvent(after);
+  expect(after.defaultPrevented).toBe(false);
 });
 
 it("changes Hide on a link already made, and says when a message's link had to be made again", async () => {

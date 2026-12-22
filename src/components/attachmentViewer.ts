@@ -6,6 +6,7 @@ import { browserGuest } from "../platform";
 import { writeClipboard } from "./copyButton";
 import { blogShare } from "./blogShare";
 import { CanvasIcon, iconButton, ShareBoxIcon } from "./icons";
+import { topLayer } from "./modal";
 import { copyDisplayedImage, isShareableImage } from "./imageClipboard";
 import { createViewerAnnotation } from "./viewerAnnotation";
 
@@ -144,7 +145,7 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
     }
   });
   document.addEventListener("keydown", key, true);
-  document.body.append(scrim);
+  topLayer().append(scrim);
   close.focus();
   if (v.pdf) void showPages(v, body, detail, note, () => scrim.isConnected, (w) => (watcher = w));
   return scrim;
