@@ -3,7 +3,9 @@
 //! staff (its own, or another one by @-mention); replies are appended as they
 //! are polled, then their files are moved aside on the sous's machine.
 
-use crate::bridge::{BridgeError, KitchenBridge, OutboxNote, Outgoing, Reply, Result};
+use crate::bridge::{
+    BridgeError, KitchenBridge, OutboxNote, Outgoing, Reply, Result, CHIEF_OF_STAFF,
+};
 use crate::store::Project;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -16,7 +18,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 mod activity;
 mod ask_again;
 pub(crate) use activity::OBSERVED_NOTE;
-pub(crate) use front_desk::HANDOFF;
+pub(crate) use front_desk::{open_handoffs, HANDOFF};
 mod agent;
 /// The handle that reaches a project's Concierge from another project: its name as a slug.
 pub(crate) use agent::slug as project_handle;
@@ -1874,6 +1876,7 @@ impl Threads {
             let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
             self.append(thread, std::slice::from_ref(&e))?;
         }
+        front_desk::forget_follow_up(bridge, message);
         Ok(())
     }
 
@@ -2341,7 +2344,14 @@ impl Threads {
                         }
                     }
                 } else {
-                    ordinary.push(post.clone());
+                    let text = front_desk::take_records(bridge, project, &post.text, false);
+                    // A post that only records a handoff shows nothing.
+                    if !text.is_empty() || post.text.is_empty() {
+                        ordinary.push(Outgoing {
+                            file: post.file.clone(),
+                            text,
+                        });
+                    }
                 }
                 files.push(post.file);
             }
@@ -2443,7 +2453,10 @@ impl Threads {
                 }
                 continue;
             }
-            if sent.is_some() {
+            if let Some((sender, _)) = &sent {
+                if reply.is_final && sender == CHIEF_OF_STAFF {
+                    reply.text = front_desk::take_records(bridge, &project, &reply.text, true);
+                }
                 let shown = crate::reply_review::published_text(bridge, &reply.text);
                 original.insert(
                     reply.file.clone(),

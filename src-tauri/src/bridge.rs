@@ -1965,6 +1965,9 @@ impl KitchenBridge {
             crate::jobs::for_ticket(self.store.dir(), &project.id).map_err(BridgeError::Invalid)?;
         scope.jobs = preamble::jobs_brief(&jobs, agent);
         scope.asked = self.asked_lines(project, author, thread, threads, context, &text);
+        if agent == CHIEF_OF_STAFF {
+            scope.handoffs = crate::chat::open_handoffs(self.store.dir(), &project.id);
+        }
         // A person's message says where messages that join it wait, so its turn answers them.
         let person = matches!(author.role, Role::Host | Role::Guest);
         scope.waiting = person.then(|| crate::waiting::brief(&project.id, agent));
@@ -3001,6 +3004,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         jobs: None,
         storage: Default::default(),
         asked: Vec::new(),
+        handoffs: Vec::new(),
         waiting: None,
         hand_off: false,
     }

@@ -2,7 +2,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -229,11 +229,151 @@ struct FollowUp {
     /// When Yoke last tried to ask the lead, in ms.
     #[serde(default)]
     ask_tried: u64,
+    /// The project whose lead records what it did about this handoff. Empty in one an earlier
+    /// Yoke saved, until the lead is asked, since nothing told that lead to record it.
+    #[serde(default)]
+    project: String,
+    #[serde(default)]
+    outcome: Option<Recorded>,
+}
+
+/// What the lead recorded about a handoff. None of these says the work is done: only the task on
+/// the Board does.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Recorded {
+    /// Someone has the work.
+    Queued,
+    /// The work can't start.
+    Blocked,
+    /// The message needs no work.
+    Nothing,
+}
+
+/// Held while a [`FollowUp`] file is read and rewritten, never while the lead is asked.
+static FOLLOW_UPS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Change the saved follow-up at `path`, if there is one.
+fn change_follow_up(path: &Path, change: impl FnOnce(&mut FollowUp)) -> std::io::Result<()> {
+    let _g = FOLLOW_UPS.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut owed) = read_json::<FollowUp>(path)? else {
+        return Ok(());
+    };
+    change(&mut owed);
+    write_json(path, &owed)
+}
+
+/// Starts a line in which the lead records what it did about a handoff.
+const RECORD: &str = "<!-- yoke:handoff ";
+
+/// The message and outcome a record names, such as `msg-ID queued`.
+fn record_of(said: &str) -> Option<(String, Recorded)> {
+    let mut words = said.split_whitespace();
+    let id = words.next()?;
+    let id = id.strip_prefix("msg-").unwrap_or(id);
+    let outcome = match words.next()? {
+        "queued" => Recorded::Queued,
+        "blocked" => Recorded::Blocked,
+        "nothing" => Recorded::Nothing,
+        _ => return None,
+    };
+    (id.parse::<ulid::Ulid>().is_ok() && words.next().is_none()).then(|| (id.into(), outcome))
+}
+
+/// Takes the lines that record handoffs, such as `<!-- yoke:handoff msg-ID queued -->`, from the
+/// markers at the top of what the lead wrote, saves each, and returns the words left to show.
+/// Without words saying who has the work or why it can't start, `queued` and `blocked` record
+/// nothing; nor does any record in an `answer`, which the person waits for. The text then stays as
+/// written and the handoff stays open. A record that can't be saved never holds the words back.
+pub(super) fn take_records(
+    b: &KitchenBridge,
+    project: &Project,
+    text: &str,
+    answer: bool,
+) -> String {
+    let mut records = Vec::new();
+    // Other markers, such as the one for a post that needs an answer, stay.
+    let mut shown = String::new();
+    let mut rest = text.trim_start();
+    while rest.starts_with("<!-- yoke:") {
+        let Some(end) = rest.find("-->") else { break };
+        let (marker, after) = rest.split_at(end + "-->".len());
+        if let Some(said) = marker.strip_prefix(RECORD) {
+            let Some(record) = record_of(said.trim_end_matches("-->")) else {
+                break;
+            };
+            records.push(record);
+        } else {
+            shown.push_str(marker);
+            shown.push('\n');
+        }
+        rest = after.trim_start();
+    }
+    let needs_words = answer || records.iter().any(|(_, o)| *o != Recorded::Nothing);
+    if records.is_empty() || (rest.is_empty() && needs_words) {
+        return text.into();
+    }
+    for (id, outcome) in records {
+        let saved = record_path(b, &id, "follow-up").and_then(|path| {
+            Ok(change_follow_up(&path, |owed| {
+                if owed.project == project.id {
+                    owed.outcome = Some(outcome);
+                }
+            })?)
+        });
+        if let Err(error) = saved {
+            eprintln!("yoke: saving what the lead recorded about {id}: {error}");
+        }
+    }
+    if rest.is_empty() {
+        return String::new();
+    }
+    shown.push_str(rest);
+    shown
+}
+
+/// The most open handoffs one message to the lead lists.
+const OPEN_SHOWN: usize = 5;
+
+/// The handoffs whose findings `project`'s lead has and hasn't recorded anything about, oldest
+/// first, a line each.
+pub(crate) fn open_handoffs(store: &Path, project: &str) -> Vec<String> {
+    let mut open: Vec<(String, FollowUp)> = fs::read_dir(store.join("front-desk"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let id = name.strip_suffix(".follow-up.json")?;
+            let owed = read_json::<FollowUp>(&entry.path()).ok().flatten()?;
+            (owed.project == project && owed.outcome.is_none()).then(|| (id.to_string(), owed))
+        })
+        .collect();
+    // A message's id starts with when it was sent.
+    open.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut lines: Vec<String> = open
+        .iter()
+        .take(OPEN_SHOWN)
+        .map(|(id, owed)| format!("msg-{id}, from @{}", owed.label))
+        .collect();
+    if open.len() > OPEN_SHOWN {
+        lines.push(format!("And {} more.", open.len() - OPEN_SHOWN));
+    }
+    lines
+}
+
+/// The person cancelled message `id`, so its lead owes nothing on it.
+pub(super) fn forget_follow_up(b: &KitchenBridge, id: &str) {
+    if let Ok(path) = record_path(b, id, "follow-up") {
+        let _g = FOLLOW_UPS.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = fs::remove_file(path);
+    }
 }
 
 /// Save that the lead owes message `id` an answer, unless that is saved already.
 fn owe_answer(
     b: &KitchenBridge,
+    project: &Project,
     id: &str,
     findings: &str,
     label: &str,
@@ -249,6 +389,8 @@ fn owe_answer(
         answer,
         lead_asked: false,
         ask_tried: 0,
+        project: project.id.clone(),
+        outcome: None,
     };
     Ok(write_json(&path, &follow_up)?)
 }
@@ -264,7 +406,7 @@ pub(super) fn owe_answer_to_earlier(
 ) -> Result<String> {
     let label = crate::agents::cook_label(b, project, researcher)
         .unwrap_or_else(|_| researcher.to_string());
-    owe_answer(b, id, file, &label, crate::store::new_id())?;
+    owe_answer(b, project, id, file, &label, crate::store::new_id())?;
     Ok(label)
 }
 
@@ -274,7 +416,7 @@ fn ask_lead_to_follow_up(
     b: &KitchenBridge,
     project: &Project,
     id: &str,
-    mut owed: FollowUp,
+    owed: FollowUp,
 ) -> Result<()> {
     let now = now_ms();
     if owed.lead_asked
@@ -284,17 +426,18 @@ fn ask_lead_to_follow_up(
         return Ok(());
     }
     let record = record_path(b, id, "follow-up")?;
-    owed.ask_tried = now;
-    write_json(&record, &owed)?;
+    change_follow_up(&record, |owed| {
+        owed.ask_tried = now;
+        owed.project = project.id.clone();
+    })?;
     let ask = format!(
-        "@{}'s findings on msg-{id} now show under it in the project chat, and are in ~/.yoke/replies/shown/{}. The message is still open and yours to answer. Read them, start or queue any work it asks for, then write your answer, with who has the work, to ~/.yoke/replies/{}.md using a temporary file and atomic rename.",
+        "@{}'s findings on msg-{id} now show under it in the project chat, and are in ~/.yoke/replies/shown/{}. The message is still open and yours to answer. Read them, start or queue any work it asks for, then write your answer, with who has the work, to ~/.yoke/replies/{}.md using a temporary file and atomic rename. Make the answer's first line {RECORD}msg-{id} queued -->, which Yoke takes out before showing it. If the work can't start, put blocked in place of queued and say why; if the message needs no work, put nothing. Until you record one of these, Yoke keeps this on your list of open handoffs.",
         owed.label, owed.findings, owed.answer
     );
     match b.send_yoke_ask(project, CHIEF_OF_STAFF, &ask) {
         // One that may have gone isn't sent again: the message still shows as waiting for the lead.
         Ok(_) | Err(BridgeError::Unconfirmed(_) | BridgeError::Timeout(_)) => {
-            owed.lead_asked = true;
-            write_json(&record, &owed)?;
+            change_follow_up(&record, |owed| owed.lead_asked = true)?;
         }
         Err(error) => eprintln!("yoke: couldn't ask the lead to answer {id}: {error}"),
     }
@@ -688,7 +831,8 @@ impl Threads {
                 return Ok(());
             }
             match answer {
-                Some(reply) => {
+                Some(mut reply) => {
+                    reply.text = take_records(b, project, &reply.text, true);
                     let event = Event::Reply {
                         id: id.into(),
                         at: now_ms(),
@@ -790,7 +934,7 @@ impl Threads {
             };
             if let Some((file, text)) = answer.filter(|(file, _)| !known(file)) {
                 if dispatch.lead {
-                    owe_answer(b, id, &file, &dispatch.label, id.into())?;
+                    owe_answer(b, project, id, &file, &dispatch.label, id.into())?;
                 }
                 let answer = Event::Reply {
                     id: id.into(),
@@ -1720,6 +1864,187 @@ mod tests {
             .map(|e| format!("{e:?}"))
             .collect();
         assert!(!shown.to_lowercase().contains("front desk"), "{shown}");
+    }
+
+    /// Sends the lead a question it hands to a researcher, whose findings then show.
+    fn handed_off(r: &Rig, t: &Threads, p: &Project, text: &str) -> String {
+        let Event::Sent { id, .. } = t.send(&r.bridge, &p.id, p, text).unwrap() else {
+            panic!("expected a recorded human ask");
+        };
+        lead_hand_off(r, &id);
+        t.poll(&r.bridge, &p.id).unwrap();
+        let handed = tickets_to(r, "researcher-1");
+        let slot = regex::Regex::new(r"<!-- yoke:helper-reply ([A-Z0-9]+) -->")
+            .unwrap()
+            .captures(handed.last().unwrap())
+            .unwrap()[1]
+            .to_string();
+        write_reply(
+            r,
+            &format!("{slot}.md"),
+            &format!("<!-- yoke:helper-reply {slot} -->\nThe disk is full."),
+        );
+        t.poll(&r.bridge, &p.id).unwrap();
+        t.poll(&r.bridge, &p.id).unwrap();
+        id
+    }
+
+    const OPEN: &str = "- Handoffs still open:";
+
+    /// The open handoffs listed in the next message the lead gets.
+    fn listed(r: &Rig, t: &Threads, p: &Project, text: &str) -> Vec<String> {
+        t.send(&r.bridge, &p.id, p, text).unwrap();
+        let tickets = tickets_to(r, "sous");
+        let (head, _) = tickets
+            .last()
+            .unwrap()
+            .split_once("[End of Yoke preamble")
+            .unwrap();
+        let Some((_, open)) = head.split_once(OPEN) else {
+            return Vec::new();
+        };
+        open.lines()
+            .filter_map(|line| line.strip_prefix("  - "))
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn posted(t: &Threads, thread: &str) -> Vec<String> {
+        t.load(thread)
+            .unwrap()
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::Posted { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn write_post(r: &Rig, t: &Threads, p: &Project, file: &str, text: &str) {
+        let outbox = r.dir.path().join(".yoke/outbox").join(&p.id);
+        fs::create_dir_all(&outbox).unwrap();
+        fs::write(outbox.join(file), text).unwrap();
+        t.outbox_while(&r.bridge, &p.id, &|| true).unwrap();
+        // Read and put away, whatever it showed.
+        assert!(outbox.join("sent").join(file).exists());
+    }
+
+    const IDLE_LEAD: &str = r#"{"name":"sous","role":"sous","state":"idle","queued":0}"#;
+
+    #[test]
+    fn the_leads_answer_records_who_has_the_work_and_the_handoff_leaves_its_list() {
+        let r = researcher_rig(IDLE_LEAD);
+        let p = r.project("box", "chef", "/work/chef");
+        let t = Threads::new(r.bridge.store().dir());
+        let id = handed_off(&r, &t, &p, "Please fix the build.");
+        let ask = tickets_to(&r, "sous").pop().unwrap();
+        assert!(
+            ask.contains(&format!("<!-- yoke:handoff msg-{id} queued -->")),
+            "{ask}"
+        );
+        let open = listed(&r, &t, &p, "Anything else?");
+        assert_eq!(open, [format!("msg-{id}, from @researcher-1")]);
+
+        write_reply(
+            &r,
+            &format!("{id}.md"),
+            &format!("<!-- yoke:handoff msg-{id} queued -->\n@fern has it."),
+        );
+        t.poll(&r.bridge, &p.id).unwrap();
+        assert_eq!(reply_text(&t, &p.id, &id, true), ["@fern has it."]);
+        assert!(listed(&r, &t, &p, "Thanks.").is_empty());
+    }
+
+    #[test]
+    fn an_answer_that_records_nothing_shows_and_its_handoff_stays_open_until_a_post_records_it() {
+        let r = researcher_rig(IDLE_LEAD);
+        let p = r.project("box", "chef", "/work/chef");
+        let t = Threads::new(r.bridge.store().dir());
+        let first = handed_off(&r, &t, &p, "Please fix the build.");
+        let second = handed_off(&r, &t, &p, "Is the disk full?");
+        for id in [&first, &second] {
+            write_reply(&r, &format!("{id}.md"), "The disk is full.");
+        }
+        t.poll(&r.bridge, &p.id).unwrap();
+        assert_eq!(reply_text(&t, &p.id, &first, true), ["The disk is full."]);
+        // After Yoke starts again too.
+        let t = Threads::new(r.bridge.store().dir());
+        let open = listed(&r, &t, &p, "One");
+        assert_eq!(open.len(), 2, "{open:?}");
+        assert!(open[0].contains(&first) && open[1].contains(&second));
+
+        // Saying it is blocked without saying why records nothing.
+        let record = format!("<!-- yoke:handoff msg-{first} blocked -->");
+        write_post(&r, &t, &p, "a.md", &record);
+        assert_eq!(posted(&t, &p.id).len(), 1);
+        assert_eq!(listed(&r, &t, &p, "Two").len(), 2);
+
+        // Another marker beside the record stays with the post.
+        let needs = "<!-- yoke:needs-answer -->";
+        let why = "The build Mac is off. Turn it on?";
+        write_post(&r, &t, &p, "b.md", &format!("{record}\n{needs}\n{why}"));
+        let shown = posted(&t, &p.id).pop().unwrap();
+        assert!(shown.contains(needs) && shown.ends_with(why), "{shown}");
+        assert!(!shown.contains("yoke:handoff"), "{shown}");
+        let open = listed(&r, &t, &p, "Three");
+        assert!(open.len() == 1 && open[0].contains(&second), "{open:?}");
+
+        // One that needs no work needs no words, and shows nothing.
+        let before = posted(&t, &p.id).len();
+        let nothing = format!("<!-- yoke:handoff msg-{second} nothing -->\n");
+        write_post(&r, &t, &p, "c.md", &nothing);
+        assert_eq!(posted(&t, &p.id).len(), before);
+        assert!(listed(&r, &t, &p, "Four").is_empty());
+    }
+
+    #[test]
+    fn a_cancelled_message_leaves_the_leads_open_handoffs() {
+        let r = researcher_rig(IDLE_LEAD);
+        let p = r.project("box", "chef", "/work/chef");
+        let t = Threads::new(r.bridge.store().dir());
+        let id = handed_off(&r, &t, &p, "Please fix the build.");
+        assert_eq!(listed(&r, &t, &p, "One").len(), 1);
+        t.cancel_one(&r.bridge, &p.id, &id, None, None).unwrap();
+        t.poll(&r.bridge, &p.id).unwrap();
+        assert!(listed(&r, &t, &p, "Two").is_empty());
+    }
+
+    #[test]
+    fn the_lead_is_told_of_five_open_handoffs_and_how_many_more_in_its_own_project_only() {
+        let r = researcher_rig(IDLE_LEAD);
+        let p = r.project("box", "chef", "/work/chef");
+        let t = Threads::new(r.bridge.store().dir());
+        let dir = r.bridge.store().dir().join("front-desk");
+        fs::create_dir_all(&dir).unwrap();
+        let save = |n: usize, project: Option<&str>| {
+            let mut owed = serde_json::json!({
+                "findings": format!("F{n}.md"), "label": "researcher-1", "answer": "A",
+                "lead_asked": true
+            });
+            if let Some(project) = project {
+                owed["project"] = project.into();
+            }
+            let file = format!("01K0000000000000000000000{n}.follow-up.json");
+            fs::write(dir.join(file), owed.to_string()).unwrap();
+        };
+        // One an earlier Yoke saved, whose lead was never told to record it, and another project's.
+        save(0, None);
+        save(1, Some("another"));
+        for n in (2..9).rev() {
+            save(n, Some(&p.id));
+        }
+        let mut expected: Vec<String> = (2..7)
+            .map(|n| format!("msg-01K0000000000000000000000{n}, from @researcher-1"))
+            .collect();
+        expected.push("And 2 more.".into());
+        assert_eq!(listed(&r, &t, &p, "Hi"), expected);
+
+        // Only the lead's messages list them.
+        let host = Author::default();
+        let to = Some("fern");
+        t.send_from_room(&r.bridge, &p.id, &p, to, "Hi", None, &host, true, None)
+            .unwrap();
+        assert!(!tickets_to(&r, "fern")[0].contains(OPEN));
     }
 
     #[test]
