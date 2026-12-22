@@ -95,7 +95,7 @@ try {
         { expected, read: readBar.toString() }, { timeout: 5000 }).catch(() => {});
       const seen = await page.evaluate((read) => new Function(`return (${read})()`)(), readBar.toString());
       await page.screenshot({ path: join(output, `${who}-${name}.png`) });
-      results.push({ who, screen: name, expected, seen });
+      results.push({ role: who, screen: name, expected, seen });
     }
     if (role === 'host') {
       // Clicking crumbs for real: what the bar shows after each press.
@@ -110,7 +110,7 @@ try {
         await page.locator('.page-breadcrumb button', { hasText: label }).first().click();
         await page.waitForFunction(({ expected, r }) => new Function(`return (${r})()`)() === expected,
           { expected, r: readBar.toString() }, { timeout: 5000 }).catch(() => {});
-        results.push({ who, screen: `click ${label} from ${JSON.stringify(from)}`, expected, seen: await read() });
+        results.push({ role, screen: `click ${label} from ${JSON.stringify(from)}`, expected, seen: await read() });
       };
       await press({ mode: { kind: 'people' } }, projectName, `${projectName}, Build pressed`);
       await press({ mode: { kind: 'people', person: 'you' } }, projectName, `${projectName}, Build pressed`);
@@ -148,14 +148,14 @@ try {
           return { stopIn: stop.right <= innerWidth && stop.width > 0, overflow: bar.scrollWidth > bar.clientWidth, cut, leadShows: lead >= 30, longCut, titled };
         }, go);
         await page.screenshot({ path: join(output, `host-${screen.replace(' ', '-')}.png`), clip: { x: 0, y: 0, width: 760, height: 60 } });
-        results.push({ who, screen, expected: 'fits', seen: fit.stopIn && !fit.overflow && fit.cut.length === 0 && fit.leadShows && fit.longCut && fit.titled ? 'fits' : JSON.stringify(fit) });
+        results.push({ role, screen, expected: 'fits', seen: fit.stopIn && !fit.overflow && fit.cut.length === 0 && fit.leadShows && fit.longCut && fit.titled ? 'fits' : JSON.stringify(fit) });
       }
     }
     await page.close();
   }
 } finally {
   await browser.close();
-  for (const r of results) console.log(`${r.seen === r.expected ? 'PASS' : 'FAIL'} ${r.who} ${r.screen}: ${r.seen}${r.seen === r.expected ? '' : ` (expected ${r.expected})`}`);
+  for (const r of results) console.log(`${r.seen === r.expected ? 'PASS' : 'FAIL'} ${r.role} ${r.screen}: ${r.seen}${r.seen === r.expected ? '' : ` (expected ${r.expected})`}`);
 }
 assert.deepEqual(errors, [], 'Page errors');
 assert.ok(results.every((r) => r.seen === r.expected), 'Some screens lack their bar.');
