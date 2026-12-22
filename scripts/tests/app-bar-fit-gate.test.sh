@@ -1,15 +1,21 @@
 #!/bin/bash
 # Test scripts/ci/app-bar-fit-gate.sh: ci-gate passes only when the app-bar fit check ran and
-# passed where it should, in the default macOS build or in its own job.
+# passed where it should, in build-and-test's leg with the script tests or in its own job.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 
 leg='build-and-test (default features)'
 step='App bar fits with the relay down and up'
-jobs_json() { # the conclusion of the check's step in the default leg, or none to leave it out
-  local steps='[{"name":"Rust build","conclusion":"success"}'
+jobs_json() { # the conclusion of the check's step in the leg (the default one unless a second
+  # argument names another), or none to leave it out
+  local steps='[{"name":"Rust build","conclusion":"success"}' in=${2:-$leg}
   [ "$1" = none ] || steps="$steps,{\"name\":\"$step\",\"conclusion\":\"$1\"}"
-  printf '{"jobs":[{"name":"%s","steps":%s]},{"name":"build-and-test (voice)","steps":[]}]}' "$leg" "$steps"
+  printf '{"jobs":[{"name":"%s","steps":%s]},{"name":"build-and-test (voice)","steps":[]}]}' "$in" "$steps"
+}
+scripts_leg='build-and-test (scripts)'
+twice() { # the step passed in both the default and the scripts leg
+  printf '{"jobs":[{"name":"%s","steps":[{"name":"%s","conclusion":"success"}]},{"name":"%s","steps":[{"name":"%s","conclusion":"success"}]}]}' \
+    "$leg" "$step" "$scripts_leg" "$step"
 }
 
 fail=0
@@ -33,6 +39,10 @@ expect fail "the macOS build has no such step" true true skipped <<<"$(jobs_json
 expect fail "the step was cancelled" true true skipped <<<"$(jobs_json cancelled)"
 expect fail "the jobs can't be read" true true skipped <<<'not json'
 expect fail "the default leg isn't in the run" true true skipped <<<'{"jobs":[]}'
+expect pass "the step passed in the scripts leg" true true skipped <<<"$(jobs_json success "$scripts_leg")"
+expect fail "the step failed in the scripts leg" true true skipped <<<"$(jobs_json failure "$scripts_leg")"
+expect fail "the step is in two legs" true true skipped <<<"$(twice)"
+expect fail "the step ran in a job outside build-and-test" true true skipped <<<"$(jobs_json success "app-bar-fit")"
 expect fail "the separate job ran beside the step" true true success <<<"$(jobs_json success)"
 expect pass "the separate job passed while the macOS legs were skipped" true false success <<<"$(jobs_json none)"
 expect fail "the separate job failed" true false failure <<<"$(jobs_json none)"
@@ -40,8 +50,9 @@ expect fail "the separate job was skipped while the macOS legs were too" true fa
 expect pass "nothing wanted the check" false true skipped <<<"$(jobs_json none)"
 expect fail "the separate job ran unwanted" false false success <<<"$(jobs_json none)"
 
-# The gate finds the check by its leg's and step's names, so ci.yml must still give them: the
-# default leg runs the step whenever the check is wanted, and the separate job only without it.
+# The gate finds the check by its legs' and step's names, so ci.yml must still give them: the legs
+# with the script tests (ui) run the step whenever the check is wanted, the voice leg doesn't, and
+# the separate job runs only without them.
 wf=.github/workflows/ci.yml
 in_job() { # job, then the lines that must follow each other in it, ignoring indentation
   local job=$1
@@ -58,13 +69,15 @@ in_job() { # job, then the lines that must follow each other in it, ignoring ind
   ' "$wf"
 }
 if in_job build-and-test 'name: build-and-test (${{ matrix.name }})' &&
-    in_job build-and-test '- name: default features' 'features: "--features dev-tools,update-e2e"' 'ui: true' &&
+    grep -qF '{"name":"default features","ui":true,' "$wf" &&
+    grep -qF '{"name":"scripts","ui":true}' "$wf" &&
+    grep -qF '{"name":"voice","rust":true,' "$wf" &&
     in_job build-and-test "- name: $step" "if: matrix.ui && needs.changes.outputs.app_bar_fit == 'true'" \
       'run: python3 scripts/check-ui.py --timeout 300 -- node scripts/check-app-bar-fit.mjs' &&
     in_job app-bar-fit "if: needs.changes.outputs.app_bar_fit == 'true' && needs.changes.outputs.macos != 'true'"; then
-  echo "ok   $wf runs the check in the default macOS leg, and alone only without it"
+  echo "ok   $wf runs the check in the macOS leg with the script tests, and alone only without it"
 else
-  echo "FAIL $wf must run '$step' in $leg whenever app_bar_fit is wanted, and app-bar-fit only without the macOS legs"
+  echo "FAIL $wf must run '$step' in the ui leg whenever app_bar_fit is wanted, and app-bar-fit only without the macOS legs"
   fail=1
 fi
 
