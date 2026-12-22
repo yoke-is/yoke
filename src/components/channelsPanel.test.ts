@@ -711,6 +711,31 @@ describe("a channel's settings panel", () => {
     expect(undo()).toBeUndefined();
     panel.dropChannelSettings();
   });
+  it.each([["in the settings while they're open", false], ["under the list once they've closed", true]] as const)("says why Undo of adding a channel was refused %s", async (_, close) => {
+    saved = { channels: [general], placed: {} };
+    told({ payload: "p" });
+    await flush();
+    drawBoth();
+    document.querySelector<HTMLButtonElement>(".channel-add")!.click();
+    drawBoth();
+    const input = document.querySelector<HTMLInputElement>(".channel-input")!;
+    input.value = "plans";
+    input.dispatchEvent(new Event("input"));
+    input.form!.requestSubmit();
+    await flush();
+    panel.openChannelSettings("p", panel.currentChannel("p"));
+    drawBoth();
+    let refuse: () => void = () => undefined;
+    app.call.mockImplementationOnce(() => new Promise((_yes, no) => { refuse = () => no({ message: "The project's Mac didn't answer." }); }));
+    document.querySelector<HTMLButtonElement>(".channel-settings-panel .channel-undo")!.click();
+    if (close) panel.closeChannelSettings();
+    refuse();
+    await flush();
+    drawBoth();
+    const says = (at: string) => !!document.querySelector(at)?.textContent!.includes("The project's Mac didn't answer.");
+    expect([says(".channels"), says(".channel-settings-panel")]).toEqual([close, !close]);
+    panel.dropChannelSettings();
+  });
   it("sends only what was changed in it, and follows someone else's change to the rest", async () => {
     const plans = { id: "c-plans", name: "plans", at: 4, people: ["m1", "m2"] };
     saved = { channels: [general, plans], placed: {}, on_server: [plans.id] } as typeof saved;
