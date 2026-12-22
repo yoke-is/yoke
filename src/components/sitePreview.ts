@@ -142,21 +142,24 @@ function productSection(id: string, state: Preview, title: string, checks?: Head
   }, () => { void call("site_preview_open", { id }).catch(() => { state.error = "Couldn't open the preview. Log in and try again."; render(); }); }, title, id);
 }
 
-/** `sends`: what the picked folder's deploy sends, once read. */
-type Draft = { name: string; folder: string; busy?: boolean; choosing?: boolean; error?: string; sends?: string };
+/** `sends`: what the picked folder's deploy sends, once read; `asked`: how many reads were asked. */
+type Draft = { name: string; folder: string; busy?: boolean; choosing?: boolean; error?: string; sends?: string; asked?: number };
 const drafts = new Map<string, Draft>();
 
 /** Read what `folder` would deploy as a product of `p`, for the form to say before a name is given.
- * An answer for a folder no longer picked, or for a form closed meanwhile, is dropped. */
+ * Each pick reads again, the same folder too; only the last read's answer is shown, and none once
+ * the form is closed. */
 async function readSends(p: Project, draft: Draft, folder: string) {
+  const asked = (draft.asked ?? 0) + 1;
+  draft.asked = asked;
   draft.sends = undefined;
   let line: string;
   try { line = sendsLine(await call<Sends>("site_product_plan", { id: p.id, folder })); }
   catch (e) {
     const err = e as { kind?: string; message?: string } | null;
-    line = err?.kind === "invalid" && err.message ? err.message : "Couldn't read what this folder deploys. Choose it again.";
+    line = (err?.kind === "invalid" || err?.kind === "stopped") && err.message ? err.message : "Couldn't read what this folder deploys. Choose it again.";
   }
-  if (drafts.get(p.id) !== draft || draft.folder !== folder) return;
+  if (drafts.get(p.id) !== draft || draft.asked !== asked) return;
   draft.sends = line;
   render();
 }
@@ -195,7 +198,7 @@ function addProduct(p: Project, state: Preview): HTMLElement {
     draft.error = undefined;
     render();
     void chooseFolder({ directory: true, defaultPath: p.folder, title: "Choose a product folder" }).then(folder => {
-      if (typeof folder === "string" && folder !== draft.folder) { draft.folder = folder; void readSends(p, draft, folder); }
+      if (typeof folder === "string") { draft.folder = folder; void readSends(p, draft, folder); }
     }, () => { draft.error = "Couldn't choose a folder. Try again."; })
       .finally(() => { draft.choosing = false; render(); });
   }, "btn"), "deploy-product-folder", "deploy-product-name");

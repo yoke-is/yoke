@@ -481,4 +481,32 @@ it("says what a picked product folder deploys, a Worker's build included, and on
   form()!.querySelector<HTMLButtonElement>('[aria-label="Choose folder"]')!.click();
   await vi.waitFor(() => expect(form()!.textContent).toContain("Yoke never publishes from a folder called secrets. Pick another."));
   expect(form()!.textContent).not.toContain("Builds the Worker");
+  // Picking the same folder again reads it again: after a Resume, a sign-in or a build.
+  vi.mocked(call).mockImplementation((cmd: string) => cmd === "site_product_plan"
+    ? Promise.reject({ kind: "stopped", message: "Everything is stopped. Resume to deploy a preview." })
+    : Promise.resolve({ local: true, site: "dist", live: null, products: [] }));
+  vi.mocked(open).mockResolvedValueOnce("/code/yoke/apps/api");
+  form()!.querySelector<HTMLButtonElement>('[aria-label="Choose folder"]')!.click();
+  await vi.waitFor(() => expect(form()!.textContent).toContain("Everything is stopped. Resume to deploy a preview."));
+  vi.mocked(call).mockImplementation((cmd: string) => cmd === "site_product_plan"
+    ? Promise.resolve({ site: "apps/api/public", worker: "wrangler.toml", refused: null, without_worker: null })
+    : Promise.resolve({ local: true, site: "dist", live: null, products: [] }));
+  vi.mocked(open).mockResolvedValueOnce("/code/yoke/apps/api");
+  form()!.querySelector<HTMLButtonElement>('[aria-label="Choose folder"]')!.click();
+  await vi.waitFor(() => expect(form()!.textContent).toContain("Builds the Worker in wrangler.toml"));
+  // Two reads of one folder: the earlier answer, arriving last, doesn't replace the later one.
+  const held: ((v: unknown) => void)[] = [];
+  vi.mocked(call).mockImplementation((cmd: string) => cmd === "site_product_plan"
+    ? new Promise(resolve => held.push(resolve))
+    : Promise.resolve({ local: true, site: "dist", live: null, products: [] }));
+  for (const n of [1, 2]) {
+    vi.mocked(open).mockResolvedValueOnce("/code/yoke/apps/web");
+    form()!.querySelector<HTMLButtonElement>('[aria-label="Choose folder"]')!.click();
+    await vi.waitFor(() => expect(held).toHaveLength(n));
+  }
+  held[1]({ site: "apps/web", worker: null, refused: null, without_worker: null });
+  await vi.waitFor(() => expect(form()!.textContent).toContain("Publishes apps/web/."));
+  held[0]({ site: null, worker: null, refused: "No site here.", without_worker: null });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(form()!.textContent).toContain("Publishes apps/web/.");
 });

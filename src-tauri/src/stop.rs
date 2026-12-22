@@ -1288,7 +1288,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     // Clears this Mac's list of tasks the bd copy put back; it reads and sends nothing.
     "bd_mirror_seen",
     "site_deploy_state",
-    // Reads the picked folder; asks the relay nothing while everything is stopped.
+    // Reads the picked folder; while everything is stopped it answers with a deploy's refusal.
     "site_product_plan",
     // Reads deploys.jsonl and the thumbnails beside it.
     "product_thumbnail",
