@@ -614,6 +614,118 @@ describe("while the reader scrolls", () => {
   });
 });
 
+describe("after a slow redraw", () => {
+  let now = 0;
+  let still = 0;
+  beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    now = 10_000;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    // A frame is drawn as soon as one is asked for.
+    vi.stubGlobal("requestAnimationFrame", (f: FrameRequestCallback) => (f(now), 0));
+    const { STILL } = await import("../scrollStill");
+    still = STILL.ms;
+    STILL.ms = 50;
+  });
+  afterEach(async () => {
+    (await import("../scrollStill")).STILL.ms = still;
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+  const pass = (ms: number) => { now += ms; vi.advanceTimersByTime(ms); };
+
+  /** A thread of 5 turns, the reader at the end; `freeze` redraws it with a new message, taking
+   *  `ms`, while the reader scrolls to `to`, which the page hears only `after` it. */
+  const shown = async () => {
+    const { chat } = await import("../chat");
+    const { chatView, dropScrollers } = await import("./chatView");
+    dropScrollers(new Set());
+    chat.threads.set("w", thread(5));
+    document.body.replaceChildren(chatView(p as never));
+    const box = document.querySelector<HTMLElement>(".thread")!;
+    const size = { height: 1000 };
+    let top = 0;
+    const writes: number[] = [];
+    Object.defineProperty(box, "scrollHeight", { get: () => size.height });
+    Object.defineProperty(box, "clientHeight", { get: () => 100 });
+    Object.defineProperty(box, "scrollTop", { get: () => top, set: (v: number) => { top = Math.min(v, size.height - 100); writes.push(top); } });
+    await Promise.resolve();
+    writes.length = 0;
+    const lands = () => box.querySelector('[data-msg="new"]') !== null;
+    const redraw = async (ms: number) => {
+      chat.threads.set("w", [...thread(5), { type: "sent" as const, id: "new", at: 90_000, to: "w", label: "AD", text: "New" }]);
+      chatView(p as never);
+      now += ms;
+      await Promise.resolve();
+    };
+    return { box, size, writes, lands, redraw, reader: (to: number) => { top = to; } };
+  };
+
+  it("leaves a reader who scrolled up during it where they went", async () => {
+    const { box, writes, lands, redraw, reader } = await shown();
+    await redraw(1500);
+    expect(lands()).toBe(false);
+    expect(writes).toEqual([]);
+    reader(300);
+    pass(50); // The page hears of it: it is still moving.
+    expect(lands()).toBe(false);
+    pass(50);
+    expect(lands()).toBe(true);
+    expect(box.scrollTop).toBe(300);
+    expect(writes).toEqual([]);
+    expect(document.querySelector<HTMLElement>(".chat-new-messages")!.hidden).toBe(false);
+  });
+
+  it("follows the end for a reader who stayed there", async () => {
+    const { box, size, lands, redraw } = await shown();
+    await redraw(1500);
+    size.height = 1200;
+    pass(50);
+    expect(lands()).toBe(true);
+    expect(box.scrollTop).toBe(1100);
+  });
+
+  it("pauses again when the page froze during the pause, but not for good", async () => {
+    const { lands, redraw } = await shown();
+    await redraw(0);
+    now += 1500;
+    pass(50);
+    expect(lands()).toBe(false);
+    pass(50);
+    expect(lands()).toBe(true);
+    const busy = await shown();
+    await busy.redraw(0);
+    for (let i = 0; i < 6; i++) {
+      expect(busy.lands()).toBe(false);
+      now += 1500;
+      pass(50);
+    }
+    expect(busy.lands()).toBe(true);
+  });
+
+  it("puts what a press in the thread changed on the page right away, unless the redraw was slow", async () => {
+    for (const [ms, atOnce] of [[10, true], [1500, false]] as const) {
+      const { box, lands, redraw } = await shown();
+      box.click();
+      await redraw(ms);
+      expect(lands(), `${ms}ms`).toBe(atOnce);
+      pass(50);
+      expect(lands(), `${ms}ms`).toBe(true);
+    }
+  });
+
+  it("keeps the project's details whole until the new ones are on the page", async () => {
+    const { box, redraw } = await shown();
+    const fields = () => box.querySelector(".project-facts")!.querySelectorAll("*").length;
+    const was = fields();
+    await redraw(10);
+    expect(fields()).toBe(was);
+    pass(50);
+    expect(fields()).toBe(was);
+  });
+});
+
 it("keeps the reader's place after Show earlier once pictures above finish decoding (WebKit decodes them late)", async () => {
   const { chat } = await import("../chat");
   const { chatView, dropScrollers } = await import("./chatView");

@@ -4,7 +4,7 @@
 // not write the thread's scroll position at all, in Chromium and WebKit: a write stops a trackpad
 // glide, and after a long redraw it throws the reader back to where the page last saw them. Nor may
 // the answers push the message being read down the screen. Show earlier, pressed right after a
-// wheel step, draws at once and leaves the messages on screen where they were, whatever came in
+// wheel step, draws soon and leaves the messages on screen where they were, whatever came in
 // below them meanwhile.
 import assert from 'node:assert/strict';
 import { chromium, webkit } from 'playwright-core';
@@ -144,17 +144,20 @@ async function run(engine) {
       const top = () => t.querySelector(`[data-msg="${key}"]`).getBoundingClientRect().top;
       const drawn = () => t.querySelectorAll('[data-msg]').length;
       const was = { top: top(), drawn: drawn() };
-      t.dispatchEvent(new WheelEvent('wheel', { deltaY: -1, bubbles: true }));
+      // A step of no length: WebKit scrolls for one a script sends, and that movement is the reader's.
+      t.dispatchEvent(new WheelEvent('wheel', { deltaY: 0, bubbles: true }));
       // Waiting for the wheel to stop, so drawn along with the earlier messages.
       chat.threads.set(id, [...chat.threads.get(id), { type: 'posted', id: 'below', at: Date.now(), file: 'below.md', text: 'It came in below. '.repeat(60) }]);
       t.querySelector('.chat-earlier:not(.chat-later)').click();
-      await frames(2);
+      const pressedAt = performance.now();
+      while (drawn() === was.drawn && performance.now() - pressedAt < 1000) await frames(1);
       const soon = drawn() - was.drawn;
+      const after = Math.round(performance.now() - pressedAt);
       await new Promise((done) => setTimeout(done, 600));
-      return { soon, moved: top() - was.top };
+      return { soon, after, moved: top() - was.top };
     }, ID);
-    console.log(`${engine.name()}: Show earlier right after a wheel step drew ${pressed.soon} more messages at once and moved the one being read ${Math.round(pressed.moved)}px`);
-    assert.ok(pressed.soon > 0, `${engine.name()}: Show earlier is drawn at once`);
+    console.log(`${engine.name()}: Show earlier right after a wheel step drew ${pressed.soon} more messages ${pressed.after}ms later and moved the one being read ${Math.round(pressed.moved)}px`);
+    assert.ok(pressed.soon > 0, `${engine.name()}: Show earlier is drawn within a second`);
     assert.ok(Math.abs(pressed.moved) <= 1, `${engine.name()}: Show earlier moved the message being read ${Math.round(pressed.moved)}px`);
     assert.deepEqual(errors, [], `${engine.name()}: no page errors`);
   } finally {
