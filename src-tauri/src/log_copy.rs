@@ -862,7 +862,8 @@ const DEVICE_PARTS: [&str; 20] = [
 
 /// What else stays readable in a word that names a device: models and agents, and the small words
 /// between them, unless someone is called that (`Max`).
-const PLAIN_WORDS: [&str; 79] = [
+const PLAIN_WORDS: [&str; 80] = [
+    "localhost",
     "array",
     "audio",
     "beats",
@@ -984,11 +985,15 @@ fn device_hits(text: &str, known: &Known) -> Vec<Hit> {
         .unwrap()
     });
     let told = |w: &Range<usize>| {
-        HOST.is_match(line(w.start))
+        let after = &text[w.end..];
+        // `Yoke can't reach its server` names none, and an account isn't one.
+        let named = !after.starts_with('@')
+            && (after.starts_with(':') || !line(w.start).ends_with("can't reach "));
+        (named && HOST.is_match(line(w.start)))
             || (text[..w.start].ends_with('@') && text[w.end..].starts_with(": Permission denied"))
     };
-    // A host an error names once is hidden wherever the log has it.
-    let host = |w: &str| w.trim_end_matches('.').to_lowercase();
+    // A host an error names once is hidden wherever the log has it, with a domain or without.
+    let host = |w: &str| w.split('.').next().unwrap_or(w).to_lowercase();
     let hosts: HashSet<String> = WORD
         .find_iter(text)
         .filter(|w| told(&w.range()))
@@ -2791,7 +2796,7 @@ mod tests {
                 "yoke: can't reach pat@danaserver: this Mac knows as DanaServer. Run `ssh danaserver`\nyoke: next on danaserver; danaserver2",
                 &known
             ),
-            "yoke: can't reach [name]@[name]: this Mac knows as [name]. Run \"[quoted]\"\nyoke: next on [name]; danaserver2"
+            "yoke: can't reach [user]@[name]: this Mac knows as [name]. Run \"[quoted]\"\nyoke: next on [name]; danaserver2"
         );
         assert_eq!(
             cleaned("yoke voice: listening on Jabra Link\nyoke: link ok", &known),
@@ -2803,6 +2808,15 @@ mod tests {
                 &known
             ),
             "yoke: ssh: [user]@[name]: Permission denied (publickey)"
+        );
+        let line = "yoke: Yoke can't reach its server.\nyoke: its turn; root ok";
+        assert_eq!(cleaned(line, &known), line);
+        assert_eq!(
+            cleaned(
+                "yoke: can't reach root@danaserver: no; connect to host localhost port 1\nyoke: root on danaserver.example.com, localhost",
+                &known
+            ),
+            "yoke: can't reach [user]@[name]: no; connect to host localhost port 1\nyoke: root on [name].[name].com, localhost"
         );
         let line = "yoke: Host key verification failed; host is up; yoke-mac-arm64.dmg; .env.local; repair the pair; chair";
         assert_eq!(cleaned(line, &known), line);
