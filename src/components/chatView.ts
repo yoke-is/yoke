@@ -1130,6 +1130,10 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
  *  copy. So an invited person has it where they have Cancel, which the host's app does too. */
 function askAgainButton(p: Project, t: Turn, name: string, grouped: boolean): HTMLElement | null {
   if (!mayCancel(roleIn(p.id), isGuestIn(p.id) ? state.joined : null, browserGuest)) return null;
+  // Interrupting its agent took back what let an invited person's message through, told to go on
+  // since or not.
+  const interrupted = (e: ChatEvent) => e.type === "interrupted" && e.at >= t.at && e.cook === t.cook && e.to === t.to;
+  if (isGuestIn(p.id) && (chat.threads.get(p.id) ?? []).some(interrupted)) return h("span", {}, "To ask again, send it as a new message.");
   const b = withContext(button(grouped ? `Ask ${name} again` : "Ask again", () => void askAgain(p, t), "link ask-again"), controlContext(`Ask ${name} again for an answer to this message`, p));
   (b as HTMLButtonElement).disabled = isAskingAgain(t.id);
   return b;
@@ -1253,10 +1257,8 @@ function interruptedWait(p: Project, t: Turn, name: string, slow: boolean, group
   // lets that person's requests through and otherwise refuses with its reason. No steer goes from a browser.
   const steers = roleIn(p.id) === "host" || (!!admittedOwner(p.id) && !browserGuest);
   const back = steers && !later && !busy(t) ? button("Tell it to go on", () => void goOn(p, t.to, t.cook!), "link") : null;
-  // Past 10 minutes, the host can still ask again about their own, as about any left unanswered. For
-  // an invited person the interrupt took back what let theirs through, so it takes a new message.
-  const ask = slow ? askAgainButton(p, t, name, grouped) : null;
-  const again = ask && isGuestIn(p.id) ? "To ask again, send it as a new message." : ask;
+  // Past 10 minutes, its sender can still ask again about it, as for any left unanswered.
+  const again = slow ? askAgainButton(p, t, name, grouped) : null;
   return h("div", { class: "working note interrupted-wait" }, `${name} was interrupted, so no answer will come until it's told to go on. `, back, back && again ? " " : null, again);
 }
 

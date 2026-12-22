@@ -170,7 +170,8 @@ impl Threads {
     }
 
     /// Whether someone interrupted `sent`'s agent after it was sent, from any project's chat: the
-    /// line is kept in the one it was pressed in.
+    /// line is kept in the one it was pressed in. It may name another project that shares the swarm,
+    /// so an interrupt of any agent of that name counts, whichever project it names.
     fn interrupted(&self, sent: &SentLine) -> io::Result<bool> {
         let agent = sent.cook.unwrap_or("sous");
         for file in fs::read_dir(&self.dir)? {
@@ -190,8 +191,8 @@ impl Threads {
                 .filter(|l| l.contains("\"interrupted\""))
                 .filter_map(|l| serde_json::from_str(l).ok())
                 .any(|e| {
-                    matches!(e, Event::Interrupted { at, to, cook, .. }
-                        if at >= sent.at && to == sent.to && cook == agent)
+                    matches!(e, Event::Interrupted { at, cook, .. }
+                        if at >= sent.at && cook == agent)
                 });
             if found {
                 return Ok(true);
@@ -1448,7 +1449,7 @@ mod tests {
     #[test]
     fn what_let_a_message_through_before_ends_when_its_agent_no_longer_has_it() {
         type Change = fn(&Swarm);
-        let changes: [(&str, Change); 11] = [
+        let changes: [(&str, Change); 12] = [
             ("its ticket ended", |s| {
                 app_says(s, idle(), &[("t0", "app", "interrupted")])
             }),
@@ -1479,6 +1480,17 @@ mod tests {
                     .append("another", &[interrupted_app(s)])
                     .unwrap()
             }),
+            (
+                "it was interrupted for a project that shares its swarm",
+                |s| {
+                    let other = s.rig.project(LOCAL, "k", "/other");
+                    let mut line = interrupted_app(s);
+                    if let Event::Interrupted { to, .. } = &mut line {
+                        *to = other.id.clone();
+                    }
+                    s.threads.append(&other.id, &[line]).unwrap()
+                },
+            ),
             ("a new agent took its name outside Yoke", |s| {
                 s.add(
                     serde_json::from_value(serde_json::json!({
@@ -1516,7 +1528,7 @@ mod tests {
         if let Event::Interrupted { cook, .. } = &mut other {
             *cook = "web".into();
         }
-        s.threads.append("another", &[early, other]).unwrap();
+        (s.threads).append("another", &[early, other]).unwrap();
         assert!(relies(&s).is_ok());
     }
 

@@ -150,6 +150,12 @@ describe("Ask again", () => {
     const wait = m.draw().querySelector<HTMLElement>(".interrupted-wait")!;
     expect(wait.textContent!.split("told to go on. ")[1].replace("Tell it to go on", "").trim()).toBe(offered);
     expect(buttons(wait)).toHaveLength(room ? 0 : 1);
+
+    // Told to go on since, it is waited on as before, but the interrupt still counts.
+    m.chat.threads.set("p", [...m.chat.threads.get("p")!, { type: "steered", id: "s1", at: Date.now() - 1000, text: "Go on", to: "p", label: "App", cook: "app", entered: true, author: { id: "h", name: "Dana", role: "host" } }] as never);
+    const el = m.draw();
+    expect(el.querySelector(".interrupted-wait")).toBeNull();
+    expect(lines(el, "m1")).toEqual([`No answer from App after 10 minutes.${offered}`]);
   });
 
   it("says when nobody could confirm that the agent was asked, and doesn't offer another press yet", async () => {
