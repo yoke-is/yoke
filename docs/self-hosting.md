@@ -122,8 +122,11 @@ invited person's alike:
 
    The first two are your server's `CLERK_ISSUER` and `CLERK_AUDIENCE`. Set both: with only one,
    Yoke won't sign in. All three last until you log out or restart the Mac. To keep them, run them
-   from a login item. If Yoke opens before it runs, Yoke tries yoke.is and signs you out: quit Yoke,
-   open it again and sign in.
+   from a login item.
+
+   If Yoke opens without them, such as after a restart, it sends its saved sign-in to yoke.is and
+   signs you out. Set them again, quit Yoke, open it and sign in. To end the session that was sent,
+   revoke it in your Clerk dashboard.
 
 3. Quit Yoke and open it again, then sign in.
 
