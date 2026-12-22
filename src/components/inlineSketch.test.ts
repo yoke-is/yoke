@@ -67,7 +67,7 @@ function withHistory(r:ReturnType<typeof rig>,items:SketchHistoryItem[]=[]){
   keep:vi.fn(async(keep,_thumb)=>{const id=keep.id??`new-${++next}`;scenes.set(id,keep.scene);items=[{id,name:keep.name,kind:keep.kind,at:1,thumb:"data:image/png;base64,AA=="},...items.filter(i=>i.id!==id)];return{id};}),
   remove:vi.fn(async(id:string)=>{gone=[items.find(i=>i.id===id)!,...gone];items=items.filter(i=>i.id!==id);}),
   restore:vi.fn(async(id:string)=>{items=[...items,gone.find(i=>i.id===id)!].sort((a,b)=>b.at-a.at);gone=gone.filter(i=>i.id!==id);}),
-  removed:vi.fn(async()=>gone.map(({id,name})=>({id,name})))};
+  removed:vi.fn(async()=>gone.map(({thumb:_,...rest})=>rest))};
  r.io.history=history;return history;
 }
 const press=(root:HTMLElement,text:string)=>[...root.querySelectorAll<HTMLButtonElement>("button")].find(b=>b.textContent===text)!.click();
@@ -193,14 +193,19 @@ it("offers Undo again when the history can't be read after a failure",async()=>{
   dropSketches(new Set());
  }
 });
-it("names the sketch just removed, and none once it is back, when what can be undone can't be read",async()=>{
- const r=rig();const history=withHistory(r,[...three]);const root=await r.open();
- bin(root,"Red button").click();await flush();
- vi.mocked(history.removed).mockRejectedValueOnce({message:"The disk is full."});
- bin(root,"Header").click();await flush();expect(removedLine(root).textContent).toContain("Removed Header.");
- vi.mocked(history.removed).mockRejectedValueOnce({message:"The disk is full."});
- press(root,"Undo");await flush();expect(history.restore).toHaveBeenCalledWith("d3");
- expect(strip(root)[0]).toBe("HeaderDraft");expect(removedLine(root).hidden).toBe(true);
+it("shows each Remove and Undo that went through, whichever list can't be read after it",async()=>{
+ for(const unread of [["list"],["removed"],["list","removed"]] as const){
+  const r=rig();const history=withHistory(r,[...three]);const root=await r.open();
+  const fail=()=>unread.forEach(read=>vi.mocked(history[read]).mockRejectedValueOnce({message:"The disk is full."}));
+  bin(root,"Red button").click();await flush();
+  fail();bin(root,"Header").click();await flush();
+  expect(strip(root)).toEqual(["Untitled sketchDraft"]);expect(removedLine(root).textContent).toContain("Removed Header.");
+  fail();press(root,"Undo");await flush();expect(history.restore).toHaveBeenCalledWith("d3");
+  expect(strip(root)).toContain("Untitled sketchDraft");expect(removedLine(root).textContent).toContain("Removed Red button.");
+  // Its own row is back even with neither list read.
+  expect(strip(root)).toEqual(["HeaderDraft","Untitled sketchDraft"]);
+  dropSketches(new Set());
+ }
 });
 it("a removed sketch reopened from its saved draft isn't brought back either, unless the draft held later edits",async()=>{
  for(const later of [false,true]){

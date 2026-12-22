@@ -11,6 +11,8 @@ import { Trash2 } from "lucide";
 export interface SketchDraft { scene: string; note: string; entry?: string }
 /** A sketch kept in the project's history: a draft someone kept, or one they attached. */
 export interface SketchHistoryItem { id: string; name: string; kind: "draft" | "attached"; at: number; thumb: string | null }
+/** One taken out of the history, which has no picture to show. */
+export type RemovedSketch = Omit<SketchHistoryItem, "thumb">;
 export interface SketchHistory {
   list(): Promise<SketchHistoryItem[]>;
   /** Keep `scene` as entry `id`, or as a new one when `id` is null; `thumb` is a small PNG of it. */
@@ -20,7 +22,7 @@ export interface SketchHistory {
   remove(id: string): Promise<unknown>;
   restore(id: string): Promise<unknown>;
   /** The entries `restore` can still bring back, last removed first. */
-  removed(): Promise<Pick<SketchHistoryItem, "id" | "name">[]>;
+  removed(): Promise<RemovedSketch[]>;
 }
 export interface SketchIO {
   load(): Promise<SketchDraft | null>;
@@ -68,8 +70,11 @@ class Sketch {
   private keeping: Promise<unknown> = Promise.resolve();
   /** Counts reads of the history, so an older answer never redraws a removed sketch. */
   private listing = 0;
-  /** The removed sketch Undo brings back, kept for when it can't be read again. */
-  private last: Pick<SketchHistoryItem, "id" | "name"> | undefined;
+  /** The history as last read, with each Remove and Undo since: a list that can't be read again
+   *  stays as it is known. */
+  private items: SketchHistoryItem[] = [];
+  /** What Undo can bring back, last removed first. */
+  private gone: RemovedSketch[] = [];
   /** What the editor held when it was last opened from or kept in the history: switching away
    *  from it unchanged keeps nothing. */
   private kept: SketchDraft | null = null;
@@ -152,19 +157,11 @@ class Sketch {
     const history = this.io.history;
     if (!history || this.disposed) return;
     const turn = ++this.listing;
-    let items: SketchHistoryItem[];
-    let gone: Pick<SketchHistoryItem, "id" | "name">[] | null;
-    const focus = () => { if (!document.activeElement || document.activeElement === document.body) next?.()?.focus(); };
-    try {
-      [items, gone] = await Promise.all([history.list(), history.removed().catch(() => null)]);
-    } catch {
-      if (!failed || this.disposed || turn !== this.listing) return;
-      this.showRemoved(failed);
-      focus();
-      return;
-    }
-    if (this.disposed || turn !== this.listing || !Array.isArray(items)) return;
-    this.history.replaceChildren(...items.map(item => {
+    const [items, gone] = await Promise.all([history.list().catch(() => null), history.removed().catch(() => null)]);
+    if (this.disposed || turn !== this.listing) return;
+    if (Array.isArray(items)) this.items = items;
+    if (Array.isArray(gone)) this.gone = gone;
+    this.history.replaceChildren(...this.items.map(item => {
       const name = item.name || UNTITLED;
       const kind = item.kind === "attached" ? "Attached" : "Draft";
       const open = button([
@@ -178,12 +175,11 @@ class Sketch {
       const remove = iconButton(Trash2, `Remove sketch ${name}`, () => void this.remove(item), "sketch-history-remove");
       return h("div", { role: "listitem", class: "sketch-history-entry", "data-entry": item.id }, open, remove);
     }));
-    if (gone) this.last = gone[0];
     this.showRemoved(failed);
     // Shown while focus moves: it can't go into a hidden row, as after Undo of the only sketch.
     this.history.hidden = false;
-    focus();
-    this.history.hidden = items.length === 0;
+    if (!document.activeElement || document.activeElement === document.body) next?.()?.focus();
+    this.history.hidden = this.items.length === 0;
   }
 
   /** Keep `draft` in the history as `kind`: as entry `id`, else as this sketch's own entry once the
@@ -255,7 +251,7 @@ class Sketch {
 
   /** Say `failed`, and which sketch was removed last, with its Undo. */
   private showRemoved(failed?: string) {
-    const { last } = this;
+    const last = this.gone[0];
     const said = [failed, last && `Removed ${last.name || UNTITLED}. You can undo this for a day.`].filter(Boolean).join(" ");
     this.removed.replaceChildren(said, ...(last ? [" ", button("Undo", () => void this.restore(last.id), "link sketch-history-undo")] : []));
     this.removed.hidden = !said;
@@ -277,7 +273,8 @@ class Sketch {
       // can be, to tell later whether the drawing changed.
       const held = this.entry === item.id && !this.kept ? await history.scene(item.id).catch(() => null) : null;
       await history.remove(item.id);
-      this.last = item;
+      this.items = this.items.filter(kept => kept.id !== item.id);
+      this.gone = [item, ...this.gone];
       if (this.disposed || this.entry !== item.id) return;
       if (held !== null) this.kept = { scene: held, note: item.name };
       this.entry = null;
@@ -293,7 +290,9 @@ class Sketch {
     if (!history) return;
     await this.change(async () => {
       await history.restore(id);
-      if (this.last?.id === id) this.last = undefined;
+      const back = this.gone.find(item => item.id === id);
+      this.gone = this.gone.filter(item => item !== back);
+      if (back) this.items = [...this.items, { thumb: null, ...back }].sort((a, b) => b.at - a.at);
     }, "Couldn't bring that sketch back",
       () => (this.rows().find(row => row.dataset.entry === id) ?? this.removed).querySelector<HTMLElement>("button"));
   }
