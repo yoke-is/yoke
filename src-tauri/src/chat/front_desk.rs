@@ -383,11 +383,11 @@ impl Dispatch {
         if self.lead {
             return match self.outcome {
                 Outcome::Queued { .. } => {
-                    let lead = match display_name(&project.chief) {
-                        named if named.trim().is_empty() => "Concierge".to_string(),
-                        named => named,
-                    };
-                    format!("{lead} passed this to @{}.", self.label)
+                    format!(
+                        "{} passed this to @{}.",
+                        super::desk_label(project),
+                        self.label
+                    )
                 }
                 Outcome::Refused if self.lead_asked => NO_RESEARCHER.into(),
                 Outcome::Refused => LEAD_UNREACHED.into(),
@@ -1534,6 +1534,29 @@ mod tests {
             .map(|e| format!("{e:?}"))
             .collect();
         assert!(!shown.to_lowercase().contains("front desk"), "{shown}");
+    }
+
+    #[test]
+    fn a_lead_with_no_name_is_called_concierge_when_it_hands_a_message_off() {
+        let r = Rig::new();
+        let mut p = r.project("box", "chef", "/work/chef");
+        let dispatch = Dispatch {
+            file: "m.1.md".into(),
+            helper: "researcher-1".into(),
+            label: "researcher-1".into(),
+            outcome: Outcome::Queued {
+                ticket: "t1".into(),
+            },
+            completion: None,
+            lead: true,
+            at: 0,
+            lead_asked: false,
+        };
+        p.chief = " ".into();
+        assert_eq!(
+            dispatch.receipt(&p),
+            "Concierge passed this to @researcher-1."
+        );
     }
 
     #[test]
