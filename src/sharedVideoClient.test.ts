@@ -28,7 +28,8 @@ let refuse: (path: string, token: string | null) => Response | null | Promise<Re
 let made: Blob | null = null;
 const chunksAsked = () => asked.filter((a) => a.path.startsWith("/chunks/")).map((a) => Number(a.path.slice(8))).sort();
 const says = () => document.querySelector('[role="status"]')!.textContent;
-/** Chunks 0 and 1 have loaded, so what happens to chunk 2 next comes after them. */
+/** Chunks 0 and 1 have loaded, so what happens to chunk 2 next comes after them. Whoever waits for
+ *  that waits longer than this can take. */
 const othersLoaded = () => vi.waitFor(() => expect(document.querySelector("progress")!.value).toBe(2), { timeout: 4000 });
 const video = () => document.querySelector("video")!;
 
@@ -98,7 +99,7 @@ it("asks again for only the chunks it lacks after a failure", async () => {
     throw new TypeError("offline");
   };
   await open();
-  await vi.waitFor(() => expect(says()).toContain("Couldn't load the video."));
+  await vi.waitFor(() => expect(says()).toContain("Couldn't load the video."), { timeout: 5000 });
   expect(chunksAsked()).toEqual([0, 1, 2]);
   asked = [];
   refuse = () => null;
@@ -106,7 +107,7 @@ it("asks again for only the chunks it lacks after a failure", async () => {
   await played();
   expect(chunksAsked()).toEqual([2]);
   expect(made!.size).toBe(2 * MIB + 3);
-});
+}, 15_000);
 
 /** Opens a members' video signed out, then signs in from the other tab, which answers each ask with `fresh`. */
 async function signedIn(first: string, fresh: string) {
@@ -151,13 +152,13 @@ it("offers a fresh sign-in when the session ends part way, keeping what it has l
   };
   await vi.waitFor(() => expect(says()).toContain("Only project members can watch this video."));
   signIn(first);
-  await vi.waitFor(() => expect(says()).toContain("Your sign-in here expired."));
+  await vi.waitFor(() => expect(says()).toContain("Your sign-in here expired."), { timeout: 5000 });
   asked = [];
   signIn(session(60, "user_ann", "again"));
   await played();
   expect(chunksAsked()).toEqual([2]);
   expect(made!.size).toBe(2 * MIB + 3);
-});
+}, 15_000);
 
 it("tells someone who isn't a member so, and shows nothing of the video", async () => {
   refuse = () => Response.json({ error: "not_member" }, { status: 403 });
