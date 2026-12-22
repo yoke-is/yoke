@@ -407,7 +407,8 @@ export function chatView(p: Project): HTMLElement {
       jump = null;
       const was = shown;
       setTimeout(() => {
-        if (shown !== was) return;
+        // The timer can outlive the page (a test file's environment torn down).
+        if (shown !== was || typeof document === "undefined") return;
         shown = null;
         scrollers.get(was.project)?.el.querySelector(`[data-msg="${CSS.escape(was.key)}"]`)?.classList.remove("shown");
       }, SHOWN_MS);
