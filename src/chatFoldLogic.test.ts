@@ -3,6 +3,8 @@ import { foldLabel, foldReplies, routine, superseded } from "./chatFoldLogic";
 import { turns, type ChatEvent, type ReplyPart } from "./thread";
 
 const progress = (text: string, n = 0): ReplyPart => ({ key: `reply|t|t.${n}.md`, at: n, text, isFinal: false });
+/** As `src-tauri/src/chat/review_queue.rs` writes it. */
+const UNREVIEWED = "<!-- yoke:quiet -->\nUnreviewed: its reviewer is unavailable.\n\n<!-- yoke:reviews t.1.md -->";
 const final = (text: string, n = 9): ReplyPart => ({ key: `reply|t|t.md`, at: n, text, isFinal: true });
 
 describe("routine", () => {
@@ -70,8 +72,8 @@ describe("foldReplies", () => {
     expect(foldReplies(replies)).toEqual([{ kind: "fold", at: [0] }, { kind: "reply", at: 1 }, { kind: "fold", at: [2] }, { kind: "reply", at: 3 }]);
   });
 
-  it("folds a quiet line once the answer is in, not before", () => {
-    const quiet = progress("<!-- yoke:quiet -->\nStill reading.", 0);
+  it("folds a line that a reply went out unreviewed once the answer is in, not before", () => {
+    const quiet = progress(UNREVIEWED, 0);
     expect(foldReplies([quiet, final("Fixed.", 1)])).toEqual([{ kind: "fold", at: [0] }, { kind: "reply", at: 1 }]);
     expect(foldReplies([quiet, progress("Trying again.", 1), progress("Still on it.", 2)])).toEqual([{ kind: "reply", at: 0 }, { kind: "reply", at: 1 }, { kind: "reply", at: 2 }]);
   });
@@ -86,8 +88,10 @@ describe("foldReplies", () => {
 });
 
 describe("superseded", () => {
-  it("is a review notice kept as a quiet line of its own", () => {
-    expect(superseded(progress("<!-- yoke:quiet -->\nUnreviewed: its reviewer is unavailable.\n\n<!-- yoke:reviews a.md -->"))).toBe(true);
+  it("is a line that a reply went out unreviewed, but no other line Yoke marked", () => {
+    expect(superseded(progress(UNREVIEWED))).toBe(true);
+    for (const text of ["_Reviewer objected: claims the tests passed without output_\n\n<!-- yoke:reviews t.1.md -->", "_Reviewer objected: claims the tests passed without output_\n\nThe tests passed.", "<!-- yoke:quiet -->\nFinish the store listing.\n\n_Added to your Hands list._\n\n<!-- yoke:reviews t.1.md -->"])
+      expect(superseded(progress(text)), text).toBe(false);
   });
 
   it("is never an answer, a status line, or an update that may still ask something of the person", () => {

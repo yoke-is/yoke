@@ -92,6 +92,29 @@ it("stays open, with the keyboard on it, through a redraw that brings a new upda
   host.remove();
 });
 
+it("stays open when the answer joins it to an earlier line, and closes when pressed", async () => {
+  const notice = "<!-- yoke:quiet -->\nUnreviewed: its reviewer is unavailable.\n\n<!-- yoke:reviews joined.1.md -->";
+  const working = [asked("joined", 1, "Write the launch page"), progress("joined", 1, notice), progress("joined", 2, "Drafting the copy."), progress("joined", 3, "Checking links."), progress("joined", 4, "Polishing.")];
+  const { chat, draw } = await setup(working);
+  const fold = () => { const all = draw().querySelectorAll<HTMLDetailsElement>("details.chat-fold"); expect(all).toHaveLength(1); return all[0]; };
+  const first = fold();
+  expect([...first.querySelectorAll("[data-msg]")].map((m) => m.getAttribute("data-msg"))).toEqual(["joined#1", "joined#2"]);
+  first.open = true;
+  first.dispatchEvent(new Event("toggle"));
+  const answered = [...working, answer("joined", 20, "Done.")];
+  chat.threads.set("p", answered as never);
+  const joined = fold();
+  expect(joined.querySelectorAll("[data-msg]")).toHaveLength(4);
+  expect(joined.open).toBe(true);
+  joined.open = false;
+  joined.dispatchEvent(new Event("toggle"));
+  // A late update has the message drawn again: an unchanged one keeps its elements.
+  chat.threads.set("p", [...answered, progress("joined", 5, "Tidying up.")] as never);
+  const again = fold();
+  expect(again.querySelectorAll("[data-msg]")).toHaveLength(5);
+  expect(again.open).toBe(false);
+});
+
 it("opens the fold that holds a message asked for from elsewhere", async () => {
   const { draw } = await setup([asked("a", 1, "Write the launch page"), ...updates, answer("a", 20, "Done.")]);
   const { showInChat } = await import("./chatView");
