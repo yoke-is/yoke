@@ -2289,14 +2289,16 @@ impl GuestRoom {
         }
     }
 
-    /// The latest tasks that became blocked or done, as the host sent them with the beads
-    /// (`task_changes::Change`); null until its beads have come.
+    /// The latest tasks that became blocked or done (`task_changes::Change`), then the latest
+    /// members put on a task's Consulted or Informed list (`task_changes::Added`, which has a
+    /// `list` in place of `to`), as the host sent them with the beads; null until its beads have
+    /// come.
     pub fn task_changes(&self) -> serde_json::Value {
-        match &self.j.beads {
-            None => serde_json::Value::Null,
-            Some(b) if b["changes"].is_array() => b["changes"].clone(),
-            Some(_) => serde_json::json!([]),
-        }
+        let Some(b) = &self.j.beads else {
+            return serde_json::Value::Null;
+        };
+        let of = |key: &str| b[key].as_array().cloned().unwrap_or_default();
+        serde_json::Value::Array([of("changes"), of("added")].concat())
     }
 
     /// The host's picks as its answer to a change gave them, until its next beads say otherwise.
@@ -7555,6 +7557,17 @@ pub(crate) mod tests {
         (g, dir)
     }
 
+    /// A Mac with no projects of its own that joined a room, and the folder it keeps them in.
+    pub(crate) fn guest_that_joined(d: &Path) -> (Guest, PathBuf) {
+        let room = joined_room(d);
+        let dir = d.join("guest");
+        assert!(!dir.join("projects.json").exists());
+        let g = opened(&dir);
+        g.connect(room);
+        assert_eq!(g.mode_in(ROOM), Mode::Guest);
+        (g, dir)
+    }
+
     #[test]
     fn a_mac_that_hosts_stays_a_host_when_it_joins_at_the_next_launch_and_after_leaving() {
         let d = tempfile::tempdir().unwrap();
@@ -8793,7 +8806,36 @@ pub(crate) mod tests {
         t.look("open");
         *t.sous.meanwhile.borrow_mut() = Some(Box::new(move || informed(&["Kim".into()])));
         let sent = t.look("closed");
-        assert_eq!(t.told(sent), demo_1("done"));
+        let mut told = demo_1("done");
+        // Put on the list, Kim is also told that.
+        let kim = serde_json::json!({"id": "demo-1", "title": "Ship it", "list": "informed", "by": "Dan", "to": ["m2"]});
+        told.as_array_mut().unwrap().push(kim);
+        assert_eq!(t.told(sent), told);
+    }
+
+    #[test]
+    fn a_guest_the_host_consults_on_a_task_is_sent_who_is_consulting_them() {
+        let mut t = Told::new();
+        let sent = t.look("open");
+        assert_eq!(t.told(sent), serde_json::json!([]));
+        let who = ["Dan".to_string()];
+        let sam = [crate::arci_lists::Entry::Person {
+            id: "m1".into(),
+            name: "Sam".into(),
+        }];
+        crate::arci_lists::set(t.dir.path(), "P", "demo-1", "consulted", &sam, "Dan", &who)
+            .unwrap();
+        let sent = t.look("open");
+        assert_eq!(
+            t.told(sent),
+            serde_json::json!([{"id": "demo-1", "title": "Ship it", "list": "consulted", "by": "Dan", "to": ["m1"]}])
+        );
+        assert!(t.look("open").is_none(), "told once: not sent again");
+        // Still so after the host's Yoke restarts, and not told again as new.
+        t.restart_the_hosts_yoke();
+        let sent = t.look("open");
+        let told = t.told(sent);
+        assert_eq!(told.as_array().unwrap().len(), 1);
     }
 
     #[test]

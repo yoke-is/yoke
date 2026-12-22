@@ -38,6 +38,7 @@ pub mod desktop;
 pub mod device;
 pub mod devserver;
 pub mod dm;
+pub mod domains;
 pub mod envbackup;
 pub mod envfiles;
 pub mod envrestore;
@@ -242,6 +243,7 @@ const HOST_ONLY: &[&str] = &[
     "stream_set_visibility",
     "stream_state",
     "stream_stop",
+    "worker_authorize",
     "worker_contact",
     "worker_contact_undo",
     "worker_default_folder",
@@ -375,6 +377,9 @@ const HOST_ONLY: &[&str] = &[
     "room_act",
     "room_create",
     "room_delete",
+    "room_domain_add",
+    "room_domain_remove",
+    "room_domains",
     "room_invite",
     "room_invite_email",
     "room_invites",
@@ -784,7 +789,11 @@ async fn open_local_web(b: State<'_, Bridge>, id: String, plow: bool) -> R<()> {
 }
 
 #[tauri::command]
-async fn sync_project_tasks(b: State<'_, Bridge>, id: String, tracker: storage::Tasks) -> R<usize> {
+async fn sync_project_tasks(
+    b: State<'_, Bridge>,
+    id: String,
+    tracker: storage::Tasks,
+) -> R<beads::SyncOutcome> {
     blocking(&b, move |b| Ok(beads::sync_project(b, &id, tracker)?)).await
 }
 
@@ -1883,6 +1892,7 @@ async fn site_deploy_state(
         let live = site_deploy::live_deploy(b.store(), &id);
         let write = b.preview_write(&p.id);
         let store = b.store();
+        // one-shot: both reads end, and the scope joins them before the deploy goes on.
         let (pack, unlisted) = std::thread::scope(|scope| {
             let unlisted = (local && id == p.id && !stop.is_stopped()).then(|| {
                 scope.spawn(|| {
@@ -2677,6 +2687,19 @@ async fn worker_trust(
     fingerprint: String,
 ) -> R<first_contact::Contact> {
     contact(b, s, move |l| first_contact::trust(l, &host, &fingerprint)).await
+}
+
+/// Let this Mac's SSH key log in to a worker Mac, with that account's password typed once.
+#[tauri::command]
+async fn worker_authorize(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    host: String,
+    password: String,
+) -> R<first_contact::Contact> {
+    // Wiped from memory when the step ends, whichever way it ends.
+    let password = zeroize::Zeroizing::new(password);
+    contact(b, s, move |l| first_contact::authorize(l, &host, &password)).await
 }
 
 /// Take back the last first-contact step Yoke did for a worker Mac.
@@ -3555,12 +3578,14 @@ async fn chat_outbox(
         Ok(polled)
     })
     .await;
+    // one-shot: one check of the replies published since the last poll.
     tauri::async_runtime::spawn_blocking(move || {
         if let Err(error) = review_threads.check_ready_replies(&review_bridge, &review_thread) {
             crate::report::record(&format!("checking published replies: {error}"));
         }
     });
     // Apart from the review queue's lock: its remote reads can wait on a slow Mac. At most hourly.
+    // one-shot: one sweep, which does nothing while everything is stopped.
     tauri::async_runtime::spawn_blocking(move || {
         if let Err(error) = reply_review::sweep_if_due(&sweep_bridge, &|| sweep_stop.is_stopped()) {
             crate::report::record(&format!("sweeping reply review records: {error}"));
@@ -4473,6 +4498,7 @@ async fn set_allocation(
     let mine = SPLIT_SAVES.fetch_add(1, Ordering::SeqCst) + 1;
     let b = Arc::clone(b.inner());
     let stop = Arc::clone(s.inner());
+    // one-shot: waits for the split to settle, then announces it once unless stopped.
     std::thread::spawn(move || {
         std::thread::sleep(SPLIT_SETTLE);
         // Stopped: nothing is told now; SplitNotices announces it on Resume.
@@ -6711,6 +6737,86 @@ async fn item_share_members_apart(r: RoomsState<'_>, id: String) -> R<bool> {
     on_rooms(r, move |r| r.item_links_apart(&id)).await
 }
 
+/// The project server of project `id`, when this Mac hosts it and it has moved there; none
+/// otherwise, since only a project on the server can be open to a domain.
+fn domain_server(
+    b: &KitchenBridge,
+    g: &guest::Guest,
+    id: &str,
+) -> Result<Option<project_tasks::Project>, String> {
+    if !g.hosts(id) {
+        return Ok(None);
+    }
+    let project = b.store().get_project(id).map_err(|e| e.to_string())?;
+    if !bd_mirror::kept_here(&project) {
+        return Ok(None);
+    }
+    project_tasks::server_for(b.store().dir(), id).map(Some)
+}
+
+/// The email domains project `id` is open to, each with how many joined through it; none when it
+/// isn't a project on the server this Mac hosts, so Share shows no Domain row.
+#[tauri::command]
+async fn room_domains(
+    r: RoomsState<'_>,
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+) -> R<Option<Vec<domains::Domain>>> {
+    let (b, guest) = (Arc::clone(b.inner()), Arc::clone(g.inner()));
+    on_rooms(r, move |_| match domain_server(&b, &guest, &id)? {
+        Some(server) => domains::list(&server).map(Some),
+        None => Ok(None),
+    })
+    .await
+}
+
+/// Open project `id` to everyone with a verified mailbox at `domain`, at `role`.
+#[tauri::command]
+async fn room_domain_add(
+    r: RoomsState<'_>,
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    domain: String,
+    role: String,
+) -> R<domains::Domain> {
+    let (b, guest, stop) = (
+        Arc::clone(b.inner()),
+        Arc::clone(g.inner()),
+        Arc::clone(s.inner()),
+    );
+    on_rooms(r, move |_| {
+        let role = room::RoomRole::parse(&role).ok_or("Pick a role for the domain.")?;
+        let may_send = || !stop.is_stopped();
+        if !may_send() {
+            return Err(domains::STOPPED.into());
+        }
+        let server = domain_server(&b, &guest, &id)?.ok_or(domains::NOT_ON_SERVER)?;
+        domains::add(b.store().dir(), &id, &server, &domain, role, &may_send)
+    })
+    .await
+}
+
+/// Close project `id` to `domain`, taking out the people it let in. It only ends access, so it
+/// goes while everything is stopped.
+#[tauri::command]
+async fn room_domain_remove(
+    r: RoomsState<'_>,
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    domain: String,
+) -> R<domains::Removed> {
+    let (b, guest) = (Arc::clone(b.inner()), Arc::clone(g.inner()));
+    on_rooms(r, move |_| {
+        let server = domain_server(&b, &guest, &id)?.ok_or(domains::NOT_ON_SERVER)?;
+        domains::remove(b.store().dir(), &id, &server, &domain)
+    })
+    .await
+}
+
 type StreamsState<'a> = State<'a, Arc<streams::Streams>>;
 
 /// The relay routes of the room stream `id` of `project` was made in.
@@ -6718,15 +6824,21 @@ fn stream_api(streams: &streams::Streams, project: &str, id: &str) -> Result<rel
     let (relay, room) = streams
         .place(project, id)?
         .ok_or("That live stream has ended.")?;
-    Ok(relay::Api::at(&relay, &room, relay::clerk_token()))
+    stream_api_at(&relay, &room)
+}
+
+/// The relay routes of room `room` on `relay`. It reads nothing of `streams.json`, so it may be
+/// called while the streams are locked.
+fn stream_api_at(relay: &str, room: &str) -> Result<relay::Api, String> {
+    Ok(relay::Api::at(relay, room, relay::clerk_token()))
 }
 
 /// Ends the live streams `marked` picks (a project's, or a room's): they are marked in one save,
 /// so each is only ever ended from then on, then tried once at once, off the window's wait,
 /// through the relay and room each was made in. Like revoking a forgotten project's links, that
 /// try runs while everything is stopped: the person asked for it, and it only ends exposure. One
-/// the relay doesn't confirm is left to the background retry (its own thread), which waits for
-/// Resume. An error is only logged, so sharing still stops.
+/// the relay doesn't confirm is left to the background retry (its own thread), which keeps
+/// trying, while everything is stopped too. An error is only logged, so sharing still stops.
 fn end_streams(
     streams: &Arc<streams::Streams>,
     stop: &Arc<stop::Stop>,
@@ -6790,8 +6902,9 @@ async fn stream_create(
     .await
 }
 
-/// Stop stream `stream` of project `id`. It ends exposure, so it goes once even while everything is
-/// stopped; when the relay doesn't confirm, it reads as stopping and is tried again after Resume.
+/// Stop stream `stream` of project `id`. It ends exposure, so it goes even while everything is
+/// stopped; when the server doesn't confirm, it reads as stopping and the background retry keeps
+/// trying.
 #[tauri::command]
 async fn stream_stop(
     r: RoomsState<'_>,
@@ -6826,9 +6939,10 @@ fn next_stream_retry(wait: u64, new_work: bool) -> u64 {
     }
 }
 
-/// Ends every stream whose stop the relay hasn't confirmed, and any a create left unsure, until
-/// each is confirmed. New work is tried within a second, then after 30 s, then less often. It
-/// waits while everything is stopped.
+/// Ends every stream whose stop the server hasn't confirmed, and any a create left unsure, until
+/// each is confirmed, and pauses or resumes each stream as everything being stopped asks. New work
+/// is tried within a second, then after 30 s, then less often. Both go while everything is
+/// stopped: a pause holds a stream then, and an end only ends exposure.
 fn retry_stream_stops(streams: Arc<streams::Streams>, stop: Arc<stop::Stop>) {
     use std::sync::atomic::Ordering;
     STREAM_RETRY_NOW.store(true, Ordering::SeqCst);
@@ -6846,27 +6960,18 @@ fn retry_stream_stops(streams: Arc<streams::Streams>, stop: Arc<stop::Stop>) {
                 }
             }
             wait = next_stream_retry(wait, STREAM_RETRY_NOW.swap(false, Ordering::SeqCst));
-            if stop.is_stopped() {
+            let stopped = || stop.is_stopped();
+            if streams.retry_once(&stopped, stream_api_at) {
                 continue;
             }
-            let Ok(left) = streams.unfinished() else {
+            STREAM_RETRIES.store(false, Ordering::SeqCst);
+            // Work that came while it was finishing starts it again.
+            if STREAM_RETRY_NOW.load(Ordering::SeqCst)
+                && !STREAM_RETRIES.swap(true, Ordering::SeqCst)
+            {
                 continue;
-            };
-            if left.is_empty() {
-                STREAM_RETRIES.store(false, Ordering::SeqCst);
-                // Work that came while it was finishing starts it again.
-                if STREAM_RETRY_NOW.load(Ordering::SeqCst)
-                    && !STREAM_RETRIES.swap(true, Ordering::SeqCst)
-                {
-                    continue;
-                }
-                break;
             }
-            for (project, id) in left {
-                if let Ok(api) = stream_api(&streams, &project, &id) {
-                    let _ = streams.stop(&project, &id, &api);
-                }
-            }
+            break;
         }
     });
 }
@@ -6895,15 +7000,30 @@ async fn stream_set_visibility(
     .await
 }
 
-/// Project `id`'s live streams, from this Mac's file alone: nothing goes to the network.
+/// Project `id`'s live streams, from this Mac's file, with how many watch each. The server is
+/// asked that at most every 30 s while a stream runs, never while everything is stopped; a read
+/// that fails keeps the last count.
 #[tauri::command]
 async fn stream_state(
     r: RoomsState<'_>,
     streams: StreamsState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
     id: String,
 ) -> R<Vec<streams::StreamView>> {
     let streams = Arc::clone(streams.inner());
-    on_rooms(r, move |_| streams.list(&id)).await
+    let stop = Arc::clone(s.inner());
+    on_rooms(r, move |_| {
+        let now = std::time::Instant::now();
+        if let Some((project, stream)) = streams.due(&id, now).filter(|_| !stop.is_stopped()) {
+            let read = stream_api(&streams, &project, &stream)
+                .and_then(|api| streams.read_viewers(&id, &stream, &api, now));
+            if let Err(e) = read {
+                eprintln!("yoke: reading live stream viewers: {e}");
+            }
+        }
+        streams.list(&id)
+    })
+    .await
 }
 
 /// What the window sends to seal an item for a link: a message's own words and sender, and the
@@ -8364,16 +8484,27 @@ fn page_preview_open(
     ))
 }
 
+/// The id of the project a sketch command names: the project this Mac joined, when its room is
+/// `id`, which isn't kept with this Mac's own projects; else one of those. Not found otherwise.
+fn sketch_project(store: &Store, g: &guest::Guest, id: &str) -> std::io::Result<String> {
+    if !id.is_empty() && g.with(id, |_| ()).is_ok() {
+        return Ok(id.to_string());
+    }
+    Ok(store.get_project(id)?.id)
+}
+
 #[tauri::command]
 async fn sketch_draft(
     b: State<'_, Bridge>,
+    g: GuestState<'_>,
     id: String,
     draft: Option<sketch::Draft>,
     clear: bool,
 ) -> R<Option<sketch::Draft>> {
+    let g = Arc::clone(g.inner());
     blocking(&b, move |b| {
-        let project = b.store().get_project(&id)?;
-        Ok(sketch::draft(b.store().dir(), &project.id, draft, clear)?)
+        let project = sketch_project(b.store(), &g, &id)?;
+        Ok(sketch::draft(b.store().dir(), &project, draft, clear)?)
     })
     .await
 }
@@ -8533,9 +8664,29 @@ pub fn run() {
     storage::watch_stop(&stop);
     let item_shares = Arc::new(item_shares::Shares::new(store_dir.clone()));
     let live_streams = Arc::new(streams::Streams::new(store_dir.clone()));
-    // A stop the relay never confirmed before Yoke quit, or a start a crash left half made, ends now.
-    if live_streams.unfinished().is_ok_and(|left| !left.is_empty()) {
+    // A stop the server never confirmed before Yoke quit, or a start a crash left half made, ends
+    // now; a pause owed by a Stop made while offline goes too.
+    if live_streams.unfinished().is_ok_and(|left| !left.is_empty())
+        || live_streams.pause_pending(stop.is_stopped())
+    {
         retry_stream_stops(Arc::clone(&live_streams), Arc::clone(&stop));
+    }
+    {
+        // The global Stop pauses every live stream on its server, and Resume sets them live: a
+        // stream is served without this Mac, so nothing else would hold it.
+        let (streams, resumed) = (Arc::clone(&live_streams), Arc::clone(&stop));
+        stop.subscribe(move |_| {
+            let (streams, stop) = (Arc::clone(&streams), Arc::clone(&resumed));
+            // It reads whether everything is stopped when it runs, so a Stop and a Resume close
+            // together leave the streams as the later one asks.
+            // one-shot: one try at each stream's pause or resume, and at each stop still owed
+            std::thread::spawn(move || {
+                let stopped = || stop.is_stopped();
+                if streams.retry_once(&stopped, stream_api_at) {
+                    retry_stream_stops(streams, stop);
+                }
+            });
+        });
     }
     // Reports only while the person has it on in Settings → Integrations; each cycle checks.
     builder_index_report::start(Arc::clone(&bridge), Arc::clone(&stop), agent_sessions_homes);
@@ -9055,6 +9206,7 @@ pub fn run() {
             worker_setup,
             worker_contact,
             worker_trust,
+            worker_authorize,
             worker_contact_undo,
             nearby_macs,
             worker_folders,
@@ -9301,6 +9453,9 @@ pub fn run() {
             room_link_revoke,
             room_links_revoke_all,
             room_old_link_revoke,
+            room_domains,
+            room_domain_add,
+            room_domain_remove,
             room_old_links,
             room_act,
             app_mode,
@@ -10524,6 +10679,38 @@ mod tests {
         assert!(!super::own_image(&g, "mine", &image("other")));
         assert!(!super::own_image(&g, "", &image("mine")));
         assert!(!super::own_image(&g, "mine", "mine.0.0.100"));
+    }
+
+    #[test]
+    fn a_guest_with_no_projects_of_its_own_keeps_and_reopens_a_sketch_of_the_joined_project() {
+        let d = tempfile::tempdir().unwrap();
+        let (g, dir) = crate::guest::tests::guest_that_joined(d.path());
+        let room = crate::guest::tests::ROOM;
+        let store = crate::store::Store::new(dir.clone());
+        assert!(!dir.join("projects.json").exists());
+        assert_eq!(super::sketch_project(&store, &g, room).unwrap(), room);
+        let kept = crate::sketch::Draft {
+            scene: r#"{"type":"excalidraw","elements":[],"files":{}}"#.into(),
+            note: "Move the heading".into(),
+        };
+        let id = super::sketch_project(&store, &g, room).unwrap();
+        crate::sketch::draft(store.dir(), &id, Some(kept.clone()), false).unwrap();
+        let id = super::sketch_project(&store, &g, room).unwrap();
+        assert_eq!(
+            crate::sketch::draft(store.dir(), &id, None, false).unwrap(),
+            Some(kept)
+        );
+        // Neither another room nor a project this Mac doesn't keep is found, nor an empty id.
+        for other in ["fedcba9876543210fedcba9876543210", ""] {
+            assert_eq!(
+                super::sketch_project(&store, &g, other).unwrap_err().kind(),
+                std::io::ErrorKind::NotFound,
+                "{other:?}"
+            );
+        }
+        // This Mac's own project is still found once it keeps one.
+        crate::store::keep_test_project(&dir, "mine");
+        assert_eq!(super::sketch_project(&store, &g, "mine").unwrap(), "mine");
     }
 
     #[test]

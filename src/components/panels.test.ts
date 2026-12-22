@@ -118,6 +118,12 @@ describe("agents panel", () => {
       .map((li) => `${li.classList.contains("agent-child") ? "  " : ""}${li.querySelector(".name")!.textContent}`);
     expect(tree).toEqual(["Concierge", "  researcher 1", "  researcher 2", "  app", "  ops", "  rev"]);
   });
+  it("leaves an agent's autonomy level out of its open row", async () => {
+    app.state.status.get("p").agents.find((a: { name: string }) => a.name === "app").autonomy = { level: "yolo", inherited: true };
+    const open = row(await panel(), "app");
+    expect(open.querySelector(".caret")!.getAttribute("aria-expanded")).toBe("true");
+    expect(open.textContent).not.toMatch(/Autonomy:|YOLO/);
+  });
   it("keeps a closed researcher's name, with its task's pill on the line below and no role", async () => {
     rows.allOpen = false;
     try {
@@ -1213,10 +1219,12 @@ describe("remote agents", () => {
     const { agentsPanel } = await import("./agentsPanel");
     const logs = (heading: string) => {
       const head = [...agentsPanel(p as never).querySelectorAll(".panel-head")].find((h) => h.querySelector("h2")?.textContent === heading)!;
-      return [...head.querySelectorAll("button")].map((b) => b.title);
+      return [...head.querySelectorAll<HTMLButtonElement>("button:not(.help-ask)")].map((b) => b.title);
     };
     const line = { type: "agent_chat", id: "x", at: 1, from: { name: "AP", project: "ph" }, to: { name: "ph-1", project: "ph" }, text: "Build it" } as const;
     expect(logs("Agents in Yoke")).toEqual(["Agent-to-agent chat log"]);
+    const panel = agentsPanel(p as never);
+    expect([panel.classList.contains("help-ask-host"), panel.querySelector(".panel-head h2 > button.help-ask")?.getAttribute("aria-label")], "the heading's ? asks about the whole panel").toEqual([true, "Ask about the agents list"]);
     // What's new between the agents shows on it, as it did on the sidebar's Agent conversations row.
     const inbox = await import("./inboxView");
     const unread = vi.spyOn(inbox, "unreadCount").mockImplementation((id, kind) => (id === "p" && kind === "agents" ? 3 : 0));

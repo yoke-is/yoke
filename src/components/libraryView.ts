@@ -14,6 +14,7 @@ import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
 import { libraryRef, refState, type Reads } from "../libraryRefLogic";
 import { addLibraryRef } from "./composer";
 import { connectionPauseReason, connectionsRunning, onStop } from "../stopSignal";
+import { withHelpAsk } from "./helpAsk";
 
 const DENSITY_KEY = "yoke.library.view";
 const why = (e: unknown) => plainWords(call, e, { from: "the Library", failed: "something went wrong." });
@@ -616,6 +617,11 @@ export function leaveLibrary() {
   discardTake();
 }
 
+function libraryViews(views: Node): HTMLElement {
+  const name = h("span", { class: "lib-muted" }, "View");
+  return withHelpAsk(h("div", { class: "lib-tools" }, name, views), name, "the Library's views");
+}
+
 function adderBar(p: Project, s: Shelf): HTMLElement {
   const f = inputs(p);
   const toggle = (a: Adder) => () => {
@@ -629,7 +635,7 @@ function adderBar(p: Project, s: Shelf): HTMLElement {
     b.setAttribute("aria-expanded", String(s.adder === a));
     return b;
   };
-  return h(
+  const adders = h(
     "div",
     { class: "lib-adders", role: "group", "aria-label": "Add to the Library" },
     button([icon(Upload), "Upload files"], () => f.file.click(), "lib-add"),
@@ -639,6 +645,7 @@ function adderBar(p: Project, s: Shelf): HTMLElement {
     memoryAllowed(p) ? tab("memory-file", MemoryIcon, "Find memories in a file") : null,
     f.file,
   );
+  return withHelpAsk(adders, adders, "adding to the Library");
 }
 
 function adderPanel(p: Project, s: Shelf): HTMLElement | null {
@@ -1084,7 +1091,7 @@ export function libraryView(p: Project): HTMLElement {
     s.memoryItem && memoryAllowed(p) ? memoryConfirmation(p, s.memoryItem) : null,
     isGuestIn(p.id) ? h("p", { class: "lib-muted lib-guest" }, may.edit ? "Kept on the project owner's Mac. What you add is saved there under your name; as an Owner you can also edit and remove items." : may.add && state.joined?.access === "lead" ? "Kept on the project owner's Mac. What you add is saved there under your name; as a Team lead you can also edit and remove what neither an Owner nor the host added." : may.add ? "Kept on the project owner's Mac. What you add is saved there under your name." : "Kept on the project owner's Mac.") : null,
     ...status,
-    h("div", { class: "lib-tools" }, h("span", { class: "lib-muted" }, "View"), views),
+    libraryViews(views),
     body,
   );
   main.addEventListener("dragover", (ev) => {
