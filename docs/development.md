@@ -159,6 +159,6 @@ else. Forced termination of the wrapper (SIGKILL) cannot run cleanup.
 
 ### Exploring project memory
 
-Memory opens on the project: Rules, Decisions, Preferences, People and Work in flight surround its name, with factual memories in Memories. Compact titles keep the map readable; selecting one brings it to the center and shows its full text and attribution beside the map. Back retraces your path, and the project button returns to the overview. Group colors identify categories; wording-based grouping helps browsing and does not change the original record.
+**Timeline | Graph**, beside the page's name, shows one view at a time. Timeline is first: every saved and found memory, newest first. Graph puts Rules, Decisions, Preferences, People and Memories around the project's name; wording-based grouping helps browsing and does not change the original record. Either way, selecting a memory shows its full text and attribution in a panel beside the view, and closing the panel returns to where you were. **Everyone** narrows both views to who created a memory, and **All kinds** to one kind. Tasks, and finds that ask for work, are the Board's and don't show here.
 
-Use **+N more** to explore a group's remaining titles. Larger neighborhoods have Previous/Next title pages. Source-chat, attribution and task-context labels describe the recorded connections. Motion respects the system's reduced-motion setting. The timeline below remains available for the complete saved and found history.
+Coming back to Memory shows what it had and refreshes behind it. In Graph, use **+N more** to explore a group's remaining titles; larger neighborhoods have Previous/Next title pages. Motion respects the system's reduced-motion setting.

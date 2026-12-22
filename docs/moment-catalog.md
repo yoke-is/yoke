@@ -5,7 +5,9 @@ kind's label; Sparkle synchronization, once built, will read it too. Version 1 c
 enabled and the rest are catalogued, switched off until Memory shows demand.
 Every entry has a complete rubric, at least three positive examples and two
 negative examples. Memory shows each enabled kind under its catalog label with
-its own icon, and History can filter by kind; disabled kinds stay out of Memory. The catalog retains all 100
+its own icon, and can filter by kind; disabled kinds stay out of Memory. So do the
+enabled kinds that ask for work, which is the Board's: `approval_needed`,
+`risky_action_flagged`, `blocker`, `bug_report` and `feature_request`. The catalog retains all 100
 Chief brainstorm names plus the general `preference` kind.
 
 Each entry has `name`, `label`, `fires_when`, `not_when`, `examples`, `negatives`,

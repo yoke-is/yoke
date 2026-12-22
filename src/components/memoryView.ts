@@ -46,6 +46,8 @@ interface Loaded {
   saved: SavedMemory[] | UiError | "loading";
   /** A read is on its way; what was read before shows until it lands. */
   refreshing?: boolean;
+  /** Its part from Sparkle is; the core takes no dismissal meanwhile. */
+  finding?: boolean;
   /** Why the list shown is an older one: it couldn't be read again, after a save or on a refresh. */
   stale?: string;
   /** Saves that failed after the person moved on, by key, with what they typed; cleared when that key saves. */
@@ -97,7 +99,7 @@ function feedbackNotes(p: Project, m: MemoryState | "loading"): HTMLElement {
   const details = h("details", {}, h("summary", {}, `Dismissed finds (${dismissed.length})`));
   for (const { action, moment } of dismissed) {
     const undo = button("Undo dismissal", () => void giveFeedback(p, action.moment, false, action.action));
-    undo.disabled = feedbackPending.has(p.id);
+    undo.disabled = feedbackPending.has(p.id) || !!loaded.get(p.id)?.finding;
     details.append(h("p", {}, moment?.title || moment?.text || "Found moment", ` — dismissed by ${action.actor} on ${new Date(action.at).toLocaleString()}. `, undo));
   }
   box.append(details);
@@ -202,7 +204,7 @@ async function load(p: Project, redraw = true) {
   const mine = Symbol();
   reads.set(p.id, mine);
   const was = loaded.get(p.id);
-  loaded.set(p.id, { memory: was?.memory ?? "loading", beads: was?.beads ?? [], saved: was?.saved ?? "loading", failed: was?.failed, deleted: was?.deleted, refreshing: true });
+  loaded.set(p.id, { memory: was?.memory ?? "loading", beads: was?.beads ?? [], saved: was?.saved ?? "loading", failed: was?.failed, deleted: was?.deleted, refreshing: true, finding: true });
   if (redraw) render();
   // Reopening while feedback is being written must read after that write, not restore a stale view.
   await feedbackWrites.get(p.id);
@@ -223,9 +225,10 @@ async function load(p: Project, redraw = true) {
   };
   await Promise.all([
     call<MemoryState>(guest ? "room_memory" : "memory_read", { id: p.id }).then(
-      (memory) => land((got) => { got.memory = memory; }),
+      (memory) => land((got) => { got.memory = memory; got.finding = false; }),
       (e) => land((got) => {
         const message = (e as UiError).message;
+        got.finding = false;
         got.memory = !guest && got.memory !== "loading" && got.memory.state === "ready" ? { ...got.memory, notice: message } : { state: "error", message };
       }),
     ),
@@ -426,14 +429,16 @@ async function write(p: Project, key: string, text: string, priority: number | n
 /** Shows the memory a pill asked for; false while the page hasn't got it. */
 function revealFocus(): boolean {
   if (!focusKey) return false;
-  const row = document.querySelector(`.memory [data-id="${CSS.escape(`mem:${focusKey}`)}"]`);
-  if (!row) {
+  const saved = CSS.escape(`mem:${focusKey}`);
+  const row = document.querySelector(`.mem-timeline [data-id="${saved}"]`);
+  const editor = document.querySelector(`.mem-edit[data-id="${saved}"]`);
+  if (!row && !editor) {
     const pill = document.querySelector<HTMLButtonElement>(`.mem-timeline [data-id="${CSS.escape(focusKey)}"] .mem-pill`);
     pill?.click();
     return !!pill;
   }
-  row.scrollIntoView({ block: "nearest" });
-  row.querySelector<HTMLTextAreaElement>("textarea")?.focus();
+  row?.scrollIntoView({ block: "nearest" });
+  editor?.querySelector<HTMLTextAreaElement>("textarea")?.focus();
   return true;
 }
 
@@ -549,8 +554,10 @@ export function memoryView(p: Project): HTMLElement {
   const empty = shownItems.length ? null : h("p", { class: "mem-note" }, emptyNote(m, guest));
   let body: HTMLElement;
   if (view === "graph") {
-    // The open thought stays on the graph when a filter would hide it.
-    const drawn = shownItems.length === graph.items.length ? graph : graphFor(everything.filter((it) => visible(it) || nav.focus === `item:${it.id}`));
+    // The open thought stays on the graph when a filter would hide it: itself, or what an open
+    // person or message leads to.
+    const held = new Set([nav.focus, ...graph.edges.filter((e) => e.from === nav.focus && e.kind !== "group").map((e) => e.to)]);
+    const drawn = shownItems.length === graph.items.length ? graph : graphFor(everything.filter((it) => visible(it) || held.has(`item:${it.id}`)));
     body = h("div", { class: "mem-body" }, h("div", { class: "mem-graph" }, notes, empty, memoryMap(drawn, nav, actions)));
   } else {
     disposeMemoryMap();
@@ -667,6 +674,7 @@ function savedRow(p: Project, it: Item): HTMLElement {
     "mem-open",
   );
   edit_.title = "Edit this memory";
+  focusKeyed(edit_, `mem-row-${it.id}`);
   const remove = iconButton(Trash2, `Delete mem:${it.key}`, () => void forget(p, it.key!), "mem-action mem-delete");
   remove.disabled = deleting.has(draftKey(p.id, it.key!));
   const actions = h("span", { class: "mem-actions" }, iconButton(Pencil, `Edit mem:${it.key}`, open, "mem-action mem-edit-open"), remove);
@@ -684,10 +692,10 @@ function editor(p: Project, it: Item): HTMLElement {
     else drafts.set(id, d);
   };
   if (drafts.has(id)) remember();
-  const text = h("textarea", { rows: "3", "aria-label": `Text of mem:${it.key}` });
+  const text = focusKeyed(h("textarea", { rows: "3", "aria-label": `Text of mem:${it.key}` }), `mem-text-${it.key}`);
   text.value = d.text;
   text.addEventListener("input", () => { d.text = text.value; remember(); });
-  const pri = h("select", { "aria-label": "Priority" }, ...PRIORITIES.map((n) => h("option", { value: n === null ? "" : String(n) }, pLabel(n))));
+  const pri = focusKeyed(h("select", { "aria-label": "Priority" }, ...PRIORITIES.map((n) => h("option", { value: n === null ? "" : String(n) }, pLabel(n)))), `mem-priority-${it.key}`);
   pri.value = d.priority === null ? "" : String(d.priority);
   pri.addEventListener("change", () => { d.priority = pri.value === "" ? null : Number(pri.value); remember(); });
   return h(
@@ -850,7 +858,7 @@ function timeline(p: Project, items: Item[], selected: string | null, guest: boo
     const k = { icon: KIND_ICON[it.kind] ?? KIND[it.category].icon, word: kindLabel(it.kind) };
     const dismiss = guest ? null : button("Dismiss find", () => void giveFeedback(p, it.id, true), "mem-dismiss");
     if (dismiss) {
-      dismiss.disabled = feedbackPending.has(p.id);
+      dismiss.disabled = feedbackPending.has(p.id) || !!loaded.get(p.id)?.finding;
       dismiss.title = "Hide this find locally. You can undo it in Dismissed finds.";
     }
     const row = h(
@@ -858,7 +866,7 @@ function timeline(p: Project, items: Item[], selected: string | null, guest: boo
       { class: `mem-row ${it.category}${selected === `item:${it.id}` ? " on" : ""}`, "data-id": it.id, "data-thought": `item:${it.id}` },
       h("article", { class: "mem-card" },
         h("div", { class: "mem-card-head" }, h("time", {}, time(it.at)), h("span", { class: "mem-kind" }, icon(k.icon, 14), k.word)),
-        button(it.text, () => explore(p.id, `item:${it.id}`, false), "mem-text mem-history-select"),
+        focusKeyed(button(it.text, () => explore(p.id, `item:${it.id}`, false), "mem-text mem-history-select"), `mem-row-${it.id}`),
         it.category === "memory" ? memoryPill(it.id, () => {
           explore(p.id, `item:${it.id}`);
         }, { project: p.id, source: "sparkle", text: it.text }) : null,

@@ -167,14 +167,11 @@ export function memoryItems(moments: Moment[], known: Set<string>, filter: Filte
     .sort((a, b) => b.at - a.at);
 }
 
-/** Kinds an agent's reply only confirms ("Saved as mem:…", "Noted: …") when the person's own line
- *  in that message already said it. */
-
 /** The words of 4 letters or more in `text`, lower-cased: "mem:staging-resets-sunday" has three. */
 const wordsOf = (text: string) => new Set(text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 4));
 
-/** `items` without an agent's memory or decision that repeats the person's own of that kind from the
- *  same message: two or more words in common. One that says something else is the agent's to show. */
+/** `items` without an agent's memory or decision that only confirms ("Saved as mem:…", "Noted: …")
+ *  the person's own of that kind from the same message: two or more words in common. One that says something else is the agent's to show. */
 function withoutEchoes(items: Item[]): Item[] {
   const key = (it: Item) => `${it.category}\u0000${it.message}`;
   const said = new Map<string, Set<string>[]>();

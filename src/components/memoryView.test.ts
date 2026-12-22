@@ -483,6 +483,53 @@ describe("the Memory view", () => {
     await flush();
   });
 
+  it("keeps the caret where the person is typing when Sparkle's part lands", async () => {
+    const { render } = await import("../app");
+    const { keepingFocus } = await import("../dom");
+    vi.mocked(render).mockImplementation(() => keepingFocus(() => document.body.replaceChildren(memoryView(p))));
+    let answer = () => {};
+    holdRead = new Promise<void>((done) => { answer = done; });
+    memory = { state: "ready", moments: [] };
+    try {
+      focusMemory("crawl-cap");
+      document.body.replaceChildren(memoryView(p));
+      await flush();
+      const text = document.querySelector<HTMLTextAreaElement>(".mem-edit textarea")!;
+      expect(document.activeElement).toBe(text);
+      text.value = "Cap it at 3x";
+      text.dispatchEvent(new Event("input"));
+      text.setSelectionRange(4, 4);
+      answer();
+      await flush();
+      const now = document.querySelector<HTMLTextAreaElement>(".mem-edit textarea")!;
+      expect(now).not.toBe(text);
+      expect(document.activeElement).toBe(now);
+      expect([now.value, now.selectionStart]).toEqual(["Cap it at 3x", 4]);
+    } finally { vi.mocked(render).mockReset(); }
+  });
+
+  it("offers Dismiss find only once Sparkle's read is over, as the core takes none during it", async () => {
+    memory = { state: "ready", moments: [moment("a", "memory", "A find", "person:Pat", 1_000, "Pat")] };
+    await drawn();
+    leaveMemory();
+    let answer = () => {};
+    holdRead = new Promise<void>((done) => { answer = done; });
+    const dismiss = (el: HTMLElement) => el.querySelector<HTMLButtonElement>(".mem-dismiss")!;
+    expect(dismiss(await drawn()).disabled).toBe(true);
+    answer();
+    await flush();
+    expect(dismiss(memoryView(p)).disabled).toBe(false);
+  });
+
+  it("keeps an open person on the graph when a filter hides their memories", async () => {
+    memory = { state: "ready", moments: [moment("a", "memory", "A find", "person:Pat", 1_000, "Pat"), moment("b", "memory", "Another", "person:Kim", 2_000, "Kim")] };
+    show("Graph");
+    const el = await drawn();
+    el.querySelector<HTMLButtonElement>('[data-node="person:Pat"]')!.click();
+    by(memoryView(p), "person:Kim");
+    expect(memoryView(p).querySelector<HTMLElement>('[aria-current="true"]')?.dataset.node).toBe("person:Pat");
+  });
+
   it("lets a later visit's read win over an earlier one that lands after it", async () => {
     let first = () => {};
     holdRead = new Promise<void>((done) => { first = done; });

@@ -193,11 +193,12 @@ export const SCENES = {
     alt: 'Memory, with a label and icon for each kind of moment, filtered by kind',
     steps: [
       { text: 'Pick a kind to see only those moments.', at: '.mem-kind-filter' },
-      { text: 'Each kind has its own label and icon, like Decisions.', at: ".mem-map .mem-thought-title:text-is('Decisions')" },
+      { text: 'Each kind has its own label and icon, like Decisions.', at: '.mem-timeline .mem-kind' },
     ],
     run: async ({ page }) => {
       await view(page, 'memory');
-      await page.locator('.mem-kind-filter').waitFor();
+      await page.locator('.mem-kind-filter').selectOption('decision');
+      await page.locator('.mem-timeline .mem-kind').first().waitFor();
       return { selector: '.mem-head', pad: 120 };
     },
   },
@@ -397,11 +398,10 @@ export const SCENES = {
     alt: 'Memory in the sidebar, just above Search, with Memory open beside it',
     steps: [
       { text: 'Click Memory, or press ⌘⇧M, to open it.', at: "nav.side button.add[aria-current='page']" },
-      { text: 'It shows what this project’s chat decided and remembered.', at: '.mem-map .mem-thought-title' },
+      { text: 'It shows what this project’s chat decided and remembered.', at: '.mem-timeline .mem-text' },
     ],
     run: async ({ page }) => {
       await page.locator('nav.side button.add').filter({ hasText: /^Memory$/ }).click();
-      // The map shows before its moments load.
       await page.locator('main').getByText(/^(Loading|Reading the chat)…$/).first().waitFor({ state: 'hidden' });
       return { selector: "nav.side button.add[aria-current='page']", pad: 380 };
     },
