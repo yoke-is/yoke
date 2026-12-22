@@ -72,7 +72,10 @@ function keepPlaced() {
     if (drawer === watched) return;
     sized.disconnect();
     watched = drawer;
-    if (drawer) sized.observe(drawer);
+    if (!drawer) return;
+    sized.observe(drawer);
+    // The panes beside the Board move the task without changing its size.
+    sized.observe(drawer.closest(".board-view")!);
   };
   const redrawn = new MutationObserver(later);
   redrawn.observe(document.body, { childList: true, subtree: true });

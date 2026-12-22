@@ -60,6 +60,17 @@ try {
   const wide = await clear('1280');
   assert.ok(apart(wide.card, wide.drawer), `1280: the card sits beside the task: ${JSON.stringify(wide)}`);
   assert.ok(wide.card.top >= wide.drawer.top, `1280: the card leaves the Chat and Board switch clear: ${JSON.stringify(wide)}`);
+  // Widening the sidebar moves the Board's edge but leaves the task's own size as it was.
+  const side = page.locator('.pane-handle:not(.for-panel)');
+  await side.focus();
+  for (let i = 0; i < 6; i++) await page.keyboard.press('ArrowRight');
+  await page.waitForTimeout(300);
+  const board = await page.locator('.board-view').evaluate((el) => el.getBoundingClientRect().left);
+  const pushed = await boxes();
+  assert.ok(board > 240, `the sidebar widened: ${board}`);
+  assert.equal(pushed.drawer.left, wide.drawer.left, 'the task kept its size and place');
+  assert.ok(pushed.card.left >= board, `with the sidebar wider, the card stays off it: ${JSON.stringify({ board, ...pushed })}`);
+  for (let i = 0; i < 6; i++) await page.keyboard.press('ArrowLeft');
   await page.locator('.drawer .task-panel-content').evaluate((el) => { el.scrollTop = el.scrollHeight; });
   await page.setViewportSize({ width: 640, height: 860 });
   await page.waitForTimeout(300);
