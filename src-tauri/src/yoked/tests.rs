@@ -1679,7 +1679,7 @@ fn a_node_isnt_replaced_under_a_running_agent_when_its_processes_cant_be_listed(
     let _end = EndSession(pid);
     let n = node(home.path(), Arc::default(), Timing::default());
     let mut c = Client::connected(&n);
-    for listing in [unlisted as fn() -> _, listed_empty] {
+    for listing in [unlisted as fn() -> _, listed_empty, listed_only_this] {
         n.shared.lock().agents.set_listing(listing);
         let r = c.ask("u1", "node.replace", json!({}));
         assert_eq!(body(&r)["replacing"], false, "{r:?}");

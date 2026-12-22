@@ -1238,7 +1238,7 @@ mod tests {
 
     #[test]
     fn an_older_node_isnt_replaced_while_its_processes_cant_tell_a_running_agent_ended() {
-        let running = json!([agent("running", Some(99_999))]);
+        let running = json!([agent("running", Some(999_999))]);
         let unlisted: fn() -> _ = || None;
         let listed_empty: fn() -> _ = || Some(Vec::new());
         for listing in [unlisted, listed_empty] {
