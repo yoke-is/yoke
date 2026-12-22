@@ -241,7 +241,8 @@ the host ticked.
    (only an asker, or an Accountable person who isn't one, may answer; never a Viewer), logs under
    that person's name and applies through piece 3. The frame carries the card's ids and the choice
    only: Agree takes the proposal from the Concierge's word in the host's own thread, and a card
-   that word doesn't hold is refused. Files: `src-tauri/src/room.rs`,
+   that word doesn't hold is refused. So is one whose channel, or either ask's, the person can't
+   read now; an earlier pick by someone since taken out of it doesn't count. Files: `src-tauri/src/room.rs`,
    `src-tauri/src/guest.rs`, `src-tauri/src/readings.rs`, AGENTS.md if the frame changes. Done when
    a room test shows two askers agreeing, an asker refused when settling alone, and a Viewer
    refused.

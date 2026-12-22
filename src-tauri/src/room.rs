@@ -1480,6 +1480,9 @@ const UNNAMED: &str = "Someone in the project";
 /// Why the host turns down a one-reading answer to a card its own thread doesn't hold.
 pub const READING_NO_CARD: &str =
     "The host's Yoke doesn't have that question from the Concierge in this chat";
+/// Why the host turns down a one-reading answer when it can't tell who can read the card.
+pub const READING_CHANNELS_UNREAD: &str =
+    "The host's Yoke couldn't read this project's channels, so nothing was settled. Try again";
 /// Why the host turns down a one-reading answer when it can't read who is Accountable.
 pub const READING_UNCHECKED: &str =
     "The host's Yoke couldn't check who is Accountable for this task right now; try again";
@@ -2981,6 +2984,22 @@ impl HostRoom {
             return Err(READING_NO_CARD.into());
         };
         let proposal = proposal.as_str();
+        let view = crate::channels::view(&self.store_dir, &self.room.project).map_err(|e| {
+            eprintln!("yoke: a one-reading answer waits on the project's channels: {e}");
+            READING_CHANNELS_UNREAD.to_string()
+        })?;
+        // Whether `id` can read the card and both asks now. One in a channel that is gone can't
+        // be read by anyone: who it was for isn't known.
+        let reads = |id: &str| {
+            [&card.message, &card.a, &card.b]
+                .into_iter()
+                .filter_map(|m| view.placed.get(m))
+                .all(|placed| (view.channels.iter()).any(|c| c.id == *placed && c.open_to(id)))
+        };
+        // Said as for a card that isn't there: a refusal reaches everyone let in.
+        if !reads(member) {
+            return Err(READING_NO_CARD.into());
+        }
         let author = |id: &str| crate::task_changes::message_author(&events, id).cloned();
         let (Some(a), Some(b)) = (author(&card.a), author(&card.b)) else {
             return Err(READING_ASKS_UNKNOWN.into());
@@ -3013,11 +3032,15 @@ impl HostRoom {
                 return Ok(settled);
             }
         };
-        // Only someone who may still answer counts as the other asker: never a Viewer, nor
-        // anyone removed or no longer in the project.
+        // Only someone who may still answer counts as the other asker, whatever they picked
+        // before: never a Viewer, nor anyone removed, no longer in the project or no longer in
+        // the card's channel.
         let can_answer = |h: &HostRoom, id: &str| {
             h.member(id).is_some_and(|m| {
-                m.admitted && m.role != RoomRole::Viewer && !h.room.revoked.iter().any(|r| r == id)
+                m.admitted
+                    && m.role != RoomRole::Viewer
+                    && !h.room.revoked.iter().any(|r| r == id)
+                    && reads(id)
             })
         };
         let host = other.role == crate::chat::Role::Host;
@@ -11885,6 +11908,92 @@ pub(crate) mod tests {
         let (mut h, sous, members) = two_asks(d.path(), "Ana");
         let answer = answer_reading(&mut h, &sous, &members, (1, "m-cy"), the_card(), KeepBoth);
         assert_eq!(answer, Err(READING_WHO.into()), "Cy isn't Accountable here");
+        assert!(sous.readings.borrow().is_empty());
+    }
+
+    /// Puts `messages` in a new channel for `people` (everyone when `None`). Its id.
+    fn placed_for(dir: &Path, messages: &[&str], people: Option<&[&str]>) -> String {
+        let people = people.map(|p| p.iter().map(|m| m.to_string()).collect());
+        let (channel, _) = crate::channels::add(dir, "P", "Plans", None, people, "Dan").unwrap();
+        for m in messages {
+            crate::channels::place(dir, "P", m, &channel.id).unwrap();
+        }
+        channel.id
+    }
+
+    fn now_for(dir: &Path, channel: &str, people: &[&str]) {
+        let people = people.iter().map(|m| m.to_string()).collect();
+        crate::channels::set_people(dir, "P", channel, Some(people), "Dan").unwrap();
+    }
+
+    #[test]
+    fn the_accountable_person_settles_only_a_card_whose_channel_they_can_read() {
+        use crate::readings::Choice::Agree;
+        let all: &[&str] = &["T9", "A", "B"];
+        let outside: &[&str] = &["m-ana", "m-ben"];
+        let inside: &[&str] = &["m-ana", "m-ben", "m-cy"];
+        // The card alone, or one ask alone, in a channel Cy isn't in is enough to refuse.
+        for (messages, people, settles) in [
+            (all, Some(outside), false),
+            (&["T9"][..], Some(outside), false),
+            (&["A"][..], Some(outside), false),
+            (&["B"][..], Some(outside), false),
+            (all, Some(inside), true),
+            (all, None, true),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let (mut h, sous, members) = two_asks(d.path(), "Cy");
+            placed_for(d.path(), messages, people);
+            let got = answer_reading(&mut h, &sous, &members, (1, "m-cy"), the_card(), Agree);
+            let want = if settles {
+                SETTLED
+            } else {
+                Err(READING_NO_CARD.into())
+            };
+            assert_eq!(got, want, "{messages:?} {people:?}");
+            assert_eq!(sous.readings.borrow().len(), usize::from(settles));
+        }
+    }
+
+    #[test]
+    fn someone_taken_out_of_a_cards_channel_can_no_longer_answer_it() {
+        use crate::readings::Choice::{Agree, PickA};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, sous, members) = two_asks(d.path(), "Cy");
+        let everyone = ["m-ana", "m-ben", "m-cy"];
+        let channel = placed_for(d.path(), &["T9", "A", "B"], Some(&everyone));
+        now_for(d.path(), &channel, &["m-ana", "m-ben"]);
+        let mut answer = |seq, who, choice| {
+            answer_reading(&mut h, &sous, &members, (seq, who), the_card(), choice)
+        };
+        assert_eq!(answer(1, "m-cy", Agree), Err(READING_NO_CARD.into()));
+        // Ben picks, then is taken out: his pick settles nothing, and he can't pick again.
+        assert_eq!(answer(2, "m-ben", PickA), waits_for("Ana"));
+        now_for(d.path(), &channel, &["m-ana"]);
+        assert_eq!(answer(3, "m-ana", PickA), Err(READING_ALONE.into()));
+        assert_eq!(answer(4, "m-ben", PickA), Err(READING_NO_CARD.into()));
+        assert!(sous.readings.borrow().is_empty());
+        // Both in it again, they settle it.
+        now_for(d.path(), &channel, &["m-ana", "m-ben"]);
+        assert_eq!(answer(5, "m-ana", PickA), SETTLED);
+    }
+
+    #[test]
+    fn a_card_whose_channel_is_unknown_is_settled_by_no_one_in_the_room() {
+        use crate::readings::Choice::Agree;
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, sous, members) = two_asks(d.path(), "Cy");
+        placed_for(d.path(), &["T9"], None);
+        let file = d.path().join("channels/P.json");
+        let mut saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        saved["channels"] = serde_json::json!([]);
+        std::fs::write(&file, saved.to_string()).unwrap();
+        let mut answer =
+            |seq| answer_reading(&mut h, &sous, &members, (seq, "m-cy"), the_card(), Agree);
+        assert_eq!(answer(1), Err(READING_NO_CARD.into()));
+        std::fs::write(&file, "not json").unwrap();
+        assert_eq!(answer(2), Err(READING_CHANNELS_UNREAD.into()));
         assert!(sous.readings.borrow().is_empty());
     }
 
