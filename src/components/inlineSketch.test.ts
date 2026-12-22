@@ -180,6 +180,29 @@ it("says why a sketch couldn't be removed or brought back, and keeps showing it"
  const undo=removedLine(root).querySelector("button")!;expect(document.activeElement).toBe(undo);
  undo.click();await flush();expect(strip(root)).toHaveLength(3);expect(removedLine(root).hidden).toBe(true);
 });
+it("offers Undo again when the history can't be read after a failure",async()=>{
+ for(const unread of ["list","removed"] as const){
+  const r=rig();const history=withHistory(r,[...three]);const root=await r.open();bin(root,"Header").click();await flush();
+  removedLine(root).querySelector("button")!.focus();
+  vi.mocked(history.restore).mockRejectedValueOnce({message:"The disk is full."});
+  vi.mocked(history[unread]).mockRejectedValueOnce({message:"The disk is full."});
+  press(root,"Undo");await flush();
+  expect(removedLine(root).textContent).toBe("Couldn't bring that sketch back: The disk is full. Removed Header. You can undo this for a day. Undo");
+  expect(document.activeElement).toBe(removedLine(root).querySelector("button"));
+  press(root,"Undo");await flush();expect(strip(root)).toHaveLength(3);
+  dropSketches(new Set());
+ }
+});
+it("a removed sketch reopened from its saved draft isn't brought back either, unless the draft held later edits",async()=>{
+ for(const later of [false,true]){
+  const r=rig({scene:later?scene("later"):scene("kept-d3"),note:"Header",entry:"d3"});const history=withHistory(r,[...three]);const root=await r.open();
+  bin(root,"Header").click();await flush();
+  root.querySelector<HTMLButtonElement>('[aria-label="Open attached sketch Red button"]')!.click();await flush();
+  expect(root.querySelector("input")!.value).toBe("Red button");
+  expect(vi.mocked(history.keep).mock.calls.map(([k])=>[k.id,k.scene])).toEqual(later?[[null,scene("later")]]:[]);
+  dropSketches(new Set());
+ }
+});
 it("opening another sketch doesn't bring back the open one just removed, unless it was drawn on since",async()=>{
  const pick=(root:HTMLElement,label:string)=>root.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click();
  for(const drawnOn of [false,true]){
