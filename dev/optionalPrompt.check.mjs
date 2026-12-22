@@ -67,7 +67,7 @@ try {
   await waiting.first().waitFor({ state: 'detached', timeout: 2 * READ_MS + 10_000 });
   if (tag === 'after') {
     const closed = page.locator('.agent-prompt', { hasText: 'Do you want to proceed?' });
-    assert.equal(await closed.locator('[role="status"]').textContent({ timeout: 5000 }), 'AD is no longer asking this.');
+    assert.equal(await closed.locator('[role="status"]').textContent({ timeout: 5000 }), 'AD stopped asking.');
     assert.equal(await closed.locator('button').count(), 0, 'a closed question has no buttons');
     assert.equal(await page.getByText('closed without an answer').count(), 0, 'no line guesses how it closed');
     // Drawn again, it stays closed.

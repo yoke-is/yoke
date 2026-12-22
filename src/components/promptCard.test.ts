@@ -136,7 +136,7 @@ describe("an agent waiting at a prompt", () => {
     for (let draw = 0; draw < 2; draw++) {
       const cards = promptCards(p as never);
       expect(cards).toHaveLength(1);
-      expect(cards[0].querySelector('[role="status"]')!.textContent).toBe("Concierge is no longer asking this.");
+      expect(cards[0].querySelector('[role="status"]')!.textContent).toBe("Concierge stopped asking.");
       expect(cards[0].querySelector(".about")!.textContent).toBe("Bash command\ngit push origin main");
       expect(cards[0].querySelector(".question")!.textContent).toBe("Do you want to proceed?");
       expect(cards[0].querySelectorAll("button")).toHaveLength(0);

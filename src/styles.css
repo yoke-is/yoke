@@ -1137,7 +1137,10 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .agent-prompt .cut-off { margin: 0; font-size: 12.5px; color: var(--muted); }
 .agent-prompt .options .btn { text-align: left; font-weight: 500; }
 .agent-prompt.closed { background: transparent; color: var(--muted); }
-.agent-prompt.closed h3 { font-weight: 500; }
+.agent-prompt.closed h3 { display: grid; }
+.agent-prompt.closed h3::before { content: attr(data-was); visibility: hidden; }
+.agent-prompt.closed h3::before, .agent-prompt.closed h3 > span { grid-area: 1 / 1; }
+.agent-prompt.closed h3 > span { font-weight: 500; }
 .agent-prompt.closed .options { visibility: hidden; }
 .agent-offer { display: flex; align-items: center; gap: 12px; padding: 8px 12px; background: transparent; border-style: dashed; }
 .agent-offer .offer { margin: 0; flex: 1; font-size: 12.5px; color: var(--muted); }

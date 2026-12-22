@@ -32,6 +32,24 @@ for (const [name, type] of [['chromium', chromium], ['webkit', webkit]]) {
       await next.hover();
       await page.waitForTimeout(500);
       const box = async (l) => l.evaluate((e) => { const r = e.getBoundingClientRect(); return { y: r.y, height: r.height }; });
+      // The card's height with names of many lengths, so a heading that wraps in one state only shows.
+      const heights = () => page.evaluate(async (inbox) => {
+        const { render, state } = await import('/src/app.ts');
+        const { prompts } = await import('/src/agentPrompts.ts');
+        const p = state.projects.find((x) => [...(prompts.open.get(x.id) ?? []), ...(prompts.closed.get(x.id) ?? [])].some((a) => a.id === 'pmock1'));
+        const was = p.chief;
+        const out = {};
+        for (let n = 30; n <= 110; n += 2) {
+          p.chief = 'Release notes and review '.repeat(5).slice(0, n).trim();
+          render();
+          out[n] = document.querySelector(`${inbox ? '.hands-live' : '.thread'} [data-ask="pmock1"]`).getBoundingClientRect().height;
+        }
+        p.chief = was;
+        render();
+        return out;
+      }, view === 'inbox');
+      const open = await heights();
+      assert.ok(new Set(Object.values(open)).size > 1, `${where}: some of the names wrap`);
       const before = { first: await box(first), next: await box(next) };
       assert.ok(before.first.y < before.next.y, `${where}: the question that closes is above the other`);
       const b = await next.boundingBox();
@@ -47,9 +65,12 @@ for (const [name, type] of [['chromium', chromium], ['webkit', webkit]]) {
           await new Promise((r) => setTimeout(r, 50));
         }
       });
-      await first.getByText('is no longer asking this.').waitFor({ timeout: 5000 });
+      await first.getByText('stopped asking.').waitFor({ timeout: 5000 });
       await page.waitForTimeout(500);
       const after = { first: await box(first), next: await box(next) };
+      const closed = await heights();
+      const resized = Object.keys(open).filter((n) => Math.abs(open[n] - closed[n]) > 0.5);
+      if (resized.length) failures.push(`${where}: the card changes height with a name of ${resized.join(', ')} letters`);
       const moved = after.next.y - before.next.y;
       const under = await page.evaluate(([x, y]) => {
         const el = document.elementFromPoint(x, y)?.closest('button');

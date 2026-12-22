@@ -29,13 +29,16 @@ function dismissal(options: string[]): number {
 }
 
 /** A question that left the agent's screen with no answer from here. How it ended isn't known, so it doesn't say.
- *  It keeps its heading, and its options as hidden text, so it keeps its height and no button below moves under the pointer. */
+ *  Its old heading and options keep their space, so it keeps its height and no button below moves under the pointer. */
 function closedCard(p: Project, ask: AgentPrompt): HTMLElement {
   const who = shownName(p, ask.agent);
   const el = card(p, ask);
   el.classList.add("closed");
   el.setAttribute("aria-label", `${who}'s closed question`);
-  el.querySelector("h3")!.replaceChildren(h("span", { role: "status" }, `${who} is no longer asking this.`));
+  // Shorter than the open heading, whose words the stylesheet still lays out unseen, for the lines a long name wraps to.
+  const heading = el.querySelector("h3")!;
+  heading.dataset.was = heading.textContent;
+  heading.replaceChildren(h("span", { role: "status" }, `${who} stopped asking.`));
   for (const b of el.querySelectorAll("button")) b.replaceWith(h("span", { class: b.className }, b.textContent));
   return el;
 }
