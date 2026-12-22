@@ -220,7 +220,7 @@ function buildTurns(events: ChatEvent[]): Turn[] {
     if (e.type === "sent") {
       const t: Turn = { id: e.id, at: e.at, text: e.text, to: e.to, label: e.label, replies: [], answered: e.author?.role === "notice", author: e.author ?? HOST };
       if (t.author.role === "host" && quotesImessage(e.text)) {
-        t.text = withoutImessageMark(e.text);
+        t.text = readOnce(e, e.text, "unmarked", withoutImessageMark);
         t.quotesImessage = true;
       }
       if (e.context) t.context = e.context;
