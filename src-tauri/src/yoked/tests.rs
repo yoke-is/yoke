@@ -5051,23 +5051,21 @@ fn a_stop_goes_by_what_another_stop_recorded_meanwhile() {
 
 #[test]
 fn global_stop_names_the_agents_it_didnt_end() {
-    let said = |stopped, still: &[&str], may: &[&str]| {
-        super::stopped_text("Suspended 1 kitchens.".into(), stopped, still, may)
-    };
+    let said =
+        |stopped, left: &[&str]| super::stopped_text("Suspended 1 kitchens.".into(), stopped, left);
     assert_eq!(
-        said(2, &[], &[]),
+        said(2, &[]),
         (true, "Suspended 1 kitchens. Stopped 2 agents.".into())
     );
     assert_eq!(
-        said(1, &["Atlas", "Birch"], &["Cedar"]),
+        said(1, &["Atlas", "Birch"]),
         (
             false,
-            "Suspended 1 kitchens. Still running: Atlas, Birch. May still be running: Cedar."
-                .into()
+            "Suspended 1 kitchens. May still be running: Atlas, Birch.".into()
         )
     );
     assert_eq!(
-        super::stopped_text(String::new(), 0, &[], &["Cedar"]),
+        super::stopped_text(String::new(), 0, &["Cedar"]),
         (false, "May still be running: Cedar.".into())
     );
 }
