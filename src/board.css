@@ -311,7 +311,6 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .mention-media { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
 .mention-media .message-media { margin: 0; }
 .mention-media .message-image img { width: 80px; height: 60px; object-fit: contain; }
-.mention-media .message-image:not(.sized).missing img { width: 80px; height: 60px; }
 .board-view .drawer .task-agent {
   color: var(--ink, #15140F); background: transparent; border: 1px solid var(--field-border, var(--b-rule));
 }

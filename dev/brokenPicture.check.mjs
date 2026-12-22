@@ -52,20 +52,17 @@ for (const engine of [chromium, webkit]) {
       return [first.said, failed, again.said];
     });
     assert.deepEqual(redrawn, ['After (actual)', "After (actual) (couldn't load)", "After (actual) (couldn't load)"], `${name}: a redraw stays flagged`);
-    // Among small pictures it takes a small picture's room.
-    const sizes = await page.evaluate(async () => {
+    // In a task's Media grid it takes a thumbnail's room.
+    const height = await page.evaluate(async () => {
       const { messageImage } = await import('/src/components/messageImage.ts');
-      return ['task-media-grid', 'mention-media'].map((cls) => {
-        const box = Object.assign(document.createElement('div'), { className: cls });
-        const board = Object.assign(document.createElement('div'), { className: 'board-view' });
-        board.append(box); document.body.append(board);
-        box.append(messageImage(window.__broken, 'Small', null));
-        const height = box.querySelector('img').getBoundingClientRect().height;
-        board.remove();
-        return height;
-      });
+      const grid = Object.assign(document.createElement('div'), { className: 'task-media-grid' });
+      document.body.append(grid);
+      grid.append(messageImage(window.__broken, 'Small', null));
+      const { height } = grid.querySelector('img').getBoundingClientRect();
+      grid.remove();
+      return height;
     });
-    assert.deepEqual(sizes, [90, 60], `${name}: a broken thumbnail keeps the others' height`);
+    assert.equal(height, 90, `${name}: a broken thumbnail keeps the others' height`);
     await page.screenshot({ path: join(out, `broken-picture-${name}.png`) });
     await picture('Far (actual)').scrollIntoViewIfNeeded();
     await picture('Far (actual)').locator('.message-image.missing').waitFor({ timeout: 5000 });

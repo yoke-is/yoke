@@ -152,6 +152,23 @@ describe("a message's referenced image", () => {
     expect(unnamed.querySelector(".media-caption")!.textContent).toBe("Image (couldn't load)");
   });
 
+  it("redrawn from a reference, a picture the browser can't draw is flagged at once in the room its size gives it", async () => {
+    call.mockResolvedValue(PNG);
+    const src = `yoke-image:01T.9.0.${PNG.length}.900.3201`;
+    const first = messageImage(src, "shot", "01T");
+    near();
+    await tick();
+    first.querySelector("img")!.dispatchEvent(new Event("error"));
+    const missing = vi.fn();
+    const redrawn = messageImage(src, "shot", "01T", undefined, 1, missing);
+    const button = redrawn.querySelector<HTMLButtonElement>(".message-image.missing.sized")!;
+    expect(button.disabled).toBe(true);
+    expect(redrawn.querySelector("img")!.getAttribute("src")!.startsWith("data:image/svg+xml,")).toBe(true);
+    expect(redrawn.querySelector(".media-caption")!.textContent).toBe("shot (couldn't load)");
+    await tick();
+    expect(missing).toHaveBeenCalledOnce();
+  });
+
   it("drawn twice, flags each copy the browser can't draw, and any redraw at once", async () => {
     const src = "data:image/png;base64,dHdpY2U=";
     const said = (el: HTMLElement) => el.querySelector(".media-caption")!.textContent;
