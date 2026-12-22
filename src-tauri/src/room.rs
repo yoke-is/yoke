@@ -344,6 +344,23 @@ pub struct OwnerAgent {
     pub approved_at: u64,
 }
 
+/// An Owner's own agent as the agents panel lists it, under its person. Yoke has no word yet of
+/// what it is doing, so it is never shown as working or idle.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SharedOwnerAgent {
+    /// Its person's member id.
+    pub member: String,
+    /// Its person's name as the room lists them; empty when the room has none for them.
+    pub owner: String,
+    pub name: String,
+    /// Which kind of agent it is (`OWNER_RUNTIMES`).
+    pub runtime: String,
+    /// Offered, and waiting for the host's Approve of its first join. Only the host's window
+    /// lists these: the agents snapshot carries approved agents alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub waiting: bool,
+}
+
 impl Held {
     /// As the window shows it: without an Owner's reply key.
     pub fn for_window(&self) -> Held {
@@ -688,7 +705,56 @@ pub struct KeyAsk {
     token: String,
 }
 
-/// A reusable secret link: anyone who opens it joins as `role`, at once, until the host revokes it.
+/// How long a secret link may last, in milliseconds, as the relay takes it: a minute, an hour, a
+/// day, a week, 30 days or 365 days. None (no length) keeps it until the host revokes it.
+pub const LINK_LASTS: [u64; 6] = [
+    60_000,
+    3_600_000,
+    86_400_000,
+    604_800_000,
+    2_592_000_000,
+    31_536_000_000,
+];
+
+/// What the window says for a length the relay doesn't take.
+pub const BAD_LASTS: &str =
+    "A secret link lasts a minute, an hour, a day, a week, a month, a year, or until it's revoked.";
+
+/// `lasts` when it is one of `LINK_LASTS` or None.
+pub fn link_lasts(lasts: Option<u64>) -> Result<Option<u64>, String> {
+    match lasts {
+        Some(ms) if !LINK_LASTS.contains(&ms) => Err(BAD_LASTS.into()),
+        l => Ok(l),
+    }
+}
+
+/// The length to make a link again with, for one that stops at `expires` (None: until revoked),
+/// so the new one never outlives it: the longest in `LINK_LASTS` that ends by then. None when
+/// none does: it ran out, or is about to.
+pub fn lasts_until(expires: Option<u64>, now: u64) -> Option<Option<u64>> {
+    let Some(end) = expires else {
+        return Some(None);
+    };
+    let fits = |ms: &&u64| now.saturating_add(**ms) <= end;
+    LINK_LASTS.iter().rfind(fits).map(|&ms| Some(ms))
+}
+
+/// A length in words, as the room-links log's undo names it.
+pub fn lasts_words(lasts: Option<u64>) -> &'static str {
+    match lasts {
+        None => "never expire",
+        Some(60_000) => "last 1 minute",
+        Some(3_600_000) => "last 1 hour",
+        Some(86_400_000) => "last 1 day",
+        Some(604_800_000) => "last 1 week",
+        Some(2_592_000_000) => "last 1 month",
+        Some(31_536_000_000) => "last 1 year",
+        Some(_) => "last a length this Yoke doesn't offer",
+    }
+}
+
+/// A reusable secret link: anyone who opens it joins as `role`, at once, until the host revokes it
+/// or it runs out.
 // No Debug: it holds the link's secret.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct SecretLink {
@@ -697,6 +763,12 @@ pub struct SecretLink {
     secret: String,
     /// Milliseconds since the epoch.
     pub created: u64,
+    /// When it stops letting anyone in, in milliseconds since the epoch; None until it is revoked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires: Option<u64>,
+    /// The length last chosen for it (one of `LINK_LASTS`); None for one kept until revoked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lasts: Option<u64>,
     /// Who made it; None for a link made before makers were kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<Maker>,
@@ -704,6 +776,13 @@ pub struct SecretLink {
     /// before roles were kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by_role: Option<RoomRole>,
+}
+
+impl SecretLink {
+    /// Whether it still lets people in at `now`.
+    pub fn live(&self, now: u64) -> bool {
+        self.expires.is_none_or(|e| e > now)
+    }
 }
 
 /// How many revoked secret links a room remembers for its invite history.
@@ -735,6 +814,10 @@ pub struct LinkView {
     pub created: u64,
     /// How many people are in the room through it, when the relay could say.
     pub joined: Option<u32>,
+    /// When it stops letting anyone in; None until it is revoked (and from a host from before
+    /// link lengths).
+    #[serde(default)]
+    pub expires: Option<u64>,
 }
 
 // By hand, so the url and the room key in it never reach a log.
@@ -745,6 +828,7 @@ impl std::fmt::Debug for LinkView {
             .field("role", &self.role)
             .field("created", &self.created)
             .field("joined", &self.joined)
+            .field("expires", &self.expires)
             .finish_non_exhaustive()
     }
 }
@@ -772,7 +856,7 @@ pub struct RelayInvite {
     /// A secret link rather than a single-use invite.
     #[serde(default)]
     pub reusable: bool,
-    /// When a single-use invite stops working; None for a secret link.
+    /// When it stops working; None for a secret link kept until it is revoked.
     #[serde(default)]
     pub expires: Option<u64>,
     /// A single-use invite someone has opened.
@@ -796,10 +880,16 @@ pub struct InviteList {
     pub people: Vec<Joiner>,
 }
 
+/// A secret link the relay just made: its id, secret, creation time and expiry.
+pub type NewLink = (String, String, u64, Option<u64>);
+
 /// The relay's routes for reusable secret links.
 pub trait Links {
-    /// A new reusable link for `role`: its id, secret and creation time.
-    fn create_link(&self, role: RoomRole) -> Result<(String, String, u64), String>;
+    /// A new reusable link for `role` that works for `lasts` from now (None: until revoked).
+    fn create_link(&self, role: RoomRole, lasts: Option<u64>) -> Result<NewLink, String>;
+    /// Make the secret link `id` work for `lasts` from now, whether or not it had run out: its
+    /// new expiry.
+    fn set_lasts(&self, id: &str, lasts: Option<u64>) -> Result<Option<u64>, String>;
     /// Every invite the relay still holds for the room, with who joined through each.
     fn invites(&self) -> Result<InviteList, String>;
 }
@@ -1057,6 +1147,9 @@ pub trait Members {
     fn set_name(&self, _name: &str) -> Result<bool, String> {
         Ok(false)
     }
+    /// The room's socket connected again: the reads above open a new connection to the relay
+    /// instead of trusting the one kept from before, which a network change may have dropped.
+    fn fresh_connection(&self) {}
     /// Whether anyone let in is connected to the room now, by the relay's member list. An error
     /// when it can't say, as from a relay whose list doesn't say who is connected.
     fn online(&self) -> Result<bool, String> {
@@ -1114,9 +1207,12 @@ pub enum OwnerAsk {
     },
     /// The room's members as the host knows them.
     Members,
-    /// The host's reusable secret link for `role`, made if there is none yet.
+    /// The host's reusable secret link for `role`, made if there is no live one yet, working for
+    /// `lasts` (one of `LINK_LASTS`) when made; none keeps it until it is revoked.
     Link {
         role: RoomRole,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lasts: Option<u64>,
     },
     /// The host's reusable secret links.
     Links,
@@ -1376,6 +1472,10 @@ pub const NOT_AN_AGENT_KIND: &str =
 pub const OFFER_WAITING: &str = "That agent is already waiting for the host's Approve";
 /// Why the host turns down an offered agent while everything is stopped.
 pub const OFFER_STOPPED: &str = "The host's Yoke is stopped; offer the agent again after Resume";
+/// Why the host's Remove of an Owner's agent didn't go: it is no longer one of theirs here.
+pub const NOT_OWNER_AGENT: &str = "That agent is no longer in the project";
+/// Why the host's Remove of an Owner's agent didn't go: everything is stopped.
+pub const REMOVE_STOPPED: &str = "Everything is stopped; remove the agent after Resume";
 /// Why the host turns down taking back an agent the asker hasn't offered.
 pub const NO_OFFERED_AGENT: &str = "You haven't offered an agent by that name";
 /// Why the host turns down an offered agent named as the Concierge is.
@@ -1509,6 +1609,8 @@ pub struct HostRoom {
     /// A name the relay refused to keep for good, not asked again until the name changes. Never
     /// kept: the next launch asks once more, in case the relay has been updated.
     name_refused: Option<String>,
+    /// Reads of the requests to join that failed since the last one that went through.
+    join_read_failures: u32,
 }
 
 /// How long the window has to answer a guest's Send to agents before it is offered again.
@@ -1652,6 +1754,7 @@ impl HostRoom {
             halt: None,
             key_failed: None,
             name_refused: None,
+            join_read_failures: 0,
         })
     }
 
@@ -2553,7 +2656,7 @@ impl HostRoom {
                 .is_some_and(|m| m.role == RoomRole::Lead);
             match &a.ask {
                 // A Team lead invites at their own role or below.
-                OwnerAsk::Invite { role } | OwnerAsk::Link { role }
+                OwnerAsk::Invite { role } | OwnerAsk::Link { role, .. }
                     if lead && *role == RoomRole::Owner =>
                 {
                     (Vec::new(), Err(LEAD_INVITES.into()))
@@ -2610,18 +2713,19 @@ impl HostRoom {
                 OwnerAsk::Link { .. } | OwnerAsk::Links if members.links().is_none() => {
                     (Vec::new(), Err(NO_LINKS.into()))
                 }
-                OwnerAsk::Link { role } => {
+                OwnerAsk::Link { role, lasts } => {
                     let links = members.links().expect("checked above");
                     let by_role = self.member(member).map(|m| m.role);
                     let maker = Maker::Owner(member.into());
-                    let done = self
-                        .link_by(*role, links, maker, by_role)
-                        .map(|(view, made)| {
+                    let now = crate::chat::now_ms();
+                    let done = self.link_by(*role, *lasts, links, maker, by_role, now).map(
+                        |(view, made)| {
                             if made {
                                 self.log_link(member, "create", &view.id, *role, "revoke the link");
                             }
                             Answer::Links(self.link_views(lead))
-                        });
+                        },
+                    );
                     (Vec::new(), done)
                 }
                 OwnerAsk::Links => {
@@ -3047,6 +3151,73 @@ impl HostRoom {
         &self.room.owner_agents
     }
 
+    /// Owners' agents as the agents panel lists them: those approved, and with `waiting` also
+    /// those offered and waiting for Approve.
+    pub fn shared_owner_agents(&self, waiting: bool) -> Vec<SharedOwnerAgent> {
+        let owner = |member: &str| {
+            self.member(member)
+                .map(|m| m.name.clone())
+                .unwrap_or_default()
+        };
+        let approved = self.room.owner_agents.iter().map(|a| SharedOwnerAgent {
+            member: a.member.clone(),
+            owner: owner(&a.member),
+            name: a.name.clone(),
+            runtime: a.runtime.clone(),
+            waiting: false,
+        });
+        let offered = (self.room.held.iter()).filter(|_| waiting).filter_map(|h| {
+            h.offer.as_ref().map(|x| SharedOwnerAgent {
+                member: h.member.clone(),
+                owner: owner(&h.member),
+                name: x.name.clone(),
+                runtime: x.runtime.clone(),
+                waiting: true,
+            })
+        });
+        approved.chain(offered).collect()
+    }
+
+    /// The host's Remove of `member`'s approved agent `name`, the undo of its Approve: it leaves
+    /// the project's agents for everyone, and a line in `room-owner-actions.jsonl` says so. The
+    /// Owner can offer it again, which asks the host again.
+    pub fn remove_agent(&mut self, member: &str, name: &str) -> Result<(), String> {
+        if !self.running() {
+            return Err(REMOVE_STOPPED.into());
+        }
+        let Some(gone) = self.owner_agent(member, name).cloned() else {
+            return Err(NOT_OWNER_AGENT.into());
+        };
+        self.remove_owner_agent(member, name);
+        let dir = self
+            .path
+            .parent()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf);
+        let line = serde_json::json!({
+            "at": crate::chat::now_ms(),
+            "project": self.room.project,
+            "by": "host",
+            "do": "remove_agent",
+            "member": member,
+            "name": self.member(member).map(|m| m.name.clone()),
+            "agent": gone.name,
+            "runtime": gone.runtime,
+            "undo": format!("{} offers {} again and the host approves it", self.name_of(member), gone.name),
+        });
+        let write = |dir: PathBuf| -> io::Result<()> {
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join("room-owner-actions.jsonl"))?;
+            io::Write::write_all(&mut f, format!("{line}\n").as_bytes())
+        };
+        if let Some(Err(e)) = dir.map(write) {
+            eprintln!("yoke: logging the host's Remove of an Owner's agent: {e}");
+        }
+        Ok(())
+    }
+
     /// Take back `member`'s agent `name`: its waiting offer is closed in the audit log as
     /// withdrawn and answered, and an approved one is removed.
     fn withdraw_agent(&mut self, member: &str, name: &str) -> (Vec<Frame>, Result<Answer, String>) {
@@ -3155,7 +3326,13 @@ impl HostRoom {
     /// The host's secret links as it holds them, without asking the relay how many joined, as
     /// a guest who asks may see them: a Team lead's (`lead`) leave out Owner links.
     fn link_views(&self, lead: bool) -> Vec<LinkView> {
-        let all = self.room.links.iter().map(|l| self.link_view(l, None));
+        let now = crate::chat::now_ms();
+        let all = self
+            .room
+            .links
+            .iter()
+            .filter(|l| l.live(now))
+            .map(|l| self.link_view(l, None));
         shown_to(lead, all.collect())
     }
 
@@ -3886,11 +4063,7 @@ impl HostRoom {
             .filter(|r| !self.room.recorded.contains(r))
             .cloned()
             .collect();
-        let Some(dir) = self.rooms_parent() else {
-            return;
-        };
-        let running = matches!(std::fs::metadata(dir.join(crate::stop::FILE)), Err(e) if e.kind() == io::ErrorKind::NotFound);
-        if unrecorded.is_empty() || !running {
+        if unrecorded.is_empty() || !self.running() {
             return;
         }
         for id in unrecorded {
@@ -4051,39 +4224,65 @@ impl HostRoom {
     }
 
     /// Whether the relay's word that a member came in admitted is the host's own: `invite`, the
-    /// link the relay says they used, is a live reusable link of the host's for exactly their role.
-    /// Only the relay's `member` frame is taken this way; one the host missed leaves the member
-    /// waiting for Admit.
+    /// link the relay says they used, is a live reusable link of the host's for exactly their role,
+    /// one that hasn't run out. Only the relay's `member` frame is taken this way; one the host
+    /// missed leaves the member waiting for Admit.
     fn link_admits(&self, role: RoomRole, invite: Option<&str>) -> bool {
+        let now = crate::chat::now_ms();
         self.room
             .links
             .iter()
-            .any(|l| Some(l.id.as_str()) == invite && l.role == role)
+            .any(|l| Some(l.id.as_str()) == invite && l.role == role && l.live(now))
     }
 
-    /// The host's reusable link for `role`, made on the relay if there is none yet; and whether
-    /// it was made now.
+    /// The host's reusable link for `role`, made on the relay (kept until revoked) if there is
+    /// no live one yet; and whether it was made now.
     pub fn link(&mut self, role: RoomRole, links: &dyn Links) -> Result<(LinkView, bool), String> {
-        self.link_by(role, links, Maker::Host, None)
+        self.link_lasting(role, None, links, crate::chat::now_ms())
     }
 
-    /// `link`, made by `by`, a guest then in `by_role`.
+    /// `link`, one made now working for `lasts` (None: until revoked). A live link already there
+    /// is handed out as it is; one that ran out by `now` never is.
+    pub fn link_lasting(
+        &mut self,
+        role: RoomRole,
+        lasts: Option<u64>,
+        links: &dyn Links,
+        now: u64,
+    ) -> Result<(LinkView, bool), String> {
+        self.link_by(role, lasts, links, Maker::Host, None, now)
+    }
+
+    /// The host's link for `role` that still lets people in at `now`.
+    fn live_link(&self, role: RoomRole, now: u64) -> Option<&SecretLink> {
+        self.room
+            .links
+            .iter()
+            .find(|l| l.role == role && l.live(now))
+    }
+
+    /// `link_lasting`, made by `by`, a guest then in `by_role`.
     fn link_by(
         &mut self,
         role: RoomRole,
+        lasts: Option<u64>,
         links: &dyn Links,
         by: Maker,
         by_role: Option<RoomRole>,
+        now: u64,
     ) -> Result<(LinkView, bool), String> {
-        if let Some(l) = self.room.links.iter().find(|l| l.role == role) {
+        if let Some(l) = self.live_link(role, now) {
             return Ok((self.link_view(l, None), false));
         }
-        let (id, secret, created) = links.create_link(role)?;
+        let lasts = link_lasts(lasts)?;
+        let (id, secret, created, expires) = links.create_link(role, lasts)?;
         let l = SecretLink {
             id: id.clone(),
             role,
             secret,
             created,
+            expires,
+            lasts,
             by: Some(by),
             by_role,
         };
@@ -4128,13 +4327,11 @@ impl HostRoom {
             return Ok(Vec::new());
         };
         let mut out = Vec::new();
+        let now = crate::chat::now_ms();
         for (id, role) in people {
-            self.link(*role, links)?;
+            self.link_lasting(*role, None, links, now)?;
             let l = self
-                .room
-                .links
-                .iter()
-                .find(|l| l.role == *role)
+                .live_link(*role, now)
                 .ok_or("the new server's link wasn't kept")?;
             let notice = crate::dm::Sealed::Moved {
                 from: from.host.clone(),
@@ -4194,15 +4391,45 @@ impl HostRoom {
             self.persist();
         }
         let joined = |id: &str| list.invites.iter().find(|i| i.id == id).map(|i| i.joined);
+        // A link that ran out shows in the history only, where it can be renewed.
         Ok(SharingView {
             links: self
                 .room
                 .links
                 .iter()
+                .filter(|l| l.live(now))
                 .map(|l| self.link_view(l, joined(&l.id)))
                 .collect(),
             history: self.history_of(&list, now),
         })
+    }
+
+    /// Make the secret link `id` work for `lasts` from `now` (None: until revoked), whether or
+    /// not it had run out. The link as it was before, for the log's undo, and its new expiry as
+    /// the relay set it. Refused for a link this
+    /// room doesn't hold, and for renewing a run-out link whose role has a live one since: a role
+    /// has one live link.
+    pub fn set_link_lasts(
+        &mut self,
+        id: &str,
+        lasts: Option<u64>,
+        links: &dyn Links,
+        now: u64,
+    ) -> Result<(SecretLink, Option<u64>), String> {
+        let lasts = link_lasts(lasts)?;
+        let Some(was) = self.room.links.iter().find(|l| l.id == id).cloned() else {
+            return Err("That link was revoked, so it can't be changed.".into());
+        };
+        if !was.live(now) && self.live_link(was.role, now).is_some() {
+            return Err("This role has a newer link. Change that one instead.".into());
+        }
+        let expires = links.set_lasts(id, lasts)?;
+        if let Some(l) = self.room.links.iter_mut().find(|l| l.id == id) {
+            l.expires = expires;
+            l.lasts = lasts;
+        }
+        self.persist();
+        Ok((was, expires))
     }
 
     /// Revoke a reusable link: no one else joins through it. The people it let in stay until
@@ -4265,10 +4492,11 @@ impl HostRoom {
         Ok(Some(used))
     }
 
-    /// Close every invite the relay lists as still open: each secret link revoked, each unused
-    /// single-use invite withdrawn, and one this room has no record of dropped on the relay, so
-    /// no link it lists lets anyone in. Used and expired invites stay in the history. The ones
-    /// closed, and the first error, after trying the rest.
+    /// Close every invite the relay lists: each secret link revoked, each unused single-use invite
+    /// withdrawn, and one this room has no record of dropped on the relay, so no link it lists
+    /// lets anyone in. One that ran out by this Mac's clock goes too, since the relay's clock
+    /// decides and may be behind. Used invites stay in the history. The ones closed, and the first
+    /// error, after trying the rest.
     pub fn revoke_all_links(
         &mut self,
         links: &dyn Links,
@@ -4280,7 +4508,7 @@ impl HostRoom {
         let mut failed = None;
         for v in open
             .into_iter()
-            .filter(|v| v.status == InviteStatus::Active)
+            .filter(|v| matches!(v.status, InviteStatus::Active | InviteStatus::Expired))
         {
             let done = match self.revoke_link(&v.id, members) {
                 Ok(Some(_)) => Ok(()),
@@ -4349,7 +4577,9 @@ impl HostRoom {
                 // A relay from before it kept the time says 0.
                 created: i.created.filter(|&c| c > 0),
                 expires: i.expires,
-                status: if i.reusable {
+                status: if i.reusable && i.expires.is_some_and(|e| e <= now) {
+                    InviteStatus::Expired
+                } else if i.reusable {
                     InviteStatus::Active
                 } else if i.used {
                     InviteStatus::Used
@@ -4393,6 +4623,7 @@ impl HostRoom {
             url: invite_link_role(secret_link(&self.room, &l.secret), l.role),
             created: l.created,
             joined,
+            expires: l.expires,
         }
     }
 
@@ -5500,6 +5731,17 @@ impl HostRoom {
             .then_some(name)
     }
 
+    /// Count a failed read of the requests to join: true when the one before it failed too.
+    pub fn join_read_failed(&mut self) -> bool {
+        self.join_read_failures += 1;
+        self.join_read_failures >= 2
+    }
+
+    /// A read of the requests to join went through.
+    pub fn join_read_ok(&mut self) {
+        self.join_read_failures = 0;
+    }
+
     /// Record that the relay refused to keep `name`, so it isn't asked again until the name changes.
     pub fn name_refused(&mut self, name: String) {
         self.name_refused = Some(name);
@@ -5828,6 +6070,17 @@ impl HostRoom {
                     }
                 }
                 v["accountable"] = a;
+            }
+            fitted = v;
+            &fitted
+        } else if kind == "agents" && !self.room.owner_agents.is_empty() {
+            // Owners' approved agents, each under its person, for every member's panel.
+            let mut v = value.clone();
+            if let Some(o) = v.as_object_mut() {
+                o.insert(
+                    "owner_agents".into(),
+                    serde_json::json!(self.shared_owner_agents(false)),
+                );
             }
             fitted = v;
             &fitted
@@ -6243,7 +6496,8 @@ impl Sous for AppSous<'_> {
     fn beads(&self) -> Result<serde_json::Value, String> {
         *self.read.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let project = self.project()?;
-        let list = crate::beads::list(self.bridge, &project).map_err(|e| e.to_string())?;
+        let list = crate::beads::recent(self.bridge, &project, crate::beads::READ_TIMEOUT)
+            .map_err(|e| e.to_string())?;
         *self.read.lock().unwrap_or_else(|e| e.into_inner()) = Some(list.clone());
         crate::beads::with_last_comments(list, |all, ids| {
             crate::beads::last_comments_in(self.bridge, &project, all, ids)
@@ -10282,7 +10536,7 @@ pub(crate) mod tests {
         done.unwrap();
         assert!(matches!(&acks(&h, &out)[..], [Ack::Sent { .. }]));
         assert!(h.room.held.is_empty());
-        // Sending reads the roster first, to see whether the lead is busy.
+        // Sending can read the roster first.
         let calls: Vec<_> = rig
             .calls()
             .into_iter()
@@ -10453,8 +10707,7 @@ pub(crate) mod tests {
             id: "m1".into(),
             at: 1,
             file: "send-unconfirmed-m1.md".into(),
-            text: "Yoke couldn't confirm that Concierge got this message (local diagnostic). It may have arrived: check before sending it again.".into(),
-        };
+            text: "Yoke couldn't confirm that Concierge got this message (local diagnostic). It may have arrived: check before sending it again.".into(), by_concierge: false, };
         assert!(matches!(
             fit_event(event),
             Some(Event::Posted { text, .. })
@@ -10717,6 +10970,7 @@ pub(crate) mod tests {
             ),
             created: 1,
             joined: Some(2),
+            expires: None,
         };
         let named = view.clone().named("Site & co");
         assert_eq!(
@@ -11106,6 +11360,8 @@ pub(crate) mod tests {
             role: RoomRole::Viewer,
             secret: "s".into(),
             created: 0,
+            expires: None,
+            lasts: None,
             by: None,
             by_role: None,
         });
@@ -11116,6 +11372,10 @@ pub(crate) mod tests {
         let waiting = r#"{"v":1,"seq":2,"from":"relay","type":"member","body":"","member":"m9","name":"Bo","role":"viewer","invite":"inv-1","by":"link"}"#;
         h.on_frame(relay_frame(waiting), &sous, &sam());
         assert!(matches!(h.member("m9"), Some(m) if !m.admitted));
+        // Through a link of the host's that has run out, they wait for Admit.
+        h.room.links[0].expires = Some(1);
+        h.on_frame(joined(3, "m7", "l1", "reusable"), &sous, &sam());
+        assert!(matches!(h.member("m7"), Some(m) if !m.admitted));
     }
 
     #[test]
@@ -11128,6 +11388,8 @@ pub(crate) mod tests {
             role: RoomRole::Viewer,
             secret: "s".into(),
             created: 0,
+            expires: None,
+            lasts: None,
             by: None,
             by_role: None,
         });
@@ -12331,6 +12593,7 @@ pub(crate) mod tests {
                 "Choose A\n\n![A](data:image/png;base64,{})",
                 "a".repeat(MAX_PLAIN)
             ),
+            by_concierge: false,
         };
         let Event::Posted { text, .. } = fit_event(event).unwrap() else {
             panic!("posted event");
@@ -12350,6 +12613,7 @@ pub(crate) mod tests {
             at: 1,
             file: "M.md".into(),
             text: format!("Here is the board.\n\n![Board](data:image/png;base64,{data})\n\nDone."),
+            by_concierge: false,
         };
         assert!(serde_json::to_string(&event).unwrap().len() > MAX_PLAIN);
         let fitted = fit_event(shrunk(vec![event], &|| false).remove(0)).unwrap();
@@ -12377,6 +12641,7 @@ pub(crate) mod tests {
                 "{}\n\n![Board](data:image/png;base64,{data})",
                 "a".repeat(MAX_PLAIN - 5_000)
             ),
+            by_concierge: false,
         };
         let crowded = shrunk(vec![crowded], &|| false).remove(0);
         let Event::Posted { text, .. } = fit_event(crowded).unwrap() else {
@@ -12409,6 +12674,7 @@ pub(crate) mod tests {
             at: n,
             file: format!("p{n}.md"),
             text: format!("post {n}"),
+            by_concierge: false,
         };
         let read = |looked, n| Gathered {
             looked,
@@ -12435,6 +12701,7 @@ pub(crate) mod tests {
             at: 1,
             file: format!("{id}.md"),
             text: format!("![Board](data:image/png;base64,{data})"),
+            by_concierge: false,
         };
         let events: Vec<Event> = ["A", "B", "C", "D", "E"].map(shot).into();
         // A deadline already spent (or a stop already pressed) starts no conversion at all.
@@ -12645,6 +12912,7 @@ pub(crate) mod tests {
             at: 2,
             file: "update.md".into(),
             text: "Public update".into(),
+            by_concierge: false,
         };
         let notice: Event = serde_json::from_value(serde_json::json!({
             "type":"sent", "id":"n", "at":3, "text":"@fern task-1 (Ship it) is done.",
@@ -12936,29 +13204,50 @@ pub(crate) mod tests {
         assert_eq!(mode & 0o777, 0o600);
     }
 
-    /// A relay that makes secret links `l0`, `l1`, ... and holds the ones in `held`.
+    /// A relay that makes secret links `l0`, `l1`, ... and holds the ones in `held`. A length
+    /// runs from its clock, `now`.
     #[derive(Default)]
     pub(crate) struct FakeLinks {
         made: RefCell<u32>,
         held: RefCell<Vec<RelayInvite>>,
         dropped: RefCell<Vec<String>>,
         people: RefCell<Vec<Joiner>>,
+        pub(crate) now: RefCell<u64>,
+        /// Each `set_lasts` asked: the link and its length.
+        lasted: RefCell<Vec<(String, Option<u64>)>>,
     }
 
     impl Links for FakeLinks {
-        fn create_link(&self, role: RoomRole) -> Result<(String, String, u64), String> {
+        fn create_link(&self, role: RoomRole, lasts: Option<u64>) -> Result<NewLink, String> {
             let n = *self.made.borrow();
             *self.made.borrow_mut() += 1;
+            let expires = lasts.map(|ms| *self.now.borrow() + ms);
             self.held.borrow_mut().push(RelayInvite {
                 id: format!("l{n}"),
                 joined: 0,
                 role,
                 created: Some(100 + u64::from(n)),
                 reusable: true,
-                expires: None,
+                expires,
                 used: false,
             });
-            Ok((format!("l{n}"), format!("secret{n}"), 100 + u64::from(n)))
+            Ok((
+                format!("l{n}"),
+                format!("secret{n}"),
+                100 + u64::from(n),
+                expires,
+            ))
+        }
+        fn set_lasts(&self, id: &str, lasts: Option<u64>) -> Result<Option<u64>, String> {
+            let expires = lasts.map(|ms| *self.now.borrow() + ms);
+            let mut held = self.held.borrow_mut();
+            let i = held.iter_mut().find(|i| i.id == id).ok_or("no_invite")?;
+            if !i.reusable {
+                return Err("not_reusable".into());
+            }
+            i.expires = expires;
+            self.lasted.borrow_mut().push((id.into(), lasts));
+            Ok(expires)
         }
         fn invites(&self) -> Result<InviteList, String> {
             Ok(InviteList {
@@ -12966,6 +13255,112 @@ pub(crate) mod tests {
                 people: self.people.borrow().clone(),
             })
         }
+    }
+
+    const MINUTE: u64 = 60_000;
+    const DAY: u64 = 86_400_000;
+
+    #[test]
+    fn a_link_that_ran_out_is_never_handed_out_again_and_shows_as_expired() {
+        let d = tempfile::tempdir().unwrap();
+        let relay = FakeLinks::default();
+        let mut h = host_room(d.path());
+        let (first, made) = h
+            .link_lasting(RoomRole::Viewer, Some(MINUTE), &relay, 0)
+            .unwrap();
+        assert!(made);
+        assert_eq!(first.expires, Some(MINUTE));
+        assert_eq!(h.room.links[0].lasts, Some(MINUTE));
+        // While it lasts, the same link, whatever length is asked for now.
+        let (again, made) = h
+            .link_lasting(RoomRole::Viewer, Some(DAY), &relay, MINUTE - 1)
+            .unwrap();
+        assert_eq!((again.id.as_str(), made), ("l0", false));
+        // Once it ran out, a new one, and the cards show only that.
+        *relay.now.borrow_mut() = MINUTE;
+        let (next, made) = h
+            .link_lasting(RoomRole::Viewer, None, &relay, MINUTE)
+            .unwrap();
+        assert_eq!((next.id.as_str(), made, next.expires), ("l1", true, None));
+        let seen = h.sharing(&relay, MINUTE).unwrap();
+        assert_eq!(
+            seen.links.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(),
+            ["l1"]
+        );
+        let old = seen.history.iter().find(|v| v.id == "l0").unwrap();
+        assert_eq!(
+            (old.status, old.expires),
+            (InviteStatus::Expired, Some(MINUTE))
+        );
+        let live = seen.history.iter().find(|v| v.id == "l1").unwrap();
+        assert_eq!((live.status, live.expires), (InviteStatus::Active, None));
+    }
+
+    #[test]
+    fn a_link_made_again_gets_the_longest_length_that_ends_in_time() {
+        assert_eq!(lasts_until(None, 5), Some(None));
+        assert_eq!(lasts_until(Some(5 + DAY), 5), Some(Some(DAY)));
+        assert_eq!(lasts_until(Some(4 + DAY), 5), Some(Some(3_600_000)));
+        assert_eq!(lasts_until(Some(5 + 400 * DAY), 5), Some(Some(365 * DAY)));
+        assert_eq!(lasts_until(Some(4 + MINUTE), 5), None);
+        assert_eq!(lasts_until(Some(4), 5), None);
+    }
+
+    #[test]
+    fn a_length_the_relay_doesnt_take_makes_no_link() {
+        let d = tempfile::tempdir().unwrap();
+        let relay = FakeLinks::default();
+        let mut h = host_room(d.path());
+        let refused = h.link_lasting(RoomRole::Viewer, Some(5), &relay, 0);
+        assert_eq!(refused.unwrap_err(), BAD_LASTS);
+        assert!(h.room.links.is_empty() && relay.held.borrow().is_empty());
+        for ms in LINK_LASTS {
+            assert_eq!(link_lasts(Some(ms)), Ok(Some(ms)));
+        }
+        assert_eq!(link_lasts(None), Ok(None));
+    }
+
+    #[test]
+    fn a_links_length_changes_and_a_run_out_one_renews_unless_its_role_has_a_newer_one() {
+        let d = tempfile::tempdir().unwrap();
+        let relay = FakeLinks::default();
+        let mut h = host_room(d.path());
+        h.link_lasting(RoomRole::Viewer, Some(MINUTE), &relay, 0)
+            .unwrap();
+        // Run out, then renewed for a day: the card shows it again.
+        *relay.now.borrow_mut() = 2 * MINUTE;
+        let (was, expires) = h
+            .set_link_lasts("l0", Some(DAY), &relay, 2 * MINUTE)
+            .unwrap();
+        assert_eq!((was.lasts, expires), (Some(MINUTE), Some(2 * MINUTE + DAY)));
+        assert_eq!(
+            (h.room.links[0].expires, h.room.links[0].lasts),
+            (expires, Some(DAY))
+        );
+        assert_eq!(h.sharing(&relay, 2 * MINUTE).unwrap().links[0].id, "l0");
+        // Kept until revoked, and that stays across a reload.
+        h.set_link_lasts("l0", None, &relay, 2 * MINUTE).unwrap();
+        let kept = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        assert_eq!(
+            (kept.room.links[0].expires, kept.room.links[0].lasts),
+            (None, None)
+        );
+        // A Collaborator link that ran out after a newer one was made can't be renewed beside it.
+        h.link_lasting(RoomRole::Collaborator, Some(MINUTE), &relay, 2 * MINUTE)
+            .unwrap();
+        let later = 4 * MINUTE;
+        h.link_lasting(RoomRole::Collaborator, None, &relay, later)
+            .unwrap();
+        let asked = relay.lasted.borrow().len();
+        assert!(h.set_link_lasts("l1", Some(DAY), &relay, later).is_err());
+        assert!(h.set_link_lasts("gone", Some(DAY), &relay, later).is_err());
+        let bad = h.set_link_lasts("l2", Some(7), &relay, later).err();
+        assert_eq!(bad.as_deref(), Some(BAD_LASTS));
+        assert_eq!(
+            relay.lasted.borrow().len(),
+            asked,
+            "none of those reached the relay"
+        );
     }
 
     fn single_use(id: &str, created: u64, expires: u64, used: bool) -> RelayInvite {
@@ -12989,9 +13384,11 @@ pub(crate) mod tests {
         // Ana, an Owner, makes the Viewer link and later revokes it; the host makes Collaborator's.
         h.link_by(
             RoomRole::Viewer,
+            None,
             &relay,
             Maker::Owner("user_ana".into()),
             Some(RoomRole::Owner),
+            0,
         )
         .unwrap();
         h.link(RoomRole::Collaborator, &relay).unwrap();
@@ -13118,9 +13515,11 @@ pub(crate) mod tests {
         let mut h = host_room(d.path());
         h.link_by(
             RoomRole::Viewer,
+            None,
             &relay,
             Maker::Owner("user_left".into()),
             Some(RoomRole::Owner),
+            0,
         )
         .unwrap();
         relay.held.borrow_mut().clear();
@@ -13153,9 +13552,11 @@ pub(crate) mod tests {
         let (l, _) = h
             .link_by(
                 RoomRole::Viewer,
+                None,
                 &relay,
                 Maker::Owner("user_ana".into()),
                 Some(RoomRole::Owner),
+                0,
             )
             .unwrap();
         // Ana's revoke went through on the relay but its answer was lost; the host retries.
@@ -13330,7 +13731,8 @@ pub(crate) mod tests {
         for role in [RoomRole::Owner, RoomRole::Collaborator, RoomRole::Viewer] {
             h.link(role, &relay).unwrap();
         }
-        // An emailed invite this room made, one only the relay knows, one used and one expired.
+        // An emailed invite this room made, one only the relay knows, one used, and one this Mac's
+        // clock calls expired.
         h.room.invites.push("mailed".into());
         relay.held.borrow_mut().extend([
             single_use("mailed", 1, 500, false),
@@ -13342,14 +13744,10 @@ pub(crate) mod tests {
         assert_eq!(failed, None);
         let mut ids: Vec<_> = closed.iter().map(|v| v.id.as_str()).collect();
         ids.sort_unstable();
-        assert_eq!(ids, ["l0", "l1", "l2", "mailed", "unknown"]);
+        assert_eq!(ids, ["expired", "l0", "l1", "l2", "mailed", "unknown"]);
         let mut left: Vec<_> = relay.held.borrow().iter().map(|i| i.id.clone()).collect();
         left.sort_unstable();
-        assert_eq!(
-            left,
-            ["expired", "used"],
-            "the relay lets no one in through the rest"
-        );
+        assert_eq!(left, ["used"], "the relay lets no one in through the rest");
         assert!(h.room.links.is_empty() && h.room.invites.is_empty());
         let history = h.sharing(&relay, 100).unwrap().history;
         assert!(history.iter().all(|v| v.status != InviteStatus::Active));
@@ -13358,6 +13756,23 @@ pub(crate) mod tests {
         // Nothing left open: a second press closes nothing.
         let (again, _) = h.revoke_all_links(&relay, &relay, 100).unwrap();
         assert!(again.is_empty());
+    }
+
+    #[test]
+    fn revoking_all_links_closes_one_that_ran_out_only_by_this_macs_clock() {
+        let d = tempfile::tempdir().unwrap();
+        let relay = FakeLinks::default();
+        let mut h = host_room(d.path());
+        h.link_lasting(RoomRole::Viewer, Some(MINUTE), &relay, 0)
+            .unwrap();
+        // Half a minute on for the relay, which still lets people in; an hour on for this Mac.
+        *relay.now.borrow_mut() = MINUTE / 2;
+        let here = 60 * MINUTE;
+        let seen = h.sharing(&relay, here).unwrap().history;
+        assert_eq!(seen[0].status, InviteStatus::Expired);
+        let (closed, failed) = h.revoke_all_links(&relay, &relay, here).unwrap();
+        assert_eq!((closed.len(), failed), (1, None));
+        assert!(relay.held.borrow().is_empty() && h.room.links.is_empty());
     }
 
     #[test]

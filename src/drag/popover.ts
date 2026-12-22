@@ -3,7 +3,6 @@
 // context block ahead of the text. Its exchange stays here: the main chat leaves it out, and
 // opening the same selection again shows what was asked about it before.
 
-import { SECRET_MARKER } from "../secretRedaction";
 import { render, state } from "../app";
 import { sentAttachments } from "../attachLogic";
 import { chat, sendMessage, threadTurns } from "../chat";
@@ -20,6 +19,7 @@ import { SEND_FAILED } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
 import { voicePrefs } from "../voicePrefs";
 import type { Rect } from "./selection";
+import { placePopover } from "./popoverLogic";
 import { selectionTagLine } from "./tag";
 
 export { OPENING_QUESTION };
@@ -27,6 +27,8 @@ export { OPENING_QUESTION };
 /** Wide enough for the composer's controls in one row, Auto-send included (they need ~430 px). */
 const WIDTH = 520;
 const GAP = 8;
+/** How much taller the composer is than the line its slot holds until it arrives. */
+const COMPOSER_ROOM = 84;
 /** How long the opening question waits, so Esc right after the drag still sends nothing. */
 export const OPENING_GRACE_MS = 1500;
 
@@ -52,16 +54,29 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
     { class: "yk-pop", role: "dialog", "aria-label": `Ask ${label} about the ${subject}` },
     h("div", { class: "yk-pop-head" }, h("b", {}, `Ask ${label} about`), closeBtn),
     selectionTagLine(block),
-    h("p", { class: "muted", role: "status" }, prepareOpening ? `The ${subject === "screenshot" ? "screenshot" : "annotated image"} is included with the opening question.` : block.includes(SECRET_MARKER)
-      ? "This selection contains [REDACTED SECRET] markers. Secret-looking strings are screened before sending; this screen may miss secrets."
-      : "Selections are screened for secret-looking strings before sending. This screen may miss secrets."),
+    prepareOpening ? h("p", { class: "muted", role: "status" }, `The ${subject === "screenshot" ? "screenshot" : "annotated image"} is included with the opening question.`) : null,
     thread,
     failed,
     where,
     slot,
   );
-  place(el, sel);
   document.body.append(el);
+  // Until the composer arrives its slot holds one line: room for it is kept from the start, so the
+  // popover doesn't move once it does.
+  let composerRoom = COMPOSER_ROOM;
+  place(el, sel, composerRoom);
+  // Placed again whenever what it holds changes (an answer, a failed send, the composer, a line
+  // about a gone channel) or the window does, so the composer is never pushed off screen.
+  let placing = 0;
+  const placeSoon = () => {
+    if (!placing) placing = window.requestAnimationFrame(() => {
+      placing = 0;
+      place(el, sel, composerRoom);
+    });
+  };
+  const grew = new MutationObserver(placeSoon);
+  grew.observe(el, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"], characterData: true });
+  window.addEventListener("resize", placeSoon);
 
   let vc: VoiceComposer | null = null;
   let restoreRoomHandler: typeof chat.onRoomConversation | undefined;
@@ -81,7 +96,10 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
       thread.scrollTop = thread.scrollHeight;
     }
     showWhere();
-    for (const c of thread.querySelectorAll<HTMLElement>("[data-since]")) c.textContent = elapsed(Date.now() - Number(c.dataset.since));
+    for (const c of thread.querySelectorAll<HTMLElement>("[data-since]")) {
+      const since = elapsed(Date.now() - Number(c.dataset.since));
+      if (c.textContent !== since) c.textContent = since;
+    }
   }
   /** Its channel is gone: Send waits until the person chooses another. */
   function showWhere() {
@@ -166,6 +184,7 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
     chat.onRoomConversation = (id) => {
       if (id === p.id) vc?.noteRoomConversation();
     };
+    composerRoom = 0;
     slot.replaceChildren(vc.el);
     vc.focus();
   })();
@@ -176,6 +195,9 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
     window.clearTimeout(openingTimer);
     if (restoreRoomHandler !== undefined) chat.onRoomConversation = restoreRoomHandler;
     window.clearInterval(timer);
+    grew.disconnect();
+    window.removeEventListener("resize", placeSoon);
+    window.cancelAnimationFrame(placing);
     el.remove();
     onClosed();
     await unparkComposer(token, async () => {
@@ -224,23 +246,26 @@ function turnEl(p: Project, t: Turn): HTMLElement {
   return h("div", { class: "yk-pop-turn", "data-message": t.id }, ...parts);
 }
 
-/** Below the rectangle if it fits, else above it (growing upward), kept on screen. */
-function place(el: HTMLElement, sel: Rect) {
-  const vw = window.innerWidth;
-  const vh = window.innerHeight;
-  const w = Math.min(WIDTH, vw - 2 * GAP);
-  const top = Math.max(0, Math.min(sel.top, vh));
-  const bottom = Math.max(0, Math.min(sel.bottom, vh));
-  el.style.width = `${w}px`;
-  el.style.left = `${Math.max(GAP, Math.min(sel.left, vw - w - GAP))}px`;
-  const below = vh - bottom - GAP;
-  const above = top - GAP;
-  if (below >= 260 || below >= above) {
-    const y = Math.min(bottom + GAP, vh - 200);
-    el.style.top = `${y}px`;
-    el.style.maxHeight = `${vh - y - GAP}px`;
-  } else {
-    el.style.bottom = `${vh - top + GAP}px`;
-    el.style.maxHeight = `${above - GAP}px`;
-  }
+/** Next to the rectangle, as tall as it would be uncapped plus `extra`, kept wholly on screen:
+ *  [`placePopover`]. Only a placement that changed is written. */
+function place(el: HTMLElement, sel: Rect, extra: number) {
+  const width = `${Math.max(0, Math.min(WIDTH, window.innerWidth - 2 * GAP))}px`;
+  if (el.style.width !== width) el.style.width = width;
+  // Its height uncapped, read without lifting the cap: lifting it would let the thread grow, and
+  // WebKit then moves the thread's scroll, so a person reading the newest answer loses it.
+  const thread = el.querySelector<HTMLElement>(".yk-pop-thread");
+  const threadCap = thread ? parseFloat(getComputedStyle(thread).maxHeight) : NaN;
+  const threadWhole = thread ? Math.min(thread.scrollHeight, Number.isNaN(threadCap) ? Infinity : threadCap) : 0;
+  // scrollHeight leaves out the border, which max-height counts, and rounds down.
+  const border = el.offsetHeight - el.clientHeight;
+  const need = Math.ceil(el.scrollHeight - (thread?.clientHeight ?? 0) + threadWhole + border + 1) + extra;
+  const p = placePopover(sel, window.innerWidth, window.innerHeight, need, WIDTH, GAP);
+  const placed: [string, string][] = [
+    ["width", `${p.width}px`],
+    ["left", `${p.left}px`],
+    ["top", p.top === undefined ? "" : `${p.top}px`],
+    ["bottom", p.bottom === undefined ? "" : `${p.bottom}px`],
+    ["max-height", `${p.maxHeight}px`],
+  ];
+  for (const [name, value] of placed) if (el.style.getPropertyValue(name) !== value) el.style.setProperty(name, value);
 }

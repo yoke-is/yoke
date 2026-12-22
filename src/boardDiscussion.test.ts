@@ -16,7 +16,7 @@ const lines: DiscussionLine[] = [
 ];
 
 function open(links: Partial<ChatLinks>, id = "demo-ep", comments: { author: string; text: string; created_at: string | null }[] = []) {
-  const call = vi.fn(async (cmd: string) => (cmd === "beads_list" ? list : cmd === "bead_show" ? { bead: list.find((b) => b.id === id), comments } : []));
+  const call = vi.fn(async (cmd: string, args?: { bead: string }) => (cmd === "beads_list" ? list : cmd === "bead_show" ? { bead: list.find((b) => b.id === args!.bead), comments: args!.bead === id ? comments : [] } : []));
   const el = boardView({ ...room, folder: "/work" }, call as never, false, undefined, undefined, { mentions: () => [], show: () => {}, ...links });
   return { el, ready: (async () => {
     await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());

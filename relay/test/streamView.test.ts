@@ -1,6 +1,7 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { expect, it } from "vitest";
 import corpus from "../../test-fixtures/stream-redaction.json";
+import { LEASE_KINDS, OUTCOMES } from "../src/leases";
 import logSource from "../src/projectLog.ts?raw";
 import { HISTORY_FIELDS, ProjectLog, TASK_FIELDS } from "../src/projectLog";
 import type { Level } from "../src/redact";
@@ -440,9 +441,13 @@ it("rules on every field the log keeps for a task, and a new one fails until it 
 it("rules on every kind of event the log writes, and withholds one it hasn't", () =>
   withLog((log, sql) => {
     const kinds = [...logSource.matchAll(/this\.append\([^,]+,\s*"(\w+)"/g)].map((m) => m[1]);
+    // Every other append passes the kind of a lease's change, which the leases' type keeps to their list.
+    expect(logSource.match(/this\.append\(/g)!.length - kinds.length).toBe(1);
+    expect(logSource).toContain("private leased(by: string, kind: LeaseKind,");
+    kinds.push(...LEASE_KINDS);
     // `stream` is ruled on whether or not the log writes it yet.
     kinds.push("stream");
-    expect(new Set(kinds)).toEqual(new Set(["message", "request", "channel", "channel_left", "project", "member", "task", "comment", "memory", "stream", "domain"]));
+    expect(new Set(kinds)).toEqual(new Set(["message", "request", "channel", "channel_left", "project", "member", "task", "comment", "memory", "stream", "domain", "lease.taken", "lease.takeover", "lease.done", "lease.ended", "stop", "stop.lifted"]));
     for (const kind of kinds) expect(Object.hasOwn(EVENT_RULES, kind), kind).toBe(true);
     people(log);
     sql.exec("INSERT INTO events (at, by, kind, ref, data) VALUES (1, ?, 'novel', 'x', ?)", HOST, JSON.stringify({ secret: "unruled-words" }));
@@ -455,6 +460,54 @@ it("rules on every kind of event the log writes, and withholds one it hasn't", (
     expect(sent).not.toContain("unruled");
     expect(view.since(ctx("none"), 0).events.find((e) => e.kind === "novel")).toEqual({ seq: expect.any(Number), at: 1, kind: "novel", data: {}, withheld: true });
     expect(view.since(ctx("none"), 0).events.at(-1)).toMatchObject({ kind: "task", data: { status: "open" } });
+  }));
+
+it("leaves out who took, finished or lost a task, and sends that it was stopped and how it ended", () =>
+  withLog((log, sql) => {
+    people(log);
+    const node = { user: "user_dana", node: "node-of-dana-0001" };
+    const one = (log.createTask({ user: HOST }, { title: "One" }).body as { id: string }).id;
+    const two = (log.createTask({ user: HOST }, { title: "Two" }).body as { id: string }).id;
+    const { fence } = log.nodeWork(node, "take", rid(), { task: one, agent: "maple" }).body as { fence: number };
+    log.stopTask({ user: HOST }, one, {});
+    log.nodeWork(node, "stopped", rid(), { task: one, fence, outcome: "cancelled" });
+    log.allowTask({ user: HOST }, one, {}, () => true);
+    const took = log.nodeWork(node, "take", rid(), { task: two, agent: "otter" }).body as { fence: number };
+    log.nodeWork(node, "finish", rid(), { task: two, fence: took.fence });
+    for (const kind of ["lease.takeover", "lease.ended"]) {
+      sql.exec("INSERT INTO events (at, by, kind, ref, data) VALUES (1, ?, ?, ?, ?)", HOST, kind, two, JSON.stringify({ user: "user_dana", node: node.node, agent: "otter" }));
+    }
+    const written = sql.exec<{ kind: string }>("SELECT DISTINCT kind FROM events WHERE kind LIKE 'lease.%' OR kind LIKE 'stop%'").toArray().map((r) => r.kind);
+    expect(new Set(written)).toEqual(new Set(LEASE_KINDS));
+    for (const level of ["none", "full"] as const) {
+      const events = new StreamView(log, "s1").since(ctx(level), 0).events;
+      expect(events.filter((e) => e.kind.startsWith("lease.") || e.withheld)).toEqual([]);
+      expect(events.filter((e) => e.kind.startsWith("stop")).map((e) => [e.kind, e.data])).toEqual([
+        ["stop", { outcome: null }],
+        ["stop", { outcome: "cancelled" }],
+        ["stop.lifted", {}],
+      ]);
+      expect(JSON.stringify(events)).not.toContain("node-of-dana");
+      if (level === "full") expect(JSON.stringify(events)).not.toContain("user_dana");
+    }
+  }));
+
+it("sends each way a Stop can end as it is", () =>
+  withLog((log, sql) => {
+    people(log);
+    const task = (log.createTask({ user: HOST }, { title: "One" }).body as { id: string }).id;
+    for (const outcome of OUTCOMES) {
+      sql.exec("INSERT INTO events (at, by, kind, ref, data) VALUES (1, ?, 'stop', ?, ?)", HOST, task, JSON.stringify({ outcome }));
+    }
+    for (const level of ["none", "full"] as const) {
+      const events = new StreamView(log, "s1").since(ctx(level), 0).events;
+      expect(events.filter((e) => e.kind === "stop").map((e) => e.data)).toEqual([
+        { outcome: "cancelled" },
+        { outcome: "already_finished" },
+        { outcome: "not_found" },
+        { outcome: "unconfirmed" },
+      ]);
+    }
   }));
 
 it("never sends which email domains may join, at any level", () =>
