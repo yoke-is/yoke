@@ -11772,6 +11772,21 @@ mod tests {
     }
 
     #[test]
+    fn every_command_that_signs_this_mac_out_drops_the_rooms_kept_connections() {
+        let mut found = Vec::new();
+        for cmd in include_str!("lib.rs").split("#[tauri::command]\n").skip(1) {
+            let body = cmd.split("\n}\n").next().unwrap();
+            for leave in ["sign_out", "remove_mac", "delete_account"] {
+                if body.contains(&format!("auth::{leave}")) {
+                    assert!(body.contains("r.signing_out("), "{leave} skips it");
+                    found.push(leave);
+                }
+            }
+        }
+        assert_eq!(found, ["sign_out", "remove_mac", "delete_account"]);
+    }
+
+    #[test]
     fn every_command_that_acts_on_the_hosts_agents_is_host_only() {
         let src = include_str!("lib.rs");
         let handler = &src[src.find("generate_handler![").expect("handler list")..];
