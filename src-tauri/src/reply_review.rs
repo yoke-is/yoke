@@ -173,7 +173,7 @@ fn held() -> BridgeError {
 }
 
 /// Hands items from when replies could be held for review name the held file under this prefix.
-const RESTORE_REVIEW_PREFIX: &str = "restore-reply-review/";
+pub(crate) const RESTORE_REVIEW_PREFIX: &str = "restore-reply-review/";
 
 pub(crate) fn held_reply_file(source: &str) -> Option<&str> {
     let file = source

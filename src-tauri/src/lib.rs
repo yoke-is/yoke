@@ -11252,10 +11252,16 @@ async fn hands_list(b: State<'_, Bridge>) -> R<hands::Snapshot> {
     blocking(&b, |b| Ok(hands::read(b)?)).await
 }
 #[tauri::command]
-async fn hands_refresh(b: State<'_, Bridge>, g: GuestState<'_>) -> R<hands::Snapshot> {
-    let guest = Arc::clone(g.inner());
+async fn hands_refresh(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    g: GuestState<'_>,
+) -> R<hands::Snapshot> {
+    let (threads, guest) = (Arc::clone(t.inner()), Arc::clone(g.inner()));
     blocking(&b, move |b| {
-        Ok(hands::sync_tasks(b, &|| guest.mode() == guest::Mode::Host)?)
+        Ok(hands::sync_tasks(b, &threads, &|| {
+            guest.mode() == guest::Mode::Host
+        })?)
     })
     .await
 }
