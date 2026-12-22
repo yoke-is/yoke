@@ -258,6 +258,47 @@ it("reads the preview again when it is reopened after its access changed elsewhe
   await vi.waitFor(() => expect(reopened.textContent).toContain("Public: anyone with the address can open it."));
 });
 
+it("neither says who can open a preview nor deploys to it after its access changed, until it is read again", async () => {
+  site = { local: true, site: "dist", live: "https://ydp-p1.example.test", access: "permissioned", pack };
+  const real = app.call.getMockImplementation()!;
+  const hold = () => {
+    let answer!: () => void;
+    const held = new Promise<void>((resolve) => { answer = resolve; });
+    app.call.mockImplementation(async (cmd: string, a: Record<string, unknown>) => {
+      if (cmd === "site_deploy_state") await held;
+      return real(cmd, a);
+    });
+    return answer;
+  };
+  const reading = (section: HTMLElement) => {
+    expect(section.textContent).toContain("Reading Shop…");
+    expect(section.textContent).not.toMatch(/Permissioned|Public|credits/);
+    expect(deployButton(section).disabled).toBe(true);
+  };
+  // Closed while Shipped makes it Public, then opened again.
+  const closed = document.body.appendChild(epicDeploySection("p1", "yoke-e1"));
+  await ready(closed);
+  closed.remove();
+  await setAccess("p1", "public");
+  noteAccess("p1", "public");
+  let answer = hold();
+  const section = document.body.appendChild(epicDeploySection("p1", "yoke-e1"));
+  await new Promise((r) => setTimeout(r, 20));
+  reading(section);
+  answer();
+  await ready(section);
+  expect(section.textContent).toContain("Public: anyone with the address can open it.");
+  // On screen when a change couldn't be confirmed.
+  answer = hold();
+  noteAccess("p1", null);
+  reading(section);
+  await new Promise((r) => setTimeout(r, 20));
+  reading(section);
+  answer();
+  await ready(section);
+  expect(section.textContent).toContain("Public: anyone with the address can open it.");
+});
+
 it("reads a live preview whose access couldn't be read again when reopened, and says how", async () => {
   site = { local: true, site: "dist", live: "https://ydp-p1.example.test", access: null, pack: { ...pack, state: "live" } };
   const section = document.body.appendChild(epicDeploySection("p1", "yoke-e1"));

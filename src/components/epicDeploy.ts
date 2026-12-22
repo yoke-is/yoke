@@ -14,8 +14,9 @@ export interface Target { preview: string; name: string }
 export interface Targets { targets: Target[]; chosen: Record<string, Target> }
 
 /** A read: when it started and ended, and which request it is, so an older answer never replaces
- *  a newer. */
-type Read<T> = { value?: T; at: number; done?: number; request: symbol; loading?: boolean; error?: boolean };
+ *  a newer. `changed`: what it read changed since, or may have, so nothing goes by it until the
+ *  next read ends. */
+type Read<T> = { value?: T; at: number; done?: number; request: symbol; loading?: boolean; error?: boolean; changed?: boolean };
 /** What each project's epics can deploy to, as last read. */
 const targetsRead = new Map<string, Read<Targets>>();
 /** Each preview's state (its site, price and access), as last read. */
@@ -63,9 +64,12 @@ const onScreen = (project: string) => epicsOf(project).some((epic) => drawn.get(
  *  on its way, which may predate the change, is superseded or dropped. */
 onPreviewChange((id) => {
   const project = projectOf(id);
+  const site = sitesRead.get(id);
+  if (site) sitesRead.set(id, { ...site, changed: true });
   if (onScreen(project)) {
     void loadTargets(project);
-    if (sitesRead.has(id)) void loadSite(project, id);
+    if (site) void loadSite(project, id);
+    for (const epic of epicsOf(project)) redrawEpic(project, epic);
     return;
   }
   for (const [reads, key] of [[targetsRead, project], [sitesRead, id]] as const) {
@@ -90,7 +94,7 @@ async function loadTargets(project: string) {
 
 async function loadSite(project: string, preview: string) {
   const was = sitesRead.get(preview);
-  const read: Read<SiteState> = { value: was?.value, at: Date.now(), request: Symbol(), loading: true };
+  const read: Read<SiteState> = { value: was?.value, at: Date.now(), request: Symbol(), loading: true, changed: was?.changed };
   sitesRead.set(preview, read);
   let value = read.value, error = false;
   try { value = await readSite(preview); } catch {
@@ -99,7 +103,7 @@ async function loadSite(project: string, preview: string) {
     error = true;
   }
   if (sitesRead.get(preview)?.request !== read.request) return;
-  sitesRead.set(preview, { ...read, value, loading: false, error, done: Date.now() });
+  sitesRead.set(preview, { ...read, value, loading: false, error, done: Date.now(), changed: false });
   for (const epic of epicsOf(project)) redrawEpic(project, epic);
 }
 
@@ -185,11 +189,11 @@ function contents(project: string, epic: string): HTMLElement[] {
   select.disabled = !!state.busy;
   select.addEventListener("change", () => void choose(project, epic, select.value));
   const site = sitesRead.get(at.target.preview);
-  const v = site?.value;
+  const v = site?.changed ? undefined : site?.value;
   const go = focusKeyed(button(state.busy === "deploying" ? "Deploying…" : `Deploy to ${at.target.name}`, () => void deploy(project, epic, at.target), "btn epic-deploy"), `epic-deploy:${key}`);
   go.disabled = !!state.busy || at.gone || !v || v.site === null;
   const lines = at.gone ? [`${at.target.name} was taken down. Choose where this epic deploys.`]
-    : !v ? [site?.error ? `Couldn't read ${at.target.name}. Open the epic again to retry.` : `Reading ${at.target.name}…`]
+    : !v ? [site?.error && !site.changed ? `Couldn't read ${at.target.name}. Open the epic again to retry.` : `Reading ${at.target.name}…`]
     : [...(site?.error ? [`Couldn't read ${at.target.name} again. Open the epic again to retry.`] : []), siteLine(v, "Open the epic again to check it."), ...(v.site !== null || v.live ? [packLine(v.pack, !!v.live).text] : [])];
   return [
     h("label", { class: "epic-deploy-row" }, "Deploys to ", select),
