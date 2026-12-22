@@ -106,7 +106,7 @@ Rate-limit counts are kept in memory and start over when the server restarts.
 
 ## Point the Yoke app at your server
 
-There is no Settings choice for this yet. On each Mac that uses your server, the host's and every
+There is no Settings choice for this yet. On each Mac that uses your server, the Owner's and every
 invited person's alike:
 
 1. Tell Yoke to use your Clerk instance. Write `~/Library/Application Support/is.yoke.app/clerk.json`:
@@ -137,7 +137,7 @@ Some of what yoke.is offers depends on accounts only Yoke holds. On your own ser
 |---|---|---|
 | Credits | Each person who signs in starts with the 100 credits every new account gets. Your server can't add more. | Their balance as usual. Read-aloud stops once their credits run out. |
 | Memory | Yoke's server can't hand out Memory keys. | Memory uses a Sparkle key that person saved in an earlier version. Without one, it says "Memory is paused. Check your credits and try again shortly." |
-| Email invites | Off, unless you set `RESEND_API_KEY` to your own [Resend](https://resend.com) key and `INVITE_FROM` to a sender on a domain verified there. | With no key, Email invite opens a new message in the host's own mail app, which the host sends. |
+| Email invites | Off, unless you set `RESEND_API_KEY` to your own [Resend](https://resend.com) key and `INVITE_FROM` to a sender on a domain verified there. | With no key, Email invite opens a new message in the Owner's own mail app, which the Owner sends. |
 | Sharing with an email domain | Off, unless you set `CLERK_DOMAIN_ISSUERS` to your `CLERK_ISSUER`, once that is a production Clerk instance. | The Share dialog says "Sharing with a domain isn't set up on this server. Invite people by email instead." |
 | Preview deploys | Off. They publish to Yoke's Cloudflare account. | Deploy preview says "Deploys are open to invited people only for now." |
 | Google natural voice | Off. It uses Yoke's Google account. | Read-aloud uses the Mac's own voice, as when the option is off. |

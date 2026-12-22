@@ -46,7 +46,7 @@ Yoke is the open-source, multiplayer software factory. Bring your people, your C
 
 **Send a link. They're in.** Teammates share the chat, the board and everyone's agents.
 
-![Yoke's Share this Project window: secret links for an Owner, Collaborator or Viewer, email invites, and the people in the project](docs/readme/multiplayer.webp)
+![Yoke's Share this Project window: secret links for an Admin, Collaborator or Viewer, email invites, and the people in the project](docs/readme/multiplayer.webp)
 
 ## Run the swarm, not the terminals
 

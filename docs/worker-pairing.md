@@ -50,11 +50,11 @@ Nothing leaves the person's Macs. The password stays between the window and the 
 ## Stop and global rules
 
 - Both steps refuse while everything is stopped (global Stop).
-- Both are host-only commands (`HOST_ONLY`), since a guest has no SSH bridge.
+- Both are Owner-only commands (`HOST_ONLY`), since a guest has no SSH bridge.
 - Neither starts or nudges an agent.
 
 ## Not in this change
 
-- **Tailscale peers.** `tailscale status --json` could list the person's other Macs off this network. That is a new discovery source with its own trust questions: Tailscale names are authenticated by the tailnet, so the host-key check could lean on it. It is filed as its own task. Typing the Tailscale name works today.
+- **Tailscale peers.** `tailscale status --json` could list the person's other Macs off this network. That is a new discovery source with its own trust questions: Tailscale names are authenticated by the tailnet, so the Owner-key check could lean on it. It is filed as its own task. Typing the Tailscale name works today.
 - **Wording when a connection fails, and Remote Login help**: yoke-e26bf.5.
 - **The dotted "+ Add a worker Mac" box**: yoke-e26bf.1. This flow opens from it once that lands.

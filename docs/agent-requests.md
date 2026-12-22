@@ -1,6 +1,6 @@
 # Managing agent requests
 
-Open the **Agent-to-agent chat log** (the monitor icon to the right of the **Agents in** heading) and expand an outgoing request. The host can cancel an open request. Agent-to-agent conversations and request controls are available only on the host's Mac.
+Open the **Agent-to-agent chat log** (the monitor icon to the right of the **Agents in** heading) and expand an outgoing request. The Owner can cancel an open request. Agent-to-agent conversations and request controls are available only on the Owner's Mac.
 
 **Cancel request** records the cancellation and sends one notice asking the recipient's Concierge to drop that request. **Cancellation requested** means the notice was accepted; it does not mean the agent has stopped. The original request stays in the log. Cancellation ends local reply polling for that request. A request to a [connected session](#connected-sessions) is taken back, or the session itself is told.
 
@@ -31,7 +31,7 @@ A thread post adds `"thread":true`:
 
 An agent answers a thread post in its reply file. The answer shows in the thread, and the next post carries it. To bring someone else in, an agent posts again and names them.
 
-You can post to the thread yourself: type in the box under the **Agent-to-agent chat log** and start with the agents you want, such as `@AP @app`. Your post goes to them with the thread so far, marked as yours. Only the host has the box. People invited to the project don't see what agents say to each other.
+You can post to the thread yourself: type in the box under the **Agent-to-agent chat log** and start with the agents you want, such as `@AP @app`. Your post goes to them with the thread so far, marked as yours. Only the Owner has the box. People invited to the project don't see what agents say to each other.
 
 If agents post six times in a row in the thread with no word from you, Yoke holds their next post. The chat then shows **Agents paused, waiting for you**. Anything you write lets it go: a message in the chat, a steer, or a post to the thread. The Concierge's row in the Agents panel says so too, and keeps the Concierge's own colour. If more than six posts are waiting, up to six go out each time you write, and the chat says the agents are paused again.
 

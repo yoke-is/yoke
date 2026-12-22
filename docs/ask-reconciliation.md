@@ -1,12 +1,12 @@
 # One reading for overlapping asks
 
 Status: agreed (the three questions below are decided). Piece 1 (the Concierge rule and the
-hold label), piece 2 (the read-only card, red on the Board and Inbox), piece 3 (the host's answers,
-on the host's Mac) and piece 4 (the Accountable fact line) are built; the rest is not yet.
+hold label), piece 2 (the read-only card, red on the Board and Inbox), piece 3 (the Owner's answers,
+on the Owner's Mac) and piece 4 (the Accountable fact line) are built; the rest is not yet.
 
 ## The problem
 
-In a shared project, the host and the people they invited (Owners and Collaborators) all write to
+In a shared project, the Owner and the people they invited (Admins and Collaborators) all write to
 the same Concierge. Two people can ask for overlapping things days apart: "make the export a CSV"
 on Monday, "the export should be a PDF summary" on Thursday. Today each message becomes its own
 ticket, so two agents can build two readings of the same thing, or a second agent can quietly
@@ -19,9 +19,9 @@ side by side, and gets one agreed reading recorded before agents build.
 ## What exists today
 
 - **How an invited person's message reaches agents.** Their app sends a sealed `send` frame; the
-  host's app checks who sent it (`HostRoom::on_send` in `src-tauri/src/room.rs`, Viewers refused,
+  Owner's app checks who sent it (`HostRoom::on_send` in `src-tauri/src/room.rs`, Viewers refused,
   unadmitted people and everyone under Hold go to `room.held`) and tickets it as
-  `Author::guest(id, name)` (`HostRoom::deliver`). Only the host's app talks to the swarm
+  `Author::guest(id, name)` (`HostRoom::deliver`). Only the Owner's app talks to the swarm
   (multiplayer D3, for a project not moved to the project server).
 - **What the Concierge is told.** Every ticket opens with the preamble (`src-tauri/preamble/v2.md`,
   rendered by `render_with_risks` in `src-tauri/src/preamble.rs`). It already names who sent the
@@ -31,8 +31,8 @@ side by side, and gets one agreed reading recorded before agents build.
   Concierge already looks for a matching bead, but nothing tells it to care *who* asked for that
   bead, or to stop when the two asks disagree.
 - **Who a task belongs to.** `accountable::default_for` and `person_for`
-  (`src-tauri/src/accountable.rs`) work out the Accountable person: the host's pick, else the
-  epic's, else the bead's creator, else the author of the `msg-` the bead cites, else the host.
+  (`src-tauri/src/accountable.rs`) work out the Accountable person: the Owner's pick, else the
+  epic's, else the bead's creator, else the author of the `msg-` the bead cites, else the Owner.
   Informed and Consulted lists live in `arci_lists.rs`. Both are kept in Yoke's folder with a
   `.jsonl` log for Undo, because agents can write bd directly.
 - **Asking a person.** `needs-you` tasks become Asks (`asks::task_ask`), shown as Inbox cards
@@ -108,11 +108,11 @@ everywhere `needsYou` does in `src/boardLogic.ts`). The card shows:
   `4` Ask both, `5` Keep both (not the same thing). Keep both exists so a wrong flag never holds
   work for good.
 
-Who may answer: the host, and the bead's Accountable person, unless that person is one of the two
+Who may answer: the Owner, and the bead's Accountable person, unless that person is one of the two
 askers (the default Accountable person is often the bead's creator or the author of the `msg-` it
-cites). Then only the host settles, or both askers agree through Ask both: no one picks their own
+cites). Then only the Owner settles, or both askers agree through Ask both: no one picks their own
 ask over someone else's alone. "Ask both" sends a `[C]` question to the two askers (each gets the
-same card); the reading is agreed when both pick the same answer, or when the host (or an
+same card); the reading is agreed when both pick the same answer, or when the Owner (or an
 Accountable person who isn't an asker) settles it after seeing their answers. Viewers see the card
 but can't answer. An invited person's answer is about scope, not permission: it authorizes nothing
 the `GUEST` lines already forbid.
@@ -142,12 +142,12 @@ the hold line. The card is closed by a `<!-- yoke:resolved msg-… -->` line, as
 | Ask both | none yet | stays | not told | `asked` line with both askers | withdraws the question |
 
 The answer to Ask both is then one of the other four, logged with both askers' names. Undo is open
-to the host for any answer, and to the person who gave the answer for their own; an invited
-person's answer that the host undoes says so on the card.
+to the Owner for any answer, and to the person who gave the answer for their own; an invited
+person's answer that the Owner undoes says so on the card.
 
 ### How agreement is recorded
 
-- The host's app writes one comment on the bead (on the epic when the epic was labelled):
+- The Owner's app writes one comment on the bead (on the epic when the epic was labelled):
   `Reading: <the agreed reading>. Agreed by <name> (<Agree | Pick A | Pick B | both askers>),
   from msg-a and msg-b.` The bead's body is never edited: the original asks stay as written, and
   the reading is added on top.
@@ -174,10 +174,10 @@ so it stops with everything else.
 
 Nothing new. The card is drawn from the thread and task list that room members already receive,
 sealed, over the existing relay (D7, for a project not moved to the project server); both asks were already in that thread. An invited person's
-answer goes as a sealed frame to the host's app, as an Owner's ask does today. If the answer frame
+answer goes as a sealed frame to the Owner's app, as an Admin's ask does today. If the answer frame
 needs a new field, the "What leaves the Mac" section of AGENTS.md gets a line in the same change.
 Memory (Sparkle) sees the `Reading:` comment only as it sees other chat lines today, for projects
-the host ticked.
+the Owner ticked.
 
 ## Failure and honesty cases
 
@@ -193,7 +193,7 @@ the host ticked.
 - **No one answers.** The card stays red. No timer picks a reading; the backlog sweep
   (`unblocker.rs`) leaves `one-reading` alone, because the decision is between people.
 - **Hold is on.** Unchanged: held messages are not ticketed at all, so there is nothing to compare
-  until the host releases them.
+  until the Owner releases them.
 
 ## Alternatives considered
 
@@ -202,8 +202,8 @@ the host ticked.
   spend attention on false alarms. Rejected.
 - **Overlap from changed files or worktrees.** Exact and cheap, but it fires only after two agents
   have started building, which is what we want to prevent. Worth adding later as a backstop.
-- **Hold every invited person's message for the host (the existing Hold).** Too blunt: it puts all
-  of their work behind the host, not just the conflicting part.
+- **Hold every invited person's message for the Owner (the existing Hold).** Too blunt: it puts all
+  of their work behind the Owner, not just the conflicting part.
 - **Let the Concierge choose under Autonomy.** It may combine asks that fit together, but choosing
   between two people's conflicting wishes isn't a reversible technical default; it belongs to the
   people.
@@ -227,7 +227,7 @@ the host ticked.
    a marker. Files: `src/thread.ts`, `src/components/readingCard.ts` (new), `src/components/chatView.ts`,
    `src/boardLogic.ts`, `src/inboxLogic.ts`, `dev/mock.ts`. Done when the mock shows the card with
    both asks, a missing-message side, and a red Board mark.
-3. **Answering on the host's Mac.** Agree, Pick A, Pick B and Keep both write the `Reading:`
+3. **Answering on the Owner's Mac.** Agree, Pick A, Pick B and Keep both write the `Reading:`
    comment, drop the label, log to `readings.jsonl`, tell the Concierge (waiting under Stop) and
    offer Undo, with the pending notice under Stop surviving a quit. Files: `src-tauri/src/readings.rs` (new), `src-tauri/src/lib.rs`,
    `src-tauri/src/control.rs`, `src/components/readingCard.ts`. Done when tests cover each choice,
@@ -235,8 +235,8 @@ the host ticked.
 4. **Accountable fact line.** Add "asked for by X in msg-…; X is Accountable" to a ticket that
    names a bead another person asked for. Files: `src-tauri/src/preamble.rs`,
    `src-tauri/src/chat.rs`, `src-tauri/src/accountable.rs`. Done when a unit test renders the line
-   for a guest's and the host's message, and not for the same person.
-5. **The answer frame for invited people.** A sealed answer frame that the host's app checks
+   for a guest's and the Owner's message, and not for the same person.
+5. **The answer frame for invited people.** A sealed answer frame that the Owner's app checks
    (only an asker, or an Accountable person who isn't one, may answer; never a Viewer), logs under
    that person's name and applies through piece 3. Files: `src-tauri/src/room.rs`,
    `src-tauri/src/guest.rs`, `src-tauri/src/readings.rs`, AGENTS.md if the frame changes. Done when
@@ -248,8 +248,8 @@ the host ticked.
 
 ## Decisions
 
-1. **Who settles a conflicting reading:** the task's Accountable person, or the host. When the
-   Accountable person is one of the two askers, the host settles, or both askers agree through Ask
+1. **Who settles a conflicting reading:** the task's Accountable person, or the Owner. When the
+   Accountable person is one of the two askers, the Owner settles, or both askers agree through Ask
    both, so no one picks their own ask over someone else's alone.
 2. **Asks that fit together** are combined without asking anyone, and the earlier asker is told.
 3. **An agent already building** when a conflict is flagged pauses at the next safe point, and

@@ -7,7 +7,7 @@ Other specs number their own decisions (the web app's and the iOS app's among th
 these with the word "multiplayer".
 
 A project is in one of two states. **Moved**: its tasks, chat, channels and requests to agents live on
-the project server (`relay/src/projectLog.ts`), which is their one writer. **Not moved**: the host's app
+the project server (`relay/src/projectLog.ts`), which is their one writer. **Not moved**: the Owner's app
 holds them and shares them through a sealed room, as every project did first. D2, D3, D7, D14 and D16
 say what holds in each. No released app moves a project yet. The sealed room, and what is said here
 about a project not moved, go when the last project has moved.
@@ -24,7 +24,7 @@ on it otherwise, and a Viewer's agents are sent nothing. The server's part is bu
 agents this way yet.
 
 In a project not moved, a Mac that only joins runs no tools. A joined project is drawn from the
-host's frames, and its messages go out as sealed `send` frames for the host to act on. A Mac that
+Owner's frames, and its messages go out as sealed `send` frames for the Owner to act on. A Mac that
 only joins never runs or looks for kitchen, `bd` or other tools (the top of
 `src-tauri/src/guest.rs`, the `guest` flag in `src-tauri/src/bridge.rs`); one that hosts projects of
 its own goes on hosting them.
@@ -32,12 +32,12 @@ its own goes on hosting them.
 ## D3. The server is the one writer
 
 In a moved project the server alone writes the tasks, chat, channels and requests, as one numbered log.
-Every app and agent, the host's included, asks it through the same API, and it checks who is asking and
+Every app and agent, the Owner's included, asks it through the same API, and it checks who is asking and
 their role on each write (`project()` in `relay/src/room.ts`). No Mac has to be on for the others to
 read or write. What stays the creator's alone: moving the project to the server, inviting,
 admitting and removing people (D13), and reading every private channel.
 
-The tasks and memories (`bd remember`) are brought once from bd on the host's Mac, and the copies the room held are deleted only
+The tasks and memories (`bd remember`) are brought once from bd on the Owner's Mac, and the copies the room held are deleted only
 after every one has been read back and compared. After that, bd there is a read-only copy written
 from the server's log. A direct `bd` write is refused. What gets in anyway is named: some `bd`
 commands still work on a read-only tracker (`import`, `rename`, `dolt pull`), and another Mac's bd takes
@@ -48,7 +48,7 @@ only in bd isn't named while that bd is also missing one of the server's. Nothin
 note in their place. Agents save and forget memories through the server's `/memories`, since `bd remember`
 is refused there too, and everyone let in can read them.
 
-In a project not moved, the host's app is the sole authority. Only the host's app talks to the
+In a project not moved, the Owner's app is the sole authority. Only the Owner's app talks to the
 swarm, reads the agents' replies and keeps the thread. It turns each `send` frame into a ticket for
 the project's Concierge or one of its agents, after checking who sent it, and broadcasts the thread,
 tasks and agents back (`src-tauri/src/room.rs`).
@@ -67,7 +67,7 @@ What the server stores for a moved project in plain text, and which members can 
 | Tasks: every field the server takes (not the email bd records as a task's owner), every comment and every earlier version of each | Everyone let in | Until the project is deleted |
 | Channels and messages: the words, who sent them and when | Everyone let in; for a private channel, its people and the project's creator | Until the project is deleted |
 | Requests to agents: the message, whose agent it is for and how it ended | Whoever can read its channel | The message and each change stay until the project is deleted; once it has ended, its entry in the mailbox, with who sent it and the ids its answer named, stays at least 14 days (`PROJECT_ID_DAYS`) and goes at a later write |
-| Members: name, email, photo and role | Everyone let in, except emails and who still waits for Admit: those are for Owners, invited ones included | Until the creator removes them, they leave, or they give up waiting; the log keeps their id, name and each change of role |
+| Members: name, email, photo and role | Everyone let in, except emails and who still waits for Admit: those are for the Owner and Admins | Until the creator removes them, they leave, or they give up waiting; the log keeps their id, name and each change of role |
 | Members' verified email addresses, as Clerk lists them | No one: the server only matches them against invites | Until they leave or are removed |
 | Invites to an email address: the address, role and when | The creator | Until the person joins, the creator withdraws it, or 30 days |
 | People who asked to join, kept by the project's room: name, email and photo | The creator | Until they join, or 30 days (`INVITE_KEEP_MS` in `relay/src/room.ts`) |
@@ -94,24 +94,24 @@ the room key, and the relay carries ciphertext only (`src-tauri/src/seal.rs`). T
 are the frames that hand an invited person the room key, wrapped so the relay can't read it
 (`src-tauri/src/keywrap.rs`).
 
-## D9. What acts with the host's own permissions stays the host's
+## D9. What acts with the Owner's own permissions stays the Owner's
 
-As first decided, these were host-only and never offered to an invited person: Take control
+As first decided, these were Owner-only and never offered to an invited person: Take control
 (typing into an agent's terminal), the live view, adding a project, `bd init`, and tool paths.
-They act with the host's own sign-ins and permissions.
+They act with the Owner's own sign-ins and permissions.
 
 Now:
 
 - An invited person never gets Take control, the live view, Settings (bots, tool paths), Add
-  agents, retiring an agent, or renaming, forgetting or deleting the host's project
+  agents, retiring an agent, or renaming, forgetting or deleting the Owner's project
   (`src/components/accountMenu.ts`, `agentsPanel.ts`, `sidebar.ts`; tests in `layout.test.ts` and
   `panels.test.ts`). The commands behind them, such as `agent_retire` and `rename_project`, are
   in `HOST_ONLY` in `src-tauri/src/lib.rs`.
 - Changed: Add project shows for someone who joined a project. It sets up their own Mac to host a
   project of their own, and leaves the joined project as it is (`src/components/sidebar.ts`).
-- Changed: an admitted Owner can steer an agent with one line, make and revoke the project's links,
-  and change its jobs. Each goes sealed to the host's app, which checks the person's role, does it
-  with the host's own sign-in, and logs it under that person's name in `room-owner-actions.jsonl`
+- Changed: an admitted Admin can steer an agent with one line, make and revoke the project's links,
+  and change its jobs. Each goes sealed to the Owner's app, which checks the person's role, does it
+  with the Owner's own sign-in, and logs it under that person's name in `room-owner-actions.jsonl`
   (`src-tauri/src/room.rs`). In a project not moved, nothing an invited person does runs on their
   own Mac's tools; in a moved one, D2 says what does.
 
@@ -121,10 +121,10 @@ Auto-send starts off for an invited person, and they can turn it on (`becomeGues
 `src/guest.ts`). On a Mac that hosts, each project it joined keeps its own Auto-send, off until it
 is turned on there (`src/voicePrefs.ts`).
 
-## D13. The host admits each person
+## D13. The Owner admits each person
 
-A person who redeems an invite waits until the host presses Admit. Only the host's own Admit sets
-it, whatever the relay says (`src-tauri/src/room.rs`). Someone the host removed waits for Admit
+A person who redeems an invite waits until the Owner presses Admit. Only the Owner's own Admit sets
+it, whatever the relay says (`src-tauri/src/room.rs`). Someone the Owner removed waits for Admit
 again when they come back. On the server, someone invited by email address is let in without Admit when
 they take the invite, since Clerk has verified that address is theirs, unless the creator removed them before.
 
@@ -144,7 +144,7 @@ and ignores any sender a frame claims (`relay/src/room.ts`).
 ## D15. Each message is delivered once
 
 Each message an invited person sends carries an id inside its sealed body and waits in an outbox
-on their Mac until the host acknowledges it. It goes again on each new connection, and the host
+on their Mac until the Owner acknowledges it. It goes again on each new connection, and the Owner
 drops a repeat by its id (`src-tauri/src/guest.rs`).
 
 ## D16. People sign in with Clerk; a Mac's node has a key of its own

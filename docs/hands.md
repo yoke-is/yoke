@@ -1,6 +1,6 @@
 # Hands list
 
-The host's Hands button collects human-only actions across projects. An open list
+The Owner's Hands button collects human-only actions across projects. An open list
 contains exact steps and a reversible Mark handled / Undo acknowledgement. This
 acknowledgement does not approve agent work, finish a task or claim the steps
 succeeded. Source task pills open the task in its project. Live agent choices use
@@ -25,10 +25,10 @@ bypass quiet treatment; ordinary human messages retain their existing behavior.
 If review or checklist storage fails, the human request remains visible in Chat.
 This is a quality convenience, not an authorization boundary.
 
-## Which agent posts notify the host
+## Which agent posts notify the Owner
 
 A message an agent posts unasked raises a Mac banner, counts on the dock badge and is copied
-to iMessage while Away only when it needs the host:
+to iMessage while Away only when it needs the Owner:
 
 - it asks them something (`<!-- yoke:needs-answer -->`): a decision, a login, or a failure they
   must act on;
@@ -39,7 +39,7 @@ to iMessage while Away only when it needs the host:
 
 One that @-mentions them also raises a banner and counts on the badge. Any other post is a
 routine update: it shows in Chat and notifies no one. An ask gets its banner even right after
-another. Answers to the host's own messages and other people's messages notify as before
+another. Answers to the Owner's own messages and other people's messages notify as before
 (`itemsIn` in `src/attention.ts`, `feedback` in `src-tauri/src/presence.rs`).
 
 ## When the list opens
@@ -54,5 +54,5 @@ review work while local reads and reversible acknowledgements remain available.
 
 State and acknowledgement history live in `hands.json` in Yoke's local data
 folder. A candidate's identity includes project, source, text and policy; repeated
-polls do not duplicate it. Only the host's app can read these records over IPC.
+polls do not duplicate it. Only the Owner's app can read these records over IPC.
 Personal details are never placed in a public Board task by this code.
