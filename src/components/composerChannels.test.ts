@@ -35,7 +35,7 @@ const call = vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unk
   }
   if (cmd === "guest_view") return app.state.joined;
   if (cmd === "channels_list" && channelsUnread) throw { kind: "failed", message: "The disk is busy." };
-  if (cmd === "channels_list") return { channels: hostChannels, placed: {} };
+  if (cmd === "channels_list") return { channels: a!.id === "several" ? [general, secret] : hostChannels, placed: {} };
   if (cmd === "channel_add") return { channel: secret, view: { channels: [general, secret], placed: {} } };
   if (cmd === "channel_remove") return { channels: [general], placed: {} };
   if (cmd === "drawing_save") return "/tmp/shot.png";
@@ -60,6 +60,14 @@ vi.mock("../voice/backend", async (real) => ({
   }),
 }));
 const store = new Map<string, string>();
+/** The timers of the windows opened so far. A quit ends them; loading the modules again doesn't. */
+const timers: ReturnType<typeof setInterval>[] = [];
+const startTimer = globalThis.setInterval;
+vi.stubGlobal("setInterval", (...a: Parameters<typeof setInterval>) => {
+  const id = startTimer(...a);
+  timers.push(id);
+  return id;
+});
 vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k), clear: () => store.clear() });
 const flush = async () => {
   for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0));
@@ -970,16 +978,10 @@ describe("the host's words", () => {
 describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
   const scene = JSON.stringify({ type: "excalidraw", elements: [{ id: "stroke" }], files: {} });
   let change: (value: { text: string; empty: boolean }) => void = () => {};
-  /** This window's modules, as a fresh launch loads them: nothing in memory but what the backend kept. */
-  /** A Mac that never saw this project's channels: what the fixture's own session noted is gone. */
-  const unseen = async () => {
-    // It notes them once more as it draws what the test just set.
-    draw();
-    await flush();
-    store.clear();
-  };
   const unknown = "Yoke doesn’t know which channel this sketch was drawn in. Choose where your message goes:";
-  const launch = async () => {
+  /** This window's modules, as a fresh launch loads them: nothing in memory but what the backend kept. */
+  const launch = async (unseen = false) => {
+    timers.splice(0).forEach((id) => clearInterval(id));
     vi.resetModules();
     composer = await import("./composer");
     panel = await import("./channelsPanel");
@@ -988,6 +990,8 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
       mount: (_host, _initial, onChange) => ((change = onChange), { destroy: vi.fn(), toScene: () => scene, toPng: async () => new Blob(["picture"]) }),
       preview: async () => new Blob(["picture"]),
     }));
+    // A Mac that never saw this project's channels.
+    if (unseen) store.clear();
     document.body.replaceChildren();
     draw();
     panel.channelsOf("p");
@@ -1066,10 +1070,13 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
   });
 
   it("a past sketch asks nothing in a project that only ever had one channel", async () => {
-    await unseen();
     hostChannels = [general];
     pastSketches = [{ id: "h1", name: "Logo", kind: "draft", at: 1, thumb: null }];
-    await launch();
+    await launch(true);
+    // Another project's channels say nothing of this one's.
+    panel.channelsOf("several");
+    await flush();
+    expect([...store.keys()]).toEqual(["yoke.severalChannels.several"]);
     await canvas();
     document.querySelector<HTMLButtonElement>(".sketch-history-item")!.click();
     await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>(".inline-sketch input")!.value).toBe("Logo"));
@@ -1079,6 +1086,29 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     await enter();
     expect(went()).toEqual([[expect.any(String), "general"]]);
   });
+
+  for (const refused of ["getItem", "setItem"] as const) {
+    it(`a sketch whose channel nobody knows asks when the window's storage refuses ${refused}`, async () => {
+      const real = localStorage[refused].bind(localStorage) as (...a: string[]) => string | null;
+      const broken = vi.spyOn(localStorage, refused).mockImplementation(((key: string, ...rest: string[]) => {
+        if (key.startsWith("yoke.severalChannels.")) throw new Error("full");
+        return real(key, ...rest);
+      }) as never);
+      app.state.role = "guest";
+      // Never more than one, but that can't be read; or one was lost, and that couldn't be kept.
+      app.state.joined = view(refused === "getItem" ? [general] : [general, secret]);
+      keptSketch = { scene, note: "Move the logo" };
+      await launch(true);
+      app.state.joined = view([general]);
+      draw();
+      await canvas();
+      await attach();
+      expect(asks()).toBe(unknown);
+      await enter();
+      expect(went()).toEqual([]);
+      broken.mockRestore();
+    });
+  }
 
   it("a sketch whose channel nobody knows asks while the project's channels can't be read", async () => {
     channelsUnread = true;
@@ -1110,9 +1140,8 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     app.state.role = "guest";
     for (const channels of [[general], null]) {
       app.state.joined = view(channels);
-      await unseen();
       keptSketch = { scene, note: "Move the logo" };
-      await launch();
+      await launch(true);
       await canvas();
       await attach();
       expect(asks()).toBe("");
@@ -1123,9 +1152,8 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     it(`an invited person's past sketch asks when ${how}: ${first} first`, async () => {
       app.state.role = "guest";
       app.state.joined = view([general, secret]);
-      await unseen();
       pastSketches = [{ id: "h1", name: "Secret plan", kind: "attached", at: 1, thumb: null }];
-      await launch();
+      await launch(true);
       if (first !== "attached") (lose(), draw());
       if (first === "lost and Yoke restarted") await launch();
       await canvas();
@@ -1145,9 +1173,8 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
   }
 
   it("the host's past sketch asks after a restart once every other channel is gone", async () => {
-    await unseen();
     pastSketches = [{ id: "h1", name: "Secret plan", kind: "attached", at: 1, thumb: null }];
-    await launch();
+    await launch(true);
     hostChannels = [general];
     await launch();
     await canvas();
