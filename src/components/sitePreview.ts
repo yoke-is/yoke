@@ -83,12 +83,13 @@ async function load(id: string, s: Preview) {
   }
 }
 
-/** After an action: the history and whether Roll back has somewhere to go come from the log, and
- * the preview's state and access from the relay. The action's own answer already set the address. */
+/** After an action: the history and whether Roll back has somewhere to go come from the log, the
+ * preview's state and access from the relay, and what the next deploy sends from a fresh plan. The
+ * action's own answer already set the address. */
 async function refreshHistory(id: string, s: Preview) {
   try {
-    const { history, can_roll_back, access, pack } = await readSite(id);
-    if (s.value) s.value = { ...s.value, history, can_roll_back, access, pack };
+    const { history, can_roll_back, access, pack, site, worker, without_worker, refused } = await readSite(id);
+    if (s.value) s.value = { ...s.value, history, can_roll_back, access, pack, site, worker, without_worker, refused };
   } catch { unread(s); }
   render();
 }
@@ -281,14 +282,27 @@ export function checksNotice(c: HeadChecks): string | null {
   }
 }
 
+/** What Deploy again sends for a live Worker project, which the access text alone doesn't say. */
+function againSends(v: SiteState): string | null {
+  if (v.without_worker) return `Deploy again publishes ${v.site ? `${v.site}/` : "the project folder"} without the Worker in ${v.without_worker}: Yoke's relay can't host a project's own Worker yet.`;
+  if (v.worker) return `Deploy again builds the Worker in ${v.worker} with the project's own wrangler, then publishes it${v.site ? ` with ${v.site}/` : ""}.`;
+  return null;
+}
+
 /** What a deploy to this preview publishes, and who can open it: the Preview section's first
  *  line, and the line beside an epic's Deploy button. */
 export function siteLine(v: SiteState, readAgain = "Refresh to check it."): string {
   if (v.site === null) return v.refused ?? "No site found. Add an index.html, or build into dist, build, out or public.";
-  const live = v.live;
-  if (v.pack?.state === "paused") return "Preview paused.";
-  if (live && v.pack?.state === "down") return "This preview is down. Deploy again to bring it back as Permissioned.";
-  if (live) return v.access === "public" ? "Public: anyone with the address can open it." : v.access === "permissioned" ? "Permissioned: only signed-in project members, and anyone who used a link from Shipped, can open it." : v.access === "ungated" ? "Public: anyone with the address can open it. Deploy again to make it Permissioned." : `Preview access couldn't be read. ${readAgain}`;
+  const paused = v.pack?.state === "paused";
+  if (paused || v.live) {
+    const now = paused ? "Preview paused."
+      : v.pack?.state === "down" ? "This preview is down. Deploy again to bring it back as Permissioned."
+      : v.access === "public" ? "Public: anyone with the address can open it."
+      : v.access === "permissioned" ? "Permissioned: only signed-in project members, and anyone who used a link from Shipped, can open it."
+      : v.access === "ungated" ? "Public: anyone with the address can open it. Deploy again to make it Permissioned."
+      : `Preview access couldn't be read. ${readAgain}`;
+    return [now, v.live ? againSends(v) : null].filter(Boolean).join(" ");
+  }
   if (v.without_worker) return `Publishes ${v.site ? `${v.site}/` : "the project folder"} without the Worker in ${v.without_worker}: Yoke's relay can't host a project's own Worker yet. New previews are Permissioned.`;
   if (v.worker) return `Builds the Worker in ${v.worker} with the project's own wrangler, then publishes it${v.site ? ` with ${v.site}/` : ""}. New previews are Permissioned.`;
   return `Publishes ${v.site ? `${v.site}/` : "the project folder"}. New previews are Permissioned.`;
@@ -304,6 +318,7 @@ export function noteDeployed(id: string) {
 }
 
 /** Kept apart from loading so each state renders without a backend. */
+
 export function previewSection(s: Preview, deploy: () => void, takeDown: () => void, checks?: HeadChecks | null, rollBack: () => void = () => {}, changeAccess: (access: "public" | "permissioned") => void = () => {}, openPreview?: () => void, title = "Preview", id = ""): HTMLElement | null {
   const v = s.value;
   const attrs = { class: "deploy-note deploy-preview", "aria-label": title };

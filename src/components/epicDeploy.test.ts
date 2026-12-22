@@ -161,6 +161,13 @@ it("says who can open the preview the button deploys to, as the Deploy tab does"
   expect(unread.textContent).toContain("Preview access couldn't be read.");
 });
 
+it("says what its button sends for a Worker that is already live, as the Deploy tab does", async () => {
+  site = { ...site, live: "https://ydp-p1.example.test", pack: { ...pack, state: "up" }, access: "permissioned", site: "public", worker: "wrangler.jsonc" };
+  const section = epicDeploySection("p1", "e-worker");
+  await ready(section);
+  expect(section.textContent).toContain("can open it. Deploy again builds the Worker in wrangler.jsonc with the project's own wrangler, then publishes it with public/.");
+});
+
 it("names the files a deploy skipped as private", async () => {
   const section = document.body.appendChild(epicDeploySection("p1", "yoke-e1"));
   await ready(section);

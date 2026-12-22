@@ -1,4 +1,5 @@
 import { verifyToken } from "./clerk";
+import { creditAccount } from "./creditAccount";
 import type { Env } from "./index";
 import { DEPLOY_CREDITS_PER_MONTH } from "./deployPrice";
 import { PREVIEW_ACCESS_WORKER } from "./deployAccess";
@@ -607,7 +608,7 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
 
   const name = await scriptName(person.user, project);
   try {
-    const account = env.CREDITS.get(env.CREDITS.idFromName(person.user));
+    const account = await creditAccount(env, person);
     if (action === "/access") {
       if (await account.deployBlocked()) return json({ error: "blocked" }, 403);
       if (!await (await meterFor()).guarded()) return json({ error: "redeploy_required" }, 409);

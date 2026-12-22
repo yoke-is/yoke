@@ -20,6 +20,7 @@
 #   YOKE_SLOTS        how many at once (default: cores / 3, at least 1)
 #   YOKE_SLOT_DIR     where slots live (default: ~/.cache/yoke/slots)
 #   YOKE_SLOT_TIMEOUT seconds to wait before running anyway (default 900)
+#   YOKE_SLOT_RETRY   seconds between tries for a slot (default 1)
 #   CI                when set, and YOKE_SLOT_DIR isn't, slots are skipped: a CI runner has the
 #                     machine to itself.
 # Works with macOS's bash 3.2.
@@ -102,7 +103,7 @@ acquire() {
       echo "slot.sh: all $n heavy-work slots are busy; waiting (scripts/slot.sh --status lists them)" >&2
       said=1
     fi
-    sleep 1
+    sleep "${YOKE_SLOT_RETRY:-1}"
   done
 }
 
