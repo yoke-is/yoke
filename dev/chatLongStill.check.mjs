@@ -137,7 +137,12 @@ function inPage(ID, TURNS, WAITING_AFTER) {
       if (app === undefined) { app = null; void Promise.all(['app'].map((f) => import(`${location.origin}/src/${f}.ts`))).then((m) => { app = m; }, (e) => { app = undefined; window.check.why = String(e); }); }
       return !!app;
     },
-    earlier: () => { thread().querySelector('.chat-earlier:not(.chat-later)').click(); },
+    /** Press Show earlier until the messages above every waiting turn are drawn; whether they are. */
+    earlier: () => {
+      if (thread().querySelector(`[data-msg="q${WAITING_AFTER[0] - 20}#0"]`)) return true;
+      thread().querySelector('.chat-earlier:not(.chat-later)')?.click();
+      return false;
+    },
     /** Put the reader in the middle of the waiting turns, then watch every frame. */
     start: () => {
       const t = thread();
@@ -212,7 +217,10 @@ try {
     await sleep(200);
   }
   await sleep(1500);
-  await page.js('check.earlier()');
+  for (let tries = 0; !(await page.js('check.earlier()')); tries++) {
+    assert.ok(tries < 20, 'Show earlier drew the earlier messages');
+    await sleep(1500);
+  }
   await sleep(1500);
   assert.equal(await page.js('check.start()'), 'visible', 'the page is drawn as one on screen');
   await sleep(1000);
