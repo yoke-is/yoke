@@ -1233,11 +1233,19 @@ impl Rooms {
     /// Revoke one of the project room's secret links, or withdraw an invite to it, and log it.
     /// True for an invite someone had already used: this doesn't take them out.
     pub fn revoke_link(&self, project: &str, id: &str) -> Result<bool, String> {
-        let (link, withdrew) = self.with(project, |h, _, api| {
-            let gone = h.revoke_link(id, api);
-            let gone = gone.and_then(|link| Ok((link, h.withdraw(id, api)?)));
+        let (link, withdrew, dropped) = self.with(project, |h, _, api| {
+            let gone = h.revoke_link(id, api).and_then(|link| {
+                let withdrew = h.withdraw(id, api)?;
+                // The history lists every invite the relay holds, one this room has no record of
+                // too: that one is dropped on the relay, or it would still let people in.
+                let unknown = link.is_none() && withdrew.is_none();
+                Ok((link, withdrew, unknown && !api.drop_invite(id)?))
+            });
             (gone, Vec::new())
         })?;
+        if dropped {
+            self.log_link(project, "revoke", id, None, "create a new link");
+        }
         if withdrew.is_some() {
             self.log_link(project, "withdraw", id, None, "invite them again");
         }
@@ -3276,6 +3284,12 @@ mod tests {
                 let reply = if request.contains("/invites HTTP") {
                     let made = serde_json::json!({"id": "i1", "secret": "s3cret", "role": "owner", "email": email});
                     json_reply("201 Created", &made.to_string())
+                } else if request.starts_with("DELETE ")
+                    && kept.lock().unwrap().iter().any(|q| {
+                        q.starts_with("DELETE ") && q.lines().next() == request.lines().next()
+                    })
+                {
+                    json_reply("404 Not Found", r#"{"error":"no_invite"}"#)
                 } else {
                     json_reply(sent, &format!(r#"{{"sent":{}}}"#, sent == SENT))
                 };
@@ -3560,10 +3574,10 @@ mod tests {
             .invite_by_email("p", ADA, None, None, RoomRole::Owner, "Site", || false)
             .unwrap();
         assert!(!r.revoke_link("p", &i.id).unwrap(), "nobody had used it");
-        // One already withdrawn: nothing to ask the relay, and nothing to log.
+        // One already withdrawn: the relay says it's gone, and there is nothing to log.
         r.revoke_link("p", &i.id).unwrap();
         let asked = asked.lock().unwrap();
-        assert_eq!(asked.len(), 3);
+        assert_eq!(asked.len(), 4);
         assert!(asked[2].starts_with(&format!("DELETE /api/rooms/{ROOM}/invites/i1 HTTP")));
         let lines = link_log(d.path()).0;
         assert_eq!(lines.len(), 2);
@@ -3576,6 +3590,21 @@ mod tests {
             })
             .unwrap();
         assert_eq!(tokens, 0, "its link's token is forgotten");
+    }
+
+    #[test]
+    fn revoking_a_listed_link_the_room_has_no_record_of_drops_it_on_the_relay() {
+        let d = tempfile::tempdir().unwrap();
+        let (base, asked) = mailing_relay(true.into(), SENT);
+        let r = hosting(d.path(), &base);
+        assert!(!r.revoke_link("p", "stray").unwrap());
+        let asked = asked.lock().unwrap();
+        assert_eq!(asked.len(), 1);
+        assert!(asked[0].starts_with(&format!("DELETE /api/rooms/{ROOM}/invites/stray HTTP")));
+        let lines = link_log(d.path()).0;
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["action"], "revoke");
+        assert_eq!(lines[0]["link"], "stray");
     }
 
     #[test]

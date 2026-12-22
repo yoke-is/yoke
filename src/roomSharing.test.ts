@@ -201,9 +201,13 @@ it("says so when the role already had a link, which keeps its own length", async
   await vi.waitFor(() => expect(row("Owner secret link")).toBeDefined());
   choose("Secret link expiry", "3600000");
   create("owner");
-  await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent?.trim()).toBe("Owner already had a secret link, so that one was copied. It never expires. You can change that in Invite history."));
+  await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent?.trim()).toBe("Owner already had a secret link, so no new one was made. It never expires. You can change that in Invite history."));
   expect(copy).toHaveBeenCalledWith("https://example.test/join/r#k=K&i=owner");
   expect(document.querySelectorAll(".share-invite")).toHaveLength(1);
+  // Said too when that link couldn't be copied.
+  copy.mockRejectedValueOnce(new Error("NotAllowedError"));
+  find("Create secret link")!.click();
+  await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent).toMatch(/^Owner already had a secret link, so no new one was made\. .*Couldn't copy\./));
 });
 
 it("each link's row copies and revokes that link alone, and says who joined only when someone did", async () => {

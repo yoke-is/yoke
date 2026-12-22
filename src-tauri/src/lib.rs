@@ -6800,7 +6800,7 @@ async fn room_link_lasts(
     on_rooms(r, move |r| r.link_lasts(&id, &link, lasts)).await
 }
 
-/// The project room's secret links, for the role cards, and its invite history: every invite
+/// The project room's live secret links, to copy, and its invite history: every invite
 /// made, newest first, with who made it, its role, expiry, whether it was used or revoked, and
 /// who joined through it. One read of the relay's invites, so the two agree. Each link names
 /// the project `name` for the join page.

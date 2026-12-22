@@ -1,4 +1,4 @@
-// What the Share this Project dialog shows for each role's secret link.
+// What the Share this Project dialog shows for secret links and the invite history.
 import type { RoomRole } from "./room";
 
 /** A secret link as `room_link` and `room_invites` return it. `url` carries the room key. */
@@ -41,13 +41,13 @@ export function stopsAt(ms: number, now = Date.now()): string {
 /** The secret links still live at `now`: one that ran out since it was read is never offered. */
 export const liveLinks = (links: readonly LinkView[] | undefined, now = Date.now()) => links?.filter((l) => !l.expires || l.expires > now);
 
-/** A live link's card: "Never expires" or "Expires 3:04 PM". */
+/** How long a live link still lasts, in an Owner guest's list: "Never expires" or "Expires 3:04 PM". */
 export const linkExpiry = (l: Pick<LinkView, "expires">, now = Date.now()) => (l.expires ? `Expires ${stopsAt(l.expires, now)}` : "Never expires");
 
 /** Whether the history offers to change how long it lasts: a secret link still listed, open or run out. */
 export const lastsChangeable = (v: InviteView) => v.reusable && (v.status === "active" || v.status === "expired");
 
-/** The role cards, most access first. */
+/** The roles a secret link can give and what each can do, most access first. */
 export const ROLE_CARDS: readonly { role: RoomRole; label: string; can: string }[] = [
   { role: "owner", label: "Owner", can: "Full access" },
   { role: "lead", label: "Team lead", can: "Can add, like a Collaborator for now" },
@@ -77,10 +77,10 @@ export function joinedNote(link: Pick<LinkView, "joined"> | undefined, named: nu
   return more > 0 ? `${more} ${named ? "more " : ""}joined` : "";
 }
 
-/** What Create says when `label`'s role already had a live link: a role has one, so that one was
- *  copied and any other length picked for it wasn't used. */
+/** What Create says when `label`'s role already had a live link: a role has one, so Create gives
+ *  that one, and any other length picked for it wasn't used. */
 export const alreadyMade = (label: string, l: Pick<LinkView, "expires">, now = Date.now()) =>
-  `${label} already had a secret link, so that one was copied. It ${l.expires ? `expires ${stopsAt(l.expires, now)}` : "never expires"}. You can change that in Invite history.`;
+  `${label} already had a secret link, so no new one was made. It ${l.expires ? `expires ${stopsAt(l.expires, now)}` : "never expires"}. You can change that in Invite history.`;
 
 /** The invite history as Share draws it at `now`, newest first: the invites last read, with a
  *  secret link that ran out since shown as expired, and each live link missing from them (just

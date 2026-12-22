@@ -908,8 +908,8 @@ pub struct InviteView {
     pub people: Vec<String>,
 }
 
-/// What the Share dialog shows, from one read of the relay's invites: the secret links for
-/// the role cards, and the invite history.
+/// What the Share dialog shows, from one read of the relay's invites: the live secret
+/// links, to copy, and the invite history.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SharingView {
     pub links: Vec<LinkView>,

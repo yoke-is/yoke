@@ -391,7 +391,7 @@ const copiedTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const uncopied = new Map<string, string>();
 const COPY_FAILED = "Couldn't copy. Select the link in Invite history and copy it.";
 function showCopied(p: Project, link: string) {
-  if (notes.get(p.id) === COPY_FAILED) notes.delete(p.id);
+  if (notes.get(p.id)?.endsWith(COPY_FAILED)) notes.delete(p.id);
   uncopied.delete(p.id);
   copied.set(p.id, link);
   clearTimeout(copiedTimers.get(p.id));
@@ -405,10 +405,10 @@ function showCopied(p: Project, link: string) {
   );
   render();
 }
-function copyFailed(p: Project, link: string) {
+function copyFailed(p: Project, link: string, also = "") {
   uncopied.set(p.id, link);
   historyClosed.delete(p.id);
-  notes.set(p.id, COPY_FAILED);
+  notes.set(p.id, `${also}${COPY_FAILED}`);
   render();
 }
 
@@ -491,9 +491,10 @@ function createLink(p: Project, bead?: string, canvas?: string) {
       void loadInvites(p);
       historyClosed.delete(p.id);
       render();
-      if (!(await slot.give(linkOn(l.url, bead, canvas)))) return copyFailed(p, l.id);
       // The host's app counts who joined a link it just made (none), but not one already there.
-      if (had || l.joined === null) notes.set(p.id, alreadyMade(roleLabel(role), l));
+      const already = had || l.joined === null ? alreadyMade(roleLabel(role), l) : "";
+      if (!(await slot.give(linkOn(l.url, bead, canvas)))) return copyFailed(p, l.id, already && `${already} `);
+      if (already) notes.set(p.id, already);
       showCopied(p, l.id);
     }),
   );
