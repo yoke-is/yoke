@@ -41,8 +41,15 @@ pub trait Link {
     fn known(&self, name: &str, files: &[PathBuf]) -> Result<bool>;
     /// This Mac's public key, made first when it has none; true when it was just made.
     fn public_key(&self) -> Result<(String, bool)>;
-    /// Runs `script` there after a password login; its standard output.
-    fn with_password(&self, reach: &WorkerReach, password: &str, script: &str) -> Result<String>;
+    /// Runs `script` at `target` after a password login; its standard output. The login takes
+    /// where to connect and which keys to trust from `target`, and nothing else from the ssh config.
+    fn with_password(
+        &self,
+        reach: &WorkerReach,
+        target: &Target,
+        password: &str,
+        script: &str,
+    ) -> Result<String>;
     /// Runs `script` there over the key login; its standard output.
     fn batch(&self, host: &str, script: &str) -> Result<String>;
     fn log(&self) -> PathBuf;
@@ -52,6 +59,7 @@ pub trait Link {
 /// Where ssh connects for an address, as `ssh -G` reports it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Target {
+    pub user: Option<String>,
     pub host: String,
     pub port: u16,
     pub alias: Option<String>,
@@ -85,6 +93,18 @@ fn known_name(reach: &WorkerReach, target: &Target) -> String {
     } else {
         format!("[{host}]:{}", target.port)
     }
+}
+
+/// Whether the person's own files hold a key ssh would check this Mac by. On a port other than 22
+/// with no alias, ssh also accepts a matching key saved under the bare host name.
+fn saved_by_person(link: &dyn Link, reach: &WorkerReach, target: &Target) -> Result<bool> {
+    if link.known(&known_name(reach, target), &target.user_files)? {
+        return Ok(true);
+    }
+    let aliased = reach.alias.is_some() || target.alias.is_some();
+    Ok(!aliased
+        && target.port != 22
+        && link.known(&target.host.to_ascii_lowercase(), &target.user_files)?)
 }
 
 /// What the authorize script prints when it added the line, so a line already there is never
@@ -355,6 +375,13 @@ pub fn authorize(link: &dyn Link, host: &str, password: &str) -> Result<Contact>
     if reach.step != ReachStep::Login {
         return look(link, host);
     }
+    let target = link.target(&reach.address)?;
+    if target.proxied {
+        return Err(refused(PASSWORD_PROXIED));
+    }
+    if !saved_by_person(link, &reach, &target)? {
+        return Err(refused(PASSWORD_NOT_OWN_KEY));
+    }
     // The add must be recordable before anything changes there, or it couldn't be undone.
     writable(&link.log())?;
     let (public, made) = link.public_key()?;
@@ -363,7 +390,7 @@ pub fn authorize(link: &dyn Link, host: &str, password: &str) -> Result<Contact>
         record(link, host, "make key", &public, Path::new(MADE_KEY), None)?;
     }
     let script = authorize_script(&line);
-    let added = match link.with_password(&reach, password, &script) {
+    let added = match link.with_password(&reach, &target, password, &script) {
         Ok(out) => out.lines().any(|l| l.trim() == ADDED),
         // The script may have run before the login broke off. If this Mac's key now logs in,
         // the line wasn't working before, so this attempt is what added it.
@@ -450,6 +477,14 @@ fn unauthorize_script(line: &str) -> String {
 fn refused_password(e: &BridgeError) -> bool {
     matches!(e, BridgeError::Refused(m) if m.starts_with(WRONG_PASSWORD) || m.starts_with(NO_PASSWORDS))
 }
+
+/// Why the password isn't used for a Mac the ssh config reaches through another machine: the login
+/// follows no proxy from that config, so it would dial some other machine or none.
+pub(crate) const PASSWORD_PROXIED: &str = "Your ssh config reaches that Mac through another machine, so Yoke won't use your password there. Choose I'll set up the key myself.";
+
+/// Why the password isn't used for a Mac whose host key only the shared list, or some other
+/// source in the ssh config, vouches for: the login checks the person's own files alone.
+pub(crate) const PASSWORD_NOT_OWN_KEY: &str = "Yoke uses your password only for a Mac whose key is in your own known_hosts file. That Mac's isn't there; it may be only in this Mac's shared list. Choose I'll set up the key myself.";
 
 /// How a Mac that takes no password at all is reported; nothing ran there either.
 pub(crate) const NO_PASSWORDS: &str = "That Mac doesn't take passwords over SSH";

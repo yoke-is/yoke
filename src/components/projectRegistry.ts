@@ -103,7 +103,7 @@ export function openRegistry(project: Project) {
   function showHost(v: HostView) {
     const status = !v.room ? "Use Invite people to share this project."
       : !v.online ? "Room offline. Changes stay on this Mac until it reconnects."
-      : !v.supported ? "This relay doesn’t support the registry yet."
+      : !v.supported ? "This server doesn’t support the registry yet."
       : "Room connected. Yoke shares changes with members on the next sync.";
     show(v.registry, v.room, status, v);
   }
@@ -114,7 +114,7 @@ export function openRegistry(project: Project) {
     if (!v || v.room !== id || shutOut(v) || v.other_account || v.not_let_in || !v.admitted) {
       body.textContent = "Join the project and wait for admission to see its registry.";
     } else if (!v.registry) {
-      body.textContent = "No registry received yet. Check that the host and relay support project registries.";
+      body.textContent = "No registry received yet. Check that the host and server support project registries.";
     } else {
       show(v.registry, v.room, !v.connected ? "Offline. Showing the last registry received."
         : !v.host_online ? "Connected to the room. Showing the last registry received from the host."

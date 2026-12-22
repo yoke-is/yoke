@@ -1329,11 +1329,13 @@ export class Room extends DurableObject<RoomEnv> {
         return this.log.rename(author, name);
       });
     }
-    const channel = /^POST \/channels$|^PATCH \/channels\/([\w-]+)$/.exec(route);
+    const channel = /^POST \/channels$|^(?:PATCH|DELETE) \/channels\/([\w-]+)$/.exec(route);
     if (channel) {
       if (role !== "owner") throw new Refused("owner_only", 403);
       const members = this.sql.exec<{ id: string }>("SELECT id FROM members").toArray().map((m) => m.id);
-      return this.log.once(author, id, () => this.log.setChannel(author, channel[1] ?? null, fields, members));
+      return this.log.once(author, id, () => method === "DELETE"
+        ? this.log.deleteChannel(author, channel[1], fields, members)
+        : this.log.setChannel(author, channel[1] ?? null, fields, members));
     }
     const task = /^(POST|PATCH) \/tasks(?:\/([\w.-]+?)(?:\/(comments|stop|allow))?)?$/.exec(route);
     const [, verb, ref, about] = task ?? [];
