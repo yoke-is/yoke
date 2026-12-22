@@ -33,15 +33,17 @@ async function run(engine) {
       const [{ call }, { chat }] = await Promise.all(['/src/app.ts', '/src/chat.ts'].map((m) => import(m)));
       const t = document.querySelector('.thread');
       t.scrollTop = 200;
-      await new Promise((r) => setTimeout(r, 600));
+      // Near the top the chat draws some earlier messages by itself: let those come first.
+      await new Promise((r) => setTimeout(r, 1500));
       const c = document.createElement('canvas');
       c.width = 320; c.height = 200;
       c.getContext('2d').fillRect(0, 0, 320, 200);
       const view = t.getBoundingClientRect();
       const messages = [...t.querySelectorAll('[data-msg]')];
-      const reading = messages.find((m) => m.getBoundingClientRect().top >= view.top).dataset.msg;
+      const first = messages.findIndex((m) => m.getBoundingClientRect().top >= view.top);
+      const reading = messages[first].dataset.msg;
       // A question a little below it, so near that its picture is fetched.
-      const asked = messages.filter((m) => /^w\d+/.test(m.dataset.msg))[1].dataset.msg.replace(/#.*/, '');
+      const asked = messages.slice(first + 1).find((m) => /^w\d+/.test(m.dataset.msg)).dataset.msg.replace(/#.*/, '');
       await call('chat_record', { id: ID, event: { type: 'reply', id: asked, at: Date.now(), file: `${asked}.md`, seq: null, is_final: true, text: `Here it is.\n\n![Picture](${c.toDataURL('image/png')})\n\nAnd more.` } });
       // The answer is in, not drawn yet, when Show earlier is pressed: one redraw brings both.
       chat.threads.set(ID, await call('chat_history', { id: ID }));
