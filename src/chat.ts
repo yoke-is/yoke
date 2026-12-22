@@ -25,7 +25,7 @@ import { cooksOf } from "./agentLogic";
 import { steerRefusal } from "./steerLogic";
 import { isGuestIn, ownProjects, roleIn, viewerIn } from "./role";
 import { ALL_AGENTS } from "./groupMentionLogic";
-import { HOST, answeredCook, authoredMentions, mentionKey, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, routeOf, isBotRoute, turns, waitingSince, type Author, type ChatEvent, type Routes, type SwarmTarget, type Target, type Turn } from "./thread";
+import { asShown, HOST, answeredCook, authoredMentions, mentionKey, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, routeOf, isBotRoute, turns, waitingSince, type Author, type ChatEvent, type Routes, type SwarmTarget, type Target, type Turn } from "./thread";
 import { forgetList, keepList } from "./beadLists";
 import { decodeReply } from "./replyLogic";
 import { channelName, currentChannel, limitedChannel, placeSent, sendingIn } from "./components/channelsPanel";
@@ -919,9 +919,10 @@ function countRoomConversations(id: string, events: ChatEvent[]) {
 export function replaceThread(id: string, events: ChatEvent[]) {
   // No cursor came with it: the next poll reads the whole thread again.
   held.delete(id);
-  tookBackendCopy(id, events);
-  chat.threads.set(id, events);
-  noteThread(id, events, viewerIn(id));
+  const copy = asShown(events, chat.threads.get(id) ?? []);
+  tookBackendCopy(id, copy);
+  chat.threads.set(id, copy);
+  noteThread(id, copy, viewerIn(id));
 }
 
 /** Drop a project's thread once this Mac has left it: joined again, it is read afresh. */

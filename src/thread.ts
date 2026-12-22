@@ -170,6 +170,10 @@ export function turns(events: ChatEvent[]): Turn[] {
   return kept(events, "turns", () => buildTurns(events)).slice();
 }
 
+/** Per event, its words with their page cards opening the builds `published` names. Only the newest:
+ *  a card can hold a picture of several MB. */
+const rewritten = new WeakMap<object, { from: string; published: string; text: string }>();
+
 function buildTurns(events: ChatEvent[]): Turn[] {
   const out: Turn[] = [];
   const byId = new Map<string, Turn>();
@@ -254,7 +258,13 @@ function buildTurns(events: ChatEvent[]): Turn[] {
   if (publications.length) {
     // The rewrite follows these fields alone (`publishedPage`).
     const published = `published ${JSON.stringify(publications.map((p) => [p.id, p.src, p.publishedFrom, p.revision]))}`;
-    const withPages = (r: ReplyPart | Turn) => readPart(r, "holdsPage", holdsPage) ? readPart(r, published, (s) => withPublishedPages(s, publications)) : r.text;
+    const withPages = (r: ReplyPart | Turn) => {
+      if (!readPart(r, "holdsPage", holdsPage)) return r.text;
+      const e = behind.get(r) ?? r;
+      let had = rewritten.get(e);
+      if (had?.from !== r.text || had.published !== published) rewritten.set(e, (had = { from: r.text, published, text: withPublishedPages(r.text, publications) }));
+      return had.text;
+    };
     for (const turn of out) {
       turn.text = withPages(turn);
       for (const reply of turn.replies) reply.text = withPages(reply);
@@ -1249,7 +1259,7 @@ export interface Polled {
 }
 
 /** `events`, with each one that is in `shown` word for word given as the object there. */
-function asShown(events: ChatEvent[], shown: ChatEvent[]): ChatEvent[] {
+export function asShown(events: ChatEvent[], shown: ChatEvent[]): ChatEvent[] {
   if (!shown.length) return events;
   const had = new Map<string, ChatEvent[]>();
   for (const e of shown) {

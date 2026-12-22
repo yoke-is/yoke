@@ -29,6 +29,7 @@ export const holdsPage = (text: string) => /^\s*(?:`{3,}|~{3,})\s*preview(?![^\s
 export function withPublishedPages(text: string, publications: PageMedia[]): string {
   if (!publications.length) return text;
   const lines = text.split("\n"), out: string[] = [];
+  let changed = false;
   for (let i = 0; i < lines.length; i++) {
     const fence = /^\s*(`{3,}|~{3,})\s*([^\s`]*)/.exec(lines[i]);
     if (!fence) { out.push(lines[i]); continue; }
@@ -38,11 +39,12 @@ export function withPublishedPages(text: string, publications: PageMedia[]): str
     const page = pageMedia({ kind: "code", lang: fence[2], text: body.join("\n") });
     const next = page && publishedPage(page, publications);
     if (page && next !== page) {
+      changed = true;
       const data = JSON.parse(body.join("\n"));
       delete data.snapshot; delete data.capturedAt;
       out.push(JSON.stringify({ ...data, id: page.id, url: next!.src, publishedFrom: next!.publishedFrom }));
     } else out.push(...body);
     if (i < lines.length) out.push(lines[i]);
   }
-  return out.join("\n");
+  return changed ? out.join("\n") : text;
 }
