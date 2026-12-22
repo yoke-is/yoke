@@ -35,6 +35,8 @@
 .agent .proj.rename { grid-row: 1; grid-column: 2; display: flex; padding: 0; background: none; }
 .agent .proj.rename input { width: 100%; max-width: 220px; font-weight: 400; border-color: var(--rule); }
 .agent .now { grid-column: 2 / 4; }
+/* The Concierge's row: how long the oldest person's message has waited, on a line of its own. */
+.agent .oldest-wait { grid-column: 2 / 4; color: var(--muted); font-size: 12px; }
 /* The complete task pill gets its own line so badges never squeeze the agent name. */
 .agent > .task-pill { grid-column: 2 / 4; grid-row: 2; justify-self: start; }
 /* Closed, the task pill takes the name's place beside the mark and arrow, on one line. */
@@ -46,7 +48,7 @@
 .agent .preview[hidden] { display: none; }
 .agent .preview .line { display: block; white-space: pre; overflow: hidden; text-overflow: ellipsis; }
 /* Whose agent it is, under the name. */
-.agent .owner, .agent .agent-autonomy { grid-column: 2 / 4; font-size: 11px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.agent .owner { grid-column: 2 / 4; font-size: 11px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .trash { width: 22px; height: 22px; border-radius: 5px; color: var(--faint); display: inline-flex; align-items: center; justify-content: center; opacity: 0; }
 .trash svg { width: 14px; height: 14px; }
 .projects li:hover .trash, .trash:focus-visible { opacity: 1; }
