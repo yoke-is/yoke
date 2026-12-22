@@ -25,7 +25,7 @@ import { cooksOf } from "./agentLogic";
 import { steerRefusal } from "./steerLogic";
 import { isGuestIn, ownProjects, roleIn, viewerIn } from "./role";
 import { ALL_AGENTS } from "./groupMentionLogic";
-import { HOST, answeredCook, authoredMentions, mentionKey, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, routeOf, isBotRoute, turns, waitingSince, type Author, type ChatEvent, type Routes, type SwarmTarget, type Target, type Turn } from "./thread";
+import { asShown, HOST, answeredCook, authoredMentions, mentionKey, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, routeOf, isBotRoute, turns, waitingSince, type Author, type ChatEvent, type Routes, type SwarmTarget, type Target, type Turn } from "./thread";
 import { forgetList, keepList } from "./beadLists";
 import { decodeReply } from "./replyLogic";
 import { channelName, currentChannel, limitedChannel, placeSent, sendingIn } from "./components/channelsPanel";
@@ -716,7 +716,7 @@ export async function agentRequestAction(p: Project, id: string, action: "cancel
     const sent = held.get(p.id);
     const snapshot = await call<AgentSnapshot>("chat_agent_action", {id:p.id,message:id,action,confirm,...(sent ? {since: sent.cursor} : {})});
     chat.agentRequests.set(p.id, isGuestIn(p.id) ? [] : snapshot.agent_requests ?? []);
-    const took = takePolled(held.get(p.id), sent, snapshot);
+    const took = takePolled(held.get(p.id), sent, snapshot, chat.threads.get(p.id));
     if (took.held) held.set(p.id, took.held);
     else held.delete(p.id);
     if (took.copy) {
@@ -740,7 +740,7 @@ export async function agentThreadPost(project: string, text: string): Promise<{ 
   try {
     const sent = held.get(project);
     const snapshot = await call<AgentSnapshot>("agent_thread_post", { id: project, text, ...(sent ? { since: sent.cursor } : {}) });
-    const took = takePolled(held.get(project), sent, snapshot);
+    const took = takePolled(held.get(project), sent, snapshot, chat.threads.get(project));
     if (took.held) held.set(project, took.held);
     else held.delete(project);
     if (took.copy) {
@@ -919,9 +919,10 @@ function countRoomConversations(id: string, events: ChatEvent[]) {
 export function replaceThread(id: string, events: ChatEvent[]) {
   // No cursor came with it: the next poll reads the whole thread again.
   held.delete(id);
-  tookBackendCopy(id, events);
-  chat.threads.set(id, events);
-  noteThread(id, events, viewerIn(id));
+  const copy = asShown(events, chat.threads.get(id) ?? []);
+  tookBackendCopy(id, copy);
+  chat.threads.set(id, copy);
+  noteThread(id, copy, viewerIn(id));
 }
 
 /** Drop a project's thread once this Mac has left it: joined again, it is read afresh. */
@@ -949,7 +950,7 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
     const requests = isGuestIn(id) ? [] : agent_requests;
     const requestChanged = requests !== undefined && JSON.stringify(chat.agentRequests.get(id) ?? []) !== JSON.stringify(requests);
     if (requests) chat.agentRequests.set(id, requests);
-    const took = takePolled(held.get(id), sent, polled);
+    const took = takePolled(held.get(id), sent, polled, chat.threads.get(id));
     if (took.held) held.set(id, took.held);
     else held.delete(id);
     const events = took.copy;
