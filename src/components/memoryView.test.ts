@@ -526,16 +526,26 @@ describe("the Memory view", () => {
 
   it("keeps keyboard focus on every control while the page redraws", async () => {
     const { keepingFocus } = await import("../dom");
-    memory = { state: "ready", moments: [moment("a", "decision", "A find", "person:Pat", 1_000, "Pat")] };
+    memory = { state: "ready", moments: [moment("a", "memory", "A find", "person:Pat", 1_000, "Pat"), moment("b", "memory", "Gone", "person:Pat", 900, "Pat"), moment("c", "decision", "Chosen", "person:Pat", 800, "Pat")], feedback: [{ action: 1, moment: "b", dismissed: true, actor: "Ada", at: 1_000 }] };
     focusMemory("crawl-cap");
     await drawn();
-    for (const control of ["select.mem-who-filter", "select.mem-kind-filter", ".mem-edit textarea", '.mem-edit select[aria-label="Priority"]', '[data-id="a"] .mem-history-select', '[data-id="a"] .mem-dismiss', '[data-id="mem:never-idle"] .mem-open', '[data-id="mem:never-idle"] .mem-edit-open', '[data-id="mem:never-idle"] .mem-delete']) {
+    document.body.replaceChildren(memoryView(p));
+    const details = document.querySelector<HTMLDetailsElement>(".mem-feedback details")!;
+    details.open = true;
+    details.dispatchEvent(new Event("toggle"));
+    for (const control of [".mem-feedback summary", ".mem-feedback details[open] button", ".mem-edit .primary", ".mem-edit .primary + button", "select.mem-who-filter", "select.mem-kind-filter", ".mem-edit textarea", '.mem-edit select[aria-label="Priority"]', '[data-id="a"] .mem-history-select', '[data-id="a"] .mem-dismiss', '[data-id="mem:never-idle"] .mem-open', '[data-id="mem:never-idle"] .mem-edit-open', '[data-id="mem:never-idle"] .mem-delete']) {
       const was = document.querySelector<HTMLElement>(control)!;
       was.focus();
       keepingFocus(() => document.body.replaceChildren(memoryView(p)));
       expect(was.isConnected, control).toBe(false);
       expect(document.activeElement, control).toBe(document.querySelector(control));
     }
+    // Dismiss find is off during a read, so its row takes the keyboard.
+    leaveMemory();
+    holdRead = new Promise<void>(() => {});
+    document.querySelector<HTMLElement>('[data-id="a"] .mem-dismiss')!.focus();
+    keepingFocus(() => document.body.replaceChildren(memoryView(p)));
+    expect(document.activeElement).toBe(document.querySelector('[data-id="a"] .mem-history-select'));
   });
 
   it("keeps an open person on the graph when a filter hides their memories", async () => {

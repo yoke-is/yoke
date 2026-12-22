@@ -96,15 +96,18 @@ function feedbackNotes(p: Project, m: MemoryState | "loading"): HTMLElement {
   const dismissed = m.feedback.map((action) => ({ action, moment: m.moments.find((item) => item.id === action.moment) }))
     .filter(({ moment }) => !moment || categoryOf(moment.kind) !== null);
   if (!dismissed.length) return box;
-  const details = h("details", {}, h("summary", {}, `Dismissed finds (${dismissed.length})`));
+  const details = h("details", { ...(dismissedOpen ? { open: "" } : {}) }, focusKeyed(h("summary", {}, `Dismissed finds (${dismissed.length})`), "mem-dismissed"));
+  details.addEventListener("toggle", () => { if (details.isConnected) dismissedOpen = details.open; });
   for (const { action, moment } of dismissed) {
-    const undo = button("Undo dismissal", () => void giveFeedback(p, action.moment, false, action.action));
+    const undo = focusKeyed(button("Undo dismissal", () => void giveFeedback(p, action.moment, false, action.action)), `mem-undismiss-${action.action}`, "mem-dismissed");
     undo.disabled = feedbackPending.has(p.id) || !!loaded.get(p.id)?.finding;
     details.append(h("p", {}, moment?.title || moment?.text || "Found moment", ` — dismissed by ${action.actor} on ${new Date(action.at).toLocaleString()}. `, undo));
   }
   box.append(details);
   return box;
 }
+/** Whether Dismissed finds is unfolded, kept while the page redraws. */
+let dismissedOpen = false;
 /** The one view shown: the list by day, or the graph around the project. */
 let view: "timeline" | "graph" = "timeline";
 let filter: Filter = "all";
@@ -651,7 +654,7 @@ function savedNotes(p: Project, got: Loaded, items: Item[], shown: boolean): HTM
   else if (!items.length && !shown) list.append(h("p", { class: "mem-empty" }, "None yet. Ask in the chat to remember something, and it's saved here."));
   if (got.deleted) {
     const { memory, error } = got.deleted;
-    list.append(h("p", { class: "mem-empty mem-deleted", role: "status" }, `Deleted mem:${memory.key}. `, button("Undo", () => void undoForget(p), "mem-undo"), error ? h("span", { class: "mem-error" }, ` Couldn't undo: ${error}`) : null));
+    list.append(h("p", { class: "mem-empty mem-deleted", role: "status" }, `Deleted mem:${memory.key}. `, focusKeyed(button("Undo", () => void undoForget(p), "mem-undo"), "mem-undo"), error ? h("span", { class: "mem-error" }, ` Couldn't undo: ${error}`) : null));
   }
   if (got.deleteError) list.append(h("p", { class: "mem-empty mem-error", role: "alert" }, got.deleteError));
   if (got.stale) list.append(h("p", { class: "mem-empty" }, got.stale));
@@ -675,12 +678,12 @@ function savedRow(p: Project, it: Item): HTMLElement {
   );
   edit_.title = "Edit this memory";
   focusKeyed(edit_, `mem-row-${it.id}`);
-  const remove = focusKeyed(iconButton(Trash2, `Delete mem:${it.key}`, () => void forget(p, it.key!), "mem-action mem-delete"), `mem-delete-${it.id}`);
+  const remove = focusKeyed(iconButton(Trash2, `Delete mem:${it.key}`, () => void forget(p, it.key!), "mem-action mem-delete"), `mem-delete-${it.id}`, `mem-row-${it.id}`);
   remove.disabled = deleting.has(draftKey(p.id, it.key!));
   const actions = h("span", { class: "mem-actions" }, focusKeyed(iconButton(Pencil, `Edit mem:${it.key}`, open, "mem-action mem-edit-open"), `mem-edit-${it.id}`), remove);
   const items = libraryRefsIn(it.text);
   const libs = items.length ? h("div", { class: "mem-libs" }, ...items.map((id) => libraryPill(p.id, id))) : null;
-  return h("li", { class: "mem-row saved", "data-id": it.id }, h("div", { class: "mem-saved-line" }, edit_, actions), libs, memoryPill(it.key!, open, { project: p.id, text: it.text }), credit(it, true));
+  return h("li", { class: "mem-row saved", "data-id": it.id }, h("div", { class: "mem-saved-line" }, edit_, actions), libs, focusKeyed(memoryPill(it.key!, open, { project: p.id, text: it.text }), `mem-pill-${it.id}`), credit(it, true));
 }
 
 function editor(p: Project, it: Item): HTMLElement {
@@ -707,17 +710,17 @@ function editor(p: Project, it: Item): HTMLElement {
       "div",
       { class: "row" },
       pri,
-      button("Save", () => {
+      focusKeyed(button("Save", () => {
         d.text = text.value;
         d.priority = pri.value === "" ? null : Number(pri.value);
         remember();
         void save(p, it.key!, d.text, d.priority);
-      }, "primary"),
-      button("Cancel", () => {
+      }, "primary"), `mem-save-${it.key}`),
+      focusKeyed(button("Cancel", () => {
         drafts.delete(id);
         edit(null);
         render();
-      }),
+      }), `mem-cancel-${it.key}`),
       saveError ? h("span", { class: "mem-error" }, saveError) : null,
     ),
   );
@@ -867,9 +870,9 @@ function timeline(p: Project, items: Item[], selected: string | null, guest: boo
       h("article", { class: "mem-card" },
         h("div", { class: "mem-card-head" }, h("time", {}, time(it.at)), h("span", { class: "mem-kind" }, icon(k.icon, 14), k.word)),
         focusKeyed(button(it.text, () => explore(p.id, `item:${it.id}`, false), "mem-text mem-history-select"), `mem-row-${it.id}`),
-        it.category === "memory" ? memoryPill(it.id, () => {
+        it.category === "memory" ? focusKeyed(memoryPill(it.id, () => {
           explore(p.id, `item:${it.id}`);
-        }, { project: p.id, source: "sparkle", text: it.text }) : null,
+        }, { project: p.id, source: "sparkle", text: it.text }), `mem-pill-${it.id}`) : null,
         credit(it, true),
         dismiss,
       ),
@@ -881,6 +884,7 @@ function timeline(p: Project, items: Item[], selected: string | null, guest: boo
 
 /** For tests. */
 export function resetMemory() {
+  dismissedOpen = false;
   readFor = undefined;
   draftsOf = null;
   parked = null;
