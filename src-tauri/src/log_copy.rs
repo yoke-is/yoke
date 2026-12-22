@@ -376,6 +376,14 @@ fn between(c: char) -> bool {
     c.is_whitespace() || matches!(c, '-' | '_' | '.')
 }
 
+/// `pattern` compiled, even for a name thousands of letters long.
+fn sized(pattern: &str) -> Regex {
+    regex::RegexBuilder::new(pattern)
+        .size_limit(1 << 30)
+        .build()
+        .expect("an escaped name is a valid pattern")
+}
+
 /// Where a project's `name` shows in a log, in any capitals. A name of INSIDE_WORDS characters or
 /// more is found inside longer words too (a folder or repo named after it), with its words joined
 /// or split; a shorter one only between characters that aren't letters, so it doesn't eat parts
@@ -399,10 +407,7 @@ fn project_pattern(name: &str) -> Regex {
         }
         pattern.push_str(&regex::escape(&c.to_string()));
     }
-    // A name thousands of letters long makes too big a pattern: only as it is written, then.
-    Regex::new(&pattern)
-        .or_else(|_| Regex::new(&format!("(?i){}", regex::escape(name))))
-        .expect("an escaped name is a valid pattern")
+    sized(&pattern)
 }
 
 /// `text` with some characters respelled, and for each of its bytes the offset of the character it
@@ -732,6 +737,24 @@ fn project_hits(text: &str, known: &Known) -> Vec<Hit> {
         .collect()
 }
 
+/// `name` in the plain letters an account or a Mac's network name has: `pawel`, `aydin`, `soren`.
+fn latin(name: &str) -> String {
+    crate::mention::mention_key(name)
+        .replace('ı', "i")
+        .replace('ß', "ss")
+        .replace('æ', "ae")
+        .replace('œ', "oe")
+        .replace('þ', "th")
+        .replace('ð', "d")
+}
+
+/// The same, as German and the Nordic languages spell it out: `mueller`, `soeren`.
+fn spelled_out(name: &str) -> String {
+    let name = name.to_lowercase();
+    let name = name.replace(['ä', 'æ'], "ae").replace(['ö', 'ø'], "oe");
+    latin(&name.replace('ü', "ue").replace('å', "aa"))
+}
+
 /// Whether `text` holds a letter of a script that puts endings or whole words right after a name.
 fn letters_run_on(text: &str) -> bool {
     static HANGUL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Hangul}").unwrap());
@@ -749,6 +772,44 @@ const ORDINARY: [&str; 14] = [
     "as", "does", "gets", "has", "is", "its", "lets", "os", "runs", "says", "sees", "this", "uses",
     "was",
 ];
+
+/// Where the name `re` finds starts a word that says whose something is. A device's name has it
+/// with an ending from the owner's language: `danas-macbook-pro`, and `DananoMacBook-Pro` and
+/// `Danaui-MacBookPro`, the network names of `DanaのMacBook Pro` and `Dana의 MacBook Pro`. With a
+/// capital, a bare s is enough (`Danas Beats`).
+fn owners<'a>(re: &'a Regex, text: &'a str) -> impl Iterator<Item = Range<usize>> + 'a {
+    static DEVICE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?i)^(?:'?s[-_\s]|([a-z]{0,3})[-_]?)(?:airpods|macbook|mac-?mini|mac-?studio|mac-?pro|imac|iphone|ipad|(?:mac|mini|mbp|air)(?:[^a-z]|$))",
+        )
+        .unwrap()
+    });
+    re.find_iter(text).filter_map(|m| {
+        if text[..m.start()].ends_with(char::is_alphabetic) {
+            return None;
+        }
+        let after = &text[m.end()..];
+        let s = m.end() + usize::from(after.starts_with(['s', 'S']));
+        // `Thi` and an s are `This`, so an ordinary word counts only in a Mac's own name for
+        // itself (`this-mac`).
+        let word = text[m.start()..s].to_lowercase();
+        let ordinary =
+            ORDINARY.contains(&word.as_str()) && text[s..].starts_with(char::is_whitespace);
+        let owns = s > m.end()
+            && !text[s..].starts_with(char::is_alphabetic)
+            && !m.as_str().starts_with(char::is_lowercase);
+        let ending = DEVICE
+            .captures(after)
+            .map(|c| c.get(1).map_or(0, |e| e.len()));
+        let end = match ending {
+            _ if ordinary => return None,
+            Some(ending) => s.max(m.end() + ending),
+            None if owns => s,
+            None => return None,
+        };
+        Some(m.start()..end)
+    })
+}
 
 /// The people this Mac knows, as `[name]`. A full name is hidden however it is written: in any
 /// capitals, its words joined or split, first or last name first. One word of it (`May`, `Will`,
@@ -771,7 +832,7 @@ fn name_hits(text: &str, known: &Known) -> Vec<Hit> {
                     .replace("i\u{307}", "(?:i\u{307}|İ)")
             })
             .collect();
-        Regex::new(&format!("(?i){}", words.join(BETWEEN))).expect("escaped words are a pattern")
+        sized(&format!("(?i){}", words.join(BETWEEN)))
     };
     let mut hits: Vec<Range<usize>> = Vec::new();
     let mut one: HashMap<String, bool> = HashMap::new();
@@ -780,7 +841,7 @@ fn name_hits(text: &str, known: &Known) -> Vec<Hit> {
         let name = plain(name.trim());
         let recorded_lower = name.starts_with(char::is_lowercase);
         // Accounts and branches have plain letters (`pawel` for Paweł).
-        for name in [bare(&name), crate::mention::mention_key(&name), name] {
+        for name in [bare(&name), latin(&name), spelled_out(&name), name] {
             let words: Vec<&str> = name
                 .split(|c: char| c.is_whitespace() || c == '-')
                 .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
@@ -834,6 +895,7 @@ fn name_hits(text: &str, known: &Known) -> Vec<Hit> {
     for form in &forms {
         let words: Vec<&str> = form.iter().map(String::as_str).collect();
         let re = pattern(&words);
+        hits.extend(owners(&re, text));
         hits.extend(alone(&re, text, runs_on(&words.concat())));
     }
     for (word, lower) in &one {
@@ -843,24 +905,7 @@ fn name_hits(text: &str, known: &Known) -> Vec<Hit> {
                 || !text[r.clone()].starts_with(char::is_lowercase)
                 || text[..r.start].ends_with('@')
         }));
-        static MAC: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"(?i)^'?(?-i:[sS])[-_\s](?:airpods|macbook|macmini|macstudio|macpro|imac|iphone|ipad|(?:mac|mini|mbp|air)(?:[^a-z]|$))")
-                .unwrap()
-        });
-        hits.extend(re.find_iter(text).filter_map(|m| {
-            let start = !text[..m.start()].ends_with(char::is_alphabetic);
-            let after = &text[m.end()..];
-            let end = m.end() + usize::from(after.starts_with(['s', 'S']));
-            // `Danas Beats`: a capital is enough. `Thi` and an s are `This`, though, so an ordinary
-            // word counts only in a Mac's own name for itself (`this-mac`).
-            let word = text[m.start()..end].to_lowercase();
-            let ordinary =
-                ORDINARY.contains(&word.as_str()) && text[end..].starts_with(char::is_whitespace);
-            let owns = end > m.end()
-                && !text[end..].starts_with(char::is_alphabetic)
-                && !m.as_str().starts_with(char::is_lowercase);
-            (start && !ordinary && (owns || MAC.is_match(after))).then(|| m.start()..end)
-        }));
+        hits.extend(owners(&re, text));
     }
     hits.into_iter()
         .map(|r| (r, "[name]".to_string()))
@@ -2283,5 +2328,45 @@ mod tests {
             cleaned(&format!("yoke: {huge} ok"), &known),
             "yoke: project-1 ok"
         );
+    }
+
+    #[test]
+    fn a_macs_network_name_doesnt_show_whose_it_is() {
+        let known = from_records(
+            "Moonbase",
+            "/tmp/x9",
+            &[
+                "Dana Whitfield",
+                "Aydın Yıldız",
+                "Işıl Kaya",
+                "Jürgen Weiß",
+                "Søren Kjær",
+            ],
+        );
+        for (host, want) in [
+            ("DananoMacBook-Pro.local", "[name]MacBook-Pro.local"),
+            ("Danaui-MacBookPro.local", "[name]-MacBookPro.local"),
+            ("DanadeMacBook-Pro.local", "[name]MacBook-Pro.local"),
+            (
+                "danaui-macbookpro.tail1a2b.ts.net",
+                "[name]-macbookpro.tail1a2b.ts.net",
+            ),
+            ("DanaWhitfielddeMac-mini.local", "[name]Mac-mini.local"),
+            ("dana-whitfields-macbook-pro", "[name]-macbook-pro"),
+            ("DanasMBP.local", "[name]MBP.local"),
+            ("Aydin-MacBook-Prosu.local", "[name]-MacBook-Prosu.local"),
+            ("Isils-MacBook-Pro.local", "[name]-MacBook-Pro.local"),
+            ("AYDIN", "[name]"),
+            ("Juergen and Jurgen Weiss", "[name] and [name]"),
+            ("Soren Kjaer", "[name]"),
+        ] {
+            let line = format!("stop: reopened kitchen k on {host}");
+            assert_eq!(
+                cleaned(&line, &known),
+                format!("stop: reopened kitchen k on {want}")
+            );
+        }
+        let line = "yoke: danger: this machine and that airflow macro may act";
+        assert_eq!(cleaned(line, &known), line);
     }
 }
