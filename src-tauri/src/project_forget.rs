@@ -21,7 +21,8 @@ pub fn library_held(b: &KitchenBridge, id: &str) -> std::io::Result<bool> {
 /// Forgets project `id` without asking: its record, its Memory as [`forget_memory`] does, and its
 /// Library only while that holds nothing, so the only copy of something is never lost. A caller
 /// that could find something there checks [`library_held`] first. A local project's preview sites
-/// are queued for takedown as Remove queues them; `crate::preview_cleanup::start` sends it.
+/// are queued for takedown as Remove queues them; the caller starts `crate::preview_cleanup::start`
+/// when the project may have deployed, and otherwise the next launch or Resume runs the queue.
 pub fn remove_unasked(b: &KitchenBridge, id: &str) -> std::io::Result<()> {
     b.store()
         .remove_project_with_preview_cleanup(id, &crate::relay::base())?;

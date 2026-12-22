@@ -4907,7 +4907,7 @@ echo wrong-kitchen >> {}
                 "Made",
                 "/Users/test/made",
                 KitchenRef {
-                    host: "local".into(),
+                    host: "worker.local".into(),
                     name: "k".into(),
                 },
             )
@@ -4941,6 +4941,9 @@ echo wrong-kitchen >> {}
         assert!(b.store().get_project(&made.id).is_err());
         assert_forgotten(b, &made.id);
         assert_kept(b, &mine.id, false);
+        // It is on the worker's Mac, which Deploy can't publish from, so no preview of it waits
+        // to be taken down.
+        assert!(b.store().pending_preview_cleanup().unwrap().is_empty());
 
         let held = b
             .store()
@@ -4948,7 +4951,7 @@ echo wrong-kitchen >> {}
                 "Held",
                 "/Users/test/held",
                 KitchenRef {
-                    host: "local".into(),
+                    host: "worker.local".into(),
                     name: "k".into(),
                 },
             )
