@@ -1038,3 +1038,50 @@ fn a_channel_listed_before_its_adding_is_recorded_isnt_doubled() {
     assert_eq!(ids, [plans.id]);
     assert_eq!(log.channels.borrow().len(), 1);
 }
+
+#[test]
+fn an_open_channel_made_private_without_this_person_isnt_added_again_for_everyone() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    moved(d);
+    let threads = Threads::new(d);
+    let log = Log::new();
+    let (plans, _) = add(d, PROJECT, Some(&log), "Plans", None, None, "Hana").unwrap();
+    channels::place(d, PROJECT, ASKED, &plans.id).unwrap();
+    threads
+        .add_from_server(PROJECT, &[host_message(ASKED, "for Plans", None)])
+        .unwrap();
+    // Another Owner makes it private, and the server no longer lists it to this one.
+    *log.signed_in.borrow_mut() = "user_web".into();
+    log.channels.borrow_mut().clear();
+    let added = log.events.borrow().len();
+    assert_eq!(read(d, PROJECT, &log).unwrap(), Took::All);
+    refresh(d, PROJECT, &log, &always).unwrap();
+    assert!(log.channels.borrow().is_empty());
+    assert_eq!(log.events.borrow().len(), added);
+    assert_eq!(channels::on_server(d, PROJECT).unwrap()[&plans.id], "c-0");
+}
+
+#[test]
+fn a_channel_put_back_while_its_removal_is_finishing_isnt_put_back_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    moved(d);
+    let log = Log::new();
+    let (c, _) = add(d, PROJECT, Some(&log), "Plans", None, None, "Hana").unwrap();
+    /// A message goes into the channel, and the pass puts it back, before its removal ends here.
+    struct PutBack<'a>(&'a Log, &'a Path, &'a str);
+    impl Server for PutBack<'_> {
+        fn ask(&self, m: &str, p: &str, b: Option<Value>) -> std::result::Result<Value, Refusal> {
+            let said = self.0.ask(m, p, b);
+            if m == "DELETE" {
+                channels::place(self.1, PROJECT, ASKED, self.2).unwrap();
+                refresh(self.1, PROJECT, self.0, &always).unwrap();
+            }
+            said
+        }
+    }
+    remove(d, PROJECT, Some(&PutBack(&log, d, &c.id)), &c.id, "Hana").unwrap_err();
+    refresh(d, PROJECT, &log, &always).unwrap();
+    assert_eq!((log.channels.borrow().len(), here(d).len()), (1, 1));
+}

@@ -49,6 +49,15 @@ try {
   await panel.getByRole("button", { name: "Add", exact: true }).click();
   await panel.getByText("Priya Nair can't read this until they open this project in the newest Yoke for Mac.").waitFor();
   if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/channel-old-row.png` });
+
+  // On the project's server a private channel stays private: said before one is added.
+  await page.goto(`${process.env.YOKE_MOCK_URL}?silent&update=none&members=3&relay=up&movedproject`);
+  await page.locator("html[data-mock-ready]").waitFor({ state: "attached" });
+  await panel.locator(".channel-row").first().waitFor();
+  await panel.getByRole("button", { name: "Add a channel" }).click();
+  await panel.locator(".channel-everyone").uncheck();
+  await panel.getByText("it can't be opened to everyone again").waitFor({ timeout: 5000 });
+  if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/channel-people-moved-${process.env.SHOT_TAG ?? "after"}.png` });
   console.log("Channel people: plans made for Sam and Priya, changed to Sam alone, and Undo set both back; Priya is marked as needing the newest Yoke.");
 } finally {
   await browser.close();

@@ -95,7 +95,7 @@ fn read(dir: &Path, project: &str, server: &dyn Server) -> std::result::Result<T
     let said = server.ask("GET", "/channels", None)?;
     let listed: Vec<Listed> =
         serde_json::from_value(said["channels"].clone()).map_err(|e| e.to_string())?;
-    let lists_all = known.misses_private(&listed) && is_creator(server)?;
+    let lists_all = known.misses(&listed) && is_creator(server)?;
     channels::take(dir, project, &known, &listed, lists_all).map_err(|e| e.to_string())
 }
 
@@ -359,9 +359,9 @@ pub fn remove(
     by: &str,
 ) -> Result<View> {
     // One the server never took is only here.
-    let there = !channels::is_refused(dir, project, id)?;
-    let mut was = None;
-    if let Some(server) = server.filter(|_| there) {
+    let shared = !channels::is_refused(dir, project, id)?;
+    let (mut was, mut there) = (None, None);
+    if let Some(server) = server.filter(|_| shared) {
         // One sent here may not be on the server yet.
         if channels::view(dir, project)?
             .placed
@@ -370,15 +370,16 @@ pub fn remove(
         {
             return Err(refused("channel_used", String::new()));
         }
-        let there = id_there(dir, project, server, id)?;
+        let its = id_there(dir, project, server, id)?;
         was = as_it_is(dir, project, id)?;
-        let path = format!("/channels/{there}");
+        let path = format!("/channels/{its}");
         let change = ("DELETE", path.as_str(), json!({}));
         ask_change(dir, project, server, change, &|all| {
             !all.iter().any(|c| c.id == id)
         })?;
+        there = Some(its);
     }
-    channels::remove_from(dir, project, id, by, was)
+    channels::remove_from(dir, project, id, by, was, there.as_deref())
 }
 
 #[cfg(test)]

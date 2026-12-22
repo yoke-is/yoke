@@ -448,12 +448,9 @@ pub(crate) fn now_on_server(dir: &Path, project: &str, id: &str, server_id: &str
 pub(crate) struct Known(Vec<Channel>, BTreeMap<String, String>);
 
 impl Known {
-    /// Whether a private channel that was on the server isn't in `listed`. Only the project's
-    /// creator is listed every one, so to anyone else it may still be there.
-    pub(crate) fn misses_private(&self, listed: &[Listed]) -> bool {
-        (self.0.iter().filter(|c| c.people.is_some()))
-            .filter_map(|c| self.1.get(&c.id))
-            .any(|there| !listed.iter().any(|l| l.id == *there))
+    /// Whether a channel that was on the server isn't in `listed`.
+    pub(crate) fn misses(&self, listed: &[Listed]) -> bool {
+        (self.1.values()).any(|there| !listed.iter().any(|l| l.id == *there))
     }
 }
 
@@ -477,8 +474,8 @@ pub(crate) fn known(dir: &Path, project: &str) -> Result<Known> {
 /// Make the project's channels what its server lists: names, agents and people are the server's,
 /// and one added there is added here. One the server no longer has goes, unless a message here
 /// is in it: that message would then read as said in General, for everyone. It is kept, as one
-/// that isn't on the server; a private one only when `lists_all`, that is when the server lists
-/// this person every private channel.
+/// that isn't on the server when `lists_all`, that is when the server lists this person every
+/// private channel. To anyone else it may still be there, made private without them.
 pub(crate) fn take(
     dir: &Path,
     project: &str,
@@ -527,10 +524,7 @@ pub(crate) fn take(
         .filter(|(_, there)| !listed.iter().any(|l| l.id == **there))
         .map(|(here, _)| here.clone())
         .partition(|here| saved.placed.values().any(|c| c == here));
-    let open = |id: &String| (saved.channels.iter()).any(|c| c.id == *id && c.people.is_none());
-    let lost: Vec<String> = (used.into_iter())
-        .filter(|id| lists_all || open(id))
-        .collect();
+    let lost = if lists_all { used } else { Vec::new() };
     saved.channels.retain(|c| !gone.contains(&c.id));
     (saved.on_server).retain(|here, _| !gone.contains(here) && !lost.contains(here));
     if !gone.is_empty() {
@@ -549,17 +543,18 @@ pub(crate) fn take(
 
 /// Undo of `add`: remove channel `id` from `project`, as `by`, if nothing was sent in it.
 pub fn remove(dir: &Path, project: &str, id: &str, by: &str) -> Result<View> {
-    remove_from(dir, project, id, by, None)
+    remove_from(dir, project, id, by, None, None)
 }
 
 /// `remove`, with the channel as it `was` when the removal began: once the project's server has
-/// removed it, the pass may take it out before it is removed here.
+/// removed it, as `there`, the pass may take it out before it is removed here.
 pub fn remove_from(
     dir: &Path,
     project: &str,
     id: &str,
     by: &str,
     was: Option<Channel>,
+    there: Option<&str>,
 ) -> Result<View> {
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let mut saved = load(dir, project)?;
@@ -572,8 +567,10 @@ pub fn remove_from(
         return Ok(view_of(dir, project, saved));
     };
     if saved.placed.values().any(|c| c == id) {
-        // A message was sent in it while its server removed it: it is added there again.
-        if was.is_some() && saved.on_server.remove(id).is_some() {
+        // A message was sent in it while its server removed it: it is added there again, unless
+        // the pass has done so already.
+        if there.is_some() && saved.on_server.get(id).map(String::as_str) == there {
+            saved.on_server.remove(id);
             save(dir, project, &saved)?;
         }
         return Err(BridgeError::Invalid(format!(
