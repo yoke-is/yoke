@@ -54,6 +54,15 @@ try {
   assert.equal(p.height, a.height, 'same height');
   assert.equal(p.atWidth, 0, 'no visible @');
   assert.equal(p.name, '@Priya', 'the @ stays in the pill\'s text');
+  // The face's initials sit in the middle of its circle.
+  const off = await person.evaluate((el) => {
+    const face = el.querySelector('.member-avatar');
+    const r = document.createRange();
+    r.selectNodeContents(face);
+    const [a, b] = [face.getBoundingClientRect(), r.getBoundingClientRect()];
+    return Math.abs(a.left + a.width / 2 - (b.left + b.width / 2));
+  });
+  assert.ok(off <= 1, `initials centred in the face (${off}px off)`);
   // A copy of the message keeps each @mention in its line, with no face's initials.
   const copied = await bubble.evaluate((el) => {
     const r = document.createRange();

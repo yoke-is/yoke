@@ -813,7 +813,7 @@ input, select { font: inherit; color: inherit; }
    box, so a copied message doesn't break at it, with their face where the agent's mark goes. The
    face's initials stay out of a copy. */
 .msg .person-mention { display: inline-block; padding: 0 3px; border-radius: 6px; font: 500 12px/1.6 ui-monospace, "SF Mono", monospace; box-shadow: inset 0 0 0 1px var(--rule); white-space: nowrap; }
-.msg .person-mention .member-avatar { display: inline-flex; width: 14px; height: 14px; margin-right: 4px; vertical-align: middle; font-size: 7px; user-select: none; }
+.msg .person-mention .member-avatar { width: 14px; height: 14px; margin-right: 4px; vertical-align: middle; font-size: 7px; user-select: none; }
 button.person-mention, button.channel-mention { border: 0; padding: 0; font-family: inherit; font-size: inherit; line-height: inherit; color: inherit; cursor: pointer; }
 button.person-mention:hover, button.person-mention:focus-visible, button.channel-mention:hover, button.channel-mention:focus-visible { text-decoration: underline; }
 /* Pressed while the person's side panel is open, as their name pill is: a deeper tint, since the
