@@ -439,7 +439,21 @@ carry("library-fields", () => {
   }
   return out;
 }, (items) => {
-  for (const c of items) if (c.project && !fields.has(c.project)) carriedFields.set(c.project, JSON.parse(c.text) as Typed);
+  for (const c of items) {
+    if (!c.project) continue;
+    const typed = JSON.parse(c.text) as Typed;
+    const f = fields.get(c.project);
+    if (!f) {
+      carriedFields.set(c.project, typed);
+      continue;
+    }
+    // The Library is already drawn: the carried words go after any typed since.
+    const after = (now: string, kept: string, sep: string) => (now.trim() && now !== kept ? `${now}${sep}${kept}` : kept || now);
+    f.paste.value = after(f.paste.value, typed.paste, "\n");
+    f.pasteTitle.value = after(f.pasteTitle.value, typed.title, " ");
+    if (typed.url.trim() && !f.url.value.trim()) f.url.value = typed.url;
+    if (typed.adder === "paste" || typed.adder === "url") shelf(c.project).adder ??= typed.adder;
+  }
   render();
 });
 

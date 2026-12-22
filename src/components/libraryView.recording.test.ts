@@ -163,6 +163,15 @@ describe("words typed into the Library's forms, across a reload", () => {
     expect(document.body.querySelector<HTMLInputElement>('input[aria-label="Web address"]')?.value).toBe("https://example.com/spec");
     pasted.value = "";
   });
+
+  it("go into a Library already drawn, after the words typed there since", async () => {
+    const { restore } = await import("../carry");
+    show();
+    restore([{ project: "p1", place: "library-fields", key: "p1", text: JSON.stringify({ paste: "Carried words", title: "", url: "", adder: "paste" }) }]);
+    const box = show().querySelector<HTMLTextAreaElement>('textarea[aria-label="Content to add"]')!;
+    expect(box.value).toBe("Carried words");
+    box.value = "";
+  });
 });
 
 /** What `handOver` gives the core, read from the call it makes. */

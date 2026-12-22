@@ -235,9 +235,17 @@ const pastes = new Map<string, { text: string }[]>();
 // Each project's unsent words and long pastes go across a reload; the words in the box are the
 // shown project's draft.
 carry("composer", async () => {
+  // Everything is copied before any wait, so a redraw meanwhile that drops a closed project's
+  // composer state can't take it from what goes over.
+  const words = new Map(drafts);
+  if (built && current) words.set(current.id, built.text.value);
+  const out: Carried[] = [];
+  for (const [id, list] of pastes) list.forEach((x, i) => out.push({ project: id, place: "composer", key: `${id}#paste${i}`, text: x.text }));
+  for (const [id, ref] of refs) out.push({ project: id, place: "composer", key: `${id}#ref`, text: ref });
+  for (const [id, ids] of taskMentions) if (ids.length) out.push({ project: id, place: "composer", key: `${id}#mentions`, text: JSON.stringify(ids) });
+  for (const [id, reply] of allReplies()) out.push({ project: id, place: "composer", key: `${id}#reply`, text: JSON.stringify(reply) });
   // A project switch in progress still writes to the built composer.
   while (switching) await new Promise((r) => setTimeout(r, 50));
-  const words = new Map(drafts);
   const b = built;
   const p = current;
   if (b && p) {
@@ -246,12 +254,7 @@ carry("composer", async () => {
     words.set(p.id, said);
     if (built === b && current === p) setDraft(b, said);
   }
-  const out: Carried[] = [...words].map(([id, text]) => ({ project: id, place: "composer", key: id, text }));
-  for (const [id, list] of pastes) list.forEach((x, i) => out.push({ project: id, place: "composer", key: `${id}#paste${i}`, text: x.text }));
-  for (const [id, ref] of refs) out.push({ project: id, place: "composer", key: `${id}#ref`, text: ref });
-  for (const [id, ids] of taskMentions) if (ids.length) out.push({ project: id, place: "composer", key: `${id}#mentions`, text: JSON.stringify(ids) });
-  for (const [id, reply] of allReplies()) out.push({ project: id, place: "composer", key: `${id}#reply`, text: JSON.stringify(reply) });
-  return out;
+  return [...[...words].map(([id, text]) => ({ project: id, place: "composer", key: id, text })), ...out];
 }, (items) => {
   for (const c of items) {
     if (!c.project) continue;
@@ -277,7 +280,10 @@ carry("composer", async () => {
     drafts.set(c.project, words);
     if (built && current?.id === c.project) setDraft(built, words);
   }
-  if (built) showPastes(built);
+  if (built) {
+    showPastes(built);
+    showRef(built);
+  }
 });
 export function hasComposerDrafts(): boolean {
   // A Viewer's composer shows no draft, so none holds anything up.

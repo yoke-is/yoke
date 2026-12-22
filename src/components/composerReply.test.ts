@@ -72,6 +72,29 @@ describe("reply drafts in the composer", () => {
     expect(decodeReply(sent?.context as string)).toEqual(ref);
   });
 
+  it("hands over what a redraw drops while the words being said are finished", async () => {
+    const { composer, referTo, dropComposers } = await import("./composer");
+    const { gather } = await import("../carry");
+    const draw = () => document.body.replaceChildren(composer(p as never));
+    app.render.mockImplementation(draw);
+    draw();
+    referTo(p as never, "yoke-9");
+    const going = gather();
+    // The relist's redraw, without the closed project, runs while the hand-off waits.
+    dropComposers(new Set());
+    expect((await going).filter((c) => c.key === "p#ref").map((c) => c.text)).toEqual(["yoke-9"]);
+  });
+
+  it("shows a task and reply a reload brought back at once, in a composer already drawn", async () => {
+    const { composer } = await import("./composer");
+    const { restore } = await import("../carry");
+    const draw = () => document.body.replaceChildren(composer(p as never));
+    draw();
+    app.render.mockImplementation(() => {});
+    restore([{ project: "p", place: "composer", key: "p#ref", text: "yoke-9" }]);
+    expect(document.querySelector(".vc-box")?.textContent).toContain("yoke-9");
+  });
+
   it("shows RE and a message pill, sends the quote as persisted context, then clears it", async () => {
     const { composer, replyTo, hasComposerDrafts } = await import("./composer");
     const { decodeReply } = await import("../replyLogic");

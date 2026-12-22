@@ -101,6 +101,46 @@ describe("carrying unsent work across a reload", () => {
     await vi.waitFor(() => expect(order).toEqual(["listed", "restored"]));
   });
 
+  it("leaves what the core kept there when the project list wasn't put on screen", async () => {
+    const { watchClosing } = await import("./carry");
+    // The first list was replaced by a newer one, or failed.
+    watchClosing({ reload: () => {}, listed: Promise.resolve(false), relist: async () => false, notice: () => {} });
+    await listeners.get("project-access-changed")!();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(calls.filter((c) => c.cmd === "drafts_take")).toHaveLength(0);
+  });
+
+  it("takes nothing back once it has begun handing over to the next window", async () => {
+    const { watchClosing } = await import("./carry");
+    let listed!: (v: boolean) => void;
+    watchClosing({ reload: () => {}, listed: new Promise((r) => (listed = r)), relist: async () => true, notice: () => {} });
+    await onClosing();
+    listed(true);
+    await listeners.get("project-access-changed")!();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(calls.filter((c) => c.cmd === "drafts_take")).toHaveLength(0);
+  });
+
+  it("gives back to the core what it took while it began handing over, for the next window", async () => {
+    const { carry, watchClosing } = await import("./carry");
+    const restored: unknown[] = [];
+    carry("composer", () => [], (items) => restored.push(...items));
+    kept = [{ project: "p", place: "composer", key: "p", text: "back" }];
+    const { invoke } = await import("@tauri-apps/api/core");
+    let answer!: () => void;
+    vi.mocked(invoke).mockImplementationOnce(async (cmd: string, args?: unknown) => {
+      calls.push({ cmd, args });
+      await new Promise<void>((r) => (answer = r));
+      return { drafts: kept, lost: false };
+    });
+    watchClosing({ reload: () => {}, listed: Promise.resolve(true), relist: async () => true, notice: () => {} });
+    await vi.waitFor(() => expect(calls.map((c) => c.cmd)).toContain("drafts_take"));
+    await onClosing();
+    answer();
+    await vi.waitFor(() => expect(calls.filter((c) => c.cmd === "drafts_keep").map((c) => c.args)).toContainEqual({ drafts: kept }));
+    expect(restored).toEqual([]);
+  });
+
   it("a store that fails to list gives nothing and the others still go", async () => {
     const { carry, gather } = await import("./carry");
     carry("broken", () => { throw new Error("x"); }, () => {});

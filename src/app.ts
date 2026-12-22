@@ -214,12 +214,15 @@ export function showNotice(msg: string) {
 interface SwarmReport { projects: Project[]; ready: Project[]; failed: string[]; blocked: string[]; message: string | null }
 let swarmNotice: string | null = null;
 let projectLoad = 0;
-export async function loadProjects() {
+/** Lists the projects again. True when this load put its list on screen: false when a newer one
+ *  replaced it or it failed. */
+export async function loadProjects(): Promise<boolean> {
   const generation = ++projectLoad;
+  let failed = false;
   try {
     let projects = await call<Project[]>("list_projects");
     const closed = await call<ClosedProject[]>("closed_projects").catch(() => state.closedProjects);
-    if (generation !== projectLoad) return;
+    if (generation !== projectLoad) return false;
     state.projects = projects;
     state.closedProjects = closed;
     state.loaded = true;
@@ -263,19 +266,21 @@ export async function loadProjects() {
         if (generation === projectLoad && (failure.reason as UiError).kind !== "stopped") state.notice = (failure.reason as UiError).message;
       }
     }
-    if (generation !== projectLoad) return;
+    if (generation !== projectLoad) return false;
     state.projects = projects;
     state.loadError = null;
     if (!state.projects.some((p) => p.id === state.selected)) state.selected = state.projects[0]?.id ?? null;
   } catch (e) {
     state.loadError = e as UiError;
+    failed = true;
   }
-  if (generation !== projectLoad) return;
+  if (generation !== projectLoad) return false;
   state.preparingSwarms = false;
   state.loaded = true;
   render();
   void loadThreads(state.projects);
   if (state.selected) refreshProject(state.selected);
+  return !failed;
 }
 
 // Latest refresh per project; an older one that finishes late is dropped.

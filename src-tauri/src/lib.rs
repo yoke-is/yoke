@@ -658,7 +658,7 @@ fn drafts_keep(b: State<'_, Arc<KitchenBridge>>, drafts: Vec<held_drafts::Draft>
     let dir = b.store().dir();
     let writer = project_access::writer(dir);
     held_drafts::with(|h| h.keep(dir, writer.as_ref(), drafts, &held_drafts::InMemory));
-    RELOAD_READY.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    RELOADS.answered();
 }
 
 /// The unsent text the window may show now, handed over before a reload.
@@ -679,8 +679,63 @@ struct Taken {
     lost: bool,
 }
 
-/// Counts the window's `drafts_keep` calls, so a reload asked of it can tell whether it answered.
-static RELOAD_READY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// The reloads asked of the window: one at a time, and over once the window answers, so a project
+/// that closes after that asks for another.
+struct Reloads {
+    /// How many times the window has answered (`drafts_keep`).
+    answers: std::sync::atomic::AtomicU64,
+    /// The reload under way, by the answer count it began at.
+    asked: std::sync::Mutex<Option<u64>>,
+}
+
+impl Reloads {
+    const fn new() -> Self {
+        Reloads {
+            answers: std::sync::atomic::AtomicU64::new(0),
+            asked: std::sync::Mutex::new(None),
+        }
+    }
+
+    /// Starts a reload, unless one is under way: the answer count to wait past.
+    fn begin(&self) -> Option<u64> {
+        let mut asked = self.asked.lock().unwrap_or_else(|e| e.into_inner());
+        if asked.is_some() {
+            return None;
+        }
+        let at = self.answers.load(std::sync::atomic::Ordering::SeqCst);
+        *asked = Some(at);
+        Some(at)
+    }
+
+    /// The window handed over what it held and reloads itself.
+    fn answered(&self) {
+        let mut asked = self.asked.lock().unwrap_or_else(|e| e.into_inner());
+        self.answers
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        *asked = None;
+    }
+
+    /// The reload begun at `at` was asked for or couldn't be: it is over.
+    fn cancel(&self, at: u64) {
+        let mut asked = self.asked.lock().unwrap_or_else(|e| e.into_inner());
+        if *asked == Some(at) {
+            *asked = None;
+        }
+    }
+
+    /// The wait for the reload begun at `at` is over: whether the window never answered it, so
+    /// the core reloads it.
+    fn unanswered(&self, at: u64) -> bool {
+        let mut asked = self.asked.lock().unwrap_or_else(|e| e.into_inner());
+        if *asked != Some(at) {
+            return false;
+        }
+        *asked = None;
+        true
+    }
+}
+
+static RELOADS: Reloads = Reloads::new();
 
 /// Told to the window when a project it may be showing closes. It finishes any recording, hands
 /// over its unsent text and reloads itself; an older page reloads itself, and one that doesn't
@@ -689,8 +744,6 @@ const PROJECT_CLOSING: &str = "project-closing";
 /// Told to the window when any project's access changes, so it lists its projects again and takes
 /// back what it kept for one that opened.
 const PROJECT_ACCESS_CHANGED: &str = "project-access-changed";
-/// A reload asked of the window and not yet over.
-static RELOADING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The window was reloaded without handing over what it held: the next one says so.
 static UNANSWERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 const RELOAD_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
@@ -3000,7 +3053,20 @@ async fn machine_unpair(b: State<'_, Bridge>, host: String) -> R<machines::Machi
 #[tauri::command]
 async fn kitchens_overview(b: State<'_, Bridge>) -> R<serde_json::Value> {
     let dir = b.store().dir().to_path_buf();
-    without_closed_in(&dir, kitchens_overview_unshown(b).await)
+    let cards = kitchens_overview_unshown(b).await?;
+    let closed = project_access::closed(&dir);
+    without_closed_in(&dir, Ok(open_cards(cards, &|id| closed.contains_key(id))))
+}
+
+/// The swarm cards the window may show: a card that serves only closed projects carries their
+/// folder, Concierge and counts, so it goes, as `list_kitchens` leaves out their swarms.
+fn open_cards(
+    cards: Vec<kitchens::KitchenCard>,
+    closed: &dyn Fn(&str) -> bool,
+) -> Vec<kitchens::KitchenCard> {
+    (cards.into_iter())
+        .filter(|c| c.projects.is_empty() || c.projects.iter().any(|p| !closed(&p.id)))
+        .collect()
 }
 
 async fn kitchens_overview_unshown(b: State<'_, Bridge>) -> R<Vec<kitchens::KitchenCard>> {
@@ -9074,9 +9140,11 @@ pub fn run() {
                 if let Some(b) = closing.try_state::<Bridge>() {
                     hiding.hide(closed_folders(&b));
                 }
-                // Any change, a new reason too: the window lists its projects again.
-                let _ = closing.emit(PROJECT_ACCESS_CHANGED, ());
+                // Any change, a new reason too: the window lists its projects again. One that closes
+                // something reloads it instead, and the new window lists them; listing them in the
+                // old one too would take back, into a page about to go, what it just handed over.
                 if !batch.iter().any(project_access::Change::closes) {
+                    let _ = closing.emit(PROJECT_ACCESS_CHANGED, ());
                     return;
                 }
                 // What the window was showing of it, it stops showing before the reload: a reply
@@ -9088,21 +9156,19 @@ pub fn run() {
                 if let Some(previews) = closing.try_state::<Arc<page_preview::Previews>>() {
                     previews.clear();
                 }
-                // One reload at a time, however many projects close.
-                if RELOADING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                // One reload at a time, however many projects close before the window answers.
+                let Some(asked) = RELOADS.begin() else {
                     return;
-                }
-                let asked = RELOAD_READY.load(std::sync::atomic::Ordering::SeqCst);
+                };
                 if closing.emit(PROJECT_CLOSING, ()).is_err() {
-                    RELOADING.store(false, std::sync::atomic::Ordering::SeqCst);
+                    RELOADS.cancel(asked);
                     return;
                 }
                 let app = closing.clone();
                 // one-shot: reloads a window that didn't answer that a project closed
                 std::thread::spawn(move || {
                     std::thread::sleep(RELOAD_WAIT);
-                    RELOADING.store(false, std::sync::atomic::Ordering::SeqCst);
-                    if RELOAD_READY.load(std::sync::atomic::Ordering::SeqCst) != asked {
+                    if !RELOADS.unanswered(asked) {
                         return;
                     }
                     if let Some(w) = app.get_webview_window("main") {
@@ -10334,6 +10400,58 @@ mod tests {
     }
 
     #[test]
+    fn a_swarm_card_serving_only_closed_projects_isnt_shown_and_one_an_open_project_shares_is() {
+        let card = |name: &str, ids: &[&str]| crate::kitchens::KitchenCard {
+            host: "local".into(),
+            name: name.into(),
+            folder: Some(format!("/work/{name}")),
+            projects: (ids.iter())
+                .map(|id| crate::kitchens::CardProject {
+                    id: (*id).into(),
+                    name: format!("name of {id}"),
+                })
+                .collect(),
+            concierge: false,
+            reach: crate::kitchens::Reach::Ok,
+            problem: None,
+            sous: Some("idle".into()),
+            sous_blocked: false,
+            cooks_busy: 1,
+            cooks_blocked: 0,
+            cooks_total: 2,
+            unread: 3,
+        };
+        let cards = vec![
+            card("secret", &["closed-1"]),
+            card("shared", &["closed-1", "open-1"]),
+            card("idle", &[]),
+        ];
+        let shown = crate::open_cards(cards, &|id| id.starts_with("closed"));
+        let names: Vec<&str> = shown.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["shared", "idle"]);
+    }
+
+    #[test]
+    fn one_reload_at_a_time_until_the_window_answers_then_a_later_close_reloads_again() {
+        let r = crate::Reloads::new();
+        let first = r.begin().expect("the first close reloads");
+        assert_eq!(r.begin(), None, "a second close before the answer");
+        r.answered();
+        let second = r
+            .begin()
+            .expect("a close after the window answered reloads again");
+        assert!(!r.unanswered(first), "the first reload was answered");
+        assert_eq!(r.begin(), None, "the first's timer didn't end the second");
+        assert!(r.unanswered(second), "nobody answered the second");
+        let third = r.begin().unwrap();
+        r.cancel(third);
+        assert!(
+            r.begin().is_some(),
+            "a reload that couldn't be asked is over"
+        );
+    }
+
+    #[test]
     fn a_path_room_or_action_of_a_closed_project_is_known_as_one() {
         let rig = crate::bridge::tests::Rig::new();
         let store = rig.bridge.store();
@@ -10921,19 +11039,19 @@ mod tests {
         "lib.rs list_projects == Host",
         "lib.rs capture_anywhere_key == Guest",
         "lib.rs host_work_paused != Host",
-        "lib.rs app_mode reads",
+        "lib.rs app_mode_unshown reads",
         "lib.rs tools_at_launch == Host",
-        "lib.rs presence_state reads",
-        "lib.rs presence_state reads",
-        "lib.rs presence_set reads",
-        "lib.rs presence_set reads",
+        "lib.rs presence_state_unshown reads",
+        "lib.rs presence_state_unshown reads",
+        "lib.rs presence_set_unshown reads",
+        "lib.rs presence_set_unshown reads",
         "lib.rs presence_destinations reads",
         "lib.rs presence_destinations reads",
-        "lib.rs presence_configure reads",
-        "lib.rs presence_configure reads",
-        "lib.rs presence_retry reads",
-        "lib.rs presence_retry reads",
-        "lib.rs autoscale_undo host_work_paused",
+        "lib.rs presence_configure_unshown reads",
+        "lib.rs presence_configure_unshown reads",
+        "lib.rs presence_retry_unshown reads",
+        "lib.rs presence_retry_unshown reads",
+        "lib.rs autoscale_undo_unshown host_work_paused",
         "lib.rs run/item_share_refresh !host_work_paused",
         "lib.rs run/autoscale_watch host_work_paused",
         "lib.rs run/limit_watch != Host",
@@ -10943,7 +11061,7 @@ mod tests {
         "lib.rs run/presence_loop !host_work_paused",
         "lib.rs run/presence_for_agents host_work_paused",
         "lib.rs run/presence_for_agents !host_work_paused",
-        "lib.rs hands_refresh == Host",
+        "lib.rs hands_refresh_unshown == Host",
         "local_web.rs active !host_work_paused",
         "unblocker.rs active == Host",
         "unblocker.rs new == Host",

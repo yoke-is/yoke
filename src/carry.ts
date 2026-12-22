@@ -70,9 +70,10 @@ export const LOST = "Yoke reloaded this window when a project closed, and some u
 interface Watch {
   /** The page's own reload; a test passes its own. */
   reload?: () => void;
-  /** Settles once the project list the window starts with has loaded. */
+  /** Settles once the project list the window starts with has loaded: false when it wasn't put on
+   *  screen (a newer load replaced it, or it failed). */
   listed: Promise<unknown>;
-  /** Loads the project list again. */
+  /** Loads the project list again, settling as `listed` does. */
   relist: () => Promise<unknown>;
   notice: (words: string) => void;
 }
@@ -80,16 +81,27 @@ interface Watch {
 /** Takes back what the core kept, once the project list holds the projects it belongs to: a store
  *  drops what belongs to a project it doesn't list. */
 async function takeBack(w: Watch, list: Promise<unknown>) {
-  await list.catch(() => {});
+  // A list that wasn't put on screen would have the stores drop what they take: the core keeps it
+  // for the next list. So does a window about to reload.
+  if ((await list.catch(() => false)) === false || closing) return;
   let taken: { drafts?: Carried[]; lost?: boolean } | null = null;
   try {
     taken = await invoke<{ drafts: Carried[]; lost: boolean }>("drafts_take");
   } catch {
     return;
   }
+  if (closing) {
+    // Taken while this window began handing over to the next: that one gets it.
+    if (taken?.drafts?.length) await invoke("drafts_keep", { drafts: taken.drafts }).catch(() => {});
+    if (taken?.lost) w.notice(LOST);
+    return;
+  }
   if (taken?.lost) w.notice(LOST);
   restore(taken?.drafts ?? []);
 }
+
+/** This window has begun handing over to the next: it takes nothing back. */
+let closing = false;
 
 /** Takes back what the last window handed over, and reloads, keeping everything, when the core says
  *  a project closed. */
@@ -100,6 +112,7 @@ export function watchClosing(w: Watch) {
   // was kept for one that opened.
   void listen("project-access-changed", () => void takeBack(w, w.relist()));
   void listen("project-closing", async () => {
+    closing = true;
     try {
       await handOver();
     } catch {
