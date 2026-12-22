@@ -2495,16 +2495,16 @@ impl KitchenBridge {
             .collect())
     }
 
-    /// Rename reply file `file` of `slot` to that slot's first progress name from `from` on that
-    /// no reply has used, so it can be shown and filed beside the one that had its name. The new
-    /// name.
+    /// Claim reply file `file` of `slot` under a number of its own, `from` or later, so it can be
+    /// shown and filed beside the one that had its name. The reply as claimed: its agent may have
+    /// written it again since it was last read.
     pub(crate) fn renumber_reply(
         &self,
         project: &Project,
         slot: &str,
         file: &str,
         from: u32,
-    ) -> Result<String> {
+    ) -> Result<Reply> {
         check_id(slot)?;
         if parse_reply_name(slot, file).is_none() {
             return Err(BridgeError::Invalid(format!(
@@ -2517,14 +2517,10 @@ impl KitchenBridge {
             sh_quote(file)
         );
         let out = self.run_script(&project.kitchen.host, &script)?;
-        let name = out.stdout.trim();
-        if !out.success() || !matches!(parse_reply_name(slot, name), Some(Some(_))) {
-            return Err(BridgeError::Failed(format!(
-                "renaming a reply: {}",
-                out.stderr.trim()
-            )));
-        }
-        Ok(name.to_string())
+        let claimed = parse_replies(slot, &out.stdout).pop();
+        claimed
+            .filter(|_| out.success())
+            .ok_or_else(|| BridgeError::Failed(format!("renaming a reply: {}", out.stderr.trim())))
     }
 
     /// Move reply files that were never shown into `~/.yoke/replies/late/`, each `(slot, file,
@@ -3298,17 +3294,19 @@ for slot; do
 done
 "#;
 
-/// `$1` a reply slot, `$2` a file in it, `$3` the first number to try. `ln` refuses a name that
-/// is taken, so a reply written meanwhile is never replaced.
-const RENUMBER_SCRIPT: &str = r#"d="$HOME/.yoke/replies"; k=$3
-while [ "$k" -lt 100000 ]; do
-  n="$1.$k.md"; k=$((k + 1))
-  if [ -e "$d/$n" ] || [ -e "$d/shown/$n" ] || [ -e "$d/late/$n" ]; then continue; fi
-  ln "$d/$2" "$d/$n" && rm -f "$d/$2" || exit 1
-  printf '%s\n' "$n"
-  exit 0
+/// `$1` a reply slot, `$2` a file in it, `$3` the lowest number to give it. One rename claims the
+/// file, so an answer published under its name at any moment is either the one claimed or left for
+/// the next sweep. Numbers start at the time in seconds, far from the ones agents count up from 1.
+const RENUMBER_SCRIPT: &str = r#"d="$HOME/.yoke/replies"; k=$(date +%s)
+[ "$k" -ge "$3" ] || k=$3
+while [ -e "$d/$1.$k.md" ] || [ -e "$d/shown/$1.$k.md" ] || [ -e "$d/late/$1.$k.md" ]; do
+  k=$((k + 1))
 done
-exit 1
+n="$1.$k.md"
+mv "$d/$2" "$d/$n" || exit 1
+printf '\036YOKE-FILE %s\n' "$n"
+cat "$d/$n" || exit 1
+printf '\n\036YOKE-END\n'
 "#;
 
 /// Each argument is `<file>:<message id>:<why>`: the file moves to `late/`, with a `<file>.msg`
@@ -4192,6 +4190,50 @@ pub(crate) mod tests {
         ] {
             assert!(!outbox_name(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn an_answer_published_while_another_is_renumbered_is_kept() {
+        let home = tempfile::tempdir().unwrap();
+        let d = home.path().join(".yoke/replies");
+        fs::create_dir_all(&d).unwrap();
+        let own = format!("{ID}.md");
+        // An agent publishes, by rename as the preamble says, right before or right after the
+        // script's first step on the file.
+        let publish = |text: &str| {
+            format!(
+                r#"printf {text} > "$HOME/new"; command mv -f "$HOME/new" "$HOME/.yoke/replies/{own}""#
+            )
+        };
+        for (before, after, claimed, left) in [
+            (":".to_string(), publish("newer"), "older", Some("newer")),
+            (publish("newer"), ":".to_string(), "newer", None),
+        ] {
+            fs::write(d.join(&own), "older").unwrap();
+            let hook = |step: &str| {
+                format!(
+                    "{step}() {{ {before}; command {step} \"$@\"; s=$?; {after}; return $s; }}\n"
+                )
+            };
+            let script = format!(
+                "set -- {ID} {own} 1\n{}{}{RENUMBER_SCRIPT}",
+                hook("mv"),
+                hook("ln")
+            );
+            let out = std::process::Command::new("/bin/sh")
+                .args(["-c", &script])
+                .env_clear()
+                .env("HOME", home.path())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            assert_eq!(fs::read_to_string(d.join(&own)).ok().as_deref(), left);
+            let reply = parse_replies(ID, &String::from_utf8(out.stdout).unwrap()).remove(0);
+            assert_eq!(reply.text, claimed, "what is shown is what was claimed");
+            assert_eq!(fs::read_to_string(d.join(&reply.file)).unwrap(), claimed);
+        }
+        let numbered = fs::read_dir(&d).unwrap().count();
+        assert_eq!(numbered, 2, "each answer has a file of its own");
     }
 
     #[test]

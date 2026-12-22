@@ -986,7 +986,12 @@ impl Threads {
                 continue;
             }
             if *known {
-                reply.file = b.renumber_reply(project, id, &reply.file, next)?;
+                reply = b.renumber_reply(project, id, &reply.file, next)?;
+                // It may have been written again since it was judged above.
+                if let Some(why) = unshown(&events, id, &reply.text) {
+                    late.push((id.to_string(), reply.file, id.to_string(), why));
+                    continue;
+                }
             }
             recorded.push(reply.file.clone());
             replies.push(reply);
