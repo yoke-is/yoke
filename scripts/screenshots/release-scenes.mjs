@@ -1457,10 +1457,9 @@ export const SCENES = {
     },
   },
   'channel-agents': {
-    alt: 'Changing which agents a channel holds, beside the list of that channel’s agents',
+    alt: 'Changing which agents a channel holds, in the settings its gear opens',
     steps: [
-      { text: 'Tick the agents this channel holds, then Save.', at: '.channels .channel-form .channel-agent' },
-      { text: 'The panel lists only this channel’s agents.', at: 'aside.panel .agent .name' },
+      { text: 'Tick the agents this channel holds, then Save.', at: '.channel-settings-panel .channel-agent' },
     ],
     run: async ({ page }) => {
       await view(page, 'chat');
@@ -1472,8 +1471,8 @@ export const SCENES = {
       await panel.locator('.channel-agent[value="app"]').check();
       await panel.getByRole('button', { name: 'Add', exact: true }).click();
       await page.getByRole('heading', { name: 'Agents in #launch' }).waitFor();
-      await panel.locator('.channel-row-actions').getByRole('button', { name: 'Agents' }).click();
-      await panel.locator('.channel-form .channel-agent[value="reviewer"]').check();
+      await panel.getByRole('button', { name: 'launch settings' }).click();
+      await page.locator('.channel-settings-panel .channel-agent[value="reviewer"]').check();
       return { selector: '.window', pad: 0 };
     },
   },
