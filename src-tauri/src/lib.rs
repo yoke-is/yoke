@@ -6803,14 +6803,15 @@ async fn room_delete(
     s: State<'_, Arc<stop::Stop>>,
     room: String,
     relay: String,
-) -> R<()> {
+) -> R<bool> {
     let (streams, stop) = (Arc::clone(streams.inner()), Arc::clone(s.inner()));
     on_rooms(r, move |r| {
-        for room in r.delete(&room, &relay)? {
+        let ended = r.delete(&room, &relay)?;
+        for room in ended.rooms {
             // The relay deleted the room's streams with it; ending them here forgets their keys.
             end_streams(&streams, &stop, streams.end_in_room(&room));
         }
-        Ok(())
+        Ok(ended.still_shared)
     })
     .await
 }
@@ -7182,8 +7183,8 @@ async fn stream_set_visibility(
     .await
 }
 
-/// Project `id`'s live streams, from this Mac's file, with how many watch each. The server is
-/// asked that at most every 30 s while a stream runs, never while everything is stopped; a read
+/// Project `id`'s live streams, from this Mac's file, with how many watch each. Each room's server
+/// is asked that at most every 30 s while a stream runs, never while everything is stopped; a read
 /// that fails keeps the last count.
 #[tauri::command]
 async fn stream_state(
@@ -7196,13 +7197,9 @@ async fn stream_state(
     let stop = Arc::clone(s.inner());
     on_rooms(r, move |_| {
         let now = std::time::Instant::now();
-        if let Some((project, stream)) = streams.due(&id, now).filter(|_| !stop.is_stopped()) {
-            let read = stream_api(&streams, &project, &stream)
-                .and_then(|api| streams.read_viewers(&id, &stream, &api, now));
-            if let Err(e) = read {
-                eprintln!("yoke: reading live stream viewers: {e}");
-            }
-        }
+        streams.read_due(&id, now, &|| stop.is_stopped(), |stream| {
+            stream_api(&streams, &id, stream)
+        });
         streams.list(&id)
     })
     .await
@@ -8876,6 +8873,7 @@ pub fn run() {
     report::capture_stderr();
     let store = Store::new(Store::default_dir());
     let threads = Arc::new(Threads::new(store.dir()));
+    threads.ask_again_on_its_own();
     let store_dir = store.dir().to_path_buf();
     // Before any Memory read, so no cache made after the upgrade is mistaken for an earlier one.
     // A failure is logged, tried again next launch, and reported by a later clear.

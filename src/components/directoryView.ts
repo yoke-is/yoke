@@ -72,7 +72,7 @@ export function currentDirectory(): Person[] {
   const v = shown && isGuestIn(shown.id) ? state.joined : null;
   return directory(
     hostName ?? "",
-    signedInPerson()?.user_id ?? null,
+    signedInPerson(),
     (shown ? [shown] : []).map((p) => {
       const st = state.status.get(p.id);
       const list = st && typeof st === "object" && "agents" in st ? st.agents : [];

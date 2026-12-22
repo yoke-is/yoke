@@ -107,8 +107,9 @@ pub struct Peer {
 }
 
 /// What every agent told a job's rules also learns.
-const JOB_RULES: &str = "  These rules bind you. Only the project's owners change them, in Yoke; to
-  suggest a change, say so in your reply.
+const JOB_RULES: &str =
+    "  These rules bind you. Only the project's owner and Admins change them, in
+  Yoke; to suggest a change, say so in your reply.
 ";
 
 /// A job's name as people read it.
@@ -3157,7 +3158,7 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
         let lead = with_jobs(&jobs, "ash");
         let (head, _) = lead.split_once("[End of Yoke preamble").unwrap();
         assert!(
-            head.contains("- You lead the Marketing job in this project. Its workers: copywriter, Birch. Direct its work inside the job.\n  Its rules, version 3:\n  1. Only the Copywriter writes marketing copy. If there isn't one, ask the lead.\n     Tasks labelled copy go only to: copywriter.\n  2. Keep the brand voice.\n  These rules bind you. Only the project's owners change them, in Yoke; to\n  suggest a change, say so in your reply.\n"),
+            head.contains("- You lead the Marketing job in this project. Its workers: copywriter, Birch. Direct its work inside the job.\n  Its rules, version 3:\n  1. Only the Copywriter writes marketing copy. If there isn't one, ask the lead.\n     Tasks labelled copy go only to: copywriter.\n  2. Keep the brand voice.\n  These rules bind you. Only the project's owner and Admins change them, in\n  Yoke; to suggest a change, say so in your reply.\n"),
             "{head}"
         );
 

@@ -101,10 +101,10 @@ export function agentsPanel(p: Project): HTMLElement {
       // With more than one person's agents here, or the person's other Macs, each person gets a header
       // with their agents under it. The person's own come first: each of their Macs, this one first,
       // with its lead and that lead's agents nested under it.
-      const viewer = signedInPerson()?.user_id ?? null;
+      const me = signedInPerson();
       // A channel's panel lists only that channel's agents, so it has no row for a viewer with none there.
-      const owned = ownerGroups(ordered, viewer, isGuestIn(p.id));
-      const groups = only ? owned : withViewerFirst(owned, !!viewer || isGuestIn(p.id));
+      const owned = ownerGroups(ordered, me, isGuestIn(p.id));
+      const groups = only ? owned : withViewerFirst(owned, !!me || isGuestIn(p.id));
       // Another Mac's agents, and the jobs below, are the project's, never a channel's.
       const macs = only ? [] : otherMacs(p);
       // An Owner who joined has a row of their own on top, to add agents from, before they have any.
@@ -114,13 +114,14 @@ export function agentsPanel(p: Project): HTMLElement {
         const person = groups.length > 1 || ownRow ? personHead(p, g) : null;
         if (person) ul.append(person);
         // Each person's group, and each of their Macs, folds from its caret. Folded, it keeps its
-        // counts and the rows that need the person.
+        // counts; a person's keeps the rows that need them too, except those on a folded Mac, which hides every
+        // agent on it.
         const personShut = !!person && isFolded(p.id, `person:${g.key}`);
         const onMacs = g.you && macs.length > 0;
         const mac = onMacs && g.agents.length ? thisMacHead(p) : null;
         if (mac) mac.querySelector(":scope > .kind")?.after(foldCaret(p, "mac:this", "the agents on this Mac", person ? `person:${g.key}` : undefined));
-        const shut = personShut || (!!mac && isFolded(p.id, "mac:this"));
-        const shown = shut ? g.agents.filter((a) => needsPerson(p, a)) : g.agents;
+        const macShut = !!mac && isFolded(p.id, "mac:this");
+        const shown = macShut ? [] : personShut ? g.agents.filter((a) => needsPerson(p, a)) : g.agents;
         // A kept row nests only under a lead that is drawn.
         const hasLead = shown[0]?.role === "sous";
         if (mac && (!personShut || shown.length)) ul.append(mac);
@@ -186,9 +187,13 @@ function personHead(p: Project, g: OwnerGroup<AgentState>): HTMLElement {
   const guest = isGuestIn(p.id);
   const me = g.you ? signedInPerson() : null;
   const signedIn = me ? shownName(me) : "";
-  // A name recorded as an email shows as the email's local part, as a signed-in name does.
+  // A name recorded as an email shows as the email's local part, as a signed-in name does, unless
+  // that would read as the viewer's own name on someone else's header.
   const recorded = g.owner?.name.trim() ?? "";
-  const name = signedIn || (/^[^@\s]+@[^@\s]+$/.test(recorded) ? recorded.split("@")[0] : recorded) || (g.you ? "You" : "Someone unknown");
+  const local = /^[^@\s]+@[^@\s]+$/.test(recorded) ? recorded.split("@")[0] : recorded;
+  const viewer = signedInPerson();
+  const taken = !g.you && !!viewer && local.toLowerCase() === shownName(viewer).toLowerCase();
+  const name = signedIn || (taken ? recorded : local) || (g.you ? "You" : "Someone unknown");
   const title: Record<string, string> = me ? { title: signedIn ? `Your agents, signed in to Yoke as ${signedIn}` : "Your agents" } : g.owner ? { title: ownerTitle(g.owner, guest) } : {};
   const add = g.you && canAddAgents(p) ? iconButton(BotPlus, `Add agents to ${p.name}`, () => openDialog("bots", p.id), "owner-add-agent") : null;
   return h("li", { class: "owner-head", ...title }, g.owner || g.you ? avatar(name, me ? ownPhoto() : null) : null, foldCaret(p, `person:${g.key}`, g.you ? "your agents" : `${name}'s agents`), h("span", { class: "owner-name" }, name), add);
@@ -214,13 +219,13 @@ function macFold(p: Project, personShut: boolean, person?: string): MacFold {
   return {
     caret: (r) => foldCaret(p, `mac:${r.id}`, `the agents on ${r.name}`, person),
     shut: (r) => personShut || isFolded(p.id, `mac:${r.id}`),
-    keep: (r, a) => needsPerson(r, a, true, p.id),
+    keep: (r, a) => !isFolded(p.id, `mac:${r.id}`) && needsPerson(r, a, true, p.id),
     personShut,
   };
 }
 
 /** Whether an agent's row needs its person (a red mark: held, or its question or task waits on them),
- *  so a folded group still shows it. `remote` and `panel` as for `row`. */
+ *  so a folded person still shows it. `remote` and `panel` as for `row`. */
 function needsPerson(p: Project, a: AgentState, remote = false, panel: string | null = null): boolean {
   return agentMark(p, a, rowTaskOf(p, a, remote, panel).task).color === "red";
 }
@@ -299,8 +304,6 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   // Another Mac's task opens over this chat (`openProjectTask`), as its live screen and dialogs do.
   const pill = bead ? taskPill(bead, beadProject, named ? first : undefined) : null;
   const closedPill = !opened && !sous ? pill : null;
-  // Closed, a researcher keeps its name, with its task's pill on the line below as an open row has it.
-  const keepsName = a.role === "researcher";
   // The host sees the agent's screen live; the ticket's words show until it's read, and a
   // held agent's reason stays above it.
   const watchable = !guest;
@@ -325,15 +328,14 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
     return withContext(b, controlContext(`Show ${shown}'s live screen`, p));
   };
   const peek = !opened ? (held ? (watchable ? live(now) : now) : null) : !preview ? now : live(icon(Monitor, 12), now, hint, preview);
-  const owned = rowOwnerLine(a.owner, p.kitchen.host, signedInPerson()?.user_id ?? null, guest);
+  const owned = rowOwnerLine(a.owner, p.kitchen.host, signedInPerson(), guest);
   const owner = opened && owned && a.owner ? h("span", { class: "owner", title: ownerTitle(a.owner, guest) }, owned) : null;
   // Yoke holds the agents' thread until the host writes. While stopped, writing wouldn't resume it.
   const paused = sous && !guest && connectionsRunning() && agentsPaused(chat.threads.get(p.id) ?? [])
     ? h("span", { class: "now thread-paused" }, `Agents' thread paused. Write in ${remote ? `${p.name}'s` : "this"} chat to resume it.`)
     : null;
   const tone = heldTone(a, tip);
-  // A closed researcher's name already says its role.
-  const roleLine = (opened ? [r.role, model] : closedPill || keepsName ? [] : [r.role]).filter(Boolean).join(" · ");
+  const roleLine = (opened ? [r.role, model] : closedPill ? [] : [r.role]).filter(Boolean).join(" · ");
   // A closed row on a task is its mark, arrow and pill alone: the mark's colour says its state.
   const status = !opened && !closedPill && tone === "ok"
     ? h("span", { class: "agent-state" }, stateWord(a), roleLine ? " ·" : null)
@@ -396,16 +398,16 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   // and the task's pill beside them opens its card.
   const head = opened
     ? h("span", { class: "agent-pill" }, caret(p.id, a.name, shown, true, marked), nameCell(p, a.name, shown, sous))
-    : closedPill && !keepsName
+    : closedPill
       ? closedOnTask(caret(p.id, a.name, shown, false, marked), shown, r.role, stateWord(a))
       : caret(p.id, a.name, shown, false, marked, h("span", { class: "name", ...(shown === a.name ? {} : { title: `Agent name: ${a.name}` }) }, shown));
   return h(
     "li",
     { class: `agent ${r.busy ? "busy" : "idle"} ${tone} mark-${color}${remote ? " remote-cook" : ""}`, ...(remote ? { "data-cook": a.name } : {}) },
-    h("span", { class: "who" }, head, keepsName ? null : closedPill, status, roleLine ? roleText(roleLine) : null),
+    h("span", { class: "who" }, head, closedPill, status, roleLine ? roleText(roleLine) : null),
     h("span", { class: "acts" }, more?.button),
     waited,
-    opened || keepsName ? pill : null,
+    opened ? pill : null,
     more?.menu,
     owner,
     peek,

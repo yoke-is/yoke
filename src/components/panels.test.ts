@@ -142,7 +142,7 @@ describe("agents panel", () => {
     expect(open.querySelector(".caret")!.getAttribute("aria-expanded")).toBe("true");
     expect(open.textContent).not.toMatch(/Autonomy:|YOLO/);
   });
-  it("keeps a closed researcher's name, with its task's pill on the line below and no role", async () => {
+  it("shows a closed researcher's task in place of its name, as any agent's", async () => {
     rows.allOpen = false;
     try {
       app.state.status.get("p").agents.push({ name: "researcher-1", role: "researcher", state: "busy", active: "t2" });
@@ -152,10 +152,9 @@ describe("agents panel", () => {
       chat.beadIds.set("p", new Set(["yoke-131"]));
       const r = row(await panel(), "researcher 1");
       expect(r.querySelector(".who .caret")!.getAttribute("aria-expanded")).toBe("false");
-      expect(r.querySelector(".who .caret .name")!.textContent).toBe("researcher 1");
+      expect(r.querySelector(".name")).toBeNull();
       expect(r.querySelectorAll(".task-pill")).toHaveLength(1);
-      expect(r.querySelector(".who .task-pill")).toBeNull();
-      expect(r.querySelector(":scope > .task-pill .pill-id")!.textContent).toContain("131");
+      expect(r.querySelector(".who > .task-pill .pill-id")!.textContent).toContain("131");
       expect(r.querySelector(".role")).toBeNull();
     } finally {
       rows.allOpen = true;
@@ -707,15 +706,27 @@ describe("agents panel", () => {
     expect(kids.indexOf("owner")).toBeLessThan(doing);
   });
 
+  it("shows another person's whole email when its start reads as the viewer's name", async () => {
+    const st = app.state.status.get("p") as { agents: Record<string, unknown>[] };
+    st.agents[0].owner = { name: "drodio", this_mac: false, user_id: "viewer" };
+    st.agents[1].owner = { name: "drodio@example.org", this_mac: false, user_id: "someone-else" };
+    const signin = await import("../signin");
+    vi.spyOn(signin, "signedInPerson").mockReturnValue({ user_id: "viewer", name: "", email: "drodio@example.com", org: null, org_name: null });
+    expect([...(await panel()).querySelectorAll(".owner-head .owner-name")].map((n) => n.textContent)).toEqual(["drodio", "drodio@example.org", "Someone unknown"]);
+  });
+
   it("keeps the viewer's local ownership in the live header, while preserving other owners and remote machines on rows", async () => {
     const st = app.state.status.get("p") as { agents: Record<string, unknown>[] };
     st.agents[0].owner = { name: "DROdio", this_mac: false, user_id: "viewer" };
-    st.agents[1].owner = { name: "DROdio", this_mac: false, user_id: "someone-else" };
+    st.agents[1].owner = { name: "Erica", this_mac: false, user_id: "someone-else" };
     const signin = await import("../signin");
     vi.spyOn(signin, "signedInPerson").mockReturnValue({ user_id: "viewer", name: "DROdio", email: "viewer@example.com", org: null, org_name: null });
     const local = await panel();
     expect(row(local, "Concierge").querySelector(".owner")).toBeNull();
-    expect(row(local, "app").querySelector(".owner")!.textContent).toBe("DROdio's agent · this Mac");
+    expect(row(local, "app").querySelector(".owner")!.textContent).toBe("Erica's agent · this Mac");
+    // An earlier account of the viewer's is still them.
+    st.agents[1].owner = { name: "drodio", this_mac: false, user_id: "viewer-before" };
+    expect(row(await panel(), "app").querySelector(".owner")).toBeNull();
     const { agentsPanel } = await import("./agentsPanel");
     const remote = agentsPanel({ ...p, kitchen: { ...p.kitchen, host: "imac" } } as never);
     expect(row(remote, "Concierge").querySelector(".owner")!.textContent).toBe("DROdio's agent · imac");
@@ -1170,7 +1181,7 @@ describe("remote agents", () => {
     expect(agentsPanel(p as never).querySelector(".owner-head .agent-counts")!.getAttribute("aria-label")).toBe("0 working, 5 stopped");
   });
 
-  it("folds the person's row and each Mac's from its caret, keeping its counts and the rows that need the person, and keeps the choice", async () => {
+  it("folds the person's row and each Mac's from its caret, keeping its counts, and the rows that need them under the person alone, and keeps the choice", async () => {
     app.state.status.set("p", { kitchen_id: "k", agents: [
       { name: "sous", role: "sous", state: "busy", active: null, owner: { name: "DROdio", this_mac: true } },
       { name: "eng1", role: "eng", state: "idle", active: null, owner: { name: "DROdio", this_mac: true } },
@@ -1198,14 +1209,27 @@ describe("remote agents", () => {
     expect([caret(panel, "This Mac").getAttribute("aria-expanded"), caret(panel, "This Mac").getAttribute("aria-label")]).toEqual(["false", "Show the agents on this Mac"]);
     const here = [...panel.querySelectorAll(".mac-head:not(.agent)")].find((x) => x.textContent?.startsWith("This Mac"))!;
     expect(counts(here)).toEqual(["green 1", "gray 2"]);
-    // An agent that needs the person stays shown under its folded Mac.
+    // Its lead and an agent that needs the person fold with it: only the Mac's red count says so.
+    app.state.status.get("p")!.agents[0].blocked = "Waiting for you";
     app.state.status.get("p")!.agents[1].blocked = "Waiting for you";
-    expect(lines(agentsPanel(p as never))).toEqual(["# DROdio", "@ This Mac", "eng1", "@ Pool House iMac", "AP", "  ph-1"]);
+    panel = agentsPanel(p as never);
+    expect(lines(panel)).toEqual(["# DROdio", "@ This Mac", "@ Pool House iMac", "AP", "  ph-1"]);
+    expect(counts([...panel.querySelectorAll(".mac-head:not(.agent)")][0])).toContain("red 2");
+    delete app.state.status.get("p")!.agents[0].blocked;
     // The other Mac folds the same way.
     click(caret(agentsPanel(p as never), "Pool House iMac"));
     panel = agentsPanel(p as never);
-    expect(lines(panel)).toEqual(["# DROdio", "@ This Mac", "eng1", "@ Pool House iMac"]);
+    expect(lines(panel)).toEqual(["# DROdio", "@ This Mac", "@ Pool House iMac"]);
     expect(counts(panel.querySelector(".remote-mac"))).toEqual(["green 2", "gray 0"]);
+    app.state.status.get("ph")!.agents[0].blocked = "Waiting for you";
+    expect(lines(agentsPanel(p as never))).toEqual(["# DROdio", "@ This Mac", "@ Pool House iMac"]);
+    delete app.state.status.get("ph")!.agents[0].blocked;
+    // Under a folded person too, a folded Mac's agents stay hidden, and the person's count is red.
+    click(caret(agentsPanel(p as never), "DROdio"));
+    panel = agentsPanel(p as never);
+    expect(lines(panel)).toEqual(["# DROdio"]);
+    expect(counts(panel.querySelector(".owner-head"))).toContain("red 1");
+    click(caret(panel, "DROdio"));
     // Folding the person leaves their row and counts, and only what needs them under it.
     click(caret(agentsPanel(p as never), "Pool House iMac"));
     click(caret(agentsPanel(p as never), "This Mac"));
