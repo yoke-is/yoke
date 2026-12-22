@@ -31,8 +31,8 @@ type SpeechLease = {
   operation: string; reservation: string; day: string; input_chars: number; billable_chars: number;
   units_per_char: number; delivered_chars: number; expires: number;
 };
-/** The catalog last put in the person's organization; with `retry`, it isn't all there and is tried again then. */
-type MomentSetup = { catalog: string; retry?: number };
+/** The catalog last put in `organization`; with `retry`, it isn't all there and is tried again then. */
+type MomentSetup = { catalog: string; organization: string; retry?: number };
 const MOMENTS_RETRY_MS = 10 * 60_000;
 const SPEECH_DAILY_CHARS = 20_000;
 const SPEECH_LEASE_MS = 60_000;
@@ -164,7 +164,7 @@ export class CreditAccount extends DurableObject {
   }
 
   /** Puts Yoke's moments in this person's Sparkle organization, once per catalog. It never fails the
-   * read it runs ahead of, and starts no request after `deadline`. Outside `exclusive`, whose 30 s
+   * read it runs ahead of. Past `deadline` it only revokes the key it made. Outside `exclusive`, whose 30 s
    * gate is too short for a first run's two dozen requests. */
   async setUpMoments(user: string, deadline: number): Promise<void> {
     await (this.momentSetup ??= this.runMomentSetup(user, deadline).finally(() => { this.momentSetup = undefined; }));
@@ -176,7 +176,7 @@ export class CreditAccount extends DurableObject {
     const catalog = await catalogId();
     const last = await this.ctx.storage.get<MomentSetup>("memory_moments");
     if (!organization || Date.now() >= deadline
-      || (last?.catalog === catalog && !(last.retry && last.retry <= Date.now()))) return;
+      || (last?.catalog === catalog && last.organization === organization && !(last.retry && last.retry <= Date.now()))) return;
     const dryRun = this.budgetEnv.SPARKLE_MOMENTS === "dry-run";
     let setup: Setup | { stopped: string };
     try {
@@ -186,9 +186,9 @@ export class CreditAccount extends DurableObject {
       finally { await upstream.revokeKey(key.key_id).catch(() => {}); }
     } catch (e) { setup = { stopped: (e as Error).message }; }
     console.log("memory moments", JSON.stringify({ ...(dryRun ? { dry_run: true } : {}), ...setup }));
-    // An organization deleted meanwhile leaves no record, so the person's next one is set up.
+    // Deleting the organization meanwhile deletes this record too, so don't write it back.
     if (dryRun || await current() !== organization) return;
-    await this.ctx.storage.put<MomentSetup>("memory_moments", { catalog,
+    await this.ctx.storage.put<MomentSetup>("memory_moments", { catalog, organization,
       ...(setup.stopped ? { retry: Date.now() + MOMENTS_RETRY_MS } : {}) });
   }
 

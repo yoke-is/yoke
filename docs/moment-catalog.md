@@ -97,9 +97,9 @@ Confidence must be greater than zero and at most one.
 
 `GET /public/v1/moments` lists organization moments. `POST /public/v1/moments`
 creates a draft; `PUT /public/v1/moments/{id}` updates it. POST and PUT use an
-`Idempotency-Key`. Set status to `live` to activate an initial draft. Changing a
-live rubric creates a draft version; list `/moments/{id}/versions`, then POST
-`/moments/{id}/versions/{version}/promote` to activate that version. Label and
+`Idempotency-Key`, and both answer with the newest `version`. Changing a live
+rubric creates a draft version. POST `/moments/{id}/versions/{version}/promote`
+makes a version live, a first draft included (`Promote` in `manager.go`). Label and
 color changes do not create rubric versions. Preserve person-owned colors and
 disabled status; never delete an organization's other moments. Catalog entries
 are examples to detect, not evidence that an event happened.

@@ -19,7 +19,7 @@ export async function catalogId(): Promise<string> {
 
 const same = (m: Moment, d: Definition) => m.label === d.label && m.when === d.when && m.not_when === d.not_when
   && m.timing === d.timing && m.min_confidence === d.min_confidence
-  && JSON.stringify([m.examples.fire, m.examples.skip]) === JSON.stringify([d.examples.fire, d.examples.skip]);
+  && JSON.stringify([m.examples?.fire, m.examples?.skip]) === JSON.stringify([d.examples.fire, d.examples.skip]);
 const running = (m: Moment) => m.status === "live" && m.live_version === m.version;
 
 /** The starters an organization with `found` still needs. One it disabled stays disabled. */

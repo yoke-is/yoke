@@ -60,7 +60,8 @@ export class SparkleBudget {
   }
   private async mint(scopes: string[], expires: number, operation: string): Promise<{ raw_key: string; key_id: string }> {
     const response = await this.send("/keys", "POST", { expires_at: new Date(expires).toISOString(), scopes }, operation);
-    const value = await response.json<{ raw_key?: string; api_key?: { id?: string } }>();
+    // A parse error can quote the body, which holds a key.
+    const value = await response.json<{ raw_key?: string; api_key?: { id?: string } }>().catch(() => { throw new Error("memory_unavailable"); });
     if (!value.raw_key || !/^spk_(test|live)_[A-Za-z0-9_-]+$/.test(value.raw_key)
       || !value.api_key?.id || !/^[A-Za-z0-9_-]{1,128}$/.test(value.api_key.id)) throw new Error("memory_unavailable");
     return { raw_key: value.raw_key, key_id: value.api_key.id };

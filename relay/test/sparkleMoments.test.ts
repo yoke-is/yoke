@@ -133,6 +133,42 @@ it("updates a changed one, finishes a half-made one, and leaves everything else 
   expect(calls.some((c) => c.method === "DELETE" && c.path.startsWith("/moments"))).toBe(false);
 });
 
+it("sets up an organization that replaced the first without a deletion", async () => {
+  const account = await person();
+  await account.setUpMoments("user_test", later());
+  org = "org_second"; moments = [];
+  await runInDurableObject(account, async (_, state) => {
+    const meter = await state.storage.get<{ organization: string }>("memory_meter");
+    await state.storage.put("memory_meter", { ...meter, organization: org });
+  });
+  await account.setUpMoments("user_test", later());
+  expect(live()).toBe(12);
+});
+
+it("deleting the organization forgets what was set up", async () => {
+  const account = await person();
+  await account.setUpMoments("user_test", later());
+  const kept = () => runInDurableObject(account, (_, state) => state.storage.get("memory_moments"));
+  expect(await kept()).toMatchObject({ organization: "org_member" });
+  await account.settleMemory(operation);
+  await account.purgeMemory("user_test");
+  expect(await kept()).toBeUndefined();
+});
+
+it("repairs a moment Sparkle lists without examples", async () => {
+  add("memory", { ...starter("memory"), examples: null });
+  await (await person()).setUpMoments("user_test", later());
+  expect(named("memory")).toMatchObject(starter("memory"));
+  expect(live()).toBe(12);
+});
+
+it("logs nothing from an answer it can't read", async () => {
+  const account = await person();
+  vi.mocked(fetch).mockImplementation(async () => new Response("spk_test_leak and more"));
+  await account.setUpMoments("user_test", later());
+  expect(logged.join("\n")).toBe('memory moments {"stopped":"memory_unavailable"}');
+});
+
 it("reads every page before deciding what is missing", async () => {
   pageSize = 2;
   for (const name of STARTERS) add(name, starter(name));
@@ -227,6 +263,7 @@ it("sets up the next organization when the first is deleted midway", async () =>
   expect(await account.purgeMemory("user_test")).toEqual({ ok: true });
   purged = true;
   await first;
+  expect(await runInDurableObject(account, (_, state) => state.storage.get("memory_moments"))).toBeUndefined();
   org = "org_second"; moments = [];
   await account.authorizeMemory("user_test", "01ARZ3NDEKTSV4RRFFQ69G5FAW", 20);
   await account.setUpMoments("user_test", later());

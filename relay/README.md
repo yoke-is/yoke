@@ -1048,8 +1048,8 @@ Do not set the partner secret until that upstream contract and migration are dep
   ([docs/moment-catalog.md](../docs/moment-catalog.md)) in the member's organization, once
   per catalog version. It uses a separate key that permits only custom-moment
   view/create/edit, expires in a minute, is never returned, stored or logged, and is
-  revoked afterwards. It starts no request later than 15 seconds after `authorize`
-  began, and a failure never fails the read: the relay logs which moments are still
+  revoked afterwards. Twelve seconds after `authorize` began it stops,
+  apart from revoking that key, and a failure never fails the read: the relay logs which moments are still
   missing (no person, organization or key), and the first `authorize` ten minutes or
   more later goes on from there. Set the var `SPARKLE_MOMENTS` to `dry-run` to log what each
   organization needs and write nothing.

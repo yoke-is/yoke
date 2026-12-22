@@ -34,7 +34,7 @@ export async function memory(request: Request, env: Env, path: string): Promise<
         ? await account.authorizeMemory(person.user, body.operation, body.seconds as number)
         : await account.settleMemory(body.operation);
       // Before the app reads, so a first read already finds memories. The app waits 25 s in all.
-      if ("raw_key" in result) await account.setUpMoments(person.user, started + 15_000).catch(() => {});
+      if ("raw_key" in result) await account.setUpMoments(person.user, started + 12_000).catch(() => {});
       return json(result, "error" in result ? 409 : 200);
     } catch { return json({ error: "memory_unavailable" }, 502); }
   }
