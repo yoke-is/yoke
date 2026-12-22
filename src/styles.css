@@ -858,6 +858,11 @@ button.person-mention:hover, button.person-mention:focus-visible, button.channel
 .composer-wrap.sketching .sketch-slot { min-height: 0; overflow-y: auto; margin-bottom: 10px; }
 .composer-wrap.sketching > .col > :not(.sketch-slot) { flex-shrink: 0; }
 main.chat:has(> .composer-wrap.sketching) > .thread-box { min-height: 64px; }
+/* The canvas's tools need more room than the message box has beside the channels list and the Agents
+   panel, so an open sketch takes the chat's whole width, and the message box with it. */
+.composer-wrap.sketching { padding-inline: 0; }
+.composer-wrap.sketching > .col { width: min(680px, 100% - 64px); }
+.compact-guest .composer-wrap.sketching > .col { width: min(680px, 100% - 24px); }
 .composer-wrap .handoff { margin: 0 4px 6px; }
 .composer-wrap .composer-to { margin: 0 4px 6px; font-size: 12px; color: var(--muted); }
 .words-for { margin: 0 0 8px; padding: 8px 10px; border: 1px solid var(--rule); border-radius: 8px; background: var(--side); font-size: 13px; color: var(--ink); }
