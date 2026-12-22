@@ -115,9 +115,9 @@ it("leaves a block that could sit where the other side added, but reads as one p
 });
 
 it("names each line both sides added, which it keeps twice", () => {
-  const { run, file } = conflictedFrom(doc, doc + lines("- both", "", "- mine"), doc + lines("- theirs", "", "- both"));
+  const { run, file } = conflictedFrom(doc, doc + lines("- both", "});", "- mine"), doc + lines("- theirs", "});", "- both"));
   expect(run.status).toBe(0);
-  expect(file()).toBe(doc + lines("- theirs", "", "- both", "- both", "", "- mine"));
+  expect(file()).toBe(doc + lines("- theirs", "});", "- both", "- both", "});", "- mine"));
   expect(run.stdout).toContain("tests.rs: warning: both sides added this line, so it is there twice:\n  - both (first at line 11)\n");
 });
 
