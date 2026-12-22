@@ -266,7 +266,7 @@ def remove_artifact(path, expected, still_retired, marker):
         if (info.st_dev, info.st_ino) != tuple(expected):
             raise ValueError("artifact changed since inspection")
         quarantine = Path(tempfile.mkdtemp(prefix=".yoke-cleanup-", dir=".")).name
-        claimed = False
+        claimed = removing = False
         try:
             os.rename(path.name, quarantine)
             claimed = True
@@ -275,6 +275,7 @@ def remove_artifact(path, expected, still_retired, marker):
                 raise ValueError("artifact replaced during claim")
             if not still_retired(path.parent / quarantine):
                 raise ValueError("worktree became active; artifact restored")
+            removing = True
             shutil.rmtree(quarantine)
         finally:
             if os.path.lexists(quarantine):
@@ -284,9 +285,10 @@ def remove_artifact(path, expected, still_retired, marker):
                     raise RuntimeError(f"concurrent replacement; retained {path.parent / quarantine}")
                 else:
                     # A removal that stopped partway may have taken the marker, without which no
-                    # later run would finish it.
-                    with contextlib.suppress(OSError):
-                        (Path(quarantine) / marker).touch()
+                    # later run would finish it. Anything else restored here is as it was found.
+                    if removing:
+                        with contextlib.suppress(OSError):
+                            (Path(quarantine) / marker).touch()
                     os.rename(quarantine, path.name)
 
 
@@ -357,7 +359,12 @@ def clean(reader, apply=False, idle_seconds=2 * DAY, now=None, most=MOST, manife
                             finally:
                                 reader._quarantine = None
                         # Written first: a run cut off here still says what it was removing.
-                        record(manifest, {**item, "action": "removing", "head": tree["head"], "at": int(time.time())})
+                        try:
+                            record(manifest, {**item, "action": "removing", "head": tree["head"], "at": int(time.time())})
+                        except OSError as error:
+                            item["reason"] = report["stopped"] = f"the manifest can't be written: {error}"
+                            report["items"].append(item)
+                            return measured(report)
                         removals += 1
                         deleting = True
                         remove_artifact(artifact, info["inode"], retired, MADE_BY[name])

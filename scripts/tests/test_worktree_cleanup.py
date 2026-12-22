@@ -126,8 +126,9 @@ class CleanupTest(unittest.TestCase):
             cleanup.clean(self.reader, True, manifest=self.root / "missing" / "manifest.jsonl")
         self.assertTrue(self.artifact.exists())
         with patch.object(cleanup, "record", side_effect=OSError("disk full")):
-            row = cleanup.clean(self.reader, True, manifest=self.root / "manifest.jsonl")["items"][0]
-        self.assertEqual(row["action"], "skip")
+            report = cleanup.clean(self.reader, True, manifest=self.root / "manifest.jsonl")
+        self.assertEqual([r["action"] for r in report["items"]], ["skip"])
+        self.assertIn("disk full", report["stopped"])
         self.assertTrue(self.artifact.exists())
 
     def test_a_manifest_lost_after_a_removal_keeps_it_in_the_report_and_stops_the_run(self):
@@ -147,6 +148,36 @@ class CleanupTest(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 cleanup.main()
         clean.assert_not_called()
+
+    def test_a_stopped_run_exits_non_zero(self):
+        for report, code in (({"items": [], "stopped": "disk full"}, 1), ({"items": []}, 0)):
+            with patch.object(cleanup.sys, "argv", ["cleanup", "--root", str(self.root)]), \
+                    patch.object(cleanup, "Reader"), patch.object(cleanup, "clean", return_value=report), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(cleanup.main(), code)
+
+    def test_a_folder_or_link_swapped_in_during_the_claim_gets_no_marker(self):
+        expected = cleanup.artifact_info(self.artifact)["inode"]
+        outside = self.root / "outside"
+        outside.mkdir()
+        rename = os.rename
+        for link in (False, True):
+            with self.subTest(link=link):
+                def swap(source, target):
+                    if source == self.artifact.name:
+                        cleanup.shutil.rmtree(self.artifact)
+                        self.artifact.symlink_to(outside) if link else self.artifact.mkdir()
+                    rename(source, target)
+                with patch.object(cleanup.os, "rename", side_effect=swap):
+                    # macOS refuses to rename a link over the claimed folder; Linux may not.
+                    with self.assertRaises((ValueError, OSError)):
+                        cleanup.remove_artifact(self.artifact, expected, lambda _: True, ".package-lock.json")
+                self.assertEqual(self.artifact.is_symlink(), link)
+                self.assertEqual(list(self.artifact.iterdir()), [])
+                self.assertEqual(list(outside.iterdir()), [])
+                if not link:
+                    (self.artifact / "x").touch()
+                    expected = cleanup.artifact_info(self.artifact)["inode"]
 
     def test_a_target_without_its_marker_or_with_a_linked_one_is_kept(self):
         target = self.path / "src-tauri" / "target"
