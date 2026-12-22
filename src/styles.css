@@ -40,7 +40,7 @@ input, select { font: inherit; color: inherit; }
 :where(svg.icon) { flex: none; }
 :focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 6px; }
 
-.window { --bar-h: 52px; --sub-bar-h: 37px; --rail-gap: 4px; --channel-inset: 8px; position: relative; width: 100vw; height: 100vh; display: grid; grid-template-columns: var(--side-w, 232px) minmax(0, 1fr) var(--panel-w, 264px); grid-template-rows: var(--bar-h) 1fr; overflow: hidden; }
+.window { --bar-h: 52px; --sub-bar-h: 37px; --rail-gap: 4px; --channel-inset: 8px; --channels-w: 168px; position: relative; width: 100vw; height: 100vh; display: grid; grid-template-columns: var(--side-w, 232px) minmax(0, 1fr) var(--panel-w, 264px); grid-template-rows: var(--bar-h) 1fr; overflow: hidden; }
 .window.no-panel { grid-template-columns: var(--side-w, 232px) minmax(0, 1fr); }
 /* Drag handles on the panes' inner edges; a thin line shows on hover and while dragging. */
 .pane-handle { position: absolute; top: 0; bottom: 0; z-index: 6; width: 8px; cursor: col-resize; }
@@ -435,7 +435,7 @@ input, select { font: inherit; color: inherit; }
 .window:not(.compact-guest):has(> aside.panel) .rail-line:not(.rail-answers) { background: linear-gradient(var(--rule) calc(100% - 72px), transparent) top / 100% var(--rail-end, 100%) no-repeat; }
 .window:not(.compact-guest) > aside.panel { --panel-reach: calc(var(--rail-gap, 4px) + 2px); margin-left: calc(-1 * var(--panel-reach)); padding-left: calc(16px + var(--panel-reach)); }
 .window:not(.compact-guest):has(> aside.panel) .rail-back { right: 1px; }
-.thread-box { --channels-w: 168px; flex: 1; min-height: 0; display: flex; position: relative; }
+.thread-box { flex: 1; min-height: 0; display: flex; position: relative; }
 .chat-new-messages { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 2; display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--paper); color: var(--ink); font-size: 12.5px; box-shadow: 0 2px 8px rgba(21, 20, 15, 0.12); cursor: pointer; }
 .chat-new-messages:hover { background: var(--side-hover); }
 /* Centred on the thread, not on the channel list beside it. */
@@ -842,6 +842,13 @@ button.person-mention:hover, button.person-mention:focus-visible, button.channel
 
 /* Composer: src/voice/voice.css draws it; the mention list sits on its box */
 .composer-wrap { padding: 0 0 20px; }
+/* With the channels list open, the message box keeps to the messages' own left and right edges: past
+   the list, or the narrow chat's smaller margins when the list is above them, and short of .thread's
+   16px and the prompt rail (.rail: 28px and its gap, or only the gap in the narrow chat's grid). A
+   sketch keeps the chat's full width to draw in. */
+.window:not(.compact-guest) > main.chat:has(> .thread-box > .channels) > .composer-wrap:not(.sketching) { padding-inline: var(--channels-w) calc(16px + 28px + var(--rail-gap)); }
+.window:not(.compact-guest) > main.chat.narrow:has(> .thread-box > .channels) > .composer-wrap:not(.sketching) { padding-inline: 0 calc(16px + var(--rail-gap)); }
+.window:not(.compact-guest) > main.chat.narrow:has(> .thread-box > .channels) > .composer-wrap:not(.sketching) > .col { width: min(680px, 100% - 24px); }
 /* An open sketch can make the composer taller than a short window. The composer then shrinks by its
    sketch's canvas (inlineSketch.css) instead of squeezing the thread to nothing, where the thread's own
    padding would spill over the sketch's header and take its clicks. Below the canvas's smallest size
