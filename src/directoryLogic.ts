@@ -36,8 +36,6 @@ export interface DirProject {
   name: string;
   members: readonly DirMember[];
   agents: readonly DirAgent[];
-  /** Its agents run on this Mac. */
-  local: boolean;
   /** Another Mac's agents, listed as a project: no room of the host's, so no role there. */
   remote: boolean;
   /** The Mac its agents run on: "this Mac", or the other Mac's host name. */
@@ -177,7 +175,7 @@ export function directory(host: string, viewer: Viewer | null, projects: readonl
       // host's name alone counts only while nobody is signed in.
       // For an invited person: the host's account (by name until the relay names the host), no
       // owner recorded, or an owner with neither an account nor a Mac account (an older record)
-      // under the host's name; a Mac account's name is its own, as above.
+      // under the host's name. A Mac account stays its own entry: a guest can't tell whose it is.
       const mine = joined
         ? id ? (joined.hostId ? id === joined.hostId : !!owner && folded(owner) === folded(me.name)) : !owner || (!o?.this_mac && folded(owner) === folded(me.name))
         : id ? isViewer(o!, viewer) : !owner || !!o?.this_mac || (!viewer && folded(owner) === folded(me.name));

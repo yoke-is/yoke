@@ -82,7 +82,7 @@ export function currentDirectory(): Person[] {
         return { ...a, shown: agentName(p, a, agentsState.aliases[p.id]), on: bead ? beadTitle(p.id, bead) ?? null : null };
       });
       const local = p.kitchen.host === "local";
-      return { id: p.id, name: p.name, members: members.get(p.id) ?? [], agents, local, remote: isRemoteAgent(p), mac: v ? "the project owner's Mac" : local ? "this Mac" : p.kitchen.host };
+      return { id: p.id, name: p.name, members: members.get(p.id) ?? [], agents, remote: isRemoteAgent(p), mac: v ? "the project owner's Mac" : local ? "this Mac" : p.kitchen.host };
     }),
     v ? { member: v.member, hostId: v.host_id ?? null, hostPhoto: v.host?.photo ?? null } : undefined,
   );
