@@ -8,7 +8,7 @@
 
 use crate::redact::{self, Level, People, CLOSE, OPEN};
 use regex::Regex;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufRead, Read};
 use std::path::Path;
@@ -476,18 +476,77 @@ pub fn clean(
     home: Option<&str>,
     chat: &mut dyn FnMut(&mut ChatMatch),
 ) -> String {
+    // Chat first, on the log as written: a redactor that takes a word for a token (`token
+    // tomorrow`) would otherwise break a run the records hold.
+    let text = plain(&lines.join("\n"));
+    let mut matcher = ChatMatch::new(&text);
+    chat(&mut matcher);
+    let text = matcher.hide(&text);
+    // Quoted phrases go before the redactors, while the line's closing quote mark still stands (a
+    // redactor whose value runs to the end of the line takes it). A quoted key name can then take
+    // the name away from the secret after it, so the text is also redacted as it was, and any word
+    // that pass hid is hidden in the copy too.
+    let quoted = redacted(&quotes_hidden(&text), known, home);
+    let unquoted = redacted(&text, known, home);
+    let (ts, qs, us): (Vec<&str>, Vec<&str>, Vec<&str>) = (
+        text.split('\n').collect(),
+        quoted.split('\n').collect(),
+        unquoted.split('\n').collect(),
+    );
+    // Line by line, so a word one line's redactor took stays readable on the others; whole, if
+    // a redactor changed how many lines there are.
+    let both = if ts.len() == qs.len() && ts.len() == us.len() {
+        (0..ts.len())
+            .map(|i| hidden_by_either(ts[i], qs[i], us[i]))
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else {
+        hidden_by_either(&text, &quoted, &unquoted)
+    };
+    both.lines()
+        .map(|l| match l.char_indices().nth(LINE_CHARS) {
+            Some((at, _)) => format!("{}…", &l[..at]),
+            None => l.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The words of `text` the redactor hid somewhere, by count: a word `cleaned` holds fewer times
+/// than `text` does. `kept` with each of those words hidden wherever it still stands.
+fn hidden_by_either(text: &str, kept: &str, cleaned: &str) -> String {
+    static WORD: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"[^\s"'`,;:=&{}()\[\]<>«»]+"#).unwrap());
+    fn count(t: &str) -> HashMap<&str, usize> {
+        let mut n: HashMap<&str, usize> = HashMap::new();
+        for w in WORD.find_iter(t) {
+            *n.entry(w.as_str()).or_default() += 1;
+        }
+        n
+    }
+    let (before, after) = (count(text), count(cleaned));
+    let gone: HashSet<&str> = before
+        .iter()
+        .filter(|(w, n)| after.get(*w).copied().unwrap_or(0) < **n)
+        .map(|(w, _)| *w)
+        .collect();
+    WORD.replace_all(kept, |c: &regex::Captures| {
+        if gone.contains(&c[0]) {
+            "[hidden]".to_string()
+        } else {
+            c[0].to_string()
+        }
+    })
+    .into_owned()
+}
+
+/// Every redactor but the chat match: Yoke's report redactor, projects as project-N, member ids
+/// and everything `Level::Full` hides.
+fn redacted(text: &str, known: &Known, home: Option<&str>) -> String {
     static MEMBER: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(^|[^A-Za-z0-9])(?:user|org|sess|client)_[A-Za-z0-9]{8,}").unwrap()
     });
-    // Chat first, on the log as written: a redactor that takes a word for a token (`token
-    // tomorrow`) would otherwise break a run the records hold. Then the redactors, while a
-    // secret's key name still stands before it. Quoted phrases last, so a quoted key name can't
-    // take the name away from its value first.
-    let mut text = plain(&lines.join("\n"));
-    let mut matcher = ChatMatch::new(&text);
-    chat(&mut matcher);
-    text = matcher.hide(&text);
-    text = text
+    let mut text = text
         .split('\n')
         .map(|l| crate::report::redact(l, home))
         .collect::<Vec<_>>()
@@ -512,14 +571,7 @@ pub fn clean(
         names: known.people.clone(),
         agents: known.agents.clone(),
     };
-    quotes_hidden(&readable(&redact::redact(&text, Level::Full, &people)))
-        .lines()
-        .map(|l| match l.char_indices().nth(LINE_CHARS) {
-            Some((at, _)) => format!("{}…", &l[..at]),
-            None => l.to_string(),
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    readable(&redact::redact(&text, Level::Full, &people))
 }
 
 /// The text Copy logs puts on the clipboard: what it holds, then the cleaned lines.
@@ -918,7 +970,46 @@ mod tests {
         .into();
         let out = clean(&lines, &Known::default(), None, &mut |_| {});
         assert!(!out.contains(&pw), "{out}");
-        assert_eq!(out.matches("[hidden]").count(), 3, "{out}");
+        assert_eq!(
+            out,
+            "yoke: cfg {\"[quoted]\": [hidden]}\nyoke: error \"[quoted]\": [hidden]\nyoke: opts \"[quoted]\": [hidden] [hidden]"
+        );
+    }
+
+    #[test]
+    fn a_redactor_that_takes_the_closing_quote_mark_doesnt_free_the_words_inside() {
+        let lines: Vec<String> = [
+            "yoke: ticket \"can we talk about the monkey: tomorrow\" failed",
+            "kitchen: no such agent for \"see you soon, private: yes\" (exit 1)",
+            "yoke: ticket 'running late, token: none' failed",
+            "yoke: ticket \"lunch at noon PASSWORD_HINT=x\" failed",
+            "yoke: relay said «meet me at the dock https://example.com/x» ok",
+            "yoke: ticket ＂see you there soon https://example.com/y＂ failed",
+            "yoke: ticket «keep the password: abc» failed",
+        ]
+        .map(String::from)
+        .into();
+        let out = clean(&lines, &Known::default(), None, &mut |_| {});
+        for gone in [
+            "monkey",
+            "see you",
+            "running late",
+            "lunch",
+            "dock",
+            "there soon",
+            "keep the",
+        ] {
+            assert!(!out.contains(gone), "{gone} in {out}");
+        }
+        assert_eq!(
+            out.lines().next(),
+            Some("yoke: ticket \"[quoted]\" [hidden]"),
+            "{out}"
+        );
+        // A word the redactor took on one line stays readable on the others.
+        let two: Vec<String> = [lines[0].clone(), "yoke: send failed".to_string()].into();
+        let out = clean(&two, &Known::default(), None, &mut |_| {});
+        assert_eq!(out.lines().nth(1), Some("yoke: send failed"), "{out}");
     }
 
     #[test]
