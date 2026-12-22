@@ -96,6 +96,7 @@ fn code(r: ureq::Response) -> Option<String> {
 }
 
 const FAILED: &str = "Yoke couldn't delete your account. Try again.";
+const UNFINISHED: &str = "Yoke started deleting your account but couldn't finish, and some of it may already be gone. Try again to finish.";
 const NOT_SAVED: &str = "Yoke couldn't save that. Try again.";
 const NOT_READ: &str = "Yoke couldn't read that project. Try again.";
 /// A project's whole Board comes in one answer.
@@ -185,7 +186,12 @@ pub fn delete(base: &str, token: &str, erases: &[String]) -> Result<(), String> 
         Ok(r) if r.status() == 204 => Ok(()),
         Ok(_) => Err(FAILED.into()),
         Err(ureq::Error::Status(status, r)) => Err(refused(status, code(r).as_deref()).into()),
-        Err(ureq::Error::Transport(_)) => Err(UNREACHABLE.into()),
+        Err(ureq::Error::Transport(e)) => Err(match e.kind() {
+            ureq::ErrorKind::ConnectionFailed | ureq::ErrorKind::Dns => UNREACHABLE,
+            // The relay may have the request, and may have finished it.
+            _ => UNFINISHED,
+        }
+        .into()),
     }
 }
 
@@ -201,18 +207,8 @@ fn refused(status: u16, code: Option<&str>) -> &'static str {
         (502, Some("memory_purge_failed")) => {
             "Yoke couldn't delete your Memory, so your account was kept. Try again."
         }
-        (502, Some("previews_takedown_failed")) => {
-            "Your Memory was deleted, but your preview sites couldn't all be taken down, so your account was kept. Try again."
-        }
-        (502, Some("joined_projects_failed")) => {
-            "Your Memory and preview sites were deleted, but you couldn't be taken out of every project you joined, so your account was kept. Try again."
-        }
-        (502, Some("item_shares_revoke_failed")) => {
-            "Your Memory and preview sites were deleted, but your links to shared messages and tasks couldn't all be turned off, so your account was kept. Try again."
-        }
-        (502, Some("account_deletion_failed")) => {
-            "Your Memory was deleted, but your sign-in account wasn't yet. Try again to finish."
-        }
+        // Every later step's failure: Memory is gone, and a step whose own answer was lost may be done.
+        (502, Some(_)) => UNFINISHED,
         _ => FAILED,
     }
 }
@@ -302,26 +298,6 @@ mod tests {
                 "your account was kept",
             ),
             (
-                "502 Bad Gateway",
-                r#"{"error":"previews_takedown_failed"}"#,
-                "preview sites couldn't all be taken down",
-            ),
-            (
-                "502 Bad Gateway",
-                r#"{"error":"joined_projects_failed"}"#,
-                "couldn't be taken out of every project you joined",
-            ),
-            (
-                "502 Bad Gateway",
-                r#"{"error":"item_shares_revoke_failed"}"#,
-                "links to shared messages and tasks couldn't all be turned off",
-            ),
-            (
-                "502 Bad Gateway",
-                r#"{"error":"account_deletion_failed"}"#,
-                "Try again to finish",
-            ),
-            (
                 "409 Conflict",
                 r#"{"error":"projects_not_confirmed"}"#,
                 "nothing was deleted",
@@ -341,6 +317,31 @@ mod tests {
                 "{code}: {e}"
             );
         }
+    }
+
+    #[test]
+    fn a_deletion_that_stops_part_way_says_one_thing_whichever_step_failed() {
+        for step in [
+            "previews_takedown_failed",
+            "joined_projects_failed",
+            "item_shares_revoke_failed",
+            "nodes_revoke_failed",
+            "account_deletion_failed",
+        ] {
+            let (base, _got) = serve("502 Bad Gateway", &format!(r#"{{"error":"{step}"}}"#));
+            assert_eq!(delete(&base, "at", &[]), Err(UNFINISHED.into()), "{step}");
+        }
+        // The answer was lost: the relay had the request, and closed with no word of how it went.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let relay = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            assert!(socket.read(&mut [0; 4096]).unwrap() > 0);
+        });
+        assert_eq!(delete(&base, "at", &[]), Err(UNFINISHED.into()));
+        relay.join().unwrap();
+        // Nothing listens there now, so nothing was asked.
+        assert_eq!(delete(&base, "at", &[]), Err(UNREACHABLE.into()));
     }
 
     #[test]
