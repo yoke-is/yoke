@@ -1804,7 +1804,7 @@ export class Room extends DurableObject<RoomEnv> {
       const written = writeChainRows(this.ctx.storage, caller.user, isHost, rows, admitted);
       if (written === "ok") return new Response(null, { status: 204 });
       if (written === "not_yours") return error("not_yours", 403);
-      const why = { not_member: "no_member", row_held: "row_held", revoked: "chain_revoked", too_many: "too_many_rows" } as const;
+      const why = { not_member: "no_member", no_device: "no_device", row_held: "row_held", revoked: "chain_revoked", too_many: "too_many_rows" } as const;
       return error(why[written], 409);
     }
     if (method === "GET") {

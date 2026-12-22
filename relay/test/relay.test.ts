@@ -3813,19 +3813,63 @@ describe("device chains", () => {
     expect(what((await read(r, ada.token)).rows)).toEqual([`${ada.member} ${device(1)} host T`, `${ada.member} ${device(3)} host T`]);
   });
 
-  it("a member revokes a device the host countersigned, leaving the host's statement as it is", async () => {
+  it("a member's revocation waits for the host, and one Mac's junk never takes the place of another's", async () => {
     const r = await createRoom();
     const ada = await guest(r);
     expect((await put(r, r.hostToken, [row(ada.member, device(1))])).status).toBe(204);
-    const restated = await put(r, ada.token, [row(ada.member, device(1), "R".repeat(200), "U".repeat(300))]);
-    expect(restated.status).toBe(409);
-    expect(await error(restated)).toBe("row_held");
-    expect((await put(r, ada.token, [row(ada.member, device(1), "R".repeat(200))])).status).toBe(204);
-    expect(what((await read(r, r.hostToken)).rows)).toEqual([`${ada.member} ${device(1)} host T revoked`]);
-    // Then it stays: not even the same member swaps it.
-    expect((await put(r, ada.token, [row(ada.member, device(1), "Z")])).status).toBe(409);
+    // A stolen Mac posts junk; another of Ada's posts the real one, and sends it again.
+    expect((await put(r, ada.token, [row(ada.member, device(1), "Z", "U".repeat(300))])).status).toBe(204);
+    for (let i = 0; i < 2; i++) expect((await put(r, ada.token, [row(ada.member, device(1), "R".repeat(200))])).status).toBe(204);
+    const [held] = (await read(r, r.hostToken)).rows!;
+    expect([held.statement, held.revoked, held.host]).toEqual(["T".repeat(300), null, true]);
+    expect([...held.pending].sort()).toEqual(["R".repeat(200), "Z"]);
+    for (const extra of ["Y", "X"]) expect((await put(r, ada.token, [row(ada.member, device(1), extra)])).status).toBe(204);
+    const full = await put(r, ada.token, [row(ada.member, device(1), "W")]);
+    expect(full.status).toBe(409);
+    expect(await error(full)).toBe("too_many_rows");
+    const nothing = await put(r, ada.token, [row(ada.member, device(9), "R".repeat(200))]);
+    expect(nothing.status).toBe(409);
+    expect(await error(nothing)).toBe("no_device");
   });
 
+  it("the host settles a device's revocations: confirmed for good, or declined", async () => {
+    const r = await createRoom();
+    const ada = await guest(r);
+    expect((await put(r, r.hostToken, [row(ada.member, device(1))])).status).toBe(204);
+    expect((await put(r, ada.token, [row(ada.member, device(1), "R".repeat(200))])).status).toBe(204);
+    // Declined: the host writes the row again as it was.
+    expect((await put(r, r.hostToken, [row(ada.member, device(1))])).status).toBe(204);
+    expect((await read(r, ada.token)).rows![0].pending).toEqual([]);
+    // Confirmed: the host writes the revocation, and no member write changes the row after.
+    expect((await put(r, ada.token, [row(ada.member, device(1), "R".repeat(200))])).status).toBe(204);
+    expect((await put(r, r.hostToken, [row(ada.member, device(1), "R".repeat(200))])).status).toBe(204);
+    expect(what((await read(r, ada.token)).rows)).toEqual([`${ada.member} ${device(1)} host T revoked`]);
+    expect((await read(r, ada.token)).rows![0].pending).toEqual([]);
+    const back = await put(r, ada.token, [row(ada.member, device(1), null, "U".repeat(300))]);
+    expect(back.status).toBe(409);
+    expect(await error(back)).toBe("chain_revoked");
+    // The host may still take it back, and writes its own row again later.
+    expect((await put(r, r.hostToken, [row(ada.member, device(1), null, "U".repeat(300))])).status).toBe(204);
+    expect(what((await read(r, ada.token)).rows)).toEqual([`${ada.member} ${device(1)} host U`]);
+  });
+
+  it("writing a row again as it is changes nothing", async () => {
+    const r = await createRoom();
+    const ada = await guest(r);
+    expect((await put(r, r.hostToken, [row(ada.member, device(1))])).status).toBe(204);
+    expect((await put(r, ada.token, [row(ada.member, device(1))])).status).toBe(204);
+    expect((await put(r, ada.token, [row(ada.member, device(2))])).status).toBe(204);
+    expect((await put(r, ada.token, [row(ada.member, device(2))])).status).toBe(204);
+    expect(what((await read(r, ada.token)).rows)).toEqual([`${ada.member} ${device(1)} host T`, `${ada.member} ${device(2)} own T`]);
+  });
+
+  it("holds 50 of the host's rows a member at most", async () => {
+    const r = await createRoom();
+    const ada = await guest(r);
+    const many = Array.from({ length: CHAIN_MEMBER_MAX + 1 }, (_, i) => row(ada.member, device(i)));
+    expect((await put(r, r.hostToken, many.slice(0, CHAIN_MEMBER_MAX))).status).toBe(204);
+    expect((await put(r, r.hostToken, many.slice(CHAIN_MEMBER_MAX))).status).toBe(409);
+  });
   it("a member's own rows never keep out the host's", async () => {
     const r = await createRoom();
     const ada = await guest(r);
@@ -3833,24 +3877,6 @@ describe("device chains", () => {
     expect((await put(r, ada.token, mine)).status).toBe(204);
     expect((await put(r, ada.token, [row(ada.member, device(99))])).status).toBe(409);
     expect((await put(r, r.hostToken, [row(ada.member, device(99))])).status).toBe(204);
-  });
-
-  it("only the host takes a revocation back, as when it declines one", async () => {
-    const r = await createRoom();
-    const ada = await guest(r);
-    expect((await put(r, ada.token, [row(ada.member, device(1), "R".repeat(200))])).status).toBe(204);
-    const back = await put(r, ada.token, [row(ada.member, device(1))]);
-    expect(back.status).toBe(409);
-    expect(await error(back)).toBe("chain_revoked");
-    // Nor does a member swap it for another, which a stolen Mac of theirs could.
-    const swapped = await put(r, ada.token, [row(ada.member, device(1), "Z", "U".repeat(300))]);
-    expect(swapped.status).toBe(409);
-    expect(await error(swapped)).toBe("chain_revoked");
-    expect(what((await read(r, ada.token)).rows)).toEqual([`${ada.member} ${device(1)} own T revoked`]);
-    // The host declines it, and writes its own countersigned row again later.
-    expect((await put(r, r.hostToken, [row(ada.member, device(1))])).status).toBe(204);
-    expect((await put(r, r.hostToken, [row(ada.member, device(1), null, "U".repeat(300))])).status).toBe(204);
-    expect(what((await read(r, ada.token)).rows)).toEqual([`${ada.member} ${device(1)} host U`]);
   });
 
   it("is closed to anyone the host hasn't admitted", async () => {
@@ -3897,12 +3923,13 @@ describe("device chains", () => {
     expect(what((await read(r, r.hostToken)).rows)).toEqual([`${ben.member} ${device(3)} host T`]);
   });
 
-  it("holds 2,000 member rows a room at most", async () => {
+  it("holds 2,000 member rows a room at most, counting only people still in it", async () => {
     const r = await createRoom();
     const ada = await guest(r);
     await runInDurableObject(stub(r.room), (_: Room, state) => {
+      for (let m = 0; m < 50; m++) state.storage.sql.exec("INSERT INTO members (id, admitted, created) VALUES (?, 1, 0)", `user_other${m}`);
       for (let i = 0; i < CHAIN_ROOM_MAX; i++) {
-        state.storage.sql.exec("INSERT INTO device_chain VALUES (?, ?, 'T', 'G', 'S', NULL, 0, 0)", `user_other${i % 60}x${i}`, device(i));
+        state.storage.sql.exec("INSERT INTO device_chain VALUES (?, ?, 'T', 'G', 'S', NULL, 0, 0)", `user_other${i % 50}`, device(i));
       }
     });
     const over = await put(r, ada.token, [row(ada.member, device(1))]);
@@ -3910,8 +3937,12 @@ describe("device chains", () => {
     expect(await error(over)).toBe("too_many_rows");
     // Members' rows filled it, not the host's.
     expect((await put(r, r.hostToken, [row(ada.member, device(1))])).status).toBe(204);
+    // A chain kept for someone who left counts again only once they are back.
+    await runInDurableObject(stub(r.room), (_: Room, state) => {
+      state.storage.sql.exec("DELETE FROM members WHERE id = 'user_other0'");
+    });
+    expect((await put(r, ada.token, [row(ada.member, device(2))])).status).toBe(204);
   });
-
   it("isn't in a control room", async () => {
     const control = await createControlRoom();
     expect((await call(`/api/rooms/${control.room}/chain`, { method: "GET", token: control.hostToken })).status).toBe(404);
