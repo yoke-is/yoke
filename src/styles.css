@@ -265,7 +265,7 @@ input, select { font: inherit; color: inherit; }
 .app-bar .page-breadcrumb { display: flex; align-items: center; gap: 8px; font-weight: 600; min-width: 0; }
 /* In a narrow bar only the first crumb (the project's name) shortens; the section and the page you
    are on keep their words (a person's name past 24ch ends in …, whole in its tooltip), and
-   Here/Away and Stop always show. */
+   Here/Away always shows. */
 .app-bar .page-breadcrumb > * { flex: none; }
 .app-bar .page-breadcrumb > .crumb-lead { flex: 0 1 auto; min-width: 0; }
 .app-bar .page-breadcrumb > [role="heading"] .breadcrumb-back { max-width: 24ch; }

@@ -5,12 +5,9 @@ import { button, focusAgain, h } from "../dom";
 import { closeX } from "./closeX";
 import "./confirmDialog.css";
 
-/** `look` names the dialog's classes (`look`, `look-card`, `look-yes`…), so a question styled
- *  its own way, with its own `art` above the title, can ask alongside a plain one.
- *  Returns what answers no from outside, or nothing when that kind of question is already up;
- *  once the question is answered, it does nothing. */
-export function confirmDialog(o: { title: string; detail?: string; yes: string; from: HTMLElement | null; act: () => void; look?: string; art?: string }): (() => void) | undefined {
-  const look = o.look ?? "confirm-dialog";
+/** Asks nothing while a question is already up. */
+export function confirmDialog(o: { title: string; detail?: string; yes: string; from: HTMLElement | null; act: () => void }): void {
+  const look = "confirm-dialog";
   // A dialog something else took off the page no longer counts as asking.
   if (document.querySelector(`dialog.${look}`)) return;
   const dialog = h("dialog", { class: look, "aria-labelledby": `${look}-title` });
@@ -31,7 +28,6 @@ export function confirmDialog(o: { title: string; detail?: string; yes: string; 
       "section",
       { class: `${look}-card` },
       closeX(() => finish(false)),
-      o.art ? h("img", { src: o.art, alt: "", "aria-hidden": "true", draggable: "false" }) : null,
       h("h2", { id: `${look}-title` }, o.title),
       o.detail ? h("p", { id: `${look}-detail` }, o.detail) : null,
       h("div", { class: `${look}-actions` }, cancel, yes),
@@ -66,5 +62,4 @@ export function confirmDialog(o: { title: string; detail?: string; yes: string; 
   document.body.append(dialog);
   dialog.showModal();
   cancel.focus();
-  return () => finish(false);
 }
