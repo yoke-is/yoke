@@ -219,11 +219,34 @@ describe("an agent waiting at a prompt", () => {
     }
   });
 
+  it("puts an agent's next question where its last one was, above the other agents' cards", async () => {
+    const { prompts, readPrompts } = await import("../agentPrompts");
+    const { threadPromptCards } = await import("./promptCard");
+    const other = { ...ask, id: "pother", agent: "ops" };
+    const next = { ...ask, id: "pnext" };
+    const placed = () => threadPromptCards(p as never).map((c) => [c.dataset.ask, c.querySelectorAll("button").length]);
+    let screens = [ask, other];
+    app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? screens : null));
+    // Straight from one question to the next: its one screen asks only the new one.
+    await readPrompts(p as never, busySous as never);
+    screens = [other, next];
+    await readPrompts(p as never, busySous as never);
+    expect(placed()).toEqual([["pnext", 3], ["pother", 3]]);
+    // After the last one closed on its own.
+    screens = [other];
+    await readPrompts(p as never, busySous as never);
+    await readPrompts(p as never, busySous as never);
+    expect(placed()).toEqual([["pnext", 0], ["pother", 3]]);
+    screens = [other, ask];
+    await readPrompts(p as never, busySous as never);
+    expect(placed()).toEqual([["pabc", 3], ["pother", 3]]);
+    expect([...prompts.order.keys()].sort()).toEqual(["pabc", "pother"]);
+  });
+
   it("closes with no card of its own when that agent already asks something else", async () => {
     const { prompts, readPrompts } = await import("../agentPrompts");
     prompts.open.set("p", [ask]);
     app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? [{ ...ask, id: "pnext" }] : null));
-    await readPrompts(p as never, busySous as never);
     await readPrompts(p as never, busySous as never);
     expect(prompts.open.get("p")?.map((x) => x.id)).toEqual(["pnext"]);
     expect(prompts.closed.has("p")).toBe(false);

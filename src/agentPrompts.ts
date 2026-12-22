@@ -19,8 +19,8 @@ export const prompts = {
   missed: new Set<string>(),
   /** Each project's real prompts that left their screen with no answer from here, for `CLOSED_MS`. */
   closed: new Map<string, AgentPrompt[]>(),
-  /** The order the prompts now shown were first read in, by id: a card keeps its place whatever
-   *  another does, so a press never lands on the button that slid under it. */
+  /** The order the prompts now shown were first read in, by id. In the chat a card keeps its place
+   *  when another closes; the Inbox and a person's panel drop a closed one at once. */
   order: new Map<string, number>(),
   /** Each prompt just answered, by id: when, and on which project's agent. */
   answered: new Map<string, { at: number; project: string; agent: string }>(),
@@ -87,13 +87,21 @@ export async function readPrompts(p: Project, st: KitchenStatus) {
   // Real asks that left the screen with no answer pressed here: answered in the terminal, or
   // the agent went on. An answer sent from here takes its card off before this read.
   const gone = was.filter((x) => !x.optional && !kept.includes(x) && !prompts.sending.has(x.id) && !found.some((f) => f.id === x.id));
-  // One read that misses an ask may have caught a redraw: it stays up until the next read misses it too.
-  const closed = gone.filter((x) => prompts.missed.has(x.id));
+  // One read that misses an ask may have caught a redraw: it stays up until the next read misses it
+  // too, unless that agent's one screen already asks something else.
+  const asking = new Set(found.filter((x) => !x.optional).map((x) => x.agent));
+  const closed = gone.filter((x) => prompts.missed.has(x.id) || asking.has(x.agent));
   for (const x of found) prompts.missed.delete(x.id);
   for (const x of closed) prompts.missed.delete(x.id);
   for (const x of gone) if (!closed.includes(x)) prompts.missed.add(x.id);
   found = [...found, ...kept, ...gone.filter((x) => !closed.includes(x))];
-  for (const x of found) if (!prompts.order.has(x.id)) prompts.order.set(x.id, ++firstSeen);
+  // An agent's next question takes the place of its last one, so the cards below stay below it.
+  const before = [...(prompts.closed.get(p.id) ?? []), ...closed];
+  for (const x of found) {
+    if (prompts.order.has(x.id)) continue;
+    const last = before.find((b) => b.agent === x.agent);
+    prompts.order.set(x.id, (last && prompts.order.get(last.id)) ?? ++firstSeen);
+  }
   if (found.length) prompts.open.set(p.id, found);
   else prompts.open.delete(p.id);
   // A miss counts only toward the next read of a prompt still shown, in any project.
@@ -102,9 +110,8 @@ export async function readPrompts(p: Project, st: KitchenStatus) {
   if (ids(was) !== ids(found)) {
     // What the last answer said was about prompts that have moved on.
     prompts.note.delete(p.id);
-    // What an agent asks now takes the place of what it asked before.
-    const asking = new Set(found.map((x) => x.agent));
-    setClosed(p.id, [...(prompts.closed.get(p.id) ?? []), ...closed].filter((x) => !asking.has(x.agent)));
+    const open = new Set(found.map((x) => x.agent));
+    setClosed(p.id, before.filter((x) => !open.has(x.agent)));
     if (closed.length) setTimeout(() => {
       const left = (prompts.closed.get(p.id) ?? []).filter((x) => !closed.includes(x));
       if (left.length === (prompts.closed.get(p.id) ?? []).length) return;
