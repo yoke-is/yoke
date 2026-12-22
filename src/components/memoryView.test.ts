@@ -1641,7 +1641,7 @@ describe("Memory left open while the account changes", () => {
     expect(memoryView(p).querySelector(".mem-history")!.textContent).toContain(`Couldn't save mem:crawl-cap ("Cap at 3x"): bd is locked`);
   });
 
-  it("drops the error of Ana's agent-conversations switch when she signs out with Memory open", async () => {
+  it("shows Ana, back after signing out, why her agent-conversations switch failed", async () => {
     const ask = { state: "ready", moments: [], ask_agents: true };
     byAccount.set("ana", ask);
     const el = await drawn();
@@ -1651,8 +1651,27 @@ describe("Memory left open while the account changes", () => {
     expect(memoryView(p).textContent).toContain("Couldn't save Settings");
     account = null;
     await drawn();
+    expect(memoryView(p).textContent).not.toContain("Couldn't save Settings");
     account = "ana";
     await drawn();
+    expect(memoryView(p).textContent).toContain("Couldn't save Settings");
+  });
+
+  it("shows Ana, back after signing out, why her agent-conversations switch failed while she was out", async () => {
+    const ask = { state: "ready", moments: [], ask_agents: true };
+    byAccount.set("ana", ask);
+    const el = await drawn();
+    let release!: () => void;
+    holdForget = new Promise<void>((done) => { release = done; });
+    allowFails = true;
+    [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Send agent conversations too")!.click();
+    account = null;
+    await drawn();
+    release();
+    await flush(); await flush();
     expect(memoryView(p).textContent).not.toContain("Couldn't save Settings");
+    account = "ana";
+    await drawn();
+    expect(memoryView(p).textContent).toContain("Couldn't save Settings");
   });
 });

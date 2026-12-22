@@ -197,10 +197,8 @@ function accountChanged(was: string | null, who: string | null) {
   if (who === null) byAccount.delete(null);
   // What the last person had open on screen closes. A memory asked for while the view was
   // closed (a pill clicked after the change), or before anyone was signed in, stays asked for.
-  if (shown !== null && was !== null) {
-    readsOf(was).allowErrors.clear();
-    leaveMemory();
-  } else shown = null;
+  if (shown !== null && was !== null) leaveMemory();
+  else shown = null;
 }
 
 const memoryRevision = new Map<string, number>();
