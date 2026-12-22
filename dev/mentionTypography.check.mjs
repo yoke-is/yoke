@@ -53,13 +53,31 @@ try {
   assert.equal(p.weight, a.weight, 'same weight');
   assert.equal(p.height, a.height, 'same height');
   assert.equal(p.atWidth, 0, 'no visible @');
-  assert.equal(p.name, '@Priya', 'the @ stays in the copied text');
+  assert.equal(p.name, '@Priya', 'the @ stays in the pill\'s text');
+  // A copy of the message keeps each @mention in its line, with no face's initials.
+  const copied = await bubble.evaluate((el) => {
+    const r = document.createRange();
+    r.selectNodeContents(el);
+    getSelection().removeAllRanges();
+    getSelection().addRange(r);
+    return getSelection().toString();
+  });
+  console.log({ copied });
+  assert.match(copied, /^@Priya and @AP please pair on the welcome email\s*$/);
+  await page.evaluate(() => getSelection().removeAllRanges());
+  const rim = () => person.evaluate((el) => getComputedStyle(el).boxShadow);
+  const restingRim = await rim();
 
   // Pressing it still opens Priya's panel.
   await person.click();
   const panel = page.locator('aside.person-panel');
   await panel.waitFor();
   assert.equal(await panel.locator('.side-panel-head h3').innerText(), 'Priya Nair');
+  // Pressed, it keeps its rim and size: only its fill deepens.
+  await page.mouse.move(5, 5);
+  assert.equal(await person.getAttribute('aria-pressed'), 'true');
+  assert.equal(await rim(), restingRim, 'the pressed pill keeps its rim');
+  assert.equal(Math.round((await person.boundingBox()).height), p.height);
   assert.deepEqual(errors, []);
   console.log('mention typography: ok');
 } finally {

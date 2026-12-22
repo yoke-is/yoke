@@ -100,6 +100,7 @@ describe("@help in chat", () => {
       "Copy Yoke logs to clipboard (great for troubleshooting with Claude Code or Codex) Copy Logs",
     ]);
     expect(offers.querySelector('[data-offer="dm"] .person-mention')!.textContent).toBe("@DROdio");
+    expect(offers.querySelector('[data-offer="dm"] .person-mention .mention-at')!.textContent).toBe("@");
     for (const b of offers.querySelectorAll<HTMLButtonElement>("button.help-offer")) b.click();
     expect(opened).toEqual([
       ["dm", "p", "Hey @DROdio, I wanted to share this with you..."],

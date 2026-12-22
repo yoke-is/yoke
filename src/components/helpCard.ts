@@ -31,7 +31,7 @@ export const isGreeting = (text: string) => text.trim() === GREETING;
 
 /** "@DROdio" in an offer's words as a pill; the rest as text. */
 const withPills = (line: string): (string | Node)[] =>
-  line.split(/(@DROdio\b)/).filter(Boolean).map((part) => (part === "@DROdio" ? h("span", { class: "mention person-mention" }, part) : part));
+  line.split(/(@DROdio\b)/).filter(Boolean).map((part) => (part === "@DROdio" ? h("span", { class: "mention person-mention" }, h("span", { class: "person-name" }, h("span", { class: "mention-at" }, "@"), "DROdio")) : part));
 
 /** Under Help's greeting: what to try, with a button for each offer whose piece works. */
 export function helpOffers(p: Project): HTMLElement {
