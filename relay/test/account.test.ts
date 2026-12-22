@@ -566,7 +566,8 @@ describe("DELETE /api/account", () => {
 
     it("keep the Clerk user and the list when a room fails, and finish on a retry", async () => {
       const good = await joined(), bad = await joined();
-      // The room can't take anyone out until its table is back.
+      // The room can't take anyone out until its table is back. workerd logs the throw as an uncaught
+      // exception, as it does every error a Durable Object's method throws, though the Worker catches it.
       await runInDurableObject(bad.stub, (_, state) => void state.storage.sql.exec("ALTER TABLE members RENAME TO members_away"));
       const res = await call();
       expect([res.status, await res.json()]).toEqual([502, { error: "joined_projects_failed" }]);

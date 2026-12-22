@@ -39,7 +39,7 @@ const clerk = `window.Clerk = {
 };`;
 
 /** A browser profile whose yoke.is sign-in is `uat` old (0 is signed out, null never visited). */
-async function profile(browser, viewport, uat, { refuse = false, projects = [], decline = false } = {}) {
+async function profile(browser, viewport, uat, { refuse = false, projects = [], invites = [], decline = false } = {}) {
   const context = await browser.newContext({ viewport });
   if (uat !== null) await context.addCookies([{ name: '__client_uat', value: String(uat), domain: '.yoke.is', path: '/', secure: true, sameSite: 'Lax' }]);
   const seen = { signIn: 0, authorize: 0, token: 0, unexpected: [], errors: [], sent: [] };
@@ -56,7 +56,7 @@ async function profile(browser, viewport, uat, { refuse = false, projects = [], 
       return send(route, signInPage({ CLERK_ISSUER: issuer, CLERK_AUDIENCE: 'arrival-client', CLERK_PUBLISHABLE_KEY: publishable }, { search: url.search, home: `${app}/` }));
     }
     if (url.origin === relay && url.pathname === '/auth-logo.svg') return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg"/>' });
-    if (url.origin === relay && url.pathname === '/api/projects') return route.fulfill({ headers: cors, json: { projects, invites: [] } });
+    if (url.origin === relay && url.pathname === '/api/projects') return route.fulfill({ headers: cors, json: { projects, invites } });
     if (url.origin === relay && url.pathname === '/api/health') return route.fulfill({ headers: cors, json: { protocol: 2 } });
     if (url.origin === issuer && url.pathname.startsWith('/npm/')) return route.fulfill({ headers: { 'access-control-allow-origin': '*' }, contentType: 'text/javascript', body: clerk });
     if (url.origin === issuer && url.pathname === '/oauth/authorize') {
@@ -160,6 +160,23 @@ async function check(name, browser, viewport) {
     await page.screenshot({ path: `${out}/${name}-${size}-signed-in-mac-project.png` });
     await row.getByRole('button').click();
     await page.getByText("This project is still on Sam Rivera's Mac. It opens fully here once it moves to Yoke's server.").waitFor();
+    await done();
+  }
+  {
+    // A project open to the person's email domain is offered with Join, saying which domain lets them in.
+    const open_ = { project: 'c'.repeat(32), name: 'Garden', role: 'collaborator', host: 'Hana Ito', domain: 'acme.example' };
+    const { open, done } = await profile(browser, viewport, 1797500000, { invites: [open_] });
+    const page = await open();
+    await page.goto(app);
+    await pressContinue(page);
+    await signedIn(page);
+    const offer = page.locator('.web-invites');
+    await offer.waitFor();
+    assert.match(await offer.innerText(), /Hana Ito opened Garden to everyone at acme\.example\. Join as a Collaborator\./);
+    await offer.getByRole('button', { name: 'Join Garden' }).waitFor();
+    const box = await offer.boundingBox();
+    assert.ok(box.x >= 0 && box.x + box.width <= viewport.width, 'the offer fits the window');
+    await page.screenshot({ path: `${out}/${name}-${size}-signed-in-domain-offer.png` });
     await done();
   }
   {

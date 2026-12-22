@@ -11,7 +11,7 @@ import type { GuestEnv } from './guest';
 
 /** `onServer: false`: still kept on its creator's Mac, so it can't open in the browser yet. */
 export interface Listed { project: string; name: string | null; role: RoomRole; admitted: boolean; host: string; onServer?: false }
-export type Invited = Omit<Listed, 'admitted' | 'onServer'>;
+export type Invited = Omit<Listed, 'admitted' | 'onServer'> & { domain?: string };
 
 /** The server's address as a person reads it ("yoke.is"), or nothing for a relay that isn't a full address. */
 export function relayHost(relay: string): string | undefined {
@@ -96,7 +96,8 @@ export class ProjectApi {
     await this.call('PATCH', `/${room}/name`, { id: newId(), name });
     return room;
   }
-  join(project: string) { return this.call<{ role: RoomRole; admitted: boolean }>('POST', `/${project}/join`, { id: newId() }); }
+  /** `domain`: join through the domain the project is open to, rather than an invite to an address. */
+  join(project: string, domain?: string) { return this.call<{ role: RoomRole; admitted: boolean }>('POST', `/${project}/join`, { id: newId(), ...(domain && { domain }) }); }
 }
 
 export class ServerProject {
