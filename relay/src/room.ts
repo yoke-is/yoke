@@ -987,9 +987,8 @@ export class Room extends DurableObject<RoomEnv> {
 
     if (pathname === "/" && method === "DELETE") {
       // This room holds the only live copy of a project that moved here, so a Mac that doesn't know
-      // that can't erase it. Once account deletion has erased the log, there is nothing to keep.
-      const holds = this.meta("tasks_on_server") && !this.meta("shares_closed");
-      if (holds && new URL(request.url).searchParams.get("erase") !== "project") return error("tasks_on_server", 409);
+      // that can't erase it.
+      if (this.holdsProject() && new URL(request.url).searchParams.get("erase") !== "project") return error("tasks_on_server", 409);
       return this.destroy();
     }
     const control = this.meta("kind") === "control";
@@ -1556,6 +1555,17 @@ export class Room extends DurableObject<RoomEnv> {
       // A note left behind grants nothing, and one missing costs a line in a list, never access.
       console.error("noting a domain's project failed:", e);
     }
+  }
+
+  /** This room as its creator's list of rooms shows it: its name and `on_server` while it holds the
+   *  only live copy of its project, which a plain delete refuses. Null for any other room. */
+  keptOnServer(user: string): { name: string | null; on_server: true } | null {
+    return this.meta("owner") === user && this.holdsProject() ? { name: this.meta("name") ?? null, on_server: true } : null;
+  }
+
+  /** Once account deletion has erased the log, there is nothing to keep. */
+  private holdsProject(): boolean {
+    return !!this.meta("tasks_on_server") && !this.meta("shares_closed");
   }
 
   /** This project in `user`'s list. Why not, when it isn't: they aren't in it, it isn't on the server,

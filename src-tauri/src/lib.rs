@@ -57,6 +57,7 @@ mod item_share_preview;
 mod item_share_snapshots;
 mod item_shares;
 pub mod jobs;
+pub mod keep_busy;
 pub mod keychain;
 pub mod keywrap;
 pub mod kitchen_revive;
@@ -390,6 +391,7 @@ const HOST_ONLY: &[&str] = &[
     "room_invites",
     "room_join_request",
     "room_link",
+    "room_link_lasts",
     "room_link_revoke",
     "room_links_revoke_all",
     "room_move",
@@ -858,8 +860,8 @@ struct AppMode {
 }
 
 /// ⌃⌥⌘. from anywhere, and Stop Everything in the app menu. Both only stop: pressing either
-/// while stopped changes nothing. A key macOS refuses is noted for Settings; the menu item, the
-/// toolbar button and ⌘. in the window still work.
+/// while stopped changes nothing. A key macOS refuses is noted for Settings; the menu item and ⌘.
+/// in the window still work.
 fn stop_key_and_menu(app: &tauri::App, stop: &Arc<stop::Stop>) {
     use tauri::menu::{Menu, MenuItem, MenuItemKind, PredefinedMenuItem};
     use tauri::{Emitter, Manager};
@@ -873,7 +875,7 @@ fn stop_key_and_menu(app: &tauri::App, stop: &Arc<stop::Stop>) {
             }
         });
     if let Err(e) = &key {
-        eprintln!("stop: macOS refused ⌃⌥⌘. ({e}); the menu item and the Stop button still work");
+        eprintln!("stop: macOS refused ⌃⌥⌘. ({e}); the menu item and ⌘. in the window still work");
     }
     stop.set_global_key(key.is_ok());
     let menu = (|| {
@@ -999,7 +1001,7 @@ fn stop_state(s: State<'_, Arc<stop::Stop>>) -> stop::StopState {
     s.state()
 }
 
-/// Stop everything, from the window's key, Stop button or a kitchen's Retry: kitchens not yet
+/// Stop everything, from the window's key, Emergency Stop… or a kitchen's Retry: kitchens not yet
 /// suspended are asked again.
 #[tauri::command]
 fn stop_all(s: State<'_, Arc<stop::Stop>>, by: String) -> stop::StopState {
@@ -1544,8 +1546,9 @@ async fn guest_hire(
 }
 
 /// The host's reusable secret link for `role`, made by the host's app for an Owner guest if
-/// there is none yet; the host's links after it, each naming the project `name` (each carries
-/// the room key: show it, never log it).
+/// there is no live one yet, working for `lasts` milliseconds (none: until revoked); the host's
+/// links after it, each naming the project `name` (each carries the room key: show it, never log
+/// it).
 #[tauri::command]
 async fn guest_link(
     b: State<'_, Bridge>,
@@ -1553,11 +1556,13 @@ async fn guest_link(
     id: String,
     name: String,
     role: String,
+    lasts: Option<u64>,
 ) -> R<Vec<room::LinkView>> {
     let role = invite_role(Some(&role))?;
+    let lasts = room::link_lasts(lasts).map_err(BridgeError::Invalid)?;
     let g = Arc::clone(g.inner());
     blocking(&b, move |_| {
-        from_room(g.links(&id, room::OwnerAsk::Link { role }, &name))
+        from_room(g.links(&id, room::OwnerAsk::Link { role, lasts }, &name))
     })
     .await
 }
@@ -3023,8 +3028,10 @@ async fn undo_project_action(
 ) -> R<store::ProjectAction> {
     let (r, stop) = (Arc::clone(r.inner()), Arc::clone(s.inner()));
     let (shares, streams) = (Arc::clone(shares.inner()), Arc::clone(streams.inner()));
+    let bridge = Arc::clone(b.inner());
     blocking(&b, move |b| {
         Ok(undo_closing(b, &action, |id| {
+            preview_cleanup::start(bridge, Arc::clone(&stop));
             close_removed_project(r, shares, streams, stop, id)
         })?)
     })
@@ -6803,14 +6810,15 @@ async fn room_delete(
     s: State<'_, Arc<stop::Stop>>,
     room: String,
     relay: String,
-) -> R<()> {
+) -> R<bool> {
     let (streams, stop) = (Arc::clone(streams.inner()), Arc::clone(s.inner()));
     on_rooms(r, move |r| {
-        for room in r.delete(&room, &relay)? {
+        let ended = r.delete(&room, &relay)?;
+        for room in ended.rooms {
             // The relay deleted the room's streams with it; ending them here forgets their keys.
             end_streams(&streams, &stop, streams.end_in_room(&room));
         }
-        Ok(())
+        Ok(ended.still_shared)
     })
     .await
 }
@@ -6833,18 +6841,32 @@ async fn room_invite(
 }
 
 /// The project room's reusable secret link for `role`: anyone who opens it joins with that
-/// role at once, until it is revoked. Made on first ask, the same link after (it carries the
-/// room key: show it, never log it). Its link names the project `name` for the join page.
+/// role at once, until it is revoked or runs out. Made on first ask, working for `lasts`
+/// milliseconds (none: until revoked); the same link after while it lasts (it carries the room
+/// key: show it, never log it). Its link names the project `name` for the join page.
 #[tauri::command]
 async fn room_link(
     r: RoomsState<'_>,
     id: String,
     role: String,
     name: Option<String>,
+    lasts: Option<u64>,
 ) -> R<room::LinkView> {
     let role = invite_role(Some(&role))?;
     let name = name.unwrap_or_default();
-    on_rooms(r, move |r| r.link(&id, role).map(|v| v.named(&name))).await
+    on_rooms(r, move |r| r.link(&id, role, lasts).map(|v| v.named(&name))).await
+}
+
+/// Make the project room's secret link `link` work for `lasts` milliseconds from now (none:
+/// until revoked), renewing one that ran out. Its new expiry.
+#[tauri::command]
+async fn room_link_lasts(
+    r: RoomsState<'_>,
+    id: String,
+    link: String,
+    lasts: Option<u64>,
+) -> R<Option<u64>> {
+    on_rooms(r, move |r| r.link_lasts(&id, &link, lasts)).await
 }
 
 /// The project room's secret links, for the role cards, and its invite history: every invite
@@ -7182,8 +7204,8 @@ async fn stream_set_visibility(
     .await
 }
 
-/// Project `id`'s live streams, from this Mac's file, with how many watch each. The server is
-/// asked that at most every 30 s while a stream runs, never while everything is stopped; a read
+/// Project `id`'s live streams, from this Mac's file, with how many watch each. Each room's server
+/// is asked that at most every 30 s while a stream runs, never while everything is stopped; a read
 /// that fails keeps the last count.
 #[tauri::command]
 async fn stream_state(
@@ -7196,13 +7218,9 @@ async fn stream_state(
     let stop = Arc::clone(s.inner());
     on_rooms(r, move |_| {
         let now = std::time::Instant::now();
-        if let Some((project, stream)) = streams.due(&id, now).filter(|_| !stop.is_stopped()) {
-            let read = stream_api(&streams, &project, &stream)
-                .and_then(|api| streams.read_viewers(&id, &stream, &api, now));
-            if let Err(e) = read {
-                eprintln!("yoke: reading live stream viewers: {e}");
-            }
-        }
+        streams.read_due(&id, now, &|| stop.is_stopped(), |stream| {
+            stream_api(&streams, &id, stream)
+        });
         streams.list(&id)
     })
     .await
@@ -8876,6 +8894,7 @@ pub fn run() {
     report::capture_stderr();
     let store = Store::new(Store::default_dir());
     let threads = Arc::new(Threads::new(store.dir()));
+    threads.ask_again_on_its_own();
     let store_dir = store.dir().to_path_buf();
     // Before any Memory read, so no cache made after the upgrade is mistaken for an earlier one.
     // A failure is logged, tried again next launch, and reported by a later clear.
@@ -9135,6 +9154,12 @@ pub fn run() {
         let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
         let copies = presence::AgentCopies::default();
         let logged = std::sync::Mutex::new(std::collections::BTreeMap::<String, String>::new());
+        // The idle check and backlog drain scripts go to each agent Mac once a launch, a failed
+        // write again after `AGENT_RETRY`.
+        let scripts = std::sync::Mutex::new(std::collections::BTreeMap::<
+            String,
+            (bool, std::time::Instant),
+        >::new());
         presence::PresenceLoop::new(presence::TICK_EVERY, move || {
             if host_work_paused(&s, &g) {
                 return;
@@ -9154,6 +9179,20 @@ pub fn run() {
                 go,
                 |h, j| b.publish_presence(h, j),
             );
+            let mut scripts = scripts.lock().unwrap_or_else(|e| e.into_inner());
+            for h in &hosts {
+                let done = scripts
+                    .get(*h)
+                    .is_some_and(|(ok, at)| *ok || at.elapsed() < presence::AGENT_RETRY);
+                if done || !go() {
+                    continue;
+                }
+                let wrote = b.publish_keep_busy(h);
+                if let Err(e) = &wrote {
+                    applog::write(&format!("Idle check scripts on {h}: {e}"));
+                }
+                scripts.insert(h.to_string(), (wrote.is_ok(), std::time::Instant::now()));
+            }
             // Logged once until that Mac's error changes, it is written again or it leaves the
             // projects, not on every retry.
             let mut logged = logged.lock().unwrap_or_else(|e| e.into_inner());
@@ -9700,6 +9739,7 @@ pub fn run() {
             room_link,
             room_invites,
             room_link_revoke,
+            room_link_lasts,
             room_links_revoke_all,
             room_old_link_revoke,
             room_domains,

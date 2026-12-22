@@ -273,7 +273,8 @@ function linksOf(product: string) {
   return productLinks.get(product)!;
 }
 /** Each project's secret links, as `room_invites` lists them. */
-const mockLinks = new Map<string, { id: string; role: string; url: string; created: number; joined: number }[]>();
+const mockLinks = new Map<string, { id: string; role: string; url: string; created: number; joined: number; expires: number | null }[]>();
+const mockLive = (l: { expires: number | null }) => l.expires === null || l.expires > Date.now();
 // `?members=N`: the first project's room is open with N admitted people and one still waiting
 // (as a Viewer with `&waiting=viewer`, or let in before and asking again with `&waiting=again`).
 // The app reads the room only while the relay is up, so add `&relay=up` to see them.
@@ -1011,6 +1012,8 @@ let ownedRooms = [
     relay: "https://relay-staging.yoke.is",
     test_server: true,
   },
+  { room: "8899aabbccddeeff0011223344556677", created: Date.UTC(2026, 11, 9), project: null, name: "Launch plan", on_server: true, ...onLiveServer },
+  { room: "7788990011aabbccddeeff2233445566", created: Date.UTC(2026, 6, 20), project: null, name: "Launch plan", old_room: true, relay: "https://relay-staging.yoke.is", test_server: true },
 ];
 /** Cooks `agent_retire` clocked out; they leave the mock's status. */
 const retired = new Set<string>(params.has("agentnames") ? ["app", "mock", "ops", "guest", "reviewer"] : []);
@@ -2692,29 +2695,40 @@ mockIPC(async (cmd, args) => {
     case "room_owned":
       return { rooms: ownedRooms, quota: 50, unlisted: [] };
     case "room_delete":
+    {
+      const old = ownedRooms.some((r) => r.room === a.room && "old_room" in r);
       ownedRooms = ownedRooms.filter((r) => r.room !== a.room);
-      return null;
+      return old;
+    }
     case "room_invite_email":
       return { how: "emailed", invite: Math.random().toString(16).slice(2, 18).padEnd(16, "0") };
     case "room_invite":
       return `https://yoke.is/join#mock-invite${a.bead ? `&b=${a.bead}` : ""}`;
-    // Secret links: one per role per project, the same link until it is revoked.
+    // Secret links: one live link per role per project, the same link until it is revoked or runs
+    // out (`lasts` milliseconds after it was made).
     case "room_link": {
       const list = mockLinks.get(a.id) ?? [];
-      let link = list.find((l) => l.role === a.role);
+      let link = list.find((l) => l.role === a.role && mockLive(l));
       if (!link) {
         const id = Math.random().toString(16).slice(2, 18).padEnd(16, "0");
-        link = { id, role: a.role, url: `https://yoke.is/join#mock-link-${a.role}-${id.slice(0, 6)}`, created: Date.now(), joined: 0 };
+        const now = Date.now();
+        link = { id, role: a.role, url: `https://yoke.is/join#mock-link-${a.role}-${id.slice(0, 6)}`, created: now, joined: 0, expires: a.lasts ? now + Number(a.lasts) : null };
         mockLinks.set(a.id, [...list, link]);
       }
       return link;
+    }
+    case "room_link_lasts": {
+      const link = (mockLinks.get(a.id) ?? []).find((l) => l.id === a.link);
+      if (!link) throw new Error("That link was revoked, so it can't be changed.");
+      link.expires = a.lasts ? Date.now() + Number(a.lasts) : null;
+      return link.expires;
     }
     // The secret links, and the invite history: those links, and with ?members=N a past that
     // shows each state.
     case "room_invites": {
       const day = 86_400_000;
       const now = Date.now();
-      const open = (mockLinks.get(a.id) ?? []).map((l) => ({ id: l.id, role: l.role, reusable: true, created: l.created, expires: null, status: "active", revoked: null, by: "host", revoked_by: null, people: [] }));
+      const open = (mockLinks.get(a.id) ?? []).map((l) => ({ id: l.id, role: l.role, reusable: true, created: l.created, expires: l.expires, status: mockLive(l) ? "active" : "expired", revoked: null, by: "host", revoked_by: null, people: [] }));
       const past = params.has("members") && a.id === "01SEEDLOCAL"
         ? [
             { id: "h1", role: "owner", reusable: false, created: now - 2 * day, expires: now + 5 * day, status: "used", revoked: null, by: "host", revoked_by: null, people: ["mw"] },
@@ -2722,7 +2736,7 @@ mockIPC(async (cmd, args) => {
             { id: "h3", role: "viewer", reusable: false, created: now - 12 * day, expires: now - 5 * day, status: "expired", revoked: null, by: "host", revoked_by: null, people: [] },
           ]
         : [];
-      return { links: mockLinks.get(a.id) ?? [], history: [...open, ...past].sort((x, y) => y.created - x.created) };
+      return { links: (mockLinks.get(a.id) ?? []).filter(mockLive), history: [...open, ...past].sort((x, y) => y.created - x.created) };
     }
     case "room_link_revoke":
       mockLinks.set(a.id, (mockLinks.get(a.id) ?? []).filter((l) => l.id !== a.link));
