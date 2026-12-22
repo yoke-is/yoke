@@ -109,24 +109,27 @@ Rate-limit counts are kept in memory and start over when the server restarts.
 There is no Settings choice for this yet. On each Mac that uses your server, the host's and every
 invited person's alike:
 
-1. Tell Yoke to use your Clerk instance. Write `~/Library/Application Support/is.yoke.app/clerk.json`:
+1. If you're signed in to Yoke, sign out. Do this each time you switch servers.
 
-   ```json
-   {"issuer": "https://your-instance.clerk.accounts.dev", "client_id": "your OAuth client id"}
-   ```
-
-2. Tell Yoke your server's address:
+2. Tell Yoke your Clerk instance and your server's address. In Terminal, with your own values:
 
    ```sh
+   launchctl setenv YOKE_CLERK_ISSUER https://your-instance.clerk.accounts.dev
+   launchctl setenv YOKE_CLERK_CLIENT_ID your-oauth-client-id
    launchctl setenv YOKE_RELAY https://yoke.example.com
    ```
 
-   This lasts until you log out. To make it permanent, run it from a login item.
+   The first two are your server's `CLERK_ISSUER` and `CLERK_AUDIENCE`. Set both: with only one,
+   Yoke won't sign in. All three last until you log out or restart the Mac. To keep them, run them
+   from a login item.
+
+   If Yoke opens without them, such as after a restart, it signs you out. To get back in, set them
+   again, quit Yoke, open it and sign in. Then end the old session in your Clerk dashboard.
 
 3. Quit Yoke and open it again, then sign in.
 
 New shares, sign-in and invites then go to your server. An invited person's Yoke goes only to Yoke's
-own servers or the one it is set to, so everyone you invite needs the same two settings. A project you
+own servers or the one it is set to, so everyone you invite needs the same three settings. A project you
 shared through yoke.is before the change stays there.
 
 ## What works differently on your own server
