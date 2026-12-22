@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::{display_name, new_replies, now_ms, Author, Event, Role, Threads};
 use crate::agents::cook_label;
 use crate::bridge::{
-    BridgeError, KitchenBridge, KitchenStatus, LeftReply, Reply, Result, CHIEF_OF_STAFF,
+    BridgeError, Filed, KitchenBridge, KitchenStatus, LeftReply, Reply, Result, CHIEF_OF_STAFF,
 };
 use crate::preamble::{self, Scope, GUEST};
 use crate::store::{read_json, write_json, Project};
@@ -714,7 +714,7 @@ impl Threads {
 }
 
 /// How often a thread's ended front-desk messages are checked for reply files left behind.
-/// The lead's own answer to a message a researcher answered first waits this long to show.
+/// An answer the lead adds to a message a researcher answered first waits up to this long to show.
 const SWEEP_EVERY: Duration = Duration::from_secs(60);
 
 const LATE_HELPER: &str =
@@ -723,6 +723,8 @@ const LATE_CANCELLED: &str =
     "Yoke didn't show this: the person cancelled the message before this answer came.";
 const LATE_HANDOFF: &str =
     "Yoke didn't hand this on: its message was already answered. Write to the outbox to say more.";
+const LATE_PROGRESS: &str =
+    "Yoke didn't show this: it is a progress note from before the message was answered.";
 const LATE_EMPTY: &str = "Yoke didn't show this: the file was empty.";
 
 /// Why a reply left in an ended message's own slot isn't shown, or None when it is.
@@ -757,9 +759,9 @@ impl Threads {
 
     /// Move the reply files still left in the slots of this thread's ended front-desk messages.
     /// A file the thread recorded (a failed move after it was shown) goes to `shown/`. One written
-    /// after the message ended shows when it is the lead's own, even under the name of an answer
-    /// already shown: a researcher answers in the message's own slot, so the lead's answer can
-    /// have the same name. Any other goes to `late/` with a note saying why. Messages sent within
+    /// after the message ended shows when it is in the lead's own slot, even under the name of an
+    /// answer already shown: a researcher given the message answers in that slot too, so the
+    /// lead's answer can have the same name. Any other goes to `late/` with a note saying why. Messages sent within
     /// the polling window are checked, from their front-desk records and the thread's index; the
     /// thread itself is read only when a file was left. Older leftovers stay where they are.
     /// Projects in `skip` (their Mac didn't answer this poll) wait for the next sweep. The files
@@ -796,8 +798,8 @@ impl Threads {
                 .collect()
         })?;
         let mut slots: HashMap<String, Vec<(String, String)>> = HashMap::new();
-        // The messages whose own slot the lead writes to, and whether a researcher had it first.
-        let mut leads: HashMap<String, bool> = HashMap::new();
+        // The messages whose own slot the lead writes to, and the researcher who had it first.
+        let mut leads: HashMap<String, Option<String>> = HashMap::new();
         for id in ended {
             let Ok(Some(route)) =
                 record_path(b, &id, "route").and_then(|path| Ok(read_json::<Route>(&path)?))
@@ -808,7 +810,7 @@ impl Threads {
                 continue;
             }
             if route.researcher || route.cook == CHIEF_OF_STAFF {
-                leads.insert(id.clone(), route.researcher);
+                leads.insert(id.clone(), route.researcher.then_some(route.cook));
             }
             let project = slots.entry(route.project).or_default();
             if let Ok(Some(Dispatch {
@@ -854,28 +856,25 @@ impl Threads {
                 .collect();
             let mut shown: HashMap<(String, String), Vec<String>> = HashMap::new();
             let mut late = Vec::new();
-            let mut answers: HashMap<String, Vec<(String, bool)>> = HashMap::new();
-            for LeftReply {
-                slot,
-                file,
-                rewritten,
-            } in left
-            {
+            let mut answers: HashMap<String, Vec<(LeftReply, bool)>> = HashMap::new();
+            for reply in left {
+                let (slot, file) = (reply.slot.clone(), reply.file.clone());
                 let Some((_, message)) = slots.iter().find(|(s, _)| *s == slot) else {
                     continue;
                 };
                 let known = recorded.contains(&(message.as_str(), file.as_str()));
-                if known && !rewritten {
+                let leads_own = slot == *message && leads.contains_key(message);
+                if known && (reply.filed == Filed::Same || !leads_own) {
                     shown.entry((slot, message.clone())).or_default().push(file);
-                } else if slot == *message && leads.contains_key(message) {
-                    answers.entry(slot).or_default().push((file, known));
+                } else if leads_own {
+                    answers.entry(slot).or_default().push((reply, known));
                 } else {
                     late.push((slot, file, message.clone(), LATE_HELPER));
                 }
             }
             for (id, files) in answers {
-                let from = leads[&id].then(|| super::desk_label(&project));
-                match self.show_late_answers(b, thread, &project, &id, files, from) {
+                match self.show_late_answers(b, thread, &project, &id, files, leads[&id].as_deref())
+                {
                     Ok((files, unshown)) => {
                         late.extend(unshown);
                         shown.entry((id.clone(), id)).or_default().extend(files);
@@ -915,52 +914,85 @@ impl Threads {
         failed.map_or(Ok(moved), Err)
     }
 
-    /// Show the lead's `files`, written in message `id`'s own slot after the message ended, each
-    /// as a further answer under it. A file marked true has the name of a reply already shown and
-    /// gets one of its own first. `from` names the lead when the message went to a researcher.
-    /// The files now recorded, and those not shown with why.
+    /// Show `files`, left in message `id`'s own slot after it ended, each as a further answer
+    /// under it. One marked true has the name of a reply already recorded, and gets a name of its
+    /// own unless it is that reply. `researcher` had the message first, if one did. The files now
+    /// recorded, and those not shown with why.
     fn show_late_answers(
         &self,
         b: &KitchenBridge,
         thread: &str,
         project: &Project,
         id: &str,
-        files: Vec<(String, bool)>,
-        from: Option<String>,
+        files: Vec<(LeftReply, bool)>,
+        researcher: Option<&str>,
     ) -> Result<(Vec<String>, Vec<Unshown>)> {
+        // The lead and a researcher write in the same slot, and a file doesn't say whose it is.
+        let from = researcher
+            .map(|name| {
+                let researcher = cook_label(b, project, name)?;
+                Ok::<_, BridgeError>(format!("{} or {researcher}", super::desk_label(project)))
+            })
+            .transpose()?;
+        let now = now_ms();
+        let raw = b.poll_replies(project, id)?;
+        let events = self.load(thread)?;
+        let ended_at = events.iter().find_map(|e| match e {
+            Event::Cancelled { id: old, at, .. }
+            | Event::Reply {
+                id: old,
+                at,
+                is_final: true,
+                ..
+            } if old == id => Some(*at),
+            _ => None,
+        });
         // Past every number the thread has, since a name it recorded is never shown again.
-        let next = (self.load(thread)?.iter())
+        let next = (events.iter())
             .filter_map(|e| match e {
                 Event::Reply { id: old, seq, .. } if old == id => *seq,
                 _ => None,
             })
             .max()
             .map_or(1, |last| last.saturating_add(1));
-        let mut names = Vec::new();
-        for (file, taken) in files {
-            names.push(if taken {
-                b.renumber_reply(project, id, &file, next)?
-            } else {
-                file
-            });
+        let mut recorded = Vec::new();
+        let mut late = Vec::new();
+        let mut replies = Vec::new();
+        for mut reply in raw {
+            let Some((left, known)) = files.iter().find(|(left, _)| left.file == reply.file) else {
+                continue;
+            };
+            // Its move to `shown/` failed: the text the thread has ends with what was written.
+            if *known && left.filed == Filed::Nothing {
+                let written = crate::reply_review::without_attention_markers(&reply.text);
+                if events.iter().any(|e| {
+                    matches!(e, Event::Reply { id: old, file, text, .. }
+                        if old == id && *file == reply.file && text.ends_with(&written))
+                }) {
+                    recorded.push(reply.file);
+                    continue;
+                }
+            }
+            // File times are whole seconds, so one from the second it ended counts as after.
+            let written_at = now / 1000 - left.age_secs.min(now / 1000);
+            let progress = !reply.is_final && ended_at.is_some_and(|at| written_at < at / 1000);
+            let why = unshown(&events, id, &reply.text).or(progress.then_some(LATE_PROGRESS));
+            if let Some(why) = why {
+                late.push((id.to_string(), reply.file, id.to_string(), why));
+                continue;
+            }
+            if *known {
+                reply.file = b.renumber_reply(project, id, &reply.file, next)?;
+            }
+            recorded.push(reply.file.clone());
+            replies.push(reply);
         }
-        let mut replies = b.poll_replies(project, id)?;
-        replies.retain(|reply| names.contains(&reply.file));
         let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
         let events = self.load(thread)?;
         let owner = events.iter().any(|e| {
             matches!(e, Event::Sent { id: sent, author, .. }
                 if sent == id && author.role == Role::Host)
         });
-        let mut late = Vec::new();
-        replies.retain(|reply| match unshown(&events, id, &reply.text) {
-            Some(why) => {
-                late.push((id.to_string(), reply.file.clone(), id.to_string(), why));
-                false
-            }
-            None => true,
-        });
-        let recorded = replies.iter().map(|reply| reply.file.clone()).collect();
         let mut fresh = new_replies(&events, id, replies, now_ms());
         for event in &mut fresh {
             let Event::Reply {
@@ -984,7 +1016,7 @@ impl Threads {
                 project,
                 event,
                 &original,
-                Some(CHIEF_OF_STAFF),
+                Some(researcher.unwrap_or(CHIEF_OF_STAFF)),
                 owner,
             ) {
                 // The answer still shows; only its later check is missing.
@@ -1515,12 +1547,13 @@ mod tests {
         write_reply(&r, &own, "The lead's answer.");
         sweep(&r, &t, &p.id);
 
-        let lead = Some(crate::chat::desk_label(&p));
+        // The file doesn't say which of the two wrote it, so neither is named alone.
+        let either = Some(format!("{} or researcher-1", crate::chat::desk_label(&p)));
         let shown = answers(&t, &p.id, &id);
         assert_eq!(shown.len(), 2, "{shown:?}");
         assert!(shown[0].1.contains("The researcher's answer."));
         assert!(shown[1].1.contains("The lead's answer."));
-        assert_eq!((&shown[0].2, &shown[1].2), (&None, &lead));
+        assert_eq!((&shown[0].2, &shown[1].2), (&None, &either));
         assert_ne!(shown[0].0, shown[1].0, "each reply has a file of its own");
         // Both files are kept, under the names the thread has.
         let replies = r.dir.path().join(".yoke/replies");
@@ -1541,6 +1574,19 @@ mod tests {
         sweep(&r, &t, &p.id);
         assert_eq!(answers(&t, &p.id, &id).len(), 3);
         assert_eq!(filed(&shown[1].0), "The lead's answer.");
+
+        // The same when the first file's move failed, so shown/ has nothing to compare with.
+        fs::remove_file(replies.join("shown").join(&own)).unwrap();
+        write_reply(&r, &own, "The researcher's answer.");
+        sweep(&r, &t, &p.id);
+        assert_eq!(answers(&t, &p.id, &id).len(), 3, "already shown");
+        assert_eq!(filed(&own), "The researcher's answer.");
+        fs::remove_file(replies.join("shown").join(&own)).unwrap();
+        write_reply(&r, &own, "Written over it.");
+        sweep(&r, &t, &p.id);
+        let shown = answers(&t, &p.id, &id);
+        assert_eq!(shown.len(), 4, "{shown:?}");
+        assert!(shown[3].1.contains("Written over it."));
     }
 
     #[test]
@@ -1562,6 +1608,16 @@ mod tests {
         let handed = tickets_to(&r, "researcher-1").remove(0);
         let pattern = regex::Regex::new(r"~/.yoke/replies/([A-Z0-9]+)\.md").unwrap();
         let slot = pattern.captures(&handed).unwrap()[1].to_string();
+        // The lead's progress note while the researcher works isn't an answer afterwards.
+        let progress = format!("{id}.5.md");
+        write_reply(&r, &progress, "A researcher is looking.");
+        let replies = r.dir.path().join(".yoke/replies");
+        (File::options()
+            .write(true)
+            .open(replies.join(&progress))
+            .unwrap())
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(5))
+        .unwrap();
         let answer = format!("<!-- yoke:helper-reply {slot} -->\nIt shows a jump.");
         write_reply(&r, &format!("{slot}.md"), &answer);
         t.poll(&r.bridge, &p.id).unwrap();
@@ -1586,12 +1642,12 @@ mod tests {
         assert_eq!(shown.len(), 2, "{shown:?}");
         assert_eq!((&shown[1].0, &shown[1].2), (&second, &None));
         assert!(shown[1].1.contains("Filed, and an agent has it."));
-        let replies = r.dir.path().join(".yoke/replies");
         assert!(replies.join("shown").join(&second).exists());
         for (file, why) in [
             (&handoff, LATE_HANDOFF),
             (&empty, LATE_EMPTY),
             (&afterthought, LATE_HELPER),
+            (&progress, LATE_PROGRESS),
         ] {
             assert!(!replies.join(file).exists(), "{file}");
             let note = replies.join("late").join(format!("{file}.why"));

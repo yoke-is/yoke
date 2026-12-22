@@ -185,8 +185,17 @@ impl KitchenStatus {
 pub(crate) struct LeftReply {
     pub(crate) slot: String,
     pub(crate) file: String,
-    /// A file of this name was shown and filed already, and this one says something else.
-    pub(crate) rewritten: bool,
+    /// How long ago it was written, by its own Mac's clock.
+    pub(crate) age_secs: u64,
+    pub(crate) filed: Filed,
+}
+
+/// What `shown/` has under a left reply file's name.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Filed {
+    Nothing,
+    Same,
+    Different,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -2463,16 +2472,20 @@ impl KitchenBridge {
             .stdout
             .lines()
             .filter_map(|line| {
-                let (slot, rest) = line.split_once(' ')?;
-                let (file, rewritten) = match rest.strip_suffix(" rewritten") {
-                    Some(file) => (file, true),
-                    None => (rest, false),
+                let mut words = line.split(' ');
+                let (slot, file) = (words.next()?, words.next()?);
+                let age_secs = words.next()?.parse().ok()?;
+                let filed = match words.next()? {
+                    "same" => Filed::Same,
+                    "different" => Filed::Different,
+                    _ => Filed::Nothing,
                 };
                 (slots.iter().any(|s| s == slot) && parse_reply_name(slot, file).is_some()).then(
                     || LeftReply {
                         slot: slot.to_string(),
                         file: file.to_string(),
-                        rewritten,
+                        age_secs,
+                        filed,
                     },
                 )
             })
@@ -3264,15 +3277,20 @@ done
 exit "$missing"
 "#;
 
-/// Each argument is a reply slot: prints `<slot> <file>` for each reply file still in it, and
-/// ` rewritten` after one that says something else than the file of that name in `shown/`.
-const LEFT_SCRIPT: &str = r#"d="$HOME/.yoke/replies"
+/// Each argument is a reply slot: prints `<slot> <file> <age> <filed>` for each reply file still
+/// in it: the seconds since it was written, and whether `shown/` has the `same` file under that
+/// name, a `different` one or `none`. `stat` takes `-c` on Linux and `-f` on a Mac.
+const LEFT_SCRIPT: &str = r#"d="$HOME/.yoke/replies"; now=$(date +%s)
 for slot; do
   for f in "$d/$slot".*.md "$d/$slot".md; do
     [ -f "$f" ] || continue
-    n=${f##*/}; new=
-    if [ -f "$d/shown/$n" ]; then cmp -s "$f" "$d/shown/$n" || new=' rewritten'; fi
-    printf '%s %s%s\n' "$slot" "$n" "$new"
+    n=${f##*/}; filed=none
+    if [ -f "$d/shown/$n" ]; then
+      if cmp -s "$f" "$d/shown/$n"; then filed=same; else filed=different; fi
+    fi
+    at=$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f" 2>/dev/null) || continue
+    age=$((now - at)); [ "$age" -ge 0 ] || age=0
+    printf '%s %s %s %s\n' "$slot" "$n" "$age" "$filed"
   done
 done
 "#;
