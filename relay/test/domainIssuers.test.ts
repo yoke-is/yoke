@@ -233,6 +233,41 @@ describe("once a member's instance no longer counts", () => {
     expect(await mac.until("leases")).toMatchObject({ project: p.room, stops: [{ task, fence: 1 }] });
   });
 
+  it.each(["the Mac itself", "another Mac of theirs"])("their Mac still hears of a Stop though the project, followed by %s, let go of them meanwhile", async (follower) => {
+    const { p, ada } = await member();
+    await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("UPDATE members SET role = 'collaborator' WHERE id = ?", ada.user));
+    const task = (await p.api(p.host, "POST", "/tasks", { title: "Ship it" })).body.id as string;
+    const mac = async () => {
+      const k = await nodeKey();
+      const { body: { node } } = await pair(ada, k);
+      const conn = await connect(ada.user, node.id, k);
+      conn.send({ type: "attach", project: p.room, since: 0 });
+      await conn.until("live");
+      return conn;
+    };
+    const works = await mac();
+    works.send({ type: "take", project: p.room, id: "a".repeat(20), task, agent: "app" });
+    expect(await works.until("answer")).toMatchObject({ status: 200 });
+    const unfollow = async () => {
+      works.send({ type: "detach", project: p.room });
+      works.send({ type: "ping" });
+      await works.until("pong");
+    };
+    const follows = follower === "the Mac itself" ? works : await mac();
+    if (follows !== works) await unfollow();
+
+    await p.set(undefined);
+    await p.stale(ada);
+    await p.api(p.host, "POST", "/tasks", { title: "A change" });
+    expect(await follows.until("detached")).toMatchObject({ project: p.room, reason: "unread" });
+    if (follows === works) await unfollow();
+    else follows.ws.close(1000);
+
+    await p.set(FIRST);
+    await p.api(p.host, "POST", `/tasks/${task}/stop`, {});
+    expect(await works.until("leases", (m) => (m.stops as Msg[]).length > 0)).toMatchObject({ project: p.room, stops: [{ task, fence: 1 }] });
+  });
+
   it("their node is told they are gone once they are really removed, judged or not", async () => {
     const { p, ada } = await member();
     await p.set(undefined);

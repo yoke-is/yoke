@@ -454,6 +454,24 @@ fn a_take_with_no_answer_goes_again_under_its_id_and_a_stop_of_it_starts_nothing
     assert!(!s.seen.contains(&"take".to_string()), "{:?}", s.seen);
 }
 
+/// The server asks who the person is each time, so it isn't asked every second for as long as it
+/// can't tell. A new connection asks at once.
+#[test]
+fn what_the_server_cant_judge_the_person_for_goes_again_after_a_longer_wait() {
+    let mut r = rig();
+    let mut s = r.server(LEASE, json!([{"task": "t-1", "fence": 1}]));
+    let first = s.until("stopped");
+    s.answer(&first, 503, json!({"error": "unread"}));
+    let quiet = Instant::now() + Duration::from_secs(3);
+    s.find("a ping three seconds on", &|f| {
+        f["type"] == "ping" && Instant::now() > quiet
+    });
+    assert_eq!(s.seen, ["attach", "stopped"]);
+    drop(s);
+    let mut s = r.server(LEASE, json!([]));
+    assert_eq!(s.until("stopped"), first);
+}
+
 #[test]
 fn a_global_stop_ends_the_agent_and_its_take_isnt_sent_after_resume() {
     let mut r = rig();

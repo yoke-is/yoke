@@ -1704,10 +1704,11 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   /** A page of the log for `user`'s node, which then follows the project and is poked as it changes,
-   *  with the Stops that node hasn't answered. Whoever `nodeRole` refuses is unfollowed. */
+   *  with the Stops that node hasn't answered. Someone no longer let in is unfollowed. */
   async nodeSince(user: string, since: number, node: string): Promise<{ page: Page; stops: Pick<Lease, "task" | "fence">[] } | { error: string }> {
     const may = await this.nodeRole(user);
-    if ("error" in may && may.error === "no_project") return may;
+    // Someone the server can't judge goes on being told: a node of theirs may have a Stop to answer.
+    if ("error" in may && may.error !== "not_member") return may;
     if ("error" in may) {
       if (this.nodeFollowers().length) this.sql.exec("DELETE FROM node_subs WHERE user = ?", user);
       return may;

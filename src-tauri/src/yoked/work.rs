@@ -37,6 +37,8 @@ const HELD_MAX: usize = 200;
 const UNANSWERED: Duration = Duration::from_secs(15);
 /// ...and after the server said it couldn't take it now.
 const NOT_NOW: Duration = Duration::from_secs(1);
+/// ...and after it said it can't judge the person now, which it asks Clerk about each time.
+const UNJUDGED: Duration = Duration::from_secs(30);
 /// How often a held task is looked at: whether its agent must end.
 const TICK: Duration = Duration::from_millis(100);
 /// How long before an agent that didn't end is ended again.
@@ -688,7 +690,12 @@ impl Work {
         let status = v["status"].as_u64().unwrap_or(400);
         let body = if v["type"] == "answer" { &v["body"] } else { v };
         if status >= 500 || status == 429 || body["error"] == "not_live" {
-            h.ask.as_mut().expect("just found").next = Some(Instant::now() + NOT_NOW);
+            let wait = if body["error"] == "unread" {
+                UNJUDGED
+            } else {
+                NOT_NOW
+            };
+            h.ask.as_mut().expect("just found").next = Some(Instant::now() + wait);
             return Ok(());
         }
         let kind = h.ask.take().expect("just found").kind;
