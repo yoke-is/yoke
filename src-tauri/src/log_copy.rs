@@ -534,8 +534,16 @@ fn label(kind: Kind) -> &'static str {
 /// the line, ordinary words included, so past its first word only one with both letters and
 /// digits counts, and a short word of letters only when it is the whole value.
 fn repeated(value: &str) -> Vec<(&str, bool)> {
+    // A mark such as `@` can part a name from the secret (`sid=…`) or be in the secret, so the
+    // value is looked for both ways.
+    let mut out = repeated_words(value, "\"'`,;&{}()[]<>«»");
+    out.extend(repeated_words(value, "\"'`,;&{}()[]<>«»:=@"));
+    out
+}
+
+fn repeated_words<'a>(value: &'a str, marks: &str) -> Vec<(&'a str, bool)> {
     let words: Vec<&str> = value
-        .split(|c: char| c.is_whitespace() || "\"'`,;:=@&{}()[]<>«»".contains(c))
+        .split(|c: char| c.is_whitespace() || marks.contains(c))
         .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
         .filter(|w| !w.is_empty())
         .collect();
@@ -569,11 +577,13 @@ fn redactions(text: &str, views: &[View]) -> (Vec<Hit>, Vec<Hit>) {
         // Named another way than the redactors know: a command's flag, a URL-encoded `=`, a tag.
         static NAMED: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(
-                r#"(?i)(?:--[\w-]*(?:password|passwd|secret|token|key)[ \t]+|(?:password|passwd|secret|token|key)(?:%3D|%3A|>))["'`]?([^\s"'`&<]+)"#,
+                r#"(?i)(?:--[\w-]*(?:password|passwd|secret|token|key)[ \t]+|(?:password|passwd|secret|token|key)(?:%3D|%3A|>))(?:"([^"\n]+)|'([^'\n]+)|`([^`\n]+)|([^\s"'`&<]+))"#,
             )
             .unwrap()
         });
-        let named = NAMED.captures_iter(&view.text).filter_map(|c| c.get(1));
+        let named = NAMED
+            .captures_iter(&view.text)
+            .filter_map(|c| (1..=4).find_map(|i| c.get(i)));
         secrets.extend(named.map(|m| view.log(&m.range())));
         let mut from = 0;
         for line in view.text.split('\n') {
@@ -585,8 +595,17 @@ fn redactions(text: &str, views: &[View]) -> (Vec<Hit>, Vec<Hit>) {
     }
     secrets.sort_by_key(|r| (r.start, r.end));
     secrets.dedup();
+    let found = secrets.clone();
+    for r in &mut secrets {
+        // A token's pattern can stop at a mark inside a password (`abcdefgh1!Rest`).
+        if text[r.end..].starts_with(['!', '@', '#', '$', '%', '^', '*', '?', '~', '|']) {
+            r.end += text[r.end..]
+                .find(|c: char| c.is_whitespace() || "\"'`,;&{}()[]<>".contains(c))
+                .unwrap_or(text.len() - r.end);
+        }
+    }
     let mut again = Vec::new();
-    for r in &secrets {
+    for r in found.iter().chain(&secrets) {
         let start = text[..r.start].rfind('\n').map_or(0, |i| i + 1);
         let end = text[r.start..]
             .find('\n')
@@ -595,14 +614,6 @@ fn redactions(text: &str, views: &[View]) -> (Vec<Hit>, Vec<Hit>) {
         for (word, whole) in repeated(&text[r.start..r.end.min(end)]) {
             let re = Regex::new(&regex::escape(word)).expect("an escaped word is a pattern");
             again.extend(alone(&re, line, !whole).map(|m| start + m.start..start + m.end));
-        }
-    }
-    for r in &mut secrets {
-        // A token's pattern can stop at a mark inside a password (`abcdefgh1!Rest`).
-        if text[r.end..].starts_with(['!', '@', '#', '$', '%', '^', '*', '?', '~', '|']) {
-            r.end += text[r.end..]
-                .find(|c: char| c.is_whitespace() || "\"'`,;&{}()[]<>".contains(c))
-                .unwrap_or(text.len() - r.end);
         }
     }
     let hidden = secrets.into_iter().chain(again);
@@ -655,12 +666,13 @@ fn project_hits(text: &str, known: &Known) -> Vec<Hit> {
         // Yoke makes ids and handles of a name's letters and digits (`dana-s-site`).
         .flat_map(|(i, p)| {
             let p = plain(p);
-            let slug = crate::chat::agent::slug(&bare(&p));
+            let slugs = [p.clone(), bare(&p)].map(|p| crate::chat::agent::slug(&p));
             // A slug keeps ASCII only: what is left of `Проект 1` is every 1.
             let count = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).count();
-            let whole = count(&slug) == count(&p) || count(&slug) >= INSIDE_WORDS;
-            let slug = if whole { slug } else { String::new() };
-            [(i, bare(&p)), (i, slug), (i, p)]
+            let whole = |s: &String| count(s) == count(&p) || count(s) >= INSIDE_WORDS;
+            let slugs: Vec<String> = slugs.into_iter().filter(whole).collect();
+            let names = [bare(&p), p];
+            names.into_iter().chain(slugs).map(move |p| (i, p))
         })
         .map(|(i, p)| (i, p.trim_matches(between).to_string()))
         .filter(|(_, p)| !p.is_empty())
@@ -987,7 +999,7 @@ mod tests {
             "yoke: relay connect failed",
             "wasn't confirmed",
             "[email] bounced; [name] asked [name]",
-            "project-2: swarm reopened; project-1: ok",
+            "yoke: project-2: swarm reopened; project-1: ok",
             "[member] left",
             "yoke: agent said: \"[quoted]\"",
             "Yoke 9.9.9\nmacos 15 arm",
@@ -1807,7 +1819,27 @@ mod tests {
                 format!("yoke: ran op --db-password '{pw}' --ok"),
                 pw.as_str(),
             ),
+            (
+                r#"yoke: ran op --db-password "hunter&2xq9z" --ok"#.to_string(),
+                "2xq9z",
+            ),
+            (
+                r#"yoke: ran op --db-password "hunter'2xq9z" --ok"#.to_string(),
+                "2xq9z",
+            ),
             // Another copy of it on the line, without its name.
+            (
+                "yoke: tried P@ssword; password: P@ssword".to_string(),
+                "ssword;",
+            ),
+            (
+                "yoke: tried swordf@xyz; password: swordf@xyz".to_string(),
+                "swordf",
+            ),
+            (
+                "yoke: tried abcdefgh1!Rest99word; token abcdefgh1!Rest99word".to_string(),
+                "rest99",
+            ),
             ("yoke: tried swordf; password: swordf".to_string(), "swordf"),
             (
                 format!("yoke: retry {pw} after cookie: sid={pw}"),
@@ -1854,6 +1886,12 @@ mod tests {
                 "~/dana-s-site-shop/a",
                 "~/project-1/a",
             ),
+            (
+                "Müller Umbau",
+                "@m-ller-umbau ok; muller-umbau ok",
+                "@project-1 ok; project-1 ok",
+            ),
+            ("Αθήνα", "ΑΘΗΝΑ ok", "project-1 ok"),
             (
                 "Café Olé",
                 "Cafe Ole ok; Café Olé ok",
