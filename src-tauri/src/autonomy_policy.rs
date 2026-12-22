@@ -278,15 +278,18 @@ pub fn load(dir: &Path, project: &str, owner: &Who) -> io::Result<Policy> {
 }
 
 /// The policies that all bind `owner`'s agents in `project`. An agent recorded with no sign-in
-/// may belong to anyone who signs in on this Mac, so every policy saved here binds it.
+/// may belong to anyone who signs in on this Mac, so every policy saved here binds it, beside the
+/// one saved with no sign-in or else the one setting: someone's save only ever lowers it.
 fn binding(dir: &Path, project: &str, owner: &Who) -> io::Result<Vec<Policy>> {
-    if owner.user_id.is_none() {
-        let saved = read(dir, project)?.owners;
-        if !saved.is_empty() {
-            return Ok(saved.into_values().collect());
-        }
+    if owner.user_id.is_some() {
+        return Ok(vec![load(dir, project, owner)?]);
     }
-    Ok(vec![load(dir, project, owner)?])
+    let mut saved = read(dir, project)?.owners;
+    let own = match saved.remove(THIS_MAC) {
+        Some(policy) => policy,
+        None => from_setting(dir)?,
+    };
+    Ok(std::iter::once(own).chain(saved.into_values()).collect())
 }
 
 /// Save `after` as `owner`'s policy in `project`, as `by`, if it is still `before`.
@@ -452,12 +455,13 @@ fn revision(of: &impl Serialize) -> String {
     format!("{:x}", Sha256::digest(json))
 }
 
-/// The agents in `project` whose own level is above `owner`'s, which no longer raises them.
+/// The agents in `project` whose own level is above what `owner`'s policy lets any of theirs work
+/// at, which no longer raises them.
 pub fn held_down(dir: &Path, project: &str, owner: &Who) -> crate::bridge::Result<Vec<String>> {
-    let own = load(dir, project, owner)?.own.level;
+    let policies = binding(dir, project, owner)?;
     Ok(crate::agent_autonomy::own_levels(dir, project)?
         .into_iter()
-        .filter(|(_, level)| *level > own)
+        .filter(|(_, level)| policies.iter().any(|p| *level > p.own.level))
         .map(|(agent, _)| agent)
         .collect())
 }
@@ -758,6 +762,33 @@ mod tests {
         // Their own pick is all it takes to raise it for the agents that are theirs.
         put(&dan(), Yolo);
         assert_eq!([at(&dan()), at(&out)], [Yolo, Apprentice]);
+        put(&ana, Intern);
+        put(&out, Yolo);
+        cap(d.path(), "P", "eng2", Teammate);
+        assert_eq!(held_down(d.path(), "P", &out).unwrap(), ["eng2"]);
+        assert!(held_down(d.path(), "P", &dan()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn someone_elses_save_never_raises_an_agent_recorded_signed_out() {
+        let d = tempfile::tempdir().unwrap();
+        setting(d.path(), Intern);
+        change(d.path(), "P", |p| p.own = Rule::at(Yolo));
+        let out = Who {
+            name: "Dan".into(),
+            user_id: None,
+        };
+        let r = Request {
+            project: "P",
+            owner: &out,
+            agent: "eng1",
+            asker: Asker::AgentOwner,
+            area: Area::Act,
+            risk: Level::Low,
+        };
+        let got = decide(d.path(), &here(), &r);
+        assert_eq!(got.level, Some(Intern));
+        assert_eq!(got.verdict, Verdict::NeedsApproval);
     }
 
     #[test]
