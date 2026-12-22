@@ -959,7 +959,8 @@ function fillAbove(s: Scroller) {
     s.filling = undefined;
     if (s.restore || !s.el.isConnected || !s.earlier?.isConnected) return;
     rememberScroll(s, true);
-    if (!fillPage(s.win)) return;
+    // At the very top they stay with the project's details, as a redraw keeps them (`placeNow`).
+    if (s.top <= AT_END_PX || !fillPage(s.win)) return;
     readEarlier(s);
     render();
   });

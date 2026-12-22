@@ -2,7 +2,8 @@
 // A long chat opens with its newest 30 messages. A reader who scrolls up gets the rest of a page
 // drawn above once they stop, in Chromium and WebKit: a smooth scroll under way runs its full
 // length first, the message being read stays where it is, and nothing older is drawn after that
-// until Show earlier. Back at the end the chat draws 30 again.
+// until Show earlier. Back at the end the chat draws 30 again, and a reader who goes to the very top
+// of those stays there, with the project's details.
 import assert from 'node:assert/strict';
 import { chromium, webkit } from 'playwright-core';
 
@@ -81,6 +82,16 @@ for (const engine of [chromium, webkit].filter((e) => !process.env.ENGINE || e.n
     await page.waitForTimeout(800);
     assert.equal(await drawn(), 100, `${name}: nothing older is drawn without a press`);
     assert.equal(await page.locator('.thread .chat-earlier').first().textContent(), 'Show 100 earlier (150 more)');
+
+    // Straight to the top of the 30: the project's details stay in view there.
+    await page.evaluate(() => { const t = document.querySelector('.thread'); t.scrollTop = t.scrollHeight; });
+    await page.waitForTimeout(400);
+    await page.evaluate(() => import('/src/app.ts').then((m) => m.render()));
+    await page.waitForTimeout(400);
+    await page.evaluate(() => { document.querySelector('.thread').scrollTop = 0; });
+    await page.waitForTimeout(1200);
+    const atTop = await page.evaluate(() => { const t = document.querySelector('.thread'); return { top: t.scrollTop, drawn: t.querySelectorAll('.msg.me[data-msg]').length, details: t.querySelector('.facts-box').getBoundingClientRect().bottom > t.getBoundingClientRect().top }; });
+    assert.deepEqual(atTop, { top: 0, drawn: 30, details: true }, `${name}: at the very top the project's details stay in view`);
     if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/opens-small-${name}.png` });
     assert.deepEqual(errors, [], `${name}: no page errors`);
   } finally {
