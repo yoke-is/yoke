@@ -123,7 +123,8 @@ async function pills(page, panel) {
   assert.equal(await line.evaluate((l) => l.open), true, 'keys on a pill leave its line open');
   await summary.press('Enter');
   assert.equal(await line.evaluate((l) => l.open), false);
-  assert.equal(await line.locator('> summary button').evaluateAll((all) => all.every((b) => b.tabIndex === -1)), true);
+  // The line sets its pills' stops on its `toggle` event, which comes after the key press returns.
+  await page.waitForFunction((l) => [...l.querySelectorAll(':scope > summary button')].every((b) => b.tabIndex === -1), await line.elementHandle(), { timeout: 3000 });
 }
 
 async function reading(page, panel) {
