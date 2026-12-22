@@ -323,9 +323,9 @@ export async function refreshProject(id: string) {
   if (!isGuestIn(id) && (state.swarmFailures.has(id) || swarmPreparing(id))) return;
   const seq = (refreshSeq.get(id) ?? 0) + 1;
   refreshSeq.set(id, seq);
+  const began = Date.now();
   if (!state.status.has(id)) state.status.set(id, "loading");
   render();
-  const began = Date.now();
   const [st, beads] = await Promise.allSettled([
     call<KitchenStatus>("kitchen_status", { id }),
     call<boolean>("has_beads", { id }),
