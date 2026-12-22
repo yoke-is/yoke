@@ -196,3 +196,12 @@ it.each([
   others[opened]();
   expect(draw()).toBe(opened);
 });
+
+it("shows a person asked for again from under the agents' log, rather than closing them unseen", () => {
+  others.person();
+  others["agent-chat-log"]();
+  expect(draw()).toBe("agent-chat-log");
+  expect(person.personPanelOpen("p", mark)).toBe(false);
+  others.person();
+  expect(draw()).toBe("person");
+});
