@@ -5538,6 +5538,63 @@ fn the_node_gives_other_work_by_the_same_name_an_agent_of_its_own() {
 }
 
 #[test]
+fn a_concierge_start_under_an_ended_agents_id_is_counted_once_its_request_is_forgotten() {
+    use super::agents::Tools;
+    let home = tempfile::tempdir().unwrap();
+    let work = home.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let concierge = |n: &Node| {
+        let r = Client::connected(n).ask(
+            "con",
+            "agent.start",
+            json!({"name": "Lead", "project": "p1", "folder": work, "prompt": "lead", "runtime": "claude",
+                   "role": "concierge", "autonomy": "teammate"}),
+        );
+        assert_eq!(body(&r)["ok"], true, "{r:?}");
+        n.shared.lock().agents.get("con").cloned().unwrap()
+    };
+    {
+        let n = agent_node(home.path());
+        let _end = EndAgents(n.shared.clone());
+        let con = concierge(&n);
+        let tools = super::NodeTools(n.shared.clone());
+        assert_eq!(
+            tools.start(&con, "helper", "helper", "write"),
+            Ok("con-helper".into())
+        );
+        // Sent again while the node remembers it: answered as before, though the Mac is full.
+        *n.shared.budget.lock().unwrap() = super::budget::Budget::new(1);
+        assert_eq!(
+            tools.start(&con, "helper", "helper", "write"),
+            Ok("con-helper".into())
+        );
+    }
+    // More than 14 days on, the node has forgotten both requests, but not the agent it started.
+    let done = home.path().join("yoked/done.jsonl");
+    let aged: String = fs::read_to_string(&done)
+        .unwrap()
+        .lines()
+        .map(|l| {
+            let mut e: Value = serde_json::from_str(l).unwrap();
+            e["at"] = json!(1);
+            format!("{e}\n")
+        })
+        .collect();
+    fs::write(&done, aged).unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    // The Concierge, started again, fills a Mac with room for one.
+    let con = concierge(&n);
+    assert!(n.shared.lock().agents.get("con-helper").is_some());
+    *n.shared.budget.lock().unwrap() = super::budget::Budget::new(1);
+    let tools = super::NodeTools(n.shared.clone());
+    assert_eq!(
+        tools.start(&con, "helper", "helper", "write"),
+        Err("This Mac already runs as many agents as it has room for (1).".into())
+    );
+}
+
+#[test]
 fn a_start_over_stdio_that_failed_can_be_tried_again() {
     let tools = Arc::new(Starts::default());
     let served = super::agents::Served::new(a_concierge("c1"), tools.clone());
@@ -5601,6 +5658,53 @@ impl Drop for EndSession {
 /// A process listing that failed.
 fn unlisted() -> Option<Vec<super::tree::Proc>> {
     None
+}
+
+#[test]
+fn an_empty_listing_at_start_up_keeps_a_running_agent_running() {
+    use super::agents::{Agents, Life};
+    let home = tempfile::tempdir().unwrap();
+    let pid = survivor(home.path(), "sleep 60\n");
+    let _end = EndSession(pid);
+    let dir = home.path().join("yoked");
+    let after = Agents::open_listing(&dir, listed_empty).unwrap();
+    assert_eq!(after.list()[0].life, Life::Running);
+    assert_eq!(
+        after.running_listed().map(|r| r.len()),
+        Err(super::agents::UNLISTED_ALL)
+    );
+    let saved: Value =
+        serde_json::from_slice(&fs::read(dir.join("agents/agents.json")).unwrap()).unwrap();
+    assert_eq!(saved["a1"]["life"], "running");
+}
+
+#[test]
+fn global_stop_fails_and_ends_no_agent_when_the_listing_is_empty() {
+    let home = tempfile::tempdir().unwrap();
+    let pid = survivor(home.path(), "sleep 60\n");
+    let _end = EndSession(pid);
+    let file = home.path().join("yoked/agents/agents.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let id = "t-empty-listing-global-stop";
+    let mut a = saved["a1"].take();
+    a["id"] = json!(id);
+    a["tag"] = json!(format!("{id}.0123456789abcdef"));
+    saved = json!({ id: a });
+    fs::write(&file, saved.to_string()).unwrap();
+    let n = node(home.path(), Arc::default(), Timing::default());
+    n.shared.lock().agents.set_listing(listed_empty);
+    let mut c = Client::connected(&n);
+    let r = body(&c.ask("s1", "stop", json!({"agents_only": true})));
+    assert_eq!(
+        r["error"].as_str().unwrap_or_default(),
+        "Stop ended no agent: this Mac's processes couldn't be listed, so the node can't tell which agents run. Try Stop again.",
+        "{r:?}"
+    );
+    assert!(
+        super::tree::running(pid),
+        "an agent was ended on an empty listing"
+    );
+    assert_eq!(life_of(&mut c, id), "running");
 }
 
 #[test]
@@ -6032,4 +6136,44 @@ fn once_paired_the_app_has_the_node_follow_the_projects_this_mac_hosts_there() {
     fs::remove_file(app.join("rooms").join("p1.json")).unwrap();
     crate::node_server::follow(&app, home.path()).unwrap();
     assert!(n.shared.lock().follow.projects.is_empty());
+}
+
+#[test]
+fn a_start_reusing_a_forgotten_id_of_an_agent_that_may_still_run_is_refused() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let mut c = Client::connected(&n);
+    let start = json!({"name": "a1", "project": "p1", "folder": home.path(), "prompt": "work", "autonomy": "teammate"});
+    let begun: super::agents::Start = serde_json::from_value(start.clone()).unwrap();
+    // As after 14 days: the node restarted while it started the agent, so its record says
+    // unconfirmed and its request id is forgotten, but a process the spawn started still runs.
+    let tag = n.shared.lock().agents.begin("a1", &begun).unwrap();
+    let saved = super::agents::Life::Unconfirmed;
+    n.shared
+        .lock()
+        .agents
+        .set("a1", saved.clone(), None, None)
+        .unwrap();
+    let mut left = tagged_sleep(home.path(), &tag);
+    let refused = "An agent with this id may still be running. Start it under another id.";
+    let r = c.ask("a1", "agent.start", start.clone());
+    assert_eq!(body(&r)["error"], refused, "{r:?}");
+    // Untouched, so a Stop still finds it by its tag.
+    let a = n.shared.lock().agents.get("a1").cloned().unwrap();
+    assert_eq!((a.tag.as_deref(), a.life), (Some(tag.as_str()), saved));
+    // When this Mac's processes can't be listed, it may still run.
+    left.kill().unwrap();
+    left.wait().unwrap();
+    n.shared.lock().agents.set_listing(unlisted);
+    let r = c.ask("a1", "agent.start", start.clone());
+    assert_eq!(body(&r)["error"], refused, "{r:?}");
+    // Refused, not remembered: once nothing of it runs, the same id starts an agent.
+    n.shared.lock().agents.set_listing(super::tree::listed);
+    let r = c.ask("a1", "agent.start", start);
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    assert_ne!(
+        n.shared.lock().agents.get("a1").unwrap().tag.as_deref(),
+        Some(tag.as_str())
+    );
 }
