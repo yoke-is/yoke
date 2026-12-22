@@ -630,9 +630,9 @@ fn cleanup_detail(b: &KitchenBridge, target: &Target) -> Option<&'static str> {
     }
 }
 /// Forgets the project a disconnected connection made, as [`crate::project_forget`] does for any
-/// removal that doesn't ask. True when it is kept instead, because its Library has items that
-/// only Remove, which asks first, deletes.
-fn forget_created(b: &KitchenBridge, c: &Connection) -> Result<bool> {
+/// removal that doesn't ask. When it is kept instead, what it has that only Remove, which asks
+/// first, deletes ([`crate::project_forget::held`]).
+fn forget_created(b: &KitchenBridge, c: &Connection) -> Result<Option<&'static str>> {
     if !c.created_project
         || !b
             .store()
@@ -641,13 +641,26 @@ fn forget_created(b: &KitchenBridge, c: &Connection) -> Result<bool> {
             .iter()
             .any(|p| p.id == c.project)
     {
-        return Ok(false);
+        return Ok(None);
     }
-    if crate::project_forget::library_held(b, &c.project)? {
-        return Ok(true);
+    let kept = crate::project_forget::held(b, &c.project)?;
+    if kept.is_none() {
+        crate::project_forget::remove_unasked(b, &c.project)?;
     }
-    crate::project_forget::remove_unasked(b, &c.project)?;
-    Ok(false)
+    Ok(kept)
+}
+
+/// What a finished Disconnect says, with what its project was `kept` for ([`forget_created`]).
+fn disconnected(kept: Option<&str>) -> String {
+    let project = kept.map(|what| {
+        format!(
+            ", and so was its project, which has {what}: remove it from the sidebar to delete them"
+        )
+    });
+    format!(
+        "Worker disconnected. Installed tools and project files were kept{}.",
+        project.unwrap_or_default()
+    )
 }
 
 fn clear_cleanup(b: &KitchenBridge, target: &Target) -> Result<()> {
@@ -1942,11 +1955,7 @@ pub fn act(
                 phase: "blocked",
                 tools: vec![],
                 free_gb: 0.0,
-                detail: if kept {
-                    "Worker disconnected. Installed tools and project files were kept, and so was its project, whose Library has items: remove it from the sidebar to delete them.".into()
-                } else {
-                    "Worker disconnected. Installed tools and project files were kept.".into()
-                },
+                detail: disconnected(kept),
                 code: None,
                 url: None,
                 project: None,
@@ -4978,9 +4987,15 @@ echo wrong-kitchen >> {}
         seed(b, &made.id, false);
         seed(b, &mine.id, false);
         // A project the person had before the connection is never forgotten with it.
-        assert!(!forget_created(b, &connection(&mine.id, false)).unwrap());
+        assert_eq!(
+            forget_created(b, &connection(&mine.id, false)).unwrap(),
+            None
+        );
         assert_kept(b, &mine.id, false);
-        assert!(!forget_created(b, &connection(&made.id, true)).unwrap());
+        assert_eq!(
+            forget_created(b, &connection(&made.id, true)).unwrap(),
+            None
+        );
         assert!(b.store().get_project(&made.id).is_err());
         assert_forgotten(b, &made.id);
         assert_kept(b, &mine.id, false);
@@ -5000,9 +5015,46 @@ echo wrong-kitchen >> {}
             )
             .unwrap();
         seed(b, &held.id, true);
-        assert!(forget_created(b, &connection(&held.id, true)).unwrap());
+        let kept = forget_created(b, &connection(&held.id, true)).unwrap();
+        assert_eq!(kept, Some("items in its Library"));
         assert!(b.store().get_project(&held.id).is_ok());
         assert_kept(b, &held.id, true);
+    }
+
+    #[test]
+    fn disconnecting_keeps_the_project_it_made_while_it_has_past_sketches() {
+        use crate::project_forget::tests::{assert_kept, assert_sketch_kept, seed, seed_sketch};
+        let rig = crate::bridge::tests::Rig::new();
+        let b = &rig.bridge;
+        let swarm = KitchenRef {
+            host: "worker.local".into(),
+            name: "k".into(),
+        };
+        let made = b
+            .store()
+            .add_project("Made", "/Users/test/made", swarm)
+            .unwrap();
+        seed(b, &made.id, false);
+        seed_sketch(b, &made.id);
+        let connection = Connection {
+            host: "worker.local".into(),
+            folder: "/Users/test/made".into(),
+            project: made.id.clone(),
+            cook: "c".into(),
+            kitchen: "k".into(),
+            created_project: true,
+            created_engine: true,
+        };
+        let kept = forget_created(b, &connection).unwrap();
+        assert_eq!(kept, Some("past sketches"));
+        assert!(b.store().get_project(&made.id).is_ok());
+        assert_kept(b, &made.id, false);
+        assert_sketch_kept(b, &made.id);
+        assert_eq!(disconnected(kept), "Worker disconnected. Installed tools and project files were kept, and so was its project, which has past sketches: remove it from the sidebar to delete them.");
+        assert_eq!(
+            disconnected(None),
+            "Worker disconnected. Installed tools and project files were kept."
+        );
     }
 
     #[test]

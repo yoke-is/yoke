@@ -490,11 +490,11 @@ fn apply_undo(b: &KitchenBridge, a: &ProjectAction) -> Result<()> {
                 .modify_project(&a.project, |p| p.kitchen = before.clone())?;
         }
         (ActionKind::Added, _) => {
-            // Undo doesn't ask, so it deletes only an empty Library; Remove asks first.
-            if crate::project_forget::library_held(b, &a.project)? {
-                return Err(BridgeError::Invalid(
-                    "Its Library has items, and Undo doesn't delete them. Remove the project from the sidebar instead: it asks first.".into(),
-                ));
+            // Undo doesn't ask, so it never takes away a Library item or a past sketch.
+            if let Some(what) = crate::project_forget::held(b, &a.project)? {
+                return Err(BridgeError::Invalid(format!(
+                    "It has {what}, and Undo doesn't delete them. Remove the project from the sidebar instead: it asks first, then deletes them."
+                )));
             }
             crate::project_forget::remove_unasked(b, &a.project)?
         }
@@ -908,12 +908,36 @@ mod tests {
         let e = undo(&rig.bridge, &a.id).unwrap_err();
         assert_eq!(
             e.to_string(),
-            "Its Library has items, and Undo doesn't delete them. Remove the project from the sidebar instead: it asks first."
+            "It has items in its Library, and Undo doesn't delete them. Remove the project from the sidebar instead: it asks first, then deletes them."
         );
         assert!(rig.bridge.store().get_project(&p.id).is_ok());
         assert_kept(&rig.bridge, &p.id, true);
         // Still offered, for once the Library is emptied.
         assert_eq!(last_undoable(&rig.bridge, &p.id).unwrap().unwrap().id, a.id);
+    }
+
+    #[test]
+    fn undoing_an_add_that_has_past_sketches_is_refused_and_changes_nothing() {
+        use crate::project_forget::tests::{assert_kept, assert_sketch_kept, seed, seed_sketch};
+        for (library, what) in [
+            (false, "past sketches"),
+            (true, "items in its Library and past sketches"),
+        ] {
+            let rig = rig_with(&[proj("yoke", LOCAL, "yoke", "/y")]);
+            let p = crate::setup::open_named(&rig.bridge, "/work/chef", "Chef").unwrap();
+            seed(&rig.bridge, &p.id, library);
+            seed_sketch(&rig.bridge, &p.id);
+            let a = last_undoable(&rig.bridge, &p.id).unwrap().unwrap();
+            let e = undo(&rig.bridge, &a.id).unwrap_err();
+            assert_eq!(
+                e.to_string(),
+                format!("It has {what}, and Undo doesn't delete them. Remove the project from the sidebar instead: it asks first, then deletes them.")
+            );
+            assert!(rig.bridge.store().get_project(&p.id).is_ok());
+            assert_kept(&rig.bridge, &p.id, library);
+            assert_sketch_kept(&rig.bridge, &p.id);
+            assert_eq!(last_undoable(&rig.bridge, &p.id).unwrap().unwrap().id, a.id);
+        }
     }
 }
 

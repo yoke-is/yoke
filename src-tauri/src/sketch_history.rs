@@ -199,6 +199,26 @@ pub fn forget_project(root: &Path, project: &str) -> Result<()> {
     }
 }
 
+/// Whether `project`'s history lists a sketch or has a drawing in its folder, so forgetting the
+/// project would leave the only copy where nothing opens it. Makes no folder.
+pub fn held(root: &Path, project: &str) -> Result<bool> {
+    let dir = root
+        .join("sketches")
+        .join("history")
+        .join(crate::canvas::scene_sha(project));
+    let _guard = INDEX.lock().unwrap_or_else(|e| e.into_inner());
+    let files = match fs::read_dir(&dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        files => files?,
+    };
+    for file in files {
+        if file?.path().extension().is_some_and(|e| e == "excalidraw") {
+            return Ok(true);
+        }
+    }
+    Ok(!read_index(&dir)?.is_empty())
+}
+
 /// `project`'s history, newest first. An entry whose thumbnail can't be read is listed without one.
 pub fn list(root: &Path, project: &str) -> Result<Vec<Listed>> {
     use base64::Engine;
@@ -403,6 +423,36 @@ mod tests {
         assert!(list(root.path(), "a").unwrap().is_empty());
         assert_eq!(list(root.path(), "b").unwrap().len(), 1);
         forget_project(root.path(), "never-had-one").unwrap();
+    }
+
+    #[test]
+    fn a_history_is_held_while_it_lists_a_sketch_or_has_a_drawing() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        assert!(!held(root, "p").unwrap());
+        assert!(!root.join("sketches").exists(), "asking makes no folder");
+        // Opening the editor lists the history, which makes its folder.
+        assert!(list(root, "p").unwrap().is_empty());
+        assert!(!held(root, "p").unwrap());
+
+        let entry = keep(root, "p", None, "Logo", Kind::Draft, &drawn("a"), PNG, 1).unwrap();
+        assert!(held(root, "p").unwrap());
+        assert!(!held(root, "other").unwrap());
+        // The index alone, or a drawing alone, may be all that is left of one.
+        let dir = folder(root, "p").unwrap();
+        let drawing = dir.join(format!("{}.excalidraw", entry.id));
+        let bytes = fs::read(&drawing).unwrap();
+        fs::remove_file(&drawing).unwrap();
+        assert!(held(root, "p").unwrap());
+        fs::write(&drawing, bytes).unwrap();
+        fs::write(dir.join("index.json"), "[]").unwrap();
+        assert!(held(root, "p").unwrap());
+        fs::remove_file(&drawing).unwrap();
+        assert!(!held(root, "p").unwrap());
+        // One that can't be looked into isn't taken for empty.
+        fs::remove_dir_all(&dir).unwrap();
+        fs::write(&dir, "").unwrap();
+        assert!(held(root, "p").is_err());
     }
 
     #[test]

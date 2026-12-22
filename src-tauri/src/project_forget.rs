@@ -50,16 +50,26 @@ pub fn forget_records(b: &KitchenBridge, id: &str) {
     }
 }
 
-/// Whether project `id`'s Library holds anything, which only Remove, after asking, deletes.
-pub fn library_held(b: &KitchenBridge, id: &str) -> std::io::Result<bool> {
-    crate::library::held(b.store().dir(), id)
+/// What project `id` has that only Remove, after asking, deletes, in words that follow "it has";
+/// None when it has nothing like that. A route that doesn't ask keeps the project then, since the
+/// app opens these only through it.
+pub fn held(b: &KitchenBridge, id: &str) -> crate::bridge::Result<Option<&'static str>> {
+    let dir = b.store().dir();
+    let library = crate::library::held(dir, id)?;
+    let sketches = crate::sketch_history::held(dir, id)?;
+    Ok(match (library, sketches) {
+        (true, true) => Some("items in its Library and past sketches"),
+        (true, false) => Some("items in its Library"),
+        (false, true) => Some("past sketches"),
+        (false, false) => None,
+    })
 }
 
 /// Forgets project `id` without asking: its record, its Memory as [`forget_memory`] does, what is
 /// kept of its agents and channels ([`forget_records`]), and its Library only while that holds
 /// nothing, so the only copy of something is never lost. Its sketch history stays for the same
-/// reason: only Remove deletes it. A caller that could find something in the Library checks
-/// [`library_held`] first. A local project's preview sites are queued for takedown as Remove queues
+/// reason: only Remove deletes it. A caller that could find either checks
+/// [`held`] first. A local project's preview sites are queued for takedown as Remove queues
 /// them; the caller starts `crate::preview_cleanup::start` when the project may have deployed, and
 /// otherwise the next launch or Resume runs the queue.
 pub fn remove_unasked(b: &KitchenBridge, id: &str) -> std::io::Result<()> {
@@ -170,7 +180,7 @@ pub(crate) mod tests {
     }
 
     /// Keeps one past sketch in project `id`'s history.
-    fn seed_sketch(b: &KitchenBridge, id: &str) {
+    pub(crate) fn seed_sketch(b: &KitchenBridge, id: &str) {
         let keep = crate::sketch_history::Keep {
             id: None,
             name: "Bigger logo".into(),
@@ -182,7 +192,7 @@ pub(crate) mod tests {
     }
 
     /// The sketch [`seed_sketch`] kept is still listed and still opens.
-    fn assert_sketch_kept(b: &KitchenBridge, id: &str) {
+    pub(crate) fn assert_sketch_kept(b: &KitchenBridge, id: &str) {
         let dir = b.store().dir();
         let kept = crate::sketch_history::list(dir, id).unwrap();
         assert_eq!(kept.len(), 1, "{id}'s past sketch");
@@ -191,10 +201,9 @@ pub(crate) mod tests {
 
     /// Ticks Memory for project `id`, keeps its Memory files, and gives it a Library: with a
     /// pasted text when `held`, else one whose only item was removed long ago, as that leaves it.
-    /// It gets one of each record of its agents and channels, and a past sketch, too.
+    /// It gets one of each record of its agents and channels too.
     pub(crate) fn seed(b: &KitchenBridge, id: &str, held: bool) {
         seed_records(b, id);
-        seed_sketch(b, id);
         b.set_sparkle(id, true).unwrap();
         for f in memory_files(b, id) {
             std::fs::create_dir_all(f.parent().unwrap()).unwrap();
@@ -219,8 +228,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// Memory is off for project `id`, and its Memory files, Library and records are gone. Its past
-    /// sketch is still there: only Remove, which asks first, deletes that.
+    /// Memory is off for project `id`, and its Memory files, Library and records are gone.
     pub(crate) fn assert_forgotten(b: &KitchenBridge, id: &str) {
         assert!(
             !b.config().sparkle_projects.iter().any(|p| p == id),
@@ -231,7 +239,6 @@ pub(crate) mod tests {
         }
         assert!(!library(b, id).exists(), "Library left behind for {id}");
         assert_eq!(records(b, id), Vec::<&str>::new(), "left behind for {id}");
-        assert_sketch_kept(b, id);
     }
 
     #[test]
@@ -253,6 +260,7 @@ pub(crate) mod tests {
         let (empty, held, other) = (add("empty"), add("held"), add("other"));
         seed(b, &empty.id, false);
         seed(b, &held.id, true);
+        seed_sketch(b, &held.id);
         seed(b, &other.id, true);
 
         super::remove_unasked(b, &empty.id).unwrap();
@@ -300,6 +308,5 @@ pub(crate) mod tests {
         assert_eq!(items.len(), usize::from(held), "{id}'s Library");
         assert!(library(b, id).join("items.json").exists());
         assert_eq!(records(b, id).len(), 9, "{id}: {:?}", records(b, id));
-        assert_sketch_kept(b, id);
     }
 }
