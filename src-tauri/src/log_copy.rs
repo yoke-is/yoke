@@ -399,7 +399,10 @@ fn project_pattern(name: &str) -> Regex {
         }
         pattern.push_str(&regex::escape(&c.to_string()));
     }
-    Regex::new(&pattern).expect("an escaped name is a valid pattern")
+    // A name thousands of letters long makes too big a pattern: only as it is written, then.
+    Regex::new(&pattern)
+        .or_else(|_| Regex::new(&format!("(?i){}", regex::escape(name))))
+        .expect("an escaped name is a valid pattern")
 }
 
 /// `text` with some characters respelled, and for each of its bytes the offset of the character it
@@ -502,7 +505,11 @@ fn quoted(view: &View, chat: &[Range<usize>]) -> Vec<Hit> {
             .iter()
             .skip(1)
             .take((b - a).saturating_sub(1))
-            .filter(|(i, _)| !chat.iter().any(|r| r.contains(&view.at[*i])))
+            .filter(|(i, _)| {
+                let at = view.at[*i];
+                let next = chat.partition_point(|r| r.end <= at);
+                chat.get(next).is_none_or(|r| at < r.start)
+            })
             .map(|c| c.1)
             .collect();
         let several = inner.contains(char::is_whitespace)
@@ -620,6 +627,7 @@ fn redactions(text: &str, views: &[View]) -> (Vec<Hit>, Vec<Hit>) {
         }
     }
     let mut again = Vec::new();
+    let mut looked: HashSet<(usize, &str, bool)> = HashSet::new();
     for r in found.iter().chain(&secrets) {
         let start = text[..r.start].rfind('\n').map_or(0, |i| i + 1);
         let end = text[r.start..]
@@ -627,6 +635,9 @@ fn redactions(text: &str, views: &[View]) -> (Vec<Hit>, Vec<Hit>) {
             .map_or(text.len(), |i| r.start + i);
         let line = &text[start..end];
         for (word, whole) in repeated(&text[r.start..r.end.min(end)]) {
+            if !looked.insert((start, word, whole)) {
+                continue;
+            }
             let re = Regex::new(&regex::escape(word)).expect("an escaped word is a pattern");
             again.extend(alone(&re, line, !whole).map(|m| start + m.start..start + m.end));
         }
@@ -645,8 +656,10 @@ fn alone<'a>(
     text: &'a str,
     inside: bool,
 ) -> impl Iterator<Item = Range<usize>> + 'a {
-    let goes_on = |edge: Option<char>, beside: Option<char>| {
-        beside.is_some_and(char::is_alphabetic)
+    // `Dana` ends where another script begins (`DanaのAirPods`).
+    let script = |c: Option<char>| c.is_some_and(|c| letters_run_on(c.encode_utf8(&mut [0; 4])));
+    let goes_on = move |edge: Option<char>, beside: Option<char>| {
+        (beside.is_some_and(char::is_alphabetic) && script(edge) == script(beside))
             || (edge.is_some_and(char::is_numeric) && beside.is_some_and(char::is_numeric))
     };
     let mut from = 0;
@@ -719,11 +732,16 @@ fn project_hits(text: &str, known: &Known) -> Vec<Hit> {
         .collect()
 }
 
+/// Whether `text` holds a letter of a script that puts endings or whole words right after a name.
+fn letters_run_on(text: &str) -> bool {
+    static HANGUL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Hangul}").unwrap());
+    unspaced(text) || HANGUL.is_match(text)
+}
+
 /// Whether words run on without spaces in `name`'s script, so a letter beside it doesn't mean it
 /// is part of another word (`山田さん`, `김철수가`).
 fn runs_on(name: &str) -> bool {
-    static HANGUL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Hangul}").unwrap());
-    name.chars().count() >= 2 && (unspaced(name) || HANGUL.is_match(name))
+    name.chars().count() >= 2 && letters_run_on(name)
 }
 
 /// The people this Mac knows, as `[name]`. A full name is hidden however it is written: in any
@@ -740,7 +758,12 @@ fn name_hits(text: &str, known: &Known) -> Vec<Hit> {
         // An account name drops an apostrophe (`oneil`).
         let words: Vec<String> = words
             .iter()
-            .map(|w| regex::escape(w).replace('\'', "'?"))
+            // `İ` in lower case is an `i` and a dot of its own.
+            .map(|w| {
+                regex::escape(w)
+                    .replace('\'', "'?")
+                    .replace("i\u{307}", "(?:i\u{307}|İ)")
+            })
             .collect();
         Regex::new(&format!("(?i){}", words.join(BETWEEN))).expect("escaped words are a pattern")
     };
@@ -815,12 +838,14 @@ fn name_hits(text: &str, known: &Known) -> Vec<Hit> {
                 || text[..r.start].ends_with('@')
         }));
         static MAC: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"(?i)^'?s[- _](?:macbook|macmini|macstudio|macpro|imac|iphone|ipad|(?:mac|mini|mbp|air)(?:[^a-z]|$))")
+            Regex::new(r"(?i)^'?(?-i:[sS])[- _](?:airpods|macbook|macmini|macstudio|macpro|imac|iphone|ipad|(?:mac|mini|mbp|air)(?:[^a-z]|$))")
                 .unwrap()
         });
         hits.extend(re.find_iter(text).filter_map(|m| {
             let start = !text[..m.start()].ends_with(char::is_alphabetic);
-            (start && MAC.is_match(&text[m.end()..])).then(|| m.start()..m.end() + 1)
+            let after = &text[m.end()..];
+            let end = m.end() + usize::from(after.starts_with(['s', 'S']));
+            (start && MAC.is_match(after)).then(|| m.start()..end)
         }));
     }
     hits.into_iter()
@@ -903,7 +928,7 @@ pub fn clean(
     // An account on another Mac (`dwhitfield@mac-mini`; a package's version isn't one), and this
     // Mac's own.
     static ACCOUNT: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"([\p{L}\p{N}._%+-]+)@(?:[A-Za-uw-z_-]|v[A-Za-z_-]|\d{1,3}(?:\.\d{1,3}){3}|\[?[0-9A-Fa-f]{0,4}:[0-9A-Fa-f:]+)").unwrap()
+        Regex::new(r"([\p{L}\p{N}._%+-]+)@(?:[A-Za-uw-z_-]|v[A-Za-z_-]|v?\d+[A-Za-z_-]|\d{1,3}(?:\.\d{1,3}){3}|\[?[0-9A-Fa-f]{0,4}:[0-9A-Fa-f:]+)").unwrap()
     });
     let own = home.and_then(folder_name).filter(|n| n.len() >= 3);
     let own = own.map(|n| Regex::new(&format!("(?i){}", regex::escape(&n))).expect("escaped"));
@@ -2177,12 +2202,50 @@ mod tests {
         let lines = [
             "stop: reopened kitchen moonbase on dwhitfield@mac-mini",
             "yoke: dwhitfield@100.64.0.3: denied; pat@[fd7a:115c::1]",
+            "yoke: dwhitfield@3090-box, dwhitfield@16-inch-mbp and dwhitfield@v2box",
             "yoke: dwhit is denied; actions/checkout@v4 and vite@5.1 ok; asked @otter",
         ]
         .map(String::from);
         assert_eq!(
             clean(&lines, &Known::default(), Some("/Users/dwhit"), &mut |_| {}),
-            "stop: reopened kitchen moonbase on [user]@mac-mini\nyoke: [user]@[ip]: denied; [user]@[[ip]]\nyoke: [user] is denied; actions/checkout@v4 and vite@5.1 ok; asked @otter"
+            "stop: reopened kitchen moonbase on [user]@mac-mini\nyoke: [user]@[ip]: denied; [user]@[[ip]]\nyoke: [user]@3090-box, [user]@16-inch-mbp and [user]@v2box\nyoke: [user] is denied; actions/checkout@v4 and vite@5.1 ok; asked @otter"
+        );
+    }
+
+    #[test]
+    fn a_microphone_named_after_its_owner_doesnt_show_the_name() {
+        let known = from_records("Moonbase", "/tmp/x9", &["Dana Whitfield", "İrem Yıldız"]);
+        for (device, want) in [
+            ("DanaのAirPods Pro", "[name]のAirPods Pro"),
+            ("Dana的AirPods Pro", "[name]的AirPods Pro"),
+            ("Dana의 AirPods Pro", "[name]의 AirPods Pro"),
+            ("Dana Whitfield的AirPods", "[name]的AirPods"),
+            ("Danas AirPods Pro", "[name] AirPods Pro"),
+            (
+                "İrem\u{2019}s AirPods; İREM; Irem",
+                "[name]'s AirPods; [name]; [name]",
+            ),
+        ] {
+            let line = format!("yoke voice: listening on {device}");
+            assert_eq!(
+                cleaned(&line, &known),
+                format!("yoke voice: listening on {want}")
+            );
+        }
+    }
+
+    #[test]
+    fn an_odd_letter_or_a_huge_name_doesnt_stop_the_copy() {
+        let known = from_records("Moonbase", "/tmp/x9", &["Dana Whitfield"]);
+        cleaned("yoke: Dana\u{17F}-macbook", &known);
+        let huge = "Harbor".repeat(2_000);
+        let known = Known {
+            projects: vec![huge.clone()],
+            ..Known::default()
+        };
+        assert_eq!(
+            cleaned(&format!("yoke: {huge} ok"), &known),
+            "yoke: project-1 ok"
         );
     }
 }
