@@ -35,11 +35,12 @@ function licensesIn(folder, name) {
 }
 
 /**
- * The notices of everything in the bundle that isn't Yoke's own, as [name, text] pairs. `inputs` are the
+ * The notices of the third-party works in the bundle, as [name, text] pairs. `inputs` are the
  * files wrangler built index.js from, and `files` the modules it wrote beside it. An icon or a wasm
  * module this doesn't know fails the build, so neither ships without its notice. The redactor
  * (redact.wasm) is one: bundling it needs the notices of its crates (regex-syntax has a second one
  * in src/unicode_tables/) and of Rust's standard library (COPYRIGHT-library.html in the toolchain).
+ * Work pasted into Yoke's own files can't be seen from here: list it by hand, as Lucide is.
  */
 export function noticesFor(inputs, files) {
   const repoLicense = (f) => readFileSync(join(relay, "..", "LICENSES", f), "utf8").trim();
@@ -60,6 +61,7 @@ export function noticesFor(inputs, files) {
   const icons = others.filter((f) => /-(antigravity|claudecode|codex|gemini|grok|muse)\.svg$/.test(f));
   assert.deepEqual(others.filter((f) => !icons.includes(f)), [], "the bundle holds files with no license notice listed in noticesFor");
   if (icons.length) notices.push(["LobeHub icons", repoLicense("MIT-lobehub-icons.txt")]);
+  if (files.some((f) => f.endsWith("-shared-item-client.js"))) notices.push(["Lucide icons", repoLicense("ISC-lucide.txt")]);
   return notices;
 }
 

@@ -713,8 +713,9 @@ same limits, counted in memory. Set `NODE_SERVER_ORIGIN` to the origin nodes dia
 takes any `Host` a caller sends, so with it set `front.mjs` answers any other `Host` with 421.
 The launcher embeds a `.wasm` module as `wasm` and the bundle's other extra modules as `text`. The redactor isn't in
 the bundle yet, and packaging refuses it until its notices are added.
-`THIRD-PARTY-LICENSES.txt` holds the license notices of the packages, lists and icons the bundle includes, worked
-out from the build itself; packaging fails on an icon or `.wasm` module with no notice listed in `noticesFor`.
+`THIRD-PARTY-LICENSES.txt` holds the license notices of the packages, lists and icons the bundle includes. npm packages
+are found from the build itself; `noticesFor` lists the rest, and packaging fails on an icon file or `.wasm` module it
+doesn't list. It can't see work pasted into Yoke's own files, so add that there by hand.
 `npm run test:selfhost` packages it, unpacks the tarball and runs it as a self-hoster would.
 
 ## Nodes
