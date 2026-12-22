@@ -1,4 +1,6 @@
+import contextlib
 import importlib.util
+import io
 import copy
 import os
 import subprocess
@@ -119,10 +121,42 @@ class CleanupTest(unittest.TestCase):
         self.assertEqual([r["action"] for r in rows], ["removing", "removed"])
         self.assertEqual({(r["worktree"], r["artifact"], r["head"]) for r in rows}, {(str(self.path), "node_modules", "1" * 40)})
 
-    def test_nothing_is_removed_when_the_manifest_cannot_be_written(self):
-        report = cleanup.clean(self.reader, True, manifest=self.root / "missing" / "manifest.jsonl")
-        self.assertEqual(report["items"][0]["action"], "skip")
+    def test_a_manifest_that_cannot_be_written_refuses_the_run(self):
+        with self.assertRaises(OSError):
+            cleanup.clean(self.reader, True, manifest=self.root / "missing" / "manifest.jsonl")
         self.assertTrue(self.artifact.exists())
+        with patch.object(cleanup, "record", side_effect=OSError("disk full")):
+            row = cleanup.clean(self.reader, True, manifest=self.root / "manifest.jsonl")["items"][0]
+        self.assertEqual(row["action"], "skip")
+        self.assertTrue(self.artifact.exists())
+
+    def test_a_manifest_lost_after_a_removal_keeps_it_in_the_report_and_stops_the_run(self):
+        target = self.path / "src-tauri" / "target"
+        target.mkdir(parents=True)
+        (target / "CACHEDIR.TAG").touch()
+        with patch.object(cleanup, "record", side_effect=[None, OSError("disk full")]):
+            report = cleanup.clean(self.reader, True, manifest=self.root / "manifest.jsonl")
+        self.assertEqual([(r["artifact"], r["action"]) for r in report["items"]], [("src-tauri/target", "removed")])
+        self.assertIn("disk full", report["stopped"])
+        self.assertIn("free_bytes", report)
+        self.assertTrue(self.artifact.exists())
+
+    def test_applying_from_the_command_line_needs_a_manifest(self):
+        with patch.object(cleanup.sys, "argv", ["cleanup", "--root", str(self.root), "--apply"]), \
+                patch.object(cleanup, "clean") as clean, contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                cleanup.main()
+        clean.assert_not_called()
+
+    def test_a_target_without_its_marker_or_with_a_linked_one_is_kept(self):
+        target = self.path / "src-tauri" / "target"
+        target.mkdir(parents=True)
+        for link in (False, True):
+            if link:
+                (target / "CACHEDIR.TAG").symlink_to(self.path / "source.ts")
+            row = next(r for r in self.actions(True) if r.get("artifact") == "src-tauri/target")
+            self.assertEqual(row["action"], "skip")
+            self.assertTrue(target.exists())
 
     def test_live_cwd_or_executable_or_open_file_protects_the_entire_worktree(self):
         for suffix in ("", "/src-tauri/target/debug/yoke", "/source.ts", "/node_modules/cache"):
@@ -251,7 +285,7 @@ class CleanupTest(unittest.TestCase):
         self.artifact.mkdir()
         (self.artifact / "new-work").write_text("live output")
         with self.assertRaisesRegex(ValueError, "changed since inspection"):
-            cleanup.remove_artifact(self.artifact, expected, lambda _quarantine: True)
+            cleanup.remove_artifact(self.artifact, expected, lambda _quarantine: True, ".package-lock.json")
         self.assertTrue((self.artifact / "new-work").exists())
         self.assertTrue((old / "cache").exists())
 
@@ -292,6 +326,7 @@ class CleanupTest(unittest.TestCase):
     def test_partial_removal_failure_restores_the_remaining_artifact_and_reports_error(self):
         def partial(path):
             (Path(path) / "cache").unlink()
+            (Path(path) / ".package-lock.json").unlink()
             raise OSError("injected partial failure")
         with patch.object(cleanup.shutil, "rmtree", side_effect=partial) as remove:
             remove.avoids_symlink_attacks = True
@@ -300,6 +335,9 @@ class CleanupTest(unittest.TestCase):
         self.assertTrue(self.artifact.is_dir())
         self.assertFalse(list(self.path.glob(".yoke-cleanup-*")))
         self.assertEqual((self.path / "source.ts").read_text(), "keep this source")
+        self.now += 3 * cleanup.DAY
+        self.clock_mock.return_value = self.now
+        self.assertEqual(self.actions(True)[0]["action"], "removed", "a later run finishes it")
 
     def test_concurrent_replacement_is_kept_alongside_the_claimed_artifact(self):
         expected = cleanup.artifact_info(self.artifact)["inode"]
@@ -308,7 +346,7 @@ class CleanupTest(unittest.TestCase):
             (self.artifact / "replacement").write_text("new output")
             return False
         with self.assertRaisesRegex(RuntimeError, "concurrent replacement"):
-            cleanup.remove_artifact(self.artifact, expected, replaced)
+            cleanup.remove_artifact(self.artifact, expected, replaced, ".package-lock.json")
         self.assertEqual((self.artifact / "replacement").read_text(), "new output")
         retained = list(self.path.glob(".yoke-cleanup-*"))
         self.assertEqual(len(retained), 1)

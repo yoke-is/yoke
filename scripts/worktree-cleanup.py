@@ -11,6 +11,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import time
 import tempfile
 
@@ -257,7 +258,7 @@ def anchored(parent):
         os.close(old)
 
 
-def remove_artifact(path, expected, still_retired):
+def remove_artifact(path, expected, still_retired, marker):
     if not shutil.rmtree.avoids_symlink_attacks:
         raise RuntimeError("this Python cannot safely remove directory trees")
     with anchored(path.parent):
@@ -282,6 +283,10 @@ def remove_artifact(path, expected, still_retired):
                 elif os.path.lexists(path.name):
                     raise RuntimeError(f"concurrent replacement; retained {path.parent / quarantine}")
                 else:
+                    # A removal that stopped partway may have taken the marker, without which no
+                    # later run would finish it.
+                    with contextlib.suppress(OSError):
+                        (Path(quarantine) / marker).touch()
                     os.rename(quarantine, path.name)
 
 
@@ -291,9 +296,20 @@ def clean(reader, apply=False, idle_seconds=2 * DAY, now=None, most=MOST, manife
         raise ValueError("the inactivity window must be at least two days")
     if most < 1:
         raise ValueError("the limit must be at least one artifact")
+    if apply and manifest is not None:
+        with open(manifest, "a", encoding="utf-8"):
+            pass  # refuses the run here, before anything is removed
     snapshot = reader.snapshot()
     free_before = shutil.disk_usage(reader.root).free
     removals = 0
+
+    def measured(report):
+        if apply:
+            # What the disk gained, other programs' writes meanwhile included; APFS clones can make
+            # it far less than the logical bytes.
+            report["free_bytes"] = {"before": free_before, "after": shutil.disk_usage(reader.root).free}
+        return report
+
     report = {"mode": "apply" if apply else "dry-run", "inactivity_days": {"src-tauri/target": 0, "node_modules": idle_seconds / DAY}, "items": []}
     for tree in snapshot["worktrees"]:
         path = Path(tree["path"])
@@ -344,22 +360,22 @@ def clean(reader, apply=False, idle_seconds=2 * DAY, now=None, most=MOST, manife
                         record(manifest, {**item, "action": "removing", "head": tree["head"], "at": int(time.time())})
                         removals += 1
                         deleting = True
-                        remove_artifact(artifact, info["inode"], retired)
+                        remove_artifact(artifact, info["inode"], retired, MADE_BY[name])
                         item.update(action="removed", logical_bytes=again["logical_bytes"])
                 except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
                     item["reason"] = str(error)
                     if deleting and not isinstance(error, ValueError):
                         item["action"] = "error"
-                if deleting:
-                    record(manifest, {**item, "head": tree["head"], "at": int(time.time())})
                 report["items"].append(item)
+                if deleting:
+                    try:
+                        record(manifest, {**item, "head": tree["head"], "at": int(time.time())})
+                    except OSError as error:
+                        report["stopped"] = f"the manifest can't be written: {error}"
+                        return measured(report)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
             report["items"].append({"worktree": str(path), "action": "skip", "reason": str(error)})
-    if apply:
-        # What the disk gained, other programs' writes meanwhile included; APFS clones can make it
-        # far less than the logical bytes.
-        report["free_bytes"] = {"before": free_before, "after": shutil.disk_usage(reader.root).free}
-    return report
+    return measured(report)
 
 
 def main():
@@ -383,7 +399,7 @@ def main():
         print(json.dumps({"mode": "refused", "reason": str(error)}))
         return 1
     print(json.dumps(report, indent=2))
-    return 1 if any(row["action"] == "error" for row in report["items"]) else 0
+    return 1 if "stopped" in report or any(row["action"] == "error" for row in report["items"]) else 0
 
 
 if __name__ == "__main__":
