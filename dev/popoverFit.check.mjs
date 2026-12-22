@@ -14,6 +14,8 @@ const cases = [
   // Just enough room on one side for the popover as it opens, not for what comes later.
   ['desktop, just room below', { width: 1280, height: 800 }, { left: 200, top: 0, right: 700, bottom: 588 }, 'below'],
   ['desktop, just room above', { width: 1280, height: 800 }, { left: 200, top: 212, right: 700, bottom: 790 }, 'above'],
+  // A pixel or two short of room below once its border counts: it must not open there and scroll.
+  ['desktop, a border short of room below', { width: 1280, height: 800 }, { left: 200, top: 0, right: 700, bottom: 591 }],
   ['phone, near the foot', { width: 390, height: 844 }, { left: 20, top: 700, right: 370, bottom: 830 }],
   ['phone, the whole window', { width: 390, height: 844 }, { left: 0, top: 0, right: 390, bottom: 844 }],
 ];
@@ -55,6 +57,8 @@ for (const [engine, browser] of [
       }
     };
     await reachable('as it opens');
+    const spare = await pop.evaluate((el) => el.clientHeight - el.scrollHeight);
+    assert.ok(spare >= 0, `${name}: nothing to scroll as it opens (${spare}px)`);
     if (beside) {
       // It opens next to the selection, so what follows tests a tight fit there.
       const box = await pop.boundingBox();
@@ -96,13 +100,21 @@ for (const [engine, browser] of [
     });
     const pop = page.locator('.yk-pop');
     await pop.locator('.vc-send').waitFor();
+    // Past the opening question, which redraws the thread once it is recorded.
+    await page.waitForTimeout(2500);
     await pop.evaluate((el) => {
       const thread = el.querySelector('.yk-pop-thread');
       thread.hidden = false;
       thread.replaceChildren(...Array.from({ length: 30 }, (_, i) => Object.assign(document.createElement('p'), { textContent: `Answer line ${i + 1}` })));
     });
     await pop.locator('.vc-text').first().click();
-    await page.keyboard.type('A draft\nof several\nlines\nstill\nbeing\nwritten');
+    // Shift+Enter between lines: a plain Enter would send it.
+    const draft = ['A draft', 'of several', 'lines', 'still', 'being', 'written'];
+    for (const [i, line] of draft.entries()) {
+      if (i) await page.keyboard.press('Shift+Enter');
+      await page.keyboard.insertText(line);
+    }
+    assert.match(await pop.locator('.vc-text').first().innerText(), /A draft[\s\S]*written/, `${name}: the draft is still in the field`);
     await page.waitForTimeout(200);
     const before = await pop.evaluate((el) => {
       const thread = el.querySelector('.yk-pop-thread');
@@ -114,8 +126,12 @@ for (const [engine, browser] of [
       await pop.evaluate((el, i) => { el.querySelector('.yk-pop-head b').textContent = `Ask about ${i}`; }, i);
       await page.waitForTimeout(150);
     }
-    const after = await pop.evaluate((el) => el.querySelector('.yk-pop-thread').scrollTop);
-    assert.equal(after, before.top, `${name}: the thread keeps its scroll`);
+    const after = await pop.evaluate((el) => {
+      const thread = el.querySelector('.yk-pop-thread');
+      return { top: thread.scrollTop, ours: thread.textContent.includes('Answer line 30') };
+    });
+    assert.ok(after.ours, `${name}: nothing redrew the thread while it was measured`);
+    assert.equal(after.top, before.top, `${name}: the thread keeps its scroll`);
     await page.close();
     console.log(`${name}: keeps its scroll`);
   }
