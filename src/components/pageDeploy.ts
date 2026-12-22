@@ -68,8 +68,8 @@ export function deployPage(project: Project, page: PageMedia): Promise<void> {
       busy = true; controls(); status.textContent = "Sharing the preview…";
       try {
         if (!deployed) {
-          const entry = await call<DeployEntry>("site_deploy", { id: project.id });
-          if (entry.ok) noteDeployed(project.id);
+          // Even a deploy that failed may have reached the relay: other copies read it again.
+          const entry = await call<DeployEntry>("site_deploy", { id: project.id }).finally(() => noteDeployed(project.id));
           if (cancelled) return;
           if (!entry.ok || !entry.url) throw new Error(entry.reason ?? "The preview wasn't deployed.");
           deployed = entry.url;

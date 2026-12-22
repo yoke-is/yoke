@@ -5,7 +5,7 @@ import type { Project } from "../logic";
 import { roleIn } from "../role";
 import { connectionPauseReason, connectionsRunning } from "../stopSignal";
 import { packLine } from "./deployPackLogic";
-import { changesTo, noteDeployed, readSite, siteLine, type DeployEntry, type SiteState } from "./sitePreview";
+import { noteDeployed, onPreviewChange, readSite, siteLine, type DeployEntry, type SiteState } from "./sitePreview";
 
 /** A preview an epic can deploy to: the project's own, or one of its named products. */
 export interface Target { preview: string; name: string }
@@ -13,9 +13,8 @@ export interface Target { preview: string; name: string }
  *  epic id → where it deploys; an epic not listed deploys to the project's own. */
 export interface Targets { targets: Target[]; chosen: Record<string, Target> }
 
-/** A read, when it started, and how many changes this window had made to what it read by then
- *  (`changesTo`). */
-type Read<T> = { value?: T; at: number; seen: number; loading?: boolean; error?: boolean };
+/** A read: when it started, and which request it is, so an older answer never replaces a newer. */
+type Read<T> = { value?: T; at: number; request: symbol; loading?: boolean; error?: boolean };
 /** What each project's epics can deploy to, as last read. */
 const targetsRead = new Map<string, Read<Targets>>();
 /** Each preview's state (its site, price and access), as last read. */
@@ -29,6 +28,8 @@ const drawn = new Map<string, HTMLElement>();
  *  focus again once it can take focus. */
 const refocus = new Map<string, string>();
 const READ_AGAIN_MS = 10_000;
+/** A live preview whose access couldn't be read is read again when drawn, but not more often. */
+const UNREAD_AGAIN_MS = 2_000;
 
 /** The epic's target: its choice when it made one, else the project's own preview. `gone`: the
  *  product it chose was taken down, so it isn't one of `targets` any more. */
@@ -41,28 +42,44 @@ export function targetOf(value: Targets, project: string, epic: string): { targe
   return { target: chose, gone: !value.targets.some((t) => t.preview === chose.preview) };
 }
 
-/** Read again: never read, or (not while a read is on its way) after a failed read, a change this
- *  window made since, or once it is old. */
-const stale = (r: Read<unknown> | undefined, key: string) => !r || (!r.loading && (!!r.error || r.seen !== changesTo(key) || Date.now() - r.at > READ_AGAIN_MS));
-/** A preview's read is stale too when it couldn't say who can open a live preview. */
-const siteStale = (preview: string) => {
+/** Read again: never read, or (not while a read is on its way) after a failed read or once it is old. */
+const stale = (r: Read<unknown> | undefined) => !r || (!r.loading && (!!r.error || Date.now() - r.at > READ_AGAIN_MS));
+/** A preview's read is stale too when it couldn't say who can open a live preview, unless that is
+ *  the answer: the preview is down, or everything is stopped. */
+function siteStale(preview: string): boolean {
   const r = sitesRead.get(preview);
-  return stale(r, preview) || (!r!.loading && !!r!.value?.live && r!.value.access == null);
-};
-const projectKey = (project: string) => `project:${project}`;
+  if (stale(r)) return true;
+  const v = r!.value;
+  return !r!.loading && connectionsRunning() && !!v?.live && v.access == null && v.pack?.state !== "down" && Date.now() - r!.at > UNREAD_AGAIN_MS;
+}
 
+const projectOf = (preview: string) => preview.split(".", 1)[0];
 const epicsOf = (project: string) => [...drawn.keys()].filter((key) => key.startsWith(`${project}/`)).map((key) => key.slice(project.length + 1));
+const onScreen = (project: string) => epicsOf(project).some((epic) => drawn.get(`${project}/${epic}`)!.isConnected);
+
+/** This window changed preview `id`, or tried to: a section on screen reads again now, and a read
+ *  on its way, which may predate the change, is superseded or dropped. */
+onPreviewChange((id) => {
+  const project = projectOf(id);
+  if (onScreen(project)) {
+    void loadTargets(project);
+    if (sitesRead.has(id)) void loadSite(project, id);
+    return;
+  }
+  for (const [reads, key] of [[targetsRead, project], [sitesRead, id]] as const) {
+    const r = reads.get(key);
+    if (r) reads.set(key, { ...r, at: 0, loading: false, request: Symbol() } as never);
+  }
+});
 
 async function loadTargets(project: string) {
   const was = targetsRead.get(project);
-  const at = Date.now();
-  const seen = changesTo(projectKey(project));
-  targetsRead.set(project, { value: was?.value, at, seen, loading: true });
-  try {
-    targetsRead.set(project, { value: await call<Targets>("epic_deploy_targets", { id: project }), at, seen });
-  } catch {
-    targetsRead.set(project, { value: was?.value, at, seen, error: true });
-  }
+  const read: Read<Targets> = { value: was?.value, at: Date.now(), request: Symbol(), loading: true };
+  targetsRead.set(project, read);
+  let value = read.value, error = false;
+  try { value = await call<Targets>("epic_deploy_targets", { id: project }); } catch { error = true; }
+  if (targetsRead.get(project)?.request !== read.request) return;
+  targetsRead.set(project, { ...read, value, loading: false, error });
   for (const epic of epicsOf(project)) {
     readChosen(project, epic);
     redrawEpic(project, epic);
@@ -71,15 +88,16 @@ async function loadTargets(project: string) {
 
 async function loadSite(project: string, preview: string) {
   const was = sitesRead.get(preview);
-  const at = Date.now();
-  const seen = changesTo(preview);
-  sitesRead.set(preview, { value: was?.value, at, seen, loading: true });
-  try {
-    sitesRead.set(preview, { value: await readSite(preview), at, seen });
-  } catch {
+  const read: Read<SiteState> = { value: was?.value, at: Date.now(), request: Symbol(), loading: true };
+  sitesRead.set(preview, read);
+  let value = read.value, error = false;
+  try { value = await readSite(preview); } catch {
     // A failed read can't vouch for the price or access read before it: they may have changed.
-    sitesRead.set(preview, { value: was?.value && { ...was.value, access: null, pack: null }, at, seen, error: true });
+    value = value && { ...value, access: null, pack: null };
+    error = true;
   }
+  if (sitesRead.get(preview)?.request !== read.request) return;
+  sitesRead.set(preview, { ...read, value, loading: false, error });
   for (const epic of epicsOf(project)) redrawEpic(project, epic);
 }
 
@@ -113,19 +131,22 @@ async function deploy(project: string, epic: string, target: Target) {
   }
   doing.set(key, { busy: "deploying", status: `Deploying to ${target.name}…` });
   redrawEpic(project, epic);
-  let status: string;
+  let status = `${target.name} wasn't deployed. Try again.`;
   try {
     const entry = await call<DeployEntry>("site_deploy", { id: target.preview });
     const skipped = entry.ok ? entry.skipped ?? [] : [];
-    status = entry.ok && entry.url ? `Deployed to ${target.name}: ${entry.url}` : entry.reason ?? `${target.name} wasn't deployed. Try again.`;
+    status = entry.ok && entry.url ? `Deployed to ${target.name}: ${entry.url}` : entry.reason ?? status;
     if (skipped.length) status += `\n${skipped.length} ${skipped.length === 1 ? "file" : "files"} skipped because ${skipped.length === 1 ? "it looks" : "they look"} private: ${skipped.join(", ")}`;
-    if (entry.ok) noteDeployed(target.preview);
   } catch (e) {
     const err = e as { kind?: string; message?: string } | null;
-    status = (err?.kind === "invalid" || err?.kind === "stopped") && err.message ? err.message : `${target.name} wasn't deployed. Try again.`;
+    if ((err?.kind === "invalid" || err?.kind === "stopped") && err.message) status = err.message;
+  } finally {
+    doing.set(key, { status });
+    redrawEpic(project, epic);
+    // Even a deploy that failed may have reached the relay: every copy reads it again.
+    noteDeployed(target.preview);
+    if (!sitesRead.get(target.preview)?.loading) void loadSite(project, target.preview);
   }
-  doing.set(key, { status });
-  await loadSite(project, target.preview);
 }
 
 /** Redraw an epic's section: its controls are replaced, keeping the focus a person had on one,
@@ -182,7 +203,7 @@ export function epicDeploySection(project: string, epic: string): HTMLElement {
     h("h3", {}, "Deploy"), h("div", { class: "epic-deploy-body" }), h("p", { class: "epic-deploy-status", role: "status" }));
   drawn.set(`${project}/${epic}`, section);
   redrawEpic(project, epic);
-  if (stale(targetsRead.get(project), projectKey(project))) void loadTargets(project);
+  if (stale(targetsRead.get(project))) void loadTargets(project);
   else readChosen(project, epic);
   return section;
 }

@@ -8,7 +8,7 @@ vi.mock("../role", () => role);
 const noteDeployed = vi.hoisted(() => vi.fn());
 vi.mock("./sitePreview", async (real) => ({ ...await real<typeof import("./sitePreview")>(), noteDeployed }));
 import { epicDeployFor, epicDeploySection, resetEpicDeploy, targetOf } from "./epicDeploy";
-import { setAccess } from "./sitePreview";
+import { noteAccess, setAccess } from "./sitePreview";
 
 const shop = { preview: "p1", name: "Shop" };
 const admin = { preview: "p1.0123456789abcdef", name: "Yoke analytics" };
@@ -244,6 +244,78 @@ it("reads a live preview whose access couldn't be read again when reopened, and 
   expect(section.textContent).toContain("Preview access couldn't be read. Open the epic again to check it.");
   expect(section.textContent).not.toContain("Refresh");
   site = { ...site, access: "permissioned" };
-  const reopened = document.body.appendChild(epicDeploySection("p1", "yoke-e1"));
-  await vi.waitFor(() => expect(reopened.textContent).toContain("Permissioned: only signed-in project members"));
+  // A redraw right away (the Board redraws on each poll) doesn't ask again.
+  const reads = app.call.mock.calls.filter(([cmd]) => cmd === "site_deploy_state").length;
+  await ready(document.body.appendChild(epicDeploySection("p1", "yoke-e1")));
+  await new Promise((r) => setTimeout(r, 20));
+  expect(app.call.mock.calls.filter(([cmd]) => cmd === "site_deploy_state")).toHaveLength(reads);
+  const now = Date.now();
+  vi.spyOn(Date, "now").mockReturnValue(now + 3_000);
+  try {
+    const reopened = document.body.appendChild(epicDeploySection("p1", "yoke-e1"));
+    await vi.waitFor(() => expect(reopened.textContent).toContain("Permissioned: only signed-in project members"));
+  } finally { vi.restoreAllMocks(); }
+});
+
+it("doesn't read a down preview, or one while stopped, again on each redraw", async () => {
+  const reads = () => app.call.mock.calls.filter(([cmd]) => cmd === "site_deploy_state").length;
+  site = { local: true, site: "dist", live: "https://ydp-p1.example.test", access: null, pack: { ...pack, state: "down" } };
+  await ready(document.body.appendChild(epicDeploySection("p1", "yoke-e1")));
+  const now = Date.now();
+  vi.spyOn(Date, "now").mockReturnValue(now + 3_000);
+  try {
+    await ready(document.body.appendChild(epicDeploySection("p1", "yoke-e1")));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(reads()).toBe(1);
+    // Stopped, the relay isn't asked, so access can't be read: that is the answer too.
+    site = { ...site, pack };
+    resetEpicDeploy();
+    await ready(document.body.appendChild(epicDeploySection("p1", "yoke-e1")));
+    observeStop(true);
+    vi.spyOn(Date, "now").mockReturnValue(now + 6_000);
+    epicDeploySection("p1", "yoke-e1");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(reads()).toBe(2);
+  } finally { vi.restoreAllMocks(); observeStop(false); }
+});
+
+it("updates a section on screen when its preview changes elsewhere, over a read already on its way", async () => {
+  site = { local: true, site: "dist", live: "https://ydp-p1.example.test", access: "permissioned", pack };
+  const section = document.body.appendChild(epicDeploySection("p1", "yoke-e1"));
+  await ready(section);
+  let answer!: () => void;
+  const held = new Promise<void>((resolve) => { answer = resolve; });
+  const real = app.call.getMockImplementation()!;
+  let first = true;
+  app.call.mockImplementation(async (cmd: string, a: Record<string, unknown>) => {
+    if (cmd === "site_deploy_state" && first) { first = false; const before = site; await held; return before; }
+    return real(cmd, a);
+  });
+  // A read starts (another epic of the project opened once the last read was old)...
+  const now = Date.now();
+  vi.spyOn(Date, "now").mockReturnValue(now + 11_000);
+  try {
+    document.body.appendChild(epicDeploySection("p1", "yoke-e2"));
+    await vi.waitFor(() => expect(first).toBe(false));
+    // ...then Shipped makes it Public, and the old read answers last.
+    site = { ...site, access: "public" };
+    noteAccess("p1", "public");
+    await vi.waitFor(() => expect(section.textContent).toContain("Public: anyone with the address can open it."));
+    answer();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(section.textContent).toContain("Public: anyone with the address can open it.");
+  } finally { vi.restoreAllMocks(); }
+});
+
+it("tells other copies to read again even when a deploy fails", async () => {
+  const section = document.body.appendChild(epicDeploySection("p1", "yoke-e1"));
+  await ready(section);
+  const real = app.call.getMockImplementation()!;
+  app.call.mockImplementation(async (cmd: string, a: Record<string, unknown>) => {
+    if (cmd === "site_deploy") throw new Error("connection reset");
+    return real(cmd, a);
+  });
+  deployButton(section).click();
+  await vi.waitFor(() => expect(section.textContent).toContain("Shop wasn't deployed. Try again."));
+  expect(noteDeployed.mock.calls).toEqual([["p1"]]);
 });

@@ -30,12 +30,16 @@ const projectOf = (id: string) => id.split(".", 1)[0];
  * or the request's own time limit has passed. */
 const changes = new Map<string, Promise<unknown>>();
 
-/** How many times this window changed each preview, and each project's set of previews: a copy
- *  read before a change (the epic panel's) is read again. Keyed by preview id, and `project:ID`. */
-const changed = new Map<string, number>();
-export const changesTo = (key: string) => changed.get(key) ?? 0;
+/** Told each time this window changes preview `id` (its access, a deploy, a rollback, a takedown,
+ *  a new product) or tried to and can't be sure it didn't: a copy read before (the epic panel's)
+ *  reads it again. */
+const listeners = new Set<(id: string) => void>();
+export function onPreviewChange(fn: (id: string) => void): () => void {
+  listeners.add(fn);
+  return () => { listeners.delete(fn); };
+}
 function noteChanged(id: string) {
-  for (const key of [id, `project:${projectOf(id)}`]) changed.set(key, changesTo(key) + 1);
+  for (const fn of listeners) fn(id);
 }
 
 /** Change who can open preview `id`. */

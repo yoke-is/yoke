@@ -8,7 +8,7 @@ const chat = vi.hoisted(() => ({ chat: { threads: new Map() }, replaceThread: vi
 vi.mock("../app", () => app);
 vi.mock("../chat", () => chat);
 import { deployPage, pageDeployAccess } from "./pageDeploy";
-import { changesTo } from "./sitePreview";
+import { onPreviewChange } from "./sitePreview";
 const page = { kind: "page" as const, id: "landing", src: "http://localhost:3000/", alt: "Landing", revision: "r1" };
 const project = app.state.projects[0] as never;
 const url = "https://built.example.test/";
@@ -36,10 +36,12 @@ it("shows built-file scope, membership and price before publishing, then updates
   expect(document.body.textContent).toContain("5 credits");
   expect(document.body.textContent).toContain("only signed-in project members");
   expect(app.call.mock.calls.map(c => c[0])).toEqual(["site_deploy_state"]);
-  const changes = changesTo("p");
+  const changed: string[] = [];
+  const stop = onPreviewChange((id) => changed.push(id));
   button("Deploy and share").click(); await done;
-  // Other copies of the preview (the Deploy tab's, an epic panel's) read it again.
-  expect(changesTo("p")).toBe(changes + 1);
+  stop();
+  // Other copies of the preview (the Deploy tab's, an epic panel's) are told to read it again.
+  expect(changed).toEqual(["p"]);
   expect(app.call).toHaveBeenCalledWith("page_preview_share", { id: "p", url, source: { id: "landing", url: page.src, title: page.alt, revision: "r1" } });
   expect(chat.replaceThread).toHaveBeenCalledWith("p", [event]);
 });
@@ -73,6 +75,23 @@ it("retries only sharing after a successful upload whose share failed", async ()
   button("Retry sharing").click(); await done;
   expect(app.call.mock.calls.filter(c => c[0] === "site_deploy")).toHaveLength(1);
   expect(app.call.mock.calls.filter(c => c[0] === "page_preview_share")).toHaveLength(2);
+});
+
+it("tells other copies of the preview to read it again when a deploy fails", async () => {
+  app.call.mockImplementation(async cmd => {
+    if (cmd === "site_deploy_state") return site;
+    throw new Error("connection reset");
+  });
+  const changed: string[] = [];
+  const stop = onPreviewChange((id) => changed.push(id));
+  try {
+    void deployPage(project, page);
+    await vi.waitFor(() => expect(button("Deploy and share").disabled).toBe(false));
+    button("Deploy and share").click();
+    await vi.waitFor(() => expect(document.body.textContent).toContain("connection reset"));
+    // It may have reached the relay before the answer was lost.
+    expect(changed).toEqual(["p"]);
+  } finally { stop(); }
 });
 
 it("labels a settings read as reading, not sharing", async () => {
