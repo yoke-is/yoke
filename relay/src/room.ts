@@ -1329,11 +1329,13 @@ export class Room extends DurableObject<RoomEnv> {
         return this.log.rename(author, name);
       });
     }
-    const channel = /^POST \/channels$|^PATCH \/channels\/([\w-]+)$/.exec(route);
+    const channel = /^POST \/channels$|^(?:PATCH|DELETE) \/channels\/([\w-]+)$/.exec(route);
     if (channel) {
       if (role !== "owner") throw new Refused("owner_only", 403);
       const members = this.sql.exec<{ id: string }>("SELECT id FROM members").toArray().map((m) => m.id);
-      return this.log.once(author, id, () => this.log.setChannel(author, channel[1] ?? null, fields, members));
+      return this.log.once(author, id, () => method === "DELETE"
+        ? this.log.deleteChannel(author, channel[1], fields, members)
+        : this.log.setChannel(author, channel[1] ?? null, fields, members));
     }
     const task = /^(POST|PATCH) \/tasks(?:\/([\w.-]+?)(?:\/(comments|stop|allow))?)?$/.exec(route);
     const [, verb, ref, about] = task ?? [];
@@ -1658,18 +1660,23 @@ export class Room extends DurableObject<RoomEnv> {
     }
   }
 
-  /** What `user`, whose node asks, may do here. Refused for anyone no longer let in, or gone from Clerk. */
-  private async nodeRole(user: string): Promise<{ role: RoomRole } | { error: "no_project" | "not_member" }> {
+  /** What `user`, whose node asks, may do here. Refused for anyone no longer let in, or gone from Clerk.
+   *  `unread` when the server can't judge them now (the instance that let them in no longer counts
+   *  here): the node asks again later, and gets nothing meanwhile. */
+  private async nodeRole(user: string): Promise<{ role: RoomRole } | { error: "no_project" | "not_member" | "unread" }> {
     if (this.meta("kind") !== "project" || await this.ownerDeleted()) return { error: "no_project" };
     const last = this.sql.exec<{ role: string; issuer: string }>("SELECT role, issuer FROM people WHERE id = ?", user).toArray()[0];
+    let unjudged = false;
     const known = await this.person(user, last?.issuer || undefined).catch((e) => {
-      if (e instanceof NotItsWord) return undefined;
+      if (e instanceof NotItsWord) return void (unjudged = true);
       // Clerk is unreachable: its last answer stands, so an outage can't keep a Stop from a node.
       if (e instanceof ClerkUnavailable) return last?.role;
       throw e;
     });
     // No await from here on, so a Remove or a deletion that landed meanwhile counts.
     if (this.meta("kind") !== "project" || this.meta("shares_closed")) return { error: "no_project" };
+    // Someone removed while Clerk was asked can't be judged either, but is gone all the same.
+    if (unjudged) return { error: this.access(user) ? "unread" : "not_member" };
     const role = known ? this.access(user) : undefined;
     return role ? { role } : { error: "not_member" };
   }
@@ -1692,7 +1699,7 @@ export class Room extends DurableObject<RoomEnv> {
   /** What `user`'s `node` says of a task. The hub has checked the node's key. */
   async nodeWork(user: string, node: string, type: NodeWork, id: unknown, fields: Record<string, unknown>): Promise<Answer> {
     const may = await this.nodeRole(user);
-    if ("error" in may) return { status: may.error === "no_project" ? 404 : 403, body: { error: may.error } };
+    if ("error" in may) return { status: may.error === "no_project" ? 404 : may.error === "unread" ? 503 : 403, body: { error: may.error } };
     try {
       if (!this.meta("tasks_on_server")) throw new Refused("tasks_not_here", 409);
       // How a Stop ended is taken from someone since made a Viewer, or it would show as not stopped for good.
