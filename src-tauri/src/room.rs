@@ -344,6 +344,23 @@ pub struct OwnerAgent {
     pub approved_at: u64,
 }
 
+/// An Owner's own agent as the agents panel lists it, under its person. Yoke has no word yet of
+/// what it is doing, so it is never shown as working or idle.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SharedOwnerAgent {
+    /// Its person's member id.
+    pub member: String,
+    /// Its person's name as the room lists them; empty when the room has none for them.
+    pub owner: String,
+    pub name: String,
+    /// Which kind of agent it is (`OWNER_RUNTIMES`).
+    pub runtime: String,
+    /// Offered, and waiting for the host's Approve of its first join. Only the host's window
+    /// lists these: the agents snapshot carries approved agents alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub waiting: bool,
+}
+
 impl Held {
     /// As the window shows it: without an Owner's reply key.
     pub fn for_window(&self) -> Held {
@@ -1376,6 +1393,10 @@ pub const NOT_AN_AGENT_KIND: &str =
 pub const OFFER_WAITING: &str = "That agent is already waiting for the host's Approve";
 /// Why the host turns down an offered agent while everything is stopped.
 pub const OFFER_STOPPED: &str = "The host's Yoke is stopped; offer the agent again after Resume";
+/// Why the host's Remove of an Owner's agent didn't go: it is no longer one of theirs here.
+pub const NOT_OWNER_AGENT: &str = "That agent is no longer in the project";
+/// Why the host's Remove of an Owner's agent didn't go: everything is stopped.
+pub const REMOVE_STOPPED: &str = "Everything is stopped; remove the agent after Resume";
 /// Why the host turns down taking back an agent the asker hasn't offered.
 pub const NO_OFFERED_AGENT: &str = "You haven't offered an agent by that name";
 /// Why the host turns down an offered agent named as the Concierge is.
@@ -3047,6 +3068,73 @@ impl HostRoom {
         &self.room.owner_agents
     }
 
+    /// Owners' agents as the agents panel lists them: those approved, and with `waiting` also
+    /// those offered and waiting for Approve.
+    pub fn shared_owner_agents(&self, waiting: bool) -> Vec<SharedOwnerAgent> {
+        let owner = |member: &str| {
+            self.member(member)
+                .map(|m| m.name.clone())
+                .unwrap_or_default()
+        };
+        let approved = self.room.owner_agents.iter().map(|a| SharedOwnerAgent {
+            member: a.member.clone(),
+            owner: owner(&a.member),
+            name: a.name.clone(),
+            runtime: a.runtime.clone(),
+            waiting: false,
+        });
+        let offered = (self.room.held.iter()).filter(|_| waiting).filter_map(|h| {
+            h.offer.as_ref().map(|x| SharedOwnerAgent {
+                member: h.member.clone(),
+                owner: owner(&h.member),
+                name: x.name.clone(),
+                runtime: x.runtime.clone(),
+                waiting: true,
+            })
+        });
+        approved.chain(offered).collect()
+    }
+
+    /// The host's Remove of `member`'s approved agent `name`, the undo of its Approve: it leaves
+    /// the project's agents for everyone, and a line in `room-owner-actions.jsonl` says so. The
+    /// Owner can offer it again, which asks the host again.
+    pub fn remove_agent(&mut self, member: &str, name: &str) -> Result<(), String> {
+        if !self.running() {
+            return Err(REMOVE_STOPPED.into());
+        }
+        let Some(gone) = self.owner_agent(member, name).cloned() else {
+            return Err(NOT_OWNER_AGENT.into());
+        };
+        self.remove_owner_agent(member, name);
+        let dir = self
+            .path
+            .parent()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf);
+        let line = serde_json::json!({
+            "at": crate::chat::now_ms(),
+            "project": self.room.project,
+            "by": "host",
+            "do": "remove_agent",
+            "member": member,
+            "name": self.member(member).map(|m| m.name.clone()),
+            "agent": gone.name,
+            "runtime": gone.runtime,
+            "undo": format!("{} offers {} again and the host approves it", self.name_of(member), gone.name),
+        });
+        let write = |dir: PathBuf| -> io::Result<()> {
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join("room-owner-actions.jsonl"))?;
+            io::Write::write_all(&mut f, format!("{line}\n").as_bytes())
+        };
+        if let Some(Err(e)) = dir.map(write) {
+            eprintln!("yoke: logging the host's Remove of an Owner's agent: {e}");
+        }
+        Ok(())
+    }
+
     /// Take back `member`'s agent `name`: its waiting offer is closed in the audit log as
     /// withdrawn and answered, and an approved one is removed.
     fn withdraw_agent(&mut self, member: &str, name: &str) -> (Vec<Frame>, Result<Answer, String>) {
@@ -3886,11 +3974,7 @@ impl HostRoom {
             .filter(|r| !self.room.recorded.contains(r))
             .cloned()
             .collect();
-        let Some(dir) = self.rooms_parent() else {
-            return;
-        };
-        let running = matches!(std::fs::metadata(dir.join(crate::stop::FILE)), Err(e) if e.kind() == io::ErrorKind::NotFound);
-        if unrecorded.is_empty() || !running {
+        if unrecorded.is_empty() || !self.running() {
             return;
         }
         for id in unrecorded {
@@ -5831,6 +5915,17 @@ impl HostRoom {
             }
             fitted = v;
             &fitted
+        } else if kind == "agents" && !self.room.owner_agents.is_empty() {
+            // Owners' approved agents, each under its person, for every member's panel.
+            let mut v = value.clone();
+            if let Some(o) = v.as_object_mut() {
+                o.insert(
+                    "owner_agents".into(),
+                    serde_json::json!(self.shared_owner_agents(false)),
+                );
+            }
+            fitted = v;
+            &fitted
         } else {
             value
         };
@@ -6243,7 +6338,8 @@ impl Sous for AppSous<'_> {
     fn beads(&self) -> Result<serde_json::Value, String> {
         *self.read.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let project = self.project()?;
-        let list = crate::beads::list(self.bridge, &project).map_err(|e| e.to_string())?;
+        let list = crate::beads::recent(self.bridge, &project, crate::beads::READ_TIMEOUT)
+            .map_err(|e| e.to_string())?;
         *self.read.lock().unwrap_or_else(|e| e.into_inner()) = Some(list.clone());
         crate::beads::with_last_comments(list, |all, ids| {
             crate::beads::last_comments_in(self.bridge, &project, all, ids)
