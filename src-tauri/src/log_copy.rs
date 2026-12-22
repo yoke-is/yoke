@@ -862,7 +862,8 @@ const DEVICE_PARTS: [&str; 20] = [
 
 /// What else stays readable in a word that names a device: models and agents, and the small words
 /// between them, unless someone is called that (`Max`).
-const PLAIN_WORDS: [&str; 80] = [
+const PLAIN_WORDS: [&str; 81] = [
+    "github",
     "localhost",
     "array",
     "audio",
@@ -986,9 +987,10 @@ fn device_hits(text: &str, known: &Known) -> Vec<Hit> {
     });
     let told = |w: &Range<usize>| {
         let after = &text[w.end..];
-        // `Yoke can't reach its server` names none, and an account isn't one.
-        let named = !after.starts_with('@')
-            && (after.starts_with(':') || !line(w.start).ends_with("can't reach "));
+        // `Yoke can't reach its server` names none.
+        let named = after.is_empty()
+            || after.starts_with([':', '\n'])
+            || !line(w.start).ends_with("can't reach ");
         (named && HOST.is_match(line(w.start)))
             || (text[..w.start].ends_with('@') && text[w.end..].starts_with(": Permission denied"))
     };
@@ -2808,6 +2810,13 @@ mod tests {
                 &known
             ),
             "yoke: ssh: [user]@[name]: Permission denied (publickey)"
+        );
+        assert_eq!(
+            cleaned(
+                "yoke: can't reach danaserver\nyoke: git@github.com: Permission denied; GitHub ok",
+                &known
+            ),
+            "yoke: can't reach [name]\nyoke: [email]: Permission denied; GitHub ok"
         );
         let line = "yoke: Yoke can't reach its server.\nyoke: its turn; root ok";
         assert_eq!(cleaned(line, &known), line);
