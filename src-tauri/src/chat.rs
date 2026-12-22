@@ -314,6 +314,9 @@ pub enum Event {
         ticket: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         retry: Option<u8>,
+        /// The swarm didn't confirm it took this, so it may not have.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unconfirmed: bool,
         #[serde(default)]
         author: Author,
     },

@@ -2148,6 +2148,7 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
                     resent,
                     ticket: Some("t1".into()),
                     retry: Some(retry),
+                    unconfirmed: false,
                     author: Author {
                         role: Role::Notice,
                         name: "Yoke".into(),

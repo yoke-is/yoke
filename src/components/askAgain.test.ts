@@ -140,6 +140,16 @@ describe("Ask again", () => {
     await vi.waitFor(() => expect(lines(m.draw(), "m1")[0]).toMatch(/^Asked again at /));
   });
 
+  it("says when nobody could confirm that the agent was asked, and doesn't offer another press yet", async () => {
+    const m = await asSam({});
+    const askedAt = Date.now() - 2 * MINUTE;
+    m.chat.threads.set("p", [...m.chat.threads.get("p")!, { type: "asked_again", id: "m1", at: askedAt, resent: true, unconfirmed: true, author: { id: "g", name: "Sam", role: "guest" } }] as never);
+    const el = m.draw();
+    expect(lines(el, "m1")[0]).toMatch(/^Asked again at .+, but Yoke couldn't confirm that Dragon got it$/);
+    expect(el.querySelector(".asked-again")!.hasAttribute("title")).toBe(false);
+    expect(buttons(el)).toHaveLength(0);
+  });
+
   it.each([["a Viewer", { access: "viewer" }], ["someone not let in yet", { admitted: false }], ["someone removed", { removed: true }]])("isn't offered to %s", async (_, room) => {
     const el = (await asSam(room)).draw();
     expect(buttons(el)).toHaveLength(0);

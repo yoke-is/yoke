@@ -968,13 +968,9 @@ pub trait Sous {
     ) -> Result<Event, String> {
         Err("The host's Yoke can't steer agents".into())
     }
-    /// The agent `member`'s own unanswered `message` went to (none: the Concierge) and its words,
+    /// The agent that has `member`'s own unanswered `message` (`sous`: the Concierge) and its words,
     /// if they may ask again for its answer now.
-    fn may_ask_again(
-        &self,
-        _message: &str,
-        _member: &str,
-    ) -> Result<(Option<String>, String), String> {
+    fn may_ask_again(&self, _message: &str, _member: &str) -> Result<(String, String), String> {
         Err("The host's Yoke can't ask an agent again".into())
     }
     /// Ask again for an answer to `member`'s own `message`, as the host's own Ask again does.
@@ -1169,8 +1165,8 @@ pub enum OwnerAsk {
         message: String,
     },
     /// Ask again for an answer to `message`, which the asker sent and no agent has answered: its id
-    /// in the thread. An Owner's or a Collaborator's. The host takes one ask per message in ten
-    /// minutes, so sending it again never asks twice.
+    /// in the thread. An Owner's or a Collaborator's. The host keeps each ask that went or may have
+    /// gone and takes one per message in ten minutes, so sending it again never asks twice.
     AskAgain {
         message: String,
     },
@@ -5387,8 +5383,8 @@ impl HostRoom {
             text,
             context: None,
             canvas: None,
-            // None would mean the front desk, which may not be who has the message.
-            cook: Some(cook.unwrap_or_else(|| "sous".into())),
+            // Named even for the Concierge: none would mean the front desk, who may not have it.
+            cook: Some(cook),
             channel,
             logged: false,
             hire: None,
@@ -5410,7 +5406,9 @@ impl HostRoom {
             self.refund(spent);
             return Err(NOT_LOGGED.into());
         }
-        sous.ask_again(message, member)
+        let mut e = sous.ask_again(message, member)?;
+        no_ticket(&mut e);
+        Ok(e)
     }
 
     /// Cancel `message` for `member`, who asked to: theirs still waiting for Approve is dropped
@@ -6222,6 +6220,13 @@ fn fit_beads_within(list: &serde_json::Value, reserve: usize) -> serde_json::Val
     serde_json::json!({"beads": beads, "omitted": omitted, "omitted_open": omitted_open})
 }
 
+/// A kitchen ticket id is the host's own bookkeeping: it stays on their Mac.
+fn no_ticket(e: &mut Event) {
+    if let Event::Sent { ticket, .. } | Event::AskedAgain { ticket, .. } = e {
+        *ticket = None;
+    }
+}
+
 /// An event as the room gets it, small enough for one frame: an oversized context is left
 /// out, then an overlong text cut, each saying so. None if even that won't fit. A message's
 /// kitchen ticket id is the host's own bookkeeping and stays on the Mac.
@@ -6236,9 +6241,7 @@ fn fit_event(mut e: Event) -> Option<Event> {
             *text = crate::chat::unconfirmed_note(label);
         }
     }
-    if let Event::Sent { ticket, .. } = &mut e {
-        *ticket = None;
-    }
+    no_ticket(&mut e);
     let size = |e: &Event| serde_json::to_string(e).map_or(usize::MAX, |s| s.len());
     if size(&e) <= MAX_PLAIN {
         return Some(e);
@@ -6593,13 +6596,11 @@ impl Sous for AppSous<'_> {
                 }
             })
     }
-    fn may_ask_again(
-        &self,
-        message: &str,
-        member: &str,
-    ) -> Result<(Option<String>, String), String> {
+    fn may_ask_again(&self, message: &str, member: &str) -> Result<(String, String), String> {
         let p = self.project()?;
-        (self.threads.may_ask_again(&p.id, message, member)).map_err(ask_again_words)
+        (self.threads)
+            .may_ask_again(self.bridge, &p.id, message, member)
+            .map_err(ask_again_words)
     }
     fn ask_again(&self, message: &str, member: &str) -> Result<Event, String> {
         let p = self.project()?;
@@ -6638,16 +6639,12 @@ impl Sous for AppSous<'_> {
 
 /// Why asking again for a member failed, in words for them: the rest can name the host's machines.
 fn ask_again_words(e: crate::bridge::BridgeError) -> String {
-    use crate::bridge::BridgeError::{Invalid, Refused, Unconfirmed};
+    use crate::bridge::BridgeError::{Invalid, Refused};
     match e {
         Invalid(why) | Refused(why) => why,
         other => {
             eprintln!("yoke: asking again for a member failed: {other}");
-            if matches!(other, Unconfirmed(_)) {
-                "The host's Yoke may have asked its agent again, but couldn't confirm it. Wait a few minutes before you ask again.".into()
-            } else {
-                "The host's Yoke couldn't ask its agent again right now; try again".into()
-            }
+            "The host's Yoke couldn't ask its agent again right now; try again".into()
         }
     }
 }
@@ -7153,7 +7150,7 @@ pub(crate) mod tests {
         /// What runs each agent; one not here isn't known.
         pub backends: RefCell<BTreeMap<String, String>>,
         /// What a member may ask again about: the agent and the words. None: nothing.
-        pub may_ask: RefCell<Option<(Option<String>, String)>>,
+        pub may_ask: RefCell<Option<(String, String)>>,
         /// Each message asked again about, and who asked.
         pub asked_again: RefCell<Vec<(String, String)>>,
         /// How many times what runs an agent was read.
@@ -7221,11 +7218,7 @@ pub(crate) mod tests {
             crate::accountable::set(&dir, "P", bead, name, id, by, choices, expect)
                 .map_err(|e| e.to_string())
         }
-        fn may_ask_again(
-            &self,
-            message: &str,
-            _: &str,
-        ) -> Result<(Option<String>, String), String> {
+        fn may_ask_again(&self, message: &str, _: &str) -> Result<(String, String), String> {
             (self.may_ask.borrow().clone()).ok_or(format!("{message} can't be asked again"))
         }
         fn ask_again(&self, message: &str, member: &str) -> Result<Event, String> {
@@ -7234,8 +7227,9 @@ pub(crate) mod tests {
                 id: message.into(),
                 at: 7,
                 resent: false,
-                ticket: None,
+                ticket: Some("t7".into()),
                 retry: None,
+                unconfirmed: false,
                 author: Author::guest(member, "Sam"),
             })
         }
@@ -10407,7 +10401,7 @@ pub(crate) mod tests {
 
     /// Sam's ask again about message `01MSG`, made of a room whose agent `app` runs Claude Code.
     fn asks_again(h: &HostRoom, sous: &FakeSous) -> Result<Event, String> {
-        *sous.may_ask.borrow_mut() = Some((Some("app".into()), "Fix the login page".into()));
+        *sous.may_ask.borrow_mut() = Some(("app".into(), "Fix the login page".into()));
         (sous.backends.borrow_mut()).insert("app".into(), "claude".into());
         h.ask_again("m1", "01MSG", sous)
     }
@@ -10431,7 +10425,11 @@ pub(crate) mod tests {
         h.room.auto_approve = true;
         let one = crate::request_cap::Limit { per_day: Some(1) };
         crate::request_cap::set(d.path(), "P", one, "Dan", 0).unwrap();
-        assert!(asks_again(&h, &sous).is_ok());
+        let went_as = asks_again(&h, &sous).unwrap();
+        assert!(
+            matches!(went_as, Event::AskedAgain { ticket: None, .. }),
+            "the host's ticket id stays on the Mac"
+        );
         assert_eq!(*sous.asked_again.borrow(), [("01MSG".into(), "m1".into())]);
         let entry = format!("{:?}", crate::audit::read(d.path(), "P").unwrap());
         assert!(
