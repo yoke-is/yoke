@@ -506,6 +506,57 @@ describe("a press that finds its prompt gone", () => {
     expect(prompts.note.get("p")).toBe(missed);
   });
 
+  it.each([
+    ["before the press", () => "gone"],
+    ["at the press", () => { throw { kind: "failed", message: "kitchen press: expected text not found" }; }],
+  ])("keeps the note through a read that catches the screen between prompts, but not for a much later one (%s)", async (_when, answer) => {
+    const { prompts, readPrompts, answerPrompt, ANSWERED_MS } = await import("../agentPrompts");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      for (const [wait, note] of [[1000, missed], [ANSWERED_MS + 1, undefined]] as const) {
+        prompts.open.set("p", [ask]);
+        world(answer, []);
+        await answerPrompt(p as never, ask, 1);
+        await settle();
+        expect(prompts.note.get("p")).toBe(missed);
+        vi.setSystemTime(Date.now() + wait);
+        world(answer, [next]);
+        await readPrompts(p as never, busySous as never);
+        expect(prompts.open.get("p")!.map((x) => x.id)).toEqual(["pnext"]);
+        expect(prompts.note.get("p")).toBe(note);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("drops a read that was out when a press failed, so the old card doesn't come back beside the new one", async () => {
+    const { prompts, readPrompts, answerPrompt } = await import("../agentPrompts");
+    prompts.open.set("p", [ask]);
+    const reads: ((v: unknown) => void)[] = [];
+    let fail: (e: unknown) => void = () => {};
+    app.call.mockImplementation((cmd) => new Promise((r, no) => (cmd === "agent_prompts" ? reads.push(r) : (fail = no))));
+    const pressing = answerPrompt(p as never, ask, 1);
+    const old = readPrompts(p as never, busySous as never);
+    fail({ kind: "failed", message: "kitchen press: expected text not found" });
+    await pressing;
+    reads[0]([ask]);
+    await old;
+    await settle();
+    reads[1]([next]);
+    await settle();
+    expect(prompts.open.get("p")!.map((x) => x.id)).toEqual(["pnext"]);
+    expect(prompts.note.get("p")).toBe(missed);
+  });
+
+  it("swaps a prompt answered in the terminal for that agent's next one at once, leaving another agent's its second look", async () => {
+    const { prompts, readPrompts } = await import("../agentPrompts");
+    prompts.open.set("p", [ask, { ...ask, id: "pbea", agent: "bea" }]);
+    world(() => null, [next]);
+    await readPrompts(p as never, busySous as never);
+    expect(prompts.open.get("p")!.map((x) => x.id)).toEqual(["pnext", "pbea"]);
+  });
+
   it("names another agent's question that closed in the same read beside the note", async () => {
     const { prompts } = await import("../agentPrompts");
     const { promptCards } = await import("./promptCard");
