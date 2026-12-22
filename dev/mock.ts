@@ -1669,6 +1669,7 @@ mockIPC(async (cmd, args) => {
     case "drafts_keep":
       return null;
     case "drafts_take":
+      return { drafts: [], lost: params.has("draftslost") };
     case "terminal_still_open":
       return [];
     // `?stopped`: the window opens stopped, as after a relaunch.

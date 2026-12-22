@@ -3,16 +3,18 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const calls: { cmd: string; args?: unknown }[] = [];
 let kept: unknown[] = [];
 let keepFails = false;
-let onClosing: (() => Promise<void>) | null = null;
+let lost = false;
+const listeners = new Map<string, () => Promise<void> | void>();
+const onClosing = () => listeners.get("project-closing")!() as Promise<void>;
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (cmd: string, args?: unknown) => {
     calls.push({ cmd, args });
     if (cmd === "drafts_keep" && keepFails) throw new Error("no");
-    return cmd === "drafts_take" ? kept : null;
+    return cmd === "drafts_take" ? { drafts: kept, lost } : null;
   }),
 }));
 vi.mock("@tauri-apps/api/event", () => ({
-  listen: vi.fn(async (_: string, f: () => Promise<void>) => { onClosing = f; return () => {}; }),
+  listen: vi.fn(async (name: string, f: () => Promise<void>) => { listeners.set(name, f); return () => {}; }),
 }));
 
 beforeEach(() => {
@@ -20,7 +22,8 @@ beforeEach(() => {
   calls.length = 0;
   kept = [];
   keepFails = false;
-  onClosing = null;
+  lost = false;
+  listeners.clear();
 });
 
 describe("carrying unsent work across a reload", () => {
@@ -34,8 +37,8 @@ describe("carrying unsent work across a reload", () => {
       return [{ project: "p", place: "library-recording", key: "p", text: "{\"data\":\"AA==\"}" }];
     }, () => {});
     const reload = vi.fn(() => order.push("reload"));
-    watchClosing(reload);
-    await onClosing!();
+    watchClosing({ reload, listed: Promise.resolve(), relist: async () => {}, notice: () => {} });
+    await onClosing();
     const keep = calls.find((c) => c.cmd === "drafts_keep");
     expect(keep?.args).toEqual({ drafts: [
       { project: "p", place: "composer", key: "p", text: "half a thought" },
@@ -49,8 +52,8 @@ describe("carrying unsent work across a reload", () => {
     carry("composer", () => [{ project: "p", place: "composer", key: "p", text: "unsent" }], () => {});
     keepFails = true;
     const reload = vi.fn();
-    watchClosing(reload);
-    await onClosing!();
+    watchClosing({ reload, listed: Promise.resolve(), relist: async () => {}, notice: () => {} });
+    await onClosing();
     expect(reload).not.toHaveBeenCalled();
   });
 
@@ -59,7 +62,11 @@ describe("carrying unsent work across a reload", () => {
     const { carry, watchClosing } = await import("./carry");
     const composer = vi.fn();
     carry("composer", () => [], composer);
-    watchClosing(() => {});
+    let listed!: () => void;
+    watchClosing({ reload: () => {}, listed: new Promise<void>((r) => (listed = r)), relist: async () => {}, notice: () => {} });
+    await new Promise((r) => setTimeout(r, 5));
+    expect(calls.some((c) => c.cmd === "drafts_take")).toBe(false);
+    listed();
     await vi.waitFor(() => expect(composer).toHaveBeenCalledWith([{ project: "p", place: "composer", key: "p", text: "back" }]));
     const board = vi.fn();
     carry("board", () => [], board);
@@ -72,6 +79,26 @@ describe("carrying unsent work across a reload", () => {
     carry("composer", () => [], take);
     restore(null as never);
     expect(take).not.toHaveBeenCalled();
+  });
+
+  it("tells the person when the last window was reloaded before it could hand its work over", async () => {
+    lost = true;
+    const { watchClosing, LOST } = await import("./carry");
+    const notice = vi.fn();
+    watchClosing({ listed: Promise.resolve(), relist: async () => {}, notice });
+    await vi.waitFor(() => expect(notice).toHaveBeenCalledWith(LOST));
+    expect(LOST).toBe("Yoke reloaded this window when a project closed, and some unsent text in that project couldn't be kept.");
+  });
+
+  it("takes back what a reopened project kept only once the project list holds it again", async () => {
+    const { carry, watchClosing } = await import("./carry");
+    const order: string[] = [];
+    carry("composer", () => [], () => order.push("restored"));
+    watchClosing({ listed: Promise.resolve(), relist: async () => { order.push("listed"); }, notice: () => {} });
+    await vi.waitFor(() => expect(calls.filter((c) => c.cmd === "drafts_take")).toHaveLength(1));
+    kept = [{ project: "p", place: "composer", key: "p", text: "back" }];
+    await listeners.get("project-access-changed")!();
+    await vi.waitFor(() => expect(order).toEqual(["listed", "restored"]));
   });
 
   it("a store that fails to list gives nothing and the others still go", async () => {

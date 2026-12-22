@@ -1,4 +1,3 @@
-import { listen } from "@tauri-apps/api/event";
 import { installPressHold } from "./pressHold";
 import { startHandsPolling } from "./components/hands";
 import { allocationOverlay } from "./components/allocation";
@@ -6,7 +5,7 @@ import { notePlace } from "./nav";
 import { limitBar, setLimitAccountsFromSettings, setLimitMovePaused, setLimitSwitchAt, watchLimits } from "./components/limitBanner";
 import { installCommandPalette } from "./commandPalette";
 import { watchRelay, watchRooms } from "./room";
-import { call, loadProjects, onRender, refreshProject, selectedProject, setMode, state, type GuestView } from "./app";
+import { call, loadProjects, onRender, refreshProject, selectedProject, setMode, showNotice, state, type GuestView } from "./app";
 import { registerSecretItemPublisher } from "./components/secretLinkButton";
 import { itemSharePublisher } from "./itemSharePublisher";
 import { addOrJoin, becomeGuest, browserMacBanner, guestAddProject, guestBanner, openBrowserRoom, resumeBrowserJoin, tellShutOut, watchGuest, watchJoinLinks, welcome, invitations, loadInvitations } from "./guest";
@@ -394,9 +393,7 @@ async function boot() {
   if (state.role === "host") void resumeSetup();
   void startUpdates(updateSafety);
   watchStop();
-  watchClosing();
-  // A project closed to whoever is signed in opened again: it is listed by name once more.
-  void listen("project-opened", () => void loadProjects());
+  watchClosing({ listed: projects, relist: loadProjects, notice: showNotice });
   const person = loadPerson();
   void watchSharedItemLinks(Promise.allSettled([projects, person]));
   watchRelay();

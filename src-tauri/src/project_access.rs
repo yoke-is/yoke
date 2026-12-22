@@ -103,11 +103,29 @@ enum Now {
 static NOW: Mutex<Now> = Mutex::new(Now::Unknown);
 /// The data folder, once the app has opened it; `auth` changes are saved there.
 static HOME: OnceLock<PathBuf> = OnceLock::new();
-/// Called with each project whose access changed: `None` when it opened.
-type Hook = Arc<dyn Fn(&str, Option<Why>) + Send + Sync>;
+/// One project whose access changed: closed now for `now`'s reason, or open when it is none, and
+/// what it was before, none when it was open (or not yet told, at launch).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Change {
+    pub project: String,
+    pub now: Option<Why>,
+    pub was: Option<Why>,
+}
+
+impl Change {
+    /// It was open and is closed now: what the window shows of it has to go.
+    pub fn closes(&self) -> bool {
+        self.was.is_none() && self.now.is_some()
+    }
+}
+
+/// Called with each batch of changes, in the order they happened.
+type Hook = Arc<dyn Fn(&[Change]) + Send + Sync>;
 static HOOKS: Mutex<Vec<Hook>> = Mutex::new(Vec::new());
 /// Each project's access as last told to the hooks, per data folder.
 static TOLD: Mutex<BTreeMap<PathBuf, BTreeMap<String, Why>>> = Mutex::new(BTreeMap::new());
+/// The one thread that tells the hooks, so batches arrive in the order they were worked out.
+static TELLER: OnceLock<Mutex<std::sync::mpsc::Sender<Vec<Change>>>> = OnceLock::new();
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -121,7 +139,12 @@ fn saved(dir: &Path) -> Saved {
         .unwrap_or_default()
 }
 
+/// Held across each read, change and write of the file, so two changes at once can't undo one another
+/// (a member's answer bringing back a sign-out's `ended`).
+static SAVING: Mutex<()> = Mutex::new(());
+
 fn save(dir: &Path, change: impl FnOnce(&mut Saved)) {
+    let _saving = lock(&SAVING);
     let mut s = saved(dir);
     let before = s.clone();
     change(&mut s);
@@ -212,58 +235,74 @@ pub fn start(dir: &Path, stop: Arc<crate::stop::Stop>) {
     settle(dir);
     let dir = dir.to_path_buf();
     crate::stop::spawn("project-access", move || loop {
-        check(&dir, stopped(), &ask_server);
+        confirm(&dir, &stopped, &ask_server);
         std::thread::sleep(CONFIRM_EVERY);
     });
 }
 
-/// Adds a hook, called off the window's thread and holding no lock of Yoke's, whenever a project
-/// closes or opens. It can be called twice for the same state.
-pub fn on_change(hook: impl Fn(&str, Option<Why>) + Send + Sync + 'static) {
+/// Adds a hook, called off the window's thread and holding no lock of Yoke's, with each batch of
+/// projects whose access changed. It can be told a state it already knew.
+pub fn on_change(hook: impl Fn(&[Change]) + Send + Sync + 'static) {
     lock(&HOOKS).push(Arc::new(hook));
 }
 
 /// Tells the hooks about each project whose access changed since they last heard.
 pub fn settle(dir: &Path) {
+    let mut told = lock(&TOLD);
+    // Worked out under the lock, so an older state never replaces a newer one.
     let now = closed(dir);
-    let changes: Vec<(String, Option<Why>)> = {
-        let mut told = lock(&TOLD);
-        let first = !told.contains_key(dir);
-        let before = told.entry(dir.to_path_buf()).or_default();
-        let mut changes: Vec<_> = now
-            .iter()
-            .filter(|(p, why)| before.get(*p) != Some(*why))
-            .map(|(p, why)| (p.clone(), Some(*why)))
-            .collect();
-        changes.extend(
-            before
-                .keys()
-                .filter(|p| !now.contains_key(*p))
-                .map(|p| (p.clone(), None)),
-        );
-        // At launch each moved project is told once, open ones too.
-        if first {
-            for p in recorded(dir) {
-                if !now.contains_key(&p) {
-                    changes.push((p, None));
+    let first = !told.contains_key(dir);
+    let before = told.entry(dir.to_path_buf()).or_default();
+    let mut changes: Vec<Change> = now
+        .iter()
+        .filter(|(p, why)| before.get(*p) != Some(*why))
+        .map(|(p, why)| Change {
+            project: p.clone(),
+            now: Some(*why),
+            was: before.get(p).copied(),
+        })
+        .collect();
+    changes.extend(
+        (before.iter())
+            .filter(|(p, _)| !now.contains_key(*p))
+            .map(|(p, was)| Change {
+                project: p.clone(),
+                now: None,
+                was: Some(*was),
+            }),
+    );
+    // At launch each moved project is told once, open ones too.
+    if first {
+        for p in recorded(dir) {
+            if !now.contains_key(&p) {
+                changes.push(Change {
+                    project: p,
+                    now: None,
+                    was: None,
+                });
+            }
+        }
+    }
+    *before = now;
+    if !changes.is_empty() {
+        // Sent while the lock is held, so batches queue in the order they were worked out.
+        let _ = lock(teller()).send(changes);
+    }
+}
+
+fn teller() -> &'static Mutex<std::sync::mpsc::Sender<Vec<Change>>> {
+    TELLER.get_or_init(|| {
+        let (send, take) = std::sync::mpsc::channel::<Vec<Change>>();
+        crate::stop::spawn("project-access-hooks", move || {
+            for batch in take {
+                let hooks = lock(&HOOKS).clone();
+                for hook in &hooks {
+                    hook(&batch);
                 }
             }
-        }
-        *before = now;
-        changes
-    };
-    if changes.is_empty() {
-        return;
-    }
-    let hooks = lock(&HOOKS).clone();
-    // one-shot: tells the hooks of one change, which may use the Keychain and the disk
-    std::thread::spawn(move || {
-        for (project, why) in changes {
-            for hook in &hooks {
-                hook(&project, why);
-            }
-        }
-    });
+        });
+        Mutex::new(send)
+    })
 }
 
 fn changed() {
@@ -287,7 +326,7 @@ pub fn signed_in(account: Account) {
         // here, and the ask needs it for the sign-in.
         let dir = dir.clone();
         // one-shot: one check of the moved projects for the account that just signed in
-        std::thread::spawn(move || check(&dir, stopped(), &ask_server));
+        std::thread::spawn(move || confirm(&dir, &stopped, &ask_server));
     }
     changed();
 }
@@ -307,42 +346,62 @@ pub fn signed_out() {
 /// error (offline, signed out, a sign-in outage) changes nothing, to be asked again. It never goes
 /// through the window's commands, which the closed project refuses. A record that can't be read
 /// names no server to ask.
-pub fn confirm(dir: &Path, ask: &dyn Fn(&Binding) -> Result<bool, String>) {
+/// `ask` asks `b`'s server whether `who` is a member, with `who`'s own sign-in.
+pub fn confirm(
+    dir: &Path,
+    stopped: &dyn Fn() -> bool,
+    ask: &dyn Fn(&Binding, &Account) -> Result<bool, String>,
+) {
+    // One pass at a time: the minute's check and a sign-in's needn't both ask.
+    let Ok(_one) = CONFIRMING.try_lock() else {
+        return;
+    };
     let Some(who) = account(dir) else {
         return;
     };
     for (project, why) in closed(dir) {
+        if stopped() {
+            return;
+        }
         if !matches!(why, Why::NotConfirmed | Why::NotAMember) {
             continue;
         }
         let Ok(Some(b)) = server_move::read(dir, &project) else {
             continue;
         };
-        if let Ok(member) = ask(&b) {
+        let Ok(member) = ask(&b, &who) else {
+            continue;
+        };
+        // Someone else signed in while it asked: the answer was about an account no longer here.
+        if account(dir).as_ref() == Some(&who) {
             heard(dir, &b.relay, &b.room, &who, member);
         }
     }
 }
 
-/// One of the app's checks: none while everything is stopped.
-fn check(dir: &Path, stopped: bool, ask: &dyn Fn(&Binding) -> Result<bool, String>) {
-    if !stopped {
-        confirm(dir, ask);
-    }
-}
+static CONFIRMING: Mutex<()> = Mutex::new(());
 
 /// How often `confirm` asks again, while a project stays closed to someone signed in.
 pub const CONFIRM_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// `confirm`'s `ask` for the app: reads the project's channels, which only a member may, with the
 /// sign-in of whoever is signed in here.
-pub fn ask_server(b: &Binding) -> Result<bool, String> {
+pub fn ask_server(b: &Binding, who: &Account) -> Result<bool, String> {
+    let id = who.id.clone();
+    let token: crate::relay::Token =
+        Arc::new(move || crate::auth::token_of(&id).map_err(|e| e.to_string()));
+    ask_with(b, &crate::relay::base(), token)
+}
+
+/// `ask_server` against the relays `base` trusts, with `token` for the sign-in: asked once, as the
+/// next check asks again.
+fn ask_with(b: &Binding, base: &str, token: crate::relay::Token) -> Result<bool, String> {
     use crate::project_tasks::Server;
-    if !crate::relay::trusted(&b.relay, &crate::relay::base()) {
+    if !crate::relay::trusted(&b.relay, base) {
         return Err(crate::rooms::UNTRUSTED.into());
     }
-    let server = crate::project_tasks::Project::new(&b.relay, &b.room, crate::relay::clerk_token());
-    match server.ask("GET", "/channels", None) {
+    let server = crate::project_tasks::Project::new(&b.relay, &b.room, token);
+    match server.ask_once("GET", "/channels", None) {
         Ok(_) => Ok(true),
         Err(r) if matches!(r.code.as_deref(), Some("not_member" | "project_erased")) => Ok(false),
         Err(r) => Err(r.why),
@@ -351,12 +410,20 @@ pub fn ask_server(b: &Binding) -> Result<bool, String> {
 
 /// What the server of `relay`'s `room` just said about the account signed in here, for the app's
 /// own data folder. Nothing is saved before the app opens it, or while nobody is signed in.
-pub fn server_said(relay: &str, room: &str, member: bool) {
+pub fn server_said(relay: &str, room: &str, asked: Option<Account>, member: bool) {
     let Some(dir) = HOME.get() else {
         return;
     };
-    if let Some(account) = account(dir) {
-        heard(dir, relay, room, &account, member);
+    if let Some(asked) = asked {
+        said(dir, relay, room, &asked, member);
+    }
+}
+
+/// Saves what the server said about `asked`, the account whose sign-in went with the request, unless
+/// someone else is signed in now.
+fn said(dir: &Path, relay: &str, room: &str, asked: &Account, member: bool) {
+    if account(dir).as_ref() == Some(asked) {
+        heard(dir, relay, room, asked, member);
     }
 }
 
@@ -510,7 +577,7 @@ mod tests {
         assert_eq!(may_open(d.path(), "p"), Access::Closed(Why::NotConfirmed));
         let asked = std::cell::RefCell::new(Vec::new());
         // Offline: nothing changes, and it is asked again next time.
-        confirm(d.path(), &|b| {
+        confirm(d.path(), &|| false, &|b, _| {
             asked.borrow_mut().push(b.room.clone());
             Err("offline".into())
         });
@@ -520,17 +587,46 @@ mod tests {
             "the unreadable record names no server"
         );
         assert_eq!(may_open(d.path(), "p"), Access::Closed(Why::NotConfirmed));
-        confirm(d.path(), &|b| Ok(b.room == "r1"));
+        confirm(d.path(), &|| false, &|b, _| Ok(b.room == "r1"));
         assert_eq!(may_open(d.path(), "p"), Access::Open);
         assert_eq!(may_open(d.path(), "q"), Access::Closed(Why::NotAMember));
         // Someone not a member is asked again, so being let in later opens it.
         asked.borrow_mut().clear();
-        confirm(d.path(), &|b| {
+        confirm(d.path(), &|| false, &|b, _| {
             asked.borrow_mut().push(b.room.clone());
             Ok(true)
         });
         assert_eq!(*asked.borrow(), ["r2"], "an open project isn't asked");
         assert_eq!(may_open(d.path(), "q"), Access::Open);
+    }
+
+    #[test]
+    fn an_answer_counts_only_for_the_account_that_asked_while_it_is_still_signed_in() {
+        let d = tempfile::tempdir().unwrap();
+        record(d.path(), "p", &moved());
+        save(d.path(), |s| s.account = Some(ada()));
+        let bea = Account {
+            id: "user_bea".into(),
+            ..ada()
+        };
+        // Bea signed in here while Ada's read was on its way: Ada's answer is dropped.
+        confirm(d.path(), &|| false, &|_, who| {
+            assert_eq!(who, &ada(), "asked with the account it is about");
+            save(d.path(), |s| s.account = Some(bea.clone()));
+            Ok(true)
+        });
+        assert_eq!(may_open(d.path(), "p"), Access::Closed(Why::NotConfirmed));
+        save(d.path(), |s| s.account = Some(ada()));
+        assert_eq!(
+            may_open(d.path(), "p"),
+            Access::Closed(Why::NotConfirmed),
+            "not saved for Ada"
+        );
+        // An answer the project server gave a request made with Bea's sign-in, read once Ada is back.
+        said(d.path(), "https://relay.example", "r1", &bea, true);
+        assert_eq!(may_open(d.path(), "p"), Access::Closed(Why::NotConfirmed));
+        said(d.path(), "https://relay.example", "r1", &ada(), true);
+        assert_eq!(may_open(d.path(), "p"), Access::Open);
     }
 
     #[test]
@@ -541,7 +637,9 @@ mod tests {
             s.account = Some(ada());
             s.ended = true;
         });
-        confirm(d.path(), &|_| panic!("asked while signed out"));
+        confirm(d.path(), &|| false, &|_, _| {
+            panic!("asked while signed out")
+        });
         assert_eq!(may_open(d.path(), "p"), Access::Closed(Why::SignedOut));
     }
 
@@ -556,7 +654,7 @@ mod tests {
         assert_eq!(account(d.path()), Some(ada()));
         assert_eq!(may_open(d.path(), "p"), Access::Open);
         // Offline: the server can't be asked, and nothing it said before is forgotten.
-        confirm(d.path(), &|_| {
+        confirm(d.path(), &|| false, &|_, _| {
             Err("Yoke can't reach the project server.".into())
         });
         assert_eq!(may_open(d.path(), "p"), Access::Open);
@@ -595,13 +693,22 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         record(d.path(), "p", &moved());
         save(d.path(), |s| s.account = Some(ada()));
-        check(d.path(), true, &|_| panic!("asked while stopped"));
-        let asked = std::cell::Cell::new(0);
-        check(d.path(), false, &|_| {
+        record(d.path(), "q", &moved_to("r2"));
+        confirm(d.path(), &|| true, &|_, _| panic!("asked while stopped"));
+        // Stop pressed during the first ask: the second project isn't asked.
+        let (asked, stop) = (std::cell::Cell::new(0), std::cell::Cell::new(false));
+        confirm(d.path(), &|| stop.get(), &|_, _| {
+            asked.set(asked.get() + 1);
+            stop.set(true);
+            Err("stopped meanwhile".into())
+        });
+        assert_eq!(asked.get(), 1, "Stop ends the pass");
+        stop.set(false);
+        confirm(d.path(), &|| stop.get(), &|_, _| {
             asked.set(asked.get() + 1);
             Ok(true)
         });
-        assert_eq!(asked.get(), 1, "asked once Resume is pressed");
+        assert_eq!(asked.get(), 3, "both asked once Resume is pressed");
     }
 
     fn moved_to(room: &str) -> Binding {

@@ -64,18 +64,47 @@ export function restore(items: Carried[]) {
   }
 }
 
+/** Said in a window the core had to reload before it could hand over what it held. */
+export const LOST = "Yoke reloaded this window when a project closed, and some unsent text in that project couldn't be kept.";
+
+interface Watch {
+  /** The page's own reload; a test passes its own. */
+  reload?: () => void;
+  /** Settles once the project list the window starts with has loaded. */
+  listed: Promise<unknown>;
+  /** Loads the project list again. */
+  relist: () => Promise<unknown>;
+  notice: (words: string) => void;
+}
+
+/** Takes back what the core kept, once the project list holds the projects it belongs to: a store
+ *  drops what belongs to a project it doesn't list. */
+async function takeBack(w: Watch, list: Promise<unknown>) {
+  await list.catch(() => {});
+  let taken: { drafts?: Carried[]; lost?: boolean } | null = null;
+  try {
+    taken = await invoke<{ drafts: Carried[]; lost: boolean }>("drafts_take");
+  } catch {
+    return;
+  }
+  if (taken?.lost) w.notice(LOST);
+  restore(taken?.drafts ?? []);
+}
+
 /** Takes back what the last window handed over, and reloads, keeping everything, when the core says
- *  a project closed. `reload` is the page's own reload; a test passes its own. */
-export function watchClosing(reload: () => void = () => location.reload()) {
-  void invoke<Carried[]>("drafts_take").then(restore, () => {});
-  // A project opened again: what was kept for it may come back.
-  void listen("project-opened", () => void invoke<Carried[]>("drafts_take").then(restore, () => {}));
+ *  a project closed. */
+export function watchClosing(w: Watch) {
+  const reload = w.reload ?? (() => location.reload());
+  void takeBack(w, w.listed);
+  // A project closed, opened or changed why it is closed: list them again, then take back what
+  // was kept for one that opened.
+  void listen("project-access-changed", () => void takeBack(w, w.relist()));
   void listen("project-closing", async () => {
     try {
       await handOver();
     } catch {
       // Not taken: this window doesn't reload itself and drop it. The core still reloads a window
-      // that doesn't answer, and logs that what it held wasn't handed over.
+      // that doesn't answer, and the next window says what was lost.
       return;
     }
     reload();

@@ -317,11 +317,11 @@ impl Auth {
                 return Ok(a.token.clone());
             }
         }
-        let refresh = self
-            .vault
-            .get()
-            .map_err(AuthError::Failed)?
-            .ok_or(AuthError::SignedOut)?;
+        let Some(refresh) = self.vault.get().map_err(AuthError::Failed)? else {
+            // The Keychain holds no sign-in, as after one removed outside Yoke: signed out.
+            (self.publish)(None);
+            return Err(AuthError::SignedOut);
+        };
         let form = [
             ("grant_type", "refresh_token"),
             ("refresh_token", refresh.as_str()),
@@ -654,6 +654,14 @@ const ORG_NAME_CHARS: usize = 100;
 const ORG_NAME_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The subject claimed by the access token; the relay still verifies the token.
+/// The account `token` was issued to, as project access tells accounts apart.
+pub fn account_of(token: &str) -> Option<crate::project_access::Account> {
+    Some(crate::project_access::Account {
+        issuer: Config::load().ok()?.issuer,
+        id: sub_claim(token)?,
+    })
+}
+
 pub(crate) fn sub_claim(jwt: &str) -> Option<String> {
     claims(jwt)?.get("sub")?.as_str().map(String::from)
 }

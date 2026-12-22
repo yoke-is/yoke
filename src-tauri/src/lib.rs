@@ -663,10 +663,20 @@ fn drafts_keep(b: State<'_, Arc<KitchenBridge>>, drafts: Vec<held_drafts::Draft>
 
 /// The unsent text the window may show now, handed over before a reload.
 #[tauri::command]
-fn drafts_take(b: State<'_, Arc<KitchenBridge>>) -> Vec<held_drafts::Draft> {
+fn drafts_take(b: State<'_, Arc<KitchenBridge>>) -> Taken {
     let dir = b.store().dir();
     let now = project_access::account(dir);
-    held_drafts::with(|h| h.take(dir, now.as_ref(), &held_drafts::InMemory))
+    Taken {
+        drafts: held_drafts::with(|h| h.take(dir, now.as_ref(), &held_drafts::InMemory)),
+        lost: UNANSWERED.swap(false, std::sync::atomic::Ordering::SeqCst),
+    }
+}
+
+#[derive(serde::Serialize)]
+struct Taken {
+    drafts: Vec<held_drafts::Draft>,
+    /// The last window was reloaded without handing over what it held.
+    lost: bool,
 }
 
 /// Counts the window's `drafts_keep` calls, so a reload asked of it can tell whether it answered.
@@ -676,8 +686,13 @@ static RELOAD_READY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64
 /// over its unsent text and reloads itself; an older page reloads itself, and one that doesn't
 /// answer is reloaded after `RELOAD_WAIT`.
 const PROJECT_CLOSING: &str = "project-closing";
-/// Told to the window when a project closed to it opens again, so it lists it and takes back what it kept.
-const PROJECT_OPENED: &str = "project-opened";
+/// Told to the window when any project's access changes, so it lists its projects again and takes
+/// back what it kept for one that opened.
+const PROJECT_ACCESS_CHANGED: &str = "project-access-changed";
+/// A reload asked of the window and not yet over.
+static RELOADING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The window was reloaded without handing over what it held: the next one says so.
+static UNANSWERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 const RELOAD_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Errors that mean the saved session no longer works: the window shows the Sign in step for them.
@@ -8705,23 +8720,35 @@ pub fn run() {
             use tauri::{Emitter, Manager};
             use tauri_plugin_deep_link::DeepLinkExt;
             let closing = app.handle().clone();
-            project_access::on_change(move |_, why| {
-                if why.is_none() {
-                    let _ = closing.emit(PROJECT_OPENED, ());
+            project_access::on_change(move |batch| {
+                // Any change, a new reason too: the window lists its projects again.
+                let _ = closing.emit(PROJECT_ACCESS_CHANGED, ());
+                if !batch.iter().any(project_access::Change::closes) {
+                    return;
+                }
+                // One reload at a time, however many projects close.
+                if RELOADING.swap(true, std::sync::atomic::Ordering::SeqCst) {
                     return;
                 }
                 let asked = RELOAD_READY.load(std::sync::atomic::Ordering::SeqCst);
                 if closing.emit(PROJECT_CLOSING, ()).is_err() {
+                    RELOADING.store(false, std::sync::atomic::Ordering::SeqCst);
                     return;
                 }
-                std::thread::sleep(RELOAD_WAIT);
-                if RELOAD_READY.load(std::sync::atomic::Ordering::SeqCst) != asked {
-                    return;
-                }
-                if let Some(w) = closing.get_webview_window("main") {
-                    applog::write("A project closed and the window didn't answer, so it was reloaded; what it held unsent wasn't handed over.");
-                    let _ = w.eval("location.reload()");
-                }
+                let app = closing.clone();
+                // one-shot: reloads a window that didn't answer that a project closed
+                std::thread::spawn(move || {
+                    std::thread::sleep(RELOAD_WAIT);
+                    RELOADING.store(false, std::sync::atomic::Ordering::SeqCst);
+                    if RELOAD_READY.load(std::sync::atomic::Ordering::SeqCst) != asked {
+                        return;
+                    }
+                    if let Some(w) = app.get_webview_window("main") {
+                        applog::write("A project closed and the window didn't answer, so it was reloaded; what it held unsent wasn't handed over.");
+                        UNANSWERED.store(true, std::sync::atomic::Ordering::SeqCst);
+                        let _ = w.eval("location.reload()");
+                    }
+                });
             });
             // A link opened Yoke, or reached it while it runs.
             if let Ok(Some(urls)) = app.deep_link().get_current() {

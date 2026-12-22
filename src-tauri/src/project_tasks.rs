@@ -163,7 +163,12 @@ impl Project {
                 Ok(r) => {
                     let read = r.into_json().map_err(|e| unasked(e.to_string()))?;
                     if reads_contents(method, path) {
-                        crate::project_access::server_said(&self.relay, &self.room, true);
+                        crate::project_access::server_said(
+                            &self.relay,
+                            &self.room,
+                            crate::auth::account_of(&token),
+                            true,
+                        );
                     }
                     return Ok(read);
                 }
@@ -179,7 +184,12 @@ impl Project {
                     // It answered, so it has a code even when its body names none.
                     let named_code = said["error"].as_str().map(str::to_string);
                     if code == 403 && matches!(error, "not_member" | "project_erased") {
-                        crate::project_access::server_said(&self.relay, &self.room, false);
+                        crate::project_access::server_said(
+                            &self.relay,
+                            &self.room,
+                            crate::auth::account_of(&token),
+                            false,
+                        );
                     }
                     return Err(Refusal {
                         code: Some(named_code.unwrap_or_else(|| format!("http_{code}"))),
