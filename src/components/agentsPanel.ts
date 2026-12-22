@@ -15,7 +15,6 @@ import { beadChip } from "./beadChip";
 import { agentContext, controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { agentRow, isRemote, isUnreachable, orderAgents, type AgentState, type Project } from "../logic";
-import { autonomyLine } from "../agentAutonomyLogic";
 import { ownerGroups, rowOwnerLine, ownerTitle, withViewerFirst, type OwnerGroup } from "../ownerLogic";
 import { modelText } from "../addAgent";
 import { shownName, signedInPerson } from "../signin";
@@ -359,7 +358,6 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const peek = !opened ? (held ? (watchable ? live(now) : now) : null) : !preview ? now : live(icon(Monitor, 12), now, hint, preview);
   const owned = rowOwnerLine(a.owner, p.kitchen.host, signedInPerson()?.user_id ?? null, guest);
   const owner = opened && owned && a.owner ? h("span", { class: "owner", title: ownerTitle(a.owner, guest) }, owned) : null;
-  const autonomy = opened && a.autonomy ? h("span", { class: "agent-autonomy" }, autonomyLine(a.autonomy)) : null;
   // Yoke holds the agents' thread until the host writes. While stopped, writing wouldn't resume it.
   const paused = sous && !guest && connectionsRunning() && agentsPaused(chat.threads.get(p.id) ?? [])
     ? h("span", { class: "now thread-paused" }, `Agents' thread paused. Write in ${remote ? `${p.name}'s` : "this"} chat to resume it.`)
@@ -437,7 +435,6 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
     opened || keepsName ? pill : null,
     more?.menu,
     owner,
-    autonomy,
     peek,
     paused,
     asks,
