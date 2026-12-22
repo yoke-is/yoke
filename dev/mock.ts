@@ -337,6 +337,8 @@ const silent = params.has("silent");
 let shots = 0;
 // The starter-CI pull request the mock "opened", so Open pull request shows it.
 let mockCiOpen = false;
+// Log links made from Copy logs in this page, newest first (log_link.rs keeps them in log-links.json).
+let mockLogLinks: { url: string; expires_at: string }[] = [];
 let mockKwInstalled = false;
 const mockReviews = new Map<number, number>();
 const mockOpenPulls = [
@@ -2530,6 +2532,19 @@ mockIPC(async (cmd, args) => {
         "2026-12-21 10:03:40 -0800 yoke: message to AP was unconfirmed: ticket \"[chat]\" not acknowledged",
         "2026-12-21 10:05:02 -0800 yoke: [name] left project-2",
       ].join("\n");
+    case "log_links":
+      return mockLogLinks;
+    case "log_link_make": {
+      // What src-tauri/src/log_link.rs answers once yoke.is made the link.
+      await new Promise((r) => setTimeout(r, 300));
+      const link = { url: `https://yoke.is/logs/${"5e".repeat(24)}`, expires_at: new Date(Date.now() + 7 * 86400e3).toISOString() };
+      mockLogLinks = [link, ...mockLogLinks.filter((l) => l.url !== link.url)];
+      return link;
+    }
+    case "log_link_delete":
+      await new Promise((r) => setTimeout(r, 200));
+      mockLogLinks = mockLogLinks.filter((l) => l.url !== (args as { url: string }).url);
+      return "deleted";
     case "report_send":
       await new Promise((r) => setTimeout(r, 600));
       return "https://yoke.is/support/t/#0123456789abcdef0123456789abcdef0123456789abcdef";

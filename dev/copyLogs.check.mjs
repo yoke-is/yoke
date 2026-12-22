@@ -1,5 +1,6 @@
 // Headless check: Copy logs, from the command palette, copies the cleaned log on one press and
-// shows exactly what is on the clipboard, at a wide and a narrow window.
+// shows exactly what is on the clipboard, then makes a secret link of that text, copies it and
+// deletes it, at a wide and a narrow window.
 //   python3 scripts/check-ui.py -- node dev/copyLogs.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
@@ -22,8 +23,9 @@ try {
     await page.keyboard.press('Enter');
     const dialog = page.getByRole('dialog', { name: 'Copy logs' });
     await dialog.waitFor();
-    assert.match(await dialog.locator('p.help').textContent(), /Nothing leaves this Mac\.$/);
+    assert.match(await dialog.locator('p.help').textContent(), /Copying sends nothing anywhere\.$/);
     assert.equal(await dialog.locator('pre').count(), 0, 'nothing is shown as copied before the press');
+    assert.equal(await dialog.locator('button.copy-logs-make-link').count(), 0, 'no link before a copy');
     await dialog.screenshot({ path: `${out}/copy-logs-${name}-1-open.png` });
 
     await dialog.locator('button.copy-logs-copy').click();
@@ -37,6 +39,20 @@ try {
     const box = await dialog.locator('button.copy-logs-copy').boundingBox();
     assert.ok(box && box.x + box.width <= width && box.y + box.height <= height, `${name}: Copy again is on screen`);
     await dialog.screenshot({ path: `${out}/copy-logs-${name}-2-copied.png` });
+
+    await dialog.locator('button.copy-logs-make-link').click();
+    const row = dialog.locator('li.copy-logs-link');
+    await row.waitFor();
+    const url = await row.locator('code').textContent();
+    assert.match(url, /^https:\/\/yoke\.is\/logs\/[0-9a-f]{48}$/);
+    await row.locator('button.copy-logs-link-copy').click();
+    await dialog.getByRole('status').filter({ hasText: 'The link is on your clipboard.' }).waitFor();
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), url);
+    const del = await row.locator('button.copy-logs-link-delete').boundingBox();
+    assert.ok(del && del.x + del.width <= width && del.y + del.height <= height, `${name}: Delete link is on screen`);
+    await dialog.screenshot({ path: `${out}/copy-logs-${name}-3-link.png` });
+    await row.locator('button.copy-logs-link-delete').click();
+    await row.waitFor({ state: 'detached' });
 
     await page.keyboard.press('Escape');
     await dialog.waitFor({ state: 'detached' });

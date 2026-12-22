@@ -70,6 +70,7 @@ pub mod limit_move;
 pub mod links;
 mod local_web;
 pub mod log_copy;
+pub mod log_link;
 pub mod machines;
 mod memory_credits;
 pub mod memory_store;
@@ -574,6 +575,9 @@ const GUEST_SAFE: &[&str] = &[
     "app_version",
     "get_settings",
     "log_copy_text",
+    "log_link_delete",
+    "log_link_make",
+    "log_links",
     "log_ui",
     "notify",
     "open_in_app",
@@ -3775,13 +3779,49 @@ async fn log_copy_text<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     b: State<'_, Bridge>,
     r: RoomsState<'_>,
+    links: State<'_, Arc<log_link::LogLinks>>,
 ) -> Result<String, String> {
     let version = app.package_info().version.to_string();
     let (b, r) = (b.inner().clone(), r.inner().clone());
+    // A failed cleaning forgets the last copy too, so a link can only ever hold what was shown.
+    links.copied(None);
     // one-shot: cleans the log for the copy the person pressed
-    tauri::async_runtime::spawn_blocking(move || log_copy_for(&version, &b, &r))
+    let text = tauri::async_runtime::spawn_blocking(move || log_copy_for(&version, &b, &r))
         .await
-        .map_err(|_| "Couldn't clean the logs, so nothing was copied.".to_string())?
+        .map_err(|_| "Couldn't clean the logs, so nothing was copied.".to_string())??;
+    links.copied(Some(&text));
+    Ok(text)
+}
+
+/// Put the text the last Copy logs showed behind a secret link on yoke.is.
+#[tauri::command]
+async fn log_link_make(
+    links: State<'_, Arc<log_link::LogLinks>>,
+) -> Result<log_link::LinkView, String> {
+    let links = Arc::clone(links.inner());
+    // one-shot: the upload the person pressed
+    tauri::async_runtime::spawn_blocking(move || links.make())
+        .await
+        .map_err(|_| "Couldn't make the link. Try again.".to_string())?
+}
+
+/// Delete a log link on yoke.is before its week is up.
+#[tauri::command]
+async fn log_link_delete(
+    links: State<'_, Arc<log_link::LogLinks>>,
+    url: String,
+) -> Result<log_link::Deleted, String> {
+    let links = Arc::clone(links.inner());
+    // one-shot: the delete the person pressed
+    tauri::async_runtime::spawn_blocking(move || links.delete(&url))
+        .await
+        .map_err(|_| "Couldn't delete the link. Try again.".to_string())?
+}
+
+/// This Mac's log links still within their week.
+#[tauri::command]
+fn log_links(links: State<'_, Arc<log_link::LogLinks>>) -> Vec<log_link::LinkView> {
+    links.list()
 }
 
 fn log_copy_for(version: &str, b: &KitchenBridge, r: &rooms::Rooms) -> Result<String, String> {
@@ -8560,6 +8600,7 @@ pub fn run() {
     storage::watch_stop(&stop);
     let item_shares = Arc::new(item_shares::Shares::new(store_dir.clone()));
     let live_streams = Arc::new(streams::Streams::new(store_dir.clone()));
+    let link_store = Arc::new(log_link::LogLinks::new(store_dir.clone()));
     // A stop the relay never confirmed before Yoke quit, or a start a crash left half made, ends now.
     if live_streams.unfinished().is_ok_and(|left| !left.is_empty()) {
         retry_stream_stops(Arc::clone(&live_streams), Arc::clone(&stop));
@@ -8844,6 +8885,7 @@ pub fn run() {
         .manage(rooms)
         .manage(item_shares)
         .manage(live_streams)
+        .manage(link_store)
         .manage(controls)
         .manage(guest)
         .manage(updater::Staged::default())
@@ -9247,6 +9289,9 @@ pub fn run() {
             updater::app_version,
             report::report_preview,
             log_copy_text,
+            log_link_delete,
+            log_link_make,
+            log_links,
             report::report_send,
             log_ui,
             updater::update_schedule,
