@@ -626,14 +626,19 @@ describe("while the reader scrolls", () => {
     expect(box.querySelector(".chat-earlier")?.textContent).toBe("Show 100 earlier (150 more)");
   });
 
-  it("leaves a reader at the very top with the project's details, and draws the rest once they are lower", async () => {
+  it("leaves a reader who still sees Show earlier with it and the project's details, and draws the rest once they are lower", async () => {
     const { box, draw } = await shown(250);
     app.render.mockClear();
     app.render.mockImplementationOnce(() => { draw(); });
-    box.scrollTop = 0;
-    box.dispatchEvent(new Event("scroll"));
-    await later();
-    expect(app.render).not.toHaveBeenCalled();
+    const button = box.querySelector<HTMLElement>(".chat-earlier")!;
+    Object.defineProperty(button, "offsetTop", { value: 60 });
+    Object.defineProperty(button, "offsetHeight", { value: 20 });
+    for (const top of [0, 70]) {
+      box.scrollTop = top;
+      box.dispatchEvent(new Event("scroll"));
+      await later();
+      expect(app.render, String(top)).not.toHaveBeenCalled();
+    }
     expect(turnIds(box)).toHaveLength(30);
     box.scrollTop = 200;
     box.dispatchEvent(new Event("scroll"));

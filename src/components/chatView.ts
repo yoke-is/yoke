@@ -959,8 +959,9 @@ function fillAbove(s: Scroller) {
     s.filling = undefined;
     if (s.restore || !s.el.isConnected || !s.earlier?.isConnected) return;
     rememberScroll(s, true);
-    // At the very top they stay with the project's details, as a redraw keeps them (`placeNow`).
-    if (s.top <= AT_END_PX || !fillPage(s.win)) return;
+    // While Show earlier is on screen they stay with it and the project's details above it, which
+    // the older messages would carry away.
+    if (s.earlier.offsetTop + s.earlier.offsetHeight >= s.top || !fillPage(s.win)) return;
     readEarlier(s);
     render();
   });
