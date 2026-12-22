@@ -136,6 +136,8 @@ it("takes a shown message's highlight away after two seconds, and does nothing o
   try {
     const highlit = () => chatView(p as never).querySelector('[data-msg="t1#0"]')!.classList.contains("shown");
     chatView(p as never);
+    // A message is shown only once the project's channels are read.
+    for (let i = 0; i < 5; i++) await Promise.resolve();
     showInChat("w", "t1#0");
     expect(highlit()).toBe(true);
     vi.advanceTimersByTime(2000);
