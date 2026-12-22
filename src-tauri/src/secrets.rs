@@ -201,9 +201,16 @@ pub fn redact(text: &str) -> String {
     out
 }
 
+/// The groups a shape in [`LABELLED`] names its value with; `o` follows an option.
+const GROUPS: [&str; 6] = ["u", "v", "w", "x", "y", "o"];
+/// What follows an option when it is only written about: "the --token option".
+const PROSE: [&str; 14] = [
+    "a", "and", "argument", "as", "flag", "for", "from", "in", "is", "option", "or", "to", "value",
+    "with",
+];
 /// What [`redact_for_memory`] hides by its shape: a labelled value, a sign-in in a link, a
 /// header or option that carries one, and a link that opens something for whoever holds it. The
-/// value is the group named `v`, `w`, `x` or `y`, else the match.
+/// value is the group with a name in [`GROUPS`], else the match.
 static LABELLED: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     // `password: x`, `DB_PASSWORD=x`, `"apiKey": "x"`, `**Token:** x`, `secret_key_base => 'x'`.
     let label = [
@@ -212,22 +219,26 @@ static LABELLED: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         r"(?:api|access|private|signing|encryption|webhook)[_\- ]?key(?:[_\- ]?id)?|token",
     ]
     .join("|");
-    let value = r#"(?:\\?"(?P<v>[^"\\\n]+)|'(?P<w>[^'\n]+)|`(?P<x>[^`\n]+)|(?P<y>[^\s"'`,;]+))"#;
+    // Quoted in escaped JSON, in quotes (a backslash keeps the next character in), or bare.
+    let quoted = r#"\\"(?P<u>(?:\\\\(?:\\.)?|[^"\\\n])+)|"(?P<v>(?:\\.|[^"\\\n])+)|'(?P<w>(?:\\.|[^'\\\n])+)|`(?P<x>[^`\n]+)"#;
+    let value = &format!(r#"(?:{quoted}|(?P<y>[^\s"'`,;]+(?:["'`][^\s"'`,;]+)*))"#);
     let sep = r#"(?:\\?["'`*_]){0,4}\s*(?::=|=>|=|:)[*_]{0,3}\s*"#;
     [
         &format!("(?i)(?:{label}){sep}{value}"),
         // `PWD=/folder` is where a shell is.
         r#"(?i)(?:\b|_)pwd["']?\s*(?::=|=>|=|:)\s*["']?(?P<v>[^\s"'/~=>][^\s"']*)"#,
-        r#"(?i)\b(?:password|passcode|passphrase|api key|secret key|access token)\s+(?:is|was)\s*:?\s*["'`*]*(?P<v>[^\s"'`]*[0-9!@#$%^&*][^\s"'`]*)"#,
-        r"(?i)--(?:password|passwd|token|secret|api-?key)\s+(?P<v>[^\s-]\S*)",
-        r"(?i)\s-u\s+[^\s:]+:(?P<v>\S+)",
+        r#"(?i)\b(?:password|passcode|passphrase|api key|secret key|access token)\s+(?:is|was)\s*:?\s*["'`*]*(?P<v>(?:[^\s"'`*]|\*+[^\s"'`*])*[0-9!@#$%^&](?:[^\s"'`*]|\*+[^\s"'`*])*)"#,
+        &format!(
+            r#"(?i)--(?:password|passwd|token|secret|api-?key)\s+(?:{quoted}|(?P<o>[^\s"'`-]\S*))"#
+        ),
+        r#"(?i)\b(?:curl|wget|http)\b(?:[^\n]|\\\n)*?\s(?:-u|--user)[\s=]*(?:"[^\s:"]+:(?P<v>[^"\n]+)|'[^\s:']+:(?P<w>[^'\n]+)|[^\s:"'+%]+:(?P<y>\S+))"#,
         r"(?i)\b(?:authorization\s*:\s*)?(?:bearer|basic)\s+(?P<v>[A-Za-z0-9._~+/=-]{16,})",
-        r"(?i)\b(?:set-)?cookie\s*:\s*(?P<v>[^\n]+)",
+        r"(?i)\b(?:set-)?cookie\s*:\s*(?P<v>[^\s=:;,]+=[^\n]+)",
         r"[A-Za-z][A-Za-z0-9+.-]*://[^\s/@:]*:(?P<v>[^\s/@]+)@",
         // Yoke's invites, and any link whose fragment holds a key: it opens for whoever has it.
         r"(?i)https?://[^\s<>()/]+/join/[^\s<>()]+|yoke://join/[^\s<>()]+",
         r"(?i)[a-z][a-z0-9+.-]*://[^\s<>()#]+#(?:[^\s<>()]*&)?(?:(?:k|i|w|key|token)=[^\s<>()]+|[a-z_]+=[a-z0-9_-]{16,}[^\s<>()]*)",
-        r"(?i)[?&](?:key|sig|signature|auth|code)=(?P<v>[^\s&#<>()]{8,})",
+        r"(?i)[?&](?:key|(?:x-(?:amz|goog)-)?(?:sig|signature)|auth|code)=(?P<v>[^\s&#<>()]{8,})",
         r"(?i)https://(?:hooks\.slack\.com/(?:services|workflows|triggers)|(?:\w+\.)?discord(?:app)?\.com/api/webhooks)/[^\s<>()]+",
     ]
     .iter()
@@ -236,8 +247,8 @@ static LABELLED: LazyLock<Vec<Regex>> = LazyLock::new(|| {
 });
 
 /// A random key with no known prefix: it changes between letters and digits, or upper and lower
-/// case, more often than words, names and file paths do. Hashes, UUIDs, other all-hex ids and Yoke's own
-/// message ids aren't one, and a path is judged a part at a time too.
+/// case, more often than words, names and file paths do. Hashes, UUIDs, other all-hex ids and
+/// Yoke's own message ids aren't one, and a path is judged a part at a time too.
 fn random_key(word: &str) -> bool {
     static IDS: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
@@ -248,17 +259,13 @@ fn random_key(word: &str) -> bool {
         ))
         .expect("valid")
     });
+    static PARTS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new("[A-Z][a-z]+|[a-z]+|[A-Z]+|[0-9]+").expect("valid"));
     let word = &IDS.replace_all(word, "");
-    // One unbroken run of letters and digits, mixed throughout.
-    let run = |w: &str| {
-        let digits: Vec<bool> = w.chars().map(|c| c.is_ascii_digit()).collect();
-        w.len() >= 20 && digits.windows(2).filter(|p| p[0] != p[1]).count() >= 4
-    };
+    let changes = |kinds: &[u8]| kinds.windows(2).filter(|p| p[0] != p[1]).count();
     // Upper case, lower case and digits, broken by the few other characters a key may have. It
     // changes among them often, and in short parts: "iPhone15ProMax" changes as often, but its
     // parts are words, and "linux-x64-1-2" has short parts, but changes seldom.
-    static PARTS: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new("[A-Z][a-z]+|[a-z]+|[A-Z]+|[0-9]+").expect("valid"));
     let mixed = |w: &str| {
         let kinds: Vec<u8> = w
             .bytes()
@@ -266,13 +273,19 @@ fn random_key(word: &str) -> bool {
             .map(|b| b.is_ascii_uppercase() as u8 + 2 * b.is_ascii_digit() as u8)
             .collect();
         let often = |n: usize| n * 10 >= kinds.len() * 3;
-        w.len() >= 32
-            && kinds.contains(&2)
-            && often(kinds.windows(2).filter(|p| p[0] != p[1]).count())
-            && often(PARTS.find_iter(w).count())
+        kinds.contains(&2) && often(changes(&kinds)) && often(PARTS.find_iter(w).count())
+    };
+    // One unbroken run. In one case, digits all through it are enough: "base64Sha256Digest" has
+    // as many, so a run in both cases needs the short parts too.
+    let run = |w: &str| {
+        let digits: Vec<u8> = w.bytes().map(|b| b.is_ascii_digit() as u8).collect();
+        let one_case = !(w.bytes().any(|b| b.is_ascii_lowercase())
+            && w.bytes().any(|b| b.is_ascii_uppercase()));
+        let short = PARTS.find_iter(w).count() * 10 >= w.len() * 3;
+        w.len() >= 20 && ((changes(&digits) >= 4 && (one_case || short)) || mixed(w))
     };
     word.split(['/', '-', '_', '+', '=']).any(run)
-        || word.split('/').any(mixed)
+        || word.split('/').any(|w| w.len() >= 32 && mixed(w))
         || (word.len() >= 40 && mixed(word))
 }
 
@@ -283,7 +296,12 @@ pub fn redact_for_memory(text: &str) -> String {
     let mut hide: Vec<Range<usize>> = PEM.find_iter(text).map(|m| m.range()).collect();
     for shape in LABELLED.iter() {
         for c in shape.captures_iter(text) {
-            let value = ["v", "w", "x", "y"].iter().find_map(|n| c.name(n));
+            let value = GROUPS.iter().find_map(|n| c.name(n));
+            if c.name("o")
+                .is_some_and(|o| PROSE.contains(&o.as_str().trim_end_matches(['.', ',', ')', ':'])))
+            {
+                continue;
+            }
             hide.push(value.or_else(|| c.get(0)).expect("a match").range());
         }
     }
@@ -461,6 +479,17 @@ mod tests {
             "curl -u me:hunter2 host",
             "Cookie: session=hunter2",
             "https://api.test/v1?key=hunter2hunter2",
+            r#"password="abc\hunter2""#,
+            r#"password="\hunter2""#,
+            r#"{"password": "p@ss\"hunter2"}"#,
+            r#"{\"password\": \"p@ss\\\"hunter2\"}"#,
+            "password=abc\"hunter2",
+            r#"login --password "correct horse hunter2""#,
+            "login --password 'correct horse hunter2'",
+            "login --password abchunter2",
+            r#"curl -s -u "me:two hunter2" host"#,
+            "curl -s \\\n  --user me:hunter2 host",
+            "the password is ab*hunter2",
         ] {
             let out = redact_for_memory(text);
             assert!(!out.contains("hunter2"), "{text} -> {out}");
@@ -474,8 +503,15 @@ mod tests {
         ] {
             assert_eq!(redact_for_memory(&link), MARKER, "{link}");
         }
-        // Unlabelled keys: lower case and digits, upper-case base32, and base64 with slashes.
+        for name in ["X-Amz-Signature", "X-Goog-Signature", "sig"] {
+            assert_eq!(
+                redact_for_memory(&format!("https://files.test/a.zip?part=1&{name}={hex}")),
+                format!("https://files.test/a.zip?part=1&{name}={MARKER}")
+            );
+        }
+        // Unlabelled keys: 20 characters in both cases, lower case and digits, upper-case base32, and base64 with slashes.
         for key in [
+            ["kQvT7bXw", "RzLmPq3YdNsG"].concat(),
             ["q7x2mz9k4w", "b8n3v6c1r5t0y2p9j4", "h7g1d8"].concat(),
             ["MZ2XG4DB", "OJRHA3DF", "NZ2GKY3U", "MFZWK5DP"].concat(),
             ["Zk9/aB3xQ7+mN2pR5", "/tY8uW1sD4fG6hJ0kL", "cV7bE2qX=="].concat(),
@@ -508,6 +544,11 @@ mod tests {
             "PWD=/Users/ana/work and the compass: north",
             "v0-rust-linux-clippy-Linux-x64-5711143c-355cd422",
             "yoke/canvas/b-1/sends/19700101T000000Z-c1",
+            "date -u +%Y-%m-%dT%H:%M:%SZ and docker run -u 1000:1000 app",
+            "use cookie::Cookie; then the cookie: the banner that asks",
+            "the --token option, or --password for a prompt",
+            "the password is **required**",
+            "base64EncodeSha256Digest and sha256WithRsa2048Signature",
             "a_long_snake_case_function_name_that_keeps_every_word_readable_v2",
         ] {
             assert_eq!(redact_for_memory(text), text);
