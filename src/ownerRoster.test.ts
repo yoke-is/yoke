@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), setMode: vi.fn(), state: { role: "guest", joined: null as unknown, projects: [] as unknown[], mode: { kind: "view" } } }));
 vi.mock("./app", () => app);
+const platform = vi.hoisted(() => ({ browser: false }));
+vi.mock("./platform", () => ({ get browserGuest() { return platform.browser; } }));
 vi.mock("./chat", () => ({ chat: { threads: new Map(), viewer: { name: "", role: "host" } }, threadTurns: () => [], writableAgents: () => new Set(), beadPriority: () => null }));
 vi.mock("./room", () => ({ roomMembers: () => null, isShared: () => true }));
 vi.mock("./dm", () => ({ dmLists: new Map(), openDm: vi.fn() }));
@@ -67,6 +69,27 @@ describe("another invited person's photo", () => {
       await settle();
     }
     expect(asks()).toBe(2);
+  });
+
+  it("asks once for several people the list lacks, drawn together", async () => {
+    const gone = ["zoe", "ann", "bob"].map((id) => ({ id, name: id, role: "guest" as const }));
+    for (let i = 0; i < 4; i++) {
+      for (const who of gone) factsIn(p, who);
+      await settle();
+    }
+    expect(asks()).toBe(1);
+  });
+
+  it("isn't asked for in the browser, which can't show members' photos", async () => {
+    platform.browser = true;
+    try {
+      factsIn(p, kim);
+      await settle();
+      expect(factsIn(p, kim).photo).toBeNull();
+      expect(app.call).not.toHaveBeenCalled();
+    } finally {
+      platform.browser = false;
+    }
   });
 
   it("waits a minute after a failed ask, and doesn't ask while the owner's Yoke is offline", async () => {
