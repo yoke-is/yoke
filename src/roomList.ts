@@ -240,7 +240,7 @@ export function roomListSection(call: Call): { el: HTMLElement; stop: () => void
       const stillShared = await call<boolean>("room_delete", { room: r.room, relay: r.relay });
       // Still shared after a press on the room the server keeps: the one it moved from ended.
       rooms = stillShared && !r.old_room && !r.test_server
-        ? rooms.filter((x) => !(x.old_room && sameProject(x, r))).map((x) => (x.room === r.room ? { ...x, on_server: true } : x))
+        ? rooms.map((x) => (x.room === r.room ? { ...x, on_server: true } : x))
         : rooms.filter((x) => x.room !== r.room);
       unsure.delete(r.room);
       status = stillShared
@@ -300,6 +300,8 @@ export function roomListSection(call: Call): { el: HTMLElement; stop: () => void
             { class: "help" },
             r.old_room
               ? "End the old sharing for good? Its old links stop working, and anyone who hasn't moved over yet needs a new invite. The project stays shared from Yoke's server."
+              : r.test_server && r.project !== null && problems.length
+              ? "Stop sharing for good? Its links on Yoke's test server stop working. Yoke can't tell right now whether the project stays shared from Yoke's server."
               : "Stop sharing for good? Everyone who joined is disconnected, and its links stop working.",
           ),
           button(r.old_room ? "End old sharing" : "Stop sharing", () => void remove(r), "danger"),

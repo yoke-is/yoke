@@ -611,6 +611,15 @@ describe("Stop sharing that gets no clear answer", () => {
     expect(el.textContent).toContain("This list may be out of date.");
   });
 
+  it("doesn't promise that a project on the test server stops being shared while the live server can't be read", async () => {
+    const h = byHand();
+    const el = await mount(h.call);
+    await h.answer(h.reads[0], listed([{ ...TEST, project: "p1", name: "Website" }], [unread("Yoke's server didn't accept your sign-in.")]));
+    buttons(el, "Stop sharing…")[0].click();
+    expect(el.textContent).toContain("Yoke can't tell right now whether the project stays shared from Yoke's server.");
+    expect(el.textContent).not.toContain("Everyone who joined is disconnected");
+  });
+
   it("keeps the project's row when the server keeps it and only its old room ended", async () => {
     const h = byHand();
     const el = await mount(h.call);
