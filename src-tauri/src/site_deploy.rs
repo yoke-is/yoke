@@ -656,49 +656,62 @@ pub fn shown(plan: Plan, source: &Path, project: &Path) -> Shown {
     }
 }
 
-/// Deploy the site in `folder` to preview `id`. `stopped` is asked again just before sending,
-/// since reading a large site takes a moment.
-pub fn deploy_at(
-    base: &str,
-    token: &Token,
-    id: &str,
-    folder: &Path,
-    stopped: &dyn Fn() -> bool,
-) -> Outcome {
-    deploy_for_room_at(base, token, id, folder, stopped, None)
+/// What a deploy uploads, read from the project's folder.
+pub struct Ready {
+    files: Bundle,
+    worker: Option<serde_json::Value>,
 }
 
-pub fn deploy_for_room_at(
+/// Read the site in `folder`, building its Worker when it has one, which can take minutes. Why
+/// not, when there is nothing to deploy. Changes nothing on the relay: `send` uploads it.
+pub fn prepare(
     base: &str,
     token: &Token,
     id: &str,
     folder: &Path,
     stopped: &dyn Fn() -> bool,
-    room: Option<&str>,
-) -> Outcome {
+) -> Result<Ready, String> {
     let hosts = || hosts_workers_at(base, token, id);
     let planned = plan(id, folder, &hosts);
     // Signed out, the relay can't be asked: say what to do about that.
     if planned == Plan::WorkerRefused(UNCHECKED.into()) && token().is_err() {
-        return refused("Sign up or log in to Yoke to deploy.");
+        return Err("Sign up or log in to Yoke to deploy.".into());
     }
-    let (Bundle { files, skipped }, worker) = match planned {
-        Plan::Refused(why) | Plan::WorkerRefused(why) => return refused(why),
+    match planned {
+        Plan::Refused(why) | Plan::WorkerRefused(why) => Err(why),
         // The build takes a while, so a signed-out person hears it first.
         Plan::Worker { .. } if token().is_err() => {
-            return refused("Sign up or log in to Yoke to deploy.")
+            Err("Sign up or log in to Yoke to deploy.".into())
         }
         Plan::Worker {
             config, settings, ..
-        } => match crate::worker_deploy::prepare(folder, &config, &settings, stopped) {
-            Ok(built) => (built.assets, Some(built.worker)),
-            Err(e) => return refused(e),
-        },
-        Plan::Static(dir) | Plan::StaticWithoutWorker { dir, .. } => match bundle(&dir) {
-            Ok(b) => (b, None),
-            Err(e) => return refused(e),
-        },
-    };
+        } => {
+            let built = crate::worker_deploy::prepare(folder, &config, &settings, stopped)?;
+            Ok(Ready {
+                files: built.assets,
+                worker: Some(built.worker),
+            })
+        }
+        Plan::Static(dir) | Plan::StaticWithoutWorker { dir, .. } => Ok(Ready {
+            files: bundle(&dir)?,
+            worker: None,
+        }),
+    }
+}
+
+/// Upload what `prepare` read to preview `id`. `stopped` is asked again just before sending.
+pub fn send(
+    base: &str,
+    token: &Token,
+    id: &str,
+    ready: Ready,
+    stopped: &dyn Fn() -> bool,
+    room: Option<&str>,
+) -> Outcome {
+    let Ready {
+        files: Bundle { files, skipped },
+        worker,
+    } = ready;
     let Ok(url) = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}")) else {
         return refused("Yoke's server address isn't one it can deploy through.");
     };
@@ -736,6 +749,20 @@ pub fn deploy_for_room_at(
             ))
         }
         Err(_) => refused("Couldn't reach Yoke's server. Check the connection and try again."),
+    }
+}
+
+/// Deploy the site in `folder` to preview `id`, sharing no room: `prepare`, then `send`.
+pub fn deploy_at(
+    base: &str,
+    token: &Token,
+    id: &str,
+    folder: &Path,
+    stopped: &dyn Fn() -> bool,
+) -> Outcome {
+    match prepare(base, token, id, folder, stopped) {
+        Ok(ready) => send(base, token, id, ready, stopped, None),
+        Err(reason) => refused(reason),
     }
 }
 
@@ -1140,6 +1167,11 @@ pub struct Who {
 pub(crate) struct DeployAccount(Arc<OnceLock<Result<String, String>>>);
 
 impl DeployAccount {
+    #[cfg(test)]
+    pub(crate) fn holding(token: &str) -> Self {
+        Self(Arc::new(OnceLock::from(Ok(token.to_string()))))
+    }
+
     pub(crate) fn token(&self) -> Token {
         let cached = Arc::clone(&self.0);
         Arc::new(move || {
@@ -1462,6 +1494,22 @@ pub fn history(store: &Store, project: &str) -> Vec<Entry> {
         .filter(|e| e.project == project && e.ok)
         .take(HISTORY)
         .collect()
+}
+
+/// How far the deploy log goes now, for `undone_since`: it only grows.
+pub(crate) fn log_position(store: &Store) -> io::Result<usize> {
+    Ok(read_log(store)?.lines().count())
+}
+
+/// The newest `take_down` or `roll_back` of preview `id` that went through since `position`.
+pub(crate) fn undone_since(store: &Store, position: usize, id: &str) -> io::Result<Option<String>> {
+    Ok(read_log(store)?
+        .lines()
+        .skip(position)
+        .filter_map(|l| serde_json::from_str::<Entry>(l).ok())
+        .filter(|e| e.project == id && e.ok && e.action != "deploy")
+        .last()
+        .map(|e| e.action))
 }
 
 /// Whether the live preview has an earlier upload to go back to: two deploys since the last
@@ -2118,7 +2166,7 @@ pub(crate) mod tests {
 
     /// A Worker project with `config` as its `wrangler.toml`, whose `wrangler` stand-in runs
     /// `script` (`$4` is the output folder, as wrangler's dry run is called).
-    fn worker_project(config: &str, script: &str) -> tempfile::TempDir {
+    pub(crate) fn worker_project(config: &str, script: &str) -> tempfile::TempDir {
         use std::os::unix::fs::PermissionsExt;
         let d = site(&[
             ("wrangler.toml", config),
@@ -2134,10 +2182,10 @@ pub(crate) mod tests {
         d
     }
 
-    const WORKER_CONFIG: &str = "name = \"demo\"\nmain = \"src/worker.ts\"\ncompatibility_date = \"2026-10-01\"\n[assets]\ndirectory = \"./public\"\n";
+    pub(crate) const WORKER_CONFIG: &str = "name = \"demo\"\nmain = \"src/worker.ts\"\ncompatibility_date = \"2026-10-01\"\n[assets]\ndirectory = \"./public\"\n";
     /// Writes what wrangler's dry run writes, only when called as Yoke calls it.
-    const BUILDS: &str = "[ \"$1 $2 $3 $5 $6\" = 'deploy --dry-run --outdir --config wrangler.toml' ] || exit 9\nprintf 'export default {}' > \"$4/worker.js\"\nprintf '{}' > \"$4/worker.js.map\"\necho built > \"$4/README.md\"";
-    const HOSTS_WORKERS: (&str, &str) = (
+    pub(crate) const BUILDS: &str = "[ \"$1 $2 $3 $5 $6\" = 'deploy --dry-run --outdir --config wrangler.toml' ] || exit 9\nprintf 'export default {}' > \"$4/worker.js\"\nprintf '{}' > \"$4/worker.js.map\"\necho built > \"$4/README.md\"";
+    pub(crate) const HOSTS_WORKERS: (&str, &str) = (
         "200 OK",
         r#"{"state":"none","paid_until":null,"price_credits":5,"workers":true}"#,
     );
@@ -3019,7 +3067,8 @@ pub(crate) mod tests {
         let p = project(d.path());
         let (id, _, folder) = new_product(&store, &p, &pick("Field Guide", "handbook")).unwrap();
         let (base, seen) = relay(vec![("200 OK", r#"{"url":"https://g.workers.dev"}"#)]);
-        let out = deploy_for_room_at(&base, &token(), &id, &folder, &|| false, Some("room-1"));
+        let ready = prepare(&base, &token(), &id, &folder, &|| false).unwrap();
+        let out = send(&base, &token(), &id, ready, &|| false, Some("room-1"));
         assert_eq!(out, deployed("https://g.workers.dev"));
         let (line, body) = seen.lock().unwrap()[0].clone();
         assert_eq!(line, format!("POST /api/deploys/{id} HTTP/1.1"));
