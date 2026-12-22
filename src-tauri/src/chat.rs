@@ -119,14 +119,15 @@ pub(crate) fn private_ids(events: &[Event]) -> std::collections::HashSet<&str> {
         .collect()
 }
 
-/// Whether `e` stays with the host: one of the host's iMessages, or an answer, cancel or
-/// interruption of one (`ids`, from `private_ids` over the whole thread).
+/// Whether `e` stays with the host: one of the host's iMessages, or an answer, cancel,
+/// interruption or asking again of one (`ids`, from `private_ids` over the whole thread).
 pub(crate) fn host_only(e: &Event, ids: &std::collections::HashSet<&str>) -> bool {
     private_to_host(e)
         || match e {
             Event::Reply { id, .. }
             | Event::Cancelled { id, .. }
-            | Event::Interrupted { id, .. } => ids.contains(id.as_str()),
+            | Event::Interrupted { id, .. }
+            | Event::AskedAgain { id, .. } => ids.contains(id.as_str()),
             _ => false,
         }
 }

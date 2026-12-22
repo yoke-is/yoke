@@ -528,6 +528,25 @@ impl Threads {
                     let _ = waiting::forget(dir, &e.id);
                 }
                 Next::Resend => {
+                    // The host's iMessage goes only to a swarm whose screens Memory never reads,
+                    // as it first did; the project may have changed swarms since.
+                    let Ok(events) = self.load(thread) else {
+                        continue;
+                    };
+                    let private = events.iter().any(|x| {
+                        matches!(x, Event::Sent { id, .. } if *id == e.id) && private_to_host(x)
+                    });
+                    let project = if private {
+                        match bridge.hold_imessage_session(&project) {
+                            Ok(pinned) => pinned,
+                            Err(err) => {
+                                note(e, &format!("not sent again yet: {err}"));
+                                continue;
+                            }
+                        }
+                    } else {
+                        project
+                    };
                     // Its file goes first, so the agent never has two copies to answer.
                     if let Err(err) = bridge.delete_waiting(&k, e) {
                         note(
@@ -2000,6 +2019,56 @@ pub(crate) mod tests {
         threads.settle_waiting(&s.rig.bridge, &s.project.id, &nobody, now + 4 * MINUTE);
         assert_eq!(tickets_sent(&s).len(), 2);
         assert!(crate::waiting::in_thread(s.rig.bridge.store().dir(), &s.project.id).is_empty());
+    }
+
+    #[test]
+    fn an_imessage_that_joined_goes_again_only_to_a_swarm_marked_for_it() {
+        let s = Swarm::on("box");
+        two_sent(&s);
+        let from = FromImessage {
+            chat: "c1".into(),
+            message: "i1".into(),
+            sent: None,
+        };
+        s.add(Event::Sent {
+            id: "m2".into(),
+            at: s.sent,
+            text: imessage_text(&from, "second"),
+            to: s.project.id.clone(),
+            label: "AP".into(),
+            cook: None,
+            context: None,
+            author: Author::default(),
+            ticket: Some("t1".into()),
+            group_id: None,
+            unwatched: false,
+        });
+        s.says(&[("sous", idle())], &[("t1", "sous", "completed")]);
+        let now = now_ms();
+        let settle = |at| {
+            s.threads
+                .settle_waiting(&s.rig.bridge, &s.project.id, &HashSet::new(), at)
+        };
+        // The runtime can't name the project's swarm: nothing goes, and it stays kept.
+        s.rig.kitchen_cases(
+            r#"  ls) echo '{"kitchens":[]}' ;;
+  ticket) echo '{"status":"queued","ticket":"t2"}' ;;"#,
+        );
+        settle(now);
+        settle(now + MINUTE);
+        assert_eq!(tickets_sent(&s).len(), 1);
+        assert!(waiting_file(&s).exists());
+        // Once it can, that swarm is marked, and the message goes to it by its id.
+        s.rig.kitchen_cases(
+            r#"  ls) echo '{"kitchens":[{"id":"i9","name":"k","running":true}]}' ;;
+  ticket) echo '{"status":"queued","ticket":"t2"}' ;;"#,
+        );
+        settle(now + 2 * MINUTE);
+        assert_eq!(tickets_sent(&s).len(), 2);
+        assert_eq!(s.rig.bridge.config().imessage_swarms, ["i9"]);
+        let calls = s.rig.calls();
+        let sent = calls.iter().rfind(|c| c[0] == "ticket").unwrap();
+        assert_eq!(sent[1..3], ["--kitchen-id", "i9"]);
     }
 
     #[test]

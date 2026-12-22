@@ -40,16 +40,24 @@ impl Threads {
             BridgeError::Invalid("that message is being asked again or cancelled".into())
         })?;
         let events = self.load(thread)?;
-        let Some((to, at, author, cook, ticket)) = events.iter().find_map(|e| match e {
+        let Some((to, at, author, cook, ticket, private)) = events.iter().find_map(|e| match e {
             Event::Sent {
                 id,
                 to,
                 at,
+                text,
                 author,
                 cook,
                 ticket,
                 ..
-            } if id == message => Some((to, *at, author, cook.as_deref(), ticket.as_deref())),
+            } if id == message => Some((
+                to,
+                *at,
+                author,
+                cook.as_deref(),
+                ticket.as_deref(),
+                private_to_host(e).then_some(text.as_str()),
+            )),
             _ => None,
         }) else {
             return Err(BridgeError::Invalid(
@@ -69,7 +77,17 @@ impl Threads {
                 "that message is already answered, cancelled or more than a day old".into(),
             ));
         }
-        let project = bridge.store().get_project(to)?;
+        let mut project = bridge.store().get_project(to)?;
+        // The host's iMessage: its words, or a reminder quoting them, go only to a swarm whose
+        // screens Memory never reads, as the message itself did. The project may have changed
+        // swarms since. They go as the thread holds them, with the mark that says they're private.
+        if private.is_some() {
+            project = bridge.hold_imessage_session(&project)?;
+        }
+        let (text, context) = match private {
+            Some(stored) => (stored, None),
+            None => (text, context),
+        };
         // The latest ticket its words went with, and the agent holding it after any move.
         let ticket = latest_ticket(&events, message).or(ticket.map(str::to_owned));
         let route = (ticket.as_deref())
@@ -88,7 +106,15 @@ impl Threads {
                 .as_deref()
                 .is_some_and(|t| pickup::agent_has(bridge, &project, t));
         let (resent, words) = if has {
-            (false, reminder(message, at, now_ms(), text))
+            let said = match private {
+                Some(stored) => stored.split_once('\n').map_or(stored, |(_, body)| body),
+                None => text,
+            };
+            let mut words = reminder(message, at, now_ms(), said);
+            if private.is_some() {
+                words = format!("{words}\n\n{IMESSAGE_PRIVATE}");
+            }
+            (false, words)
         } else {
             (true, text.to_string())
         };
@@ -234,6 +260,66 @@ mod tests {
                 "{status}"
             );
         }
+    }
+
+    /// The host's iMessage m1 in the thread, delivered as t0.
+    fn imessage(s: &Swarm) {
+        let from = FromImessage {
+            chat: "c1".into(),
+            message: "i1".into(),
+            sent: None,
+        };
+        s.add(Event::Sent {
+            id: "m1".into(),
+            at: s.sent,
+            text: imessage_text(&from, "Book the clinic"),
+            to: s.project.id.clone(),
+            label: "AP".into(),
+            cook: None,
+            context: None,
+            author: Author::default(),
+            ticket: Some("t0".into()),
+            group_id: None,
+            unwatched: false,
+        });
+    }
+
+    #[test]
+    fn asking_again_about_an_imessage_marks_the_swarm_it_goes_to_and_says_it_is_private() {
+        for status in ["queued", "failed"] {
+            let s = Swarm::on(LOCAL);
+            imessage(&s);
+            s.says(&[("sous", idle())], &[("t0", "sous", status)]);
+            // The swarm the project uses now, which was never handed an iMessage.
+            s.rig.kitchen_cases(
+                r#"  ls) echo '{"kitchens":[{"id":"i9","name":"k","running":true}]}' ;;"#,
+            );
+            assert!(s.rig.bridge.config().imessage_swarms.is_empty());
+            let e = ask(&s).unwrap();
+            assert_eq!(resent(&e), status == "failed");
+            assert_eq!(s.rig.bridge.config().imessage_swarms, ["i9"], "{status}");
+            let sent = tickets(&s);
+            assert_eq!(sent.len(), 1, "{status}");
+            // To that swarm by its id alone, with the thread's words, not the window's.
+            assert!(sent[0].contains("--kitchen-id i9"), "{status}: {}", sent[0]);
+            assert!(sent[0].contains("Book the clinic"), "{status}");
+            assert!(sent[0].contains(IMESSAGE_PRIVATE), "{status}");
+            assert!(!sent[0].contains("Fix the login page"), "{status}");
+            // The line that records it stays with the host, as the message does.
+            let thread = s.threads.load(&s.project.id).unwrap();
+            assert!(host_only(&e, &private_ids(&thread)), "{status}");
+            assert!(!host_only(&e, &Default::default()), "{status}");
+        }
+    }
+
+    #[test]
+    fn an_imessage_isnt_asked_about_again_in_a_swarm_that_cant_be_marked() {
+        let s = Swarm::on(LOCAL);
+        imessage(&s);
+        s.says(&[("sous", idle())], &[("t0", "sous", "failed")]);
+        s.rig.kitchen_cases(r#"  ls) echo '{"kitchens":[]}' ;;"#);
+        assert!(ask(&s).is_err());
+        assert!(tickets(&s).is_empty());
     }
 
     #[test]
