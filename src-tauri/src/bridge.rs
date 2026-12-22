@@ -1941,10 +1941,12 @@ impl KitchenBridge {
                 false
             }
         };
+        let card_discussion = preamble::in_card_discussion(text);
         let text = with_library(self.store.dir(), project, thread, author, text);
         let text = self.with_guest_images(&k.host, author, &text)?;
         let guidelines = self.store.guidelines_or_empty();
         let mut scope = self.scope(project);
+        scope.card_discussion = card_discussion;
         scope.storage = crate::storage::brief(self.store(), project)?;
         let jobs =
             crate::jobs::for_ticket(self.store.dir(), &project.id).map_err(BridgeError::Invalid)?;
@@ -2969,6 +2971,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         asked: Vec::new(),
         waiting: None,
         hand_off: false,
+        card_discussion: false,
     }
 }
 

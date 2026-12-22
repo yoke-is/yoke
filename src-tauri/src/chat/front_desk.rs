@@ -363,13 +363,14 @@ pub(super) fn desk_prompt(
     } else {
         ""
     };
+    let card = preamble::card_brief(preamble::in_card_discussion(text));
     let text = crate::bridge::with_library(b.store().dir(), project, thread, author, text);
     let text = b.guest_images_for(project, author, &text)?;
     // As a rendered ticket does: the bytes stay out of the shell argument, the files are listed.
     let text = crate::chat::text_only(&preamble::with_context(context.as_deref(), &text));
     if researcher {
         return Ok(format!(
-            "[Yoke researcher · message {id}]\n{name} wrote about {scope}. {guest}{help}\nThe project lead is busy, so Yoke gave this message to you, one of its researchers. Answer it yourself. Within your first 30 seconds, write one line saying what you are looking into to ~/.yoke/replies/{id}.1.md using a temporary file and atomic rename. Then write your answer in Markdown to ~/.yoke/replies/{id}.md the same way. Yoke shows it in the thread and tells the lead who answered. Leave staffing, reviews and merges to the lead.\n\n[End Yoke researcher]\n{text}"
+            "[Yoke researcher · message {id}]\n{name} wrote about {scope}. {guest}{help}\nThe project lead is busy, so Yoke gave this message to you, one of its researchers. Answer it yourself. Within your first 30 seconds, write one line saying what you are looking into to ~/.yoke/replies/{id}.1.md using a temporary file and atomic rename. Then write your answer in Markdown to ~/.yoke/replies/{id}.md the same way. Yoke shows it in the thread and tells the lead who answered. Leave staffing, reviews and merges to the lead.\n{card}\n[End Yoke researcher]\n{text}"
         ));
     }
     Ok(format!(
@@ -528,6 +529,7 @@ impl Threads {
             folder: project.folder.clone(),
             helper_reply: Some(reply_id.clone()),
             storage: crate::storage::brief(b.store(), project)?,
+            card_discussion: preamble::in_card_discussion(text),
             ..Scope::default()
         };
         let original = crate::bridge::with_library(b.store().dir(), project, thread, author, text);
@@ -2159,5 +2161,77 @@ mod tests {
             2,
             "a desk that came back and left again is reported again"
         );
+    }
+
+    const CARD_BRIEF: &str = "posted in a card's Discussion";
+
+    #[test]
+    fn a_discussion_post_a_researcher_takes_carries_the_card_brief_and_an_ordinary_one_does_not() {
+        let r = researcher_rig(
+            r#"{"name":"sous","role":"sous","state":"busy","active":"ops","queued":40}"#,
+        );
+        let p = r.project("box", "chef", "/work/chef");
+        let t = Threads::new(r.bridge.store().dir());
+        t.send(&r.bridge, &p.id, &p, "re: epic-x1 grill this plan")
+            .unwrap();
+        let sent = tickets_to(&r, "researcher-1");
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].contains(CARD_BRIEF), "{}", sent[0]);
+
+        let r = researcher_rig(
+            r#"{"name":"sous","role":"sous","state":"busy","active":"ops","queued":40}"#,
+        );
+        let p = r.project("box", "chef", "/work/chef");
+        let t = Threads::new(r.bridge.store().dir());
+        t.send(&r.bridge, &p.id, &p, "When did the last release ship?")
+            .unwrap();
+        let sent = tickets_to(&r, "researcher-1");
+        assert_eq!(sent.len(), 1);
+        assert!(!sent[0].contains(CARD_BRIEF), "{}", sent[0]);
+    }
+
+    /// Every researcher busy, so the lead takes `text` and hands it to one; what that one is sent.
+    fn handed_by_the_lead(text: &str) -> String {
+        let r = Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[
+            {"name":"sous","role":"sous","state":"busy","active":"ops","queued":40},
+            {"name":"researcher-1","role":"researcher","state":"busy","active":"q1","queued":0}
+        ]}"#,
+        );
+        let p = r.project("box", "chef", "/work/chef");
+        let t = Threads::new(r.bridge.store().dir());
+        let Event::Sent { id, .. } = t.send(&r.bridge, &p.id, &p, text).unwrap() else {
+            panic!("expected a recorded human ask");
+        };
+        assert!(!tickets_to(&r, "sous")[0].is_empty());
+        lead_hand_off(&r, &id);
+        t.poll(&r.bridge, &p.id).unwrap();
+        let handed = tickets_to(&r, "researcher-1");
+        assert_eq!(handed.len(), 1);
+        handed[0].clone()
+    }
+
+    #[test]
+    fn a_discussion_post_the_lead_hands_off_carries_the_card_brief_and_an_ordinary_one_does_not() {
+        let handed = handed_by_the_lead("re: task-x1.2 brainstorm this");
+        assert!(handed.contains(CARD_BRIEF), "{handed}");
+        let handed = handed_by_the_lead("Why did last night's release build fail?");
+        assert!(!handed.contains(CARD_BRIEF), "{handed}");
+    }
+
+    #[test]
+    fn a_discussion_post_the_idle_lead_takes_itself_carries_the_card_brief() {
+        let r = Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[
+            {"name":"sous","role":"sous","state":"idle","queued":0}
+        ]}"#,
+        );
+        let p = r.project("box", "chef", "/work/chef");
+        let t = Threads::new(r.bridge.store().dir());
+        t.send(&r.bridge, &p.id, &p, "re: epic-x1 grill this plan")
+            .unwrap();
+        let sent = tickets_to(&r, "sous");
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].contains(CARD_BRIEF), "{}", sent[0]);
     }
 }
