@@ -216,7 +216,7 @@ impl Look<'_> {
             }
             return Ok(());
         }
-        let beads = beads::list(self.bridge, project)?;
+        let beads = beads::recent(self.bridge, project, beads::READ_TIMEOUT)?;
         let before = ledger.entry(project.id.clone()).or_default();
         let next = observe(before, &beads, &lists);
         let waiting = !next.pending.is_empty();
@@ -344,6 +344,27 @@ mod tests {
             to: State::Done,
             attempts: 0,
         }
+    }
+
+    #[test]
+    fn a_look_doesnt_start_a_bead_list_after_others_writes() {
+        use crate::bridge::tests::{embedded_project, lists_run, shown};
+        let (rig, p, manifest) = embedded_project(Duration::from_secs(3600));
+        let dir = rig.bridge.store().dir().to_path_buf();
+        let names = [Entry::from("fern")];
+        let people = ["Dan".to_string()];
+        crate::arci_lists::set(&dir, &p.id, "r-1", "informed", &names, "Dan", &people).unwrap();
+        shown(&rig, &p).unwrap();
+        std::fs::write(&manifest, "root-2").unwrap();
+        let unused = std::sync::Arc::new(KitchenBridge::open_unresolved(crate::store::Store::new(
+            dir.clone(),
+        )));
+        let threads = std::sync::Arc::new(Threads::new(&dir));
+        let rooms = Rooms::new(dir.clone(), unused, threads.clone());
+        tick(&rig.bridge, &threads, &rooms, &|_| true, &|| true).unwrap();
+        let seen: Ledger = read_json(&dir.join(FILE)).unwrap().unwrap();
+        assert!(seen[&p.id].states.contains_key("r-1"), "it looked");
+        assert_eq!(lists_run(&rig), 1);
     }
 
     #[test]

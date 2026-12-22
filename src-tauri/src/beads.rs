@@ -150,7 +150,8 @@ fn writes_to(folder: &std::path::Path) -> OwnWrites {
 
 /// Every bead in the project, closed ones included. A local project whose bd store hasn't
 /// changed since the last read gets that read again without running `bd` (~0.9 CPU-s a run). For
-/// a read that decides what to write; one that only shows the tasks uses [`recent`].
+/// a read that decides what to write; one that only shows the tasks, or that looks at them again
+/// every minute or so, uses [`recent`].
 pub fn list(b: &KitchenBridge, project: &Project) -> Result<Vec<Bead>> {
     list_within(b, project, READ_TIMEOUT)
 }

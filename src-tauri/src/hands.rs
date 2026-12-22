@@ -993,7 +993,7 @@ fn sync_tasks_at(
         if stopped() {
             return read(bridge);
         }
-        let tasks = match crate::beads::list(bridge, &project) {
+        let tasks = match crate::beads::recent(bridge, &project, crate::beads::READ_TIMEOUT) {
             Ok(tasks) => tasks,
             Err(_) => {
                 incomplete = true;
@@ -1308,6 +1308,26 @@ mod task_intake_tests {
         fs::remove_dir_all(&replies).unwrap();
         archive_missing_held_replies(&rig.bridge, &|| true).unwrap();
         assert_eq!(active(), ["offline", "other"]);
+    }
+
+    #[test]
+    fn hands_task_intake_doesnt_start_a_bead_list_after_others_writes() {
+        use crate::bridge::tests::{embedded_project, lists_run, shown};
+        let _sweep = lock_task_sweeps();
+        let (rig, p, manifest) = embedded_project(Duration::from_secs(3600));
+        rig.review_replies();
+        shown(&rig, &p).unwrap();
+        fs::write(&manifest, "root-2").unwrap();
+        sync_tasks_at(&rig.bridge, &|| true, Instant::now()).unwrap();
+        assert_eq!(lists_run(&rig), 1);
+        crate::beads::wrote(std::path::Path::new(&p.folder));
+        sync_tasks_at(
+            &rig.bridge,
+            &|| true,
+            Instant::now() + Duration::from_secs(61),
+        )
+        .unwrap();
+        assert_eq!(lists_run(&rig), 2, "the intake does read the list");
     }
 
     #[test]

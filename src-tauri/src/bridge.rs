@@ -7938,7 +7938,7 @@ esac
     }
 
     /// A project whose embedded store the test changes by hand: rig, project, manifest file.
-    fn embedded_project(gap: Duration) -> (Rig, Project, PathBuf) {
+    pub(crate) fn embedded_project(gap: Duration) -> (Rig, Project, PathBuf) {
         let mut rig = Rig::new();
         rig.bridge.bead_list_gap = gap;
         let folder = rig.dir.path().join("proj");
@@ -7952,11 +7952,11 @@ esac
     }
 
     /// The tasks as the window, the phone and guests are shown them.
-    fn shown(rig: &Rig, p: &Project) -> Result<Vec<crate::beads::Bead>> {
+    pub(crate) fn shown(rig: &Rig, p: &Project) -> Result<Vec<crate::beads::Bead>> {
         crate::beads::recent(&rig.bridge, p, crate::beads::READ_TIMEOUT)
     }
 
-    fn lists_run(rig: &Rig) -> usize {
+    pub(crate) fn lists_run(rig: &Rig) -> usize {
         rig.calls()
             .iter()
             .filter(|c| c.first().is_some_and(|a| a == "list"))
