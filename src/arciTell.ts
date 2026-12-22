@@ -3,7 +3,8 @@ import { bannerAboutTask, tellAboutTask } from "./attention";
 import type { Bead } from "./boardLogic";
 import type { Member, MemberNames, MessageAuthor } from "./accountableLogic";
 import type { ArciEntry } from "./arciPeople";
-import { changesBetween, hostHears, noticeFor, taskState, type ArciLists, type TaskChange, type TellWhy } from "./arciNotice";
+import { changesBetween, hostHears, noticeFor, taskState, type AddedToList, type ArciLists, type TaskChange, type TellWhy } from "./arciNotice";
+import { askAboutTask } from "./components/taskAsks";
 import { isGuestIn } from "./role";
 import { signedInPerson } from "./signin";
 import { addTaskNews, pruneTaskNews } from "./taskNews";
@@ -78,17 +79,22 @@ interface SentChange extends Pick<TaskChange, "id" | "title" | "to"> {
 }
 
 /** Tell this guest, `member` in `room`, of the tasks that became blocked or finished and concern
- *  them. The host's app sends its latest changes every time, so the last one told is kept. What
- *  changed before this Yoke's first look isn't news, so that look only notes where to start, and
- *  a browser gives it (`first`) even while the person is at another tab. */
+ *  them, and of the tasks the host put them on the Consulted or Informed list of. The host's app
+ *  sends its latest of both every time, so the last one told is kept. What changed before this
+ *  Yoke's first look isn't news, so that look only notes where to start, and a browser gives it
+ *  (`first`) even while the person is at another tab. */
 export async function tellGuest(room: string, member: string) {
   const key = toldKey(room, member);
   const first = localStorage.getItem(key) === null;
-  const sent = await call<SentChange[] | null>("room_task_changes", { id: room, first }).catch(() => null);
+  const sent = await call<(SentChange | AddedToList)[] | null>("room_task_changes", { id: room, first }).catch(() => null);
   if (!sent) return;
   const last = localStorage.getItem(key);
   const fresh = sent.filter((c) => c.at > Number(last));
   if (last !== null && !fresh.length) return;
   localStorage.setItem(key, String(Math.max(Number(last), ...fresh.map((c) => c.at))));
-  if (last !== null) tell(room, fresh.flatMap((c) => (c.tell[member] ? [{ change: c, why: c.tell[member] }] : [])));
+  if (last === null) return;
+  const added = fresh.filter((c): c is AddedToList => "list" in c);
+  const changes = fresh.filter((c): c is SentChange => !("list" in c));
+  tell(room, changes.flatMap((c) => (c.tell[member] ? [{ change: c, why: c.tell[member] }] : [])));
+  askAboutTask(room, added.filter((a) => a.to.includes(member)));
 }

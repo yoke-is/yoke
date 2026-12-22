@@ -23,6 +23,8 @@ routes = [{ pattern = "relay-staging.yoke.is", custom_domain = true }]
 #   CLERK_ALT_ISSUER, CLERK_ALT_AUDIENCE (and optionally CLERK_ALT_JWT_KEY, CLERK_ALT_MAC_AUDIENCE), with its secret key in
 #   CLERK_ALT_SECRET_KEY (a Worker secret). Each person is looked up in the instance they signed in with.
 #   With CLERK_ALT_PUBLISHABLE_KEY too, /sign-in serves that instance when it resumes one of its authorizations.
+# CLERK_DOMAIN_ISSUERS names the issuers (production instances, separated by spaces or commas) whose
+#   verified addresses count for a project open to an email domain. Until it is set, none do.
 # Until they are set, every sign-in is refused.
 # APNs (push to the owner's phone). Public config, per environment: APNS_KEY_ID, APNS_TEAM_ID,
 # APNS_TOPIC (the iOS bundle id). APNS_KEY (the .p8) is a Worker secret only:
