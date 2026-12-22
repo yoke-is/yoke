@@ -66,22 +66,49 @@ impl Disk for FakeDisk {
     }
 }
 
+const EVERY: [Step; 8] = [
+    Step::KeySaved,
+    Step::Created,
+    Step::Opened,
+    Step::Marked,
+    Step::Reopened,
+    Step::Checked,
+    Step::KeyKept,
+    Step::Named,
+];
+
 fn place(dir: &Path) -> Place {
-    Place::new(dir, "p-1", "acct-1")
+    Place::project(dir, "p-1", "https://sign-in", "acct-1").unwrap()
+}
+
+/// A temp folder with the stand-ins and one project's place in it.
+fn stand_ins() -> (tempfile::TempDir, FakeKeys, FakeDisk, Place) {
+    let d = tempfile::tempdir().unwrap();
+    let p = place(d.path());
+    (d, FakeKeys::default(), FakeDisk::default(), p)
+}
+
+fn killed_at(at: Step) -> impl Fn(Step) -> Result<(), String> {
+    move |s| match s == at {
+        true => Err("killed".to_string()),
+        false => Ok(()),
+    }
 }
 
 #[test]
 fn an_image_is_made_closed_and_opens_with_its_key_to_what_was_put_in_it() {
-    let d = tempfile::tempdir().unwrap();
-    let (keys, disk, p) = (FakeKeys::default(), FakeDisk::default(), place(d.path()));
-    assert_eq!(make(&p, "p-1", "acct-1", &keys, &disk), Ok(State::Closed));
-    assert!(d.path().join("private/p-1/acct-1.sparsebundle").is_dir());
-    assert!(keys.items.borrow().contains_key("p-1/acct-1"));
-    open(&p, "p-1", "acct-1", &keys, &disk).unwrap();
+    let (_d, keys, disk, p) = stand_ins();
+    assert_eq!(make(&p, &keys, &disk), Ok(State::Closed));
+    assert!(p.bundle.is_dir());
+    // Its own key alone: the making's is gone.
+    let kept: Vec<String> = keys.items.borrow().keys().cloned().collect();
+    assert_eq!(kept, [p.id.clone()]);
+    open(&p, &keys, &disk).unwrap();
+    assert_eq!(settle(&p, &keys, &disk), Ok(State::Open));
     std::fs::write(p.at.join("thread.jsonl"), "hello\n").unwrap();
     close(&p, &disk, false).unwrap();
     assert!(!p.at.join("thread.jsonl").exists());
-    open(&p, "p-1", "acct-1", &keys, &disk).unwrap();
+    open(&p, &keys, &disk).unwrap();
     assert_eq!(
         std::fs::read_to_string(p.at.join("thread.jsonl")).unwrap(),
         "hello\n"
@@ -89,125 +116,240 @@ fn an_image_is_made_closed_and_opens_with_its_key_to_what_was_put_in_it() {
 }
 
 #[test]
-fn a_making_stopped_after_any_step_leaves_nothing_and_can_be_made_again() {
-    for at in [Step::KeySaved, Step::Created, Step::Marked, Step::Checked] {
-        let d = tempfile::tempdir().unwrap();
-        let (keys, disk, p) = (FakeKeys::default(), FakeDisk::default(), place(d.path()));
-        let stop = |s: Step| match s == at {
-            true => Err("killed".to_string()),
-            false => Ok(()),
-        };
-        // What a kill leaves: the steps so far, with no clean-up after them.
-        let _ = settle(&p, &keys, &disk);
-        assert_eq!(
-            steps(&p, "p-1", "acct-1", &keys, &disk, &stop),
-            Err("killed".into()),
-            "{at:?}"
-        );
-        assert_eq!(settle(&p, &keys, &disk), Ok(State::None), "{at:?}");
-        assert!(keys.items.borrow().is_empty(), "{at:?}");
-        assert!(
-            !d.path()
-                .join("private/p-1/acct-1.making.sparsebundle")
-                .exists(),
-            "{at:?}"
-        );
-        assert!(
-            !d.path().join("private/p-1/acct-1.sparsebundle").exists(),
-            "{at:?}"
-        );
+fn a_making_killed_at_any_step_leaves_nothing_or_a_whole_image() {
+    for at in EVERY {
+        let (_d, keys, disk, p) = stand_ins();
+        settle(&p, &keys, &disk).unwrap();
+        // The steps so far, with no clean-up after them, as a kill leaves them.
+        let done = steps(&p, &keys, &disk, &killed_at(at));
+        assert_eq!(done, Err("killed".into()), "{at:?}");
+        let state = settle(&p, &keys, &disk).unwrap();
+        assert!(!p.making().exists(), "{at:?}");
         assert!(!disk.mounted(&p.at), "{at:?}");
-        assert_eq!(
-            make(&p, "p-1", "acct-1", &keys, &disk),
-            Ok(State::Closed),
-            "{at:?}"
-        );
+        if at == Step::Named {
+            assert_eq!(state, State::Closed);
+        } else {
+            assert_eq!(state, State::None, "{at:?}");
+            assert!(keys.items.borrow().is_empty(), "{at:?}");
+            assert_eq!(make(&p, &keys, &disk), Ok(State::Closed), "{at:?}");
+        }
+        assert_eq!(keys.items.borrow().len(), 1, "{at:?}");
+        open(&p, &keys, &disk).unwrap();
+    }
+}
+
+/// Fails its `n`th delete and every one after, as a kill during the clean-up would.
+struct DiesDeleting<'a>(&'a FakeKeys, Cell<usize>);
+
+impl Keys for DiesDeleting<'_> {
+    fn get(&self, id: &str) -> Result<Option<Vec<u8>>, String> {
+        self.0.get(id)
+    }
+    fn set(&self, id: &str, key: &[u8]) -> Result<(), String> {
+        self.0.set(id, key)
+    }
+    fn delete(&self, id: &str) -> Result<(), String> {
+        match self.1.get() {
+            0 => Err("killed".into()),
+            n => {
+                self.1.set(n - 1);
+                self.0.delete(id)
+            }
+        }
+    }
+}
+
+#[test]
+fn a_clean_up_killed_partway_is_finished_by_the_next() {
+    for at in EVERY {
+        for deletes in 0..2 {
+            let (_d, keys, disk, p) = stand_ins();
+            settle(&p, &keys, &disk).unwrap();
+            steps(&p, &keys, &disk, &killed_at(at)).unwrap_err();
+            let _ = settle(&p, &DiesDeleting(&keys, Cell::new(deletes)), &disk);
+            let state = settle(&p, &keys, &disk).unwrap();
+            let made = at == Step::Named;
+            let want = if made { State::Closed } else { State::None };
+            assert_eq!(state, want, "{at:?}, {deletes}");
+            let left = keys.items.borrow().len();
+            assert_eq!(left, usize::from(made), "{at:?}, {deletes}");
+        }
     }
 }
 
 #[test]
 fn a_failed_step_clears_what_it_left_at_once() {
-    let d = tempfile::tempdir().unwrap();
-    let (keys, disk, p) = (FakeKeys::default(), FakeDisk::default(), place(d.path()));
-    let stop = |s: Step| match s {
-        Step::Marked => Err("the disk is full".to_string()),
-        _ => Ok(()),
-    };
-    assert_eq!(
-        make_until(&p, "p-1", "acct-1", &keys, &disk, &stop),
-        Err("the disk is full".into())
-    );
-    assert!(keys.items.borrow().is_empty());
-    assert!(!d
-        .path()
-        .join("private/p-1/acct-1.making.sparsebundle")
-        .exists());
+    let (_d, keys, disk, p) = stand_ins();
+    for at in EVERY.into_iter().filter(|s| *s != Step::Named) {
+        let made = make_until(&p, &keys, &disk, &killed_at(at));
+        assert_eq!(made, Err("killed".into()));
+        assert!(keys.items.borrow().is_empty(), "{at:?}");
+        assert!(!p.making().exists(), "{at:?}");
+    }
 }
 
 #[test]
 fn a_key_the_keychain_gives_back_wrong_is_never_used() {
-    let d = tempfile::tempdir().unwrap();
-    let (keys, disk, p) = (FakeKeys::default(), FakeDisk::default(), place(d.path()));
+    let (_d, keys, disk, p) = stand_ins();
     keys.garbled.set(true);
     assert_eq!(
-        make(&p, "p-1", "acct-1", &keys, &disk),
+        make(&p, &keys, &disk),
         Err("the Keychain didn't give the key back as saved".into())
     );
-    assert!(!d
-        .path()
-        .join("private/p-1/acct-1.making.sparsebundle")
-        .exists());
-    assert!(!d.path().join("private/p-1/acct-1.sparsebundle").exists());
+    assert!(!p.making().exists() && !p.bundle.exists());
 }
 
 #[test]
 fn an_image_whose_key_is_gone_is_kept_and_not_opened() {
-    let d = tempfile::tempdir().unwrap();
-    let (keys, disk, p) = (FakeKeys::default(), FakeDisk::default(), place(d.path()));
-    make(&p, "p-1", "acct-1", &keys, &disk).unwrap();
-    keys.delete("p-1/acct-1").unwrap();
+    let (_d, keys, disk, p) = stand_ins();
+    make(&p, &keys, &disk).unwrap();
+    keys.delete(&p.id).unwrap();
     assert_eq!(settle(&p, &keys, &disk), Ok(State::KeyMissing));
     assert_eq!(
-        open(&p, "p-1", "acct-1", &keys, &disk),
+        open(&p, &keys, &disk),
         Err("the image's key isn't in the Keychain".into())
     );
     // Making one again neither replaces it nor makes a new key for it.
-    assert_eq!(
-        make(&p, "p-1", "acct-1", &keys, &disk),
-        Ok(State::KeyMissing)
-    );
-    assert!(d.path().join("private/p-1/acct-1.sparsebundle").is_dir());
+    assert_eq!(make(&p, &keys, &disk), Ok(State::KeyMissing));
+    assert!(p.bundle.is_dir());
     assert!(keys.items.borrow().is_empty());
 }
 
 #[test]
+fn a_making_key_beside_an_image_with_no_other_is_kept() {
+    let (_d, keys, disk, p) = stand_ins();
+    settle(&p, &keys, &disk).unwrap();
+    steps(&p, &keys, &disk, &killed_at(Step::Named)).unwrap_err();
+    keys.delete(&p.id).unwrap();
+    assert_eq!(settle(&p, &keys, &disk), Ok(State::KeyMissing));
+    assert!(keys.items.borrow().contains_key(&p.making_id()));
+}
+
+#[test]
+fn a_key_whose_image_cant_be_found_is_neither_deleted_nor_replaced() {
+    let (d, keys, disk, p) = stand_ins();
+    make(&p, &keys, &disk).unwrap();
+    let key = keys.items.borrow()[&p.id].clone();
+    let away = d.path().join("away");
+    std::fs::rename(&p.bundle, &away).unwrap();
+    assert_eq!(make(&p, &keys, &disk), Ok(State::ImageMissing));
+    assert_eq!(
+        open(&p, &keys, &disk),
+        Err("the image can't be found".into())
+    );
+    assert_eq!(keys.items.borrow().get(&p.id), Some(&key));
+    assert!(!p.bundle.exists());
+    std::fs::rename(&away, &p.bundle).unwrap();
+    open(&p, &keys, &disk).unwrap();
+}
+
+#[test]
+fn a_folder_that_cant_be_read_isnt_taken_for_an_image_that_is_gone() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_d, keys, disk, p) = stand_ins();
+    make(&p, &keys, &disk).unwrap();
+    let folder = p.bundle.parent().unwrap();
+    let mode = |m| std::fs::set_permissions(folder, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o000);
+    let state = settled(&p, &keys, &disk);
+    mode(0o700);
+    assert!(state.unwrap_err().contains("couldn't look for"));
+    assert_eq!(keys.items.borrow().len(), 1);
+}
+
+#[test]
 fn an_image_that_is_already_there_is_left_as_it_is() {
+    let (_d, keys, disk, p) = stand_ins();
+    make(&p, &keys, &disk).unwrap();
+    let key = keys.items.borrow()[&p.id].clone();
+    assert_eq!(make(&p, &keys, &disk), Ok(State::Closed));
+    assert_eq!(keys.items.borrow()[&p.id], key);
+}
+
+#[test]
+fn one_at_a_time_makes_opens_or_closes_an_image() {
+    let (_d, keys, disk, p) = stand_ins();
+    let second = |s: Step| {
+        if s == Step::Created {
+            assert_eq!(settle(&p, &keys, &disk), Err(IN_USE.into()));
+            assert_eq!(make(&p, &keys, &disk), Err(IN_USE.into()));
+            assert_eq!(open(&p, &keys, &disk), Err(IN_USE.into()));
+            let closing = close(&p, &disk, true);
+            assert_eq!(closing, Err(Closing::Failed(IN_USE.into())));
+        }
+        Ok(())
+    };
+    assert_eq!(make_until(&p, &keys, &disk, &second), Ok(State::Closed));
+}
+
+#[test]
+fn each_project_and_account_has_an_image_of_its_own_and_so_do_direct_messages() {
     let d = tempfile::tempdir().unwrap();
-    let (keys, disk, p) = (FakeKeys::default(), FakeDisk::default(), place(d.path()));
-    make(&p, "p-1", "acct-1", &keys, &disk).unwrap();
-    let key = keys.items.borrow()["p-1/acct-1"].clone();
-    assert_eq!(make(&p, "p-1", "acct-1", &keys, &disk), Ok(State::Closed));
-    assert_eq!(keys.items.borrow()["p-1/acct-1"], key);
+    let of = |project, issuer, account| Place::project(d.path(), project, issuer, account).unwrap();
+    let all = [
+        of("p-1", "https://a", "acct-1"),
+        of("p-2", "https://a", "acct-1"),
+        of("p-1", "https://a", "acct-2"),
+        // The same id at another sign-in service is someone else.
+        of("p-1", "https://b", "acct-1"),
+        of("p-1", "https://ba", "cct-1"),
+        Place::direct(d.path(), "https://a", "acct-1").unwrap(),
+        Place::direct(d.path(), "https://b", "acct-1").unwrap(),
+    ];
+    for (i, a) in all.iter().enumerate() {
+        assert!(a.bundle.starts_with(d.path().join("private")));
+        for b in &all[i + 1..] {
+            assert!(a.id != b.id && a.bundle != b.bundle && a.at != b.at && a.mark() != b.mark());
+        }
+    }
+    for bad in ["", "..", "a/b", "a b"] {
+        assert!(Place::project(d.path(), bad, "https://a", "acct-1").is_err());
+    }
+    assert!(Place::project(d.path(), "p-1", "https://a", "").is_err());
+    assert!(Place::direct(d.path(), "", "acct-1").is_err());
 }
 
 #[test]
 fn another_projects_image_is_closed_again_and_refused() {
-    let d = tempfile::tempdir().unwrap();
-    let (keys, disk, p) = (FakeKeys::default(), FakeDisk::default(), place(d.path()));
-    make(&p, "p-1", "acct-1", &keys, &disk).unwrap();
-    assert_eq!(
-        open(&p, "p-2", "acct-1", &keys, &disk),
-        Err("that image isn't this project's".into())
-    );
+    let (d, keys, disk, p) = stand_ins();
+    let other = Place::project(d.path(), "p-2", "https://sign-in", "acct-1").unwrap();
+    make(&p, &keys, &disk).unwrap();
+    make(&other, &keys, &disk).unwrap();
+    // The other project's image and key end up under this one's names.
+    std::fs::rename(&p.bundle, d.path().join("away")).unwrap();
+    std::fs::rename(&other.bundle, &p.bundle).unwrap();
+    let key = keys.items.borrow()[&other.id].clone();
+    keys.set(&p.id, &key).unwrap();
+    let refused = Err("that image belongs to another project or account".into());
+    assert_eq!(open(&p, &keys, &disk), refused);
     assert!(!disk.mounted(&p.at));
+    assert!(std::fs::write(p.at.join("leak.txt"), "x").is_err());
+    // One already open isn't taken for this project's either.
+    open_at(&p.at).unwrap();
+    disk.attach(&p.bundle, &p.at, &key).unwrap();
+    assert_eq!(open(&p, &keys, &disk), refused);
+}
+
+#[test]
+fn an_image_from_a_newer_yoke_is_left_alone() {
+    let (_d, keys, disk, p) = stand_ins();
+    make(&p, &keys, &disk).unwrap();
+    open(&p, &keys, &disk).unwrap();
+    let newer = p.mark().replace("yoke-image 1", "yoke-image 2");
+    std::fs::write(p.at.join(MARK), &newer).unwrap();
+    close(&p, &disk, false).unwrap();
+    assert_eq!(
+        open(&p, &keys, &disk),
+        Err("that image was made by a newer Yoke".into())
+    );
+    assert!(!disk.mounted(&p.at) && p.bundle.is_dir());
 }
 
 #[test]
 fn an_image_in_use_closes_only_when_forced() {
-    let d = tempfile::tempdir().unwrap();
-    let (keys, disk, p) = (FakeKeys::default(), FakeDisk::default(), place(d.path()));
-    make(&p, "p-1", "acct-1", &keys, &disk).unwrap();
-    open(&p, "p-1", "acct-1", &keys, &disk).unwrap();
+    let (_d, keys, disk, p) = stand_ins();
+    make(&p, &keys, &disk).unwrap();
+    open(&p, &keys, &disk).unwrap();
     disk.busy.set(true);
     assert_eq!(close(&p, &disk, false), Err(Closing::Busy));
     assert!(disk.mounted(&p.at));
@@ -217,14 +359,39 @@ fn an_image_in_use_closes_only_when_forced() {
 
 #[test]
 fn nothing_can_be_written_where_a_closed_image_opens() {
-    let d = tempfile::tempdir().unwrap();
-    let (keys, disk, p) = (FakeKeys::default(), FakeDisk::default(), place(d.path()));
-    make(&p, "p-1", "acct-1", &keys, &disk).unwrap();
-    let wrote = std::fs::write(p.at.join("leak.txt"), "readable");
-    assert_eq!(
-        wrote.unwrap_err().kind(),
-        std::io::ErrorKind::PermissionDenied
-    );
+    let (_d, keys, disk, p) = stand_ins();
+    let refused = || {
+        let wrote = std::fs::write(p.at.join("leak.txt"), "readable");
+        assert_eq!(
+            wrote.unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+    };
+    make(&p, &keys, &disk).unwrap();
+    refused();
+    // The Mac died between unlocking the folder and opening the image: the next look locks it,
+    // with the key there or gone.
+    open_at(&p.at).unwrap();
+    settle(&p, &keys, &disk).unwrap();
+    refused();
+    open_at(&p.at).unwrap();
+    keys.delete(&p.id).unwrap();
+    settle(&p, &keys, &disk).unwrap();
+    refused();
+}
+
+#[test]
+fn a_link_where_an_image_opens_is_refused() {
+    let (d, keys, disk, p) = stand_ins();
+    make(&p, &keys, &disk).unwrap();
+    let elsewhere = d.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    std::fs::remove_dir(&p.at).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &p.at).unwrap();
+    assert!(open(&p, &keys, &disk)
+        .unwrap_err()
+        .contains("isn't a folder"));
+    assert!(std::fs::write(elsewhere.join("mine.txt"), "x").is_ok());
 }
 
 /// The real `hdiutil`, on throwaway images in a temp folder. Its key goes in on standard input, so
@@ -282,11 +449,8 @@ mod real {
         let d = tempfile::tempdir().unwrap();
         let (keys, p) = (FakeKeys::default(), place(d.path()));
         let _guard = Opened(&p);
-        assert_eq!(
-            make(&p, "p-1", "acct-1", &keys, &Hdiutil),
-            Ok(State::Closed)
-        );
-        open(&p, "p-1", "acct-1", &keys, &Hdiutil).unwrap();
+        assert_eq!(make(&p, &keys, &Hdiutil), Ok(State::Closed));
+        open(&p, &keys, &Hdiutil).unwrap();
         assert!(Hdiutil.mounted(&p.at));
         let marker = b"zebra-marker-7731";
         std::fs::write(p.at.join("thread.jsonl"), marker).unwrap();
@@ -303,7 +467,7 @@ mod real {
             .unwrap();
         assert!(Hdiutil.attach(&p.bundle, &p.at, b"not-the-key").is_err());
         assert!(!Hdiutil.mounted(&p.at));
-        open(&p, "p-1", "acct-1", &keys, &Hdiutil).unwrap();
+        open(&p, &keys, &Hdiutil).unwrap();
         assert_eq!(std::fs::read(p.at.join("thread.jsonl")).unwrap(), marker);
         close(&p, &Hdiutil, false).unwrap();
     }
@@ -316,8 +480,8 @@ mod real {
         let d = tempfile::tempdir().unwrap();
         let (keys, p) = (FakeKeys::default(), place(d.path()));
         let _guard = Opened(&p);
-        make(&p, "p-1", "acct-1", &keys, &Hdiutil).unwrap();
-        open(&p, "p-1", "acct-1", &keys, &Hdiutil).unwrap();
+        make(&p, &keys, &Hdiutil).unwrap();
+        open(&p, &keys, &Hdiutil).unwrap();
         let log = p.at.join("thread.jsonl");
         let mut file = std::fs::File::create(&log).unwrap();
         // one-shot: writes until the image is cut off under it, or 20 s
@@ -343,7 +507,7 @@ mod real {
         assert!(cut_off, "the writer never got an error");
         std::fs::set_permissions(&p.at, std::os::unix::fs::PermissionsExt::from_mode(0o700))
             .unwrap();
-        open(&p, "p-1", "acct-1", &keys, &Hdiutil).unwrap();
+        open(&p, &keys, &Hdiutil).unwrap();
         let text = std::fs::read_to_string(&log).unwrap();
         let lines: Vec<&str> = text.lines().collect();
         assert!(lines.len() > 100, "only {} lines", lines.len());

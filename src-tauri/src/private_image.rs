@@ -1,13 +1,18 @@
-//! A project's private disk image: one encrypted APFS sparse bundle per project and account,
-//! `private/<project>/<account>.sparsebundle` in Yoke's data folder, opened at `private/<project>/<account>`
-//! only while that account is signed in. Its key is random, one per image, and kept in the Keychain
-//! under that project and account. Nothing here moves a file into the image or deletes one outside it.
+//! Private disk images: encrypted APFS sparse bundles in Yoke's data folder that open only while the
+//! account they belong to is signed in. A moved project has one per account; an account's direct
+//! messages have one of their own, whose key belongs to the account and not to a project, so losing a
+//! project doesn't lose them. Nothing here moves a file into an image or deletes one outside it.
+//!
+//! Each image has a random key, kept in the Keychain. What is in an image may be the only copy, so a
+//! key is deleted only when it is known to be from a making that never finished: an image that can't
+//! be found, or read, keeps its key, and none is made in its place.
 //!
 //! Making one is a fixed series of steps ([`Step`]). A stop at any of them, a kill included, leaves
 //! either nothing or a whole image whose key opens it, once [`settle`] has run, which happens at the
-//! start of every [`make`] and should run at launch.
+//! start of every [`make`] and [`open`] and should run at launch.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// The Keychain service the images' keys are saved under.
 const SERVICE: &str = "is.yoke.app.private-image";
@@ -15,8 +20,15 @@ const SERVICE: &str = "is.yoke.app.private-image";
 /// Upper bound on an image's size. A sparse bundle takes only the space its files use.
 const SIZE: &str = "200g";
 
-/// A file inside every image saying whose it is, so an image is never opened for the wrong project.
+/// A file inside every image saying which format it has and whose it is, so an image is never opened
+/// for the wrong project or account.
 const MARK: &str = ".yoke-image";
+
+/// The format of the images made here. A later one is refused, not guessed at.
+const FORMAT: u32 = 1;
+
+/// How long one `hdiutil` run may take before it is ended.
+const HDIUTIL_LIMIT: Duration = Duration::from_secs(120);
 
 /// Where an image's keys are kept: the Keychain in the app, a stand-in in tests.
 pub trait Keys {
@@ -46,7 +58,7 @@ fn keychain_error(code: i32) -> String {
 
 /// What makes, opens and closes disk images: `hdiutil` in the app, a stand-in in most tests.
 pub trait Disk {
-    /// Make an empty encrypted image at `bundle`, locked with `key`.
+    /// Make an empty encrypted image at `bundle`, locked with `key`. Its folder is there.
     fn create(&self, bundle: &Path, key: &[u8]) -> Result<(), String>;
     /// Open `bundle` with `key` at the folder `at`, hidden from Finder.
     fn attach(&self, bundle: &Path, at: &Path, key: &[u8]) -> Result<(), String>;
@@ -69,43 +81,30 @@ pub enum Closing {
 pub struct Hdiutil;
 
 impl Hdiutil {
-    fn run(args: &[&std::ffi::OsStr], key: Option<&[u8]>) -> Result<(), String> {
-        Self::run_coded(args, key).map_err(|(_, e)| e)
-    }
-
-    /// [`Hdiutil::run`], with the exit code beside the error.
-    fn run_coded(
-        args: &[&std::ffi::OsStr],
+    fn run(
+        args: &[&str],
+        paths: &[&Path],
         key: Option<&[u8]>,
     ) -> Result<(), (Option<i32>, String)> {
-        use std::io::Write;
-        use std::process::{Command, Stdio};
-        let mut child = Command::new("/usr/bin/hdiutil")
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| (None, format!("hdiutil didn't start: {e}")))?;
-        let mut stdin = child.stdin.take().expect("piped");
-        if let Some(key) = key {
-            stdin
-                .write_all(key)
-                .map_err(|e| (None, format!("hdiutil didn't take the key: {e}")))?;
+        let bad = |what: &str| (None, format!("{what} isn't plain text"));
+        let mut all: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        for p in paths {
+            all.push(p.to_str().ok_or_else(|| bad("the image's path"))?.into());
         }
-        drop(stdin);
-        let out = child
-            .wait_with_output()
-            .map_err(|e| (None, format!("hdiutil didn't finish: {e}")))?;
-        match out.status.success() {
-            true => Ok(()),
-            false => Err((
-                out.status.code(),
-                match String::from_utf8_lossy(&out.stderr).trim() {
-                    "" => format!("hdiutil {}", out.status),
-                    said => said.to_string(),
-                },
-            )),
+        let key = key.map(std::str::from_utf8).transpose();
+        let out = crate::exec::run(crate::exec::Spec {
+            program: "/usr/bin/hdiutil",
+            args: &all,
+            cwd: Path::new("/"),
+            path: "/usr/bin:/bin:/usr/sbin:/sbin",
+            stdin: key.map_err(|_| bad("the image's key"))?,
+            timeout: HDIUTIL_LIMIT,
+        })
+        .map_err(|e| (None, format!("hdiutil {e}")))?;
+        match (out.success(), out.stderr.trim()) {
+            (true, _) => Ok(()),
+            (false, "") => Err((out.code, format!("hdiutil failed ({:?})", out.code))),
+            (false, said) => Err((out.code, said.to_string())),
         }
     }
 }
@@ -127,9 +126,7 @@ impl Disk for Hdiutil {
             "-volname",
             "Yoke",
         ];
-        let mut a: Vec<&std::ffi::OsStr> = args.iter().map(|s| s.as_ref()).collect();
-        a.push(bundle.as_os_str());
-        Self::run(&a, Some(key))
+        Self::run(&args, &[bundle], Some(key)).map_err(|(_, e)| e)
     }
 
     fn attach(&self, bundle: &Path, at: &Path, key: &[u8]) -> Result<(), String> {
@@ -141,18 +138,15 @@ impl Disk for Hdiutil {
             "-noautoopen",
             "-mountpoint",
         ];
-        let mut a: Vec<&std::ffi::OsStr> = args.iter().map(|s| s.as_ref()).collect();
-        a.extend([at.as_os_str(), bundle.as_os_str()]);
-        Self::run(&a, Some(key))
+        Self::run(&args, &[at, bundle], Some(key)).map_err(|(_, e)| e)
     }
 
     fn detach(&self, at: &Path, force: bool) -> Result<(), Closing> {
-        let mut a: Vec<&std::ffi::OsStr> =
-            vec!["detach".as_ref(), "-quiet".as_ref(), at.as_os_str()];
-        if force {
-            a.push("-force".as_ref());
-        }
-        match Self::run_coded(&a, None) {
+        let args: &[&str] = match force {
+            true => &["detach", "-quiet", "-force"],
+            false => &["detach", "-quiet"],
+        };
+        match Self::run(args, &[at], None) {
             Ok(()) => Ok(()),
             // EBUSY: a program holds a file open there.
             Err((Some(16), _)) if !force => Err(Closing::Busy),
@@ -172,33 +166,65 @@ impl Disk for Hdiutil {
 /// One step of [`make`], in order.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Step {
-    /// The new key is saved in the Keychain and read back.
+    /// The new key is saved in the Keychain, as a making's, and read back.
     KeySaved,
     /// The empty image exists under its temporary name.
     Created,
-    /// It was opened with the key, marked as this project's and account's, and closed.
+    /// It is open for the first time.
+    Opened,
+    /// It was marked as whose it is, and closed.
     Marked,
-    /// Opened again with the key as the Keychain returned it, its mark read and checked, and closed.
+    /// It is open again, with the key as the Keychain returned it.
+    Reopened,
+    /// Its mark was read and checked, and it is closed and flushed to the disk.
     Checked,
+    /// The key is saved as the image's own, and read back.
+    KeyKept,
+    /// The image has its own name: it is made.
+    Named,
 }
 
-/// Where a project's image for an account lives.
+/// Where an image lives, and whose it is.
 pub struct Place {
     pub bundle: PathBuf,
     /// The folder it opens at.
     pub at: PathBuf,
     /// The Keychain item's name.
     pub id: String,
+    /// What its mark says after the format's line.
+    whose: String,
 }
 
 impl Place {
-    pub fn new(dir: &Path, project: &str, account: &str) -> Self {
-        let folder = dir.join("private").join(project);
-        Self {
-            bundle: folder.join(format!("{account}.sparsebundle")),
-            at: folder.join(account),
-            id: format!("{project}/{account}"),
+    /// The image of project `project`'s files for the account `account` of the sign-in service
+    /// `issuer`: an account's id is only its own within one service.
+    pub fn project(dir: &Path, project: &str, issuer: &str, account: &str) -> Result<Self, String> {
+        let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+        if project.is_empty() || !project.chars().all(plain) {
+            return Err("unknown project".into());
         }
+        let folder = dir.join("private/projects").join(project);
+        Self::new(folder, &format!("project/{project}"), issuer, account)
+    }
+
+    /// The image of the account's direct messages, in every project.
+    pub fn direct(dir: &Path, issuer: &str, account: &str) -> Result<Self, String> {
+        Self::new(dir.join("private/direct"), "direct", issuer, account)
+    }
+
+    fn new(folder: PathBuf, of: &str, issuer: &str, account: &str) -> Result<Self, String> {
+        use sha2::Digest;
+        if issuer.is_empty() || account.is_empty() {
+            return Err("no one is signed in".into());
+        }
+        let hash = sha2::Sha256::digest(format!("{}:{issuer}{account}", issuer.len()));
+        let name: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+        Ok(Self {
+            bundle: folder.join(format!("{name}.sparsebundle")),
+            at: folder.join(&name),
+            id: format!("{of}/{name}"),
+            whose: format!("{of}/{name}"),
+        })
     }
 
     /// The image while it is being made: only [`make`] renames it to [`Place::bundle`], once checked.
@@ -206,7 +232,41 @@ impl Place {
         // hdiutil adds `.sparsebundle` to a name that doesn't end in it.
         self.bundle.with_extension("making.sparsebundle")
     }
+
+    /// The Keychain item a making's key is saved under until the image is checked.
+    fn making_id(&self) -> String {
+        format!("{}/making", self.id)
+    }
+
+    fn mark(&self) -> String {
+        format!("yoke-image {FORMAT}\n{}\n", self.whose)
+    }
+
+    /// Hold this image for one maker, opener or closer at a time, in this Yoke or another process.
+    /// It lets go when dropped, a kill included.
+    fn hold(&self) -> Result<std::fs::File, String> {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::DirBuilderExt;
+        let folder = self.bundle.parent().expect("in a folder");
+        (std::fs::DirBuilder::new().recursive(true).mode(0o700))
+            .create(folder)
+            .map_err(|e| format!("couldn't make {}: {e}", folder.display()))?;
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.bundle.with_extension("lock"))
+            .map_err(|e| format!("couldn't hold the image: {e}"))?;
+        // SAFETY: flock on a descriptor this function owns.
+        match unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } {
+            0 => Ok(lock),
+            _ => Err(IN_USE.into()),
+        }
+    }
 }
+
+/// Said when another process, or another part of Yoke, is making, opening or closing the image.
+pub const IN_USE: &str = "the image is being made, opened or closed already";
 
 /// The state an image is in.
 #[derive(Debug, PartialEq)]
@@ -215,170 +275,241 @@ pub enum State {
     None,
     Closed,
     Open,
-    /// The image is there but its key isn't. It is never deleted for that: what is in it may be
-    /// the only copy, and the key may come back (the server's copy, decision 2 of the design).
+    /// The image is there but its key isn't. It is never deleted for that: the key may come back.
     KeyMissing,
+    /// The key is there but its image isn't. The key is never deleted or replaced for that: the image
+    /// may come back, from a backup say, and nothing else opens it.
+    ImageMissing,
 }
 
 /// The image's state, after clearing anything a stopped [`make`] left.
 pub fn settle(place: &Place, keys: &dyn Keys, disk: &dyn Disk) -> Result<State, String> {
+    let _held = place.hold()?;
+    settled(place, keys, disk)
+}
+
+fn settled(place: &Place, keys: &dyn Keys, disk: &dyn Disk) -> Result<State, String> {
+    let made = there(&place.bundle)?;
     let making = place.making();
-    if making.exists() {
-        // Only a making that never finished uses this name, so nothing in it is anyone's data.
+    let making_id = place.making_id();
+    if !made && there(&making)? {
+        // Only a making that never finished uses this name, so nothing in it is anyone's data. Its
+        // key goes first where it was already kept as the image's own: once the unfinished image is
+        // gone, nothing would tell that key from a made image's.
         if disk.mounted(&place.at) {
             disk.detach(&place.at, true).map_err(|e| format!("{e:?}"))?;
+        }
+        let its = keys.get(&making_id)?;
+        if its.is_some() && keys.get(&place.id)? == its {
+            keys.delete(&place.id)?;
         }
         std::fs::remove_dir_all(&making)
             .map_err(|e| format!("couldn't clear {}: {e}", making.display()))?;
     }
-    if !place.bundle.exists() {
-        // A key without an image is from a making stopped before the image was created.
-        keys.delete(&place.id)?;
-        if !disk.mounted(&place.at) {
-            lock_folder(&place.at)?;
-        }
-        return Ok(State::None);
+    if !disk.mounted(&place.at) {
+        lock_folder(&place.at)?;
     }
-    if keys.get(&place.id)?.is_none() {
-        return Ok(State::KeyMissing);
+    let key = keys.get(&place.id)?;
+    let left = keys.get(&making_id)?;
+    // A making's key is spare once it is kept as the image's own, and useless with no image to open.
+    // Beside an image whose own key is gone it may be the last one, so it stays.
+    if left.is_some() && (left == key || (key.is_none() && !made)) {
+        keys.delete(&making_id)?;
     }
-    Ok(match disk.mounted(&place.at) {
-        true => State::Open,
-        false => {
-            lock_folder(&place.at)?;
-            State::Closed
-        }
+    Ok(match (made, key.is_some()) {
+        (false, false) => State::None,
+        (false, true) => State::ImageMissing,
+        (true, false) => State::KeyMissing,
+        (true, true) if disk.mounted(&place.at) => State::Open,
+        (true, true) => State::Closed,
     })
 }
 
-/// Make the image for `project` and `account`, closed, and save its key in `keys`. An image that is
-/// already there is left as it is.
-pub fn make(
-    place: &Place,
-    project: &str,
-    account: &str,
-    keys: &dyn Keys,
-    disk: &dyn Disk,
-) -> Result<State, String> {
-    make_until(place, project, account, keys, disk, &|_| Ok(()))
+/// Whether something is at `path`. Not being able to tell is an error, never "no".
+fn there(path: &Path) -> Result<bool, String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("couldn't look for {}: {e}", path.display())),
+    }
+}
+
+/// Make the image, closed, and save its key in `keys`. An image that is already there is left as it
+/// is, and so is what is left of one ([`State::KeyMissing`], [`State::ImageMissing`]).
+pub fn make(place: &Place, keys: &dyn Keys, disk: &dyn Disk) -> Result<State, String> {
+    make_until(place, keys, disk, &|_| Ok(()))
 }
 
 /// [`make`], with `stop` asked after each step whether to go on: a test stands in for a kill there.
 pub(crate) fn make_until(
     place: &Place,
-    project: &str,
-    account: &str,
     keys: &dyn Keys,
     disk: &dyn Disk,
     stop: &dyn Fn(Step) -> Result<(), String>,
 ) -> Result<State, String> {
-    match settle(place, keys, disk)? {
+    let _held = place.hold()?;
+    match settled(place, keys, disk)? {
         State::None => {}
         state => return Ok(state),
     }
-    let made = steps(place, project, account, keys, disk, stop);
-    if made.is_err() {
+    if let Err(e) = steps(place, keys, disk, stop) {
         // Clear what the failed step left; the error says why it failed.
-        let _ = settle(place, keys, disk);
+        let _ = settled(place, keys, disk);
+        return Err(e);
     }
-    made.map(|()| State::Closed)
+    settled(place, keys, disk)
 }
 
 fn steps(
     place: &Place,
-    project: &str,
-    account: &str,
     keys: &dyn Keys,
     disk: &dyn Disk,
     stop: &dyn Fn(Step) -> Result<(), String>,
 ) -> Result<(), String> {
     let key = new_key()?;
-    keys.set(&place.id, &key)?;
-    if keys.get(&place.id)?.as_deref() != Some(&key[..]) {
-        return Err("the Keychain didn't give the key back as saved".into());
-    }
+    save_key(keys, &place.making_id(), &key)?;
     stop(Step::KeySaved)?;
 
     let making = place.making();
-    std::fs::create_dir_all(making.parent().expect("in a folder")).map_err(|e| e.to_string())?;
     disk.create(&making, &key)?;
     stop(Step::Created)?;
 
-    let mark = format!("{project}\n{account}\n");
     open_at(&place.at)?;
     disk.attach(&making, &place.at, &key)?;
-    let wrote = std::fs::write(place.at.join(MARK), &mark);
+    stop(Step::Opened)?;
+    std::fs::write(place.at.join(MARK), place.mark())
+        .map_err(|e| format!("couldn't mark the image: {e}"))?;
     disk.detach(&place.at, true).map_err(|e| format!("{e:?}"))?;
-    wrote.map_err(|e| format!("couldn't mark the image: {e}"))?;
     stop(Step::Marked)?;
 
-    let again = keys.get(&place.id)?.ok_or("the Keychain lost the key")?;
+    let again = keys
+        .get(&place.making_id())?
+        .ok_or("the Keychain lost the key")?;
     disk.attach(&making, &place.at, &again)?;
-    let read = std::fs::read_to_string(place.at.join(MARK));
+    stop(Step::Reopened)?;
+    check_mark(place)?;
     disk.detach(&place.at, true).map_err(|e| format!("{e:?}"))?;
-    if read.ok().as_deref() != Some(&mark) {
-        return Err("the image didn't hold its mark".into());
-    }
+    flush(&making).map_err(|e| format!("couldn't flush the image to the disk: {e}"))?;
     stop(Step::Checked)?;
 
+    save_key(keys, &place.id, &again)?;
+    stop(Step::KeyKept)?;
+
     lock_folder(&place.at)?;
-    std::fs::rename(&making, &place.bundle).map_err(|e| e.to_string())
+    std::fs::rename(&making, &place.bundle).map_err(|e| e.to_string())?;
+    std::fs::File::open(place.bundle.parent().expect("in a folder"))
+        .and_then(|folder| folder.sync_all())
+        .map_err(|e| format!("couldn't flush the image's name to the disk: {e}"))?;
+    stop(Step::Named)
 }
 
-/// Open the image, with its key from `keys`, after checking it is this project's and account's.
-pub fn open(
-    place: &Place,
-    project: &str,
-    account: &str,
-    keys: &dyn Keys,
-    disk: &dyn Disk,
-) -> Result<(), String> {
-    match settle(place, keys, disk)? {
-        State::Open => return Ok(()),
+fn save_key(keys: &dyn Keys, id: &str, key: &[u8]) -> Result<(), String> {
+    keys.set(id, key)?;
+    if keys.get(id)?.as_deref() != Some(key) {
+        return Err("the Keychain didn't give the key back as saved".into());
+    }
+    Ok(())
+}
+
+/// Every file and folder under `path` is on the disk itself, not only in a cache a power cut empties.
+fn flush(path: &Path) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(path)?.is_dir() {
+        for e in std::fs::read_dir(path)? {
+            flush(&e?.path())?;
+        }
+    }
+    std::fs::File::open(path)?.sync_all()
+}
+
+/// Open the image, with its key from `keys`, after checking whose it is.
+pub fn open(place: &Place, keys: &dyn Keys, disk: &dyn Disk) -> Result<(), String> {
+    let _held = place.hold()?;
+    match settled(place, keys, disk)? {
+        State::Open => return check_mark(place),
         State::Closed => {}
         State::None => return Err("there is no image to open".into()),
         State::KeyMissing => return Err("the image's key isn't in the Keychain".into()),
+        State::ImageMissing => return Err("the image can't be found".into()),
     }
     let key = keys
         .get(&place.id)?
         .ok_or("the image's key isn't in the Keychain")?;
     open_at(&place.at)?;
     if let Err(e) = disk.attach(&place.bundle, &place.at, &key) {
-        let _ = lock_folder(&place.at);
+        // One that was given up on may be open all the same.
+        if disk.mounted(&place.at) {
+            let _ = disk.detach(&place.at, true);
+        }
+        let _ = lock_unless_open(place, disk);
         return Err(e);
     }
-    let mark = std::fs::read_to_string(place.at.join(MARK)).unwrap_or_default();
-    if mark != format!("{project}\n{account}\n") {
+    if let Err(e) = check_mark(place) {
         let _ = disk.detach(&place.at, true);
-        let _ = lock_folder(&place.at);
-        return Err("that image isn't this project's".into());
+        let _ = lock_unless_open(place, disk);
+        return Err(e);
     }
     Ok(())
+}
+
+/// Whether the image open at `place` is the one that belongs there, in a format this Yoke knows.
+fn check_mark(place: &Place) -> Result<(), String> {
+    let mark = std::fs::read_to_string(place.at.join(MARK))
+        .map_err(|e| format!("couldn't read the image's mark: {e}"))?;
+    if mark == place.mark() {
+        return Ok(());
+    }
+    let format = mark
+        .lines()
+        .next()
+        .and_then(|l| l.strip_prefix("yoke-image "));
+    match format.and_then(|n| n.parse::<u32>().ok()) {
+        Some(n) if n > FORMAT => Err("that image was made by a newer Yoke".into()),
+        _ => Err("that image belongs to another project or account".into()),
+    }
 }
 
 /// Close the image. Without `force` it stays open while a program uses a file in it
 /// ([`Closing::Busy`]); with it, those programs' next read or write fails and the image closes.
 pub fn close(place: &Place, disk: &dyn Disk, force: bool) -> Result<(), Closing> {
+    let _held = place.hold().map_err(Closing::Failed)?;
     if disk.mounted(&place.at) {
         disk.detach(&place.at, force)?;
     }
     lock_folder(&place.at).map_err(Closing::Failed)
 }
 
+fn lock_unless_open(place: &Place, disk: &dyn Disk) -> Result<(), String> {
+    match disk.mounted(&place.at) {
+        true => Ok(()),
+        false => lock_folder(&place.at),
+    }
+}
+
 /// While closed, the folder the image opens at is an ordinary one: make it unwritable, so nothing
 /// can leave a readable file where the image's files belong.
 fn lock_folder(at: &Path) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-    if !at.exists() {
-        return Ok(());
+    match there(at)? {
+        true => set_mode(at, 0o500),
+        false => Ok(()),
     }
-    std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o500)).map_err(|e| e.to_string())
 }
 
 fn open_at(at: &Path) -> Result<(), String> {
+    if !there(at)? {
+        std::fs::create_dir(at).map_err(|e| e.to_string())?;
+    }
+    set_mode(at, 0o700)
+}
+
+/// Only on a folder itself: a link there would have the mode changed on, and the image opened at,
+/// wherever it points.
+fn set_mode(at: &Path, mode: u32) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::create_dir_all(at).map_err(|e| e.to_string())?;
-    std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())
+    let is = std::fs::symlink_metadata(at).map_err(|e| e.to_string())?;
+    if !is.is_dir() {
+        return Err(format!("{} isn't a folder", at.display()));
+    }
+    std::fs::set_permissions(at, std::fs::Permissions::from_mode(mode)).map_err(|e| e.to_string())
 }
 
 /// 32 random bytes, as hex: `hdiutil` reads the key as a passphrase, which stops at a zero byte.
