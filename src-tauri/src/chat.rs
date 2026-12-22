@@ -1521,20 +1521,15 @@ impl Threads {
         } else {
             None
         };
-        // While the lead is busy, the host's message that names no agent goes to an idle
-        // researcher, so they aren't left waiting behind the lead's queue; a lead that takes it
-        // can hand it to a researcher itself. An invited person's message was admitted by the
-        // lead's autonomy, so it stays with the lead.
-        let researchers = (intake && desk.is_none() && cook.is_none() && author.role == Role::Host)
-            .then(|| front_desk::researchers(bridge, to));
-        let hand_off = researchers
-            .as_ref()
-            .is_some_and(|r| r.take.is_none() && r.any);
-        let researcher = researchers.and_then(|r| r.take);
-        let desk = desk.or_else(|| researcher.clone());
-        let label = if let Some(researcher) = researcher.as_deref() {
-            crate::agents::cook_label(bridge, to, researcher).unwrap_or_else(|_| researcher.into())
-        } else if desk.is_some() {
+        // The host's message that names no agent is the lead's to answer, however busy it is. Only
+        // the lead may have a researcher look into it. An invited person's message was admitted
+        // by the lead's autonomy, so the lead isn't offered that for it.
+        let hand_off = intake
+            && desk.is_none()
+            && cook.is_none()
+            && author.role == Role::Host
+            && front_desk::has_researcher(bridge, to);
+        let label = if desk.is_some() {
             desk_label(to)
         } else if let Some(cook) = cook {
             crate::agents::check_cook(cook)?;
@@ -1550,10 +1545,8 @@ impl Threads {
                 )));
             }
             crate::agents::cook_label(bridge, to, cook)?
-        } else if to.chief.trim().is_empty() {
-            to.name.clone()
         } else {
-            to.chief.clone()
+            lead_label(to)
         };
         let cook = desk.as_deref().or(cook);
         let context = context.map(str::trim).filter(|c| !c.is_empty());
@@ -1578,8 +1571,8 @@ impl Threads {
             if text.trim().is_empty() {
                 return Err(BridgeError::Invalid("empty message".into()));
             }
-            front_desk::record_route(bridge, thread, to, desk, &id, researcher.is_some())?;
-            front_desk::desk_prompt(bridge, thread, to, &e, researcher.is_some())
+            front_desk::record_route(bridge, thread, to, desk, &id)?;
+            front_desk::desk_prompt(bridge, thread, to, &e)
                 .and_then(|prompt| bridge.send_desk_prompt(to, desk, &id, &prompt))
         } else {
             bridge.send_ticket_in_thread(
@@ -1633,9 +1626,6 @@ impl Threads {
                     unwatched,
                     Some(id.clone()),
                 )?;
-                if researcher.is_some() {
-                    return Ok(sent);
-                }
                 let desk = desk.as_deref().unwrap_or_default();
                 let shown = crate::agents::cook_label(bridge, to, desk)
                     .unwrap_or_else(|_| desk.to_string());
@@ -2409,6 +2399,7 @@ impl Threads {
         if self.poll_helper(bridge, &project, thread, id)? {
             return Ok(());
         }
+        self.poll_follow_up(bridge, &project, thread, id)?;
         let raw = bridge.poll_replies(&project, id)?;
         if raw.is_empty() {
             return Ok(());
@@ -2490,8 +2481,32 @@ impl Threads {
                     replies.retain(|reply| reply.text.starts_with(front_desk::RECEIPT));
                 }
             }
-            let fresh = agent::replies(&events, id, &replies)
+            let mut fresh = agent::replies(&events, id, &replies)
                 .unwrap_or_else(|| new_replies(&events, id, replies, now_ms()));
+            // What a researcher found for a message an earlier Yoke gave it leaves the message open
+            // for the lead, whom the next poll asks to answer it.
+            if let Some(researcher) = front_desk::researcher_of(bridge, id) {
+                for event in &mut fresh {
+                    if let Event::Reply {
+                        is_final,
+                        from,
+                        file,
+                        ..
+                    } = event
+                    {
+                        if *is_final {
+                            *from = Some(front_desk::owe_answer_to_earlier(
+                                bridge,
+                                &project,
+                                id,
+                                &researcher,
+                                file,
+                            )?);
+                            *is_final = false;
+                        }
+                    }
+                }
+            }
             if let Some((sender, owner)) = sent {
                 for event in &fresh {
                     if let Event::Reply { file, .. } = event {
@@ -2519,27 +2534,21 @@ impl Threads {
             self.append(thread, &fresh)?;
             fresh
         };
-        let answered = fresh
-            .iter()
-            .any(|e| matches!(e, Event::Reply { is_final: true, .. }));
-        if let Some(researcher) = answered
-            .then(|| front_desk::researcher_of(bridge, id))
-            .flatten()
-        {
-            let shown = crate::agents::cook_label(bridge, &project, &researcher)
-                .unwrap_or_else(|_| researcher.clone());
-            let note =
-                format!("While you were busy, {shown} answered msg-{id} in the project chat.");
-            if let Err(error) = bridge.send_notice(&project, crate::bridge::CHIEF_OF_STAFF, &note) {
-                eprintln!("yoke: couldn't tell the lead that {researcher} answered {id}: {error}");
-            }
-        }
         let files: Vec<String> = fresh.iter().filter_map(file_of).collect();
         // A failed move leaves the file; it's recorded, so it won't show twice.
         if let Err(e) = bridge.ack_replies_noting(&project, id, &files, true) {
             eprintln!("yoke: moving shown replies for {id}: {e}");
         }
         failed.map_or(Ok(()), Err)
+    }
+}
+
+/// The name `project`'s lead goes by in the chat.
+fn lead_label(project: &Project) -> String {
+    if project.chief.trim().is_empty() {
+        project.name.clone()
+    } else {
+        project.chief.clone()
     }
 }
 
@@ -4431,7 +4440,7 @@ mod tests {
         let e = t
             .send_with(&rig.bridge, &p.id, &p, "make it blue", None, &sam)
             .unwrap();
-        // Each send reads the roster first, to see whether the lead is busy.
+        // A send can read the roster first.
         let tickets = || -> Vec<Vec<String>> {
             rig.calls()
                 .into_iter()
