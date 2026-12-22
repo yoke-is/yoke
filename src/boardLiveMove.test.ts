@@ -12,11 +12,11 @@ vi.mock("./room", () => ({
     if (move.key === "none" || move.key === "unread") return null;
     if (move.key === "moved") {
       const done = document.createElement("span");
-      done.textContent = "Moved to the live server.";
+      done.textContent = "Sharing moved to Yoke's live server.";
       return done;
     }
     const b = document.createElement("button");
-    b.textContent = move.key === "confirming" ? "Move it" : "Move to the live server";
+    b.textContent = move.key === "confirming" ? "Move sharing" : "Move sharing to the live server";
     return b;
   },
 }));
@@ -47,16 +47,16 @@ afterEach(() => {
 
 it("offers the room's move in a task that asks for it, and redraws it as the move goes on", async () => {
   const draw = await openTask();
-  await vi.waitFor(() => expect(offered()).toBe("Move to the live server"));
+  await vi.waitFor(() => expect(offered()).toBe("Move sharing to the live server"));
   document.querySelector<HTMLElement>(".drawer .unblock-move button")!.focus();
   // The app redraws after each step of the move; the board draws the task's control again.
   move.key = "confirming";
   draw();
-  expect(offered()).toBe("Move it");
-  expect(document.activeElement?.textContent).toBe("Move it");
+  expect(offered()).toBe("Move sharing");
+  expect(document.activeElement?.textContent).toBe("Move sharing");
   move.key = "moved";
   draw();
-  expect(offered()).toBe("Moved to the live server.");
+  expect(offered()).toBe("Sharing moved to Yoke's live server.");
 });
 
 it("offers nothing to an invited person, and nothing while the room has no move", async () => {

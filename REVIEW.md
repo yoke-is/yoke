@@ -29,7 +29,7 @@ command per block; flag such a step where an in-app button would do.
   the opt-in lead audit, which once an hour tickets one of each hosted project's agents to score the Concierge's answers to the host (`src-tauri/src/lead_audit.rs`),
   Concierge briefs, which ticket each project's Concierge its project id and how to answer in Yoke, once per swarm engine (`src-tauri/src/concierge_brief.rs`),
   automatic swarm separation, which opens a project's own swarm with an Undo (`docs/project-swarms.md`),
-  and opt-in automatic staffing (`docs/automatic-staffing.md`). Automatic staffing uses the existing
+  opt-in automatic staffing, and the warm researcher pool, which keeps one idle researcher per running lead even with staffing off (`docs/automatic-staffing.md`). Automatic staffing uses the existing
   swarm runtime to add signed-in Codex and Claude agents within each Mac's measured budget and
   retire only agents it created. It requires the host's opt-in, respects Stop and Autonomy, and
   records changes with Undo. Yoke still does not call model APIs.
@@ -177,6 +177,9 @@ and the frame that would undo it, handled later on the same socket loop, can't r
    sets `BatchMode=yes`, `ConnectTimeout` and `ServerAliveInterval`. A line a person runs in their
    own terminal needs only `StrictHostKeyChecking=yes`, and never `BatchMode`, which would refuse
    their key's passphrase. Its test asserts that line's own set for a route with no `HostKeyAlias`.
+   The one exception is the line `host_key_unconfirmed` hands the person to accept a Mac's new key:
+   it leaves `StrictHostKeyChecking` out, since that option refuses the very key they are asked to
+   accept.
 13. **A read for many ids answers every id.** When one backend call answers for a list (each task's comments, each Mac's state), tell its three outcomes apart from the first version: a value, a failed read, and not applicable (an id the backend skips by design).
    A failed read left out reads as nothing to show, so the window never asks again, and a skipped id answered as failed is asked for forever.
    `blocked_comments` in `src-tauri/src/beads.rs` answers `None` for a failed read and leaves out only the ids no read would help; it took three review rounds to get there.
@@ -236,5 +239,5 @@ For Rust changes, run `cd src-tauri && cargo fmt --check` after the rebase, even
 if the branch passed its earlier checks: main may have added a formatting gate
 since the branch was created. Confirm CI passes on the rebased head before merging.
 
-A hand review posts its verdict on the PR as a comment that names the head SHA it reviewed.
+A hand review posts its verdict on the PR as a comment whose first line names its reviewer, the PR and the head SHA it reviewed (`Review by NAME of #N at SHA`): every agent posts as the same GitHub account, so the comment can't say who wrote it otherwise.
 Each High or Medium finding goes in that comment with its `file:line` and the case that fails, so whoever takes the fix over can read the finding itself, not a relay of it.
