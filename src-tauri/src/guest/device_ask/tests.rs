@@ -26,6 +26,8 @@ struct Pair {
     h: HostRoom,
     g: GuestRoom,
     seq: u64,
+    /// What the relay sent Sam's Mac, for it to send again.
+    kept: Vec<Frame>,
 }
 
 fn ready(mut g: GuestRoom) -> GuestRoom {
@@ -52,6 +54,7 @@ fn pair() -> Pair {
         h,
         g,
         seq: 50,
+        kept: Vec::new(),
     }
 }
 
@@ -65,8 +68,52 @@ impl Pair {
 
     /// A frame from the host's app reaches Sam's Mac.
     fn reach_guest(&mut self, f: Frame) {
-        let f = self.stamped(f, HOST_ID);
+        self.reach_from(f, HOST_ID);
+    }
+
+    fn reach_from(&mut self, f: Frame, from: &str) {
+        let f = self.stamped(f, from);
+        self.kept.push(f.clone());
         self.g.on_frame(f, Instant::now());
+    }
+
+    /// Sam's Mac connects again: the relay sends every frame after the one it names.
+    fn reconnect(&mut self) -> u64 {
+        self.g.take_rejoin();
+        let from = since(&mut self.g);
+        self.g.hello(true, Some(HOST_ID), None);
+        for f in self.kept.clone() {
+            if f.seq > Some(from) {
+                self.g.on_frame(f, Instant::now());
+            }
+        }
+        from
+    }
+
+    /// A direct message to Sam, sealed under `key`.
+    fn dm(&self, key: &RoomKey, id: &str, from: &str) -> Frame {
+        let m = crate::dm::Message {
+            id: id.into(),
+            from: from.into(),
+            to: SAM.into(),
+            text: id.into(),
+            at: 1,
+            got: None,
+        };
+        let sender = if from == HOST_ID {
+            Sender::Host
+        } else {
+            Sender::Guest
+        };
+        crate::dm::seal(key, sender, ROOM, &crate::dm::Sealed::Message(m))
+    }
+
+    /// The direct messages Sam's Mac has from `other`.
+    fn dms(&self, other: &str) -> Vec<String> {
+        let shown = self.g.dms().conversation(SAM, other).unwrap();
+        let mut ids: Vec<String> = shown.into_iter().map(|s| s.message.id).collect();
+        ids.sort();
+        ids
     }
 
     /// The host seals `body` under its newest key.
@@ -232,8 +279,41 @@ fn what_came_after_the_key_change_is_read_again_though_other_frames_came_since()
     let late = p.beads("b3");
     p.reach_guest(late);
     assert_eq!(p.g.j.last_seq, p.seq);
-    assert_eq!(since(&mut p.g), from);
-    assert_eq!(since(&mut p.g), from, "and once read again, it goes on");
+    p.g.j.beads = None;
+    assert_eq!(p.reconnect(), from);
+    assert_eq!(p.g.j.beads, Some(serde_json::json!({"n": 1})));
+    assert_eq!(p.g.j.sealed.len(), 1, "kept once");
+    assert_eq!(since(&mut p.g), p.seq, "read, so it goes on from there");
+}
+
+#[test]
+fn a_direct_message_read_before_is_not_brought_back_by_going_back_for_others() {
+    let mut p = pair();
+    let old = p.g.key.clone();
+    let new = p.h.sealing_with();
+    let f = p.beads("b1");
+    p.reach_guest(f);
+    let f = p.dm(&new, "dm-new", HOST_ID);
+    p.reach_guest(f);
+    // Bo's Mac still seals under the old key.
+    let f = p.dm(&old, "dm-old", "m2");
+    p.reach_from(f, "m2");
+    assert_eq!(p.dms("m2"), ["dm-old"]);
+    p.g.dms().forget("m2", 1).unwrap();
+    // With no new key yet, and again with one.
+    p.reconnect();
+    assert!(p.dms("m2").is_empty());
+    assert!(p.dms(HOST_ID).is_empty());
+    p.g.ask_for_device("Mac").unwrap();
+    p.exchange();
+    p.admit();
+    p.g.host_sees_code().unwrap();
+    // One under the new key gets in before the old connection ends.
+    let f = p.dm(&new, "dm-late", HOST_ID);
+    p.reach_guest(f);
+    p.reconnect();
+    assert_eq!(p.dms(HOST_ID), ["dm-late", "dm-new"]);
+    assert!(p.dms("m2").is_empty());
 }
 
 #[test]

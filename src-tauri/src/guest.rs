@@ -356,6 +356,10 @@ pub struct Joined {
     /// move `last_seq` on, so the next connection goes back to this one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     unread_from: Option<u64>,
+    /// The newest direct message taken in: its `seq`, and the epoch of this Mac's key then. Going
+    /// back to `unread_from` replays the ones it read, which it may have deleted since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dm_taken: Option<(u64, u64)>,
     #[serde(default)]
     admitted: bool,
     /// The host removed this guest, or the guest left the host's organization.
@@ -758,6 +762,7 @@ impl GuestRoom {
             project: i.name,
             last_seq: 0,
             unread_from: None,
+            dm_taken: None,
             admitted: false,
             removed: false,
             revoked: false,
@@ -1475,6 +1480,12 @@ impl GuestRoom {
             Sender::Guest
         };
         let body = f.body.as_deref().unwrap_or("");
+        let replayed = f.seq.zip(self.j.dm_taken).is_some_and(|(s, (to, read))| {
+            s <= to && crate::seal::epoch_of(body).is_ok_and(|e| e <= read)
+        });
+        if replayed {
+            return self.dm_handled(f.seq);
+        }
         let store = self.dms();
         let me = self.j.member.clone();
         let key = self.opening(body, f.seq);
@@ -1533,11 +1544,20 @@ impl GuestRoom {
             }
             Err(e) => eprintln!("yoke: a direct message from {from:?} was refused: {e}"),
         }
-        // Handled, so a reconnect doesn't replay it: frames come in `seq` order.
-        if let Some(seq) = f.seq.filter(|&s| s > self.j.last_seq) {
-            self.j.last_seq = seq;
-            self.persist();
+        self.dm_handled(f.seq);
+    }
+
+    /// A direct message is handled, so a reconnect doesn't replay it: frames come in `seq` order.
+    fn dm_handled(&mut self, seq: Option<u64>) {
+        let Some(seq) = seq.filter(|&s| s > self.j.last_seq) else {
+            return;
+        };
+        self.j.last_seq = seq;
+        // With a new key just in, earlier ones under it are still to come on the next connection.
+        if !self.rejoin && self.j.dm_taken.is_none_or(|(to, _)| seq > to) {
+            self.j.dm_taken = Some((seq, self.key.epoch()));
         }
+        self.persist();
     }
 
     /// Take in one frame from the relay.
@@ -1817,6 +1837,7 @@ impl GuestRoom {
         self.j.member = member;
         self.j.last_seq = 0;
         self.j.unread_from = None;
+        self.j.dm_taken = None;
         self.j.moving = None;
         // Its host key and chain are the old room's.
         self.j.device = None;
