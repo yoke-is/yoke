@@ -256,14 +256,45 @@ impl Record {
 /// stopped with its agent paused or is gone, its agent left, or the swarm can't be read or
 /// doesn't say.
 pub(super) fn agent_has(bridge: &KitchenBridge, project: &Project, ticket: &str) -> bool {
+    holding(bridge, project, ticket) == Holding::Has
+}
+
+/// What `project`'s swarm says of `ticket`, for a send nobody asked for.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Holding {
+    /// Its agent has it: see [`agent_has`].
+    Has,
+    /// The swarm says its delivery failed, and its agent is there and neither blocked nor paused.
+    Failed,
+    /// Anything else: interrupted, paused, held, gone, its agent left, or the swarm can't be read
+    /// or doesn't say. It may have arrived, or its agent may be held, so nothing goes on its own.
+    Unknown,
+}
+
+pub(super) fn holding(bridge: &KitchenBridge, project: &Project, ticket: &str) -> Holding {
     let record = match record(bridge, project, vec![ticket.to_string()]) {
         Ok(record) => record,
         Err(e) => {
             eprintln!("yoke: reading ticket {ticket} in {}: {e}", project.id);
-            return false;
+            return Holding::Unknown;
         }
     };
-    held(&record.pickup(ticket))
+    let pickup = record.pickup(ticket);
+    if held(&pickup) {
+        return Holding::Has;
+    }
+    let failed = record.tickets.iter().any(|t| {
+        t.id == ticket
+            && t.status == "failed"
+            && (record.agents.iter()).any(|v| {
+                v.agent.name == t.cook && v.agent.blocked.is_none() && v.agent.paused.is_none()
+            })
+    });
+    if failed {
+        Holding::Failed
+    } else {
+        Holding::Unknown
+    }
 }
 
 fn held(pickup: &Pickup) -> bool {

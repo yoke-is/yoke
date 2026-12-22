@@ -8,6 +8,11 @@
 //! Yoke also asks again on its own for the host's unanswered messages, after each gap in
 //! [`RETRY_MINUTES`] counted from the last ask, until the agent answers, the message is
 //! cancelled, its agent is interrupted, or the retries run out about an hour after it was sent.
+//! On its own it only reminds an agent that has the message, or sends the words again when the
+//! swarm says their delivery failed to an agent that is free to take them. It sends nothing while
+//! delivery isn't known, the agent is paused, held or was interrupted, or a helper has the
+//! message; those wait for a person's Ask again. A retry whose own send fails or can't be
+//! confirmed ends this process's retries of that message (known limit: until Yoke restarts).
 
 use super::*;
 
@@ -19,6 +24,9 @@ const RETRY_MINUTES: [u64; 6] = [1, 2, 4, 8, 16, 32];
 
 /// How long a retry that was due but held back waits before it is looked at again.
 const HELD_MS: u64 = 30 * 1000;
+
+/// What `retry_held` keeps for a message whose own retry failed to send: never looked at again.
+const STOPPED: u64 = u64::MAX;
 
 /// Whether retry `retries + 1` is due at `now` for a message last asked for at `asked`.
 pub(super) fn retry_due(retries: u8, asked: u64, now: u64) -> bool {
@@ -116,24 +124,22 @@ impl Threads {
                 let held = self.retry_held.lock().unwrap_or_else(|e| e.into_inner());
                 if held
                     .get(&key)
-                    .is_some_and(|at| now.saturating_sub(*at) < HELD_MS)
+                    .is_some_and(|at| *at == STOPPED || now.saturating_sub(*at) < HELD_MS)
                 {
                     continue;
                 }
             }
-            let sent = match self.retry(bridge, thread, &id, retry, now) {
-                Ok(sent) => sent,
-                Err(e) => {
-                    eprintln!("yoke: asking again for {id} in {thread}: {e}");
-                    false
-                }
-            };
+            // A send that failed or can't be confirmed may have queued the words anyway: it is
+            // never tried again on its own, so a retry can't go twice or every 30 seconds.
+            let sent = self.retry(bridge, thread, &id, retry, now).map_err(|e| {
+                eprintln!("yoke: asking again for {id} in {thread}: {e}");
+            });
             let mut held = self.retry_held.lock().unwrap_or_else(|e| e.into_inner());
-            if sent {
-                held.remove(&key);
-            } else {
-                held.insert(key, now);
-            }
+            match sent {
+                Ok(true) => held.remove(&key),
+                Ok(false) => held.insert(key, now),
+                Err(()) => held.insert(key, STOPPED),
+            };
         }
     }
 
@@ -232,14 +238,27 @@ impl Threads {
             .or(cook.map(str::to_owned))
             .unwrap_or_else(|| "sous".into());
         let ticket = route.map(|r| r.ticket).or(ticket);
-        // A reply of any kind, a progress note included, shows its agent took it up. A swarm that
-        // can't be read counts as not having it: the words go again rather than lean on a copy
-        // nobody can show is there, since delivery that isn't known is treated as failed.
-        let has = replied_to(events, message)
-            || ticket
-                .as_deref()
-                .is_some_and(|t| pickup::agent_has(bridge, &project, t));
-        if has && retry.is_some() && reminder_waits(bridge, &project, events, message) {
+        // A helper the message was handed to answers it; a retry to its first agent would go
+        // to one that no longer holds it.
+        if retry.is_some() && front_desk::queued_helper(bridge, message)?.is_some() {
+            return Ok(None);
+        }
+        // A reply of any kind, a progress note included, shows its agent took it up. Asked by a
+        // person, a swarm that can't be read counts as not having it: the words go again rather
+        // than lean on a copy nobody can show is there. On its own, Yoke sends them again only
+        // when the swarm says their delivery failed.
+        let holding = if replied_to(events, message) {
+            pickup::Holding::Has
+        } else {
+            (ticket.as_deref()).map_or(pickup::Holding::Unknown, |t| {
+                pickup::holding(bridge, &project, t)
+            })
+        };
+        let has = holding == pickup::Holding::Has;
+        if retry.is_some()
+            && (holding == pickup::Holding::Unknown
+                || has && reminder_waits(bridge, &project, events, message))
+        {
             return Ok(None);
         }
         let (resent, words) = if has {
@@ -496,6 +515,15 @@ mod tests {
 
     const MINUTE: u64 = 60_000;
 
+    /// The swarm says the message's ticket, and the one each retry went with, failed to an agent
+    /// that is free to take them again.
+    fn failed(s: &Swarm) {
+        s.says(
+            &[("sous", idle())],
+            &[("t0", "sous", "failed"), ("t1", "sous", "failed")],
+        );
+    }
+
     /// Steps Yoke's own retries every 30 seconds from `from` to `to` minutes after `m1` was sent,
     /// returning the minute of each ticket that went.
     fn retries(s: &Swarm, from: u64, to: u64) -> Vec<f64> {
@@ -532,8 +560,8 @@ mod tests {
     fn an_unanswered_message_is_asked_for_again_at_1_2_4_8_16_and_32_minute_gaps() {
         let s = Swarm::on(LOCAL);
         s.message("m1", "t0");
-        // The swarm has no record of the ticket, so each retry sends its words again.
-        s.says(&[("sous", idle())], &[]);
+        // The swarm says each delivery failed, so each retry sends its words again.
+        failed(&s);
         assert_eq!(retries(&s, 0, 120), vec![1.0, 3.0, 7.0, 15.0, 31.0, 63.0]);
         assert_eq!(retry_lines(&s), vec![1, 2, 3, 4, 5, 6]);
         assert!(tickets(&s).iter().all(|t| t.contains("Fix the login page")));
@@ -544,7 +572,7 @@ mod tests {
     fn only_a_process_told_to_asks_again_on_its_own() {
         let s = Swarm::on(LOCAL);
         s.message("m1", "t0");
-        s.says(&[("sous", idle())], &[]);
+        failed(&s);
         let now = s.sent + 5 * MINUTE;
         (s.threads).retry_unanswered(&s.rig.bridge, &s.project.id, &HashSet::new(), now);
         assert!(tickets(&s).is_empty());
@@ -555,7 +583,7 @@ mod tests {
     fn an_answer_stops_the_retries() {
         let s = Swarm::on(LOCAL);
         s.message("m1", "t0");
-        s.says(&[("sous", idle())], &[]);
+        failed(&s);
         assert_eq!(retries(&s, 0, 4), vec![1.0, 3.0]);
         s.add(Event::Reply {
             id: "m1".into(),
@@ -573,7 +601,7 @@ mod tests {
     fn a_cancel_an_interrupt_or_stop_ends_them() {
         let s = Swarm::on(LOCAL);
         s.message("m1", "t0");
-        s.says(&[("sous", idle())], &[]);
+        failed(&s);
         s.add(Event::Cancelled {
             id: "m1".into(),
             at: s.sent + 30_000,
@@ -583,7 +611,7 @@ mod tests {
 
         let s = Swarm::on(LOCAL);
         s.message("m1", "t0");
-        s.says(&[("sous", idle())], &[]);
+        failed(&s);
         assert_eq!(retries(&s, 0, 1), vec![1.0]);
         s.add(Event::Interrupted {
             id: "i1".into(),
@@ -597,7 +625,7 @@ mod tests {
 
         let s = Swarm::on(LOCAL);
         s.message("m1", "t0");
-        s.says(&[("sous", idle())], &[]);
+        failed(&s);
         let stop = s.rig.bridge.store().dir().join(crate::stop::FILE);
         fs::write(&stop, "{}").unwrap();
         assert_eq!(retries(&s, 0, 120), Vec::<f64>::new());
@@ -628,7 +656,7 @@ mod tests {
     fn a_message_that_joined_a_queued_one_is_left_to_the_waiting_list() {
         let s = Swarm::on(LOCAL);
         s.message("m1", "t0");
-        s.says(&[("sous", idle())], &[]);
+        failed(&s);
         crate::waiting::keep(
             s.rig.bridge.store().dir(),
             crate::waiting::Entry {
@@ -650,7 +678,7 @@ mod tests {
     fn asking_again_by_hand_restarts_the_gap_without_using_up_a_retry() {
         let s = Swarm::on(LOCAL);
         s.message("m1", "t0");
-        s.says(&[("sous", idle())], &[]);
+        failed(&s);
         assert_eq!(retries(&s, 0, 2), vec![1.0]);
         s.add(Event::AskedAgain {
             id: "m1".into(),
@@ -694,5 +722,70 @@ mod tests {
             open_messages(&[sent, again], now),
             vec![("m1".to_string(), "p".to_string())]
         );
+    }
+
+    #[test]
+    fn delivery_that_isnt_known_is_never_sent_again_on_its_own() {
+        // The swarm has no record of the ticket: it may still have arrived.
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t0");
+        s.says(&[("sous", idle())], &[]);
+        assert_eq!(retries(&s, 0, 120), Vec::<f64>::new());
+        // A person asking again still sends the words.
+        assert!(resent(&ask(&s).unwrap()));
+
+        // The swarm can't be read.
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t0");
+        s.unreadable(true);
+        assert_eq!(retries(&s, 0, 120), Vec::<f64>::new());
+    }
+
+    #[test]
+    fn a_retry_whose_send_cant_be_confirmed_is_not_tried_again() {
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t0");
+        failed(&s);
+        fs::write(s.rig.dir.path().join("ticket-fails"), "timed out").unwrap();
+        // One attempt at the first retry, then none: not every 30 seconds, not at later gaps.
+        assert_eq!(retries(&s, 0, 120), vec![1.0]);
+        assert_eq!(retry_lines(&s), Vec::<u8>::new());
+    }
+
+    #[test]
+    fn a_paused_held_or_interrupted_agents_message_is_not_sent_again_on_its_own() {
+        let paused = serde_json::json!({"paused": "usage limit until 5pm"});
+        let blocked = serde_json::json!({"blocked": "waiting on a person"});
+        let cases = [
+            ("paused", paused.clone()),
+            ("interrupted", idle()),
+            ("failed", paused),
+            ("failed", blocked),
+        ];
+        for (status, agent) in cases {
+            let s = Swarm::on(LOCAL);
+            s.message("m1", "t0");
+            s.says(&[("sous", agent.clone())], &[("t0", "sous", status)]);
+            assert_eq!(retries(&s, 0, 120), Vec::<f64>::new(), "{status} {agent}");
+        }
+    }
+
+    #[test]
+    fn a_message_handed_to_a_helper_gets_no_retries() {
+        let id = ulid::Ulid::new().to_string();
+        let s = Swarm::on(LOCAL);
+        s.message(&id, "t0");
+        failed(&s);
+        let desk = s.rig.bridge.store().dir().join("front-desk");
+        fs::create_dir_all(&desk).unwrap();
+        fs::write(
+            desk.join(format!("{id}.handoff.json")),
+            r#"{"file":"h.md","helper":"fern","label":"Fern","outcome":{"queued":{"ticket":"t5"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(retries(&s, 0, 120), Vec::<f64>::new());
+        // The same message with no helper is asked for again, once its last hold has passed.
+        fs::remove_file(desk.join(format!("{id}.handoff.json"))).unwrap();
+        assert_eq!(retries(&s, 121, 122), vec![121.0]);
     }
 }
