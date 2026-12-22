@@ -1624,18 +1624,22 @@ export class Room extends DurableObject<RoomEnv> {
     }
   }
 
-  /** What `user`, whose node asks, may do here. Refused for anyone no longer let in, or gone from Clerk. */
-  private async nodeRole(user: string): Promise<{ role: RoomRole } | { error: "no_project" | "not_member" }> {
+  /** What `user`, whose node asks, may do here. Refused for anyone no longer let in, or gone from Clerk.
+   *  `unread` when the server can't judge them now (the instance that let them in no longer counts
+   *  here): the node asks again later, and gets nothing meanwhile. */
+  private async nodeRole(user: string): Promise<{ role: RoomRole } | { error: "no_project" | "not_member" | "unread" }> {
     if (this.meta("kind") !== "project" || await this.ownerDeleted()) return { error: "no_project" };
     const last = this.sql.exec<{ role: string; issuer: string }>("SELECT role, issuer FROM people WHERE id = ?", user).toArray()[0];
+    let unjudged = false;
     const known = await this.person(user, last?.issuer || undefined).catch((e) => {
-      if (e instanceof NotItsWord) return undefined;
+      if (e instanceof NotItsWord) return void (unjudged = true);
       // Clerk is unreachable: its last answer stands, so an outage can't keep a Stop from a node.
       if (e instanceof ClerkUnavailable) return last?.role;
       throw e;
     });
     // No await from here on, so a Remove or a deletion that landed meanwhile counts.
     if (this.meta("kind") !== "project" || this.meta("shares_closed")) return { error: "no_project" };
+    if (unjudged) return { error: "unread" };
     const role = known ? this.access(user) : undefined;
     return role ? { role } : { error: "not_member" };
   }
@@ -1658,7 +1662,7 @@ export class Room extends DurableObject<RoomEnv> {
   /** What `user`'s `node` says of a task. The hub has checked the node's key. */
   async nodeWork(user: string, node: string, type: NodeWork, id: unknown, fields: Record<string, unknown>): Promise<Answer> {
     const may = await this.nodeRole(user);
-    if ("error" in may) return { status: may.error === "no_project" ? 404 : 403, body: { error: may.error } };
+    if ("error" in may) return { status: may.error === "no_project" ? 404 : may.error === "unread" ? 503 : 403, body: { error: may.error } };
     try {
       if (!this.meta("tasks_on_server")) throw new Refused("tasks_not_here", 409);
       // How a Stop ended is taken from someone since made a Viewer, or it would show as not stopped for good.

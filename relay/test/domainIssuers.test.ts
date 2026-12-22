@@ -166,7 +166,7 @@ describe("once a member's instance no longer counts", () => {
   const withRoom = <T,>(p: { stub: DurableObjectStub }, run: (room: Room) => Promise<T>) =>
     runInDurableObject(p.stub as never, (room) => run(room as unknown as Room));
 
-  it("their node reads, takes and holds nothing, while an outage leaves it all three", async () => {
+  it("their node reads, takes and holds nothing until the server can judge them again, while an outage leaves it all three", async () => {
     const { p, ada } = await member();
     await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("UPDATE members SET role = 'collaborator' WHERE id = ?", ada.user));
     const task = async () => (await p.api(p.host, "POST", "/tasks", { title: "Ship it" })).body.id as string;
@@ -183,8 +183,8 @@ describe("once a member's instance no longer counts", () => {
 
     clerk.answers = Infinity;
     await p.set(undefined);
-    expect(await withRoom(p, (room) => room.nodeSince(ada.user, 0, "n1"))).toEqual({ error: "not_member" });
-    expect(await take(third, "c")).toEqual({ status: 403, body: { error: "not_member" } });
+    expect(await withRoom(p, (room) => room.nodeSince(ada.user, 0, "n1"))).toEqual({ error: "unread" });
+    expect(await take(third, "c")).toEqual({ status: 503, body: { error: "unread" } });
     expect(await withRoom(p, (room) => room.nodeRenew(ada.user, "n1", held))).toEqual({ lost: [first], stops: [] });
     expect(await p.joined()).toBe(1);
 
@@ -192,7 +192,17 @@ describe("once a member's instance no longer counts", () => {
     expect(await withRoom(p, (room) => room.nodeSince(ada.user, 0, "n1"))).toHaveProperty("page");
   });
 
-  it("their connected Mac is let go of the project over its own socket", async () => {
+  it("their node is told they are gone once they are really removed, judged or not", async () => {
+    const { p, ada } = await member();
+    await p.set(undefined);
+    await p.stale(ada);
+    expect((await p.api(p.host, "DELETE", `/members/${ada.user}`)).status).toBe(204);
+    expect(await withRoom(p, (room) => room.nodeSince(ada.user, 0, "n1"))).toEqual({ error: "not_member" });
+    await p.set(FIRST);
+    expect(await withRoom(p, (room) => room.nodeSince(ada.user, 0, "n1"))).toEqual({ error: "not_member" });
+  });
+
+  it("their connected Mac is let go of the project over its own socket, and follows it again once they can be judged", async () => {
     const { p, ada } = await member();
     const k = await nodeKey();
     const { body: { node } } = await pair(ada, k);
@@ -202,8 +212,12 @@ describe("once a member's instance no longer counts", () => {
     await p.set(undefined);
     await p.stale(ada);
     await p.api(p.host, "POST", "/tasks", { title: "After" });
-    expect(await mac.until("detached")).toMatchObject({ project: p.room, reason: "not_member" });
+    expect(await mac.until("detached")).toMatchObject({ project: p.room, reason: "unread" });
     expect(JSON.stringify(mac.got)).not.toContain("After");
+
+    await p.set(FIRST);
+    mac.send({ type: "attach", project: p.room, since: 0 });
+    expect(await mac.until("event", (m) => m.project === p.room && m.data?.title === "After")).toBeTruthy();
   });
 
   it("their open sockets close, to try again, while an outage leaves them open", async () => {

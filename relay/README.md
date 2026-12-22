@@ -596,8 +596,9 @@ member already in keeps their role and how they joined, and gets 200 with `alrea
 A member let in by a domain is checked again at each membership refresh (every 5 minutes, when they next ask): once Clerk
 no longer has a verified mailbox of theirs there, they are taken out, and the creator's app gets a `member` frame with
 `left: true` and `left_domain`. While Clerk can't be asked they stay, as they do (with 503 `identity_unavailable`) when they come with a sign-in that
-doesn't count for domains or isn't from the instance that knew them here; their Macs then stop following the project and
-their open sockets close with 4013. Removing the domain takes out everyone it let in
+doesn't count for domains or isn't from the instance that knew them here; their Macs then are told `detached` with reason
+`unread`, are sent nothing and given no work there (what a node holds there is lost, and what it writes is 503 `unread`), and attach again after
+a wait, so they follow the project again once the server can judge them, and their open sockets close with 4013. Removing the domain takes out everyone it let in
 (those who came another way stay) as Remove does: each gets a `member` frame with `left: true`, and comes back only
 through the creator's Admit, even if the domain is added again.
 
@@ -728,7 +729,8 @@ highest `seq` per project from events and `live`, and attach again with it after
 follows nothing until it does. `{"type":"detach","project"}` stops following. `{"type":"detached","project","reason"}`
 says the server stopped: `not_member` (not let in, or no longer, or gone from Clerk, which is asked at most every
 5 minutes; while it can't be reached its last answer stands), `no_project` (none by that id, deleted, or its
-creator deleted their account) or `unread` (reading it failed: attach it again after a wait).
+creator deleted their account) or `unread` (reading it failed, or the server can't judge the person now: attach it again
+after a wait).
 `{"type":"refused","project"?,"error"}`: `bad_project`, `bad_since`, `too_many_projects` (200 a node). Nothing
 polls: a project's room tells the person's `NodeHub` when its log changes, and the hub reads what each node
 following it hasn't been sent, for all of that person's Macs at once. When that read fails, only that project is
