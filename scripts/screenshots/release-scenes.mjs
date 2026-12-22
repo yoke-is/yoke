@@ -921,7 +921,7 @@ export const SCENES = {
       await view(page, 'chat');
       const note = page.locator('main.chat .msg.agent-needs-you').filter({ hasText: 'Not picked up' }).last();
       await note.waitFor();
-      // The chat draws its notes anew as it loads, which would drop frame()'s mark.
+      // The chat draws its notes anew as it loads, which can detach one being scrolled to or measured.
       await settled(page, 'main.chat .msg.agent-needs-you');
       await bring(note);
       return { selector: 'main.chat .msg.agent-needs-you:has-text("Not picked up") >> nth=-1', pad: 60 };
