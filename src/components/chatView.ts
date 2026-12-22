@@ -313,8 +313,9 @@ export function chatView(p: Project): HTMLElement {
   // A message asked for from elsewhere opens the channel it is in.
   const channelsRead = jump?.project !== p.id || revealChannel(p.id, jump.key, jump);
   // What the reader asked for doesn't wait for a scroll before it to end: another channel, a
-  // message to go to, what a press in the thread changed.
-  const asked = !!s.pressed || s.fromBottom !== null || jump?.project === p.id || (!!s.seen && s.seen.channel !== currentChannel(p.id));
+  // message to go to, what a press in the thread changed. Older messages already waiting for it
+  // (`next`) go on waiting.
+  const asked = !!s.pressed || (s.fromBottom !== null && !s.next) || jump?.project === p.id || (!!s.seen && s.seen.channel !== currentChannel(p.id));
   if (asked) s.inputAt = undefined;
   const turns = mainTurns(p);
   const { groups, firstId } = groupTurns(turns);

@@ -770,6 +770,11 @@ describe("after a slow redraw", () => {
     const { box, size, lands, redraw, reader } = await shown(250);
     // What comes meanwhile makes the thread taller.
     Object.defineProperty(size, "height", { get: () => (lands() ? 1200 : 1000) });
+    // The view is 100 px tall, and the last answer starts 50 px above the end.
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const [top, height] = this === box ? [0, 100] : this.dataset.msg === "t249#0" ? [950 - box.scrollTop, 50] : [-5000, 10];
+      return { top, height, bottom: top + height } as DOMRect;
+    });
     reader(400);
     box.dispatchEvent(new Event("scroll"));
     let drawing: Promise<void> | null = null;
@@ -784,6 +789,27 @@ describe("after a slow redraw", () => {
     pass(50);
     expect(lands()).toBe(true);
     expect(box.scrollTop).toBe(1100);
+  });
+
+  it("keeps the rest of a page off while the reader scrolls on, whatever quick redraw comes meanwhile", async () => {
+    const { box, writes, lands, redraw, reader } = await shown(250);
+    reader(400);
+    box.dispatchEvent(new Event("scroll"));
+    let drawing: Promise<void> | null = null;
+    app.render.mockImplementationOnce(() => { drawing = redraw(1500); });
+    pass(150);
+    pass(50);
+    expect(drawing).not.toBeNull();
+    await drawing;
+    box.dispatchEvent(new Event("wheel"));
+    await redraw(0);
+    expect(lands()).toBe(false);
+    expect(writes).toEqual([]);
+    pass(300);
+    pass(50);
+    pass(50);
+    expect(lands()).toBe(true);
+    expect(turnIds(box)).toHaveLength(100);
   });
 
   it("pauses again when the page froze during the pause, but not for good", async () => {
