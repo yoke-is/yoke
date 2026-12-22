@@ -262,6 +262,33 @@ it("reads again when the node attaches again from another number while a read fa
   expect(titles(conn.events(p.room))).toEqual(["first", "first", "second"]);
 });
 
+it("says live again to a node that attaches again from the same number while a read is out", async () => {
+  const p = await project();
+  const m = await mac(p.host);
+  const conn = await m.open();
+  await conn.attach(p.room);
+  const hub = env.NODES.get(env.NODES.idFromName(p.host.user));
+  const cursor = () => runInDurableObject(hub, (_, state) => state.storage.sql.exec("SELECT since, live FROM cursors WHERE node = ? AND project = ?", m.node, p.room).one());
+  const { since } = await cursor();
+  const real = Room.prototype.nodeSince;
+  let reading = false, go!: () => void;
+  const gate = new Promise<void>((r) => (go = r));
+  vi.spyOn(Room.prototype, "nodeSince").mockImplementationOnce(async function (this: Room, ...args: Parameters<Room["nodeSince"]>) {
+    reading = true;
+    await gate;
+    return real.apply(this, args);
+  });
+  await task(p, p.host, "meanwhile");
+  await vi.waitFor(() => expect(reading).toBe(true));
+  const lives = () => conn.got.filter((x) => x.type === "live" && x.project === p.room).length;
+  expect(lives()).toBe(1);
+  conn.send({ type: "attach", project: p.room, since });
+  await vi.waitFor(async () => expect(await cursor()).toEqual({ since, live: 0 }), { timeout: 3000 });
+  go();
+  await vi.waitFor(() => expect(lives()).toBe(2), { timeout: 3000 });
+  expect(titles(conn.events(p.room))).toEqual(["meanwhile"]);
+});
+
 const logTables = (p: { stub: DurableObjectStub<Room> }) => runInDurableObject(p.stub, (_, state) =>
   state.storage.sql.exec("SELECT name FROM sqlite_master WHERE name IN ('events', 'requests')").toArray());
 
