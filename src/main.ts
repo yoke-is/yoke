@@ -29,6 +29,7 @@ import { chatHidden } from "./components/readAloudSwitch";
 import { watchMentionsRead } from "./components/mentionReading";
 import { composerShown, dropComposers } from "./components/composer";
 import { startAvailability } from "./availability";
+import { readsSame, shows } from "./arrivalRedraw";
 import { chat, dropReviewStatus, loadBots, noteDraw, startPolling, threadTurns } from "./chat";
 import { noteSeen, openTaskChatWith, watchBanners } from "./attention";
 import { chatAboutTask } from "./components/taskAsks";
@@ -117,27 +118,12 @@ function guestPaneButton(pane: GuestPane, target: HTMLElement) {
 let drawn: { showing: string; main: HTMLElement; parts: Map<string, HTMLElement> } | null = null;
 const showing = () => JSON.stringify([state.role, state.mode, state.view, state.selected]);
 
-/** Whether the main view stays as it is for a draw whose only news `came` to other projects'
- *  threads. A message on screen that waits on one of those projects says where it is in line there. */
+/** Whether the main view stays as it is for a draw whose only news `came` to threads it shows
+ *  nothing of. */
 function mainStays(came: ReadonlySet<string> | undefined): boolean {
   const p = state.selected;
-  return !!came && !!p && !came.has(p) && state.mode.kind === "view" && drawn?.showing === showing() && drawn.main.isConnected
-    && !threadTurns(p).some((t) => !t.answered && !t.cancelled && came.has(t.to));
-}
-
-/** What the clock tick (`tickClocks`) keeps current on the page by itself. */
-const TICKING = ".ring, [data-since], [data-held-at], [data-retires-at]";
-
-/** Whether two draws of a part read the same, but for how far its clocks have moved since. */
-function readsSame(was: HTMLElement, now: HTMLElement): boolean {
-  if (was.isEqualNode(now)) return true;
-  if (!now.querySelector(TICKING)) return false;
-  const [a, b] = [was, now].map((e) => {
-    const still = e.cloneNode(true) as HTMLElement;
-    for (const clock of still.querySelectorAll(TICKING)) clock.replaceChildren();
-    return still;
-  });
-  return a.isEqualNode(b);
+  return !!came && !!p && state.mode.kind === "view" && drawn?.showing === showing() && drawn.main.isConnected
+    && !shows(p, threadTurns(p), came);
 }
 
 /** `now`, or the same part from the last draw when only messages `came` since and it reads the

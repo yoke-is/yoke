@@ -174,3 +174,14 @@ it("draws everything after a draw that failed, and for a view that has drawn not
   frame();
   expect(came(draws)).toEqual(["everything", "everything"]);
 });
+
+it("draws what arrives in a hidden window at once, so it isn't all new on the way back", () => {
+  const draws = vi.fn();
+  quiet(draws);
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  render(new Arrival("a"));
+  expect(came(draws)).toEqual(["everything", ["a"]]);
+  hidden.mockRestore();
+  render(new Arrival("a"));
+  expect(draws).toHaveBeenCalledTimes(2);
+});

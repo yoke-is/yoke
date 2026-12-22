@@ -127,7 +127,9 @@ export function render(when?: unknown) {
   if (import.meta.env.DEV) (globalThis as { __renderWhy?: (soon: boolean) => void }).__renderWhy?.(when === SOON || when instanceof Arrival);
   if (when instanceof Arrival) arrived.add(when.project);
   else whole = true;
-  if (when === SOON || when instanceof Arrival) {
+  // A hidden window has no frames. What arrives there is drawn at once, so that on the way back it
+  // isn't all new, and read aloud (readAloudSwitch.ts).
+  if (when === SOON || (when instanceof Arrival && !document.hidden)) {
     if (soonFrame || soonTimer) return;
     const nextFrame = () => {
       soonFrame = requestAnimationFrame(() => {

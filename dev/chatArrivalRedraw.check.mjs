@@ -81,6 +81,12 @@ async function run(engine) {
     assert.ok(elsewhere.draws.length && elsewhere.draws.every((n) => n === 1), `${name}: another project's messages, once a frame at most`);
     assert.deepEqual(elsewhere.put, ['sidebar'], `${name}: another project's message redraws its count in the sidebar alone`);
     assert.ok(elsewhere.sameMain && elsewhere.inThread === 0, `${name}: the chat on screen isn't drawn again`);
+    // A message here that went to the other project says how it stands there.
+    await page.evaluate(([id, to]) => import('/src/app.ts').then(({ call }) => call('chat_record', { id, event: { type: 'sent', id: 'across', at: Date.now(), to, label: 'Concierge', text: 'Over to you.' } })), [HERE, ELSEWHERE]);
+    await page.locator('.thread', { hasText: 'Over to you.' }).waitFor();
+    const across = await page.evaluate(arrive, { id: ELSEWHERE, tag: 'answer' });
+    console.log(`${name}: in a project a message here went to, ${JSON.stringify(across)}`);
+    assert.ok(across.inThread > 0, `${name}: the chat on screen is drawn again for a project one of its messages went to`);
     assert.deepEqual(errors, [], `${name}: no page errors`);
   } finally {
     await browser.close();

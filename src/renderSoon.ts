@@ -6,7 +6,7 @@
 export const SOON = Object.freeze({ soon: true });
 
 /** Pass to render() when a poll brought something new to `project`'s thread and nothing else
- *  changed. It waits as SOON does, and a redraw asked for only this way touches only what shows
+ *  changed. It waits as SOON does unless the window is hidden, and a redraw asked for only this way touches only what shows
  *  that thread: the rest of the window stays as it is (main.ts). */
 export class Arrival {
   constructor(readonly project: string) {}
