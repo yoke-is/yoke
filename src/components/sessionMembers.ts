@@ -5,7 +5,7 @@
 import { call, render, showNotice } from "../app";
 import { controlContext, withContext } from "../context";
 import { button, focusKeyed, h } from "../dom";
-import { macName, plainSentence, plainWords, type Project, type UiError } from "../logic";
+import { isRemoteAgent, macName, plainSentence, plainWords, type Project, type UiError } from "../logic";
 import { isGuestIn } from "../role";
 import { SquareTerminal } from "lucide";
 import { codeBlock } from "./codeSnippet";
@@ -172,7 +172,7 @@ export function connectSessionForm(p: Project, there = false): HTMLFormElement {
       if (!failed) setup.replaceChildren();
       say(failed ? plainSentence(call, failed, { from: "the project's Mac", failed: `Yoke couldn't disconnect ${n}.` }) : `Disconnected ${n}.`);
     }, "link");
-    say(`Connected ${n}. ${there ? `Agents on ${macName(p)}` : "Agents in this project"} can address it as @${n}. `, undo);
+    say(`Connected ${n}. ${!there ? "Agents in this project" : isRemoteAgent(p) ? `Agents on ${p.name}` : `Agents in ${p.name}`} can address it as @${n}. `, undo);
     setup.replaceChildren(instructions);
   });
   return form;

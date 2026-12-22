@@ -12,6 +12,14 @@ const mac = { id: "m", name: "Pool House iMac", folder: "/shop", kitchen: { host
 const reused = { ...mac, id: "r", name: "Shop", remote_agent: false };
 let listed: object[] = [];
 const dialog = () => document.querySelector('[role="dialog"]');
+/** Connects a session in the open dialog, and what it then says. */
+async function connected(name: string) {
+  const form = dialog()!.querySelector<HTMLFormElement>(".session-box form")!;
+  form.querySelector("input")!.value = name;
+  form.requestSubmit();
+  await vi.waitFor(() => expect(form.querySelector(".hire-status")!.textContent).toContain("Connected"));
+  return form.querySelector(".hire-status")!.textContent;
+}
 
 beforeEach(() => {
   vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {}, removeItem: () => {} });
@@ -38,10 +46,13 @@ it("opens on a Mac setup has just saved, at the part asked for", async () => {
   expect(dialog()!.querySelector(".session-box")!.textContent).toContain("A session you run yourself on Pool House iMac");
 });
 
-it("opens for a project already kept on that Mac, naming the Mac and not the project", async () => {
+it("opens for a project already kept on that Mac, naming both", async () => {
   expect(await openAddOnMac("r", "existing")).toBeNull();
-  expect(dialog()!.getAttribute("aria-label")).toBe("Add agents on pool.local");
+  expect(dialog()!.getAttribute("aria-label")).toBe("Add agents to Shop on pool.local");
   expect(dialog()!.querySelector(".session-box")!.textContent).toContain("A session you run yourself on pool.local");
+  expect(await connected("Dragon")).toContain("Agents in Shop can address it as @Dragon.");
+  await openAddOnMac("m", "existing");
+  expect(await connected("Dragon")).toContain("Agents on Pool House iMac can address it as @Dragon.");
 });
 
 it("says so, opening nothing, for a project that isn't on another Mac or isn't listed", async () => {
