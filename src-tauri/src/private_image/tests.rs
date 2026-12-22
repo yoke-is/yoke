@@ -986,4 +986,107 @@ mod real {
             assert!(!contains(&d.path().join("private"), b"private words"));
         }
     }
+
+    /// What `hdiutil info -plist` says of the image at `bundle`, as JSON, and what Yoke read in it.
+    fn show(when: &str, bundle: &Path) {
+        let raw = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                "/usr/bin/hdiutil info -plist | /usr/bin/plutil -convert json -o - -",
+            ])
+            .output()
+            .unwrap();
+        let all: serde_json::Value = serde_json::from_slice(&raw.stdout).unwrap();
+        let name = bundle.file_name().unwrap().to_string_lossy().into_owned();
+        let ours: Vec<_> = (all["images"].as_array().unwrap().iter())
+            .filter(|i| i["image-path"].as_str().is_some_and(|p| p.ends_with(&name)))
+            .collect();
+        println!("TRIAL {when}: Yoke reads {:?}", Hdiutil::attached(bundle));
+        println!(
+            "TRIAL {when}: hdiutil lists {}",
+            serde_json::to_string(&ours).unwrap()
+        );
+    }
+
+    #[test]
+    #[ignore = "trial"]
+    fn trial_what_hdiutil_lists() {
+        asked();
+        let d = tempfile::tempdir().unwrap();
+        let (keys, p) = (FakeKeys::default(), place(d.path()));
+        let _guard = Opened(&p);
+        make(&p, &keys, &Hdiutil).unwrap();
+        println!("TRIAL Yoke asks for {}", p.bundle.display());
+        show("made and closed", &p.bundle);
+        open(&p, &keys, &Hdiutil).unwrap();
+        show("open", &p.bundle);
+        let out = std::process::Command::new("/usr/sbin/diskutil")
+            .args(["unmount", "force"])
+            .arg(&p.at)
+            .output()
+            .unwrap();
+        println!(
+            "TRIAL diskutil unmount: {}",
+            String::from_utf8_lossy(&out.stdout).trim()
+        );
+        show("unmounted, still attached", &p.bundle);
+        println!("TRIAL close: {:?}", close(&p, &Hdiutil, false));
+        show("closed", &p.bundle);
+    }
+
+    #[test]
+    #[ignore = "trial"]
+    fn trial_mounting_on_a_folder_that_is_already_locked() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        asked();
+        let d = tempfile::tempdir().unwrap();
+        let (keys, p) = (FakeKeys::default(), place(d.path()));
+        let _guard = Opened(&p);
+        make(&p, &keys, &Hdiutil).unwrap();
+        let key = keys.items.borrow()[&p.id().unwrap()].clone();
+        let mode = || std::fs::metadata(&p.at).unwrap().permissions().mode() & 0o777;
+        for round in 0..5 {
+            println!("TRIAL locked {round}: folder mode before {:o}", mode());
+            assert_eq!(mode(), 0o500);
+            let (at, done) = (p.at.clone(), std::sync::Arc::new(AtomicBool::new(false)));
+            let stop = std::sync::Arc::clone(&done);
+            // one-shot: writes, reopening its file each time, from before the mount to after the close
+            let writer = std::thread::spawn(move || {
+                let (mut ok, mut refused) = (0u64, 0u64);
+                while !stop.load(Ordering::SeqCst) {
+                    match append(&at) {
+                        Ok(()) => ok += 1,
+                        Err(_) => refused += 1,
+                    }
+                }
+                (ok, refused)
+            });
+            let opened = Hdiutil.attach(&p.bundle, &p.at, &key);
+            println!(
+                "TRIAL locked {round}: attach {opened:?}, open {}",
+                Hdiutil.mounted(&p.at)
+            );
+            if Hdiutil.mounted(&p.at) {
+                println!(
+                    "TRIAL locked {round}: mode inside the image {:o}, mark {:?}",
+                    mode(),
+                    check_mark(&p).is_ok()
+                );
+                let inside = append(&p.at).map_err(|e| e.to_string());
+                println!("TRIAL locked {round}: a write inside {inside:?}");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let shut = Hdiutil.detach(&p.at, true);
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            done.store(true, Ordering::SeqCst);
+            let (ok, refused) = writer.join().unwrap();
+            let left: Vec<_> = std::fs::read_dir(&p.at)
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name())
+                .collect();
+            println!("TRIAL locked {round}: detach {shut:?}, mode after {:o}, writes ok {ok} refused {refused}, left in the folder {left:?}, attached {:?}", mode(), Hdiutil::attached(&p.bundle));
+        }
+    }
 }
