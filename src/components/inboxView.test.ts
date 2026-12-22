@@ -44,6 +44,8 @@ const room = vi.hoisted(() => ({
   held: [] as { project: { id: string; name: string }; held: { member: string; id: string; text: string; cook?: string }; who: string; admitted: boolean }[],
   answerHeld: vi.fn(async (_x: unknown, _approve: boolean): Promise<string | null> => null),
 }));
+const lights = vi.hoisted(() => new Map<string, { color: string; why: string }>());
+vi.mock("../statusLights", () => ({ lightOf: () => null, lightBesidesInbox: (p: { id: string }) => lights.get(p.id) ?? null }));
 vi.mock("../room", () => ({ heldRequests: () => room.held, answerHeld: room.answerHeld }));
 
 const events: ChatEvent[] = [
@@ -64,6 +66,7 @@ beforeEach(async () => {
   hands.count = 0;
   hands.tasks = [];
   hands.hide = false;
+  lights.clear();
   needs.ids = [];
   needs.q = [];
   app.state.projects = app.state.projects.slice(0, 1);
@@ -657,6 +660,21 @@ it("a task whose Board isn't read yet shows P… and stays under a priority filt
   } finally {
     failing.mockRestore();
   }
+});
+
+it("lists a project that needs you for something with no row of its own, counted, and opens it", async () => {
+  const { inboxView, inboxBadge } = await import("./inboxView");
+  const section = () => inboxView().querySelector<HTMLElement>("section[aria-label='Projects that need you']");
+  lights.set("p", { color: "amber", why: "imac is slow to answer" });
+  const before = inboxBadge();
+  expect(section()).toBeNull();
+  lights.set("p", { color: "red", why: "1 agent is blocked" });
+  expect(inboxBadge()).toBe(before + 1);
+  const row = section()!.querySelector<HTMLButtonElement>("button")!;
+  expect([row.querySelector(".inbox-project")!.textContent, row.querySelector(".inbox-text")!.textContent]).toEqual(["Yoke", "1 agent is blocked"]);
+  row.click();
+  expect(app.select).toHaveBeenCalledWith("p");
+  expect(app.setMode).toHaveBeenLastCalledWith({ kind: "view" });
 });
 
 it("a message from someone you invited waits under Requests to your agents, counted, for Approve or Deny", async () => {

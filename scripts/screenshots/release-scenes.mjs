@@ -1392,16 +1392,16 @@ export const SCENES = {
     },
   },
   'project-menu': {
-    alt: 'The sidebar’s project menu, open, with every project and New project',
+    alt: 'The sidebar’s project menu, open, with Add project at the top and every project',
     steps: [
       { text: 'Click the project’s name to switch to another.', at: 'nav.side button.project-switch' },
-      { text: 'Make a new project here.', at: 'nav.side .project-menu button.new-project' },
+      { text: 'Add a project here.', at: 'nav.side .project-menu .add-proj' },
       { text: 'Search is up here now, or press ⌘K.', at: 'nav.side button[aria-label="Search"]' },
     ],
     run: async ({ page }) => {
       await view(page, 'chat');
       await page.locator('nav.side button.project-switch').click();
-      await page.locator('nav.side .project-menu button.new-project').waitFor();
+      await page.locator('nav.side .project-menu .add-proj').waitFor();
       return { selector: '.window', pad: 0 };
     },
   },

@@ -4,7 +4,7 @@
 // the project on screen).
 
 import { call, render, state, statusWriter } from "./app";
-import { statusLight, type Light } from "./agentLogic";
+import { statusLight, type Light, type LightFacts } from "./agentLogic";
 import { chat, loadBeadIds, writableAgents } from "./chat";
 import { waitingOnYou } from "./thread";
 import { readPrompts, tipAgents, waitingAgents, waitingNames } from "./agentPrompts";
@@ -25,15 +25,27 @@ const SLOW_LIMIT = 3;
 const timeouts = new Map<string, number>();
 
 export function lightOf(p: Project): Light | null {
-  const facts = {
-    waiting: [...waitingNames(p), ...waitingToJoin(p).map((m) => m.name), ...askingToJoin(p)],
-    waitingAgents: waitingAgents(p),
-    tipAgents: tipAgents(p),
+  return lightFrom(p, {
     blockedTasks: chat.blocked.get(p.id) ?? 0,
     blockedForYou: [...(chat.beadNeedsYou.get(p.id) ?? [])].filter((id) => chat.beadColumns.get(p.id)?.get(id) === "blocked" && chat.beadMarks.get(p.id)?.get(id)?.epic === false).length,
     needsYou: chat.needsYou.get(p.id) ?? 0,
     questions: waitingOnYou(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p)),
     inProgress: chat.inProgress.get(p.id),
+  });
+}
+
+/** `p`'s light without its tasks and questions, which the Inbox lists one by one: red for a blocked
+ *  agent, someone waiting to join or a Mac that can't be reached. */
+export function lightBesidesInbox(p: Project): Light | null {
+  return lightFrom(p, {});
+}
+
+function lightFrom(p: Project, work: Pick<LightFacts, "blockedTasks" | "blockedForYou" | "needsYou" | "questions" | "inProgress">): Light | null {
+  const facts = {
+    ...work,
+    waiting: [...waitingNames(p), ...waitingToJoin(p).map((m) => m.name), ...askingToJoin(p)],
+    waitingAgents: waitingAgents(p),
+    tipAgents: tipAgents(p),
     kitchen: p.kitchen.name,
     sharedWith: sharers(p),
   };
