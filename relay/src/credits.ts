@@ -3,6 +3,7 @@ import { SparkleBudget, MEMORY_UNITS_PER_SECOND, MEMORY_LEASE_MS, type Lease } f
 import type { SparkleEnv } from "./sparkle";
 import { verifyToken, type ClerkEnv } from "./clerk";
 import { DEPLOYS_PER_DAY, LIVE_PREVIEWS } from "./deploy";
+import { creditAccount } from "./creditAccount";
 
 /** Millionths of a credit keep per-second prices exact without floating point money. */
 export const UNITS_PER_CREDIT = 1_000_000;
@@ -352,8 +353,16 @@ export class CreditAccount extends DurableObject {
     ).one();
   }
 
+  /** A ledger nothing opened (`open`) starts without the sign-up grant. */
   private initialize(): Entry {
-    return this.latest() ?? this.append("signup", SIGNUP_UNITS, SIGNUP_UNITS, "signup");
+    return this.latest() ?? this.append("signup", 0, 0, "signup");
+  }
+
+  /** Starts the ledger with the sign-up grant, or without it; one already started keeps what it has. */
+  async open(grant: boolean): Promise<void> {
+    this.ctx.storage.transactionSync(() => {
+      if (!this.latest()) this.append("signup", grant ? SIGNUP_UNITS : 0, grant ? SIGNUP_UNITS : 0, "signup");
+    });
   }
 
   private speechLease(): SpeechLease | undefined {
@@ -437,7 +446,6 @@ export class CreditAccount extends DurableObject {
     });
   }
 
-  /** First authenticated access provisions the signup grant; retries never grant again. */
   async account(before?: number): Promise<{ balance_units: number; units_per_credit: number; entries: Entry[]; next_before: number | null }> {
     return this.ctx.storage.transactionSync(() => {
       this.recoverSpeech(Date.now());
@@ -533,6 +541,6 @@ export async function credits(request: Request, env: CreditEnv): Promise<Respons
   if (before !== null && (!/^[1-9]\d{0,15}$/.test(before) || !Number.isSafeInteger(Number(before)))) {
     return respond({ error: "bad_cursor" }, 400);
   }
-  const account = env.CREDITS.get(env.CREDITS.idFromName(token.user));
+  const account = await creditAccount(env, token);
   return respond(await account.account(before === null ? undefined : Number(before)));
 }

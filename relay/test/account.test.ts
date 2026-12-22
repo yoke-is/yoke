@@ -138,7 +138,10 @@ describe("DELETE /api/account", () => {
         .setProtectedHeader({ alg: "RS256", typ: "at+jwt" })
         .setSubject(user).setIssuer(env.CLERK_ISSUER).setExpirationTime("1h")
         .sign(await importPKCS8(env.TEST_JWT_PRIVATE, "RS256"));
-      return { token, credits: env.CREDITS.get(env.CREDITS.idFromName(user)), nodes: env.NODES.get(env.NODES.idFromName(user)) };
+      // Opened with the signup grant, as creditAccount.ts does; an account nothing opened has no credits.
+      const credits = env.CREDITS.get(env.CREDITS.idFromName(user));
+      await credits.open(true);
+      return { token, credits, nodes: env.NODES.get(env.NODES.idFromName(user)) };
     };
     const pair = (nodes: ReturnType<typeof env.NODES.get>) => runInDurableObject(nodes, (_, state) => void state.storage.sql.exec("INSERT INTO nodes (id, key, machine, name, paired) VALUES ('n-0000000000000001', 'k', 'mac-000000000001', 'Mac', 1)"));
     beforeEach(() => { settings.SPARKLE_PARTNER_KEY = undefined; });
