@@ -2,7 +2,7 @@ import { call } from "./app";
 import type { Project } from "./logic";
 
 /** The window's title: the project on screen as "Name: subtitle", its name alone when it has no
- *  subtitle, and "Yoke" with no project. */
+ *  subtitle, and "Yoke" with none. */
 export function windowTitle(p: Pick<Project, "name" | "subtitle"> | null | undefined): string {
   const [name, subtitle] = [p?.name, p?.subtitle].map((s) => (s ?? "").replace(/\s+/g, " ").trim());
   if (!name) return "Yoke";

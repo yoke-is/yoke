@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
 import { IDBFactory } from "fake-indexeddb";
-import { askForNotifications, mayAskForNotifications, showBanner, showCount, showTitle, type NotifyEnv } from "./attention";
+import { askForNotifications, mayAskForNotifications, showBanner, showCount, type NotifyEnv } from "./attention";
 import { BrowserStore } from "./store";
 import { createGuestBridge } from "./tauri";
 
@@ -76,11 +76,6 @@ describe("the unread count in the browser", () => {
     expect(nav.clearAppBadge).toHaveBeenCalledOnce();
     showCount(1, doc, {});
     expect(doc.title).toBe("(1) Yoke");
-    showTitle("Site: Launch page", doc);
-    expect(doc.title).toBe("(1) Site: Launch page");
-    showCount(null, doc, {});
-    expect(doc.title).toBe("Site: Launch page");
-    showTitle("Yoke", doc);
   });
 });
 

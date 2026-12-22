@@ -3,7 +3,7 @@ import { browserEnv, type WebAuthConfig } from "./auth";
 import { createWebClient, takeSignInInvite, takeSignInLink } from "./client";
 import { parseSharedItem, sharedItemFragment, SHARED_ITEM_AFTER_SIGN_IN, takeStartupLinks } from "./sharedItemLink";
 import { installBridge } from "./tauri";
-import { showCount, showTitle } from "./attention";
+import { showCount } from "./attention";
 import "./shell.css";
 
 const callbackPath = "/oauth/callback";
@@ -133,10 +133,8 @@ async function bootWeb() {
         showCount(args.count);
         return undefined as T;
       }
-      case "set_title": {
-        showTitle(args.title);
-        return undefined as T;
-      }
+      // The tab stays "Yoke": a browser keeps its tabs' titles in its history, past a sign-out.
+      case "set_title": return undefined as T;
       case "web_forget": {
         const signedIn = !!env.session.getItem("yoke.sub");
         const forgotten = await client.invoke<boolean>(cmd, args);

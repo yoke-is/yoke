@@ -163,7 +163,6 @@ function render(came?: ReadonlySet<string>) {
 const inSetup = () => state.setup && state.mode.kind !== "settings" && state.mode.kind !== "add";
 
 function renderWindow(came?: ReadonlySet<string>) {
-  showWindowTitle(selectedProject());
   // On every screen: whatever the window shows, a stop and its Resume are on it.
   const bar = stopBar();
   root.classList.toggle("is-stopped", bar !== null);
@@ -179,7 +178,9 @@ function renderWindow(came?: ReadonlySet<string>) {
     void loadBots();
   }
   inSettings = state.mode.kind === "settings";
-  if (state.role === "fresh" && state.mode.kind !== "settings") {
+  const starting = state.role === "fresh" && state.mode.kind !== "settings";
+  showWindowTitle(starting || inSetup() ? undefined : selectedProject());
+  if (starting) {
     // The form's fields are kept between renders; so is the focus and caret in them.
     keepingFocus(() => root.replaceChildren(...top, ...[welcome(start), signInOverlay()].filter((x) => x !== null)));
     return;

@@ -1,5 +1,6 @@
 // Headless check that the window's title names the project on screen: with its subtitle, without one,
-// after a switch, a rename and a new subtitle, and in front of Settings. The mock shows the title
+// after a switch, a rename and a new subtitle, in front of Settings, and
+// on the first-run screen. The mock shows the title
 // Yoke asks the Mac for as the page's title, with the badge's count before it. With OUT_DIR it draws
 // that title in a stand-in for the Mac's title bar over the page: no app window is opened.
 //   python3 scripts/check-ui.py --base origin/main -- node dev/windowTitle.check.mjs [OUT_DIR]
@@ -49,6 +50,9 @@ try {
   await is('New name');
   await app((a, id) => a.select(id), first.id);
   await is(`${first.name}: Building Yoke`);
+  // On the first-run screen no project is on screen, though one may be selected.
+  await app((a) => { a.state.role = 'fresh'; a.setMode({ kind: 'view' }); a.render(); });
+  await is('Yoke');
   console.log('window title check passed');
 } finally {
   await browser.close();
