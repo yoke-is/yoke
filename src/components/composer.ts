@@ -239,10 +239,15 @@ const taskMentions = new Map<string, string[]>();
 /** Long pastes in each project's next message, sent after the words. One object per paste, so
  *  two identical pastes stay two. */
 const pastes = new Map<string, { text: string }[]>();
+/** Sends holding their words while an earlier message from the same project goes: the box is empty
+ *  by then, and only the send has them. */
+let waitingSends = 0;
+/** The box is letting its words go to another composer: neither it nor the drafts hold them yet. */
+let lettingGo = false;
 export function hasComposerDrafts(): boolean {
   // A Viewer's composer shows no draft, so none holds anything up.
   if (state.role === "guest" && state.joined?.access === "viewer") return false;
-  return hasSketchDrafts() || hasReplies() || switching || [...pastes.values()].some((list) => list.length > 0) || !!built?.text.value.trim() || [...drafts].some(([id, text]) => (id !== current?.id || !built) && !!text.trim()) || [...taskMentions.values()].some(ids => ids.length > 0);
+  return hasSketchDrafts() || hasReplies() || switching || lettingGo || waitingSends > 0 || [...pastes.values()].some((list) => list.length > 0) || !!built?.text.value.trim() || [...drafts].some(([id, text]) => (id !== current?.id || !built) && !!text.trim()) || [...taskMentions.values()].some(ids => ids.length > 0);
 }
 
 /** A message being sent: what it carries is still listed until it has gone. */
@@ -542,12 +547,14 @@ const mic = handover({
     const p = current;
     current = null;
     handedOff += 1;
+    lettingGo = !!b;
     render();
     if (!b) return;
     try {
       const words = await b.vc.controller.release();
       if (p) keepDraft(p.id, words);
     } finally {
+      lettingGo = false;
       b.vc.destroy();
     }
   },
@@ -777,11 +784,33 @@ function build(): Built {
       const p = current;
       if (!p || !state.projects.some((x) => x.id === p.id)) throw { kind: "send", message: "That project was removed from Yoke." };
       const at = handedOff;
+      /** A redraw here can't change how the send ended: by then the message went out or was kept
+       *  back with its reason, and a throw would hand back sent words or replace that reason. */
+      const redraw = (draw = render) => {
+        try {
+          draw();
+        } catch (e) {
+          console.error("message box redraw after a send", e);
+        }
+      };
+      /** Words thrown back go in the box without an input event: once they are in, they are what the
+       *  next edit changes, and the box asks where they go. */
+      const handedBack = (then = () => {}) =>
+        setTimeout(() => {
+          then();
+          if (built && current?.id === p.id) before = built.text.value;
+          render();
+        });
       /** The box let these words go while they were being sent, so only here are they still kept. */
       const keep = (problem: string) => {
         if (!state.projects.some((x) => x.id === p.id)) return;
         const box = built;
-        if (box && current?.id === p.id) puttingBack(() => setDraft(box, [text, box.text.value].filter(Boolean).join(" ")));
+        if (box && current?.id === p.id) {
+          // A press of Send waiting in the box was for what it held; with these words back it would
+          // send them again.
+          box.vc.controller.holdSend();
+          puttingBack(() => setDraft(box, [text, box.text.value].filter(Boolean).join(" ")));
+        }
         else drafts.set(p.id, [text, drafts.get(p.id) ?? ""].filter(Boolean).join(" "));
         if (!chat.sendError.has(p.id)) chat.sendError.set(p.id, problem);
       };
@@ -790,13 +819,21 @@ function build(): Built {
       if (going.has(p.id)) {
         const from = currentChannel(p.id);
         wroteIn(p.id);
-        while (going.has(p.id)) await going.get(p.id)!.over;
+        waitingSends += 1;
+        try {
+          while (going.has(p.id)) await going.get(p.id)!.over;
+        } finally {
+          waitingSends -= 1;
+        }
         if (current?.id !== p.id || currentChannel(p.id) !== from || waitingWords(p.id)) {
           wroteIn(p.id, from);
           const message = "The chat moved while your last message was being sent. Check where this one goes, then press Send.";
-          if (at === handedOff) throw { kind: "send", message };
+          if (at === handedOff) {
+            handedBack();
+            throw { kind: "send", message };
+          }
           keep(message);
-          render();
+          redraw();
           return;
         }
         // All it had was already on its way.
@@ -816,10 +853,7 @@ function build(): Built {
       const back = () => {
         wroteIn(p.id, channel);
         if (mine) mine.returning = true;
-        setTimeout(() => {
-          settled();
-          render();
-        });
+        handedBack(settled);
       };
       // A task picked while this is on its way is the next message's.
       const { about, mentions, pasted, references, outgoing } = assemble(p, text);
@@ -866,11 +900,13 @@ function build(): Built {
           if (left.length) pastes.set(p.id, left);
           else pastes.delete(p.id);
         }
-        if (current?.id === p.id && built) {
-          showRef(built);
-          showPastes(built);
-        }
-        render();
+        redraw(() => {
+          if (current?.id === p.id && built) {
+            showRef(built);
+            showPastes(built);
+          }
+          render();
+        });
         return;
       }
       if (current?.id !== p.id) {
@@ -878,7 +914,7 @@ function build(): Built {
         // and its thread says why when it's opened again.
         if (failed) console.error("send failed", failed.error);
         keep(toVoiceError(failed?.error, SEND_FAILED).message);
-        render();
+        redraw();
         back();
         return;
       }
@@ -888,8 +924,9 @@ function build(): Built {
       }
       if (at !== handedOff) {
         keep(toVoiceError(failed?.error, SEND_FAILED).message);
-        render();
+        // Noted before the redraw, which would take the words for the channel on screen.
         back();
+        redraw();
         return;
       }
       const problem = chat.sendError.get(p.id) ?? SEND_FAILED;
@@ -898,7 +935,7 @@ function build(): Built {
         : problem;
       // The composer's banner says it; don't say it twice.
       chat.sendError.delete(p.id);
-      render();
+      redraw();
       back();
       throw { kind: "send", message };
     },
