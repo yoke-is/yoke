@@ -3291,7 +3291,8 @@ fn the_node_works_with_the_real_relay() {
     let shown = |id: &str| api("GET", &format!("/tasks/{id}"), None)["task"].clone();
     let agent = |id: &str| work::asker(&mut ends.node.lock().unwrap(), home.path(), &room, id);
     let (done, stopped) = (task("Finish me"), task("Stop me"));
-    let (mut a, mut b) = (agent("a1"), agent("b1"));
+    // Not "a1": that agent's output is what the data connection is checked with below.
+    let (mut a, mut b) = (agent("w1"), agent("w2"));
     for (who, id) in [(&mut a, &done), (&mut b, &stopped)] {
         who.ask("take_task", json!({"task": id}));
         assert_eq!(who.answer()["ok"], true, "{}", who.answer());
