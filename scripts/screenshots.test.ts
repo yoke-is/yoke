@@ -294,6 +294,34 @@ describe("captureScene", () => {
     expect(said.mock.calls.flat().join("\n")).toMatch(/redraw: the page redrew what frame\(\) marked; give this scene a stable selector/);
   });
 
+  it("takes a scene again when a redraw took a control away as it was measured, and fails when it is missing both times", async () => {
+    const { captureScene, measured, sceneClip } = await import("./screenshots/release-features.mjs");
+    const still = { query: "", steps: [], run: async () => ({ selector: ".card" }) };
+    const pages = (sized: (n: number) => boolean) => {
+      let n = 0;
+      return async () => {
+        const at = n++;
+        const card = { boundingBox: async () => (sized(at) ? { x: 0, y: 0, width: 100, height: 50 } : null), waitFor: async () => {} };
+        return { n: at, on: () => {}, url: () => "", evaluate: async () => false, viewportSize: () => ({ width: 1280, height: 860 }), locator: () => ({ first: () => card }), context: () => ({ close: async () => {} }) };
+      };
+    };
+    const shot = async (page: { n: number }, id: string, selector: string, pad: number) => { await sceneClip(page as never, id, selector, pad); return page.n; };
+    const flaky: string[] = [];
+    await expect(captureScene("card", still, pages((n) => n > 0), shot, flaky)).resolves.toBe(1);
+    expect(flaky).toEqual(["card: something in it had no size when it was measured (Nothing to capture for card)"]);
+    await expect(captureScene("card", still, pages(() => false), shot)).rejects.toThrow(/^Scene card: Nothing to capture for card$/);
+    let runs = 0;
+    const scrolls = { ...still, run: async () => { if (!runs++) throw Error("locator.scrollIntoViewIfNeeded: Element is not attached to the DOM"); return { selector: ".card" }; } };
+    await expect(captureScene("card", scrolls, pages(() => true), shot)).resolves.toBe(1);
+    // One of its steps' controls, rather than what the picture frames.
+    const step = async (page: { n: number }) => {
+      const control = { evaluate: async () => (page.n > 0 ? { x: 10, y: 10, width: 20, height: 20 } : null) };
+      await measured({ locator: () => ({ all: async () => [control] }) } as never, [{ text: "Press it.", at: ".go" }] as never, { x: 0, y: 0, width: 100, height: 100 });
+      return page.n;
+    };
+    await expect(captureScene("card", still, pages(() => true), step)).resolves.toBe(1);
+  });
+
   it("says once that the page navigated when a quiet reload spoils both tries", async () => {
     const { captureScene } = await import("./screenshots/release-features.mjs");
     const { open, scene, shoot } = scenePages(["quiet", "quiet"]);
