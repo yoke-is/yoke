@@ -379,3 +379,60 @@ it("stops before merging when the branch's copies also hold its own work", () =>
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it("gives main's merge commit the message passed with -F, read from where the run started", () => {
+  const { dir, git, baseHead } = fixture({ "mock.ts": "mock, other PR\n" });
+  try {
+    writeFileSync(join(dir, "src", "merge-message.txt"), "Merging main after the base PR landed\n\nBody line.\n");
+    const run = spawnSync("bash", [script, "-F", "merge-message.txt", baseHead, "main"], { cwd: join(dir, "src"), encoding: "utf8", env });
+    expect(run.stdout).toContain("the diff against main equals the diff against the base PR's head");
+    expect(run.status).toBe(0);
+    expect(git("log", "-1", "--format=%B", "HEAD")).toBe("Merging main after the base PR landed\n\nBody line.");
+    expect(git("rev-parse", "HEAD^2")).toBe(git("rev-parse", "main"));
+    // The base PR's late review fix is its own merge, under git's message.
+    expect(git("log", "-1", "--format=%s", "HEAD^1")).toBe(`Merge commit '${baseHead}' into stack`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("keeps the -m message for the commit a person makes after resolving what still clashes", () => {
+  const { dir, git, baseHead } = fixture({
+    "board.ts": lines("top", "fn() {", "  a, reviewed", "  x", "  b, theirs", "}", "1", "2", "3", "4", "5", "6", "7", "8", "bottom"),
+  });
+  try {
+    const run = spawnSync("bash", [script, "-m", "Merge main into the stack", baseHead, "main"], { cwd: dir, encoding: "utf8", env });
+    expect(run.status).toBe(1);
+    expect(run.stdout).toContain("still conflicted");
+    expect(run.stdout).toContain("git commit --no-edit keeps the message you passed");
+    writeFileSync(join(dir, "board.ts"), lines("top", "fn() {", "  a, reviewed", "  x", "  b, mine", "}", "1", "2", "3", "4", "5", "6", "7", "8", "bottom"));
+    git("add", "board.ts");
+    git("commit", "-q", "--no-edit");
+    expect(git("log", "-1", "--format=%B", "HEAD")).toBe("Merge main into the stack");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// BASE stands for the base PR's head.
+it.each([
+  [["BASE", "main", "-m"], "usage"],
+  [["-m", "", "BASE", "main"], "the merge message is empty"],
+  [["-m", "one", "-F", "msg.txt", "BASE", "main"], "-m or -F, not both"],
+  [["-F", "no-such-file.txt", "BASE", "main"], "can't read no-such-file.txt"],
+  [["-x", "BASE", "main"], "usage"],
+  [["BASE", "main", "extra"], "usage"],
+])("refuses %j before merging anything", (args, says) => {
+  const { dir, git, baseHead } = fixture({ "mock.ts": "mock, other PR\n" });
+  try {
+    writeFileSync(join(dir, "msg.txt"), "message\n");
+    const before = git("rev-parse", "HEAD");
+    const run = spawnSync("bash", [script, ...args.map((a) => (a === "BASE" ? baseHead : a))], { cwd: dir, encoding: "utf8", env });
+    expect(run.status).toBe(2);
+    expect(run.stdout + run.stderr).toContain(says);
+    expect(git("rev-parse", "HEAD")).toBe(before);
+    expect(spawnSync("git", ["rev-parse", "-q", "--verify", "MERGE_HEAD"], { cwd: dir, env }).status).not.toBe(0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

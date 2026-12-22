@@ -1,5 +1,5 @@
 #!/bin/bash
-# stack-merge.sh BASE_HEAD [MAIN]
+# stack-merge.sh [-m MESSAGE | -F FILE] BASE_HEAD [MAIN]
 # Brings a stacked branch up to date after the PR it was stacked on squash-merged into MAIN
 # (default origin/main), with a merge commit and no force-push.
 #
@@ -15,8 +15,30 @@
 # On success it commits the merge and checks that your changes against MAIN are exactly your
 # changes against BASE_HEAD. Exit: 0 merged and checked; 1 conflicts left, or the check failed;
 # 2 usage or setup, or copies of the base PR's commits it can't match to BASE_HEAD.
+#
+# -m MESSAGE or -F FILE is the message of the commit that merges MAIN, as for git commit; without
+# one it gets git's own. When conflicts are left, it is kept for the commit you make after
+# resolving them. A merge of the base PR's later review fixes keeps git's message.
 set -euo pipefail
-base=${1:?usage: stack-merge.sh BASE_HEAD [MAIN]}
+usage="usage: stack-merge.sh [-m MESSAGE | -F FILE] BASE_HEAD [MAIN]"
+message=; has_message=0
+while getopts ':m:F:' opt; do
+  case $opt in
+    m|F)
+      [ "$has_message" -eq 0 ] || { echo "stack-merge: give the merge message with -m or -F, not both"; exit 2; }
+      has_message=1
+      if [ "$opt" = m ]; then message=$OPTARG
+      else
+        # Read now: the run moves to the top of the checkout below, where a relative path means another file.
+        message=$(cat -- "$OPTARG" 2>/dev/null) || { echo "stack-merge: can't read $OPTARG"; exit 2; }
+      fi
+      [ -n "$message" ] || { echo "stack-merge: the merge message is empty"; exit 2; } ;;
+    *) echo "$usage"; exit 2 ;;
+  esac
+done
+shift $((OPTIND - 1))
+[ $# -ge 1 ] && [ $# -le 2 ] || { echo "$usage"; exit 2; }
+base=$1
 main=${2:-origin/main}
 git rev-parse -q --verify "$base^{commit}" >/dev/null || { echo "stack-merge: $base is not a commit here (git fetch first?)"; exit 2; }
 git rev-parse -q --verify "$main^{commit}" >/dev/null || { echo "stack-merge: $main is not a commit here"; exit 2; }
@@ -85,6 +107,10 @@ if git merge-base --is-ancestor "$mine" "$main_sha"; then
 elif ! merge "$main" --no-commit; then
   conflicted=1
 fi
+# git commit --no-edit, here or by hand after resolving, takes the message from MERGE_MSG.
+if [ "$has_message" -eq 1 ] && git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+  printf '%s\n' "$message" >"$(git rev-parse --git-path MERGE_MSG)"
+fi
 if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
   left=()
   # Each file git left conflicted, then each file your branch changed that git merged on its own.
@@ -133,6 +159,7 @@ if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
   [ "$conflicted" -eq 1 ] || echo "stack-merge: $main merged with no conflicts"
   if [ ${#left[@]} -gt 0 ]; then
     echo "stack-merge: still conflicted; resolve these by hand, git add them and commit:"
+    [ "$has_message" -eq 0 ] || echo "  (git commit --no-edit keeps the message you passed)"
     printf '  %s\n' "${left[@]}"
     echo "then compare with your own changes; only the lines you resolved should differ:"
     echo "  $(compare "$mine")"
