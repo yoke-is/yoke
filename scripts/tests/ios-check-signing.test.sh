@@ -31,15 +31,16 @@ app() {
 run() { PATH="$tmp/bin:$PATH" bash scripts/ios-check-signing.sh "$@" 2>&1; }
 # signed NAME [APS]: a production app whose executable is signed ad hoc, with an aps-environment
 # entitlement of APS when given (as the Tauri CLI signs the archived app with the entitlements
-# file as written), and with no signature at all when APS is "unsigned".
+# file as written), with no signature at all when APS is "unsigned", and with Apple's own certificate
+# signature and no entitlements when APS is "apple".
 signed() {
   local dir
   dir=$(app "$1" -c 'Add :ITSAppUsesNonExemptEncryption bool false' -c 'Add :CFBundleExecutable string Yoke' \
     -c "Add :CFBundleIdentifier string is.yoke.test.$1")
   cp /usr/bin/true "$dir/Yoke"
-  codesign --remove-signature "$dir/Yoke"
+  [ "${2:-}" = apple ] || codesign --remove-signature "$dir/Yoke"
   case "${2:-}" in
-    unsigned) ;;
+    unsigned | apple) ;;
     "") codesign --force -s - "$dir" 2>/dev/null ;;
     *)
       "$pb" -c "Add :aps-environment string $2" "$tmp/$1.entitlements" >/dev/null
@@ -74,6 +75,9 @@ refute "an unsigned app has no signature to check" "aps-environment is" "$out"
 check "and goes on to the project's settings" "xcodebuild couldn't read the Release settings" "$out"
 out=$(run "$(signed adhoc)" production 12)
 refute "an ad hoc signature without entitlements, as the linker leaves, isn't checked" "aps-environment is" "$out"
+# codesign -dvv prints three Authority lines here: the check must still see them under pipefail.
+check "a certificate signature without entitlements fails" \
+  "the signed app's aps-environment is '', expected 'production'" "$(run "$(signed apple apple)" production 12)"
 
 [ "$failures" -eq 0 ] || { echo "$failures failed"; exit 1; }
 echo "all passed"
