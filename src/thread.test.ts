@@ -1,7 +1,7 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
-import { agentsPaused, leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, asksByAsker, settledAsks, waitingAsks, waitingAsksAt, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, routeOf, isBotRoute, type BotTarget, type Routes, type SwarmTarget, splitMentions, SLOW_MS, turns, waitState, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION, eventKey } from "./thread";
+import { agentsPaused, leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, asksByAsker, settledAsks, waitingAsks, waitingAsksAt, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, routeOf, isBotRoute, type BotTarget, type Routes, type SwarmTarget, splitMentions, SLOW_MS, turns, waitState, oldestWaiting, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION, eventKey } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
@@ -1038,6 +1038,27 @@ describe("takePolled", () => {
     expect(takePolled(held, held, { events: [post("x")], errors: [], cursor: 5, full: true })).toEqual({ copy: [post("x")], held: { cursor: 5, events: [post("x")] } });
     // A guest's room has no cursor to give.
     expect(takePolled(held, held, { events: [post("x")], errors: [], cursor: null, full: true }).held).toBeUndefined();
+  });
+});
+
+describe("oldestWaiting", () => {
+  const sent = (id: string, at: number, more: Partial<Extract<ChatEvent, { type: "sent" }>> = {}): ChatEvent => ({ type: "sent", id, at, text: id, to: "Y", label: "AD", ...more }) as ChatEvent;
+  const now = 50 * 60_000;
+  it("is how long the oldest unanswered message to the Concierge has waited", () => {
+    const events: ChatEvent[] = [
+      sent("answered", 0), { type: "reply", id: "answered", at: 1, file: "answered.md", text: "Done", is_final: true } as ChatEvent,
+      sent("cancelled", 1000), { type: "cancelled", id: "cancelled", at: 2000 } as ChatEvent,
+      sent("to-an-agent", 2000, { cook: "eng1" }),
+      sent("notice", 3000, { author: { name: "", role: "notice" } }),
+      sent("other-project", 4000, { to: "I" }),
+      sent("oldest", 5 * 60_000),
+      sent("newer", 40 * 60_000),
+    ];
+    expect(oldestWaiting(turns(events), "Y", now)).toBe(45 * 60_000);
+  });
+  it("is null when nothing waits, and leaves out a message left a day ago", () => {
+    expect(oldestWaiting([], "Y", now)).toBeNull();
+    expect(oldestWaiting(turns([sent("old", 0)]), "Y", 25 * 3600_000)).toBeNull();
   });
 });
 

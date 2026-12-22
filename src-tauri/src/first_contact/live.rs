@@ -162,66 +162,16 @@ impl Link for Live {
         key_in(&home().join(".ssh"))
     }
 
-    fn with_password(&self, reach: &WorkerReach, password: &str, script: &str) -> Result<String> {
-        let dir = tempfile::Builder::new().prefix("yoke-askpass").tempdir()?;
-        let pipe = dir.path().join("p");
-        let c = std::ffi::CString::new(pipe.display().to_string())
-            .map_err(|_| failed("Yoke couldn't ask for the password."))?;
-        // SAFETY: `c` is a valid NUL-terminated path inside a fresh private folder.
-        if unsafe { libc::mkfifo(c.as_ptr(), 0o600) } != 0 {
-            return Err(failed("Yoke couldn't ask for the password."));
-        }
-        let helper = dir.path().join("askpass");
-        std::fs::write(&helper, helper_script(&pipe))?;
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700))?;
-        }
-        let done = Arc::new(AtomicBool::new(false));
-        let feeder = feed(pipe.clone(), answer(password), Arc::clone(&done));
-        let mut args = vec![
-            "-o".into(),
-            "BatchMode=no".into(),
-            "-o".into(),
-            "StrictHostKeyChecking=yes".into(),
-            "-o".into(),
-            "PubkeyAuthentication=no".into(),
-            "-o".into(),
-            "PreferredAuthentications=keyboard-interactive,password".into(),
-            "-o".into(),
-            "NumberOfPasswordPrompts=1".into(),
-            "-o".into(),
-            "ConnectTimeout=8".into(),
-            "-o".into(),
-            "ControlMaster=no".into(),
-            "-o".into(),
-            "ControlPath=none".into(),
-        ];
-        if let Some(alias) = &reach.alias {
-            args.extend(["-o".to_string(), format!("HostKeyAlias={alias}")]);
-        }
-        args.extend([
-            "-T".into(),
-            "--".into(),
-            reach.address.clone(),
-            "/bin/sh -s".into(),
-        ]);
+    fn with_password(
+        &self,
+        reach: &WorkerReach,
+        target: &Target,
+        password: &str,
+        script: &str,
+    ) -> Result<String> {
+        let args = login_args(reach, target)?;
         let ssh = self.bridge.ssh_program();
-        let result = login(&ssh, &args, &helper, script, &|| self.stop.is_stopped());
-        done.store(true, Ordering::SeqCst);
-        let _ = feeder.join();
-        match result? {
-            out if out.success() => Ok(out.stdout),
-            out if out.stdout.is_empty() && refusal(&out.stderr) == Some(false) => {
-                Err(failed(&format!(
-                    "{}. Choose I'll set up the key myself.",
-                    super::NO_PASSWORDS
-                )))
-            }
-            // A refused password, with nothing from the script, which prints only once it appended.
-            out if out.stdout.is_empty() && refusal(&out.stderr) == Some(true) => Err(failed(&format!("{}{}", super::WRONG_PASSWORD, " for your account on that Mac. If your account name is different there, type its address as name@address."))),
-            _ => Err(failed("Yoke couldn't add this Mac's key on that Mac.")),
-        }
+        password_login(&ssh, &args, password, script, &|| self.stop.is_stopped())
     }
 
     fn batch(&self, host: &str, script: &str) -> Result<String> {
@@ -243,6 +193,106 @@ impl Link for Live {
 
     fn stopped(&self) -> bool {
         self.stop.is_stopped()
+    }
+}
+
+/// ssh's arguments for the password login: the target `ssh -G` resolved, the host key checked
+/// strictly against the person's own files, and no ssh config, so nothing in one (a
+/// `ProxyCommand`, an `IdentityFile`) touches the password.
+fn login_args(reach: &WorkerReach, target: &Target) -> Result<Vec<String>> {
+    let known = own_files(&target.user_files)?;
+    let mut args: Vec<String> = vec!["-F".into(), "/dev/null".into()];
+    for option in [
+        known.as_str(),
+        "GlobalKnownHostsFile=/dev/null",
+        "UpdateHostKeys=no",
+        "BatchMode=no",
+        "StrictHostKeyChecking=yes",
+        "PubkeyAuthentication=no",
+        "PreferredAuthentications=keyboard-interactive,password",
+        "NumberOfPasswordPrompts=1",
+        "ConnectTimeout=8",
+        "ControlMaster=no",
+        "ControlPath=none",
+    ] {
+        args.extend(["-o".into(), option.into()]);
+    }
+    if let Some(alias) = reach.alias.as_ref().or(target.alias.as_ref()) {
+        args.extend(["-o".into(), format!("HostKeyAlias={alias}")]);
+    }
+    if let Some(user) = &target.user {
+        args.extend(["-l".into(), user.clone()]);
+    }
+    args.extend([
+        "-p".into(),
+        target.port.to_string(),
+        "-T".into(),
+        "--".into(),
+        target.host.clone(),
+        "/bin/sh -s".into(),
+    ]);
+    Ok(args)
+}
+
+/// `files` as one `UserKnownHostsFile` option. ssh splits the value on spaces and expands `%` and
+/// `${}` in each path again, so each is quoted and escaped; `${` has no escape and is refused.
+fn own_files(files: &[PathBuf]) -> Result<String> {
+    let mut paths = vec![];
+    for file in files {
+        let path = file.display().to_string();
+        if path.contains("${") {
+            return Err(failed("Yoke can't check that Mac's key in the known_hosts file your ssh config names. Choose I'll set up the key myself."));
+        }
+        let path = path
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('%', "%%");
+        paths.push(format!("\"{path}\""));
+    }
+    if paths.is_empty() {
+        paths.push("none".into());
+    }
+    Ok(format!("UserKnownHostsFile={}", paths.join(" ")))
+}
+
+/// One password login with `args`, its askpass helper reading the password from a named pipe.
+fn password_login(
+    ssh: &str,
+    args: &[String],
+    password: &str,
+    script: &str,
+    stopped: &dyn Fn() -> bool,
+) -> Result<String> {
+    let dir = tempfile::Builder::new().prefix("yoke-askpass").tempdir()?;
+    let pipe = dir.path().join("p");
+    let c = std::ffi::CString::new(pipe.display().to_string())
+        .map_err(|_| failed("Yoke couldn't ask for the password."))?;
+    // SAFETY: `c` is a valid NUL-terminated path inside a fresh private folder.
+    if unsafe { libc::mkfifo(c.as_ptr(), 0o600) } != 0 {
+        return Err(failed("Yoke couldn't ask for the password."));
+    }
+    let helper = dir.path().join("askpass");
+    std::fs::write(&helper, helper_script(&pipe))?;
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700))?;
+    }
+    let done = Arc::new(AtomicBool::new(false));
+    let feeder = feed(pipe.clone(), answer(password), Arc::clone(&done));
+    let result = login(ssh, args, &helper, script, stopped);
+    done.store(true, Ordering::SeqCst);
+    let _ = feeder.join();
+    match result? {
+        out if out.success() => Ok(out.stdout),
+        out if out.stdout.is_empty() && refusal(&out.stderr) == Some(false) => {
+            Err(failed(&format!(
+                "{}. Choose I'll set up the key myself.",
+                super::NO_PASSWORDS
+            )))
+        }
+        // A refused password, with nothing from the script, which prints only once it appended.
+        out if out.stdout.is_empty() && refusal(&out.stderr) == Some(true) => Err(failed(&format!("{}{}", super::WRONG_PASSWORD, " for your account on that Mac. If your account name is different there, type its address as name@address."))),
+        _ => Err(failed("Yoke couldn't add this Mac's key on that Mac.")),
     }
 }
 
@@ -303,7 +353,7 @@ fn helper_script(pipe: &Path) -> String {
     )
 }
 
-/// Host name, port, host key alias and known_hosts files from `ssh -G` output, which prints
+/// User, host name, port, host key alias and known_hosts files from `ssh -G` output, which prints
 /// those paths with `~` already expanded.
 fn parse_target(config: &str) -> Option<Target> {
     let value = |key: &str| {
@@ -315,6 +365,7 @@ fn parse_target(config: &str) -> Option<Target> {
     let files = |key: &str| known_files(&value(key).unwrap_or_default());
     let host = value("hostname").filter(|h| !h.is_empty() && !h.starts_with('-'))?;
     Some(Target {
+        user: value("user").filter(|u| !u.is_empty()),
         host,
         port: value("port").and_then(|p| p.parse().ok()).unwrap_or(22),
         alias: value("hostkeyalias").filter(|a| a != "none"),
@@ -369,6 +420,8 @@ fn feed(
             {
                 Ok(mut f) => {
                     let _ = f.write_all(&answer);
+                    // The helper may hold the pipe open a while after its one read.
+                    std::thread::sleep(Duration::from_millis(20));
                 }
                 Err(_) => std::thread::sleep(Duration::from_millis(50)),
             }
@@ -556,6 +609,96 @@ mod tests {
             .unwrap();
         writer.join().unwrap();
         assert_eq!(String::from_utf8(out.stdout).unwrap(), "a b\\c \n");
+    }
+
+    fn at(alias: Option<&str>) -> WorkerReach {
+        WorkerReach {
+            step: crate::bridge::ReachStep::Login,
+            address: "studio".into(),
+            alias: alias.map(str::to_string),
+        }
+    }
+
+    /// A stand-in ssh that prints what the real one makes of its arguments (`ssh -G`, which
+    /// connects nowhere). The real one finds `~/.ssh/config` from the account, not `$HOME`, so
+    /// this reads `home`'s in its place whenever the arguments name no config.
+    fn resolving_ssh(home: &Path) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let ssh = home.join("ssh");
+        std::fs::write(
+            &ssh,
+            format!(
+                "#!/bin/sh\n[ \"$(\"$SSH_ASKPASS\")\" = 'fake pass' ] || exit 9\nfor a; do [ \"$a\" = -F ] && exec /usr/bin/ssh -G \"$@\"; done\nexec /usr/bin/ssh -F '{}' -G \"$@\"\n",
+                home.join(".ssh/config").display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o700)).unwrap();
+        ssh.display().to_string()
+    }
+
+    #[test]
+    fn the_password_login_takes_nothing_else_from_the_ssh_config() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(home.path().join(".ssh")).unwrap();
+        std::fs::write(
+            home.path().join(".ssh/config"),
+            "Host *\n ProxyCommand /usr/bin/false\n IdentityFile /tmp/planted\n User mallory\n",
+        )
+        .unwrap();
+        let ssh = resolving_ssh(home.path());
+        let target = Target {
+            user: Some("ana".into()),
+            host: "10.0.0.7".into(),
+            port: 2222,
+            alias: Some("studio-key".into()),
+            proxied: false,
+            user_files: vec![
+                home.path().join("Jane Doe/50% \"kh\""),
+                home.path().join("kh2"),
+            ],
+            global_files: vec!["/etc/ssh/ssh_known_hosts".into()],
+        };
+        let args = login_args(&at(None), &target).unwrap();
+        assert_eq!(args[..2], ["-F", "/dev/null"]);
+        assert!(args.contains(&"GlobalKnownHostsFile=/dev/null".to_string()));
+        let seen = password_login(&ssh, &args, "fake pass", "true\n", &|| false).unwrap();
+        let has = |line: &str| assert!(seen.lines().any(|l| l == line), "no `{line}` in {seen}");
+        has("user ana");
+        has("hostname 10.0.0.7");
+        has("port 2222");
+        has("hostkeyalias studio-key");
+        has("stricthostkeychecking true");
+        has("globalknownhostsfile /dev/null");
+        has(&format!(
+            "userknownhostsfile {0}/Jane Doe/50% \"kh\" {0}/kh2",
+            home.path().display()
+        ));
+        assert!(
+            !seen.lines().any(|l| l.starts_with("proxycommand ")),
+            "{seen}"
+        );
+        assert!(!seen.contains("planted"), "{seen}");
+    }
+
+    #[test]
+    fn the_login_checks_the_alias_yoke_reached_the_mac_by_first() {
+        let mut target = parse_target("user ana\nhostname m\nhostkeyalias config\n").unwrap();
+        target.user_files = vec!["/u/kh".into()];
+        let args = login_args(&at(Some("reached")), &target).unwrap();
+        assert!(args.contains(&"HostKeyAlias=reached".to_string()));
+        assert!(!args.contains(&"HostKeyAlias=config".to_string()));
+        assert_eq!(target.user.as_deref(), Some("ana"));
+    }
+
+    #[test]
+    fn known_hosts_paths_reach_ssh_as_they_are() {
+        assert_eq!(
+            own_files(&["/Users/Jane Doe/kh".into(), "/a/50%\"x\\y".into()]).unwrap(),
+            r#"UserKnownHostsFile="/Users/Jane Doe/kh" "/a/50%%\"x\\y""#
+        );
+        assert_eq!(own_files(&[]).unwrap(), "UserKnownHostsFile=none");
+        assert!(own_files(&["/a/${HOME}/kh".into()]).is_err());
     }
 
     #[test]
