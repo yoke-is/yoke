@@ -118,6 +118,28 @@ describe("a voice note", () => {
     expect(voiceNote()).toBeNull();
   });
 
+  it("is still kept when Stop comes while the note is being saved", async () => {
+    let added!: (v: unknown) => void;
+    call.mockImplementation((cmd: string) => {
+      if (cmd === "library_add") return new Promise((r) => (added = r));
+      if (cmd === "voice_transcribe") return Promise.reject({ message: "Stopped. Resume before using voice." });
+      return Promise.reject(new Error(`unexpected ${cmd}`));
+    });
+    const insert = vi.fn();
+    const kept = vi.fn();
+    await startVoiceNote(KEY, project, insert, kept);
+    stopVoiceNote();
+    await settle();
+    expect(voiceNote()?.phase.kind).toBe("saving");
+    stopped();
+    added({ id: "01NOTE", kind: "audio", title: "Voice note", mime: "audio/mp4", size: 1000 });
+    await settle();
+    expect(kept).toHaveBeenCalledWith("P1", expect.objectContaining({ id: "01NOTE" }));
+    expect(insert).toHaveBeenCalledTimes(1);
+    expect(insert.mock.calls[0][0]).toMatch(/^lib-01NOTE/);
+    expect(voiceNote()).toBeNull();
+  });
+
   it("doesn't start while everything is stopped", async () => {
     stopped();
     await startVoiceNote(KEY, project, vi.fn());
