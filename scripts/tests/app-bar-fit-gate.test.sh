@@ -7,10 +7,14 @@ cd "$(dirname "$0")/../.."
 leg='build-and-test (default features)'
 step='App bar fits with the relay down and up'
 jobs_json() { # the conclusion of the check's step in the leg (the default one unless a second
-  # argument names another), or none to leave it out
-  local steps='[{"name":"Rust build","conclusion":"success"}' in=${2:-$leg}
-  [ "$1" = none ] || steps="$steps,{\"name\":\"$step\",\"conclusion\":\"$1\"}"
-  printf '{"jobs":[{"name":"%s","steps":%s]},{"name":"build-and-test (voice)","steps":[]}]}' "$in" "$steps"
+  # argument names another), or none to leave it out. The voice leg lists the step as skipped, as
+  # GitHub does for a step whose `if` is false, unless the step is left out.
+  local steps='[{"name":"Rust build","conclusion":"success"}' in=${2:-$leg} voice=
+  if [ "$1" != none ]; then
+    steps="$steps,{\"name\":\"$step\",\"conclusion\":\"$1\"}"
+    voice="{\"name\":\"$step\",\"conclusion\":\"skipped\"}"
+  fi
+  printf '{"jobs":[{"name":"%s","steps":%s]},{"name":"build-and-test (voice)","steps":[%s]}]}' "$in" "$steps" "$voice"
 }
 scripts_leg='build-and-test (scripts)'
 twice() { # the step passed in both the default and the scripts leg

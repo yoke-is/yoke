@@ -22,9 +22,14 @@ if [ "$want_macos" != true ]; then
   exit 0
 fi
 [ "$job" = skipped ] || { echo "the separate app-bar fit job should have been skipped: the macOS build runs the check"; exit 1; }
+# GitHub also lists the step, as skipped, in a leg whose `if` leaves it out (voice), so only the
+# legs that ran it count; skipped in every leg is a failure.
 if ! step=$(jq -r --arg legs "$LEGS" --arg step "$STEP" '
     [.jobs[] | select(.name | startswith($legs)) | .steps[]? | select(.name == $step) | .conclusion // "none"]
-    | if length == 1 then .[0] else "found \(length) times" end'); then
+    | . as $all | map(select(. != "skipped"))
+    | if length == 1 then .[0]
+      elif length == 0 and ($all | length) > 0 then "skipped"
+      else "found \(length) times" end'); then
   echo "couldn't read this run's jobs"
   exit 1
 fi
