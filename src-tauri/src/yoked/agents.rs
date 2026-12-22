@@ -395,6 +395,22 @@ impl Agents {
         }
     }
 
+    /// Whether anything agent `id` started may still run, whatever its saved life: its session, a
+    /// process carrying its tag wherever it went, or a spawn not yet confirmed. When this Mac's
+    /// processes can't be listed, it may.
+    pub fn may_still_run(&self, id: &str) -> bool {
+        let Some(a) = self.by_id.get(id) else {
+            return false;
+        };
+        if a.life == Life::Starting {
+            return true;
+        }
+        let Some(procs) = (self.listed)().filter(|p| !p.is_empty()) else {
+            return true;
+        };
+        a.session_runs(&procs) || a.tag.is_some() && tree::tagged_runs(&procs, a.tag())
+    }
+
     /// Read this Mac's processes from `listed` from now on.
     #[cfg(test)]
     pub(super) fn set_listing(&mut self, listed: fn() -> Option<Vec<tree::Proc>>) {
