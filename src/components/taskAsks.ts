@@ -36,12 +36,12 @@ export function askAboutTask(project: string, added: readonly AddedToList[]) {
 }
 
 const GAP = 16;
-/** Keep the card off an open task's title and buttons: beside the task where the Board shows
+/** Keep the card off an open task's title, status and buttons: beside the task where the Board shows
  *  enough of itself, else under the task's header. With no task open it sits where the CSS puts it. */
 function place() {
   if (!card) return;
   const drawer = document.querySelector<HTMLElement>(".board-view .drawer");
-  const head = drawer?.querySelector<HTMLElement>(".drawer-head");
+  const head = drawer?.querySelector<HTMLElement>(".task-top");
   let right = "", top = "", maxWidth = "";
   if (drawer?.offsetWidth && head) {
     const { left: edge, top: start } = drawer.getBoundingClientRect();
@@ -52,9 +52,7 @@ function place() {
       // Level with the task, which starts under the Chat and Board switch.
       top = `${start + 8}px`;
     } else {
-      // The header scrolls with the task, so this is where it sits at the top of the scroll.
-      const scrolled = head.closest(".task-panel-content")?.scrollTop ?? 0;
-      top = `${head.getBoundingClientRect().bottom + scrolled + 8}px`;
+      top = `${head.getBoundingClientRect().bottom + 8}px`;
     }
   }
   Object.assign(card.style, { right, top, maxWidth });

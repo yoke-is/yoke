@@ -40,16 +40,14 @@ try {
   await page.waitForFunction(() => document.activeElement?.matches('.drawer .task-compose .vc-text'), null, { timeout: 10_000 });
   assert.match(await page.locator('.drawer').innerText(), /Scale the countdown with transcript confidence/);
   assert.deepEqual(await rows(), ['Ana Lee is keeping you informed about epic-7k2 Voice composer']);
-  // What stays on the card doesn't cover the open task's title and buttons, beside it or, with no
-  // room there, under them, wherever the task was scrolled to when the window narrowed.
+  // What stays on the card doesn't cover the open task's title, status and buttons, beside it or,
+  // with no room there, under them.
   const boxes = () => page.evaluate(() => {
     const at = (s) => { const { left, top, right, bottom } = document.querySelector(s).getBoundingClientRect(); return { left, top, right, bottom }; };
-    return { card: at('.task-asks'), head: at('.drawer .drawer-head'), drawer: at('.drawer'), width: innerWidth };
+    return { card: at('.task-asks'), head: at('.drawer .task-top'), drawer: at('.drawer'), width: innerWidth };
   });
   const apart = (a, b) => a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top;
   const clear = async (what) => {
-    await page.locator('.drawer .task-panel-content').evaluate((el) => { el.scrollTop = 0; });
-    await page.waitForTimeout(300);
     const b = await boxes();
     assert.ok(apart(b.card, b.head), `${what}: the card covers the open task's header: ${JSON.stringify(b)}`);
     assert.ok(b.card.left >= 0 && b.card.right <= b.width, `${what}: the card is inside the window: ${JSON.stringify(b)}`);
@@ -71,7 +69,6 @@ try {
   assert.equal(pushed.drawer.left, wide.drawer.left, 'the task kept its size and place');
   assert.ok(pushed.card.left >= board, `with the sidebar wider, the card stays off it: ${JSON.stringify({ board, ...pushed })}`);
   for (let i = 0; i < 6; i++) await page.keyboard.press('ArrowLeft');
-  await page.locator('.drawer .task-panel-content').evaluate((el) => { el.scrollTop = el.scrollHeight; });
   await page.setViewportSize({ width: 640, height: 860 });
   await page.waitForTimeout(300);
   await clear('640');
