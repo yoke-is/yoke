@@ -2367,16 +2367,23 @@ impl Threads {
     }
 
     /// Publishes what the agents of project `to` answered message `id`, in whichever thread holds
-    /// that message, however old it is. False when no thread does.
-    pub(crate) fn publish_held(&self, bridge: &KitchenBridge, to: &str, id: &str) -> Result<bool> {
+    /// that message, however old it is. The reply files that thread has recorded, or None when no
+    /// thread holds the message.
+    pub(crate) fn publish_held(
+        &self,
+        bridge: &KitchenBridge,
+        to: &str,
+        id: &str,
+    ) -> Result<Option<Vec<String>>> {
         for project in bridge.store().load_projects()?.unwrap_or_default() {
             let holds = |e: &Event| matches!(e, Event::Sent { id: asked, .. } | Event::AgentChat { id: asked, .. } if asked == id);
             if self.load(&project.id)?.iter().any(holds) {
                 self.poll_message(bridge, &project.id, id, to)?;
-                return Ok(true);
+                let events = self.load(&project.id)?;
+                return Ok(Some(events.iter().filter_map(file_of).collect()));
             }
         }
-        Ok(false)
+        Ok(None)
     }
 
     fn poll_message(&self, bridge: &KitchenBridge, thread: &str, id: &str, to: &str) -> Result<()> {

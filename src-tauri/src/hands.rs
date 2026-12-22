@@ -616,38 +616,50 @@ mod tests {
 
 /// Earlier versions held a reply whose check couldn't be sent, and asked the person here to
 /// restore the reviewer. Nothing checks replies now, so each is published to the thread that asked
-/// for it; `archive_missing_held_replies` clears its item once its file has moved. An item with
-/// nothing to wait for goes at once: a post, which every outbox read publishes, or a reply to a
-/// message no thread holds. `threads` is the app's own, whose lock keeps a poll of the same message
-/// from publishing it twice.
+/// for it, and its item goes once that thread has its file. An item with nothing to wait for goes
+/// at once: a post, which every outbox read publishes, or a reply to a message no thread holds.
+/// `threads` is the app's own, whose lock keeps a poll of the same message from publishing it
+/// twice.
 fn publish_held_replies(
     bridge: &KitchenBridge,
     threads: &crate::chat::Threads,
     allowed: &impl Fn() -> bool,
 ) -> Result<()> {
+    let saved = load(bridge)?;
     let mut done = BTreeSet::new();
-    for item in load(bridge)?.items.values().filter(|item| item.active) {
-        if !item
-            .source
-            .starts_with(crate::reply_review::RESTORE_REVIEW_PREFIX)
-        {
-            continue;
-        }
-        if !allowed() || crate::remote_recovery::running(bridge).is_err() {
-            break;
-        }
+    let mut held = BTreeMap::<(&str, &str), Vec<(&str, &str)>>::new();
+    for item in saved.items.values().filter(|item| {
+        item.active
+            && item
+                .source
+                .starts_with(crate::reply_review::RESTORE_REVIEW_PREFIX)
+    }) {
         // `<message>.md`, or `<message>.<n>.md` for a progress note.
-        let message = crate::reply_review::held_reply_file(&item.source)
-            .and_then(|file| file.split('.').next());
-        let waits = match message {
-            Some(message) => threads
-                .publish_held(bridge, &item.project, message)
-                .unwrap_or(true),
-            None => false,
-        };
-        if !waits {
-            done.insert(item.id.clone());
+        let file = crate::reply_review::held_reply_file(&item.source);
+        match file.and_then(|file| Some((file, file.split('.').next()?))) {
+            Some((file, message)) => held
+                .entry((&item.project, message))
+                .or_default()
+                .push((&item.id, file)),
+            None => {
+                done.insert(item.id.clone());
+            }
         }
+    }
+    for ((project, message), items) in held {
+        if !allowed() || crate::remote_recovery::running(bridge).is_err() {
+            return Ok(());
+        }
+        let Ok(shown) = threads.publish_held(bridge, project, message) else {
+            continue;
+        };
+        let settled = |file: &str| shown.as_ref().is_none_or(|s| s.iter().any(|f| f == file));
+        done.extend(
+            items
+                .iter()
+                .filter(|(_, file)| settled(file))
+                .map(|(id, _)| id.to_string()),
+        );
     }
     if done.is_empty() {
         return Ok(());
@@ -879,13 +891,11 @@ pub(crate) fn sync_tasks(
     threads: &crate::chat::Threads,
     allowed: &impl Fn() -> bool,
 ) -> Result<Snapshot> {
-    if let Err(error) = publish_held_replies(bridge, threads, allowed) {
-        crate::report::record(&format!("Could not publish held replies: {error}"));
-    }
-    sync_tasks_at(bridge, allowed, std::time::Instant::now())
+    sync_tasks_at(bridge, threads, allowed, std::time::Instant::now())
 }
 fn sync_tasks_at(
     bridge: &KitchenBridge,
+    threads: &crate::chat::Threads,
     allowed: &impl Fn() -> bool,
     now: std::time::Instant,
 ) -> Result<Snapshot> {
@@ -930,7 +940,10 @@ fn sync_tasks_at(
     // for a remote project). Comments don't change `updated_at`, so their count is part of it.
     static SETTLED: OnceLock<Mutex<BTreeMap<SettledKey, Settled>>> = OnceLock::new();
     let settled_tasks = SETTLED.get_or_init(Default::default);
-    // A failed cleanup leaves held-reply items active; it never blocks task intake.
+    // A failed release or cleanup leaves held-reply items active; it never blocks task intake.
+    if let Err(error) = publish_held_replies(bridge, threads, allowed) {
+        crate::report::record(&format!("Could not publish held replies: {error}"));
+    }
     if let Err(error) = archive_missing_held_replies(bridge, allowed) {
         crate::report::record(&format!("Could not check held replies: {error}"));
     }
@@ -940,7 +953,6 @@ fn sync_tasks_at(
     if !task_review_enabled {
         return read(bridge);
     }
-    let threads = crate::chat::Threads::new(bridge.store().dir());
     let policy = crate::reply_review::policy(bridge)?;
     let mut incomplete = false;
     // Reviewed as needing a person, but the item couldn't be kept on the list (too long, or
@@ -1030,7 +1042,7 @@ fn sync_tasks_at(
             // is the verdict's even if a late one lands while the review is read.
             let decided = crate::reply_review::decided(bridge, &hash).unwrap_or(false);
             let reviewed =
-                crate::reply_review::reviewed_text(bridge, &threads, &project, &source, &candidate);
+                crate::reply_review::reviewed_text(bridge, threads, &project, &source, &candidate);
             if stopped() {
                 return read(bridge);
             }
@@ -1073,7 +1085,7 @@ fn sync_tasks_at(
                 if let Some(replacement) = replacement {
                     let passed = crate::unblock_replacement::pass_on(
                         bridge,
-                        &threads,
+                        threads,
                         &project,
                         &task.id,
                         &hash,
@@ -1164,6 +1176,16 @@ mod task_intake_tests {
         }
     }
 
+    /// A sweep whose threads no one else writes.
+    fn sync_tasks_at(
+        bridge: &KitchenBridge,
+        allowed: &impl Fn() -> bool,
+        now: Instant,
+    ) -> Result<Snapshot> {
+        let threads = crate::chat::Threads::new(bridge.store().dir());
+        super::sync_tasks_at(bridge, &threads, allowed, now)
+    }
+
     fn lock_task_sweeps() -> MutexGuard<'static, ()> {
         // Each fixture must run its sweep rather than lose the production try-lock to a peer test.
         static SWEEPS: Mutex<()> = Mutex::new(());
@@ -1210,6 +1232,7 @@ mod task_intake_tests {
 
     #[test]
     fn a_reply_an_earlier_version_held_is_published_once_and_its_item_goes() {
+        let _sweep = lock_task_sweeps();
         let rig = crate::bridge::tests::Rig::new();
         rig.review_replies();
         let project = rig.project("box", "chef", "/work/chef");
@@ -1225,6 +1248,8 @@ mod task_intake_tests {
         .unwrap();
         let replies = rig.dir.path().join(".yoke/replies");
         fs::create_dir_all(&replies).unwrap();
+        // The replies are shown but can't be moved: what the thread holds settles their items.
+        fs::write(replies.join("shown"), "in the way").unwrap();
         fs::write(replies.join("HELD.1.md"), "Checking.").unwrap();
         fs::write(replies.join("HELD.md"), "It is out.").unwrap();
         let need = Need {
@@ -1273,14 +1298,15 @@ mod task_intake_tests {
             left.map(|item| item.id).collect()
         };
         let threads = crate::chat::Threads::new(rig.bridge.store().dir());
-        publish_held_replies(&rig.bridge, &threads, &|| false).unwrap();
+        sync_tasks(&rig.bridge, &threads, &|| false).unwrap();
         assert_eq!(active().len(), 6, "nothing is read while stopped");
-        for _ in 0..2 {
-            publish_held_replies(&rig.bridge, &threads, &|| true).unwrap();
-            archive_missing_held_replies(&rig.bridge, &|| true).unwrap();
-        }
-
+        sync_tasks(&rig.bridge, &threads, &|| true).unwrap();
         assert_eq!(active(), ["offline", "other"]);
+        assert!(replies.join("HELD.md").exists());
+        // A later pass finds the same files and shows them no second time.
+        threads
+            .publish_held(&rig.bridge, &project.id, "HELD")
+            .unwrap();
         let shown: Vec<_> = threads
             .load(&asker.id)
             .unwrap()
