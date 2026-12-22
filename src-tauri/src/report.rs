@@ -146,7 +146,7 @@ fn re(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
 const AUTH_PATTERN: &str = r"(?i)\b(authorization|cookie|set-cookie)\s*[:=]\s*[^\r\n]+";
 const BEARER_PATTERN: &str = r"(?i)\b(bearer|basic|token)\s+[A-Za-z0-9._~+/=-]{8,}";
 const JWT_PATTERN: &str = r"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]+";
-const URL_PASS_PATTERN: &str = r"(://[^/\s:@]+:)[^@\s/]+@";
+const URL_PASS_PATTERN: &str = r"(://[^/\s:@]*:)[^@\s/]+@";
 const PREFIXED_PATTERN: &str = r"\b(sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|xox[abpr]-[A-Za-z0-9-]{8,}|re_[A-Za-z0-9_]{16,}|AKIA[A-Z0-9]{16}|ops_[A-Za-z0-9_-]{16,}|xai-[A-Za-z0-9_-]{16,})";
 const KEY_VALUE_PATTERN: &str = r#"(?i)((?:api[_-]?key|secret|password|passwd|token|credential|private[_-]?key)[A-Za-z0-9_-]*["']?\s*[:=]\s*)("(?:[^"\\\n]|\\.)*"?|'(?:[^'\\\n]|\\.)*'?|[^\s"',}&]+)"#;
 const OPAQUE_PATTERN: &str = r"[A-Za-z0-9+/_=-]{32,}";

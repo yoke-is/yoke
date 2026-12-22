@@ -99,18 +99,18 @@ fn words(text: &str) -> Vec<(usize, usize, String)> {
 /// of a path or a link (a stretch without spaces holding a `/`), whose words name folders and
 /// sites a log needs to show and which a link in a message would otherwise break runs across.
 fn chat_words(text: &str) -> Vec<(usize, usize, String)> {
-    words(text)
-        .into_iter()
-        .filter(|(start, end, _)| {
-            let from = text[..*start]
-                .rfind(char::is_whitespace)
-                .map_or(0, |i| i + 1);
-            let to = text[*end..]
-                .find(char::is_whitespace)
-                .map_or(text.len(), |i| end + i);
-            !text[from..to].contains('/')
-        })
-        .collect()
+    let mut out = Vec::new();
+    let mut from = 0;
+    for piece in text.split(char::is_whitespace) {
+        // Each piece is read once: a picture in a chat is one of several million letters.
+        if !piece.contains('/') {
+            let found = words(piece).into_iter();
+            out.extend(found.map(|(start, end, w)| (from + start, from + end, w)));
+        }
+        from += piece.len();
+        from += text[from..].chars().next().map_or(0, char::len_utf8);
+    }
+    out
 }
 
 fn hash(ws: &[String]) -> u64 {
@@ -432,7 +432,9 @@ impl View {
         let mut chars = self.text.char_indices().peekable();
         while let Some((i, mut c)) = chars.next() {
             if c == '\\' {
-                if let Some((_, next)) = chars.next_if(|(_, n)| matches!(n, '\\' | '"' | '\'')) {
+                if let Some((_, next)) =
+                    chars.next_if(|(_, n)| matches!(n, '\\' | '"' | '\'' | '/'))
+                {
                     c = next;
                 }
             }
@@ -590,13 +592,8 @@ fn redactions(text: &str, views: &[View]) -> (Vec<Hit>, Vec<Hit>) {
             .captures_iter(&view.text)
             .filter_map(|c| (1..=4).find_map(|i| c.get(i)));
         secrets.extend(named.map(|m| view.log(&m.range())));
-        let mut from = 0;
-        for line in view.text.split('\n') {
-            for r in crate::report::secrets(line) {
-                secrets.push(view.log(&(from + r.start..from + r.end)));
-            }
-            from += line.len() + 1;
-        }
+        let shaped = crate::report::secrets(&view.text).into_iter();
+        secrets.extend(shaped.map(|r| view.log(&r)));
     }
     secrets.sort_by_key(|r| (r.start, r.end));
     secrets.dedup();
@@ -759,7 +756,9 @@ fn name_hits(text: &str, known: &Known) -> Vec<Hit> {
     let mut forms: HashSet<Vec<String>> = HashSet::new();
     for name in &known.people {
         let name = plain(name.trim());
-        for name in [bare(&name), name] {
+        let recorded_lower = name.starts_with(char::is_lowercase);
+        // Accounts and branches have plain letters (`pawel` for Paweł).
+        for name in [bare(&name), crate::mention::mention_key(&name), name] {
             let words: Vec<&str> = name
                 .split(|c: char| c.is_whitespace() || c == '-')
                 .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
@@ -779,15 +778,18 @@ fn name_hits(text: &str, known: &Known) -> Vec<Hit> {
                     forms.insert(part);
                 }
             }
-            let (Some(first), Some(last)) = (words.first(), words.last()) else {
+            let Some(first) = words.first() else {
                 continue;
             };
             if words.len() > 1 && !agent(&name) {
-                for form in [&words[..], &[first, last], &[last, first]] {
+                let pairs = words[1..]
+                    .iter()
+                    .flat_map(|w| [vec![*first, *w], vec![*w, *first]]);
+                for form in pairs.chain([words.clone()]) {
                     forms.insert(form.iter().map(|w| w.to_lowercase()).collect());
                 }
             }
-            let lower = words.len() > 1 && first.starts_with(char::is_lowercase);
+            let lower = words.len() > 1 && recorded_lower;
             // The first name up to its first mark, as an @mention has it, and without ł and ø.
             let handle = crate::mention::handles(&name).pop().unwrap_or_default();
             let firsts = [first.to_string(), handle].into_iter().map(|w| (w, lower));
@@ -814,8 +816,9 @@ fn name_hits(text: &str, known: &Known) -> Vec<Hit> {
                 || !text[r.clone()].starts_with(char::is_lowercase)
                 || text[..r.start].ends_with('@')
         }));
-        static MAC: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"(?i)^'?s[- _](?:macbook|imac|mac|iphone|ipad)").unwrap());
+        static MAC: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"(?i)^'?s[- _](?:macbook|imac|mac|mini|mbp|air|iphone|ipad)").unwrap()
+        });
         hits.extend(re.find_iter(text).filter_map(|m| {
             let start = !text[..m.start()].ends_with(char::is_alphabetic);
             (start && MAC.is_match(&text[m.end()..])).then(|| m.start()..m.end() + 1)
@@ -874,7 +877,9 @@ pub fn clean(
     static MEMBER: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?:^|[^A-Za-z0-9])((?:user|org|sess|client)_[A-Za-z0-9]{8,})").unwrap()
     });
-    let mut text = plain(&lines.join("\n"));
+    static COLOUR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\x1b\[[0-9;]*m").unwrap());
+    let text = plain(&lines.join("\n"));
+    let mut text = COLOUR.replace_all(&text, "").into_owned();
     if let Some(home) = home.filter(|h| h.len() > 1) {
         text = text.replace(home, "~");
     }
@@ -895,12 +900,26 @@ pub fn clean(
     let marks = text
         .match_indices("«redacted»")
         .map(|(i, m)| (i..i + m.len(), "[hidden]".to_string()));
+    // An account on another Mac (`dwhitfield@mac-mini`; a package's version isn't one), and this
+    // Mac's own.
+    static ACCOUNT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"([\p{L}\p{N}._%+-]+)@(?:v?[A-Za-uw-z_-]|v[A-Za-z_-])").unwrap()
+    });
+    let own = home.and_then(folder_name).filter(|n| n.len() >= 3);
+    let own = own.map(|n| Regex::new(&format!("(?i){}", regex::escape(&n))).expect("escaped"));
+    let accounts: Vec<Hit> = ACCOUNT
+        .captures_iter(&text)
+        .filter_map(|c| c.get(1).map(|m| m.range()))
+        .chain(own.iter().flat_map(|re| alone(re, &text, false)))
+        .map(|r| (r, "[user]".to_string()))
+        .collect();
     let members = MEMBER
         .captures_iter(&text)
         .filter_map(|c| c.get(1))
         .map(|m| (m.range(), "[member]".to_string()));
-    let hits: Vec<Hit> = project_hits(&text, known)
+    let hits: Vec<Hit> = accounts
         .into_iter()
+        .chain(project_hits(&text, known))
         .chain(name_hits(&text, known))
         .chain(marks)
         .chain(secrets)
@@ -1867,6 +1886,19 @@ mod tests {
                 r#"yoke: ran op --db-password "ab\"hunter2xq" --ok"#.to_string(),
                 "hunter2",
             ),
+            (
+                format!(r#"yoke: relay body={{"db":"postgres:\/\/u:{pw}@db\/x"}}"#),
+                pw.as_str(),
+            ),
+            (format!("yoke: op said password:\n  {pw}"), pw.as_str()),
+            (
+                format!("yoke: \u{1b}[31mpassword\u{1b}[0m: {pw}"),
+                pw.as_str(),
+            ),
+            (
+                format!("yoke: tried {pw}; redis://:{pw}@cache:6379/0 refused"),
+                pw.as_str(),
+            ),
             // Another copy of it on the line, without its name.
             (
                 "yoke: tried swordf; postgres://u:swordf@db/x failed".to_string(),
@@ -2046,5 +2078,79 @@ mod tests {
         ] {
             assert_eq!(cleaned(line, &known), line);
         }
+    }
+
+    #[test]
+    fn any_kind_of_space_in_a_line_or_a_record_is_read() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(
+            d.path().join("t.jsonl"),
+            "{\"text\":\"meet me at 10:02\u{202F}AM by\u{A0}the old dock\"}\n{\"text\":\"明日\u{3000}会議\"}",
+        )
+        .unwrap();
+        let lines = [
+            "yoke: said\u{A0}hello",
+            "yoke: kitchen said by the old dock\u{202F}AM; at 10:02 AM by the\u{3000}old",
+        ]
+        .map(String::from);
+        let out = copy_text("1", "mac", &lines, &Known::default(), None, d.path()).unwrap();
+        assert!(
+            out.ends_with(
+                "yoke: said\u{A0}hello\nyoke: kitchen said by the old dock\u{202F}AM; [chat]"
+            ),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_picture_in_a_record_doesnt_hold_up_the_copy() {
+        let picture = format!(
+            "Done, see: ![shot](data:image/png;base64,{})",
+            "aB3/".repeat(64 * 1024)
+        );
+        let unbroken = format!("so {}", "会".repeat(20_000));
+        let from = std::time::Instant::now();
+        let mut m = ChatMatch::new("yoke: ok");
+        m.message(&picture);
+        m.message(&unbroken);
+        // Reading back over the picture for each of its words took a minute.
+        assert!(from.elapsed().as_secs() < 15, "{:?}", from.elapsed());
+    }
+
+    #[test]
+    fn a_name_is_hidden_in_the_plain_letters_an_account_or_a_branch_has() {
+        let known = from_records(
+            "Moonbase",
+            "/tmp/x9",
+            &["Paweł Małecki", "María José García López"],
+        );
+        assert_eq!(
+            cleaned(
+                "yoke: @pawel-malecki; branch pawel-malecki/fix; author Pawel Malecki; Malecki; maria-garcia; danas-mini",
+                &known
+            ),
+            "yoke: @[name]; branch [name]/fix; author [name]; [name]; [name]; danas-mini"
+        );
+        let known = from_records("Moonbase", "/tmp/x9", &["Dana Whitfield"]);
+        assert_eq!(
+            cleaned(
+                "yoke: Danas-Mini and danas-mbp; \u{1b}[1mDana\u{1b}[0m left",
+                &known
+            ),
+            "yoke: [name]-Mini and [name]-mbp; [name] left"
+        );
+    }
+
+    #[test]
+    fn an_account_on_another_mac_and_this_macs_own_are_hidden() {
+        let lines = [
+            "stop: reopened kitchen moonbase on dwhitfield@mac-mini",
+            "yoke: dwhit is denied; actions/checkout@v4 and vite@5.1 ok; asked @otter",
+        ]
+        .map(String::from);
+        assert_eq!(
+            clean(&lines, &Known::default(), Some("/Users/dwhit"), &mut |_| {}),
+            "stop: reopened kitchen moonbase on [user]@mac-mini\nyoke: [user] is denied; actions/checkout@v4 and vite@5.1 ok; asked @otter"
+        );
     }
 }
