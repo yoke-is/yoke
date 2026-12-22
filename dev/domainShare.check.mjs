@@ -51,6 +51,7 @@ try {
   await page.locator('.side button.people-invite').click();
   await dialog.getByText("Sharing with a domain isn't set up on this server. Invite people by email instead.").waitFor();
   assert.equal(await dialog.locator('.domain-form').count(), 0);
+  assert.equal(await dialog.locator('button.domains-check').textContent(), 'Check again');
   assert.equal(await row.locator('button.domain-remove').count(), 1);
   await dialog.screenshot({ path: `${out}/${tag}-domain-not-set-up.png` });
   assert.deepEqual(errors, []);

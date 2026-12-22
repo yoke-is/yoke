@@ -139,7 +139,7 @@ export function domainShare(p: Project): (HTMLElement | null)[] | null {
   const noted = note ? h("div", { class: "room-note", role: note.alert ? "alert" : "status" }, note.text) : null;
   if (list === null) return [noted, button("Try again", () => (lists.delete(p.id), notes.delete(p.id), void read(p.id)), "link")];
   // The domains it is open to stay listed, so they can still be removed.
-  const top = list.not_set_up ? h("div", { class: "room-note domains-not-set-up" }, NOT_SET_UP) : form(p);
+  const top = list.not_set_up ? h("div", { class: "room-note domains-not-set-up" }, NOT_SET_UP, " ", button("Check again", () => void read(p.id), "link domains-check")) : form(p);
   return [top, ...list.domains.map((d) => row(p, d)), noted];
 }
 
