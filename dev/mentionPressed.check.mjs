@@ -33,9 +33,14 @@ try {
   const mention = bubble.locator('button.person-mention');
   await mention.waitFor({ timeout: 15_000 });
   const pressed = () => mention.getAttribute('aria-pressed');
+  // What a person sees: the pill's fill, which pressing changes, as it does the name pill's.
+  const fill = () => mention.evaluate((el) => getComputedStyle(el).backgroundColor);
   console.log(`${tag}: mention aria-pressed before opening: ${await pressed()}`);
   if (tag === 'before') process.exit(0);
   assert.equal(await pressed(), 'false');
+  // Moved off the pill, so hover doesn't paint it.
+  await page.mouse.move(5, 5);
+  const closedFill = await fill();
 
   // Opened from Priya's name pill elsewhere in the chat: the mention says so too.
   const name = page.locator('.person-pill', { hasText: 'Priya Nair' }).first();
@@ -45,9 +50,17 @@ try {
   assert.equal(await panel.locator('.side-panel-head h3').innerText(), 'Priya Nair');
   assert.equal(await name.getAttribute('aria-pressed'), 'true');
   assert.equal(await pressed(), 'true');
+  await page.mouse.move(5, 5);
+  const openFill = await fill();
+  console.log(`mention fill closed ${closedFill}, open ${openFill}; name pill open ${await name.evaluate((el) => getComputedStyle(el).backgroundColor)}`);
+  assert.notEqual(openFill, closedFill, 'the pressed mention looks pressed');
+  // Deeper, as the name pill's pressed fill is deeper than its own rest.
+  const alpha = (c) => Number(c.match(/rgba?\(([^)]+)\)/)[1].split(',')[3] ?? 1);
+  assert.ok(alpha(openFill) > alpha(closedFill), `pressed is a deeper tint (${openFill} over ${closedFill})`);
   // Still so after the chat has drawn again.
   await page.waitForTimeout(6000);
   assert.equal(await pressed(), 'true');
+  assert.equal(await fill(), openFill);
   await page.screenshot({ path: join(output, `mention-pressed-${tag}.png`) });
 
   // Pressed again, the mention closes the panel, and neither pill is pressed.
@@ -55,6 +68,8 @@ try {
   await panel.waitFor({ state: 'detached' });
   assert.equal(await pressed(), 'false');
   assert.equal(await name.getAttribute('aria-pressed'), 'false');
+  await page.mouse.move(5, 5);
+  assert.equal(await fill(), closedFill, 'closed, it looks as before');
   await page.screenshot({ path: join(output, `mention-closed-${tag}.png`) });
   assert.deepEqual(errors, []);
   console.log('ok: the mention pill follows the panel');
