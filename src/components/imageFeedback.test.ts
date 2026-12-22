@@ -158,6 +158,18 @@ describe("an image's feedback toolbar", () => {
     expect(other.querySelector('[aria-label="Choose option A"]')!.getAttribute("aria-pressed")).toBe("false");
   });
 
+  it("presses only the chosen picture when another image of the message has the same letter", async () => {
+    const context = encodeReply({ id: "m1", source, from: "AD", text: "[Option B, image 2: Desktop]", image: 2, option: "B" });
+    chat.threads.set("p", thread({ type: "sent", id: "r1", at: 3, text: "Option B", to: "p", label: "AD", context, author: { name: "", role: "host" } }));
+    const mobile = await toolbar(1, "B: Mobile");
+    const b = mobile.querySelector<HTMLButtonElement>('[aria-label="Choose option B"]')!;
+    expect(b.getAttribute("aria-pressed")).toBe("false");
+    b.click();
+    await flush();
+    expect(sendMessage).toHaveBeenCalledOnce();
+    expect(decodeReply((sendMessage.mock.calls[0] as unknown as unknown[])[2] as string)).toMatchObject({ image: 1, option: "B" });
+  });
+
   it("annotates an option's image as that option", async () => {
     const el = await toolbar(2, "Option B");
     Object.defineProperty(el.querySelector("img")!, "naturalWidth", { value: 400 });

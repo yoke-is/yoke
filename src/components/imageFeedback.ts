@@ -5,7 +5,7 @@ import { render } from "../app";
 import { chat, sendMessage } from "../chat";
 import { imageData, imageRef } from "../chatImages";
 import { h } from "../dom";
-import { annotationScene, choiceText, chosenOption, imageReactions, imageReference, REACTION_TEXT, type Reaction } from "../imageFeedbackLogic";
+import { annotationScene, choiceText, chosenImage, imageReactions, imageReference, REACTION_TEXT, type Reaction } from "../imageFeedbackLogic";
 import type { Project } from "../logic";
 import { encodeReply } from "../replyLogic";
 import { sourceAt } from "../replySources";
@@ -36,7 +36,8 @@ export function imageTools(p: Project, key: string): ImageTools {
     const ref = imageReference(message, index, alt);
     const all = folded(events);
     const counts = imageReactions(all, ref.source, index, viewerIn(p.id));
-    const chosen = ref.option ? chosenOption(all, ref.source, viewerIn(p.id)) : null;
+    const latest = ref.option ? chosenImage(all, ref.id, viewerIn(p.id)) : null;
+    const chosen = latest?.source === ref.source && latest.image === index;
     let sending = false;
     /** Send `text` as a reply quoting this image; `what` names it in the error a failed send shows. */
     const reply = async (text: string, what: string) => {
@@ -67,9 +68,9 @@ export function imageTools(p: Project, key: string): ImageTools {
     const option = ref.option;
     if (option) {
       const choose = iconButton(Check, `Choose option ${option}`, () => {
-        if (chosen !== option) void reply(choiceText(option), "choice");
+        if (!chosen) void reply(choiceText(option), "choice");
       }, "image-choose");
-      choose.setAttribute("aria-pressed", String(chosen === option));
+      choose.setAttribute("aria-pressed", String(chosen));
       buttons.unshift(choose);
     }
     // Attaching a drawing is the host's: a guest's window attaches nothing.

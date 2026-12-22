@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { annotationScene, captionOption, chosenOption, imageReactions, imageReference, REACTION_TEXT } from "./imageFeedbackLogic";
+import { annotationScene, captionOption, chosenImage, imageReactions, imageReference, REACTION_TEXT } from "./imageFeedbackLogic";
 import { decodeReply, encodeReply } from "./replyLogic";
 import { turns, type Author, type ChatEvent } from "./thread";
 
@@ -37,7 +37,7 @@ describe("options", () => {
   });
 
   it("find no option in a caption that only starts with a capital, a word or a lower-case mark", () => {
-    for (const alt of ["A photo of the Board", "After", "Before", "Options", "b: lower case", "(a) list mark", "Option Z", "Optional", "I", ""]) {
+    for (const alt of ["A photo of the Board", "After", "Before", "Options", "b: lower case", "(a) list mark", "Option Z", "Optional", "I", "", "E.g. the narrow window", "D.C. office map", "Option A vs Option B", "Option A and B side by side", "A/B split", "A, B and C"]) {
       expect(captionOption(alt), alt).toBeNull();
     }
   });
@@ -56,20 +56,19 @@ describe("options", () => {
     expect(decodeReply(good.replace('"image":2,', ""))).toBeNull();
   });
 
-  it("know the viewer's latest choice in the message, not someone else's or another message's", () => {
-    const choose = (id: string, alt: string, image: number, author = host, source = message.source): ChatEvent => {
-      const context = encodeReply(imageReference({ ...message, source }, image, alt));
+  it("know the viewer's latest choice across a message's replies, not someone else's or another message's", () => {
+    const choose = (id: string, alt: string, image: number, source: string, author = host, turn = "m1"): ChatEvent => {
+      const context = encodeReply(imageReference({ ...message, id: turn, source }, image, alt));
       return { type: "sent", id, at: Number(id.slice(1)), text: `Option ${alt.slice(-1)}`, to: "p", label: "AD", context, author } as ChatEvent;
     };
-    const all = turns([
-      choose("s1", "Option A", 1),
-      choose("s2", "Option B", 2),
-      choose("s3", "Option A", 1, guest),
-      choose("s4", "Option C", 3, host, "reply|m2|m2.md"),
-    ]);
-    expect(chosenOption(all, message.source, host)).toBe("B");
-    expect(chosenOption(all, message.source, guest)).toBe("A");
-    expect(chosenOption(all, "reply|m3|m3.md", host)).toBeNull();
+    // Options A and B come in two replies of one answer.
+    const a = "reply|m1|m1.md", b = "reply|m1|m1.1.md";
+    expect(chosenImage(turns([choose("s1", "Option A", 1, a), choose("s2", "Option B", 1, b)]), "m1", host)).toEqual({ source: b, image: 1, option: "B" });
+    expect(chosenImage(turns([choose("s1", "Option A", 1, a), choose("s2", "Option B", 1, b), choose("s3", "Option A", 1, a)]), "m1", host)).toEqual({ source: a, image: 1, option: "A" });
+    const all = turns([choose("s1", "Option A", 1, a), choose("s2", "Option B", 1, b, guest), choose("s3", "Option C", 3, "reply|m2|m2.md", host, "m2")]);
+    expect(chosenImage(all, "m1", host)).toEqual({ source: a, image: 1, option: "A" });
+    expect(chosenImage(all, "m1", guest)).toEqual({ source: b, image: 1, option: "B" });
+    expect(chosenImage(all, "m3", host)).toBeNull();
   });
 
   it("don't count a reaction or a typed reply about an option's image as choosing it", () => {
@@ -78,7 +77,7 @@ describe("options", () => {
       { type: "sent", id: "s1", at: 1, text: "👍", to: "p", label: "AD", context, author: host },
       { type: "sent", id: "s2", at: 2, text: "Make B's header darker", to: "p", label: "AD", context, author: host },
     ] as ChatEvent[]);
-    expect(chosenOption(all, message.source, host)).toBeNull();
+    expect(chosenImage(all, message.id, host)).toBeNull();
   });
 });
 

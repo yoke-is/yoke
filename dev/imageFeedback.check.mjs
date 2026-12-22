@@ -80,12 +80,27 @@ try {
   assert.equal(await choice.locator('.reply-quote-media img[alt="Option A"]').count(), 0);
   const chosen = page.locator('.message-media', { has: page.locator('img[alt="Option B"]') }).first();
   await page.waitForFunction(() => document.querySelector('.message-media img[alt="Option B"]')?.closest('.message-media')?.querySelector('[aria-label="Choose option B"]')?.getAttribute('aria-pressed') === 'true', null, { timeout: 5000 });
-  assert.equal(await page.locator('.message-media', { has: page.locator('img[alt="Option A"]') }).first().getByRole('button', { name: 'Choose option A' }).getAttribute('aria-pressed'), 'false');
+  const optionA = () => page.locator('.message-media', { has: page.locator('img[alt="Option A"]') }).first().getByRole('button', { name: 'Choose option A' });
+  assert.equal(await optionA().getAttribute('aria-pressed'), 'false');
   await chosen.getByRole('button', { name: 'Choose option B' }).focus();
   await chosen.scrollIntoViewIfNeeded();
   await page.screenshot({ path: `${out}/7-choice-pressed.png` });
   await choice.scrollIntoViewIfNeeded();
   await page.screenshot({ path: `${out}/8-choice-sent.png` });
+
+  // Changing one's mind: A, in another reply of the same answer, takes the choice from B, and B can be chosen again.
+  await optionA().focus();
+  await page.keyboard.press('Enter');
+  const pressed = (alt) => page.evaluate((a) => document.querySelector(`.message-media img[alt="${a}"]`)?.closest('.message-media')?.querySelector(`[aria-label="Choose option ${a.slice(-1)}"]`)?.getAttribute('aria-pressed'), alt);
+  await page.waitForFunction(() => document.querySelector('.message-media img[alt="Option A"]')?.closest('.message-media')?.querySelector('[aria-label="Choose option A"]')?.getAttribute('aria-pressed') === 'true', null, { timeout: 5000 });
+  assert.equal(await pressed('Option B'), 'false', 'choosing A unpresses B');
+  await page.locator('.message-media', { has: page.locator('img[alt="Option B"]') }).first().getByRole('button', { name: 'Choose option B' }).focus();
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.querySelector('.message-media img[alt="Option B"]')?.closest('.message-media')?.querySelector('[aria-label="Choose option B"]')?.getAttribute('aria-pressed') === 'true', null, { timeout: 5000 });
+  assert.equal(await pressed('Option A'), 'false', 'choosing B again unpresses A');
+  const quoted = await page.locator('.msg.me .reply-quote-media img').evaluateAll((imgs) => imgs.map((i) => i.alt));
+  console.log('quoted by the sent replies:', quoted.join(', '));
+  assert.deepEqual(quoted.slice(-3), ['Option B', 'Option A', 'Option B'], 'each choice quotes the picture chosen');
   assert.deepEqual(errors, []);
   console.log('ok');
 } finally {

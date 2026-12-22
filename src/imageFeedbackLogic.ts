@@ -9,7 +9,9 @@ export const REACTION_TEXT: Record<Reaction, string> = { up: "👍", down: "👎
 
 /** An option's letter at the start of a caption, A to H: "Option B", "B", "B: Dark header", "(C) …",
  *  "D. …", "E — …". A capital alone before other words ("A photo of …") is no option. */
-const OPTION = /^\s*(?:option\s+([A-H])(?![\p{L}\p{N}])|\(([A-H])\)|([A-H])(?=\s*$|\s*[:.)]|\s+[-–—]))\s*[:.)\-–—]?\s*/iu;
+const OPTION = /^\s*(?:option\s+([A-H])(?![\p{L}\p{N}])|\(([A-H])\)|([A-H])(?=\s*$|\s*[:.)](?:\s|$)|\s+[-–—]))\s*[:.)\-–—]?\s*/iu;
+/** A caption that goes on to name another option compares them: "Option A vs Option B", "A and B". */
+const ANOTHER = /\boption\s+[A-H](?![\p{L}\p{N}])|^(?:and|or|vs\.?|versus|&|\/|,)\s*\(?[A-H](?![\p{L}\p{N}])/iu;
 
 /** The option a caption names, and the rest of the caption, or null when it names none. */
 export function captionOption(alt: string): { option: string; rest: string } | null {
@@ -17,7 +19,8 @@ export function captionOption(alt: string): { option: string; rest: string } | n
   const letter = m?.[1] ?? m?.[2] ?? m?.[3];
   // Only "Option x" may be lower case: a bare "a." or "(b)" is as likely a list mark as a choice.
   if (!m || !letter || (!m[1] && letter !== letter.toUpperCase())) return null;
-  return { option: letter.toUpperCase(), rest: alt.slice(m[0].length).trim() };
+  const rest = alt.slice(m[0].length).trim();
+  return ANOTHER.test(rest) ? null : { option: letter.toUpperCase(), rest };
 }
 
 /** What a person sends to choose an option: the reply quoting its image carries the letter too. */
@@ -59,13 +62,13 @@ export function imageReactions(all: Turn[], source: string, image: number, viewe
   return { up: values.filter((r) => r === "up").length, down: values.filter((r) => r === "down").length, mine: latest.get(who(viewer)) ?? null };
 }
 
-/** The option the viewer last chose in the message `source` names, or null. */
-export function chosenOption(all: Turn[], source: string, viewer: Author): string | null {
-  let chosen: string | null = null;
+/** The image the viewer last chose as an option in the message `id` names, across all of its replies, or null. */
+export function chosenImage(all: Turn[], id: string, viewer: Author): { source: string; image: number; option: string } | null {
+  let chosen: { source: string; image: number; option: string } | null = null;
   for (const t of all) {
     if (t.cancelled || t.posted || who(t.author) !== who(viewer)) continue;
     const ref = decodeReply(t.context);
-    if (ref?.source === source && ref.option && t.text.trim() === choiceText(ref.option)) chosen = ref.option;
+    if (ref?.id === id && ref.option && ref.image !== undefined && t.text.trim() === choiceText(ref.option)) chosen = { source: ref.source, image: ref.image, option: ref.option };
   }
   return chosen;
 }
