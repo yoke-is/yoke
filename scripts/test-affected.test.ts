@@ -279,7 +279,7 @@ describe("on a real checkout", () => {
     write(bin, { rustc: '#!/bin/sh\necho "$*" > "$(dirname "$0")/asked"\necho "$(dirname "$0")/wasm-libs"\n' });
     chmodSync(join(bin, "rustc"), 0o755);
     mkdirSync(node);
-    symlinkSync(process.execPath, join(node, "node"));
+    for (const tool of ["node", "npm"]) symlinkSync(realpathSync(join(dirname(process.execPath), tool)), join(node, tool));
     for (const folder of ["node_modules", "relay/node_modules"]) mkdirSync(join(dir, folder));
     write(dir, { "relay/src/room.ts": "export const room = 2;" });
     const run = () => spawnSync("node", [script, "--base", "main"], { cwd: dir, encoding: "utf8", env: gitFixtureEnv({ HOME: home, PATH: `${node}:/usr/bin:/bin` }) });
