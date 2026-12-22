@@ -2558,7 +2558,7 @@ mockIPC(async (cmd, args) => {
         "Yoke's recent log (4 lines), cleaned on this Mac before copying: keys and tokens, email addresses, phone numbers, street and IP addresses, links, home folder names, the names of people in your projects, member ids, quoted phrases, and runs of five or more words that match this Mac's chats are hidden; projects are shown as project-1, project-2 and so on.",
         "",
         "2026-12-21 10:02:11 -0800 yoke: kitchen status for project-1: ok",
-        "2026-12-21 10:02:14 -0800 yoke: relay connect failed: Authorization: «redacted»",
+        "2026-12-21 10:02:14 -0800 yoke: relay connect failed: Authorization: [hidden]",
         "2026-12-21 10:03:40 -0800 yoke: message to AP was unconfirmed: ticket \"[chat]\" not acknowledged",
         "2026-12-21 10:05:02 -0800 yoke: [name] left project-2",
       ].join("\n");
