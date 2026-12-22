@@ -149,6 +149,20 @@ it("shows only the active project while the dropdown is closed: another that nee
   expect(el.querySelector<HTMLElement>("button.project-switch")!.title).toBe("Site: switch project or make a new one. Yoke needs you: 2 blocked tasks");
 });
 
+it("marks the closed button red, with why, in a window with no Inbox to list what another project needs", () => {
+  const mark = () => sidebar().querySelector(".project-switch .need-mark");
+  setProjectMenu(false);
+  lights.set("p", { color: "red", why: "1 question waits on your answer" });
+  inbox.counts = { "p:chat": 4 };
+  expect(mark()).toBeNull();
+  app.state.role = "guest";
+  expect([mark()?.getAttribute("role"), mark()?.getAttribute("aria-label")]).toEqual(["img", "Yoke needs you: 1 question waits on your answer"]);
+  // The project on screen has its own colour on the button.
+  lights.set("q", lights.get("p")!);
+  lights.set("p", { color: "amber", why: "imac is slow to answer" });
+  expect(mark()).toBeNull();
+});
+
 it("closes the dropdown when a shortcut moves to another project or page, or the keyboard leaves it", async () => {
   expect(sidebar().querySelector(".project-menu")).not.toBeNull();
   app.state.selected = "p";

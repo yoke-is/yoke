@@ -177,7 +177,8 @@ function addProjectButton(add: () => void): HTMLElement {
 }
 
 /** The current project as a button that opens every project in a menu, headed by Add project. What
- *  needs the person in the others is in the Inbox; here it is only the button's tooltip. */
+ *  needs the person in the others is in the Inbox and the button's tooltip; a window with no Inbox
+ *  (`inboxRow`) marks the button red instead. */
 function projectSwitcher(navigate: Navigate, list: HTMLElement, rows: MenuProject[]): HTMLElement {
   listenForMenuClose();
   // A rename happens in its row, so the menu stays open through it.
@@ -189,6 +190,7 @@ function projectSwitcher(navigate: Navigate, list: HTMLElement, rows: MenuProjec
   const marks = h(
     "span",
     { class: "switch-marks" },
+    state.role === "guest" && hidden.needYou.length ? h("span", { class: "need-mark", role: "img", "aria-label": hiddenText({ ...hidden, mentions: 0, unread: 0 }) }) : null,
     mentionBadge(hidden.mentions),
     unreadBadge(hidden.unread, "new in other projects' chats"),
   );

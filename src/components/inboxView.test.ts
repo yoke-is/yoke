@@ -45,7 +45,8 @@ const room = vi.hoisted(() => ({
   answerHeld: vi.fn(async (_x: unknown, _approve: boolean): Promise<string | null> => null),
 }));
 const lights = vi.hoisted(() => new Map<string, { color: string; why: string }>());
-vi.mock("../statusLights", () => ({ lightOf: () => null, lightBesidesInbox: (p: { id: string }) => lights.get(p.id) ?? null }));
+const wholeLights = vi.hoisted(() => new Map<string, { color: string; why: string }>());
+vi.mock("../statusLights", () => ({ lightOf: (p: { id: string }) => wholeLights.get(p.id) ?? null, lightBesidesInbox: (p: { id: string }) => lights.get(p.id) ?? null }));
 vi.mock("../room", () => ({ heldRequests: () => room.held, answerHeld: room.answerHeld }));
 
 const events: ChatEvent[] = [
@@ -67,6 +68,7 @@ beforeEach(async () => {
   hands.tasks = [];
   hands.hide = false;
   lights.clear();
+  wholeLights.clear();
   needs.ids = [];
   needs.q = [];
   app.state.projects = app.state.projects.slice(0, 1);
@@ -678,6 +680,20 @@ it("lists a project that needs you for something with no row of its own, counted
   row.click();
   expect(app.select).toHaveBeenCalledWith("p");
   expect(app.setMode).toHaveBeenLastCalledWith({ kind: "view" });
+});
+
+it("lists a joined project for its own tasks and questions too, which have no other row here", async () => {
+  const { inboxView } = await import("./inboxView");
+  const why = () => [...inboxView().querySelectorAll("section[aria-label='Projects that need you'] .inbox-text")].map((t) => t.textContent);
+  wholeLights.set("p", { color: "red", why: "1 question waits on your answer" });
+  expect(why()).toEqual([]);
+  const app = (await import("../app")) as unknown as { state: { joined?: { room: string } } };
+  app.state.joined = { room: "p" };
+  try {
+    expect(why()).toEqual(["1 question waits on your answer"]);
+  } finally {
+    delete app.state.joined;
+  }
 });
 
 it("a message from someone you invited waits under Requests to your agents, counted, for Approve or Deny", async () => {

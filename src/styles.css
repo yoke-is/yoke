@@ -178,6 +178,7 @@ input, select { font: inherit; color: inherit; }
 .project-switch .name-text { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-switch .sub { grid-column: 2; grid-row: 2; font-size: 11.5px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-switch .switch-marks { grid-column: 3; grid-row: 1; display: flex; align-items: center; }
+.need-mark { flex: none; width: 8px; height: 8px; margin-left: 6px; border-radius: 2px; background: var(--bad); }
 .project-switch > .icon { grid-column: 4; grid-row: 1; width: 14px; height: 14px; color: var(--muted); transition: transform .12s; }
 .project-switch[aria-expanded="true"] > .icon { transform: rotate(180deg); }
 .project-menu { position: absolute; z-index: 30; left: 0; right: 0; top: 100%; margin-top: 4px; max-height: 60vh; overflow-y: auto; padding: 4px; border: 1px solid var(--rule); border-radius: 8px; background: var(--white); box-shadow: 0 8px 24px rgba(21, 20, 15, .14); }
