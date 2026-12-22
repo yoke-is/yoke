@@ -137,6 +137,8 @@ describe("a voice note", () => {
     expect(kept).toHaveBeenCalledWith("P1", expect.objectContaining({ id: "01NOTE" }));
     expect(insert).toHaveBeenCalledTimes(1);
     expect(insert.mock.calls[0][0]).toMatch(/^lib-01NOTE/);
+    expect(call.mock.calls.some((c) => c[0] === "voice_transcribe")).toBe(false);
+    expect(voiceOutcome(KEY)).toBe("Kept without a transcript: everything was stopped.");
     expect(voiceNote()).toBeNull();
   });
 
