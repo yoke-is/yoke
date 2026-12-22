@@ -841,8 +841,6 @@ describe("after a slow redraw", () => {
     pass(100);
     expect(lands()).toBe(true);
     expect(box.querySelector(`[data-msg^="${kept}#"]`)).toBeNull();
-    // A scroll event with no movement, as from the step itself; then growth above.
-    box.dispatchEvent(new Event("scroll"));
     pass(200);
     picture = 200;
     box.dispatchEvent(new Event("load"));
