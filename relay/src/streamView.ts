@@ -286,6 +286,15 @@ export const EVENT_RULES: Record<string, ((p: Projection, e: Event) => Fields) |
   domain: null,
   memory: null,
   channel_left: null,
+  // Who took, finished or lost a task names their node and account; any change it makes to the
+  // task is sent as a task event.
+  "lease.taken": null,
+  "lease.takeover": null,
+  "lease.done": null,
+  "lease.ended": null,
+  // That someone pressed Stop on the task's work, and how it ended, which no task event says.
+  stop: (p, { data }) => ({ outcome: data.outcome == null ? null : known(WORD)(p, data.outcome) }),
+  "stop.lifted": () => ({}),
 };
 
 /** An event as a viewer sees it, or null for a kind no viewer is sent. A kind not ruled on, and one

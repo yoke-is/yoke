@@ -56,10 +56,15 @@ pub fn library_held(b: &KitchenBridge, id: &str) -> std::io::Result<bool> {
 }
 
 /// Forgets project `id` without asking: its record, its Memory as [`forget_memory`] does, what is
-/// kept of its agents and channels ([`forget_records`]), and its Library only while that holds nothing, so the only copy of something is never lost. A caller
-/// that could find something there checks [`library_held`] first.
+/// kept of its agents and channels ([`forget_records`]), and its Library only while that holds
+/// nothing, so the only copy of something is never lost. Its sketch history stays for the same
+/// reason: only Remove deletes it. A caller that could find something in the Library checks
+/// [`library_held`] first. A local project's preview sites are queued for takedown as Remove queues
+/// them; the caller starts `crate::preview_cleanup::start` when the project may have deployed, and
+/// otherwise the next launch or Resume runs the queue.
 pub fn remove_unasked(b: &KitchenBridge, id: &str) -> std::io::Result<()> {
-    b.store().remove_project(id)?;
+    b.store()
+        .remove_project_with_preview_cleanup(id, &crate::relay::base())?;
     forget_memory(b, id);
     forget_records(b, id);
     match crate::library::forget_if_empty(b.store().dir(), id) {
@@ -164,11 +169,32 @@ pub(crate) mod tests {
         .collect()
     }
 
+    /// Keeps one past sketch in project `id`'s history.
+    fn seed_sketch(b: &KitchenBridge, id: &str) {
+        let keep = crate::sketch_history::Keep {
+            id: None,
+            name: "Bigger logo".into(),
+            kind: crate::sketch_history::Kind::Draft,
+            scene: r#"{"type":"excalidraw","elements":[{"id":"a"}],"files":{}}"#.into(),
+        };
+        let thumb = b"\x89PNG\r\n\x1a\nthumb";
+        crate::sketch_history::put(b.store().dir(), id, keep, thumb, 1).unwrap();
+    }
+
+    /// The sketch [`seed_sketch`] kept is still listed and still opens.
+    fn assert_sketch_kept(b: &KitchenBridge, id: &str) {
+        let dir = b.store().dir();
+        let kept = crate::sketch_history::list(dir, id).unwrap();
+        assert_eq!(kept.len(), 1, "{id}'s past sketch");
+        crate::sketch_history::scene(dir, id, &kept[0].entry.id).unwrap();
+    }
+
     /// Ticks Memory for project `id`, keeps its Memory files, and gives it a Library: with a
     /// pasted text when `held`, else one whose only item was removed long ago, as that leaves it.
-    /// It gets one of each record of its agents and channels too.
+    /// It gets one of each record of its agents and channels, and a past sketch, too.
     pub(crate) fn seed(b: &KitchenBridge, id: &str, held: bool) {
         seed_records(b, id);
+        seed_sketch(b, id);
         b.set_sparkle(id, true).unwrap();
         for f in memory_files(b, id) {
             std::fs::create_dir_all(f.parent().unwrap()).unwrap();
@@ -193,7 +219,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// Memory is off for project `id`, and its Memory files, Library and records are gone.
+    /// Memory is off for project `id`, and its Memory files, Library and records are gone. Its past
+    /// sketch is still there: only Remove, which asks first, deletes that.
     pub(crate) fn assert_forgotten(b: &KitchenBridge, id: &str) {
         assert!(
             !b.config().sparkle_projects.iter().any(|p| p == id),
@@ -204,6 +231,7 @@ pub(crate) mod tests {
         }
         assert!(!library(b, id).exists(), "Library left behind for {id}");
         assert_eq!(records(b, id), Vec::<&str>::new(), "left behind for {id}");
+        assert_sketch_kept(b, id);
     }
 
     #[test]
@@ -245,6 +273,7 @@ pub(crate) mod tests {
             .list()
             .unwrap();
         assert_eq!(items.len(), 1, "the only copy of its pasted text");
+        assert_sketch_kept(b, &held.id);
 
         assert!(b.store().get_project(&other.id).is_ok());
         assert_kept(b, &other.id, true);
@@ -271,5 +300,6 @@ pub(crate) mod tests {
         assert_eq!(items.len(), usize::from(held), "{id}'s Library");
         assert!(library(b, id).join("items.json").exists());
         assert_eq!(records(b, id).len(), 9, "{id}: {:?}", records(b, id));
+        assert_sketch_kept(b, id);
     }
 }
