@@ -725,18 +725,16 @@ pub fn prepare(
     let hosts = || hosts_workers_at(base, token, id);
     let planned = plan(id, folder, &hosts);
     // Signed out, the relay can't be asked: say what to do about that.
-    if planned == Plan::WorkerRefused(UNCHECKED.into()) && token().is_err() {
-        return Err("Sign up or log in to Yoke to deploy.".into());
+    if planned == Plan::WorkerRefused(UNCHECKED.into()) {
+        token().map_err(no_token)?;
     }
     match planned {
         Plan::Refused(why) | Plan::WorkerRefused(why) => Err(why),
-        // The build takes a while, so a signed-out person hears it first.
-        Plan::Worker { .. } if token().is_err() => {
-            Err("Sign up or log in to Yoke to deploy.".into())
-        }
         Plan::Worker {
             config, settings, ..
         } => {
+            // The build takes a while, so a signed-out person hears it first.
+            token().map_err(no_token)?;
             let built = crate::worker_deploy::prepare(folder, &config, &settings, stopped)?;
             Ok(Ready {
                 files: built.assets,
@@ -768,8 +766,7 @@ pub fn send(
     };
     let token = match token() {
         Ok(token) => token,
-        Err(e) if e == OTHER_ACCOUNT || e == UNCONFIRMED_ACCOUNT => return refused(&e),
-        Err(_) => return refused("Sign up or log in to Yoke to deploy."),
+        Err(e) => return refused(no_token(e)),
     };
     if stopped() {
         return refused("Everything is stopped. Resume to deploy a preview.");
@@ -1215,9 +1212,18 @@ pub struct Who {
     pub product: Option<Named>,
 }
 
-/// Why a deploy isn't sent, though someone was signed in when it began: a build can take minutes.
 const OTHER_ACCOUNT: &str = "Someone else signed in to Yoke after you pressed Deploy, so nothing was deployed. Deploy again to publish it from the account signed in now.";
-const UNCONFIRMED_ACCOUNT: &str = "Yoke couldn't check your sign-in again before sending this, so nothing was deployed. Check the connection and deploy again.";
+
+/// Why a deploy without a token to send isn't sent. Only someone signed out is told to log in.
+fn no_token(e: String) -> String {
+    if e == OTHER_ACCOUNT {
+        e
+    } else if e == crate::auth::SIGNED_OUT {
+        "Sign up or log in to Yoke to deploy.".into()
+    } else {
+        "Yoke couldn't check your sign-in, so nothing was deployed. Check the connection and deploy again.".into()
+    }
+}
 
 /// The account one change to a preview is made with. Every request takes a current token, since a
 /// build can outlast the one before it, and only a token of the account that began the change: the
@@ -1261,9 +1267,6 @@ impl DeployAccount {
                 } else {
                     Err(OTHER_ACCOUNT.into())
                 }
-            }
-            Err(e) if began.get().is_some() && e != crate::auth::SIGNED_OUT => {
-                Err(UNCONFIRMED_ACCOUNT.into())
             }
             Err(e) => Err(e),
         })
@@ -1776,6 +1779,19 @@ pub(crate) mod tests {
         let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
         let claims = serde_json::json!({ "sub": user, "n": n }).to_string();
         format!("test-token.{}.signed", b64.encode(claims))
+    }
+
+    #[test]
+    fn a_sign_in_that_cant_be_checked_is_not_called_signed_out() {
+        let unchecked: Token =
+            Arc::new(|| Err("sign-in failed: couldn't reach Clerk (Dns)".into()));
+        let words = refused("Yoke couldn't check your sign-in, so nothing was deployed. Check the connection and deploy again.");
+        let site = site(&[("index.html", "hi")]);
+        let worker = worker_project(WORKER_CONFIG, BUILDS);
+        for folder in [site.path(), worker.path()] {
+            let said = deploy_at("http://127.0.0.1:9", &unchecked, "01P", folder, &|| false);
+            assert_eq!(said, words, "{folder:?}");
+        }
     }
 
     #[test]
@@ -2640,7 +2656,7 @@ pub(crate) mod tests {
 
     #[test]
     fn asks_a_signed_out_person_to_log_in_before_building_the_worker() {
-        let signed_out: Token = Arc::new(|| Err("signed out".into()));
+        let signed_out: Token = Arc::new(|| Err(crate::auth::SIGNED_OUT.into()));
         let words = refused("Sign up or log in to Yoke to deploy.");
         let d = worker_project(WORKER_CONFIG, &format!("touch built\n{BUILDS}"));
         assert_eq!(

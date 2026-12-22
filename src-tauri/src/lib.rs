@@ -2048,6 +2048,8 @@ fn deploy_preview(
         failed("Couldn't read this Mac's record of deploys, so nothing was deployed.".into())
     };
     let project = preview_project(b.store(), id)?.id;
+    // Whose deploy this is, settled before any wait. A token that can't be had is said when needed.
+    let _ = account.token()();
     // Behind any change already under way, so only a later one counts as made after this deploy.
     let pressed = {
         let _changes = preview_cleanup::changing();
@@ -10755,7 +10757,7 @@ mod tests {
         for (later, why) in [
             (Ok(other), "Someone else signed in to Yoke after you pressed Deploy, so nothing was deployed. Deploy again to publish it from the account signed in now."),
             (Err(crate::auth::AuthError::SignedOut), "Sign up or log in to Yoke to deploy."),
-            (Err(crate::auth::AuthError::Failed("couldn't reach Clerk (Dns)".into())), "Yoke couldn't check your sign-in again before sending this, so nothing was deployed. Check the connection and deploy again."),
+            (Err(crate::auth::AuthError::Failed("couldn't reach Clerk (Dns)".into())), "Yoke couldn't check your sign-in, so nothing was deployed. Check the connection and deploy again."),
         ] {
             let (answer, uploads) = deploy_signed_in_then(later.map_err(|e| e.to_string()));
             let entry = answer.unwrap();
@@ -10763,6 +10765,54 @@ mod tests {
             assert_eq!(entry.reason.as_deref(), Some(why));
             assert_eq!(uploads, 0, "{why}");
         }
+    }
+
+    #[test]
+    fn a_deploy_that_waits_its_turn_is_still_the_account_that_pressed_it() {
+        use crate::site_deploy::{tests as sites, DeployAccount};
+        let rig = crate::bridge::tests::Rig::new();
+        let stop = std::sync::Arc::new(crate::stop::Stop::load(&rig.dir.path().join("stop")));
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("index.html"), "hi").unwrap();
+        let project = rig.project(
+            crate::store::LOCAL,
+            "chef",
+            &folder.path().to_string_lossy(),
+        );
+        let up = ("200 OK", r#"{"url":"https://chef.workers.dev"}"#);
+        let (base, seen) = sites::relay(vec![up]);
+        let signed_in = std::sync::Arc::new(std::sync::Mutex::new("user_a"));
+        let who = std::sync::Arc::clone(&signed_in);
+        let account = DeployAccount::asking(std::sync::Arc::new(move || {
+            Ok(sites::token_for(*who.lock().unwrap(), 1))
+        }));
+        let build = rig.bridge.preview_build(&project.id);
+        let entry = std::thread::scope(|scope| {
+            let building = build.lock().unwrap();
+            let deploy = scope.spawn(|| {
+                super::deploy_preview(
+                    &rig.bridge,
+                    &stop,
+                    &base,
+                    &account,
+                    &project.id,
+                    Default::default(),
+                    |_, _| {},
+                )
+            });
+            eventually("the deploy waits", || {
+                std::sync::Arc::strong_count(&build) == 3
+            });
+            *signed_in.lock().unwrap() = "user_b";
+            drop(building);
+            deploy.join().unwrap().unwrap()
+        });
+        assert!(!entry.ok, "{entry:?}");
+        assert!(entry
+            .reason
+            .unwrap()
+            .starts_with("Someone else signed in to Yoke"));
+        assert!(seen.lock().unwrap().is_empty());
     }
 
     #[test]
