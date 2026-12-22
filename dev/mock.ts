@@ -70,6 +70,7 @@
 //                       access=owner so do the agents Sam adds
 //   heldhire            with members: an admitted Owner's new Codex agent Finch waits for the host's Approve
 //   heldoffer           with members: an admitted Owner's own Gemini agent Scout, on their Mac, waits for the host's Approve
+//   owneragent          with members: the host approved an admitted Owner's own Codex agent finch, listed under them
 //   hire=signedout|missing|error  Add agents → Claude and Codex tiles; default: the agent is hired
 //   hooli               Hooli's tasks and moments replace the sample tasks
 //   instructions=old    app, mock and reviewer can't take changed instructions
@@ -189,6 +190,7 @@
 //   stopped[=unreadable|node]  everything is stopped (by the key, or by an unreadable record;
 //                       node: this Mac's node hasn't confirmed Stop)
 //   streamstops=hang    the relay never confirms a live stream's stop: it stays Stopping…
+//   streamwho=lost      the answer to a live stream's first change of who can watch never arrives
 //   syncfail            GitHub sync on the Board stops with bd's reason (a missing token)
 //   tasknews            the Inbox has news that task-7k2.7, a needs-you task you're Accountable for, is blocked
 //   tokens              (with accounts) a folder login on a one-year token that ends in 9 days
@@ -315,6 +317,15 @@ if (params.has("members") && params.has("heldhire"))
 // `&heldoffer`: an admitted Owner's own agent, on their Mac, waits for the host's Approve of its first join.
 if (params.has("members") && params.has("heldoffer"))
   (rooms.get("01SEEDLOCAL") as { held: unknown[] }).held.unshift({ member: "m0", id: "held-offer-1", text: "Let scout, a Gemini agent on their Mac, join", offer: { name: "scout", runtime: "gemini" }, held_at: Date.now() - 5 * 60_000 });
+// The Owners' agents the host's window lists: `&owneragent` approved, and a waiting `&heldoffer`.
+if (params.has("members") && (params.has("owneragent") || params.has("heldoffer"))) {
+  const r = rooms.get("01SEEDLOCAL") as { members: { id: string; name: string }[]; owner_agents?: unknown[] };
+  const owner = r.members.find((m) => m.id === "m0")?.name ?? "";
+  r.owner_agents = [
+    ...(params.has("owneragent") ? [{ member: "m0", owner, name: "finch", runtime: "codex" }] : []),
+    ...(params.has("heldoffer") ? [{ member: "m0", owner, name: "scout", runtime: "gemini", waiting: true }] : []),
+  ];
+}
 if (params.has("members") && params.has("requests"))
   (rooms.get("01SEEDLOCAL") as { requests?: unknown[] }).requests = [
     { member: "user_lena", name: "Lena Fischer", email: "lena@example.com", photo: params.has("photos") ? "https://img.clerk.com/mock-4" : null, status: "open", item: { kind: "task", id: "yoke-7k2.4" } },
@@ -1513,7 +1524,7 @@ function ttsMock(cmd: string, a: Record<string, unknown>) {
 mockIPC(async (cmd, args) => {
   if (cmd === "item_share_members_apart") return params.has("itemsapart");
   if (cmd.startsWith("item_share_")) return itemShareMock(cmd, args);
-  if (cmd.startsWith("stream_")) return streamMock(cmd, args, params.get("streamstops") === "hang");
+  if (cmd.startsWith("stream_")) return streamMock(cmd, args, params.get("streamstops") === "hang", params.get("streamwho") === "lost");
   if (cmd === "item_shares_made_before") return madeBeforeMock(params.has("madebefore") ? load()[0].id : null);
   if (cmd === "worker_setup") {
     cmd = `worker_${(args as {action:string}).action}`;
@@ -2057,6 +2068,8 @@ mockIPC(async (cmd, args) => {
     case "worker_disconnect": return {phase:"blocked",free_gb:0,tools:[],detail:"Worker disconnected. Installed tools and project files were kept.",demo:true};
     case "worker_cancel": return { phase:"blocked",free_gb:39.6,tools:[],detail:"Cancellation requested. Check this Mac to confirm setup stopped. Installed tools and your project files were kept.",demo:true };
     case "chat_history":
+      // `cursor`: with the cursor the first poll reads on from, as the core answers the host.
+      if ((args as { cursor?: unknown }).cursor === true && !guestIn(a.id)) return polled("chat_history", a.id, asRead(a.id, thread(a.id)), undefined);
       return wire("chat_history", referImages(a.id, asRead(a.id, thread(a.id))));
     case "chat_image":
       if (params.has("slowimages")) await new Promise((r) => setTimeout(r, Number(params.get("slowimages")) || 1500));
@@ -2826,6 +2839,13 @@ mockIPC(async (cmd, args) => {
       // Approve and Deny answer a held request, which then stops waiting.
       const held = r as { held?: { member: string; id: string }[] } | undefined;
       if (held?.held && (a.act === "approve" || a.act === "discard")) held.held = held.held.filter((m) => !(m.member === a.member && m.id === a.msg));
+      // As HostRoom::remove_agent: the host's Remove of an Owner's approved agent.
+      const owned = r as { owner_agents?: { member: string; name: string; waiting?: boolean }[] } | undefined;
+      if (a.act === "remove_agent") {
+        const at = owned?.owner_agents?.findIndex((x) => x.member === a.member && !x.waiting && x.name.toLowerCase() === a.agent.toLowerCase()) ?? -1;
+        if (at < 0) throw { kind: "invalid", message: "That agent is no longer in the project" };
+        owned!.owner_agents!.splice(at, 1);
+      }
       return rooms.get(a.id) ?? null;
     }
     case "voices_get":

@@ -87,9 +87,10 @@ pub struct Config {
 }
 
 impl Config {
-    /// `YOKE_CLERK_ISSUER` and `YOKE_CLERK_CLIENT_ID`, else `clerk.json` in the
-    /// installed app's data folder (a dev build shares this public config), else
-    /// the values this build was compiled with (release builds get them from CI).
+    /// `YOKE_CLERK_ISSUER` and `YOKE_CLERK_CLIENT_ID`, else the values this build was
+    /// compiled with (release builds get them from CI), else `clerk.json` in the
+    /// installed app's data folder, which only a dev build reads: a file left from
+    /// testing would otherwise keep a release on another Clerk instance.
     pub fn load() -> Result<Config, AuthError> {
         let file = crate::store::Store::app_dir().join("clerk.json");
         Config::from_sources(|k| std::env::var(k).ok(), &file, built_in())
@@ -107,8 +108,8 @@ impl Config {
                     "set both YOKE_CLERK_ISSUER and YOKE_CLERK_CLIENT_ID, or neither".into(),
                 ))
             }
-            (_, _, Some(built)) if !file.exists() => built,
-            _ => {
+            (_, _, Some(built)) => built,
+            (None, None, None) => {
                 let text = std::fs::read_to_string(file).map_err(|_| {
                     AuthError::NotConfigured(format!(
                         "set YOKE_CLERK_ISSUER and YOKE_CLERK_CLIENT_ID, or write {}",
@@ -2953,7 +2954,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_release_build_uses_its_compiled_in_config_unless_env_or_file_say_otherwise() {
+    fn a_release_build_uses_its_compiled_in_config_unless_env_says_otherwise() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("clerk.json");
         let built = || {
@@ -2989,12 +2990,15 @@ pub(crate) mod tests {
                 Err(AuthError::NotConfigured(_))
             ));
         }
+        // A clerk.json left from testing names another instance: a release ignores it, or that
+        // Mac would sign in there and lose the rooms it hosts under the built-in one.
         std::fs::write(
             &file,
             r#"{"issuer":"https://x.clerk.accounts.dev","client_id":"from_file"}"#,
         )
         .unwrap();
-        assert_eq!(id(&none), "from_file");
+        assert_eq!(id(&none), "built_in");
+        assert_eq!(id(&env), "from_env");
     }
 
     #[test]

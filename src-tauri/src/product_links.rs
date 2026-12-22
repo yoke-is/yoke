@@ -140,7 +140,7 @@ fn is_link_id(id: &str) -> bool {
 /// (`relay/src/deployMeter.ts`).
 fn not_made(status: u16, error: &str) -> String {
     match (status, error) {
-        (0, _) => "Couldn't reach Yoke's relay. Check the connection and try again.",
+        (0, _) => "Couldn't reach Yoke's server. Check the connection and try again.",
         (401, _) => "Log in to Yoke to add people.",
         (403, "blocked") => {
             "Deploys are switched off for this account. Ask for help at yoke.is/support."
@@ -158,7 +158,7 @@ fn not_made(status: u16, error: &str) -> String {
 
 fn not_removed(status: u16) -> String {
     match status {
-        0 => "Couldn't reach Yoke's relay. Check the connection and try again.",
+        0 => "Couldn't reach Yoke's server. Check the connection and try again.",
         401 => "Log in to Yoke to remove the link.",
         _ => "The link wasn't removed. Try again in a minute.",
     }

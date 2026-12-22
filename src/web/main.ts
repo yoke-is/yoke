@@ -59,10 +59,14 @@ async function bootWeb() {
     return parseSharedItem(pending);
   };
   const arrival = { path, sharedItem: !!initialSharedItem, cookie: document.cookie, issuer, host: location.hostname, session: env.session, local: () => localStorage };
+  let finishing = false, declined = false;
   client.auth.onSignedOut((_sub, here) => {
     staySignedOut({ ...arrival, cookie: document.cookie }, here);
     takePendingSharedItem();
-    location.replace("/");
+    // Declining an account switch ends the sign-in below before anything is on screen. Loading the
+    // page again would only lose the invite.
+    if (finishing && here) declined = true;
+    else location.replace("/");
   });
 
   // Only Back from the sign-in page is the same person returning to the link they had.
@@ -77,14 +81,19 @@ async function bootWeb() {
   let resumeJoin: string | null = null;
   if (callback) {
     const item = takePendingSharedItem();
+    finishing = true;
     try {
       await client.finishSignIn(callback);
+      if (declined) return location.replace("/");
       resumeJoin = invite;
       sharedItem = invite || link ? null : item;
       client.restoreInvite(link);
-    } catch {
-      notice("Sign-in didn't finish. Try signing in again.");
+    } catch (error) {
+      const e = error as { declined?: boolean; message: string };
+      notice(`Sign-in didn't finish. ${e.declined ? e.message : "Try signing in again."}`);
       client.restoreInvite(invite ?? link);
+    } finally {
+      finishing = false;
     }
   }
 
