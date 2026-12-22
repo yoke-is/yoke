@@ -12,7 +12,7 @@ import { button, focusKeyed, h } from "./dom";
 import { isRemote, refusedWhilePreparing, type Project, type UiError } from "./logic";
 import { isGuestIn } from "./role";
 import type { ChatEvent } from "./thread";
-import { awaitsSignIn, signInAgain, signedIn } from "./signin";
+import { awaitsSignIn, signInAgain, signedIn, signedInPerson } from "./signin";
 import { avatarRow, initials } from "./memberAvatarsLogic";
 import { memberAvatar, photoAt } from "./photos";
 import { ASKED_AGAIN, ASKED_AGAIN_CHECK, ROLE_CARDS, inviteMade, inviteState, inviteTitle, joinedText, linkFor, linkOn, personOutcome, revokedAllNote, waitingTitle, type InviteView, type LinkView, type RevokedAll } from "./shareLogic";
@@ -137,27 +137,38 @@ const failedReads = new Set<string>();
 /** A read succeeded: drop the error an earlier failed read left. */
 function readRecovered(id: string) {
   if (failedReads.delete(id)) { notes.delete(id); unreadable.delete(id); }
+  dropReread(id);
+}
+function dropReread(id: string) {
   clearTimeout(rereads.get(id)?.timer);
   rereads.delete(id);
 }
 
 /** The longest wait between two reads of a room that keeps failing. */
 const REREAD_MAX_MS = 15 * 60 * 1000;
-/** Per project whose last read failed, the one read waiting to try again, and how long it waits. */
-const rereads = new Map<string, { timer: ReturnType<typeof setTimeout> | undefined; wait: number }>();
+/** Per project whose last read failed, the one read waiting to try again, how long it waits, and
+ *  who was signed in when the reads began failing. */
+const rereads = new Map<string, { timer: ReturnType<typeof setTimeout> | undefined; wait: number; who: string | null }>();
+/** Whether `id`'s failing room is still worth reading: still failing, still a project, and its
+ *  person hasn't signed out since. */
+const rereadable = (id: string, who: string | null) =>
+  failedReads.has(id) && state.projects.some((p) => p.id === id) && (!who || signedInPerson()?.user_id === who);
 /** With no room change to read it again, a room whose read failed is read again by itself:
  *  PEEK_RETRY_MS later, then twice as long each time it fails again, up to REREAD_MAX_MS. */
-function rereadLater(id: string) {
+function rereadLater(id: string, readBy: string | null) {
   const was = rereads.get(id);
   if (was?.timer !== undefined) return;
+  const who = was ? was.who : readBy;
+  // A read that was out when its project was removed or its person signed out sets none.
+  if (!rereadable(id, who)) return dropReread(id);
   const wait = was ? Math.min(was.wait * 2, REREAD_MAX_MS) : PEEK_RETRY_MS;
-  const next = { timer: undefined as ReturnType<typeof setTimeout> | undefined, wait };
+  const next = { timer: undefined as ReturnType<typeof setTimeout> | undefined, wait, who };
   rereads.set(id, next);
   next.timer = setTimeout(() => {
     next.timer = undefined;
     // An action may have read the room meanwhile: then a later failure starts over.
-    if (failedReads.has(id)) void load(id, true);
-    else rereads.delete(id);
+    if (rereadable(id, who)) void load(id, true);
+    else dropReread(id);
   }, wait);
 }
 function readFailed(id: string, error: unknown) {
@@ -191,6 +202,7 @@ async function run(p: Project, f: RoomAction, retry?: () => void) {
   }
   // Only now that the room is known: earlier, a redraw would start a fresh read mid-action.
   failedReads.delete(p.id);
+  dropReread(p.id);
   render();
 }
 
@@ -201,6 +213,7 @@ const runSignedIn = (p: Project, f: RoomAction) => run(p, f, () => void run(p, f
 async function load(id: string, ifNew = false) {
   if (loading.has(id)) return void changedSince.add(id);
   loading.add(id);
+  const readBy = signedInPerson()?.user_id ?? null;
   const before = [JSON.stringify(rooms.get(id)), notes.get(id)];
   // A redraw between two reads may have shown the first one's error.
   let failed = false;
@@ -222,7 +235,7 @@ async function load(id: string, ifNew = false) {
   } finally {
     loading.delete(id);
   }
-  if (failedReads.has(id)) rereadLater(id);
+  if (failedReads.has(id)) rereadLater(id, readBy);
   if (!ifNew || failed || before[0] !== JSON.stringify(rooms.get(id)) || before[1] !== notes.get(id)) render();
 }
 

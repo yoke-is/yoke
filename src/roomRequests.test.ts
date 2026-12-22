@@ -11,6 +11,8 @@ const events = vi.hoisted(() => ({ listen: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => events);
 const chat = vi.hoisted(() => ({ replaceThread: vi.fn() }));
 vi.mock("./chat", () => chat);
+const signin = vi.hoisted(() => ({ person: null as { user_id: string } | null }));
+vi.mock("./signin", async (real) => ({ ...(await real<typeof import("./signin")>()), signedInPerson: () => signin.person }));
 const toast = vi.hoisted(() => vi.fn());
 vi.mock("./components/toast", () => ({ toast }));
 
@@ -211,6 +213,39 @@ it("a read that keeps failing is tried less and less often, and one timer at a t
     expect(roomFacts(p as never).textContent).toContain("Could not read this project's sharing state. Try again.");
   } finally {
     app.render.mockReset();
+    vi.useRealTimers();
+  }
+});
+
+it("stops reading a failing room again once its project is removed or its person signs out, even mid-read", async () => {
+  vi.useFakeTimers();
+  try {
+    const failing = (cmd: string) => {
+      if (cmd === "room_view") throw new Error("Sharing store is locked");
+      return cmd === "chat_history" ? [] : null;
+    };
+    const reads = () => app.call.mock.calls.filter(([cmd]) => cmd === "room_view").length;
+    // Removed while its retry waits.
+    const removed = await openProject();
+    answers(failing);
+    await changed(removed.id);
+    app.state.projects = [];
+    // Signed out while a read is out: it fails after, and sets no retry.
+    signin.person = { user_id: "u-host" };
+    const left = await openProject();
+    let fail!: (e: Error) => void;
+    answers((cmd) => (cmd === "room_view" ? new Promise((_, no) => (fail = no)) : failing(cmd)));
+    const out = changed(left.id);
+    await vi.waitFor(() => expect(fail).toBeDefined());
+    signin.person = null;
+    fail(new Error("Sharing store is locked"));
+    await out;
+    app.call.mockClear();
+    answers(failing);
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(reads()).toBe(0);
+  } finally {
+    signin.person = null;
     vi.useRealTimers();
   }
 });
