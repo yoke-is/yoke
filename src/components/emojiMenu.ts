@@ -28,7 +28,13 @@ export function emojiMenu(project: () => string | undefined) {
   /** The colon whose suggestions Escape closed: they stay closed while it is being typed. */
   let closedAt = -1;
 
+  // The caret can leave the name with no edit: arrow keys, ⌘A. Listened for only while the list is
+  // open, so a message box taken apart leaves nothing on the page.
+  const moved = () => {
+    if (!still()) hide();
+  };
   const hide = () => {
+    document.removeEventListener("selectionchange", moved);
     found = [];
     list.hidden = true;
   };
@@ -73,7 +79,9 @@ export function emojiMenu(project: () => string | undefined) {
       });
       return li;
     })));
-    list.hidden = !found.length;
+    if (!found.length) return hide();
+    list.hidden = false;
+    document.addEventListener("selectionchange", moved);
     mark();
   };
 
@@ -203,8 +211,6 @@ export function emojiMenu(project: () => string | undefined) {
       box.prepend(list);
       text.addEventListener("input", suggest);
       text.addEventListener("pointerdown", hide);
-      // The caret can leave the name with no edit: arrow keys, ⌘A.
-      document.addEventListener("selectionchange", () => found.length && !still() && hide());
       // Moving the box blurs it, and keepingFocus focuses it again once that's done.
       text.addEventListener("blur", () => queueMicrotask(() => document.activeElement !== text && hide()));
     },

@@ -156,6 +156,18 @@ describe("emoji in the message box", () => {
     expect(suggested()).not.toEqual([]);
   });
 
+  it("listens to the page's selection only while suggestions are open", async () => {
+    const { key, type } = await load();
+    const on = vi.spyOn(document, "addEventListener"), off = vi.spyOn(document, "removeEventListener");
+    const heard = (spy: typeof on | typeof off) => new Set(spy.mock.calls.filter(([what]) => what === "selectionchange").map(([, f]) => f));
+    await type(":hap");
+    await type(":happ");
+    expect(heard(on).size).toBe(1);
+    off.mockClear();
+    key("Escape");
+    expect(heard(off)).toEqual(heard(on));
+  });
+
   it("stays open for a press on its own edge", async () => {
     await load();
     open();
