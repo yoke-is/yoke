@@ -11,7 +11,8 @@ import "./projectBrowser.css";
 
 export interface BrowserParts {
   projects: () => Project[];
-  row: (p: Project) => HTMLButtonElement;
+  /** Asked once for each drawing of the list; what it returns draws each row. */
+  rows: () => (p: Project) => HTMLButtonElement;
   /** The row's own removal: Forget, or Leave for a guest; null when it has neither. */
   remove: (p: Project) => HTMLElement | null;
   mayRename: (p: Project) => boolean;
@@ -57,7 +58,7 @@ export function openProjectBrowser(parts: BrowserParts, from: HTMLElement | null
     form = null;
     draw();
   };
-  const item = (p: Project): HTMLElement => {
+  const item = (p: Project, draws: (p: Project) => HTMLButtonElement): HTMLElement => {
     if (p.id === renaming) {
       form ??= parts.rename(p, () => {
         renaming = form = null;
@@ -66,7 +67,7 @@ export function openProjectBrowser(parts: BrowserParts, from: HTMLElement | null
       });
       return h("li", {}, form);
     }
-    const row = focusKeyed(parts.row(p), `browse:${p.id}`);
+    const row = focusKeyed(draws(p), `browse:${p.id}`);
     if (!parts.mayRename(p)) return h("li", {}, row, parts.remove(p));
     row.addEventListener("keydown", (e) => {
       if (e.key === "F2") startRename(p.id);
@@ -84,7 +85,8 @@ export function openProjectBrowser(parts: BrowserParts, from: HTMLElement | null
     // Moving a form with the keyboard in it would save it half typed.
     if (form?.isConnected) return;
     const found = all.filter((p) => p.id === renaming || matchesProject(p, input.value));
-    const items = found.map(item);
+    const draws = parts.rows();
+    const items = found.map((p) => item(p, draws));
     none.hidden = !!items.length;
     const says = all.length ? `No project matches “${input.value.trim()}”.` : "No projects yet.";
     if (none.firstChild?.textContent !== says) none.replaceChildren(h("p", {}, says), button([icon(Plus), "New project"], () => { close(false); parts.add(); }, "btn"));

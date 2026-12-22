@@ -1317,7 +1317,7 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 [data-shortcut]:is(:hover, :focus-visible)::after { display: block; }
 .side .add[data-shortcut]::after { right: 8px; top: 50%; transform: translateY(-50%); }
 /* A project row's pill sits on its subtitle line, under the trash button. */
-:is(.side, .project-browser) .proj[data-shortcut]::after { right: 8px; bottom: 7px; }
+.side .proj[data-shortcut]::after { right: 8px; bottom: 7px; }
 .side .menu-act[data-shortcut]::after { right: 8px; top: 50%; transform: translateY(-50%); }
 .side .side-head .add-proj[data-shortcut]::after { right: calc(100% + 6px); top: 50%; transform: translateY(-50%); }
 .app-bar [data-shortcut]::after, .sub-bar [data-shortcut]::after { left: 50%; top: calc(100% + 6px); transform: translateX(-50%); z-index: 20; }

@@ -1489,6 +1489,10 @@ describe("sidebar", () => {
     document.querySelector("dialog.project-browser")?.remove();
     el.querySelector(".proj")!.dispatchEvent(new KeyboardEvent("keydown", { key: "F2" }));
     expect(document.querySelector("dialog.project-browser")).toBeNull();
+    const all = await browser();
+    expect([...all.querySelectorAll("li button")].map((b) => b.className)).toEqual(["proj"]);
+    all.querySelector(".proj")!.dispatchEvent(new KeyboardEvent("keydown", { key: "F2", bubbles: true }));
+    expect(all.querySelector("form.rename")).toBeNull();
     const { agentsPanel } = await import("./agentsPanel");
     const panel = agentsPanel(p as never);
     expect(panel.querySelectorAll(".agent")).toHaveLength(2);

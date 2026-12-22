@@ -4,7 +4,7 @@
 import { mkdir } from 'node:fs/promises';
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
-import { openProjectMenu } from './projectMenu.mjs';
+import { openProjectBrowser, openProjectMenu } from './projectMenu.mjs';
 
 const out = process.argv[2] ?? '.';
 await mkdir(out, { recursive: true });
@@ -34,8 +34,7 @@ try {
   assert.equal(await page.locator('.team-line').count(), 0, 'no Added line above the new chat');
   assert.equal(await page.getByText('with its own swarm').count(), 0);
 
-  await openProjectMenu(page);
-  await side.getByRole('button', { name: 'Remove Alligator Simulator' }).waitFor({ state: 'attached' });
+  await (await openProjectBrowser(page)).getByRole('button', { name: 'Remove Alligator Simulator' }).waitFor({ state: 'attached' });
   assert.deepEqual(errors, []);
   console.log('no added notice check: ok');
 } finally {

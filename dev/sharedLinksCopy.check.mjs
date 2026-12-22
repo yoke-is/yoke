@@ -4,7 +4,7 @@
 // run only takes pictures.
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
-import { openProjectMenu } from './projectMenu.mjs';
+import { openProjectBrowser } from './projectMenu.mjs';
 
 const out = process.argv[2] ?? '.';
 const tag = process.env.SHOT_TAG ?? 'after';
@@ -17,14 +17,15 @@ try {
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   const side = page.locator('nav.side');
 
-  await openProjectMenu(page);
-  await side.locator('.projects li > .trash').first().click();
+  const projects = await openProjectBrowser(page);
+  await projects.locator('.projects li > .trash:not(.edit)').first().click();
   const ask = page.locator('dialog.confirm-dialog');
   await ask.waitFor();
   await page.screenshot({ path: `${out}/forget-project-${tag}.png` });
   if (tag !== 'before') assert.match(await ask.textContent(), /Links you shared from it stop working\./);
   await ask.getByRole('button', { name: 'Cancel' }).click();
   await ask.waitFor({ state: 'detached' });
+  await projects.getByRole('button', { name: 'Close' }).click();
 
   await side.locator('.account-row').click();
   const menu = page.locator('.account-menu');

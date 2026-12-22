@@ -98,6 +98,17 @@ it("moves through every row of the menu with the arrows, Home and End", () => {
   expect(focused()).toBe("Recipes");
 });
 
+it("keeps the keyboard on its row of the menu through a redraw", async () => {
+  const { keepingFocus } = await import("../dom");
+  setProjectMenu(true);
+  for (const row of [".proj:not([aria-current])", ".browse", ".add-proj"]) {
+    const el = $(`.project-menu ${row}`)!;
+    el.focus();
+    keepingFocus(draw);
+    expect([el.isConnected, document.activeElement], row).toEqual([false, $(`.project-menu ${row}`)]);
+  }
+});
+
 it("shows the same projects folded, in the list's order, with one that needs the person at once", () => {
   panes.setSideCollapsed(true);
   for (const id of ["f", "a"]) app.select(id);
@@ -117,6 +128,8 @@ it("shows the same projects folded, in the list's order, with one that needs the
 it("searches every project as you type; Return opens the first, and the window and menu close", () => {
   openWindow();
   expect(names(".project-browser")).toEqual(["Yoke", "Recipes", "Market", "Field notes", "Photo booth", "Site"]);
+  // ⌘1 to ⌘9 don't reach through a dialog, so its rows don't offer them.
+  expect($(".project-browser [data-shortcut]")).toBeNull();
   const input = $<HTMLInputElement>(".project-browser input")!;
   expect(document.activeElement).toBe(input);
   input.value = "cook";

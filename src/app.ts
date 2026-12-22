@@ -368,7 +368,7 @@ export async function removeProject(p: Project) {
     showNotice((e as UiError).message);
     return;
   }
-  state.mode = { kind: "view" };
+  if ("id" in state.mode && state.mode.id === p.id) state.mode = { kind: "view" };
   state.notice = `Removed “${p.name}” from Yoke. Its folder is untouched.${note ? ` ${note}` : ""}`;
   state.status.delete(p.id);
   loadProjects();

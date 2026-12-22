@@ -76,7 +76,7 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
   const mentions = mentionCounts();
   // Other Macs' agents are listed under each of the person's Macs in the agents panel instead.
   const projects = ownListed();
-  const rows: MenuProject[] = projects.map((p) => ({ id: p.id, name: p.name, light: lightOf(p), unread: unreadCount(p.id, "chat"), mentions: mentions.get(p.id) ?? 0 }));
+  const rows: MenuProject[] = projects.map((p) => menuProject(p, mentions));
   const current = state.projects.find((x) => x.id === state.selected && !isRemoteAgent(x))?.id ?? null;
   const shown = (menuOpen && listed) || menuProjectIds(rows, current, recentProjects());
   if (menuOpen) listed = shown;
@@ -143,6 +143,9 @@ function openProject(id: string): void {
 /** The person's projects in the order they are listed everywhere, which ⌘1 to ⌘9 count along. */
 const ownListed = () => state.projects.filter((p) => !isRemoteAgent(p));
 
+const menuProject = (p: Project, mentions: Map<string, number>): MenuProject =>
+  ({ id: p.id, name: p.name, light: lightOf(p), unread: unreadCount(p.id, "chat"), mentions: mentions.get(p.id) ?? 0 });
+
 /** One project's row: its initial in its status colour, its name and what's new there, and its own
  *  subtitle when it has one. Where it is hosted is in the tooltip. */
 function projectRow(p: Project, at: number, now: MenuProject, place: "menu" | "rail" | "window", navigate: Navigate): HTMLButtonElement {
@@ -162,7 +165,9 @@ function projectRow(p: Project, at: number, now: MenuProject, place: "menu" | "r
     tick,
     sub ? h("span", { class: "sub" }, sub) : null,
   ], () => navigate(() => openProject(p.id)), mentions ? "proj mentioned" : "proj");
-  if (at < 9) withShortcut(row, `project-${at + 1}`);
+  focusKeyed(row, `project:${p.id}`, "project-switch");
+  // The window is a dialog, which those keys don't reach through.
+  if (at < 9 && place !== "window") withShortcut(row, `project-${at + 1}`);
   if (p.id === state.selected) row.setAttribute("aria-current", "true");
   const counts = place === "rail" ? newText(unread, mentions) : "";
   // A name cut short is in the row's tooltip. A guest's project is the host's to rename.
@@ -201,7 +206,11 @@ function browseProjects(navigate: Navigate, renaming: string | null = null): voi
   const from = document.querySelector<HTMLElement>("nav.side.collapsed .browse, nav.side .project-switch");
   openProjectBrowser({
     projects: ownListed,
-    row: (p) => projectRow(p, ownListed().findIndex((x) => x.id === p.id), { id: p.id, name: p.name, light: lightOf(p), unread: unreadCount(p.id, "chat"), mentions: mentionCounts().get(p.id) ?? 0 }, "window", navigate),
+    rows: () => {
+      const at = new Map(ownListed().map((p, i) => [p.id, i]));
+      const mentions = mentionCounts();
+      return (p) => projectRow(p, at.get(p.id)!, menuProject(p, mentions), "window", navigate);
+    },
     remove: removeButton,
     mayRename: (p) => !isGuestIn(p.id),
     rename: (p, end) => renameForm(p, true, end),
@@ -221,7 +230,7 @@ function removeButton(p: Project): HTMLElement | null {
  *  as it is. */
 function newProjectButton(rail: boolean, add: () => void): HTMLElement {
   const b = rail ? iconButton(Plus, "New project", add, "add-proj") : button([icon(Plus), h("span", { class: "label" }, "New project")], add, "menu-act add-proj");
-  return withContext(withShortcut(b, "new-project"), controlContext("Add a project to Yoke"));
+  return withContext(withShortcut(focusKeyed(b, "new-project"), "new-project"), controlContext("Add a project to Yoke"));
 }
 
 /** Up, Down, Home and End move through the menu's rows, round the ends. */
