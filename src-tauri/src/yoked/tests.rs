@@ -5220,6 +5220,27 @@ fn a_failed_listing_at_start_up_keeps_a_running_agent_running() {
 }
 
 #[test]
+fn a_listing_that_skipped_a_running_agent_at_start_up_keeps_it_running() {
+    use super::agents::Agents;
+    let home = tempfile::tempdir().unwrap();
+    let pid = survivor(home.path(), "sleep 60\n");
+    let _end = EndSession(pid);
+    let dir = home.path().join("yoked");
+    Agents::open_listing(&dir, listed_only_this).unwrap();
+    let saved: Value =
+        serde_json::from_slice(&fs::read(dir.join("agents/agents.json")).unwrap()).unwrap();
+    assert_eq!(saved["a1"]["life"], "running");
+    // So the node opened next still counts it, and isn't replaced under it.
+    let n = node(
+        home.path(),
+        Arc::new(StandInKitchen::default()),
+        Timing::default(),
+    );
+    let r = Client::connected(&n).ask("u1", "node.replace", json!({}));
+    assert_eq!(body(&r)["replacing"], false, "{r:?}");
+}
+
+#[test]
 fn an_agent_that_ended_after_a_restart_frees_its_place_in_the_start_budget() {
     use super::agents::{Agents, Life};
     let home = tempfile::tempdir().unwrap();
