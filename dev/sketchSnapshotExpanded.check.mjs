@@ -67,8 +67,11 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) for (
       await page.waitForFunction(() => document.querySelector('input[aria-label="Sketch note"]')?.value === 'Kept 3');
       await sketch.locator('.excalidraw').waitFor();
       assert.equal(await sketch.evaluate((el) => el.classList.contains('expanded')), true, 'opening a kept sketch leaves it expanded');
-      await page.keyboard.press('Tab');
+      // The strip was drawn again, and the button pressed went with it.
+      await page.waitForTimeout(500);
       assert.equal(await page.evaluate(() => !!document.activeElement.closest('.inline-sketch')), true, 'the keyboard stays in the sketch');
+      await page.keyboard.press('Escape');
+      assert.equal(await sketch.evaluate((el) => el.classList.contains('expanded')), false, 'Escape then collapses it');
     }
     assert.deepEqual(errors, []);
     console.log(`${engine} ${width}x${height}, ${kept} kept: PASS toast over the expanded sketch, over no control`);

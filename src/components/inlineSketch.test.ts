@@ -169,6 +169,15 @@ it("shows past sketches by name under the panel, and clicking one opens it after
  root.querySelector<HTMLButtonElement>('[aria-label="Open draft sketch Untitled sketch"]')!.click();await flush();
  expect(history.keep).toHaveBeenCalledTimes(1);expect(r.mount.mock.calls.at(-1)![1]).toBe(scene("current"));
 });
+it("opening a kept sketch while expanded keeps the keyboard in the sketch, so Escape still collapses it",async()=>{
+ const r=rig();withHistory(r,[{id:"d1",name:"Logo",kind:"draft",at:1,thumb:null}]);const root=await r.open();
+ root.querySelector<HTMLButtonElement>(".sketch-expand")!.click();
+ const item=root.querySelector<HTMLButtonElement>('[aria-label="Open draft sketch Logo"]')!;item.focus();item.click();await flush();
+ expect(root.querySelector("input")!.value).toBe("Logo");expect(item.isConnected).toBe(false);
+ expect(root.contains(document.activeElement)).toBe(true);
+ document.activeElement!.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));
+ expect(root.classList.contains("expanded")).toBe(false);
+});
 it("keeps edits made while the sketch to open is still being read",async()=>{
  const r=rig();const history=withHistory(r,[{id:"d1",name:"Logo",kind:"draft",at:1,thumb:null}]);let read:(s:string)=>void=()=>{};
  history.scene=vi.fn(()=>new Promise<string>(resolve=>{read=resolve;}));

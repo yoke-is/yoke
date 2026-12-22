@@ -209,6 +209,8 @@ class Sketch {
       return h("div", { role: "listitem" }, open);
     }));
     this.history.hidden = items.length === 0;
+    // The button pressed to open a sketch was drawn again, and its focus went with it.
+    if (this.expanded && (!document.activeElement || document.activeElement === document.body)) this.takeFocus();
   }
 
   /** Keep `draft` in the history as `kind`: as entry `id`, else as this sketch's own entry once the
