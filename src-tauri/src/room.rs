@@ -1476,6 +1476,8 @@ pub struct HostRoom {
     /// A name the relay refused to keep for good, not asked again until the name changes. Never
     /// kept: the next launch asks once more, in case the relay has been updated.
     name_refused: Option<String>,
+    /// Reads of the requests to join that failed since the last one that went through.
+    join_read_failures: u32,
 }
 
 /// How long the window has to answer a guest's Send to agents before it is offered again.
@@ -1619,6 +1621,7 @@ impl HostRoom {
             halt: None,
             key_failed: None,
             name_refused: None,
+            join_read_failures: 0,
         })
     }
 
@@ -5367,6 +5370,17 @@ impl HostRoom {
         let unsent = |n: &Option<String>| n.as_deref() != Some(name.as_str());
         (!name.is_empty() && unsent(&self.room.name_sent) && unsent(&self.name_refused))
             .then_some(name)
+    }
+
+    /// Count a failed read of the requests to join: true when the one before it failed too.
+    pub fn join_read_failed(&mut self) -> bool {
+        self.join_read_failures += 1;
+        self.join_read_failures >= 2
+    }
+
+    /// A read of the requests to join went through.
+    pub fn join_read_ok(&mut self) {
+        self.join_read_failures = 0;
     }
 
     /// Record that the relay refused to keep `name`, so it isn't asked again until the name changes.

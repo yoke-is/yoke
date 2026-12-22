@@ -1593,7 +1593,7 @@ impl JoinRooms {
                         ..Seen::default()
                     };
                 }
-                Some((r.room.clone(), Api::with_token(&r, self.token.clone())))
+                Some((r.room.clone(), self.own.alongside(&r, self.token.clone())))
             }
             None => {
                 *seen = Default::default();
@@ -2588,6 +2588,38 @@ mod tests {
         format!(
             r#"{{"member":"{member}","name":"Vera","email":"{member}@example.com","photo":null,"share":"{share}","status":"open","created":{created}}}"#
         )
+    }
+
+    #[test]
+    fn the_links_room_is_read_over_the_project_rooms_connection() {
+        use std::sync::atomic::Ordering;
+        const ITEM_ROOM: &str = "fedcba9876543210fedcba9876543210";
+        let (base, opened, rx) = relay::keep_alive_relay();
+        let d = tempfile::tempdir().unwrap();
+        let token: relay::Token = Arc::new(|| Ok("host-token".into()));
+        let own = room::new_room("p", &base, ROOM, "org_1", 0);
+        let mut item = room::new_room("p", &base, ITEM_ROOM, "org_1", 0);
+        item.item_shares_only = true;
+        save_item_room(d.path(), &item).unwrap();
+        let rooms = JoinRooms::new(
+            Api::with_token(&own, token.clone()),
+            d.path(),
+            "p",
+            &base,
+            token,
+            LinksSeen::default(),
+        );
+        let members = &rooms as &dyn room::Members;
+        assert_eq!(members.join_requests(), Ok(Vec::new()));
+        assert_eq!(members.join_requests(), Ok(Vec::new()));
+        let lines: Vec<String> = rx.try_iter().collect();
+        assert_eq!(lines.len(), 4, "both rooms, read twice: {lines:?}");
+        assert!(lines.iter().any(|l| l.contains(ITEM_ROOM)));
+        assert_eq!(
+            opened.load(Ordering::SeqCst),
+            1,
+            "a read opened a new connection"
+        );
     }
 
     #[test]
