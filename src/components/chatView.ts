@@ -118,13 +118,17 @@ const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: 
  *  (see `step`); `callOff` stops waiting for that. `pressed`: something in the thread is being
  *  pressed, whose redraw doesn't wait for a scroll to end. `filling` calls off the
  *  wait to draw older turns above a reader who left the end (see `fillAbove`). `slowAt`: when the last slow redraw ended. */
-interface Scroller { el: HTMLElement; rail: Rail; top: number; win: ListWindow; fromBottom: number | null; filling?: () => void; reading?: Anchor | null; below: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; unseen: boolean; seen?: { channel: string; ids: Set<string> }; pill?: HTMLButtonElement; main?: HTMLElement; box?: HTMLElement; col?: HTMLElement; inputAt?: number; pressed?: boolean; next?: Next; callOff?: () => void; slowAt?: number; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
+interface Scroller { el: HTMLElement; rail: Rail; top: number; win: ListWindow; fromBottom: number | null; filling?: () => void; reading?: Anchor | null; below: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; unseen: boolean; seen?: { channel: string; ids: Set<string> }; pill?: HTMLButtonElement; main?: HTMLElement; box?: HTMLElement; col?: HTMLElement; inputAt?: number; pressed?: boolean; next?: Next; callOff?: () => void; slowAt?: number; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement; places?: Map<string, ChannelPlace>; switched?: ScrollRestore }
 /** `kept`: the thread was on the page when the redraw began, so a redraw leaves it mounted, and
  *  `at` its scroll when `anchor` was read: a scroll under way (a trackpad's glide) moves it on. */
 interface ScrollRestore { anchor: Anchor | null; target: string | null; refocus: boolean; kept: boolean; at: number }
 /** What a redraw made, to go on the page in one step: `show` puts it there and answers with the
  *  message to go to, if one was asked for. */
 interface Next { show: () => string | null; refocus: boolean }
+/** Where the reader left a channel: its window of messages, and the message they were reading
+ *  (none at the end). */
+interface ChannelPlace { win: ListWindow; anchor: Anchor | null }
+
 /** Where the reader was reading when New messages took the view to the end: its place
  *  (`anchor`, or `top` when that message is gone) and when it was left. */
 interface Back { anchor: Anchor; top: number; at: number }
@@ -308,7 +312,7 @@ export function chatView(p: Project): HTMLElement {
   const pendingRestore = s.restore;
   // A reply can redraw the thread before the browser dispatches the user's scroll event.
   rememberScroll(s, true);
-  const place = pendingRestore ?? placeNow(s);
+  const place = switchChannel(p, s) ?? pendingRestore ?? placeNow(s);
   const known = knownMentions(p, "host");
   // A message asked for from elsewhere opens the channel it is in.
   const channelsRead = jump?.project !== p.id || revealChannel(p.id, jump.key, jump);
@@ -776,6 +780,29 @@ function holdAnchor(el: HTMLElement, anchor: Anchor) {
   if (Math.abs(shift) >= 0.5) el.scrollBy({ top: Math.round(el.scrollTop + shift) - el.scrollTop, behavior: "instant" });
 }
 
+/** When the channel on screen isn't the one last drawn: keep where the reader was in that one, and
+ *  return where they left this one, or its end on a first visit or once the message they were
+ *  reading has left it. Null when the channel is the same. */
+function switchChannel(p: Project, s: Scroller): ScrollRestore | null {
+  const was = s.seen?.channel;
+  const now = currentChannel(p.id);
+  if (was === undefined || was === now) return null;
+  const places = (s.places ??= new Map());
+  places.set(was, { win: s.win, anchor: placeNow(s).anchor });
+  const kept = places.get(now);
+  const ids = new Set(mainTurns(p).map((t) => t.id));
+  const anchor = kept?.anchor && ids.has(kept.anchor.key.split("#")[0]) ? kept.anchor : null;
+  s.win = kept && (anchor || kept.win.atBottom) ? kept.win : listWindow(CHAT_PAGE, CHAT_OPENING);
+  s.win.atBottom = !anchor;
+  s.fromBottom = s.reading = null;
+  s.anchor = s.below = null;
+  s.back = null;
+  // Not `kept`: the other channel's messages leave the scroll position nothing to go by, so the
+  // place is put back outright, as for a thread brought back onto the page.
+  s.switched = { anchor, target: null, refocus: false, kept: false, at: s.el.scrollTop };
+  return s.switched;
+}
+
 /** Where the reader is, read before a redraw changes the thread.
  *  Turns above the reader can grow in a redraw (a late note, a re-rendered pill), so the place
  *  is kept by the message at the top of the view rather than by a distance from the top. A
@@ -810,7 +837,9 @@ function step(s: Scroller) {
   // Gone back to the end while the step waited, they follow it instead.
   if (s.win.atBottom) s.fromBottom = s.reading = null;
   else if (s.fromBottom !== null) readEarlier(s);
-  const place = placeNow(s);
+  // The channel the reader opened is put where they left it, not where the last one was.
+  const place = s.switched ?? placeNow(s);
+  s.switched = undefined;
   let target: string | null = null;
   const room = s.win.atBottom && s.fromBottom === null ? makeRoom(s) : 0;
   keepingFocus(() => { target = next.show(); });
@@ -846,6 +875,7 @@ function putBack(s: Scroller, room = 0) {
   const { restore, reading } = s;
   const fromBottom = s.fromBottom;
   s.restore = null;
+  s.switched = undefined;
   s.fromBottom = s.reading = null;
   s.anchor = null;
   s.below = null;

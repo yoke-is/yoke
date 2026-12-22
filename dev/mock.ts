@@ -763,6 +763,12 @@ const placeInChannel = (project: string, message: string, channel: string | unde
   const saved = mockChannels(project);
   if (saved.channels.some((c) => c.id === channel)) saved.placed[message] = channel;
 };
+// window.__placeInChannel(project, message, channel): file a message seeded into the thread under one
+// of the project's channels, as a check of a long channel needs.
+(window as unknown as { __placeInChannel: typeof placeInChannel }).__placeInChannel = (project, message, channel) => {
+  placeInChannel(project, message, channel);
+  void emit("channels-changed", project);
+};
 const comments = new Map<string, { author: string; text: string; created_at: string }[]>([
   ["yoke-7k2.7", [{ author: "mock", text: "Unblock: approve using the sample beads from the docs as the board's mock data.", created_at: "2026-12-12T09:20:00Z" }]],
   ["yoke-7k2.5", [{ author: "ops", text: "Log: Mic prompt wired behind the Talk button; tests pass.", created_at: "2026-12-12T08:40:00Z" }, { author: "ops", text: "Unblock: approve asking for microphone access the first time someone presses Talk; I'll ship it right after.", created_at: "2026-12-12T09:10:00Z" }]],
