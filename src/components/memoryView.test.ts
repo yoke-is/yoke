@@ -704,8 +704,40 @@ describe("the Memory view", () => {
       await flush();
       await saveIn(el, "Newly saved");
       await answer(1);
+      reopen();
+      await flush();
       await answer(0, true);
       expect(row()).toContain("Newly saved");
+    });
+
+    it("stays out of chat pills when storage was switched meanwhile", async () => {
+      memory = { state: "no_key" };
+      await drawn();
+      heldLists = [];
+      const el = reopen();
+      await flush();
+      expect(heldLists).toHaveLength(1);
+      leaveMemory();
+      [...el.querySelectorAll("button")].find((b) => b.textContent === "Connect Memory Stack")!.click();
+      const dialog = document.querySelector("dialog.project-registry")!;
+      dialog.querySelector("input")!.value = "fixture";
+      dialog.querySelector<HTMLButtonElement>("button.primary")!.click();
+      await flush();
+      expect(calls.some(([c]) => c === "change_memory_provider")).toBe(true);
+      await answer(0);
+      expect(savedMemoryList("p1")).toBeUndefined();
+    });
+
+    it("gives chat pills no list in a project the person was invited to", async () => {
+      const { state } = await import("../app");
+      (state as { role: string }).role = "guest";
+      try {
+        memory = { state: "ready", moments: [] };
+        await drawn();
+        expect(savedMemoryList("p1")).toBeUndefined();
+      } finally {
+        (state as { role: string }).role = "host";
+      }
     });
 
     it("drops the note once a read from after the save lands", async () => {
