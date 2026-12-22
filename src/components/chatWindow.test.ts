@@ -543,6 +543,12 @@ describe("following the end", () => {
     expect(pill().hidden).toBe(false);
     expect(await show("c-launch")).toBe(900);
     expect(pill().hidden).toBe(true);
+    // Each channel has its own New messages, and one left at its very top opens there.
+    read(0);
+    expect(await show("general")).toBe(400);
+    expect(pill().hidden).toBe(false);
+    expect(await show("c-launch")).toBe(0);
+    expect(pill().hidden).toBe(true);
     app.call.mockImplementation(async () => null);
   });
 
