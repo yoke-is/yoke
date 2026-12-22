@@ -1054,6 +1054,7 @@ impl MemberView {
 
 pub mod code;
 pub mod epochs;
+pub mod link;
 pub mod numbers;
 
 #[cfg(test)]

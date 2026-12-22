@@ -421,6 +421,16 @@ impl DeviceKeys {
         Ok(b.epoch)
     }
 
+    /// Each key this device holds whose epoch the host announced, with that announcement, oldest
+    /// first: what a K3 hand-over passes on. Epoch 0 without an announcement (a room not yet
+    /// migrated) isn't among them, since another device couldn't check it.
+    pub(super) fn announced_keys(&self) -> Vec<(RoomKey, Announcement)> {
+        self.keys
+            .keys()
+            .filter_map(|&e| Some((self.key(e)?, self.announced.get(&e)?.clone())))
+            .collect()
+    }
+
     fn key(&self, epoch: u64) -> Option<RoomKey> {
         RoomKey::decode(self.keys.get(&epoch)?).map(|k| k.at(epoch))
     }
