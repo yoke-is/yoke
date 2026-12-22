@@ -115,6 +115,8 @@ pub(crate) struct CachedList {
     key: Vec<u8>,
     /// `writes_to` the project's folder when its read started.
     writes: OwnWrites,
+    /// When its bd run started: a list from an earlier run never replaces it.
+    started: std::time::Instant,
     read: std::time::Instant,
     version: String,
     beads: Vec<Bead>,
@@ -150,10 +152,23 @@ fn writes_to(folder: &std::path::Path) -> OwnWrites {
 
 /// Every bead in the project, closed ones included. A local project whose bd store hasn't
 /// changed since the last read gets that read again without running `bd` (~0.9 CPU-s a run). For
-/// a read that decides what to write; one that only shows the tasks, or that looks at them again
-/// every minute or so, uses [`recent`].
+/// a read that decides what to write; one that only shows the tasks uses [`recent`], and a
+/// background look nobody waits on [`list_in_turn`].
 pub fn list(b: &KitchenBridge, project: &Project) -> Result<Vec<Bead>> {
     list_within(b, project, READ_TIMEOUT)
+}
+
+/// [`list`] for a background look: a list already running finishes first, so the two don't wait on
+/// the store's lock together.
+pub fn list_in_turn(b: &KitchenBridge, project: &Project) -> Result<Vec<Bead>> {
+    let runs = b.bead_list_runs.lock().unwrap_or_else(|e| e.into_inner());
+    let running = runs.get(&project.id).cloned();
+    drop(runs);
+    if let Some(run) = running {
+        // Its answer may be from before the latest write, so only its end matters here.
+        let _ = run.wait(READ_TIMEOUT);
+    }
+    list(b, project)
 }
 
 /// [`list`] for showing: when only others changed the store, the last list, for up to `LIST_GAP`.
@@ -409,36 +424,43 @@ fn list_since_within(
             return Ok((version, beads));
         }
     }
-    let (out, key, writes) = shared_list(b, project, key, writes, timeout, recent)?;
+    let (out, run) = shared_list(b, project, key, writes, timeout, recent)?;
     let beads = parse_list(&out)?;
     let version = version_of(&out);
     b.note_idle(&project.id, is_idle(&beads));
     let mut lists = b.bead_lists.lock().unwrap_or_else(|e| e.into_inner());
-    match key {
-        Some(key) => lists.insert(
-            project.id.clone(),
-            CachedList {
-                key,
-                writes,
-                read: std::time::Instant::now(),
-                version: version.clone(),
-                beads: beads.clone(),
-            },
-        ),
-        None => lists.remove(&project.id),
-    };
+    let newer = (lists.get(&project.id)).is_some_and(|kept| kept.started > run.started);
+    match &run.key {
+        Some(_) if newer => {}
+        Some(key) => {
+            lists.insert(
+                project.id.clone(),
+                CachedList {
+                    key: key.clone(),
+                    writes: run.writes.clone(),
+                    started: run.started,
+                    read: std::time::Instant::now(),
+                    version: version.clone(),
+                    beads: beads.clone(),
+                },
+            );
+        }
+        None => {
+            lists.remove(&project.id);
+        }
+    }
     let held = known == Some(version.as_str());
     Ok((version, (!held).then_some(beads)))
 }
 
 /// A `bd list` of one project that every read of it arriving while it runs waits on.
-#[derive(Default)]
 pub(crate) struct ListRun {
     /// The project's store key when the run started. A read with none (a store whose writes can't
     /// be seen) never shares a run.
     key: Option<Vec<u8>>,
     /// `writes_to` the project's folder when the run started.
     writes: OwnWrites,
+    started: std::time::Instant,
     answer: std::sync::Mutex<Option<Result<String>>>,
     done: std::sync::Condvar,
 }
@@ -447,6 +469,16 @@ pub(crate) struct ListRun {
 pub(crate) type ListRuns = std::collections::HashMap<String, std::sync::Arc<ListRun>>;
 
 impl ListRun {
+    fn new(key: Option<Vec<u8>>, writes: OwnWrites) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
+            key,
+            writes,
+            started: std::time::Instant::now(),
+            answer: Default::default(),
+            done: Default::default(),
+        })
+    }
+
     fn finished(&self) -> bool {
         self.answer
             .lock()
@@ -495,8 +527,8 @@ impl Drop for Settles {
 /// timeout gives up without ending it for the others. A read runs bd itself when it has no `key`,
 /// when a write of this app's own ended since the run started (`writes`), or, unless it is
 /// `recent`, when anyone's did (`key` differs). A project on another Mac runs bd for each
-/// read, as before. The answer comes with the key and count its run started at, which are what
-/// it may be kept under: this read's own can be newer than the list.
+/// read, as before. The answer comes with its run, whose key and count are what it may be kept
+/// under: this read's own can be newer than the list.
 fn shared_list(
     b: &KitchenBridge,
     project: &Project,
@@ -504,10 +536,11 @@ fn shared_list(
     writes: OwnWrites,
     timeout: Duration,
     recent: bool,
-) -> Result<(String, Option<Vec<u8>>, OwnWrites)> {
+) -> Result<(String, std::sync::Arc<ListRun>)> {
     const ARGS: [&str; 5] = ["list", "--json", "--all", "--limit", "0"];
     if project.kitchen.host != crate::store::LOCAL {
-        return Ok((bd_within(b, project, &ARGS, timeout)?, key, writes));
+        let run = ListRun::new(key, writes);
+        return Ok((bd_within(b, project, &ARGS, timeout)?, run));
     }
     let (run, starts) = {
         let mut runs = b.bead_list_runs.lock().unwrap_or_else(|e| e.into_inner());
@@ -521,11 +554,7 @@ fn shared_list(
                 (run.clone(), false)
             }
             _ => {
-                let run = std::sync::Arc::new(ListRun {
-                    key,
-                    writes,
-                    ..Default::default()
-                });
+                let run = ListRun::new(key, writes);
                 runs.insert(project.id.clone(), run.clone());
                 (run, true)
             }
@@ -560,7 +589,7 @@ fn shared_list(
             runs.remove(&project.id);
         }
     }
-    Ok((answer?, run.key.clone(), run.writes.clone()))
+    Ok((answer?, run))
 }
 
 /// A version for one answer of `bd list`. Only compared within this run of the app.
@@ -2316,7 +2345,7 @@ mod tests {
 
     #[test]
     fn a_bead_list_run_dropped_without_an_answer_answers_with_an_error() {
-        let run = std::sync::Arc::new(ListRun::default());
+        let run = ListRun::new(None, Default::default());
         drop(Settles(run.clone()));
         assert_eq!(
             run.wait(Duration::ZERO),
@@ -2324,7 +2353,7 @@ mod tests {
                 "bd list: ended without an answer".into()
             ))
         );
-        let answered = std::sync::Arc::new(ListRun::default());
+        let answered = ListRun::new(None, Default::default());
         let settles = Settles(answered.clone());
         answered.finish(Ok("[]".into()));
         drop(settles);

@@ -7963,6 +7963,46 @@ esac
             .count()
     }
 
+    /// `look`, begun while a list from before another agent's write runs, reads the changed store
+    /// in a list of its own, after that one ends.
+    pub(crate) fn reads_in_turn(rig: &Rig, p: &Project, manifest: &Path, look: impl FnOnce()) {
+        rig.kitchen_cases(
+            r#"  list) log="$(dirname "$0")/turns"; echo start >> "$log"; sleep 2; echo end >> "$log"; exit 99 ;;"#,
+        );
+        let turns = || fs::read_to_string(rig.dir.path().join("turns")).unwrap_or_default();
+        std::thread::scope(|s| {
+            let before = s.spawn(|| shown(rig, p));
+            let began = Instant::now();
+            while turns().is_empty() && began.elapsed() < Duration::from_secs(30) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(turns(), "start\n", "the first list is running");
+            fs::write(manifest, "root-2").unwrap();
+            look();
+            before.join().unwrap().unwrap();
+        });
+        assert_eq!(turns(), "start\nend\nstart\nend\n");
+    }
+
+    #[test]
+    fn a_bead_list_that_ends_late_doesnt_replace_one_started_after_it() {
+        let (rig, p, manifest) = embedded_project(Duration::from_secs(3600));
+        let delay = rig.dir.path().join("list-delay");
+        fs::write(&delay, "4").unwrap();
+        std::thread::scope(|s| {
+            let late = s.spawn(|| shown(&rig, &p));
+            std::thread::sleep(Duration::from_millis(1000));
+            fs::remove_file(&delay).unwrap();
+            fs::write(&manifest, "root-2").unwrap();
+            crate::beads::list(&rig.bridge, &p).unwrap();
+            assert!(!late.is_finished(), "the newer list ended first");
+            late.join().unwrap().unwrap();
+        });
+        assert_eq!(lists_run(&rig), 2);
+        crate::beads::list(&rig.bridge, &p).unwrap();
+        assert_eq!(lists_run(&rig), 2, "the newer list is still the kept one");
+    }
+
     #[test]
     fn others_writes_reuse_the_last_bead_list_for_a_while_and_yokes_own_never() {
         let hour = Duration::from_secs(3600);
