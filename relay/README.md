@@ -213,7 +213,7 @@ reads no body; the error itself goes only to the Worker's log.
 | `GET /api/health` | anyone, no token | 200 `{service: "yoke-relay", protocol: 2, commit}`; the app shows room controls only for a protocol it speaks. `commit` is the git commit the deploy scripts stamp with `--var BUILD_COMMIT`, so `curl …/api/health` says whether a PR's merge is live (null for a deploy run without the scripts; it ends in `-dirty` when the tree had uncommitted changes). 2 is this Clerk contract; 1 was the earlier host-token one, which Yoke 0.1.7 and older speak |
 | `GET /api/orgs/<org>` | any member of `org` (rate-limited per person) | 200 `{org, name}` from Clerk's membership answer (`name` null if the org has none). Clerk's token names an org only when two or more were granted, so the app asks here for the sign-in chip |
 | `POST /api/rooms` `{org, kind?}` | any member of `org` (rate-limited per IP) | 201 `{room, org, kind}`; the caller is the host. `kind` is `project` (the default) or `control`; anything else is 400 `bad_kind`. One account may own 50 project rooms across all its orgs (control rooms don't count); past that it is 403 `{error: "room_quota", message}`, where `message` is the copy the app shows |
-| `GET /api/rooms` | signed in (rate-limited per person) | 200 `{rooms: [{room, org, kind, created}], quota: 50}`: the rooms the caller created and hasn't deleted, oldest first. Rooms created before the quota existed aren't listed or counted |
+| `GET /api/rooms` | signed in (rate-limited per person) | 200 `{rooms: [{room, org, kind, created}], quota: 50}`: the rooms the caller created and hasn't deleted, oldest first. A project room whose project is kept on the server also has `on_server: true` and its `name` (or `null`): its delete needs `?erase=project`. Rooms created before the quota existed aren't listed or counted |
 | `DELETE /api/rooms/<room>` | host | 204: the room is deleted for good (members, invites, devices, backlog), every socket closes with 4005, and its quota slot is free. The room's links stop working (404), and a websocket that connects later closes with 4005 at once. A room that holds a moved project is its only live copy, so it is 409 `tasks_on_server` unless the request says it means to erase it, with `?erase=project` |
 | `POST /api/rooms/<room>/invites` `{role?, reusable?, lasts?}` | host | 201 `{id, secret, expires, role, reusable, created, email}`. `email` says whether this relay is set up to email the invite: it is single use and the Worker has a `RESEND_API_KEY` (a send can still be refused or fail). The app hands over an address only after a `true`. `role` is `owner`, `lead` (Team lead: here it writes as a Collaborator does), `collaborator` (the default) or `viewer`; anything else is 400 `bad_role`. Without `reusable` (or `false`) the invite is single use, for 7 days, and the member it lets in waits for Admit. With `reusable: true` it is a secret link that works for anyone who opens it, and adds each of them at once, admitted, with its role; anything but a boolean is 400 `bad_reusable`. `lasts` is how long the link works, in milliseconds from now: one of 60000 (a minute), 3600000 (an hour), 86400000 (a day), 604800000 (a week), 2592000000 (30 days) or 31536000000 (365 days); absent or `null` keeps it until the host revokes it (`expires` is `null`). Anything else, or any `lasts` on a single-use invite, is 400 `bad_lasts`. Once it runs out, opening it is 410 `invite_expired` |
 | `GET /api/rooms/<room>/invites` | host | `{invites: [{id, role, created, reusable, expires, used, joined}]}`: every invite not yet cleaned up, oldest first. `expires` is when it stops working (in the past for one that ran out), `null` for a secret link kept until revoked. `joined` counts current members whose latest redeem was this invite; `created` is `null` for invites made before it was recorded |
@@ -281,7 +281,7 @@ with a token that has under 30 s left, keeping the fresh one only for the same a
 (`freshSession` in `relay/src/shared-item-client.js`). Once that tab closes and the
 token runs out, the reader signs in again. The page sends the token as a bearer only on this
 section's routes that take a browser session: the member read (GET), Request to join and the reply post.
-Every route that changes the room still needs the desktop app's OAuth token. The link's key never
+Every other route in this section still needs the desktop app's OAuth token. The link's key never
 reaches the relay: the host's Mac keeps each link's key in `item-shares.json`, and the page reads
 it from the fragment.
 
@@ -604,6 +604,8 @@ and `DELETE /api/projects/<room>/domains/<domain>` (200 `{domain, removed}`). Th
 and only for a project whose tasks are here (409 `tasks_not_here`). The domain is stored trimmed, lower case and in its
 `xn--` form; 400 `bad_domain` for one that isn't a host name of two or more labels, 400 `free_domain` for a free-mail or
 disposable one (`src/emailDomain.ts`, with the vendored lists' licenses in `LICENSES/`). Up to 10 (409 `too_many_domains`).
+Where no sign-in counts for domains (`CLERK_DOMAIN_ISSUERS`, below), adding one is refused (409 `domains_not_set_up`) and the
+list also says `not_set_up: true`, so the creator learns that no one can join through the domains in it.
 A domain's role is fixed: adding it again at the same role answers 200 with it as it is, at another 409 `domain_exists`.
 
 `POST /api/projects/<room>/join` `{domain}` lets the caller in at once at the domain's role, with no Admit, when Clerk says
@@ -618,8 +620,10 @@ member already in keeps their role and how they joined, and gets 200 with `alrea
 A member let in by a domain is checked again at each membership refresh (every 5 minutes, when they next ask): once Clerk
 no longer has a verified mailbox of theirs there, they are taken out, and the creator's app gets a `member` frame with
 `left: true` and `left_domain`. While Clerk can't be asked they stay, as they do (with 503 `identity_unavailable`) when they come with a sign-in that
-doesn't count for domains or isn't from the instance that knew them here; their Macs then stop following the project and
-their open sockets close with 4013. Removing the domain takes out everyone it let in
+doesn't count for domains or isn't from the instance that knew them here, and then their open sockets close with 4013.
+Their Macs' nodes are then told `detached` with reason `unread` and sent nothing there: what a node holds there is lost,
+and what it writes is 503 `unread`. They attach again after a wait, so they follow the project again once the server can
+judge them. Removing the domain takes out everyone it let in
 (those who came another way stay) as Remove does: each gets a `member` frame with `left: true`, and comes back only
 through the creator's Admit, even if the domain is added again.
 
@@ -750,7 +754,8 @@ highest `seq` per project from events and `live`, and attach again with it after
 follows nothing until it does. `{"type":"detach","project"}` stops following. `{"type":"detached","project","reason"}`
 says the server stopped: `not_member` (not let in, or no longer, or gone from Clerk, which is asked at most every
 5 minutes; while it can't be reached its last answer stands), `no_project` (none by that id, deleted, or its
-creator deleted their account) or `unread` (reading it failed: attach it again after a wait).
+creator deleted their account) or `unread` (reading it failed, or the server can't judge the person now: attach it again
+after a wait).
 `{"type":"refused","project"?,"error"}`: `bad_project`, `bad_since`, `too_many_projects` (200 a node). Nothing
 polls: a project's room tells the person's `NodeHub` when its log changes, and the hub reads what each node
 following it hasn't been sent, for all of that person's Macs at once. When that read fails, only that project is
@@ -761,7 +766,7 @@ so it misses nothing, a Stop included, and its other projects go on.
 `{"type":"finish","project","id","task","fence"}` says it is done; `{"type":"stopped","project","id","task","fence","outcome"}`
 says how its Stop ended. Each is answered `{"type":"answer","id","project","status","body"}`, the status and body a route
 would give (a project that isn't a room id is `refused`, `bad_project`). A take's body is `{task, fence, expires}`, or 409 `leased`, `stopping`, `stopped`, `done`, `not_open`, or `not_live` until the project it is in is live on this connection. The `id` runs once, as a
-write's does: with no answer, or 503 `unavailable`, send the same one again. A `take` sent again after its task was stopped,
+write's does: with no answer, or 503 `unavailable`, send the same one again; after 503 `unread`, send it again once the project is live again. A `take` sent again after its task was stopped,
 taken over or finished is 409, `stopping` or `stale_lease`: start nothing for it. A Viewer's node may only send `stopped`.
 
 Name what the node holds in each ping, `"held":[{"project","task","fence"}]` (at most 200: a ping naming more is `refused`, `bad_held`, and renews nothing), to renew it. Each project
