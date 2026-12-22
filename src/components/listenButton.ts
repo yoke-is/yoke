@@ -164,8 +164,8 @@ function redraw(s: PlayerState) {
   for (const button of document.querySelectorAll<HTMLElement>(".listen-button[data-listen]")) draw(button, s);
 }
 
-/** Bring the buttons in `root` up to date: ones built ahead of going on the page missed what the
- *  reading did meanwhile, its notice too. */
+/** Bring the buttons in `root` up to date once they are on the page: a refusal's notice sits beside
+ *  its button, and ones built ahead missed what the reading did meanwhile. */
 export function redrawListen(root: Element) {
   if (player) for (const button of root.querySelectorAll<HTMLElement>(".listen-button[data-listen]")) draw(button, player.state);
 }
@@ -202,15 +202,6 @@ export function listenButton(key: string, body: () => Element | null, voice?: ()
       })
       .finally(() => pending.delete(key));
   });
-  const current = (): PlayerState => player?.state ?? IDLE;
-  draw(button, current());
-  // The notice sits beside the button, which a render puts on the page only after this returns:
-  // draw again once it is there, so a redraw keeps a refusal's notice.
-  if (current().key === key && current().notice) {
-    queueMicrotask(() => {
-      if (button.isConnected) draw(button, current());
-      else requestAnimationFrame(() => button.isConnected && draw(button, current()));
-    });
-  }
+  draw(button, player?.state ?? IDLE);
   return button;
 }
