@@ -5846,7 +5846,6 @@ async fn room_memory(
                 missing: Vec::new(),
                 reading: false,
                 notice: None,
-                key: None,
                 ask_agents: false,
                 ask_transcripts: false,
             }),
@@ -5923,19 +5922,13 @@ async fn memory_read(
             let config = b.config();
             !config.no_ai_enabled && config.sparkle_projects.contains(&id)
         };
-        let credential = match memory_credits::credential(
-            memory_credits::Funded::authorize(seconds, &enabled),
-            &enabled,
-            sparkle::key,
-        ) {
-            Ok(credential) => credential,
+        let funded = match memory_credits::Funded::authorize(seconds, &enabled) {
+            Ok(funded) => funded,
             Err(message) => return Ok(asking(sparkle::paused(&dir, &id, &message))),
         };
-        let key = matches!(credential, memory_credits::Credential::Own(_)).then_some("own");
         let state = memory_read_in(
-            credential.api(),
-            &|| credential.missing(),
-            key,
+            &funded,
+            &|| funded.missing(),
             &dir,
             &id,
             &p.name,
@@ -6048,12 +6041,11 @@ async fn allow_memory_agents(b: State<'_, Bridge>, id: String) -> R<()> {
 }
 
 /// One Memory read through `api`, kept in `dir` (the reader's own cache folder) with every
-/// change to it made through `hold`. `key` is `"own"` when `api` uses the person's own key.
+/// change to it made through `hold`.
 #[allow(clippy::too_many_arguments)]
 fn memory_read_in(
     api: &dyn sparkle::Api,
     missing: &dyn Fn() -> Vec<String>,
-    key: Option<&'static str>,
     dir: &std::path::Path,
     id: &str,
     name: &str,
@@ -6083,7 +6075,6 @@ fn memory_read_in(
                 missing,
                 reading,
                 notice: None,
-                key,
                 ask_agents: false,
                 ask_transcripts: false,
             }
@@ -10128,7 +10119,6 @@ mod tests {
         super::memory_read_in(
             &api,
             &Vec::new,
-            None,
             dir,
             "p1",
             "Search",
@@ -10285,7 +10275,7 @@ mod tests {
     }
 
     #[test]
-    fn a_read_with_the_persons_own_key_keeps_its_cache_only_in_their_folder() {
+    fn a_read_keeps_its_cache_only_in_the_signed_in_persons_folder() {
         use crate::memory_store::root;
         let store = tempfile::tempdir().unwrap();
         let s = store.path();
@@ -10307,7 +10297,6 @@ mod tests {
             super::memory_read_in(
                 &QuietSparkle,
                 &Vec::new,
-                Some("own"),
                 &ana,
                 "p1",
                 "Search",
@@ -10320,13 +10309,7 @@ mod tests {
         };
         let state = read(&|change| change());
         assert!(
-            matches!(
-                state,
-                crate::sparkle::MemoryState::Ready {
-                    key: Some("own"),
-                    ..
-                }
-            ),
+            matches!(state, crate::sparkle::MemoryState::Ready { .. }),
             "{state:?}"
         );
         let kept = |dir: &std::path::Path| dir.join("memory/p1.json").exists();

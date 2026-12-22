@@ -171,57 +171,6 @@ impl Drop for Funded<'_> {
     }
 }
 
-/// The Sparkle credential one Memory read uses.
-pub enum Credential<'a> {
-    Funded(Funded<'a>),
-    /// The person's own Sparkle key, saved in the Keychain by an earlier version.
-    Own(Http),
-}
-
-impl Credential<'_> {
-    pub fn api(&self) -> &dyn Api {
-        match self {
-            Credential::Funded(funded) => funded,
-            Credential::Own(http) => http,
-        }
-    }
-
-    /// Kinds Sparkle can't find for this credential's organization.
-    pub fn missing(&self) -> Vec<String> {
-        match self {
-            Credential::Funded(funded) => funded.missing(),
-            Credential::Own(http) => http
-                .custom_moments()
-                .map(|d| crate::sparkle::missing_kinds(&d))
-                .unwrap_or_default(),
-        }
-    }
-}
-
-/// Credits first. When the relay issues no funded key (not set up there, an older relay, no
-/// credits), the person's own saved Sparkle key, as before credits; without one, the relay's
-/// reason. Never while AI is off.
-pub fn credential<'a>(
-    funded: Result<Funded<'a>, String>,
-    enabled: &dyn Fn() -> bool,
-    own_key: impl FnOnce() -> Result<Option<String>, String>,
-) -> Result<Credential<'a>, String> {
-    let message = match funded {
-        Ok(funded) => return Ok(Credential::Funded(funded)),
-        Err(message) => message,
-    };
-    if !enabled() {
-        return Err(message);
-    }
-    match own_key() {
-        Ok(Some(key)) => Ok(Credential::Own(Http::new(key))),
-        Ok(None) => Err(message),
-        Err(_) => Err(format!(
-            "{message} Your saved Sparkle key couldn't be read from the Keychain."
-        )),
-    }
-}
-
 impl Api for Funded<'_> {
     fn uses_chat_metering(&self) -> bool {
         true
@@ -426,62 +375,28 @@ mod tests {
         std::sync::Arc::new(|| Ok("test-token".into()))
     }
 
-    fn own_key_used(status: &'static str, body: &'static str) -> bool {
-        let on = || true;
-        let (base, authorize_hits) = relay_answering(status, body);
-        let funded = Funded::authorize_at(base, signed_in(), 10, &on);
-        assert!(funded.is_err(), "{status} must not count as a funded key");
-        assert_eq!(
-            authorize_hits.load(std::sync::atomic::Ordering::SeqCst),
-            1,
-            "the relay was asked for a funded key"
-        );
-        let chosen = credential(funded, &on, || Ok(Some("own-test-key".into())));
-        matches!(chosen, Ok(Credential::Own(_)))
-    }
-
     #[test]
-    fn a_relay_without_the_partner_key_falls_back_to_the_persons_own_key() {
-        assert!(own_key_used(
-            "503 Service Unavailable",
-            r#"{"error":"memory_not_configured"}"#
-        ));
-    }
-
-    #[test]
-    fn a_relay_without_the_route_falls_back_to_the_persons_own_key() {
-        assert!(own_key_used("404 Not Found", r#"{"error":"not_found"}"#));
-    }
-
-    #[test]
-    fn an_older_relays_answer_falls_back_to_the_persons_own_key() {
-        assert!(own_key_used(
-            "200 OK",
-            r#"{"key":"spk_live_member","organization_id":"org_1"}"#
-        ));
-    }
-
-    #[test]
-    fn without_an_own_key_memory_stays_paused_with_the_relays_reason() {
-        let on = || true;
-        let refused = || Err::<Funded, String>(UNAVAILABLE.into());
-        assert!(matches!(
-            credential(refused(), &on, || Ok(None)),
-            Err(message) if message == UNAVAILABLE
-        ));
-        assert!(matches!(
-            credential(refused(), &on, || Err("Keychain read failed (-25293)".into())),
-            Err(message) if message.starts_with(UNAVAILABLE) && message.ends_with("couldn't be read from the Keychain.") && !message.contains("-25293")
-        ));
-    }
-
-    #[test]
-    fn ai_off_never_falls_back_to_the_own_key() {
-        let off = || false;
-        let refused = Err::<Funded, String>("AI Enabled is off on this Mac.".into());
-        assert!(matches!(
-            credential(refused, &off, || Ok(Some("own-test-key".into()))),
-            Err(message) if message == "AI Enabled is off on this Mac."
-        ));
+    fn a_relay_that_issues_no_funded_key_pauses_memory_after_one_ask() {
+        for (status, body) in [
+            (
+                "503 Service Unavailable",
+                r#"{"error":"memory_not_configured"}"#,
+            ),
+            ("404 Not Found", r#"{"error":"not_found"}"#),
+            // An older relay's answer.
+            (
+                "200 OK",
+                r#"{"key":"spk_live_member","organization_id":"org_1"}"#,
+            ),
+        ] {
+            let on = || true;
+            let (base, authorize_hits) = relay_answering(status, body);
+            let funded = Funded::authorize_at(base, signed_in(), 10, &on);
+            assert!(
+                matches!(funded, Err(message) if message == UNAVAILABLE),
+                "{status}"
+            );
+            assert_eq!(authorize_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        }
     }
 }

@@ -466,7 +466,7 @@ describe("Settings: Memory", () => {
     document.body.append(el);
     try {
       await flush();
-      expect(el.textContent).toContain("used when credits aren't available");
+      expect(el.textContent).toContain("no longer used");
       expect(el.querySelector('input[name="sparkle_key"]')).toBeNull();
       expect([...el.querySelectorAll("button")].find((b) => b.textContent === "Remove")!.classList.contains("danger")).toBe(true);
       [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Remove")!.click();
@@ -492,7 +492,7 @@ describe("Settings: Memory", () => {
       [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Remove")!.click();
       await flush();
       expect(el.textContent).toContain("Keychain is unavailable.");
-      expect(el.querySelector('[aria-label="Sparkle API key status"]')?.textContent).toBe("Saved in Keychain; used when credits aren't available");
+      expect(el.querySelector('[aria-label="Sparkle API key status"]')?.textContent).toBe("Saved in Keychain; no longer used");
       expect(el.querySelector('input[name="sparkle_key"]')).toBeNull();
     } finally { el.remove(); closeSettings(); }
   });

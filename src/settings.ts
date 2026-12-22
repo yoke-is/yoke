@@ -648,7 +648,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     });
     const keyControl = d?.sparkle?.has_key
       ? h("div", { class: "field" }, "Legacy Sparkle key", h("div", { class: "row" },
-          h("span", { role: "status", "aria-label": "Sparkle API key status" }, "Saved in Keychain; used when credits aren't available"),
+          h("span", { role: "status", "aria-label": "Sparkle API key status" }, "Saved in Keychain; no longer used"),
           btn("Remove", () => void save(() => call("set_sparkle_key", { key: "" }), "Removed the legacy Sparkle key."), "danger"),
         ))
       : null;

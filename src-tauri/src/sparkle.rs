@@ -235,9 +235,6 @@ pub enum MemoryState {
         /// Lines were just sent and Sparkle may find more in them than it has so far.
         reading: bool,
         notice: Option<String>,
-        /// `"own"` when this read used the person's own saved Sparkle key instead of credits.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        key: Option<&'static str>,
         /// The project was ticked before the agents' conversations with each other went to
         /// Sparkle: its chat goes without them until the host allows them, once, in Memory.
         #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -1312,7 +1309,6 @@ pub fn cached(dir: &Path, project: &str) -> MemoryState {
         missing: Vec::new(),
         reading: false,
         notice: None,
-        key: None,
         ask_agents: false,
         ask_transcripts: false,
     }
@@ -1342,22 +1338,13 @@ pub fn forget(dir: &Path, project: &str) {
     crate::transcripts::forget(dir, project);
 }
 
-/// Whether a key is saved, without reading the secret itself.
+/// Whether an earlier version left the person's own key saved, which nothing uses now, without
+/// reading the secret itself.
 pub fn has_key() -> bool {
     crate::keychain::exists(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT).unwrap_or_else(|code| {
         eprintln!("yoke: Sparkle key lookup failed ({code})");
         false
     })
-}
-
-pub fn key() -> Result<Option<String>, String> {
-    match crate::keychain::get(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT) {
-        Ok(Some(b)) => String::from_utf8(b)
-            .map(Some)
-            .map_err(|_| "the Keychain item isn't text".into()),
-        Ok(None) => Ok(None),
-        Err(code) => Err(format!("Keychain read failed ({code})")),
-    }
 }
 
 /// Save the key, or clear it when `key` is empty.

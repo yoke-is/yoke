@@ -200,19 +200,6 @@ describe("the Memory view", () => {
     expect(el.textContent).toContain("may miss secrets");
   });
 
-  it("says when Memory read with the person's own Sparkle key, without offering Try again", async () => {
-    memory = { state: "ready", moments: [], key: "own" };
-    let el = await drawn();
-    const note = el.querySelector(".mem-notice")!;
-    expect(note.textContent).toBe("Using your own Sparkle key instead of Yoke credits.");
-    expect(note.querySelector("button")).toBeNull();
-    document.body.replaceChildren();
-    resetMemory();
-    memory = { state: "ready", moments: [] };
-    el = await drawn();
-    expect(el.querySelector(".mem-notice")).toBeNull();
-  });
-
   it("says Sparkle is still reading lines just sent, and says nothing once it isn't", async () => {
     memory = { state: "ready", moments: [], reading: true };
     let el = await drawn();
