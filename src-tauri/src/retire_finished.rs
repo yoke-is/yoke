@@ -2,13 +2,13 @@
 //! this decides whether the agent is finished: one waiting on a job it left running is not, and
 //! one that still has tasks in progress is asked for a short handoff first and retired once it
 //! has answered. The ask is a line in the project's chat, and that line is also how the next look
-//! knows it was made. The window's clock starts over on a restart or a long sleep, so one of those
-//! an hour or more after the ask means asking once more.
+//! knows it was made. The window's clock starts over on a restart, a long sleep or a change to
+//! auto-retire or Keep, so one of those an hour or more after the ask means asking once more.
 
 use serde::Serialize;
 
 use crate::beads;
-use crate::bridge::{BridgeError, KitchenBridge, Result};
+use crate::bridge::{BridgeError, KitchenBridge, Result, YOKE_ASKS};
 use crate::chat::{AgentActivity, Event, Role, Threads};
 use crate::store::Project;
 
@@ -124,8 +124,7 @@ fn asked(history: &[Event], cook: &str, now: u64, since: u64) -> Asked {
                 at,
                 ..
             } if to.name == cook
-                && (text.strip_prefix("Yoke, not a person, asks: "))
-                    .is_some_and(|said| said.starts_with(ASK)) =>
+                && (text.strip_prefix(YOKE_ASKS)).is_some_and(|said| said.starts_with(ASK)) =>
             {
                 Some(heard(*at))
             }
@@ -468,10 +467,7 @@ mod tests {
         std::fs::write(s.rig.dir.path().join("ticket-disconnect"), "").unwrap();
         assert_eq!(s.look(false).unwrap(), Look::Asked);
         std::fs::remove_file(s.rig.dir.path().join("ticket-disconnect")).unwrap();
-        s.heard(
-            AgentActivity::Ticket,
-            &format!("Yoke, not a person, asks: {ASK} …"),
-        );
+        s.heard(AgentActivity::Ticket, &format!("{YOKE_ASKS}{ASK} …"));
         assert_eq!(s.look(false).unwrap(), Look::Retired);
         assert_eq!(s.calls("ticket").len(), 1);
     }
