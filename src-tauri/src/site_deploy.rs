@@ -9,6 +9,7 @@
 use crate::relay::Token;
 use crate::store::{Project, Store};
 use base64::Engine;
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -267,89 +268,105 @@ pub struct Bundle {
     pub skipped: Vec<String>,
 }
 
-/// Why `site` can't be published, when an `.assetsignore` in it names files wrangler would keep
-/// back. Yoke doesn't read its patterns, and publishing those files would show what the project
-/// meant to hold back, such as a Worker's own code built into its assets folder. Wrangler reads the
-/// one at the top of the assets folder, which can be any folder below `site`: a config's assets
-/// folder with no front page, or one inside a folder picked for a named product.
-fn keeps_files_back(site: &Path) -> Option<String> {
-    let mut stack = vec![site.to_path_buf()];
-    let mut files = 0;
-    while let Some(dir) = stack.pop() {
-        // Wrangler's own name for it, which some disks open in other capitals too, and each file
-        // here that differs from it only in capitals, by the name it has on disk.
-        let mut ignores = Vec::new();
-        // Only the folders `bundle` publishes from, which says itself when one can't be read.
-        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let name = e.file_name().to_string_lossy().to_string();
-            if name.eq_ignore_ascii_case(".assetsignore") {
-                ignores.push(e.path());
-            }
-            let Ok(kind) = e.file_type() else { continue };
-            if is_unlisted(&name) {
-                continue;
-            }
-            if kind.is_dir() && !is_private(&name) {
-                stack.push(e.path());
-            } else if kind.is_file() && !secret(&name) {
-                files += 1;
-            }
-        }
-        if ignores.is_empty() {
-            ignores.push(dir.join(".assetsignore"));
-        }
-        if let Some(why) = ignores.iter().find_map(|f| names_files(f, site)) {
-            return Some(why);
-        }
-        // `bundle`, which counts the same files, refuses a site this large: no need to look on.
-        if files > MAX_FILES {
-            return None;
-        }
-    }
-    None
+/// A top-level `_worker.js` with no `.assetsignore` beside it, which wrangler refuses to upload too.
+const WORKER_JS: &str = "The site has a _worker.js, which is usually server code, and anyone who can open the preview could read it. To leave it out, add an .assetsignore file next to it that says _worker.js. To publish it, add an empty one.";
+
+/// Whether wrangler and the `ignore` crate are known to take `line` to name the same files. Only
+/// these are: plain ASCII names with `*`, `?` and classes of letters and digits (`[jt]`, `[a-z0-9]`),
+/// `**` for the folders between two names, above the first or below the last, `/` before, between
+/// and after names, and `!` in front. They differ on much else (`server/**/`, `[!a]`, `{a,b}`, `\`),
+/// where a guess could publish what the project keeps back.
+fn read_alike(line: &str) -> bool {
+    static ALIKE: OnceLock<regex::Regex> = OnceLock::new();
+    ALIKE
+        .get_or_init(|| {
+            // Printable ASCII but `/`, `\`, `!`, `*`, brackets and braces.
+            let plain = r"[ -~&&[^/\\!*\[\]{}]]";
+            let class = r"\[(?:[A-Za-z0-9](?:-[A-Za-z0-9])?)+\]";
+            // No two `*` together.
+            let name = format!(r"(?:\*|\*?(?:(?:{plain}|{class})+\*?)+)");
+            regex::Regex::new(&format!(
+                r"\A!?/?(?:\*\*/)?{name}(?:/(?:\*\*/)?{name})*(?:/|/\*\*)?\z"
+            ))
+            .expect("the pattern is fixed")
+        })
+        .is_match(line)
 }
 
-/// Why `site` can't be published, when its ignore file `file` names any. One that is a link is not
-/// opened: it could lead anywhere on the Mac.
-fn names_files(file: &Path, site: &Path) -> Option<String> {
+/// The patterns of an `.assetsignore` (`file`, in `dir` of `site`), read as wrangler reads them: as
+/// a `.gitignore`'s, whatever the capitals. One that is a link is not opened: it could lead
+/// anywhere on the Mac. One that can't be followed whole is an error, since the files it meant to
+/// keep back would be published.
+fn read_ignore(file: &Path, dir: &Path, site: &Path) -> Result<Gitignore, String> {
     let shown = file.strip_prefix(site).unwrap_or(file).display();
-    let unreadable = || Some(format!("Couldn't read the site's {shown} file."));
-    match std::fs::symlink_metadata(file) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(_) => return unreadable(),
-        Ok(m) if !m.is_file() => {
-            return Some(format!("The site's {shown} is a link or not a plain file, so Yoke can't tell which files it keeps from being published."));
-        }
-        Ok(_) => {}
+    if !std::fs::symlink_metadata(file).is_ok_and(|m| m.is_file()) {
+        return Err(format!("The site's {shown} is a link or not a plain file, so Yoke can't tell which files it keeps from being published."));
     }
-    let Ok(bytes) = std::fs::read(file) else {
-        return unreadable();
-    };
-    String::from_utf8_lossy(&bytes)
+    let bytes =
+        std::fs::read(file).map_err(|e| format!("Couldn't read the site's {shown} file: {e}"))?;
+    let text = String::from_utf8(bytes)
+        .ok()
+        .filter(|t| !t.contains('\0'))
+        .ok_or_else(|| format!("Couldn't read the site's {shown} file: save it as UTF-8 text."))?;
+    let mut patterns = GitignoreBuilder::new(dir);
+    patterns
+        .case_insensitive(true)
+        .map_err(|e| format!("Couldn't read the site's {shown} file: {e}"))?;
+    for (i, line) in text
+        .strip_prefix('\u{feff}')
+        .unwrap_or(&text)
         .lines()
-        .any(|l| !l.trim().is_empty() && !l.starts_with('#'))
-        .then(|| format!("The site's {shown} file keeps some files from being published, and Yoke can't follow it yet."))
+        .enumerate()
+    {
+        // Wrangler drops tabs at the end too, the crate only spaces.
+        let trimmed = line.trim_end_matches([' ', '\t']);
+        if trimmed.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        // It takes `a/` with a space after it for the `a` at the top alone.
+        if trimmed.ends_with('/') && trimmed != line {
+            return Err(format!(
+                "Yoke can't follow line {} of the site's {shown} file until the space after {trimmed} is removed.",
+                i + 1
+            ));
+        }
+        if !read_alike(trimmed) || patterns.add_line(None, trimmed).is_err() {
+            return Err(format!(
+                "Yoke can't follow line {} of the site's {shown} file: {trimmed}",
+                i + 1
+            ));
+        }
+    }
+    patterns
+        .build()
+        .map_err(|e| format!("Couldn't read the site's {shown} file: {e}"))
 }
 
-/// Every file under `dir`, which is refused when `keeps_files_back` says so. Hidden files and
-/// folders (`.git`, `.env`) other than `.well-known`, `node_modules`, links, files named as keys or
-/// secrets and folders named in `PRIVATE_DIRS` are left out; a file the relay couldn't take is
-/// named in the error.
+/// Every file under `dir`. Hidden files and folders (`.git`, `.env`) other than `.well-known`,
+/// `node_modules`, links, files named as keys or secrets, folders named in `PRIVATE_DIRS` and what
+/// an `.assetsignore` names are left out; a file the relay couldn't take is named in the error.
+///
+/// Wrangler reads the `.assetsignore` at the top of the assets folder, which can be any folder below
+/// `dir`: a config's assets folder with no front page, or one inside a folder picked for a named
+/// product. So each one here counts for its own folder, and none brings back what another names.
 pub fn bundle(dir: &Path) -> Result<Bundle, String> {
-    if let Some(why) = keeps_files_back(dir) {
-        return Err(why);
-    }
     let mut out = Vec::new();
     let mut skipped = Vec::new();
     let mut total = 0u64;
-    // Each folder with whether it sits in a private one: those files are only listed.
-    let mut stack = vec![(dir.to_path_buf(), false)];
-    while let Some((d, private)) = stack.pop() {
+    // Each folder with whether it sits in a private one, whose files are only listed, and the
+    // ignore files of the folders above it.
+    let mut stack = vec![(dir.to_path_buf(), false, Vec::<Arc<Gitignore>>::new())];
+    while let Some((d, private, mut ignores)) = stack.pop() {
         let mut entries: Vec<_> = std::fs::read_dir(&d)
             .map_err(|e| format!("Couldn't read {}: {e}", d.display()))?
             .flatten()
             .collect();
         entries.sort_by_key(|e| e.file_name());
+        for e in entries.iter().filter(|_| !private) {
+            if e.file_name().eq_ignore_ascii_case(".assetsignore") {
+                ignores.push(Arc::new(read_ignore(&e.path(), &d, dir)?));
+            }
+        }
         for e in entries {
             let name = e.file_name().to_string_lossy().to_string();
             let path = e.path();
@@ -358,12 +375,20 @@ pub fn bundle(dir: &Path) -> Result<Bundle, String> {
             if kind.is_symlink() {
                 continue;
             }
+            if d == dir && ignores.is_empty() && name.eq_ignore_ascii_case("_worker.js") {
+                return Err(WORKER_JS.into());
+            }
+            // A folder left out isn't entered, so nothing in it comes back.
+            let ignored = |i: &Arc<Gitignore>| i.matched(&path, kind.is_dir()).is_ignore();
+            if !private && ignores.iter().any(ignored) {
+                continue;
+            }
             let private_dir = kind.is_dir() && is_private(&name);
             if !private_dir && is_unlisted(&name) {
                 continue;
             }
             if kind.is_dir() {
-                stack.push((path, private || private_dir));
+                stack.push((path, private || private_dir, ignores.clone()));
                 continue;
             }
             // Pipes, sockets and devices aren't site files, and reading a pipe would wait forever.
@@ -567,9 +592,8 @@ pub enum Plan {
     },
     /// Nothing to send, and why: no static site in the usual folders.
     Refused(String),
-    /// Nothing to send because of the project's wrangler files: a config Yoke can't read, a Worker
-    /// the relay can't host with no static site to publish instead, or, for any site, an
-    /// `.assetsignore` (`keeps_files_back`).
+    /// Nothing to send because of the project's wrangler files: a config Yoke can't read, or a
+    /// Worker the relay can't host with no static site to publish instead.
     WorkerRefused(String),
 }
 
@@ -598,15 +622,6 @@ pub fn plan(id: &str, folder: &Path, hosts_workers: &dyn Fn() -> Option<bool>) -
             return Plan::WorkerRefused(why);
         }
         let assets = settings.assets.as_ref().and_then(|a| a.directory.clone());
-        // The build may still write one: `bundle` looks again. A folder that can't be published
-        // isn't looked in, and `prepare` says why once the project is built.
-        if let Some(why) = assets
-            .as_ref()
-            .and_then(|a| wd::assets_dir(folder, a).ok())
-            .and_then(|d| keeps_files_back(&d))
-        {
-            return Plan::WorkerRefused(why);
-        }
         // Without the relay's word either way, neither the Worker nor its static files alone go.
         if hosted.is_none() {
             return Plan::WorkerRefused(UNCHECKED.into());
@@ -621,9 +636,6 @@ pub fn plan(id: &str, folder: &Path, hosts_workers: &dyn Fn() -> Option<bool>) -
         .as_ref()
         .and_then(|(s, _)| wd::static_dir(folder, s))
         .or_else(|| site_of(id, folder));
-    if let Some(why) = dir.as_deref().and_then(keeps_files_back) {
-        return Plan::WorkerRefused(why);
-    }
     match dir {
         Some(dir) if wants_worker => Plan::StaticWithoutWorker {
             dir,
@@ -2489,156 +2501,248 @@ pub(crate) mod tests {
         }
     }
 
+    /// The site paths `bundle` publishes from `dir`.
+    fn published(dir: &Path) -> Vec<String> {
+        let files = bundle(dir).unwrap().files;
+        files.into_iter().map(|(path, _)| path).collect()
+    }
+
     #[test]
-    fn refuses_a_site_whose_assetsignore_keeps_files_back() {
-        const WHY: &str = "The site's .assetsignore file keeps some files from being published, and Yoke can't follow it yet.";
-        let unreachable = "http://127.0.0.1:9";
-        // There before the build: the Deploy tab says so too, with the Worker or without it.
-        let d = worker_project(WORKER_CONFIG, &format!("touch built\n{BUILDS}"));
-        std::fs::write(d.path().join("public/.assetsignore"), "_worker.js\n").unwrap();
-        for hosts in [true, false] {
-            assert_eq!(
-                plan("01P", d.path(), &|| Some(hosts)),
-                Plan::WorkerRefused(WHY.into())
-            );
-        }
-        assert_eq!(
-            deploy_at(unreachable, &token(), "01P", d.path(), &|| false),
-            refused(WHY)
-        );
-        assert!(!d.path().join("built").exists());
-        // Written by the build itself.
+    fn deploys_a_site_without_the_files_its_assetsignore_names() {
+        // Written by the build itself, over one that would have kept the front page back.
         let d = worker_project(
             WORKER_CONFIG,
             &format!("echo _worker.js > public/.assetsignore\n{BUILDS}"),
         );
-        let (hosting, _) = relay(vec![HOSTS_WORKERS]);
+        std::fs::write(d.path().join("public/_worker.js"), "SERVER CODE").unwrap();
+        std::fs::write(d.path().join("public/.assetsignore"), "index.html\n").unwrap();
+        let (base, seen) = relay(vec![
+            HOSTS_WORKERS,
+            ("200 OK", r#"{"url":"https://a.example"}"#),
+        ]);
+        assert!(matches!(
+            deploy_at(&base, &token(), "01P", d.path(), &|| false),
+            Outcome::Deployed { .. }
+        ));
+        let body: serde_json::Value = serde_json::from_str(&seen.lock().unwrap()[1].1).unwrap();
         assert_eq!(
-            deploy_at(&hosting, &token(), "01P", d.path(), &|| false),
-            refused(WHY)
+            body["files"],
+            serde_json::json!([{ "path": "/index.html", "data": "PGgxPmhpPC9oMT4=" }])
         );
-        // A plain static site, with no wrangler config.
+        // A static site, with no wrangler config.
         let d = site(&[
             ("dist/index.html", "x"),
-            // Only a `#` that starts the line makes a comment.
-            ("dist/.assetsignore", " #notes.txt\n"),
+            ("dist/_worker.js", "SERVER CODE"),
+            ("dist/.assetsignore", "_worker.js\n"),
         ]);
+        let (base, seen) = relay(vec![("200 OK", r#"{"url":"https://a.example"}"#)]);
+        assert!(matches!(
+            deploy_at(&base, &token(), "01P", d.path(), &|| false),
+            Outcome::Deployed { .. }
+        ));
+        let body: serde_json::Value = serde_json::from_str(&seen.lock().unwrap()[0].1).unwrap();
         assert_eq!(
-            shown(plan("01P", d.path(), &|| None), d.path(), d.path()),
-            Shown {
-                refused: Some(WHY.into()),
-                ..Shown::default()
-            }
+            body["files"],
+            serde_json::json!([{ "path": "/index.html", "data": "eA==" }])
         );
-        // One that names nothing keeps nothing back.
-        let d = site(&[
-            ("dist/index.html", "x"),
-            ("dist/.assetsignore", "# none\n\n"),
-        ]);
-        assert_eq!(
-            plan("01P", d.path(), &|| None),
-            Plan::Static(d.path().join("dist"))
-        );
-        assert_eq!(bundle(&d.path().join("dist")).unwrap().files.len(), 1);
     }
 
     #[test]
-    fn refuses_a_site_with_an_assetsignore_in_a_folder_below_its_top() {
-        const WHY: &str = "The site's client/.assetsignore file keeps some files from being published, and Yoke can't follow it yet.";
-        let config = "[assets]\ndirectory = \"./dist/client\"\n";
-        let files = |config: &str, ignore: &str| {
-            site(&[
-                ("package.json", "{}"),
-                ("wrangler.toml", config),
-                ("dist/index.html", "x"),
-                ("dist/client/_worker.js", "SERVER CODE"),
-                ("dist/client/.assetsignore", ignore),
-            ])
-        };
-        // The assets folder has no front page, so the folder above it is the site.
-        let d = files(config, "_worker.js\n");
-        assert_eq!(
-            plan("01P", d.path(), &|| None),
-            Plan::WorkerRefused(WHY.into())
-        );
-        assert_eq!(
-            deploy_at("http://127.0.0.1:9", &token(), "01P", d.path(), &|| false),
-            refused(WHY)
-        );
-        assert_eq!(bundle(&d.path().join("dist")).unwrap_err(), WHY);
-        // The same with a Worker the relay can't host.
-        let d = files(
-            &format!("main = \"w.ts\"\ncompatibility_date = \"2026-10-01\"\n{config}"),
-            "_worker.js\n",
-        );
-        assert_eq!(
-            plan("01P", d.path(), &|| Some(false)),
-            Plan::WorkerRefused(WHY.into())
-        );
-        // That folder above, picked as a named product.
-        assert_eq!(
-            plan("01P.docs", &d.path().join("dist"), &|| None),
-            Plan::WorkerRefused(WHY.into())
-        );
-        // Links aren't published, so any number of them doesn't end the search early.
-        #[cfg(unix)]
-        for n in 0..=MAX_FILES {
-            let link = d.path().join(format!("dist/link-{n}"));
-            std::os::unix::fs::symlink("index.html", link).unwrap();
+    fn reads_an_assetsignore_as_wrangler_does() {
+        // Each file's patterns, and what is left of the site: the answers of wrangler 4.173.1.
+        for (patterns, left) in [
+            ("", "/a/b/c.js /a/keep.txt /a/x.txt /index.html /top.js"),
+            (
+                "# top.js\n\n  \n",
+                "/a/b/c.js /a/keep.txt /a/x.txt /index.html /top.js",
+            ),
+            (
+                "\u{feff}top.js",
+                "/a/b/c.js /a/keep.txt /a/x.txt /index.html",
+            ),
+            ("top.js\r\n*.txt \t\r\n", "/a/b/c.js /index.html"),
+            (
+                "[st]o[a-p].js",
+                "/a/b/c.js /a/keep.txt /a/x.txt /index.html",
+            ),
+            ("*.js", "/a/keep.txt /a/x.txt /index.html"),
+            ("/*.js", "/a/b/c.js /a/keep.txt /a/x.txt /index.html"),
+            ("TOP.js", "/a/b/c.js /a/keep.txt /a/x.txt /index.html"),
+            ("b/", "/a/keep.txt /a/x.txt /index.html /top.js"),
+            (
+                "top.js/",
+                "/a/b/c.js /a/keep.txt /a/x.txt /index.html /top.js",
+            ),
+            ("a/**/c.js", "/a/keep.txt /a/x.txt /index.html /top.js"),
+            ("**/x.txt", "/a/b/c.js /a/keep.txt /index.html /top.js"),
+            (
+                "a/*.txt\n!a/keep.txt",
+                "/a/b/c.js /a/keep.txt /index.html /top.js",
+            ),
+            ("a/**", "/index.html /top.js"),
+            // Nothing in a folder left out whole comes back.
+            ("a\n!a/keep.txt", "/index.html /top.js"),
+        ] {
+            let d = site(&[
+                ("index.html", "x"),
+                ("top.js", "x"),
+                ("a/x.txt", "x"),
+                ("a/keep.txt", "x"),
+                ("a/b/c.js", "x"),
+                (".assetsignore", patterns),
+            ]);
+            assert_eq!(published(d.path()).join(" "), left, "{patterns:?}");
         }
-        assert_eq!(bundle(&d.path().join("dist")).unwrap_err(), WHY);
-        // One that names nothing, or in a folder that is never published, stops nothing.
-        let d = files(config, "# none\n");
-        for left_out in ["node_modules/pkg", ".cache", "secrets"] {
-            let dir = d.path().join("dist").join(left_out);
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(dir.join(".assetsignore"), "x\n").unwrap();
-        }
-        assert_eq!(
-            plan("01P", d.path(), &|| None),
-            Plan::Static(d.path().join("dist"))
-        );
-        assert_eq!(bundle(&d.path().join("dist")).unwrap().files.len(), 2);
-    }
-
-    #[test]
-    fn finds_an_assetsignore_in_any_capitals() {
-        let why = |name: &str| {
-            format!("The site's {name} file keeps some files from being published, and Yoke can't follow it yet.")
-        };
-        // Named as it is on disk, whether or not the disk tells capitals apart.
-        for name in [".AssetsIgnore", "client/.ASSETSIGNORE"] {
-            let d = site(&[("dist/index.html", "x"), ("dist/client/a.js", "x")]);
-            let dist = d.path().join("dist");
-            std::fs::write(dist.join(name), "_worker.js\n").unwrap();
-            assert_eq!(bundle(&dist).unwrap_err(), why(name));
-            assert_eq!(
-                plan("01P", d.path(), &|| None),
-                Plan::WorkerRefused(why(name))
-            );
-        }
-        // A disk that does can hold both: neither hides the other.
+        // What is left out isn't looked at: not its names, its size, its count or its folders'
+        // own ignore files, and it isn't among the files that look private.
         let d = site(&[
             ("index.html", "x"),
-            (".assetsignore", "# none\n"),
-            (".Assetsignore", "_worker.js\n"),
+            ("server/my notes.txt", "x"),
+            ("server/secrets.json", "x"),
+            ("server/.assetsignore", "[z-a]"),
+            (".assetsignore", "server\nbig"),
         ]);
-        assert!(bundle(d.path()).is_err());
+        std::fs::File::create(d.path().join("big"))
+            .and_then(|f| f.set_len(MAX_BYTES + 1))
+            .unwrap();
+        let b = bundle(d.path()).unwrap();
+        assert_eq!(b.files, [("/index.html".to_string(), b"x".to_vec())]);
+        assert!(b.skipped.is_empty(), "{:?}", b.skipped);
+    }
+
+    #[test]
+    fn follows_an_assetsignore_in_a_folder_below_the_sites_top() {
+        // The assets folder has no front page, so the folder above it is the site. The same when
+        // that folder is picked as a named product.
+        let d = site(&[
+            ("package.json", "{}"),
+            ("wrangler.toml", "[assets]\ndirectory = \"./dist/client\"\n"),
+            ("dist/index.html", "x"),
+            ("dist/app.js", "x"),
+            ("dist/client/app.js", "x"),
+            ("dist/client/_worker.js/index.js", "SERVER CODE"),
+            ("dist/client/.assetsignore", "_worker.js\n/app.js\n"),
+        ]);
+        let dist = d.path().join("dist");
+        assert_eq!(plan("01P", d.path(), &|| None), Plan::Static(dist.clone()));
+        assert_eq!(
+            plan("01P.docs", &dist, &|| None),
+            Plan::Static(dist.clone())
+        );
+        assert_eq!(published(&dist), ["/app.js", "/index.html"]);
+        // It can't bring back what one above it leaves out.
+        std::fs::write(dist.join(".assetsignore"), "app.js\n").unwrap();
+        std::fs::write(dist.join("client/.assetsignore"), "_worker.js\n!app.js\n").unwrap();
+        assert_eq!(published(&dist), ["/index.html"]);
+        // One in a folder that is never published isn't read.
+        for left_out in ["node_modules/pkg", ".cache", "secrets"] {
+            let dir = dist.join(left_out);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(".assetsignore"), "[z-a]\n").unwrap();
+        }
+        assert_eq!(published(&dist), ["/index.html"]);
+    }
+
+    #[test]
+    fn follows_an_assetsignore_in_any_capitals() {
+        for name in [".AssetsIgnore", "client/.ASSETSIGNORE"] {
+            let d = site(&[("index.html", "x"), ("client/a.js", "x")]);
+            std::fs::write(d.path().join(name), "a.js\n").unwrap();
+            assert_eq!(published(d.path()), ["/index.html"], "{name}");
+        }
+        // A disk that tells capitals apart can hold both: each is followed.
+        let d = site(&[
+            ("index.html", "x"),
+            ("a.js", "x"),
+            (".assetsignore", "# none\n"),
+            (".Assetsignore", "a.js\n"),
+        ]);
+        assert_eq!(published(d.path()), ["/index.html"]);
+    }
+
+    #[test]
+    fn refuses_a_site_whose_assetsignore_it_cant_read() {
+        let d = site(&[("index.html", "x"), ("client/a.js", "x")]);
+        for bytes in [
+            // UTF-16, as some Windows editors save it; Latin-1; a null.
+            &b"\xff\xfea\0.\0j\0s\0"[..],
+            b"caf\xe9.js",
+            b"a.js\0",
+        ] {
+            std::fs::write(d.path().join("client/.assetsignore"), bytes).unwrap();
+            assert_eq!(
+                bundle(d.path()).unwrap_err(),
+                "Couldn't read the site's client/.assetsignore file: save it as UTF-8 text."
+            );
+        }
+        // Lines wrangler reads another way, most of which would publish what it keeps back.
+        for line in [
+            "server/**/",
+            "**/",
+            "**",
+            "!/**",
+            "a/**/**/b",
+            "**.js",
+            "a//b",
+            "/",
+            "!",
+            "[z-a].js",
+            "[a-c-e].js",
+            "[!b].js",
+            "[^b].js",
+            "[].js",
+            "[a.js",
+            "server[.-9]main.js",
+            "server[a/]",
+            "{a,b}.js",
+            "\\a.js",
+            "\u{feff}a.js",
+            "a.js\u{feff}",
+            "!a/\u{85}",
+            "a\rb",
+        ] {
+            let text = format!("# {{\nb.js\n{line}\n");
+            std::fs::write(d.path().join("client/.assetsignore"), text).unwrap();
+            assert_eq!(
+                bundle(d.path()).unwrap_err(),
+                format!("Yoke can't follow line 3 of the site's client/.assetsignore file: {line}")
+            );
+        }
+        for space in [" ", "\t"] {
+            let text = format!("*\n!*/{space}\n!*.js\n");
+            std::fs::write(d.path().join("client/.assetsignore"), text).unwrap();
+            assert_eq!(
+                bundle(d.path()).unwrap_err(),
+                "Yoke can't follow line 2 of the site's client/.assetsignore file until the space after !*/ is removed."
+            );
+        }
+    }
+
+    #[test]
+    fn refuses_to_publish_a_worker_js_no_assetsignore_mentions() {
+        for path in ["_worker.js", "_worker.js/index.js"] {
+            let d = site(&[("index.html", "x"), (path, "SERVER CODE")]);
+            assert_eq!(bundle(d.path()).unwrap_err(), WORKER_JS);
+            // An ignore file says what the project wants, even one that names nothing.
+            std::fs::write(d.path().join(".assetsignore"), "").unwrap();
+            assert_eq!(
+                published(d.path()),
+                [format!("/{path}"), "/index.html".into()]
+            );
+        }
+        let d = site(&[("index.html", "x"), ("docs/_worker.js", "an example")]);
+        assert_eq!(published(d.path()), ["/docs/_worker.js", "/index.html"]);
     }
 
     #[cfg(unix)]
     #[test]
-    fn looks_for_an_assetsignore_only_where_it_publishes() {
+    fn never_reads_an_assetsignore_through_a_link() {
         use std::os::unix::fs::symlink;
         let outside = site(&[("index.html", "x"), (".assetsignore", "x\n"), ("empty", "")]);
-        // An assets folder that is a link out of the project isn't read: once built, it is refused.
+        // An assets folder that is a link out of the project is refused once built.
         let d = worker_project(WORKER_CONFIG, BUILDS);
         std::fs::remove_dir_all(d.path().join("public")).unwrap();
         symlink(outside.path(), d.path().join("public")).unwrap();
-        assert!(matches!(
-            plan("01P", d.path(), &|| Some(true)),
-            Plan::Worker { .. }
-        ));
         let (hosting, seen) = relay(vec![HOSTS_WORKERS]);
         assert_eq!(
             deploy_at(&hosting, &token(), "01P", d.path(), &|| false),
@@ -2646,15 +2750,6 @@ pub(crate) mod tests {
         );
         // Only the question went: nothing was uploaded.
         assert_eq!(seen.lock().unwrap().len(), 1);
-        // One that is a link to another folder of the project is published, so it is read.
-        std::fs::remove_file(d.path().join("public")).unwrap();
-        std::fs::create_dir(d.path().join("site")).unwrap();
-        std::fs::write(d.path().join("site/.assetsignore"), "x\n").unwrap();
-        symlink("site", d.path().join("public")).unwrap();
-        assert!(matches!(
-            plan("01P", d.path(), &|| Some(true)),
-            Plan::WorkerRefused(_)
-        ));
         // The file itself as a link, wherever it leads, is refused without being opened.
         let why = "The site's .assetsignore is a link or not a plain file, so Yoke can't tell which files it keeps from being published.";
         for to in [outside.path().join("empty"), "missing".into()] {
@@ -2670,8 +2765,7 @@ pub(crate) mod tests {
             d.path().join("page.html"),
         )
         .unwrap();
-        let sent = bundle(d.path()).unwrap().files;
-        assert_eq!(sent, [("/index.html".to_string(), b"x".to_vec())]);
+        assert_eq!(published(d.path()), ["/index.html"]);
     }
 
     #[test]
