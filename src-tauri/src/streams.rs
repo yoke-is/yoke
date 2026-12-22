@@ -3,7 +3,7 @@
 //! and stops them. Each stream has a token made here: it travels only in the link's fragment, and
 //! the server gets only its SHA-256. Starting, changing and stopping go in the action log.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::PathBuf;
@@ -547,27 +547,50 @@ impl Streams {
             .collect())
     }
 
-    /// The project's stream whose server is asked next, when its last ask is `READ_EVERY` old:
-    /// (project, id) of one that runs. None when nothing is due.
-    pub fn due(&self, project: &str, now: Instant) -> Option<(String, String)> {
+    /// The project's streams whose servers are asked next, when the last ask is `READ_EVERY` old:
+    /// the first one that runs in each room. Empty when nothing is due.
+    fn due(&self, project: &str, now: Instant) -> Vec<String> {
         let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
-        let running = self
-            .load()
-            .ok()?
-            .into_iter()
-            .find(|s| s.project == project && s.confirmed && !s.stopping)?;
         let seen = self.viewers.lock().unwrap_or_else(|e| e.into_inner());
-        let fresh = seen
-            .1
-            .get(project)
-            .is_some_and(|at| now.duration_since(*at) < READ_EVERY);
-        (!fresh).then_some((running.project, running.id))
+        let asked = seen.1.get(project);
+        if asked.is_some_and(|at| now.duration_since(*at) < READ_EVERY) {
+            return Vec::new();
+        }
+        let mut rooms = HashSet::new();
+        self.load()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|s| s.project == project && s.confirmed && !s.stopping)
+            .filter(|s| rooms.insert((s.relay.clone(), s.room.clone())))
+            .map(|s| s.id)
+            .collect()
+    }
+
+    /// Read how many watch the project's streams, when that is due, in each room it has them in,
+    /// through the API `api_for(id)` gives for the stream's room. A room that can't be read keeps
+    /// its last counts and holds up no other. Nothing is asked while everything is stopped.
+    pub fn read_due<A: StreamApi>(
+        &self,
+        project: &str,
+        now: Instant,
+        is_stopped: &dyn Fn() -> bool,
+        api_for: impl Fn(&str) -> Result<A, String>,
+    ) {
+        for id in self.due(project, now) {
+            if is_stopped() {
+                return;
+            }
+            let read = api_for(&id).and_then(|api| self.read_viewers(project, &id, &api, now));
+            if let Err(e) = read {
+                eprintln!("yoke: reading live stream viewers: {e}");
+            }
+        }
     }
 
     /// Asks the server of stream `id` how many watch each of `project`'s streams in its room. One
     /// that ran before the ask and isn't listed has reached its end: its token goes, and the log
     /// says so. A stream started while the server was asked, or one in another room, is left alone.
-    pub fn read_viewers(
+    fn read_viewers(
         &self,
         project: &str,
         id: &str,
@@ -1097,14 +1120,14 @@ mod tests {
         let watched = start(&s, &api, Visibility::Anyone);
         let gone = start(&s, &api, Visibility::Members);
         let now = Instant::now();
-        assert_eq!(s.due("p", now), Some(("p".to_string(), watched.id.clone())));
+        assert_eq!(s.due("p", now), [watched.id.clone()]);
         *api.listed.borrow_mut() = vec![Listed {
             id: watched.id.clone(),
             viewers: 4,
         }];
         s.read_viewers("p", &watched.id, &api, now).unwrap();
-        assert_eq!(s.due("p", now + Duration::from_secs(29)), None);
-        assert!(s.due("p", now + Duration::from_secs(30)).is_some());
+        assert!(s.due("p", now + Duration::from_secs(29)).is_empty());
+        assert_eq!(s.due("p", now + Duration::from_secs(30)).len(), 1);
         let listed = s.list("p").unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(
@@ -1201,6 +1224,43 @@ mod tests {
         }];
         s.read_viewers("p", &here.id, &api, Instant::now()).unwrap();
         assert_eq!(s.list("p").unwrap().len(), 2, "{}", elsewhere.id);
+    }
+
+    #[test]
+    fn each_room_the_projects_streams_are_in_is_read() {
+        let (dir, s) = streams();
+        let (here, there) = (Fake::default(), Fake::default());
+        let first = start(&s, &here, Visibility::Anyone);
+        let place = || Place {
+            relay: PLACE.relay,
+            room: "fedcba9876543210fedcba9876543210",
+        };
+        let other = |hide| {
+            s.create("p", place(), Visibility::Members, hide, &there, &|| true)
+                .unwrap()
+        };
+        let (kept, gone) = (other(true), other(false));
+        *there.listed.borrow_mut() = vec![Listed {
+            id: kept.id.clone(),
+            viewers: 3,
+        }];
+        let api_for = |id: &str| Ok(if id == first.id { &here } else { &there });
+        let now = Instant::now();
+        s.read_due("p", now, &|| true, api_for);
+        assert!(there.sent.borrow().iter().all(|l| l != "GET"));
+        // The first room can't be read: the second one still is, once.
+        *here.offline.borrow_mut() = true;
+        s.read_due("p", now, &|| false, api_for);
+        let asked = there.sent.borrow().iter().filter(|l| *l == "GET").count();
+        assert_eq!(asked, 1);
+        let listed: Vec<_> = s.list("p").unwrap();
+        let counts: Vec<_> = listed.iter().map(|v| (&v.id, v.viewers)).collect();
+        assert_eq!(counts, [(&first.id, None), (&kept.id, Some(3))]);
+        let last = log(&dir).pop().unwrap();
+        assert_eq!(
+            (last["action"].as_str(), last["stream"].as_str()),
+            (Some("stream_ended"), Some(gone.id.as_str()))
+        );
     }
 
     #[test]
