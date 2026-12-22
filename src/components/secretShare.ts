@@ -355,11 +355,13 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
   function change(nextVisibility: SecretLinkVisibility, nextHide: boolean) {
     const current = link;
     if (nextVisibility === visibility && nextHide === hide && !streamUnsure()) return;
+    // Changing Hide alone says nothing about who the next link is for.
+    const chosen = nextVisibility !== visibility || streamUnsure();
     const version = ++visibilityVersion;
     if (!current) {
       visibility = nextVisibility;
       hide = nextHide;
-      rememberVisibility(nextVisibility, version);
+      if (chosen) rememberVisibility(nextVisibility, version);
       if (hideSensitiveShown(nextVisibility)) rememberHide(nextVisibility, nextHide);
       refresh();
       return;
@@ -376,7 +378,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
       }
       visibility = link.visibility;
       hide = link.hide ?? nextHide;
-      rememberVisibility(visibility, version);
+      if (chosen) rememberVisibility(visibility, version);
       if (hideSensitiveShown(visibility)) rememberHide(visibility, hide);
       // A stream keeps its link, which an unconfirmed one was only shown without.
       if (!item.stream && link.url !== current.url && dialog.open) {

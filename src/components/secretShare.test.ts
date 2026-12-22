@@ -531,6 +531,33 @@ it("restores Hide as it was when a change to it fails", async () => {
   expect(hideBox(dialog)?.checked).toBe(true);
 });
 
+it("starts new links at the visibility last chosen on a link, and leaves that alone when only Hide changes", async () => {
+  const next = () => {
+    const draft = open({ ...item, title: "The next link" }, service());
+    const starts = visibility(draft).value;
+    draft.close();
+    return starts;
+  };
+  const forMembers = open({ ...item, link: { url, visibility: "anyone", hide: true } }, service());
+  choose(forMembers, "members");
+  await vi.waitFor(() => expect(forMembers.textContent).toContain("Visibility updated."));
+  forMembers.close();
+  expect(next()).toBe("members");
+
+  // An older link anyone can open: changing what it hides isn't a choice of who new links are for.
+  const older = open({ ...item, link: { url, visibility: "anyone", hide: true } }, service());
+  hideBox(older)!.click();
+  await vi.waitFor(() => expect(older.textContent).toContain("Link updated."));
+  older.close();
+  expect(next(), "after changing only Hide").toBe("members");
+
+  const forAnyone = open({ ...item, link: { url, visibility: "members" } }, service());
+  choose(forAnyone, "anyone");
+  await vi.waitFor(() => expect(forAnyone.textContent).toContain("Visibility updated."));
+  forAnyone.close();
+  expect(next()).toBe("anyone");
+});
+
 it("says a link for anyone made before Hide sensitive data still shows its text, in place of the checkbox", async () => {
   const actions = service();
   const old: Link = { url, visibility: "anyone", hide: false, made_before: true };
