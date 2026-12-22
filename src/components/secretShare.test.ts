@@ -605,6 +605,71 @@ it("stops a live stream only after confirmation, and says Stopping… until the 
   expect(actions.revokeLink).toHaveBeenCalledTimes(2);
 });
 
+it("remembers who can watch a live stream apart from who can open an item's link, also after a restart", async () => {
+  const started = async (target: typeof item | typeof stream) => {
+    vi.resetModules();
+    const { observeStop } = await import("../stopSignal");
+    observeStop(false);
+    ({ openSecretShare: open } = await import("./secretShare"));
+    const dialog = open(target, service());
+    const value = visibility(dialog).value;
+    dialog.close();
+    return value;
+  };
+  const message = open(item, service());
+  choose(message, "anyone");
+  message.close();
+  expect(await started(stream), "one message for anyone doesn't open the whole project").toBe("members");
+  expect(await started(item)).toBe("anyone");
+
+  const live = open(stream, service());
+  choose(live, "anyone");
+  live.close();
+  expect(await started(stream), "the stream's own choice stays picked").toBe("anyone");
+  const back = open(item, service());
+  choose(back, "members");
+  back.close();
+  expect(await started(stream)).toBe("anyone");
+  expect(await started(item)).toBe("members");
+});
+
+it("starts the next stream at its own choice once one is stopped", async () => {
+  localStorage.setItem("yoke.secret-share.visibility.chosen", "anyone");
+  const dialog = open({ ...stream, link: { url, visibility: "anyone", hide: true } }, service());
+  button(dialog, "Stop live stream").click();
+  button(dialog, "Stop").click();
+  await vi.waitFor(() => expect(dialog.textContent).toContain("Live stream stopped."));
+  expect(visibility(dialog).value).toBe("members");
+});
+
+it("keeps a stream's choice confirmed after a newer choice for an item's link", async () => {
+  const actions = service();
+  let confirm!: (link: Link) => void;
+  actions.setVisibility.mockImplementationOnce(() => new Promise<Link>((resolve) => { confirm = resolve; }));
+  const link: Link = { url, visibility: "members", hide: true };
+  const live = open({ ...stream, link }, actions);
+  choose(live, "anyone");
+  await vi.waitFor(() => expect(actions.setVisibility).toHaveBeenCalledOnce());
+  const message = open(item, service());
+  choose(message, "anyone");
+  choose(message, "members");
+  confirm({ ...link, visibility: "anyone" });
+  await vi.waitFor(() => expect(live.textContent).toContain("Visibility updated."));
+  expect(visibility(open(stream, service())).value).toBe("anyone");
+  expect(visibility(open(item, service())).value).toBe("members");
+});
+
+it("remembers who can watch when an unconfirmed choice is made again", async () => {
+  const first = open(stream, service());
+  choose(first, "anyone");
+  first.close();
+  const live = open({ ...stream, link: { url, visibility: "members", hide: true, pending: "visibility" } }, service());
+  choose(live, "members");
+  await vi.waitFor(() => expect(live.textContent).toContain("Link updated."));
+  live.close();
+  expect(visibility(open(stream, service())).value).toBe("members");
+});
+
 it("starts again at project members when only the older default was saved", () => {
   localStorage.setItem("yoke.secret-share.visibility", "anyone");
   expect(visibility(open(item, service())).value).toBe("members");
