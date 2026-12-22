@@ -2133,6 +2133,34 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
     }
 
     #[test]
+    fn yokes_own_retry_of_the_hosts_message_leaves_away_on() {
+        let s = setup();
+        host_says(&s, "m1", 1_000);
+        post(&s, "o1", 2_000, "A question for you");
+        let snap = tick(&s, 2_000 + 10 * 60_000, true);
+        assert_eq!((snap.mode, snap.automatic), (Mode::Away, true));
+        for (retry, resent) in [(1, true), (2, false)] {
+            add(
+                &s,
+                &Event::AskedAgain {
+                    id: "m1".into(),
+                    at: 2_000 + (10 + u64::from(retry)) * 60_000,
+                    resent,
+                    ticket: Some("t1".into()),
+                    retry: Some(retry),
+                    author: Author {
+                        role: Role::Notice,
+                        name: "Yoke".into(),
+                        ..Author::default()
+                    },
+                },
+            );
+        }
+        let snap = tick(&s, 2_000 + 13 * 60_000, true);
+        assert_eq!((snap.mode, snap.automatic), (Mode::Away, true));
+    }
+
+    #[test]
     fn a_reply_before_the_timer_keeps_it_here() {
         let s = setup();
         post(&s, "o1", 2_000, "Progress");

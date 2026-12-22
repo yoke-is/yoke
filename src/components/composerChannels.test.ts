@@ -711,6 +711,100 @@ describe("content written in more than one channel, or after the chat moved", ()
     expect(went()).toHaveLength(1);
   });
 
+  it("a message waiting for an earlier one asks where it goes as soon as it is handed back", async () => {
+    let take!: (e: unknown) => void;
+    answer = () => new Promise((yes) => (take = yes));
+    type("First");
+    await enter();
+    await lendOut();
+    type("Second");
+    await enter();
+    jump("m9");
+    take(null);
+    await flush();
+    expect(box().value).toBe("Second");
+    expect(asks()).toBe("You wrote this message for secret. Choose where it goes:");
+  });
+
+  it("handed back after the box was lent out, words ask about no channel they weren't written in", async () => {
+    let refuse!: (e: unknown) => void;
+    answer = () => new Promise((_, no) => (refuse = no));
+    type("Our secret");
+    await enter();
+    await lendOut();
+    jump("m9");
+    refuse({ kind: "failed", message: "no" });
+    await flush();
+    await flush();
+    expect(box().value).toBe("Our secret");
+    jump("m1");
+    expect(asks()).toBe("");
+  });
+
+  it("a press of Send queued behind a message waiting for an earlier one doesn't send the earlier one again when it comes back", async () => {
+    let refuse!: (e: unknown) => void;
+    answer = () => new Promise((_, no) => (refuse = no));
+    type("First");
+    await enter();
+    await lendOut();
+    answer = async () => null;
+    type("Second");
+    await enter();
+    type("Third");
+    await enter();
+    refuse({ kind: "failed", message: "no" });
+    await flush();
+    await flush();
+    expect(went()).toEqual([["First", "c1"], ["Second", "c1"]]);
+    expect(box().value).toContain("First");
+  });
+
+  it("words waiting for an earlier message hold up an update", async () => {
+    let take!: (e: unknown) => void;
+    answer = () => new Promise((yes) => (take = yes));
+    type("First");
+    await enter();
+    await lendOut();
+    type("Second");
+    await enter();
+    expect(box().value).toBe("");
+    expect(composer.hasComposerDrafts()).toBe(true);
+    take(null);
+    await flush();
+  });
+
+  it("words in the box hold up an update while it lets them go", async () => {
+    type("Kept");
+    const by = {};
+    let done = false;
+    const parked = composer.parkComposer(by).then(() => (done = true));
+    const seen: boolean[] = [];
+    while (!done) {
+      seen.push(composer.hasComposerDrafts());
+      await Promise.resolve();
+    }
+    await parked;
+    seen.push(composer.hasComposerDrafts());
+    expect(seen).not.toContain(false);
+    await composer.unparkComposer(by, async () => {});
+  });
+
+  it("handed back while the chat shows another channel, words changed with no key pressed first still wait", async () => {
+    let refuse!: (e: unknown) => void;
+    answer = () => new Promise((_, no) => (refuse = no));
+    type("Our secret");
+    await enter();
+    jump("m9");
+    refuse({ kind: "failed", message: "no" });
+    await flush();
+    expect(box().value).toBe("Our secret");
+    type("Our secret!");
+    answer = async () => null;
+    await enter();
+    expect(went()).toEqual([["Our secret", "c1"]]);
+    expect(asks()).toBe("You wrote this message for secret. Choose where it goes:");
+  });
+
   it("a task the message is about, added in another channel, counts as written there", () => {
     type("Our secret");
     jump("m9");

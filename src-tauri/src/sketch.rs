@@ -21,9 +21,12 @@ pub struct Draft {
     /// has none, and Send asks where it goes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<String>,
+    /// The sketch history entry this draft was kept as, so keeping it again updates that entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<String>,
 }
 
-fn validate(scene: &str) -> Result<()> {
+pub(crate) fn validate(scene: &str) -> Result<()> {
     if scene.len() > MAX_DRAWING {
         return Err(BridgeError::Invalid(
             "That sketch is too large to keep.".into(),
@@ -41,7 +44,7 @@ fn validate(scene: &str) -> Result<()> {
     Ok(())
 }
 
-fn directory(root: &Path) -> Result<PathBuf> {
+pub(crate) fn directory(root: &Path) -> Result<PathBuf> {
     let dir = root.join("sketches");
     fs::create_dir_all(&dir)?;
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
@@ -282,6 +285,7 @@ mod tests {
             scene: SCENE.into(),
             note: "Move the heading".into(),
             channel: Some("c1".into()),
+            entry: Some("01JF0000000000000000000000".into()),
         };
         draft(root.path(), "project-a", Some(value.clone()), false).unwrap();
         assert_eq!(
