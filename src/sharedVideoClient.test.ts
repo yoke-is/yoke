@@ -67,10 +67,11 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
-/** Hands the page a session, as the tab its sign-in link opens does. */
-const signIn = (token: string) => {
+/** Hands the page a session, as the tab its sign-in link opens does; `gone`: that tab then closes. */
+const signIn = (token: string, gone = false) => {
   const tab = new BroadcastChannel("yoke-item-share:" + document.querySelector("nav a")!.getAttribute("href")!.split("/").at(-1));
   tab.postMessage({ token });
+  if (gone) tab.postMessage({ gone });
   tab.close();
 };
 const played = () => vi.waitFor(() => expect(video().hidden).toBe(false), { timeout: 4000 });
@@ -128,6 +129,15 @@ it("says when the day's loads are used up, whoever isn't a member", async () => 
   await vi.waitFor(() => expect(says()).toBe("Videos from this person have loaded as often as they can today. Try again tomorrow."), { timeout: 5000 });
   expect(document.querySelector("nav a")).toBeNull();
   expect(document.querySelector("nav button")!.textContent).toBe("Try again");
+}, 15_000);
+
+it("offers a member whose session has ended a fresh sign-in at the day's limit", async () => {
+  refuse = (path) => path === "/chunks/2" ? Response.json({ error: "video_day_limit" }, { status: 429 }) : null;
+  await open();
+  await vi.waitFor(() => expect(document.querySelector("nav a")!.textContent).toBe("Log in"), { timeout: 5000 });
+  signIn(session(-1), true);
+  await vi.waitFor(() => expect(document.querySelector("nav a")?.textContent).toBe("Log in again"), { timeout: 5000 });
+  expect(says()).toContain("log in if you're a project member");
 }, 15_000);
 
 it("goes on from what it has once a member signs in past the day's loads", async () => {
