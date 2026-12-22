@@ -678,6 +678,7 @@ input, select { font: inherit; color: inherit; }
 .msg.other:has(> .who > .kind) { padding-left: 58px; }
 .msg > .who > .kind { flex: none; display: inline-grid; place-items: center; width: 34px; height: 34px; margin-right: 2px; border-radius: var(--radius-control); background: color-mix(in srgb, var(--ok) 12%, var(--white)); color: var(--ok); }
 .msg > .who > .kind > svg { width: 22px; height: 22px; }
+.msg > .who > .kind:empty::before { content: ""; width: 12px; height: 12px; border-radius: 50%; background: currentColor; }
 .msg > .who > .kind ~ b { font-weight: 700; }
 .chat-fold { margin-bottom: 10px; }
 .chat-fold-line { display: inline-flex; align-items: center; gap: 6px; margin-left: -6px; padding: 2px 6px; border-radius: 6px; color: var(--muted); font-size: 12.5px; font-weight: 500; cursor: pointer; list-style: none; }

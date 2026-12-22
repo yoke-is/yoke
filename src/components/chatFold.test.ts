@@ -111,6 +111,15 @@ it("shows each answer's agent kind beside its name, and a plain agent mark when 
   expect(["d#0", "e#0"].map((key) => el.querySelector(`[data-msg="${key}"] > .who > b`)!.textContent)).toEqual(["old-agent", "new-kind"]);
 });
 
+it("gives a reply from a Plow chat no agent mark: a person may have written it", async () => {
+  const { draw } = await setup([
+    { type: "bot", id: "b", at: 1, alias: "launch-crew", role: "me", from: "me", text: "@launch-crew ready?" },
+    { type: "bot", id: "b", at: 2, alias: "launch-crew", role: "bot", from: "Ada", text: "Nearly." },
+  ]);
+  const row = draw().querySelector('[data-msg="b#0"] > .who')!;
+  expect([row.querySelector("b")!.textContent, row.querySelector(".kind")]).toEqual(["Ada", null]);
+});
+
 it("shows another person's words at 15 px with no bubble, and keeps the viewer's own in one", async () => {
   const kim = { id: "m2", name: "Kim", role: "guest" };
   const { draw } = await setup([asked("a", 1, "Write the page\n\n- first\n- second", kim), asked("b", 2, "And the logo")]);
