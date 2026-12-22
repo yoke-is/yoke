@@ -51,13 +51,43 @@ struct Sealed {
     is_sealed: bool,
 }
 
+/// A draft the next window may have, and who wrote it.
+struct Open {
+    writer: Option<Account>,
+    draft: Draft,
+}
+
 #[derive(Default)]
 pub struct Held {
     /// For the next window: drafts of projects it may show.
-    open: Vec<Draft>,
-    /// Drafts a window took and gave back unshown: kept apart, so a hand-over doesn't replace them.
-    returned: Vec<Draft>,
+    open: Vec<Open>,
+    /// Drafts a window took and gave back unshown: older than any it hands over.
+    returned: Vec<Open>,
     sealed: Vec<Sealed>,
+}
+
+/// Which projects' drafts wait for their writer now: those closed to whoever is signed in, and
+/// those that moved when that is someone else.
+struct Waits<'a> {
+    dir: &'a Path,
+    closed: std::collections::BTreeMap<String, project_access::Why>,
+    now: Option<Account>,
+}
+
+impl<'a> Waits<'a> {
+    fn new(dir: &'a Path) -> Self {
+        Waits {
+            dir,
+            closed: project_access::closed(dir),
+            now: project_access::account(dir),
+        }
+    }
+
+    fn holds(&self, project: &str, writer: Option<&Account>) -> bool {
+        self.closed.contains_key(project)
+            || (writer != self.now.as_ref()
+                && crate::server_move::moved(self.dir, project).is_some())
+    }
 }
 
 impl Held {
@@ -93,72 +123,108 @@ impl Held {
         seal: &dyn Seal,
         returned: bool,
     ) {
-        let closed = project_access::closed(dir);
-        // Someone else is signed in now: a moved project open to them still keeps its words for
-        // whoever wrote them.
-        let someone_else = writer != project_access::account(dir).as_ref();
-        let kept_for_writer = |p: &String| {
-            closed.contains_key(p) || (someone_else && crate::server_move::moved(dir, p).is_some())
-        };
+        let waits = Waits::new(dir);
+        self.recheck(&waits, seal);
         for d in drafts.into_iter().filter(|d| !d.text.trim().is_empty()) {
-            let Some(project) = d.project.clone().filter(kept_for_writer) else {
-                // The same piece handed over twice is kept once.
-                let into = if returned {
-                    &mut self.returned
-                } else {
-                    &mut self.open
-                };
-                if !into.contains(&d) {
-                    into.push(d);
+            match d.project.clone().filter(|p| waits.holds(p, writer)) {
+                Some(project) => self.seal(project, writer, d, seal, returned),
+                None => {
+                    let into = if returned {
+                        &mut self.returned
+                    } else {
+                        &mut self.open
+                    };
+                    // The same piece handed over twice is kept once.
+                    if !into
+                        .iter()
+                        .any(|o| o.draft == d && o.writer.as_ref() == writer)
+                    {
+                        into.push(Open {
+                            writer: writer.cloned(),
+                            draft: d,
+                        });
+                    }
                 }
-                continue;
-            };
-            let plain = serde_json::to_vec(&d).unwrap_or_default();
-            let (bytes, is_sealed) = match seal.seal(writer, plain.clone()) {
-                Ok(b) => (b, true),
-                Err(e) => {
-                    // Kept as it is, still out of the window's reach until the project opens.
-                    crate::applog::write(&format!("a draft couldn't be sealed: {e}"));
-                    (plain, false)
-                }
-            };
-            let same = |s: &Sealed| {
-                s.project == project
-                    && s.place == d.place
-                    && s.key == d.key
-                    && s.account.as_ref() == writer
-            };
-            // Given back, it is older than any hand-over of the same piece.
-            if returned && self.sealed.iter().any(same) {
-                continue;
             }
-            // A later copy of the same draft by the same account replaces it; another account's stays.
-            self.sealed.retain(|s| {
-                !(s.project == project
-                    && s.place == d.place
-                    && s.key == d.key
-                    && s.account.as_ref() == writer)
-            });
-            self.sealed.push(Sealed {
+        }
+    }
+
+    /// Seals the drafts no window has taken whose project closed, or that someone else would see,
+    /// since they were handed over.
+    fn recheck(&mut self, waits: &Waits, seal: &dyn Seal) {
+        for returned in [true, false] {
+            let list = if returned {
+                &mut self.returned
+            } else {
+                &mut self.open
+            };
+            for o in std::mem::take(list) {
+                match (o.draft.project.clone()).filter(|p| waits.holds(p, o.writer.as_ref())) {
+                    Some(project) => self.seal(project, o.writer.as_ref(), o.draft, seal, returned),
+                    None if returned => self.returned.push(o),
+                    None => self.open.push(o),
+                }
+            }
+        }
+    }
+
+    /// Seals `d` to `writer`, beside any other words of theirs for the same place: no window had
+    /// those, so `d` doesn't include them. Given back, it is older, and goes before them.
+    fn seal(
+        &mut self,
+        project: String,
+        writer: Option<&Account>,
+        d: Draft,
+        seal: &dyn Seal,
+        returned: bool,
+    ) {
+        let plain = serde_json::to_vec(&d).unwrap_or_default();
+        let (bytes, is_sealed) = match seal.seal(writer, plain.clone()) {
+            Ok(b) => (b, true),
+            Err(e) => {
+                // Kept as it is, still out of the window's reach until the project opens.
+                crate::applog::write(&format!("a draft couldn't be sealed: {e}"));
+                (plain, false)
+            }
+        };
+        let same = |s: &Sealed| {
+            s.project == project
+                && s.place == d.place
+                && s.key == d.key
+                && s.account.as_ref() == writer
+        };
+        if self.sealed.iter().any(|s| same(s) && s.bytes == bytes) {
+            return;
+        }
+        let at = (self.sealed.iter().position(same))
+            .filter(|_| returned)
+            .unwrap_or(self.sealed.len());
+        self.sealed.insert(
+            at,
+            Sealed {
                 project,
                 place: d.place,
                 key: d.key,
                 account: writer.cloned(),
                 bytes,
                 is_sealed,
-            });
-        }
+            },
+        );
     }
 
     /// What the window may show now: every draft of a project open to it, and the sealed ones of
     /// projects open again to the account that wrote them.
     pub fn take(&mut self, dir: &Path, now: Option<&Account>, seal: &dyn Seal) -> Vec<Draft> {
-        let closed = project_access::closed(dir);
-        let mut out = std::mem::take(&mut self.returned);
-        out.append(&mut self.open);
+        let waits = Waits::new(dir);
+        self.recheck(&waits, seal);
+        let mut out: Vec<Draft> = std::mem::take(&mut self.returned)
+            .into_iter()
+            .chain(std::mem::take(&mut self.open))
+            .map(|o| o.draft)
+            .collect();
         let mut kept = Vec::new();
         for s in std::mem::take(&mut self.sealed) {
-            let ready = !closed.contains_key(&s.project) && s.account.as_ref() == now;
+            let ready = !waits.closed.contains_key(&s.project) && s.account.as_ref() == now;
             let opened = ready
                 .then(|| match s.is_sealed {
                     true => seal.open(now, s.bytes.clone()).ok(),
@@ -187,34 +253,71 @@ impl Held {
 /// The app's held drafts.
 pub static HELD: Mutex<Option<Held>> = Mutex::new(None);
 
-/// Whose words the window holds: the account it showed when it loaded. A sign-in as someone else
-/// since doesn't make what was typed before it theirs.
+/// Whose words the window holds: the account signed in when it loaded, or the first to sign in
+/// after it loaded with nobody signed in. A later sign-in as someone else doesn't make them theirs.
 #[derive(Default)]
-pub struct Shown(Mutex<Option<Option<Account>>>);
+pub struct Shown(Mutex<Option<Window>>);
+
+struct Window {
+    who: Option<Account>,
+    /// It gave what it holds to the core and is about to go: the next one says whom it shows.
+    handed_over: bool,
+}
 
 impl Shown {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<Window>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The window asked for its drafts, with the data folder `dir`: whether it may have them. Not
+    /// while it still shows someone else than who is signed in: the next window gets them.
+    pub fn load(&self, dir: &Path) -> bool {
+        // Whoever was last signed in is nobody here: what is typed next isn't theirs.
+        let now = project_access::account(dir);
+        self.first_load(now.clone());
+        now.is_none_or(|now| !self.shows_someone_else(&now))
+    }
+
     /// A window loaded, unless this one already said whom it showed: a later take by the same
     /// window doesn't change who wrote what it holds.
-    pub fn first_load(&self, who: Option<Account>) {
-        let mut shown = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if shown.is_none() {
-            *shown = Some(who);
+    fn first_load(&self, who: Option<Account>) {
+        let mut shown = self.lock();
+        match shown.as_mut() {
+            Some(w) if !w.handed_over => w.who = w.who.take().or(who),
+            _ => {
+                *shown = Some(Window {
+                    who,
+                    handed_over: false,
+                })
+            }
         }
     }
 
-    /// The window handed over: the next one says whom it shows.
+    /// `who` signed in: whether the window shows someone else, so it has to hand over what it holds
+    /// and reload before `who` types in it.
+    pub fn signed_in(&self, who: &Account) -> bool {
+        if let Some(w) = self.lock().as_mut().filter(|w| !w.handed_over) {
+            w.who.get_or_insert_with(|| who.clone());
+        }
+        self.shows_someone_else(who)
+    }
+
+    fn shows_someone_else(&self, now: &Account) -> bool {
+        (self.lock().as_ref())
+            .is_some_and(|w| !w.handed_over && w.who.as_ref().is_some_and(|who| who != now))
+    }
+
+    /// The window handed over, or is reloaded without: the next one says whom it shows. What this
+    /// one still gives back stays its account's.
     pub fn handed_over(&self) {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        if let Some(w) = self.lock().as_mut() {
+            w.handed_over = true;
+        }
     }
 
     /// Who wrote what the window hands over; `now` when no window said, or it showed nobody.
     pub fn writer(&self, now: Option<Account>) -> Option<Account> {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-            .flatten()
-            .or(now)
+        (self.lock().as_ref()).and_then(|w| w.who.clone()).or(now)
     }
 }
 
@@ -365,13 +468,13 @@ mod tests {
         );
         assert_eq!(
             held.sealed_in("p", Some(&ada())),
-            1,
-            "ada's later copy replaces her own"
+            2,
+            "ada's later words don't replace hers no window took"
         );
         member_here(d.path(), "p", &ada());
         assert_eq!(
             held.take(d.path(), Some(&ada()), &InMemory),
-            [draft(Some("p"), "ada's, later")]
+            [draft(Some("p"), "ada's"), draft(Some("p"), "ada's, later")]
         );
         assert_eq!(
             (
@@ -489,7 +592,7 @@ mod tests {
     }
 
     #[test]
-    fn a_closed_projects_draft_given_back_never_replaces_a_newer_hand_over() {
+    fn a_closed_projects_draft_given_back_is_kept_before_a_newer_hand_over() {
         let d = tempfile::tempdir().unwrap();
         moved(d.path(), "p");
         for back_first in [true, false] {
@@ -506,11 +609,113 @@ mod tests {
             member_here(d.path(), "p", &ada());
             assert_eq!(
                 held.take(d.path(), Some(&ada()), &InMemory),
-                [draft(Some("p"), "newer")],
+                [draft(Some("p"), "older"), draft(Some("p"), "newer")],
                 "{back_first}"
             );
             std::fs::remove_file(d.path().join("project-access.json")).unwrap();
         }
+    }
+
+    fn bea() -> Account {
+        Account {
+            id: "user_bea".into(),
+            ..ada()
+        }
+    }
+
+    /// Nobody is signed in: the session of whoever was last ended.
+    fn sign_out(dir: &Path) {
+        let path = dir.join("project-access.json");
+        let mut v: serde_json::Value = crate::store::read_json(&path).unwrap().unwrap();
+        v["ended"] = true.into();
+        crate::store::write_json(&path, &v).unwrap();
+    }
+
+    #[test]
+    fn an_untaken_draft_is_checked_again_when_its_project_closes_or_someone_else_signs_in() {
+        for given_back in [false, true] {
+            for next in [None, Some(bea())] {
+                let d = tempfile::tempdir().unwrap();
+                moved(d.path(), "p");
+                member_here(d.path(), "p", &ada());
+                let mut held = Held::default();
+                let words = vec![draft(Some("p"), "ada's")];
+                match given_back {
+                    true => held.give_back(d.path(), Some(&ada()), words, &InMemory),
+                    false => held.keep(d.path(), Some(&ada()), words, &InMemory),
+                }
+                match &next {
+                    Some(b) => member_here(d.path(), "p", b),
+                    None => sign_out(d.path()),
+                }
+                assert!(
+                    held.take(d.path(), next.as_ref(), &InMemory).is_empty(),
+                    "given back: {given_back}, next: {next:?}"
+                );
+                assert_eq!(held.sealed_in("p", Some(&ada())), 1);
+                member_here(d.path(), "p", &ada());
+                assert_eq!(
+                    held.take(d.path(), Some(&ada()), &InMemory),
+                    [draft(Some("p"), "ada's")]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_closed_projects_words_no_window_took_are_kept_beside_later_ones() {
+        let d = tempfile::tempdir().unwrap();
+        moved(d.path(), "p");
+        let mut held = Held::default();
+        for text in ["A", "B", "B"] {
+            held.keep(
+                d.path(),
+                Some(&ada()),
+                vec![draft(Some("p"), text)],
+                &InMemory,
+            );
+        }
+        member_here(d.path(), "p", &ada());
+        assert_eq!(
+            held.take(d.path(), Some(&ada()), &InMemory),
+            [draft(Some("p"), "A"), draft(Some("p"), "B")],
+            "oldest first, and the same words once"
+        );
+    }
+
+    #[test]
+    fn what_a_window_gives_back_after_handing_over_is_still_its_accounts() {
+        let shown = Shown::default();
+        shown.first_load(Some(ada()));
+        shown.handed_over();
+        assert_eq!(shown.writer(Some(bea())), Some(ada()));
+        shown.first_load(Some(bea()));
+        assert_eq!(shown.writer(Some(ada())), Some(bea()));
+    }
+
+    #[test]
+    fn who_signs_in_after_a_sign_out_writes_their_own_words() {
+        let d = tempfile::tempdir().unwrap();
+        moved(d.path(), "p");
+        member_here(d.path(), "p", &ada());
+        sign_out(d.path());
+        // The window that loaded after Ada's sign-out shows nobody.
+        let shown = Shown::default();
+        shown.load(d.path());
+        member_here(d.path(), "p", &bea());
+        assert!(!shown.signed_in(&bea()), "it holds nobody else's words");
+        assert_eq!(shown.writer(None), Some(bea()));
+        // Someone else after her: the window hands hers over first.
+        assert!(shown.signed_in(&ada()));
+        assert_eq!(shown.writer(Some(ada())), Some(bea()));
+        member_here(d.path(), "p", &ada());
+        assert!(!shown.load(d.path()), "ada's drafts wait for her window");
+        assert!(!shown.signed_in(&bea()), "herself again");
+        // Once it handed over, the next window says whom it shows.
+        shown.handed_over();
+        assert!(!shown.signed_in(&ada()));
+        assert!(shown.load(d.path()));
+        assert_eq!(shown.writer(None), Some(ada()));
     }
 
     #[test]

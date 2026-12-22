@@ -1,6 +1,6 @@
 // What a window holds unsent (drafts, a recording) is handed to the core before the window reloads,
 // and taken back after. The core reloads the window when a project it may be showing closes to
-// whoever is signed in; it keeps a closed project's pieces where this window can't read them, and
+// whoever is signed in, or someone else signs in; it keeps a closed project's pieces where this window can't read them, and
 // gives them back once that project opens again to the account that wrote them.
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -65,7 +65,7 @@ export function restore(items: Carried[]) {
 }
 
 /** Said in a window the core had to reload before it could hand over what it held. */
-export const LOST = "Yoke reloaded this window when a project closed, and some unsent text in that project couldn't be kept.";
+export const LOST = "Yoke reloaded this window when a project closed or someone else signed in, and some unsent text couldn't be kept.";
 
 interface Watch {
   /** The page's own reload; a test passes its own. */
@@ -116,7 +116,7 @@ export function listShown() {
 }
 
 /** Takes back what the last window handed over, and reloads, keeping everything, when the core says
- *  a project closed. */
+ *  a project closed or someone else signed in. */
 export function watchClosing(w: Watch) {
   const reload = w.reload ?? (() => location.reload());
   void takeBack(w, w.listed);

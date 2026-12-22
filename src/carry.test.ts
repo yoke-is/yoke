@@ -87,7 +87,7 @@ describe("carrying unsent work across a reload", () => {
     const notice = vi.fn();
     watchClosing({ listed: Promise.resolve(), relist: async () => {}, notice });
     await vi.waitFor(() => expect(notice).toHaveBeenCalledWith(LOST));
-    expect(LOST).toBe("Yoke reloaded this window when a project closed, and some unsent text in that project couldn't be kept.");
+    expect(LOST).toBe("Yoke reloaded this window when a project closed or someone else signed in, and some unsent text couldn't be kept.");
   });
 
   it("takes back what a reopened project kept only once the project list holds it again", async () => {

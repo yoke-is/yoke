@@ -204,7 +204,17 @@ static HOOKS: Mutex<Vec<Hook>> = Mutex::new(Vec::new());
 /// Each project's access as last told to the hooks, per data folder.
 static TOLD: Mutex<BTreeMap<PathBuf, BTreeMap<String, Why>>> = Mutex::new(BTreeMap::new());
 /// The one thread that tells the hooks, so batches arrive in the order they were worked out.
-static TELLER: OnceLock<Mutex<std::sync::mpsc::Sender<Vec<Change>>>> = OnceLock::new();
+static TELLER: OnceLock<Mutex<std::sync::mpsc::Sender<Told>>> = OnceLock::new();
+
+/// What the teller passes on, in order.
+enum Told {
+    Changes(Vec<Change>),
+    SignedIn,
+}
+
+/// Called after someone signs in, once the changes that made were told.
+type SignedInHook = Arc<dyn Fn() + Send + Sync>;
+static SIGNED_IN: Mutex<Vec<SignedInHook>> = Mutex::new(Vec::new());
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -396,6 +406,11 @@ pub fn on_change(hook: impl Fn(&[Change]) + Send + Sync + 'static) {
     lock(&HOOKS).push(Arc::new(hook));
 }
 
+/// Adds a hook, called on the same thread as `on_change`'s, after anyone signs in.
+pub fn on_signed_in(hook: impl Fn() + Send + Sync + 'static) {
+    lock(&SIGNED_IN).push(Arc::new(hook));
+}
+
 /// Tells the hooks about each project whose access changed since they last heard.
 pub fn settle(dir: &Path) {
     let mut told = lock(&TOLD);
@@ -439,18 +454,24 @@ pub fn settle(dir: &Path) {
     *before = now;
     if !changes.is_empty() {
         // Sent while the lock is held, so batches queue in the order they were worked out.
-        let _ = lock(teller()).send(changes);
+        let _ = lock(teller()).send(Told::Changes(changes));
     }
 }
 
-fn teller() -> &'static Mutex<std::sync::mpsc::Sender<Vec<Change>>> {
+fn teller() -> &'static Mutex<std::sync::mpsc::Sender<Told>> {
     TELLER.get_or_init(|| {
-        let (send, take) = std::sync::mpsc::channel::<Vec<Change>>();
+        let (send, take) = std::sync::mpsc::channel::<Told>();
         crate::stop::spawn("project-access-hooks", move || {
-            for batch in take {
-                let hooks = lock(&HOOKS).clone();
-                for hook in &hooks {
-                    hook(&batch);
+            for told in take {
+                match told {
+                    Told::Changes(batch) => {
+                        let hooks = lock(&HOOKS).clone();
+                        hooks.iter().for_each(|hook| hook(&batch));
+                    }
+                    Told::SignedIn => {
+                        let hooks = lock(&SIGNED_IN).clone();
+                        hooks.iter().for_each(|hook| hook());
+                    }
                 }
             }
         });
@@ -482,6 +503,9 @@ pub fn signed_in(account: Account) {
         std::thread::spawn(move || confirm(&dir, &stopped, &ask_server));
     }
     changed();
+    if HOME.get().is_some() {
+        let _ = lock(teller()).send(Told::SignedIn);
+    }
 }
 
 /// `auth`: nobody is signed in, after a sign-out here or a session Clerk ended.

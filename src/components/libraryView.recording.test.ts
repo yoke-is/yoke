@@ -165,6 +165,14 @@ describe("words typed into the Library's forms, across a reload", () => {
     pasted.value = "";
   });
 
+  it("are all kept when two reloads carried some before that Library was drawn", async () => {
+    const { restore } = await import("../carry");
+    const typed = (paste: string, title: string) => ({ project: "p4", place: "library-fields", key: "p4", text: JSON.stringify({ paste, title, url: "", adder: "paste" }) });
+    restore([typed("First words", "Notes"), typed("Later words", "Notes")]);
+    document.body.replaceChildren(libraryView({ id: "p4", name: "Twice", folder: "/", kitchen: { host: "local", name: "p4" } } as never));
+    expect(document.body.querySelector<HTMLTextAreaElement>('textarea[aria-label="Content to add"]')?.value).toBe("First words\nLater words");
+  });
+
   it("go into a Library already drawn, after the words typed there since", async () => {
     const { restore } = await import("../carry");
     show();

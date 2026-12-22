@@ -716,9 +716,11 @@ fn drafts_return(b: State<'_, Arc<KitchenBridge>>, drafts: Vec<held_drafts::Draf
 fn drafts_take(b: State<'_, Arc<KitchenBridge>>) -> Taken {
     let dir = b.store().dir();
     let now = project_access::account(dir);
-    held_drafts::SHOWN.first_load(project_access::writer(dir));
     Taken {
-        drafts: held_drafts::with(|h| h.take(dir, now.as_ref(), &held_drafts::InMemory)),
+        drafts: match held_drafts::SHOWN.load(dir) {
+            true => held_drafts::with(|h| h.take(dir, now.as_ref(), &held_drafts::InMemory)),
+            false => Vec::new(),
+        },
         lost: UNANSWERED.swap(false, std::sync::atomic::Ordering::SeqCst),
     }
 }
@@ -788,7 +790,31 @@ impl Reloads {
 
 static RELOADS: Reloads = Reloads::new();
 
-/// Told to the window when a project it may be showing closes. It finishes any recording, hands
+/// Has the window hand over what it holds and reload, the reload begun as `asked`.
+fn reload_window(app: &tauri::AppHandle, asked: u64) {
+    use tauri::{Emitter, Manager};
+    if app.emit(PROJECT_CLOSING, ()).is_err() {
+        RELOADS.cancel(asked);
+        return;
+    }
+    let app = app.clone();
+    // one-shot: reloads a window that didn't answer
+    std::thread::spawn(move || {
+        std::thread::sleep(RELOAD_WAIT);
+        if !RELOADS.unanswered(asked) {
+            return;
+        }
+        if let Some(w) = app.get_webview_window("main") {
+            applog::write("A project closed or someone else signed in, and the window didn't answer, so it was reloaded; what it held unsent wasn't handed over.");
+            UNANSWERED.store(true, std::sync::atomic::Ordering::SeqCst);
+            held_drafts::SHOWN.handed_over();
+            let _ = w.eval("location.reload()");
+        }
+    });
+}
+
+/// Told to the window when a project it may be showing closes, or someone else signs in than the
+/// account whose words it holds. It finishes any recording, hands
 /// over its unsent text and reloads itself; an older page reloads itself, and one that doesn't
 /// answer is reloaded after `RELOAD_WAIT`.
 const PROJECT_CLOSING: &str = "project-closing";
@@ -9833,23 +9859,25 @@ pub fn run() {
                 let Some(asked) = RELOADS.begin() else {
                     return;
                 };
-                if closing.emit(PROJECT_CLOSING, ()).is_err() {
-                    RELOADS.cancel(asked);
+                reload_window(&closing, asked);
+            });
+            let switching = app.handle().clone();
+            project_access::on_signed_in(move || {
+                let Some(b) = switching.try_state::<Bridge>() else {
                     return;
+                };
+                let Some(now) = project_access::account(b.store().dir()) else {
+                    return;
+                };
+                // Begun before asking whose words the window holds: one that hands over meanwhile
+                // is seen to have, and isn't asked twice.
+                let asked = RELOADS.begin();
+                let someone_else = held_drafts::SHOWN.signed_in(&now);
+                match asked {
+                    Some(at) if someone_else => reload_window(&switching, at),
+                    Some(at) => RELOADS.cancel(at),
+                    None => {}
                 }
-                let app = closing.clone();
-                // one-shot: reloads a window that didn't answer that a project closed
-                std::thread::spawn(move || {
-                    std::thread::sleep(RELOAD_WAIT);
-                    if !RELOADS.unanswered(asked) {
-                        return;
-                    }
-                    if let Some(w) = app.get_webview_window("main") {
-                        applog::write("A project closed and the window didn't answer, so it was reloaded; what it held unsent wasn't handed over.");
-                        UNANSWERED.store(true, std::sync::atomic::Ordering::SeqCst);
-                        let _ = w.eval("location.reload()");
-                    }
-                });
             });
             // The launch's own batch went out before the hook above was there: shells of a
             // project already closed are hidden from the start.
