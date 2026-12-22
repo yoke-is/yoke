@@ -44,6 +44,8 @@
 //   credits=N           the person's credit balance (default 100)
 //   credits-unavailable the relay can't say the credit balance
 //   cutoff              the guest (mode=guest), or the host's first room, is out of the organization
+//   domains             a project on the project server: Share's Domain row lists ibm.com (4 joined), and
+//                       with members=N the People list shows Kim as having left ibm.com
 //   channelagents       with demochannels, a fourth channel, build, that holds only the agent mock
 //   demochannels        three channels with messages: one for everyone, one private with the guest Sam,
 //                       and one private without Sam
@@ -190,7 +192,7 @@
 //   syncfail            GitHub sync on the Board stops with bd's reason (a missing token)
 //   tasknews            the Inbox has news that task-7k2.7, a needs-you task you're Accountable for, is blocked
 //   tokens              (with accounts) a folder login on a one-year token that ends in 9 days
-//   testserver          a project shared from here is on Yoke's test server, with Move to the live server
+//   testserver          a project shared from here is on Yoke's test server, with Move sharing to the live server
 //   unreachable         remote hosts are unreachable
 //   update=ready|error  an update is ready (its prompt opens a second after load), or the
 //                       check fails; default: none is offered, so no prompt covers a shot
@@ -278,7 +280,7 @@ const photoOf = (i: number) => (params.has("photos") && i % 2 === 0 ? { photo: `
 if (params.has("members")) {
   const names = ["Sam Ortiz", params.has("namesakes") ? "Sam Ortiz" : "Priya Nair", "Bo Chen", "Ada Lovelace", "Kenji Sato", "Lena Fischer", "Omar Haddad"];
   const n = Math.min(Number(params.get("members")) || 3, names.length);
-  rooms.set("01SEEDLOCAL", { online: true, held: [], channel_readers: names.slice(0, n).map((_, i) => `m${i}`).filter((id) => !params.has("oldyoke") || id !== "m1"), members: [...names.slice(0, n).map((name, i) => ({ id: `m${i}`, name, admitted: true, ...photoOf(i) })), { id: "mw", name: "Wren Ito", admitted: false, ...photoOf(8), ...(params.get("waiting") === "viewer" ? { role: "viewer" } : {}), ...(params.get("waiting") === "again" ? { asked_again: true } : {}) }] });
+  rooms.set("01SEEDLOCAL", { online: true, held: [], channel_readers: names.slice(0, n).map((_, i) => `m${i}`).filter((id) => !params.has("oldyoke") || id !== "m1"), members: [...names.slice(0, n).map((name, i) => ({ id: `m${i}`, name, admitted: true, ...photoOf(i) })), { id: "mw", name: "Wren Ito", admitted: false, ...photoOf(8), ...(params.get("waiting") === "viewer" ? { role: "viewer" } : {}), ...(params.get("waiting") === "again" ? { asked_again: true } : {}) }], ...(params.has("domains") ? { left_domain: [{ id: "user_kim", name: "Kim", domain: "ibm.com" }] } : {}) });
 }
 // `?people=1`: the People page as a host sees it: they own the agents, and two guests are in the first project's room.
 const peopleDemo = params.has("people");
@@ -696,6 +698,9 @@ const mockFrontDesks = new Map<string, string>();
 const arciLists = new Map<string, import("../src/arciNotice").ArciLists>();
 const accountableLog: { bead: string; at: number; by: string; before: string | null; after: string | null; before_id?: string; after_id?: string }[] = [];
 /** A moved project's old secret links on the test server. */
+// The domains a project on the project server is open to (`domains`); without the flag no project
+// is on the server, so Share has no Domain row.
+let mockDomains = [{ domain: "ibm.com", role: "collaborator", created: Date.UTC(2026, 11, 10), joined: 4 }];
 let oldLinks = [{ id: "old-viewer", role: "viewer", created: Date.UTC(2026, 11, 2) }, { id: "old-collab", role: "collaborator", created: Date.UTC(2026, 11, 9) }];
 /** The mock project's own Accountable person, as `accountable.rs` keeps it. */
 let projectAccountable: import("../src/projectAccountableLogic").ProjectAccountable = { name: "Me", chosen: false };
@@ -2567,6 +2572,26 @@ mockIPC(async (cmd, args) => {
       // The app leaves dismissed requests out of the view.
       const r = rooms.get(a.id) as { requests?: { status: string }[] } | undefined;
       return r ? { ...r, requests: r.requests?.filter((q) => q.status !== "dismissed") } : null;
+    }
+    case "room_domains":
+      return params.has("domains") ? mockDomains : null;
+    case "room_domain_add": {
+      const domain = String(a.domain ?? "").trim().toLowerCase();
+      if (["gmail.com", "outlook.com", "yahoo.com"].includes(domain))
+        throw { kind: "failed", message: "Free email domains like gmail.com can't be added. Invite people by email instead." };
+      if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(domain)) throw { kind: "failed", message: `${domain} isn't a domain. Type one like example.com.` };
+      if (mockDomains.length >= 10) throw { kind: "failed", message: "This project is shared with 10 domains already. Remove one to add another." };
+      const had = mockDomains.find((d) => d.domain === domain);
+      if (had && had.role !== a.role) throw { kind: "failed", message: `${domain} is already shared at another role. Remove it, then add it again to change its role.` };
+      const added = had ?? { domain, role: a.role, created: Date.now(), joined: 0 };
+      if (!had) mockDomains = [...mockDomains, added];
+      return added;
+    }
+    case "room_domain_remove": {
+      const had = mockDomains.find((d) => d.domain === a.domain);
+      if (!had) throw { kind: "failed", message: `This project isn't shared with ${a.domain}.` };
+      mockDomains = mockDomains.filter((d) => d !== had);
+      return { domain: had.domain, removed: had.joined };
     }
     // Direct messages: the host is host-me, a guest user_sam (dm.rs keeps them per project).
     case "dm_conversations":
