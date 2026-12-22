@@ -27,7 +27,8 @@ export function whenStill(el: Element, busy: () => boolean, then: () => void): (
       if (!watched()) return then();
       // A scroll under way moves only as a frame is drawn, and a busy page may have drawn none yet.
       frame = requestAnimationFrame(() => {
-        const heldUp = performance.now() - from > STILL.ms + LATE_MS && ++late <= LATE_TRIES;
+        late = performance.now() - from > STILL.ms + LATE_MS ? late + 1 : 0;
+        const heldUp = late > 0 && late <= LATE_TRIES;
         if (watched() && (heldUp || busy() || Math.abs(el.scrollTop - top) >= 1)) pause();
         else then();
       });

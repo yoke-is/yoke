@@ -738,6 +738,50 @@ describe("after a slow redraw", () => {
     }
   });
 
+  it("counts only held-up pauses in a row towards giving up", async () => {
+    const { box, lands, redraw, reader } = await shown();
+    await redraw(0);
+    for (let i = 0; i < 8; i++) {
+      now += 1500;
+      pass(50);
+      expect(lands(), `freeze ${i}`).toBe(false);
+      // An undisturbed pause, in which they scroll on.
+      reader(box.scrollTop - 20);
+      pass(50);
+      expect(lands(), `scroll ${i}`).toBe(false);
+    }
+    pass(50);
+    expect(lands()).toBe(true);
+  });
+
+  it("leaves the email someone is typing for a Help ticket in place, with its focus", async () => {
+    const { chat } = await import("../chat");
+    const { keepingFocus } = await import("../dom");
+    const { chatView } = await import("./chatView");
+    const { lands } = await shown();
+    const help = [
+      { type: "sent" as const, id: "help", at: 80_000, text: "@help it says offline", to: "w", label: "Concierge" },
+      { type: "reply" as const, id: "help", at: 80_001, file: "help.md", seq: null, is_final: true, text: "A bug.\n\n<!-- yoke:ticket\nsubject: Offline\nsummary: It says offline.\n-->" },
+    ];
+    const draw = (events: ChatEvent[]) => {
+      chat.threads.set("w", events);
+      keepingFocus(() => void chatView(p as never));
+    };
+    draw([...thread(5), ...help]);
+    await Promise.resolve();
+    pass(50);
+    const email = document.querySelector<HTMLInputElement>(".help-card input[name=email]")!;
+    email.focus();
+    draw([...thread(5), ...help, { type: "sent", id: "new", at: 90_000, to: "w", label: "AD", text: "New" }]);
+    await Promise.resolve();
+    expect(lands()).toBe(false);
+    expect(document.activeElement).toBe(email);
+    pass(50);
+    expect(lands()).toBe(true);
+    expect(document.querySelector(".help-card input[name=email]")).toBe(email);
+    expect(document.activeElement).toBe(email);
+  });
+
   it("keeps the project's details whole until the new ones are on the page", async () => {
     const { box, redraw } = await shown();
     const fields = () => box.querySelector(".project-facts")!.querySelectorAll("*").length;

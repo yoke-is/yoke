@@ -164,6 +164,12 @@ function redraw(s: PlayerState) {
   for (const button of document.querySelectorAll<HTMLElement>(".listen-button[data-listen]")) draw(button, s);
 }
 
+/** Bring the buttons in `root` up to date: ones built ahead of going on the page missed what the
+ *  reading did meanwhile, its notice too. */
+export function redrawListen(root: Element) {
+  if (player) for (const button of root.querySelectorAll<HTMLElement>(".listen-button[data-listen]")) draw(button, player.state);
+}
+
 /** A Listen button reading `body()` (the reply's own text, without its header), or null while
  *  AI Enabled is known to be off, and always for a guest (the host refuses a guest's credits
  *  read and charge). `key` names the reply. */

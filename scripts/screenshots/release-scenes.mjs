@@ -1062,7 +1062,7 @@ export const SCENES = {
     run: async ({ page }) => {
       const group = page.locator('aside.panel .remote-cooks');
       await group.locator('.remote-cook').first().waitFor();
-      await bring(group);
+      await group.scrollIntoViewIfNeeded();
       await group.locator('.remote-cook.agent-child.busy button.agent-pill').first().click();
       await group.locator('.remote-cook span.agent-pill').first().waitFor();
       return { selector: 'aside.panel .remote-cooks', pad: 16 };
@@ -1144,7 +1144,7 @@ export const SCENES = {
       const dialog = page.getByRole('dialog', { name: /^Share the .+ project$/ });
       const request = dialog.locator('.share-person.request', { hasText: 'Lena Fischer' });
       await request.getByRole('button', { name: 'Admit Lena Fischer' }).waitFor();
-      await bring(request);
+      await request.scrollIntoViewIfNeeded();
       return { selector: '.share-person.request:has-text("Lena Fischer")', pad: 90 };
     },
   },
