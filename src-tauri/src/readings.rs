@@ -933,6 +933,7 @@ mod tests {
             at: 2,
             file: "f".into(),
             text: format!("<!-- yoke:one-reading bead=p-x a=msg-{A} b=msg-{B} -->\nKeep both."),
+            by_concierge: true,
         };
         assert_eq!(proposal_of(&[posted], &card).as_deref(), Some("Keep both."));
         for (id, at, text) in [
