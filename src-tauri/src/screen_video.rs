@@ -277,15 +277,19 @@ mod mac {
         unsafe impl SCRecordingOutputDelegate for Delegate {
             #[unsafe(method(recordingOutputDidFinishRecording:))]
             fn did_finish(&self, _output: &SCRecordingOutput) {
-                self.drop_unwanted();
+                let held = self.drop_unwanted();
                 self.say(Ok(()));
+                // Last: it may hold the last reference to this delegate.
+                drop(held);
             }
 
             #[unsafe(method(recordingOutput:didFailWithError:))]
             fn did_fail(&self, _output: &SCRecordingOutput, error: &NSError) {
                 self.ivars().broke.store(true, Ordering::SeqCst);
-                self.drop_unwanted();
+                let held = self.drop_unwanted();
                 self.say(Err(error.localizedDescription().to_string()));
+                // Last: it may hold the last reference to this delegate.
+                drop(held);
             }
         }
 
@@ -309,24 +313,25 @@ mod mac {
             unsafe { msg_send![super(this), init] }
         }
 
-        /// Delete the file of a recording nobody wanted, once it has been written.
-        fn drop_unwanted(&self) {
+        /// Delete the file of a recording nobody wanted, once it has been written, and hand back
+        /// what kept that late start alive. The caller drops it last, once it is done with
+        /// `self`: it can hold the last reference to this delegate.
+        #[must_use]
+        fn drop_unwanted(&self) -> Option<Held> {
             let discard = self
                 .ivars()
                 .discard
                 .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if let Some(path) = discard.as_ref() {
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if let Some(path) = discard {
                 let _ = std::fs::remove_file(path);
             }
-            // Let go of what kept a late start alive, now that its file is done.
-            let held = self
-                .ivars()
+            self.ivars()
                 .hold
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .take();
-            drop(held);
+                .take()
         }
 
         /// The first word on the recording's end goes to whoever waits; later ones are dropped.
