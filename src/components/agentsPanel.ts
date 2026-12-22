@@ -7,14 +7,13 @@ import { restartOf } from "../kitchenRestartLogic";
 import { agents, autoRetire, clearFrontDesk, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
 import { clockKey, retireText, retiresIn } from "../autoRetire";
 import { agentName, guestWorkingLine, hasWork, heldDetails, heldLine, heldTone, kindOf, leadingBead, retireQuestion, rowTask, stateWord, taskBead, workingLine } from "../agentLogic";
-import { beadTitle, chat, ensureBeadIds, loadBeadIds } from "../chat";
-import { agentsPaused } from "../thread";
+import { beadTitle, chat, ensureBeadIds, loadBeadIds, threadTurns } from "../chat";
+import { agentsPaused, elapsed, oldestWaiting } from "../thread";
 import { connectionsRunning } from "../stopSignal";
 import { beadChip } from "./beadChip";
 import { agentContext, controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { agentRow, isUnreachable, orderAgents, type AgentState, type Project } from "../logic";
-import { autonomyLine } from "../agentAutonomyLogic";
 import { ownerGroups, rowOwnerLine, ownerTitle, withViewerFirst, type OwnerGroup } from "../ownerLogic";
 import { modelText } from "../addAgent";
 import { shownName, signedInPerson } from "../signin";
@@ -31,6 +30,7 @@ import { ownPhoto } from "../profile";
 import { sessionGroup } from "./sessionMembers";
 import { plowChatsGroup } from "./plowChats";
 import { nodeAgents } from "./nodeAgents";
+import { ownerAgentsGroup } from "./ownerAgents";
 import { liveCook, openLive } from "./liveView";
 import { trashButton } from "./trash";
 import { markColor } from "./agentColor";
@@ -46,6 +46,7 @@ import { leadsList } from "./leadsView";
 import { unreadCount } from "./inboxView";
 import { menuItem, menuNote, rowMenu } from "./rowMenu";
 import { keptPaused, setKeptPaused } from "./limitBanner";
+import { withHelpAsk } from "./helpAsk";
 
 /** Kitchen's own words for why it holds an agent, in the row's ⋯ menu. */
 function detailsNote(details: string): HTMLElement {
@@ -158,7 +159,8 @@ export function agentsPanel(p: Project): HTMLElement {
   if (macsAlone.length) body = h("div", {}, body, h("ul", { class: "agents" }, ...macsAlone));
   // The room never carries what agents say to each other, so a guest's log would always be empty.
   const log = isGuestIn(p.id) ? null : agentChatLogButton(p, AGENT_CHAT_LOG_TITLE, unreadCount(p.id, "agents"));
-  return h("aside", { class: "panel" }, h("div", { class: "panel-head" }, h("h2", {}, `Agents in ${only ? `#${only.name}` : p.name}`), log), makeRemoteAgent(p), only ? null : savedFrontDesk(p, st), body, only ? null : nodeAgents(p), only ? null : sessionGroup(p, (name) => openSessionSetup(p.id, name)), only ? null : plowChatsGroup(p));
+  const heading = h("h2", {}, `Agents in ${only ? `#${only.name}` : p.name}`);
+  return withHelpAsk(h("aside", { class: "panel" }, h("div", { class: "panel-head" }, heading, log), makeRemoteAgent(p), only ? null : savedFrontDesk(p, st), body, only ? null : ownerAgentsGroup(p), only ? null : nodeAgents(p), only ? null : sessionGroup(p, (name) => openSessionSetup(p.id, name)), only ? null : plowChatsGroup(p)), heading, "the agents list");
 }
 
 /** The agents of a project on the server: those that have written in its chat, and whose each is. The
@@ -325,7 +327,6 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const peek = !opened ? (held ? (watchable ? live(now) : now) : null) : !preview ? now : live(icon(Monitor, 12), now, hint, preview);
   const owned = rowOwnerLine(a.owner, p.kitchen.host, signedInPerson()?.user_id ?? null, guest);
   const owner = opened && owned && a.owner ? h("span", { class: "owner", title: ownerTitle(a.owner, guest) }, owned) : null;
-  const autonomy = opened && a.autonomy ? h("span", { class: "agent-autonomy" }, autonomyLine(a.autonomy)) : null;
   // Yoke holds the agents' thread until the host writes. While stopped, writing wouldn't resume it.
   const paused = sous && !guest && connectionsRunning() && agentsPaused(chat.threads.get(p.id) ?? [])
     ? h("span", { class: "now thread-paused" }, `Agents' thread paused. Write in ${remote ? `${p.name}'s` : "this"} chat to resume it.`)
@@ -337,6 +338,9 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const status = !opened && !closedPill && tone === "ok"
     ? h("span", { class: "agent-state" }, stateWord(a), roleLine ? " ·" : null)
     : null;
+  // The Concierge answers people's messages a turn at a time: how long the oldest has waited.
+  const oldest = sous ? oldestWaiting(threadTurns(p.id), p.id, Date.now()) : null;
+  const waited = oldest === null ? null : h("span", { class: "oldest-wait" }, "Oldest message waiting ", h("span", { "data-since": String(Date.now() - oldest) }, elapsed(oldest)));
   // The mark takes the project square's colours, its task bead's state included; a borrowed task's
   // state comes from the panel's board, so another Mac's square can stay a calmer colour.
   const { color, why } = agentMark(p, a, task);
@@ -400,10 +404,10 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
     { class: `agent ${r.busy ? "busy" : "idle"} ${tone} mark-${color}${remote ? " remote-cook" : ""}`, ...(remote ? { "data-cook": a.name } : {}) },
     h("span", { class: "who" }, head, keepsName ? null : closedPill, status, roleLine ? roleText(roleLine) : null),
     h("span", { class: "acts" }, more?.button),
+    waited,
     opened || keepsName ? pill : null,
     more?.menu,
     owner,
-    autonomy,
     peek,
     paused,
     asks,

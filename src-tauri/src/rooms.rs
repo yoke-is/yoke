@@ -78,6 +78,31 @@ pub fn log_stream(
     }
 }
 
+/// Opening a project on the project server to an email domain, or closing it, in
+/// `room-links.jsonl` with its undo: the domain and its role, never a token or an address.
+pub fn log_domain(
+    dir: &Path,
+    project: &str,
+    action: &str,
+    domain: &str,
+    role: Option<room::RoomRole>,
+    undo: &str,
+) {
+    use std::io::Write;
+    let line = serde_json::json!({
+        "at": crate::chat::now_ms(), "project": project, "action": action, "domain": domain,
+        "role": role, "undo": undo,
+    });
+    let written = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join(LINK_LOG))
+        .and_then(|mut f| writeln!(f, "{line}"));
+    if let Err(e) = written {
+        eprintln!("yoke: logging a sharing domain for {project}: {e}");
+    }
+}
+
 /// Every answer the host gave a request to join, and each Admit that went through by itself when
 /// the person who asked used the invite, one JSON line each, with its undo. Never an address
 /// or a link.
@@ -234,6 +259,12 @@ pub struct RoomView {
     /// hasn't opened the project since it was updated. None while the relay can't carry it.
     pub channel_readers: Option<Vec<String>>,
     pub held: Vec<Held>,
+    /// Owners' own agents, each under its person: those the host approved, and those waiting
+    /// for Approve.
+    pub owner_agents: Vec<room::SharedOwnerAgent>,
+    /// People a domain let in whom the relay took out when their mailbox there lapsed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub left_domain: Vec<room::LeftDomain>,
     /// Requests to join from shared items that wait on the host or were answered with an invite.
     pub requests: Vec<RequestView>,
 }
@@ -489,7 +520,7 @@ impl Rooms {
     /// one of its links, until Stop sharing deletes both.
     pub fn move_room(&self, project: &str) -> Result<RoomView, String> {
         if self.halted.load(Ordering::SeqCst) {
-            return Err("Everything is stopped. Resume to move this project.".into());
+            return Err("Everything is stopped. Resume to move sharing.".into());
         }
         let _one = self.creating.lock().unwrap_or_else(|e| e.into_inner());
         let (room, _, _) = self.live(project).ok_or("this project isn't shared")?;
@@ -1016,6 +1047,8 @@ impl Rooms {
             member_names: h.room.member_names.clone(),
             channel_readers: h.channel_readers(),
             held: h.room.held.iter().map(Held::for_window).collect(),
+            owner_agents: h.shared_owner_agents(true),
+            left_domain: h.room.left_domain.clone(),
             requests: shown_requests(&h)
                 .map(|r| RequestView {
                     item: crate::item_shares::shared_item(&self.dir, &r.share),
@@ -1409,6 +1442,11 @@ impl Rooms {
         removed: bool,
         shares: &crate::item_shares::Shares,
     ) -> Result<(), String> {
+        // A removed project is off the list by now, so the node stops following it at once: the
+        // relay calls below can be slow, and quitting Yoke ends them.
+        if removed {
+            crate::node_server::follow_later(self.dir.clone());
+        }
         let items = close_item_room(&self.dir, &self.relay, &self.token, project);
         let moved_from = self.moved_from(project);
         // The room it moved from goes first, so its links let no one in anywhere: while it can't
@@ -1751,8 +1789,7 @@ fn shut_saved(dir: &Path, relay: &str, mut h: HostRoom) -> Result<(), String> {
 }
 
 /// Moving a room that isn't on Yoke's test server while this app uses the live one.
-pub const NOT_MOVABLE: &str =
-    "Only a project shared on Yoke's test server can move to the live server.";
+pub const NOT_MOVABLE: &str = "Only sharing on Yoke's test server can move to the live server.";
 /// Stop sharing a moved project when its old room can't be deleted.
 pub const OLD_ROOM_KEPT: &str = "Sharing didn't stop: sharing for this project on Yoke's test server couldn't be deleted, so its links would still let people in. Try again in a minute.";
 
@@ -2718,14 +2755,16 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let (seen, requests) = mpsc::channel();
+        let d = tempfile::tempdir().unwrap();
+        let app = d.path().to_path_buf();
         std::thread::spawn(move || {
             let (mut socket, _) = listener.accept().unwrap();
             let request = read_whole(&mut socket);
+            let told = crate::node_server::told(&app);
             let _ = socket.write_all(json_reply("204 No Content", "").as_bytes());
-            seen.send(request.lines().next().unwrap_or_default().to_string())
-                .unwrap();
+            let line = request.lines().next().unwrap_or_default().to_string();
+            seen.send((line, told)).unwrap();
         });
-        let d = tempfile::tempdir().unwrap();
         let mut r = rooms(d.path());
         r.relay = base.clone();
         r.token = Arc::new(|| Ok("host-token".into()));
@@ -2734,15 +2773,15 @@ mod tests {
         save_item_room(d.path(), &item).unwrap();
 
         r.close("p", true, &shares(d.path())).unwrap();
-        assert_eq!(
-            requests
-                .recv_timeout(std::time::Duration::from_secs(4))
-                .unwrap(),
-            format!("DELETE /api/rooms/{ITEM_ROOM} HTTP/1.1")
-        );
+        let (line, told_first) = requests
+            .recv_timeout(std::time::Duration::from_secs(4))
+            .unwrap();
+        assert_eq!(line, format!("DELETE /api/rooms/{ITEM_ROOM} HTTP/1.1"));
+        // The project is off the list already, and the relay can be slow or away.
+        assert_eq!(told_first, 1, "the node is told before the relay is asked");
         assert!(load_item_room(d.path(), "p").unwrap().is_none());
         let told = crate::node_server::told(d.path());
-        assert_eq!(told, 1, "the node is told what this Mac still hosts");
+        assert_eq!(told, 2, "and again, what this Mac still hosts");
     }
 
     /// Local Wrangler uses the fake-Clerk fixture directory and exact loopback origin.

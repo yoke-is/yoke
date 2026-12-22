@@ -96,12 +96,18 @@ plist() { # ENTRY…: an entitlements plist from <key>…</key><value/> entries
   printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>%s</dict></plist>\n' "$*"
 }
 audio='<key>com.apple.security.device.audio-input</key><true/>'
+camera='<key>com.apple.security.device.camera</key><true/>'
+plist "$audio" "$camera" > "$tmp/both.plist"
+plist "$camera" "$audio" > "$tmp/both-swapped.plist"
 plist "$audio" > "$tmp/one.plist"
-plist "$audio" '<key>com.apple.security.cs.allow-jit</key><true/>' > "$tmp/two.plist"
-plist '<key>com.apple.security.device.audio-input</key><string>true</string>' > "$tmp/string.plist"
-stub only-audio "$tmp/one.plist"; stub extra "$tmp/two.plist"; stub string "$tmp/string.plist"; stub none
+plist "$audio" "$camera" '<key>com.apple.security.cs.allow-jit</key><true/>' > "$tmp/three.plist"
+plist '<key>com.apple.security.device.audio-input</key><string>true</string>' "$camera" > "$tmp/string.plist"
+stub both "$tmp/both.plist"; stub both-swapped "$tmp/both-swapped.plist"; stub only-audio "$tmp/one.plist"
+stub extra "$tmp/three.plist"; stub string "$tmp/string.plist"; stub none
 ents() { scripts/check-entitlements.sh "$tmp/$1" >/dev/null 2>&1 && echo pass || echo fail; }
-check "entitlements: audio-input alone passes" pass "$(ents only-audio)"
+check "entitlements: audio-input and camera pass" pass "$(ents both)"
+check "entitlements: audio-input and camera pass in either order" pass "$(ents both-swapped)"
+check "entitlements: audio-input without camera fails" fail "$(ents only-audio)"
 check "entitlements: an extra entitlement fails" fail "$(ents extra)"
 check "entitlements: none fails" fail "$(ents none)"
 check "entitlements: audio-input as the string \"true\" fails" fail "$(ents string)"

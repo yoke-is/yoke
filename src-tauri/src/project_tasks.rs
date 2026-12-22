@@ -14,7 +14,6 @@ pub mod board;
 
 const BD_TIMEOUT: Duration = Duration::from_secs(180);
 const SERVER_TIMEOUT: Duration = Duration::from_secs(60);
-
 /// What the server takes in one batch is 200 tasks and 2 MB.
 const BATCH_TASKS: usize = 200;
 const BATCH_BYTES: usize = 1_500_000;
@@ -201,7 +200,9 @@ impl Bd {
     fn write(&self, args: &[&str], stdin: Option<&str>) -> Result<String, String> {
         let mut all = vec!["--readonly=false", "--sandbox", "--actor", "yoke"];
         all.extend(args);
-        self.run(&all, stdin)
+        let said = self.run(&all, stdin);
+        crate::beads::wrote(&self.folder);
+        said
     }
 
     fn export(&self) -> Result<Held, String> {

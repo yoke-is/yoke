@@ -50,13 +50,14 @@ const START_AGENT: adapters::Tool = adapters::Tool {
     input: r#"{"type":"object","properties":{"name":{"type":"string","description":"The new agent's name."},"prompt":{"type":"string","description":"What it is to do first."}},"required":["name","prompt"]}"#,
 };
 
-/// The tools an agent in `role` at `autonomy` is offered over its own stdin and stdout: those its
-/// per-agent connection answers ([`AGENT_TOOLS`], and [`CONCIERGE_TOOLS`] for a Concierge whose
-/// level lets it start agents), so it isn't shown a tool that is always refused.
-pub fn tools_for(role: Role, autonomy: Option<Autonomy>) -> &'static [adapters::Tool] {
+/// The tools an agent in `role` is offered over its own stdin and stdout: those its per-agent
+/// connection answers, [`AGENT_TOOLS`], and [`CONCIERGE_TOOLS`] for a Concierge. They are fixed
+/// at launch, while a Concierge's level can change as it runs, so a Concierge is offered
+/// `start_agent` at any level and [`answer`] refuses it by the level at the time of each ask.
+pub fn tools_for(role: Role) -> &'static [adapters::Tool] {
     match role {
-        Role::Concierge if may_start(autonomy) => &[WHOAMI, REPORT, START_AGENT],
-        _ => &[WHOAMI, REPORT],
+        Role::Concierge => &[WHOAMI, REPORT, START_AGENT],
+        Role::Agent => &[WHOAMI, REPORT],
     }
 }
 
@@ -123,8 +124,11 @@ pub struct Agent {
     pub role: Role,
     /// The autonomy it was started at, which chose its [`access`]; a Concierge's also says
     /// whether it may start agents, and at what level they start. The person may change a
-    /// Concierge's since with `agent.autonomy`, which asks their Touch ID or password to raise it;
-    /// that changes what it may start, not the [`access`] it is already running with.
+    /// Concierge's since with `agent.autonomy`, which asks their Touch ID or password to raise it.
+    /// Whether it may start agents follows its current level from its next ask, on its connection or
+    /// over its stdin and stdout alike; they start at the lower of that and the level it was started
+    /// at. A raise changes its [`access`] at its next start; a lower brings its running
+    /// access down now, or stops it when its runtime can't (`agent_autonomy`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autonomy: Option<Autonomy>,
     pub life: Life,
@@ -155,9 +159,13 @@ impl Agent {
     /// started for it wherever it went, still runs.
     pub fn may_run(&self, procs: &[tree::Proc]) -> bool {
         match self.life {
+            // A node that stops mid-start saves it as unconfirmed when it loads again, so a
+            // start listed by a running node is one under way.
             Life::Starting => true,
             Life::Running => self.runs(procs),
-            _ => false,
+            // Spawned, perhaps, before the node stopped: what carries its tag is its process.
+            Life::Unconfirmed => tree::tagged_runs(procs, self.tag()),
+            Life::Exited | Life::Stopped => false,
         }
     }
 }
@@ -252,7 +260,7 @@ impl Start {
             effort: self.effort.as_deref(),
             resume: None,
             access: access(self.autonomy),
-            tools: tools_for(self.role, self.autonomy),
+            tools: tools_for(self.role),
         }
     }
 }
@@ -341,13 +349,16 @@ impl Agents {
     /// can't talk to it, but global Stop and the socket's agent check still count it.
     /// When this Mac's processes can't be listed, each agent is shown as it was saved.
     pub fn list(&self) -> Vec<Agent> {
-        self.list_read().0
+        self.list_read(false).0
     }
 
     /// [`Agents::list`], and whether the processes were listed. With no running agent there
-    /// is nothing to check, so no listing is read.
-    fn list_read(&self) -> (Vec<Agent>, bool) {
-        let any = self.by_id.values().any(|a| a.life == Life::Running);
+    /// is nothing to check, so no listing is read, unless `unsure` asks for one also when an agent
+    /// that may not have started has a tag to look for.
+    fn list_read(&self, unsure: bool) -> (Vec<Agent>, bool) {
+        let any = self.by_id.values().any(|a| {
+            a.life == Life::Running || (unsure && a.life == Life::Unconfirmed && a.tag.is_some())
+        });
         let procs = if any {
             (self.listed)()
         } else {
@@ -375,10 +386,10 @@ impl Agents {
         only_running(self.list())
     }
 
-    /// Every agent still running, or why none can be told running when this Mac's processes
-    /// can't be listed.
+    /// Every agent still running, or why none can be told running or ended when this Mac's
+    /// processes can't be listed, as for one that may not have started.
     pub fn running_listed(&self) -> Result<Vec<Agent>, &'static str> {
-        match self.list_read() {
+        match self.list_read(true) {
             (agents, true) => Ok(only_running(agents)),
             (_, false) => Err(UNLISTED_ALL),
         }
@@ -400,11 +411,29 @@ impl Agents {
             .collect()
     }
 
-    /// Every agent starting or running.
+    /// Every agent starting or running: what the start budget counts. A saved `running` one that
+    /// the node isn't waiting on (it ran from before a restart, or outlived a failed Stop) is left
+    /// out only once a listing shows nothing of it runs and its own pid has ended; when the
+    /// listing fails, or is empty, which a real one can't be (it would hold the node), it still
+    /// counts. The caller holds the node's lock, so an agent started meanwhile is already
+    /// `starting`. Known limit: a pid taken by another process whose start can't be read keeps
+    /// the agent's place.
     pub fn live(&self) -> Vec<&Agent> {
+        let any = self.by_id.values().any(|a| a.life == Life::Running);
+        let procs = if any {
+            (self.listed)().filter(|p| !p.is_empty())
+        } else {
+            None
+        };
         self.by_id
             .values()
-            .filter(|a| matches!(a.life, Life::Starting | Life::Running))
+            .filter(|a| match a.life {
+                Life::Starting => true,
+                Life::Running => procs
+                    .as_ref()
+                    .is_none_or(|p| a.runs(p) || a.leader_may_run()),
+                _ => false,
+            })
             .collect()
     }
 
@@ -538,6 +567,17 @@ impl Agent {
     /// Whether its pid was saved before the machine last started, so nothing of it can run.
     fn earlier_boot(&self) -> bool {
         tree::earlier_boot(self.boot.as_deref(), tree::boot_id())
+    }
+
+    /// Whether its own pid may still be its leader, asked of the kernel directly: a listing skips a
+    /// process it can't read. A pid whose start can't be read, or that has no start saved to
+    /// compare, may be.
+    fn leader_may_run(&self) -> bool {
+        !self.earlier_boot()
+            && self.pid.is_some_and(|pid| {
+                tree::running(pid)
+                    && tree::started(pid).is_none_or(|now| self.started.is_none_or(|s| s == now))
+            })
     }
 }
 
@@ -676,6 +716,8 @@ pub trait Tools {
     /// Start an agent in `by`'s own project and folder as request `id`, within the node's start
     /// budget: the new agent's id.
     fn start(&self, by: &Agent, id: &str, name: &str, prompt: &str) -> Result<String, String>;
+    /// Whether the agent `by` started as request `id` is live, or `None` when it never used `id`.
+    fn used(&self, by: &Agent, id: &str) -> Option<bool>;
 }
 
 /// One request on an agent's per-agent connection, answered as `agent` in `project` whatever
@@ -748,6 +790,17 @@ pub struct Served {
     tools: Arc<dyn Tools + Send + Sync>,
     starting: Arc<std::sync::atomic::AtomicUsize>,
     reported: Mutex<usize>,
+    /// The starts asked for over stdio that are under way or whose agent is live.
+    called: Arc<Mutex<Vec<Called>>>,
+}
+
+/// One start asked for over stdio.
+struct Called {
+    name: String,
+    prompt: String,
+    /// The request id it was given.
+    id: String,
+    under_way: bool,
 }
 
 impl Served {
@@ -757,7 +810,69 @@ impl Served {
             tools,
             starting: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             reported: Mutex::new(0),
+            called: Arc::default(),
         })
+    }
+
+    /// Answer tool call `id` over the agent's own stdin and stdout, as [`Served::handle`] does.
+    /// The runtime makes up a new id for every call, so a start goes under the new agent's name
+    /// instead: in lower case, as a Mac's disk ignores case in its folder, and numbered when that
+    /// is used. The same start again (its name and prompt) while the first is under way or its
+    /// agent is live is that one, not another.
+    pub fn call(
+        &self,
+        id: String,
+        method: String,
+        params: Map<String, Value>,
+        later: impl FnOnce(Message) + Send + 'static,
+    ) -> Option<Message> {
+        let text = |k: &str| params.get(k).and_then(Value::as_str).unwrap_or("");
+        let (name, prompt) = (text("name").to_string(), text("prompt").to_string());
+        // A name that can't be an id is refused by the start itself, which says why.
+        if method != "start_agent" || !contract::valid_id(&name) {
+            return self.handle(id, method, params, later);
+        }
+        let start = {
+            let mut called = self.called.lock().unwrap_or_else(|e| e.into_inner());
+            let used = |id: &str| self.tools.used(&self.agent, id);
+            called.retain(|c| c.under_way || used(&c.id) == Some(true));
+            let before = called.iter().find(|c| c.name == name && c.prompt == prompt);
+            if before.is_some_and(|c| c.under_way) {
+                return Some(Message::error(&id, "That start is still running."));
+            }
+            if let Some(c) = before {
+                let start = c.id.clone();
+                drop(called);
+                return self.handle(start, method, params, later);
+            }
+            let start = (1..)
+                .map(|n| numbered(&name.to_ascii_lowercase(), n))
+                .find(|id| called.iter().all(|c| c.id != *id) && used(id).is_none())
+                .expect("numbers don't run out");
+            called.push(Called {
+                name,
+                prompt,
+                id: start.clone(),
+                under_way: true,
+            });
+            start
+        };
+        let (called, ended) = (self.called.clone(), start.clone());
+        let end = move || {
+            let mut called = called.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(c) = called.iter_mut().find(|c| c.id == ended) {
+                c.under_way = false;
+            }
+        };
+        let end_later = end.clone();
+        let now = self.handle(start, method, params, move |m| {
+            end_later();
+            later(m);
+        });
+        if now.is_some() {
+            end();
+        }
+        now
     }
 
     /// Answer request `id`. A start, which checks the runtime's sign-in first, is answered on a
@@ -770,8 +885,8 @@ impl Served {
         params: Map<String, Value>,
         later: impl FnOnce(Message) + Send + 'static,
     ) -> Option<Message> {
-        // fd 3 checks this when it parses a request; a call over stdio comes with the id Claude
-        // Code gave it, which becomes part of a started agent's id and so of its folder's path.
+        // fd 3 checks this when it parses a request; a call over stdio can come with the id
+        // Claude Code gave it. A start's becomes part of its agent's id and so of its folder's path.
         if !contract::valid_id(&id) {
             return Some(Message::error(
                 &id,
@@ -822,6 +937,15 @@ impl Served {
         }
         Some(reply)
     }
+}
+
+/// `name` as an id, with `n` after it from the second on; a long name is cut to leave room.
+fn numbered(name: &str, n: usize) -> String {
+    if n == 1 {
+        return name.to_string();
+    }
+    let n = format!("-{n}");
+    format!("{}{n}", &name[..name.len().min(64 - n.len())])
 }
 
 /// A node answer as a tool's: its result as JSON text, or its error.
