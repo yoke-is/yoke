@@ -154,6 +154,22 @@ it("deploys once, shows the new address, and shows the relay's reason when refus
   sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-site")!.click();
   await vi.waitFor(() => expect(sitePreview(p)!.querySelector("[role=alert]")?.textContent).toBe("Everything is stopped. Resume to deploy a preview."));
 });
+it("after a deploy, says what the next one sends from the fresh read, not the first", async () => {
+  const p = { id: "site-plan" } as Project;
+  let reads = 0;
+  vi.mocked(call).mockImplementation(async (cmd: string) => cmd === "site_deploy_state"
+    // The first read finds the relay can't host Workers; by the read after the deploy, it can.
+    ? reads++ === 0
+      ? { local: true, site: "public", without_worker: "wrangler.jsonc", live: null }
+      : { local: true, site: "public", worker: "wrangler.jsonc", live: "https://ydp-4.yoke-is.workers.dev", access: "permissioned" }
+    : { at: 1, project: "site-plan", action: "deploy", ok: true, url: "https://ydp-4.yoke-is.workers.dev" });
+  sitePreview(p);
+  await vi.waitFor(() => expect(sitePreview(p)?.querySelector(".deploy-site")).toBeTruthy());
+  sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-site")!.click();
+  await vi.waitFor(() => expect(reads).toBe(2));
+  await vi.waitFor(() => expect(sitePreview(p)!.textContent).toContain("Deploy again builds the Worker in wrangler.jsonc with the project's own wrangler, then publishes it with public/."));
+  expect(sitePreview(p)!.textContent).not.toContain("without the Worker");
+});
 it("says how many files the deploy skipped, and which", () => {
   const live = { local: true, site: "dist", live: "https://ydp-1.yoke-is.workers.dev" };
   const one = previewSection({ ...idle, value: live, skipped: ["/credentials.js"] }, vi.fn(), vi.fn())!;
