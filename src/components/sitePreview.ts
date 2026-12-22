@@ -5,6 +5,7 @@ import type { Project } from "../logic";
 import { askPublic } from "./askPublic";
 import { packLine, type Pack } from "./deployPackLogic";
 import { historyLines, undoesRollBack, type DeployEntry } from "./deployHistoryLogic";
+import { sendsLine, type Sends } from "./deployPlanLogic";
 
 /** GitHub check runs on the commit the project folder has checked out. */
 export interface HeadChecks { sha: string; state: "passing" | "failing" | "pending" | "none" | "unknown"; failing: string[]; pending: string[] }
@@ -141,8 +142,24 @@ function productSection(id: string, state: Preview, title: string, checks?: Head
   }, () => { void call("site_preview_open", { id }).catch(() => { state.error = "Couldn't open the preview. Log in and try again."; render(); }); }, title, id);
 }
 
-type Draft = { name: string; folder: string; busy?: boolean; choosing?: boolean; error?: string };
+/** `sends`: what the picked folder's deploy sends, once read. */
+type Draft = { name: string; folder: string; busy?: boolean; choosing?: boolean; error?: string; sends?: string };
 const drafts = new Map<string, Draft>();
+
+/** Read what `folder` would deploy as a product of `p`, for the form to say before a name is given.
+ * An answer for a folder no longer picked, or for a form closed meanwhile, is dropped. */
+async function readSends(p: Project, draft: Draft, folder: string) {
+  draft.sends = undefined;
+  let line: string;
+  try { line = sendsLine(await call<Sends>("site_product_plan", { id: p.id, folder })); }
+  catch (e) {
+    const err = e as { kind?: string; message?: string } | null;
+    line = err?.kind === "invalid" && err.message ? err.message : "Couldn't read what this folder deploys. Choose it again.";
+  }
+  if (drafts.get(p.id) !== draft || draft.folder !== folder) return;
+  draft.sends = line;
+  render();
+}
 
 async function deployProduct(p: Project, state: Preview, draft: Draft) {
   if (draft.busy || draft.choosing || !draft.name.trim() || !draft.folder) return;
@@ -178,7 +195,7 @@ function addProduct(p: Project, state: Preview): HTMLElement {
     draft.error = undefined;
     render();
     void chooseFolder({ directory: true, defaultPath: p.folder, title: "Choose a product folder" }).then(folder => {
-      if (typeof folder === "string") draft.folder = folder;
+      if (typeof folder === "string" && folder !== draft.folder) { draft.folder = folder; void readSends(p, draft, folder); }
     }, () => { draft.error = "Couldn't choose a folder. Try again."; })
       .finally(() => { draft.choosing = false; render(); });
   }, "btn"), "deploy-product-folder", "deploy-product-name");
@@ -195,7 +212,7 @@ function addProduct(p: Project, state: Preview): HTMLElement {
     h("label", {}, "Name", name),
     h("div", { class: "deploy-product-folder" }, h("span", {}, "Folder"), choose,
       draft.folder ? h("span", {}, draft.folder.startsWith(`${p.folder}/`) ? draft.folder.slice(p.folder.length + 1) : draft.folder) : null),
-    h("p", {}, "New previews are Permissioned. ", packLine(price && { ...price, state: "none" }, false).text),
+    h("p", {}, draft.sends ?? "New previews are Permissioned.", " ", packLine(price && { ...price, state: "none" }, false).text),
     h("div", { class: "deploy-actions" }, submit, cancel),
     draft.error ? h("p", { role: "alert" }, draft.error) : null);
   form.addEventListener("submit", e => { e.preventDefault(); void deployProduct(p, state, draft); });
@@ -315,8 +332,8 @@ export function previewSection(s: Preview, deploy: () => void, takeDown: () => v
   return h("section", attrs,
     h("h3", {}, title),
     v.site === null
-      ? h("p", {}, v.refused ?? "No site found. Add an index.html, or build into dist, build, out or public.")
-      : h("p", {}, paused ? "Preview paused." : live && down ? "This preview is down. Deploy again to bring it back as Permissioned." : live ? v.access === "public" ? "Public: anyone with the address can open it." : v.access === "permissioned" ? "Permissioned: only signed-in project members, and anyone who used a link from Shipped, can open it." : v.access === "ungated" ? "Public: anyone with the address can open it. Deploy again to make it Permissioned." : "Preview access couldn't be read. Refresh to check it." : v.without_worker ? `Publishes ${v.site ? `${v.site}/` : "the project folder"} without the Worker in ${v.without_worker}: Yoke's relay can't host a project's own Worker yet. New previews are Permissioned.` : v.worker ? `Builds the Worker in ${v.worker} with the project's own wrangler, then publishes it${v.site ? ` with ${v.site}/` : ""}. New previews are Permissioned.` : `Publishes ${v.site ? `${v.site}/` : "the project folder"}. New previews are Permissioned.`),
+      ? h("p", {}, sendsLine(v))
+      : h("p", {}, paused ? "Preview paused." : live && down ? "This preview is down. Deploy again to bring it back as Permissioned." : live ? v.access === "public" ? "Public: anyone with the address can open it." : v.access === "permissioned" ? "Permissioned: only signed-in project members, and anyone who used a link from Shipped, can open it." : v.access === "ungated" ? "Public: anyone with the address can open it. Deploy again to make it Permissioned." : "Preview access couldn't be read. Refresh to check it." : sendsLine(v)),
     ask ?? h("label", {}, "Access ", select),
     link ? h("p", {}, link) : null,
     v.site !== null || live || paused ? (line => h("p", { class: line.paused ? "deploy-pack paused" : "deploy-pack", ...(line.paused ? { role: "status" } : {}) }, line.text))(packLine(v.pack, !!live)) : null,

@@ -447,3 +447,38 @@ it("tells the owner how to keep their project's own preview when it went missing
   expect(button(undefined, true).disabled, "while the project deploys").toBe(true);
   expect(button().disabled).toBe(false);
 });
+
+it("says what a picked product folder deploys, a Worker's build included, and only for the folder picked last", async () => {
+  const p = { id: "worker-product", name: "Yoke", folder: "/code/yoke" } as Project;
+  const answers = new Map<string, (v: unknown) => void>();
+  vi.mocked(call).mockImplementation((cmd: string, args?) => {
+    if (cmd === "site_product_plan") return new Promise(resolve => answers.set(String(args?.folder), resolve));
+    return Promise.resolve({ local: true, site: "dist", live: null, pack: { state: "none", price_credits: 5, paid_until: null }, products: [] });
+  });
+  const form = () => sitePreview(p)?.querySelector<HTMLFormElement>(".deploy-product-form");
+  const choose = async (folder: string) => {
+    vi.mocked(open).mockResolvedValueOnce(folder);
+    form()!.querySelector<HTMLButtonElement>('[aria-label="Choose folder"]')!.click();
+    await vi.waitFor(() => expect(answers.has(folder)).toBe(true));
+  };
+  await vi.waitFor(() => expect(sitePreview(p)?.querySelector(".deploy-add-product")).toBeTruthy());
+  sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-add-product")!.click();
+  await choose("/code/yoke/apps/web");
+  // Not read yet: nothing is claimed about what goes.
+  expect(form()!.textContent).toContain("New previews are Permissioned. Costs 5 credits");
+  expect(form()!.textContent).not.toContain("Publishes");
+  await choose("/code/yoke/apps/api");
+  answers.get("/code/yoke/apps/web")!({ site: "apps/web", worker: null, refused: null, without_worker: null });
+  await Promise.resolve();
+  expect(form()!.textContent).not.toContain("Publishes apps/web/");
+  answers.get("/code/yoke/apps/api")!({ site: "apps/api/public", worker: "wrangler.toml", refused: null, without_worker: null });
+  await vi.waitFor(() => expect(form()!.textContent).toContain("Builds the Worker in wrangler.toml with the project's own wrangler, then publishes it with apps/api/public/. New previews are Permissioned. Costs 5 credits"));
+  expect(call).toHaveBeenCalledWith("site_product_plan", { id: p.id, folder: "/code/yoke/apps/api" });
+  vi.mocked(call).mockImplementation((cmd: string) => cmd === "site_product_plan"
+    ? Promise.reject({ kind: "invalid", message: "Yoke never publishes from a folder called secrets. Pick another." })
+    : Promise.resolve({ local: true, site: "dist", live: null, products: [] }));
+  vi.mocked(open).mockResolvedValueOnce("/code/yoke/secrets");
+  form()!.querySelector<HTMLButtonElement>('[aria-label="Choose folder"]')!.click();
+  await vi.waitFor(() => expect(form()!.textContent).toContain("Yoke never publishes from a folder called secrets. Pick another."));
+  expect(form()!.textContent).not.toContain("Builds the Worker");
+});
