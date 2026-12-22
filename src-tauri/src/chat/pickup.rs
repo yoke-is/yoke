@@ -251,18 +251,11 @@ impl Record {
     }
 }
 
-/// Whether the agent holding `ticket` in `project`'s swarm has it now: queued, being delivered,
-/// or delivered or completed (taken up, answered or not). False when it failed, was interrupted,
-/// stopped with its agent paused or is gone, its agent left, or the swarm can't be read or
-/// doesn't say.
-pub(super) fn agent_has(bridge: &KitchenBridge, project: &Project, ticket: &str) -> bool {
-    holding(bridge, project, ticket) == Holding::Has
-}
-
-/// What `project`'s swarm says of `ticket`, for a send nobody asked for.
+/// What `project`'s swarm says of `ticket`.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Holding {
-    /// Its agent has it: see [`agent_has`].
+    /// The agent holding it has it now: queued, being delivered, or delivered or completed (taken
+    /// up, answered or not).
     Has,
     /// The swarm says its delivery failed, and its agent is there and neither blocked nor paused.
     Failed,
