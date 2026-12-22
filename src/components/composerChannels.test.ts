@@ -849,6 +849,20 @@ describe("content written in more than one channel, or after the chat moved", ()
     expect(went()).toEqual([]);
   });
 
+  it("a hand-over after the chat moved keeps the channel its words were written in", async () => {
+    const { gather } = await import("../carry");
+    type("Our secret");
+    jump("m9");
+    expect(asks()).toBe("You wrote this message for secret. Choose where it goes:");
+    const given = await gather();
+    expect(given.filter((c) => c.key === "p#channels").map((c) => JSON.parse(c.text))).toEqual([["c1"]]);
+    // No reload followed: the box still asks.
+    draw();
+    expect(asks()).toBe("You wrote this message for secret. Choose where it goes:");
+    await enter();
+    expect(went()).toEqual([]);
+  });
+
   it("words the box is letting go of go across a reload", async () => {
     const { gather } = await import("../carry");
     type("Kept");

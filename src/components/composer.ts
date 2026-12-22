@@ -287,7 +287,9 @@ carry("composer", async () => {
     // a send under way holds is its own to put back from here, as after any hand-off.
     handedOff += 1;
     said = await b.vc.controller.handOff();
-    if (built === b && current === p) setDraft(b, said);
+    const words = said;
+    // Put back, not written now, so it is still for the channel it was written in.
+    if (built === b && current === p) puttingBack(() => setDraft(b, words));
   }
   // The first copy only stands in for a project the list no longer shows (closed meanwhile, its
   // state dropped by a redraw); for one still listed, what was sent or cleared meanwhile is gone.
