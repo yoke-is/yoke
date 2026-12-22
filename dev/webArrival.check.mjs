@@ -354,6 +354,18 @@ async function check(name, browser, viewport) {
       assert.equal(await kept(page), false, 'shared item: taken from the tab once read');
       await done();
     }
+    // Back from the sign-in page is the same person: the item's own sign-in step is there again.
+    for (const uat of [1797500000, 0]) {
+      const when = `shared item, Back, yoke.is sign-in ${uat}`;
+      const { page, done } = await leave(when, uat);
+      await page.goBack();
+      await page.locator('.dialog.signin').getByRole('button', { name: 'Log in' }).click({ timeout: 15_000 }).catch(() => assert.fail(`${when}: no sign-in step`));
+      await pressContinue(page);
+      await signedIn(page);
+      await opened(page).waitFor({ timeout: 15_000 }).catch(() => assert.fail(`${when}: the item is lost`));
+      assert.equal(await kept(page), false, `${when}: taken from the tab once read`);
+      await done();
+    }
     // `uat` is the yoke.is sign-in: with one, the app starts the next sign-in by itself.
     for (const uat of [1797500000, 0]) {
       const when = `shared item, sign-in abandoned, yoke.is sign-in ${uat}`;

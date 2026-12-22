@@ -54,7 +54,7 @@ async function bootWeb() {
   };
   const client = await createWebClient({ issuer, clientId, relay, redirect: location.origin + callbackPath }, env, transport, trustedRelays, async message => window.confirm(message), undefined, callback ? null : initialInvite);
   let sharedItem = initialSharedItem;
-  const arrival = { path, sharedItem: !!initialSharedItem, cookie: document.cookie, issuer, host: location.hostname, session: env.session, local: () => localStorage };
+  const arrival = { path, cookie: document.cookie, issuer, host: location.hostname, session: env.session, local: () => localStorage };
   client.auth.onSignedOut((_sub, here) => {
     staySignedOut({ ...arrival, cookie: document.cookie }, here);
     takeKeptSharedItem(env.session);
@@ -63,9 +63,11 @@ async function bootWeb() {
 
   // Only Back from the sign-in page is the same person returning to the link they had.
   const [entry] = performance.getEntriesByType("navigation") as PerformanceNavigationTiming[];
-  const returned = !callback && !initialInvite && !initialSharedItem && entry?.type === "back_forward" ? invite ?? link : null;
+  const back = !callback && !initialInvite && !initialSharedItem && entry?.type === "back_forward";
+  const returned = back ? invite ?? link : null;
+  if (back && !returned) sharedItem = item;
   if (returned) client.restoreInvite(returned);
-  else if (startsOnArrival(arrival)) {
+  else if (startsOnArrival({ ...arrival, sharedItem: !!sharedItem })) {
     notice("Signing you in…", "status");
     return client.auth.beginSignIn();
   }
