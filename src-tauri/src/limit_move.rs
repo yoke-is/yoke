@@ -1396,21 +1396,29 @@ pub fn tell_of_stalled_handovers(
     let Ok(_move) = MOVE.try_lock() else {
         return Ok(());
     };
-    let store = b.store();
-    tell_stalled(store, stop, now, &|project, note| {
-        let p = store.get_project(project).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                NotTold::Never(e.into())
-            } else {
-                NotTold::Yet(e.into())
-            }
-        })?;
-        let st = b.status(&p).map_err(NotTold::Yet)?;
-        let lead = st
-            .sous()
-            .ok_or_else(|| NotTold::Never(failed("the swarm has no Concierge")))?;
-        send_to_concierge(b, &p, &lead.name, lead_paused(lead), note, true).map_err(NotTold::Yet)
+    tell_stalled(b.store(), stop, now, &|project, note| {
+        tell_of_stalled(b, project, note)
     })
+}
+
+/// Ask `project`'s Concierge, from Yoke, to see to a cut-off handover ([`stalled_note`]).
+fn tell_of_stalled(
+    b: &KitchenBridge,
+    project: &str,
+    note: &str,
+) -> std::result::Result<Told, NotTold> {
+    let p = b.store().get_project(project).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            NotTold::Never(e.into())
+        } else {
+            NotTold::Yet(e.into())
+        }
+    })?;
+    let st = b.status(&p).map_err(NotTold::Yet)?;
+    let lead = st
+        .sous()
+        .ok_or_else(|| NotTold::Never(failed("the swarm has no Concierge")))?;
+    send_to_concierge(b, &p, &lead.name, lead_paused(lead), note, true).map_err(NotTold::Yet)
 }
 
 /// [`tell_of_stalled_handovers`], telling through `tell` (project, note). A Concierge told is
@@ -6799,7 +6807,11 @@ mod tests {
             Some(Some("eng-moved")),
         )
         .unwrap();
-        tell_of_stalled_handovers(&rig.bridge, &stop, NOW + STALLED_AFTER).unwrap();
+        // Through the live telling, without the move lock other tests in this module take.
+        tell_stalled(store, &stop, NOW + STALLED_AFTER, &|project, note| {
+            tell_of_stalled(&rig.bridge, project, note)
+        })
+        .unwrap();
         let shown = handoff_failures(store).unwrap();
         assert_eq!(shown.len(), 1, "{shown:?}");
         assert_eq!(
