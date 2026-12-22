@@ -2598,7 +2598,7 @@ mockIPC(async (cmd, args) => {
       return r ? { ...r, requests: r.requests?.filter((q) => q.status !== "dismissed") } : null;
     }
     case "room_domains":
-      return params.has("domains") ? mockDomains : null;
+      return params.has("domains") ? { domains: mockDomains, not_set_up: params.get("domains") === "off" } : null;
     case "room_domain_add": {
       const domain = String(a.domain ?? "").trim().toLowerCase();
       if (["gmail.com", "outlook.com", "yahoo.com"].includes(domain))
