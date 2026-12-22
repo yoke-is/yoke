@@ -559,6 +559,8 @@ function mentionSource(text: string): string {
 /** The recipient handles written outside code and quoted lines, as `mentionKey`s. Where a
  *  mention could mean more than one handle, `knows` picks the longest it knows. */
 export function authoredMentions(text: string, knows?: (key: string) => boolean): string[] {
+  // Most messages of a long thread mention no one, and masking their code and quotes is the slow part.
+  if (!text.includes("@")) return [];
   return mentionsIn(mentionSource(text), knows).map((m) => mentionKey(m.handle));
 }
 
@@ -1281,7 +1283,8 @@ export function mergePolled(polled: ChatEvent[], shown: ChatEvent[]): { thread: 
     if (n > 0) have.set(eventKey(e), n - 1);
     return n === 0;
   });
-  const thread = [...polled, ...extra];
+  // The same array when nothing is added: what was worked out of it (`kept`) then serves the inbox too.
+  const thread = extra.length ? [...polled, ...extra] : polled;
   return { thread, grew: thread.length !== shown.length };
 }
 

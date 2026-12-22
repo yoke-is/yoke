@@ -72,9 +72,10 @@ export function openDialog(kind: "invite" | "bots", project: string, bead?: stri
   open = { kind, project, bead, canvas };
   botsEl = null;
   invite = null;
-  render();
+  // Before the first draw, which shows Share already being set up rather than a way to start it.
   const p = selectedProject();
-  if (kind === "invite" && !guest && p?.id === project) prepareInvite(p);
+  if (kind === "invite" && !guest && p?.id === project) void prepareInvite(p);
+  render();
 }
 
 /** An agent's instructions: edit its own, or with `reset`, give it the default from Settings. */
