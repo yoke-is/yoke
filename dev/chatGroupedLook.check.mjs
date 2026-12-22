@@ -58,6 +58,19 @@ async function run(engine, view, width, height) {
     await page.waitForTimeout(800);
     if (out) await page.locator('.thread-box').screenshot({ path: `${out}/look-${name}${tag}.png` });
     if (process.env.SHOT_TAG === 'before') return;
+    // Then the rows the picture leaves out: a review badge, a post nobody asked for, a cancelled ask.
+    await page.evaluate(async (id) => {
+      const { chat } = await import('/src/chat.ts');
+      const { render } = await import('/src/app.ts');
+      const list = chat.threads.get(id).map((e) => (e.type === 'reply' && e.id === 'build' && e.is_final ? { ...e, text: `_Shown before review._\n\n${e.text}` } : e));
+      const demo = list.findIndex((e) => e.id === 'demo');
+      const { at, to, author } = list[demo];
+      list.splice(demo, 0, { type: 'posted', id: 'note', at: at - 60_000, file: 'note.md', text: 'The notes for the demo are up to date.' });
+      list.push({ type: 'sent', id: 'late', at: at + 200_000, to, label: 'AD', text: 'Never mind the notes.', author }, { type: 'cancelled', id: 'late', at: at + 210_000 });
+      chat.threads.set(id, list);
+      render();
+    }, ID);
+    await page.locator('.thread .working.cancelled').waitFor({ state: 'attached' });
     const got = await page.evaluate(() => {
       const q = (key, part = '') => document.querySelector(`.thread [data-msg="${key}"]${part}`);
       const left = (el) => { const r = document.createRange(); r.selectNodeContents(el); return Math.round(r.getBoundingClientRect().left); };
@@ -66,11 +79,16 @@ async function run(engine, view, width, height) {
       const words = q('pause', ' .bubble p');
       return {
         size: getComputedStyle(words).fontSize,
-        bubbles: ['pause', 'stop', 'build', 'demo'].filter((k) => getComputedStyle(q(k, ' .bubble')).backgroundColor !== clear),
+        bubbles: ['pause', 'stop', 'build', 'demo', 'late'].filter((k) => getComputedStyle(q(k, ' .bubble')).backgroundColor !== clear),
         mine,
         kinds: [...document.querySelectorAll('.thread .under-ask:not(.progress) > .who > .kind')].map((k) => k.getAttribute('aria-label')),
-        rules: ['pause', 'build', 'demo'].filter((k) => !mine.includes(k) && getComputedStyle(q(k)).borderTopWidth !== '0px'),
+        rules: ['pause', 'build', 'demo', 'late'].filter((k) => !mine.includes(k) && getComputedStyle(q(k)).borderTopWidth !== '0px'),
         column: [left(words) - document.querySelector('.thread details.chat-fold').getBoundingClientRect().left, left(words) - q('pause#2', ' > .who').getBoundingClientRect().left].map(Math.round),
+        // The name over its own words, with and without a review badge in the row.
+        names: ['pause#2', 'build#1'].map((k) => Math.round(left(q(k, ' > .who > b')) - left(q(k, ' > .reply-body p')))),
+        badge: q('build#1', ' > .who > .review-badge') !== null,
+        // Every line on how an ask is going, measured against the words of the message it is about.
+        status: [...document.querySelectorAll('.thread .working')].map((w) => Math.round(w.getBoundingClientRect().left - left(words))),
         overflow: document.querySelector('.thread').scrollWidth - document.querySelector('.thread').clientWidth,
       };
     });
@@ -78,8 +96,10 @@ async function run(engine, view, width, height) {
     assert.equal(got.size, '15px', `${name}: another person's words`);
     assert.deepEqual(got.bubbles, got.mine, `${name}: only the viewer's own messages sit in a bubble`);
     assert.deepEqual(got.kinds, ['Claude Code', 'Codex', 'Claude Code', 'Claude Code'], `${name}: each answer's agent kind`);
-    assert.deepEqual(got.rules, ['build', 'demo'].filter((k) => !got.mine.includes(k)), `${name}: a rule above each later conversation, none above the first`);
+    assert.deepEqual(got.rules, ['build', 'demo', 'late'].filter((k) => !got.mine.includes(k)), `${name}: a rule above each later conversation, none above the first`);
     assert.deepEqual(got.column, [0, 0], `${name}: agents' lines start where the person's words do`);
+    assert.deepEqual([got.names, got.badge], [[0, 0], true], `${name}: each name starts where its words do`);
+    assert.ok(got.status.length > 0 && got.status.every((x) => x === 0), `${name}: status lines start in the same column`);
     assert.equal(got.overflow, 0, `${name}: no sideways scroll`);
     assert.deepEqual(errors, []);
   } finally {

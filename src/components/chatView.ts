@@ -67,7 +67,7 @@ import { promptRail, type Rail, type RailAnswer, type RailPrompt } from "./promp
 import { watchMentionsRead } from "./mentionReading";
 import { currentInbox } from "./inboxView";
 import type { InboxItem } from "../inboxLogic";
-import { firstLine, mentionHandlesFrom, showMessagesWith } from "../attention";
+import { firstLine, mentionHandlesFrom, needsPerson, showMessagesWith } from "../attention";
 import { promptCards } from "./promptCard";
 import { admittedMembers, needsYokeUpdate, roomMembers, waitingCards } from "../room";
 import { listenButton } from "./listenButton";
@@ -1033,7 +1033,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const kind = kindOf(agent?.backend);
     const msg = h(
       "div",
-      { class: `msg${needsAnswer(r.text) ? " asks" : ""}${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}${reading ? " one-reading" : ""}${t.posted ? "" : " under-ask"}`, "data-msg": replyKey, "data-anchor": r.key },
+      { class: `msg${needsPerson(r.text) ? " needs-person" : ""}${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}${reading ? " one-reading" : ""}${t.posted ? "" : " under-ask"}`, "data-msg": replyKey, "data-anchor": r.key },
       h("div", { class: "who" },
         kind ? kindIcon(kind) : null,
         who === HELP ? helpName() : h("b", {}, who),

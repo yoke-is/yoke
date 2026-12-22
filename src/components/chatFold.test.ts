@@ -128,8 +128,13 @@ it("shows another person's words at 15 px with no bubble, and keeps the viewer's
   style.remove();
 });
 
-it("leaves an answer that asks the person something out of the quieter type", async () => {
-  const { draw } = await setup([asked("a", 1, "Write the page"), answer("a", 2, "The page is ready."), asked("b", 3, "Price it"), answer("b", 4, "<!-- yoke:needs-answer -->\nMonthly or yearly?")]);
+it("keeps an answer that needs the person in full-strength type, and only that", async () => {
+  const { draw } = await setup([
+    asked("a", 1, "Write the page"), answer("a", 2, "The page is ready."),
+    asked("b", 3, "Price it"), answer("b", 4, "<!-- yoke:needs-answer -->\nMonthly or yearly?"),
+    asked("c", 5, "Check the site"), answer("c", 6, "<!-- yoke:urgent -->\nThe site is down."),
+    asked("d", 7, "Merge the two asks"), answer("d", 8, "<!-- yoke:one-reading bead=task-7 a=msg-a b=msg-b -->\nOne page with prices."),
+  ]);
   const el = draw();
-  expect(["a#0", "b#0"].map((key) => el.querySelector(`[data-msg="${key}"]`)!.classList.contains("asks"))).toEqual([false, true]);
+  expect(["a#0", "b#0", "c#0", "d#0"].map((key) => el.querySelector(`[data-msg="${key}"]`)!.classList.contains("needs-person"))).toEqual([false, true, true, true]);
 });
