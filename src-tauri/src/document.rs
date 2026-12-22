@@ -78,12 +78,12 @@ fn from_root(root: &Path, real: &Path, link: &str) -> Result<PathBuf, BridgeErro
 fn holds_secrets(rel: &Path) -> bool {
     let name = rel.file_name().unwrap_or_default().to_string_lossy();
     let ending = rel.extension().unwrap_or_default();
-    let markdown = ["md", "markdown"]
-        .iter()
-        .any(|e| ending.eq_ignore_ascii_case(e));
-    let settings = (name.to_ascii_lowercase().split('.').skip(1))
-        .any(|part| ["env", "tfvars", "tfstate"].contains(&part));
-    ((secret(&name) || settings) && !markdown)
+    let is = |endings: &[&str]| endings.iter().any(|e| ending.eq_ignore_ascii_case(e));
+    // Code may be named for the settings it reads (`jest.env.js`).
+    let settings = !is(&["js", "mjs", "cjs", "ts"])
+        && (name.to_ascii_lowercase().split('.').skip(1))
+            .any(|part| ["env", "tfvars", "tfstate"].contains(&part));
+    ((secret(&name) || settings) && !is(&["md", "markdown"]))
         || rel.iter().any(|part| is_private(&part.to_string_lossy()))
 }
 
@@ -187,7 +187,7 @@ mod tests {
         let d = project();
         let root = d.path().join("site");
         fs::create_dir(root.join("Secrets")).unwrap();
-        for name in ["app.ts", "run.log", "data.json", "secret-links.md"] {
+        for name in ["app.ts", "jest.env.js", "run.log", "secret-links.md"] {
             fs::write(root.join(name), "as written").unwrap();
             assert_eq!(read(&root, name).unwrap().text, "as written", "{name}");
         }

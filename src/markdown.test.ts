@@ -190,7 +190,7 @@ describe("links to a document in the project's folder", () => {
   });
 
   it("reads any kind of file, and leaves off the line it points at", () => {
-    for (const path of ["src/app.ts", "/Users/ada/site/data.json", "run.log", "docs/shot@2x.png"]) expect(docPath(path)).toBe(path);
+    for (const path of ["src/app.ts", "/Users/ada/site/data.json", "run.log", "lcov.info", "docs/shot@2x.png"]) expect(docPath(path)).toBe(path);
     for (const end of [":12", ":12:4", ":12-20", "#L12"]) for (const path of ["docs/plan.md", "lib.rs"]) expect(docPath(path + end)).toBe(path);
     expect(inline("[app.ts:12](src/app.ts:12)")).toEqual([doc("src/app.ts", "app.ts:12")]);
   });
