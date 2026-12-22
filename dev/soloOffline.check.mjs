@@ -34,7 +34,7 @@ const SERVER = {
   relay_up: { why: 'sharing', anytime: true },
   room_invites: { why: 'sharing' },
   // Credits: the balance from the relay (ai::status), which Settings → Credits reads.
-  ai_status: { why: 'credits for Memory', anytime: true },
+  ai_status: { why: 'credits for Memory' },
   // Memory: Sparkle, for a project the host turned it on for.
   memory_read: { why: 'Memory' },
   // Deploys: Cloudflare previews through the relay.

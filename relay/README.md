@@ -861,8 +861,9 @@ From the repository root, rerun the rendered join/CSP check with
 
 ### Read-aloud charges
 
-For the default Mac voice, speech is made locally. Before a reply starts
-playing, the app asks the relay to charge for it:
+The current desktop app doesn't read replies aloud and calls neither route below; they stay for
+apps from before that change. For the default Mac voice, speech was made locally. Before a reply
+started playing, the app asked the relay to charge for it:
 
 - `POST /api/speech/charge` takes `{ "operation": "<ULID>", "chars": 603 }`, with a
   Clerk OAuth bearer token whose subject selects the account. `chars` is the
@@ -879,7 +880,7 @@ playing, the app asks the relay to charge for it:
 - A modified app could skip the request. That is accepted: the speech costs Yoke
   nothing, and the shipped app refuses to speak a reply it has not been charged for.
 
-With Google natural voice enabled in the desktop app, `POST /api/speech` accepts
+With Google natural voice enabled in an app from before that change, `POST /api/speech` accepts
 prepared text and returns metered audio and word timing. See the
 [Google speech contract](../docs/google-speech.md) for limits and settings.
 
