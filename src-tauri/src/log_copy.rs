@@ -773,15 +773,16 @@ const ORDINARY: [&str; 14] = [
     "was",
 ];
 
+/// Words that name a device wherever they stand; `mac`, `mini`, `mbp` and `air` need an end.
+const DEVICES: &str = "airpods|macbook|mac-?mini|mac-?studio|mac-?pro|imac|iphone|ipad|laptop";
+
 /// Where the name `re` finds starts a word that says whose something is. A device's name has it
 /// with an ending from the owner's language: `danas-macbook-pro`, and `DananoMacBook-Pro` and
 /// `Danaui-MacBookPro`, the network names of `DanaのMacBook Pro` and `Dana의 MacBook Pro`. With a
 /// capital, a bare s is enough (`Danas Beats`).
 fn owners<'a>(re: &'a Regex, text: &'a str) -> impl Iterator<Item = Range<usize>> + 'a {
     static DEVICE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(
-            r"(?i)^(?:'?s[-_\s]|([a-z]{0,3})[-_]?)(?:airpods|macbook|mac-?mini|mac-?studio|mac-?pro|imac|iphone|ipad|laptop|((?:mac|mini|mbp|air)(?:[^a-z]|$)))",
-        )
+        Regex::new(&format!(r"(?i)^(?:'?s[-_\s]|([a-z]{{0,3}})[-_]?)(?:{DEVICES}|((?:mac|mini|mbp|air)(?:[^a-z]|$)))"))
         .unwrap()
     });
     re.find_iter(text).filter_map(|m| {
@@ -819,9 +820,9 @@ fn owners<'a>(re: &'a Regex, text: &'a str) -> impl Iterator<Item = Range<usize>
 fn devices(text: &str) -> Vec<Range<usize>> {
     static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{L}\p{N}\p{M}._-]+").unwrap());
     static DEVICE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(
-            r"(?i)airpods|macbook|imac|iphone|ipad|laptop|(?:^|[^a-z])(?:mac|mini|mbp|air)(?:[^a-z]|$)",
-        )
+        Regex::new(&format!(
+            r"(?i){DEVICES}|(?:^|[^a-z])(?:mac|mini|mbp|air)(?:[^a-z]|$)"
+        ))
         .unwrap()
     });
     let words = WORD.find_iter(text);
@@ -831,13 +832,13 @@ fn devices(text: &str) -> Vec<Range<usize>> {
 
 /// Where the name `re` finds stands in one of `devices`, first or last or between, as each
 /// language puts it: `macbook-pro-de-dana`, `MacBook-Pro-dEmma`, `dana-work-mbp`. It may have a
-/// French or Italian `d` or `l` before it and an ending of up to three letters. A name of one or
-/// two letters is in too many other words.
+/// French or Italian `d` or `l` before it and an ending of up to three letters. A name of two
+/// letters counts only between marks, and an initial never: both are in too many other words.
 fn in_devices(re: &Regex, text: &str, devices: &[Range<usize>]) -> Vec<Range<usize>> {
     static ENDING: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(
-            r"(?i)^([a-z]{0,3}?)(?:[^\p{L}]|$|macbook|mac|mini|mbp|imac|iphone|ipad|airpods)",
-        )
+        Regex::new(&format!(
+            r"(?i)^([a-z]{{0,3}}?)(?:[^\p{{L}}]|$|{DEVICES}|mac|mini|mbp)"
+        ))
         .unwrap()
     });
     let mut hits = Vec::new();
@@ -845,12 +846,17 @@ fn in_devices(re: &Regex, text: &str, devices: &[Range<usize>]) -> Vec<Range<usi
         let word = &text[d.clone()];
         for m in re.find_iter(word) {
             let before = &word[..m.start()];
-            let glued = before.trim_end_matches(char::is_alphabetic).len();
-            let starts = matches!(&before[glued..], "" | "d" | "l" | "D" | "L");
-            if !starts || m.as_str().chars().count() < 3 {
+            let glued = &before[before.trim_end_matches(char::is_alphabetic).len()..];
+            let Some(ending) = ENDING.captures(&word[m.end()..]).and_then(|c| c.get(1)) else {
                 continue;
-            }
-            if let Some(ending) = ENDING.captures(&word[m.end()..]).and_then(|c| c.get(1)) {
+            };
+            let whole = glued.is_empty() && ending.is_empty();
+            // `Min` and an i are `mini`.
+            let found = format!("{}{}", m.as_str(), ending.as_str()).to_lowercase();
+            let own = !whole && ["mini", "studio", "local", "tail"].contains(&found.as_str());
+            let starts = matches!(glued, "" | "d" | "l" | "D" | "L");
+            let long = m.as_str().chars().count() >= if whole { 2 } else { 3 };
+            if starts && long && !own {
                 hits.push(d.start + m.start()..d.start + m.end() + ending.len());
             }
         }
@@ -2420,6 +2426,10 @@ mod tests {
             ("dana-work-mbp", "[name]-work-mbp"),
             ("danas-14-macbook-pro", "[name]-14-macbook-pro"),
             ("dana-laptop", "[name]-laptop"),
+            ("macmini-de-dana", "macmini-de-[name]"),
+            ("dana-work-macmini", "[name]-work-macmini"),
+            ("imac-de-dana-whitfields", "imac-de-[name]"),
+            ("dana whitfields airpods", "[name] airpods"),
             ("Aydin-MacBook-Prosu.local", "[name]-MacBook-Prosu.local"),
             ("Isils-MacBook-Pro.local", "[name]-MacBook-Pro.local"),
             ("AYDIN", "[name]"),
@@ -2439,8 +2449,15 @@ mod tests {
             "/tmp/x9",
             &["P. Khan", "Ge Wang", "Ma Jun", "Li Wei"],
         );
-        let line = "yoke: pair this Mac again; gemini on mac-mini";
+        let line = "yoke: pair this Mac again; gemini on mac-mini.local";
         assert_eq!(cleaned(line, &known), line);
+        assert_eq!(
+            cleaned("yoke: li-mbp and macbook-pro-de-li", &known),
+            "yoke: [name]-mbp and macbook-pro-de-[name]"
+        );
+        let known3 = from_records("Moonbase", "/tmp/x9", &["Min Seo", "Loc Tran"]);
+        let line = "yoke: gpt-5-mini on mac-mini.local";
+        assert_eq!(cleaned(line, &known3), line);
         assert_eq!(
             cleaned("yoke: LinoMacBook-Pro", &known),
             "yoke: [name]MacBook-Pro"
