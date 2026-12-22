@@ -134,7 +134,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
     });
   const drop = () => { server?.stop(); server = null; mine = null; asking = null; room?.stop(); room = null; for (const pending of recoveries.values()) pending.stop(); recoveries.clear(); emit('guest-changed'); };
   async function openStored(record: GuestRoom['record'], person: string, select = true, wait = true) {
-    if (!trusted.includes(record.relay)) throw new Error('This project uses an untrusted relay. Ask the host for a new link.');
+    if (!trusted.includes(record.relay)) throw new Error('This project uses an untrusted server. Ask the host for a new link.');
     if (room && room.sub === person && sameJoin(room.record, record)) return room;
     let opened = recoveries.get(record.room);
     if (opened && !sameJoin(opened.record, record)) { opened.stop(); recoveries.delete(record.room); opened = undefined; }

@@ -3,25 +3,31 @@ use std::cell::{Cell, RefCell};
 
 /// A project server's chat, as `relay/src/projectLog.ts` keeps it: each event's `by` is whoever is
 /// signed in, never what the client says.
-struct Log {
+pub(crate) struct Log {
     signed_in: RefCell<String>,
-    events: RefCell<Vec<Value>>,
-    posted: RefCell<Vec<Value>>,
-    channels: Vec<&'static str>,
+    pub(crate) events: RefCell<Vec<Value>>,
+    pub(crate) posted: RefCell<Vec<Value>>,
+    /// The channels besides General, and each request id that added one with its answer.
+    pub(crate) channels: RefCell<Vec<Value>>,
+    added: RefCell<HashMap<String, Value>>,
+    /// The next answer to a channel's adding is lost on its way.
+    pub(crate) lose_answer: Cell<bool>,
     page: usize,
-    down: Cell<bool>,
+    pub(crate) down: Cell<bool>,
     /// An import of the project's tasks was started and never finished.
-    importing: Cell<bool>,
-    refuse: RefCell<Option<&'static str>>,
+    pub(crate) importing: Cell<bool>,
+    pub(crate) refuse: RefCell<Option<&'static str>>,
 }
 
 impl Log {
-    fn new() -> Log {
+    pub(crate) fn new() -> Log {
         Log {
             signed_in: RefCell::new("user_host".into()),
             events: RefCell::default(),
             posted: RefCell::default(),
-            channels: vec!["general"],
+            channels: RefCell::default(),
+            added: RefCell::default(),
+            lose_answer: Cell::new(false),
             page: 500,
             down: Cell::new(false),
             importing: Cell::new(false),
@@ -30,7 +36,7 @@ impl Log {
     }
 
     /// Someone else says `data` in `channel`, as their app posts it.
-    fn say(&self, by: &str, agent: Option<&str>, channel: &str, data: Value) {
+    pub(crate) fn say(&self, by: &str, agent: Option<&str>, channel: &str, data: Value) {
         let was = self.signed_in.replace(by.into());
         let mut body = data;
         body["channel"] = json!(channel);
@@ -42,8 +48,85 @@ impl Log {
         self.signed_in.replace(was);
     }
 
+    /// What a write to `/channels` does, as `setChannel` and `deleteChannel` there.
+    fn channel(&self, method: &str, id: Option<&str>, mut body: Value) -> Result<Value, Refusal> {
+        let no = |code: &str| {
+            Err(Refusal {
+                code: Some(code.into()),
+                why: code.into(),
+            })
+        };
+        if let Some(code) = *self.refuse.borrow() {
+            return no(code);
+        }
+        let request = body["id"].as_str().map(str::to_string);
+        if let Some(prior) = request
+            .as_ref()
+            .and_then(|r| self.added.borrow().get(r).cloned())
+        {
+            return Ok(prior);
+        }
+        body.as_object_mut().unwrap().remove("id");
+        // Not `body["people"]`, which would add one to a change that names none.
+        if let Some(people) = body.get_mut("people").and_then(Value::as_array_mut) {
+            people.retain(|p| p != "user_host");
+            if (people.iter()).any(|p| !["user_web", "user_eve"].contains(&p.as_str().unwrap())) {
+                return no("no_member");
+            }
+        }
+        let mut channels = self.channels.borrow_mut();
+        let at = channels
+            .iter()
+            .position(|c| Some(c["id"].as_str().unwrap()) == id);
+        if id.is_some() && at.is_none() {
+            return no("no_channel");
+        }
+        let kind = match (method, at) {
+            ("DELETE", Some(at)) => {
+                let used = |e: &Value| e["kind"] == "message" && e["ref"].as_str() == id;
+                if self.events.borrow().iter().any(used) {
+                    return no("channel_used");
+                }
+                channels.remove(at);
+                "channel_left"
+            }
+            (_, Some(at)) => {
+                let asks = body.as_object().unwrap();
+                if asks.get("people") == Some(&Value::Null) && !channels[at]["people"].is_null() {
+                    return no("private");
+                }
+                for (k, v) in asks {
+                    channels[at][k] = v.clone();
+                }
+                "channel"
+            }
+            (_, None) => {
+                let mut made = json!({"id": format!("c-{}", self.added.borrow().len()),
+                    "agents": null, "people": null});
+                for (k, v) in body.as_object().unwrap() {
+                    made[k] = v.clone();
+                }
+                channels.push(made);
+                "channel"
+            }
+        };
+        let id = id.map_or_else(|| channels.last().unwrap()["id"].clone(), |id| json!(id));
+        drop(channels);
+        self.raw(json!({"kind": kind, "ref": id, "by": "user_host", "data": {}}));
+        let answer = json!({ "id": id });
+        let key = request.unwrap_or_else(crate::store::new_id);
+        self.added.borrow_mut().insert(key, answer.clone());
+        if self.lose_answer.replace(false) {
+            return Err(Refusal {
+                code: None,
+                why: "timed out".into(),
+            });
+        }
+        Ok(answer)
+    }
+
     /// An event as the log holds it, whatever its fields say.
-    fn raw(&self, mut event: Value) {
+    pub(crate) fn raw(&self, mut event: Value) {
         event["seq"] = json!(self.events.borrow().len() as u64 + 1);
         self.events.borrow_mut().push(event);
     }
@@ -67,6 +150,19 @@ impl Server for Log {
                         why: code.into(),
                     });
                 }
+                // An id is one writer's: theirs sent again is answered as before, anyone else's refused.
+                let events = self.events.borrow();
+                let held = events.iter().find(|e| e["data"]["id"] == body["id"]);
+                if let Some(held) = held {
+                    if held["by"] == json!(*self.signed_in.borrow()) {
+                        return Ok(json!({ "seq": held["seq"] }));
+                    }
+                    return Err(Refusal {
+                        code: Some("id_used".into()),
+                        why: "id_used".into(),
+                    });
+                }
+                drop(events);
                 let channel = body["channel"].take();
                 let agent = body["agent"].take();
                 let o = body.as_object_mut().unwrap();
@@ -91,8 +187,16 @@ impl Server for Log {
             ("GET", "/members") => Ok(json!({"host": "user_host", "members": [
                 {"id": "user_host", "name": "Hana"}, {"id": "user_web", "name": "Robin"},
                 {"id": "user_eve", "name": "Eve"}]})),
-            ("GET", "/channels") => Ok(json!({"channels": self.channels.iter()
-                .map(|c| json!({"id": c})).collect::<Vec<_>>()})),
+            ("GET", "/channels") => {
+                let general = json!({"id": "general", "name": "General", "agents": null,
+                    "people": null});
+                let mut all = vec![general];
+                all.extend(self.channels.borrow().iter().cloned());
+                Ok(json!({ "channels": all }))
+            }
+            (_, p) if method != "GET" && p.starts_with("/channels") => {
+                self.channel(method, p.strip_prefix("/channels/"), body.unwrap())
+            }
             ("GET", p) if p.starts_with("/events?since=") => {
                 let since: u64 = p["/events?since=".len()..].parse().unwrap();
                 let events = self.events.borrow();
@@ -109,10 +213,10 @@ impl Server for Log {
     }
 }
 
-const PROJECT: &str = "proj";
-const ASKED: &str = "01HOSTMESSAGE0000000000001";
+pub(crate) const PROJECT: &str = "proj";
+pub(crate) const ASKED: &str = "01HOSTMESSAGE0000000000001";
 
-fn host_message(id: &str, text: &str, cook: Option<&str>) -> Event {
+pub(crate) fn host_message(id: &str, text: &str, cook: Option<&str>) -> Event {
     Event::Sent {
         id: id.into(),
         at: crate::chat::now_ms(),
@@ -128,7 +232,7 @@ fn host_message(id: &str, text: &str, cook: Option<&str>) -> Event {
     }
 }
 
-fn reply(id: &str, file: &str, text: &str) -> Event {
+pub(crate) fn reply(id: &str, file: &str, text: &str) -> Event {
     Event::Reply {
         id: id.into(),
         at: crate::chat::now_ms(),
@@ -140,7 +244,7 @@ fn reply(id: &str, file: &str, text: &str) -> Event {
     }
 }
 
-fn texts(threads: &Threads) -> Vec<String> {
+pub(crate) fn texts(threads: &Threads) -> Vec<String> {
     threads
         .load(PROJECT)
         .unwrap()
@@ -152,12 +256,12 @@ fn texts(threads: &Threads) -> Vec<String> {
         .collect()
 }
 
-fn always() -> bool {
+pub(crate) fn always() -> bool {
     true
 }
 
 /// The project moved before the thread's messages were written, so they are posted.
-fn moved(dir: &Path) {
+pub(crate) fn moved(dir: &Path) {
     write_json(&path(dir, PROJECT), &Place::default()).unwrap();
 }
 
@@ -177,7 +281,7 @@ fn posted_texts(log: &Log) -> Vec<Value> {
 }
 
 /// Yoke's own lines in the thread, which only the host reads.
-fn notices(threads: &Threads) -> Vec<String> {
+pub(crate) fn notices(threads: &Threads) -> Vec<String> {
     threads
         .load(PROJECT)
         .unwrap()
@@ -475,6 +579,8 @@ fn a_message_the_server_cant_take_or_place_is_named_and_not_shown_in_the_wrong_c
         "c-elsewhere",
         json!({"id": "01WEBMESSAGE00000000000001", "text": "private elsewhere"}),
     );
+    // The server holds no more channels, so Design isn't there.
+    *log.refuse.borrow_mut() = Some("too_many_channels");
     let place = sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
     assert!(log.posted.borrow().is_empty());
     assert_eq!(
@@ -624,6 +730,7 @@ fn a_project_not_moved_still_shares_its_chat_through_the_room() {
         &|_| true,
         &always,
         &nowhere,
+        &|_| panic!("its channels are its own"),
     );
 }
 
@@ -1090,6 +1197,7 @@ fn an_answer_to_a_message_set_aside_stays_here_with_it() {
         &channel.id,
     )
     .unwrap();
+    *log.refuse.borrow_mut() = Some("too_many_channels");
     sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
     assert_eq!(log.events.borrow().len(), 0, "{:?}", log.events.borrow());
 }
@@ -1388,4 +1496,129 @@ fn a_project_whose_server_cant_say_whether_it_moved_waits() {
     sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
     assert!(synced(dir.path(), PROJECT));
     assert!(log.posted.borrow().is_empty());
+}
+
+/// A server that loses its answer to the first agent's answer, once it has kept it, and checks what this Mac
+/// has written down by the time it posts.
+struct LosesFirstAnswer<'a> {
+    log: &'a Log,
+    dir: &'a Path,
+    lost: Cell<bool>,
+}
+
+impl Server for LosesFirstAnswer<'_> {
+    fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+        let reply = body
+            .as_ref()
+            .is_some_and(|b| b["id"].as_str().unwrap_or("").starts_with('r'));
+        let answer = self.log.ask(method, path, body);
+        if method == "POST" {
+            assert!(!read(self.dir, PROJECT).unwrap().secret.is_empty());
+        }
+        if reply && !self.lost.replace(true) {
+            return Err(Refusal {
+                code: None,
+                why: "timed out".into(),
+            });
+        }
+        answer
+    }
+}
+
+#[test]
+fn a_member_who_posts_first_under_a_guessed_id_cant_keep_an_answer_off_the_server() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    threads
+        .add_from_server(PROJECT, &[host_message(ASKED, "Ship the fix", Some("ada"))])
+        .unwrap();
+    let log = Log::new();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+
+    // Everything but the secret is known to a member: the message's id and how answers are named.
+    let file = format!("{ASKED}.md");
+    let place = read(dir.path(), PROJECT).unwrap();
+    let plain = ring::digest::digest(
+        &ring::digest::SHA256,
+        format!("{ASKED}|{file}|0").as_bytes(),
+    );
+    let guesses = [
+        format!("r{}", hex(&plain.as_ref()[..16])),
+        reply_id("", ASKED, &file, Some(0)),
+        reply_id(PROJECT, ASKED, &file, Some(0)),
+    ];
+    for id in &guesses {
+        log.say(
+            "user_eve",
+            None,
+            "general",
+            json!({"id": id, "text": "Not Ada"}),
+        );
+    }
+    threads
+        .add_from_server(PROJECT, &[reply(ASKED, &file, "Shipped")])
+        .unwrap();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    assert_eq!(
+        posted_texts(&log),
+        [json!("Ship the fix"), json!("Shipped")]
+    );
+    assert!(read(dir.path(), PROJECT).unwrap().not_posted.is_empty());
+    let events = log.events.borrow();
+    let answer = events.last().unwrap();
+    assert_eq!(answer["data"]["text"], "Shipped");
+    assert_eq!(answer["by"], "user_host");
+    // What the member wrote is theirs, and shown here as theirs.
+    let shown = texts(&threads);
+    assert_eq!(shown.iter().filter(|t| *t == "Not Ada").count(), 3);
+    assert_eq!(shown.iter().filter(|t| *t == "Shipped").count(), 1);
+    assert_eq!(read(dir.path(), PROJECT).unwrap().secret, place.secret);
+}
+
+#[test]
+fn an_answer_whose_post_went_unanswered_is_posted_once_under_the_same_id() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    let log = Log::new();
+    // There for the very first pass, so the secret has to be kept before that pass posts.
+    threads
+        .add_from_server(
+            PROJECT,
+            &[
+                host_message(ASKED, "Check the build", Some("ada")),
+                reply(ASKED, "r1.md", "Green"),
+            ],
+        )
+        .unwrap();
+    let server = LosesFirstAnswer {
+        log: &log,
+        dir: dir.path(),
+        lost: Cell::new(false),
+    };
+    sync(dir.path(), &threads, PROJECT, &server, &always).unwrap_err();
+    waited(dir.path());
+    sync(dir.path(), &threads, PROJECT, &server, &always).unwrap();
+    let posted = log.posted.borrow();
+    assert_eq!(posted.len(), 3);
+    assert_eq!(posted[1]["id"], posted[2]["id"]);
+    assert_eq!(log.events.borrow().len(), 2);
+    assert_eq!(texts(&threads), ["Check the build", "Green"]);
+
+    // Another project's secret is its own.
+    let other = tempfile::tempdir().unwrap();
+    moved(other.path());
+    sync(
+        other.path(),
+        &Threads::new(other.path()),
+        PROJECT,
+        &log,
+        &always,
+    )
+    .unwrap();
+    assert_ne!(
+        read(other.path(), PROJECT).unwrap().secret,
+        read(dir.path(), PROJECT).unwrap().secret
+    );
 }
