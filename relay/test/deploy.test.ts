@@ -525,6 +525,7 @@ describe("namespace hosting", () => {
     expect(await workers()).toBe(false);
     // Hosting half set up: the deploy route takes no Worker project either, before reading it.
     const account = settings.CREDITS.get(settings.CREDITS.idFromName(subject));
+    await account.open(true);
     const before = (await account.account()).balance_units;
     const seen = calls.length;
     const half = await call("POST", "w-half", { files: [], worker: workerCode({ assets: {} }) });
