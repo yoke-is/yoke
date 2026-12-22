@@ -20,6 +20,8 @@ Give each person an autonomy dial: an explicit choice of how much agents may do 
 
 Colour carries status, not decoration; use words or icons too. The exceptions are the Memory map, whose groups may use distinct accessible colours to tell categories apart, and the ARCI letters in chat (A purple, R blue, C green, I yellow), which always show their letter and name their role on hover. Navigation motion settles and respects reduced motion. Keep counts consistent. Queued and done are different states. Never hide something a person must act on behind a “+N more” count.
 
+An ask that names a new shape for a mark that already exists (a red dot where a red bar is) adds the new shape and keeps the old one, unless the ask says to drop it. Say in the PR which reading you took.
+
 ## References are controls
 
 Write IDs by kind: `task-xxxx`, `epic-xxxx`, `msg-<id>` and `mem-<key>`. Use the same clickable pill wherever a known reference appears, including message prose, bold text, lists, Filed as, agent rows, Board cards and task details. Resolve display aliases to the real record; do not invent links for unknown references. Raw storage prefixes such as `yoke-` belong in code and commands, not the displayed label.
