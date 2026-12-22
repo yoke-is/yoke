@@ -162,6 +162,9 @@ async function states(browser, engine, size) {
   await page.waitForFunction((id) => document.querySelector('.drawer')?.dataset.card === id && !document.querySelector('dialog[open]'), CARDS.task);
   assert.equal(await row.locator('.task-status-word').innerText(), 'In progress', name);
   assert.equal(await row.locator('.blocked-button').count(), 0, name);
+  // Opening a card reads it again, and the redraw as that lands replaces the row: a press it falls
+  // within is lost.
+  await page.waitForFunction(() => !document.querySelector('.drawer :is(.task-updating, .task-from-list)'));
   // The epic's pill opens the epic, which has no parent to name.
   await row.locator('.task-from .pill-id').click();
   await page.waitForFunction((id) => document.querySelector('.drawer')?.dataset.card === id, CARDS.epic);
