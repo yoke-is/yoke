@@ -77,27 +77,21 @@ export function roomListSection(call: Call): HTMLElement {
     if (deleting) return;
     deleting = r.room;
     confirming = null;
-    let ended = "";
     draw();
     try {
-      await call("room_delete", { room: r.room, relay: r.relay });
+      // Whether only the old room ended, which the list may not have known when it was pressed.
+      const stillShared = await call<boolean>("room_delete", { room: r.room, relay: r.relay });
       rooms = rooms.filter((x) => x.room !== r.room);
       const what = r.name ? r.name : "that project";
-      status = r.old_room
+      status = stillShared
         ? oldEnded(what)
         : `Stopped sharing ${what}. Everyone who joined was disconnected, and its links no longer work.`;
-      ended = what;
     } catch (e) {
       status = `Couldn't stop sharing: ${message(e)}`;
     }
     deleting = null;
     draw();
     await load();
-    // The list may not have known, when it was pressed, that the server keeps the project.
-    if (ended && r.project && rooms.some((x) => x.on_server && x.project === r.project)) {
-      status = oldEnded(ended);
-      draw();
-    }
   };
 
   function row(r: OwnedRoom) {

@@ -274,6 +274,14 @@ pub struct RequestView {
     pub item: Option<crate::item_shares::Target>,
 }
 
+/// What a Stop sharing ended.
+#[derive(Debug, PartialEq)]
+pub struct Ended {
+    pub rooms: Vec<String>,
+    /// Only the room the project moved from: the server still keeps and shares the project.
+    pub still_shared: bool,
+}
+
 /// One of the host's project rooms on the relay, and the project on this Mac it serves, if any.
 #[derive(Debug, Serialize, PartialEq)]
 pub struct OwnedRoomView {
@@ -842,9 +850,9 @@ impl Rooms {
     /// Stop sharing through the host's room `room` on `server` for good (its guests are cut off
     /// and its links stop working), then forget it here: its project can open a new room. For a
     /// moved project, either of its rooms ends both, the old one first, so nothing still lets
-    /// people in when the new one can't be deleted. The rooms deleted: only the old one when that
+    /// people in when the new one can't be deleted. What ended: only the old one when that
     /// was asked for and the server keeps the project in the new one.
-    pub fn delete(&self, room: &str, server: &str) -> Result<Vec<String>, String> {
+    pub fn delete(&self, room: &str, server: &str) -> Result<Ended, String> {
         if !self.trusts(server) {
             return Err("That project is shared on a server Yoke doesn't know.".into());
         }
@@ -862,7 +870,10 @@ impl Rooms {
         let Some((on, relay, now, from)) = here else {
             relay::delete_room(server, &self.token, room)?;
             self.forget(room);
-            return Ok(vec![room.to_string()]);
+            return Ok(Ended {
+                rooms: vec![room.to_string()],
+                still_shared: false,
+            });
         };
         if !same_relay(&on, server) || !self.trusts(&relay) {
             return Err("That project is no longer shared on that server.".into());
@@ -875,12 +886,18 @@ impl Rooms {
         }
         match relay::delete_room(&relay, &self.token, &now) {
             Err(e) if e == relay::KEPT_ON_SERVER && now != room => {
-                return Ok(vec![room.to_string()]);
+                return Ok(Ended {
+                    rooms: vec![room.to_string()],
+                    still_shared: true,
+                });
             }
             r => r?,
         }
         self.forget(&now);
-        Ok(from.map(|f| f.room).into_iter().chain([now]).collect())
+        Ok(Ended {
+            rooms: from.map(|f| f.room).into_iter().chain([now]).collect(),
+            still_shared: false,
+        })
     }
 
     /// Whether the host's rooms on `server` may be listed and deleted with their sign-in.
@@ -2429,6 +2446,13 @@ mod tests {
         r
     }
 
+    fn ended(rooms: &[&str], still_shared: bool) -> Ended {
+        Ended {
+            rooms: rooms.iter().map(|r| r.to_string()).collect(),
+            still_shared,
+        }
+    }
+
     fn listed(r: &Rooms) -> Vec<(String, String, Option<String>)> {
         let v = r.owned().unwrap();
         (v.rooms.into_iter())
@@ -2553,7 +2577,7 @@ mod tests {
             .map(|o| o.old_room)
             .collect();
         assert_eq!(old, [true, false], "ending the old one leaves it shared");
-        assert_eq!(r.delete(OLD_ROOM, &test).unwrap(), [OLD_ROOM]);
+        assert_eq!(r.delete(OLD_ROOM, &test).unwrap(), ended(&[OLD_ROOM], true));
         assert!(test_held.lock().unwrap().is_empty());
         assert!(
             room::path(d.path(), "Moved").exists(),
@@ -2589,7 +2613,10 @@ mod tests {
         );
         assert!(room::path(d.path(), "Test").exists());
 
-        assert_eq!(r.delete(TEST_ROOM, &test).unwrap(), [TEST_ROOM]);
+        assert_eq!(
+            r.delete(TEST_ROOM, &test).unwrap(),
+            ended(&[TEST_ROOM], false)
+        );
         assert!(test_held.lock().unwrap().is_empty());
         assert_eq!(
             *own_held.lock().unwrap(),
@@ -2654,7 +2681,10 @@ mod tests {
         );
 
         own_down.store(false, Ordering::SeqCst);
-        assert_eq!(r.delete(OLD_ROOM, &test).unwrap(), [OLD_ROOM, ROOM]);
+        assert_eq!(
+            r.delete(OLD_ROOM, &test).unwrap(),
+            ended(&[OLD_ROOM, ROOM], false)
+        );
         assert!(own_held.lock().unwrap().is_empty());
         assert_eq!(
             *test_held.lock().unwrap(),
