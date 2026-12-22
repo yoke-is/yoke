@@ -78,12 +78,13 @@ export async function startSelectionVideo(call: Call, rect: PageRect, say: (text
     stop.disabled = true;
     stop.textContent = "Saving…";
     try {
-      const path = await call<string | null>("screen_video_stop");
-      if (path === null) {
+      const saved = await call<{ path: string; early: boolean } | null>("screen_video_stop");
+      if (saved === null) {
         bar.replaceChildren(h("span", {}, "Everything was stopped, so the recording ended. Nothing was kept."), close);
       } else {
+        const { path, early } = saved;
         const name = path.split("/").pop() ?? path;
-        const said = h("span", {}, `Video saved: ${name}`);
+        const said = h("span", {}, early ? `macOS stopped the recording early. Video saved: ${name}` : `Video saved: ${name}`);
         const show = button("Show in Finder", () => {
           call("screen_video_reveal", { path }).catch(() => { said.textContent = `Couldn't show ${name} in Finder.`; });
         }, "btn screen-video-show");

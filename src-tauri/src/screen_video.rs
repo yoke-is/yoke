@@ -72,6 +72,13 @@ pub fn on_screen(rect: PageRect, x: f64, y: f64, width: f64, height: f64) -> Opt
     })
 }
 
+/// A saved video as Stop tells the window: where it is, and whether macOS ended it early.
+#[derive(Debug, Serialize)]
+pub struct Saved {
+    pub path: String,
+    pub early: bool,
+}
+
 /// What a start tells the window: the cap in seconds, and whether the video has sound.
 #[derive(Debug, Serialize)]
 pub struct Started {
@@ -79,14 +86,13 @@ pub struct Started {
     pub sound: bool,
 }
 
-/// Whether Yoke may record the microphone: false only when macOS says it was refused, so the
-/// bar can say the video has no sound. Not asked yet counts as yes: macOS asks when it starts.
-/// Builds without voice, which aren't released, can't tell and say yes.
+/// Whether Yoke may record the microphone, asking macOS first when it never has, so the bar is
+/// true about sound. Blocking while that prompt is up: call it off the async workers, before
+/// the recording starts. Builds without voice, which aren't released, can't ask and say yes.
 pub fn sound_allowed() -> bool {
     #[cfg(feature = "voice")]
     {
-        use crate::voice::permission::{status, MicAuth};
-        !matches!(status(), MicAuth::Denied | MicAuth::Restricted)
+        crate::voice::permission::ensure_access_blocking().is_ok()
     }
     #[cfg(not(feature = "voice"))]
     {
@@ -106,7 +112,8 @@ pub fn is_video_in(dir: &Path, path: &Path) -> bool {
 /// A recording under way. `finish` ends it and keeps the file; `discard` ends it and keeps
 /// nothing.
 pub trait Recording: Send {
-    fn finish(self: Box<Self>) -> Result<()>;
+    /// End it and keep the file: true when macOS had already stopped it early.
+    fn finish(self: Box<Self>) -> Result<bool>;
     fn discard(self: Box<Self>);
     /// Whether the recording failed on its own (macOS stopped the stream, or the file failed), so
     /// the watcher ends it without waiting for Stop or the cap.
@@ -116,7 +123,8 @@ pub trait Recording: Send {
 /// How a video ended, for Stop to say.
 #[derive(Debug, PartialEq)]
 pub enum Ended {
-    Saved(PathBuf),
+    /// Saved at `path`; `early` when macOS stopped the recording before Stop or the cap.
+    Saved { path: PathBuf, early: bool },
     /// Everything was stopped while it recorded; nothing is kept.
     Stopped,
 }
@@ -169,7 +177,10 @@ impl Videos {
             };
             // A file that failed to save is left alone: it may still be being written.
             let outcome = if ended {
-                recording.finish().map(|()| Ended::Saved(path.clone()))
+                recording.finish().map(|early| Ended::Saved {
+                    path: path.clone(),
+                    early,
+                })
             } else {
                 recording.discard();
                 let _ = std::fs::remove_file(&path);
@@ -207,9 +218,8 @@ impl Videos {
     }
 }
 
-/// Record `area` into `path` with ScreenCaptureKit, the microphone included.
+/// Record `area` into `path` with ScreenCaptureKit, with the microphone when `sound`.
 #[cfg(target_os = "macos")]
-/// Start recording `area` into `path`, with the microphone when `sound`.
 pub fn begin(area: Area, path: &Path, sound: bool) -> Result<Box<dyn Recording>> {
     mac::begin(area, path, sound)
 }
@@ -242,6 +252,8 @@ mod mac {
     pub struct Ivars {
         said: Mutex<Option<Said>>,
         broke: Arc<AtomicBool>,
+        /// Set for a start that came after Yoke gave up on it: its file is deleted once written.
+        discard: Mutex<Option<PathBuf>>,
     }
 
     define_class!(
@@ -256,12 +268,14 @@ mod mac {
         unsafe impl SCRecordingOutputDelegate for Delegate {
             #[unsafe(method(recordingOutputDidFinishRecording:))]
             fn did_finish(&self, _output: &SCRecordingOutput) {
+                self.drop_unwanted();
                 self.say(Ok(()));
             }
 
             #[unsafe(method(recordingOutput:didFailWithError:))]
             fn did_fail(&self, _output: &SCRecordingOutput, error: &NSError) {
                 self.ivars().broke.store(true, Ordering::SeqCst);
+                self.drop_unwanted();
                 self.say(Err(error.localizedDescription().to_string()));
             }
         }
@@ -279,9 +293,22 @@ mod mac {
             let this = Self::alloc().set_ivars(Ivars {
                 said: Mutex::new(Some(said)),
                 broke,
+                discard: Mutex::new(None),
             });
             // SAFETY: NSObject's init on a freshly allocated object.
             unsafe { msg_send![super(this), init] }
+        }
+
+        /// Delete the file of a recording nobody wanted, once it has been written.
+        fn drop_unwanted(&self) {
+            let discard = self
+                .ivars()
+                .discard
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(path) = discard.as_ref() {
+                let _ = std::fs::remove_file(path);
+            }
         }
 
         /// The first word on the recording's end goes to whoever waits; later ones are dropped.
@@ -311,11 +338,13 @@ mod mac {
     }
 
     impl Recording for Thread {
-        fn finish(self: Box<Self>) -> Result<()> {
+        fn finish(self: Box<Self>) -> Result<bool> {
             let _ = self.end.send(true);
             self.ended
                 .recv_timeout(FINISH_TIME + STEP)
-                .unwrap_or_else(|_| Err(failed("saving took too long")))
+                .unwrap_or_else(|_| Err(failed("saving took too long")))?;
+            // The file saved; if the stream had already stopped, it ends where macOS stopped it.
+            Ok(self.broke.load(Ordering::SeqCst))
         }
 
         fn discard(self: Box<Self>) {
@@ -434,12 +463,28 @@ mod mac {
             let late = Arc::new(Mutex::new(false));
             let (tell, told) = mpsc::channel();
             let (gave_up, own) = (late.clone(), stream.clone());
+            let (own_output, own_delegate, own_path) =
+                (output.clone(), delegate.clone(), path.to_path_buf());
             let handler = RcBlock::new(move |error: *mut NSError| {
                 let gave_up = gave_up.lock().unwrap_or_else(|e| e.into_inner());
                 if !*gave_up {
                     let _ = tell.send(error.as_ref().map(|e| e.localizedDescription().to_string()));
                 } else if error.is_null() {
-                    own.stopCaptureWithCompletionHandler(None);
+                    // Nobody holds this recording: stop it and delete what it wrote. The stop's
+                    // handler keeps the output and its delegate alive until the stream stops, and
+                    // the delegate deletes the file again once the output has finished it.
+                    *own_delegate
+                        .ivars()
+                        .discard
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) = Some(own_path.clone());
+                    let (output, delegate, path) =
+                        (own_output.clone(), own_delegate.clone(), own_path.clone());
+                    let stopped = RcBlock::new(move |_error: *mut NSError| {
+                        let _ = std::fs::remove_file(&path);
+                        let _ = (&output, &delegate);
+                    });
+                    own.stopCaptureWithCompletionHandler(Some(&stopped));
                 }
             });
             stream.startCaptureWithCompletionHandler(Some(&handler));
@@ -540,16 +585,18 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    /// A stand-in recorder: writes the file on finish, and tells which end it got.
+    /// A stand-in recorder: writes the file on finish, and tells which end it got. `broke` is
+    /// macOS stopping it early; `file_failed` is the file failing too, as the real one reports.
     struct Fake {
         path: PathBuf,
         log: Arc<Mutex<Vec<&'static str>>>,
         broke: Arc<AtomicBool>,
+        file_failed: bool,
     }
 
     impl Recording for Fake {
-        fn finish(self: Box<Self>) -> Result<()> {
-            if self.broke() {
+        fn finish(self: Box<Self>) -> Result<bool> {
+            if self.file_failed {
                 self.log.lock().unwrap().push("failed");
                 return Err(BridgeError::Failed(
                     "Couldn't record the video: it stopped.".into(),
@@ -557,7 +604,7 @@ mod tests {
             }
             std::fs::write(&self.path, b"movie").unwrap();
             self.log.lock().unwrap().push("finish");
-            Ok(())
+            Ok(self.broke())
         }
         fn discard(self: Box<Self>) {
             self.log.lock().unwrap().push("discard");
@@ -590,6 +637,7 @@ mod tests {
             stopped,
             log,
             Arc::new(AtomicBool::new(false)),
+            false,
         )
     }
 
@@ -600,6 +648,7 @@ mod tests {
         stopped: Arc<AtomicBool>,
         log: &Arc<Mutex<Vec<&'static str>>>,
         broke: Arc<AtomicBool>,
+        file_failed: bool,
     ) -> Result<()> {
         let log = log.clone();
         videos.start(
@@ -615,6 +664,7 @@ mod tests {
                     path: p.to_path_buf(),
                     log,
                     broke,
+                    file_failed,
                 }) as Box<dyn Recording>)
             },
         )
@@ -638,7 +688,7 @@ mod tests {
             &log,
         )
         .unwrap();
-        let Ended::Saved(path) = videos.stop().unwrap() else {
+        let Ended::Saved { path, early: false } = videos.stop().unwrap() else {
             panic!("not saved")
         };
         assert_eq!(*log.lock().unwrap(), vec!["finish"]);
@@ -694,7 +744,10 @@ mod tests {
             &log,
         )
         .unwrap();
-        assert!(matches!(videos.stop().unwrap(), Ended::Saved(_)));
+        assert!(matches!(
+            videos.stop().unwrap(),
+            Ended::Saved { early: false, .. }
+        ));
         assert_eq!(files(dir.path()).len(), 2);
     }
 
@@ -727,7 +780,10 @@ mod tests {
             e.to_string(),
             BridgeError::Invalid("A video is already recording.".into()).to_string()
         );
-        assert!(matches!(videos.stop().unwrap(), Ended::Saved(_)));
+        assert!(matches!(
+            videos.stop().unwrap(),
+            Ended::Saved { early: false, .. }
+        ));
         assert_eq!(*log.lock().unwrap(), vec!["finish"]);
     }
 
@@ -831,6 +887,7 @@ mod tests {
             stopped,
             &log,
             broke.clone(),
+            true,
         )
         .unwrap();
         assert!(videos.recording());
@@ -842,5 +899,31 @@ mod tests {
             panic!("a failed recording must not say it saved");
         };
         assert_eq!(why, "Couldn't record the video: it stopped.");
+    }
+
+    #[test]
+    fn a_recording_macos_stopped_early_is_saved_and_says_it_ended_early() {
+        let dir = tempfile::tempdir().unwrap();
+        let (videos, log) = (Videos::default(), Arc::new(Mutex::new(vec![])));
+        let broke = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::new(AtomicBool::new(false));
+        let cap = Duration::from_secs(60);
+        start_breakable(
+            &videos,
+            dir.path(),
+            cap,
+            stopped,
+            &log,
+            broke.clone(),
+            false,
+        )
+        .unwrap();
+        broke.store(true, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(!videos.recording());
+        let Ended::Saved { path, early: true } = videos.stop().unwrap() else {
+            panic!("a video macOS stopped early is saved and says so");
+        };
+        assert_eq!(std::fs::read(path).unwrap(), b"movie");
     }
 }

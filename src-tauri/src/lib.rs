@@ -8321,7 +8321,6 @@ async fn short_clip_record(
     })
 }
 
-/// Read the selected rectangle of this window's web content as a PNG data URL.
 /// Record the dragged area of the window, with the microphone, until `screen_video_stop` or
 /// the cap. Answers the cap in seconds, so the window can count down to it, and whether the
 /// video has sound.
@@ -8361,17 +8360,20 @@ async fn screen_video_start(
     let dir = b.store().dir().join("screen-videos");
     let stop = s.inner().clone();
     let videos = videos.inner().clone();
-    let sound = screen_video::sound_allowed();
     // Starting waits on ScreenCaptureKit, so it runs off the async workers.
     // one-shot: one start of a screen video
-    tauri::async_runtime::spawn_blocking(move || {
-        videos.start(
-            &dir,
-            area,
-            std::time::Duration::from_secs(screen_video::MAX_SECS),
-            Arc::new(move || stop.is_stopped()),
-            move |area, path| screen_video::begin(area, path, sound),
-        )
+    let sound = tauri::async_runtime::spawn_blocking(move || {
+        // Asks macOS for the microphone first when it never has, so the bar says the truth.
+        let sound = screen_video::sound_allowed();
+        videos
+            .start(
+                &dir,
+                area,
+                std::time::Duration::from_secs(screen_video::MAX_SECS),
+                Arc::new(move || stop.is_stopped()),
+                move |area, path| screen_video::begin(area, path, sound),
+            )
+            .map(|()| sound)
     })
     .await
     .map_err(|e| BridgeError::Failed(format!("screen video: {e}")))??;
@@ -8400,9 +8402,11 @@ async fn screen_video_reveal(b: State<'_, Bridge>, path: String) -> R<()> {
     .await
 }
 
-/// End the video: the saved file's path, or None when everything was stopped and nothing kept.
+/// End the video: the saved file, or None when everything was stopped and nothing kept.
 #[tauri::command]
-async fn screen_video_stop(videos: State<'_, Arc<screen_video::Videos>>) -> R<Option<String>> {
+async fn screen_video_stop(
+    videos: State<'_, Arc<screen_video::Videos>>,
+) -> R<Option<screen_video::Saved>> {
     let videos = videos.inner().clone();
     // Saving waits for the file to be finished, so it runs off the async workers.
     // one-shot: one stop of a screen video
@@ -8410,11 +8414,15 @@ async fn screen_video_stop(videos: State<'_, Arc<screen_video::Videos>>) -> R<Op
         .await
         .map_err(|e| BridgeError::Failed(format!("screen video: {e}")))??;
     Ok(match ended {
-        screen_video::Ended::Saved(p) => Some(p.to_string_lossy().into_owned()),
+        screen_video::Ended::Saved { path, early } => Some(screen_video::Saved {
+            path: path.to_string_lossy().into_owned(),
+            early,
+        }),
         screen_video::Ended::Stopped => None,
     })
 }
 
+/// Read the selected rectangle of this window's web content as a PNG data URL.
 #[tauri::command]
 async fn selection_capture(window: tauri::WebviewWindow, rect: selection_image::Rect) -> R<String> {
     Ok(selection_image::capture(window, rect).await?)

@@ -6,7 +6,7 @@ const rect = { left: 40, top: 30, right: 340, bottom: 230 };
 const bar = () => document.querySelector<HTMLElement>(".screen-video-bar");
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
-let stopAnswer: () => Promise<string | null>;
+let stopAnswer: () => Promise<{ path: string; early: boolean } | null>;
 let startAnswer: () => Promise<{ cap: number; sound: boolean }>;
 let recording: boolean | Promise<boolean>;
 let revealAnswer: () => Promise<null>;
@@ -21,7 +21,7 @@ const say = vi.fn();
 const calls = (cmd: string) => call.mock.calls.filter((c) => c[0] === cmd);
 
 beforeEach(() => {
-  stopAnswer = async () => "/Users/me/Library/Application Support/is.yoke.app/screen-videos/Yoke-video-01ABC.mp4";
+  stopAnswer = async () => ({ path: "/Users/me/Library/Application Support/is.yoke.app/screen-videos/Yoke-video-01ABC.mp4", early: false });
   startAnswer = async () => ({ cap: 180, sound: true });
   recording = true;
   revealAnswer = async () => null;
@@ -52,7 +52,7 @@ it("records the selected area until Stop, then offers the saved video in Finder"
 });
 
 it("says Saving while the file is written, and Stop pressed twice stops once", async () => {
-  let finish!: (p: string) => void;
+  let finish!: (saved: { path: string; early: boolean }) => void;
   stopAnswer = () => new Promise((r) => (finish = r));
   await startSelectionVideo(call as never, rect, say);
   const stop = bar()!.querySelector<HTMLButtonElement>(".screen-video-stop")!;
@@ -60,7 +60,7 @@ it("says Saving while the file is written, and Stop pressed twice stops once", a
   stop.click();
   expect(stop.textContent).toBe("Saving…");
   expect(stop.disabled).toBe(true);
-  finish("/tmp/Yoke-video-2.mp4");
+  finish({ path: "/tmp/Yoke-video-2.mp4", early: false });
   await flush();
   expect(calls("screen_video_stop")).toHaveLength(1);
   expect(bar()?.textContent).toContain("Video saved: Yoke-video-2.mp4");
@@ -129,6 +129,14 @@ it("says the video has no sound when Yoke may not use the microphone", async () 
   await startSelectionVideo(call as never, rect, say);
   expect(bar()?.textContent).toContain("Recording the area you selected, without sound: Yoke doesn't have the Microphone permission");
   expect(bar()?.textContent).not.toContain("with the microphone");
+});
+
+it("says when macOS stopped the recording early", async () => {
+  stopAnswer = async () => ({ path: "/tmp/Yoke-video-3.mp4", early: true });
+  await startSelectionVideo(call as never, rect, say);
+  bar()!.querySelector<HTMLButtonElement>(".screen-video-stop")!.click();
+  await flush();
+  expect(bar()?.textContent).toContain("macOS stopped the recording early. Video saved: Yoke-video-3.mp4");
 });
 
 it("starts the next video in place of a finished bar", async () => {
