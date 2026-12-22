@@ -35,4 +35,15 @@ try {
     assert.deepEqual(await colours('.board-view .lane .epic-card'), ['rgb(235, 230, 249)'], `epic cards, ${colorScheme}`);
     await page.screenshot({ path: `${out}/epic-lanes-${tag}-${colorScheme}.png` });
   }
+  // The copy that follows the pointer keeps its kind's colour. It is put back down where it was.
+  for (const [sel, want] of [['.epic-card[data-drag]', 'rgb(235, 230, 249)'], ['.card[data-drag]:not(.epic-card)', 'rgb(255, 255, 255)']]) {
+    const box = await page.locator(`.board-view .lane ${sel}`).first().boundingBox();
+    const [x, y] = [box.x + box.width / 2, box.y + box.height - 8];
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 20, y + 10, { steps: 4 });
+    assert.equal(await page.locator('.card-ghost').evaluate((g) => getComputedStyle(g).backgroundColor), want, `the lifted ${sel}`);
+    await page.screenshot({ path: `${out}/lifted-${want === 'rgb(255, 255, 255)' ? 'task' : 'epic'}-${tag}.png` });
+    await page.mouse.up();
+  }
 } finally { await browser.close(); }

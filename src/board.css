@@ -18,10 +18,9 @@
 .board-view .lane h3 span { color: var(--ink); font-weight: 400; margin-left: 6px; }
 /* An epic in a lane reads as a stack of cards, a second card edge peeking out below-right, on a pale
    lavender that no status uses, so it stands apart from the white task cards. */
+.epic-card, .epic-ghost { --epic-card: #ebe6f9; --edge: #cdc3ea; }
 .board-view .card.epic-card {
   position: relative; width: auto; margin: 0 4px 4px 0; border-radius: 10px; padding: 10px 12px 11px;
-  --epic-card: #ebe6f9;
-  --edge: #cdc3ea;
   background: var(--epic-card);
   box-shadow: 0 0 0 1px var(--edge), 3px 3px 0 0 var(--epic-card), 3px 3px 0 1px var(--edge);
 }
@@ -221,6 +220,7 @@
   position: fixed; left: 0; top: 0; z-index: 50; pointer-events: none; text-align: left;
   background: #fff; border-radius: 7px; padding: 9px 10px; box-shadow: 0 0 0 1px #cfccc4, 0 8px 20px rgba(21, 20, 15, 0.16);
 }
+.card-ghost.epic-ghost { background: var(--epic-card); box-shadow: 0 0 0 1px var(--edge), 0 8px 20px rgba(21, 20, 15, 0.16); }
 .card-ghost .t { margin: 0; font-size: 13px; font-weight: 500; }
 .card-ghost .s, .card-ghost .why { display: none; }
 html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-select: none; }

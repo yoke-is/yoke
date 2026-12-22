@@ -1334,7 +1334,7 @@ class Board {
       if (!ghost) {
         if (!isDrag(start, { x: e.clientX, y: e.clientY }, 4)) return;
         ghost = card.cloneNode(true) as HTMLElement;
-        ghost.className = "card card-ghost";
+        ghost.className = `card card-ghost${isEpic(b) ? " epic-ghost" : ""}`;
         ghost.style.width = `${card.offsetWidth}px`;
         document.body.append(ghost);
         card.classList.add("lifted");
