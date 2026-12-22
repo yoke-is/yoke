@@ -60,8 +60,8 @@ fn submenu<R: Runtime>(menu: &Menu<R>, title: &str) -> tauri::Result<Option<Subm
 }
 
 /// Adds the shortcuts to macOS's default menus: File gets the project actions, a new Go menu
-/// (before Window) the navigation, Help the shortcut sheet, and the app menu any item the table
-/// places there, at `app_menu_at`.
+/// (before Window) the navigation, Help the shortcut sheet, and the app menu Emergency Stop…
+/// at `app_menu_at`.
 pub fn add_to_menu<R: Runtime>(
     app: &impl Manager<R>,
     menu: &Menu<R>,

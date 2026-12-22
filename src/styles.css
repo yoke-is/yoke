@@ -287,13 +287,6 @@ input, select { font: inherit; color: inherit; }
 /* Under 800px the bar's controls tighten so the tabs keep their words. */
 @container app-bar (max-width: 800px) { .app-bar .view-toggle button { gap: 3px; padding-inline: 4px; } .app-bar .bar-icon { padding: 6px 4px; } .app-bar :is(.bar-act, .page-invite) { padding-inline: 6px; } .app-bar .page-invite .bar-word { display: none; } }
 @container app-bar (max-width: 720px) { .view-toggle .view-word { display: none; } }
-/* Keep every action reachable at the minimum window width. */
-@media (max-width: 900px) {
-  .app-bar { gap: 6px; padding-inline: 10px; }
-  .app-bar .meta { display: none; }
-  .app-bar h1 { min-width: 0; max-width: 80px; overflow: hidden; text-overflow: ellipsis; }
-  .app-bar .bar-acts .bar-act { font-size: 0; gap: 0; padding: 5px; }
-}
 .modes { display: inline-flex; padding: 2px; border-radius: var(--radius-control); background: rgba(21, 20, 15, 0.06); }
 .modes button { white-space: nowrap; padding: 4px 14px; border-radius: var(--radius-chip); font-weight: 500; color: var(--muted); }
 .view-toggle button { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; }

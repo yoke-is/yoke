@@ -895,8 +895,8 @@ fn stop_key_and_menu(app: &tauri::App, stop: &Arc<stop::Stop>) {
             first.insert(&item, 4)?;
             first.insert(&PredefinedMenuItem::separator(app)?, 5)?;
         }
-        // Any app-menu shortcut goes right after Stop Everything. A failure here leaves the menu
-        // without shortcuts but keeps Settings… and Stop Everything.
+        // Emergency Stop… (asks first) goes right after Stop Everything. A failure here leaves
+        // the menu without shortcuts but keeps Settings… and Stop Everything.
         if let Err(e) = shortcuts::add_to_menu(app, &menu, 5) {
             eprintln!("couldn't add keyboard shortcuts to the menu: {e}");
         }
@@ -994,7 +994,7 @@ fn stop_state(s: State<'_, Arc<stop::Stop>>) -> stop::StopState {
     s.state()
 }
 
-/// Stop everything, from the window's key or a kitchen's Retry: kitchens not yet
+/// Stop everything, from the window's key, Emergency Stop… or a kitchen's Retry: kitchens not yet
 /// suspended are asked again.
 #[tauri::command]
 fn stop_all(s: State<'_, Arc<stop::Stop>>, by: String) -> stop::StopState {

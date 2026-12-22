@@ -154,8 +154,8 @@ describe("stopNote", () => {
     const [first, ...rest] = stopNote(s);
     expect(first).toMatch(/^⌃⌥⌘\. stops everything Yoke runs/);
     expect(first).toContain("Your own terminals keep running.");
-    expect(first).toContain("In Yoke's window ⌘. does the same, and so does Stop Everything in the Yoke menu.");
-    expect(first).not.toMatch(/toolbar|confirm/);
+    expect(first).toContain("Emergency Stop… (⌘⇧.) in the Yoke menu asks you to confirm first; Stop Everything there stops immediately.");
+    expect(first).not.toContain("toolbar");
     expect(rest).toEqual([]);
   });
 

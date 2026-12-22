@@ -24,18 +24,14 @@ describe("shortcut table", () => {
     expect(shown).toMatchObject({
       settings: "⌘,", "project-1": "⌘1", "project-9": "⌘9", back: "⌘←", "previous-project": "⌘[", "next-project": "⌘]",
       "new-project": "⌘N", chat: "⌘⇧C", board: "⌘⇧B", memory: "⌘⇧M", deploy: "⌘⇧D", "message-box": "⌘L",
-      "add-agent": "⌘⇧A", invite: "⌘⇧I", "read-aloud": "⌘⇧R", screenshot: "⌘⇧2", "close-panel": "Esc", shortcuts: "⌘/",
+      "add-agent": "⌘⇧A", invite: "⌘⇧I", "read-aloud": "⌘⇧R", screenshot: "⌘⇧2", "emergency-stop": "⌘⇧.", "close-panel": "Esc", shortcuts: "⌘/",
     });
   });
 });
 
 describe("shortcutFor", () => {
-  it("has no Emergency Stop key: ⌘⇧. does nothing", () => {
-    expect(SHORTCUTS.map((s) => s.id)).not.toContain("emergency-stop");
-    expect(shortcutFor(key("Period", { metaKey: true, shiftKey: true }))).toBeUndefined();
-  });
-
   it("matches by physical key, so shifted punctuation still matches", () => {
+    expect(shortcutFor(key("Period", { metaKey: true, shiftKey: true }))?.id).toBe("emergency-stop");
     expect(shortcutFor(key("KeyC", { metaKey: true, shiftKey: true }))?.id).toBe("chat");
     expect(shortcutFor(key("Digit3", { metaKey: true }))?.id).toBe("project-3");
     expect(shortcutFor(key("BracketRight", { metaKey: true }))?.id).toBe("next-project");

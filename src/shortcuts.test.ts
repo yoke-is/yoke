@@ -11,6 +11,8 @@ const app = vi.hoisted(() => ({
 }));
 const events = vi.hoisted(() => ({ listen: vi.fn(async (_event: string, _callback: (e: { payload: string }) => void) => vi.fn()) }));
 const dialogs = vi.hoisted(() => ({ openDialog: vi.fn() }));
+const stopMod = vi.hoisted(() => ({ stop: { state: { stopped: false } }, stopAll: vi.fn() }));
+const confirm = vi.hoisted(() => ({ confirmEmergencyStop: vi.fn() }));
 const palette = vi.hoisted(() => ({ closeCommandPalette: vi.fn() }));
 const attachments = vi.hoisted(() => ({ screenshot: vi.fn(async () => {}) }));
 vi.mock("./components/attachments", () => attachments);
@@ -18,6 +20,8 @@ const overlays = vi.hoisted(() => ({ report: false, whatsNew: false, profile: fa
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/api/event", () => events);
 vi.mock("./components/dialogs", () => dialogs);
+vi.mock("./stop", () => stopMod);
+vi.mock("./components/emergencyStop", () => confirm);
 vi.mock("./logic", () => ({ isRemoteAgent: () => false }));
 vi.mock("./commandPalette", () => palette);
 const nav = vi.hoisted(() => ({ goBack: vi.fn(() => true) }));
@@ -174,6 +178,7 @@ it.each([
   ["KeyM", { metaKey: true, shiftKey: true }, () => expect(app.setView).toHaveBeenCalledWith("memory")],
   ["KeyA", { metaKey: true, shiftKey: true }, () => expect(dialogs.openDialog).toHaveBeenCalledWith("bots", "a")],
   ["KeyI", { metaKey: true, shiftKey: true }, () => expect(dialogs.openDialog).toHaveBeenCalledWith("invite", "a")],
+  ["Period", { metaKey: true, shiftKey: true }, () => expect(confirm.confirmEmergencyStop).toHaveBeenCalled()],
 ] as const)("%s %j does what its control does", (code, mods, check) => {
   dispose = installShortcuts();
   press(code, mods);

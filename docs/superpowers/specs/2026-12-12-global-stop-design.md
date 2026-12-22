@@ -21,7 +21,8 @@ in swarms Yoke doesn't own the processes of.
 - **D1 The key.** ⌃⌥⌘. (Control-Option-Command-period) works system-wide, through
   `tauri-plugin-global-shortcut`, so it works when Yoke is behind other windows. Inside the
   window ⌘. does the same. A Stop item in the app menu does it too. (The toolbar's Stop
-  button this first named was removed on 2026-12-22; the keys and the menu item stay.) The key only ever stops: pressing it while stopped does nothing new (D4), so a
+  button this first named was removed on 2026-12-22; the keys and the menu items stay.) The key
+  only ever stops: pressing it while stopped does nothing new (D4), so a
   double press or key repeat can't resume. No confirmation: stopping is the safe direction,
   and Resume undoes it. If macOS refuses the shortcut (another app holds it), Settings says
   so and the menu item and ⌘. in the window still work. Settings describes the key as stopping every

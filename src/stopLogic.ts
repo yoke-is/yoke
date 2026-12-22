@@ -44,7 +44,7 @@ export interface StopState {
 /** Settings' lines about stopping: how, what still runs, and whether macOS took the key. */
 export function stopNote(s: StopState | null): string[] {
   const rest =
-    "In Yoke's window ⌘. does the same, and so does Stop Everything in the Yoke menu. Pressing either again changes nothing; Resume is on the red bar, which names anything still running. Your own terminals keep running.";
+    "In Yoke's window ⌘. does the same. Emergency Stop… (⌘⇧.) in the Yoke menu asks you to confirm first; Stop Everything there stops immediately. Pressing it again changes nothing; Resume is on the red bar, which names anything still running. Your own terminals keep running.";
   if (s && !s.global_key) {
     return [
       `⌃⌥⌘. stops everything Yoke runs while Yoke is in front. ${rest}`,

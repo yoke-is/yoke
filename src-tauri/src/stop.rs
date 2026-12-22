@@ -1720,7 +1720,7 @@ pub fn refused(cmd: &str) -> Option<&'static str> {
         .map(|(_, what)| *what)
 }
 
-/// The cause the window may name: ⌘. or the stop bar's Retry.
+/// The cause the window may name: the key, or "button" for Emergency Stop… and Retry.
 pub fn by_from_window(by: &str) -> &'static str {
     if by == "key" {
         "key"

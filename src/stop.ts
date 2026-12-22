@@ -5,6 +5,7 @@ import type { KitchenRef } from "./logic";
 import { plainSentence, plainWords } from "./logic";
 import { afterResume, canResume, canRetry, isStopKey, kitchenLine, kitchensUnchecked, nodeUnconfirmed, stopLine, stopSince, stopTitle, type StopState } from "./stopLogic";
 import { stopped, observeStop } from "./stopSignal";
+import { dismissEmergencyStop } from "./components/emergencyStop";
 
 /** The global stop as the window knows it: null until the core has answered. `error` is a
  *  failed stop or resume, kept until the next one or Dismiss; `readError` lasts only until a
@@ -41,6 +42,7 @@ function take(next: StopState) {
   const was = stop.state?.stopped ?? false;
   stop.state = next;
   observeStop(next.stopped);
+  if (next.stopped) dismissEmergencyStop();
   if (next.stopped && !was) stopped();
   if (was && !next.stopped) void loadProjects();
   if (next.stopped && next.by === "unreadable") void loadSuspended();
