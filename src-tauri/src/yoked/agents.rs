@@ -50,13 +50,14 @@ const START_AGENT: adapters::Tool = adapters::Tool {
     input: r#"{"type":"object","properties":{"name":{"type":"string","description":"The new agent's name."},"prompt":{"type":"string","description":"What it is to do first."}},"required":["name","prompt"]}"#,
 };
 
-/// The tools an agent in `role` at `autonomy` is offered over its own stdin and stdout: those its
-/// per-agent connection answers ([`AGENT_TOOLS`], and [`CONCIERGE_TOOLS`] for a Concierge whose
-/// level lets it start agents), so it isn't shown a tool that is always refused.
-pub fn tools_for(role: Role, autonomy: Option<Autonomy>) -> &'static [adapters::Tool] {
+/// The tools an agent in `role` is offered over its own stdin and stdout: those its per-agent
+/// connection answers, [`AGENT_TOOLS`], and [`CONCIERGE_TOOLS`] for a Concierge. They are fixed
+/// at launch, while a Concierge's level can change as it runs, so a Concierge is offered
+/// `start_agent` at any level and [`answer`] refuses it by the level at the time of each ask.
+pub fn tools_for(role: Role) -> &'static [adapters::Tool] {
     match role {
-        Role::Concierge if may_start(autonomy) => &[WHOAMI, REPORT, START_AGENT],
-        _ => &[WHOAMI, REPORT],
+        Role::Concierge => &[WHOAMI, REPORT, START_AGENT],
+        Role::Agent => &[WHOAMI, REPORT],
     }
 }
 
@@ -124,8 +125,9 @@ pub struct Agent {
     /// The autonomy it was started at, which chose its [`access`]; a Concierge's also says
     /// whether it may start agents, and at what level they start. The person may change a
     /// Concierge's since with `agent.autonomy`, which asks their Touch ID or password to raise it.
-    /// A raise changes what it may start, and its [`access`] at its next start; a lower also brings
-    /// its running access down now, or stops it when its runtime can't (`agent_autonomy`).
+    /// Either way what it may start changes from its next ask, on its connection or over its stdin
+    /// and stdout alike. A raise changes its [`access`] at its next start; a lower brings its running
+    /// access down now, or stops it when its runtime can't (`agent_autonomy`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autonomy: Option<Autonomy>,
     pub life: Life,
@@ -253,7 +255,7 @@ impl Start {
             effort: self.effort.as_deref(),
             resume: None,
             access: access(self.autonomy),
-            tools: tools_for(self.role, self.autonomy),
+            tools: tools_for(self.role),
         }
     }
 }
@@ -330,6 +332,11 @@ impl Agents {
 
     pub fn get(&self, id: &str) -> Option<&Agent> {
         self.by_id.get(id)
+    }
+
+    /// Every agent as it is saved, without looking at what runs.
+    pub fn saved(&self) -> impl Iterator<Item = &Agent> {
+        self.by_id.values()
     }
 
     /// Every agent, one `running` shown as `exited` once nothing of it runs. One still
@@ -409,8 +416,13 @@ impl Agents {
     }
 
     /// Record `id` as `starting`, flushed, before anything is spawned, with the tag its spawn
-    /// is started with, which this returns.
+    /// is started with, which this returns. Output an earlier agent left under this id goes: it
+    /// may be of another project, and would be taken for this agent's.
     pub fn begin(&mut self, id: &str, s: &Start) -> io::Result<String> {
+        match fs::remove_file(self.output(id)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
         let mut b = [0u8; 16];
         getrandom::getrandom(&mut b).map_err(io::Error::other)?;
         let token: String = b.iter().map(|x| format!("{x:02x}")).collect();
