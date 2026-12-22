@@ -93,6 +93,8 @@ server.listen(Number(port), "127.0.0.1", async () => {
     `CLERK_AUDIENCE=${AUDIENCE}`,
     `CLERK_JWT_KEY="${pem.trim().replace(/\n/g, "\\n")}"`,
     `CLERK_SECRET_KEY=${SECRET}`,
+    // A local relay starts new accounts' credits only with it.
+    "SIGNUP_MAILBOX_KEY=fake-signup-mailbox-key",
     `CLERK_API_URL=http://127.0.0.1:${port}`,
   ];
   if (browserOrigin) {

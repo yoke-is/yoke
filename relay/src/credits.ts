@@ -352,6 +352,35 @@ export class CreditAccount extends DurableObject {
     return this.latest() ?? this.append("signup", 0, 0, "signup");
   }
 
+  /** Whether the ledger has started (`open`), so its sign-up grant is decided. */
+  async started(): Promise<boolean> {
+    return this.latest() !== undefined;
+  }
+
+  /** Whether the ledger started with a sign-up grant of more than nothing. */
+  async hadSignupGrant(): Promise<boolean> {
+    const first = this.ctx.storage.sql.exec<{ delta_units: number }>("SELECT delta_units FROM entries WHERE operation = 'signup' LIMIT 1").toArray()[0];
+    return (first?.delta_units ?? 0) > 0;
+  }
+
+  /** On the object named by `signupMarker`: claims that mailbox's sign-up grant for `user`. True when
+   * it is theirs, unclaimed until now or claimed by them before; false when another account has it.
+   * Storage calls with no other await between them run without another request interleaving. */
+  async claimSignup(user: string): Promise<boolean> {
+    const owner = await this.ctx.storage.get<string>("signup_owner");
+    if (owner === undefined) {
+      await this.ctx.storage.put("signup_owner", user);
+      return true;
+    }
+    return owner === user;
+  }
+
+  /** On the object named by `signupMarker`: gives back `user`'s claim, for an account whose grant
+   * another of its mailboxes withheld. */
+  async releaseSignup(user: string): Promise<void> {
+    if ((await this.ctx.storage.get<string>("signup_owner")) === user) await this.ctx.storage.delete("signup_owner");
+  }
+
   /** Starts the ledger with the sign-up grant, or without it; one already started keeps what it has. */
   async open(grant: boolean): Promise<void> {
     this.ctx.storage.transactionSync(() => {
@@ -523,6 +552,9 @@ export class CreditAccount extends DurableObject {
 
 export interface CreditEnv extends ClerkEnv {
   CREDITS: DurableObjectNamespace<CreditAccount>;
+  /** Worker secret keying the HMAC that names each mailbox's sign-up record (`signupMarker`).
+   * Without it, where Clerk can be read, no new account gets the sign-up grant. */
+  SIGNUP_MAILBOX_KEY?: string;
 }
 
 /** Identity comes only from Clerk, never a query parameter or request body. */
@@ -535,6 +567,11 @@ export async function credits(request: Request, env: CreditEnv): Promise<Respons
   if (before !== null && (!/^[1-9]\d{0,15}$/.test(before) || !Number.isSafeInteger(Number(before)))) {
     return respond({ error: "bad_cursor" }, 400);
   }
-  const account = await creditAccount(env, token);
+  let account: Awaited<ReturnType<typeof creditAccount>>;
+  try {
+    account = await creditAccount(env, token);
+  } catch {
+    return respond({ error: "credits_unavailable" }, 503);
+  }
   return respond(await account.account(before === null ? undefined : Number(before)));
 }

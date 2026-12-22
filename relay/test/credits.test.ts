@@ -3,6 +3,7 @@ import { exportSPKI, generateKeyPair, importPKCS8, SignJWT } from "jose";
 import { beforeAll, describe, expect, it } from "vitest";
 import worker, { type Env } from "../src/index";
 import { CreditAccount, SIGNUP_UNITS, UNITS_PER_CREDIT } from "../src/credits";
+import { signedUp } from "./signedUp";
 
 const unopened = () => env.CREDITS.get(env.CREDITS.newUniqueId());
 /** A new person's account, opened with the sign-up grant as a sign-in from the main instance opens it. */
@@ -12,6 +13,7 @@ async function account() {
   return stub;
 }
 async function token(user: string) {
+  await signedUp(user);
   return new SignJWT({ client_id: env.CLERK_AUDIENCE })
     .setProtectedHeader({ alg: "RS256", typ: "at+jwt" }).setSubject(user)
     .setIssuer(env.CLERK_ISSUER).setExpirationTime("1h")

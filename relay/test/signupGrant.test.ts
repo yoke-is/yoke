@@ -1,0 +1,205 @@
+import { env } from "cloudflare:test";
+import { importPKCS8, SignJWT } from "jose";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import worker, { type Env } from "../src/index";
+import { mailbox, signupMarker } from "../src/creditAccount";
+import { SIGNUP_UNITS } from "../src/credits";
+
+// Each person's verified addresses, as Clerk answers for them; a user missing here is unknown.
+let addresses: Record<string, string[]>;
+let clerkUp: boolean;
+let reads: string[];
+// A person's next read held open until its promise settles; it then answers with their addresses as
+// they are by then, as Clerk would for a read that started earlier.
+let holds: Record<string, Promise<void>>;
+let states: Record<string, { banned?: boolean; locked?: boolean }>;
+
+beforeEach(() => {
+  addresses = {};
+  clerkUp = true;
+  reads = [];
+  holds = {};
+  states = {};
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const url = new URL(String(input));
+    if (url.origin !== "https://api.clerk.test" || !url.pathname.startsWith("/v1/users/")) return new Response(null, { status: 599 });
+    const id = decodeURIComponent(url.pathname.slice("/v1/users/".length));
+    reads.push(id);
+    const hold = holds[id];
+    delete holds[id];
+    await hold;
+    if (!clerkUp) return new Response(null, { status: 503 });
+    const mine = addresses[id];
+    if (!mine) return new Response(null, { status: 404 });
+    return Response.json({
+      id, primary_email_address_id: "e0", ...states[id],
+      email_addresses: mine.map((a, i) => ({ id: `e${i}`, email_address: a, verification: { status: "verified" } })),
+    });
+  });
+});
+afterEach(() => vi.restoreAllMocks());
+
+async function balance(user: string, settings: Env = env as unknown as Env) {
+  const bearer = await new SignJWT({ client_id: env.CLERK_AUDIENCE })
+    .setProtectedHeader({ alg: "RS256", typ: "at+jwt" }).setSubject(user)
+    .setIssuer(env.CLERK_ISSUER).setExpirationTime("1h")
+    .sign(await importPKCS8(env.TEST_JWT_PRIVATE, "RS256"));
+  const response = await worker.fetch(new Request("https://relay.test/api/credits", {
+    headers: { authorization: `Bearer ${bearer}` },
+  }), settings);
+  return response.status === 200 ? (await response.json<{ balance_units: number }>()).balance_units : response.status;
+}
+
+describe("the sign-up grant", () => {
+  it("goes once per mailbox: a new account at a mailbox that had one starts at zero", async () => {
+    addresses.user_grant_first = ["Ann.Lee+yoke@Gmail.com"];
+    expect(await balance("user_grant_first")).toBe(SIGNUP_UNITS);
+    // The same mailbox under another spelling, as a new account after the first one was deleted.
+    addresses.user_grant_again = ["annlee@googlemail.com"];
+    expect(await balance("user_grant_again")).toBe(0);
+    // Someone else entirely still gets theirs.
+    addresses.user_grant_other = ["bo@example.test"];
+    expect(await balance("user_grant_other")).toBe(SIGNUP_UNITS);
+  });
+
+  it("is withheld when any one of the account's verified mailboxes had one", async () => {
+    addresses.user_grant_work = ["cy@work.test"];
+    expect(await balance("user_grant_work")).toBe(SIGNUP_UNITS);
+    addresses.user_grant_both = ["cy@home.test", "CY@work.test"];
+    expect(await balance("user_grant_both")).toBe(0);
+    // A grant withheld marks nothing: the home mailbox never had one, so an account of its own gets it.
+    addresses.user_grant_home = ["cy@home.test"];
+    expect(await balance("user_grant_home")).toBe(SIGNUP_UNITS);
+  });
+
+  it("goes to someone whose only address isn't plain ASCII, once per mailbox however it is written", async () => {
+    addresses.user_grant_accent = ["Jos\u00e9+yoke@B\u00fccher.test"];
+    expect(await balance("user_grant_accent")).toBe(SIGNUP_UNITS);
+    // Capital and decomposed accents, and the domain in its ASCII form, reach the same mailbox.
+    addresses.user_grant_accent_again = ["JOSE\u0301@xn--bcher-kva.test"];
+    expect(await balance("user_grant_accent_again")).toBe(0);
+    addresses.user_grant_plain = ["jose@b\u00fccher.test"];
+    expect(await balance("user_grant_plain")).toBe(SIGNUP_UNITS);
+  });
+
+  it("isn't given to an account Clerk has banned or locked", async () => {
+    for (const [user, state] of [["user_grant_banned", { banned: true }], ["user_grant_locked", { locked: true }]] as const) {
+      addresses[user] = [`${user}@example.test`];
+      states[user] = state;
+      expect(await balance(user)).toBe(503);
+    }
+  });
+
+  it("is decided once, from Clerk's first answer, and asks Clerk no more", async () => {
+    addresses.user_grant_once = ["di@example.test"];
+    expect(await balance("user_grant_once")).toBe(SIGNUP_UNITS);
+    expect(await balance("user_grant_once")).toBe(SIGNUP_UNITS);
+    expect(reads.filter((id) => id === "user_grant_once")).toEqual(["user_grant_once"]);
+  });
+
+  it("isn't given while Clerk can't say whose account it is, nor without a verified address, and is decided on a later try", async () => {
+    addresses.user_grant_wait = ["ed@example.test"];
+    clerkUp = false;
+    expect(await balance("user_grant_wait")).toBe(503);
+    clerkUp = true;
+    addresses.user_grant_wait = [];
+    expect(await balance("user_grant_wait")).toBe(503);
+    addresses.user_grant_wait = ["ed@example.test"];
+    expect(await balance("user_grant_wait")).toBe(SIGNUP_UNITS);
+  });
+
+  it("goes to the same person's overlapping first requests alike", async () => {
+    addresses.user_grant_twice = ["gil@example.test"];
+    expect(await Promise.all([balance("user_grant_twice"), balance("user_grant_twice")])).toEqual([SIGNUP_UNITS, SIGNUP_UNITS]);
+  });
+
+  // One person's two first requests, the first held at Clerk while the second finishes; their
+  // verified addresses change in between, and another account already holds one of them.
+  const interleaved = async (user: string, first: string[], second: string[]) => {
+    let release!: () => void;
+    holds[user] = new Promise<void>((r) => { release = r; });
+    addresses[user] = second;
+    const held = balance(user);
+    await vi.waitFor(() => expect(reads).toContain(user));
+    const finished = await balance(user);
+    addresses[user] = first;
+    release();
+    return [await held, finished];
+  };
+
+  it("gives a mailbox no second grant when one person's requests race with their addresses changing", async () => {
+    addresses.user_grant_x_holder = ["xu@example.test"];
+    expect(await balance("user_grant_x_holder")).toBe(SIGNUP_UNITS);
+    // The held request reads both mailboxes (one already claimed); the other reads only the free one
+    // and gets the grant first.
+    expect(await interleaved("user_grant_flip", ["xu@example.test", "yan@example.test"], ["yan@example.test"])).toEqual([SIGNUP_UNITS, SIGNUP_UNITS]);
+    // The free mailbox had its grant: a new account there gets none.
+    addresses.user_grant_yan_again = ["yan@example.test"];
+    expect(await balance("user_grant_yan_again")).toBe(0);
+  });
+
+  it("frees a mailbox for later when one person's racing requests end without a grant", async () => {
+    addresses.user_grant_v_holder = ["vi@example.test"];
+    expect(await balance("user_grant_v_holder")).toBe(SIGNUP_UNITS);
+    // The held request reads only the free mailbox; the other reads both and starts the ledger at 0.
+    expect(await interleaved("user_grant_flop", ["wes@example.test"], ["vi@example.test", "wes@example.test"])).toEqual([0, 0]);
+    // No account had a grant from it, so a new account there gets one.
+    addresses.user_grant_wes = ["wes@example.test"];
+    expect(await balance("user_grant_wes")).toBe(SIGNUP_UNITS);
+  });
+
+  it("goes to one of two new accounts racing for one mailbox", async () => {
+    addresses.user_grant_race_a = ["hal+a@example.test"];
+    addresses.user_grant_race_b = ["HAL+b@example.test"];
+    const both = await Promise.all([balance("user_grant_race_a"), balance("user_grant_race_b")]);
+    expect(both.sort((x, y) => Number(x) - Number(y))).toEqual([0, SIGNUP_UNITS]);
+  });
+
+  it("still goes to a person whose first try claimed their mailbox and failed before the ledger started", async () => {
+    await env.CREDITS.get(env.CREDITS.idFromName(await signupMarker(env, "ida@example.test"))).claimSignup("user_grant_retry");
+    addresses.user_grant_retry = ["ida@example.test"];
+    expect(await balance("user_grant_retry")).toBe(SIGNUP_UNITS);
+  });
+
+  it("keeps an existing account's ledger as it was, without asking Clerk", async () => {
+    // An account from before the grant was counted per mailbox.
+    await env.CREDITS.get(env.CREDITS.idFromName("user_grant_old")).open(true);
+    addresses.user_grant_old = ["fay@example.test"];
+    expect(await balance("user_grant_old")).toBe(SIGNUP_UNITS);
+    expect(reads).toEqual([]);
+  });
+
+  it("is given back only by the account that claimed it", async () => {
+    const mark = env.CREDITS.get(env.CREDITS.idFromName(await signupMarker(env, "jo@example.test")));
+    expect(await mark.claimSignup("user_grant_jo")).toBe(true);
+    await mark.releaseSignup("user_grant_other_jo");
+    expect(await mark.claimSignup("user_grant_other_jo")).toBe(false);
+    await mark.releaseSignup("user_grant_jo");
+    expect(await mark.claimSignup("user_grant_other_jo")).toBe(true);
+  });
+
+  it("names each mailbox's record by a hash, never the address", async () => {
+    // HMAC-SHA-256 of "ab@gmail.com" under the tests' SIGNUP_MAILBOX_KEY, from
+    // `printf %s ab@gmail.com | openssl dgst -sha256 -hmac test-signup-mailbox-key`.
+    const ab = "signup-mailbox:d941ec5f5bfa4cc55d4f92ab2a05bc2fe5b3735cf4e81b7d1621458d4586b143";
+    expect(await signupMarker(env, "A.B+c@GMail.com")).toBe(ab);
+    expect(await signupMarker(env, "ab@googlemail.com")).toBe(ab);
+  });
+
+  it("isn't given without the relay's mailbox key, which the log names, and is decided once it is set", async () => {
+    addresses.user_grant_nokey = ["kim@example.test"];
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const keyless = { ...env, SIGNUP_MAILBOX_KEY: undefined } as unknown as Env;
+    expect(await balance("user_grant_nokey", keyless)).toBe(503);
+    expect(logged).toHaveBeenCalledWith("sign-up grant refused: SIGNUP_MAILBOX_KEY is not set");
+    expect(reads).toEqual([]);
+    expect(await env.CREDITS.get(env.CREDITS.idFromName("user_grant_nokey")).started()).toBe(false);
+    expect(await balance("user_grant_nokey")).toBe(SIGNUP_UNITS);
+  });
+
+  it("counts mailboxes as they deliver", () => {
+    expect(mailbox("A.B+c@GMail.com")).toBe("ab@gmail.com");
+    expect(mailbox("a.b@googlemail.com")).toBe("ab@gmail.com");
+    expect(mailbox("A.B+c@Example.test")).toBe("a.b@example.test");
+  });
+});

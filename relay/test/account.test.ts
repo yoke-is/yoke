@@ -2,6 +2,7 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { importPKCS8, SignJWT } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { type Env } from "../src/index";
+import { signupMarker } from "../src/creditAccount";
 import { LOG_SCHEMA, logTables } from "../src/projectLog";
 import logSource from "../src/projectLog.ts?raw";
 
@@ -12,6 +13,9 @@ let bearer: string;
 let sparkleStatus = 204;
 let clerkStatus = 200;
 let cfStatus = 200;
+let clerkReadable = true;
+let mailDomain = "example.test";
+let clerkBanned = false;
 const seen: { url: string; method: string; headers: Headers }[] = [];
 
 beforeEach(async () => {
@@ -19,11 +23,17 @@ beforeEach(async () => {
   sparkleStatus = 204;
   clerkStatus = 200;
   cfStatus = 200;
+  clerkReadable = true;
+  mailDomain = "example.test";
+  clerkBanned = false;
   seen.length = 0;
   // Durable Object storage outlives a test here; each starts with no previews.
   const me = env.CREDITS.get(env.CREDITS.idFromName("user_me"));
   await me.clearDeploys();
   await me.setDeployBlocked(false);
+  // Started with the sign-up grant, as every route but deletion starts it, so deletion reads Clerk
+  // for the mailboxes to claim whichever test runs first.
+  await me.open(true);
   bearer = await new SignJWT({ client_id: env.CLERK_AUDIENCE })
     .setProtectedHeader({ alg: "RS256", typ: "at+jwt" })
     .setSubject("user_me").setIssuer(env.CLERK_ISSUER).setExpirationTime("1h")
@@ -33,6 +43,16 @@ beforeEach(async () => {
     seen.push({ url: url.href, method: init?.method ?? "GET", headers: new Headers(init?.headers) });
     // Cloudflare's API is the deploy code's own client; the checks below are for Sparkle and Clerk.
     if (url.origin === "https://cf.test") return cfStatus === 200 ? Response.json({ success: true, result: null }) : new Response(null, { status: cfStatus });
+    // Clerk's read of the person (`profile`, as every route reads it), for the mailboxes their
+    // sign-up grant is marked against.
+    if (url.origin === "https://api.clerk.test" && (init?.method ?? "GET") === "GET" && url.pathname.startsWith("/v1/users/")) {
+      const id = decodeURIComponent(url.pathname.slice("/v1/users/".length));
+      if (!clerkReadable) return new Response(null, { status: 503 });
+      return clerkStatus === 404 ? new Response(null, { status: 404 }) : Response.json({
+        id, primary_email_address_id: "e1", banned: clerkBanned,
+        email_addresses: [{ id: "e1", email_address: `${id}@${mailDomain}`, verification: { status: "verified" } }],
+      });
+    }
     expect(new Request(input, init).redirect).toBe("manual");
     const status = url.origin === "https://sparkle.test" ? sparkleStatus : url.origin === "https://api.clerk.test" ? clerkStatus : 599;
     // Upstream bodies carry both secrets, so a leak shows up in the response text.
@@ -64,7 +84,7 @@ describe("DELETE /api/account", () => {
     const account = await withPreviews();
     expect((await call()).status).toBe(204);
     const order = seen.map((r) => `${r.method} ${new URL(r.url).origin}`);
-    expect(order).toEqual(["DELETE https://sparkle.test", "DELETE https://cf.test", "DELETE https://cf.test", "DELETE https://api.clerk.test"]);
+    expect(order).toEqual(["DELETE https://sparkle.test", "DELETE https://cf.test", "DELETE https://cf.test", "GET https://api.clerk.test", "DELETE https://api.clerk.test"]);
     expect(await account.liveDeploys()).toEqual([]);
     expect(await runInDurableObject(account, (_, state) => state.storage.get("deploys_today")), "the day's count is forgotten").toBeUndefined();
     expect(await account.reserveDeploy("site-c", "2026-12-15"), "deploys stay blocked after deletion").toEqual({ ok: false, error: "blocked" });
@@ -75,6 +95,50 @@ describe("DELETE /api/account", () => {
     await runInDurableObject(hub, (_, state) => void state.storage.sql.exec("INSERT INTO nodes (id, key, machine, name, paired) VALUES ('n-0000000000000001', 'k', 'mac-000000000001', 'Mac', 1)"));
     expect((await call()).status).toBe(204);
     expect((await hub.list()).map((n) => n.revoked?.reason)).toEqual(["account_deleted"]);
+  });
+
+  const owner = async (address: string) => runInDurableObject(
+    env.CREDITS.get(env.CREDITS.idFromName(await signupMarker(env, address))),
+    (_, state) => state.storage.get<string>("signup_owner"),
+  );
+
+  it("claims the mailboxes of a ledger granted before grants were claimed, so a new account there gets none", async () => {
+    mailDomain = "claimed.test";
+    expect(await owner("user_me@claimed.test")).toBeUndefined();
+    expect((await call()).status).toBe(204);
+    expect(await owner("user_me@claimed.test")).toBe("user_me");
+  });
+
+  it("claims them for a banned or locked person too", async () => {
+    mailDomain = "banned.test";
+    clerkBanned = true;
+    expect((await call()).status).toBe(204);
+    expect(await owner("user_me@banned.test")).toBe("user_me");
+  });
+
+  it("claims nothing for a ledger that had no sign-up grant, and doesn't ask Clerk for it", async () => {
+    await env.CREDITS.get(env.CREDITS.idFromName("user_ungranted")).open(false);
+    const ungranted = await new SignJWT({ client_id: env.CLERK_AUDIENCE })
+      .setProtectedHeader({ alg: "RS256", typ: "at+jwt" })
+      .setSubject("user_ungranted").setIssuer(env.CLERK_ISSUER).setExpirationTime("1h")
+      .sign(await importPKCS8(env.TEST_JWT_PRIVATE, "RS256"));
+    expect((await call(ungranted)).status).toBe(204);
+    expect(await owner("user_ungranted@example.test")).toBeUndefined();
+    expect(seen.filter((r) => r.url.startsWith("https://api.clerk.test")).map((r) => r.method)).toEqual(["DELETE"]);
+  });
+
+  it("still deletes the account when the relay has no key to name their mailboxes' records by, and says so", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    settings = { ...settings, SIGNUP_MAILBOX_KEY: undefined } as Env;
+    expect((await call()).status).toBe(204);
+    expect(seen.filter((r) => r.url.startsWith("https://api.clerk.test")).map((r) => r.method)).toEqual(["DELETE"]);
+    expect(logged).toHaveBeenCalledWith("account deletion: SIGNUP_MAILBOX_KEY is not set, so no sign-up mark is kept for its mailboxes");
+  });
+
+  it("keeps the Clerk user when Clerk can't say which mailboxes are theirs", async () => {
+    clerkReadable = false;
+    expect(await (await call()).text()).toBe('{"error":"account_deletion_failed"}');
+    expect(seen.filter((r) => r.url.startsWith("https://api.clerk.test")).map((r) => r.method)).toEqual(["GET"]);
   });
 
   it("keeps the Clerk user when previews are live but deploys aren't configured", async () => {
@@ -108,10 +172,12 @@ describe("DELETE /api/account", () => {
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(seen.map((r) => [r.method, r.url])).toEqual([
       ["DELETE", "https://sparkle.test/public/v1/partner/members/user_me"],
+      ["GET", "https://api.clerk.test/v1/users/user_me"],
       ["DELETE", "https://api.clerk.test/v1/users/user_me"],
     ]);
     expect(seen[0].headers.get("x-api-key")).toBe(partner);
     expect(seen[1].headers.get("authorization")).toBe(`Bearer ${secret}`);
+    expect(seen[2].headers.get("authorization")).toBe(`Bearer ${secret}`);
   });
 
   it("refuses forged tokens, other methods and exhausted quotas without calling anyone", async () => {
@@ -149,14 +215,14 @@ describe("DELETE /api/account", () => {
     clerkStatus = 404;
     expect((await call()).status).toBe(204);
     expect(seen.map((r) => new URL(r.url).origin)).toEqual([
-      "https://sparkle.test", "https://api.clerk.test", "https://sparkle.test", "https://api.clerk.test",
+      "https://sparkle.test", "https://api.clerk.test", "https://api.clerk.test", "https://sparkle.test", "https://api.clerk.test", "https://api.clerk.test",
     ]);
   });
 
   it("treats a Sparkle member that is already gone as purged, first time or on a retry", async () => {
     sparkleStatus = 404;
     expect((await call()).status).toBe(204);
-    expect(seen.map((r) => new URL(r.url).origin)).toEqual(["https://sparkle.test", "https://api.clerk.test"]);
+    expect(seen.map((r) => new URL(r.url).origin)).toEqual(["https://sparkle.test", "https://api.clerk.test", "https://api.clerk.test"]);
     // A retry after Clerk failed finds the member it already removed.
     seen.length = 0;
     sparkleStatus = 204;
@@ -166,7 +232,7 @@ describe("DELETE /api/account", () => {
     clerkStatus = 200;
     expect((await call()).status).toBe(204);
     expect(seen.map((r) => new URL(r.url).origin)).toEqual([
-      "https://sparkle.test", "https://api.clerk.test", "https://sparkle.test", "https://api.clerk.test",
+      "https://sparkle.test", "https://api.clerk.test", "https://api.clerk.test", "https://sparkle.test", "https://api.clerk.test", "https://api.clerk.test",
     ]);
   });
 
@@ -610,6 +676,6 @@ describe("DELETE /api/account", () => {
     expect((await call()).status).toBe(502);
     sparkleStatus = 204;
     expect((await call()).status).toBe(204);
-    expect(seen.filter((r) => r.url.startsWith("https://api.clerk.test"))).toHaveLength(1);
+    expect(seen.filter((r) => r.url.startsWith("https://api.clerk.test")).map((r) => r.method)).toEqual(["GET", "DELETE"]);
   });
 });

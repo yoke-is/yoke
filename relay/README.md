@@ -1175,6 +1175,27 @@ first access signed in through the main instance (`CLERK_ISSUER`) provisions a s
 100-credit signup grant; one through `CLERK_ALT_ISSUER` starts the account at 0. The
 relay has no signup webhook; this is lazy provisioning, not a Clerk account-created
 handler. An account already started keeps its balance. The grant is never renewed monthly.
+It goes once per mailbox, not per account: before the first entry the relay reads the
+person's verified addresses from Clerk and grants nothing when any of their mailboxes
+(lowercased, without a `+tag`, and without dots at Gmail) is marked as having had a
+grant, then marks them. Deleting an account whose ledger had the grant marks them too,
+so a new account with the same mailbox starts at zero. Each mark is a `CreditAccount`
+object named `signup-mailbox:` and the HMAC-SHA-256, in hex, of the mailbox under the
+Worker secret `SIGNUP_MAILBOX_KEY`, so a guessed address can't be matched to a record
+without that key. It stores no address, only the user id that claimed it, and is kept
+for good. The claim is atomic in that object, so two accounts racing for one mailbox
+can't both get the grant. Whichever of a person's first requests starts their ledger
+decides the grant, even when Clerk answered their requests with different addresses:
+an account whose ledger started with the grant keeps every claim its requests made,
+and one that started without it gives them back.
+
+While Clerk can't be read, or the person has no verified address, routes that would
+start the ledger refuse the request and decide nothing. Without `SIGNUP_MAILBOX_KEY`
+they do the same, and the relay logs `sign-up grant refused: SIGNUP_MAILBOX_KEY is not
+set`; deleting an account then still goes ahead, keeping no mark for its mailboxes, and
+logs that too. Changing the key forgets
+which mailboxes had a grant. A relay without `CLERK_SECRET_KEY`, which can't delete
+accounts, leaves the grant to the sign-in's instance alone.
 
 The response is `{ balance_units, units_per_credit, entries, next_before }`, with
 `Cache-Control: no-store`. One credit is 1,000,000 integer units ($0.01); a balance

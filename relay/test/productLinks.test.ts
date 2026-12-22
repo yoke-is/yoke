@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { handle, type HostingEnv } from "../../hosting/src/dispatcher";
 import worker, { type Env } from "../src/index";
 import { scriptName } from "../src/deploy";
+import { signedUp } from "./signedUp";
 
 const RELAY = "https://relay-staging.yoke.is";
 const CHECK_KEY = "local-only-test-key-not-a-real-secret";
@@ -27,7 +28,7 @@ const ask = async (request: Request) => {
   answers.push(await response.clone().text());
   return response;
 };
-const token = async (user: string, claims: Record<string, string>, typ: string) => new SignJWT(claims)
+const token = async (user: string, claims: Record<string, string>, typ: string) => (await signedUp(user), new SignJWT(claims))
   .setProtectedHeader({ alg: "RS256", typ }).setSubject(user).setIssuer(env.CLERK_ISSUER).setExpirationTime("5m")
   .sign(await importPKCS8(env.TEST_JWT_PRIVATE, "RS256"));
 

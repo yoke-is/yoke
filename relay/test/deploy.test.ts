@@ -6,6 +6,7 @@ import { DEPLOY_CREDITS_PER_MONTH, DEPLOY_PERIOD_MS, RENEW_RETRY_MS } from "../s
 import { UNITS_PER_CREDIT } from "../src/credits";
 import { previewName } from "../../hosting/src/dispatcher";
 import { DEPLOYS_PER_DAY, LIVE_PREVIEWS, MAX_RETAINED_UPLOADS, REPORT_URL, MAX_BODY_BYTES, MAX_BUNDLE_BYTES, MAX_FILES, extension, parseBundle, scriptName, takeDownAll, typeOf, upload } from "../src/deploy";
+import { signedUp } from "./signedUp";
 
 const API = "https://cf.test/client/v4";
 const ACCOUNT = "acct123";
@@ -46,6 +47,7 @@ beforeEach(async () => {
     CLOUDFLARE_API_URL: API,
     ROOMS_RL: { limit: async ({ key }: { key: string }) => { limited.push(key); return { success: allow }; } },
   } as Env;
+  await signedUp(subject);
   bearer = await new SignJWT({ client_id: env.CLERK_AUDIENCE })
     .setProtectedHeader({ alg: "RS256", typ: "at+jwt" })
     .setSubject(subject).setIssuer(env.CLERK_ISSUER).setExpirationTime("1h")
@@ -1118,6 +1120,7 @@ describe("the Deploy pack: 5 credits per live preview per month", () => {
       expect(await (await list()).json()).toEqual({ previews: [] });
       for (const id of [own, docs]) expect((await call("POST", id, site())).status).toBe(200);
       // Someone else's preview of the same project id is theirs alone.
+      await signedUp("user_other");
       const other = await new SignJWT({ client_id: env.CLERK_AUDIENCE })
         .setProtectedHeader({ alg: "RS256", typ: "at+jwt" })
         .setSubject("user_other").setIssuer(env.CLERK_ISSUER).setExpirationTime("1h")

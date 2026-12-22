@@ -5,6 +5,7 @@ import { SIGNUP_UNITS } from "../src/credits";
 import { googleChunks } from "../src/googleTts";
 import worker, { type Env } from "../src/index";
 import fixture from "./fixtures/google-silence.json";
+import { signedUp } from "./signedUp";
 
 const VOICE = "natural-us-c";
 const PRICE = 3200;
@@ -20,6 +21,7 @@ function operation() {
 }
 
 async function token(subject: string) {
+  await signedUp(subject);
   return new SignJWT({ client_id: env.CLERK_AUDIENCE }).setProtectedHeader({ alg: "RS256", typ: "at+jwt" })
     .setSubject(subject).setIssuer(env.CLERK_ISSUER).setExpirationTime("1h")
     .sign(await importPKCS8(env.TEST_JWT_PRIVATE, "RS256"));
@@ -186,6 +188,7 @@ it("refunds a journaled clip when stop arrives before it can be enqueued", async
       const stub = env.CREDITS.get(id);
       return {
         open: (...args: Parameters<typeof stub.open>) => stub.open(...args),
+        started: () => stub.started(),
         reserveSpeech: (...args: Parameters<typeof stub.reserveSpeech>) => stub.reserveSpeech(...args),
         finishSpeech: (...args: Parameters<typeof stub.finishSpeech>) => stub.finishSpeech(...args),
         spendSpeechBudget: (...args: Parameters<typeof stub.spendSpeechBudget>) => stub.spendSpeechBudget(...args),

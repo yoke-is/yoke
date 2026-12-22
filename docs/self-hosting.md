@@ -96,8 +96,11 @@ gets 421, while `curl -H 'Host: yoke.example.com' http://127.0.0.1:8787/api/heal
 
 Everything the server keeps is in one folder: `./data` next to `yoke-server.mjs`, or the folder
 `YOKE_DATA` names. It holds the rooms, each shared project's log, the mailboxes and the paired Macs, as
-SQLite files. That includes projects moved to the server, in plain text. Keep the folder readable only
-by the user that runs the server. The server warns at start when others can read it.
+SQLite files. That includes projects moved to the server, in plain text. It also holds
+`signup-mailbox.key`, which the server makes the first time it starts unless `SIGNUP_MAILBOX_KEY` is
+set: it names the records of which email mailboxes already had their sign-up credits, and with a new
+key those records are forgotten. Keep the folder readable only by the user that runs the server. The
+server warns at start when others can read it.
 
 To back up, stop the server, copy the folder, and start the server again. To restore, stop the
 server, put the copy back in place, and start it.

@@ -1,4 +1,5 @@
-import { secretFor, verifyToken } from "./clerk";
+import { secretFor, verifiedAddresses, verifyToken } from "./clerk";
+import { markSignupSpent } from "./creditAccount";
 import { CloudflareError, takeDownAll } from "./deploy";
 import { jsonWithin } from "./body";
 import type { Env } from "./index";
@@ -34,7 +35,8 @@ export async function accountProjects(request: Request, env: Env): Promise<Respo
 /** Delete the signed-in person's account: their Memory first, then their live previews and what
  * the relay kept for their deploys, then their place in projects others made, then the item links
  * shared from their rooms, then their Macs'
- * node keys, then their Clerk user. A failed step leaves the Clerk identity in place, so the same person can retry. */
+ * node keys, then, when their ledger had a sign-up grant, a claim on each of their verified
+ * mailboxes, then their Clerk user. A failed step leaves the Clerk identity in place, so the same person can retry. */
 export async function deleteAccount(request: Request, env: Env): Promise<Response> {
   if (request.method !== "DELETE") return answer("method_not_allowed", 405);
   const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
@@ -115,6 +117,18 @@ export async function deleteAccount(request: Request, env: Env): Promise<Respons
     await env.NODES.get(env.NODES.idFromName(person.user)).revokeAll();
   } catch {
     return answer("nodes_revoke_failed", 502);
+  }
+  try {
+    // A ledger granted before grants were claimed per mailbox claims its mailboxes now, so a new
+    // account at one of them starts without one. None to read once Clerk has deleted them (a retry).
+    // Without the key that names their records the deletion still goes on, unmarked.
+    if (!env.SIGNUP_MAILBOX_KEY) {
+      console.error("account deletion: SIGNUP_MAILBOX_KEY is not set, so no sign-up mark is kept for its mailboxes");
+    } else if (await env.CREDITS.get(env.CREDITS.idFromName(person.user)).hadSignupGrant()) {
+      await markSignupSpent(env, person.user, await verifiedAddresses(env, person.user, person.issuer));
+    }
+  } catch {
+    return answer("account_deletion_failed", 502);
   }
   try {
     const removed = await fetch(new URL(`/v1/users/${encodeURIComponent(person.user)}`, clerk), {
