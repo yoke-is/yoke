@@ -207,8 +207,10 @@ export function chainRows(body: unknown): ChainRow[] | null {
 export type ChainResult = "ok" | "not_member" | "not_yours" | "row_held" | "revoked" | "too_many";
 
 /** Writes chain `rows` as `writer`, all or none: the host for any admitted member, anyone else only
- *  for their own member id and never over a row the host wrote or one revoked. No write takes a
- *  revocation back.
+ *  for their own member id. Over a row the host wrote, a member only adds a revocation (K9), the
+ *  host's statement left as it is. A member never changes a revoked row, and no write takes a
+ *  revocation back. Member and host rows count against limits of their own, so a member's rows
+ *  never keep out the host's.
  *  `admitted` as in `writeKeyRows`: no await between it and here. */
 export function writeChainRows(
   storage: DurableObjectStorage, writer: string, isHost: boolean, rows: ChainRow[], admitted: (member: string) => boolean,
@@ -223,10 +225,15 @@ export function writeChainRows(
     return storage.transactionSync(() => {
       for (const r of rows) {
         const had = sql
-          .exec<{ host: number; revoked: string | null }>("SELECT host, revoked FROM device_chain WHERE member = ? AND device = ?", r.member, r.device)
+          .exec<ChainRow & { host: number }>("SELECT * FROM device_chain WHERE member = ? AND device = ?", r.member, r.device)
           .toArray()[0];
-        if (!isHost && had?.host) throw new ChainRollback("row_held");
         if (had?.revoked && (!r.revoked || !isHost)) throw new ChainRollback("revoked");
+        if (!isHost && had?.host) {
+          const same = r.statement === had.statement && r.signature === had.signature && r.signer === had.signer;
+          if (!same || !r.revoked) throw new ChainRollback("row_held");
+          sql.exec("UPDATE device_chain SET revoked = ? WHERE member = ? AND device = ?", r.revoked, r.member, r.device);
+          continue;
+        }
         sql.exec(
           `INSERT INTO device_chain (member, device, statement, signature, signer, revoked, created, host) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT (member, device) DO UPDATE SET statement = excluded.statement, signature = excluded.signature,
@@ -234,10 +241,12 @@ export function writeChainRows(
           r.member, r.device, r.statement, r.signature, r.signer, r.revoked, now, isHost ? 1 : 0,
         );
       }
-      const count = (where: string, ...args: SqlStorageValue[]) => sql.exec<{ n: number }>(`SELECT count(*) AS n FROM device_chain ${where}`, ...args).one().n;
+      const mine = isHost ? 1 : 0;
+      const count = (where: string, ...args: SqlStorageValue[]) =>
+        sql.exec<{ n: number }>(`SELECT count(*) AS n FROM device_chain WHERE host = ? ${where}`, mine, ...args).one().n;
       if (count("") > CHAIN_ROOM_MAX) throw new ChainRollback("too_many");
       for (const member of new Set(rows.map((r) => r.member))) {
-        if (count("WHERE member = ?", member) > CHAIN_MEMBER_MAX) throw new ChainRollback("too_many");
+        if (count("AND member = ?", member) > CHAIN_MEMBER_MAX) throw new ChainRollback("too_many");
       }
       return "ok";
     });

@@ -3813,6 +3813,28 @@ describe("device chains", () => {
     expect(what((await read(r, ada.token)).rows)).toEqual([`${ada.member} ${device(1)} host T`, `${ada.member} ${device(3)} host T`]);
   });
 
+  it("a member revokes a device the host countersigned, leaving the host's statement as it is", async () => {
+    const r = await createRoom();
+    const ada = await guest(r);
+    expect((await put(r, r.hostToken, [row(ada.member, device(1))])).status).toBe(204);
+    const restated = await put(r, ada.token, [row(ada.member, device(1), "R".repeat(200), "U".repeat(300))]);
+    expect(restated.status).toBe(409);
+    expect(await error(restated)).toBe("row_held");
+    expect((await put(r, ada.token, [row(ada.member, device(1), "R".repeat(200))])).status).toBe(204);
+    expect(what((await read(r, r.hostToken)).rows)).toEqual([`${ada.member} ${device(1)} host T revoked`]);
+    // Then it stays: not even the same member swaps it.
+    expect((await put(r, ada.token, [row(ada.member, device(1), "Z")])).status).toBe(409);
+  });
+
+  it("a member's own rows never keep out the host's", async () => {
+    const r = await createRoom();
+    const ada = await guest(r);
+    const mine = Array.from({ length: CHAIN_MEMBER_MAX }, (_, i) => row(ada.member, device(i)));
+    expect((await put(r, ada.token, mine)).status).toBe(204);
+    expect((await put(r, ada.token, [row(ada.member, device(99))])).status).toBe(409);
+    expect((await put(r, r.hostToken, [row(ada.member, device(99))])).status).toBe(204);
+  });
+
   it("no write takes a revocation back, the host's included", async () => {
     const r = await createRoom();
     const ada = await guest(r);
@@ -3873,17 +3895,19 @@ describe("device chains", () => {
     expect(what((await read(r, r.hostToken)).rows)).toEqual([`${ben.member} ${device(3)} host T`]);
   });
 
-  it("holds 2,000 rows a room at most", async () => {
+  it("holds 2,000 member rows a room at most", async () => {
     const r = await createRoom();
     const ada = await guest(r);
     await runInDurableObject(stub(r.room), (_: Room, state) => {
       for (let i = 0; i < CHAIN_ROOM_MAX; i++) {
-        state.storage.sql.exec("INSERT INTO device_chain VALUES (?, ?, 'T', 'G', 'S', NULL, 0, 1)", `user_other${i % 60}x${i}`, device(i));
+        state.storage.sql.exec("INSERT INTO device_chain VALUES (?, ?, 'T', 'G', 'S', NULL, 0, 0)", `user_other${i % 60}x${i}`, device(i));
       }
     });
     const over = await put(r, ada.token, [row(ada.member, device(1))]);
     expect(over.status).toBe(409);
     expect(await error(over)).toBe("too_many_rows");
+    // Members' rows filled it, not the host's.
+    expect((await put(r, r.hostToken, [row(ada.member, device(1))])).status).toBe(204);
   });
 
   it("isn't in a control room", async () => {
