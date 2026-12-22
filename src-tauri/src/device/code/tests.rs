@@ -12,13 +12,13 @@ const MIN: u64 = 60 * 1000;
 #[derive(Default)]
 struct Stub {
     item: RefCell<Option<Vec<u8>>>,
-    broken_read: bool,
+    broken_read: RefCell<bool>,
     broken_write: RefCell<bool>,
 }
 
 impl Vault for &Stub {
     fn get(&self) -> Result<Option<Vec<u8>>, String> {
-        if self.broken_read {
+        if *self.broken_read.borrow() {
             return Err("Keychain read failed (-25308)".into());
         }
         Ok(self.item.borrow().clone())
@@ -246,7 +246,7 @@ fn a_confirmed_code_counts_nothing() {
     let count = Mismatches::default();
     for _ in 0..5 {
         let (_, shown) = exchange(&DeviceKey::random(), &DeviceKey::random(), &count);
-        assert_eq!(shown.confirmed().code.len(), 6);
+        assert_eq!(shown.confirmed(&count, T0).unwrap().code.len(), 6);
     }
     assert!(ask(&count, ANN, T0).is_ok());
 }
@@ -272,17 +272,15 @@ fn the_kept_count_still_closes_exchanges_after_a_restart() {
 
 #[test]
 fn a_count_that_cant_be_read_closes_every_exchange() {
-    let stub = Stub {
-        broken_read: true,
-        ..Stub::default()
-    };
+    let stub = Stub::default();
+    *stub.broken_read.borrow_mut() = true;
     let count = KeptMismatches::new(&stub);
-    assert!(matches!(ask(&count, ANN, T0), Err(Refused::Unreadable(_))));
+    assert!(matches!(ask(&count, ANN, T0), Err(Refused::Unreadable)));
     let garbled = Stub::default();
     *garbled.item.borrow_mut() = Some(b"not json".to_vec());
     assert!(matches!(
         ask(&KeptMismatches::new(&garbled), ANN, T0),
-        Err(Refused::Unreadable(_))
+        Err(Refused::Unreadable)
     ));
 }
 
@@ -307,16 +305,19 @@ fn a_mismatch_that_couldnt_be_saved_still_counts_until_it_is() {
     let shown = a.revealed(&reveal).unwrap();
     assert!(matches!(
         shown.mismatched(&mut count, T0 + 2 * MIN),
-        Err(Refused::Unreadable(_))
+        Err(Refused::Unreadable)
     ));
     // Nothing opens while the third isn't saved, someone else's exchanges included.
     assert!(matches!(
         ask(&count, "user_bob", T0 + 3 * MIN),
-        Err(Refused::Unreadable(_))
+        Err(Refused::Unreadable)
     ));
-    // Once the Keychain takes writes again, the next mismatch saves all three and more.
+    // Once the Keychain takes writes again, the next check saves it.
     *stub.broken_write.borrow_mut() = false;
-    count.note("user_bob", T0 + 4 * MIN).unwrap();
+    assert!(matches!(
+        ask(&count, ANN, T0 + 4 * MIN),
+        Err(Refused::Locked { .. })
+    ));
     let after = KeptMismatches::new(&stub);
     assert_eq!(
         ask(&after, ANN, T0 + 5 * MIN).err(),
@@ -331,4 +332,104 @@ fn the_kept_count_is_its_own_keychain_item_never_the_device_keys() {
     assert_ne!(SERVICE, crate::device::SERVICE);
     assert_ne!(DEV_SERVICE, crate::device::DEV_SERVICE);
     assert_ne!(SERVICE, crate::device::numbers::SERVICE);
+}
+
+#[test]
+fn an_exchange_answered_before_the_third_mismatch_cant_be_confirmed_after_it() {
+    let mut count = Mismatches::default();
+    // A relay opens a fourth exchange before the person has compared any.
+    let (new, old) = (DeviceKey::random(), DeviceKey::random());
+    let (_, held) = exchange(&new, &old, &count);
+    for i in 0..3 {
+        mismatch(&mut count, ANN, T0 + i * MIN);
+    }
+    assert_eq!(
+        held.confirmed(&count, T0 + 3 * MIN).err(),
+        Some(Refused::Locked {
+            until: T0 + 62 * MIN
+        })
+    );
+}
+
+fn fixed(n: u8) -> DevicePublic {
+    DevicePublic {
+        sign: B64.encode([n; 32]),
+        kx: B64.encode([n + 1; 32]),
+    }
+}
+
+#[test]
+fn the_code_covers_both_devices_keys_and_both_nonces() {
+    let (new, other) = (fixed(1), fixed(3));
+    let (nn, no) = ([5u8; 32], [6u8; 32]);
+    let base = code(CTX, &new, &other, &nn, &no).unwrap();
+    // HKDF-SHA256 worked out apart from this code (Python's hmac), and pinned so two Macs on
+    // different versions show the same code.
+    assert_eq!(base, "354455");
+    let swap = |k: &DevicePublic, sign: bool| DevicePublic {
+        sign: if sign {
+            B64.encode([9; 32])
+        } else {
+            k.sign.clone()
+        },
+        kx: if sign {
+            k.kx.clone()
+        } else {
+            B64.encode([9; 32])
+        },
+    };
+    let changed = [
+        code(CTX, &swap(&new, true), &other, &nn, &no),
+        code(CTX, &swap(&new, false), &other, &nn, &no),
+        code(CTX, &new, &swap(&other, true), &nn, &no),
+        code(CTX, &new, &swap(&other, false), &nn, &no),
+        code(CTX, &new, &other, &[7; 32], &no),
+        code(CTX, &new, &other, &nn, &[7; 32]),
+        code("link\0user_bob", &new, &other, &nn, &no),
+    ];
+    for (i, c) in changed.into_iter().enumerate() {
+        assert_ne!(c.unwrap(), base, "input {i} doesn't change the code");
+    }
+}
+
+#[test]
+fn a_mismatch_noted_while_the_count_cant_be_read_still_counts() {
+    let stub = Stub::default();
+    let mut count = KeptMismatches::new(&stub);
+    mismatch(&mut count, ANN, T0);
+    mismatch(&mut count, ANN, T0 + MIN);
+    *stub.broken_read.borrow_mut() = true;
+    assert_eq!(count.note(ANN, T0 + 2 * MIN), Err(Refused::Unreadable));
+    *stub.broken_read.borrow_mut() = false;
+    assert_eq!(
+        ask(&count, ANN, T0 + 3 * MIN).err(),
+        Some(Refused::Locked {
+            until: T0 + 62 * MIN
+        })
+    );
+    // And it was saved, so a restart keeps it.
+    assert!(ask(&KeptMismatches::new(&stub), ANN, T0 + 3 * MIN).is_err());
+}
+
+#[test]
+fn a_clock_that_goes_back_forgets_no_mismatch() {
+    let mut count = Mismatches::default();
+    mismatch(&mut count, ANN, T0);
+    mismatch(&mut count, ANN, T0 + MIN);
+    mismatch(&mut count, ANN, T0 - 10 * MIN);
+    assert_eq!(
+        ask(&count, ANN, T0 - 9 * MIN).err(),
+        Some(Refused::Locked {
+            until: T0 + 50 * MIN
+        })
+    );
+}
+
+#[test]
+fn a_lock_at_the_end_of_time_stays_closed() {
+    let mut count = Mismatches::default();
+    for _ in 0..3 {
+        count.note(ANN, u64::MAX - 1).unwrap();
+    }
+    assert_eq!(count.closed_until(ANN, u64::MAX - 1), Ok(Some(u64::MAX)));
 }

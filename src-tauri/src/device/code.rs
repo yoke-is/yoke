@@ -12,12 +12,15 @@
 //!
 //! The side that shows a mismatch counts it: after 3 within an hour it refuses every exchange for
 //! that person for an hour, whatever device key the next one names, since a relay can make a new
-//! key for every try. [`Mismatches`] is the count itself, for a room file to keep (K4);
+//! key for every try. The count is read again when the person confirms a code, so exchanges a
+//! relay opened before the third mismatch can't be confirmed after it. Times are this Mac's own
+//! clock, never one a frame carries. [`Mismatches`] is the count itself, for a room file to keep (K4);
 //! [`KeptMismatches`] keeps it in its own Keychain item (K3), so a restart doesn't reset it.
 
 use super::{decode32, hash, random, DevicePublic, Vault, B64};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 const COMMIT: &[u8] = b"yoke-code-commit-v1\0";
@@ -41,7 +44,7 @@ pub enum Refused {
     /// 3 mismatches within the hour: no exchange for this person until `until` (ms).
     Locked { until: u64 },
     /// The mismatch count couldn't be read or written: no exchange until it can.
-    Unreadable(String),
+    Unreadable,
     /// A key or nonce that doesn't decode.
     Malformed,
     /// The revealed keys and nonce aren't what the new device committed to.
@@ -238,9 +241,13 @@ pub struct Shown {
 }
 
 impl Shown {
-    /// The person said the codes match: the new device's keys, which may now be signed in.
-    pub fn confirmed(self) -> Compared {
-        self.compared
+    /// The person said the codes match: the new device's keys, which may now be signed in,
+    /// unless that person's exchanges closed while this one was open.
+    pub fn confirmed(self, count: &dyn Count, now: u64) -> Result<Compared, Refused> {
+        if let Some(until) = count.closed_until(&self.subject, now)? {
+            return Err(Refused::Locked { until });
+        }
+        Ok(self.compared)
     }
 
     /// The person said they don't: counted against `subject`, and nothing goes on.
@@ -281,10 +288,11 @@ impl Count for Mismatches {
 
     fn note(&mut self, subject: &str, now: u64) -> Result<(), Refused> {
         let p = self.people.entry(subject.into()).or_default();
-        p.at.retain(|&t| now.saturating_sub(t) < WINDOW_MS && t <= now);
+        // A mismatch dated after `now` still counts: the clock went back, not the mismatch.
+        p.at.retain(|&t| t > now || now - t < WINDOW_MS);
         p.at.push(now);
         if p.at.len() >= MISMATCHES_MAX {
-            p.until = Some(p.until.unwrap_or(0).max(now + WINDOW_MS));
+            p.until = Some(p.until.unwrap_or(0).max(now.saturating_add(WINDOW_MS)));
             p.at.clear();
         }
         // Drop people whose last mismatch and closing are both over.
@@ -296,50 +304,54 @@ impl Count for Mismatches {
 
 /// [`Mismatches`] kept in a Keychain item, read again at every check, so a restart doesn't reset
 /// it. An item that can't be read, or a mismatch that couldn't be saved, closes every exchange
-/// until it can: a count that may be low is never trusted.
+/// until it can: a count that may be low is never trusted. A mismatch not saved yet lives in this
+/// value alone, so keep one for as long as the app runs.
 pub struct KeptMismatches<V: Vault> {
     vault: V,
-    /// A mismatch that couldn't be written yet, so it still counts.
-    unsaved: Option<Mismatches>,
+    /// Mismatches noted but not written yet, each with its time: every check tries again.
+    pending: RefCell<Vec<(String, u64)>>,
 }
 
 impl<V: Vault> KeptMismatches<V> {
     pub fn new(vault: V) -> KeptMismatches<V> {
         KeptMismatches {
             vault,
-            unsaved: None,
+            pending: RefCell::default(),
         }
     }
 
     fn read(&self) -> Result<Mismatches, Refused> {
-        match self.vault.get().map_err(Refused::Unreadable)? {
+        match self.vault.get().map_err(|_| Refused::Unreadable)? {
             None => Ok(Mismatches::default()),
-            Some(bytes) => serde_json::from_slice(&bytes)
-                .map_err(|_| Refused::Unreadable("the mismatch count is unreadable".into())),
+            Some(bytes) => serde_json::from_slice(&bytes).map_err(|_| Refused::Unreadable),
         }
+    }
+
+    /// The saved count with every pending mismatch written into it.
+    fn saved(&self) -> Result<Mismatches, Refused> {
+        let mut m = self.read()?;
+        let mut pending = self.pending.borrow_mut();
+        if pending.is_empty() {
+            return Ok(m);
+        }
+        for (subject, at) in pending.iter() {
+            m.note(subject, *at)?;
+        }
+        let bytes = serde_json::to_vec(&m).expect("the count serializes");
+        self.vault.set(&bytes).map_err(|_| Refused::Unreadable)?;
+        pending.clear();
+        Ok(m)
     }
 }
 
 impl<V: Vault> Count for KeptMismatches<V> {
     fn closed_until(&self, subject: &str, now: u64) -> Result<Option<u64>, Refused> {
-        if self.unsaved.is_some() {
-            return Err(Refused::Unreadable("a mismatch isn't saved yet".into()));
-        }
-        self.read()?.closed_until(subject, now)
+        self.saved()?.closed_until(subject, now)
     }
 
     fn note(&mut self, subject: &str, now: u64) -> Result<(), Refused> {
-        let mut m = match self.unsaved.take() {
-            Some(m) => m,
-            None => self.read()?,
-        };
-        m.note(subject, now)?;
-        let bytes = serde_json::to_vec(&m).expect("the count serializes");
-        if let Err(e) = self.vault.set(&bytes) {
-            self.unsaved = Some(m);
-            return Err(Refused::Unreadable(e));
-        }
-        Ok(())
+        self.pending.get_mut().push((subject.into(), now));
+        self.saved().map(|_| ())
     }
 }
 
