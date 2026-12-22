@@ -207,7 +207,7 @@ function imageActions(actions: ViewerActions, image: HTMLImageElement, note: HTM
   const buttons = [copy, download, annotate, ...(share ? [share] : []), chat];
   const main = h("div", { class: "viewer-actions", role: "group", "aria-label": "Image actions" }, ...buttons);
   const bar = support.length
-    ? h("div", { class: "viewer-action-groups" }, main, h("div", { class: "viewer-support", role: "group", "aria-label": "Help and bugs" }, ...support))
+    ? h("div", { class: "viewer-action-groups" }, main, h("div", { class: "viewer-support", role: "group", "aria-label": actions.bug ? "Help and bugs" : "Support" }, ...support))
     : main;
   return { bar, buttons: [...buttons, ...support], annotate, updateChat };
 }
