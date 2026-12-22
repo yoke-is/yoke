@@ -254,7 +254,16 @@ mod mac {
         broke: Arc<AtomicBool>,
         /// Set for a start that came after Yoke gave up on it: its file is deleted once written.
         discard: Mutex<Option<PathBuf>>,
+        /// That start's stream, output and this delegate, held until the file is finished, since
+        /// nothing else holds them then. Dropped once it is.
+        hold: Mutex<Option<Held>>,
     }
+
+    type Held = (
+        Retained<SCStream>,
+        Retained<SCRecordingOutput>,
+        Retained<Delegate>,
+    );
 
     define_class!(
         // SAFETY: NSObject has no subclassing requirements, and Delegate doesn't implement Drop.
@@ -294,6 +303,7 @@ mod mac {
                 said: Mutex::new(Some(said)),
                 broke,
                 discard: Mutex::new(None),
+                hold: Mutex::new(None),
             });
             // SAFETY: NSObject's init on a freshly allocated object.
             unsafe { msg_send![super(this), init] }
@@ -309,6 +319,14 @@ mod mac {
             if let Some(path) = discard.as_ref() {
                 let _ = std::fs::remove_file(path);
             }
+            // Let go of what kept a late start alive, now that its file is done.
+            let held = self
+                .ivars()
+                .hold
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            drop(held);
         }
 
         /// The first word on the recording's end goes to whoever waits; later ones are dropped.
@@ -470,19 +488,17 @@ mod mac {
                 if !*gave_up {
                     let _ = tell.send(error.as_ref().map(|e| e.localizedDescription().to_string()));
                 } else if error.is_null() {
-                    // Nobody holds this recording: stop it and delete what it wrote. The stop's
-                    // handler keeps the output and its delegate alive until the stream stops, and
-                    // the delegate deletes the file again once the output has finished it.
-                    *own_delegate
-                        .ivars()
-                        .discard
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner()) = Some(own_path.clone());
-                    let (output, delegate, path) =
-                        (own_output.clone(), own_delegate.clone(), own_path.clone());
+                    // Nobody holds this recording: stop it and delete what it wrote. The delegate
+                    // holds the stream, the output and itself until the output has finished the
+                    // file, then deletes it and lets them go.
+                    let ivars = own_delegate.ivars();
+                    *ivars.discard.lock().unwrap_or_else(|e| e.into_inner()) =
+                        Some(own_path.clone());
+                    *ivars.hold.lock().unwrap_or_else(|e| e.into_inner()) =
+                        Some((own.clone(), own_output.clone(), own_delegate.clone()));
+                    let path = own_path.clone();
                     let stopped = RcBlock::new(move |_error: *mut NSError| {
                         let _ = std::fs::remove_file(&path);
-                        let _ = (&output, &delegate);
                     });
                     own.stopCaptureWithCompletionHandler(Some(&stopped));
                 }

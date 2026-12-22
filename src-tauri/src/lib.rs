@@ -8338,6 +8338,15 @@ async fn screen_video_start(
             message: "Yoke doesn't have Screen Recording.".into(),
         });
     }
+    // Ask macOS for the microphone first, when it never has: the prompt can stay up a while, so
+    // Stop and where the window is are read only once it has been answered.
+    // one-shot: one microphone question
+    let sound = tauri::async_runtime::spawn_blocking(screen_video::sound_allowed)
+        .await
+        .map_err(|e| BridgeError::Failed(format!("screen video: {e}")))?;
+    if let Some(refused) = stopped_refusal(s.is_stopped(), "screen_video_start") {
+        return Err(refused);
+    }
     let failed = |e: tauri::Error| BridgeError::Failed(format!("window: {e}"));
     // It records that part of the screen, so Yoke has to be showing there.
     if window.is_minimized().map_err(failed)? || !window.is_visible().map_err(failed)? {
@@ -8362,18 +8371,14 @@ async fn screen_video_start(
     let videos = videos.inner().clone();
     // Starting waits on ScreenCaptureKit, so it runs off the async workers.
     // one-shot: one start of a screen video
-    let sound = tauri::async_runtime::spawn_blocking(move || {
-        // Asks macOS for the microphone first when it never has, so the bar says the truth.
-        let sound = screen_video::sound_allowed();
-        videos
-            .start(
-                &dir,
-                area,
-                std::time::Duration::from_secs(screen_video::MAX_SECS),
-                Arc::new(move || stop.is_stopped()),
-                move |area, path| screen_video::begin(area, path, sound),
-            )
-            .map(|()| sound)
+    tauri::async_runtime::spawn_blocking(move || {
+        videos.start(
+            &dir,
+            area,
+            std::time::Duration::from_secs(screen_video::MAX_SECS),
+            Arc::new(move || stop.is_stopped()),
+            move |area, path| screen_video::begin(area, path, sound),
+        )
     })
     .await
     .map_err(|e| BridgeError::Failed(format!("screen video: {e}")))??;
