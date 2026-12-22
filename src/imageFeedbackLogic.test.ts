@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { annotationScene, imageReactions, imageReference, REACTION_TEXT } from "./imageFeedbackLogic";
+import { annotationScene, captionOption, chosenOption, imageReactions, imageReference, REACTION_TEXT } from "./imageFeedbackLogic";
 import { decodeReply, encodeReply } from "./replyLogic";
 import { turns, type Author, type ChatEvent } from "./thread";
 
@@ -22,6 +22,63 @@ describe("image references", () => {
   it("reject a malformed image number in stored context", () => {
     const bad = encodeReply({ ...message, image: 2 }).replace('"image":2', '"image":"2"');
     expect(decodeReply(bad)).toBeNull();
+  });
+});
+
+describe("options", () => {
+  it("read an option's letter from the captions agents write", () => {
+    expect(captionOption("Option B")).toEqual({ option: "B", rest: "" });
+    expect(captionOption("option c: Compact rows")).toEqual({ option: "C", rest: "Compact rows" });
+    expect(captionOption("B: Dark header")).toEqual({ option: "B", rest: "Dark header" });
+    expect(captionOption("(A) Sidebar left")).toEqual({ option: "A", rest: "Sidebar left" });
+    expect(captionOption("D. Wide cards")).toEqual({ option: "D", rest: "Wide cards" });
+    expect(captionOption("A — Today's layout")).toEqual({ option: "A", rest: "Today's layout" });
+    expect(captionOption("C")).toEqual({ option: "C", rest: "" });
+  });
+
+  it("find no option in a caption that only starts with a capital, a word or a lower-case mark", () => {
+    for (const alt of ["A photo of the Board", "After", "Before", "Options", "b: lower case", "(a) list mark", "Option Z", "Optional", "I", ""]) {
+      expect(captionOption(alt), alt).toBeNull();
+    }
+  });
+
+  it("quote an option's image by its letter, which survives the trip through a reply's context", () => {
+    const ref = imageReference(message, 3, "C: Compact rows");
+    expect(ref).toEqual({ ...message, image: 3, option: "C", text: "[Option C, image 3: Compact rows]" });
+    expect(decodeReply(encodeReply(ref))).toEqual(ref);
+    expect(imageReference(message, 1, "Option A").text).toBe("[Option A, image 1]");
+  });
+
+  it("refuse a stored option that isn't one letter, or names no image", () => {
+    const good = encodeReply(imageReference(message, 2, "Option B"));
+    expect(decodeReply(good.replace('"option":"B"', '"option":"BB"'))).toBeNull();
+    expect(decodeReply(good.replace('"option":"B"', '"option":"b"'))).toBeNull();
+    expect(decodeReply(good.replace('"image":2,', ""))).toBeNull();
+  });
+
+  it("know the viewer's latest choice in the message, not someone else's or another message's", () => {
+    const choose = (id: string, alt: string, image: number, author = host, source = message.source): ChatEvent => {
+      const context = encodeReply(imageReference({ ...message, source }, image, alt));
+      return { type: "sent", id, at: Number(id.slice(1)), text: `Option ${alt.slice(-1)}`, to: "p", label: "AD", context, author } as ChatEvent;
+    };
+    const all = turns([
+      choose("s1", "Option A", 1),
+      choose("s2", "Option B", 2),
+      choose("s3", "Option A", 1, guest),
+      choose("s4", "Option C", 3, host, "reply|m2|m2.md"),
+    ]);
+    expect(chosenOption(all, message.source, host)).toBe("B");
+    expect(chosenOption(all, message.source, guest)).toBe("A");
+    expect(chosenOption(all, "reply|m3|m3.md", host)).toBeNull();
+  });
+
+  it("don't count a reaction or a typed reply about an option's image as choosing it", () => {
+    const context = encodeReply(imageReference(message, 2, "Option B"));
+    const all = turns([
+      { type: "sent", id: "s1", at: 1, text: "👍", to: "p", label: "AD", context, author: host },
+      { type: "sent", id: "s2", at: 2, text: "Make B's header darker", to: "p", label: "AD", context, author: host },
+    ] as ChatEvent[]);
+    expect(chosenOption(all, message.source, host)).toBeNull();
   });
 });
 

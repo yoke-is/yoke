@@ -7,8 +7,26 @@ import type { Author, Turn } from "./thread";
 export type Reaction = "up" | "down";
 export const REACTION_TEXT: Record<Reaction, string> = { up: "👍", down: "👎" };
 
-/** `message` narrowed to its `image`th image (from 1). */
+/** An option's letter at the start of a caption, A to H: "Option B", "B", "B: Dark header", "(C) …",
+ *  "D. …", "E — …". A capital alone before other words ("A photo of …") is no option. */
+const OPTION = /^\s*(?:option\s+([A-H])(?![\p{L}\p{N}])|\(([A-H])\)|([A-H])(?=\s*$|\s*[:.)]|\s+[-–—]))\s*[:.)\-–—]?\s*/iu;
+
+/** The option a caption names, and the rest of the caption, or null when it names none. */
+export function captionOption(alt: string): { option: string; rest: string } | null {
+  const m = OPTION.exec(alt);
+  const letter = m?.[1] ?? m?.[2] ?? m?.[3];
+  // Only "Option x" may be lower case: a bare "a." or "(b)" is as likely a list mark as a choice.
+  if (!m || !letter || (!m[1] && letter !== letter.toUpperCase())) return null;
+  return { option: letter.toUpperCase(), rest: alt.slice(m[0].length).trim() };
+}
+
+/** What a person sends to choose an option: the reply quoting its image carries the letter too. */
+export const choiceText = (option: string) => `Option ${option}`;
+
+/** `message` narrowed to its `image`th image (from 1), naming the option its caption gives. */
 export function imageReference(message: ReplyReference, image: number, alt: string): ReplyReference {
+  const named = captionOption(alt);
+  if (named) return { ...message, image, option: named.option, text: `[Option ${named.option}, image ${image}${named.rest ? `: ${named.rest}` : ""}]` };
   return { ...message, image, text: `[Image ${image}${alt.trim() ? `: ${alt.trim()}` : ""}]` };
 }
 
@@ -39,6 +57,17 @@ export function imageReactions(all: Turn[], source: string, image: number, viewe
   }
   const values = [...latest.values()];
   return { up: values.filter((r) => r === "up").length, down: values.filter((r) => r === "down").length, mine: latest.get(who(viewer)) ?? null };
+}
+
+/** The option the viewer last chose in the message `source` names, or null. */
+export function chosenOption(all: Turn[], source: string, viewer: Author): string | null {
+  let chosen: string | null = null;
+  for (const t of all) {
+    if (t.cancelled || t.posted || who(t.author) !== who(viewer)) continue;
+    const ref = decodeReply(t.context);
+    if (ref?.source === source && ref.option && t.text.trim() === choiceText(ref.option)) chosen = ref.option;
+  }
+  return chosen;
 }
 
 /** A short FNV-1a digest of `text`, so two different pictures don't share a canvas file id. */

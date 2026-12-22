@@ -1,4 +1,4 @@
-// Headless check of an image's feedback toolbar in the mock: hover, react, keyboard, annotate.
+// Headless check of an image's feedback toolbar in the mock: hover, react, keyboard, annotate, choose an option.
 //   python3 scripts/check-ui.py -- node dev/imageFeedback.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -56,6 +56,36 @@ try {
   console.log('reply quote:', (await page.locator('.reply-quote').first().textContent())?.replace(/\s+/g, ' ').trim());
   await page.locator('.inline-sketch').scrollIntoViewIfNeeded();
   await page.screenshot({ path: `${out}/4-annotate-canvas.png` });
+
+  // Choosing an option by keyboard, on a fresh page so the sketch above covers nothing: Choose
+  // comes first on an image captioned "Option B".
+  await page.goto(`${process.env.YOKE_MOCK_URL}?media`);
+  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+  const b = page.locator('.message-media', { has: page.locator('img[alt="Option B"]') }).first();
+  await b.scrollIntoViewIfNeeded();
+  const bBar = b.locator('[role="toolbar"]');
+  console.log('option B toolbar:', (await bBar.ariaSnapshot()).replace(/\n\s*/g, ' | '));
+  assert.match(await bBar.ariaSnapshot(), /- button "Choose option B"\n\s*- button "Thumbs up"/);
+  await b.getByRole('button', { name: 'Thumbs up' }).focus();
+  await page.keyboard.press('Shift+Tab');
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Choose option B');
+  await page.screenshot({ path: `${out}/6-choose-focus.png` });
+  await page.keyboard.press('Enter');
+  const choice = page.locator('.msg.me', { hasText: 'Option B' }).last();
+  await choice.waitFor({ timeout: 5000 });
+  const choiceText = (await choice.textContent())?.replace(/\s+/g, ' ').trim();
+  console.log('choice sent:', choiceText);
+  // Its quote is the chosen picture itself, under its own caption.
+  assert.equal(await choice.locator('.reply-quote-media img[alt="Option B"]').count(), 1, 'the choice quotes the option it names');
+  assert.equal(await choice.locator('.reply-quote-media img[alt="Option A"]').count(), 0);
+  const chosen = page.locator('.message-media', { has: page.locator('img[alt="Option B"]') }).first();
+  await page.waitForFunction(() => document.querySelector('.message-media img[alt="Option B"]')?.closest('.message-media')?.querySelector('[aria-label="Choose option B"]')?.getAttribute('aria-pressed') === 'true', null, { timeout: 5000 });
+  assert.equal(await page.locator('.message-media', { has: page.locator('img[alt="Option A"]') }).first().getByRole('button', { name: 'Choose option A' }).getAttribute('aria-pressed'), 'false');
+  await chosen.getByRole('button', { name: 'Choose option B' }).focus();
+  await chosen.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: `${out}/7-choice-pressed.png` });
+  await choice.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: `${out}/8-choice-sent.png` });
   assert.deepEqual(errors, []);
   console.log('ok');
 } finally {
