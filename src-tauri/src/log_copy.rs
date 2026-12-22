@@ -15,8 +15,8 @@ use std::path::Path;
 use std::sync::LazyLock;
 use unicode_normalization::UnicodeNormalization;
 
-/// A run this many words long that a record also holds is hidden; so is a whole record of 2 to
-/// RUN-1 words.
+/// A run this many words long that a record also holds is hidden; shorter messages are hidden
+/// where a log line quotes them (`quotes_hidden`).
 pub const RUN: usize = 5;
 /// Longest a log line is kept, after cleaning; the rest is often another tool's output.
 pub const LINE_CHARS: usize = 300;
@@ -366,7 +366,14 @@ fn readable(text: &str) -> String {
 /// any capitals, inside longer words too (a folder or repo named after it); a shorter one only
 /// as written and between characters that aren't letters, so it doesn't eat ordinary words.
 fn project_pattern(name: &str) -> Regex {
-    let escaped = regex::escape(name);
+    // `moon-base` is also `moon_base`, `moon base` and `moonbase` in a log.
+    let escaped: String = name
+        .chars()
+        .map(|c| match c {
+            '-' | '_' | ' ' => r"[-_\s]?".to_string(),
+            c => regex::escape(&c.to_string()),
+        })
+        .collect();
     let pattern = if name.chars().count() >= INSIDE_WORDS {
         format!("(?i)(){escaped}()")
     } else {
@@ -375,32 +382,42 @@ fn project_pattern(name: &str) -> Regex {
     Regex::new(&pattern).expect("an escaped name is a valid pattern")
 }
 
+/// Any mark another tool may quote with, as the `"` or `'` it stands for: an escaped `\"` (a JSON
+/// body inside a log line), backticks, guillemets, low and fullwidth quotes.
+fn quote_marks(text: &str) -> String {
+    text.replace("\\\"", "\"")
+        .chars()
+        .map(|c| match c {
+            '`' | '«' | '»' | '‹' | '›' | '„' | '‟' | '“' | '”' | '＂' => '"',
+            '‚' | '‛' | '＇' => '\'',
+            c => c,
+        })
+        .collect()
+}
+
 /// `text` with each quoted span of more than one word shown as `[quoted]`, in its own quotes: a
 /// log line that quotes a message, its own or inside another tool's error, shows none of it,
-/// however short. A one-word quote (a file name, an id, a status) stays readable.
+/// however short. A one-word quote (a file name, an id, a status) stays readable. A `"` opens a
+/// quote wherever it stands; a `'` only where it can't be an apostrophe (after a space or
+/// punctuation, or a Python string prefix such as `u'`).
 fn quotes_hidden(text: &str) -> String {
     let word = |c: Option<&char>| c.is_some_and(|c| c.is_alphanumeric());
-    let chars: Vec<char> = text.chars().collect();
+    let chars: Vec<char> = quote_marks(text).chars().collect();
+    let at = |i: usize, back: usize| i.checked_sub(back).and_then(|p| chars.get(p));
+    let prefix = |i: usize| {
+        at(i, 1).is_some_and(|c| matches!(c, 'u' | 'b' | 'r' | 'f' | 'U' | 'B' | 'R' | 'F'))
+            && !word(at(i, 2))
+    };
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
     while i < chars.len() {
         let q = chars[i];
-        // An opening quote follows a space or punctuation; a `'` inside a word is an apostrophe.
-        let opens = (q == '"' || q == '\'') && !word(i.checked_sub(1).and_then(|p| chars.get(p)));
+        let opens = q == '"' || (q == '\'' && (!word(at(i, 1)) || prefix(i)));
         let close = opens
             .then(|| {
-                let mut k = i + 1;
-                while k < chars.len() && chars[k] != '\n' {
-                    if q == '"' && chars[k] == '\\' {
-                        k += 2;
-                        continue;
-                    }
-                    if chars[k] == q && (q == '"' || !word(chars.get(k + 1))) {
-                        return Some(k);
-                    }
-                    k += 1;
-                }
-                None
+                (i + 1..chars.len())
+                    .take_while(|&k| chars[k] != '\n')
+                    .find(|&k| chars[k] == q && (q == '"' || !word(chars.get(k + 1))))
             })
             .flatten();
         match close {
@@ -416,7 +433,7 @@ fn quotes_hidden(text: &str) -> String {
                 i = k + 1;
             }
             None => {
-                out.push(chars[i]);
+                out.push(q);
                 i += 1;
             }
         }
@@ -432,8 +449,9 @@ pub fn clean(
     home: Option<&str>,
     chat: &mut dyn FnMut(&mut ChatMatch),
 ) -> String {
-    static MEMBER: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(^|[^A-Za-z0-9])(?:user|org|sess)_[A-Za-z0-9]{8,}").unwrap());
+    static MEMBER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(^|[^A-Za-z0-9])(?:user|org|sess|client)_[A-Za-z0-9]{8,}").unwrap()
+    });
     let mut text = plain(
         &lines
             .iter()
@@ -708,13 +726,15 @@ mod tests {
                 "Mary-Jane O'Neil".into(),
             ]),
             agents: vec!["otter".into()],
-            projects: vec!["Moonbase".into(), "X".into()],
+            projects: vec!["Moonbase".into(), "X".into(), "sky-port".into()],
         };
         let lines = vec![
             "yoke: Whitfield asked otter".to_string(),
             "yoke: Zoe Angstrom joined; Ångström left".to_string(),
             "yoke: Mary-Jane O\u{2019}Neil and O'Neil".to_string(),
             "yoke: moonbase_app built; MoonbaseOps; moonbase2; X failed in X; Xavier".to_string(),
+            "yoke: skyport ok; sky_port ok; SKY PORT ok; Sky-Port ok".to_string(),
+            "yoke: client_2abcDEF1234567 signed in".to_string(),
         ];
         let out = clean(&lines, &known, None, &mut |_| {});
         for gone in [
@@ -725,6 +745,11 @@ mod tests {
             "Neil",
             "Mary",
             "oonbase",
+            "kyport",
+            "ky_port",
+            "KY PORT",
+            "ky-Port",
+            "client_",
         ] {
             assert!(!out.contains(gone), "{gone} in:\n{out}");
         }
@@ -811,6 +836,9 @@ mod tests {
             "yoke: ticket Some(\"please fire\\nbob\") and \"ok\" and \"a\" \"b c\"".to_string(),
             "yoke: it's the agents' turn, isn't it".to_string(),
             "yoke: relay said {\"error\":\"bad token\",\"code\":\"expired\"}".to_string(),
+            r#"yoke: relay body={\"text\":\"ship it now\"} sent"#.to_string(),
+            "yoke: unknown ticket `fire bob tomorrow` and «the merger is off» and ‹call me at five›".to_string(),
+            "yoke: „ship it now“ and ＂fire bob＂ and text=u'call me at five' and msg\"the merger is off\"".to_string(),
         ];
         let out = clean(&lines, &Known::default(), None, &mut |_| {});
         assert_eq!(
@@ -820,6 +848,9 @@ mod tests {
                 "yoke: ticket Some(\"[quoted]\") and \"ok\" and \"a\" \"[quoted]\"",
                 "yoke: it's the agents' turn, isn't it",
                 "yoke: relay said {\"error\":\"[quoted]\",\"code\":\"expired\"}",
+                r#"yoke: relay body={"text":"[quoted]"} sent"#,
+                "yoke: unknown ticket \"[quoted]\" and \"[quoted]\" and \"[quoted]\"",
+                "yoke: \"[quoted]\" and \"[quoted]\" and text=u'[quoted]' and msg\"[quoted]\"",
             ]
             .join("\n")
         );

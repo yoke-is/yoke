@@ -3783,14 +3783,11 @@ async fn log_copy_text<R: tauri::Runtime>(
 ) -> Result<String, String> {
     let version = app.package_info().version.to_string();
     let (b, r) = (b.inner().clone(), r.inner().clone());
-    // A failed cleaning forgets the last copy too, so a link can only ever hold what was shown.
-    links.copied(None);
+    let links = Arc::clone(links.inner());
     // one-shot: cleans the log for the copy the person pressed
-    let text = tauri::async_runtime::spawn_blocking(move || log_copy_for(&version, &b, &r))
+    tauri::async_runtime::spawn_blocking(move || links.copy(|| log_copy_for(&version, &b, &r)))
         .await
-        .map_err(|_| "Couldn't clean the logs, so nothing was copied.".to_string())??;
-    links.copied(Some(&text));
-    Ok(text)
+        .map_err(|_| "Couldn't clean the logs, so nothing was copied.".to_string())?
 }
 
 /// Put the text the last Copy logs showed behind a secret link on yoke.is.

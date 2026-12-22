@@ -22,6 +22,8 @@ const KEEP_SECS: u64 = 7 * 86_400;
 const NOTHING_COPIED: &str = "Copy the logs first: a link holds only what was copied.";
 const UNREACHABLE: &str = "Couldn't reach yoke.is, so no link was made. Try again.";
 const LOCAL: &str = "Couldn't save the link on this Mac, so it was deleted again.";
+const UNREADABLE: &str =
+    "Couldn't read this Mac's list of log links, so no link was made: the links in it could no longer be deleted.";
 
 #[derive(Serialize, Deserialize, Clone)]
 struct Saved {
@@ -51,8 +53,9 @@ pub enum Deleted {
 pub struct LogLinks {
     dir: PathBuf,
     site: String,
-    /// The text the last copy put on the clipboard; None before a copy and after a failed one.
-    copied: Mutex<Option<String>>,
+    /// The text the last copy put on the clipboard, with the number of the copy that made it;
+    /// None before a copy, while one cleans, and after a failed one.
+    copied: Mutex<(u64, Option<String>)>,
     saved: Mutex<()>,
 }
 
@@ -77,21 +80,35 @@ impl LogLinks {
         Self {
             dir,
             site: site.trim_end_matches('/').to_string(),
-            copied: Mutex::new(None),
+            copied: Mutex::new((0, None)),
             saved: Mutex::new(()),
         }
     }
 
-    /// What the last copy put on the clipboard, or None when it failed.
-    pub fn copied(&self, text: Option<&str>) {
-        *self.copied.lock().unwrap_or_else(|e| e.into_inner()) = text.map(str::to_string);
+    /// Run one Copy logs: `clean` makes the text. Until it is done no link can be made, a failed
+    /// one leaves none to make, and a copy that ends after a newer one started is not kept, so a
+    /// link only ever holds the text the dialog shows.
+    pub fn copy(&self, clean: impl FnOnce() -> Result<String, String>) -> Result<String, String> {
+        let mine = {
+            let mut c = self.copied.lock().unwrap_or_else(|e| e.into_inner());
+            *c = (c.0 + 1, None);
+            c.0
+        };
+        let text = clean()?;
+        let mut c = self.copied.lock().unwrap_or_else(|e| e.into_inner());
+        if c.0 == mine {
+            c.1 = Some(text.clone());
+        }
+        Ok(text)
     }
 
-    fn load(&self) -> Vec<Saved> {
-        std::fs::read(self.dir.join(FILE))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+    /// The links kept here; a file that exists but can't be read is an error, never an empty list.
+    fn load(&self) -> std::io::Result<Vec<Saved>> {
+        match std::fs::read(self.dir.join(FILE)) {
+            Ok(b) => serde_json::from_slice(&b).map_err(std::io::Error::other),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(e) => Err(e),
+        }
     }
 
     fn save(&self, links: &[Saved]) -> std::io::Result<()> {
@@ -122,6 +139,7 @@ impl LogLinks {
         let _held = self.saved.lock().unwrap_or_else(|e| e.into_inner());
         let mut links: Vec<Saved> = self
             .load()
+            .unwrap_or_default()
             .into_iter()
             .filter(|l| l.made_at + KEEP_SECS > now())
             .collect();
@@ -141,8 +159,10 @@ impl LogLinks {
             .copied
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .1
             .clone()
             .ok_or_else(|| NOTHING_COPIED.to_string())?;
+        self.load().map_err(|_| UNREADABLE.to_string())?;
         let answer = ureq::post(&format!("{}/api/logs", self.site))
             .timeout(std::time::Duration::from_secs(20))
             .send_json(serde_json::json!({ "text": text }));
@@ -181,9 +201,11 @@ impl LogLinks {
             return Err("yoke.is didn't make the link. Try again.".into());
         }
         let _held = self.saved.lock().unwrap_or_else(|e| e.into_inner());
-        let mut links = self.load();
-        links.push(link.clone());
-        if self.save(&links).is_err() {
+        let kept = self.load().and_then(|mut links| {
+            links.push(link.clone());
+            self.save(&links)
+        });
+        if kept.is_err() {
             // A link that can't be kept can't be deleted later, so it goes now.
             let _ = self.delete_remote(&link);
             return Err(LOCAL.into());
@@ -211,13 +233,16 @@ impl LogLinks {
     pub fn delete(&self, url: &str) -> Result<Deleted, String> {
         let link = self
             .load()
+            .map_err(|_| "Couldn't read this Mac's list of log links.".to_string())?
             .into_iter()
             .find(|l| l.url == url)
             .ok_or_else(|| "This Mac has no such log link.".to_string())?;
         let how = self.delete_remote(&link)?;
         let _held = self.saved.lock().unwrap_or_else(|e| e.into_inner());
-        let left: Vec<Saved> = self.load().into_iter().filter(|l| l.url != url).collect();
-        let _ = self.save(&left);
+        if let Ok(links) = self.load() {
+            let left: Vec<Saved> = links.into_iter().filter(|l| l.url != url).collect();
+            let _ = self.save(&left);
+        }
         self.log("deleted", &link, "");
         Ok(how)
     }
@@ -291,8 +316,8 @@ mod tests {
         // Nothing listens here: a request would fail as unreachable, not as nothing copied.
         let links = LogLinks::at(d.path().to_path_buf(), "http://127.0.0.1:9");
         assert_eq!(links.make().unwrap_err(), NOTHING_COPIED);
-        links.copied(Some("Yoke 1\nyoke: ok"));
-        links.copied(None);
+        links.copy(|| Ok("Yoke 1\nyoke: ok".into())).unwrap();
+        links.copy(|| Err("Couldn't clean".into())).unwrap_err();
         assert_eq!(links.make().unwrap_err(), NOTHING_COPIED);
         assert!(!d.path().join(FILE).exists() && !d.path().join(LOG).exists());
     }
@@ -306,7 +331,7 @@ mod tests {
         let (base, server) = site_at(&base, vec![(200, made(&base)), (200, "Deleted.\n".into())]);
         let links = LogLinks::at(d.path().to_path_buf(), &base);
         let copy = "Yoke 1\nmac\n\nyoke: project-1 said \"[quoted]\"";
-        links.copied(Some(copy));
+        links.copy(|| Ok(copy.into())).unwrap();
         let link = links.make().unwrap();
         assert_eq!(link.url, format!("{base}/logs/{}", "a".repeat(48)));
         assert_eq!(links.list(), [link.clone()]);
@@ -374,7 +399,7 @@ mod tests {
             ],
         );
         let links = LogLinks::at(d.path().to_path_buf(), &base);
-        links.copied(Some("Yoke 1"));
+        links.copy(|| Ok("Yoke 1".into())).unwrap();
         let link = links.make().unwrap();
         assert_eq!(links.delete(&link.url).unwrap(), Deleted::AlreadyGone);
         assert!(links.list().is_empty());
@@ -391,7 +416,7 @@ mod tests {
             r#"{"ok":false,"error":"too_many_links"}"#.into(),
         )]);
         let links = LogLinks::at(d.path().to_path_buf(), &base);
-        links.copied(Some("Yoke 1"));
+        links.copy(|| Ok("Yoke 1".into())).unwrap();
         assert_eq!(
             links.make().unwrap_err(),
             "You have 20 live log links. Delete one, then try again."
@@ -412,5 +437,39 @@ mod tests {
         };
         links.save(&[old]).unwrap();
         assert!(links.list().is_empty());
+    }
+
+    #[test]
+    fn a_copy_that_ends_after_a_newer_one_is_not_what_a_link_holds() {
+        let d = tempfile::tempdir().unwrap();
+        let links = LogLinks::at(d.path().to_path_buf(), "http://127.0.0.1:9");
+        let newer = |l: &LogLinks| l.copy(|| Ok("B".into())).unwrap();
+        // A starts, B starts and ends, then A ends.
+        links.copy(|| Ok(newer(&links).replace('B', "A"))).unwrap();
+        assert_eq!(links.copied.lock().unwrap().1.as_deref(), Some("B"));
+        // While a copy cleans, there is nothing to make a link of.
+        links
+            .copy(|| {
+                assert_eq!(links.make().unwrap_err(), NOTHING_COPIED);
+                Ok("C".into())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn a_list_that_cant_be_read_makes_no_link_and_keeps_its_tokens() {
+        let d = tempfile::tempdir().unwrap();
+        // Nothing listens here: a request would fail as unreachable, not as unreadable.
+        let links = LogLinks::at(d.path().to_path_buf(), "http://127.0.0.1:9");
+        std::fs::write(
+            d.path().join(FILE),
+            "[{\"url\":\"x\",\"delete_token\":\"OLDTOKEN\"}] garbage",
+        )
+        .unwrap();
+        links.copy(|| Ok("Yoke 1".into())).unwrap();
+        assert_eq!(links.make().unwrap_err(), UNREADABLE);
+        assert!(std::fs::read_to_string(d.path().join(FILE))
+            .unwrap()
+            .contains("OLDTOKEN"));
     }
 }
