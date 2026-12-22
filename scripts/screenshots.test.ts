@@ -310,6 +310,9 @@ describe("captureScene", () => {
     await expect(captureScene("card", still, pages((n) => n > 0), shot, flaky)).resolves.toBe(1);
     expect(flaky).toEqual(["card: something in it had no size when it was measured (Nothing to capture for card)"]);
     await expect(captureScene("card", still, pages(() => false), shot)).rejects.toThrow(/^Scene card: Nothing to capture for card$/);
+    let runs = 0;
+    const scrolls = { ...still, run: async () => { if (!runs++) throw Error("locator.scrollIntoViewIfNeeded: Element is not attached to the DOM"); return { selector: ".card" }; } };
+    await expect(captureScene("card", scrolls, pages(() => true), shot)).resolves.toBe(1);
     // One of its steps' controls, rather than what the picture frames.
     const step = async (page: { n: number }) => {
       const control = { evaluate: async () => (page.n > 0 ? { x: 10, y: 10, width: 20, height: 20 } : null) };

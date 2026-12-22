@@ -159,6 +159,8 @@ export async function captureScene(id, scene, open, shoot, flaky = [], retried =
         again = `timed out (${e.message.split('\n')[0]})`;
       } else if (/^Nothing (to capture|in the picture) for /.test(e.message)) {
         again = `something in it had no size when it was measured (${e.message})`;
+      } else if (/not attached to the DOM/.test(e.message)) {
+        again = `the page redrew what the scene was using (${e.message.split('\n')[0]})`;
       }
     }
     if (again && !retried) {

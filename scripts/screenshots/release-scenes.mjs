@@ -726,6 +726,7 @@ export const SCENES = {
       await page.locator('.share-role.has-link').waitFor();
       // Creating a link copies it: the button shows its check, then the copy icon again.
       await page.locator('.share-role.has-link').locator('.share-copied, .share-copy').first().waitFor();
+      await settled(page, '.share-role.has-link');
       await page.mouse.move(0, 0);
       return { selector: '.share-roles', pad: 60 };
     },
@@ -913,15 +914,17 @@ export const SCENES = {
     alt: 'A note in the chat that an agent hasn’t picked up a message',
     query: 'notpickedup',
     steps: [
-      { text: 'After 5 minutes with no other work ahead of it, the chat says your message hasn’t been picked up, and why.', at: '[data-release-frame] p' },
-      { text: 'It’s marked Needs you, so you can look at that agent or ask another one.', at: '[data-release-frame] .agent-needs-label' },
+      { text: 'After 5 minutes with no other work ahead of it, the chat says your message hasn’t been picked up, and why.', at: 'main.chat .msg.agent-needs-you:has-text("Not picked up") p' },
+      { text: 'It’s marked Needs you, so you can look at that agent or ask another one.', at: 'main.chat .msg.agent-needs-you:has-text("Not picked up") .agent-needs-label' },
     ],
     run: async ({ page }) => {
       await view(page, 'chat');
       const note = page.locator('main.chat .msg.agent-needs-you').filter({ hasText: 'Not picked up' }).last();
       await note.waitFor();
+      // The chat draws its notes anew as it loads, which would drop frame()'s mark.
+      await settled(page, 'main.chat .msg.agent-needs-you');
       await bring(note);
-      return { selector: await frame(note), pad: 60 };
+      return { selector: 'main.chat .msg.agent-needs-you:has-text("Not picked up") >> nth=-1', pad: 60 };
     },
   },
   'ask-progress': {
@@ -1144,7 +1147,7 @@ export const SCENES = {
       const dialog = page.getByRole('dialog', { name: /^Share the .+ project$/ });
       const request = dialog.locator('.share-person.request', { hasText: 'Lena Fischer' });
       await request.getByRole('button', { name: 'Admit Lena Fischer' }).waitFor();
-      await request.scrollIntoViewIfNeeded();
+      await settled(page, '.share-person.request');
       return { selector: '.share-person.request:has-text("Lena Fischer")', pad: 90 };
     },
   },
