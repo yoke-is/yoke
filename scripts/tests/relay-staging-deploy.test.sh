@@ -22,7 +22,7 @@ grep -Eq 'pull_request|workflow_run' <<<"$code" && bad "a PR or workflow_run tri
 # Every file outside relay/ that the relay is built from (its sources' imports, followed through
 # the files they reach, and the app's Rust files the redactor compiles) is in the push paths, so a
 # change to only that file still deploys staging.
-paths=$(awk '/^    paths:$/ { on = 1; next } on && /^[[:space:]]*$/ { next } on && /^      - / { sub(/^      - /, ""); print; next } on { exit }' <<<"$code")
+paths=$(awk '/^    paths:$/ { on = 1; next } on && /^[[:space:]]*$/ { next } on && /^      - / { sub(/^      - /, ""); gsub(/^["\047]|["\047]$/, ""); print; next } on { exit }' <<<"$code")
 outside=$(node -e '
   const fs = require("fs"), path = require("path");
   const seen = new Set(), out = new Set();
@@ -49,6 +49,11 @@ outside=$(node -e '
   console.log([...out].sort().join("\n"));
 ')
 [ -n "$outside" ] || bad "found no file outside relay/ that the relay builds from"
+# Each module the redactor names by #[path] was found, so neither half of the scan can drop out.
+modules=$(cat relay/redact-wasm/src/*.rs | grep -c '#\[path')
+[ "$modules" -gt 0 ] && [ "$(grep -c '^src-tauri/' <<<"$outside")" -eq "$modules" ] && ok "found each of the redactor's $modules app modules" || bad "found $(grep -c '^src-tauri/' <<<"$outside") of the redactor's $modules #[path] modules"
+# A negated path would take a file back out, which the matching below doesn't model.
+grep -q '^!' <<<"$paths" && bad "a negated push path; check the files below by hand" || ok "no negated push paths"
 covered() { # file; whether one of the push paths matches it
   local p re
   while IFS= read -r p; do
