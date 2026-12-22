@@ -1365,7 +1365,7 @@ impl Host for AppHost {
         )
     }
     fn screen(&self, project: &str, agent: &str) -> Result<Vec<String>, String> {
-        crate::agents::peek(&self.bridge, &self.project(project)?, agent, false)
+        crate::codex_update::screen(&self.bridge, &self.project(project)?, agent)
             .map(|s| s.lines)
             .map_err(|e| e.to_string())
     }
