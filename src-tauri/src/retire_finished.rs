@@ -123,6 +123,14 @@ fn asked<'a>(history: &'a [Event], cook: &str, now: u64, since: u64) -> Asked<'a
                 Asked::No
             }),
             Event::Steered { cook: to, .. } if to == cook => Some(Asked::No),
+            // An earlier message of the person's, asked again since: its words or a reminder.
+            Event::AskedAgain { id, .. }
+                if history.iter().any(|e| {
+                    matches!(e, Event::Sent { id: sent, cook: Some(to), .. } if sent == id && to == cook)
+                }) =>
+            {
+                Some(Asked::No)
+            }
             // An unconfirmed ask that did arrive, read back from the swarm.
             Event::AgentChat {
                 activity: Some(AgentActivity::Ticket),
@@ -140,6 +148,33 @@ fn asked<'a>(history: &'a [Event], cook: &str, now: u64, since: u64) -> Asked<'a
             _ => None,
         })
         .unwrap_or(Asked::No)
+}
+
+/// Whether `cook` was ever asked for a handoff, or may have been, however long ago. An earlier
+/// agent of its name doesn't count.
+fn ever_asked(history: &[Event], cook: &str) -> bool {
+    history
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            Event::Sent {
+                author,
+                cook: to,
+                text,
+                ..
+            } if author.role == Role::Notice => match to {
+                Some(to) => to == cook && text.contains(ASK),
+                None => text.starts_with(&uncertain(cook)),
+            }
+            .then_some(true),
+            Event::AgentChat {
+                activity: Some(AgentActivity::Hired | AgentActivity::ClockedOut),
+                to,
+                ..
+            } if to.name == cook => Some(false),
+            _ => None,
+        })
+        .unwrap_or(false)
 }
 
 /// The ask, naming each task by its display id and title.
@@ -164,7 +199,8 @@ fn ask(tasks: &[&beads::Bead]) -> String {
 }
 
 /// Retire `cook`, idle for `idle` ms, if it is finished. `waited`: it has been idle for the long wait too, so a job
-/// still running, or a Board that can't be read, no longer keeps it. Nothing is asked or retired
+/// still running, or a Board that can't be read, no longer keeps it, except that with such a Board
+/// one that never answered an ask stays. Nothing is asked or retired
 /// once `stopped`, however long the reads before it took.
 pub fn look(
     b: &KitchenBridge,
@@ -208,7 +244,13 @@ pub fn look(
         let beads = match beads::list(b, project) {
             Ok(beads) => beads,
             // An unanswered ask keeps it too: its tasks may still need the handoff.
-            Err(_) if !waited || asked != Asked::No => return Ok(Look::Waiting),
+            Err(_)
+                if !waited
+                    || ever_asked(&history, cook)
+                        && !threads.handed_off(&project.id, cook, None) =>
+            {
+                return Ok(Look::Waiting)
+            }
             Err(_) => Vec::new(),
         };
         let mine: Vec<_> = beads
@@ -663,6 +705,65 @@ mod tests {
         assert!(s.calls("clock-out").is_empty());
         std::fs::write(s.rig.dir.path().join("list.json"), TASK).unwrap();
         assert_eq!(s.look(true).unwrap(), Look::Asked);
+    }
+
+    #[test]
+    fn an_old_ask_that_was_never_answered_keeps_the_agent_while_the_board_cant_be_read() {
+        // One that may not have arrived, and one the agent did something else after.
+        for lost in [true, false] {
+            let s = Swarm::new(TASK);
+            let gone = s.rig.dir.path().join("ticket-disconnect");
+            if lost {
+                std::fs::write(&gone, "").unwrap();
+            }
+            assert_eq!(s.look(false).unwrap(), Look::Asked);
+            let _ = std::fs::remove_file(&gone);
+            s.age(4 * 3_600_000);
+            std::fs::write(s.rig.dir.path().join("list.json"), "not json").unwrap();
+            assert_eq!(s.look(true).unwrap(), Look::Waiting, "lost: {lost}");
+            assert!(s.calls("clock-out").is_empty());
+            // A new agent of its name was never asked.
+            s.heard(AgentActivity::Hired, "Joined.");
+            assert_eq!(s.look(true).unwrap(), Look::Retired);
+        }
+    }
+
+    #[test]
+    fn an_earlier_message_asked_again_since_the_handoff_is_new_work() {
+        for resent in [true, false] {
+            let s = Swarm::new(TASK);
+            let sent = |id: &str, cook: &str| Event::Sent {
+                id: id.into(),
+                at: crate::chat::now_ms(),
+                text: "Fix the map".into(),
+                to: s.project.id.clone(),
+                label: cook.into(),
+                cook: Some(cook.into()),
+                context: None,
+                author: Default::default(),
+                ticket: Some("t0".into()),
+                group_id: None,
+                unwatched: false,
+            };
+            let again = |id: &str| Event::AskedAgain {
+                id: id.into(),
+                at: crate::chat::now_ms(),
+                resent,
+                ticket: Some("t9".into()),
+                retry: Some(1),
+                author: Default::default(),
+            };
+            s.write(&sent("m1", "eng"));
+            s.write(&sent("m2", "qa"));
+            assert_eq!(s.look(false).unwrap(), Look::Asked);
+            s.answered("completed");
+            s.write(&again("m1"));
+            assert_eq!(s.look(false).unwrap(), Look::Asked, "resent: {resent}");
+            assert!(s.calls("clock-out").is_empty());
+            // Another agent's message says nothing about this one.
+            s.write(&again("m2"));
+            assert_eq!(s.look(false).unwrap(), Look::Retired);
+        }
     }
 
     #[test]
