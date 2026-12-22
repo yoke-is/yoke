@@ -177,10 +177,10 @@ fn room(v: [f64; 6]) -> f64 {
 /// An agent someone else asked for (an Owner invited to a shared project) is refused on a Mac
 /// with no room: this is for that person to read.
 pub(crate) const NO_ROOM: &str =
-    "The host's Mac is running all the agents it has room for right now. Try again later.";
+    "The owner's Mac is running all the agents it has room for right now. Try again later.";
 /// The same, when the host's Mac couldn't tell whether it has room.
 pub(crate) const ROOM_UNKNOWN: &str =
-    "The host's Mac couldn't check whether it has room for another agent. Try again later.";
+    "The owner's Mac couldn't check whether it has room for another agent. Try again later.";
 
 /// Whether a Mac whose probe read `text`, running `running` agents, has room for one more by
 /// the rule automatic staffing adds by: under its budget, with CPU, memory and disk to spare. None
@@ -910,7 +910,7 @@ impl Runner {
             }
             if world.paused() {
                 return Err(
-                    "Automatic staffing is paused by Stop or Autonomy, or because this Mac isn't hosting its projects.".into(),
+                    "Automatic staffing is paused by Stop or Autonomy, or because this Mac isn't running its projects.".into(),
                 );
             }
             current.pending = Some(c.clone());

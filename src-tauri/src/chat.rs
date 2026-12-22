@@ -1825,7 +1825,7 @@ impl Threads {
         match member {
             None if sender.role != Role::Host => {
                 return Err(BridgeError::Invalid(
-                    "only the host's own messages can be cancelled".into(),
+                    "only the owner's own messages can be cancelled".into(),
                 ));
             }
             Some(m) if sender.role != Role::Guest || sender.id != m => {
@@ -5748,7 +5748,7 @@ exit 5
         .unwrap();
         let err = |id: &str| t.cancel(&rig.bridge, &p.id, id).unwrap_err().to_string();
         assert!(
-            err("01GUEST").contains("only the host's"),
+            err("01GUEST").contains("only the owner's"),
             "{}",
             err("01GUEST")
         );

@@ -93,7 +93,7 @@ pub fn local_page(text: &str) -> bool {
 pub fn viewer_may_open(guest: bool, text: &str) -> Result<()> {
     if guest && host_only(&target(text)?) {
         return Err(BridgeError::Invalid(
-            "This page's address is on the host's own Mac or network. Only the host can load it."
+            "This page's address is on the owner's own Mac or network. Only the owner can load it."
                 .into(),
         ));
     }

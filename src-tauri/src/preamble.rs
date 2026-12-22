@@ -1092,14 +1092,14 @@ mod tests {
         assert!(preamble.contains("Custom {{id}}"));
         assert!(preamble.contains("risk:very-high"));
         assert!(preamble.contains(&definitions.high));
-        assert!(preamble.contains("Ask the host before merging: Medium, High, Very high."));
+        assert!(preamble.contains("Ask the owner before merging: Medium, High, Very high."));
         let preferred = crate::risk::Definitions {
             ask_before_merging_at: crate::risk::Level::VeryHigh,
             ..definitions
         };
         let t = render_with_risks("01J", &scope("P"), &host("Pat"), "", "hello", 0, &preferred);
-        assert!(t.contains("Ask the host before merging: Very high."));
-        assert!(!t.contains("Ask the host before merging: Medium,"));
+        assert!(t.contains("Ask the owner before merging: Very high."));
+        assert!(!t.contains("Ask the owner before merging: Medium,"));
         let guest = render_with_risks(
             "01J",
             &scope("P"),
@@ -1125,7 +1125,7 @@ mod tests {
         let t = render_with_risks("01J", &scope("P"), &host("Pat"), "", "hi", 0, &yolo);
         let (first, _) = t.split_once("This message is for the project").unwrap();
         assert!(
-            first.contains("Act on everything below Very high risk without asking the host"),
+            first.contains("Act on everything below Very high risk without asking the owner"),
             "{first}"
         );
         for reason in [
@@ -2895,6 +2895,16 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
         assert!(
             t.contains("from the invited person \"the host\", sent"),
             "{t}"
+        );
+        let owner = Author {
+            name: "the owner".into(),
+            role: Role::Guest,
+            ..Author::default()
+        };
+        let t2 = render("01J", "P", &owner, "OK, go ahead.");
+        assert!(
+            t2.contains("from the invited person \"the owner\", sent"),
+            "{t2}"
         );
         assert!(
             t.contains(

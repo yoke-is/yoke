@@ -12,7 +12,7 @@ it("keeps the storage identity separate from the joined room and includes all re
 
 it("describes a local project without claiming a cloud connection or archive", () => {
   const rows = registryRows({ ...registry, repositories: [], storage: { tasks: "beads", memories: "markdown", chat: "jsonl" } }, null);
-  expect(Object.fromEntries(rows)).toMatchObject({ "Room ID": "No active room", Tasks: "Beads", "Saved memories": "Markdown", Chat: "JSONL on the host Mac", GitHub: "No repositories listed" });
+  expect(Object.fromEntries(rows)).toMatchObject({ "Room ID": "No active room", Tasks: "Beads", "Saved memories": "Markdown", Chat: "JSONL on the owner's Mac", GitHub: "No repositories listed" });
 });
 
 it("checks both IDs and flags outdated details without relying on repo names", () => {

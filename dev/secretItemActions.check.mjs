@@ -41,7 +41,7 @@ try {
   const share = (scope) => scope.getByRole('button', { name: 'Secret link', exact: true });
   const own = page.locator(`.msg.me[data-msg="${turn}"]`);
   await own.waitFor();
-  assert.equal(await share(own).count(), 1, 'The host toolbar has a registered publisher');
+  assert.equal(await share(own).count(), 1, 'The owner toolbar has a registered publisher');
   const copy = (row) => row.getByRole('button', { name: 'Copy message', exact: true });
   const replyTo = (row) => row.getByRole('button', { name: 'Reply', exact: true });
   const more = (row) => row.locator('.msg-menu > summary');

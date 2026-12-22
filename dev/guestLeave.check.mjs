@@ -16,7 +16,7 @@ try {
   for (const [k, v] of [['mode', 'guest'], ['removed', '1'], ['project', 'Launch'], ['signedin', '1'], ['relay', 'up'], ['silent', '1'], ['update', 'none']]) url.searchParams.set(k, v);
   await page.goto(url.href);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
-  const banner = page.locator('main .banner', { hasText: 'The host removed you from this project.' });
+  const banner = page.locator('main .banner', { hasText: 'The owner removed you from this project.' });
   await banner.waitFor();
   assert.equal(await banner.getByRole('button', { name: 'Leave project' }).count(), 1);
   assert.equal(await page.locator('.composer-wrap .vc-send').count(), 0);
@@ -32,7 +32,7 @@ try {
   await leave.waitFor({ state: 'hidden' });
   await page.screenshot({ path: `${out}/${process.env.SHOT_TAG ?? 'after'}-chat.png` });
   await page.evaluate(async () => (await import('/src/app.ts')).setView('board'));
-  const onBoard = page.locator('main.board > .build-bar + .banner', { hasText: 'The host removed you from this project.' });
+  const onBoard = page.locator('main.board > .build-bar + .banner', { hasText: 'The owner removed you from this project.' });
   await onBoard.waitFor();
   assert.equal(await onBoard.getByRole('button', { name: 'Leave project' }).count(), 1);
   await page.screenshot({ path: `${out}/${process.env.SHOT_TAG ?? 'after'}-board.png` });

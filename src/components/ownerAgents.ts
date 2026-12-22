@@ -27,7 +27,7 @@ export function ownerAgentsGroup(p: Project): HTMLElement | null {
   return h(
     "section",
     { class: "owner-agents-group" },
-    h("h2", {}, "Owners' agents"),
+    h("h2", {}, "Admins' agents"),
     h(
       "ul",
       { class: "owner-agents" },
@@ -44,7 +44,7 @@ function row(p: Project, a: SharedOwnerAgent, host: boolean): HTMLElement {
   const remove = host && !a.waiting
     ? withContext(
         button("Remove", () => void removeOwnerAgent(p, a).then((why) => why && showNotice(`Couldn't remove ${a.name}: ${why}`)), "btn danger owner-agent-remove"),
-        controlContext(`Remove ${a.name}, ${a.owner || "an Owner"}'s agent, from ${p.name}`, p),
+        controlContext(`Remove ${a.name}, ${a.owner || "an Admin"}'s agent, from ${p.name}`, p),
       )
     : null;
   return h(

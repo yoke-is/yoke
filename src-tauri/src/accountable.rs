@@ -650,7 +650,7 @@ fn resolve(
         .map(|c| c.name().to_string())
         .ok_or_else(|| {
             BridgeError::Invalid(
-                "only an Owner or Collaborator can change who is Accountable".into(),
+                "only an Admin or Collaborator can change who is Accountable".into(),
             )
         })?;
     let refused = || {

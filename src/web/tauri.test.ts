@@ -70,7 +70,7 @@ it('refuses a roster that names a role this browser doesn’t know', async () =>
   });
   try {
     await expect(f.bridge.invoke('guest_members', { id: f.room, act: 'list' }))
-      .rejects.toThrow("The host's Yoke didn't send a readable member list. Try again.");
+      .rejects.toThrow("The owner's Yoke didn't send a readable member list. Try again.");
   } finally { f.bridge.dispose(); f.store.db.close(); }
 });
 
@@ -79,7 +79,7 @@ it.each([['viewer', true], ['collaborator', true], ['owner', false]] as const)(
     const f = await rosterBridge(access, admitted);
     try {
       await expect(f.bridge.invoke('guest_members', { id: f.room, act: 'list' }))
-        .rejects.toThrow(admitted ? 'Only an Owner' : 'Wait for the host');
+        .rejects.toThrow(admitted ? 'Only an Admin' : 'Wait for the owner');
       expect(f.send).not.toHaveBeenCalled();
     } finally { f.bridge.dispose(); f.store.db.close(); }
   },

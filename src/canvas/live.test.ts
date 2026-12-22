@@ -324,7 +324,7 @@ describe("a guest's Send to agents, on the host", () => {
       id: "p8",
       member: "m1",
       ask: "a1",
-      error: "the host's Yoke couldn't send it: there's nothing on the canvas to send",
+      error: "the owner's Yoke couldn't send it: there's nothing on the canvas to send",
     });
   });
 });

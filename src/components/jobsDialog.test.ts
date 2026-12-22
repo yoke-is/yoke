@@ -43,7 +43,7 @@ describe("the Jobs dialog", () => {
     admittedOwner.mockReturnValue(null);
     const el = jobsForm(project);
     await settle();
-    expect(el.textContent).toContain("Only the project's host and Owners can change these.");
+    expect(el.textContent).toContain("Only the project's owner and Admins can change these.");
     expect(el.textContent).toContain("Marketing, rules version 1");
     expect(el.textContent).toContain("Lead: vale · Workers: reed, fern");
     expect(el.textContent).toContain("Only the Copywriter writes marketing copy. (stops work: tasks labelled copy, only copywriter)");

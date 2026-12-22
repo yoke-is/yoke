@@ -553,7 +553,7 @@ describe("sendMessage", () => {
 
   it("sends a guest's @agent to that agent in the room's project, and anything else to its Concierge", async () => {
     const { sendMessage } = await import("./chat");
-    const room = { id: "rm", name: "Sparkle", folder: "", kitchen: { host: "the host's Mac", name: "kitchen" }, chief: "AD" };
+    const room = { id: "rm", name: "Sparkle", folder: "", kitchen: { host: "the owner's Mac", name: "kitchen" }, chief: "AD" };
     const other = { id: "ot", name: "Other", folder: "/o", kitchen: { host: "local", name: "o" }, chief: "BE" };
     const agents = { agents: [{ name: "sous", role: "sous" }, { name: "app", role: "eng" }] };
     const sent: unknown[] = [];

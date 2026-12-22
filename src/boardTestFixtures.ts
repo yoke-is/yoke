@@ -4,7 +4,7 @@ import type { Bead } from "./boardLogic";
 import type { Project } from "./logic";
 
 // A guest room renders the host snapshot without a local folder.
-export const room: Project = { id: "r1", name: "Shared project", folder: "", kitchen: { host: "the host's Mac", name: "kitchen" } };
+export const room: Project = { id: "r1", name: "Shared project", folder: "", kitchen: { host: "the owner's Mac", name: "kitchen" } };
 export const beads = [{ id: "demo-1", title: "Make the button blue", description: "Brand blue.", status: "open", issue_type: "task", priority: 1, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null }];
 
 // A project on this Mac, with a folder, so boardView draws its lanes from the beads `call` returns.

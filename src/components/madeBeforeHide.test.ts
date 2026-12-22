@@ -74,7 +74,7 @@ it("shows nothing when there is none, or the list can't be read", async () => {
   await settle();
   expect(madeBeforeBar()).toBeNull();
   forgetMadeBefore();
-  call.mockRejectedValueOnce({ kind: "host_only", message: "Only the host can do that." });
+  call.mockRejectedValueOnce({ kind: "host_only", message: "Only the owner can do that." });
   madeBeforeBar();
   await settle();
   expect(madeBeforeBar()).toBeNull();

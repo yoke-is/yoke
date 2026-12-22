@@ -87,7 +87,7 @@ class Viewer {
 
   async load() {
     if(!this.access.running()){this.destroy(connectionPauseReason("loading a page"));return;}
-    if(this.access.guest&&hostOnlyPage(this.page.src)){this.destroy("Host only");return;}
+    if(this.access.guest&&hostOnlyPage(this.page.src)){this.destroy("Owner only");return;}
     const serial=++this.serial;const started=generation;
     this.frame?.remove();this.frame=null;
     this.surface.replaceChildren(this.page.snapshot?h("img",{src:this.page.snapshot,alt:this.page.alt}):h("p",{},"Loading the page…"));
@@ -171,7 +171,7 @@ export function pagePreview(page:PageMedia,access:PageAccess):HTMLElement {
   page=publishedPage(page,access.publications??[]);
   const key=JSON.stringify([access.scope??"window",access.guest,page.id,page.revision??"",page.src]);
   const hostOnly=access.guest&&hostOnlyPage(page.src);
-  const status=h("p",{class:"page-status",role:"status"},hostOnly?"Host only · ask the host to deploy a preview.":browserGuest?"Open externally to view the live page.":page.publishedFrom?"Load the published preview. Use Open externally if sign-in is needed.":page.snapshot?"Snapshot · not live":"No snapshot supplied. Load the page to view it.");
+  const status=h("p",{class:"page-status",role:"status"},hostOnly?"Owner only · ask the owner to deploy a preview.":browserGuest?"Open externally to view the live page.":page.publishedFrom?"Load the published preview. Use Open externally if sign-in is needed.":page.snapshot?"Snapshot · not live":"No snapshot supplied. Load the page to view it.");
   const get=()=>live.get(key)??new Viewer(key,page,access);
   const load=button("Load live page",()=>{if(!access.running()){write(status,connectionPauseReason("loading a page"));return;}void get().load();},"btn page-load");load.disabled=hostOnly;
   const still=button("Snapshot",()=>{const viewer=live.get(key);if(viewer)viewer.snapshot();else write(status,page.snapshot?"Snapshot · not live":"No snapshot supplied.");},"btn");

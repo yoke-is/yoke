@@ -1,5 +1,6 @@
 // What the Share this Project dialog shows for each role's secret link.
 import type { RoomRole } from "./room";
+import { ROLE_NAMES } from "./roleNames";
 
 /** A secret link as `room_link` and `room_invites` return it. `url` carries the room key. */
 export interface LinkView {
@@ -13,10 +14,10 @@ export interface LinkView {
 
 /** The role cards, most access first. */
 export const ROLE_CARDS: readonly { role: RoomRole; label: string; can: string }[] = [
-  { role: "owner", label: "Owner", can: "Full access" },
-  { role: "lead", label: "Team lead", can: "Can add, like a Collaborator for now" },
-  { role: "collaborator", label: "Collaborator", can: "Can add, can't delete" },
-  { role: "viewer", label: "Viewer", can: "Can only view" },
+  { role: "owner", label: ROLE_NAMES.owner, can: "Full access" },
+  { role: "lead", label: ROLE_NAMES.lead, can: "Can add, like a Collaborator for now" },
+  { role: "collaborator", label: ROLE_NAMES.collaborator, can: "Can add, can't delete" },
+  { role: "viewer", label: ROLE_NAMES.viewer, can: "Can only view" },
 ];
 
 export const linkFor = (links: readonly LinkView[] | undefined, role: RoomRole) => links?.find((l) => l.role === role);
@@ -67,9 +68,8 @@ export interface InviteView {
 export type Maker = "host" | { owner: string };
 /** A member's name in the room as it is now; undefined once they have left. */
 export type NameOf = (member: string) => string | undefined;
-const whoText = (w: Maker, nameOf: NameOf) => (w === "host" ? "you" : nameOf(w.owner) ?? "a former Owner");
+const whoText = (w: Maker, nameOf: NameOf) => (w === "host" ? "you" : nameOf(w.owner) ?? "a former Admin");
 
-const ROLE_NAMES: Record<RoomRole, string> = { owner: "Owner", lead: "Team lead", collaborator: "Collaborator", viewer: "Viewer" };
 const day = (ms: number) => new Date(ms).toLocaleDateString([], { month: "short", day: "numeric" });
 
 /** "Owner secret link" or "Viewer single-use invite". */

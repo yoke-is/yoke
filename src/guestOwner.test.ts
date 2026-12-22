@@ -164,7 +164,7 @@ describe("an Owner guest's people", () => {
     expect(el.querySelector(".member-avatar img")!.getAttribute("src")).toBe("data:kim");
     expect(el.textContent).not.toContain("Sam ·");
     expect(el.textContent).toContain("Kim · Viewer · waiting");
-    app.call.mockRejectedValueOnce({ kind: "failed", message: "The host's Yoke didn't answer. It has to be open and online for this; try again." });
+    app.call.mockRejectedValueOnce({ kind: "failed", message: "The owner's Yoke didn't answer. It has to be open and online for this; try again." });
     [...el.querySelectorAll("button")].find((b) => b.textContent === "Admit Kim")!.click();
     await settle();
     expect(app.call).toHaveBeenLastCalledWith("guest_members", { id: "r", act: "admit", member: "m2" });
@@ -213,7 +213,7 @@ describe("an Owner guest's people", () => {
       await settle();
       expect(app.call).toHaveBeenLastCalledWith("guest_links", { id: "r", name: "Yoke" });
       const text = ownerLinks(yoke).textContent ?? "";
-      expect(text).toContain("Owner · Create Owner link");
+      expect(text).toContain("Admin · Create Admin link");
       expect(text).toContain("Collaborator · Create Collaborator link");
       expect(text).toContain("Viewer · Copy Viewer link · Revoke Viewer link · 2 joined");
     });
@@ -223,29 +223,29 @@ describe("an Owner guest's people", () => {
       vi.stubGlobal("navigator", { clipboard: { writeText } });
       await listed([viewer]);
       app.call.mockResolvedValueOnce([viewer, owner]);
-      click(ownerLinks(yoke), "Create Owner link");
+      click(ownerLinks(yoke), "Create Admin link");
       await settle();
       expect(app.call).toHaveBeenLastCalledWith("guest_link", { id: "r", name: "Yoke", role: "owner" });
       expect(writeText).toHaveBeenCalledWith("https://relay/join/r#k=K&i=O&n=Yoke");
-      expect(ownerLinks(yoke).textContent).toContain("Owner link copied.");
+      expect(ownerLinks(yoke).textContent).toContain("Admin link copied.");
     });
 
     it("revokes through the host's app, and says why when it couldn't", async () => {
       await listed([viewer, owner]);
       app.call.mockRejectedValueOnce({ kind: "failed", message: "That isn't one of this project's secret links." });
-      click(ownerLinks(yoke), "Revoke Owner link");
+      click(ownerLinks(yoke), "Revoke Admin link");
       await settle();
       expect(app.call).toHaveBeenLastCalledWith("guest_link_revoke", { id: "r", name: "Yoke", link: "l2" });
       let el = ownerLinks(yoke);
       expect(el.textContent).toContain("isn't one of this project's");
-      expect(el.textContent).toContain("Copy Owner link");
+      expect(el.textContent).toContain("Copy Admin link");
       expect(ownerPeople(yoke, "m1").textContent, "the People row keeps its own note").not.toContain("isn't one of");
       app.call.mockResolvedValueOnce([viewer]);
-      click(el, "Revoke Owner link");
+      click(el, "Revoke Admin link");
       await settle();
       el = ownerLinks(yoke);
-      expect(el.textContent).toContain("Owner link revoked. No one else can join with it.");
-      expect(el.textContent).toContain("Create Owner link");
+      expect(el.textContent).toContain("Admin link revoked. No one else can join with it.");
+      expect(el.textContent).toContain("Create Admin link");
     });
   });
 
@@ -267,7 +267,7 @@ describe("an Owner guest's people", () => {
     const facts = guestFacts({ id: "b", name: "Beta" } as never);
     expect(facts.textContent).toContain("See secret links");
     expect(facts.textContent).toContain("See who's here");
-    expect(facts.textContent).not.toContain("Copy Owner link");
+    expect(facts.textContent).not.toContain("Copy Admin link");
     expect(facts.textContent).not.toContain("Ana");
     // An answer for Alpha that comes while Beta shows lands in Alpha's, not Beta's.
     let answer!: (v: unknown) => void;
@@ -276,9 +276,9 @@ describe("an Owner guest's people", () => {
     expect(ownerLinks(theirs).textContent).not.toContain("Asking the project owner's Yoke");
     answer([{ ...alphaOwner, joined: 3 }]);
     await settle();
-    expect(ownerLinks(theirs).textContent).not.toContain("Copy Owner link");
+    expect(ownerLinks(theirs).textContent).not.toContain("Copy Admin link");
     expect(ownerLinks(ours).textContent).toContain("3 joined");
-    click(ownerLinks(ours), "Copy Owner link");
+    click(ownerLinks(ours), "Copy Admin link");
     await settle();
     expect(writeText).toHaveBeenLastCalledWith(alphaOwner.url);
   });
@@ -301,15 +301,15 @@ describe("copying in the app's webview, which allows a write only within the cli
     click(ownerLinks(yoke), "See secret links");
     await settle();
     app.call.mockResolvedValueOnce([owner]);
-    click(ownerLinks(yoke), "Create Owner link");
+    click(ownerLinks(yoke), "Create Admin link");
     await settle();
     expect(copied).toEqual([owner.url]);
-    expect(ownerLinks(yoke).textContent).toContain("Owner link copied.");
+    expect(ownerLinks(yoke).textContent).toContain("Admin link copied.");
   });
 
   it("says what the host's app answered when it couldn't make the link, not that the clipboard failed", async () => {
     const { copied, click } = strictClipboard();
-    app.call.mockRejectedValueOnce({ kind: "failed", message: "The host's Yoke didn't answer. It has to be open and online for this; try again." });
+    app.call.mockRejectedValueOnce({ kind: "failed", message: "The owner's Yoke didn't answer. It has to be open and online for this; try again." });
     click(ownerPeople(yoke, "m1"), "Copy invite link");
     await settle();
     expect(copied).toEqual([]);
@@ -318,7 +318,7 @@ describe("copying in the app's webview, which allows a write only within the cli
     click(ownerLinks(yoke), "See secret links");
     await settle();
     app.call.mockResolvedValueOnce([]);
-    click(ownerLinks(yoke), "Create Owner link");
+    click(ownerLinks(yoke), "Create Admin link");
     await settle();
     expect(copied).toEqual([]);
     expect(ownerLinks(yoke).textContent).toContain("didn't make the link");

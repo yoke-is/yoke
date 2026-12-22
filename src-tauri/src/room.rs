@@ -157,9 +157,9 @@ fn undelivered(error: String) -> Ack {
 const LIBRARY_UNREADABLE: &str = "The Library on the project owner's Mac can't be read right now.";
 
 /// What an Owner's Memory ask hears while the host's app can't tell whose Memory to read.
-const MEMORY_UNREADY: &str = "The host's Memory isn't ready yet. Try again in a moment.";
+const MEMORY_UNREADY: &str = "The owner's Memory isn't ready yet. Try again in a moment.";
 /// What an Owner's Memory ask hears when the host hasn't turned Memory on for the project.
-pub(crate) const MEMORY_OFF: &str = "The host hasn't turned on Memory for this project.";
+pub(crate) const MEMORY_OFF: &str = "The owner hasn't turned on Memory for this project.";
 
 /// Whether the host ticked `project` for Memory, as its saved settings say. Settings that
 /// can't be read are not taken to mean it's off.
@@ -219,9 +219,20 @@ impl RoomRole {
         }
     }
 
+    /// The value stored and sent, which `parse` reads back.
+    pub fn stored(self) -> &'static str {
+        match self {
+            RoomRole::Owner => "owner",
+            RoomRole::Lead => "lead",
+            RoomRole::Collaborator => "collaborator",
+            RoomRole::Viewer => "viewer",
+        }
+    }
+
+    /// What people read. "Owner" is the project's one Owner, its host.
     pub fn label(self) -> &'static str {
         match self {
-            RoomRole::Owner => "Owner",
+            RoomRole::Owner => "Admin",
             RoomRole::Lead => "Team lead",
             RoomRole::Collaborator => "Collaborator",
             RoomRole::Viewer => "Viewer",
@@ -956,7 +967,7 @@ pub trait Sous {
         _choices: &[Entry],
         _expect: crate::accountable::Expect,
     ) -> Result<crate::accountable::Changed, String> {
-        Err("The host's Yoke can't change who is Accountable".into())
+        Err("The owner's Yoke can't change who is Accountable".into())
     }
     /// `text` typed into `cook`'s live session for `author`, with the host's checks.
     fn steer(
@@ -966,7 +977,7 @@ pub trait Sous {
         _author: &Author,
         _message: Option<String>,
     ) -> Result<Event, String> {
-        Err("The host's Yoke can't steer agents".into())
+        Err("The owner's Yoke can't steer agents".into())
     }
     /// Cancel unanswered `message` if room member `member` sent it, as the host's own cancel does.
     fn cancel(&self, _message: &str, _member: &str) -> Result<(), String> {
@@ -976,7 +987,7 @@ pub trait Sous {
     /// under the host's own agent login, as the host's Add agents starts one. Whether the asker
     /// may is the room's check, made before this.
     fn hire(&self, _name: &str, _backend: &str) -> Result<(), String> {
-        Err("The host's Yoke can't add agents".into())
+        Err("The owner's Yoke can't add agents".into())
     }
     /// `hire`, then `done` with how it went: off the room's thread where this sous can, so a
     /// slow start doesn't hold up the room's other frames. Here it runs in place.
@@ -997,7 +1008,7 @@ pub trait Sous {
         _by: &str,
         _expect: usize,
     ) -> Result<crate::jobs::View, String> {
-        Err("The host's Yoke can't change jobs".into())
+        Err("The owner's Yoke can't change jobs".into())
     }
 }
 
@@ -1340,17 +1351,17 @@ pub const ANSWER: &str = "answer";
 /// How a `send` body that is no message is refused; a host that predates asks says it of one.
 pub const NOT_A_MESSAGE: &str = "not a message";
 /// Why the host turns down an ask that waited in the relay while the host's app was away.
-pub const ASK_MISSED: &str = "The host's Yoke was away when you asked; try again";
+pub const ASK_MISSED: &str = "The owner's Yoke was away when you asked; try again";
 /// Why the host turns down an ask when the relay can't say what the asker may do.
-pub const ROLE_UNCHECKED: &str = "The host's Yoke couldn't check your role right now; try again";
+pub const ROLE_UNCHECKED: &str = "The owner's Yoke couldn't check your role right now; try again";
 /// Why the host turns down an Admit or Remove for someone not in the project.
 pub const NOT_IN_ROOM: &str = "They aren't in this project";
 /// An Owner's Admit for someone the host removed: only the host lets them back.
-pub const HOST_READMITS: &str = "Only the host can let back in someone they removed";
+pub const HOST_READMITS: &str = "Only the owner can let back in someone they removed";
 /// Why the host turns down a link revoke for an id that isn't one of its links.
 pub const NOT_A_LINK: &str = "That isn't one of this project's secret links";
 /// Why the host turns down a link ask when its relay can't make links.
-pub const NO_LINKS: &str = "The host's Yoke can't make secret links right now";
+pub const NO_LINKS: &str = "The owner's Yoke can't make secret links right now";
 /// A relay that keeps no requests to join, asked to change one.
 pub const NO_JOIN_REQUESTS: &str = "This sharing service doesn't take requests to join yet.";
 /// A request to join that the relay no longer has: they joined, or it is over 30 days old.
@@ -1361,23 +1372,23 @@ pub const REQUESTER_JOINED: &str = "They've used the invite already. Remove take
 /// Why the host turns down an invite, link, admit, remove or members ask from anyone but an
 /// admitted Owner or Team lead.
 pub const OWNERS_ONLY: &str =
-    "Only an Owner or Team lead who has been let in can invite, admit or remove people";
+    "Only an Admin or Team lead who has been let in can invite, admit or remove people";
 /// Why the host turns down revoking a secret link from anyone but an admitted Owner.
-pub const OWNERS_REVOKE: &str = "Only an Owner or Team lead who has been let in can revoke a link";
+pub const OWNERS_REVOKE: &str = "Only an Admin or Team lead who has been let in can revoke a link";
 /// Why the host turns down a Team lead's revoke of a link a Team lead didn't make.
 pub const LEAD_REVOKES: &str = "A Team lead can revoke only a link a Team lead made";
 /// Why the host turns down a Team lead's invite or link for an Owner.
 pub const LEAD_INVITES: &str = "A Team lead can invite people as Team lead, Collaborator or Viewer";
 /// Why the host turns down a Team lead's removal of an Owner.
-pub const LEAD_REMOVES: &str = "A Team lead can't remove an Owner";
+pub const LEAD_REMOVES: &str = "A Team lead can't remove an Admin";
 /// Why the host turns down a Team lead's Admit of someone invited as an Owner.
-pub const LEAD_ADMITS: &str = "A Team lead can't let in someone invited as an Owner";
+pub const LEAD_ADMITS: &str = "A Team lead can't let in someone invited as an Admin";
 /// Why the host turns down any other ask from anyone but an admitted Owner.
-pub const OWNERS_ASK: &str = "Only an Owner who has been let in can do that";
+pub const OWNERS_ASK: &str = "Only an Admin who has been let in can do that";
 /// Why the host turns down a steer from anyone but an admitted Owner.
-pub const OWNERS_STEER: &str = "Only an Owner who has been let in can steer an agent";
+pub const OWNERS_STEER: &str = "Only an Admin who has been let in can steer an agent";
 /// Why the host turns down a new agent from anyone but an admitted Owner.
-pub const OWNERS_HIRE: &str = "Only an Owner who has been let in can add agents";
+pub const OWNERS_HIRE: &str = "Only an Admin who has been let in can add agents";
 /// Why the host turns down a new agent's name.
 pub const AGENT_NAME: &str = "A name is letters, digits, - or _, with no spaces";
 /// The runtimes an Owner can add an agent on, as the host's Add agents offers them.
@@ -1385,14 +1396,14 @@ const HIRE_RUNTIMES: [&str; 2] = ["claude", "codex"];
 /// The kinds of agent an Owner can bring from their own Mac.
 pub const OWNER_RUNTIMES: [&str; 5] = ["claude", "codex", "gemini", "antigravity", "grok"];
 /// Why the host turns down an offered agent from anyone but an admitted Owner.
-pub const OWNERS_OFFER: &str = "Only an Owner who has been let in can bring their own agents";
+pub const OWNERS_OFFER: &str = "Only an Admin who has been let in can bring their own agents";
 /// Why the host turns down an offered agent of a kind it doesn't know.
 pub const NOT_AN_AGENT_KIND: &str =
-    "Owners can bring Claude Code, Codex, Gemini, Antigravity and Grok agents";
+    "Admins can bring Claude Code, Codex, Gemini, Antigravity and Grok agents";
 /// Why the host turns down a second offer of an agent already waiting for Approve.
-pub const OFFER_WAITING: &str = "That agent is already waiting for the host's Approve";
+pub const OFFER_WAITING: &str = "That agent is already waiting for the owner's Approve";
 /// Why the host turns down an offered agent while everything is stopped.
-pub const OFFER_STOPPED: &str = "The host's Yoke is stopped; offer the agent again after Resume";
+pub const OFFER_STOPPED: &str = "The owner's Yoke is stopped; offer the agent again after Resume";
 /// Why the host's Remove of an Owner's agent didn't go: it is no longer one of theirs here.
 pub const NOT_OWNER_AGENT: &str = "That agent is no longer in the project";
 /// Why the host's Remove of an Owner's agent didn't go: everything is stopped.
@@ -1405,27 +1416,27 @@ pub const AGENT_NAME_RESERVED: &str = "That name is the Concierge's; pick anothe
 const OFFERS_WAITING_MAX: usize = 20;
 /// Why the host turns down an offer past `OFFERS_WAITING_MAX`.
 pub const OFFERS_WAITING_FULL: &str =
-    "Too many of your agents wait for the host's Approve; offer more once the host answers";
+    "Too many of your agents wait for the owner's Approve; offer more once the owner answers";
 /// How a waiting offer the Owner took back is answered.
 pub const OFFER_WITHDRAWN: &str = "You took that agent back";
 /// Why the host turns down a new agent on any other runtime.
-pub const NOT_A_RUNTIME: &str = "Owners can add Claude and Codex agents";
+pub const NOT_A_RUNTIME: &str = "Admins can add Claude and Codex agents";
 /// Why the host turns down a change of the project's jobs from anyone but an admitted Owner.
-pub const OWNERS_JOBS: &str = "Only an Owner who has been let in can change the project's jobs";
+pub const OWNERS_JOBS: &str = "Only an Admin who has been let in can change the project's jobs";
 /// Why the host turns down an Accountable change from anyone but an admitted Owner or Collaborator.
 pub const ACCOUNTABLE_ROLE: &str =
-    "Only an Owner or Collaborator who has been let in can change who is Accountable";
+    "Only an Admin or Collaborator who has been let in can change who is Accountable";
 /// Why the host turns down an Accountable change for a task not in its task list.
-pub const NOT_A_TASK: &str = "That task isn't in the host's task list";
+pub const NOT_A_TASK: &str = "That task isn't in the owner's task list";
 /// Why the host turns down an Accountable change while it holds no task list (none read yet,
 /// or the last read failed).
-pub const NO_TASKS_YET: &str = "The host's Yoke can't read its task list right now; try again";
+pub const NO_TASKS_YET: &str = "The owner's Yoke can't read its task list right now; try again";
 /// Why the host turns down a cancel from anyone but an admitted Owner or Collaborator.
 pub const CANCEL_ROLE: &str =
-    "Only an Owner or Collaborator who has been let in can cancel a message";
+    "Only an Admin or Collaborator who has been let in can cancel a message";
 /// What a guest is told when their request couldn't be entered in the project's audit log.
 const NOT_LOGGED: &str =
-    "The host's Yoke couldn't record this in the project's audit log, so it didn't go to the agent. Send it again";
+    "The owner's Yoke couldn't record this in the project's audit log, so it didn't go to the agent. Send it again";
 /// Why Approve sent nothing.
 const APPROVAL_NOT_LOGGED: &str =
     "Yoke couldn't write the approval to this project's audit log, so the message wasn't sent. It's still waiting; try again";
@@ -1437,23 +1448,24 @@ const CANCEL_NOT_LOGGED: &str =
     "Yoke couldn't write your cancel to this project's audit log, so the message is still waiting. Try again";
 /// Why the host turns down a steer while it approves guests' messages first.
 pub const STEER_HELD: &str =
-    "The host approves each request to their agents first, so a steer can't go. Send it as a message instead";
+    "The owner approves each request to their agents first, so a steer can't go. Send it as a message instead";
 /// Why a message can't go in the channel it names. None of them names it or its agents: an ack
 /// reaches everyone let in.
 pub const CHANNEL_GONE: &str = "That channel is gone. Choose another one.";
 const CHANNEL_AGENTS: &str =
     "That agent can't be asked in this channel. Write to one that is in it, or send this in General.";
 const CHANNELS_UNREAD: &str =
-    "The host's Yoke couldn't read this project's channels, so the message didn't go. Try again.";
+    "The owner's Yoke couldn't read this project's channels, so the message didn't go. Try again.";
 /// An Owner's new agent under a name another one waiting for the host's Approve holds.
 pub const HIRE_NAME_WAITING: &str =
-    "A new agent with that name already waits for the host's approval. Choose another name";
+    "A new agent with that name already waits for the owner's approval. Choose another name";
 /// A room starts one Owner's new agent at a time.
-pub const HIRE_BUSY: &str = "The host's Mac is still starting another agent. Try again in a moment";
+pub const HIRE_BUSY: &str =
+    "The owner's Mac is still starting another agent. Try again in a moment";
 /// An Owner's new agent whose start ended without saying how it went.
-pub const HIRE_LOST: &str = "The host's Mac couldn't start the agent. Try again";
+pub const HIRE_LOST: &str = "The owner's Mac couldn't start the agent. Try again";
 /// What a guest is told when the host denies their message.
-pub const DECLINED: &str = "the host declined it";
+pub const DECLINED: &str = "the owner declined it";
 /// Deny on a message that isn't held any more.
 const NO_LONGER_WAITING: &str = "That message is no longer waiting.";
 /// What a guest's window shows of a held message they cancelled, if it missed the answer.
@@ -3120,7 +3132,7 @@ impl HostRoom {
             "name": self.member(member).map(|m| m.name.clone()),
             "agent": gone.name,
             "runtime": gone.runtime,
-            "undo": format!("{} offers {} again and the host approves it", self.name_of(member), gone.name),
+            "undo": format!("{} offers {} again and the owner approves it", self.name_of(member), gone.name),
         });
         let write = |dir: PathBuf| -> io::Result<()> {
             let mut f = std::fs::OpenOptions::new()
@@ -5468,7 +5480,7 @@ impl HostRoom {
         crate::audit::host_name(&self.store_dir)
             .map(|n| crate::chat::display_name(&n))
             .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| "the host".into())
+            .unwrap_or_else(|| "the owner".into())
     }
 
     /// Remove a member: the relay closes their sockets; their held messages go, each entered in
@@ -6261,7 +6273,7 @@ impl AppSous<'_> {
     ) -> Result<Event, String> {
         let report_failure = |detail: String| {
             eprintln!("yoke: room message failed: {detail}");
-            "The host's Yoke couldn't send this message. Try again.".to_string()
+            "The owner's Yoke couldn't send this message. Try again.".to_string()
         };
         let p = self.project().map_err(report_failure)?;
         // Naming the Concierge skips the front desk and goes to the lead.
@@ -6506,7 +6518,7 @@ impl Sous for AppSous<'_> {
                 // The rest can name the host's machines and commands.
                 other => {
                     eprintln!("yoke: an Owner's steer to {cook} failed: {other}");
-                    format!("The host's Yoke couldn't reach {cook} right now; try again")
+                    format!("The owner's Yoke couldn't reach {cook} right now; try again")
                 }
             })
     }
@@ -6548,7 +6560,7 @@ fn hire_on(
     backend: &str,
 ) -> Result<(), String> {
     let couldnt = || {
-        format!("The host's Mac couldn't start {name} right now. The host can see why in Add agents there.")
+        format!("The owner's Mac couldn't start {name} right now. The owner can see why in Add agents there.")
     };
     let p = bridge.store().get_project(project).map_err(|e| {
         eprintln!("yoke: an Owner's new agent {name}: reading the project: {e}");
@@ -6880,7 +6892,7 @@ fn shown_to(lead: bool, mut links: Vec<LinkView>) -> Vec<LinkView> {
 
 /// A display hint for the join page. Admission still uses the relay's stored role.
 pub fn invite_link_role(link: String, role: RoomRole) -> String {
-    format!("{link}&r={}", role.label().to_ascii_lowercase())
+    format!("{link}&r={}", role.stored())
 }
 
 /// Put the project and offered role in the invite path. Keep the older fragment hints on legacy paths.
@@ -9335,7 +9347,7 @@ pub(crate) mod tests {
         assert_eq!(acks(&h, &out), [Ack::Held { error: None }]);
         h.shut(&Lost, false).unwrap();
         let by = Approval::WithdrawnBy {
-            name: "the host".into(),
+            name: "the owner".into(),
         };
         let link = || "message:c1".to_string();
         assert_eq!(
@@ -10171,7 +10183,7 @@ pub(crate) mod tests {
         let failed = sous.steer("eng1", "FAILTYPE now", &sam, None).unwrap_err();
         assert_eq!(
             failed,
-            "The host's Yoke couldn't reach eng1 right now; try again"
+            "The owner's Yoke couldn't reach eng1 right now; try again"
         );
     }
 
@@ -10635,7 +10647,7 @@ pub(crate) mod tests {
             .unwrap_err();
         assert_eq!(
             error,
-            "The host's Yoke couldn't send this message. Try again."
+            "The owner's Yoke couldn't send this message. Try again."
         );
         assert!(threads.load(&p.id).unwrap().is_empty());
     }
@@ -10775,9 +10787,16 @@ pub(crate) mod tests {
     fn an_invite_role_hint_preserves_the_invite_secret_and_key() {
         let key = RoomKey::random().encode();
         let plain = format!("https://yoke.is/join/{}#k={key}&i=abc", "0".repeat(32));
-        for role in [RoomRole::Owner, RoomRole::Collaborator, RoomRole::Viewer] {
+        // The names other apps and the relay read, whatever people are shown.
+        for (role, sent) in [
+            (RoomRole::Owner, "owner"),
+            (RoomRole::Lead, "lead"),
+            (RoomRole::Collaborator, "collaborator"),
+            (RoomRole::Viewer, "viewer"),
+        ] {
             let link = invite_link_role(plain.clone(), role);
-            assert!(link.ends_with(&format!("&r={}", role.label().to_ascii_lowercase())));
+            assert!(link.ends_with(&format!("&r={sent}")), "{link}");
+            assert_eq!(RoomRole::parse(sent), Some(role));
             let invite = crate::guest::parse_link(&link, "").unwrap();
             assert_eq!(
                 (&invite.key, invite.secret.as_str()),

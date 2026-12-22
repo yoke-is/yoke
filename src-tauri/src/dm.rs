@@ -23,7 +23,7 @@ pub const VIEWER_STARTS: &str = "A Viewer can answer a direct message but can't 
 pub const NOT_MEMBER: &str = "That person isn't let in to this project";
 pub const NO_RELAY: &str =
     "This project's server can't carry direct messages yet; try again after it's updated";
-pub const NOT_IN: &str = "Wait for the host to let you in first.";
+pub const NOT_IN: &str = "Wait for the owner to let you in first.";
 pub const NO_SUCH: &str = "That message isn't one you sent here";
 pub const NOTHING_TO_DELETE: &str = "There's no conversation with them here to delete";
 

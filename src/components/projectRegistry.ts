@@ -114,11 +114,11 @@ export function openRegistry(project: Project) {
     if (!v || v.room !== id || shutOut(v) || v.other_account || v.not_let_in || !v.admitted) {
       body.textContent = "Join the project and wait for admission to see its registry.";
     } else if (!v.registry) {
-      body.textContent = "No registry received yet. Check that the host and server support project registries.";
+      body.textContent = "No registry received yet. Check that the owner and server support project registries.";
     } else {
       show(v.registry, v.room, !v.connected ? "Offline. Showing the last registry received."
-        : !v.host_online ? "Connected to the room. Showing the last registry received from the host."
-        : "Connected to the room. The host is online.");
+        : !v.host_online ? "Connected to the room. Showing the last registry received from the owner."
+        : "Connected to the room. The owner is online.");
     }
   }
   void read().catch(() => { body.textContent = "Couldn’t read this registry. Reopen it to try again."; });

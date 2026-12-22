@@ -163,7 +163,7 @@ describe("invite email", () => {
     const mail = inviteMail({ inviter: "Hal", project: "Site", role: "owner", link: "L" });
     expect(mail.subject).toBe("Hal invited you to Site on Yoke");
     expect(mail.text).toBe(
-      "Hal invited you to Site on Yoke as Owner.\n\nOpen this on your Mac (works once, within 7 days):\nL\n\nWhoever opens it first can join, so don't forward it.\nNot expecting this? You can ignore it.\n",
+      "Hal invited you to Site on Yoke as Admin.\n\nOpen this on your Mac (works once, within 7 days):\nL\n\nWhoever opens it first can join, so don't forward it.\nNot expecting this? You can ignore it.\n",
     );
     const unnamed = inviteMail({ inviter: "", project: "", role: "?", link: "L" });
     expect(unnamed.subject).toBe("Someone invited you to a Yoke project on Yoke");

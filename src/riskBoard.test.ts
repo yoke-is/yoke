@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { boardView, openBead, stopBoard } from "./board";
 import type { Project } from "./logic";
-const room: Project = { id: "r1", name: "Shared project", folder: "", kitchen: { host: "the host's Mac", name: "kitchen" } };
+const room: Project = { id: "r1", name: "Shared project", folder: "", kitchen: { host: "the owner's Mac", name: "kitchen" } };
 const beads = [{ id: "demo-1", title: "Make the button blue", description: "Brand blue.", status: "open", issue_type: "task", priority: 1, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null }];
 afterEach(() => stopBoard());
 
@@ -67,7 +67,7 @@ describe("risk pills", () => {
       // The backend answers with factory defaults, and says the saved ones couldn't be read.
       if (cmd === "get_settings") return unreadable
         ? { risk_levels: { low: "x", medium: "x", high: "Factory default.", very_high: "x" }, risk_levels_error: "couldn't read risk-levels.json" }
-        : { risk_levels: { low: "x", medium: "x", high: "The host's own.", very_high: "x" }, risk_levels_error: null };
+        : { risk_levels: { low: "x", medium: "x", high: "The owner's own.", very_high: "x" }, risk_levels_error: null };
       return null;
     });
     const el = boardView({ ...room, folder: "/work" }, call as never, false);
@@ -76,7 +76,7 @@ describe("risk pills", () => {
     expect(el.querySelector('[data-bead="risk-u"] .risk-pill')?.getAttribute("title")).toBe("High risk");
     unreadable = false;
     await openBead(task.id);
-    await vi.waitFor(() => expect(el.querySelector(".drawer .risk-pill")?.getAttribute("title")).toBe("High risk: The host's own."));
+    await vi.waitFor(() => expect(el.querySelector(".drawer .risk-pill")?.getAttribute("title")).toBe("High risk: The owner's own."));
   });
 
   it("shows the risk the task's own read has, when an agent changed it since the last poll", async () => {

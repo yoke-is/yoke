@@ -107,7 +107,7 @@ describe("the Memory view", () => {
         { state: "off" },
         { state: "no_key" },
         { state: "ready", moments: [] },
-        { state: "error", message: "The host hasn't turned on Memory for this project." },
+        { state: "error", message: "The owner hasn't turned on Memory for this project." },
       ]) {
         resetMemory();
         memory = shown;
@@ -116,7 +116,7 @@ describe("the Memory view", () => {
         const note = el.querySelector(".mem-notice")?.textContent ?? "";
         expect(note, shown.state).not.toContain("Settings");
         expect([...el.querySelectorAll("button")].map((b) => b.textContent), shown.state).not.toContain("Open Settings");
-        if (shown.state === "error") expect(note).toBe("The host hasn't turned on Memory for this project.Try again");
+        if (shown.state === "error") expect(note).toBe("The owner hasn't turned on Memory for this project.Try again");
         else expect(note).toBe("");
       }
     } finally {

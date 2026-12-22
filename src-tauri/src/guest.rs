@@ -121,7 +121,7 @@ pub fn join_link_in<'a>(urls: impl IntoIterator<Item = &'a str>) -> Option<Strin
 /// room's relay in `&relay=`; it counts only when it is one of Yoke's own relays or
 /// `default_relay`, since the person's sign-in goes to it.
 pub fn parse_link(link: &str, default_relay: &str) -> Result<Invite, String> {
-    let bad = || "That isn't a Yoke invite link. Paste the whole link the host sent.".to_string();
+    let bad = || "That isn't a Yoke invite link. Paste the whole link the owner sent.".to_string();
     let (head, frag) = link.trim().split_once('#').ok_or_else(bad)?;
     // Plain http carries the invite secret and token in the clear: only to this Mac or a private network.
     let private = |host: &str| {
@@ -150,7 +150,7 @@ pub fn parse_link(link: &str, default_relay: &str) -> Result<Invite, String> {
         }
         if scheme == "http" && !private(host) {
             return Err(
-                "This invite link isn't secure (http). Ask the host for an https link.".into(),
+                "This invite link isn't secure (http). Ask the owner for an https link.".into(),
             );
         }
         (format!("{scheme}://{host}"), path.to_string())
@@ -208,7 +208,7 @@ pub fn parse_link(link: &str, default_relay: &str) -> Result<Invite, String> {
     };
     if !key_reads || !valid_id(&secret) {
         return Err(
-            "This invite link is damaged: its key doesn't read. Ask the host to copy it again."
+            "This invite link is damaged: its key doesn't read. Ask the owner to copy it again."
                 .into(),
         );
     }
@@ -243,10 +243,10 @@ pub const REDEEM_SIGN_IN_REFUSED: &str =
 
 /// The relay refused this guest's account for this room.
 pub const NOT_LET_IN: &str =
-    "This link can't let your Yoke account in. Ask the host to share the project again and send you the new link.";
+    "This link can't let your Yoke account in. Ask the owner to share the project again and send you the new link.";
 /// Any other answer the relay gave a redeem, in words; the code itself goes to the log.
 pub const JOIN_FAILED: &str =
-    "Yoke couldn't join this project just now. Try again, or ask the host for a new link.";
+    "Yoke couldn't join this project just now. Try again, or ask the owner for a new link.";
 
 pub struct RelayRedeem;
 
@@ -276,14 +276,14 @@ impl Redeem for RelayRedeem {
                     // account Clerk has locked: either way, a new share is what the host can do.
                     (403, "not_member") => NOT_LET_IN.into(),
                     // From a relay older than the one that lets a removed person back in on a reusable link.
-                    (403, "removed") => "The host removed you, and this link can't let you back in. Ask them for a new one.".into(),
+                    (403, "removed") => "The owner removed you, and this link can't let you back in. Ask them for a new one.".into(),
                     (409, "is_host") => "This is your own project: open it from your projects instead.".into(),
                     (429, _) => "Too many tries just now. Wait a minute, then open the link again.".into(),
                     (503, "room_unavailable") => crate::relay::ROOM_UNAVAILABLE.into(),
                     (503, _) => "Yoke's sign-in service can't be reached right now. Try again in a minute.".into(),
-                    (403, _) => "This invite was already used, or isn't valid. Ask the host for a new link.".into(),
-                    (410, _) => "This invite has expired. Ask the host for a new link.".into(),
-                    (404, "no_room") => "This project is no longer shared. Ask the host for a new link.".into(),
+                    (403, _) => "This invite was already used, or isn't valid. Ask the owner for a new link.".into(),
+                    (410, _) => "This invite has expired. Ask the owner for a new link.".into(),
+                    (404, "no_room") => "This project is no longer shared. Ask the owner for a new link.".into(),
                     _ => {
                         eprintln!("yoke: redeeming an invite: the relay answered {code} {err}");
                         JOIN_FAILED.into()
@@ -417,7 +417,7 @@ const FOLLOW_AGAIN: Duration = Duration::from_secs(60);
 
 /// What the window says when the move to the host's new room can't be followed.
 pub const MOVE_FAILED: &str =
-    "The host moved this project, and Yoke couldn't follow it. Ask the host for a new link.";
+    "The owner moved this project, and Yoke couldn't follow it. Ask the owner for a new link.";
 
 /// What the window shows about the room.
 #[derive(Debug, Clone, Serialize)]
@@ -592,13 +592,13 @@ fn sentence(s: String) -> String {
 pub const ASK_WAIT: Duration = Duration::from_secs(20);
 /// An ask the host's app didn't answer in `ASK_WAIT`.
 const NO_ANSWER: &str =
-    "The host's Yoke didn't answer. It has to be open and online for this; try again.";
+    "The owner's Yoke didn't answer. It has to be open and online for this; try again.";
 /// A new agent the host's app didn't answer: it may have started it.
-pub const HIRE_UNANSWERED: &str = "The host's Yoke didn't answer in time, so the agent may still have been added. Check Agents before adding it again.";
+pub const HIRE_UNANSWERED: &str = "The owner's Yoke didn't answer in time, so the agent may still have been added. Check Agents before adding it again.";
 /// How long an Owner's new agent waits for the host's app: starting one takes longer than an ask.
 const HIRE_WAIT: Duration = Duration::from_secs(60);
 /// A steer the host's app didn't answer: it may have typed it, so a resend could type it twice.
-pub const STEER_UNANSWERED: &str = "The host's Yoke didn't answer in time, so your steer may still have gone. Check the thread before sending it again.";
+pub const STEER_UNANSWERED: &str = "The owner's Yoke didn't answer in time, so your steer may still have gone. Check the thread before sending it again.";
 
 /// Why an Owner's ask got no answer from the host's app.
 #[derive(Debug, PartialEq)]
@@ -625,7 +625,7 @@ const LIBRARY_QUIET: Duration = Duration::from_secs(30);
 /// Why a Library ask ended with the host online but silent: a part lost, or a host's Yoke
 /// from before guests could see the Library.
 const LIBRARY_NO_ANSWER: &str =
-    "The host's Yoke didn't answer. It has to be open, online and up to date; try again.";
+    "The owner's Yoke didn't answer. It has to be open, online and up to date; try again.";
 
 /// Where a guest's Library ask stands in its room.
 #[derive(Debug, PartialEq)]
@@ -647,12 +647,12 @@ const LIBRARY_LAST: &str = "library-last:";
 
 /// Why a guest's Library can't be shown or added to.
 const LIBRARY_OFFLINE: &str =
-    "The host's Yoke has to be open and online to show its Library; try again.";
+    "The owner's Yoke has to be open and online to show its Library; try again.";
 const LIBRARY_HOST_UPDATE: &str =
-    "Ask the host to update Yoke: their Library needs a newer version before you can use it.";
+    "Ask the owner to update Yoke: their Library needs a newer version before you can use it.";
 
 /// What the guest says when the host answers an ask with the wrong kind of answer.
-const OTHER_ANSWER: &str = "The host answered with something else; try again.";
+const OTHER_ANSWER: &str = "The owner answered with something else; try again.";
 /// What a guest does when its Accountable change is refused with `error`: a host from before
 /// the "still what this window showed" check refuses the field it doesn't know.
 #[derive(Debug, PartialEq)]
@@ -675,7 +675,7 @@ fn old_host_retry(error: &str, checked: bool, undo: bool) -> OldHost {
 
 /// Why a guest's Undo of who is Accountable isn't sent to a host that can't check it first.
 const ACCOUNTABLE_UNDO_OLD_HOST: &str =
-    "The host's Yoke needs an update before this can be undone. Pick the person again instead.";
+    "The owner's Yoke needs an update before this can be undone. Pick the person again instead.";
 /// Why a guest's change of who is Accountable isn't sent while everything is stopped.
 const ACCOUNTABLE_STOPPED: &str = "Everything is stopped. Resume to change who is Accountable.";
 const CANCEL_STOPPED: &str = "Everything is stopped. Resume to cancel it.";
@@ -683,10 +683,10 @@ const JOBS_STOPPED: &str = "Everything is stopped. Resume to change the project'
 
 /// What the guest says when the host's Yoke predates asking an agent by name and refuses one.
 pub const HOST_TOO_OLD_FOR_AGENTS: &str =
-    "The host's Yoke needs an update before you can ask an agent by name.";
+    "The owner's Yoke needs an update before you can ask an agent by name.";
 
 /// What the guest says when the host's Yoke predates Owners' asks and refuses one.
-pub const HOST_TOO_OLD: &str = "The host's Yoke needs an update before an Owner can do this.";
+pub const HOST_TOO_OLD: &str = "The owner's Yoke needs an update before an Admin can do this.";
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -718,13 +718,13 @@ impl GuestRoom {
         // The redeem and every socket carry the person's Clerk token: only to a relay Yoke trusts.
         if !crate::relay::trusted(&i.relay, default_relay) {
             return Err(format!(
-                "This invite points at a server Yoke doesn't know ({}), so Yoke won't send your sign-in there. Ask the host for a link from Yoke.",
+                "This invite points at a server Yoke doesn't know ({}), so Yoke won't send your sign-in there. Ask the owner for a link from Yoke.",
                 i.relay
             ));
         }
         let clean = crate::chat::display_name(name);
         if clean.is_empty() {
-            return Err("Pick a name the host will see.".into());
+            return Err("Pick a name the owner will see.".into());
         }
         let (member, name) = relay.redeem(&i, &clean, &token()?)?;
         let key_ask = i
@@ -771,7 +771,7 @@ impl GuestRoom {
         if j.legacy_token.is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "joined before Yoke sign-in; ask the host for a new link",
+                "joined before Yoke sign-in; ask the owner for a new link",
             ));
         }
         let bad = || io::Error::new(io::ErrorKind::InvalidData, "unreadable key");
@@ -975,25 +975,25 @@ impl GuestRoom {
         if !may {
             return Err(match ask {
                 OwnerAsk::Steer { .. } => {
-                    "Only an Owner can steer an agent. Press Enter to send it to the Concierge."
+                    "Only an Admin can steer an agent. Press Enter to send it to the Concierge."
                 }
                 OwnerAsk::Accountable { .. } => {
-                    "Only an Owner or Collaborator can change who is Accountable."
+                    "Only an Admin or Collaborator can change who is Accountable."
                 }
-                OwnerAsk::Cancel { .. } => "Only an Owner or Collaborator can cancel a message.",
-                OwnerAsk::Jobs { .. } => "Only an Owner can change the project's jobs.",
-                OwnerAsk::Hire { .. } => "Only an Owner can add agents.",
+                OwnerAsk::Cancel { .. } => "Only an Admin or Collaborator can cancel a message.",
+                OwnerAsk::Jobs { .. } => "Only an Admin can change the project's jobs.",
+                OwnerAsk::Hire { .. } => "Only an Admin can add agents.",
                 OwnerAsk::OfferAgent { .. } | OwnerAsk::WithdrawAgent { .. } => {
-                    "Only an Owner can bring their own agents."
+                    "Only an Admin can bring their own agents."
                 }
-                OwnerAsk::RevokeLink { .. } => "Only an Owner or Team lead can revoke a link.",
+                OwnerAsk::RevokeLink { .. } => "Only an Admin or Team lead can revoke a link.",
                 OwnerAsk::Invite { .. }
                 | OwnerAsk::Admit { .. }
                 | OwnerAsk::Remove { .. }
                 | OwnerAsk::Members
                 | OwnerAsk::Link { .. }
                 | OwnerAsk::Links => {
-                    "Only an Owner or Team lead can invite, admit or remove people."
+                    "Only an Admin or Team lead can invite, admit or remove people."
                 }
             }
             .into());
@@ -1069,7 +1069,7 @@ impl GuestRoom {
                     .map_err(|e| e.to_string())
                     .and_then(|(sealed, plain)| {
                         if sealed != id {
-                            return Err("the host's answer was for another ask".into());
+                            return Err("the owner's answer was for another ask".into());
                         }
                         serde_json::from_slice(&plain).map_err(|e| e.to_string())
                     }),
@@ -1299,11 +1299,11 @@ impl GuestRoom {
     /// Why nothing can be sent to a room this guest is out of.
     fn ended(&self) -> &'static str {
         if self.j.deleted {
-            "The host stopped sharing this project."
+            "The owner stopped sharing this project."
         } else if self.j.left_org {
             "This project no longer lets your Yoke account in."
         } else {
-            "The host removed you from this project."
+            "The owner removed you from this project."
         }
     }
 
@@ -1340,7 +1340,7 @@ impl GuestRoom {
             Err(e) => {
                 eprintln!("yoke: a {kind} frame couldn't be opened: {e}");
                 self.problem = Some(format!(
-                    "Messages in this project can't be opened: {e}. Ask the host for a new link."
+                    "Messages in this project can't be opened: {e}. Ask the owner for a new link."
                 ));
                 None
             }
@@ -1809,7 +1809,7 @@ impl GuestRoom {
         if self.j.admitted && self.key_ask.is_none() {
             return Ok(());
         }
-        Err("Wait for the host to let you in first.".into())
+        Err("Wait for the owner to let you in first.".into())
     }
 
     /// Someone's cursor, as the host passed it on; our own comes back too and is dropped.
@@ -1945,7 +1945,7 @@ impl GuestRoom {
         match self.library_unicast {
             Some(true) => {}
             Some(false) => return Err(LIBRARY_HOST_UPDATE.into()),
-            None => return Err("Waiting for the host’s Library. Try again.".into()),
+            None => return Err("Waiting for the owner’s Library. Try again.".into()),
         }
         let req = crate::library_room::new_req();
         let frames = crate::library_room::seal_ask(
@@ -2260,7 +2260,7 @@ impl GuestRoom {
             },
             folder: String::new(),
             kitchen: KitchenRef {
-                host: "the host's Mac".into(),
+                host: "the owner's Mac".into(),
                 name: "kitchen".into(),
             },
             chief: chief.unwrap_or_default(),
@@ -4878,7 +4878,7 @@ pub(crate) mod tests {
         // What the guest can do about it: ask the host, not puzzle over the host's setup.
         assert_eq!(
             g.queue_library(&Ask::List {}, &[]).unwrap_err(),
-            "Ask the host to update Yoke: their Library needs a newer version before you can use it."
+            "Ask the owner to update Yoke: their Library needs a newer version before you can use it."
         );
         assert!(!g.library_pending());
 
@@ -5477,12 +5477,12 @@ pub(crate) mod tests {
                 role: RoomRole::Viewer
             })
             .unwrap_err(),
-            "Wait for the host to let you in first."
+            "Wait for the owner to let you in first."
         );
         assert_eq!(
             g.queue_library(&crate::library_room::Ask::List {}, &[])
                 .unwrap_err(),
-            "Wait for the host to let you in first."
+            "Wait for the owner to let you in first."
         );
         let pointer = crate::canvas_room::Cursor {
             doc: None,
@@ -8430,7 +8430,7 @@ pub(crate) mod tests {
         assert_eq!(last["agent"], "scout");
         assert_eq!(
             last["undo"],
-            "Sam offers scout again and the host approves it"
+            "Sam offers scout again and the owner approves it"
         );
         assert_eq!(
             h.remove_agent("m1", "scout"),
@@ -8758,7 +8758,7 @@ pub(crate) mod tests {
         g.hello(true, None, Some(Viewer));
         assert_eq!(
             g.ask(cancel()),
-            Err("Only an Owner or Collaborator can cancel a message.".into())
+            Err("Only an Admin or Collaborator can cancel a message.".into())
         );
         // ...and a Viewer, as the host knows them, is refused whatever their window thinks.
         g.hello(true, None, Some(Collaborator));
@@ -9089,9 +9089,9 @@ pub(crate) mod tests {
 
         // A Collaborator's or Team lead's own window doesn't send it.
         g.hello(true, None, Some(Collaborator));
-        assert!(g.ask(ask("pine", 1)).unwrap_err().contains("Only an Owner"));
+        assert!(g.ask(ask("pine", 1)).unwrap_err().contains("Only an Admin"));
         g.hello(true, None, Some(crate::room::RoomRole::Lead));
-        assert!(g.ask(ask("pine", 1)).unwrap_err().contains("Only an Owner"));
+        assert!(g.ask(ask("pine", 1)).unwrap_err().contains("Only an Admin"));
     }
 
     #[test]
@@ -9311,7 +9311,7 @@ pub(crate) mod tests {
         assert!(g
             .ask(set("Kim"))
             .unwrap_err()
-            .contains("Owner or Collaborator"));
+            .contains("Admin or Collaborator"));
     }
 
     #[test]
@@ -9909,7 +9909,7 @@ pub(crate) mod tests {
         use crate::room::RoomRole::{Collaborator, Lead, Owner, Viewer};
         // Who made the host's Viewer link, as kept with it, and Kim's (m2) role now.
         let makers = [
-            ("the host", Some(Maker::Host), None, Viewer),
+            ("the owner", Some(Maker::Host), None, Viewer),
             (
                 "Kim as an Owner",
                 Some(Maker::Owner("m2".into())),
@@ -10372,12 +10372,12 @@ pub(crate) mod tests {
         g.hello(false, None, Some(Owner));
         assert_eq!(
             g.ask(OwnerAsk::Members),
-            Err("Wait for the host to let you in first.".into())
+            Err("Wait for the owner to let you in first.".into())
         );
         g.hello(true, None, Some(Collaborator));
         assert_eq!(
             g.ask(OwnerAsk::Members),
-            Err("Only an Owner or Team lead can invite, admit or remove people.".into())
+            Err("Only an Admin or Team lead can invite, admit or remove people.".into())
         );
         g.hello(true, None, Some(Owner));
         let id = g.ask(OwnerAsk::Members).unwrap();

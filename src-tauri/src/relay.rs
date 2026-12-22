@@ -752,7 +752,7 @@ fn stream_error(error: ureq::Error) -> String {
         (_, Some("needs_hide")) => {
             "A live stream for anyone with the link must hide sensitive data.".into()
         }
-        (_, Some("host_only")) => "Only the project's host can manage its live streams.".into(),
+        (_, Some("host_only")) => "Only the project's owner can manage its live streams.".into(),
         (_, Some("tasks_not_here")) => {
             "Only a project on its server can be live streamed. Move this project to the server first.".into()
         }
@@ -1760,7 +1760,7 @@ fn closed(greeted: bool, c: Option<&tungstenite::protocol::CloseFrame>) -> Resul
         ),
         Some(4013) => Err("the relay can't reach Yoke's sign-in service; retrying".into()),
         Some(CLOSE_DELETED) => Err("sharing for this project was deleted; not reconnecting".into()),
-        Some(4001) if !greeted => Err("the relay refused the host's sign-in".into()),
+        Some(4001) if !greeted => Err("the relay refused the owner's sign-in".into()),
         _ if greeted => Ok(()),
         _ => Err("the relay closed the connection before saying hello".into()),
     }

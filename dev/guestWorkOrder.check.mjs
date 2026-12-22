@@ -31,8 +31,8 @@ try {
   assert.ok(guest.places.length > 0, 'a guest sees places in line');
   assert.equal(guest.places.filter((p) => p === 'Next for an agent').length, 1, 'one card is next');
   assert.equal(guest.note.length, 1, 'one note on how the line is ordered');
-  assert.deepEqual(host.places, [], 'the host board shows no places');
-  assert.deepEqual(host.note, [], 'the host board shows no note');
+  assert.deepEqual(host.places, [], 'the owner board shows no places');
+  assert.deepEqual(host.note, [], 'the owner board shows no note');
   console.log('ok');
 } finally {
   await browser.close();

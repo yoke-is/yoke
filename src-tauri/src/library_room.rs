@@ -88,11 +88,11 @@ impl Ask {
 }
 
 /// Why a guest who isn't an Owner or Team lead can't change or remove an item.
-pub const OWNERS_EDIT: &str = "Only Owners and Team leads can change or remove Library items";
+pub const OWNERS_EDIT: &str = "Only Admins and Team leads can change or remove Library items";
 /// Why a Team lead can't change or remove an item an Owner or the host added.
-pub const LEAD_EDIT: &str = "A Team lead can't change or remove what an Owner or the host added";
+pub const LEAD_EDIT: &str = "A Team lead can't change or remove what an Admin or the owner added";
 /// Why a guest who isn't an admitted Owner can't open the project's Memory.
-pub const OWNERS_MEMORY: &str = "Only an Owner the host let in can open the project's Memory";
+pub const OWNERS_MEMORY: &str = "Only an Admin the owner let in can open the project's Memory";
 
 /// The host's answer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -188,7 +188,7 @@ impl Part {
 }
 
 /// What a guest's window says when the host answers with the wrong kind of reply.
-pub const OTHER_REPLY: &str = "The host's Yoke answered with something else; try again.";
+pub const OTHER_REPLY: &str = "The owner's Yoke answered with something else; try again.";
 
 /// The ask and bytes for adding `new`, from what the window sends.
 pub fn add_ask(new: crate::library::NewItem) -> Result<(Ask, Vec<u8>), String> {
@@ -261,7 +261,7 @@ pub const NOT_AN_ASK: &str = "not a Library ask";
 
 /// What an Owner's window says when the host's Yoke predates sharing Memory.
 pub const MEMORY_HOST_UPDATE: &str =
-    "The host's Yoke needs an update before it can share the project's Memory.";
+    "The owner's Yoke needs an update before it can share the project's Memory.";
 
 /// A fresh request id.
 pub fn new_req() -> String {
@@ -544,7 +544,7 @@ pub fn room_for_guest_bytes(
 }
 
 const FULL_FOR_GUESTS: &str =
-    "The Library is full for invited people (1 GB or 5,000 items); ask the host to make room.";
+    "The Library is full for invited people (1 GB or 5,000 items); ask the owner to make room.";
 
 fn decode(data: &str) -> Result<Message, String> {
     let bytes = base64::engine::general_purpose::STANDARD

@@ -95,9 +95,6 @@ export interface Joined {
   hostPhoto: string | null;
 }
 
-/** How the People page names a role: whoever runs the project on their Mac is its Owner too. */
-export const roleLabel = (role: string) => (role === "host" ? "Owner" : role[0].toUpperCase() + role.slice(1));
-
 const folded = (name: string) => name.trim().toLowerCase();
 
 /** A person's key: the viewer, a sign-in account, or a name only (on a Mac's account when `mac`). */

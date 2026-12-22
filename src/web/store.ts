@@ -30,7 +30,7 @@ export function takeFallback(room: RoomRecord) {
 export interface Pending { id: string; text: string; at: number; context?: unknown; cook?: string; channel?: string; ack?: { status: string; error?: string; message?: string } }
 export const sameJoin = (a: RoomRecord, b: RoomRecord) => a.room === b.room && a.relay === b.relay && a.join_id === b.join_id;
 export class RoomChangedError extends Error {
-  constructor() { super('This browser no longer has this project open. Open it again or ask the host for a new link.'); }
+  constructor() { super('This browser no longer has this project open. Open it again or ask the owner for a new link.'); }
 }
 const fingerprint = (record: BrowserRecord | undefined, rooms: RoomRecord[]) =>
   JSON.stringify({ record, rooms: rooms.map(r => [r.room, r.relay, r.join_id, r.secret, r.outbox]) });

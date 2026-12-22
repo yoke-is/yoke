@@ -101,13 +101,13 @@ describe("the Library list after its first read fails", () => {
     app.call.mockImplementation(async (cmd: string, args?: unknown) => {
       if (cmd === "library_list" && (args as { id?: string })?.id === "p2" && offline) {
         offline = false;
-        throw { message: "The host is offline." };
+        throw { message: "The owner is offline." };
       }
       return answer(cmd);
     });
     page();
     await flush();
-    expect(page().textContent).toContain("The host is offline.");
+    expect(page().textContent).toContain("The owner is offline.");
     await vi.advanceTimersByTimeAsync(10_000);
     expect([...page().querySelectorAll(".lib-name")].map((n) => n.textContent)).toEqual(["First note"]);
     app.call.mockImplementation(answer);

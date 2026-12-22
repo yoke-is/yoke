@@ -24,7 +24,7 @@ const ROOM = "0123456789abcdef0123456789abcdef";
 const LINK = `yoke://join/${ROOM}#k=key&i=secret`;
 const OTHER_LINK = "yoke://join/fedcba9876543210fedcba9876543210#k=key&i=secret";
 const own = { id: "own", name: "Harbor", folder: "/Users/me/harbor", kitchen: { host: "local", name: "harbor" }, chief: "" };
-const shared = { id: ROOM, name: "Rocket", folder: "", kitchen: { host: "the host's Mac", name: "kitchen" }, chief: "" };
+const shared = { id: ROOM, name: "Rocket", folder: "", kitchen: { host: "the owner's Mac", name: "kitchen" }, chief: "" };
 const room: GuestView = { room: ROOM, member: "user_ana", name: "Ana Lee", connected: true, host_online: true, admitted: true, access: "owner", removed: false, problem: null, omitted_beads: 0, outbox: [], host: { name: "Lena Ortiz" } };
 const ana = { id: "user_ana", name: "Ana Lee", role: "guest" as const };
 const lena = { name: "Lena Ortiz", role: "host" as const };
@@ -65,7 +65,7 @@ const threads: Record<string, ChatEvent[]> = {
 };
 
 async function backend(cmd: string, args: Record<string, unknown>): Promise<unknown> {
-  if (joined && refused({ cmd, args })) throw { kind: "host_only", message: "Only the host can do that." };
+  if (joined && refused({ cmd, args })) throw { kind: "host_only", message: "Only the owner can do that." };
   const id = args.id as string;
   const view = joined ? { ...room } : null;
   switch (cmd) {
@@ -240,7 +240,7 @@ describe("a Mac that hosts a project, invited to someone else's", TESTS, () => {
 
   it("keeps joined Owner controls separate from its own projects' tools", async () => {
     await open("Rocket");
-    expect(texts(".app-bar .meta")).toEqual(["The project owner's Concierge · you're Ana Lee, Owner"]);
+    expect(texts(".app-bar .meta")).toEqual(["The project owner's Concierge · you're Ana Lee, Admin"]);
     expect(texts(".thread .msg.them .who b")).toContain("Lena Ortiz");
     expect(texts(".thread .msg.me .bubble").join()).toContain("Add a countdown");
     expect(texts(".thread .msg.me .bubble").join()).not.toContain("Plan the launch");
@@ -350,7 +350,7 @@ describe("a Mac that hosts a project, invited to someone else's", TESTS, () => {
     await launch();
     expect(texts(".projects .name")).toEqual(["Harbor", "Rocket"]);
     await open("Rocket");
-    expect(texts(".app-bar .meta")).toEqual(["The project owner's Concierge · you're Ana Lee, Owner"]);
+    expect(texts(".app-bar .meta")).toEqual(["The project owner's Concierge · you're Ana Lee, Admin"]);
   });
 
   it("keeps its own project when it leaves the shared one", async () => {
@@ -358,7 +358,7 @@ describe("a Mac that hosts a project, invited to someone else's", TESTS, () => {
     await waitFor(() => expect(libraryReads()).toBe(1));
     (await import("./app")).setView("chat");
     press("main", "Leave project…");
-    expect(root().querySelector("main")?.textContent).toContain("Leave? To come back, you'd need a secret link the host hasn't revoked, or a new invite.");
+    expect(root().querySelector("main")?.textContent).toContain("Leave? To come back, you'd need a secret link the owner hasn't revoked, or a new invite.");
     press("main", "Leave project");
     await waitFor(() => expect(texts(".projects .name")).toEqual(["Harbor"]));
     expect(asked.some((a) => a.cmd === "guest_leave")).toBe(true);
@@ -468,7 +468,7 @@ describe("a Mac that hosts a project, removed from someone else's", TESTS, () =>
     expect(root().querySelector(".composer-wrap .vc-send")).toBeNull();
     expect(texts(".composer-wrap .note")).toEqual(["You can't send messages in this project any more."]);
     app.setView("board");
-    await waitFor(() => expect(root().querySelector("main.board .banner")?.textContent).toContain("The host removed you from this project."));
+    await waitFor(() => expect(root().querySelector("main.board .banner")?.textContent).toContain("The owner removed you from this project."));
     expect(has("main.board .banner", "Leave project")).toBe(true);
     expect(has(".projects", "Leave Rocket")).toBe(true);
     expect(has(".projects", "Leave Harbor")).toBe(false);

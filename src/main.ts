@@ -219,15 +219,15 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
       h("p", {}, state.loaded ? "No projects." : "Loading…"),
       state.loaded ? button("Add project", () => setMode({ kind: "add" }), "btn primary") : null,
       // The way back to installing tools and opening a first kitchen.
-      state.loaded && !browserGuest ? button("Host setup", () => void startSetup(), "link") : null,
+      state.loaded && !browserGuest ? button("Set up this Mac", () => void startSetup(), "link") : null,
     );
   else if (state.view === "deploy" && !guest) main = deployView(p);
   else if (state.view === "shipped" && !guest) main = shippedView(p);
   else if (admittedOwner(p.id) && (state.view === "deploy" || state.view === "shipped")) {
     const deploy = state.view === "deploy";
     main = h("main", { class: "form-view" }, h("h2", {}, deploy ? "Deploy" : "Shipped"), h("p", { class: "note" }, deploy
-      ? "Deploy settings for this project are on the host’s Mac."
-      : "Shipped products for this project are listed on the host’s Mac."));
+      ? "Deploy settings for this project are on the owner’s Mac."
+      : "Shipped products for this project are listed on the owner’s Mac."));
   }
   else if (state.view === "board") main = boardView(p);
   else if (state.view === "library") main = libraryView(p);

@@ -40,8 +40,8 @@ async function load(p: Project, state: Loaded) {
     const beads = readBeadsAnswer(answer, null).beads ?? [];
     const members = Array.isArray(room?.members) ? room.members.filter((m) => typeof m?.name === "string") : [];
     if (request !== state.request) return;
-    // The Mac always has an account name; "Host" only stands in if reading it failed.
-    state.value = { beads, host: typeof host === "string" && host.trim() ? host : "Host", members, chosen: chosen && typeof chosen === "object" ? chosen : {} };
+    // The Mac always has an account name; "Owner" only stands in if reading it failed.
+    state.value = { beads, host: typeof host === "string" && host.trim() ? host : "Owner", members, chosen: chosen && typeof chosen === "object" ? chosen : {} };
     state.error = false;
   } catch (e) {
     if (request !== state.request) return;

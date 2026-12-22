@@ -36,6 +36,8 @@ Use familiar words and short, direct copy. Remove text that does not help the pe
 
 Use **swarm** for a team of agents in the app, site, docs and replies, with software-factory language. “Kitchen” remains an internal CLI and implementation term.
 
+Each project has one **Owner**, the person who runs it, and any number of **Admins**. Never call a person “host” where people read it. In code and stored data the Owner is still `host` and an Admin is still `owner`; `src/roleNames.ts` gives the words.
+
 Everything on screen must be true. Do not claim a capability the code does not have. Say whose activity a number counts: on a Mac where agents run under the person's login, their sessions, commits and GitHub activity are the agents' too, so a count that includes them says "you and your agents" or "on this Mac", not "your". Keep branch names and raw errors out of user-facing copy; explain the useful next step. Preserve a person's selected settings.
 
 ## Small corners, clear type

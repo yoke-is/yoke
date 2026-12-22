@@ -75,7 +75,7 @@ describe("an in-progress card's last update", () => {
     const el = boardView(room, call as never, true);
     await vi.waitFor(() => expect(age(el, "t-talked")).toBe(age(hostEl, "t-talked")));
     expect(age(el, "t-old")).toBe(age(hostEl, "t-old"));
-    expect(call, "a guest asks the host's Mac nothing more").not.toHaveBeenCalledWith("bead_activity", expect.anything());
+    expect(call, "a guest asks the owner's Mac nothing more").not.toHaveBeenCalledWith("bead_activity", expect.anything());
   });
 
   it("isn't on a guest's board when the host's Yoke sends no comment times: the age could be wrong", async () => {

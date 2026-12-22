@@ -7,7 +7,8 @@ import { isRemoteAgent } from "../logic";
 import { signedInPerson } from "../signin";
 import { availability } from "../availability";
 import { button, h } from "../dom";
-import { directory, roleLabel, type DirMember, type Person, type PersonAgent } from "../directoryLogic";
+import { directory, type DirMember, type Person, type PersonAgent } from "../directoryLogic";
+import { roleName } from "../roleNames";
 import { initials } from "../memberAvatarsLogic";
 import { memberAvatar, photoAt } from "../photos";
 import { ownPhoto } from "../profile";
@@ -120,7 +121,7 @@ function personHeading(p: Person, project: string | null): HTMLElement {
 function personFacts(p: Person): HTMLElement[] {
   return [
     p.roles.length
-      ? h("ul", { class: "dir-roles" }, ...p.roles.map((r) => h("li", {}, h("strong", {}, roleLabel(r.role)), ` in ${r.projectName}: `, r.can)))
+      ? h("ul", { class: "dir-roles" }, ...p.roles.map((r) => h("li", {}, h("strong", {}, roleName(r.role)), ` in ${r.projectName}: `, r.can)))
       : h("p", { class: "muted" }, p.mac ? `Agents added on ${p.mac} before anyone signed in to Yoke on it.` : "Not a member of this project; their agents are in it."),
     p.agents.length
       ? h("ul", { class: "dir-agents", "aria-label": `${p.name}'s agents` }, ...p.agents.map(agentLine))

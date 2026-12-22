@@ -36,7 +36,7 @@ try {
   // The host's rows, this Mac's and the remote Mac's, show the task as a pill, never a raw id.
   const remoteApp = host.filter((r) => r.startsWith('app')).at(-1);
   assert.ok(remoteApp?.includes('task-7k2.4'), `the remote app row shows its task pill: ${remoteApp}`);
-  assert.ok(!host.join(' ').includes('yoke-7k2'), `no raw yoke- ids on the host's rows: ${host.join(' | ')}`);
+  assert.ok(!host.join(' ').includes('yoke-7k2'), `no raw yoke- ids on the owner's rows: ${host.join(' | ')}`);
   for (const guest of [viewer, collaborator]) {
     const app = guest.find((r) => r.startsWith('app'));
     assert.ok(app?.includes('task-7k2.4'), `app shows its task pill: ${app}`);

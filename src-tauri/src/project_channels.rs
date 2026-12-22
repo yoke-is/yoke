@@ -166,7 +166,7 @@ fn refused(code: &str, why: String) -> BridgeError {
         "no_member" => "Someone chosen isn't in the project any more.".into(),
         "too_many_channels" => "The project has as many channels as it can hold.".into(),
         "bad_name" => "The project server doesn't take that name. Try a shorter one.".into(),
-        "owner_only" | "viewer" => "Only an Owner can change the project's channels.".into(),
+        "owner_only" | "viewer" => "Only an Admin can change the project's channels.".into(),
         _ => why,
     })
 }

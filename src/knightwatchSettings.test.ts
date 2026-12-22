@@ -19,7 +19,7 @@ const pickers = (el: HTMLElement) => [...el.querySelectorAll<HTMLSelectElement>(
 describe("knightwatchSection", () => {
   it.each(["guest", "fresh"] as const)("hides host settings for role %s without invoking host-only commands", (role) => {
     state.role = role;
-    const call = vi.fn(async () => { throw { kind: "host_only", message: "Only the host's Mac can do that." }; });
+    const call = vi.fn(async () => { throw { kind: "host_only", message: "Only the owner's Mac can do that." }; });
     expect(mount(call)).toBeNull();
     expect(call).not.toHaveBeenCalled();
   });

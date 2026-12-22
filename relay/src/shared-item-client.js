@@ -6,7 +6,7 @@ const actions = document.querySelector('nav');
 const join = document.querySelector('dialog');
 const banner = document.querySelector('.banner');
 const unavailable = 'This shared item is unavailable. Ask the person who sent the link for a new one.';
-const REQUESTED = 'Requested: the owners will see it in Yoke.';
+const REQUESTED = 'Requested: the owner and Admins will see it in Yoke.';
 const WAITING = 'Waiting for the owner to let you in.';
 
 /** A signed-in reader who isn't a member: their session, where they stand with the project (`none`,
@@ -745,8 +745,8 @@ async function requestToJoin() {
     if (read && asker.token === token) asker.standing = read.standing;
     return standingNote() || 'This account is already listed in the project. Open this item in Yoke.';
   }
-  if (error === 'is_host') return 'You host this project. Open this item in Yoke.';
-  if (error === 'requests_full') return 'The owners have too many requests waiting. Ask the person who sent you this link to add you.';
+  if (error === 'is_host') return 'This is your project. Open this item in Yoke.';
+  if (error === 'requests_full') return 'This project has too many requests waiting. Ask the person who sent you this link to add you.';
   if (error === 'rate_limited') return 'Too many requests to join from this network. Try again later.';
   if (response.status === 404) return unavailable;
   return 'Couldn\'t send the request. Try again.';
@@ -979,7 +979,7 @@ async function post(key) {
     }
     if (response.status === 202) {
       took(text);
-      replyNote('Sent to the project. The host\'s Yoke posts it in the chat when it\'s online.');
+      replyNote('Sent to the project. The owner\'s Yoke posts it in the chat when it\'s online.');
       return;
     }
     if (response.status === 401) {
@@ -1043,7 +1043,7 @@ function askToJoin(key, signedIn) {
   if (signedIn && standingNote()) {
     why.textContent = asker.standing === 'member' ? MEMBER : standingNote() + ' Once you\'re in, open this item in Yoke to reply.';
   } else if (signedIn) {
-    why.textContent = 'This account isn\'t a member of the project. Request to join and the owners will see it in Yoke, or ask the person who sent you this link to add you.';
+    why.textContent = 'This account isn\'t a member of the project. Request to join and the owner and Admins will see it in Yoke, or ask the person who sent you this link to add you.';
     const ask = document.createElement('button');
     ask.type = 'button';
     ask.className = 'primary';

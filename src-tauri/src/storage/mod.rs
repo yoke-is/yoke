@@ -317,11 +317,11 @@ pub(crate) fn brief(store: &Store, project: &crate::store::Project) -> Result<Br
     let memories = match plan.memories {
         Memories::Beads => None,
         Memories::Markdown if project.is_local() => Some(format!(
-            "Save KEY.md in {} on the host Mac. The file holds just the memory text.",
+            "Save KEY.md in {} on the owner's Mac. The file holds just the memory text.",
             store.dir().join("saved-memories").join(id).display()
         )),
         Memories::Markdown => Some(
-            "The Markdown folder is on the host Mac. Ask the host to save the text in Yoke
+            "The Markdown folder is on the owner's Mac. Ask the owner to save the text in Yoke
              if you cannot reach it."
                 .into(),
         ),

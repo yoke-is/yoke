@@ -37,7 +37,7 @@ try {
     const turn = page.locator('.thread .msg.me', { hasText: text });
     await turn.waitFor();
     const held = name === 'held';
-    if (held) await turn.getByText("Waiting for the host's approval").waitFor();
+    if (held) await turn.getByText("Waiting for the owner's approval").waitFor();
     const cancel = page.getByRole('button', { name: 'Cancel this message' }).last();
     const offered = await cancel.isVisible();
     console.log(`${tag} ${name}: cancel offered ${offered}`);

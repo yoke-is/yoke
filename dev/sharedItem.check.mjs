@@ -282,18 +282,18 @@ try {
   await outsider.screenshot({ path: join(directory, "join-not-member.png") });
   // Request to join records one request for this account, which the host reads.
   await notMember.getByRole("button", { name: "Request to join" }).click();
-  await notMember.getByText("Requested: the owners will see it in Yoke.", { exact: true }).waitFor();
+  await notMember.getByText("Requested: the owner and Admins will see it in Yoke.", { exact: true }).waitFor();
   assert.equal(await notMember.getByRole("button", { name: "Request to join" }).count(), 0, "one request, then no button");
   await outsider.screenshot({ path: join(directory, "join-requested.png") });
   const { requests } = await (await request(root + "/join-requests", 200, { token: host })).json();
-  assert.equal(requests.length, 1, "the host sees one request");
+  assert.equal(requests.length, 1, "the owner sees one request");
   assert.equal(requests[0].status, "open");
   assert.equal(requests[0].share, publicShare.path.split("/").at(-1), "it names the item it came from");
   await notMember.getByRole("button", { name: "Not now" }).click();
   // Back on the members-only item, signed in again, the page says they already asked.
   await outsider.goto(privateShare.url.href);
   await signIn(outsider);
-  await outsider.getByText("Requested: the owners will see it in Yoke.", { exact: true }).waitFor();
+  await outsider.getByText("Requested: the owner and Admins will see it in Yoke.", { exact: true }).waitFor();
   assert.equal(await outsider.getByRole("button", { name: "Request to join" }).count(), 0, "already asked: no second request");
   await outsider.screenshot({ path: join(directory, "already-requested.png") });
 

@@ -170,7 +170,7 @@ describe("agents panel", () => {
       .map((li) => li.classList.contains("owner-head") ? `# ${li.querySelector(".owner-name")!.textContent}` : `${li.classList.contains("agent-child") ? "  " : ""}${li.querySelector(".name")!.textContent}`);
     const host = await panel();
     expect(tree(host)).toEqual(["# DROdio", "Concierge", "  app", "# Mark", "ops", "rev"]);
-    expect(host.querySelector(".owner-head")!.getAttribute("title")).toBe("Owner: DROdio, signed in to Yoke");
+    expect(host.querySelector(".owner-head")!.getAttribute("title")).toBe("DROdio's agent, named from their Yoke sign-in");
     app.state.role = "guest";
     try {
       // A guest's own row comes first, even with none of their agents in the project yet.
@@ -696,7 +696,7 @@ describe("agents panel", () => {
     const el = await panel();
     const owner = (name: string) => row(el, name).querySelector(".owner");
     expect(owner("Concierge")!.textContent).toBe("DROdio's agent · this Mac");
-    expect(owner("Concierge")!.getAttribute("title")).toBe("Owner: DROdio, signed in to Yoke");
+    expect(owner("Concierge")!.getAttribute("title")).toBe("DROdio's agent, named from their Yoke sign-in");
     expect(owner("app")!.textContent).toBe("Bo's agent · this Mac");
     expect(owner("rev")).toBeNull();
     // Under the name, above what it's doing (the live preview, or its line).
@@ -728,8 +728,8 @@ describe("agents panel", () => {
     app.state.role = "guest";
     try {
       const owner = row(await panel(), "app").querySelector(".owner")!;
-      expect(owner.textContent).toBe("Dan Rodio's agent · the host's Mac");
-      expect(owner.getAttribute("title")).toContain("the host's Mac account");
+      expect(owner.textContent).toBe("Dan Rodio's agent · the owner's Mac");
+      expect(owner.getAttribute("title")).toContain("the owner's Mac account");
     } finally { app.state.role = "host"; }
   });
 

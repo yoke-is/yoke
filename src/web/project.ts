@@ -34,7 +34,7 @@ const REFUSED: Record<string, string> = {
   not_member: 'This project no longer lets your Yoke account in.', no_room: 'This project was deleted.',
   project_erased: 'This project was erased from the server when the person who made it deleted their account.',
   viewer: 'Viewers can read this project but not change it.', host_only: 'Only the person who made this project can do that.',
-  owner_only: 'Only an Owner can do that.', no_channel: 'That channel is gone. Choose another one.',
+  owner_only: 'Only an Admin can do that.', no_channel: 'That channel is gone. Choose another one.',
   no_agent: "That agent's owner isn't in this channel.", agent_not_in_channel: "This channel doesn't hold that agent.",
   no_task: 'That task is gone.', tasks_not_here: "This project hasn't moved to the server yet.", changed: 'Someone else just changed this. Try again.',
   not_invited: 'This invite was withdrawn or has run out. Ask for a new one.', is_host: 'You made this project, so you are already in it.',

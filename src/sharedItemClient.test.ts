@@ -205,20 +205,20 @@ it("lets a signed-in reader who isn't a member ask the owners, once, with their 
   await signedInNonMember("none", json({ status: "requested" }, 201));
   expect(calls.find((c) => c.url === JOIN)).toEqual({ url: JOIN, method: "GET", token: "member-session" });
   const prompt = pressPost();
-  expect(prompt.textContent).toContain("Request to join and the owners will see it in Yoke");
+  expect(prompt.textContent).toContain("Request to join and the owner and Admins will see it in Yoke");
   button("Request to join")!.click();
-  await vi.waitFor(() => expect(prompt.querySelector("p")!.textContent).toBe("Requested: the owners will see it in Yoke."));
+  await vi.waitFor(() => expect(prompt.querySelector("p")!.textContent).toBe("Requested: the owner and Admins will see it in Yoke."));
   expect(calls.filter((c) => c.method === "POST")).toEqual([{ url: JOIN, method: "POST", token: "member-session" }]);
   expect(button("Request to join")).toBeUndefined();
-  expect(status()).toBe("Requested: the owners will see it in Yoke.");
+  expect(status()).toBe("Requested: the owner and Admins will see it in Yoke.");
   // The draft stays where it was.
   expect(document.querySelector<HTMLTextAreaElement>(".reply textarea")!.value).toBe("Can I help?");
 });
 
 it("says so when the reader already asked, or is waiting to be let in, and offers no second request", async () => {
   await signedInNonMember("requested");
-  await vi.waitFor(() => expect(status()).toBe("Requested: the owners will see it in Yoke."));
-  expect(pressPost().textContent).toContain("Requested: the owners will see it in Yoke. Once you're in, open this item in Yoke to reply.");
+  await vi.waitFor(() => expect(status()).toBe("Requested: the owner and Admins will see it in Yoke."));
+  expect(pressPost().textContent).toContain("Requested: the owner and Admins will see it in Yoke. Once you're in, open this item in Yoke to reply.");
   expect(button("Request to join")).toBeUndefined();
   expect(calls.filter((c) => c.method === "POST")).toEqual([]);
 
@@ -249,7 +249,7 @@ it("offers Request to join on a members-only item a signed-in reader can't open"
   await vi.waitFor(() => expect(button("Request to join")).toBeDefined());
   expect(status()).toBe("Ask the person who sent the link to admit you to the project, or request to join.");
   button("Request to join")!.click();
-  await vi.waitFor(() => expect(status()).toBe("Requested: the owners will see it in Yoke."));
+  await vi.waitFor(() => expect(status()).toBe("Requested: the owner and Admins will see it in Yoke."));
   expect(button("Request to join")).toBeUndefined();
 });
 
@@ -257,7 +257,7 @@ it("says plainly when the owners have too many requests or this network asked to
   await signedInNonMember("none", json({ error: "requests_full" }, 429), json({ error: "rate_limited" }, 429));
   const prompt = pressPost();
   button("Request to join")!.click();
-  await vi.waitFor(() => expect(prompt.querySelector("p")!.textContent).toBe("The owners have too many requests waiting. Ask the person who sent you this link to add you."));
+  await vi.waitFor(() => expect(prompt.querySelector("p")!.textContent).toBe("This project has too many requests waiting. Ask the person who sent you this link to add you."));
   expect(button("Request to join")!.disabled).toBe(false);
   button("Request to join")!.click();
   await vi.waitFor(() => expect(prompt.querySelector("p")!.textContent).toBe("Too many requests to join from this network. Try again later."));
@@ -279,7 +279,7 @@ it("sends the request after a fresh sign-in when the page's session had expired"
   await vi.waitFor(() => expect(button("Request to join")!.disabled).toBe(false));
   expect(again()).toHaveLength(1);
   signIn(again()[0]);
-  await vi.waitFor(() => expect(status()).toBe("Requested: the owners will see it in Yoke."));
+  await vi.waitFor(() => expect(status()).toBe("Requested: the owner and Admins will see it in Yoke."));
   const posts = calls.filter((c) => c.method === "POST");
   expect(posts.map((c) => c.token)).toEqual(["member-session", "member-session", "member-session"]);
   expect(again()).toHaveLength(0);
@@ -367,7 +367,7 @@ it("a signed-in member's reply goes to the project's chat, sealed with the link'
   expect(reply.text).toBe("Ship it on Friday");
   expect(reply.id).toMatch(/^[A-Za-z0-9_-]{22}$/);
   expect(replyBox().value).toBe("");
-  expect(replyStatus()).toBe("Sent to the project. The host's Yoke posts it in the chat when it's online.");
+  expect(replyStatus()).toBe("Sent to the project. The owner's Yoke posts it in the chat when it's online.");
   expect(document.querySelector("dialog")!.open).toBe(false);
   // The app is still there to open it in.
   expect(link("Open in app")!.getAttribute("href")).toBe("yoke://shared-item?" + target);
@@ -1000,7 +1000,7 @@ it("hands the sign-in tab where a non-member stands once the relay says, not bef
   expect(handoff).toHaveLength(0);
   answer(json({ status: "requested" })());
   await vi.waitFor(() => expect(handoff).toHaveLength(1));
-  expect(handoff[0].note).toBe("Requested: the owners will see it in Yoke.");
+  expect(handoff[0].note).toBe("Requested: the owner and Admins will see it in Yoke.");
   tab.close();
 });
 
@@ -1070,7 +1070,7 @@ it("reads a heading with a long run of spaces at once, and takes off only its cl
 
 const E0 = "\uE000", E1 = "\uE001";
 
-it.each(["floor", "full"])("draws what the host's Mac hid as blurs when the item says %s, with nothing under them", async (level) => {
+it.each(["floor", "full"])("draws what the owner's Mac hid as blurs when the item says %s, with nothing under them", async (level) => {
   snapshot = {
     ...task, level, title: `Rotate ${E0}s24${E1} today`, project: `Acme ${E0}n8${E1}`, labels: [`ui`, `${E0}e12${E1}`],
     text: `Mail ${E0}e12${E1} or call \`${E0}p16${E1}\`, see [${E0}n8${E1}'s notes](https://example.test/notes), and an unended ${E0}a4`,

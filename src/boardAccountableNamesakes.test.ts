@@ -43,7 +43,7 @@ it("the host's board offers each of two people named alike, and saves the one pi
     }
     return null;
   });
-  await vi.waitFor(() => expect(choicesBehindX(acc)).toEqual(["DROdio", "Sam (Owner)", "Sam (Collaborator)"]));
+  await vi.waitFor(() => expect(choicesBehindX(acc)).toEqual(["DROdio", "Sam (Admin)", "Sam (Collaborator)"]));
   pickBehindX(acc, "Sam (Collaborator)", "Sam");
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("accountable_set", { id: "p", bead: "demo-1", name: "Sam", member: "user_2222", expect: "" }));
   await vi.waitFor(() => expect(el.textContent).toContain("Sam is Accountable now."));

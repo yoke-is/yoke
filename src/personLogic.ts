@@ -1,6 +1,7 @@
 // What a person's card says about them: from what this Mac knows of the project's room.
 
 import { authorName, type Author } from "./thread";
+import { roleName } from "./roleNames";
 
 export interface KnownMember {
   id: string;
@@ -19,8 +20,6 @@ export interface PersonFacts {
   note: string | null;
 }
 
-const ROLE: Record<string, string> = { owner: "Owner", lead: "Team lead", collaborator: "Collaborator", viewer: "Viewer" };
-
 /** `members`: the room's people as the host's app (or an invited Owner) knows them, else null.
  *  `host`: the host's name and photo as an invited person's Yoke was given them, else null. */
 export function personFacts(
@@ -38,7 +37,7 @@ export function personFacts(
   }
   return {
     name,
-    role: `${ROLE[m.role ?? "collaborator"] ?? "Collaborator"}, invited`,
+    role: `${roleName(m.role ?? "collaborator")}, invited`,
     photo: m.photo ?? null,
     note: m.admitted ? null : "Waiting to be let in.",
   };

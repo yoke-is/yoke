@@ -44,11 +44,11 @@ try {
   const collaborator = await heads('?mode=guest&relay=up', 'owner-add-agent-collaborator');
   console.log({ host, owner, collaborator });
   // dev/mock.ts's roster: nobody is signed in, so on the host Bo's agents are this Mac's own and come first.
-  assert.equal(host.lines[0].startsWith('Bo Add agents to '), true, 'the host\'s own row has the button');
+  assert.equal(host.lines[0].startsWith('Bo Add agents to '), true, 'the owner\'s own row has the button');
   assert.ok(host.lines.slice(1).every((l) => l.endsWith(' -')), 'nobody else\'s row has it');
-  assert.ok(host.opened, 'the host\'s button opens Add agents');
+  assert.ok(host.opened, 'the owner\'s button opens Add agents');
   assert.match(owner.lines[0], / Add agents to /, 'the Owner\'s own row is on top, with the button');
-  assert.ok(owner.lines.slice(1).every((l) => l.endsWith(' -')), 'the host\'s people have none for the Owner');
+  assert.ok(owner.lines.slice(1).every((l) => l.endsWith(' -')), 'the owner\'s people have none for the Owner');
   assert.ok(owner.opened, 'the Owner\'s button opens Add agents');
   assert.ok(collaborator.lines.every((l) => l.endsWith(' -')), 'a Collaborator gets no button');
   console.log('ok');

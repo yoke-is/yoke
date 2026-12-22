@@ -7,11 +7,11 @@ import { call, render } from "../app";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
-import { roleLabel } from "../directoryLogic";
+import { ROLE_NAMES, roleName } from "../roleNames";
 import { domainHelp, joinedLabel, NOT_SET_UP, removeQuestion, removedNote, typedDomain, type SharingDomain, type SharingDomains } from "../domainShareLogic";
 
 const ROLES = [
-  { role: "owner", label: "Owner" },
+  { role: "owner", label: ROLE_NAMES.owner },
   { role: "collaborator", label: "Collaborator" },
   { role: "viewer", label: "Viewer" },
 ] as const;
@@ -56,7 +56,7 @@ async function add(p: Project, typed: string) {
   try {
     const added = await call<SharingDomain>("room_domain_add", { id: p.id, domain: typed.trim(), role: roles.get(p.id) ?? "collaborator" });
     drafts.delete(p.id);
-    notes.set(p.id, { text: `Shared with ${added.domain} as ${roleLabel(added.role)}.`, alert: false });
+    notes.set(p.id, { text: `Shared with ${added.domain} as ${roleName(added.role)}.`, alert: false });
   } catch (e) {
     notes.set(p.id, { text: said(e, `Couldn't share with ${domain}.`), alert: true });
   } finally {
@@ -124,7 +124,7 @@ function row(p: Project, d: SharingDomain): HTMLElement {
     "div",
     { class: "share-person domain-row" },
     h("span", { class: "share-person-name" }, d.domain),
-    h("span", { class: "share-person-role" }, roleLabel(d.role)),
+    h("span", { class: "share-person-role" }, roleName(d.role)),
     h("span", { class: "share-person-role" }, joinedLabel(d.joined)),
     go,
   );

@@ -58,7 +58,7 @@ impl Threads {
         };
         if author.role != Role::Host {
             return Err(BridgeError::Invalid(
-                "only the host's own messages can be asked again".into(),
+                "only the owner's own messages can be asked again".into(),
             ));
         }
         if !open_messages(&events, now_ms())

@@ -153,7 +153,7 @@ function mergeLines(checks: MergeCheck[] | "many" | null): { lines: HTMLElement[
         return one && c.state !== "open" ? { text: `${named} · ${c.state}, so there's nothing to merge`, ok: false } : { text: `${named} · ${c.state}`, ok: true };
       // An invited person's Yoke can't read GitHub, so whether it is still open isn't known there either.
       case "unchecked":
-        return { text: `${named} · only the host's Mac reads GitHub, so it isn't checked here`, ok: true };
+        return { text: `${named} · only the owner's Mac reads GitHub, so it isn't checked here`, ok: true };
       case "stopped":
         return { text: `${named} · not checked on GitHub while everything is stopped`, ok: false };
       case "missing":

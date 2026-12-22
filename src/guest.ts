@@ -115,10 +115,10 @@ export async function takeJoinLink() {
     // The relay lets a removed person back in through a reusable link the host hasn't revoked;
     // a single-use invite is spent once used.
     if (state.joined?.removed && !gone && parsed?.kind === "reusable") {
-      return toast(`The host removed you from ${joinedName()}. To come back, leave it from the top of its chat, then open this link again. If the host has revoked the link, ask them for a new invite.`);
+      return toast(`The owner removed you from ${joinedName()}. To come back, leave it from the top of its chat, then open this link again. If the owner has revoked the link, ask them for a new invite.`);
     }
     return toast(state.joined?.removed || gone
-      ? `${joinedName()} no longer lets you in. Leave it from the top of its chat, then ask the host for a new invite.`
+      ? `${joinedName()} no longer lets you in. Leave it from the top of its chat, then ask the owner for a new invite.`
       : `You're already in ${joinedName()}. Yoke opened it.`);
   }
   if (joined) {
@@ -534,10 +534,10 @@ function hostSetup(start: () => void, joined = false): HTMLElement {
     start();
   };
   return h("div", { class: "add-form" },
-    h("h2", {}, state.relayUp ? "Host a project" : "Set up this Mac"),
+    h("h2", {}, state.relayUp ? "Start your own project" : "Set up this Mac"),
     h("p", { class: "note" }, joined ? "Set up this Mac to create projects of your own. The project you joined stays in Projects." : `Run your swarms on this Mac, with Claude Code and local tools${state.relayUp ? ", and invite others to your projects" : ""}.`),
     hostError ? h("p", { class: "error" }, hostError) : null,
-    h("div", { class: "actions" }, Object.assign(button(hosting ? "Setting up…" : "Host on this Mac", () => void host(), "btn"), { disabled: hosting })));
+    h("div", { class: "actions" }, Object.assign(button(hosting ? "Setting up…" : "Set up this Mac", () => void host(), "btn"), { disabled: hosting })));
 }
 
 /** A hosting Mac's Add project screen: its own form, and the one to join someone else's project,
@@ -658,24 +658,24 @@ export function guestBanner(p?: Project): HTMLElement | null {
   const why = v.server && v.deleted
     ? "This project was deleted. Leave it to close it here."
     : v.deleted
-    ? "The host stopped sharing this project. Leave it to join another."
+    ? "The owner stopped sharing this project. Leave it to join another."
     : v.left_org
-    ? "This project no longer lets your Yoke account in. Ask the host for a new link, or leave it to join another."
+    ? "This project no longer lets your Yoke account in. Ask the owner for a new link, or leave it to join another."
     : v.removed
-      ? "The host removed you from this project. Leave it to join another."
+      ? "The owner removed you from this project. Leave it to join another."
       : v.other_account
-      ? "You joined this project as another Yoke account. Log in as that account, ask the host for a new invite, or leave it to join another."
+      ? "You joined this project as another Yoke account. Log in as that account, ask the owner for a new invite, or leave it to join another."
       : v.not_let_in
-      ? "This project isn't letting your Yoke account in. Yoke keeps trying. Ask the host for a new invite, or leave it to join another."
+      ? "This project isn't letting your Yoke account in. Yoke keeps trying. Ask the owner for a new invite, or leave it to join another."
       : v.problem
       ? v.problem
       : !v.connected
         ? "Can't reach the project right now. Messages you send wait here and go when it's back."
         : // Until Admit the relay passes nothing from the host, its presence included.
           !v.admitted
-          ? "Waiting for the host to let you in. Your messages wait until they do."
+          ? "Waiting for the owner to let you in. Your messages wait until they do."
           : !v.host_online
-            ? "Host offline. Messages you send wait and go when they're back."
+            ? "Owner offline. Messages you send wait and go when they're back."
             : null;
   const slot = `guest:${v.room}`;
   // All clear: the next notice in this room shows, even one closed before.
@@ -707,7 +707,7 @@ export function guestLeaveButton(p: Project): HTMLElement | null {
 
 /** Leaving isn't for good: the relay lets them in again through a secret link the host hasn't
  *  revoked, as it does anyone who opens one, while a single-use invite works only once. */
-export const COME_BACK = "To come back, you'd need a secret link the host hasn't revoked, or a new invite.";
+export const COME_BACK = "To come back, you'd need a secret link the owner hasn't revoked, or a new invite.";
 
 let leaving = false;
 let leavePending = false;
@@ -773,7 +773,7 @@ let autoLeaving: string | null = null;
 
 /** The words of that note. */
 export function shutOutNote(v: GuestView, project: string): string {
-  const host = v.host?.name?.trim() || "The host";
+  const host = v.host?.name?.trim() || "The owner";
   if (v.server) return v.deleted ? `${project} was deleted.` : `You're no longer in ${project}.`;
   return v.deleted ? `${host} stopped sharing ${project}.` : `${host} removed you from ${project}.`;
 }
@@ -903,19 +903,19 @@ function forgetBrowserRoom(room: string) {
 function ackLine(p: Pending, v: GuestView): string {
   switch (p.ack?.status) {
     case "waiting":
-      return "Waiting for the host to let you in";
+      return "Waiting for the owner to let you in";
     case "held":
-      return p.ack.error ? `Waiting: ${p.ack.error}` : "Waiting for the host's approval";
+      return p.ack.error ? `Waiting: ${p.ack.error}` : "Waiting for the owner's approval";
     case "refused":
-      return `Not sent: ${p.ack.error ?? "the host refused it"}`;
+      return `Not sent: ${p.ack.error ?? "the owner refused it"}`;
     case "failed":
       return `May not have gone: ${p.ack.error ?? "it failed"}. Send it again if no answer comes.`;
     case "sent":
       return "Sent";
     default:
       if (!v.connected) return "Not sent yet: it goes when the project is reachable";
-      if (!v.admitted) return "Waiting for the host to let you in";
-      return v.host_online ? "Sending…" : "Not sent yet: it goes when the host is back";
+      if (!v.admitted) return "Waiting for the owner to let you in";
+      return v.host_online ? "Sending…" : "Not sent yet: it goes when the owner is back";
   }
 }
 

@@ -79,7 +79,7 @@ it("lets a project on a Mac that answered work while another Mac is still being 
 });
 
 it("works in the project this Mac joined whatever its own swarms are doing, and never checks that one",async()=>{
- const mine={...projects[0],id:"mine",folder:""}, room={...projects[0],id:"room",folder:"",kitchen:{host:"the host's Mac",name:"kitchen"}};
+ const mine={...projects[0],id:"mine",folder:""}, room={...projects[0],id:"room",folder:"",kitchen:{host:"the owner's Mac",name:"kitchen"}};
  const report={projects:[mine],ready:[],failed:["mine"],blocked:["mine"],message:"Choose P's folder"};
  let finish!: (value:unknown)=>void;
  invoke.mockImplementation(async(cmd:string)=>cmd==="list_projects"?[mine,room]:cmd==="ensure_project_swarms"?new Promise(resolve=>{finish=resolve;}):{agents:[]});

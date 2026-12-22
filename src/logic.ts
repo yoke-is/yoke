@@ -89,7 +89,7 @@ export function validateNewProject(f: NewProjectForm): string[] {
   if (!f.name.trim()) errs.push("Give the project a name.");
   if (!f.folder.trim() && isRemote(f.host)) errs.push("Pick the project's folder.");
   if (f.folder.trim() && !f.folder.trim().startsWith("/")) errs.push("The folder must be an absolute path.");
-  if (/\s/.test(f.host.trim())) errs.push("A host name has no spaces.");
+  if (/\s/.test(f.host.trim())) errs.push("A Mac's address has no spaces.");
   return errs;
 }
 
