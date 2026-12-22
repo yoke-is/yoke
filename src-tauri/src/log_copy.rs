@@ -529,27 +529,28 @@ fn label(kind: Kind) -> &'static str {
     }
 }
 
-/// The words of a hidden `value` to look for again on its line: a secret may stand there without
-/// its name too. A value can run to the end of the line, ordinary words included, so past its
-/// first word only one with both letters and digits counts.
-fn repeated(value: &str) -> Vec<&str> {
-    let words = value.split(|c: char| c.is_whitespace() || "\"'`,;&{}()[]<>«»".contains(c));
-    words
+/// The words of a hidden `value` to look for again on its line, and whether each counts only as a
+/// word of its own: a secret may stand there without its name too. A value can run to the end of
+/// the line, ordinary words included, so past its first word only one with both letters and
+/// digits counts, and a short word of letters only when it is the whole value.
+fn repeated(value: &str) -> Vec<(&str, bool)> {
+    let words: Vec<&str> = value
+        .split(|c: char| c.is_whitespace() || "\"'`,;:=@&{}()[]<>«»".contains(c))
         .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
         .filter(|w| !w.is_empty())
-        .enumerate()
-        .filter(|(i, w)| {
-            let len = w.chars().count();
-            let letters = w.chars().all(char::is_alphabetic);
-            let mixed = w.contains(char::is_alphabetic) && w.contains(|c: char| c.is_numeric());
-            if *i == 0 {
-                len >= if letters { 8 } else { 4 }
-            } else {
-                len >= 6 && mixed
-            }
-        })
-        .map(|(_, w)| w)
-        .collect()
+        .collect();
+    let mut out = Vec::new();
+    for (i, &w) in words.iter().enumerate() {
+        let len = w.chars().count();
+        let letters = w.chars().all(char::is_alphabetic);
+        let mixed = w.contains(char::is_alphabetic) && w.contains(|c: char| c.is_numeric());
+        if (i == 0 && len >= if letters { 8 } else { 4 }) || (len >= 6 && mixed) {
+            out.push((w, false));
+        } else if words.len() == 1 && len >= 3 {
+            out.push((w, true));
+        }
+    }
+    out
 }
 
 /// Every secret in the log, and everything else `Level::Full` hides but names: found in the log
@@ -568,7 +569,7 @@ fn redactions(text: &str, views: &[View]) -> (Vec<Hit>, Vec<Hit>) {
         // Named another way than the redactors know: a command's flag, a URL-encoded `=`, a tag.
         static NAMED: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(
-                r#"(?i)(?:--[\w-]*(?:password|passwd|secret|token|key)[ \t]+|(?:password|passwd|secret|token|key)(?:%3D|%3A|>))([^\s"'`&<]+)"#,
+                r#"(?i)(?:--[\w-]*(?:password|passwd|secret|token|key)[ \t]+|(?:password|passwd|secret|token|key)(?:%3D|%3A|>))["'`]?([^\s"'`&<]+)"#,
             )
             .unwrap()
         });
@@ -582,14 +583,6 @@ fn redactions(text: &str, views: &[View]) -> (Vec<Hit>, Vec<Hit>) {
             from += line.len() + 1;
         }
     }
-    for r in &mut secrets {
-        // A token's pattern can stop at a mark inside a password (`abcdefgh1!Rest`).
-        if text[r.end..].starts_with(['!', '@', '#', '$', '%', '^', '*', '?', '~', '|']) {
-            r.end += text[r.end..]
-                .find(|c: char| c.is_whitespace() || "\"'`,;&{}()[]<>".contains(c))
-                .unwrap_or(text.len() - r.end);
-        }
-    }
     secrets.sort_by_key(|r| (r.start, r.end));
     secrets.dedup();
     let mut again = Vec::new();
@@ -598,10 +591,18 @@ fn redactions(text: &str, views: &[View]) -> (Vec<Hit>, Vec<Hit>) {
         let end = text[r.start..]
             .find('\n')
             .map_or(text.len(), |i| r.start + i);
-        for word in repeated(&text[r.start..r.end.min(end).max(r.start)]) {
-            for (i, w) in text[start..end].match_indices(word) {
-                again.push(start + i..start + i + w.len());
-            }
+        let line = &text[start..end];
+        for (word, whole) in repeated(&text[r.start..r.end.min(end)]) {
+            let re = Regex::new(&regex::escape(word)).expect("an escaped word is a pattern");
+            again.extend(alone(&re, line, !whole).map(|m| start + m.start..start + m.end));
+        }
+    }
+    for r in &mut secrets {
+        // A token's pattern can stop at a mark inside a password (`abcdefgh1!Rest`).
+        if text[r.end..].starts_with(['!', '@', '#', '$', '%', '^', '*', '?', '~', '|']) {
+            r.end += text[r.end..]
+                .find(|c: char| c.is_whitespace() || "\"'`,;&{}()[]<>".contains(c))
+                .unwrap_or(text.len() - r.end);
         }
     }
     let hidden = secrets.into_iter().chain(again);
@@ -611,19 +612,23 @@ fn redactions(text: &str, views: &[View]) -> (Vec<Hit>, Vec<Hit>) {
     )
 }
 
-/// Where `re` matches `text` with no letter right before or after it, or anywhere when `inside`.
+/// Where `re` matches `text` as a word of its own, or anywhere when `inside`: with no letter right
+/// before or after it, and no digit beside a digit.
 fn alone<'a>(
     re: &'a Regex,
     text: &'a str,
     inside: bool,
 ) -> impl Iterator<Item = Range<usize>> + 'a {
-    let letter = |c: Option<char>| c.is_some_and(char::is_alphabetic);
+    let goes_on = |edge: Option<char>, beside: Option<char>| {
+        beside.is_some_and(char::is_alphabetic)
+            || (edge.is_some_and(char::is_numeric) && beside.is_some_and(char::is_numeric))
+    };
     let mut from = 0;
     std::iter::from_fn(move || {
         while let Some(m) = re.find_at(text, from) {
-            let r = m.range();
-            let part =
-                letter(text[..r.start].chars().next_back()) || letter(text[r.end..].chars().next());
+            let (r, mut found) = (m.range(), m.as_str().chars());
+            let part = goes_on(found.clone().next(), text[..r.start].chars().next_back())
+                || goes_on(found.next_back(), text[r.end..].chars().next());
             if inside || !part {
                 from = r.end.max(r.start + 1);
                 return Some(r);
@@ -650,7 +655,12 @@ fn project_hits(text: &str, known: &Known) -> Vec<Hit> {
         // Yoke makes ids and handles of a name's letters and digits (`dana-s-site`).
         .flat_map(|(i, p)| {
             let p = plain(p);
-            [(i, bare(&p)), (i, crate::chat::agent::slug(&p)), (i, p)]
+            let slug = crate::chat::agent::slug(&bare(&p));
+            // A slug keeps ASCII only: what is left of `Проект 1` is every 1.
+            let count = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).count();
+            let whole = count(&slug) == count(&p) || count(&slug) >= INSIDE_WORDS;
+            let slug = if whole { slug } else { String::new() };
+            [(i, bare(&p)), (i, slug), (i, p)]
         })
         .map(|(i, p)| (i, p.trim_matches(between).to_string()))
         .filter(|(_, p)| !p.is_empty())
@@ -1789,6 +1799,24 @@ mod tests {
                 pw.as_str(),
             ),
             (format!("yoke: ran op --db-password {pw} --ok"), pw.as_str()),
+            (
+                format!("yoke: ran op --db-password \"{pw}\" --ok"),
+                pw.as_str(),
+            ),
+            (
+                format!("yoke: ran op --db-password '{pw}' --ok"),
+                pw.as_str(),
+            ),
+            // Another copy of it on the line, without its name.
+            ("yoke: tried swordf; password: swordf".to_string(), "swordf"),
+            (
+                format!("yoke: retry {pw} after cookie: sid={pw}"),
+                pw.as_str(),
+            ),
+            (
+                format!("yoke: tried {pw}; postgres://u:{pw}@db/x failed"),
+                pw.as_str(),
+            ),
             (format!("yoke: body password%3D{pw}&a"), pw.as_str()),
             (format!("yoke: body <password>{pw}</password>"), pw.as_str()),
         ];
@@ -1838,6 +1866,21 @@ mod tests {
                 format!("yoke: {want}")
             );
         }
+    }
+
+    #[test]
+    fn a_project_named_in_another_script_doesnt_take_every_digit() {
+        let line = "2026-12-21 10:02:11 yoke: AI v2 ok; Проект 1 ok; 日本 AI ok";
+        let known = from_records("Проект 1", "/tmp/x9", &[]);
+        assert_eq!(cleaned(line, &known), line.replace("Проект 1", "project-1"));
+        let known = from_records("日本 AI", "/tmp/x9", &[]);
+        assert_eq!(cleaned(line, &known), line.replace("日本 AI", "project-1"));
+        // Named with a digit alone, it isn't part of a longer number.
+        let known = from_records("1", "/tmp/x9", &[]);
+        assert_eq!(
+            cleaned("yoke: 10:21:11 in 1", &known),
+            "yoke: 10:21:11 in project-1"
+        );
     }
 
     #[test]
