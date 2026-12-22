@@ -2147,12 +2147,13 @@ mod tests {
         }
         fn run(&self, body: &str, _: Duration) -> Result<Output> {
             self.scripts.lock().unwrap().push(body.into());
-            Ok(self
-                .replies
-                .lock()
-                .unwrap()
-                .pop_front()
-                .expect("unexpected remote call"))
+            let reply = self.replies.lock().unwrap().pop_front();
+            let reply = reply.expect("unexpected remote call");
+            // No exit code: the connection dropped.
+            if reply.code.is_none() {
+                return Err(BridgeError::Timeout("fake".into()));
+            }
+            Ok(reply)
         }
     }
     fn out(text: String) -> Output {
@@ -5765,6 +5766,19 @@ chmod 755 "$root/bin/$t""#,
             f.placed.lock().unwrap()[1..],
             ["that Mac already had a Yoke app, which was kept"]
         );
+        // The connection drops, perhaps once the app is there: its undo is on record already.
+        let f = fake(vec![
+            lacking(facts(false, false)),
+            out(String::new()),
+            Output {
+                code: None,
+                stdout: String::new(),
+                stderr: String::new(),
+            },
+            out(facts(true, false)),
+        ]);
+        assert_eq!(prepare(&f, &target()).unwrap().phase, "signin");
+        assert_eq!(*f.placed.lock().unwrap(), ["put Yoke 9.9.9 in that Mac's Applications folder if it has none; to undo a copy setup put there, move it to the Trash"]);
     }
     #[test]
     fn a_mac_without_the_app_says_so_and_only_setup_offers_it() {
