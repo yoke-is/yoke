@@ -513,6 +513,9 @@ fn assets_dir(folder: &Path, directory: &str) -> Result<PathBuf, String> {
     Ok(real)
 }
 
+/// The file a folder that installs a project's packages has.
+const PACKAGE_FILE: &str = "package.json";
+
 /// The wrangler installed for the project in `folder`: its own, or, in a repository that installs
 /// its packages at its root (a monorepo), one in a folder above it, up to that repository's root,
 /// that has a `package.json` of its own. Outside a repository only `folder`'s own counts. Links
@@ -528,7 +531,7 @@ fn find_wrangler(folder: &Path) -> Option<PathBuf> {
         .ancestors()
         .skip(1)
         .take_while(|d| d.starts_with(root))
-        .filter(|d| d.join("package.json").is_file())
+        .filter(|d| d.join(PACKAGE_FILE).is_file())
         .find_map(own)
 }
 
