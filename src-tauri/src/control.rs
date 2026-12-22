@@ -1221,9 +1221,10 @@ pub struct AppHost {
 
 impl AppHost {
     fn project(&self, id: &str) -> Result<crate::store::Project, String> {
+        // The phone shows nothing of a project closed to whoever is signed in here.
         self.bridge
             .store()
-            .get_project(id)
+            .get_open_project(id)
             .map_err(|e| e.to_string())
     }
 
@@ -1259,7 +1260,7 @@ impl Host for AppHost {
         Ok(self
             .bridge
             .store()
-            .load_projects()
+            .open_projects()
             .map_err(|e| e.to_string())?
             .unwrap_or_default()
             .into_iter()
@@ -1280,6 +1281,7 @@ impl Host for AppHost {
         crate::beads::list(&self.bridge, &self.project(project)?).map_err(|e| e.to_string())
     }
     fn thread(&self, project: &str) -> Result<Vec<Event>, String> {
+        self.project(project)?;
         self.threads
             .poll(&self.bridge, project)
             .map(|p| p.events)

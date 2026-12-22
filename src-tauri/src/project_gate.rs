@@ -35,7 +35,6 @@ pub const NAMES: &[&str] = &[
     "arci_list_set",
     "arci_lists",
     "audit_log",
-    "auth_project_read",
     "bd_init",
     "bd_mirror_now",
     "bd_mirror_seen",
@@ -237,10 +236,14 @@ pub const FILTERS: &[&str] = &[
     "orphan_previews",
     "products",
     "report_preview",
-    "report_send",
     "room_owned",
     "set_agent_alias",
-    "undo_project_action",
+    // Leave a closed project's copies and its shells out themselves.
+    "presence_configure",
+    "presence_retry",
+    "presence_set",
+    "presence_state",
+    "terminal_still_open",
 ];
 
 /// Reaches one project by something other than its id (a path, a room, a folder), and asks itself
@@ -255,6 +258,9 @@ pub const FINDS: &[&str] = &[
     "room_delete",
     "setup_open",
     "take_shared_item_link",
+    // By an action's id, and by a shell's folder.
+    "terminal_open",
+    "undo_project_action",
 ];
 
 /// Never refused: stopping work, ending a live stream, signing in, and keeping unsent text.
@@ -345,11 +351,7 @@ pub const NOTHING: &[&str] = &[
     "phone_devices",
     "phone_pair",
     "phone_unpair",
-    "presence_configure",
     "presence_destinations",
-    "presence_retry",
-    "presence_set",
-    "presence_state",
     "relay_up",
     "remove_bot_alias",
     "rename_bot_alias",
@@ -384,9 +386,7 @@ pub const NOTHING: &[&str] = &[
     "start_plow_chat",
     "take_join_link",
     "terminal_close",
-    "terminal_open",
     "terminal_resize",
-    "terminal_still_open",
     "terminal_write",
     "tts_charge",
     "tts_natural",
@@ -418,6 +418,58 @@ pub const NOTHING: &[&str] = &[
     "worker_folders",
     "worker_setup",
     "worker_trust",
+    // The relay's room id, not a project's: the relay checks who may read it.
+    "auth_project_read",
+    // Sends the words and diagnostics the person saw and pressed Send on.
+    "report_send",
+];
+
+/// Commands in `NOTHING` or `ALWAYS` whose argument is called like a project's (an id, a folder, a
+/// path, a room, a thread) but isn't one, and why.
+#[cfg(test)]
+pub const NOT_A_PROJECT: &[(&str, &str)] = &[
+    ("account_accept", "an agent login's id"),
+    ("account_keep_duplicate", "an agent login's id"),
+    ("account_meter_on", "an agent login's id"),
+    ("account_remove", "an agent login's id"),
+    ("account_rename", "an agent login's id"),
+    ("account_sign_in_again", "an agent login's id"),
+    ("account_stop_token", "an agent login's id"),
+    ("account_trust", "an agent login's id"),
+    (
+        "auth_project_read",
+        "the relay's room id; the relay checks who may read it",
+    ),
+    ("blog_disconnect", "a blog's id"),
+    ("blog_draft", "a blog's id"),
+    ("blog_undo", "a blog's id"),
+    ("set_plow_home", "where Plow is installed"),
+    ("set_tool_path", "where a tool is installed"),
+    (
+        "stream_stop",
+        "a live stream's id; ending one is always allowed",
+    ),
+    (
+        "terminal_close",
+        "a shell's id; closing one is always allowed",
+    ),
+    (
+        "terminal_resize",
+        "a shell's id; a closed project's shell refuses it in terminal.rs",
+    ),
+    (
+        "terminal_write",
+        "a shell's id; a closed project's shell refuses it in terminal.rs",
+    ),
+    (
+        "tts_speak",
+        "a spoken reply's id; it says only the words the window gives it",
+    ),
+    (
+        "voice_log",
+        "a thread named in the voice timeline, which it only writes",
+    ),
+    ("worker_folders", "a folder on a worker Mac being set up"),
 ];
 
 /// Whether a window's `cmd` is refused, given the closed projects' ids.
@@ -441,7 +493,14 @@ pub fn refused(cmd: &str, args: &InvokeBody, closed: &[String]) -> bool {
 /// Whether a closed project's id is anywhere in `args`. Letter case is ignored: a Mac's disk opens
 /// `Yoke.jsonl` for `yoke.jsonl`.
 fn names_one(args: &Value, closed: &[String]) -> bool {
-    let is = |s: &str| closed.iter().any(|id| id.eq_ignore_ascii_case(s.trim()));
+    let is = |s: &str| {
+        // A named product's preview is `<project>.<key>`.
+        let s = s.trim();
+        let project = crate::site_deploy::project_of(s);
+        closed
+            .iter()
+            .any(|id| id.eq_ignore_ascii_case(s) || id.eq_ignore_ascii_case(project))
+    };
     match args {
         Value::String(s) => is(s),
         Value::Array(vs) => vs.iter().any(|v| names_one(v, closed)),
@@ -468,6 +527,26 @@ mod tests {
             }
             assert!(
                 refused(cmd, &InvokeBody::Raw(vec![]), &["p-moved".into()]),
+                "{cmd}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_named_product_of_a_closed_project_is_refused_and_one_of_an_open_project_is_not() {
+        for cmd in [
+            "product_thumbnail",
+            "product_links",
+            "product_link_make",
+            "site_access_set",
+            "site_take_down",
+        ] {
+            assert!(
+                asks(cmd, json!({"id": "p-moved.0123456789abcdef"})),
+                "{cmd}"
+            );
+            assert!(
+                !asks(cmd, json!({"id": "p-here.0123456789abcdef"})),
                 "{cmd}"
             );
         }

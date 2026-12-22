@@ -105,18 +105,35 @@ struct Session {
 /// set, so a signal sent under it with it unset can't reach a process that reused the pid.
 type Reaped = Arc<Mutex<bool>>;
 
+/// Said for a shell in a project closed to whoever is signed in here.
+const CLOSED: &str =
+    "That terminal is in a project you can't open while you're signed in as this account.";
+
 pub struct Terminals {
     shell: Shell,
     next: AtomicU32,
     sessions: Mutex<HashMap<u32, Session>>,
+    /// The folders of projects closed to whoever is signed in here: a shell in one keeps running,
+    /// and keeps what it prints, but the window gets none of it until the project opens.
+    hidden: Arc<Mutex<Vec<PathBuf>>>,
+}
+
+fn under(hidden: &Mutex<Vec<PathBuf>>, folder: &Path) -> bool {
+    (hidden.lock().unwrap_or_else(|e| e.into_inner()).iter()).any(|h| folder.starts_with(h))
 }
 
 impl Terminals {
+    /// Hides each shell in one of `folders`, and shows again each one that isn't.
+    pub fn hide(&self, folders: Vec<PathBuf>) {
+        *self.hidden.lock().unwrap_or_else(|e| e.into_inner()) = folders;
+    }
+
     pub fn new(shell: Shell) -> Self {
         Terminals {
             shell,
             next: AtomicU32::new(1),
             sessions: Mutex::new(HashMap::new()),
+            hidden: Arc::default(),
         }
     }
 
@@ -130,6 +147,16 @@ impl Terminals {
         rows: u16,
         sink: Sink,
     ) -> Result<u32, String> {
+        if under(&self.hidden, &start_folder(cwd)) {
+            return Err(CLOSED.into());
+        }
+        let (hidden, folder) = (Arc::clone(&self.hidden), start_folder(cwd));
+        let inner = sink;
+        let sink: Sink = Arc::new(move |e| {
+            if !under(&hidden, &folder) {
+                inner(e)
+            }
+        });
         let pair = native_pty_system()
             .openpty(size(cols, rows))
             .map_err(|e| format!("couldn't open a terminal: {e}"))?;
@@ -224,6 +251,9 @@ impl Terminals {
     pub fn write(&self, id: u32, data: &str) -> Result<(), String> {
         let mut sessions = self.sessions.lock().unwrap();
         let s = sessions.get_mut(&id).ok_or("That terminal has closed.")?;
+        if under(&self.hidden, &s.folder) {
+            return Err(CLOSED.into());
+        }
         s.writer
             .write_all(data.as_bytes())
             .and_then(|_| s.writer.flush())
@@ -281,7 +311,7 @@ impl Terminals {
     pub fn still_open(&self, window: &str) -> Vec<Open> {
         let sessions = self.sessions.lock().unwrap();
         let mut open: Vec<Open> = (sessions.iter())
-            .filter(|(_, s)| s.window == window)
+            .filter(|(_, s)| s.window == window && !under(&self.hidden, &s.folder))
             .map(|(id, s)| Open {
                 id: *id,
                 folder: s.folder.clone(),
@@ -501,8 +531,41 @@ pub fn terminal_close(t: TerminalsState<'_>, id: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use std::sync::mpsc;
     use std::time::Instant;
+
+    #[test]
+    fn a_shell_in_a_closed_projects_folder_keeps_its_output_for_the_window_until_it_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().canonicalize().unwrap();
+        let t = sh();
+        let (id, mut seen) = open(&t, "main", &folder);
+        t.write(id, "sleep 1; echo later-$((40+2))\n").unwrap();
+        t.hide(vec![folder.clone()]);
+        assert!(
+            t.still_open("main").is_empty(),
+            "not handed to a reloaded window"
+        );
+        assert!(
+            t.write(id, "echo typed\n").is_err(),
+            "nothing typed into it"
+        );
+        assert!(open_err(&t, &folder), "no new shell there");
+        assert!(
+            !seen.until(|s| s.text.contains("later-42")),
+            "its output isn't sent"
+        );
+        t.hide(vec![]);
+        let shown = t.still_open("main");
+        assert_eq!(shown.len(), 1);
+        assert!(shown[0].seen.contains("later-42"), "{:?}", shown[0].seen);
+        t.close(id);
+    }
+
+    fn open_err(t: &Terminals, cwd: &Path) -> bool {
+        t.open("main", cwd, 80, 24, Arc::new(|_| {})).is_err()
+    }
 
     fn sh() -> Terminals {
         // A plain sh with no profile: the tests see only what they type.

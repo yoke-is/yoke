@@ -108,7 +108,7 @@ impl Host {
         let cmd = a["op"].as_str().ok_or_else(unavailable)?;
         if cmd == "projects" {
             let plans = store.storage_plans()?;
-            let projects = store.load_projects()?.unwrap_or_default();
+            let projects = store.open_projects()?.unwrap_or_default();
             return Ok(Value::Array(projects.into_iter().filter(|p| self.guest.hosts(&p.id)).map(|p|json!({
                 "id":p.id,"name":p.name,"storage":plans.get(&p.id).copied().unwrap_or_default()
             })).collect()));
@@ -129,7 +129,7 @@ impl Host {
         if !self.guest.hosts(id) {
             return Err(unavailable());
         }
-        let p = store.get_project(id)?;
+        let p = store.get_open_project(id)?;
         match cmd {
             "tasks" => Ok(json!(beads::list(b, &p)?)),
             "memory" => Ok(json!(beads::memories(b, &p)?)),

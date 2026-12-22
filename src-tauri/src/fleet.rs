@@ -247,7 +247,7 @@ impl Live<'_> {
     fn projects(&self) -> Result<Vec<crate::store::Project>, String> {
         self.0
             .store()
-            .load_projects()
+            .open_projects()
             .map(Option::unwrap_or_default)
             .map_err(|e| format!("couldn't read Yoke's projects: {e}"))
     }

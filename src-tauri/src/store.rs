@@ -864,6 +864,25 @@ impl Store {
         write_json(&self.path("project-actions.json"), &ActionsFile { actions })
     }
 
+    /// The projects the window may show: without those closed to whoever is signed in here. What
+    /// acts on a project missing from the list (forgetting, cleaning up, stopping) reads them all.
+    pub fn open_projects(&self) -> io::Result<Option<Vec<Project>>> {
+        let closed = crate::project_access::closed(&self.dir);
+        Ok(self.load_projects()?.map(|ps| {
+            ps.into_iter()
+                .filter(|p| !closed.contains_key(&p.id))
+                .collect()
+        }))
+    }
+
+    /// A project the window may show, as `get_project`; one closed here isn't found.
+    pub fn get_open_project(&self, id: &str) -> io::Result<Project> {
+        if crate::project_access::is_closed(&self.dir, id) {
+            return Err(not_found(id));
+        }
+        self.get_project(id)
+    }
+
     pub fn get_project(&self, id: &str) -> io::Result<Project> {
         self.load_projects()?
             .unwrap_or_default()
@@ -961,6 +980,31 @@ pub(crate) fn write_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_open_reads_leave_a_closed_project_out_and_the_full_read_keeps_it() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Store::new(d.path().to_path_buf());
+        let kitchen = || KitchenRef {
+            host: LOCAL.into(),
+            name: String::new(),
+        };
+        let mut moved = s.add_project("Moved", "/work/moved", kitchen()).unwrap();
+        moved.id = "p-moved".into();
+        let mut here = s.add_project("Here", "/work/here", kitchen()).unwrap();
+        here.id = "p-here".into();
+        s.save_projects(&[moved, here]).unwrap();
+        crate::project_access::close_for_test(d.path(), "p-moved");
+        let ids = |ps: Vec<Project>| ps.into_iter().map(|p| p.id).collect::<Vec<_>>();
+        assert_eq!(ids(s.open_projects().unwrap().unwrap()), ["p-here"]);
+        assert_eq!(
+            ids(s.load_projects().unwrap().unwrap()),
+            ["p-moved", "p-here"]
+        );
+        assert!(s.get_open_project("p-moved").is_err());
+        assert!(s.get_project("p-moved").is_ok());
+        assert_eq!(s.get_open_project("p-here").unwrap().id, "p-here");
+    }
 
     #[test]
     fn the_action_log_keeps_actions_and_undoes_each_once() {

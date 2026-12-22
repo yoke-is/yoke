@@ -265,6 +265,11 @@ pub struct OwnedRoomsView {
 }
 
 impl Rooms {
+    /// Yoke's data folder, where the saved rooms are.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     pub fn new(dir: PathBuf, bridge: Arc<KitchenBridge>, threads: Arc<Threads>) -> Rooms {
         Rooms {
             dir,

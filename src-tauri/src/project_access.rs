@@ -201,6 +201,67 @@ pub fn closed(dir: &Path) -> BTreeMap<String, Why> {
         .collect()
 }
 
+/// Whether `project` is closed to whoever is signed in here.
+pub fn is_closed(dir: &Path, project: &str) -> bool {
+    matches!(may_open(dir, project), Access::Closed(_))
+}
+
+/// `value` as the window gets it: without each list item or map entry that names a closed project
+/// by id, in a field of its own or as its key, and with a field that is such an item emptied.
+pub fn hidden(dir: &Path, value: impl serde::Serialize) -> serde_json::Value {
+    let mut v = serde_json::to_value(value).unwrap_or(serde_json::Value::Null);
+    let closed = closed(dir);
+    if !closed.is_empty() {
+        let ids: Vec<&str> = closed.keys().map(String::as_str).collect();
+        if names(&v, &ids, false) {
+            return serde_json::Value::Null;
+        }
+        hide(&mut v, &ids);
+    }
+    v
+}
+
+/// Whether `v` is, or has a field that is, one of `ids`, or with `keys` a key that is. Letter case is ignored: a Mac's disk
+/// opens `Yoke.jsonl` for `yoke.jsonl`.
+fn names(v: &serde_json::Value, ids: &[&str], keys: bool) -> bool {
+    use serde_json::Value;
+    let is = |s: &str| {
+        // A named product's preview is `<project>.<key>`.
+        let s = s.trim();
+        let project = crate::site_deploy::project_of(s);
+        ids.iter()
+            .any(|id| id.eq_ignore_ascii_case(s) || id.eq_ignore_ascii_case(project))
+    };
+    match v {
+        Value::String(s) => is(s),
+        Value::Object(fields) => fields
+            .iter()
+            .any(|(k, f)| (keys && is(k)) || matches!(f, Value::String(s) if is(s))),
+        _ => false,
+    }
+}
+
+fn hide(v: &mut serde_json::Value, ids: &[&str]) {
+    use serde_json::Value;
+    match v {
+        Value::Array(items) => {
+            items.retain(|i| !names(i, ids, true));
+            items.iter_mut().for_each(|i| hide(i, ids));
+        }
+        Value::Object(fields) => {
+            fields.retain(|k, _| !ids.iter().any(|id| id.eq_ignore_ascii_case(k.trim())));
+            for f in fields.values_mut() {
+                // A field that is an item about it; a map keyed by project only loses that key.
+                if f.is_object() && names(f, ids, false) {
+                    *f = Value::Null;
+                }
+                hide(f, ids);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Each project with a move record, by its file's name, readable or not. The folder is
 /// `server_move`'s.
 fn recorded(dir: &Path) -> Vec<String> {
@@ -444,6 +505,23 @@ pub fn heard(dir: &Path, relay: &str, room: &str, account: &Account, member: boo
     settle(dir);
 }
 
+/// Closes `project` in the data folder `dir`, as a move to the project server does while nobody
+/// signed in here is known to be a member.
+#[cfg(test)]
+pub(crate) fn close_for_test(dir: &Path, project: &str) {
+    let b = Binding {
+        relay: "https://relay.example".into(),
+        room: format!("room-{project}"),
+        by: "Ada".into(),
+        asked: 1,
+        moved: Some(2),
+        nothing_there: false,
+        chat_from: None,
+    };
+    let path = dir.join("project-server").join(format!("{project}.json"));
+    crate::store::write_json(&path, &b).unwrap();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -627,6 +705,41 @@ mod tests {
         assert_eq!(may_open(d.path(), "p"), Access::Closed(Why::NotConfirmed));
         said(d.path(), "https://relay.example", "r1", &ada(), true);
         assert_eq!(may_open(d.path(), "p"), Access::Open);
+    }
+
+    #[test]
+    fn the_window_gets_nothing_that_names_a_closed_project() {
+        let d = tempfile::tempdir().unwrap();
+        let answer = serde_json::json!({
+            "items": [
+                {"project": "p-moved", "need": "answer"},
+                {"project": "p-here", "need": "answer"},
+                {"id": "P-MOVED.0123456789abcdef", "url": "https://x.example"},
+                "p-moved",
+                "p-here",
+            ],
+            "modes": {"p-moved": "auto", "p-here": "off"},
+            "last": {"project": "p-moved", "cook": "ab"},
+            "note": "nothing of either",
+        });
+        assert_eq!(hidden(d.path(), &answer), answer, "nothing is closed yet");
+        close_for_test(d.path(), "p-moved");
+        assert!(is_closed(d.path(), "p-moved"));
+        assert!(!is_closed(d.path(), "p-here"));
+        assert_eq!(
+            hidden(d.path(), &answer),
+            serde_json::json!({
+                "items": [{"project": "p-here", "need": "answer"}, "p-here"],
+                "modes": {"p-here": "off"},
+                "last": null,
+                "note": "nothing of either",
+            })
+        );
+        assert_eq!(
+            hidden(d.path(), serde_json::json!({"project": "p-moved"})),
+            serde_json::Value::Null,
+            "an answer about it alone is nothing"
+        );
     }
 
     #[test]
