@@ -250,7 +250,7 @@ async function remove(p: Project, item: LibraryItem) {
     confirmed(s, { gone: item.id });
     contents.delete(item.id);
     previews.delete(item.id);
-    thumbnails.delete(thumbnailKey(p.id, item));
+    for (const requested of [false, true]) thumbnails.delete(thumbnailKey(p.id, item, requested));
     s.removed = [...undoable(s.removed, at), { item, at }];
     s.edited = undefined;
     s.error = undefined;
@@ -847,12 +847,13 @@ function readContent(p: Project, i: LibraryItem) {
     });
 }
 
-function thumbnailKey(project: string, i: LibraryItem): string {
-  return `${project}/${i.id}/${i.file}/${i.size}`;
+/** A press of Preview (`requested`) can draw what viewing the card didn't, so each is kept. */
+function thumbnailKey(project: string, i: LibraryItem, requested: boolean): string {
+  return `${project}/${i.id}/${i.file}/${i.size}${requested ? "/requested" : ""}`;
 }
 
 async function readThumbnail(p: Project, i: LibraryItem, requested: boolean): Promise<string | null> {
-  const key = thumbnailKey(p.id, i);
+  const key = thumbnailKey(p.id, i, requested);
   const known = thumbnails.get(key);
   if (known !== undefined) {
     // Keep recently seen cards when a long Library scrolls past the cache limit.
@@ -901,37 +902,53 @@ async function readVisibleThumbnails(observer: IntersectionObserver) {
   }
 }
 
+/** Whether the core draws the item without being asked: not a PDF someone else added. */
+function drawnUnasked(i: LibraryItem, kind: "pdf" | "image"): boolean {
+  return !!i.host_added || kind === "image";
+}
+
 /** `now`: read the picture at once rather than when the card scrolls into view, for a view that
  *  shows only a few and isn't the Library, whose observer stops when the Library leaves the screen. */
 function thumbnail(p: Project, i: LibraryItem, kind: "pdf" | "image", now = false): HTMLElement {
   const box = iconPreview(i, true);
   if (!(i.size > 0 && i.size <= MAX_BYTES)) return box;
-  const key = thumbnailKey(p.id, i);
   const show = async (requested = false) => {
+    const key = thumbnailKey(p.id, i, requested);
     const picture = await readThumbnail(p, i, requested);
-    if (!picture?.startsWith("data:image/png;base64,")) return;
+    if (!picture?.startsWith("data:image/png;base64,")) return offer();
     const img = h("img", { src: picture, alt: kind === "pdf" ? `First page of ${i.title}` : i.title });
     try { await img.decode(); } catch {
       if (thumbnails.get(key) === picture) thumbnails.set(key, null);
-      return;
+      return offer();
     }
     // Cached previews can fill their new card before it is mounted.
     box.classList.replace("none", "image");
     box.replaceChildren(img);
   };
-  if (thumbnails.has(key)) {
-    if (thumbnails.get(key) !== null) void show();
-    return box;
-  }
-  if (!i.host_added) {
+  const asked = thumbnailKey(p.id, i, true);
+  // For someone else's file with no picture yet. A tile (`now`) is a button itself, so has none.
+  const offer = () => {
+    if (i.host_added || now || thumbnails.get(asked) === null || box.querySelector("button")) return;
     const load = button("Preview", async () => {
       load.disabled = true;
       await show(true);
-      if (thumbnails.get(key) === null) load.remove();
+      if (thumbnails.get(asked) === null) load.remove();
       else load.disabled = false;
     }, "lib-add");
     load.setAttribute("aria-label", `Preview ${i.title}`);
     box.append(load);
+  };
+  if (thumbnails.has(asked)) {
+    if (thumbnails.get(asked) !== null) void show(true);
+    return box;
+  }
+  const seen = thumbnails.get(thumbnailKey(p.id, i, false));
+  if (seen === null || !drawnUnasked(i, kind)) {
+    offer();
+    return box;
+  }
+  if (seen !== undefined) {
+    void show();
     return box;
   }
   if (now) {
@@ -1023,9 +1040,8 @@ export function libraryItemsIn(p: Project, fresh = false): LibraryItem[] | "load
 /** An item as a small tile outside the Library: the picture the Library draws unasked on this Mac,
  *  else its kind's icon, with its title. Pressing it shows the item in the Library. */
 export function libraryTile(p: Project, i: LibraryItem): HTMLElement {
-  // Only a file added on this Mac is decoded unasked; the Library's Preview asks for the rest.
-  const local = i.kind === "file" && i.host_added && roleIn(p.id) === "host" ? localThumbnailKind(i) : null;
-  const tile = button([local ? thumbnail(p, i, local, true) : iconPreview(i, true), h("span", { class: "lib-tile-name" }, i.title)], () => openLibraryItem(p.id, i.id), "lib-tile");
+  const local = roleIn(p.id) === "host" ? localThumbnailKind(i) : null;
+  const tile = button([local && drawnUnasked(i, local) ? thumbnail(p, i, local, true) : iconPreview(i, true), h("span", { class: "lib-tile-name" }, i.title)], () => openLibraryItem(p.id, i.id), "lib-tile");
   tile.setAttribute("title", `Show ${i.title} in the Library`);
   return tile;
 }

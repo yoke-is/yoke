@@ -42,6 +42,7 @@ const titles = {
   oversized: 'Oversized image.png',
   offscreen: 'Offscreen image.png',
   shared: 'Shared image.png',
+  sharedPdf: 'Shared notes.pdf',
 };
 
 try {
@@ -62,6 +63,7 @@ try {
     const { data } = await real('library_content', { id, item: image.id });
     const offscreen = await add(titles.offscreen, 'image/png', data);
     const shared = await add(titles.shared, 'image/png', data);
+    const sharedPdf = await add(titles.sharedPdf, 'application/pdf', btoa('%PDF-1.4\n% Yoke mock: selectable text\n'));
     for (let n = 1; n <= 36; n++) await add(`Archive item ${n}.bin`, 'application/octet-stream', btoa('fixture'));
 
     const order = [titles.pdf, titles.image, titles.spreadsheet, titles.corrupt, titles.oversized, 'Launch checklist', 'yoke.is', 'Standup voice note'];
@@ -72,7 +74,7 @@ try {
         const records = await real(command, args, options);
         const front = order.map((title) => records.find((entry) => entry.title === title))
           .map((entry) => entry.id === oversized.id ? { ...entry, size: MAX_BYTES + 1 } : entry);
-        return [...front, ...records.filter((entry) => !order.includes(entry.title) && entry.id !== offscreen.id && entry.id !== shared.id), offscreen, { ...shared, host_added: false }];
+        return [...front, ...records.filter((entry) => !order.includes(entry.title) && entry.id !== offscreen.id && entry.id !== shared.id && entry.id !== sharedPdf.id), offscreen, { ...shared, host_added: false }, { ...sharedPdf, host_added: false }];
       }
       if (command !== 'library_preview') return real(command, args, options);
       calls.push(args.item);
@@ -81,7 +83,7 @@ try {
       return result;
     };
     window.libraryPreviewChecks = { calls, replies };
-    return { pdf: pdf.id, image: image.id, corrupt: corrupt.id, oversized: oversized.id, offscreen: offscreen.id, shared: shared.id };
+    return { pdf: pdf.id, image: image.id, corrupt: corrupt.id, oversized: oversized.id, offscreen: offscreen.id, shared: shared.id, sharedPdf: sharedPdf.id };
   }, titles);
   const calls = () => page.evaluate(() => window.libraryPreviewChecks.calls);
   await open(page);
@@ -107,9 +109,6 @@ try {
       const loaded = await calls();
       assert.deepEqual([...loaded].sort(), [ids.pdf, ids.image, ids.corrupt].sort(), 'Only visible eligible items read their previews, once across density changes');
       assert.ok(await item(page, titles.offscreen).evaluate((el) => el.getBoundingClientRect().top > innerHeight));
-    } else if (density === 'Expanded') {
-      await item(page, titles.pdf).locator('.lib-preview.none').waitFor();
-      await decoded(item(page, titles.image));
     }
     await page.mouse.move(viewport.width - 4, 4);
     await page.screenshot({ path: `${out}/library-preview-${density.toLowerCase()}-${tag}.png` });
@@ -120,15 +119,24 @@ try {
     assert.equal((await calls()).filter((id) => id === ids.offscreen).length, 1, 'Scrolling a card into view loads it once');
     const shared = item(page, titles.shared);
     await shared.scrollIntoViewIfNeeded();
+    assert.ok((await decoded(shared)).fits, 'An image someone else added shows on its own');
+    const sharedPdf = item(page, titles.sharedPdf);
+    await sharedPdf.scrollIntoViewIfNeeded();
     await frames(page);
-    assert.ok(!(await calls()).includes(ids.shared), 'Scrolling a room item into view does not decode it');
-    await shared.getByRole('button', { name: `Preview ${titles.shared}` }).click();
-    assert.ok((await decoded(shared)).fits, 'The host can preview a room item');
+    assert.ok(!(await calls()).includes(ids.sharedPdf), 'Scrolling a PDF someone else added into view does not draw it');
+    await page.screenshot({ path: `${out}/library-preview-shared-${tag}.png` });
+    await sharedPdf.getByRole('button', { name: `Preview ${titles.sharedPdf}` }).click();
+    assert.ok((await decoded(sharedPdf)).fits, 'The host can preview it');
     await show(page, 'Compact');
     await show(page, 'Normal');
     await item(page, titles.pdf).scrollIntoViewIfNeeded();
     await decoded(item(page, titles.pdf));
     assert.equal((await calls()).filter((id) => id === ids.pdf).length, 1, 'A preview survives Compact and redraws');
+  }
+  if (before) {
+    await item(page, titles.shared).scrollIntoViewIfNeeded();
+    await frames(page);
+    await page.screenshot({ path: `${out}/library-preview-shared-${tag}.png` });
   }
   assert.deepEqual(errors, []);
   await page.close();
