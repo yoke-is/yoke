@@ -197,6 +197,12 @@ describe("copy logs", () => {
     await vi.waitFor(() => expect(text(mod)).not.toContain(LINK.url));
   });
 
+  it("a link list this Mac can't read says so, never \"no links\"", async () => {
+    call.mockImplementationOnce(() => Promise.reject("Couldn't read this Mac's list of log links."));
+    const mod = await opened();
+    await vi.waitFor(() => expect(text(mod)).toContain("Couldn't read this Mac's list of log links."));
+  });
+
   it("a copy that fails takes the link button away, so no link holds less than what is shown", async () => {
     const mod = await copied();
     press(mod);

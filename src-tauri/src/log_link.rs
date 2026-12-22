@@ -134,23 +134,24 @@ impl LogLinks {
         }
     }
 
-    /// The links still live, newest first.
-    pub fn list(&self) -> Vec<LinkView> {
+    /// The links still live, newest first; an error when the list can't be read, so the dialog
+    /// never shows "no links" over links that are live.
+    pub fn list(&self) -> Result<Vec<LinkView>, String> {
         let _held = self.saved.lock().unwrap_or_else(|e| e.into_inner());
         let mut links: Vec<Saved> = self
             .load()
-            .unwrap_or_default()
+            .map_err(|_| "Couldn't read this Mac's list of log links.".to_string())?
             .into_iter()
             .filter(|l| l.made_at + KEEP_SECS > now())
             .collect();
         links.sort_by_key(|l| std::cmp::Reverse(l.made_at));
-        links
+        Ok(links
             .into_iter()
             .map(|l| LinkView {
                 url: l.url,
                 expires_at: l.expires_at,
             })
-            .collect()
+            .collect())
     }
 
     /// Upload exactly the text the last copy produced, and keep the link and its delete token.
@@ -334,7 +335,7 @@ mod tests {
         links.copy(|| Ok(copy.into())).unwrap();
         let link = links.make().unwrap();
         assert_eq!(link.url, format!("{base}/logs/{}", "a".repeat(48)));
-        assert_eq!(links.list(), std::slice::from_ref(&link));
+        assert_eq!(links.list().unwrap(), std::slice::from_ref(&link));
         let saved = std::fs::read_to_string(d.path().join(FILE)).unwrap();
         assert!(saved.contains(&"b".repeat(48)), "the delete token is kept");
         use std::os::unix::fs::PermissionsExt;
@@ -350,7 +351,7 @@ mod tests {
         );
         assert!(!log.contains(&"b".repeat(48)), "{log}");
         assert_eq!(links.delete(&link.url).unwrap(), Deleted::Deleted);
-        assert!(links.list().is_empty());
+        assert!(links.list().unwrap().is_empty());
         assert!(!std::fs::read_to_string(d.path().join(FILE))
             .unwrap()
             .contains(&"b".repeat(48)));
@@ -402,9 +403,9 @@ mod tests {
         links.copy(|| Ok("Yoke 1".into())).unwrap();
         let link = links.make().unwrap();
         assert_eq!(links.delete(&link.url).unwrap(), Deleted::AlreadyGone);
-        assert!(links.list().is_empty());
+        assert!(links.list().unwrap().is_empty());
         assert!(links.make().is_err());
-        assert!(links.list().is_empty());
+        assert!(links.list().unwrap().is_empty());
         server.join().unwrap();
     }
 
@@ -421,7 +422,7 @@ mod tests {
             links.make().unwrap_err(),
             "You have 20 live log links. Delete one, then try again."
         );
-        assert!(links.list().is_empty() && !d.path().join(LOG).exists());
+        assert!(links.list().unwrap().is_empty() && !d.path().join(LOG).exists());
         server.join().unwrap();
     }
 
@@ -436,7 +437,7 @@ mod tests {
             made_at: now() - KEEP_SECS - 1,
         };
         links.save(&[old]).unwrap();
-        assert!(links.list().is_empty());
+        assert!(links.list().unwrap().is_empty());
     }
 
     #[test]
@@ -471,5 +472,9 @@ mod tests {
         assert!(std::fs::read_to_string(d.path().join(FILE))
             .unwrap()
             .contains("OLDTOKEN"));
+        assert_eq!(
+            links.list().unwrap_err(),
+            "Couldn't read this Mac's list of log links."
+        );
     }
 }

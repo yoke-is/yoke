@@ -39,8 +39,9 @@ function loadLinks(s: State) {
       s.links = links;
       if (state === s) render();
     },
-    () => {
+    (e: unknown) => {
       s.links = [];
+      s.error = message(e, "Couldn't read this Mac's list of log links.");
       if (state === s) render();
     },
   );
@@ -182,7 +183,7 @@ export function copyLogsModal(): HTMLElement | null {
       h(
         "p",
         { class: "help" },
-        "Puts Yoke's recent log on your clipboard, to paste to a coding agent such as Claude Code or Codex. First this Mac takes out keys, email addresses, the names of people in your projects, anything a log line quotes and any five words in a row that match your chats, and shows projects as project-1, project-2. Copying sends nothing anywhere.",
+        "Puts Yoke's recent log on your clipboard, to paste to a coding agent such as Claude Code or Codex. First this Mac takes out keys, email addresses, the names of people in your projects, quoted phrases and any five words in a row that match your chats, and shows projects as project-1, project-2. Copying sends nothing anywhere.",
       ),
       status ? h("p", { class: `status${s.error ? " error" : ""}`, role: "status" }, status) : null,
       s.text !== null ? h("pre", { class: "copy-logs-text", "aria-label": "What was copied" }, s.text) : null,

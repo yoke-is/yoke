@@ -3817,7 +3817,7 @@ async fn log_link_delete(
 
 /// This Mac's log links still within their week.
 #[tauri::command]
-fn log_links(links: State<'_, Arc<log_link::LogLinks>>) -> Vec<log_link::LinkView> {
+fn log_links(links: State<'_, Arc<log_link::LogLinks>>) -> Result<Vec<log_link::LinkView>, String> {
     links.list()
 }
 

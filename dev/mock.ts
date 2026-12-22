@@ -2525,7 +2525,7 @@ mockIPC(async (cmd, args) => {
       await new Promise((r) => setTimeout(r, 300));
       return [
         `Yoke ${version}`, "macos 15.1 aarch64", "",
-        "Yoke's recent log (4 lines), cleaned on this Mac before copying: keys and tokens, email addresses, phone numbers, street and IP addresses, home folder names, the names of people in your projects, member ids, quoted text, and runs of five or more words that match this Mac's chats are hidden; projects are shown as project-1, project-2 and so on.",
+        "Yoke's recent log (4 lines), cleaned on this Mac before copying: keys and tokens, email addresses, phone numbers, street and IP addresses, home folder names, the names of people in your projects, member ids, quoted phrases, and runs of five or more words that match this Mac's chats are hidden; projects are shown as project-1, project-2 and so on.",
         "",
         "2026-12-21 10:02:11 -0800 yoke: kitchen status for project-1: ok",
         "2026-12-21 10:02:14 -0800 yoke: relay connect failed: Authorization: «redacted»",

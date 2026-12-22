@@ -395,50 +395,43 @@ fn quote_marks(text: &str) -> String {
         .collect()
 }
 
-/// `text` with each quoted span of more than one word shown as `[quoted]`, in its own quotes: a
-/// log line that quotes a message, its own or inside another tool's error, shows none of it,
-/// however short. A one-word quote (a file name, an id, a status) stays readable. A `"` opens a
-/// quote wherever it stands; a `'` only where it can't be an apostrophe (after a space or
-/// punctuation, or a Python string prefix such as `u'`).
+/// `text` with, on each line, everything from its first quote mark to its last shown as
+/// `"[quoted]"` when that holds more than one word: a log line that quotes a message, its own or
+/// inside another tool's error, shows none of it, however short, and however the message nests
+/// quotes of its own. A line whose quotes hold one word (a file name, an id, a status) stays
+/// readable. A `'` between two letters is an apostrophe (`it's`), not a quote mark, unless it
+/// follows a Python string prefix (`u'`).
 fn quotes_hidden(text: &str) -> String {
-    let word = |c: Option<&char>| c.is_some_and(|c| c.is_alphanumeric());
-    let chars: Vec<char> = quote_marks(text).chars().collect();
-    let at = |i: usize, back: usize| i.checked_sub(back).and_then(|p| chars.get(p));
-    let prefix = |i: usize| {
-        at(i, 1).is_some_and(|c| matches!(c, 'u' | 'b' | 'r' | 'f' | 'U' | 'B' | 'R' | 'F'))
-            && !word(at(i, 2))
-    };
-    let mut out = String::with_capacity(text.len());
-    let mut i = 0;
-    while i < chars.len() {
-        let q = chars[i];
-        let opens = q == '"' || (q == '\'' && (!word(at(i, 1)) || prefix(i)));
-        let close = opens
-            .then(|| {
-                (i + 1..chars.len())
-                    .take_while(|&k| chars[k] != '\n')
-                    .find(|&k| chars[k] == q && (q == '"' || !word(chars.get(k + 1))))
-            })
-            .flatten();
-        match close {
-            Some(k) => {
-                let inner: String = chars[i + 1..k].iter().collect();
-                if inner.contains(char::is_whitespace) || inner.contains("\\n") {
-                    out.push(q);
-                    out.push_str("[quoted]");
-                    out.push(q);
-                } else {
-                    out.extend(&chars[i..=k]);
+    let alnum = |c: Option<&char>| c.is_some_and(|c| c.is_alphanumeric());
+    quote_marks(text)
+        .split('\n')
+        .map(|line| {
+            let chars: Vec<char> = line.chars().collect();
+            let at = |i: usize, back: usize| i.checked_sub(back).and_then(|p| chars.get(p));
+            let prefix =
+                |i: usize| at(i, 1).is_some_and(|c| "ubrfUBRF".contains(*c)) && !alnum(at(i, 2));
+            let mark = |i: usize| match chars[i] {
+                '"' => true,
+                '\'' => !(alnum(at(i, 1)) && alnum(chars.get(i + 1))) || prefix(i),
+                _ => false,
+            };
+            let marks: Vec<usize> = (0..chars.len()).filter(|&i| mark(i)).collect();
+            match (marks.first(), marks.last()) {
+                (Some(&a), Some(&b)) if a < b => {
+                    let inner: String = chars[a + 1..b].iter().collect();
+                    if inner.contains(char::is_whitespace) || inner.contains("\\n") {
+                        let head: String = chars[..a].iter().collect();
+                        let tail: String = chars[b + 1..].iter().collect();
+                        format!("{head}\"[quoted]\"{tail}")
+                    } else {
+                        line.to_string()
+                    }
                 }
-                i = k + 1;
+                _ => line.to_string(),
             }
-            None => {
-                out.push(q);
-                i += 1;
-            }
-        }
-    }
-    out
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The log lines cleaned: chat hidden, projects numbered, member ids and everything
@@ -506,7 +499,7 @@ pub fn text(
     let head = format!(
         "Yoke {version}\n{os}\n\nYoke's recent log ({} lines), cleaned on this Mac before copying: keys and tokens, \
          email addresses, phone numbers, street and IP addresses, home folder names, the names of people in your \
-         projects, member ids, quoted text, and runs of five or more words that match this Mac's chats are hidden; \
+         projects, member ids, quoted phrases, and runs of five or more words that match this Mac's chats are hidden; \
          projects are shown as project-1, project-2 and so on.\n\n",
         lines.len()
     );
@@ -822,7 +815,7 @@ mod tests {
                 "refused by peer",
                 "yoke: reading ~/Library/Application Support/[link] failed",
                 "yoke: agent said ship it",
-                "yoke: kitchen failed: error: no such ticket \"[quoted]\" (exit 1); see '[quoted]', \"config.json\" and 'P2'",
+                "yoke: kitchen failed: error: no such ticket \"[quoted]\"",
             ]
             .join("\n")
         );
@@ -831,29 +824,45 @@ mod tests {
     #[test]
     fn quoted_words_are_hidden_wherever_a_log_quotes_them() {
         let lines = vec![
-            "yoke: kitchen: error: pathspec 'fire bob quietly' did not match; wasn't sent"
-                .to_string(),
-            "yoke: ticket Some(\"please fire\\nbob\") and \"ok\" and \"a\" \"b c\"".to_string(),
-            "yoke: it's the agents' turn, isn't it".to_string(),
-            "yoke: relay said {\"error\":\"bad token\",\"code\":\"expired\"}".to_string(),
-            r#"yoke: relay body={\"text\":\"ship it now\"} sent"#.to_string(),
-            "yoke: unknown ticket `fire bob tomorrow` and «the merger is off» and ‹call me at five›".to_string(),
-            "yoke: „ship it now“ and ＂fire bob＂ and text=u'call me at five' and msg\"the merger is off\"".to_string(),
-        ];
+            "yoke: kitchen: error: pathspec 'fire bob quietly' did not match; wasn't sent",
+            "yoke: ticket Some(\"please fire\\nbob\") and \"ok\" and \"a\" \"b c\"",
+            "yoke: it's the agents' turn, isn't it",
+            "yoke: relay said {\"error\":\"bad token\",\"code\":\"expired\"}",
+            r#"yoke: relay body={\"text\":\"ship it now\"} sent"#,
+            "yoke: unknown ticket `fire bob tomorrow` and «the merger is off» and ‹call me at five›",
+            "yoke: „ship it now“ and ＂fire bob＂ and msg\"the merger is off\"",
+            "yoke: msg text=u'call me at five' ok",
+            "yoke: ticket \"tell bob \\\"the merger is off\\\" tomorrow\" failed",
+            "yoke: ticket \"run `npm ci` then deploy staging\" failed",
+            "yoke: ticket 'tell the agents' plan to bob' failed",
+            "yoke: screen 5\" wide; ticket \"fire bob quietly\" failed",
+            "yoke: wrote \"config.json\" and 'P2' ok",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect::<Vec<_>>();
         let out = clean(&lines, &Known::default(), None, &mut |_| {});
         assert_eq!(
             out,
             [
-                "yoke: kitchen: error: pathspec '[quoted]' did not match; wasn't sent",
-                "yoke: ticket Some(\"[quoted]\") and \"ok\" and \"a\" \"[quoted]\"",
+                "yoke: kitchen: error: pathspec \"[quoted]\" did not match; wasn't sent",
+                "yoke: ticket Some(\"[quoted]\"",
                 "yoke: it's the agents' turn, isn't it",
-                "yoke: relay said {\"error\":\"[quoted]\",\"code\":\"expired\"}",
-                r#"yoke: relay body={"text":"[quoted]"} sent"#,
-                "yoke: unknown ticket \"[quoted]\" and \"[quoted]\" and \"[quoted]\"",
-                "yoke: \"[quoted]\" and \"[quoted]\" and text=u'[quoted]' and msg\"[quoted]\"",
+                "yoke: relay said {\"[quoted]\"}",
+                "yoke: relay body={\"[quoted]\"} sent",
+                "yoke: unknown ticket \"[quoted]\"",
+                "yoke: \"[quoted]\"",
+                "yoke: msg text=u\"[quoted]\" ok",
+                "yoke: ticket \"[quoted]\" failed",
+                "yoke: ticket \"[quoted]\" failed",
+                "yoke: ticket \"[quoted]\" failed",
+                "yoke: screen 5\"[quoted]\" failed",
+                "yoke: wrote \"[quoted]\" ok",
             ]
             .join("\n")
         );
+        let kept = vec!["yoke: wrote \"config.json\" ok".to_string()];
+        assert_eq!(clean(&kept, &Known::default(), None, &mut |_| {}), kept[0]);
     }
 
     #[test]
