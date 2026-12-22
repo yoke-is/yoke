@@ -3319,6 +3319,7 @@ fn local_path(tools: &ToolPaths) -> String {
 /// channels open through background children. On failure keep the inherited PATH. Either way,
 /// the usual tool folders follow it: a bare SSH PATH would start a kitchen supervisor that
 /// can't find tmux, and keeps that PATH for as long as it runs.
+/// They are in RESOLVE_SCRIPT's order, so agents find the same bd as the app, Yoke's own last.
 fn login_script(script: &str) -> String {
     let capture = format!(
         "exec /bin/sh -c {}",
@@ -3343,7 +3344,7 @@ fn login_script(script: &str) -> String {
   trap - EXIT HUP INT TERM
 }}
 yoke_bridge_login_path
-for yoke_bridge_dir in "$HOME/.local/bin" /opt/homebrew/bin /usr/local/bin; do
+for yoke_bridge_dir in "$HOME/.local/bin" /opt/homebrew/bin /usr/local/bin "$HOME/.cargo/bin" "$HOME/bin" "$HOME/.local/share/yoke-worker/bd/bin"; do
   case ":$PATH:" in *":$yoke_bridge_dir:"*) ;; *) PATH=${{PATH:+$PATH:}}$yoke_bridge_dir ;; esac
 done
 export PATH
@@ -5725,8 +5726,8 @@ esac
             assert_eq!(
                 out.stdout,
                 format!(
-                    "/usr/bin:/bin:{}/.local/bin:/opt/homebrew/bin:/usr/local/bin",
-                    rig.dir.path().display()
+                    "/usr/bin:/bin:{h}/.local/bin:/opt/homebrew/bin:/usr/local/bin:{h}/.cargo/bin:{h}/bin:{h}/.local/share/yoke-worker/bd/bin",
+ h = rig.dir.path().display()
                 ),
                 "profile exit {code}"
             );
@@ -5750,6 +5751,50 @@ esac
         );
     }
 
+    #[test]
+    fn a_kitchen_setup_kept_finds_yokes_bd_only_where_the_mac_has_no_other() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let put = |at: &str, body: &str| {
+            let file = home.path().join(at);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            file.display().to_string()
+        };
+        // The person's own, and Yoke's launcher from before it knew of bd.
+        let kitchens = [
+            put("theirs/kitchen", "command -v bd"),
+            put(
+                "shim/kitchen",
+                "export PATH=\"$HOME/none:$PATH\"\ncommand -v bd",
+            ),
+        ];
+        // Leave out this test Mac's own tools.
+        let found = |kitchen: &str| {
+            let body =
+                login_script(&sh_quote(kitchen)).replace(" /opt/homebrew/bin /usr/local/bin", "");
+            let out = std::process::Command::new("/bin/sh")
+                .args(["-c", &body])
+                .env_clear()
+                .env("HOME", home.path())
+                .env("PATH", "/usr/bin:/bin")
+                .env("SHELL", "/bin/none")
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        for at in [
+            ".local/share/yoke-worker/bd/bin/bd",
+            "bin/bd",
+            ".cargo/bin/bd",
+        ] {
+            let bd = put(at, "");
+            for kitchen in &kitchens {
+                assert_eq!(found(kitchen), bd);
+            }
+        }
+    }
     #[test]
     fn remote_calls_add_the_tool_folders_after_the_login_path_even_when_it_fails() {
         let rig = Rig::new();
@@ -5776,12 +5821,12 @@ esac
         assert_eq!(
             path("exit 3\n"),
             format!(
-                "/usr/bin:/bin:/usr/sbin:/sbin:{h}/.local/bin:/opt/homebrew/bin:/usr/local/bin"
+                "/usr/bin:/bin:/usr/sbin:/sbin:{h}/.local/bin:/opt/homebrew/bin:/usr/local/bin:{h}/.cargo/bin:{h}/bin:{h}/.local/share/yoke-worker/bd/bin"
             )
         );
         assert_eq!(
             path("export PATH=/opt/homebrew/bin:/login/bin\n"),
-            format!("/opt/homebrew/bin:/login/bin:{h}/.local/bin:/usr/local/bin")
+            format!("/opt/homebrew/bin:/login/bin:{h}/.local/bin:/usr/local/bin:{h}/.cargo/bin:{h}/bin:{h}/.local/share/yoke-worker/bd/bin")
         );
     }
 
