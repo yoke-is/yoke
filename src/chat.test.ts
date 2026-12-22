@@ -284,7 +284,7 @@ describe("sendMessage", () => {
     const { channelsOf } = await import("./components/channelsPanel");
     setupFanout();
     agents.frontDesks = {};
-    app.state.status.set(fanHome.id, { agents: [{ name: "dragon", role: "eng" }, { name: "researcher-1", role: "researcher" }] });
+    Object.assign(app.state, { status: new Map([[fanHome.id, { agents: [{ name: "dragon", role: "eng" }, { name: "researcher-1", role: "researcher" }] }]]) });
     const cooks: (string | undefined)[] = [];
     app.call.mockImplementation(async (cmd: string, args) => {
       if (cmd === "channels_list") return { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "room", at: 1, agents: ["dragon", "researcher-1"] }], placed: {} };
