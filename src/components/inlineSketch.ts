@@ -1,10 +1,11 @@
-import { Library, Trash2, X } from "lucide";
+import { Library, X } from "lucide";
 import type { CanvasAdapter, CanvasEditor } from "../canvas/adapter";
 import { connectionPauseReason } from "../stopSignal";
 import { button, h } from "../dom";
 import { confirmDialog } from "./confirmDialog";
 import { iconButton } from "./icons";
 import "./inlineSketch.css";
+import { Trash2 } from "lucide";
 
 /** `entry`: the history entry this draft was kept as, so keeping it again updates that one. */
 export interface SketchDraft { scene: string; note: string; entry?: string }
@@ -93,8 +94,10 @@ class Sketch {
     }, "sketch-discard");
     this.root = h("section", { class: "inline-sketch", "aria-label": "Sketch feedback", "data-draft": "" },
       h("header", {}, h("strong", {}, "Sketch a change"), h("span", { class: "inline-sketch-actions" }, keep, discard)), this.host,
-      h("label", {}, "Note ", this.note), h("footer", {}, this.status, h("span", { class: "sketch-actions" }, this.snapshot, this.attach)), this.history, this.removed);
-    this.history.hidden = this.removed.hidden = true;
+      h("label", {}, "Note ", this.note), h("footer", {}, this.status, h("span", { class: "sketch-actions" }, this.snapshot, this.attach)), this.history);
+    this.history.hidden = true;
+    this.root.append(this.removed);
+    this.removed.hidden = true;
     this.attach.disabled = this.snapshot.disabled = this.note.disabled = true;
     this.note.addEventListener("input", () => { this.revision++; this.persist(); });
     void this.start();
@@ -141,8 +144,9 @@ class Sketch {
   }
 
   /** Draw the project's kept and attached sketches under the panel, each a button that reopens it,
-   *  and under them the last one removed. `failed`: why a Remove or an Undo didn't go through. */
-  private async showHistory(failed?: string) {
+   *  and under them the last one removed. `failed`: why a Remove or an Undo didn't go through.
+   *  `next`: where focus goes when the button pressed went with its sketch. */
+  private async showHistory(failed?: string, next?: () => HTMLElement | null | undefined) {
     const history = this.io.history;
     if (!history || this.disposed) return;
     const turn = ++this.listing;
@@ -151,7 +155,7 @@ class Sketch {
     try {
       [items, gone] = await Promise.all([history.list(), history.removed().catch(() => [])]);
     } catch {
-      if (failed && turn === this.listing) this.sayRemoved(failed);
+      if (failed && turn === this.listing) this.showRemoved(undefined, failed);
       return;
     }
     if (this.disposed || turn !== this.listing || !Array.isArray(items)) return;
@@ -169,59 +173,11 @@ class Sketch {
       const remove = iconButton(Trash2, `Remove sketch ${name}`, () => void this.remove(item), "sketch-history-remove");
       return h("div", { role: "listitem", class: "sketch-history-entry", "data-entry": item.id }, open, remove);
     }));
+    this.showRemoved(gone[0], failed);
+    // Shown while focus moves: it can't go into a hidden row, as after Undo of the only sketch.
+    this.history.hidden = false;
+    if (!document.activeElement || document.activeElement === document.body) next?.()?.focus();
     this.history.hidden = items.length === 0;
-    const last = gone[0];
-    if (failed) this.sayRemoved(failed);
-    else if (last) this.sayRemoved(`Removed ${last.name || UNTITLED}. You can undo this for a day.`, button("Undo", () => void this.restore(last.id), "link sketch-history-undo"));
-    else this.sayRemoved();
-  }
-
-  private sayRemoved(...said: (string | HTMLElement)[]) {
-    this.removed.replaceChildren(...said.flatMap((part, i) => (i ? [" ", part] : [part])));
-    this.removed.hidden = said.length === 0;
-  }
-
-  /** Take `item` out of the history, after any keep already under way. What is open in the editor
-   *  stays there; keeping it again makes a new entry. */
-  private async remove(item: SketchHistoryItem) {
-    const history = this.io.history;
-    if (!history) return;
-    const ids = () => [...this.history.querySelectorAll<HTMLElement>("[data-entry]")].map(el => el.dataset.entry!);
-    const at = ids().indexOf(item.id);
-    await this.change(() => history.remove(item.id), `Couldn't remove ${item.name || UNTITLED}`, () => {
-      if (this.entry !== item.id) return;
-      this.entry = null;
-      this.persist(true);
-    });
-    // The button pressed went with its sketch: focus moves on rather than dropping to the page.
-    if (this.disposed || (document.activeElement && document.activeElement !== document.body)) return;
-    const left = ids();
-    const next = left[Math.min(at, left.length - 1)];
-    const row = [...this.history.querySelectorAll<HTMLElement>("[data-entry]")].find(el => el.dataset.entry === next);
-    (row?.querySelector<HTMLElement>(".sketch-history-remove") ?? this.removed.querySelector<HTMLElement>("button"))?.focus();
-  }
-
-  private async restore(id: string) {
-    const history = this.io.history;
-    if (!history) return;
-    await this.change(() => history.restore(id), "Couldn't bring that sketch back");
-    if (this.disposed || (document.activeElement && document.activeElement !== document.body)) return;
-    [...this.history.querySelectorAll<HTMLElement>("[data-entry]")].find(el => el.dataset.entry === id)?.querySelector<HTMLElement>("button")?.focus();
-  }
-
-  /** Make one change to the history in turn with the keeps, then draw it again. */
-  private async change(make: () => Promise<unknown>, failed: string, done?: () => void) {
-    const changing = this.keeping.then(async () => {
-      try {
-        await make();
-        if (!this.disposed) done?.();
-        await this.showHistory();
-      } catch (e) {
-        await this.showHistory(`${failed}: ${(e as { message?: string }).message ?? String(e)}`);
-      }
-    });
-    this.keeping = changing;
-    await changing;
   }
 
   /** Keep `draft` in the history as `kind`: as entry `id`, else as this sketch's own entry once the
@@ -289,6 +245,57 @@ class Sketch {
     this.revision++;
     this.persist(true, { scene, note: item.name, ...(this.entry ? { entry: this.entry } : {}) });
     void this.showHistory();
+  }
+
+  /** Say `failed`, and that `last` was removed, with its Undo. */
+  private showRemoved(last?: Pick<SketchHistoryItem, "id" | "name">, failed?: string) {
+    const said = [failed, last && `Removed ${last.name || UNTITLED}. You can undo this for a day.`].filter(Boolean).join(" ");
+    this.removed.replaceChildren(said, ...(last ? [" ", button("Undo", () => void this.restore(last.id), "link sketch-history-undo")] : []));
+    this.removed.hidden = !said;
+  }
+
+  private rows() {
+    return [...this.history.querySelectorAll<HTMLElement>("[data-entry]")];
+  }
+
+  /** Take `item` out of the history, after any keep already under way. What is open in the editor
+   *  stays there; keeping it again makes a new entry. Opening another sketch doesn't keep it again
+   *  unless it changed since it was kept: the person has just removed that drawing. */
+  private async remove(item: SketchHistoryItem) {
+    const history = this.io.history;
+    if (!history) return;
+    const at = this.rows().findIndex(row => row.dataset.entry === item.id);
+    await this.change(async () => {
+      await history.remove(item.id);
+      if (this.disposed || this.entry !== item.id) return;
+      this.entry = null;
+      this.persist(true);
+    }, `Couldn't remove ${item.name || UNTITLED}`, () => {
+      const rows = this.rows();
+      return (rows[Math.min(at, rows.length - 1)] ?? this.removed).querySelector<HTMLElement>(".sketch-history-remove, .sketch-history-undo");
+    });
+  }
+
+  private async restore(id: string) {
+    const history = this.io.history;
+    if (!history) return;
+    await this.change(() => history.restore(id), "Couldn't bring that sketch back",
+      () => (this.rows().find(row => row.dataset.entry === id) ?? this.removed).querySelector<HTMLElement>("button"));
+  }
+
+  /** Make one change to the history in turn with the keeps, then draw it again. */
+  private async change(make: () => Promise<unknown>, failed: string, next: () => HTMLElement | null) {
+    const changing = this.keeping.then(async () => {
+      let why: string | undefined;
+      try {
+        await make();
+      } catch (e) {
+        why = `${failed}: ${(e as { message?: string }).message ?? String(e)}`;
+      }
+      await this.showHistory(why, next);
+    });
+    this.keeping = changing;
+    await changing;
   }
 
   /** `given`: the draft to keep, for an editor that has just mounted and can't be read yet. */

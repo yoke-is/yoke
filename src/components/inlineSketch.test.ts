@@ -173,8 +173,25 @@ it("says why a sketch couldn't be removed or brought back, and keeps showing it"
  bin(root,"Header").click();await flush();
  expect(removedLine(root).textContent).toBe("Couldn't remove Header: The disk is full.");expect(strip(root)).toHaveLength(3);
  bin(root,"Header").click();await flush();expect(strip(root)).toHaveLength(2);
+ removedLine(root).querySelector("button")!.focus();
  vi.mocked(history.restore).mockRejectedValueOnce({kind:"invalid",message:"That sketch can't be brought back any more."});
- press(root,"Undo");await flush();expect(removedLine(root).textContent).toBe("Couldn't bring that sketch back: That sketch can't be brought back any more.");
+ press(root,"Undo");await flush();expect(removedLine(root).textContent).toBe("Couldn't bring that sketch back: That sketch can't be brought back any more. Removed Header. You can undo this for a day. Undo");
+ // Undo is still there to try again, and holds focus.
+ const undo=removedLine(root).querySelector("button")!;expect(document.activeElement).toBe(undo);
+ undo.click();await flush();expect(strip(root)).toHaveLength(3);expect(removedLine(root).hidden).toBe(true);
+});
+it("opening another sketch doesn't bring back the open one just removed, unless it was drawn on since",async()=>{
+ const pick=(root:HTMLElement,label:string)=>root.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click();
+ for(const drawnOn of [false,true]){
+  const r=rig();const history=withHistory(r,[...three]);const root=await r.open();
+  pick(root,"Open draft sketch Header");await flush();vi.mocked(history.keep).mockClear();
+  bin(root,"Header").click();await flush();
+  if(drawnOn)r.edit("more");
+  pick(root,"Open attached sketch Red button");await flush();
+  expect(root.querySelector("input")!.value).toBe("Red button");
+  expect(vi.mocked(history.keep).mock.calls.map(([k])=>[k.id,k.name])).toEqual(drawnOn?[[null,"Header"]]:[]);
+  dropSketches(new Set());
+ }
 });
 it("waits for a keep under way before removing, and an older listing never draws a removed sketch again",async()=>{
  const r=rig();const history=withHistory(r,[...three]);const root=await r.open();r.edit("new");

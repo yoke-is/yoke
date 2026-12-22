@@ -877,7 +877,14 @@ mod tests {
         fs::create_dir(dir.join("removed.json")).unwrap();
         assert!(remove(root, "p", &id, "Ada", 10).is_err());
         assert_eq!(listed(root), ["logo"]);
-        assert_eq!(log(root), "");
+        fs::remove_dir(dir.join("removed.json")).unwrap();
+        // A change that fails once its line is written takes only that line back.
+        remove(root, "p", &id, "Ada", 10).unwrap();
+        let before = log(root);
+        let full = || Err(BridgeError::Invalid("The disk is full.".into()));
+        let gone = entry(&id, "logo", Kind::Draft, 1);
+        assert!(logged(&dir, 11, "Ada", "restore", &gone, full).is_err());
+        assert_eq!(log(root), before);
     }
 
     #[test]
