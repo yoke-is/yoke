@@ -22,6 +22,18 @@ export interface Author {
 
 export const HOST: Author = { name: "", role: "host" };
 
+/** Per thread array, what the passes over the whole thread worked out. A thread that changes is
+ *  given a new array (each poll sets one), so an answer kept here stands while the array does; one
+ *  grown in place, as `askersWaiting` also allows for, is worked out again. A long thread is asked
+ *  the same things several times in one redraw, and again by each redraw. */
+const perThread = new WeakMap<ChatEvent[], { length: number; answers: Map<string, unknown> }>();
+function kept<T>(events: ChatEvent[], key: string, work: () => T): T {
+  let held = perThread.get(events);
+  if (!held || held.length !== events.length) perThread.set(events, (held = { length: events.length, answers: new Map() }));
+  if (!held.answers.has(key)) held.answers.set(key, work());
+  return held.answers.get(key) as T;
+}
+
 export type ChatEvent =
   | AgentChat
   /** `context`: what the user had selected in the window, sent ahead of `text`. */
@@ -42,7 +54,10 @@ export type ChatEvent =
    *  any agent replied, so it isn't shown to anyone. */
   | { type: "cancelled"; id: string; at: number; deleted?: boolean }
   /** `author` put `emoji` on the message whose reply source is `target`; `on` false takes it back. */
-  | { type: "reaction"; id: string; at: number; target: string; emoji: string; on: boolean; author?: ReactionAuthor };
+  | { type: "reaction"; id: string; at: number; target: string; emoji: string; on: boolean; author?: ReactionAuthor }
+  /** `author` asked again for an answer to message `id`, which waits afresh from `at`. `resent`: its
+   *  words went again, since its agent no longer had it; otherwise its agent was reminded of it. */
+  | { type: "asked_again"; id: string; at: number; resent: boolean; ticket?: string; author?: Author };
 
 /** Who reacted: a person, as any author, or an agent by its roster name. */
 export type ReactionAuthor = Author | { id?: string; name: string; role: "agent" };
@@ -97,6 +112,8 @@ export interface Turn {
   steered?: "entered" | "typed";
   /** The host pressed Escape on the cook mid-turn; the turn has no words of its own. */
   interrupted?: boolean;
+  /** The latest time someone asked again for an answer, and whether the words went again. */
+  askedAgain?: { at: number; resent: boolean };
 }
 
 /** Whether `viewer` wrote the turn, so it is drawn as "me". */
@@ -143,6 +160,10 @@ const RECEIPT = "<!-- yoke:front-desk-receipt -->";
 export const SLOW_MS = 10 * 60 * 1000;
 
 export function turns(events: ChatEvent[]): Turn[] {
+  return kept(events, "turns", () => buildTurns(events)).slice();
+}
+
+function buildTurns(events: ChatEvent[]): Turn[] {
   const out: Turn[] = [];
   const byId = new Map<string, Turn>();
   for (const e of events) {
@@ -177,6 +198,11 @@ export function turns(events: ChatEvent[]): Turn[] {
   for (const e of events) {
     if (e.type === "bot" && e.role !== "me") {
       byId.get(e.id)?.replies.push({ key: eventKey(e), at: e.at, text: e.text, isFinal: true, from: e.from, note: e.role === "note" });
+      continue;
+    }
+    if (e.type === "asked_again") {
+      const asked = byId.get(e.id);
+      if (asked && e.at >= (asked.askedAgain?.at ?? 0)) asked.askedAgain = { at: e.at, resent: e.resent };
       continue;
     }
     if (e.type === "cancelled") {
@@ -226,7 +252,23 @@ export function turns(events: ChatEvent[]): Turn[] {
 export function waitState(t: Turn, now: number): "answered" | "cancelled" | "working" | "slow" {
   if (t.answered) return "answered";
   if (t.cancelled) return "cancelled";
-  return now - t.at >= SLOW_MS ? "slow" : "working";
+  return now - waitingSince(t) >= SLOW_MS ? "slow" : "working";
+}
+
+/** When the turn's current wait began: when it was sent, or last asked again. */
+export function waitingSince(t: Turn): number {
+  return Math.max(t.at, t.askedAgain?.at ?? 0);
+}
+
+/** Past this, an unanswered message no longer counts as waiting: Yoke stops polling for its reply long before. */
+const WAIT_COUNTED_MS = 24 * 3600 * 1000;
+
+/** How long the oldest message a person sent `project`'s Concierge has waited for its answer, or
+ *  null when none waits. Messages to one of its agents by name, steers and Yoke's notices aren't
+ *  in its queue. */
+export function oldestWaiting(all: readonly Turn[], project: string, now: number): number | null {
+  const open = all.filter((t) => t.to === project && !t.cook && !t.bot && !t.posted && !t.steered && !t.interrupted && !t.handedOff && t.author.role !== "notice" && !t.answered && !t.cancelled && !t.deleted && now - t.at < WAIT_COUNTED_MS);
+  return open.length ? now - Math.min(...open.map((t) => t.at)) : null;
 }
 
 /** "45 s", "1 min 12 s", "1 h 3 min". */
@@ -605,6 +647,7 @@ export function eventKey(e: ChatEvent): string {
   if (e.type === "posted") return `posted|${e.id}`;
   if (e.type === "cancelled") return `cancelled|${e.id}`;
   if (e.type === "reaction") return `reaction|${e.id}`;
+  if (e.type === "asked_again") return `asked_again|${e.id}|${e.at}`;
   return `sent|${e.id}`;
 }
 
@@ -745,7 +788,17 @@ export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: Read
 }
 
 /** `waitingAsks`, each with the index in `events` of the event the chat draws it as. */
-export function waitingAsksAt(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): { ask: ChatEvent; at: number }[] {
+export function waitingAsksAt(...args: Parameters<typeof findWaitingAsks>): { ask: ChatEvent; at: number }[] {
+  const [events, ...asked] = args;
+  return kept(events, askedKey("waitingAsksAt", asked), () => findWaitingAsks(...args)).slice();
+}
+
+/** What a kept answer was asked with: every argument after the thread, a set by its sorted contents,
+ *  so an argument added later (who is asking, the marks they made) is part of the key on its own. */
+const askedKey = (what: string, asked: unknown[]) =>
+  JSON.stringify([what, ...asked], (_, v: unknown) => (v instanceof Set ? [...(v as Set<string>)].sort() : v));
+
+function findWaitingAsks(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): { ask: ChatEvent; at: number }[] {
   const asks: { ask: ChatEvent; at: number }[] = [];
   const answeredAgents = new Set<string>();
   const movedOn = new Set<string>();
@@ -974,6 +1027,10 @@ function drawnReplies(events: ChatEvent[]): (Drawn | undefined)[] {
  *  index of the event drawn there (the reply's own first copy, else the first event with the key);
  *  and `edit`, that it is a reviewer's edit drawn in place of another reply. */
 export function drawnPlaces(events: ChatEvent[]): { key: string; place: number; edit: boolean }[] {
+  return kept(events, "drawnPlaces", () => findDrawnPlaces(events));
+}
+
+function findDrawnPlaces(events: ChatEvent[]): { key: string; place: number; edit: boolean }[] {
   const drawn = drawnReplies(events);
   const keys = events.map((e, i) => drawn[i]?.key ?? eventKey(e));
   // An event whose own key came before is the same file delivered again: a copy, which is neither

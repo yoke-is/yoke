@@ -2821,7 +2821,7 @@ class Board {
     }
     // The move a task offers redraws as Share's does: asked, moving, then moved.
     if (this.drawnMove !== null && this.drawnMove !== liveServerMoveKey(this.project)) {
-      // A keyboard press of the move keeps focus on what replaces it (Move it, after the first press).
+      // A keyboard press of the move keeps focus on what replaces it (Move sharing, after the first press).
       const onMove = !!document.activeElement?.closest(".drawer .unblock-move");
       this.render();
       if (onMove) this.el.querySelector<HTMLElement>(".drawer .unblock-move button")?.focus();

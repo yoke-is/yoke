@@ -21,13 +21,15 @@ concurrency:
 
 jobs:
   # macOS runners are scarce (GitHub runs 5 macOS jobs at once on this plan), so the macOS jobs
-  # (build-and-test, app-bar-fit) never run on a PR: running them there and again in the merge
-  # queue left queued PRs waiting up to an hour for a free Mac. A merge group runs them when its own
-  # PR (diffed against the queue entry ahead of it) changes something they check: Rust, scripts,
-  # CI, Cargo or package files (scripts/ci/needs-macos.sh) for build-and-test, frontend files for
-  # app-bar-fit. On a PR, Rust is checked on Linux only: formatting (rust-fmt) and clippy outside
-  # macOS-only code (rust-clippy-linux). A test failure, or a clippy error in macOS-only code,
-  # first shows when the queue drops the PR, so run clippy and test before queueing.
+  # (build-and-test, app-bar-fit) never run on a PR: running them there and again in the merge queue
+  # left queued PRs waiting up to an hour for a free Mac. A merge group runs them when its own PR
+  # (diffed against the queue entry ahead of it) changes something they check: Rust, scripts, CI,
+  # Cargo or package files (scripts/ci/needs-macos.sh) for build-and-test, frontend files for
+  # app-bar-fit. When needs-macos.sh finds nothing the Rust legs read, only scripts, other workflows
+  # or package files, it runs one build-and-test leg with the script tests and no Rust. On a PR,
+  # Rust is checked on Linux only: formatting (rust-fmt) and clippy outside macOS-only code
+  # (rust-clippy-linux). A test failure, or a clippy error in macOS-only code, first shows when the
+  # queue drops the PR, so run clippy and test before queueing.
   # Manual/daily main runs run them to seed the shared dependency and bundled-tool caches, except
   # that a daily run started while the merge queue has macOS jobs waiting or running leaves the Macs
   # to the queue: GitHub starts scheduled runs hours late, and its macOS legs held up a queue that
@@ -41,6 +43,7 @@ jobs:
       actions: read
     outputs:
       macos: ${{ steps.classify.outputs.macos }}
+      macos_legs: ${{ steps.classify.outputs.macos_legs }}
       app_bar_fit: ${{ steps.classify.outputs.app_bar_fit }}
       capture: ${{ steps.classify.outputs.capture }}
       web_project: ${{ steps.classify.outputs.web_project }}
@@ -151,12 +154,33 @@ jobs:
               web_project=true
             fi
           else
-            macos=true
+            macos=full
             app_bar_fit=true
             capture=true
             web_project=true
           fi
+          # The legs build-and-test runs, from what needs-macos.sh printed. dev-tools also builds the
+          # command-line checks, which the app bundle leaves out; update-e2e (test builds only) is
+          # compiled here so it can't rot. The voice leg compiles and tests the on-device voice code;
+          # the tests that need model files are ignored. "scripts" is the default leg's script tests
+          # with no Rust.
+          case "$macos" in
+            full)
+              macos=true
+              legs='[{"name":"default features","ui":true,"rust":true,"features":"--features dev-tools,update-e2e"},{"name":"voice","rust":true,"features":"--features voice,dev-tools"}]'
+              ;;
+            scripts)
+              macos=true
+              legs='[{"name":"scripts","ui":true}]'
+              ;;
+            none)
+              macos=false
+              legs='[]'
+              ;;
+            *) echo "needs-macos.sh printed '$macos'"; exit 1 ;;
+          esac
           echo "macos=$macos" | tee -a "$GITHUB_OUTPUT"
+          echo "macos_legs=$legs" | tee -a "$GITHUB_OUTPUT"
           echo "app_bar_fit=$app_bar_fit" | tee -a "$GITHUB_OUTPUT"
           echo "capture=$capture" | tee -a "$GITHUB_OUTPUT"
           echo "web_project=$web_project" | tee -a "$GITHUB_OUTPUT"
@@ -395,16 +419,9 @@ jobs:
     timeout-minutes: 45
     strategy:
       fail-fast: false
-      # dev-tools also builds the command-line checks, which the app bundle leaves out;
-      # update-e2e (test builds only) is compiled here so it can't rot.
+      # The Rust legs, or one leg of script tests: the changes job's classify step lists them.
       matrix:
-        include:
-          - name: default features
-            features: "--features dev-tools,update-e2e"
-            ui: true
-          # Compiles and tests the on-device voice code; the tests that need model files are ignored.
-          - name: voice
-            features: "--features voice,dev-tools"
+        include: ${{ fromJSON(needs.changes.outputs.macos_legs) }}
     steps:
       - uses: actions/checkout@v4
       # The release-script tests run the Tauri CLI from node_modules.
@@ -424,6 +441,7 @@ jobs:
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
+        if: matrix.rust
         with:
           workspaces: src-tauri
           key: ${{ matrix.name }}
@@ -459,6 +477,7 @@ jobs:
           bash scripts/tests/release-local.test.sh
           bash scripts/tests/verify-bundle.test.sh
           bash scripts/tests/ios-check-signing.test.sh
+          bash scripts/tests/ios-project.test.sh
           bash scripts/tests/no-app-window.test.sh
           bash scripts/tests/no-linked-npm-install.test.sh
           bash scripts/tests/no-piped-commit.test.sh
@@ -468,8 +487,10 @@ jobs:
           bash scripts/tests/slot.test.sh
           bash scripts/tests/cargo-slot.test.sh
           bash scripts/tests/cargo-warm.test.sh
+          bash scripts/tests/cargo-prune.test.sh
           bash scripts/tests/cancel-superseded.test.sh
           bash scripts/tests/health-notice.test.sh
+          bash scripts/tests/docs-conflicts.test.sh
       # The Linux job runs these and the scripts' Vitest suites with bash 5 and GNU tools.
       - name: Script tests under bash 3.2
         if: matrix.ui
@@ -482,17 +503,17 @@ jobs:
           bash scripts/tests/forbidden-names.test.sh
           npx vitest run scripts/
       - name: Restore bundled tmux
-        if: matrix.ui
+        if: matrix.ui && matrix.rust
         id: tmux-cache
         uses: actions/cache/restore@v4
         with:
           path: src-tauri/binaries/tmux-*
           key: tmux-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-tmux.sh') }}
       - name: Build the bundled tmux
-        if: matrix.ui && steps.tmux-cache.outputs.cache-hit != 'true'
+        if: matrix.ui && matrix.rust && steps.tmux-cache.outputs.cache-hit != 'true'
         run: scripts/build-tmux.sh
       - name: Save bundled tmux on main
-        if: matrix.ui && github.ref == 'refs/heads/main' && steps.tmux-cache.outputs.cache-hit != 'true'
+        if: matrix.ui && matrix.rust && github.ref == 'refs/heads/main' && steps.tmux-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: src-tauri/binaries/tmux-*
@@ -513,11 +534,13 @@ jobs:
             done
           done
       - name: Rust build
+        if: matrix.rust
         working-directory: src-tauri
         run: cargo build --locked ${{ matrix.features }}
       # The tracker tests (project_tasks) run real bd; without it they would skip and still pass.
       # The bd Yoke's setup installs (BD_VERSION in src-tauri/src/setup.rs; a test keeps them equal).
       - name: Install bd
+        if: matrix.rust
         env:
           BD_VERSION: 1.4.0
         run: |
@@ -534,9 +557,11 @@ jobs:
           echo "$dir" >> "$GITHUB_PATH"
           "$dir/bd" version
       - name: Rust tests
+        if: matrix.rust
         working-directory: src-tauri
         run: cargo test --locked ${{ matrix.features }}
       - name: Clippy
+        if: matrix.rust
         working-directory: src-tauri
         run: cargo clippy --locked --all-targets ${{ matrix.features }} -- -D warnings
 
