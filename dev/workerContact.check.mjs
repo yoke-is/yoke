@@ -1,6 +1,6 @@
 // Headless check: a worker Mac Yoke has never reached (`?worker-new-mac`). Settings → Macs → Add a Mac
 // picks it, shows the key it offers and the command that shows the same key on that Mac, trusts it at
-// the press, then goes on to the usual check, with Forget this Mac's key to undo it.
+// the press, asks for the account's password once, then goes on to the usual check; Undo shows for both.
 //   python3 scripts/check-ui.py -- node dev/workerContact.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -31,10 +31,17 @@ try {
   await setup.screenshot({ path: `${out}/contact-1-trust.png` });
 
   await step.getByRole('button', { name: 'Trust this Mac' }).click();
+  await step.locator('h4', { hasText: 'Let this Mac connect to Pool House iMac' }).waitFor();
+  assert.ok(await setup.getByRole('button', { name: "Forget this Mac's key" }).isVisible());
+  await setup.screenshot({ path: `${out}/contact-2-password.png` });
+
+  await step.getByLabel('Password on that Mac').fill('not-a-real-password');
+  await step.getByRole('button', { name: 'Connect' }).click();
   await setup.locator('.worker-tools').waitFor();
   assert.equal(await setup.locator('.worker-contact-step').count(), 0);
-  assert.ok(await setup.getByRole('button', { name: "Forget this Mac's key" }).isVisible());
-  await setup.screenshot({ path: `${out}/contact-2-checked.png` });
+  assert.ok(await setup.getByRole('button', { name: "Remove this Mac's key there" }).isVisible());
+  assert.ok(!(await page.content()).includes('not-a-real-password'), 'the password is nowhere on the page');
+  await setup.screenshot({ path: `${out}/contact-3-checked.png` });
 
   assert.deepEqual(errors, []);
   console.log('ok', { out });

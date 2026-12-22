@@ -124,6 +124,7 @@ describe("one-year tokens", () => {
       expect(el.querySelector('.account[data-id="w"] .token-cancel')?.textContent).toBe(TOKEN_NOT_CANCELLED);
       // Stop using token is the way back, and says what deleting the token doesn't do.
       saved = false;
+      expect(el.querySelector('.account[data-id="w"] button.stop-token')!.classList.contains("danger")).toBe(true);
       el.querySelector<HTMLButtonElement>('.account[data-id="w"] button.stop-token')!.click();
       await vi.advanceTimersByTimeAsync(10);
       expect(call).toHaveBeenCalledWith("account_stop_token", { id: "w" });
@@ -485,7 +486,7 @@ describe("accountsSection", () => {
     const list: AccountView[] = [base, { ...base, id: "w", label: "Work", dir: "/a/w", tap: false }];
     let fail = false;
     const call = vi.fn(async (cmd: string, args: { id: string; label: string }) => {
-      if (cmd === "account_rename" && fail) throw { message: "Name the account" };
+      if (cmd === "account_rename" && fail) throw { kind: "store", message: "settings: Name the account" };
       if (cmd === "account_rename") list.find((x) => x.id === args.id)!.label = args.label;
       return cmd === "accounts_list" ? list.map((x) => ({ ...x })) : undefined;
     }) as never;
@@ -555,7 +556,7 @@ describe("accountsSection", () => {
     rename();
     field().value = "Nope";
     key("Enter");
-    await vi.waitFor(() => expect(el.querySelector(".notice")?.textContent).toBe("Name the account"));
+    await vi.waitFor(() => expect(el.querySelector(".notice")?.textContent).toBe("Name the account."));
     expect(name()).toBe("Max");
     el.remove();
   });

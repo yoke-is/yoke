@@ -119,6 +119,8 @@ import { forgetDetail, forgetList, keepList, lastList, keepDetail, lastDetail } 
 import { beadsRead } from "./beadsReads";
 import { KEEP_SHOWN, NEEDS_YOU_HELP, NEEDS_YOU_TITLE, needsDisclosure } from "./components/needsDisclosure";
 import { termHelp } from "./components/termHelp";
+import { withHelpAsk } from "./components/helpAsk";
+import { liveServerMove, liveServerMoveKey } from "./room";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 /** Sends a ticket to the project's Concierge. */
@@ -365,6 +367,8 @@ class Board {
   /** `deferredKey` when last drawn. */
   private drawnDeferred = "";
   private drawnStartReason: string | null = null;
+  /** The state of the move to the live server the open task's Needs you offers, as drawn; null when it offers none. */
+  private drawnMove: string | null = null;
   private stopPillOverflow = () => {};
   private sharedItem: { id: string; kind: "task" | "epic"; onMissing: () => void } | null = null;
 
@@ -1145,7 +1149,9 @@ class Board {
   openShared(id: string, kind: "task" | "epic", onMissing: () => void) {
     const target = { id, kind, onMissing };
     this.sharedItem = target;
-    if (this.beads && !this.stale) this.landShared(this.beads);
+    // A list from before this board opened may lack a task made since, so only finding the item
+    // there is enough to open it; not finding it waits for bd's fresh read.
+    if (this.beads && (!this.stale || this.beads.some((b) => isShared(b, target)))) this.landShared(this.beads);
     else void this.refresh();
     // A host's list decides, however long a big project's first read takes. A guest's board can
     // wait on a host snapshot that never comes, so only that one gives up.
@@ -1163,10 +1169,10 @@ class Board {
   private landShared(beads: Bead[]) {
     // An empty guest list can mean the host's snapshot hasn't arrived yet.
     if (!this.sharedItem || (this.room && !beads.length)) return;
-    const { id, kind, onMissing } = this.sharedItem;
+    const target = this.sharedItem;
     this.sharedItem = null;
-    if (beads.some((b) => b.id === id && (kind === "epic") === (b.issue_type === "epic"))) void this.open(id);
-    else onMissing();
+    if (beads.some((b) => isShared(b, target))) void this.open(target.id);
+    else target.onMissing();
   }
 
   /** A guest's view of a card's canvases: the host says which there are, and each opens shared live. */
@@ -1369,6 +1375,7 @@ class Board {
 
   private renderContent() {
     if (!this.detail) stopTaskPanelResize(this.el);
+    this.drawnMove = null;
     this.onCards = this.workers();
     this.onCardsKey = workersKey(this.onCards);
     this.drawnDeferred = deferredKey(this.beads ?? []);
@@ -1410,6 +1417,11 @@ class Board {
     const n = this.order.get(b.id);
     if (!n) return null;
     return h("p", { class: "work-order", title: "Where this task is in the order agents claim from." }, placeInLine(n));
+  }
+
+  /** Put a ? in `part`'s heading that asks the Concierge about the whole of it. */
+  private helped(part: HTMLElement, what: string): HTMLElement {
+    return withHelpAsk(part, part.querySelector("h3")!, what);
   }
 
   /** How many Backlog tasks an agent's claim command may take now: fewer than Backlog when some
@@ -1462,7 +1474,7 @@ class Board {
             // Counted before the stale filter: with tasks hidden, the ones it held back are hidden too.
             const kindHidden = hiddenByKindText((key === "in_progress" ? working : model.columns[key]).filter((b) => !keptByKind(b, this.kinds)));
             const { shown, hidden, count } = laneSummary(all, key === "done" ? DONE_SHOWN : Infinity);
-            return h(
+            return this.helped(h(
               "section",
               { class: `lane lane-${key}`, "aria-label": title, "data-column": key },
               h("h3", {}, title, h("span", {}, count)),
@@ -1478,7 +1490,7 @@ class Board {
                 facetHidden ? h("p", { class: "more" }, facetHidden) : null,
                 all.length === 0 && !kindHidden && !facetHidden && !(key === "in_progress" && this.staleHidden) ? h("p", { class: "lane-empty" }, "Nothing here") : null,
               ),
-            );
+            ), `the ${title} lane`);
           }),
         ),
       ),
@@ -2593,6 +2605,11 @@ class Board {
       approve.addEventListener("click", () => void this.comment(b, APPROVED));
       actions.push(approve);
     }
+    // The move Share offers, here where the task asks for it, so the person needn't find the menu.
+    const offersMove = plan.appAction === "move-live" && !this.room;
+    if (offersMove) this.drawnMove = liveServerMoveKey(this.project);
+    const move = offersMove ? liveServerMove(this.project) : null;
+    if (move) actions.push(h("span", { class: "unblock-move" }, move));
     const buttons = actions.length ? h("div", { class: "unblock-actions" }, ...actions) : null;
     const explanation = plan.needsExplanation ? h("p", { class: "muted" }, "Ask the Concierge to explain these technical terms.") : null;
     const knownBlocker = plan.blockers.length || b.labels.includes("stalled") ? plan.why : null;
@@ -2800,6 +2817,14 @@ class Board {
     if (this.startReason() !== this.drawnStartReason) {
       this.drawnStartReason = this.startReason();
       if (this.detail) this.render();
+      return;
+    }
+    // The move a task offers redraws as Share's does: asked, moving, then moved.
+    if (this.drawnMove !== null && this.drawnMove !== liveServerMoveKey(this.project)) {
+      // A keyboard press of the move keeps focus on what replaces it (Move sharing, after the first press).
+      const onMove = !!document.activeElement?.closest(".drawer .unblock-move");
+      this.render();
+      if (onMove) this.el.querySelector<HTMLElement>(".drawer .unblock-move button")?.focus();
       return;
     }
     const id = this.detail?.id;
@@ -3054,6 +3079,11 @@ export function stopBoard() {
 /** Open a bead's card on the shown board (the chat's bead chips use this). */
 export function openBead(id: string) {
   current?.open(id);
+}
+
+/** The bead a shared link names: its id, and a task or an epic as the link says. */
+function isShared(b: Bead, target: { id: string; kind: "task" | "epic" }): boolean {
+  return b.id === target.id && (target.kind === "epic") === (b.issue_type === "epic");
 }
 
 export function openSharedBead(project: string, id: string, kind: "task" | "epic", onMissing: () => void) {

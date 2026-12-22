@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { parseMarkdown } from "./markdown";
 import { hostOnlyPage, pageMedia, pageSummary, pageUrl } from "./pageMediaLogic";
 import { taskMedia } from "./taskMediaLogic";
-import { beadMentions } from "./thread";
+import { namesBead } from "./thread";
 const fence = (data: unknown) => "```preview\n" + JSON.stringify(data) + "\n```";
 const block = (data: unknown) => parseMarkdown(fence(data))[0];
 describe("page media references", () => {
@@ -22,10 +22,11 @@ describe("page media references", () => {
     const first = {url:"https://example.test/work",id:"landing",revision:"r1"};
     expect(taskMedia([],"task-1",[fence(first),fence(first),fence({...first,revision:"r2"})]).map(page => page.kind === "page" ? page.revision : "image")).toEqual(["r1","r2"]);
   });
-  it("keeps snapshot bytes out of text-only snippets", () => {
+  it("reads a page capture as its title and address, not the rest of its data", () => {
     const text=fence({url:"https://example.test/work",title:"Review A",snapshot:"data:image/png;base64,YQ=="});
     expect(pageSummary(parseMarkdown(text)[0])).toBe("Review A: https://example.test/work");
-    expect(JSON.stringify(beadMentions([{id:"m1",at:1,author:{id:"h",name:"Sam",role:"host"},text:"task-1\n\n"+text,label:"AD",to:"p",answered:true,replies:[]}], "task-1").map(mention=>mention.parts))).not.toContain("base64");
+    const capture=fence({url:"https://example.test/work",title:"Review of task-1",id:"task-2"});
+    expect([namesBead(capture,"task-1"),namesBead(capture,"task-2")]).toEqual([true,false]);
     expect(pageSummary(parseMarkdown("```preview\nnot JSON\n```")[0])).toBe("Page preview unavailable");
   });
 });

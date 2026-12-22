@@ -30,10 +30,10 @@ export function repeatArgs(args) {
   return { scene: values.scene, repeat, parallel, throttle };
 }
 
-/** A release capture of one scene without the picture or the second try a capture gets after a navigation. */
+/** A release capture of one scene without the picture or the second try a capture can get. */
 export function runScene(id, scene, open) {
   const shoot = async (page, _id, selector, pad, steps) => { await measured(page, steps, await sceneClip(page, id, selector, pad)); };
-  return captureScene(id, scene, open, shoot, true);
+  return captureScene(id, scene, open, shoot, [], true);
 }
 
 /** Calls `run(i)` for i in 0..n-1 with at most `parallel` at once; resolves to every result in order. */

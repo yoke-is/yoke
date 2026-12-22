@@ -3,31 +3,40 @@ use std::cell::{Cell, RefCell};
 
 /// A project server's chat, as `relay/src/projectLog.ts` keeps it: each event's `by` is whoever is
 /// signed in, never what the client says.
-struct Log {
+pub(crate) struct Log {
     signed_in: RefCell<String>,
-    events: RefCell<Vec<Value>>,
-    posted: RefCell<Vec<Value>>,
-    channels: Vec<&'static str>,
+    pub(crate) events: RefCell<Vec<Value>>,
+    pub(crate) posted: RefCell<Vec<Value>>,
+    /// The channels besides General, and each request id that added one with its answer.
+    pub(crate) channels: RefCell<Vec<Value>>,
+    added: RefCell<HashMap<String, Value>>,
+    /// The next answer to a channel's adding is lost on its way.
+    pub(crate) lose_answer: Cell<bool>,
     page: usize,
-    down: Cell<bool>,
-    refuse: RefCell<Option<&'static str>>,
+    pub(crate) down: Cell<bool>,
+    /// An import of the project's tasks was started and never finished.
+    pub(crate) importing: Cell<bool>,
+    pub(crate) refuse: RefCell<Option<&'static str>>,
 }
 
 impl Log {
-    fn new() -> Log {
+    pub(crate) fn new() -> Log {
         Log {
             signed_in: RefCell::new("user_host".into()),
             events: RefCell::default(),
             posted: RefCell::default(),
-            channels: vec!["general"],
+            channels: RefCell::default(),
+            added: RefCell::default(),
+            lose_answer: Cell::new(false),
             page: 500,
             down: Cell::new(false),
+            importing: Cell::new(false),
             refuse: RefCell::default(),
         }
     }
 
     /// Someone else says `data` in `channel`, as their app posts it.
-    fn say(&self, by: &str, agent: Option<&str>, channel: &str, data: Value) {
+    pub(crate) fn say(&self, by: &str, agent: Option<&str>, channel: &str, data: Value) {
         let was = self.signed_in.replace(by.into());
         let mut body = data;
         body["channel"] = json!(channel);
@@ -39,8 +48,85 @@ impl Log {
         self.signed_in.replace(was);
     }
 
+    /// What a write to `/channels` does, as `setChannel` and `deleteChannel` there.
+    fn channel(&self, method: &str, id: Option<&str>, mut body: Value) -> Result<Value, Refusal> {
+        let no = |code: &str| {
+            Err(Refusal {
+                code: Some(code.into()),
+                why: code.into(),
+            })
+        };
+        if let Some(code) = *self.refuse.borrow() {
+            return no(code);
+        }
+        let request = body["id"].as_str().map(str::to_string);
+        if let Some(prior) = request
+            .as_ref()
+            .and_then(|r| self.added.borrow().get(r).cloned())
+        {
+            return Ok(prior);
+        }
+        body.as_object_mut().unwrap().remove("id");
+        // Not `body["people"]`, which would add one to a change that names none.
+        if let Some(people) = body.get_mut("people").and_then(Value::as_array_mut) {
+            people.retain(|p| p != "user_host");
+            if (people.iter()).any(|p| !["user_web", "user_eve"].contains(&p.as_str().unwrap())) {
+                return no("no_member");
+            }
+        }
+        let mut channels = self.channels.borrow_mut();
+        let at = channels
+            .iter()
+            .position(|c| Some(c["id"].as_str().unwrap()) == id);
+        if id.is_some() && at.is_none() {
+            return no("no_channel");
+        }
+        let kind = match (method, at) {
+            ("DELETE", Some(at)) => {
+                let used = |e: &Value| e["kind"] == "message" && e["ref"].as_str() == id;
+                if self.events.borrow().iter().any(used) {
+                    return no("channel_used");
+                }
+                channels.remove(at);
+                "channel_left"
+            }
+            (_, Some(at)) => {
+                let asks = body.as_object().unwrap();
+                if asks.get("people") == Some(&Value::Null) && !channels[at]["people"].is_null() {
+                    return no("private");
+                }
+                for (k, v) in asks {
+                    channels[at][k] = v.clone();
+                }
+                "channel"
+            }
+            (_, None) => {
+                let mut made = json!({"id": format!("c-{}", self.added.borrow().len()),
+                    "agents": null, "people": null});
+                for (k, v) in body.as_object().unwrap() {
+                    made[k] = v.clone();
+                }
+                channels.push(made);
+                "channel"
+            }
+        };
+        let id = id.map_or_else(|| channels.last().unwrap()["id"].clone(), |id| json!(id));
+        drop(channels);
+        self.raw(json!({"kind": kind, "ref": id, "by": "user_host", "data": {}}));
+        let answer = json!({ "id": id });
+        let key = request.unwrap_or_else(crate::store::new_id);
+        self.added.borrow_mut().insert(key, answer.clone());
+        if self.lose_answer.replace(false) {
+            return Err(Refusal {
+                code: None,
+                why: "timed out".into(),
+            });
+        }
+        Ok(answer)
+    }
+
     /// An event as the log holds it, whatever its fields say.
-    fn raw(&self, mut event: Value) {
+    pub(crate) fn raw(&self, mut event: Value) {
         event["seq"] = json!(self.events.borrow().len() as u64 + 1);
         self.events.borrow_mut().push(event);
     }
@@ -78,11 +164,26 @@ impl Server for Log {
                 self.events.borrow_mut().push(e);
                 Ok(json!({ "seq": seq }))
             }
+            ("GET", "/import?after=0") if self.importing.get() => {
+                Ok(json!({"tasks": [], "memories": [], "next": null}))
+            }
+            ("GET", "/import?after=0") => Err(Refusal {
+                code: Some("tasks_on_server".into()),
+                why: "tasks_on_server".into(),
+            }),
             ("GET", "/members") => Ok(json!({"host": "user_host", "members": [
                 {"id": "user_host", "name": "Hana"}, {"id": "user_web", "name": "Robin"},
                 {"id": "user_eve", "name": "Eve"}]})),
-            ("GET", "/channels") => Ok(json!({"channels": self.channels.iter()
-                .map(|c| json!({"id": c})).collect::<Vec<_>>()})),
+            ("GET", "/channels") => {
+                let general = json!({"id": "general", "name": "General", "agents": null,
+                    "people": null});
+                let mut all = vec![general];
+                all.extend(self.channels.borrow().iter().cloned());
+                Ok(json!({ "channels": all }))
+            }
+            (_, p) if method != "GET" && p.starts_with("/channels") => {
+                self.channel(method, p.strip_prefix("/channels/"), body.unwrap())
+            }
             ("GET", p) if p.starts_with("/events?since=") => {
                 let since: u64 = p["/events?since=".len()..].parse().unwrap();
                 let events = self.events.borrow();
@@ -99,10 +200,10 @@ impl Server for Log {
     }
 }
 
-const PROJECT: &str = "proj";
-const ASKED: &str = "01HOSTMESSAGE0000000000001";
+pub(crate) const PROJECT: &str = "proj";
+pub(crate) const ASKED: &str = "01HOSTMESSAGE0000000000001";
 
-fn host_message(id: &str, text: &str, cook: Option<&str>) -> Event {
+pub(crate) fn host_message(id: &str, text: &str, cook: Option<&str>) -> Event {
     Event::Sent {
         id: id.into(),
         at: crate::chat::now_ms(),
@@ -118,7 +219,7 @@ fn host_message(id: &str, text: &str, cook: Option<&str>) -> Event {
     }
 }
 
-fn reply(id: &str, file: &str, text: &str) -> Event {
+pub(crate) fn reply(id: &str, file: &str, text: &str) -> Event {
     Event::Reply {
         id: id.into(),
         at: crate::chat::now_ms(),
@@ -130,7 +231,7 @@ fn reply(id: &str, file: &str, text: &str) -> Event {
     }
 }
 
-fn texts(threads: &Threads) -> Vec<String> {
+pub(crate) fn texts(threads: &Threads) -> Vec<String> {
     threads
         .load(PROJECT)
         .unwrap()
@@ -142,12 +243,12 @@ fn texts(threads: &Threads) -> Vec<String> {
         .collect()
 }
 
-fn always() -> bool {
+pub(crate) fn always() -> bool {
     true
 }
 
 /// The project moved before the thread's messages were written, so they are posted.
-fn moved(dir: &Path) {
+pub(crate) fn moved(dir: &Path) {
     write_json(&path(dir, PROJECT), &Place::default()).unwrap();
 }
 
@@ -167,7 +268,7 @@ fn posted_texts(log: &Log) -> Vec<Value> {
 }
 
 /// Yoke's own lines in the thread, which only the host reads.
-fn notices(threads: &Threads) -> Vec<String> {
+pub(crate) fn notices(threads: &Threads) -> Vec<String> {
     threads
         .load(PROJECT)
         .unwrap()
@@ -465,6 +566,8 @@ fn a_message_the_server_cant_take_or_place_is_named_and_not_shown_in_the_wrong_c
         "c-elsewhere",
         json!({"id": "01WEBMESSAGE00000000000001", "text": "private elsewhere"}),
     );
+    // The server holds no more channels, so Design isn't there.
+    *log.refuse.borrow_mut() = Some("too_many_channels");
     let place = sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
     assert!(log.posted.borrow().is_empty());
     assert_eq!(
@@ -603,6 +706,7 @@ fn a_project_not_moved_still_shares_its_chat_through_the_room() {
         &|_| true,
         &always,
         &nowhere,
+        &|_| panic!("its channels are its own"),
     );
 }
 
@@ -1069,6 +1173,7 @@ fn an_answer_to_a_message_set_aside_stays_here_with_it() {
         &channel.id,
     )
     .unwrap();
+    *log.refuse.borrow_mut() = Some("too_many_channels");
     sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
     assert_eq!(log.events.borrow().len(), 0, "{:?}", log.events.borrow());
 }
@@ -1197,4 +1302,174 @@ fn attached_files_pictures_and_yokes_markers_stay_here() {
             json!("Done")
         ]
     );
+}
+
+/// This Mac keeps `room` as the project's: its log is the server's.
+fn in_room(dir: &Path, room: &str) {
+    write_json(
+        &crate::room::path(dir, PROJECT),
+        &json!({"relay": "https://yoke.is", "room": room}),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_place_kept_for_another_room_starts_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let threads = Threads::new(dir.path());
+    // A place saved before rooms were kept, read up to the old room's third event.
+    write_json(
+        &path(dir.path(), PROJECT),
+        &json!({"seq": 3, "posted": 0, "start": 0}),
+    )
+    .unwrap();
+    in_room(dir.path(), "room-a");
+    let old = Log::new();
+    for n in 1..=4 {
+        old.say(
+            "user_web",
+            None,
+            "general",
+            json!({"id": format!("01OLDROOM0000000000000000{n}"), "text": format!("Old {n}")}),
+        );
+    }
+    let place = sync(dir.path(), &threads, PROJECT, &old, &always).unwrap();
+    assert_eq!((place.seq, place.room.as_deref()), (4, Some("room-a")));
+    assert_eq!(texts(&threads), ["Old 4"]);
+
+    // The project gets a new room, whose log counts from its first event.
+    in_room(dir.path(), "room-b");
+    let new = Log::new();
+    new.say(
+        "user_web",
+        None,
+        "general",
+        json!({"id": "01NEWROOM00000000000000001", "text": "First in the new room"}),
+    );
+    // Until the new room's server says the move finished, the old place is set aside but the
+    // chat stays this Mac's: nothing is read or sent.
+    new.importing.set(true);
+    let place = sync(dir.path(), &threads, PROJECT, &new, &always).unwrap();
+    assert_eq!((place.seq, place.room.as_deref()), (0, None));
+    assert_eq!(texts(&threads), ["Old 4"]);
+    new.importing.set(false);
+    let place = sync(dir.path(), &threads, PROJECT, &new, &always).unwrap();
+    assert_eq!(texts(&threads), ["Old 4", "First in the new room"]);
+    assert_eq!((place.seq, place.room.as_deref()), (1, Some("room-b")));
+    // What the thread held when it got there stays here; what is said from then on goes.
+    assert!(new.posted.borrow().is_empty());
+    threads
+        .add_from_server(
+            PROJECT,
+            &[host_message(ASKED, "Said in the new room", None)],
+        )
+        .unwrap();
+    sync(dir.path(), &threads, PROJECT, &new, &always).unwrap();
+    assert_eq!(posted_texts(&new), [json!("Said in the new room")]);
+    assert!(old.posted.borrow().is_empty());
+}
+
+/// A project server that holds both the tasks and the chat, with a chat pass while each batch of an
+/// import is under way, as the app's loop makes one: bd is read-only by then.
+struct Moving<'a> {
+    tasks: crate::project_tasks::tests::Fake,
+    chat: Log,
+    pass: &'a dyn Fn(&dyn Server),
+}
+
+impl Server for Moving<'_> {
+    fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+        if path.starts_with("/import") {
+            if method == "POST" {
+                (self.pass)(&Both(self));
+            }
+            return self.tasks.ask(method, path, body);
+        }
+        self.chat.ask(method, path, body)
+    }
+}
+
+/// [`Moving`] as the chat pass asks it.
+struct Both<'a>(&'a Moving<'a>);
+
+impl Server for Both<'_> {
+    fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+        match path.starts_with("/import") {
+            true => self.0.tasks.ask(method, path, body),
+            false => self.0.chat.ask(method, path, body),
+        }
+    }
+}
+
+#[test]
+fn a_move_that_fails_and_is_made_again_posts_nothing_said_before_it_worked() {
+    let Some((folder, bd)) = crate::project_tasks::tests::tracker() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let threads = Threads::new(dir.path());
+    let say = |id: &str, text: &str| {
+        let answer = reply(id, &format!("{id}.md"), &format!("Answer to {text}"));
+        threads
+            .add_from_server(PROJECT, &[host_message(id, text, Some("ada")), answer])
+            .unwrap();
+    };
+    let n = Cell::new(0);
+    let looks = Cell::new(0);
+    let pass = |server: &dyn Server| {
+        assert!(crate::project_tasks::moved(folder.path()));
+        // Said while the move is under way, which may yet fail.
+        n.set(n.get() + 1);
+        say(&format!("01DURING{}", n.get()), "during a move");
+        sync(dir.path(), &threads, PROJECT, server, &always).unwrap();
+        looks.set(looks.get() + 1);
+    };
+    let server = Moving {
+        tasks: Default::default(),
+        chat: Log::new(),
+        pass: &pass,
+    };
+    say("01BEFORE", "before any move");
+    server.tasks.spoil.set(true);
+    crate::project_tasks::import(&bd, &server).unwrap_err();
+    assert!(looks.get() > 0);
+    assert!(!crate::project_tasks::moved(folder.path()));
+    assert!(!synced(dir.path(), PROJECT));
+
+    say("01LOCAL", "while the project is local only");
+    server.tasks.spoil.set(false);
+    crate::project_tasks::import(&bd, &server).unwrap();
+    sync(dir.path(), &threads, PROJECT, &Both(&server), &always).unwrap();
+    assert_eq!(posted_texts(&server.chat), Vec::<Value>::new());
+
+    // What is said from then on goes.
+    say("01AFTER", "after the move");
+    sync(dir.path(), &threads, PROJECT, &Both(&server), &always).unwrap();
+    assert_eq!(
+        posted_texts(&server.chat),
+        [json!("after the move"), json!("Answer to after the move")]
+    );
+}
+
+#[test]
+fn a_project_whose_server_cant_say_whether_it_moved_waits() {
+    let dir = tempfile::tempdir().unwrap();
+    let threads = Threads::new(dir.path());
+    let log = Log::new();
+    // Out of reach, or the import's end never reached it: bd stays read-only either way.
+    log.down.set(true);
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap_err();
+    assert!(!synced(dir.path(), PROJECT));
+    log.down.set(false);
+    log.importing.set(true);
+    threads
+        .add_from_server(PROJECT, &[host_message(ASKED, "Not moved yet", None)])
+        .unwrap();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    assert!(!synced(dir.path(), PROJECT));
+
+    log.importing.set(false);
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    assert!(synced(dir.path(), PROJECT));
+    assert!(log.posted.borrow().is_empty());
 }

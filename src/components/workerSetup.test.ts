@@ -29,6 +29,10 @@ it('checks, installs, signs in and starts through the worker commands, without t
  } finally {poll.stop();}
  expect(app.call.mock.calls.filter(c=>c[0]==='worker_setup').map(c=>c[1].action)).toEqual(['check','install','login','status','start']);
 });
+it('draws Clean old setup downloads, which deletes on its press, red',async()=>{
+ const view=await form();app.call.mockResolvedValueOnce({phase:'blocked',free_gb:2,tools:[{id:'Codex',ready:false}],detail:'Low disk'});click(view,'Check this Mac');await flush();
+ expect([...view.querySelectorAll('button')].find(b=>b.textContent==='Clean old setup downloads')!.classList.contains('danger')).toBe(true);
+});
 it("shows the worker's own refusal instead of blaming the connection",async()=>{
  const view=await form();app.call.mockResolvedValueOnce({phase:'ready',free_gb:40,tools:[{id:'Codex',ready:true}],detail:'Ready'});click(view,'Check this Mac');await flush();
  app.call.mockRejectedValueOnce({kind:'refused',message:'This folder has a stopped swarm. Resume it before connecting a worker.'});
@@ -54,6 +58,7 @@ it('offers disconnect after a partial start and never invents disk facts on disc
  app.call.mockRejectedValueOnce(new Error('start confirmation failed'));
  app.call.mockResolvedValueOnce({phase:'ready',free_gb:40,tools:[],detail:'Check worker',project:'owned-project'});
  click(view,'Start worker agents');await flush();expect(view.textContent).toContain('Disconnect worker');
+ expect([...view.querySelectorAll('button')].find(b=>b.textContent==='Disconnect worker')!.classList.contains('danger')).toBe(true);
  app.call.mockResolvedValueOnce({phase:'blocked',free_gb:0,tools:[],detail:'Disconnected'});click(view,'Disconnect worker');await flush();
  expect(view.textContent).toContain('Disconnected');expect(view.textContent).not.toContain('0.0 GB');
 });
@@ -441,7 +446,7 @@ it('offers the key line for a turned-down sign-in, and no fix for a Mac that is 
 
 describe('a Mac Yoke has never reached', () => {
  const fp='SHA256:q2B8m3cT7yVx1LkPz0FhR9wJdA6sNeUoGi4XbM5tKc';
- it('shows the key it offers, trusts it only at the press, then goes on to the check', async () => {
+ it('shows the key it offers, trusts it only at the press, then asks for the password once and goes on to the check', async () => {
   const view=await form();
   app.contact.mockResolvedValueOnce({...ready,step:'trust',fingerprint:fp,key_type:'ssh-ed25519'});
   click(view,'Check this Mac');await flush();
@@ -449,18 +454,27 @@ describe('a Mac Yoke has never reached', () => {
   expect(view.querySelector('.worker-fingerprint')!.textContent).toBe(fp);
   expect(view.querySelector('.worker-key-command code')!.textContent).toBe('ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub');
   expect(app.call).not.toHaveBeenCalled();
-  // After the trust the Mac still wants a key login; setup's own check explains that.
-  app.contact.mockResolvedValue({...ready,step:'login',undo:['trust']});
-  app.call.mockResolvedValueOnce({phase:'missing',free_gb:42,tools:[{id:'Codex',ready:false}],detail:'Missing tools'});
+  app.contact.mockResolvedValueOnce({...ready,step:'login',undo:['trust']});
   click(view,'Trust this Mac');await flush();
-  expect(app.contact.mock.calls.filter(c=>c[0]==='worker_trust')).toEqual([['worker_trust',{host:'fake-worker.local',fingerprint:fp}]]);
+  expect(app.contact.mock.calls.at(-1)).toEqual(['worker_trust',{host:'fake-worker.local',fingerprint:fp}]);
+  expect(view.querySelector('.worker-contact h4')!.textContent).toBe('Let this Mac connect to fake-worker.local');
+  expect(buttons(view)).toContain("Forget this Mac's key");
+  click(view,'Connect');await flush();
+  expect(view.textContent).toContain('Type the password');
+  expect(app.contact.mock.calls.filter(c=>c[0]==='worker_authorize')).toEqual([]);
+  const field=view.querySelector<HTMLInputElement>('.worker-password')!;field.value='pw';
+  app.contact.mockResolvedValueOnce({...ready,undo:['authorize']});
+  app.call.mockResolvedValueOnce({phase:'missing',free_gb:42,tools:[{id:'Codex',ready:false}],detail:'Missing tools'});
+  click(view,'Connect');await flush();
+  expect(app.contact.mock.calls.filter(c=>c[0]==='worker_authorize')).toEqual([['worker_authorize',{host:'fake-worker.local',password:'pw'}]]);
+  expect([field.value,field.isConnected],'the password leaves the field once sent').toEqual(['',false]);
   expect(app.call.mock.calls.filter(c=>c[0]==='worker_setup').map(c=>c[1].action)).toEqual(['check']);
   expect(view.textContent).toContain('42.0 GB');
   expect(view.querySelector('.worker-contact h4')).toBeNull();
-  expect(buttons(view)).toContain("Forget this Mac's key");
+  expect(buttons(view)).toContain('Remove this Mac\'s key there');
   app.call.mockResolvedValueOnce({phase:'missing',free_gb:42,tools:[],detail:'Missing tools'});
   click(view,'Check again');await flush();
-  expect(app.contact.mock.calls.filter(c=>c[0]==='worker_contact').length,'a Mac at login is not asked again').toBe(1);
+  expect(app.contact.mock.calls.filter(c=>c[0]==='worker_contact').length,'a ready Mac is not asked again').toBe(1);
  });
  it('asks to trust the key before making ~/Projects when the folder is left empty', async () => {
   const view=await form();
@@ -471,10 +485,15 @@ describe('a Mac Yoke has never reached', () => {
   expect(view.querySelector('.worker-contact h4')!.textContent).toBe('Is this your fake-worker.local?');
   expect(app.call).not.toHaveBeenCalled();
   expect(view.querySelector('.worker-error')!.textContent).toBe('');
-  app.contact.mockResolvedValue({...ready,step:'login',undo:['trust']});
+  app.contact.mockResolvedValueOnce({...ready,step:'login',undo:['trust']});
+  click(view,'Trust this Mac');await flush();
+  // A Mac that still asks for a password lets this Mac's key in first; nothing is made there yet.
+  expect(app.call).not.toHaveBeenCalled();
+  view.querySelector<HTMLInputElement>('.worker-password')!.value='pw';
+  app.contact.mockResolvedValueOnce({...ready,undo:['authorize']});
   app.call.mockResolvedValueOnce({path:'/Users/fake/Projects',made:true});
   app.call.mockResolvedValueOnce({phase:'ready',free_gb:40,tools:[],detail:'Ready'});
-  click(view,'Trust this Mac');await flush();
+  click(view,'Connect');await flush();
   expect(app.call.mock.calls.map(c=>c[0])).toEqual(['worker_default_folder','worker_setup']);
   expect(app.call.mock.calls[1][1].target.folder).toBe('/Users/fake/Projects');
   expect(app.contact.mock.calls.filter(c=>c[0]==='worker_contact').length).toBe(1);
@@ -496,6 +515,40 @@ describe('a Mac Yoke has never reached', () => {
   click(view,'Check this Mac');await flush();
   expect(view.querySelector('.worker-contact h4')!.textContent).toBe('Is this your fake-worker.local?');
  });
+ it('clears the password as it is sent, and shows the undo when a failed connect still added the key', async () => {
+  const view=await form();
+  app.contact.mockResolvedValueOnce({...ready,step:'login'});
+  click(view,'Check this Mac');await flush();
+  const field=view.querySelector<HTMLInputElement>('.worker-password')!;field.value='pw';
+  app.contact.mockRejectedValueOnce({kind:'refused',message:"This Mac's key is on that Mac now, but that Mac still asks for a password."});
+  app.contact.mockResolvedValueOnce({...ready,step:'login',undo:['authorize']});
+  click(view,'Connect');await flush();
+  expect(field.value).toBe('');
+  expect(view.textContent).toContain('still asks for a password');
+  expect(buttons(view)).toContain("Remove this Mac's key there");
+ });
+ it("keeps to 'I'll set up the key myself' when the folder is left empty", async () => {
+  const view=await form();
+  view.querySelector<HTMLInputElement>('input[placeholder="~/Projects"]')!.value='';
+  app.contact.mockResolvedValueOnce({...ready,step:'login'});
+  click(view,'Check this Mac');await flush();
+  expect(app.call).not.toHaveBeenCalled();
+  app.call.mockResolvedValueOnce({path:'/Users/fake/Projects',made:false});
+  app.call.mockResolvedValueOnce({phase:'ready',free_gb:40,tools:[],detail:'Ready'});
+  click(view,"I'll set up the key myself");await flush();
+  expect(app.call.mock.calls.map(c=>c[0])).toEqual(['worker_default_folder','worker_setup']);
+  expect(app.contact.mock.calls.filter(c=>c[0]==='worker_contact').length,'the password step isn\'t asked again').toBe(1);
+  expect(view.querySelector('.worker-password')).toBeNull();
+ });
+ it('lets a Mac that takes no password go on to setup\'s own check', async () => {
+  const view=await form();
+  app.contact.mockResolvedValueOnce({...ready,step:'login'});
+  click(view,'Check this Mac');await flush();
+  app.call.mockRejectedValueOnce({kind:'unreachable',message:'Permission denied'});
+  click(view,"I'll set up the key myself");await flush();
+  expect(app.call.mock.calls.filter(c=>c[0]==='worker_setup').map(c=>c[1].action)).toEqual(['check']);
+  expect(app.contact.mock.calls.filter(c=>c[0]==='worker_contact').length).toBe(1);
+ });
  it('refuses to go on with a Mac whose key changed, and offers no way to trust it', async () => {
   const view=await form();
   app.contact.mockResolvedValueOnce({...ready,step:'changed'});
@@ -514,24 +567,24 @@ describe('a Mac Yoke has never reached', () => {
   click(view,'Check again');await flush();
   expect(app.call.mock.calls.filter(c=>c[0]==='worker_setup').map(c=>c[1].action)).toEqual(['check']);
  });
- it("doesn't offer to forget the key while that Mac's workers run", async () => {
+ it("offers neither undo while that Mac's workers run", async () => {
   const view=await form();
-  app.contact.mockResolvedValue({...ready,undo:['trust']});
+  app.contact.mockResolvedValue({...ready,undo:['authorize']});
   app.call.mockResolvedValueOnce({phase:'running',free_gb:40,tools:[],detail:'Workers running'});
   click(view,'Check this Mac');await flush();
   expect(buttons(view)).not.toContain("Forget this Mac's key");
+  expect(buttons(view)).not.toContain("Remove this Mac's key there");
  });
  it('clears a check made before an undo', async () => {
   const view=await form();
-  app.contact.mockResolvedValue({...ready,undo:['trust']});
+  app.contact.mockResolvedValue({...ready,undo:['authorize']});
   app.call.mockResolvedValueOnce({phase:'ready',free_gb:40,tools:[],detail:'Ready'});
   click(view,'Check this Mac');await flush();
   expect(view.textContent).toContain('Ready');
-  app.contact.mockResolvedValueOnce({...ready,step:'trust',fingerprint:fp,key_type:'ssh-ed25519'});
-  click(view,"Forget this Mac's key");await flush();
-  expect(app.contact.mock.calls.at(-1)).toEqual(['worker_contact_undo',{host:'fake-worker.local',what:'trust'}]);
+  app.contact.mockResolvedValueOnce({...ready,step:'login',undo:['trust']});
+  click(view,"Remove this Mac's key there");await flush();
   expect(view.textContent).not.toContain('Ready');
-  expect(view.querySelector('.worker-contact h4')!.textContent).toBe('Is this your fake-worker.local?');
+  expect(view.querySelector('.worker-contact h4')!.textContent).toBe('Let this Mac connect to fake-worker.local');
  });
 });
 
