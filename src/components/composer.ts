@@ -18,6 +18,7 @@ import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
 import type { Run, TextBox } from "../voice/textBox";
 import { handover } from "../drag/handover";
 import { inlineSketch, hasSketchDrafts } from "./inlineSketch";
+import { DRAFT_REPLACED } from "../voice/draftReplaced";
 import { attachIcons, attachPngFiles, attachmentChips, attachmentNote, dropAttachments, messageFor, sentWith } from "./attachments";
 import { syncTerminalIcon, terminalIcon } from "./terminalDrawer";
 import { beadChip } from "./beadChip";
@@ -669,13 +670,15 @@ function aimBox(b: Built) {
 }
 
 /** Through the composer's own input path, so it resizes and its controller hears it. */
-/** How many characters of `now` an edit of `before` at one place left as they were. */
+/** How many characters of `now` an edit of `before` at one place left as they were. A letter whose
+ *  case alone changed counts as left, so a tool that changes the case of everything keeps the words. */
 function keptOf(before: string, now: string): number {
   const most = Math.min(before.length, now.length);
+  const same = (a: string, b: string) => a === b || a.toLowerCase() === b.toLowerCase();
   let start = 0;
-  while (start < most && before[start] === now[start]) start += 1;
+  while (start < most && same(before[start], now[start])) start += 1;
   let end = 0;
-  while (end < most - start && before[before.length - 1 - end] === now[now.length - 1 - end]) end += 1;
+  while (end < most - start && same(before[before.length - 1 - end], now[now.length - 1 - end])) end += 1;
   return start + end;
 }
 
@@ -1078,8 +1081,9 @@ function build(): Built {
     }
     before = now;
   });
-  // Words the voice composer put in, or handed back, come with no input event.
-  for (const edit of ["beforeinput", "keydown", "cut"]) text.addEventListener(edit, () => (before = text.value), true);
+  // Words the voice composer put in, or handed back, come with no input event: it says so itself,
+  // so an edit after them that comes with no beforeinput still starts from them.
+  for (const edit of ["beforeinput", "keydown", "cut", DRAFT_REPLACED]) text.addEventListener(edit, () => (before = text.value), true);
   text.addEventListener("input", () => showTo(b));
   // An agent's question stops catching the next message after a while, and the voice composer
   // replaces the draft (emptied after a send, or dictated words) without an input event.
