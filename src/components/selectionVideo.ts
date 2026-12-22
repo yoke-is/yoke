@@ -1,6 +1,6 @@
-// A screen video of the area dragged out in the selection viewer: the Mac records that part of
-// the screen, with the microphone, until the person presses Stop here or the cap ends it. The
-// file stays on the Mac; Show in Finder is how the person reaches it.
+// A screen video of the area dragged out in the selection viewer: the Mac records Yoke's
+// own windows there, with the microphone, until the person presses Stop here or the cap ends it.
+// The file stays on the Mac; Show in Finder is how the person reaches it.
 import { button, h } from "../dom";
 
 type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -57,9 +57,9 @@ export async function startSelectionVideo(call: Call, rect: PageRect, say: (text
   const stop = button("Stop", () => void end(), "btn primary screen-video-stop");
   bar.replaceChildren(
     h("span", { class: "screen-video-dot", "aria-hidden": "true" }),
-    h("span", {}, sound ? "Recording the area you selected, with the microphone "
-      : "Recording the area you selected, without sound: Yoke doesn't have the Microphone permission "), time, stop,
-    h("p", { class: "muted screen-video-note" }, "The area stays where it was on screen if you move the window."));
+    h("span", {}, sound ? "Recording Yoke in the area you selected, with the microphone "
+      : "Recording Yoke in the area you selected, without sound: Yoke doesn't have the Microphone permission "), time, stop,
+    h("p", { class: "muted screen-video-note" }, "Only Yoke's windows are recorded, not other apps or notifications. The area stays where it was on screen if you move the window."));
   let ended = false;
   const tick = setInterval(() => {
     const seconds = (Date.now() - began) / 1000;

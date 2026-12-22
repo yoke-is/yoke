@@ -94,7 +94,8 @@ it("says the video is starting while the Mac starts it", async () => {
   expect(calls("screen_video_start")).toHaveLength(1);
   started({ cap: 180, sound: true });
   await starting;
-  expect(bar()?.textContent).toContain("Recording the area you selected, with the microphone");
+  expect(bar()?.textContent).toContain("Recording Yoke in the area you selected, with the microphone");
+  expect(bar()?.textContent).toContain("Only Yoke's windows are recorded, not other apps or notifications.");
 });
 
 it("ends the bar when the Mac says the video ended without this Stop", async () => {
@@ -127,7 +128,7 @@ it("ends once when the Mac's answer that it ended comes after Stop", async () =>
 it("says the video has no sound when Yoke may not use the microphone", async () => {
   startAnswer = async () => ({ cap: 180, sound: false });
   await startSelectionVideo(call as never, rect, say);
-  expect(bar()?.textContent).toContain("Recording the area you selected, without sound: Yoke doesn't have the Microphone permission");
+  expect(bar()?.textContent).toContain("Recording Yoke in the area you selected, without sound: Yoke doesn't have the Microphone permission");
   expect(bar()?.textContent).not.toContain("with the microphone");
 });
 

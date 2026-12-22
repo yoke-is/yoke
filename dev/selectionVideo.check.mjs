@@ -33,7 +33,7 @@ try {
   await viewer.waitFor({ state: "detached" });
   const bar = page.locator(".screen-video-bar");
   await bar.waitFor();
-  assert.match(await bar.textContent(), /Recording the area you selected, with the microphone/);
+  assert.match(await bar.textContent(), /Recording Yoke in the area you selected, with the microphone/);
   assert.match(await bar.locator(".screen-video-time").textContent(), /^0:0\d of 3:00$/);
   await page.screenshot({ path: `${out}/selection-video-recording${tag}.png` });
 

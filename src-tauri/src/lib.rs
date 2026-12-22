@@ -8321,9 +8321,9 @@ async fn short_clip_record(
     })
 }
 
-/// Record the dragged area of the window, with the microphone, until `screen_video_stop` or
-/// the cap. Answers the cap in seconds, so the window can count down to it, and whether the
-/// video has sound.
+/// Record Yoke's own windows in the dragged area, with the microphone, until
+/// `screen_video_stop` or the cap. Answers the cap in seconds, so the window can count down to
+/// it, and whether the video has sound.
 #[tauri::command]
 async fn screen_video_start(
     window: tauri::WebviewWindow,
@@ -8348,7 +8348,7 @@ async fn screen_video_start(
         return Err(refused);
     }
     let failed = |e: tauri::Error| BridgeError::Failed(format!("window: {e}"));
-    // It records that part of the screen, so Yoke has to be showing there.
+    // It records Yoke's windows on that part of the screen, so Yoke has to be showing there.
     if window.is_minimized().map_err(failed)? || !window.is_visible().map_err(failed)? {
         return Err(BridgeError::Invalid(
             "Bring Yoke's window back on screen to record a video.".into(),

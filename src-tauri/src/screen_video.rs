@@ -1,7 +1,8 @@
 //! Screen videos: the area of Yoke's window the person dragged out, with the microphone, until
-//! they press Stop or the length cap ends it. ScreenCaptureKit records it straight into an MP4
-//! in `screen-videos/` in Yoke's data folder; nothing is uploaded. The global Stop ends a
-//! recording and keeps nothing.
+//! they press Stop or the length cap ends it. Only Yoke's own windows are recorded, never another
+//! app's or a notification over them. ScreenCaptureKit records it straight into an MP4 in
+//! `screen-videos/` in Yoke's data folder; nothing is uploaded. The global Stop ends a recording
+//! and keeps nothing.
 
 use crate::bridge::{BridgeError, Result};
 use serde::{Deserialize, Serialize};
@@ -13,12 +14,6 @@ use std::time::{Duration, Instant};
 /// The longest a video runs: Stop comes by itself here. One constant until the limits are
 /// settled (the screen-video design, epic-1o68j).
 pub const MAX_SECS: u64 = 180;
-
-/// How long Stop waits for the recorder to finish writing the file.
-const FINISH_TIME: Duration = Duration::from_secs(30);
-
-/// How long ScreenCaptureKit gets to answer each step of starting or stopping.
-const STEP: Duration = Duration::from_secs(10);
 
 /// How long Stop waits for the watcher: longer than stopping the stream and finishing the file,
 /// so a slow save is never reported as failed while it still goes on.
@@ -44,7 +39,7 @@ pub struct Area {
 }
 
 /// The screen area of `rect`, kept inside a page `width` by `height` that starts at `(x, y)` on
-/// screen, in points: only Yoke's own window is ever recorded.
+/// screen, in points.
 pub fn on_screen(rect: PageRect, x: f64, y: f64, width: f64, height: f64) -> Option<Area> {
     let all = [
         rect.left,
@@ -241,9 +236,15 @@ mod mac {
     use objc2_screen_capture_kit::{
         SCContentFilter, SCDisplay, SCRecordingOutput, SCRecordingOutputConfiguration,
         SCRecordingOutputDelegate, SCShareableContent, SCStream, SCStreamConfiguration,
-        SCStreamDelegate,
+        SCStreamDelegate, SCWindow,
     };
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// How long Stop waits for the recorder to finish writing the file.
+    const FINISH_TIME: Duration = Duration::from_secs(30);
+
+    /// How long ScreenCaptureKit gets to answer each step of starting or stopping.
+    const STEP: Duration = Duration::from_secs(10);
 
     /// How the recording output said its file ended: done, or why not.
     type Word = std::result::Result<(), String>;
@@ -336,13 +337,14 @@ mod mac {
 
         /// The first word on the recording's end goes to whoever waits; later ones are dropped.
         fn say(&self, word: std::result::Result<(), String>) {
-            if let Some(said) = self
+            // Unlocked before the send: whoever waits may then let go of this delegate.
+            let said = self
                 .ivars()
                 .said
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .take()
-            {
+                .take();
+            if let Some(said) = said {
                 let _ = said.send(word);
             }
         }
@@ -419,10 +421,10 @@ mod mac {
         finished: mpsc::Receiver<Word>,
     }
 
-    /// Start the stream on the display under `area`, with a recording output into `path`.
+    /// Start the stream on Yoke's own windows in `area`, with a recording output into `path`.
     /// `broke` is set when macOS ends the stream or the file fails on its own.
     fn record(area: Area, path: &Path, sound: bool, broke: Arc<AtomicBool>) -> Result<Live> {
-        let display = display_under(area)?;
+        let (display, windows) = display_under(area)?;
         // SAFETY: plain property reads and writes on objects this thread made.
         unsafe {
             let frame = display.frame();
@@ -442,10 +444,10 @@ mod mac {
                 w: right - left,
                 h: bottom - top,
             };
-            let filter = SCContentFilter::initWithDisplay_excludingWindows(
+            let filter = SCContentFilter::initWithDisplay_includingWindows(
                 SCContentFilter::alloc(),
                 &display,
-                &NSArray::new(),
+                &windows,
             );
             let scale = f64::from(filter.pointPixelScale()).max(1.0);
             let config = SCStreamConfiguration::new();
@@ -558,27 +560,48 @@ mod mac {
         }
     }
 
-    /// The display holding the middle of `area`.
-    fn display_under(area: Area) -> Result<Retained<SCDisplay>> {
+    /// Whether the process `owner` is this Yoke. A window with no known owner isn't.
+    pub(super) fn is_ours(owner: Option<i32>) -> bool {
+        owner.and_then(|pid| u32::try_from(pid).ok()) == Some(std::process::id())
+    }
+
+    /// Yoke's own windows among `all`.
+    fn own_windows(all: &NSArray<SCWindow>) -> Retained<NSArray<SCWindow>> {
+        let ours: Vec<_> = all
+            .iter()
+            // SAFETY: property reads.
+            .filter(|w| is_ours(unsafe { w.owningApplication().map(|a| a.processID()) }))
+            .collect();
+        NSArray::from_retained_slice(&ours)
+    }
+
+    /// The display holding the middle of `area`, and Yoke's own windows.
+    fn display_under(area: Area) -> Result<(Retained<SCDisplay>, Retained<NSArray<SCWindow>>)> {
         let (tell, told) = mpsc::channel();
         let handler = RcBlock::new(
             move |content: *mut SCShareableContent, error: *mut NSError| {
                 // SAFETY: ScreenCaptureKit passes valid objects or null for the handler's call.
                 let answer = match unsafe { (content.as_ref(), error.as_ref()) } {
-                    (Some(c), _) => Ok(unsafe { c.displays() }),
+                    (Some(c), _) => Ok(unsafe { Content(c.displays(), c.windows()) }),
                     (None, Some(e)) => Err(e.localizedDescription().to_string()),
                     (None, None) => Err("no displays".to_string()),
                 };
-                let _ = tell.send(answer.map(SendDisplays));
+                let _ = tell.send(answer);
             },
         );
         // SAFETY: the handler outlives the call: ScreenCaptureKit copies the block.
         unsafe { SCShareableContent::getShareableContentWithCompletionHandler(&handler) };
-        let displays = match told.recv_timeout(STEP) {
-            Ok(Ok(d)) => d.0,
+        let Content(displays, windows) = match told.recv_timeout(STEP) {
+            Ok(Ok(content)) => content,
             Ok(Err(e)) => return Err(failed(&e)),
             Err(_) => return Err(failed("ScreenCaptureKit didn't answer")),
         };
+        let own = own_windows(&windows);
+        let nowhere =
+            || BridgeError::Invalid("Bring Yoke's window onto a screen to record.".into());
+        if own.is_empty() {
+            return Err(nowhere());
+        }
         let (cx, cy) = (area.x + area.w / 2.0, area.y + area.h / 2.0);
         displays
             .iter()
@@ -590,15 +613,15 @@ mod mac {
                     && cy >= f.origin.y
                     && cy < f.origin.y + f.size.height
             })
-            .ok_or_else(|| {
-                BridgeError::Invalid("Bring Yoke's window onto a screen to record.".into())
-            })
+            .map(|display| (display, own))
+            .ok_or_else(nowhere)
     }
 
-    /// The display list, handed from ScreenCaptureKit's queue to the thread that asked.
-    struct SendDisplays(Retained<NSArray<SCDisplay>>);
-    // SAFETY: SCDisplay is an immutable snapshot; the list is only read by the thread it goes to.
-    unsafe impl Send for SendDisplays {}
+    /// The displays and windows, handed from ScreenCaptureKit's queue to the thread that asked.
+    struct Content(Retained<NSArray<SCDisplay>>, Retained<NSArray<SCWindow>>);
+    // SAFETY: SCDisplay and SCWindow are immutable snapshots; the lists are only read by the
+    // thread they go to.
+    unsafe impl Send for Content {}
 }
 
 #[cfg(test)]
@@ -854,6 +877,16 @@ mod tests {
         assert_eq!(window(page(1200.0, 10.0, 1400.0, 90.0)), None);
         assert_eq!(window(page(5.0, 5.0, 6.0, 50.0)), None);
         assert_eq!(window(page(f64::NAN, 0.0, 9.0, 9.0)), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn only_this_yokes_windows_are_recorded() {
+        let me = i32::try_from(std::process::id()).unwrap();
+        assert!(mac::is_ours(Some(me)));
+        assert!(!mac::is_ours(Some(me + 1)));
+        assert!(!mac::is_ours(Some(-1)));
+        assert!(!mac::is_ours(None));
     }
 
     #[test]
