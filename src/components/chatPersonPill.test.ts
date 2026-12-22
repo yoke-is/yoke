@@ -44,8 +44,10 @@ vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, se
 const settle = () => new Promise((r) => setTimeout(r, 0));
 
 describe("a person's name on a kept message", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.resetModules();
+    // The fresh modules don't have the test setup's: a redraw waits for no pause in the scrolling.
+    (await import("../scrollStill")).STILL.ms = 0;
     store.clear();
     document.body.replaceChildren();
     app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }] });
