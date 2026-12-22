@@ -2475,13 +2475,20 @@ impl Threads {
             // for the lead, whom the next poll asks to answer it.
             if let Some(researcher) = front_desk::researcher_of(bridge, id) {
                 for event in &mut fresh {
-                    if let Event::Reply { is_final, from, .. } = event {
+                    if let Event::Reply {
+                        is_final,
+                        from,
+                        file,
+                        ..
+                    } = event
+                    {
                         if *is_final {
-                            *from = Some(front_desk::begin_follow_up(
+                            *from = Some(front_desk::owe_answer_to_earlier(
                                 bridge,
                                 &project,
                                 id,
                                 &researcher,
+                                file,
                             )?);
                             *is_final = false;
                         }
