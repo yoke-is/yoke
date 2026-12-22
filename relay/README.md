@@ -180,6 +180,21 @@ an org admin who didn't create the room is an ordinary member of it.
 If Clerk can't be reached, new joins get 503 or socket close 4013, and sockets
 that are already authenticated stay open.
 
+### The Identity entrypoint
+
+yoke.is's site Worker (yoke-is/yoke-website), deployed apart in the same
+Cloudflare account, has no Clerk settings of its own. It asks this one through a
+service binding to the `Identity` entrypoint
+(`{ binding = "IDENTITY", service = "yoke-relay", entrypoint = "Identity" }`),
+whose one RPC method, `whoami(token, { origin?, profile? })`, runs the checks
+above on an app's access token, or `verifyPreviewSession` on a browser session
+token whose `azp` is `origin`. It answers `{ ok: true, signed: { issuer, user } }`,
+or `{ ok: false, error: "signed_out" | "unavailable" }`. With `profile` it also
+reads the account from Clerk's Backend API and adds the addresses Clerk verified
+(`emails`), the primary one when it is verified (`email`) and the name; a banned,
+locked or deleted account is then signed out. RPC has no URL, so this adds
+nothing reachable from the internet (`src/identity.ts`).
+
 ## HTTP
 
 All bodies are JSON. `<room>` is 32 hex characters. A missing or invalid token
