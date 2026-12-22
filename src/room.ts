@@ -3,7 +3,8 @@
 
 import type { SharedOwnerAgent } from "./ownerAgentsLogic";
 import { listen } from "@tauri-apps/api/event";
-import { approveTip, denyTip, heldTo, heldSince } from "./heldLogic";
+import { tellAboutRequest } from "./attention";
+import { approveTip, denyTip, heldNews, heldTo, heldSince } from "./heldLogic";
 import { call, render, state } from "./app";
 import { replaceThread } from "./chat";
 import { controlContext, withContext } from "./context";
@@ -103,15 +104,30 @@ function setRoom(id: string, view: RoomView | null) {
   // Any change to the room may be someone joining, leaving or being removed, or an Owner making
   // or revoking a link: the invites are read again the next time Share draws (only it reads them).
   staleInvites.add(id);
-  if (view) return;
+  if (view) return tellOfRequests(id, view);
   edited(id);
   for (const m of [links, history, inviteErrors]) m.delete(id);
   openCards.delete(id);
+}
+/** When this window opened: what was held before then is in the Inbox, and isn't news. */
+const openedAt = Date.now();
+/** The held requests the host was told of, by project, sender and message. */
+const toldOf = new Set<string>();
+/** Tell the host once of each request that came to wait for their Approve since this window opened. */
+function tellOfRequests(id: string, view: RoomView) {
+  for (const x of view.held) {
+    const key = `${id} ${x.member} ${x.id}`;
+    if (x.held_at === undefined || x.held_at < openedAt || toldOf.has(key)) continue;
+    toldOf.add(key);
+    tellAboutRequest(id, heldNews(x, view.members.find((m) => m.id === x.member)?.name || "Someone who joined"));
+  }
 }
 const notes = new Map<string, string>();
 type RoomAction = () => Promise<RoomView | null | void>;
 const retries = new Map<string, RoomAction>();
 const loading = new Set<string>();
+/** Rooms that changed while they were being read: that read may have missed the change. */
+const changedSince = new Set<string>();
 /** Projects whose "Close room" was clicked once and awaits the second click. */
 const closing = new Set<string>();
 /** Projects with a saved room that can't be read or reopened, so none can be made. */
@@ -158,18 +174,25 @@ async function run(p: Project, f: RoomAction, retry?: () => void) {
 /** A sharing action that needs the person signed in: asks again once if the session stopped working. */
 const runSignedIn = (p: Project, f: RoomAction) => run(p, f, () => void run(p, f));
 
-async function load(id: string) {
-  if (loading.has(id)) return;
+/** `ifNew`: redraw only when the read found something new, as its caller redraws later anyway. */
+async function load(id: string, ifNew = false) {
+  if (loading.has(id)) return void changedSince.add(id);
   loading.add(id);
+  const before = [JSON.stringify(rooms.get(id)), notes.get(id)];
   try {
-    setRoom(id, await call<RoomView | null>("room_view", { id }));
+    do {
+      changedSince.delete(id);
+      setRoom(id, await call<RoomView | null>("room_view", { id }));
+    } while (changedSince.has(id));
     readRecovered(id);
   } catch (e) {
-    readFailed(id, e);
+    // Refused before it was sent: forget the room, so the redraw once the swarm is ready reads it.
+    if (refusedWhilePreparing(e)) rooms.delete(id);
+    else readFailed(id, e);
   } finally {
     loading.delete(id);
   }
-  render();
+  if (!ifNew || before[0] !== JSON.stringify(rooms.get(id)) || before[1] !== notes.get(id)) render();
 }
 
 /** A guest's message or a room change: show the thread and room as they are now. */
@@ -179,8 +202,13 @@ export function watchRooms() {
   void listen<string>("room-canvas", (e) => void import("./canvas/live").then((m) => m.hostTake(e.payload, call)).catch(() => {}));
   void listen<string>("room-changed", async (e) => {
     const id = e.payload;
-    replaceThread(id, await call<ChatEvent[]>("chat_history", { id }));
-    await load(id);
+    // The room first: a long chat takes seconds to read, and a request waiting on the host's
+    // Approve can't wait for it, or be lost with it.
+    const room = load(id, true);
+    const events = await call<ChatEvent[]>("chat_history", { id }).catch(() => null);
+    await room;
+    if (events) replaceThread(id, events);
+    render();
   });
 }
 
