@@ -118,9 +118,14 @@ impl Disk for FakeDisk {
             _ => Ok(()),
         }
     }
-    fn eject(&self, bundle: &Path) -> Result<(), String> {
-        if self.stays.get() && self.attached.borrow().contains(bundle) {
-            return Err("couldn't eject".into());
+    fn eject(&self, bundle: &Path, force: bool) -> Result<(), Closing> {
+        if self.attached.borrow().contains(bundle) {
+            if self.busy.get() && !force {
+                return Err(Closing::Busy);
+            }
+            if self.stays.get() {
+                return Err(Closing::Failed("couldn't eject".into()));
+            }
         }
         self.attached.borrow_mut().remove(bundle);
         Ok(())
@@ -632,6 +637,21 @@ fn closing_goes_by_what_happened_not_by_what_hdiutil_says() {
         assert!(append(&p.at).is_err());
     }
     disk.stays.set(false);
+    assert_eq!(close(&p, &disk, true), Ok(()));
+    // Nor is it by the next look, at launch say, which ejects it once it can.
+    let (_d, keys, disk, p) = opened();
+    disk.closing.set(FakeClosing::LeftUnlocked);
+    disk.stays.set(true);
+    close(&p, &disk, true).unwrap_err();
+    let looked = settle(&p, &keys, &disk).unwrap_err();
+    assert!(looked.contains("still unlocked"), "{looked}");
+    disk.stays.set(false);
+    assert_eq!(settle(&p, &keys, &disk), Ok(State::Closed));
+    assert!(disk.attached.borrow().is_empty());
+    // One a program is using somewhere else is ejected only when forced.
+    disk.attached.borrow_mut().insert(p.bundle.clone());
+    disk.busy.set(true);
+    assert_eq!(close(&p, &disk, false), Err(Closing::Busy));
     assert_eq!(close(&p, &disk, true), Ok(()));
     // Still open: that is an error, whatever it said.
     let (_d, _keys, disk, p) = opened();

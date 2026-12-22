@@ -67,8 +67,9 @@ pub trait Disk {
     /// Whether an image is open at `at`.
     fn mounted(&self, at: &Path) -> bool;
     /// Lock `bundle` again where closing it left it unlocked: out of its folder, but still attached
-    /// to the Mac, where it opens without its key. Not being able to tell is an error.
-    fn eject(&self, bundle: &Path) -> Result<(), String>;
+    /// to the Mac, where it opens without its key. Not being able to tell is an error. Without `force`, one a
+    /// program is using somewhere else stays.
+    fn eject(&self, bundle: &Path, force: bool) -> Result<(), Closing>;
 }
 
 /// Why closing didn't happen.
@@ -210,22 +211,16 @@ impl Disk for Hdiutil {
         }
     }
 
-    fn eject(&self, bundle: &Path) -> Result<(), String> {
-        let Some(device) = Self::attached(bundle)? else {
+    fn eject(&self, bundle: &Path, force: bool) -> Result<(), Closing> {
+        let attached = || Self::attached(bundle).map_err(Closing::Failed);
+        let Some(device) = attached()? else {
             return Ok(());
         };
-        let said = Self::run(
-            &["detach", "-quiet"],
-            &[Path::new(&device)],
-            &["-force"],
-            None,
-        );
-        match Self::attached(bundle)? {
-            None => Ok(()),
-            Some(_) => Err(match said {
-                Err((_, e)) => e,
-                Ok(()) => "the image is still unlocked".into(),
-            }),
+        let said = self.detach(Path::new(&device), force);
+        match (attached()?, said) {
+            (None, _) => Ok(()),
+            (Some(_), Err(e)) => Err(e),
+            (Some(_), Ok(())) => Err(Closing::Failed("the image is still unlocked".into())),
         }
     }
 
@@ -458,10 +453,16 @@ pub fn settle(place: &Place, keys: &dyn Keys, disk: &dyn Disk) -> Result<State, 
 
 fn settled(place: &Place, keys: &dyn Keys, disk: &dyn Disk) -> Result<State, String> {
     // First, and before anything that needs a key: nothing readable is left where an image opens.
-    if !disk.mounted(&place.at) {
+    let open = disk.mounted(&place.at);
+    if !open {
         lock_folder(&place.at)?;
     }
     let made = there(&place.bundle)?;
+    if made && !open {
+        // A close cut short can leave it out of its folder and unlocked all the same.
+        (disk.eject(&place.bundle, false))
+            .map_err(|e| format!("the image is still unlocked: {e:?}"))?;
+    }
     let making = place.making();
     let (id, making_id) = (place.id()?, place.making_id()?);
     if !made && there(&making)? {
@@ -632,7 +633,7 @@ fn mount(place: &Place, disk: &dyn Disk, bundle: &Path, key: &[u8]) -> Result<()
     let empty = || match first_in(&covered) {
         Ok(None) => Ok(()),
         Ok(Some(name)) => Err(format!(
-            "{} is where the image opens, and holds a file outside it: {name}. Move it away first",
+            "{} is where the image opens, and a file was written there outside it: {name}",
             place.at.display()
         )),
         Err(e) => Err(format!(
@@ -705,7 +706,7 @@ fn unmount(place: &Place, disk: &dyn Disk, bundle: &Path, force: bool) -> Result
         });
     }
     lock_folder(&place.at).map_err(Closing::Failed)?;
-    disk.eject(bundle).map_err(Closing::Failed)
+    disk.eject(bundle, force)
 }
 
 /// Closes `bundle`, if it is open, because of `why`, which it gives back, with why that failed if it
