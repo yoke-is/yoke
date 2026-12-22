@@ -120,7 +120,7 @@ pub(crate) struct CachedList {
     beads: Vec<Bead>,
 }
 
-/// How long a list answers reads after someone other than this app changed the store. Agents
+/// How long a list goes on being shown (`recent`, `list_since`) after someone other than this app changed the store. Agents
 /// write every few seconds, and a full list takes bd 20 s or more on a busy Mac, so reading it
 /// again after each of their writes kept the store's lock busy for everyone. A write of this
 /// app's own ends it at once (`wrote`), so the window never shows a change it made undone.
@@ -149,10 +149,17 @@ fn writes_to(folder: &std::path::Path) -> OwnWrites {
 }
 
 /// Every bead in the project, closed ones included. A local project whose bd store hasn't
-/// changed since the last read gets that read again without running `bd` (~0.9 CPU-s a run), and
-/// one that only others changed gets it for up to `LIST_GAP`.
+/// changed since the last read gets that read again without running `bd` (~0.9 CPU-s a run). For
+/// a read that decides what to write; one that only shows the tasks uses [`recent`].
 pub fn list(b: &KitchenBridge, project: &Project) -> Result<Vec<Bead>> {
-    Ok(list_since(b, project, None)?.1.unwrap_or_default())
+    list_within(b, project, READ_TIMEOUT)
+}
+
+/// [`list`] for showing: when only others changed the store, the last list, for up to `LIST_GAP`.
+pub fn recent(b: &KitchenBridge, project: &Project, timeout: Duration) -> Result<Vec<Bead>> {
+    Ok(list_since_within(b, project, None, timeout, true)?
+        .1
+        .unwrap_or_default())
 }
 
 /// The tracker decides readiness, including deferrals and dependency state.
@@ -342,18 +349,19 @@ fn transfer_tasks_with(
 /// The list's version, and the list itself unless the caller already holds that version
 /// (`known`): an unchanged list of a few thousand beads is ~2 MB the window needn't parse
 /// again. The version is a hash of bd's answer, so a store change that leaves the answer
-/// as it was is still "unchanged", and any change to it is a new version.
+/// as it was is still "unchanged", and any change to it is a new version. For showing, as
+/// [`recent`] is.
 pub fn list_since(
     b: &KitchenBridge,
     project: &Project,
     known: Option<&str>,
 ) -> Result<(String, Option<Vec<Bead>>)> {
-    list_since_within(b, project, known, READ_TIMEOUT)
+    list_since_within(b, project, known, READ_TIMEOUT, true)
 }
 
 /// [`list`], giving up after `timeout` when bd has to run, for a read a send shouldn't wait on.
 pub fn list_within(b: &KitchenBridge, project: &Project, timeout: Duration) -> Result<Vec<Bead>> {
-    Ok(list_since_within(b, project, None, timeout)?
+    Ok(list_since_within(b, project, None, timeout, false)?
         .1
         .unwrap_or_default())
 }
@@ -363,6 +371,7 @@ fn list_since_within(
     project: &Project,
     known: Option<&str>,
     timeout: Duration,
+    recent: bool,
 ) -> Result<(String, Option<Vec<Bead>>)> {
     if let Some(store) = TaskStore::for_project(b.store(), &project.id)? {
         let tasks = store.list()?;
@@ -382,7 +391,10 @@ fn list_since_within(
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&project.id)
-            .filter(|c| c.key == *key || (c.writes == writes && c.read.elapsed() < b.bead_list_gap))
+            .filter(|c| {
+                c.key == *key
+                    || (recent && c.writes == writes && c.read.elapsed() < b.bead_list_gap)
+            })
             .map(|c| {
                 let held = known == Some(c.version.as_str());
                 (
@@ -396,7 +408,7 @@ fn list_since_within(
             return Ok((version, beads));
         }
     }
-    let (out, key, writes) = shared_list(b, project, key, writes, timeout)?;
+    let (out, key, writes) = shared_list(b, project, key, writes, timeout, recent)?;
     let beads = parse_list(&out)?;
     let version = version_of(&out);
     b.note_idle(&project.id, is_idle(&beads));
@@ -477,11 +489,11 @@ impl Drop for Settles {
 }
 
 /// bd's answer to `list --json --all --limit 0`, the heaviest read bd serves. For a project on
-/// this Mac, one run at a time per project, and every read that comes while it runs shares its
-/// answer instead of queueing its own run on the store's lock. The run has a thread of its own
-/// with `READ_TIMEOUT`, so a read with a shorter timeout gives up without ending it for the
-/// others. A read that comes after a write of this app's own that ended since the run started
-/// (`writes`), or that has no `key`, runs bd itself. A project on another Mac runs bd for each
+/// this Mac, reads that come while one runs share its answer instead of each queueing a run on the
+/// store's lock. The run has a thread of its own with `READ_TIMEOUT`, so a read with a shorter
+/// timeout gives up without ending it for the others. A read runs bd itself when it has no `key`,
+/// when a write of this app's own ended since the run started (`writes`), or, unless it is
+/// `recent`, when anyone's did (`key` differs). A project on another Mac runs bd for each
 /// read, as before. The answer comes with the key and count its run started at, which are what
 /// it may be kept under: this read's own can be newer than the list.
 fn shared_list(
@@ -490,6 +502,7 @@ fn shared_list(
     key: Option<Vec<u8>>,
     writes: OwnWrites,
     timeout: Duration,
+    recent: bool,
 ) -> Result<(String, Option<Vec<u8>>, OwnWrites)> {
     const ARGS: [&str; 5] = ["list", "--json", "--all", "--limit", "0"];
     if project.kitchen.host != crate::store::LOCAL {
@@ -500,7 +513,7 @@ fn shared_list(
         match runs.get(&project.id) {
             Some(run)
                 if key.is_some()
-                    && (run.key == key || (run.key.is_some() && !b.bead_list_gap.is_zero()))
+                    && (run.key == key || (recent && run.key.is_some()))
                     && run.writes == writes
                     && !run.finished() =>
             {
@@ -2067,12 +2080,10 @@ fn github_sync(
     wait: Duration,
 ) -> Result<(Option<GithubSync>, Option<String>)> {
     let argv = bd_argv(project, &["github", "sync", "--json"])?;
-    let out = match b.run(
-        &project.kitchen.host,
-        Some(&project.folder),
-        &argv,
-        wait,
-    ) {
+    let ran = b.run(&project.kitchen.host, Some(&project.folder), &argv, wait);
+    // One that failed or ran out of time can still have written.
+    wrote(std::path::Path::new(&project.folder));
+    let out = match ran {
         Ok(out) => out,
         Err(BridgeError::Timeout(_)) => {
             return Err(BridgeError::Refused(format!(
@@ -3763,6 +3774,46 @@ mod tests {
         std::fs::remove_file(new.join("interactions.jsonl")).unwrap();
         assert!(read(hour).is_empty());
         assert_eq!(asked(), 2);
+    }
+
+    #[test]
+    fn a_github_sync_that_stops_partway_still_shows_what_it_moved() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("proj");
+        let noms = folder.join(".beads/embeddeddolt/p/.dolt/noms");
+        std::fs::create_dir_all(&noms).unwrap();
+        std::fs::write(noms.join("manifest"), "root-1").unwrap();
+        std::fs::write(
+            folder.join(".beads/metadata.json"),
+            r#"{"backend":"dolt","dolt_mode":"embedded"}"#,
+        )
+        .unwrap();
+        // A stand-in bd: `github` pulls a task into the store, then fails; `list` answers it.
+        let bd = tmp.path().join("bd");
+        std::fs::write(
+            &bd,
+            "#!/bin/sh\nm=.beads/embeddeddolt/p/.dolt/noms/manifest\nif [ \"$1\" = github ]; then echo root-2 > $m; echo 'Error: rate limited' >&2; exit 1; fi\necho \"[{\\\"id\\\":\\\"$(cat $m)\\\"}]\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&bd, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let mut b = KitchenBridge::open(crate::store::Store::new(home.path().to_path_buf()));
+        b.bead_list_gap = Duration::from_secs(3600);
+        b.set_tool("bd", Some(bd.to_str().unwrap())).unwrap();
+        let kitchen = crate::store::KitchenRef {
+            host: crate::store::LOCAL.into(),
+            name: String::new(),
+        };
+        let project = b
+            .store()
+            .add_project("p", folder.to_str().unwrap(), kitchen)
+            .unwrap();
+        let shown = || recent(&b, &project, READ_TIMEOUT).unwrap()[0].id.clone();
+        assert_eq!(shown(), "root-1");
+        let wait = Duration::from_secs(60);
+        assert!(sync_within(&b, &project.id, storage::Tasks::Beads, wait).is_err());
+        assert_eq!(shown(), "root-2");
     }
 
     #[test]

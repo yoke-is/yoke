@@ -2009,7 +2009,7 @@ impl KitchenBridge {
         let dir = self.store.dir();
         let read = || -> std::result::Result<Vec<String>, String> {
             // The message doesn't wait long on a slow tracker: the line is a nicety.
-            let beads = crate::beads::list_within(self, project, Duration::from_secs(5))
+            let beads = crate::beads::recent(self, project, Duration::from_secs(5))
                 .map_err(|e| e.to_string())?;
             let chosen = crate::accountable::saved(dir, &project.id).map_err(|e| e.to_string())?;
             let room = crate::room::HostRoom::load(dir, &project.id).map_err(|e| e.to_string())?;
@@ -7881,6 +7881,11 @@ esac
         (rig, p, noms.join("manifest"))
     }
 
+    /// The tasks as the window, the phone and guests are shown them.
+    fn shown(rig: &Rig, p: &Project) -> Result<Vec<crate::beads::Bead>> {
+        crate::beads::recent(&rig.bridge, p, crate::beads::READ_TIMEOUT)
+    }
+
     fn lists_run(rig: &Rig) -> usize {
         rig.calls()
             .iter()
@@ -7892,23 +7897,23 @@ esac
     fn others_writes_reuse_the_last_bead_list_for_a_while_and_yokes_own_never() {
         let hour = Duration::from_secs(3600);
         let (mut rig, p, manifest) = embedded_project(hour);
-        crate::beads::list(&rig.bridge, &p).unwrap();
+        shown(&rig, &p).unwrap();
         fs::write(&manifest, "root-2").unwrap();
-        crate::beads::list(&rig.bridge, &p).unwrap();
+        shown(&rig, &p).unwrap();
         assert_eq!(lists_run(&rig), 1, "an agent's write doesn't start a list");
 
         crate::beads::set_priority(&rig.bridge, &p, "p-1", 1).unwrap();
-        crate::beads::list(&rig.bridge, &p).unwrap();
+        shown(&rig, &p).unwrap();
         assert_eq!(lists_run(&rig), 2, "Yoke's own write does");
         fs::write(&manifest, "root-3").unwrap();
         crate::beads::wrote(Path::new(&p.folder));
-        crate::beads::list(&rig.bridge, &p).unwrap();
+        shown(&rig, &p).unwrap();
         assert_eq!(lists_run(&rig), 3, "so does one to a moved project's copy");
 
         fs::write(&manifest, "root-4").unwrap();
         rig.bridge.bead_list_gap = Duration::from_millis(1);
         std::thread::sleep(Duration::from_millis(5));
-        crate::beads::list(&rig.bridge, &p).unwrap();
+        shown(&rig, &p).unwrap();
         assert_eq!(
             lists_run(&rig),
             4,
@@ -7930,8 +7935,29 @@ esac
         // As many of Yoke's own writes as the first folder has had.
         crate::beads::wrote(&new);
         crate::beads::wrote(&new);
-        crate::beads::list(&rig.bridge, &moved).unwrap();
+        shown(&rig, &moved).unwrap();
         assert_eq!(lists_run(&rig), 5, "another folder's list never answers");
+    }
+
+    #[test]
+    fn a_read_that_decides_a_write_never_gets_a_bead_list_from_before_anyones_write() {
+        let (rig, p, manifest) = embedded_project(Duration::from_secs(3600));
+        shown(&rig, &p).unwrap();
+        fs::write(&manifest, "root-2").unwrap();
+        crate::beads::list(&rig.bridge, &p).unwrap();
+        assert_eq!(lists_run(&rig), 2, "a finished list");
+
+        fs::write(rig.dir.path().join("list-delay"), "2").unwrap();
+        fs::write(&manifest, "root-3").unwrap();
+        crate::beads::wrote(Path::new(&p.folder));
+        std::thread::scope(|s| {
+            let before = s.spawn(|| shown(&rig, &p));
+            std::thread::sleep(Duration::from_millis(500));
+            fs::write(&manifest, "root-4").unwrap();
+            crate::beads::list(&rig.bridge, &p).unwrap();
+            before.join().unwrap().unwrap();
+        });
+        assert_eq!(lists_run(&rig), 4, "or one still running");
     }
 
     #[test]
@@ -7940,20 +7966,20 @@ esac
             let (mut rig, p, manifest) = embedded_project(Duration::from_secs(3600));
             fs::write(rig.dir.path().join("list-delay"), "2").unwrap();
             std::thread::scope(|s| {
-                let before = s.spawn(|| crate::beads::list(&rig.bridge, &p));
+                let before = s.spawn(|| shown(&rig, &p));
                 std::thread::sleep(Duration::from_millis(500));
                 fs::write(&manifest, "root-2").unwrap();
                 if own {
                     crate::beads::wrote(Path::new(&p.folder));
                 }
-                crate::beads::list(&rig.bridge, &p).unwrap();
+                shown(&rig, &p).unwrap();
                 before.join().unwrap().unwrap();
             });
             assert_eq!(lists_run(&rig), if own { 2 } else { 1 }, "own write: {own}");
             if !own {
                 // Kept under the store it was read from, not the changed one.
                 rig.bridge.bead_list_gap = Duration::ZERO;
-                crate::beads::list(&rig.bridge, &p).unwrap();
+                shown(&rig, &p).unwrap();
                 assert_eq!(lists_run(&rig), 2, "the shared list isn't the new store's");
             }
         }

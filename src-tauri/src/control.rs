@@ -1291,7 +1291,12 @@ impl Host for AppHost {
             .map_err(|e| e.to_string())
     }
     fn beads(&self, project: &str) -> Result<Vec<crate::beads::Bead>, String> {
-        crate::beads::list(&self.bridge, &self.project(project)?).map_err(|e| e.to_string())
+        crate::beads::recent(
+            &self.bridge,
+            &self.project(project)?,
+            crate::beads::READ_TIMEOUT,
+        )
+        .map_err(|e| e.to_string())
     }
     fn thread(&self, project: &str) -> Result<Vec<Event>, String> {
         self.threads

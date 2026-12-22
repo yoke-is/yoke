@@ -6108,7 +6108,8 @@ impl Sous for AppSous<'_> {
     fn beads(&self) -> Result<serde_json::Value, String> {
         *self.read.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let project = self.project()?;
-        let list = crate::beads::list(self.bridge, &project).map_err(|e| e.to_string())?;
+        let list = crate::beads::recent(self.bridge, &project, crate::beads::READ_TIMEOUT)
+            .map_err(|e| e.to_string())?;
         *self.read.lock().unwrap_or_else(|e| e.into_inner()) = Some(list.clone());
         crate::beads::with_last_comments(list, |all, ids| {
             crate::beads::last_comments_in(self.bridge, &project, all, ids)
