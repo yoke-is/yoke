@@ -6466,13 +6466,13 @@ fn shared_agents(
         let of = a.owner.as_ref().and_then(|o| whose_agent(o, host, member));
         // The account id stays on this Mac: guests get `whose` in its place.
         if let Some(owner) = &mut a.owner {
-            // A host with no name was recorded as owner by their email, which is theirs alone.
-            if holds_address(&owner.name) {
-                owner.name = if of.as_deref() == Some(HOSTS) {
-                    host.name.clone()
-                } else {
-                    NO_NAME.into()
-                };
+            // The host's go by the name they share now, not the one each was recorded under, which
+            // for a host with no name was their email. An address is its owner's alone.
+            let hosts = of.as_deref() == Some(HOSTS);
+            if hosts && (!owner.this_mac || holds_address(&owner.name)) {
+                owner.name.clone_from(&host.name);
+            } else if holds_address(&owner.name) {
+                owner.name = NO_NAME.into();
             }
             owner.user_id = None;
         }
@@ -8493,7 +8493,7 @@ pub(crate) mod tests {
         let owned = |name: &str, user: Option<&str>| crate::bridge::AgentState {
             name: name.into(),
             owner: Some(crate::owners::OwnerView {
-                name: "DROdio".into(),
+                name: format!("{name}@example.com's older name"),
                 user_id: user.map(Into::into),
                 this_mac: user.is_none(),
             }),
@@ -8514,6 +8514,7 @@ pub(crate) mod tests {
             let member = |id: &str| (id == "user_ana").then(|| "tag-ana".to_string());
             let v = shared_agents(st(), "", &BTreeMap::new(), host, &member);
             assert!(!v.to_string().contains("user_"), "{v}");
+            assert!(!v.to_string().contains('@'), "{v}");
             (v["agents"].as_array().unwrap().iter())
                 .map(|a| a["owner"]["whose"].as_str().map(String::from))
                 .collect::<Vec<_>>()
@@ -8549,6 +8550,27 @@ pub(crate) mod tests {
                 None
             ]
         );
+        // The host's signed-in agents carry the name they go by now; their Mac's account keeps its own.
+        let named = |name: &str, user: Option<&str>| crate::bridge::AgentState {
+            owner: Some(crate::owners::OwnerView {
+                name: name.into(),
+                user_id: user.map(Into::into),
+                this_mac: user.is_none(),
+            }),
+            ..Default::default()
+        };
+        let st = crate::bridge::KitchenStatus {
+            kitchen_id: "k".into(),
+            agents: vec![
+                named("Dan", Some("user_0")),
+                named("dan-mac", None),
+                named("Dan", Some("user_x")),
+            ],
+        };
+        let known = known_host(&store, Some(me.clone()), "dan-mac");
+        let v = shared_agents(st, "", &BTreeMap::new(), &known, &|_| None);
+        let names = [0, 1, 2].map(|i| v["agents"][i]["owner"]["name"].as_str().unwrap());
+        assert_eq!(names, ["DROdio", "dan-mac", "Dan"]);
         // The address proves nothing until it is verified.
         let unverified = crate::auth::Person {
             user_id: "user_2".into(),

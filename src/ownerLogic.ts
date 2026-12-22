@@ -111,9 +111,6 @@ export interface OwnerGroup<A> {
 /** The viewer's own group; `ownerKey` never returns it, since its keys are prefixed. */
 const YOU = "you";
 
-/** The group of the agents a guest's window is told are the host's. */
-export const HOSTS = "whose:host";
-
 /** Two people can share a name, so a signed-in owner is told apart by account id. A name alone
  *  doesn't say who signed in later, so an owner named from a Mac account stays a group of its own
  *  even when a signed-in owner has the same name, except in the viewer's own view (`own`) and where

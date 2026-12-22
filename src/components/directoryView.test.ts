@@ -309,8 +309,27 @@ it("never calls a signed-in owner a Mac's account to an invited Owner, and gives
       expect(card.querySelector(".dir-inbox")).toBeNull();
       expect(card.querySelector(".dir-agent-count")!.textContent).toBe("1 agent");
     }
+    // The viewer is in the project before the member list says so.
+    app.state.joined = { ...app.state.joined, member: "u9" };
+    app.state.status.set("q", { agents: [{ name: "kit", role: "eng", state: "idle", owner: { name: "Me", this_mac: false, whose: "you" } }] });
+    expect(directoryView().querySelector('section[aria-label="Me"]')!.textContent).toContain("A member of this project.");
+    app.state.joined = { ...app.state.joined, member: "u1" };
+    // An owner no one can place, named as a member is, takes nothing from the member's page.
+    app.state.status.set("q", { agents: [{ name: "kit", role: "eng", state: "idle", owner: { name: "Sam", this_mac: false } }] });
+    const sams = [...directoryView().querySelectorAll('section[aria-label="Sam"] .dir-person-name')] as HTMLButtonElement[];
+    expect(sams).toHaveLength(2);
+    const { openPerson } = await import("./directoryOpen");
+    const pages = sams.map((b) => {
+      b.click();
+      app.state.mode = { kind: "people", person: vi.mocked(openPerson).mock.lastCall![1] };
+      const page = directoryView();
+      app.state.mode = { kind: "people" };
+      return [!!page.querySelector(".ship-stats"), !!page.querySelector(".dir-shared-name"), !!page.querySelector(".dir-inbox")];
+    });
+    expect(pages).toEqual(expect.arrayContaining([[true, false, true], [false, false, false]]));
   } finally {
     app.state.status.set("q", kept);
+    app.state.mode = { kind: "people" };
     app.state.joined = null;
     app.state.selected = "p";
     leaveDirectory();

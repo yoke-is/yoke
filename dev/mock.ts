@@ -2030,6 +2030,14 @@ mockIPC(async (cmd, args) => {
         const task = /^\s*([A-Za-z0-9_.-]+)/.exec(MOCK_TICKETS[x.active ?? ""] ?? "")?.[1].replace(/\.+$/, "");
         return task && SAMPLE_BEADS.some((b) => b.id === task) ? { ...x, task } : x;
       };
+      // `?whose`: a guest's agents as `shared_agents` in room.rs sends them: whose each is, and no account id.
+      if (params.has("whose") && guestIn(a.id)) {
+        const by = (name: string, role: string, owner: string, whose: string | undefined, this_mac = false) => ({ name, role, state: "idle", active: null, backend: "claude", owner: { name: owner, this_mac, whose } });
+        return { ...status, agents: [
+          by("sous", "sous", "DROdio", "host"), by("app", "eng", "dro-mac", "host", true), by("hazel", "eng", "Sam", "you"),
+          by("moss", "eng", "Ana", "tag-user_ana"), by("twin", "eng", "DROdio", "other"), by("untold", "eng", "Ana", undefined),
+        ] };
+      }
       return { ...(remoteSample(a.id) ? remoteStatus : status), agents: listed.filter((x) => !retired.has(x.name) && calm(x)).map(atPrompt).map(resting).map(limitPaused).map(shared).map((x) => (guestIn(a.id) ? x : { ...x, autonomy: rowAutonomy(a.id, x.name) })) };
     }
     case "has_beads":
@@ -2776,7 +2784,7 @@ mockIPC(async (cmd, args) => {
       await new Promise((r) => setTimeout(r, 300));
       if (a.act === "admit") ownerGuests = ownerGuests.map((m) => (m.id === a.member ? { ...m, admitted: true } : m));
       if (a.act === "remove") ownerGuests = ownerGuests.filter((m) => m.id !== a.member);
-      return ownerGuests;
+      return ownerGuests.map((m) => ({ ...m, owner_tag: `tag-${m.id}` }));
     }
     case "guest_links":
     case "guest_link":
