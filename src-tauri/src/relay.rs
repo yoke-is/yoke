@@ -929,12 +929,18 @@ fn member_segment(id: &str) -> Result<&str, String> {
 const NO_LINKS: &str =
     "Sharing can't make secret links yet. Try again after the sharing service is updated.";
 
-/// The relay's answer to a reusable link for `role`: its id, secret and creation time. A relay
-/// from before reusable links answers with a single-use invite instead, which is refused.
+/// What a relay from before link lengths says when asked for a link that runs out.
+const NO_LASTS: &str =
+    "Sharing can't make links that run out yet. Choose Never, or try again after the sharing service is updated.";
+
+/// The relay's answer to a reusable link for `role` asked to last `lasts`: its id, secret,
+/// creation time and expiry. A relay from before reusable links answers with a single-use invite
+/// instead, and one from before link lengths with a link that never runs out: both are refused.
 fn link_answer(
     r: &serde_json::Value,
     role: crate::room::RoomRole,
-) -> Result<(String, String, u64), String> {
+    lasts: Option<u64>,
+) -> Result<crate::room::NewLink, String> {
     if r.get("reusable").and_then(|v| v.as_bool()) != Some(true) {
         return Err(NO_LINKS.into());
     }
@@ -944,24 +950,83 @@ fn link_answer(
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64)
     });
-    Ok((id, secret, created))
+    let expires = r["expires"].as_u64();
+    // Such a relay gives a link kept until revoked an expiry a century out, or none: the length
+    // asked for has to be the one it set (an hour's slack, for a creation time from this Mac).
+    if let Some(ms) = lasts {
+        if expires.is_none_or(|e| e.saturating_sub(created) > ms + 3_600_000) {
+            return Err(NO_LASTS.into());
+        }
+    }
+    // A link kept until revoked: a relay from before link lengths gave it a far-off expiry.
+    Ok((id, secret, created, lasts.and(expires)))
+}
+
+/// The relay's answer to changing a secret link's length: its new expiry.
+fn lasts_answer(r: Result<ureq::Response, ureq::Error>) -> Result<Option<u64>, String> {
+    let code = |resp: ureq::Response| {
+        resp.into_json::<serde_json::Value>()
+            .ok()
+            .and_then(|v| v["error"].as_str().map(str::to_string))
+            .unwrap_or_default()
+    };
+    match r {
+        Ok(resp) => {
+            let v: serde_json::Value = resp.into_json().map_err(|e| e.to_string())?;
+            Ok(v["expires"].as_u64())
+        }
+        Err(ureq::Error::Status(404, resp)) => Err(match code(resp).as_str() {
+            "no_invite" => "That link was revoked, so it can't be changed.".into(),
+            "no_room" => crate::room::ROOM_GONE.into(),
+            _ => NO_LASTS.into(),
+        }),
+        Err(ureq::Error::Status(400, resp)) => Err(match code(resp).as_str() {
+            "bad_lasts" => crate::room::BAD_LASTS.into(),
+            other => {
+                eprintln!("yoke: the relay answered 400 {other} to a link's length");
+                SHARING_FAILED.into()
+            }
+        }),
+        Err(ureq::Error::Status(409, _)) => {
+            Err("Only a secret link's length can be changed.".into())
+        }
+        Err(e) => Err(identity(e)),
+    }
 }
 
 impl crate::room::Links for Api {
-    fn create_link(&self, role: crate::room::RoomRole) -> Result<(String, String, u64), String> {
+    fn create_link(
+        &self,
+        role: crate::room::RoomRole,
+        lasts: Option<u64>,
+    ) -> Result<crate::room::NewLink, String> {
+        let mut body = serde_json::json!({ "role": role, "reusable": true });
+        // Left out for a link kept until revoked, as every relay takes it.
+        if let Some(ms) = lasts {
+            body["lasts"] = ms.into();
+        }
         let r: serde_json::Value = agent()
             .post(&format!("{}/invites", self.url))
             .set("Authorization", &bearer(&self.token)?)
-            .send_json(serde_json::json!({ "role": role, "reusable": true }))
+            .send_json(body)
             .map_err(identity)?
             .into_json()
             .map_err(|e| e.to_string())?;
-        link_answer(&r, role).inspect_err(|_| {
+        link_answer(&r, role, lasts).inspect_err(|_| {
             // Nobody will hold this one's link: withdraw it, best effort.
             if let Some(id) = r["id"].as_str() {
                 let _ = self.drop_invite(id);
             }
         })
+    }
+
+    fn set_lasts(&self, id: &str, lasts: Option<u64>) -> Result<Option<u64>, String> {
+        lasts_answer(
+            agent()
+                .request("PATCH", &format!("{}/invites/{id}", self.url))
+                .set("Authorization", &bearer(&self.token)?)
+                .send_json(serde_json::json!({ "lasts": lasts })),
+        )
     }
 
     fn invites(&self) -> Result<crate::room::InviteList, String> {
@@ -2113,11 +2178,36 @@ mod tests {
     fn a_secret_link_is_kept_only_when_the_relay_made_a_reusable_one_of_the_role() {
         use crate::room::RoomRole::*;
         let ok = serde_json::json!({"id": "i1", "secret": "s1", "role": "viewer", "reusable": true, "created": 7});
-        assert_eq!(link_answer(&ok, Viewer), Ok(("i1".into(), "s1".into(), 7)));
+        assert_eq!(
+            link_answer(&ok, Viewer, None),
+            Ok(("i1".into(), "s1".into(), 7, None))
+        );
         // A relay from before reusable links makes a single-use invite instead.
         let old = serde_json::json!({"id": "i1", "secret": "s1", "role": "viewer", "expires": 9});
-        assert_eq!(link_answer(&old, Viewer), Err(NO_LINKS.into()));
-        assert!(link_answer(&ok, Owner).is_err());
+        assert_eq!(link_answer(&old, Viewer, None), Err(NO_LINKS.into()));
+        assert!(link_answer(&ok, Owner, None).is_err());
+    }
+
+    #[test]
+    fn a_secret_link_asked_to_run_out_keeps_the_relays_expiry_or_is_refused_without_one() {
+        use crate::room::RoomRole::*;
+        let day = 86_400_000;
+        let lasting = serde_json::json!({"id": "i1", "secret": "s1", "role": "viewer", "reusable": true, "created": 7, "expires": 7 + day});
+        assert_eq!(
+            link_answer(&lasting, Viewer, Some(day)),
+            Ok(("i1".into(), "s1".into(), 7, Some(7 + day)))
+        );
+        // A relay from before link lengths ignores `lasts` and makes one that never runs out.
+        let ignored = serde_json::json!({"id": "i1", "secret": "s1", "role": "viewer", "reusable": true, "created": 7, "expires": null});
+        assert_eq!(
+            link_answer(&ignored, Viewer, Some(day)),
+            Err(NO_LASTS.into())
+        );
+        // Or gives it the century-out expiry it gives every reusable link.
+        let far = serde_json::json!({"id": "i1", "secret": "s1", "role": "viewer", "reusable": true, "created": 7, "expires": 7 + 100 * 365 * day});
+        assert_eq!(link_answer(&far, Viewer, Some(day)), Err(NO_LASTS.into()));
+        // Asked for no length, that far-off expiry still reads as never.
+        assert_eq!(link_answer(&far, Viewer, None).unwrap().3, None);
     }
 
     #[test]

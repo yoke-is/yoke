@@ -4,7 +4,7 @@ use crate::device::epochs::{fingerprint, DeviceKeys};
 use crate::device::numbers::OUT_OF_STEP;
 use crate::device::MemberView;
 use crate::room::tests::{host_room, send, FakeLinks, FakeSous};
-use crate::room::{Frame, HostRoom, Member, Sous};
+use crate::room::{Frame, HostRoom, Links, Member, Sous};
 use std::cell::{Cell, RefCell};
 use std::sync::{Arc, Mutex};
 
@@ -295,6 +295,72 @@ fn a_link_made_again_keeps_who_made_it_and_their_role() {
         Some(crate::room::Maker::Owner(ANN.into()))
     );
     assert_eq!(h.room.links[0].by_role, Some(RoomRole::Lead));
+}
+
+#[test]
+fn a_link_made_again_never_lasts_past_the_one_it_replaces() {
+    const DAY: u64 = 86_400_000;
+    let now = crate::chat::now_ms();
+    // Six days left of a week: a day, the longest length that ends by then. Run out: none.
+    for (expires, made) in [
+        (None, Some(None)),
+        (Some(now + 6 * DAY), Some(Some(DAY))),
+        (Some(now - 1), None),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let relay = Relay::default();
+        *relay.links.now.borrow_mut() = now;
+        let sous = FakeSous::default();
+        let (dev, kc) = (Kc::default(), Kc::default());
+        let mut h = room(d.path(), &relay);
+        h.room.links[0].expires = expires;
+        h.room.links[0].lasts = expires.map(|_| 7 * DAY);
+        let old = h.room.links[0].id.clone();
+        h.use_device_keys(keys(&dev, &kc), 1);
+        h.on_frame(hello(), &sous, &relay);
+        assert!(h.room.migrated);
+        assert!(h.room.links.iter().all(|l| l.id != old));
+        assert_eq!(h.room.links.first().map(|l| l.lasts), made, "{expires:?}");
+        assert_eq!(
+            h.room.links.first().and_then(|l| l.expires),
+            made.flatten().map(|ms| now + ms)
+        );
+        assert!(h.room.revoked_links.iter().any(|r| r.id == old));
+    }
+}
+
+#[test]
+fn a_link_made_again_ends_in_time_by_the_relays_clock_too() {
+    const MINUTE: u64 = 60_000;
+    const DAY: u64 = 86_400_000;
+    let now = crate::chat::now_ms();
+    // The relay is an hour ahead of this Mac. By this Mac's clock a day, or a minute, still fits.
+    for (left, lasts) in [(DAY + 30 * MINUTE, Some(60 * MINUTE)), (30 * MINUTE, None)] {
+        let d = tempfile::tempdir().unwrap();
+        let relay = Relay::default();
+        *relay.links.now.borrow_mut() = now + 60 * MINUTE;
+        let sous = FakeSous::default();
+        let (dev, kc) = (Kc::default(), Kc::default());
+        let mut h = room(d.path(), &relay);
+        h.room.links[0].expires = Some(now + left);
+        h.use_device_keys(keys(&dev, &kc), 1);
+        h.on_frame(hello(), &sous, &relay);
+        assert!(h.room.migrated);
+        assert_eq!(h.room.links.first().map(|l| l.lasts), lasts.map(Some));
+        assert!(h
+            .room
+            .links
+            .iter()
+            .all(|l| l.expires.is_some_and(|e| e <= now + left)));
+        // Each one that would have outlived the old link is retired with it.
+        let kept = h.room.links.first().map(|l| l.id.clone());
+        let made = relay.links.invites().unwrap().invites;
+        let dropped = relay.dropped.borrow();
+        for i in made.iter().filter(|i| Some(&i.id) != kept.as_ref()) {
+            assert!(dropped.contains(&i.id), "{}", i.id);
+        }
+        assert!(made.len() > 1 && h.room.retire_links.is_empty());
+    }
 }
 
 #[test]
