@@ -271,14 +271,26 @@ pub struct Bundle {
 /// A top-level `_worker.js` with no `.assetsignore` beside it, which wrangler refuses to upload too.
 const WORKER_JS: &str = "The site has a _worker.js, which is usually server code, and anyone who can open the preview could read it. To leave it out, add an .assetsignore file next to it that says _worker.js. To publish it, add an empty one.";
 
-/// Whether wrangler and the `ignore` crate may take `line` to name different files: `\`, `{a,b}`,
-/// `[!a]`, `[^a]`, `[]` and a `[` that isn't closed.
-fn read_differently(line: &str) -> bool {
-    line.contains(['\\', '{'])
-        || line
-            .split('[')
-            .skip(1)
-            .any(|class| class.starts_with(['!', '^', ']']) || !class.contains(']'))
+/// Whether wrangler and the `ignore` crate are known to take `line` to name the same files. Only
+/// these are: plain ASCII names with `*`, `?` and classes of letters and digits (`[jt]`, `[a-z0-9]`),
+/// `**` for the folders between two names, above the first or below the last, `/` before, between
+/// and after names, and `!` in front. They differ on much else (`server/**/`, `[!a]`, `{a,b}`, `\`),
+/// where a guess could publish what the project keeps back.
+fn read_alike(line: &str) -> bool {
+    static ALIKE: OnceLock<regex::Regex> = OnceLock::new();
+    ALIKE
+        .get_or_init(|| {
+            // Printable ASCII but `/`, `\`, `!`, `*`, brackets and braces.
+            let plain = r"[ -~&&[^/\\!*\[\]{}]]";
+            let class = r"\[(?:[A-Za-z0-9](?:-[A-Za-z0-9])?)+\]";
+            // No two `*` together.
+            let name = format!(r"(?:\*|\*?(?:(?:{plain}|{class})+\*?)+)");
+            regex::Regex::new(&format!(
+                r"\A!?/?(?:\*\*/)?{name}(?:/(?:\*\*/)?{name})*(?:/|/\*\*)?\z"
+            ))
+            .expect("the pattern is fixed")
+        })
+        .is_match(line)
 }
 
 /// The patterns of an `.assetsignore` (`file`, in `dir` of `site`), read as wrangler reads them: as
@@ -300,13 +312,18 @@ fn read_ignore(file: &Path, dir: &Path, site: &Path) -> Result<Gitignore, String
     patterns
         .case_insensitive(true)
         .map_err(|e| format!("Couldn't read the site's {shown} file: {e}"))?;
-    for (i, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
-        // Wrangler drops every kind of space at the end, the crate only plain ones.
-        let line = line.trim_end();
-        if line.starts_with('#') {
+    for (i, line) in text
+        .strip_prefix('\u{feff}')
+        .unwrap_or(&text)
+        .lines()
+        .enumerate()
+    {
+        // Wrangler drops tabs at the end too, the crate only spaces.
+        let line = line.trim_end_matches([' ', '\t']);
+        if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        if read_differently(line) || patterns.add_line(None, line).is_err() {
+        if !read_alike(line) || patterns.add_line(None, line).is_err() {
             return Err(format!(
                 "Yoke can't follow line {} of the site's {shown} file: {line}",
                 i + 1
@@ -2445,7 +2462,10 @@ pub(crate) mod tests {
                 "/a/b/c.js /a/keep.txt /a/x.txt /index.html",
             ),
             ("top.js\r\n*.txt \t\r\n", "/a/b/c.js /index.html"),
-            ("[st]op.js", "/a/b/c.js /a/keep.txt /a/x.txt /index.html"),
+            (
+                "[st]o[a-p].js",
+                "/a/b/c.js /a/keep.txt /a/x.txt /index.html",
+            ),
             ("*.js", "/a/keep.txt /a/x.txt /index.html"),
             ("/*.js", "/a/b/c.js /a/keep.txt /a/x.txt /index.html"),
             ("TOP.js", "/a/b/c.js /a/keep.txt /a/x.txt /index.html"),
@@ -2460,6 +2480,7 @@ pub(crate) mod tests {
                 "a/*.txt\n!a/keep.txt",
                 "/a/b/c.js /a/keep.txt /index.html /top.js",
             ),
+            ("a/**", "/index.html /top.js"),
             // Nothing in a folder left out whole comes back.
             ("a\n!a/keep.txt", "/index.html /top.js"),
         ] {
@@ -2555,9 +2576,31 @@ pub(crate) mod tests {
                 "Couldn't read the site's client/.assetsignore file: save it as UTF-8 text."
             );
         }
-        // A line wrangler may read another way could publish what it keeps back.
+        // Lines wrangler reads another way, most of which would publish what it keeps back.
         for line in [
-            "[z-a].js", "[!b].js", "[^b].js", "[].js", "[a.js", "{a,b}.js", "\\a.js",
+            "server/**/",
+            "**/",
+            "**",
+            "!/**",
+            "a/**/**/b",
+            "**.js",
+            "a//b",
+            "/",
+            "!",
+            "[z-a].js",
+            "[a-c-e].js",
+            "[!b].js",
+            "[^b].js",
+            "[].js",
+            "[a.js",
+            "server[.-9]main.js",
+            "server[a/]",
+            "{a,b}.js",
+            "\\a.js",
+            "\u{feff}a.js",
+            "a.js\u{feff}",
+            "!a/\u{85}",
+            "a\rb",
         ] {
             let text = format!("# {{\nb.js\n{line}\n");
             std::fs::write(d.path().join("client/.assetsignore"), text).unwrap();
