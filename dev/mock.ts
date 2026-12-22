@@ -102,6 +102,7 @@
 //   members=N           the first room is open with N admitted people and one waiting; the app
 //                       bar's member circles, room reads and the Share dialog also need relay=up
 //   memory=own|error|undefined  Memory reads with the person's own key, fails, or finds nothing
+//   memory=sessions     agents' terminal sessions can't be kept on this Mac
 //   memory=off          as an Owner guest: the host hasn't turned on Memory for the project
 //   merge=N             one more needs-you task asking to merge PR #N (default 49)
 //   mode=fresh          a first run: no projects until Host setup opens one
@@ -3118,6 +3119,8 @@ mockIPC(async (cmd, args) => {
       // ?memory=own: credits aren't available, so Memory read with the person's own Sparkle key.
       if (params.get("memory") === "own") return { state: "ready", moments, feedback: dismissedFinds(a.id), missing: [], ask_agents: askAgents, ask_transcripts: askTranscripts, key: "own" };
       if (params.get("memory") === "error") return { state: "error", message: "Sparkle refused this Memory allowance. Check your credits and try again." };
+      // ?memory=sessions: the log of agents' terminal sessions can't be read, so none are kept.
+      if (params.get("memory") === "sessions") return { state: "ready", moments, feedback: dismissedFinds(a.id), missing: [], ask_agents: askAgents, ask_transcripts: askTranscripts, sessions_unkept: true };
       // ?memory=undefined: the organization has no live "memory" moment, so none are found.
       if (params.get("memory") === "undefined") return { state: "ready", moments: moments.filter((m) => m.kind !== "memory"), feedback: dismissedFinds(a.id), missing: ["memory"], ask_agents: askAgents, ask_transcripts: askTranscripts };
       // ?memory=reading: lines were just sent and Sparkle is still reading them.
