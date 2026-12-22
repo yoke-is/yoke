@@ -1212,9 +1212,24 @@ mod tests {
         let t = render("01JTEST", "P", &host("Pat"), "Show the options");
         assert!(t.contains("attach a labeled image for every option"));
         assert!(t.contains("in both your reply and the task's comment"));
-        assert!(t.contains("![Option A](data:image/png;base64,BASE64_BYTES)"));
+        assert!(t.contains("![Option A (concept)](data:image/png;base64,BASE64_BYTES)"));
         assert!(t.contains("bd comment TASK_ID --file COMMENT_FILE"));
         assert!(t.contains("Never substitute local file paths for the images"));
+    }
+
+    #[test]
+    fn a_design_answer_leads_with_a_labelled_picture_and_other_answers_need_none() {
+        let t = render("01JTEST", "P", &host("Pat"), "Make epics stand out").replace("\n  ", " ");
+        for line in [
+            "Answer a question about UI or design, or report a UI change, picture first, then a short explanation and your recommendation.",
+            "Its label says concept or actual.",
+            "actual before and after pictures at the same window size",
+            "a recording of mock data, never their real screen",
+            "Before the rename, run perl ~/.yoke/check-pictures.pl FILE and fix what it lists.",
+            "Other answers need no picture.",
+        ] {
+            assert!(t.contains(line), "{line}");
+        }
     }
 
     #[test]

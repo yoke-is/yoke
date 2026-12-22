@@ -104,6 +104,7 @@ mod remote_recovery;
 #[cfg(test)]
 mod remote_recovery_tests;
 pub mod replacements;
+mod reply_pictures;
 pub mod reply_review;
 pub mod report;
 pub mod request_cap;

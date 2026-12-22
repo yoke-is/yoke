@@ -421,11 +421,16 @@ pub(crate) fn image_line(line: &str) -> Option<(std::ops::Range<usize>, std::ops
     ok.then_some((2..alt_end, data..data + url.len()))
 }
 
+/// The marks that open a code fence on `line`, if it opens one.
+pub(crate) fn fence_opening(line: &str) -> Option<&str> {
+    static FENCE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let fence = FENCE.get_or_init(|| regex::Regex::new(r"^\s*(`{3,}|~{3,})").unwrap());
+    fence.captures(line).map(|c| c.get(1).unwrap().as_str())
+}
+
 /// The lines markdown.ts draws as images: a line that is only `![alt](data:image/...)` in a
 /// format it shows, outside a code fence (three or more marks, closed by at least as many).
 fn shown_images(text: &str) -> Vec<ShownImage> {
-    static FENCE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let fence = FENCE.get_or_init(|| regex::Regex::new(r"^\s*(`{3,}|~{3,})").unwrap());
     let mut found = Vec::new();
     if !text.contains("](data:image/") {
         return found;
@@ -448,8 +453,8 @@ fn shown_images(text: &str) -> Vec<ShownImage> {
                 alt: lead + alt.start..lead + alt.end,
                 data: lead + data.start..lead + data.end,
             });
-        } else if let Some(c) = fence.captures(body) {
-            open = Some(c.get(1).unwrap().as_str());
+        } else {
+            open = fence_opening(body);
         }
     }
     found
@@ -487,6 +492,12 @@ fn base64_bytes(b64: &str, start: usize, len: usize) -> Option<Vec<u8>> {
     bytes
         .get(start - group * 3..start - group * 3 + len)
         .map(<[u8]>::to_vec)
+}
+
+/// All the bytes of a `data:image/...;base64,` URL, read as leniently as the window does.
+pub(crate) fn image_bytes(data: &str) -> Option<Vec<u8>> {
+    let b64 = data.split_once(";base64,")?.1.trim_end_matches('=');
+    base64_bytes(b64, 0, b64.len() * 3 / 4)
 }
 
 /// An image's width and height from its header, for `data` (a `data:image/...;base64,` URL)

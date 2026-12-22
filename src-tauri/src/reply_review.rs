@@ -278,7 +278,7 @@ pub(crate) fn enabled(bridge: &KitchenBridge) -> bool {
 }
 
 pub(crate) fn published_text(bridge: &KitchenBridge, text: &str) -> String {
-    let original = without_attention_markers(text);
+    let original = crate::reply_pictures::with_notes(&without_attention_markers(text));
     if bridge.config().no_reply_review {
         original
     } else if enabled(bridge) {
@@ -908,6 +908,32 @@ mod tests {
             .unwrap();
         assert!(!rig.calls().iter().any(|call| call[0] == "ticket"));
         assert!(dir.join("sent/candidate.md").exists());
+    }
+
+    #[test]
+    fn a_posts_broken_picture_is_named_in_the_chat_and_sends_no_ticket() {
+        let rig = crate::bridge::tests::Rig::new();
+        let project = rig.project("box", "chef", "/work/chef");
+        let dir = rig.dir.path().join(".yoke/outbox").join(&project.id);
+        std::fs::create_dir_all(&dir).unwrap();
+        let post = "![New board (actual)](data:image/png;base64,abcde)\n\nIt shipped.";
+        std::fs::write(dir.join("shipped.md"), post).unwrap();
+        let threads = Threads::new(rig.bridge.store().dir());
+        let shown = |threads: &Threads| -> Vec<String> {
+            let result = threads.outbox(&rig.bridge, &project.id).unwrap();
+            let posted = result.events.iter().filter_map(|e| match e {
+                crate::chat::Event::Posted { text, .. } => Some(text.clone()),
+                _ => None,
+            });
+            posted.collect()
+        };
+        let noted = "_Picture not shown: “New board (actual)” arrived damaged. Ask for it again._\n\n\nIt shipped.";
+        assert_eq!(shown(&threads), [noted]);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("sent/shipped.md")).unwrap(),
+            post
+        );
+        assert!(!rig.calls().iter().any(|call| call[0] == "ticket"));
     }
 
     #[test]
