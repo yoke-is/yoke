@@ -432,8 +432,8 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
   height: 24px; box-sizing: border-box; padding: 0 6px; border-radius: 4px; font: inherit; font-size: 12px; color: var(--ink, #15140f); background: #fff; border: 1px solid var(--b-rule, #e4e2dc);
 }
 .board-filters .filter-custom input { width: 56px; }
-.board-filters .board-add { display: inline-flex; gap: 6px; margin-left: auto; }
-.board-filters .add-item-wrap { position: relative; display: inline-flex; }
+.board-filters .board-add { position: relative; display: inline-flex; gap: 6px; margin-left: auto; }
+.board-filters .add-item-wrap { display: inline-flex; }
 .board-filters .add-item {
   display: inline-flex; align-items: center; gap: 3px; height: 24px; box-sizing: border-box; padding: 0 8px; border-radius: 6px; cursor: pointer;
   font: inherit; font-size: 12px; color: var(--ink, #15140f); background: #fff; border: 1px solid var(--b-rule, #e4e2dc);

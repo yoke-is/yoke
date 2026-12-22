@@ -2,8 +2,9 @@
 //! goes to the server, and the caller then brings the bd copy up to date (`beads::catch_up`). Each ask
 //! carries a request id (`Project::ask`), so one whose answer was lost runs once when sent again.
 
-use super::{Refusal, Server};
+use super::{Refusal, Server, NO_ANSWER};
 use crate::beads::{NewKind, Write};
+use crate::bridge::BridgeError;
 use serde_json::{json, Value};
 
 /// How many times a change worked out from what the task held is tried when someone else changed
@@ -14,18 +15,24 @@ pub fn priority(server: &dyn Server, id: &str, priority: u8) -> Result<(), Strin
     patch(server, id, json!({ "priority": priority }))
 }
 
-/// Adds an open task or epic called `title`; returns the id the server gave it.
-pub fn create(server: &dyn Server, kind: NewKind, title: &str) -> Result<String, String> {
+/// Adds an open task or epic called `title`; returns the id the server gave it. An ask whose
+/// answer never came is `Unconfirmed`: a second one carries a new request id, so it could add two.
+pub fn create(server: &dyn Server, kind: NewKind, title: &str) -> Result<String, BridgeError> {
     let made = server
         .ask(
             "POST",
             "/tasks",
             Some(json!({ "title": title, "issue_type": kind.name() })),
         )
-        .map_err(words)?;
+        .map_err(|r| {
+            if r.code.is_none() && r.why.starts_with(NO_ANSWER) {
+                BridgeError::Unconfirmed(r.why)
+            } else {
+                BridgeError::Refused(words(r))
+            }
+        })?;
     made["id"].as_str().map(str::to_string).ok_or_else(|| {
-        "The project server didn't say what it added. Check the Board before adding it again."
-            .into()
+        BridgeError::Unconfirmed("the project server didn't say what it added".into())
     })
 }
 

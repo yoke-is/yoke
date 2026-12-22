@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { boardFilters, boardView, stopBoard } from "./board";
+import { boardFilters, boardView, openBead, stopBoard } from "./board";
 import type { Bead } from "./boardLogic";
 import type { Project } from "./logic";
 import { beads, room } from "./boardTestFixtures";
@@ -106,9 +106,32 @@ it("says a failure in a toast when the form was closed meanwhile, and keeps the 
   expect(b.field().value).toBe("Water");
 });
 
+it("says one that may have been added needs a look first, and keeps the words", async () => {
+  const b = await board(async () => { throw { kind: "unconfirmed", message: "not confirmed: timed out" }; });
+  b.press("task");
+  b.type("Water");
+  b.submit();
+  await vi.waitFor(() => expect(b.bar.querySelector('.new-item [role="alert"]')?.textContent).toBe("The task may have been added. Check the Board before adding it again."));
+  expect(b.field().value).toBe("Water");
+});
+
+it.each(["closed the form", "opened another task"])("doesn't open the new item over someone who %s meanwhile", async (did) => {
+  let made!: (id: string) => void;
+  const b = await board(() => new Promise((yes) => (made = yes)));
+  b.press("task");
+  b.type("Water");
+  b.submit();
+  if (did === "closed the form") document.body.click();
+  else await openBead("demo-1");
+  made("yoke-new1");
+  await vi.waitFor(() => expect(b.el.querySelector(".board-toast")?.textContent).toContain("Added task-new1."));
+  await new Promise((r) => setTimeout(r));
+  expect(b.call.mock.calls.filter(([cmd, args]) => cmd === "bead_show" && args!.bead === "yoke-new1")).toEqual([]);
+});
+
 it("offers no button where Yoke can't add: tasks kept in Linear or Postgres, or a guest's copy of a host's Board", async () => {
   for (const tasks of ["linear", "postgres"] as const) {
-    const b = await board(async () => "x", { ...proj, storage: { tasks, memories: "beads", chat: "jsonl" } });
+    const b = await board(async () => "x", { ...proj, task_tracker: tasks });
     expect(b.bar.querySelector(".filter-btn")).not.toBeNull();
     expect(b.bar.querySelector(".add-item")).toBeNull();
     stopBoard();

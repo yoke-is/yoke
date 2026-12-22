@@ -87,6 +87,9 @@ impl From<Refusal> for String {
 pub(crate) const SIGN_IN_AGAIN: &str =
     "The project server didn't accept your sign-in. Sign out, log in again, then try again.";
 
+/// How a refusal starts when no answer came: the server may still have done what was asked.
+pub(crate) const NO_ANSWER: &str = "Yoke can't reach the project server";
+
 /// One project on the relay at `relay`, asked with the signed-in person's token.
 pub struct Project {
     url: String,
@@ -155,9 +158,7 @@ impl Server for Project {
                 Err(ureq::Error::Transport(t)) => t.kind().to_string(),
             };
             if tries == 3 {
-                return Err(unasked(format!(
-                    "Yoke can't reach the project server: {failed}."
-                )));
+                return Err(unasked(format!("{NO_ANSWER}: {failed}.")));
             }
             std::thread::sleep(Duration::from_secs(tries));
         }

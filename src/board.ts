@@ -1052,7 +1052,7 @@ class Board {
   /** This person can add tasks and epics here. Yoke adds none to a Postgres or Linear Board. */
   private get addable(): boolean {
     if (this.fixed || !this.beads) return false;
-    return !!this.server || (this.project.storage?.tasks ?? "beads") === "beads";
+    return !!this.server || (this.project.task_tracker ?? "beads") === "beads";
   }
 
   get openTask(): string | null {
@@ -2527,30 +2527,36 @@ class Board {
     return panel;
   }
 
-  /** Adds what is typed in `kind`'s form, then opens it, so it is in view whatever the filters hide. */
+  /** Adds what is typed in `kind`'s form, then opens it, so it is in view whatever
+   *  the filters hide. */
   private async create(kind: NewKind) {
     const form = this.adding[kind];
     form.adding = true;
     form.error = "";
     this.drawFilters();
+    const shown = this.detail?.id;
     let id: string;
     try {
       id = await this.call<string>("bead_create", { id: this.project.id, title: form.draft.trim(), kind });
     } catch (e) {
       form.adding = false;
-      form.error = `Couldn't add the ${kind}: ${plainWords(this.call, e)}`;
-      // One that timed out can still have been added.
+      form.error = (e as UiError).kind === "unconfirmed"
+        ? `The ${kind} may have been added. Check the Board before adding it again.`
+        : `Couldn't add the ${kind}: ${plainWords(this.call, e)}`;
       void this.reread();
       if (this.filterOpen === `new-${kind}`) this.drawFilters();
       else this.toast(form.error);
       return;
     }
     this.adding[kind] = newItem();
-    if (this.filterOpen === `new-${kind}`) this.filterOpen = null;
+    if (this.stopped) return;
+    const waiting = this.filterOpen === `new-${kind}`;
+    if (waiting) this.filterOpen = null;
     void this.reread();
     const label = beadLabel(id, kind === "epic");
     this.toast(`Added ${label}.`, () => void this.unadd(id, label));
-    await this.open(id);
+    // Someone who went on to something else keeps it.
+    if (waiting && this.detail?.id === shown) await this.open(id);
   }
 
   /** Undo of an add: closes it, which keeps its history. */

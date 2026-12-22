@@ -8,7 +8,7 @@ const out = process.argv[2] ?? '.';
 const tag = process.env.SHOT_TAG ?? 'after';
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
 try {
-  for (const [size, width] of [['wide', 1440], ['narrow', 760]]) {
+  for (const [size, width] of [['wide', 1440], ['narrow', 760], ['phone', 375]]) {
     const context = await browser.newContext({ viewport: { width, height: 900 }, deviceScaleFactor: 2 });
     const page = await context.newPage();
     const errors = [];
@@ -17,6 +17,8 @@ try {
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
     const prompt = page.locator('.update-prompt');
     if (await prompt.count()) await prompt.locator('button').first().click();
+    // The Mac window is never narrower than 760; a phone has the web app, with no sidebar beside the Board.
+    if (size === 'phone') await page.locator('button[aria-label*="sidebar" i]').first().click();
     await page.locator('.build-bar button', { hasText: 'Board' }).first().click();
     const bar = page.locator('.board-filters');
     await page.locator('.board-view .card').first().waitFor();

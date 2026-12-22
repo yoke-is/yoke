@@ -1876,8 +1876,7 @@ fn create_with(
         ));
     }
     if let Some(server) = moved_to(b, project, moved.servers)? {
-        let id = project_tasks::board::create(server.as_ref(), kind, title)
-            .map_err(BridgeError::Refused)?;
+        let id = project_tasks::board::create(server.as_ref(), kind, title)?;
         (moved.catch_up)(project);
         return Ok(id);
     }
@@ -1892,18 +1891,13 @@ fn create_with(
         actor,
     ];
     let said = bd(b, project, &args).map_err(|e| match e {
-        BridgeError::Timeout(_) => BridgeError::Unconfirmed(
-            "it may have been added. Check the Board before adding it again".into(),
-        ),
+        BridgeError::Timeout(why) | BridgeError::Unreachable(why) => BridgeError::Unconfirmed(why),
         e => e,
     })?;
     // A notice may come before the id, which is the last line.
     let id = said.trim().lines().last().unwrap_or_default().trim();
-    check_bead_id(id).map_err(|_| {
-        BridgeError::Unconfirmed(
-            "bd didn't say what it added. Check the Board before adding it again".into(),
-        )
-    })?;
+    check_bead_id(id)
+        .map_err(|_| BridgeError::Unconfirmed("bd didn't say what it added".into()))?;
     Ok(id.to_string())
 }
 
@@ -4157,7 +4151,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_task_needs_a_one_line_title_and_an_answer_with_no_id_says_to_look_first() {
+    fn a_new_task_needs_a_one_line_title_and_an_answer_with_no_id_is_unconfirmed() {
         let (rig, p, _) = on_server(false);
         let add = |title: &str| create(&rig.bridge, &p, NewKind::Task, title, "Pat");
         for title in ["  ", "a\nb"] {
@@ -4167,7 +4161,6 @@ mod tests {
         rig.kitchen_cases("  create) echo 'all done here' ;;");
         let said = add("Water").unwrap_err();
         assert!(matches!(said, BridgeError::Unconfirmed(_)), "{said}");
-        assert!(said.to_string().contains("Check the Board"), "{said}");
     }
 
     #[test]
@@ -4185,7 +4178,32 @@ mod tests {
         assert_eq!(server.task(&id)["issue_type"], "epic");
         assert_eq!(caught_up.get(), 1);
         server.refuse("viewer");
-        assert!(create_with(&rig.bridge, &p, NewKind::Epic, "Two", "Pat", &moved).is_err());
+        let refused = create_with(&rig.bridge, &p, NewKind::Epic, "Two", "Pat", &moved);
+        assert!(matches!(refused, Err(BridgeError::Refused(_))));
+        struct Lost(String);
+        impl project_tasks::Server for Lost {
+            fn ask(
+                &self,
+                _: &str,
+                _: &str,
+                _: Option<serde_json::Value>,
+            ) -> std::result::Result<serde_json::Value, project_tasks::Refusal> {
+                Err(project_tasks::Refusal {
+                    code: None,
+                    why: self.0.clone(),
+                })
+            }
+        }
+        // No answer may mean it was added; signed out means it wasn't.
+        let ask = |why: &str| project_tasks::board::create(&Lost(why.into()), NewKind::Task, "Two");
+        assert!(matches!(
+            ask("Yoke can't reach the project server: timeout."),
+            Err(BridgeError::Unconfirmed(_))
+        ));
+        assert!(matches!(
+            ask(project_tasks::SIGN_IN_AGAIN),
+            Err(BridgeError::Refused(_))
+        ));
         assert!(rig.calls().is_empty(), "bd was asked: {:?}", rig.calls());
     }
 
