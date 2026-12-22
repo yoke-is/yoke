@@ -660,7 +660,11 @@ pub fn stop_agent(home: &Path, agent: &str) -> Result<String, String> {
     let body = ask(&contract::dir(home), "agent.stop", json!({"agent": agent})).map_err(|e| {
         // Processes that outlived the stop are the agent's state, not a fault of the node.
         match e.strip_prefix(REFUSED) {
-            Some(why) if why == contract::STILL_RUNNING => why.to_string(),
+            Some(why)
+                if [contract::STILL_RUNNING, contract::STILL_RUNNING_BEFORE].contains(&why) =>
+            {
+                why.to_string()
+            }
             _ => e,
         }
     })?;
@@ -994,14 +998,22 @@ mod tests {
 
     #[test]
     fn a_stop_that_leaves_processes_running_says_so_in_a_plain_sentence() {
-        let d = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(contract::dir(d.path())).unwrap();
-        stand_in(&contract::dir(d.path()), |id| {
-            Message::error(id, contract::STILL_RUNNING)
-        });
-        let e = stop_agent(d.path(), "a1").unwrap_err();
+        let said = |answer: fn(&str) -> Message| {
+            let d = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(contract::dir(d.path())).unwrap();
+            stand_in(&contract::dir(d.path()), answer);
+            format!(
+                "Atlas didn't stop: {}",
+                stop_agent(d.path(), "a1").unwrap_err()
+            )
+        };
         assert_eq!(
-            format!("Atlas didn't stop: {e}"),
+            said(|id| Message::error(id, contract::STILL_RUNNING)),
+            "Atlas didn't stop: some of its processes may still be running."
+        );
+        // A node from an older Yoke stays while agents run on it.
+        assert_eq!(
+            said(|id| Message::error(id, "some of its processes are still running.")),
             "Atlas didn't stop: some of its processes are still running."
         );
 
