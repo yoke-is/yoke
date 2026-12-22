@@ -862,7 +862,23 @@ const DEVICE_PARTS: [&str; 20] = [
 
 /// What else stays readable in a word that names a device: models and agents, and the small words
 /// between them, unless someone is called that (`Max`).
-const PLAIN_WORDS: [&str; 63] = [
+const PLAIN_WORDS: [&str; 79] = [
+    "array",
+    "audio",
+    "beats",
+    "buds",
+    "built",
+    "default",
+    "display",
+    "external",
+    "headphones",
+    "headset",
+    "input",
+    "internal",
+    "mic",
+    "microphone",
+    "usb",
+    "in",
     "arm",
     "dmg",
     "env",
@@ -957,17 +973,23 @@ fn device_hits(text: &str, known: &Known) -> Vec<Hit> {
         .flat_map(|n| [bare(n), latin(n), n.clone()])
         .flat_map(|n| words(&n).into_iter().map(|w| w.2))
         .collect();
-    // The host an error from ssh, or Yoke's own about it, names, whatever it is called.
+    // Where a device or a host is named, whatever it is called: by ssh's errors, by Yoke's own
+    // about it, and to the end of the line by the voice log, which names the microphone.
     static TOLD: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?:connect to host|resolve hostname|can't reach) $").unwrap()
+        Regex::new(
+            r"(?:connect to host|resolve hostname|can't reach|Timeout, server|Connection to|check failed on) $|yoke voice: listening on .*$",
+        )
+        .unwrap()
     });
-    let told = |at: usize| {
-        let from = text[..at].char_indices().rev().nth(30).map_or(0, |c| c.0);
-        TOLD.is_match(&text[from..at])
+    let told = |word: &Range<usize>| {
+        let line = text[..word.start].rfind('\n').map_or(0, |i| i + 1);
+        TOLD.is_match(&text[line..word.start])
+            || (text[..word.start].ends_with('@')
+                && text[word.end..].starts_with(": Permission denied"))
     };
     let mut hits = Vec::new();
     for word in WORD.find_iter(text) {
-        if !NAMES.is_match(word.as_str()) && !told(word.start()) {
+        if !NAMES.is_match(word.as_str()) && !told(&word.range()) {
             continue;
         }
         if agents.contains(&word.as_str().to_lowercase()) {
@@ -2502,10 +2524,17 @@ mod tests {
         for (device, want) in [
             ("DanaのAirPods Pro", "[name]AirPods Pro"),
             ("Dana的AirPods Pro", "[name]AirPods Pro"),
-            ("Dana의 AirPods Pro", "[name]의 AirPods Pro"),
+            ("Dana의 AirPods Pro", "[name] AirPods Pro"),
             ("Dana Whitfield的AirPods", "[name]AirPods"),
             ("Danas AirPods Pro", "[name] AirPods Pro"),
             ("dana\u{2019}s AirPods", "[name]'s AirPods"),
+            // Nobody on record, any order, any brand.
+            ("Dan\u{2019}s AirPods Pro", "[name]'s AirPods Pro"),
+            ("AirPods de Dani", "AirPods de [name]"),
+            ("dana's Beats Studio Buds", "[name]'s Beats Studio Buds"),
+            ("danas Headphones", "[name] Headphones"),
+            ("iPhone de dana Microphone", "iPhone de [name] Microphone"),
+            ("MacBook Pro Microphone", "MacBook Pro Microphone"),
             ("Danas Beats Studio Pro", "[name] Beats Studio Pro"),
             ("Zoes AirPods Pro", "[name] AirPods Pro"),
             ("Bens Beats Studio Pro", "[name] Beats Studio Pro"),
@@ -2735,6 +2764,13 @@ mod tests {
                 &known
             ),
             "yoke: can't reach [name]: gone; at [name]-[name].local.:22"
+        );
+        assert_eq!(
+            cleaned(
+                "yoke: Timeout, server danabox not responding; Connection to danabox closed; pat@danabox: Permission denied; check failed on DanaBox: no",
+                &known
+            ),
+            "yoke: Timeout, server [name] not responding; Connection to [name] closed; [user]@[name]: Permission denied; check failed on [name]: no"
         );
         let line = "yoke: Host key verification failed; host is up; yoke-mac-arm64.dmg; .env.local; repair the pair; chair";
         assert_eq!(cleaned(line, &known), line);
