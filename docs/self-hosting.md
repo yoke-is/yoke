@@ -109,7 +109,10 @@ Rate-limit counts are kept in memory and start over when the server restarts.
 There is no Settings choice for this yet. On each Mac that uses your server, the host's and every
 invited person's alike:
 
-1. Tell Yoke your Clerk instance and your server's address. In Terminal, with your own values:
+1. If you're signed in to Yoke, sign out. Otherwise Yoke sends its saved yoke.is sign-in to your Clerk
+   instance the next time it opens.
+
+2. Tell Yoke your Clerk instance and your server's address. In Terminal, with your own values:
 
    ```sh
    launchctl setenv YOKE_CLERK_ISSUER https://your-instance.clerk.accounts.dev
@@ -119,9 +122,10 @@ invited person's alike:
 
    The first two are your server's `CLERK_ISSUER` and `CLERK_AUDIENCE`. Set both: with only one,
    Yoke won't sign in. All three last until you log out or restart the Mac. To keep them, run them
-   from a login item. If Yoke opened before it ran, quit Yoke and open it again.
+   from a login item. If Yoke opens before it runs, Yoke tries yoke.is and signs you out: quit Yoke,
+   open it again and sign in.
 
-2. Quit Yoke and open it again, then sign in.
+3. Quit Yoke and open it again, then sign in.
 
 New shares, sign-in and invites then go to your server. An invited person's Yoke goes only to Yoke's
 own servers or the one it is set to, so everyone you invite needs the same three settings. A project you
