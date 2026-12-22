@@ -46,6 +46,16 @@ try {
     await page.mouse.down();
     await page.mouse.move(x + 20, y + 10, { steps: 4 });
     assert.equal(await page.locator('.card-ghost').evaluate((g) => getComputedStyle(g).backgroundColor), want, `the lifted ${sel}`);
+    if (want !== 'rgb(255, 255, 255)') {
+      // The lifted epic shows its title alone: what is seen in it, by class, with its words.
+      const shown = await page.locator('.card-ghost').evaluate((g) => {
+        const seen = (e) => e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
+        return [...g.children].filter(seen).map((e) => [e.className, e.innerText.trim()]);
+      });
+      const title = await page.locator(`.board-view .lane ${sel} .t`).first().innerText();
+      console.log({ liftedEpic: shown });
+      assert.deepEqual(shown, [['t', title]], 'the lifted epic shows its title alone');
+    }
     await page.screenshot({ path: `${out}/lifted-${want === 'rgb(255, 255, 255)' ? 'task' : 'epic'}-${tag}.png` });
     await page.mouse.up();
   }
