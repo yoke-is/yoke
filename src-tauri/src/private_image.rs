@@ -382,6 +382,10 @@ pub fn settle(place: &Place, keys: &dyn Keys, disk: &dyn Disk) -> Result<State, 
 }
 
 fn settled(place: &Place, keys: &dyn Keys, disk: &dyn Disk) -> Result<State, String> {
+    // First, and before anything that needs a key: nothing readable is left where an image opens.
+    if !disk.mounted(&place.at) {
+        lock_folder(&place.at)?;
+    }
     let made = there(&place.bundle)?;
     let making = place.making();
     let (id, making_id) = (place.id()?, place.making_id()?);
@@ -391,6 +395,7 @@ fn settled(place: &Place, keys: &dyn Keys, disk: &dyn Disk) -> Result<State, Str
         // gone, nothing would tell that key from a made image's.
         if disk.mounted(&place.at) {
             disk.detach(&place.at, true).map_err(|e| format!("{e:?}"))?;
+            lock_folder(&place.at)?;
         }
         let its = keys.get(&making_id)?;
         if its.is_some() && keys.get(&id)? == its {
@@ -398,9 +403,6 @@ fn settled(place: &Place, keys: &dyn Keys, disk: &dyn Disk) -> Result<State, Str
         }
         std::fs::remove_dir_all(&making)
             .map_err(|e| format!("couldn't clear {}: {e}", making.display()))?;
-    }
-    if !disk.mounted(&place.at) {
-        lock_folder(&place.at)?;
     }
     let key = keys.get(&id)?;
     let left = keys.get(&making_id)?;
@@ -560,7 +562,7 @@ fn shut(place: &Place, disk: &dyn Disk, why: String) -> String {
 
 /// Why an image's mark didn't check out.
 enum Mark {
-    /// It couldn't be read, which says nothing of whose the image is.
+    /// It couldn't be read, or isn't there, which says nothing of whose the image is.
     Unread(String),
     Wrong(String),
 }
@@ -575,8 +577,9 @@ impl Mark {
 
 /// Whether the image open at `place` is the one that belongs there, in a format this Yoke knows.
 fn check_mark(place: &Place) -> Result<(), Mark> {
-    let mark = std::fs::read_to_string(place.at.join(MARK))
+    let mark = std::fs::read(place.at.join(MARK))
         .map_err(|e| Mark::Unread(format!("couldn't read the image's mark: {e}")))?;
+    let mark = String::from_utf8_lossy(&mark);
     if mark == place.mark() {
         return Ok(());
     }

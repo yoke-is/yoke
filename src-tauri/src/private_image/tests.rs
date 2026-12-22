@@ -433,6 +433,10 @@ fn an_open_image_whose_mark_cant_be_read_just_now_stays_open() {
     assert!(disk.mounted(&p.at));
     mode(0o600);
     open(&p, &keys, &disk).unwrap();
+    // One that was read and isn't text is another's.
+    std::fs::write(&mark, [0xff, 0xfe]).unwrap();
+    open(&p, &keys, &disk).unwrap_err();
+    assert!(!disk.mounted(&p.at));
 }
 
 #[test]
@@ -482,6 +486,10 @@ fn nothing_can_be_written_where_a_closed_image_opens() {
     open_at(&p.at).unwrap();
     keys.delete(&p.id().unwrap()).unwrap();
     settle(&p, &keys, &disk).unwrap();
+    refused();
+    open_at(&p.at).unwrap();
+    std::fs::remove_file(p.private.join("id")).unwrap();
+    settle(&p, &keys, &disk).unwrap_err();
     refused();
 }
 
