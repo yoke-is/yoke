@@ -1065,7 +1065,8 @@ export const SCENES = {
     run: async ({ page }) => {
       const group = page.locator('aside.panel .remote-cooks');
       await group.locator('.remote-cook').first().waitFor();
-      await group.scrollIntoViewIfNeeded();
+      // The panel is drawn again as each Mac's agents and tasks are read.
+      await settled(page, 'aside.panel .remote-cooks');
       await group.locator('.remote-cook.agent-child.busy button.agent-pill').first().click();
       await group.locator('.remote-cook span.agent-pill').first().waitFor();
       return { selector: 'aside.panel .remote-cooks', pad: 16 };
