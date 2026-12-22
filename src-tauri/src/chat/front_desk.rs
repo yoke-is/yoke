@@ -579,7 +579,9 @@ impl Threads {
             folder: project.folder.clone(),
             helper_reply: Some(reply_id.clone()),
             storage: crate::storage::brief(b.store(), project)?,
-            card_discussion: preamble::in_card_discussion(text),
+            // A front desk's helper answers the person; the lead's reports findings to the lead,
+            // who holds the discussion.
+            card_discussion: !lead && preamble::in_card_discussion(text),
             ..Scope::default()
         };
         let original = crate::bridge::with_library(b.store().dir(), project, thread, author, text);
@@ -2357,11 +2359,34 @@ mod tests {
     }
 
     #[test]
-    fn a_discussion_post_the_lead_hands_off_carries_the_card_brief_and_an_ordinary_one_does_not() {
+    fn a_discussion_post_the_lead_hands_off_leaves_the_discussion_to_the_lead() {
+        // The lead, whose own ticket has the brief, holds the discussion with the person.
         let handed = handed_by_the_lead("re: task-x1.2 brainstorm this");
-        assert!(handed.contains(CARD_BRIEF), "{handed}");
-        let handed = handed_by_the_lead("Why did last night's release build fail?");
+        assert!(handed.contains("re: task-x1.2 brainstorm this"), "{handed}");
         assert!(!handed.contains(CARD_BRIEF), "{handed}");
+    }
+
+    #[test]
+    fn a_discussion_post_a_front_desk_hands_off_carries_the_card_brief() {
+        for (text, briefed) in [
+            ("re: task-x1.2 brainstorm this", true),
+            ("Check the release status.", false),
+        ] {
+            let r = rig();
+            let p = r.project("box", "chef", "/work/chef");
+            let t = Threads::new(r.bridge.store().dir());
+            r.bridge.set_front_desk(&p, Some("desk")).unwrap();
+            let Event::Sent { id, .. } = t.send(&r.bridge, &p.id, &p, text).unwrap() else {
+                panic!("expected a recorded human ask");
+            };
+            let handoff = progress(&id);
+            let request = handoff.text.strip_prefix(HANDOFF).unwrap();
+            t.desk_handoff(&r.bridge, &p, &p.id, &id, request, &handoff)
+                .unwrap();
+            let handed = tickets_to(&r, "fern");
+            assert_eq!(handed.len(), 1, "{text}");
+            assert_eq!(handed[0].contains(CARD_BRIEF), briefed, "{}", handed[0]);
+        }
     }
 
     #[test]
