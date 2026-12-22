@@ -121,6 +121,30 @@ it("a reaction shows at once, and leaves the question waiting", async () => {
   expect(answers()).toEqual(answers([...events()]));
 });
 
+it("an undelivered note that arrives waits on the person only when they sent the request", async () => {
+  const { answers, arrive, events } = await launched();
+  const { itemsIn } = await import("./attention");
+  const { HOST, pickupDoubted } = await import("./thread");
+  const before = answers().waiting;
+  const yoke = { name: "Yoke", project: "p" };
+  const note = (request: string, at: number, to: { name: string; project: string; person?: true }) =>
+    ({ type: "agent_chat", id: `not-delivered-${request}`, at, from: yoke, to, reply_to: request, is_final: true, text: `${MARK}\nAgent message was not delivered.` });
+  const notified = () => itemsIn(events(), HOST, "AD").map((i) => i.key).filter((k) => k.includes("not-delivered-"));
+  const dragon = { name: "Dragon", project: "p" };
+  await arrive({ type: "agent_chat", id: "r1", at: 2, from: dragon, to: { name: "AP", project: "q" }, text: "@AP run the relay check" });
+  await arrive(note("r1", 3, dragon));
+  expect(events().map((e) => e.id)).toContain("not-delivered-r1");
+  expect(answers().waiting).toEqual(before);
+  expect(notified()).toEqual([]);
+  expect(pickupDoubted(events(), "r1")).toBe(false);
+  const person = { name: "DROdio", project: "p", person: true as const };
+  await arrive({ type: "agent_chat", id: "r2", at: 4, from: person, to: { name: "AP", project: "q" }, text: "@AP deploy it" }, note("r2", 5, person));
+  // Their own request also settles the older question, as anything they send does.
+  expect(answers().waiting).toEqual([`${MARK}\nAgent message was not delivered.`]);
+  expect(notified()).toEqual(["agent_chat|not-delivered-r2"]);
+  expect(answers()).toEqual(answers([...events()]));
+});
+
 it("a thread grown in place is worked out again", async () => {
   const thread = await import("./thread");
   const list: import("./thread").ChatEvent[] = [asked];

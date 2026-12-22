@@ -25,21 +25,23 @@ app() {
   local dir="$tmp/$1.app"
   shift
   mkdir -p "$dir"
-  "$pb" -c "Add :YokeAPNsEnvironment string production" -c "Add :CFBundleVersion string 12" "$@" "$dir/Info.plist" >/dev/null
+  "$pb" -c "Add :YokeAPNsEnvironment string production" -c "Add :CFBundleVersion string 12" \
+    -c "Add :DTPlatformVersion string 26.2" "$@" "$dir/Info.plist" >/dev/null
   echo "$dir"
 }
 run() { PATH="$tmp/bin:$PATH" bash scripts/ios-check-signing.sh "$@" 2>&1; }
 # signed NAME [APS]: a production app whose executable is signed ad hoc, with an aps-environment
 # entitlement of APS when given (as the Tauri CLI signs the archived app with the entitlements
-# file as written), and with no signature at all when APS is "unsigned".
+# file as written), with no signature at all when APS is "unsigned", and with Apple's own certificate
+# signature and no entitlements when APS is "apple".
 signed() {
   local dir
   dir=$(app "$1" -c 'Add :ITSAppUsesNonExemptEncryption bool false' -c 'Add :CFBundleExecutable string Yoke' \
     -c "Add :CFBundleIdentifier string is.yoke.test.$1")
   cp /usr/bin/true "$dir/Yoke"
-  codesign --remove-signature "$dir/Yoke"
+  [ "${2:-}" = apple ] || codesign --remove-signature "$dir/Yoke"
   case "${2:-}" in
-    unsigned) ;;
+    unsigned | apple) ;;
     "") codesign --force -s - "$dir" 2>/dev/null ;;
     *)
       "$pb" -c "Add :aps-environment string $2" "$tmp/$1.entitlements" >/dev/null
@@ -58,7 +60,12 @@ out=$(run "$(app no -c 'Add :ITSAppUsesNonExemptEncryption bool false')" product
 refute "a production app that says it doesn't passes the key check" "ITSAppUsesNonExemptEncryption" "$out"
 check "and goes on to the entitlement check" "xcodebuild couldn't read the Release settings" "$out"
 check "a sandbox app needs no export-compliance key" \
-  "is sandbox, build 12" "$(run "$(app sim -c 'Set :YokeAPNsEnvironment sandbox')" sandbox 12)"
+  "is sandbox, build 12, built with the iOS 26.2 SDK" "$(run "$(app sim -c 'Set :YokeAPNsEnvironment sandbox')" sandbox 12)"
+
+check "an app built with an older iOS SDK fails" "built with the iOS '18.5' SDK, App Store Connect needs 26 or later" \
+  "$(run "$(app old -c 'Set :DTPlatformVersion 18.5')" production 12)"
+check "an app that names no SDK fails" "built with the iOS '' SDK" \
+  "$(run "$(app nosdk -c 'Delete :DTPlatformVersion')" production 12)"
 
 out=$(run "$(signed literal '$(YOKE_APS_ENTITLEMENT)')" production 12)
 check "a signed app whose aps-environment Xcode never expanded fails" \
@@ -74,6 +81,9 @@ refute "an unsigned app has no signature to check" "aps-environment is" "$out"
 check "and goes on to the project's settings" "xcodebuild couldn't read the Release settings" "$out"
 out=$(run "$(signed adhoc)" production 12)
 refute "an ad hoc signature without entitlements, as the linker leaves, isn't checked" "aps-environment is" "$out"
+# codesign -dvv prints three Authority lines here: the check must still see them under pipefail.
+check "a certificate signature without entitlements fails" \
+  "the signed app's aps-environment is '', expected 'production'" "$(run "$(signed apple apple)" production 12)"
 
 [ "$failures" -eq 0 ] || { echo "$failures failed"; exit 1; }
 echo "all passed"
