@@ -224,11 +224,25 @@ it("opening another sketch right after the bin doesn't put the removed one back"
  bin(root,"Header").click();openIt(root,"Open attached sketch Red button");await flush();
  expect(root.querySelector("input")!.value).toBe("Red button");expect(history.keep).not.toHaveBeenCalled();
 });
-it("removing the open sketch while it is being attached leaves the attaching message",async()=>{
- const r=rig({scene:scene("kept-d3"),note:"Header",entry:"d3"});withHistory(r,[...three]);const root=await r.open();
- const go=(()=>{let f:()=>void=()=>{};r.io.attach=vi.fn(()=>new Promise<void>(resolve=>{f=resolve;}));return()=>f();})();
- press(root,"Attach sketch");await flush();bin(root,"Header").click();await flush();
- expect(root.querySelector('[role="status"]')!.textContent).toBe("Attaching this revision…");go();await flush();
+it("a Remove or an Undo during an attach leaves its message, and the saved draft follows it when the attach fails",async()=>{
+ for(const undo of [false,true]){
+  const r=rig({scene:scene("kept-d3"),note:"Header",entry:"d3"});withHistory(r,[...three]);const root=await r.open();
+  const status=()=>root.querySelector('[role="status"]')!.textContent;
+  if(undo){bin(root,"Header").click();await flush();}
+  let fail:()=>void=()=>{};r.io.attach=vi.fn(()=>new Promise<void>((_,reject)=>{fail=()=>reject(Error("offline"));}));
+  press(root,"Attach sketch");await flush();
+  if(undo)press(root,"Undo");else bin(root,"Header").click();
+  await flush();expect(status()).toBe("Attaching this revision…");
+  fail();await flush();expect(status()).toContain("Couldn't finish attaching.");
+  expect(vi.mocked(r.io.save).mock.calls.at(-1)![0]).toEqual({scene:scene("kept-d3"),note:"Header",...(undo?{entry:"d3"}:{})});
+  dropSketches(new Set());
+ }
+});
+it("a discard's question promises no copy below when that copy was removed",async()=>{
+ const r=rig({scene:scene("saved"),note:"Header",entry:"d3"});const history=withHistory(r,[...three]);
+ // Removed elsewhere, or by a Yoke that quit before it saved the draft.
+ await history.remove("d3");const root=await r.open();discardX(root).click();
+ expect(document.querySelector("dialog.confirm-dialog p")!.textContent).toBe("Its drawing and note are deleted from this Mac.");
 });
 it("offers Undo again when the history can't be read after a failure",async()=>{
  for(const unread of ["list","removed"] as const){

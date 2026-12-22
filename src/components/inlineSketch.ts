@@ -290,9 +290,8 @@ class Sketch {
       this.gone = [item, ...this.gone];
       if (this.disposed || this.entry !== item.id) return;
       if (held !== null) this.kept = { scene: held, note: item.name };
-      this.entry = null;
       this.unlinked = item.id;
-      if (!this.busy) this.persist(true);
+      this.linkTo(null);
     }, `Couldn't remove ${item.name || UNTITLED}`, () => {
       const rows = this.rows();
       return (rows[Math.min(at, rows.length - 1)] ?? this.removed).querySelector<HTMLElement>(".sketch-history-remove, .sketch-history-undo");
@@ -308,11 +307,18 @@ class Sketch {
       this.gone = this.gone.filter(item => item !== back);
       if (back) this.items = [...this.items, { thumb: null, ...back }].sort((a, b) => b.at - a.at);
       if (this.disposed || this.entry || this.unlinked !== id) return;
-      this.entry = id;
       this.unlinked = null;
-      if (!this.busy) this.persist(true);
+      this.linkTo(id);
     }, "Couldn't bring that sketch back",
       () => (this.rows().find(row => row.dataset.entry === id) ?? this.removed).querySelector<HTMLElement>("button"));
+  }
+
+  /** Make this sketch a draft of `entry`, on disk too. An attach under way keeps its own message. */
+  private linkTo(entry: string | null) {
+    this.entry = entry;
+    const said = this.status.textContent;
+    this.persist(true);
+    if (this.busy) this.status.textContent = said;
   }
 
   /** Make one change to entry `id` in turn with the keeps, then draw the history again. */
