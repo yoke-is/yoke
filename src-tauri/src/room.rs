@@ -239,6 +239,10 @@ pub struct Held {
     /// An Owner's ask to add an agent, held for the host's Approve in place of a message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hire: Option<HeldHire>,
+    /// When the host's app took it in and held it, in ms since the epoch. None for a message
+    /// held by a version of Yoke that didn't record it, and for one that is never held.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_at: Option<u64>,
 }
 
 /// An Owner's new agent waiting for the host's Approve.
@@ -1816,6 +1820,7 @@ impl HostRoom {
                 channel: None,
                 logged: false,
                 hire: None,
+                held_at: None,
             };
             if !self.post_host_reply(&reply, sous, true) {
                 self.room.host_replies.push(reply);
@@ -2026,6 +2031,7 @@ impl HostRoom {
             channel: msg.channel,
             logged: false,
             hire: None,
+            held_at: Some(crate::chat::now_ms()),
         };
         let unchecked = self.unchecked_leaves.iter().any(|u| u == member);
         if self.member(member).is_none() || unchecked {
@@ -2295,6 +2301,7 @@ impl HostRoom {
                         channel: channel.clone(),
                         logged: false,
                         hire: None,
+                        held_at: None,
                     };
                     let refused = self.channel_refusal(member, &asked);
                     let passes = self.passes(member, Some(cook), sous);
@@ -2507,6 +2514,7 @@ impl HostRoom {
                 backend: backend.into(),
                 reply: reply.encode(),
             }),
+            held_at: Some(crate::chat::now_ms()),
         };
         self.enter(&held, &Approval::Pending)
             .map_err(|()| NOT_LOGGED.to_string())?;
@@ -2696,8 +2704,9 @@ impl HostRoom {
                 serde_json::from_slice(&header).map_err(|e| format!("{}: {e}", lr::NOT_AN_ASK))?;
             self.library_answer(member, ask, payload, members)
         });
-        let (reply, payload) =
+        let (mut reply, payload) =
             answer.unwrap_or_else(|error| (Reply::Refused { error }, Vec::new()));
+        self.mark_lead_edits(member, &mut reply);
         let reply = reply.for_guests();
         let room = &self.room.room;
         lr::seal_reply(&self.key, room, &req, member, addressed, &reply, &payload).unwrap_or_else(
@@ -2714,6 +2723,35 @@ impl HostRoom {
                 .unwrap_or_default()
             },
         )
+    }
+
+    /// Whether a Team lead may change an item `adder` added over the room: only one someone who
+    /// isn't an Owner added, not one then and not one now. An adder who has left counts as what
+    /// they were then; an item added on this Mac, or before adders were kept, has none.
+    fn lead_may_change(&self, adder: Option<&crate::library::RoomAdder>) -> bool {
+        adder.is_some_and(|a| {
+            !a.owner
+                && !self
+                    .member(&a.member)
+                    .is_some_and(|m| m.role == RoomRole::Owner)
+        })
+    }
+
+    /// Marks each item in `reply` that `member`, when a Team lead, may change, so their window
+    /// offers Edit and Remove on those alone; for anyone else none is marked.
+    fn mark_lead_edits(&self, member: &str, reply: &mut crate::library_room::Reply) {
+        use crate::library_room::Reply;
+        let lead = self
+            .member(member)
+            .is_some_and(|m| m.role == RoomRole::Lead);
+        let items = match reply {
+            Reply::Items { items } => items.iter_mut().collect(),
+            Reply::Added { item } | Reply::Changed { item } => vec![item],
+            _ => Vec::new(),
+        };
+        for item in items {
+            item.lead_edit = lead && self.lead_may_change(item.room_adder.as_ref());
+        }
     }
 
     fn library_answer(
@@ -2762,13 +2800,7 @@ impl HostRoom {
                 .is_some_and(|m| m.role == RoomRole::Lead)
             {
                 let adder = lib.room_adder(item).map_err(guest_library_error)?;
-                let owners = adder.is_none_or(|a| {
-                    a.owner
-                        || self
-                            .member(&a.member)
-                            .is_some_and(|m| m.role == RoomRole::Owner)
-                });
-                if owners {
+                if !self.lead_may_change(adder.as_ref()) {
                     return Err(crate::library_room::LEAD_EDIT.into());
                 }
             }
@@ -6838,6 +6870,29 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_held_message_records_when_it_was_held_and_an_older_file_has_no_time() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.room.auto_approve = false;
+        let before = crate::chat::now_ms();
+        let ask = serde_json::json!({"text": "@app hi", "cook": "app"});
+        let out = h.on_frame(send(&h, 1, "m1", "c1", ask), &sous, &sam());
+        assert_eq!(acks(&h, &out), [Ack::Held]);
+        let at = h.room.held[0].held_at.expect("a time");
+        assert!(before <= at && at <= crate::chat::now_ms(), "{before} {at}");
+        // Kept with the room on the Mac, after a restart too.
+        let saved = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        assert_eq!(saved.room.held[0].held_at, Some(at));
+        // One held by an older Yoke reads without a time.
+        let old: Held =
+            serde_json::from_value(serde_json::json!({"member": "m1", "id": "c0", "text": "hi"}))
+                .unwrap();
+        assert_eq!(old.held_at, None);
+        assert!(!serde_json::to_string(&old).unwrap().contains("held_at"));
+    }
+
+    #[test]
     fn a_message_held_before_the_agent_was_at_yolo_goes_once_it_is() {
         let d = tempfile::tempdir().unwrap();
         let sous = FakeSous::default();
@@ -8400,7 +8455,12 @@ pub(crate) mod tests {
         done.unwrap();
         assert!(matches!(&acks(&h, &out)[..], [Ack::Sent { .. }]));
         assert!(h.room.held.is_empty());
-        let calls = rig.calls();
+        // Sending reads the roster first, to see whether the lead is busy.
+        let calls: Vec<_> = rig
+            .calls()
+            .into_iter()
+            .filter(|c| c[0] != "status")
+            .collect();
         assert_eq!(calls.len(), 1, "only the approved one went: {calls:?}");
         assert_eq!(
             &calls[0][..5],
@@ -8432,7 +8492,11 @@ pub(crate) mod tests {
                 None,
             )
             .unwrap();
-        let calls = rig.calls();
+        let calls: Vec<_> = rig
+            .calls()
+            .into_iter()
+            .filter(|c| c[0] != "status")
+            .collect();
         assert_eq!(calls.len(), 2, "{calls:?}");
         assert!(
             calls[1].last().unwrap().contains("ship it"),
