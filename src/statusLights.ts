@@ -25,7 +25,7 @@ const SLOW_LIMIT = 3;
 const timeouts = new Map<string, number>();
 
 export function lightOf(p: Project): Light | null {
-  return lightFrom(p, {
+  return lightFrom(p, waitingNames(p), {
     blockedTasks: chat.blocked.get(p.id) ?? 0,
     blockedForYou: [...(chat.beadNeedsYou.get(p.id) ?? [])].filter((id) => chat.beadColumns.get(p.id)?.get(id) === "blocked" && chat.beadMarks.get(p.id)?.get(id)?.epic === false).length,
     needsYou: chat.needsYou.get(p.id) ?? 0,
@@ -34,16 +34,16 @@ export function lightOf(p: Project): Light | null {
   });
 }
 
-/** `p`'s light without its tasks and questions, which the Inbox lists one by one: red for a blocked
- *  agent, someone waiting to join or a Mac that can't be reached. */
+/** `p`'s light without its tasks, questions and agents' prompts, which the Inbox lists one by one: red
+ *  for a blocked agent, someone waiting to join or a Mac that can't be reached. */
 export function lightBesidesInbox(p: Project): Light | null {
-  return lightFrom(p, {});
+  return lightFrom(p, [], {});
 }
 
-function lightFrom(p: Project, work: Pick<LightFacts, "blockedTasks" | "blockedForYou" | "needsYou" | "questions" | "inProgress">): Light | null {
+function lightFrom(p: Project, prompted: string[], work: Pick<LightFacts, "blockedTasks" | "blockedForYou" | "needsYou" | "questions" | "inProgress">): Light | null {
   const facts = {
     ...work,
-    waiting: [...waitingNames(p), ...waitingToJoin(p).map((m) => m.name), ...askingToJoin(p)],
+    waiting: [...prompted, ...waitingToJoin(p).map((m) => m.name), ...askingToJoin(p)],
     waitingAgents: waitingAgents(p),
     tipAgents: tipAgents(p),
     kitchen: p.kitchen.name,

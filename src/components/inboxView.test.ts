@@ -672,6 +672,9 @@ it("lists a project that needs you for something with no row of its own, counted
   expect(inboxBadge()).toBe(before + 1);
   const row = section()!.querySelector<HTMLButtonElement>("button")!;
   expect([row.querySelector(".inbox-project")!.textContent, row.querySelector(".inbox-text")!.textContent]).toEqual(["Yoke", "1 agent is blocked"]);
+  // A priority filter, which these have none for, doesn't hide it.
+  [...inboxView().querySelectorAll<HTMLButtonElement>(".inbox-filter-chip")].find((b) => b.textContent === "P1")!.click();
+  expect(section()).not.toBeNull();
   row.click();
   expect(app.select).toHaveBeenCalledWith("p");
   expect(app.setMode).toHaveBeenLastCalledWith({ kind: "view" });

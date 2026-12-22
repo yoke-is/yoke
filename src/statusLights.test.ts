@@ -150,6 +150,8 @@ describe("status lights", () => {
     await vi.advanceTimersByTimeAsync(LIGHT_MS);
     expect(waitingAgents(p)).toEqual(["a"]);
     expect(app.state.status.get("p")).toEqual(recovered);
+    // The Inbox lists the prompt itself, so it isn't a second reason there.
+    expect([lightOf(p)?.color, lightBesidesInbox(p)?.color]).toEqual(["red", "gray"]);
   });
 
   it.each([

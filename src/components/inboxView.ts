@@ -333,7 +333,8 @@ function projectsNeedingYou(): { project: string; name: string; why: string }[] 
 }
 
 function projectsSection(f: InboxFilter): HTMLElement | null {
-  const items = ordered(projectsNeedingYou(), f, (i) => i.project, () => null);
+  // They have no priority, so only the project filter hides one.
+  const items = ordered(projectsNeedingYou(), { ...f, priorities: [] }, (i) => i.project, () => null);
   if (!items.length) return null;
   const title = "Projects that need you";
   return h("section", { class: "inbox-section", "aria-label": title },
