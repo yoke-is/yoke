@@ -5,8 +5,9 @@
 //! codes match. Then, for each room where the person is an invited member (never one the old Mac
 //! hosts), the old Mac signs a [`HandOver`] with the key the code covered: the host's key it
 //! pinned, the member's chain id, the host's countersignatures of the chain as it holds them, the
-//! host's announcements, each announced epoch's key wrapped to the new Mac as a key row (K5,
-//! K6b), and its statement adding the new Mac to the chain (K2). The new Mac opens a hand-over
+//! host's announcements (every one it kept, so the new Mac also learns of an epoch whose key is
+//! still on its way), each announced key it holds wrapped to the new Mac as a key row (K5, K6b),
+//! and its statement adding the new Mac to the chain (K2). The new Mac opens a hand-over
 //! only when that same key signed it, rebuilds the chain from the host's countersignatures, and
 //! takes every row. The host countersigns the statement when it comes, and adds a row of its own.
 
@@ -64,6 +65,9 @@ pub struct Held<'a> {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HandBody {
+    /// The code both screens showed: a hand-over from another exchange of the same two Macs
+    /// isn't taken.
+    pub code: String,
     pub room: String,
     pub member: String,
     pub chain: String,
@@ -147,6 +151,7 @@ impl HandOver {
             },
         );
         let body = HandBody {
+            code: to.code.clone(),
             room: view.room.clone(),
             member: view.member.clone(),
             chain: view.chain.clone(),
@@ -154,7 +159,7 @@ impl HandOver {
             old: me.public(),
             new: to.new.clone(),
             countersigns: room.chain.to_vec(),
-            announcements: held.into_iter().map(|(_, a)| a).collect(),
+            announcements: keys.announcements(),
             rows,
             statement,
         };
@@ -164,18 +169,18 @@ impl HandOver {
         })
     }
 
-    /// Every room the old Mac can hand over: each one it hosts is left out.
+    /// Every room the old Mac can hand over, each by its room id: each one it hosts is left out.
     pub fn all<'a>(
         me: &DeviceKey,
         to: &Compared,
         rooms: impl IntoIterator<Item = Held<'a>>,
         name: &str,
         now: u64,
-    ) -> Vec<Result<HandOver, LinkRefusal>> {
+    ) -> Vec<(String, Result<HandOver, LinkRefusal>)> {
         rooms
             .into_iter()
             .filter(|r| !r.hosted)
-            .map(|r| HandOver::make(me, to, r, name, now))
+            .map(|r| (r.view.room.clone(), HandOver::make(me, to, r, name, now)))
             .collect()
     }
 
@@ -183,7 +188,8 @@ impl HandOver {
     /// this Mac, whose chain, announcements and rows all check out.
     pub fn open(&self, me: &DeviceKey, compared: &Compared) -> Result<Opened, LinkRefusal> {
         let b = &self.body;
-        if compared.new != me.public() || b.new != compared.new || b.old != compared.other {
+        let ours = b.code == compared.code && b.new == compared.new && b.old == compared.other;
+        if compared.new != me.public() || !ours {
             return Err(LinkRefusal::NotCompared);
         }
         if !compared.other.verify(HAND_OVER, &bytes(b), &self.sig) {
@@ -232,13 +238,15 @@ impl HandOver {
     }
 }
 
-/// What the host did with a linked Mac's statement.
+/// What the host did with a linked Mac's statement. `changed` is always there once the change
+/// is made, with what it released to send.
 #[derive(Debug)]
 pub struct Linked {
     pub changed: Changed<Accepted>,
-    /// The host's own row for the new Mac, of the current epoch; none while the change waits for
-    /// the Keychain, or while the statement is held.
-    pub rows: Rows,
+    /// The host's own row for the new Mac, of the current epoch. Empty while the change waits for
+    /// the Keychain or the statement is held: the caller asks [`HostChains::rows_for_new`] for
+    /// each device a later release adds. An error if the Keychain couldn't be read for it.
+    pub rows: Result<Rows, Halt>,
 }
 
 impl HostChains {
@@ -259,8 +267,21 @@ impl HostChains {
         };
         let (member, device) = (s.body.member.clone(), device.id());
         self.may_act(numbers).map_err(Ok)?;
-        // Checked on a copy first, so a refused statement raises no room number.
-        self.clone().accept(host, s.clone()).map_err(Err)?;
+        // Checked on a copy first, so a refused statement raises no room number, and nor does one
+        // that changes nothing, such as a held statement delivered again.
+        let mut dry = self.clone();
+        let value = dry.accept(host, s.clone()).map_err(Err)?;
+        if dry == *self {
+            let changed = Changed {
+                value,
+                released: Vec::new(),
+                keychain_error: None,
+            };
+            return Ok(Linked {
+                changed,
+                rows: Ok(Rows::default()),
+            });
+        }
         let changed = self.change(host, numbers, save, now, |h, host| h.accept(host, s));
         let changed = changed.map_err(Ok)?;
         let value = changed.value.clone().map_err(Err)?;
@@ -270,10 +291,10 @@ impl HostChains {
             keychain_error: changed.keychain_error,
         };
         let rows = match (&changed.value, &changed.keychain_error) {
-            (Accepted::Countersigned(_), None) => self
-                .rows_for_new(host, numbers, &member, &device, keys)
-                .map_err(Ok)?,
-            _ => Rows::default(),
+            (Accepted::Countersigned(_), None) => {
+                self.rows_for_new(host, numbers, &member, &device, keys)
+            }
+            _ => Ok(Rows::default()),
         };
         Ok(Linked { changed, rows })
     }

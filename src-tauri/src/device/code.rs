@@ -139,8 +139,10 @@ impl Newcomer {
         (me, commit)
     }
 
-    /// Takes the other side's answer: what to reveal, and the code this screen shows.
-    pub fn answered(self, answer: &Answer) -> Result<(Reveal, Compared), Refused> {
+    /// Takes the other side's answer: what to reveal, and the code this screen shows. The other
+    /// side's keys come only from [`Shown::confirmed`], once the person says the codes match:
+    /// until then nothing they signed may be taken. `subject` is who a mismatch counts against.
+    pub fn answered(self, answer: &Answer, subject: &str) -> Result<(Reveal, Shown), Refused> {
         let theirs = nonce(&answer.nonce)?;
         let code = code(
             &self.context,
@@ -159,7 +161,11 @@ impl Newcomer {
             new: self.keys,
             other: answer.keys.clone(),
         };
-        Ok((reveal, compared))
+        let shown = Shown {
+            subject: subject.into(),
+            compared,
+        };
+        Ok((reveal, shown))
     }
 }
 
@@ -233,7 +239,7 @@ impl Answerer {
     }
 }
 
-/// A code on the other side's screen, waiting for the person to say whether it matches.
+/// A code on either side's screen, waiting for the person to say whether it matches.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shown {
     subject: String,

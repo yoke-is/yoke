@@ -431,6 +431,12 @@ impl DeviceKeys {
             .collect()
     }
 
+    /// Every announcement this device kept, oldest first, whether or not it holds that epoch's
+    /// key yet: a device told of a newer epoch stops sealing under the older one (K6a).
+    pub(super) fn announcements(&self) -> Vec<Announcement> {
+        self.announced.values().cloned().collect()
+    }
+
     fn key(&self, epoch: u64) -> Option<RoomKey> {
         RoomKey::decode(self.keys.get(&epoch)?).map(|k| k.at(epoch))
     }

@@ -8,15 +8,19 @@ const ROOM: &str = "room-1";
 const ANN: &str = "user_ann";
 const NOW: u64 = 1_000;
 
-/// The room-numbers Keychain item: `no_write` fails writes.
+/// The room-numbers Keychain item: `no_write` fails writes, `no_read` reads.
 #[derive(Default)]
 struct Kc {
     item: RefCell<Option<Vec<u8>>>,
     no_write: Cell<bool>,
+    no_read: Cell<bool>,
 }
 
 impl Vault for &Kc {
     fn get(&self) -> Result<Option<Vec<u8>>, String> {
+        if self.no_read.get() {
+            return Err("Keychain locked (-25308)".into());
+        }
         Ok(self.item.borrow().clone())
     }
     fn set(&self, bytes: &[u8]) -> Result<(), String> {
@@ -85,7 +89,7 @@ impl World {
     }
 }
 
-/// The code exchange between `new` and `old`, the person confirming on the old Mac: what each
+/// The code exchange between `new` and `old`, the person confirming on both Macs: what each
 /// side's screen covered.
 fn paired(new: &DeviceKey, old: &DeviceKey) -> (Compared, Compared) {
     let ctx = context(ANN);
@@ -99,10 +103,14 @@ fn paired(new: &DeviceKey, old: &DeviceKey) -> (Compared, Compared) {
         NOW,
     )
     .unwrap();
-    let (reveal, mine) = n.answered(&answer).unwrap();
+    let (reveal, mine) = n.answered(&answer, ANN).unwrap();
     let theirs = a.revealed(&reveal).unwrap();
-    assert_eq!(mine.code, theirs.code());
-    (mine, theirs.confirmed(&Mismatches::default(), NOW).unwrap())
+    assert_eq!(mine.code(), theirs.code());
+    let ok = Mismatches::default();
+    (
+        mine.confirmed(&ok, NOW).unwrap(),
+        theirs.confirmed(&ok, NOW).unwrap(),
+    )
 }
 
 #[test]
@@ -142,12 +150,12 @@ fn two_macs_of_one_person_pair_and_the_new_one_gets_every_key_the_old_one_holds(
     let [countersign] = linked.changed.released.as_slice() else {
         panic!("one countersignature for the new Mac");
     };
-    assert_eq!(linked.rows.rows.len(), 1);
-    assert_eq!(linked.rows.rows[0].body.device, new.id());
-    assert_eq!(linked.rows.rows[0].body.epoch, 1);
+    let rows = linked.rows.unwrap();
+    assert_eq!(rows.rows.len(), 1);
+    assert_eq!(rows.rows[0].body.device, new.id());
+    assert_eq!(rows.rows[0].body.epoch, 1);
     let mut keys = opened.keys;
-    keys.take_row(&new, &opened.view, &linked.rows.rows[0])
-        .unwrap();
+    keys.take_row(&new, &opened.view, &rows.rows[0]).unwrap();
     // Ann's MacBook trusts the iMac once the host's countersignature comes.
     assert!(!w.view.trusts(&new.id()));
     w.view.apply(countersign).unwrap();
@@ -223,7 +231,8 @@ fn a_room_the_old_mac_hosts_is_not_handed_over() {
         NOW,
     );
     assert_eq!(all.len(), 1);
-    assert_eq!(all[0].as_ref().unwrap().body.room, ROOM);
+    assert_eq!(all[0].0, ROOM);
+    assert_eq!(all[0].1.as_ref().unwrap().body.room, ROOM);
 }
 
 #[test]
@@ -314,7 +323,7 @@ fn the_host_writes_no_row_while_the_keychain_hasnt_taken_the_change() {
             .unwrap();
     assert!(linked.changed.keychain_error.is_some());
     assert!(linked.changed.released.is_empty());
-    assert!(linked.rows.rows.is_empty());
+    assert!(linked.rows.unwrap().rows.is_empty());
 }
 
 #[test]
@@ -426,4 +435,238 @@ fn the_new_mac_checks_what_the_old_one_signed_too() {
         Some(LinkRefusal::BadStatement)
     );
     assert!(good.open(&new, &mine).is_ok());
+}
+
+#[test]
+fn the_new_mac_takes_nothing_until_the_person_confirms_there_too() {
+    // A relay in the middle answers the new Mac with its own keys, and plays the new Mac to the
+    // old one: the two screens show different codes.
+    let new = DeviceKey::random();
+    let (old, relay) = (DeviceKey::random(), DeviceKey::random());
+    let ctx = context(ANN);
+    let ok = Mismatches::default();
+    let (n, commit) = Newcomer::start(&ctx, new.public());
+    let (fake_n, fake_commit) = Newcomer::start(&ctx, relay.public());
+    let (_, to_new) = Answerer::answer(&ctx, ANN, &commit, relay.public(), &ok, NOW).unwrap();
+    let (a, to_relay) = Answerer::answer(&ctx, ANN, &fake_commit, old.public(), &ok, NOW).unwrap();
+    let (_, mine) = n.answered(&to_new, ANN).unwrap();
+    let (fake_reveal, _) = fake_n.answered(&to_relay, ANN).unwrap();
+    let theirs = a.revealed(&fake_reveal).unwrap();
+    assert_ne!(mine.code(), theirs.code());
+    // The person says no on the new Mac: it counts, and the relay's keys never come out.
+    let mut count = Mismatches::default();
+    mine.mismatched(&mut count, NOW).unwrap();
+    for _ in 0..2 {
+        let (n, commit) = Newcomer::start(&ctx, new.public());
+        let (_, answer) = Answerer::answer(&ctx, ANN, &commit, relay.public(), &ok, NOW).unwrap();
+        let (_, shown) = n.answered(&answer, ANN).unwrap();
+        shown.mismatched(&mut count, NOW).unwrap();
+    }
+    let (n, commit) = Newcomer::start(&ctx, new.public());
+    let (_, answer) = Answerer::answer(&ctx, ANN, &commit, relay.public(), &ok, NOW).unwrap();
+    let (_, shown) = n.answered(&answer, ANN).unwrap();
+    assert!(matches!(
+        shown.confirmed(&count, NOW),
+        Err(crate::device::code::Refused::Locked { .. })
+    ));
+}
+
+#[test]
+fn the_new_mac_learns_of_an_epoch_whose_key_the_old_one_is_still_waiting_for() {
+    let mut w = world();
+    let n = RoomNumbers::new(&w.kc);
+    let next = RoomKey::random().at(2);
+    assert!(w
+        .keys
+        .announced(&w.h.announce(&w.host, &n, &next, 20).unwrap()));
+    assert!(w.keys.waiting());
+    let new = DeviceKey::random();
+    let (mine, theirs) = paired(&new, &w.old);
+    let h = HandOver::make(&w.old, &theirs, w.held(), "Ann's iMac", NOW).unwrap();
+    assert_eq!(h.body.announcements.len(), 3);
+    assert_eq!(h.body.rows.len(), 2);
+    let opened = h.open(&new, &mine).unwrap();
+    // It holds epochs 0 and 1 but seals under neither: epoch 2's row is on its way.
+    assert_eq!(opened.keys.current(), Some(1));
+    assert!(opened.keys.waiting());
+    assert!(opened.keys.sealing().is_err());
+}
+
+#[test]
+fn a_keychain_that_locks_after_the_change_still_hands_back_what_it_released() {
+    let mut w = world();
+    let new = DeviceKey::random();
+    let (mine, theirs) = paired(&new, &w.old);
+    let opened = HandOver::make(&w.old, &theirs, w.held(), "Ann's iMac", NOW)
+        .unwrap()
+        .open(&new, &mine)
+        .unwrap();
+    let n = RoomNumbers::new(&w.kc);
+    let mut saves = 0;
+    let kc = &w.kc;
+    let linked =
+        w.h.link(
+            &w.host,
+            &n,
+            |_| {
+                saves += 1;
+                // The second save comes once the Keychain took the change.
+                kc.no_read.set(saves == 2);
+                Ok(())
+            },
+            NOW,
+            opened.statement,
+            &w.epochs,
+        )
+        .unwrap();
+    assert!(linked.changed.keychain_error.is_none());
+    assert_eq!(linked.changed.released.len(), 1);
+    assert!(matches!(linked.rows, Err(Halt::Locked(_))));
+}
+
+#[test]
+fn the_new_mac_refuses_a_chain_or_announcement_another_host_signed() {
+    let w = world();
+    let new = DeviceKey::random();
+    let (mine, theirs) = paired(&new, &w.old);
+    let good = HandOver::make(&w.old, &theirs, w.held(), "Ann's iMac", NOW).unwrap();
+    let stranger = DeviceKey::random();
+    let mut elsewhere = HostChains::new(ROOM);
+    let theirs_too = elsewhere
+        .admit_device(&stranger, ANN, DeviceKey::random().public(), "Eve's Mac", 1)
+        .unwrap();
+    let chain = resigned(&w, &good, |b| b.countersigns.push(theirs_too));
+    assert_eq!(chain.open(&new, &mine).err(), Some(LinkRefusal::BadChain));
+    let kc = Kc::default();
+    let n = RoomNumbers::new(&kc);
+    let fake = elsewhere
+        .announce(&stranger, &n, &RoomKey::random().at(5), 30)
+        .unwrap();
+    let announced = resigned(&w, &good, |b| b.announcements.push(fake));
+    assert_eq!(
+        announced.open(&new, &mine).err(),
+        Some(LinkRefusal::BadAnnouncement)
+    );
+}
+
+#[test]
+fn a_hand_over_from_an_earlier_exchange_of_the_same_two_macs_is_refused() {
+    let w = world();
+    let new = DeviceKey::random();
+    let (_, first) = paired(&new, &w.old);
+    let stale = HandOver::make(&w.old, &first, w.held(), "Ann's iMac", NOW).unwrap();
+    let (mine, _) = paired(&new, &w.old);
+    assert_eq!(
+        stale.open(&new, &mine).err(),
+        Some(LinkRefusal::NotCompared)
+    );
+}
+
+#[test]
+fn the_new_mac_refuses_a_statement_that_isnt_its_own_addition() {
+    let w = world();
+    let new = DeviceKey::random();
+    let (mine, theirs) = paired(&new, &w.old);
+    let good = HandOver::make(&w.old, &theirs, w.held(), "Ann's iMac", NOW).unwrap();
+    let restated = |claim: Option<Claim>, chain: Option<&str>| {
+        resigned(&w, &good, |b| {
+            let mut body = b.statement.body.clone();
+            if let Some(c) = claim {
+                body.claim = c;
+            }
+            if let Some(c) = chain {
+                body.chain = c.into();
+            }
+            b.statement = Statement::sign(&w.old, body);
+        })
+    };
+    let someone_else = Claim::Add {
+        device: DeviceKey::random().public(),
+        name: "Eve's Mac".into(),
+        added_at: NOW,
+    };
+    let revoke = Claim::Revoke {
+        target: new.id(),
+        keep: Vec::new(),
+        listed: Vec::new(),
+        at: NOW,
+    };
+    for bad in [
+        restated(Some(someone_else), None),
+        restated(Some(revoke), None),
+        restated(None, Some("another-chain")),
+    ] {
+        assert_eq!(bad.open(&new, &mine).err(), Some(LinkRefusal::BadStatement));
+    }
+    // Signed by the old Mac's key, but naming another signer.
+    let mut named = good.clone();
+    named.body.statement.signer = Signer::Host;
+    named.sig = w.old.sign(HAND_OVER, &bytes(&named.body));
+    assert_eq!(
+        named.open(&new, &mine).err(),
+        Some(LinkRefusal::BadStatement)
+    );
+    assert!(restated(None, None).open(&new, &mine).is_ok());
+}
+
+#[test]
+fn a_statement_held_for_the_old_macs_revocation_gets_no_row_and_raises_no_number_again() {
+    let mut w = world();
+    let mini = DeviceKey::random();
+    let n = RoomNumbers::new(&w.kc);
+    let admitted =
+        w.h.change(
+            &w.host,
+            &n,
+            |_| Ok(()),
+            NOW,
+            |h, host| h.admit_device(host, ANN, mini.public(), "Ann's Mac mini", NOW),
+        )
+        .unwrap();
+    assert!(admitted.keychain_error.is_none());
+    // The Mac mini revokes Ann's MacBook, and the host hasn't decided yet.
+    let revoke = Statement::sign(
+        &mini,
+        Body {
+            room: ROOM.into(),
+            member: ANN.into(),
+            chain: w.view.chain.clone(),
+            claim: Claim::Revoke {
+                target: w.old.id(),
+                keep: Vec::new(),
+                listed: Vec::new(),
+                at: NOW,
+            },
+        },
+    );
+    assert!(matches!(
+        w.h.accept(&w.host, revoke),
+        Ok(Accepted::NeedsConfirmation(_))
+    ));
+    let new = DeviceKey::random();
+    let (mine, theirs) = paired(&new, &w.old);
+    let opened = HandOver::make(&w.old, &theirs, w.held(), "Ann's iMac", NOW)
+        .unwrap()
+        .open(&new, &mine)
+        .unwrap();
+    let mut writes = 0;
+    for _ in 0..3 {
+        let linked =
+            w.h.link(
+                &w.host,
+                &n,
+                |_| {
+                    writes += 1;
+                    Ok(())
+                },
+                NOW,
+                opened.statement.clone(),
+                &w.epochs,
+            )
+            .unwrap();
+        assert!(matches!(linked.changed.value, Accepted::Held));
+        assert!(linked.rows.unwrap().rows.is_empty());
+    }
+    // Held once; delivered again, it changes nothing.
+    assert_eq!(writes, 2);
 }
