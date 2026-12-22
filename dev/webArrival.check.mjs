@@ -53,7 +53,7 @@ async function profile(browser, viewport, uat, { refuse = false, projects = [], 
     if (url.origin === relay && url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: `<a href="${app}/">Open Yoke</a>` });
     if (url.origin === relay && url.pathname === '/sign-in') {
       seen.signIn++;
-      return send(route, signInPage({ CLERK_ISSUER: issuer, CLERK_AUDIENCE: 'arrival-client', CLERK_PUBLISHABLE_KEY: publishable }, { search: url.search, home: `${app}/` }));
+      return send(route, signInPage({ CLERK_ISSUER: issuer, CLERK_AUDIENCE: 'arrival-client', CLERK_PUBLISHABLE_KEY: publishable }, { search: url.search, home: `${app}/`, webHome: true }));
     }
     if (url.origin === relay && url.pathname === '/auth-logo.svg') return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg"/>' });
     if (url.origin === relay && url.pathname === '/api/projects') return route.fulfill({ headers: cors, json: { projects, invites } });

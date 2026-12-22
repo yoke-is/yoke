@@ -163,18 +163,20 @@ const BLOCKED = new Set(['action_blocked']);
  *  minutes: another client's sign-in in this tab still asks, and picks a team where it must. */
 const CONTINUE = 'yoke-sign-in-continue';
 const clientOf = (next) => (next ? new URL(next).searchParams.get('client_id') : null);
-/** The client a continue is for. With nothing to resume the page goes on to its home, whose sign-in
- *  uses the relay's own client; a continue saved without one is that client's too. Never any client. */
-const continueClient = (client, config) => client ?? config.client ?? null;
+/** What a continue is for: the client `next` resumes, or with nothing to resume this page's own
+ *  home. A home whose sign-in uses the relay's own client (`homeClient`, the web app's) counts as that
+ *  client, so a Continue on yoke.is carries into the web app's sign-in; no other home does. */
+const continueFor = (next, config) => (next ? clientOf(next) : config.homeClient ?? `home:${config.home}`);
 function rememberContinue(clerk, next, config) {
-  try { sessionStorage.setItem(CONTINUE, JSON.stringify({ session: clerk.session?.id, client: continueClient(clientOf(next), config), at: Date.now() })); } catch { /* storage off: ask as before */ }
+  try { sessionStorage.setItem(CONTINUE, JSON.stringify({ session: clerk.session?.id, client: continueFor(next, config), at: Date.now() })); } catch { /* storage off: ask as before */ }
 }
 function takeContinue(clerk, next, config) {
   let saved = null;
   try { saved = JSON.parse(sessionStorage.getItem(CONTINUE) ?? 'null'); sessionStorage.removeItem(CONTINUE); } catch { return false; }
-  const client = continueClient(clientOf(next), config);
-  return !!clerk.session?.id && saved?.session === clerk.session.id && !!client &&
-    continueClient(saved.client, config) === client && Date.now() - saved.at < 120000;
+  const target = continueFor(next, config);
+  // A saved continue that names nothing matches nothing: it asks again.
+  return !!clerk.session?.id && saved?.session === clerk.session.id && typeof saved.client === 'string' && !!target &&
+    saved.client === target && Date.now() - saved.at < 120000;
 }
 
 /** Whether `next` resumes one of Yoke's own clients with Clerk's consent screen off (the Mac's, the

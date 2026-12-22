@@ -440,7 +440,7 @@ describe('continuing a sign-in made on this page', () => {
 
   it('keeps "Signing you in…" up while it goes straight on, and shows the page when it asks or fails', async () => {
     const clerk = signedIn();
-    sessionStorage.setItem('yoke-sign-in-continue', JSON.stringify({ session: 'sess_1', at: Date.now() }));
+    sessionStorage.setItem('yoke-sign-in-continue', JSON.stringify({ session: 'sess_1', client: 'home:https://yoke.is/', at: Date.now() }));
     document.documentElement.classList.add('resuming');
     mountExistingSession(clerk, config);
     await vi.waitFor(() => expect(clerk.redirectWithAuth).toHaveBeenCalledTimes(1));
@@ -452,7 +452,7 @@ describe('continuing a sign-in made on this page', () => {
 
     const failing = signedIn();
     failing.redirectWithAuth = vi.fn().mockRejectedValue(new Error('network'));
-    sessionStorage.setItem('yoke-sign-in-continue', JSON.stringify({ session: 'sess_1', at: Date.now() }));
+    sessionStorage.setItem('yoke-sign-in-continue', JSON.stringify({ session: 'sess_1', client: 'home:https://yoke.is/', at: Date.now() }));
     document.body.innerHTML = page; document.documentElement.classList.add('resuming');
     mountExistingSession(failing, config);
     await vi.waitFor(() => expect(resuming()).toBe(false));
@@ -644,53 +644,54 @@ describe("signing the Mac in with its own client, which has no consent screen to
     expect(choices()).toHaveLength(0);
   });
 
-  it("carries a Continue with nothing to resume into the relay's own client's sign-in, and into no other client's", async () => {
-    const both = { ...config, web: 'web' };
+  it("carries a Continue on yoke.is into the web app's sign-in, and a Continue into no other flow's", async () => {
     const webAuthorize = `https://clerk.example.test/oauth/authorize?client_id=web&response_type=code&redirect_uri=${encodeURIComponent('https://app.yoke.is/oauth/callback')}`;
-    const bare = async (clerk: any) => {
-      history.replaceState(null, '', '/sign-in'); document.body.innerHTML = page;
-      mountExistingSession(clerk, both);
-      submit(); await vi.waitFor(() => expect(clerk.redirectWithAuth).toHaveBeenLastCalledWith('https://yoke.is/'));
+    // yoke.is/sign-in, whose home is the web app; a Permissioned-preview login and a shared item's,
+    // served bare on the same origin with their own homes.
+    const yoke = { ...config, web: 'web', home: 'https://app.yoke.is/', homeClient: 'desktop' };
+    const preview = { ...config, web: 'web', home: 'https://yoke.is/preview-open/ydp-1' };
+    const shared = { ...config, web: 'web', home: 'https://yoke.is/s/auth/ch-1/token' };
+    const open = (url: string | null) => {
+      history.replaceState(null, '', url ? '/sign-in?resume=' + encodeURIComponent(url) : '/sign-in');
+      document.body.innerHTML = page;
     };
-    const continues = async (clerk: any, url: string) => {
-      const before = clerk.redirectWithAuth.mock.calls.length;
-      history.replaceState(null, '', '/sign-in?resume=' + encodeURIComponent(url)); document.body.innerHTML = page;
-      mountExistingSession(clerk, both);
+    // Pressed Continue on `from`, then a moment later the same tab shows `to`: goes on, or asks.
+    const carries = async (from: [string | null, typeof config], to: [string | null, typeof config]) => {
+      sessionStorage.clear();
+      const clerk = signedIn([two[0]]);
+      open(from[0]); mountExistingSession(clerk, from[1]);
+      submit(); await vi.waitFor(() => expect(clerk.redirectWithAuth).toHaveBeenCalledTimes(1));
+      open(to[0]); mountExistingSession(clerk, to[1]);
       await settleQuick();
-      return clerk.redirectWithAuth.mock.calls.length > before;
+      return clerk.redirectWithAuth.mock.calls.length > 1;
     };
-    // Pressed on yoke.is with nothing to resume, it lands on the app, whose sign-in uses the
-    // relay's own client: that goes straight on.
-    const own = signedIn(); await bare(own);
-    expect(await continues(own, authorize('desktop'))).toBe(true);
-    expect(own.redirectWithAuth).toHaveBeenLastCalledWith(authorize('desktop'));
-    // Never into the Mac's client or the web app's, which ask for a team.
-    for (const url of [authorize('mac'), webAuthorize]) {
-      const other = signedIn(); await bare(other);
-      expect(await continues(other, url)).toBe(false);
+    const bareYoke: [null, typeof config] = [null, yoke];
+    // The web app signs in with the relay's own client: a Continue on yoke.is goes straight on.
+    expect(await carries(bareYoke, [authorize('desktop'), yoke])).toBe(true);
+    // Never into the Mac's client or the web app's own, which ask for a team.
+    expect(await carries(bareYoke, [authorize('mac'), yoke])).toBe(false);
+    expect(await carries(bareYoke, [webAuthorize, yoke])).toBe(false);
+    // Nor across to another flow's bare page, either way, nor from one of those into a client.
+    for (const other of [preview, shared]) {
+      expect(await carries(bareYoke, [null, other])).toBe(false);
+      expect(await carries([authorize('desktop'), yoke], [null, other])).toBe(false);
+      expect(await carries([null, other], [authorize('desktop'), yoke])).toBe(false);
+      expect(await carries([null, other], [null, yoke])).toBe(false);
     }
-    // A continue saved with no client counts as the relay's own client only.
-    for (const [url, goes] of [[authorize('desktop'), true], [authorize('mac'), false], [webAuthorize, false]] as const) {
-      const old = signedIn();
+    expect(await carries([null, preview], [null, shared])).toBe(false);
+    // A bare page's own bounce back still goes on.
+    expect(await carries([null, preview], [null, preview])).toBe(true);
+    // A Continue made for the Mac's client carries into no other.
+    for (const to of [[authorize('desktop'), yoke], [webAuthorize, yoke], bareYoke, [null, preview]] as [string | null, typeof config][])
+      expect(await carries([authorize('mac'), yoke], to)).toBe(false);
+    // One saved with no client, as before this page named them, matches nothing.
+    for (const [url, cfg] of [[authorize('desktop'), yoke], [authorize('mac'), yoke], [null, yoke], [null, preview]] as [string | null, typeof config][]) {
       sessionStorage.setItem('yoke-sign-in-continue', JSON.stringify({ session: 'sess_1', at: Date.now() }));
-      expect(await continues(old, url)).toBe(goes);
+      const old = signedIn();
+      open(url); mountExistingSession(old, cfg);
+      await settleQuick();
+      expect(old.redirectWithAuth).not.toHaveBeenCalled();
     }
-    // One made for the Mac's client carries into no other client's sign-in.
-    for (const url of [authorize('desktop'), webAuthorize]) {
-      const mac = signedIn([two[0]]);
-      resume('mac'); document.body.innerHTML = page;
-      mountExistingSession(mac, both);
-      submit(); await vi.waitFor(() => expect(mac.redirectWithAuth).toHaveBeenCalledWith(authorize('mac')));
-      expect(await continues(mac, url)).toBe(false);
-    }
-    history.replaceState(null, '', '/sign-in'); document.body.innerHTML = page;
-    const macOnly = signedIn([two[0]]);
-    resume('mac'); mountExistingSession(macOnly, both);
-    submit(); await vi.waitFor(() => expect(macOnly.redirectWithAuth).toHaveBeenCalledTimes(1));
-    history.replaceState(null, '', '/sign-in'); document.body.innerHTML = page;
-    mountExistingSession(macOnly, both);
-    await settleQuick();
-    expect(macOnly.redirectWithAuth).toHaveBeenCalledTimes(1);
   });
 
   it('does not ask with one team, nor for the shared client, whose consent screen asks', async () => {
