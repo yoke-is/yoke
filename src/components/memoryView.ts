@@ -218,7 +218,9 @@ async function load(p: Project, redraw = true) {
  *  a save's list reload must not land after a later one's, so a Save clicked last always wins. */
 const saving = new Map<string, Promise<void>>();
 const pendingDrafts = new Map<string, Set<symbol>>();
-export const memoryBlocksRestart = () => drafts.size > 0 || saving.size > 0 || feedbackPending.size > 0;
+/** The unsaved edits of whoever is signed in. Another person's wait for them, unseen: they can't save or cancel them. */
+const ownDrafts = () => [...drafts.keys()].map((id) => JSON.parse(id) as [string, string, string | null]).filter((d) => d[2] === account());
+export const memoryBlocksRestart = () => ownDrafts().length > 0 || saving.size > 0 || feedbackPending.size > 0;
 
 /** Run `work` after the project's earlier saves, deletes and undos, whichever way they ended. */
 function queue(p: Project, work: () => Promise<void>): Promise<void> {
@@ -236,7 +238,7 @@ function queue(p: Project, work: () => Promise<void>): Promise<void> {
 /** A provider change waits behind writes, including Undo and their list reloads. */
 function changeProvider(p: Project, apply: () => Promise<void>) {
   return queue(p, async () => {
-    if ([...drafts.keys()].some(id => JSON.parse(id)[0] === p.id)) {
+    if (ownDrafts().some((d) => d[0] === p.id)) {
       throw new Error("Save or cancel your memory edits before switching storage.");
     }
     await apply();
@@ -295,7 +297,11 @@ function forget(p: Project, key: string): Promise<void> {
       deleting.delete(id);
       render();
     }
-    drafts.delete(draftKey(p.id, key, who));
+    // No one's edit of a memory that is gone can be saved: drop each person's.
+    for (const id of [...drafts.keys()]) {
+      const [project, of] = JSON.parse(id) as [string, string];
+      if (project === p.id && of === key) drafts.delete(id);
+    }
     if (editing === key) edit(null);
     const got = current();
     if (got) {
@@ -318,6 +324,7 @@ function undoForget(p: Project): Promise<void> {
   const id = memKey(p.id, memory.key);
   if (restoring.has(id)) return Promise.resolve();
   restoring.add(id);
+  // The queue skips the work after a storage switch, so release the mark whatever runs.
   return queue(p, async () => {
     const current = () => (who === account() ? loaded.get(p.id) : undefined);
     try {
@@ -327,14 +334,12 @@ function undoForget(p: Project): Promise<void> {
       if (got) got.deleted = { memory, error: (e as UiError).message };
       render();
       return;
-    } finally {
-      restoring.delete(id);
     }
     const got = current();
-    if (got?.deleted?.memory.key === memory.key) delete got.deleted;
+    if (got) delete got.deleted;
     await reloadSaved(p, "Restored", who);
     render();
-  });
+  }).finally(() => restoring.delete(id));
 }
 
 function save(p: Project, key: string, text: string, priority: number | null): Promise<void> {

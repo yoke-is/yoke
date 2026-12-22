@@ -12,6 +12,8 @@ let listFails = false;
 let holdSave: Promise<void> | null = null;
 let saveFails = false;
 let forgetFails = false;
+/** memory_restore answers with an error. */
+let restoreFails = false;
 /** When set, memory_forget, memory_restore and allow_memory_agents wait for it before answering. */
 let holdForget: Promise<void> | null = null;
 /** When set, each memory_save waits here until the test lets it finish. */
@@ -77,6 +79,7 @@ vi.mock("../app", () => ({
     }
     if (cmd === "memory_restore") {
       if (holdForget) await holdForget;
+      if (restoreFails) throw { message: "bd is locked" };
       const m = a?.memory as (typeof saved)[number];
       if (saved.some((x) => x.key === m.key)) throw { kind: "invalid", message: `mem:${m.key} was saved again after it was deleted` };
       saved = [...saved, m];
@@ -92,7 +95,7 @@ vi.mock("../app", () => ({
   state: { projects: [], role: "host", selected: "p1", mode: { kind: "view" }, view: "memory" },
 }));
 
-const { focusMemory, memoryView, resetMemory, leaveMemory } = await import("./memoryView");
+const { focusMemory, memoryView, resetMemory, leaveMemory, memoryBlocksRestart } = await import("./memoryView");
 const p: Project = { id: "p1", name: "Search", folder: "/x", kitchen: { host: "local", name: "search" } };
 const flush = () => new Promise((r) => setTimeout(r, 0));
 const moment = (id: string, kind: string, text: string, key: string, at: number, human?: string | null, message?: string) => ({ id, kind, title: null, text, speaker: { key, name: key.split(":")[1] }, at, turn_ids: [], human, message });
@@ -115,6 +118,7 @@ afterEach(async () => {
   saveFails = false;
   holdSave = null;
   allowFails = false;
+  restoreFails = false;
   byAccount.clear();
   forgetFails = false;
   holdFeedback = null;
@@ -1206,6 +1210,67 @@ describe("Memory left open while the account changes", () => {
     release();
     await flush(); await flush();
     expect(memoryView(p).textContent).not.toContain("Couldn't save Settings");
+  });
+
+  const typeUnsaved = async (words: string) => {
+    focusMemory("crawl-cap");
+    const box = (await drawn()).querySelector<HTMLTextAreaElement>('.mem-edit[data-id="mem:crawl-cap"] textarea')!;
+    box.value = words;
+    box.dispatchEvent(new Event("input"));
+  };
+
+  it("lets Ben switch storage while Ana's unsaved edit waits for her", async () => {
+    memory = { state: "no_key" };
+    await typeUnsaved("Ana typed this, unsaved");
+    expect(memoryBlocksRestart()).toBe(true);
+    account = "ben";
+    const el = await drawn();
+    expect(memoryBlocksRestart()).toBe(false);
+    [...el.querySelectorAll("button")].find((b) => b.textContent === "Connect Memory Stack")!.click();
+    const dialog = document.querySelector("dialog.project-registry")!;
+    dialog.querySelector("input")!.value = "fixture";
+    dialog.querySelector<HTMLButtonElement>("button.primary")!.click();
+    await flush(); await flush();
+    expect(calls.filter(([c]) => c === "change_memory_provider")).toHaveLength(1);
+    expect(document.body.textContent).not.toContain("Save or cancel your memory edits");
+    dialog.remove();
+  });
+
+  it("drops Ana's unsaved edit of a memory Ben deleted, so it holds up nobody's restart", async () => {
+    const before = saved;
+    memory = { state: "no_key" };
+    try {
+      await typeUnsaved("Ana typed this, unsaved");
+      account = "ben";
+      const el = await drawn();
+      el.querySelector<HTMLButtonElement>('[aria-label="Delete mem:crawl-cap"]')!.click();
+      await flush(); await flush();
+      account = "ana";
+      await drawn();
+      expect(memoryBlocksRestart()).toBe(false);
+    } finally { saved = before; }
+  });
+
+  it("keeps the deleted memory and error of Ana's Undo that fails after Ben signed in out of Ben's view", async () => {
+    const before = saved;
+    memory = { state: "no_key" };
+    try {
+      const el = await drawn();
+      el.querySelector<HTMLButtonElement>('[aria-label="Delete mem:crawl-cap"]')!.click();
+      await flush(); await flush();
+      let release!: () => void;
+      holdForget = new Promise<void>((done) => { release = done; });
+      restoreFails = true;
+      [...memoryView(p).querySelectorAll<HTMLButtonElement>(".mem-deleted button")].find((b) => b.textContent === "Undo")!.click();
+      account = "ben";
+      memoryView(p);
+      await flush();
+      release();
+      await flush(); await flush();
+      const after = memoryView(p);
+      expect(after.querySelector(".mem-deleted")).toBeNull();
+      expect(after.textContent).not.toContain("bd is locked");
+    } finally { saved = before; }
   });
 
   it("drops a read asked for Ana that answers after she signs out, before anything draws again", async () => {
