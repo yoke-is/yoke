@@ -24,6 +24,7 @@ pub mod bridge;
 pub mod builder_index;
 pub mod builder_index_report;
 pub mod builder_index_usage;
+pub mod calls;
 pub mod canvas;
 pub mod canvas_room;
 pub mod capacity;

@@ -1499,6 +1499,8 @@ impl GuestRoom {
             }
             // Said to the host's app alone.
             Ok(dm::Sealed::Reads { .. }) => {}
+            // This app can't join a call yet.
+            Ok(dm::Sealed::CallKey(_)) => {}
             Ok(dm::Sealed::Channels { .. }) => {
                 eprintln!("yoke: channel keys from {from:?}, who isn't the host, were refused")
             }
@@ -4445,6 +4447,43 @@ pub(crate) mod tests {
         g.on_frame(frames[0].clone(), Instant::now());
         assert_eq!(g.j.last_seq, 1);
         assert_eq!(dms_out(&mut g).len(), 1);
+    }
+
+    #[test]
+    fn an_app_that_cant_join_calls_ignores_what_it_hears_of_one() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = dm_pair(d.path(), RoomRole::Collaborator);
+        let f: serde_json::Value =
+            serde_json::from_str(include_str!("../../test-fixtures/calls.json")).unwrap();
+        let members = role(RoomRole::Collaborator);
+        let sous = FakeSous::default();
+        let kept = |g: &GuestRoom, h: &HostRoom| serde_json::json!([g.j, h.room]);
+        let before = kept(&g, &h);
+        for name in ["on", "changing", "off", "ended"] {
+            let frame: Frame = serde_json::from_value(f[name].clone()).unwrap();
+            assert!(h.on_frame(frame.clone(), &sous, &members).is_empty());
+            g.on_frame(frame, Instant::now());
+        }
+        assert_eq!(kept(&g, &h), before);
+        // Nor does a call's key show as a direct message, or get a receipt.
+        let key = |from: &str, to: &str| {
+            let mut k = f["key"].clone();
+            k["from"] = from.into();
+            k["to"] = to.into();
+            serde_json::from_value::<crate::dm::Sealed>(k).unwrap()
+        };
+        let mut seq = 0;
+        let to_guest = crate::dm::seal(&g.key, Sender::Guest, ROOM, &key("m2", "m1"));
+        for f in relayed(vec![to_guest], "m2", &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        let to_host = crate::dm::seal(&g.key, Sender::Guest, ROOM, &key("m1", "host-1"));
+        for f in relayed(vec![to_host], "m1", &mut seq) {
+            assert!(h.on_frame(f, &sous, &members).is_empty());
+        }
+        assert!(dms_out(&mut g).is_empty());
+        assert!(g.dms().conversations("m1").unwrap().is_empty());
+        assert!(h.dms().conversations("host-1").unwrap().is_empty());
     }
 
     #[test]

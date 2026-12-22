@@ -1,3 +1,4 @@
+import calls from '../../test-fixtures/calls.json';
 import links from '../../test-fixtures/guest-links.json';
 import { it, expect, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
@@ -456,4 +457,15 @@ it('only accepts a registry for this room from its host after admission, indepen
   expect((await store.rooms('A'))[0].registry).toEqual(registry);
   await g.onFrame({ ...hello, admitted: false });
   expect(g.view().registry).toBeUndefined();
+});
+it('ignores a call, which it cannot join', async () => {
+  const store = await BrowserStore.open(new IDBFactory()); await store.signIn({ sub: 'A', name: 'A', signedIn: true });
+  let changed = 0;
+  const g = new GuestRoom(store, 'A', { room, relay, key: encode(key), name: 'A', member: 'm' }, { fetch, token: async () => 'test', socket: () => { throw Error('unused'); }, persist: async () => {}, changed: () => { changed++; }, stale: () => {}, now: () => 0 });
+  await store.write('A', g.record);
+  await g.onFrame({ type: 'hello', host: 'h', member: 'm', admitted: true, access: 'collaborator' });
+  const before = JSON.stringify(g.record); changed = 0;
+  for (const frame of [calls.on, calls.changing, calls.off, calls.ended]) await g.onFrame(frame);
+  expect(JSON.stringify(g.record)).toBe(before); expect(changed).toBe(0);
+  g.stop();
 });

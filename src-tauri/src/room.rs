@@ -3958,6 +3958,8 @@ impl HostRoom {
             }
             // Only the host's app sends these.
             Ok(dm::Sealed::Moved { .. } | dm::Sealed::Channels { .. }) => Vec::new(),
+            // This app can't join a call yet.
+            Ok(dm::Sealed::CallKey(_)) => Vec::new(),
             Err(e) => {
                 eprintln!("yoke: a direct message from room member {from:?} was refused: {e}");
                 Vec::new()
