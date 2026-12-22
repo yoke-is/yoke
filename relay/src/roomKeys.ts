@@ -229,9 +229,11 @@ export type ChainResult = "ok" | "not_member" | "not_yours" | "no_device" | "row
 export function writeChainRows(
   storage: DurableObjectStorage, writer: string, isHost: boolean, rows: ChainRow[], admitted: (member: string) => boolean,
 ): ChainResult {
+  // The host may also confirm a revocation on the kept chain of someone who left.
+  const away = (r: ChainRow) => isHost && r.revoked !== null && !admitted(r.member);
   for (const r of rows) {
     if (!isHost && r.member !== writer) return "not_yours";
-    if (!admitted(r.member)) return "not_member";
+    if (!admitted(r.member) && !away(r)) return "not_member";
   }
   const sql = storage.sql;
   const now = Date.now();
@@ -242,6 +244,7 @@ export function writeChainRows(
         const had = sql
           .exec<ChainRow & { host: number }>("SELECT * FROM device_chain WHERE member = ? AND device = ?", r.member, r.device)
           .toArray()[0];
+        if (away(r) && !had) throw new ChainRollback("not_member");
         if (isHost) {
           sql.exec("DELETE FROM chain_revocations WHERE member = ? AND device = ? AND revoked = ?", r.member, r.device, r.revoked);
         } else if (r.revoked) {

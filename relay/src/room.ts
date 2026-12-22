@@ -1264,6 +1264,8 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (path === "/leave" && method === "POST") {
       if (caller.user === this.meta("owner")) return error("is_host", 409);
+      // Their chain stays (K7). Deleting their account later doesn't reach a room they left, which
+      // drops off their project list, so it stays then too until a removal.
       const ended = this.takeOut(caller.user, 4001, "unauthorized", "keep");
       this.forward({ v: 1, from: RELAY, type: "member", body: "", member: caller.user, left: true });
       await this.unnote(ended ?? []);
@@ -1532,10 +1534,12 @@ export class Room extends DurableObject<RoomEnv> {
     return this.letIn(member, person, { id: `domain:${checked.domain}`, role: open.role }, "domain", checked.domain);
   }
 
-  /** A member let in by a domain no longer holds a verified mailbox there: out, as the domain's removal
-   *  takes them, and the host is told why. */
+  /** A member let in by a domain no longer holds a verified mailbox there: out, as a leave takes them,
+   *  and the host is told why. */
   private async leftDomain(member: string, domain: string): Promise<void> {
-    const ended = this.takeOut(member, 4003, "revoked");
+    // Not a removal: they come back with no Admit once the address is verified again, so their
+    // chain stays as a leave's does (K7).
+    const ended = this.takeOut(member, 4003, "revoked", "keep");
     this.forward({ v: 1, from: RELAY, type: "member", body: "", member, left: true, left_domain: domain });
     await this.unnote(ended ?? []);
     await this.schedule();
