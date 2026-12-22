@@ -9,6 +9,9 @@ import tempfile
 import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "tracker-sync-watch.py"
+LOCKED = "fetch failed: cannot update manifest: database is read only"
+# The script, with its waits between tries cut short.
+QUICK = "import runpy, sys, time; wait = time.sleep; time.sleep = lambda s: wait(min(s, 0.05)); del sys.argv[0]; runpy.run_path(sys.argv[0], run_name='__main__')"
 CONFLICT = "Error: merge origin/main: merge conflicts in issues require operator resolution; merge aborted"
 
 # One program under several names. world.json holds what each answers; calls.log what was asked.
@@ -26,6 +29,7 @@ elif name == "dolt" and args[0] == "fetch":
 elif name == "dolt":
     q = args[-1]
     if "dolt_remotes" in q: rows = [{"url": w["remote"]}]
+    elif "dolt_remote_branches" in q: rows = [{"newest": w["newest"]}] if w["newest"] else []
     else:
         n, oldest = w["unsent"] if "origin/main..main" in q else w["unread"]
         rows = [{"n": n, "oldest": oldest} if n else {"n": 0}]
@@ -60,14 +64,14 @@ class TrackerSyncWatch(unittest.TestCase):
         for name in ("dolt", "bd", "gh", "scutil"):
             (self.dir / "bin" / name).write_text(STAND_IN)
             (self.dir / "bin" / name).chmod(0o755)
-        self.world = {"mac": "Test Mac", "fetch": "", "unsent": [0, None], "unread": [0, None], "pull": "", "push": "",
+        self.world = {"mac": "Test Mac", "fetch": "", "newest": ago(1), "unsent": [0, None], "unread": [0, None], "pull": "", "push": "",
                       "idle_bd": False, "lost_answer": False, "gh": "", "private": True, "issues": [], "remote": "git+https://github.com/example/list.git"}
 
     def run_watch(self, *args, **changes):
         self.world.update(changes)
         (self.dir / "world.json").write_text(json.dumps(self.world))
         (self.dir / "calls.log").write_text("")
-        p = subprocess.run([sys.executable, str(SCRIPT), "--state", str(self.dir / "state.json"), *args], cwd=self.dir,
+        p = subprocess.run([sys.executable, "-c", QUICK, str(SCRIPT), "--state", str(self.dir / "state.json"), *args], cwd=self.dir,
                            env={**os.environ, "PATH": f"{self.dir}/bin:/usr/bin:/bin", "WORLD": str(self.dir)}, capture_output=True, text=True, timeout=30)
         self.assertEqual(p.stderr, "")
         self.world = json.loads((self.dir / "world.json").read_text())
@@ -79,6 +83,7 @@ class TrackerSyncWatch(unittest.TestCase):
         path = self.dir / "state.json"
         state = json.loads(path.read_text())
         for key, value in minutes.items():
+            self.assertTrue(state[key], f"the last run recorded no '{key}' time")
             state[key] -= value * 60
         path.write_text(json.dumps(state))
 
@@ -141,6 +146,33 @@ class TrackerSyncWatch(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("could not resolve host", said)
         self.assertIn("hasn't been told (error connecting to github.com)", said)
+
+    def test_a_store_other_processes_hold_says_nothing_while_the_list_syncs(self):
+        self.run_watch()
+        for minutes in (0, 31):
+            self.assertEqual(self.run_watch(fetch=LOCKED, newest=ago(10), unsent=[2, ago(5)])[0], 0)
+            self.assertEqual(json.loads((self.dir / "state.json").read_text())["failed_runs"], 0)
+            self.age_state(ok=minutes)
+        self.assertNotIn("bd ", self.calls)
+
+    def test_a_held_store_with_a_change_unsent_for_half_an_hour_is_told(self):
+        self.run_watch(fetch=LOCKED, newest=ago(1), unsent=[3, ago(31)], pull="Error: database is locked")
+        code, said = self.run_watch()
+        self.assertEqual(code, 1)
+        self.assertIn("3 changes here not sent", said)
+        self.assertIn("pull: Error: database is locked", said)
+
+    def test_a_held_store_that_has_heard_nothing_new_is_told_after_half_an_hour(self):
+        for newest in (ago(31), None):
+            with self.subTest(newest=newest):
+                (self.dir / "state.json").unlink(missing_ok=True)
+                for _ in range(2):
+                    self.assertEqual(self.run_watch(fetch=LOCKED, newest=newest)[0], 0)
+                self.age_state(failing=31)
+                code, said = self.run_watch()
+                self.assertEqual(code, 1)
+                self.assertIn("couldn't compare it with the shared list", said)
+                self.assertIn(LOCKED, said)
 
     def test_a_public_repo_gets_no_report_and_none_is_read_from_it(self):
         self.run_watch(unsent=[1, ago(60)], pull=CONFLICT, private=False)
