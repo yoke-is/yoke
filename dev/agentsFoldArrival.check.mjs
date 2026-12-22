@@ -37,10 +37,11 @@ try {
   const counts = { folded: await openers() };
   const kept = {};
   for (const [id, tag] of [[HERE, 'near'], [HERE, 'again'], [ELSEWHERE, 'far']]) {
+    await page.evaluate(() => { window.__draws = 0; window.__drew = () => { window.__draws += 1; }; });
     await page.evaluate(([id, tag]) => import('/src/app.ts').then(({ call }) => call('chat_record', { id, event: { type: 'posted', id: tag, at: Date.now(), file: `${tag}.md`, text: `Arrived ${tag}.` } })), [id, tag]);
     // Drawn: here in the thread; in another project, once the poll that brings it has come.
     if (id === HERE) await page.locator('.thread', { hasText: `Arrived ${tag}.` }).waitFor();
-    else await page.waitForTimeout(1800);
+    else await page.waitForFunction(() => window.__draws > 0);
     counts[tag] = await openers();
     kept[tag] = await bar();
   }
