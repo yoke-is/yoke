@@ -288,6 +288,8 @@ impl HostRoom {
         }
         room.chains = Some(chains);
         self.room = room;
+        // `write_room` above withdrew them, and it worked.
+        self.publish_owners();
         Ok(())
     }
 

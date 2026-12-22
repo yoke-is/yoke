@@ -1825,10 +1825,12 @@ mod tests {
     #[test]
     fn a_helper_handed_an_owners_message_at_yolo_is_told_their_merges_follow_the_threshold() {
         use crate::room::RoomRole;
-        for (role, removed, merges) in [
-            (RoomRole::Owner, false, true),
-            (RoomRole::Collaborator, false, false),
-            (RoomRole::Owner, true, false),
+        for (role, then, merges) in [
+            (RoomRole::Owner, "", true),
+            (RoomRole::Collaborator, "", false),
+            (RoomRole::Owner, "removed, unsaved", false),
+            (RoomRole::Owner, "left, unchecked", false),
+            (RoomRole::Owner, "left, unchecked, still listed", true),
         ] {
             let r = rig();
             let p = r.project("box", "chef", "/work/chef");
@@ -1860,7 +1862,7 @@ mod tests {
             else {
                 panic!("expected a recorded human ask")
             };
-            if removed {
+            if then == "removed, unsaved" {
                 // Removed while the desk has their message, and the save fails: the file still
                 // says they are a let-in Owner.
                 let blocked = crate::room::path(dir, &p.id).with_extension("tmp");
@@ -1869,15 +1871,28 @@ mod tests {
                 let left = crate::room::HostRoom::load(dir, &p.id).unwrap().unwrap();
                 assert!(left.room.members[0].admitted && left.room.revoked.is_empty());
             }
+            if then.starts_with("left") {
+                // The relay says they left, and its member list can't be read to check.
+                let down = crate::room::tests::FakeMembers(vec![]);
+                let sous = crate::room::tests::FakeSous::default();
+                for seq in [1, 2] {
+                    let member = if seq == 1 { "member-a" } else { "someone-else" };
+                    let frame = serde_json::json!({"v": 1, "seq": seq, "from": "relay",
+                        "type": "member", "body": "", "member": member, "left": true});
+                    room.on_frame(serde_json::from_value(frame).unwrap(), &sous, &down);
+                }
+                let saved = crate::room::HostRoom::load(dir, &p.id).unwrap().unwrap();
+                assert!(saved.room.last_seq == 2 && saved.room.members[0].admitted);
+                if merges {
+                    room.refresh(&relay).unwrap();
+                }
+            }
             let reply = progress(&id);
             write_reply(&r, &reply.file, &reply.text);
             t.poll(&r.bridge, &p.id).unwrap();
             let never = "never authorizes queueing or merging a PR";
             // The desk only passes work on and has no merge policy to follow.
-            assert!(
-                tickets_to(&r, "desk")[0].contains(never),
-                "{role:?} {removed}"
-            );
+            assert!(tickets_to(&r, "desk")[0].contains(never), "{role:?} {then}");
             let handed = &tickets_to(&r, "fern")[0];
             assert_eq!(handed.contains("They are an Owner"), merges, "{handed}");
             assert_eq!(handed.contains(never), !merges, "{handed}");
