@@ -106,11 +106,7 @@ impl Threads {
                 .as_deref()
                 .is_some_and(|t| pickup::agent_has(bridge, &project, t));
         let (resent, words) = if has {
-            let said = match private {
-                Some(stored) => stored.split_once('\n').map_or(stored, |(_, body)| body),
-                None => text,
-            };
-            let mut words = reminder(message, at, now_ms(), said);
+            let mut words = reminder(message, at, now_ms(), imessage_words(text));
             if private.is_some() {
                 words = format!("{words}\n\n{IMESSAGE_PRIVATE}");
             }

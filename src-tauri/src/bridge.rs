@@ -2066,7 +2066,11 @@ impl KitchenBridge {
                 }
             })?;
         }
-        let joined = person
+        // The host's iMessage, or a reminder of one, always goes to the swarm marked for it: the
+        // waiting folder is shared with whichever swarm the project uses next.
+        let private = text.contains(crate::chat::IMESSAGE_MARK)
+            || text.contains(crate::chat::IMESSAGE_PRIVATE);
+        let joined = (person && !private)
             .then(|| self.join_waiting(&k, project, agent, id, &body, thread))
             .flatten();
         let sent = match joined {

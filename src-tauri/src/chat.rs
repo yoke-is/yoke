@@ -120,7 +120,7 @@ pub(crate) fn private_ids(events: &[Event]) -> std::collections::HashSet<&str> {
 }
 
 /// Whether `e` stays with the host: one of the host's iMessages, or an answer, cancel,
-/// interruption or asking again of one (`ids`, from `private_ids` over the whole thread).
+/// interruption or asking again of one, or Yoke's note about one (`ids`, from `private_ids` over the whole thread).
 pub(crate) fn host_only(e: &Event, ids: &std::collections::HashSet<&str>) -> bool {
     private_to_host(e)
         || match e {
@@ -128,9 +128,15 @@ pub(crate) fn host_only(e: &Event, ids: &std::collections::HashSet<&str>) -> boo
             | Event::Cancelled { id, .. }
             | Event::Interrupted { id, .. }
             | Event::AskedAgain { id, .. } => ids.contains(id.as_str()),
+            Event::AgentChat {
+                reply_to: Some(id), ..
+            } => ids.contains(id.as_str()),
             _ => false,
         }
 }
+
+/// What a cancel notice quotes in place of the words of the host's iMessage.
+const IMESSAGE_CANCELLED: &str = "The host's iMessage. Its words aren't repeated here.";
 
 /// The first line of a host message Yoke brought in from iMessage (`imessage_inbound.rs`).
 pub const IMESSAGE_MARK: &str = "<!-- yoke:imessage ";
@@ -155,6 +161,14 @@ pub fn imessage_text(from: &FromImessage, body: &str) -> String {
         .unwrap_or_default()
         .replace("--", "- -");
     format!("{IMESSAGE_MARK}{mark} {IMESSAGE_PRIVATE} -->\n{body}")
+}
+
+/// The words of the host's message `text`, without the mark when it is an iMessage.
+pub(crate) fn imessage_words(text: &str) -> &str {
+    match text.split_once('\n') {
+        Some((mark, words)) if mark.starts_with(IMESSAGE_MARK) => words,
+        _ => text,
+    }
 }
 
 /// The first line of Yoke's note that one of the host's iMessages didn't reach the lead. It holds
@@ -1872,19 +1886,29 @@ impl Threads {
         if deleting.is_some_and(|sends| replied(&events, sends)) {
             return Err(BridgeError::Invalid(ALREADY_REPLIED.into()));
         }
-        let Some((to, text, at, sender, to_cook, ticket)) = events.iter().find_map(|e| match e {
-            Event::Sent {
-                id,
-                to,
-                text,
-                at,
-                author,
-                cook,
-                ticket,
-                ..
-            } if id == message => Some((to, text, *at, author, cook.as_deref(), ticket.as_deref())),
-            _ => None,
-        }) else {
+        let Some((to, text, at, sender, to_cook, ticket, private)) =
+            events.iter().find_map(|e| match e {
+                Event::Sent {
+                    id,
+                    to,
+                    text,
+                    at,
+                    author,
+                    cook,
+                    ticket,
+                    ..
+                } if id == message => Some((
+                    to,
+                    text,
+                    *at,
+                    author,
+                    cook.as_deref(),
+                    ticket.as_deref(),
+                    private_to_host(e),
+                )),
+                _ => None,
+            })
+        else {
             return Err(BridgeError::Invalid(
                 "no such message in this thread".into(),
             ));
@@ -1926,7 +1950,10 @@ impl Threads {
             .as_deref()
             .or_else(|| route.as_ref().map(|r| r.cook.as_str()))
             .or(to_cook);
-        bridge.cancel_to_sous(&bridge.store().get_project(to)?, message, text, cook)?;
+        // The project may have changed swarms since, to one whose screens Memory reads: the id
+        // says which of the host's iMessages it was, without its words.
+        let quoted = if private { IMESSAGE_CANCELLED } else { text };
+        bridge.cancel_to_sous(&bridge.store().get_project(to)?, message, quoted, cook)?;
         let e = Event::Cancelled {
             id: message.to_string(),
             at: now_ms(),
@@ -5419,6 +5446,39 @@ exit 5
         assert_eq!(rig.calls().len(), calls.len());
         // Read back as written.
         assert_eq!(t.load(&p.id).unwrap(), events);
+    }
+
+    #[test]
+    fn cancelling_or_deleting_an_imessage_never_repeats_its_words() {
+        for delete in [false, true] {
+            let rig = crate::bridge::tests::Rig::new();
+            let p = rig.project("box", "k", "/");
+            let t = Threads::new(rig.bridge.store().dir());
+            let from = FromImessage {
+                chat: "c1".into(),
+                message: "i1".into(),
+                sent: None,
+            };
+            let text = imessage_text(&from, "Book the clinic");
+            let Event::Sent { id, .. } = t.send(&rig.bridge, &p.id, &p, &text).unwrap() else {
+                panic!("not a sent event")
+            };
+            if delete {
+                t.delete(&rig.bridge, &p.id, &id).unwrap();
+            } else {
+                t.cancel(&rig.bridge, &p.id, &id).unwrap();
+            }
+            let calls = rig.calls();
+            let notice = (calls.iter())
+                .find(|c| c.iter().any(|a| a == "--notice"))
+                .and_then(|c| c.last())
+                .unwrap();
+            assert!(
+                notice.contains(&id) && notice.contains(IMESSAGE_CANCELLED),
+                "{notice}"
+            );
+            assert!(!notice.contains("clinic"), "{notice}");
+        }
     }
 
     #[test]

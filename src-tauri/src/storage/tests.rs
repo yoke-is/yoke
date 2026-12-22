@@ -407,6 +407,27 @@ fn the_hosts_imessages_and_their_answers_stay_out_of_the_chat_archive() {
         Some((all.len() + more.len()) as u64)
     );
     assert!(rx.try_iter().next().is_none());
+    // Nor does the line that says it was asked again, or Yoke's note about it, each alone in its
+    // batch.
+    let again =
+        line(serde_json::json!({"type":"asked_again","id":"i","at":6,"resent":false,"ticket":"t"}));
+    let peer = |name: &str| serde_json::json!({"name":name,"project":"I"});
+    let waits = line(
+        serde_json::json!({"type":"agent_chat","id":"w","at":7,"from":peer("Yoke"),
+        "to":peer("you"),"text":"Not picked up: private words","reply_to":"i"}),
+    );
+    let mut log = format!("{all}{more}");
+    for new in [again, waits] {
+        serde_json::from_str::<crate::chat::Event>(&new).unwrap();
+        log.push_str(&new);
+        std::fs::write(tmp.path().join("threads/I.jsonl"), &log).unwrap();
+        archive(&store, id, &|| false).unwrap();
+        assert_eq!(
+            crate::store::read_json::<u64>(&path).unwrap(),
+            Some(log.len() as u64)
+        );
+        assert!(rx.try_iter().next().is_none(), "{new}");
+    }
 }
 
 #[test]

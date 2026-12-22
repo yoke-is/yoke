@@ -138,17 +138,23 @@ pub(crate) fn archive(store: &Store, id: &str, stopped: &dyn Fn() -> bool) -> Re
         return Ok(());
     }
     // The host's iMessages, and the answers to them, stay on this Mac (`chat::host_only`). Which
-    // messages those are is read from the whole thread only when the batch holds an answer.
-    let answer = |e: crate::chat::Event| {
+    // messages those are is read from the whole thread only when the batch holds a line
+    // about one.
+    let about = |e: crate::chat::Event| {
         matches!(
             e,
             crate::chat::Event::Reply { .. }
                 | crate::chat::Event::Cancelled { .. }
                 | crate::chat::Event::Interrupted { .. }
+                | crate::chat::Event::AskedAgain { .. }
+                | crate::chat::Event::AgentChat {
+                    reply_to: Some(_),
+                    ..
+                }
         )
     };
     let events: Vec<crate::chat::Event> =
-        if (batch.split(|b| *b == b'\n')).any(|l| serde_json::from_slice(l).is_ok_and(answer)) {
+        if (batch.split(|b| *b == b'\n')).any(|l| serde_json::from_slice(l).is_ok_and(about)) {
             let thread = std::fs::read(dir.join("threads").join(format!("{id}.jsonl")))?;
             String::from_utf8_lossy(&thread)
                 .lines()

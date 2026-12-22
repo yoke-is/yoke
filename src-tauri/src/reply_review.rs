@@ -1679,6 +1679,48 @@ mod failure_tests {
     }
 
     #[test]
+    fn an_answer_to_an_imessage_is_reviewed_only_in_a_swarm_marked_for_it() {
+        let (rig, project, threads, _) = setup();
+        let from = crate::chat::FromImessage {
+            chat: "c1".into(),
+            message: "i1".into(),
+            sent: None,
+        };
+        let text = crate::chat::imessage_text(&from, "Book the clinic");
+        let Event::Sent { id, .. } = threads
+            .send(&rig.bridge, &project.id, &project, &text)
+            .unwrap()
+        else {
+            panic!("not a sent event")
+        };
+        let dir = rig.dir.path().join(".yoke/replies");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(format!("{id}.md")), "The clinic is booked.").unwrap();
+        threads.poll(&rig.bridge, &project.id).unwrap();
+        let reviews = || -> Vec<Vec<String>> {
+            (rig.calls().into_iter())
+                .filter(|c| c[0] == "ticket" && c.iter().any(|a| a == "peer"))
+                .collect()
+        };
+        // The runtime can't name the project's swarm: no reviewer sees the answer.
+        rig.kitchen_cases(r#"  ls) echo '{"kitchens":[]}' ;;"#);
+        assert!(threads
+            .check_ready_replies(&rig.bridge, &project.id)
+            .is_err());
+        assert!(reviews().is_empty());
+        rig.kitchen_cases(
+            r#"  ls) echo '{"kitchens":[{"id":"i9","name":"chef","running":true}]}' ;;"#,
+        );
+        threads
+            .check_ready_replies(&rig.bridge, &project.id)
+            .unwrap();
+        assert_eq!(rig.bridge.config().imessage_swarms, ["i9"]);
+        let reviews = reviews();
+        assert_eq!(reviews.len(), 1);
+        assert_eq!(reviews[0][1..3], ["--kitchen-id", "i9"]);
+    }
+
+    #[test]
     fn queued_demand_ignores_expired_replaced_and_submitted_outbox_candidates() {
         let (rig, project, threads, dir) = setup();
         for name in ["fresh", "expired", "edited"] {
