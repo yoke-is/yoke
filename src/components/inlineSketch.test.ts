@@ -193,6 +193,15 @@ it("offers Undo again when the history can't be read after a failure",async()=>{
   dropSketches(new Set());
  }
 });
+it("names the sketch just removed, and none once it is back, when what can be undone can't be read",async()=>{
+ const r=rig();const history=withHistory(r,[...three]);const root=await r.open();
+ bin(root,"Red button").click();await flush();
+ vi.mocked(history.removed).mockRejectedValueOnce({message:"The disk is full."});
+ bin(root,"Header").click();await flush();expect(removedLine(root).textContent).toContain("Removed Header.");
+ vi.mocked(history.removed).mockRejectedValueOnce({message:"The disk is full."});
+ press(root,"Undo");await flush();expect(history.restore).toHaveBeenCalledWith("d3");
+ expect(strip(root)[0]).toBe("HeaderDraft");expect(removedLine(root).hidden).toBe(true);
+});
 it("a removed sketch reopened from its saved draft isn't brought back either, unless the draft held later edits",async()=>{
  for(const later of [false,true]){
   const r=rig({scene:later?scene("later"):scene("kept-d3"),note:"Header",entry:"d3"});const history=withHistory(r,[...three]);const root=await r.open();

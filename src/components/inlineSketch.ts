@@ -277,6 +277,7 @@ class Sketch {
       // can be, to tell later whether the drawing changed.
       const held = this.entry === item.id && !this.kept ? await history.scene(item.id).catch(() => null) : null;
       await history.remove(item.id);
+      this.last = item;
       if (this.disposed || this.entry !== item.id) return;
       if (held !== null) this.kept = { scene: held, note: item.name };
       this.entry = null;
@@ -290,7 +291,10 @@ class Sketch {
   private async restore(id: string) {
     const history = this.io.history;
     if (!history) return;
-    await this.change(() => history.restore(id), "Couldn't bring that sketch back",
+    await this.change(async () => {
+      await history.restore(id);
+      if (this.last?.id === id) this.last = undefined;
+    }, "Couldn't bring that sketch back",
       () => (this.rows().find(row => row.dataset.entry === id) ?? this.removed).querySelector<HTMLElement>("button"));
   }
 

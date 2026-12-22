@@ -274,10 +274,7 @@ pub fn restore(root: &Path, project: &str, id: &str, by: &str, now: u64) -> Resu
 pub fn removed(root: &Path, project: &str, now: u64) -> Result<Vec<Entry>> {
     let dir = folder(root, project)?;
     let _guard = INDEX.lock().unwrap_or_else(|e| e.into_inner());
-    // Undo of the others doesn't wait for files that can't be deleted now.
-    if let Err(e) = drop_expired(&dir, now) {
-        eprintln!("yoke: couldn't delete a project's removed sketches: {e:?}");
-    }
+    drop_expired(&dir, now)?;
     let removed = still_removed(&dir)?;
     Ok(removed
         .into_iter()
