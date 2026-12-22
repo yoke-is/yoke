@@ -4114,6 +4114,11 @@ impl HostRoom {
     pub fn merge_read(&mut self, list: Vec<Member>, before: u64) {
         let fresh = self.removals == before;
         self.write_members_read(&list, fresh);
+        self.take_in(list, fresh);
+    }
+
+    /// Applies a member list to the room; `fresh` when no removal raced its read.
+    fn take_in(&mut self, list: Vec<Member>, fresh: bool) {
         // A list that raced a removal doesn't mark anyone it has as waiting here, so they are
         // left out by this instead.
         let unlisted = (self.room.members.iter())
@@ -5495,13 +5500,15 @@ impl HostRoom {
         if self.member(id).is_some_and(|m| m.admitted) {
             match members.list() {
                 Ok(mut list) => {
+                    self.write_members_read(&list, true);
                     // Listed but waiting (back through a single-use invite since): out too.
                     if !list.iter().any(|m| m.id == id && m.admitted) {
                         self.gone(id);
-                        list.retain(|m| m.id != id);
                     }
-                    // It may also give them, or anyone else, another role.
-                    self.merge(list);
+                    // It may also give them, or anyone else here, another role. It brings in no
+                    // one new.
+                    list.retain(|m| self.member(&m.id).is_some());
+                    self.take_in(list, true);
                     return;
                 }
                 Err(e) => {
@@ -11130,6 +11137,9 @@ pub(crate) mod tests {
             r#"{"v":1,"seq":1,"from":"relay","type":"member","body":"","member":"m1","left":true}"#;
         h.on_frame(relay_frame(left), &sous, &waiting);
         assert!(h.member("m1").is_none());
+        // The saved read still shows whom the relay lists.
+        let read = std::fs::read_to_string(members_path(d.path(), "P")).unwrap();
+        assert!(read.contains(r#""id":"m1""#), "{read}");
     }
 
     /// The relay's list with `m1` back through a single-use invite, waiting for Admit.
