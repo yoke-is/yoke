@@ -1571,7 +1571,7 @@ mod tests {
         // The schedules that keep that true between tickets, for the project's own folder.
         assert!(
             t.contains(
-                "it does nothing when both run): `sh \"$HOME/.yoke/keep-busy/keep.sh\" /work/proj sous`\n"
+                "Keep this swarm's idle check and backlog drain scheduled by running this script\n  (skip it while the script is missing; it does nothing when both already run):\n  `sh \"$HOME/.yoke/keep-busy/keep.sh\" /work/proj sous`\n"
             ),
             "{t}"
         );
