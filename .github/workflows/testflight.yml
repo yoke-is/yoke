@@ -1,0 +1,137 @@
+name: TestFlight
+
+# Yoke for iPhone to TestFlight, by hand only (Actions → TestFlight → Run workflow, from main):
+# build it for a device in Release, sign it for App Store Connect with Xcode's automatic signing,
+# upload the .ipa, and make sure the internal group "Yoke team" sees every build with the tester
+# in it. Apple then processes the build (about 15 minutes) and TestFlight emails the tester.
+#
+# The secrets live in the `ios-release` environment, which only main may use:
+#   APP_STORE_CONNECT_KEY_ID     the App Store Connect API key's id
+#   APP_STORE_CONNECT_ISSUER_ID  that key's issuer id
+#   APP_STORE_CONNECT_KEY        the key's .p8 file, whole (BEGIN/END lines included)
+#   APPLE_DEVELOPMENT_TEAM       the Apple team id that signs the app (ios.yml reads it too)
+#   TESTFLIGHT_TESTER_EMAIL      the Apple ID of the internal tester to put in the group
+# The key needs a role that may make the signing certificate and profile Xcode asks for (Admin,
+# or App Manager with access to Certificates, Identifiers & Profiles) and manage TestFlight.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: testflight
+  cancel-in-progress: false
+
+jobs:
+  upload:
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-15
+    timeout-minutes: 90
+    environment: ios-release
+    env:
+      TAURI_APP_PATH: ${{ github.workspace }}/src-tauri-ios
+      TAURI_FRONTEND_PATH: ${{ github.workspace }}
+      YOKE_CLERK_ISSUER: ${{ vars.YOKE_CLERK_ISSUER }}
+      YOKE_CLERK_CLIENT_ID: ${{ vars.YOKE_CLERK_CLIENT_ID }}
+      APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}
+      ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+      # The app's record in App Store Connect (is.yoke.ios); its Apple ID is in every App Store link.
+      ASC_APP_ID: "6849907577"
+    steps:
+      - name: Secrets are set
+        env:
+          ASC_KEY: ${{ secrets.APP_STORE_CONNECT_KEY }}
+          TESTER: ${{ secrets.TESTFLIGHT_TESTER_EMAIL }}
+        run: |
+          missing=""
+          for name in APPLE_DEVELOPMENT_TEAM ASC_KEY_ID ASC_ISSUER_ID ASC_KEY TESTER; do
+            [ -n "${!name}" ] || missing="$missing $name"
+          done
+          [ -z "$missing" ] || { echo "the ios-release environment lacks:$missing"; exit 1; }
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri-ios
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: npm ci
+      - name: Phone page
+        run: npm run build:mobile
+      - name: Xcode project
+        run: |
+          command -v xcodegen >/dev/null || brew install xcodegen
+          npx tauri ios init --ci --skip-targets-install
+          scripts/ios-project.sh --app-store
+      # Xcode keeps the signing certificate it makes in the default keychain: use a fresh one,
+      # unlocked for this run only, so nothing is left on the runner's login keychain.
+      - name: Signing key and keychain
+        env:
+          ASC_KEY: ${{ secrets.APP_STORE_CONNECT_KEY }}
+        run: |
+          keys="$RUNNER_TEMP/asc"
+          (umask 077 && mkdir -p "$keys" && printf '%s\n' "$ASC_KEY" > "$keys/AuthKey_$ASC_KEY_ID.p8")
+          echo "APPLE_API_KEY_PATH=$keys/AuthKey_$ASC_KEY_ID.p8" >> "$GITHUB_ENV"
+          echo "API_PRIVATE_KEYS_DIR=$keys" >> "$GITHUB_ENV"
+          kc="$RUNNER_TEMP/signing.keychain-db"
+          pass=$(openssl rand -hex 24)
+          echo "::add-mask::$pass"
+          security create-keychain -p "$pass" "$kc"
+          security set-keychain-settings -lut 3600 "$kc"
+          security unlock-keychain -p "$pass" "$kc"
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+          security default-keychain -d user -s "$kc"
+          echo "SIGNING_KEYCHAIN=$kc" >> "$GITHUB_ENV"
+      # The Xcode project's Rust build phase calls back into the running Tauri CLI, so the archive
+      # and export go through it. With the API key in APPLE_API_KEY*, it passes xcodebuild
+      # -allowProvisioningUpdates and the key, and Xcode makes or fetches the certificate and profile.
+      - name: Build, sign and export for App Store Connect
+        env:
+          APPLE_API_KEY: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+        run: |
+          # Every run, and every re-run of one, gets a higher build number than the last. It is the
+          # whole CFBundleVersion: App Store Connect takes at most three numbers there, and
+          # --build-number would append a fourth to the version (0.1.0.N).
+          build=$((GITHUB_RUN_NUMBER * 10 + GITHUB_RUN_ATTEMPT))
+          echo "BUILD_NUMBER=$build" >> "$GITHUB_ENV"
+          npx tauri ios build --target aarch64 --export-method app-store-connect --ci \
+            --config "{\"bundle\":{\"iOS\":{\"bundleVersion\":\"$build\"}}}"
+          ipa=$(find src-tauri-ios/gen/apple/build -name '*.ipa' | head -1)
+          test -n "$ipa" || { echo "the build left no .ipa"; exit 1; }
+          echo "IPA=$ipa" >> "$GITHUB_ENV"
+          rm -rf "$RUNNER_TEMP/ipa" && unzip -q "$ipa" -d "$RUNNER_TEMP/ipa"
+          app=$(ls -d "$RUNNER_TEMP"/ipa/Payload/*.app)
+          [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")" = "$build" ] ||
+            { echo "CFBundleVersion isn't $build"; exit 1; }
+          # It checks the signed app's aps-environment and prints its entitlements when that fails.
+          # The archived app, as the Tauri CLI signed it before the export, tells whether the
+          # entitlement was lost there or at the export.
+          scripts/ios-check-signing.sh "$app" production "$build" || {
+            echo "the entitlements in the archived app, before the export:"
+            codesign -d --entitlements - --xml src-tauri-ios/gen/apple/build/*.xcarchive/Products/Applications/*.app 2>/dev/null | plutil -p - || echo "  none"
+            exit 1
+          }
+      # altool exits non-zero when App Store Connect refuses the upload. A build it takes can still
+      # fail Apple's processing later; that shows in App Store Connect and in an email to the team.
+      - name: Upload to App Store Connect
+        run: xcrun altool --upload-app --type ios --file "$IPA" --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
+      - name: TestFlight group and tester
+        env:
+          ASC_KEY_PATH: ${{ env.APPLE_API_KEY_PATH }}
+          TESTFLIGHT_TESTER_EMAIL: ${{ secrets.TESTFLIGHT_TESTER_EMAIL }}
+        run: node scripts/testflight-group.mjs
+      - name: Summary
+        run: echo "Uploaded build $BUILD_NUMBER of Yoke for iPhone; it shows in TestFlight once Apple has processed it." >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove the signing key and keychain
+        if: always()
+        run: |
+          rm -rf "${RUNNER_TEMP:?}/asc"
+          [ -z "${SIGNING_KEYCHAIN:-}" ] || security delete-keychain "$SIGNING_KEYCHAIN" || true

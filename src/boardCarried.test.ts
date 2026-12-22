@@ -12,19 +12,19 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-describe("a task comment a reload carried", () => {
-  it("waits through another view until its task's comment box takes it", async () => {
-    const carried = { project: hostProject.id, place: "board", key: "comment:yoke-5si.6", text: "Not sent yet" };
+describe("a card's post a reload carried", () => {
+  it("waits through another view until its card's box shows it", async () => {
+    const carried = { project: hostProject.id, place: "board", key: "discussion:yoke-5si.6", text: "Not sent yet" };
     restore([carried]);
     hostBoard();
-    // Another view: the Board goes, and what it hadn't given a comment box yet stays.
+    // Another view: the Board goes, and what it hadn't let go of stays.
     stopBoard();
     document.body.replaceChildren();
     expect((await gather()).filter((c) => c.place === "board")).toEqual([carried]);
     const { el } = hostBoard();
     await vi.waitFor(() => expect(el.textContent).toContain("Card panel"));
     await openBead("yoke-5si.6");
-    await vi.waitFor(() => expect(hostDrawer(el)?.querySelector<HTMLTextAreaElement>('textarea[aria-label="Comment"]')?.value).toBe("Not sent yet"));
+    await vi.waitFor(() => expect(hostDrawer(el)?.querySelector<HTMLTextAreaElement>(".discussion-box textarea")?.value).toBe("Not sent yet"));
   });
 
   it("keeps an epic post it carried through another view too", async () => {
@@ -32,6 +32,6 @@ describe("a task comment a reload carried", () => {
     restore([carried]);
     hostBoard();
     stopBoard();
-    expect((await gather()).filter((c) => c.place === "board")).toEqual([carried]);
+    expect((await gather()).filter((c) => c.key === carried.key)).toEqual([carried]);
   });
 });

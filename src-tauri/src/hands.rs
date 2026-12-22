@@ -1700,6 +1700,30 @@ mod task_intake_tests {
         }
     }
 
+    /// The Board's cases (`src/boardAudit.test.ts`): a note the Board files in the audit log is
+    /// one the review skips, and a comment the Board keeps in Comments is one it reads.
+    #[test]
+    fn a_log_note_is_what_the_board_files_in_the_audit_log() {
+        for text in [
+            "Log: Tests pass at 78a7916a.",
+            "log : Handoff to iris.\n\nBranch pushed.",
+        ] {
+            assert!(is_log_note(text), "{text:?}");
+        }
+        for text in [
+            "Tests pass.\n\nUnblock: approve the staging deployment.",
+            "Unblock : approve the staging deployment.",
+            "Please choose blue or green.",
+            "PR #966 queued at 78a7916a.",
+            "The log: it's empty.",
+            "Log: Tests pass.\n\nUnblock: approve the staging deployment.",
+            "Log: checked it again. Unblock: approve the staging deployment.",
+            "Log: Tests pass. Should the chip read High risk?",
+        ] {
+            assert!(!is_log_note(text), "{text:?}");
+        }
+    }
+
     #[test]
     fn a_log_note_never_turns_a_rejected_ask_into_a_passed_one() {
         let _sweep = lock_task_sweeps();

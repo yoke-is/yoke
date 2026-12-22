@@ -13,7 +13,7 @@ vi.mock("./app", () => ({
     if (cmd === "item_share_members_apart") return false;
     if (cmd === "stream_state") return streams.map((s) => ({ ...s }));
     if (cmd === "stream_create") {
-      const s: StreamView = { id: "s1", project: "p", url: "https://app.yoke.is/live/r/s1#k=key", visibility: args.visibility as "anyone", hide: true, state: "live" };
+      const s: StreamView = { id: "s1", project: "p", url: "https://app.yoke.is/live/r/s1#t=token", visibility: args.visibility as "anyone", hide: true, state: "live", ends_at: new Date(2026, 11, 27, 15, 4).getTime(), viewers: null };
       streams.push(s);
       return { ...s };
     }
@@ -62,16 +62,19 @@ it("creates a stream from the dialog, and the project's status then says Live wi
   await vi.waitFor(() => expect(status.textContent).toContain("Live"));
   expect(status.hidden).toBe(false);
   expect(buttonIn(status, "Stop")).toBeDefined();
+  // The server ends it by itself 7 days on, and the dialog says when.
+  await vi.waitFor(() => expect(dialog.textContent).toContain("Opens a read-only view of the whole project, live. Ends December 27 at 3:04 PM."));
 });
 
 it("stops from the status, which says Stopping… while the relay hasn't confirmed and clears once it has", async () => {
-  streams = [{ id: "s1", project: "p", url: "https://app.yoke.is/live/r/s1#k=key", visibility: "anyone", hide: true, state: "live" }];
+  streams = [{ id: "s1", project: "p", url: "https://app.yoke.is/live/r/s1#t=token", visibility: "anyone", hide: true, state: "live", ends_at: null, viewers: null }];
   stopConfirms = false;
   const { liveStreamStatus, POLL_MS } = await import("./liveStream");
   const { element: status, dispose } = liveStreamStatus("p");
   disposers.push(dispose);
   document.body.append(status);
   await vi.waitFor(() => expect(buttonIn(status, "Stop")).toBeDefined());
+  expect(buttonIn(status, "Stop").classList.contains("danger")).toBe(true);
   buttonIn(status, "Stop").click();
   await vi.waitFor(() => expect(status.textContent).toBe("Stopping…"));
   expect(calls.filter((c) => c.cmd === "stream_stop").map((c) => c.args)).toEqual([{ id: "p", stream: "s1" }]);
@@ -87,7 +90,7 @@ it("stops from the status, which says Stopping… while the relay hasn't confirm
 });
 
 it("stops reading once disposed", async () => {
-  streams = [{ id: "s1", project: "p", url: null, visibility: "anyone", hide: true, state: "stopping" }];
+  streams = [{ id: "s1", project: "p", url: null, visibility: "anyone", hide: true, state: "stopping", ends_at: null, viewers: null }];
   const { liveStreamStatus, POLL_MS } = await import("./liveStream");
   const { element: status, dispose } = liveStreamStatus("p");
   disposers.push(dispose);
@@ -107,7 +110,7 @@ it("stops reading once disposed", async () => {
 });
 
 it("keeps Stopping… and its poll when a read of the Mac's file fails", async () => {
-  streams = [{ id: "s1", project: "p", url: null, visibility: "anyone", hide: true, state: "stopping" }];
+  streams = [{ id: "s1", project: "p", url: null, visibility: "anyone", hide: true, state: "stopping", ends_at: null, viewers: null }];
   vi.useFakeTimers({ shouldAdvanceTime: true });
   const app = await import("./app");
   const { liveStreamStatus, POLL_MS } = await import("./liveStream");
@@ -128,7 +131,7 @@ it("keeps Stopping… and its poll when a read of the Mac's file fails", async (
 });
 
 it("reads again when its first read fails, and then learns of a stop the Mac is still trying", async () => {
-  streams = [{ id: "s1", project: "p", url: null, visibility: "anyone", hide: true, state: "stopping" }];
+  streams = [{ id: "s1", project: "p", url: null, visibility: "anyone", hide: true, state: "stopping", ends_at: null, viewers: null }];
   vi.useFakeTimers({ shouldAdvanceTime: true });
   const app = await import("./app");
   vi.mocked(app.call).mockRejectedValueOnce(new Error("busy"));
@@ -144,4 +147,18 @@ it("reads again when its first read fails, and then learns of a stop the Mac is 
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("says a paused stream is paused in the dialog, never that it is live", async () => {
+  streams = [{ id: "s1", project: "p", url: "https://app.yoke.is/live/r/s1#t=token", visibility: "anyone", hide: true, state: "paused", ends_at: new Date(2026, 11, 27, 15, 4).getTime(), viewers: 0 }];
+  const { openLiveStream } = await import("./liveStream");
+  const dialog = (await openLiveStream("p", "Launch plan"))!;
+  await vi.waitFor(() => expect(dialog.textContent).toContain("Paused: viewers get nothing new. Yoke sets it live again once everything is resumed. Ends December 27 at 3:04 PM."));
+  expect(dialog.textContent).not.toContain("whole project, live");
+});
+
+it("reads how many watch as often as the Mac asks its server, never more often than it can answer", async () => {
+  const { VIEWERS_MS } = await import("./liveStream");
+  // src-tauri/src/streams.rs READ_EVERY: polled faster, every second read would find the count fresh.
+  expect(VIEWERS_MS).toBe(30_000);
 });

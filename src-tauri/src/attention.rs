@@ -67,6 +67,8 @@ struct Open {
     thread: String,
     /// The message the banner is about, to bring into view.
     message: Option<String>,
+    /// The task the banner is about, whose chat to open.
+    task: Option<String>,
 }
 
 /// The dock badge: a count, or none to clear it.
@@ -80,7 +82,7 @@ pub async fn set_badge<R: Runtime>(app: AppHandle<R>, count: Option<i64>) -> Res
 }
 
 /// A banner for `thread`. A click brings Yoke forward and asks the window to open the thread,
-/// and `message` in it when given.
+/// and `message` in it when given, or the chat of `task`.
 #[tauri::command]
 pub async fn notify<R: Runtime>(
     app: AppHandle<R>,
@@ -88,6 +90,7 @@ pub async fn notify<R: Runtime>(
     title: String,
     body: String,
     message: Option<String>,
+    task: Option<String>,
 ) {
     // No banner about a project closed to whoever is signed in here: its thread is its id.
     if let Some(b) = app.try_state::<std::sync::Arc<crate::bridge::KitchenBridge>>() {
@@ -106,7 +109,14 @@ pub async fn notify<R: Runtime>(
                 let _ = w.show();
                 let _ = w.set_focus();
             }
-            let _ = app.emit("attention://open", Open { thread, message });
+            let _ = app.emit(
+                "attention://open",
+                Open {
+                    thread,
+                    message,
+                    task,
+                },
+            );
         }
         drop(slot);
     });

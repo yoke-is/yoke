@@ -562,7 +562,7 @@ function hireForm(p: Project, label: string, backend: HireBackend, reserved: Set
           } catch (e) {
             say(`${n} didn't stop: ${(e as UiError).message}`);
           }
-        }, "btn node-agent-stop");
+        }, "btn danger node-agent-stop");
         say(`Started ${n} on this Mac's node with the default instructions, on this Mac's own Claude login. It shows under Agents, on this Mac's node. `, end);
         return;
       }

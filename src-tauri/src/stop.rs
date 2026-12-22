@@ -230,6 +230,8 @@ pub struct Stop {
     dir: PathBuf,
     saved: Mutex<Option<Stopped>>,
     flag: AtomicBool,
+    /// How many times everything was stopped since launch.
+    stops: std::sync::atomic::AtomicU64,
     unsaved: AtomicBool,
     listeners: Mutex<Vec<Listener>>,
     /// Held while a governed piece halts or resumes.
@@ -304,6 +306,7 @@ impl Stop {
         Stop {
             dir: dir.to_path_buf(),
             flag: AtomicBool::new(saved.is_some()),
+            stops: Default::default(),
             unsaved: AtomicBool::new(false),
             turning: Mutex::new(()),
             global_key: AtomicBool::new(false),
@@ -414,6 +417,13 @@ impl Stop {
         self.flag.load(Ordering::SeqCst)
     }
 
+    /// Whether nothing has been stopped since this was called, a stop already resumed included:
+    /// what was asked for before a Stop isn't done after it.
+    pub fn unstopped_since(self: &Arc<Self>) -> impl Fn() -> bool {
+        let (me, before) = (Arc::clone(self), self.stops.load(Ordering::SeqCst));
+        move || !me.is_stopped() && me.stops.load(Ordering::SeqCst) == before
+    }
+
     pub fn state(&self) -> StopState {
         let saved = self.saved().clone();
         let kitchens = saved
@@ -508,6 +518,7 @@ impl Stop {
                 };
                 *saved = Some(s);
                 self.save(&saved);
+                self.stops.fetch_add(1, Ordering::SeqCst);
                 self.flag.store(true, Ordering::SeqCst);
                 let cleanup = self.cleanup.get().cloned();
                 if cleanup.is_some() {
@@ -896,6 +907,22 @@ impl Stop {
         drop(self.kitchen_turn.hold());
     }
 
+    /// Run `f`, a kitchen job on `k` outside Stop's own (reopening a kitchen that went down by
+    /// itself), in the kitchen turn, unless everything is stopped or this stop suspended `k`
+    /// once the turn is ours. A stop's pass waits for `f` to finish, as it waits for Resume's
+    /// reopens, then suspends what it opened.
+    pub fn unless_stopped_in_turn<T>(&self, k: &KitchenRef, f: impl FnOnce() -> T) -> Option<T> {
+        let _turn = self.kitchen_turn.hold();
+        (!self.is_stopped() && !self.suspended(k)).then(f)
+    }
+
+    /// Hold the kitchen turn until the guard drops: a test's pause between a decision and the
+    /// kitchen job that acts on it.
+    #[cfg(test)]
+    pub(crate) fn hold_kitchen_turn(&self) -> impl Drop + '_ {
+        self.kitchen_turn.hold()
+    }
+
     #[cfg(test)]
     fn kitchen_turn_free(&self) -> bool {
         !*self.kitchen_turn.busy.lock().unwrap()
@@ -1068,6 +1095,7 @@ pub const REFUSED: &[(&str, &str)] = &[
         "pull_request_stage",
         "read where a pull request has shipped",
     ),
+    ("retry_kitchen_restart", "start the project's agents again"),
     (
         "set_front_desk",
         "Choose a front desk after resuming the swarm.",
@@ -1084,6 +1112,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("bot_send", "ask a bot"),
     ("canvas_send", "send a canvas to agents"),
     ("capacity_estimate", "estimate available room"),
+    ("chat_ask_again", "ask an agent again"),
     ("chat_interrupt", "interrupt an agent"),
     ("chat_send", "send to an agent"),
     ("deploy_note_save", "write the deployment note"),
@@ -1155,11 +1184,12 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("reveal_file", "show a file in Finder"),
     ("room_act", "manage sharing"),
     ("room_create", "share a project"),
+    ("room_domain_add", "share a project with a domain"),
     ("room_invite", "invite someone"),
     ("room_invite_email", "invite someone"),
     ("room_join_request", "answer a request to join"),
     ("room_link", "invite someone"),
-    ("room_move", "move a shared project"),
+    ("room_move", "move a project's sharing"),
     ("screenshot_take", "take a screenshot"),
     ("server_move", "move a project to its server"),
     (
@@ -1188,6 +1218,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ),
     ("env_restore", "restore from 1Password"),
     ("stop_retry_reopen", "reopen a swarm"),
+    ("worker_authorize", "connect a worker Mac"),
     ("worker_contact", "connect a worker Mac"),
     ("worker_contact_undo", "connect a worker Mac"),
     (
@@ -1428,6 +1459,9 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "rename_bot_alias",
     "report_preview",
     "report_send",
+    "request_cap",
+    "request_cap_set",
+    "request_cap_undo",
     "room_canvas_cursor",
     "room_invites",
     "room_view",
@@ -1497,6 +1531,9 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "item_share_revoke",
     "item_shares_made_before",
     "room_delete",
+    // Removing a domain only ends access; listing them reads only.
+    "room_domain_remove",
+    "room_domains",
     "room_link_revoke",
     "room_links_revoke_all",
     "room_old_link_revoke",
@@ -1867,6 +1904,36 @@ mod tests {
         assert_eq!(loops.lock().unwrap().len(), 1);
     }
 
+    /// Where a file's app code ends: at its inline test module, whose tests start threads for
+    /// stand-in servers and run nothing in the app. A test module declared in a file of its own
+    /// (`mod tests;`) ends nothing: that file is read apart, and app code goes on after it.
+    fn app_code_end(lines: &[&str]) -> usize {
+        (1..lines.len())
+            .find(|&i| {
+                let module = lines[i].trim();
+                lines[i - 1].trim() == "#[cfg(test)]"
+                    && (module.starts_with("mod ") || module.starts_with("pub(crate) mod "))
+                    && !module.ends_with(';')
+            })
+            .map_or(lines.len(), |i| i - 1)
+    }
+
+    #[test]
+    fn a_test_module_declared_in_its_own_file_doesnt_end_the_app_code() {
+        let file = [
+            "fn a() {}",
+            "#[cfg(test)]",
+            "mod remote_recovery_tests;",
+            "fn b() { std::thread::spawn(|| {}); }",
+            "#[cfg(test)]",
+            "pub(crate) mod tests {",
+            "    fn t() { std::thread::spawn(|| {}); }",
+            "}",
+        ];
+        assert_eq!(app_code_end(&file), 4);
+        assert_eq!(app_code_end(&file[..3]), 3);
+    }
+
     /// Every thread or task outside `spawn` is marked, on its line or the line above, as
     /// `// one-shot: <reason>` (finite work) or `// process-lifetime: <reason>` (Yoke's own
     /// plumbing, not work), so a new loop can't skip the stop.
@@ -1899,15 +1966,7 @@ mod tests {
         for f in all {
             let text = std::fs::read_to_string(&f).unwrap();
             let lines: Vec<&str> = text.lines().collect();
-            // Tests start threads for stand-in servers; they run nothing in the app.
-            let end = (1..lines.len())
-                .find(|&i| {
-                    let module = lines[i].trim_start();
-                    lines[i - 1].trim() == "#[cfg(test)]"
-                        && (module.starts_with("mod ") || module.starts_with("pub(crate) mod "))
-                })
-                .map_or(lines.len(), |i| i - 1);
-            for (i, l) in lines[..end].iter().enumerate() {
+            for (i, l) in lines[..app_code_end(&lines)].iter().enumerate() {
                 let code = l.split("//").next().unwrap();
                 if !spawns.iter().any(|s| code.contains(s)) {
                     continue;

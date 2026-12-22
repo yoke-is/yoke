@@ -955,15 +955,16 @@ mod tests {
     }
 
     /// What `ask_with` makes of a server that answers `status` and `body`.
-    fn asked(status: &str, body: &'static str) -> (Result<bool, String>, usize) {
-        let (url, count) = crate::project_tasks::tests::answering_at(status, body);
+    fn asked(status: &'static str, body: &'static str) -> (Result<bool, String>, usize) {
+        // Ready for a second request, which a single ask never makes.
+        let (url, seen) = crate::site_deploy::tests::relay(vec![(status, body), (status, body)]);
         let b = Binding {
             relay: url.clone(),
             ..moved()
         };
-        let token: crate::relay::Token = std::sync::Arc::new(|| Ok("t".into()));
-        let said = ask_with(&b, &url, token);
-        (said, count.load(std::sync::atomic::Ordering::SeqCst))
+        let said = ask_with(&b, &url, crate::site_deploy::tests::token());
+        let asked = seen.lock().unwrap().len();
+        (said, asked)
     }
 
     #[test]
@@ -990,17 +991,17 @@ mod tests {
 
     #[test]
     fn a_relay_this_app_doesnt_trust_is_never_sent_the_sign_in() {
-        let (url, count) = crate::project_tasks::tests::answering_at("200 OK", "[]");
+        let (url, seen) = crate::site_deploy::tests::relay(vec![("200 OK", "[]")]);
         let b = Binding {
             relay: url,
             ..moved()
         };
-        let token: crate::relay::Token = std::sync::Arc::new(|| Ok("t".into()));
+        let token = crate::site_deploy::tests::token();
         assert_eq!(
             ask_with(&b, "https://relay.elsewhere.example", token),
             Err(crate::rooms::UNTRUSTED.to_string())
         );
-        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(seen.lock().unwrap().is_empty());
     }
 
     #[test]
