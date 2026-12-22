@@ -157,7 +157,12 @@ try {
   // A chunk that fails part way keeps what loaded, and Try again goes on from there.
   const shaky = await (await browserAs(browser)).newPage();
   let refuse = true;
-  await shaky.route("**/chunks/2", (route) => refuse ? route.abort() : route.continue());
+  await shaky.route("**/chunks/2", async (route) => {
+    if (!refuse) return route.continue();
+    // Once the other two have loaded, so only this one is missing.
+    await shaky.waitForFunction(() => document.querySelector("progress").value === 2);
+    return route.abort();
+  });
   await shaky.goto(open.url.href);
   await said(shaky, "Couldn't load the video.");
   refuse = false;

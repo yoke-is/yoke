@@ -52,15 +52,16 @@ const stuck = (p: Project) => runInDurableObject(p.stub, (room: Room) => {
   return () => { bucket.bucket = real; };
 });
 
-/** The room's chunks wait on their way to the bucket until `land`; `sent` counts them. */
-const holdChunks = (p: Project) => runInDurableObject(p.stub, (room: Room) => {
+/** The room's bucket holds back every `call` until `answer`; `asked` counts them. */
+const holdBucket = (p: Project, call: "put" | "get") => runInDurableObject(p.stub, (room: Room) => {
   const videos = (room as unknown as { videos: { bucket: R2Bucket } }).videos;
   const real = videos.bucket;
-  const held = { sent: 0, land: () => {} };
-  const wait = new Promise<void>((r) => { held.land = r; });
-  videos.bucket = new Proxy(real, { get: (t, k) => k === "put"
-    ? async (key: string, bytes: Uint8Array) => { held.sent++; await wait; return t.put(key, bytes); }
-    : (t[k as keyof R2Bucket] as () => unknown).bind(t) });
+  const held = { asked: 0, answer: () => {} };
+  const wait = new Promise<void>((r) => { held.answer = r; });
+  videos.bucket = new Proxy(real, { get: (t, k) => {
+    const way = (t[k as keyof R2Bucket] as (...args: unknown[]) => unknown).bind(t);
+    return k !== call ? way : async (...args: unknown[]) => { held.asked++; await wait; return way(...args); };
+  } });
   return held;
 });
 
@@ -156,6 +157,29 @@ describe("who opens a video link", () => {
   });
 });
 
+describe("a chunk the bucket is slow to answer with", () => {
+  it.each([
+    ["the link is revoked", "members", (p: Project, v: ReturnType<typeof links>) => v.send(p.host, "DELETE"), true, 404],
+    ["a member reading is removed", "members", (p: Project, _: unknown, ann: Someone) => p.rooms("DELETE", `/members/${ann.user}`), true, 404],
+    ["it is narrowed to members, read signed out", "anyone", (p: Project, v: ReturnType<typeof links>) => v.send(p.host, "PATCH", "", JSON.stringify({ visibility: "members" })), false, 404],
+    ["it is narrowed to members, read by one", "anyone", (p: Project, v: ReturnType<typeof links>) => v.send(p.host, "PATCH", "", JSON.stringify({ visibility: "members" })), true, 200],
+    ["a member is removed, of a link for anyone", "anyone", (p: Project, _: unknown, ann: Someone) => p.rooms("DELETE", `/members/${ann.user}`), true, 200],
+  ] as const)("goes by who may read when it answers: %s", async (_, visibility, meanwhile, asMember, status) => {
+    const p = await project({ moved: false });
+    const ann = await p.member("ann");
+    const v = links(p);
+    await v.share(visibility);
+    const bucket = await holdBucket(p, "get");
+    const reading = v.send(asMember ? ann : null, "GET", "/chunks/0");
+    await vi.waitFor(() => expect(bucket.asked).toBe(1));
+    expect((await meanwhile(p, v, ann)).status).toBe(204);
+    await runInDurableObject(p.stub, () => bucket.answer());
+    const read = await reading;
+    await read.arrayBuffer();
+    expect(read.status).toBe(status);
+  });
+});
+
 describe("uploading a video", () => {
   it("is readable only once every chunk is here, and resumes from the missing ones", async () => {
     const p = await project({ moved: false });
@@ -179,10 +203,10 @@ describe("uploading a video", () => {
     const p = await project({ moved: false });
     const v = links(p);
     expect((await v.create("anyone", 5)).status).toBe(201);
-    const landing = await holdChunks(p);
+    const landing = await holdBucket(p, "put");
     const both = [v.put(0, chunk(5, 0)), v.put(0, chunk(5, 0))];
-    await vi.waitFor(() => expect(landing.sent).toBe(2));
-    await runInDurableObject(p.stub, () => landing.land());
+    await vi.waitFor(() => expect(landing.asked).toBe(2));
+    await runInDurableObject(p.stub, () => landing.answer());
     expect((await Promise.all(both)).map((r) => r.status)).toEqual([204, 204]);
     expect(await v.opens(null)).toEqual([200, 200]);
   });
@@ -266,12 +290,12 @@ describe("ending a video link", () => {
     const p = await project({ moved: false });
     const v = links(p);
     expect((await v.create("anyone", 5)).status).toBe(201);
-    const landing = await holdChunks(p);
+    const landing = await holdBucket(p, "put");
     const putting = v.put(0, chunk(5, 0));
-    await vi.waitFor(() => expect(landing.sent).toBe(1));
+    await vi.waitFor(() => expect(landing.asked).toBe(1));
     const revoking = v.send(p.host, "DELETE");
     await vi.waitFor(async () => expect(await v.state()).toBe("going"));
-    await runInDurableObject(p.stub, () => landing.land());
+    await runInDurableObject(p.stub, () => landing.answer());
     expect((await revoking).status).toBe(204);
     expect((await putting).status).toBe(404);
     expect([await v.state(), await stored(p)]).toEqual(["gone", 0]);

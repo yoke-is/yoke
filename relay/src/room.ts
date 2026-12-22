@@ -709,18 +709,22 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   /** Whether this request may read a link that `visibility` says who can open now, null when it is
-   *  gone: anyone, or the host and admitted members, checked on every read. */
-  private async linkReader(request: Request, visibility: () => ShareVisibility | null | undefined): Promise<{ member: boolean } | Response> {
+   *  gone: anyone, or the host and admitted members, checked on every read. `still` asks again, for
+   *  a read that waits on something more before it answers. */
+  private async linkReader(request: Request, visibility: () => ShareVisibility | null | undefined): Promise<{ member: boolean; still: () => boolean } | Response> {
+    const anyone = { member: false, still: () => visibility() === "anyone" };
     const before = visibility();
     if (!before) return error("not_found", 404);
-    if (before === "anyone" && !request.headers.has("authorization")) return { member: false };
+    if (before === "anyone" && !request.headers.has("authorization")) return anyone;
     const actor = await this.shareActor(request, true);
     // A host may revoke the link or remove this member while Clerk answers.
     if (this.meta("kind") !== "project") return error("not_found", 404);
     const current = visibility();
     if (!current) return error("not_found", 404);
-    if (!(actor instanceof Response) && this.shareMember(actor)) return { member: true };
-    if (current === "anyone") return { member: false };
+    if (!(actor instanceof Response) && this.shareMember(actor)) {
+      return { member: true, still: () => anyone.still() || (!!visibility() && this.shareMember(actor)) };
+    }
+    if (current === "anyone") return anyone;
     return actor instanceof Response ? actor : error("not_member", 403);
   }
 
@@ -882,7 +886,8 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (part >= chunkCount(video.bytes)) return error("not_found", 404);
     const chunk = await this.videos.read(id, part);
-    if (!chunk || !live()) {
+    // The link may have been narrowed or revoked, or this member removed, while the bucket answered.
+    if (!chunk || !reader.still()) {
       void chunk?.body.cancel().catch(() => {});
       return error("not_found", 404);
     }
