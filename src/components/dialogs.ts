@@ -128,19 +128,12 @@ export function openLinear(project: string) {
   open = { kind: "linear", project };
   linearEl = null;
   render();
-  document.querySelector<HTMLInputElement>(".dialog .linear-form input")?.focus();
-}
-
-function clearLinear() {
-  const key = linearEl?.querySelector("input");
-  if (key) key.value = "";
-  linearEl = null;
+  document.querySelector<HTMLButtonElement>(".dialog .linear-form button")?.focus();
 }
 
 export function closeDialog() {
-  clearLinear();
   if (!open) return;
-  open = botsEl = instructionsEl = sessionEl = jobsEl = auditEl = autonomyEl = null;
+  open = linearEl = botsEl = instructionsEl = sessionEl = jobsEl = auditEl = autonomyEl = null;
   invite = null;
   const back = opener;
   opener = null;
@@ -183,7 +176,7 @@ export function dialogOverlay(): HTMLElement | null {
   if (!open || !p || p.id !== open.project || (guest && open.kind !== "jobs" && ((open.kind !== "invite" && open.kind !== "bots") || !owner))) {
     invite = null;
     opener = null;
-    clearLinear();
+    linearEl = null;
     return (open = null);
   }
   if (open.kind === "invite") {
