@@ -630,8 +630,8 @@ doesn't count for domains or isn't from the instance that knew them here, and th
 Their Macs' nodes are then told `detached` with reason `unread` and sent nothing there: what a node holds there is lost,
 and what it writes is 503 `unread`. They attach again after a wait, so they follow the project again once the server can
 judge them. Removing the domain takes out everyone it let in
-(those who came another way stay) as Remove does: each gets a `member` frame with `left: true`, and comes back only
-through the creator's Admit, even if the domain is added again.
+(those who came another way stay) as Remove does: the creator's app gets a `member` frame with `left: true` and
+`taken_out: true` for each, and they come back only through the creator's Admit, even if the domain is added again.
 
 Each person's `Directory` notes which rooms they joined, and one named for each invited address notes which rooms invited it. These only say
 which rooms to ask, as one named for each domain notes which rooms are open to it. Each room then answers from its own members, invites and domains, and a line whose room says no is dropped. Someone who
