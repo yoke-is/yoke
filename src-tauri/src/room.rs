@@ -84,9 +84,13 @@ pub struct Frame {
     /// A relay `member` frame: the relay let them in at once, through a reusable secret link.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admitted: Option<bool>,
-    /// A relay `member` frame: they left while waiting for Admit.
+    /// A relay `member` frame: they left while waiting for Admit, or were taken out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left: Option<bool>,
+    /// A relay `member` frame with `left`: the domain that let them in, where Clerk no longer
+    /// says they hold a verified mailbox, so the relay took them out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_domain: Option<String>,
     /// A relay `member` frame: the host removed them, and they redeemed an invite since. The
     /// relay keeps that mark until the host's app admits them; it lets them in meanwhile only
     /// through a reusable link (`admitted`).
@@ -211,6 +215,19 @@ pub struct Member {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub asked_again: bool,
 }
+
+/// Someone a domain let in whom the relay took out once their mailbox there was no longer verified.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LeftDomain {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub photo: Option<String>,
+    pub domain: String,
+}
+
+/// How many of those the room keeps.
+const LEFT_DOMAIN_KEPT: usize = 50;
 
 /// A guest message waiting for Admit or, with Hold on, for the host's approval.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -407,6 +424,11 @@ pub struct Room {
     /// oldest first, at most `HOST_REPLIES_KEPT`: tried again on each tick until one goes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub host_replies: Vec<Held>,
+    /// Members the relay took out because the domain that let them in no longer holds a
+    /// verified mailbox of theirs, newest last, at most `LEFT_DOMAIN_KEPT`. Not removed by the
+    /// host: the People list says "Left <domain>" for each until they join again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_domain: Vec<LeftDomain>,
     /// Members the host removed: anything still arriving from them is dropped.
     #[serde(default)]
     pub revoked: Vec<String>,
@@ -1876,7 +1898,13 @@ impl HostRoom {
             }
             "member" if from == RELAY => match (&f.member, &f.name) {
                 (Some(id), _) if f.left == Some(true) => {
+                    let was = self.member(id).cloned();
                     self.left(id, members);
+                    if let (Some(domain), Some(m)) = (&f.left_domain, was) {
+                        if self.member(id).is_none() {
+                            self.left_domain(m, domain);
+                        }
+                    }
                     Vec::new()
                 }
                 // About someone the host removed: the frame may have been on its way since before a
@@ -1921,12 +1949,14 @@ impl HostRoom {
                 }
                 (Some(id), Some(name)) => {
                     let role = f.role.unwrap_or_default();
+                    self.room.left_domain.retain(|l| l.id != *id);
                     self.joined(id, name, f.photo.clone(), role);
-                    // An email invite is made only by the project's creator, on the project server,
-                    // which lets its address's owner in with no Admit. It carries no room key.
-                    let by_address = f.by.as_deref() == Some("address");
+                    // An email invite or a sharing domain is made only by the project's creator,
+                    // on the project server, which lets its address's owner, or someone with a
+                    // verified mailbox at the domain, in with no Admit. Neither carries a room key.
+                    let by_server = matches!(f.by.as_deref(), Some("address" | "domain"));
                     if f.admitted == Some(true)
-                        && (self.link_admits(role, f.invite.as_deref()) || by_address)
+                        && (self.link_admits(role, f.invite.as_deref()) || by_server)
                     {
                         // That link holds the room key. On the relay's word alone it never goes out.
                         self.room.key_asks.remove(id);
@@ -5166,6 +5196,20 @@ impl HostRoom {
         self.gone(id);
     }
 
+    /// Notes that the relay took `m` out for the domain that let them in, for the People list.
+    fn left_domain(&mut self, m: Member, domain: &str) {
+        self.room.left_domain.retain(|l| l.id != m.id);
+        self.room.left_domain.push(LeftDomain {
+            id: m.id,
+            name: m.name,
+            photo: m.photo,
+            domain: domain.into(),
+        });
+        let over = self.room.left_domain.len().saturating_sub(LEFT_DOMAIN_KEPT);
+        self.room.left_domain.drain(..over);
+        self.persist();
+    }
+
     /// `left`, once it is settled that they did: no card, no held messages.
     fn gone(&mut self, id: &str) {
         self.withdraw_held(id, None);
@@ -6485,6 +6529,7 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         held: Vec::new(),
         owner_agents: Vec::new(),
         host_replies: Vec::new(),
+        left_domain: Vec::new(),
         revoked: Vec::new(),
         returned: Vec::new(),
         recorded: Vec::new(),
@@ -10453,6 +10498,52 @@ pub(crate) mod tests {
         assert!(!h.room.key_asks.contains_key("m8"));
         let saved = HostRoom::load(d.path(), "P").unwrap().unwrap();
         assert!(saved.member("m8").is_some_and(|m| m.admitted));
+    }
+
+    #[test]
+    fn someone_at_a_sharing_domain_is_let_in_and_shown_as_left_once_the_relay_takes_them_out() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = host_room(d.path());
+        h.on_frame(joined(1, "m8", "domain:ibm.com", "domain"), &sous, &sam());
+        assert!(matches!(h.member("m8"), Some(m) if m.admitted && m.role == RoomRole::Viewer));
+        // Their verified ibm.com address lapsed: the relay took them out and says why.
+        let left = r#"{"v":1,"seq":2,"from":"relay","type":"member","body":"","member":"m8","left":true,"left_domain":"ibm.com"}"#;
+        h.on_frame(relay_frame(left), &sous, &sam());
+        assert!(h.member("m8").is_none());
+        assert_eq!(
+            h.room.left_domain,
+            vec![LeftDomain {
+                id: "m8".into(),
+                name: "Ada".into(),
+                photo: None,
+                domain: "ibm.com".into()
+            }]
+        );
+        // Not a removal by the host: nothing keeps them out, and the mark is kept with the room.
+        assert!(h.room.revoked.is_empty());
+        let saved = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        assert_eq!(saved.room.left_domain.len(), 1);
+        // Back through the domain: the mark goes.
+        h.on_frame(joined(3, "m8", "domain:ibm.com", "domain"), &sous, &sam());
+        assert!(h.room.left_domain.is_empty());
+        assert!(h.member("m8").is_some_and(|m| m.admitted));
+    }
+
+    #[test]
+    fn a_plain_leave_takes_out_an_admitted_domain_member_and_marks_no_domain() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = host_room(d.path());
+        h.on_frame(joined(1, "m8", "domain:ibm.com", "domain"), &sous, &sam());
+        let left =
+            r#"{"v":1,"seq":2,"from":"relay","type":"member","body":"","member":"m8","left":true}"#;
+        // What the relay sends for each person a domain's removal takes out.
+        h.on_frame(relay_frame(left), &sous, &sam());
+        assert!(h.member("m8").is_none());
+        assert!(h.room.left_domain.is_empty());
+        let saved = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        assert!(saved.member("m8").is_none());
     }
 
     /// The relay's `member` frame for Ada, let in at Viewer through `invite`, `by` one route.
