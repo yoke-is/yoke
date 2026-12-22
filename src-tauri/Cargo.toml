@@ -1,6 +1,6 @@
 [package]
 name = "yoke"
-version = "0.1.29"
+version = "0.1.31"
 description = "Yoke: a desktop home for your agent team"
 license = "MIT"
 edition = "2021"
@@ -119,6 +119,8 @@ sha2 = "0.10"
 minisign-verify = "0.3"
 portable-pty = "0.9"
 tempfile = "3"
+toml = "1"
+zeroize = "1"
 # The @-mention handle the app gives a name: accents removed as NFD does (control.rs).
 unicode-normalization = "0.1"
 

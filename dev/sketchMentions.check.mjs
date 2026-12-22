@@ -1,6 +1,7 @@
 // Headless check, in Chromium and WebKit, that the composer's @ menu stays on top of an open inline
 // sketch: each mention row that lies over the canvas is what a click there lands on, and a real
-// mouse click on one picks it.
+// mouse click on one picks it. Expanded over the window, the sketch covers the message box and its
+// menu by design, and typing can't reach the box; collapsed, the menu is on top again.
 //   python3 scripts/check-ui.py --timeout 300 -- node dev/sketchMentions.check.mjs OUT_DIR
 import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -29,7 +30,7 @@ async function run(name, browser) {
   await page.waitForTimeout(300);
 
   // Rows whose centre lies over the sketch's canvas, and what a click at that centre would land on.
-  const rows = await page.evaluate(() => {
+  const rowsOverCanvas = () => page.evaluate(() => {
     const canvas = document.querySelector('.inline-sketch-editor').getBoundingClientRect();
     return [...document.querySelectorAll('.mentions [role="option"]')].flatMap((row, i) => {
       const r = row.getBoundingClientRect();
@@ -40,6 +41,7 @@ async function run(name, browser) {
       return [{ i, x, y, label: row.querySelector('b')?.textContent ?? row.textContent, reached: !!hit && row.contains(hit), hit: hit ? `${hit.tagName.toLowerCase()}.${hit.className}` : 'none' }];
     });
   });
+  const rows = await rowsOverCanvas();
   await page.screenshot({ path: join(out, `${name}-sketch-mentions.png`) });
   assert.ok(rows.length >= 3, `${name}: at least 3 mention rows lie over the canvas, got ${rows.length}`);
   for (const r of rows) assert.ok(r.reached, `${name}: row ${r.i} "${r.label}" over the canvas is covered by ${r.hit}`);
@@ -51,6 +53,35 @@ async function run(name, browser) {
   const composer = await page.locator('.composer-wrap').innerText();
   assert.ok(composer.includes(pick.label), `${name}: picking "${pick.label}" puts it in the composer, got ${JSON.stringify(composer.slice(0, 200))}`);
   assert.equal(await page.locator('.inline-sketch').count(), 1, `${name}: the sketch stays open`);
+
+  // Expanded with the menu left open: nothing of the box or the menu can be clicked or typed into.
+  await text.click();
+  await text.pressSequentially(' @');
+  await page.locator('.mentions [role="option"]').first().waitFor();
+  const before = await text.innerText();
+  await page.getByRole('button', { name: 'Expand sketch to the whole window' }).click();
+  await page.waitForTimeout(500);
+  const exposed = await page.evaluate(() => [...document.querySelectorAll('.vc-box .vc-text, .mentions [role="option"]')].flatMap((el) => {
+    const r = el.getBoundingClientRect();
+    if (!r.width || !r.height) return [];
+    const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+    return hit?.closest('.inline-sketch.expanded') ? [] : [el.className || el.textContent];
+  }));
+  assert.deepEqual(exposed, [], `${name}: the expanded sketch covers the message box and its menu`);
+  await text.evaluate((el) => el.focus());
+  assert.ok(await page.evaluate(() => !!document.activeElement?.closest('.inline-sketch.expanded')), `${name}: focus sent to the covered box comes back to the sketch`);
+  await page.keyboard.type('@');
+  assert.equal(await text.innerText(), before, `${name}: typing doesn't reach the covered box`);
+  await page.screenshot({ path: join(out, `${name}-sketch-mentions-expanded.png`) });
+
+  await page.getByRole('button', { name: 'Collapse sketch back above the message box' }).click();
+  await text.click();
+  await text.press('End');
+  await text.pressSequentially(' @');
+  await page.locator('.mentions [role="option"]').first().waitFor();
+  await page.waitForTimeout(300);
+  const again = await rowsOverCanvas();
+  assert.ok(again.length >= 3 && again.every((row) => row.reached), `${name}: after collapsing, the menu is on top again: ${JSON.stringify(again)}`);
   assert.deepEqual(errors, []);
   console.log(`${name}: ${rows.length} rows over the canvas reached; picked "${pick.label}"`);
   await page.close();

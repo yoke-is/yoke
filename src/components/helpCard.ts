@@ -5,7 +5,7 @@ import { LifeBuoy } from "lucide";
 import { call, render, selectedProject, setMode, setView } from "../app";
 import { helpLine, record, startHelp } from "../chat";
 import { button, h } from "../dom";
-import { HELP, type Ticket } from "../help";
+import { ASK_ANYTHING, GREETING, HELP, readyHelpOffers, type Ticket } from "../help";
 import type { Project } from "../logic";
 import type { Turn } from "../thread";
 import { icon } from "./icons";
@@ -24,6 +24,21 @@ export function openHelp() {
   setMode({ kind: "view" });
   setView("chat");
   void startHelp(selectedProject());
+}
+
+/** Whether `text` is Help's greeting, which `helpOffers` follows. */
+export const isGreeting = (text: string) => text.trim() === GREETING;
+
+/** "@DROdio" in an offer's words as a pill; the rest as text. */
+const withPills = (line: string): (string | Node)[] =>
+  line.split(/(@DROdio\b)/).filter(Boolean).map((part) => (part === "@DROdio" ? h("span", { class: "mention person-mention" }, part) : part));
+
+/** Under Help's greeting: what to try, with a button for each offer whose piece works. */
+export function helpOffers(p: Project): HTMLElement {
+  const offers = readyHelpOffers().map((o) =>
+    h("li", { "data-offer": o.key }, ...withPills(o.line), " ", button(o.button, () => o.open(p, o.prefill), "btn help-offer")),
+  );
+  return h("div", { class: "help-offers" }, h("p", {}, "Try:"), h("ul", {}, h("li", {}, ASK_ANYTHING), ...offers));
 }
 
 function card(id: string): Card {
