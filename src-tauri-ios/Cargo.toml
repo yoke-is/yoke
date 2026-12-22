@@ -30,6 +30,7 @@ ureq = { version = "2", features = ["json"] }
 # The connection to the Mac's control room, and its sealed frames (the Mac's own seal.rs).
 tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
 chacha20poly1305 = "0.10"
+hkdf = "0.12"
 
 [target.'cfg(any(target_os = "ios", target_os = "macos"))'.dependencies]
 # The pairing (room id and key) in the Keychain, as a generic password.
