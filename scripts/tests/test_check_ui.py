@@ -526,6 +526,17 @@ server.serve_forever()
         self.assertIn("Check exited 1 on this checkout and 1 on HEAD", said)
         self.assertNotIn("didn't start", said)
 
+    def test_base_compares_when_vite_started_but_the_check_command_couldnt(self):
+        self.base_repo()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            result = ui.compare(self.repo, [str(self.repo / "no-such-check")], "HEAD", port=self.port,
+                                server_command=self.command, startup_timeout=5)
+        self.assertEqual(result, 1)
+        self.assertIn("Check exited 1 on this checkout and 1 on HEAD", out.getvalue())
+        self.assertNotIn("didn't start", out.getvalue())
+        self.assert_server_gone()
+
     def fake_node(self, version):
         bin_dir = self.repo / "fake-bin"
         bin_dir.mkdir(exist_ok=True)
