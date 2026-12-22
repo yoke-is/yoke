@@ -110,9 +110,13 @@ pub struct BeadDetail {
 /// Each project's latest bead list.
 pub(crate) type ListCache = std::collections::HashMap<String, CachedList>;
 
+/// The latest list of each project whose store has no `store_key` (on another Mac, or on a Dolt
+/// server), for [`held`] alone: nothing tells whether such a list is still current.
+pub(crate) type UnkeyedLists = std::collections::HashMap<String, Vec<Bead>>;
+
 pub(crate) struct CachedList {
-    /// The `store_key` the list was read at. With none, only [`held`] gives this list again.
-    key: Option<Vec<u8>>,
+    /// The `store_key` the list was read at.
+    key: Vec<u8>,
     /// `writes_to` the project's folder when its read started.
     writes: OwnWrites,
     read: std::time::Instant,
@@ -172,8 +176,12 @@ pub(crate) fn held(b: &KitchenBridge, project: &Project) -> Option<(Vec<Bead>, b
     }
     let folder = std::path::Path::new(&project.folder);
     let key = project.is_local().then(|| store_key(folder)).flatten();
+    let Some(key) = key else {
+        let lists = b.unkeyed_lists.lock().unwrap_or_else(|e| e.into_inner());
+        return lists.get(&project.id).map(|beads| (beads.clone(), false));
+    };
     let lists = b.bead_lists.lock().unwrap_or_else(|e| e.into_inner());
-    (lists.get(&project.id)).map(|c| (c.beads.clone(), key.is_some() && c.key == key))
+    (lists.get(&project.id)).map(|c| (c.beads.clone(), c.key == key))
 }
 
 /// The tracker decides readiness, including deferrals and dependency state.
@@ -399,15 +407,15 @@ fn list_since_within(
     let folder = std::path::Path::new(&project.folder);
     let writes = writes_to(folder);
     let key = project.is_local().then(|| store_key(folder)).flatten();
+    let unkeyed = key.is_none();
     if let Some(key) = &key {
         let cached = b
             .bead_lists
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&project.id)
-            .filter(|c| c.key.is_some())
             .filter(|c| {
-                c.key.as_ref() == Some(key)
+                c.key == *key
                     || (recent && c.writes == writes && c.read.elapsed() < b.bead_list_gap)
             })
             .map(|c| {
@@ -428,17 +436,24 @@ fn list_since_within(
     let version = version_of(&out);
     b.note_idle(&project.id, is_idle(&beads));
     let mut lists = b.bead_lists.lock().unwrap_or_else(|e| e.into_inner());
-    lists.insert(
-        project.id.clone(),
-        CachedList {
-            key,
-            writes,
-            read: std::time::Instant::now(),
-            version: version.clone(),
-            beads: beads.clone(),
-        },
-    );
+    match key {
+        Some(key) => lists.insert(
+            project.id.clone(),
+            CachedList {
+                key,
+                writes,
+                read: std::time::Instant::now(),
+                version: version.clone(),
+                beads: beads.clone(),
+            },
+        ),
+        None => lists.remove(&project.id),
+    };
     let held = known == Some(version.as_str());
+    if unkeyed {
+        let mut lists = b.unkeyed_lists.lock().unwrap_or_else(|e| e.into_inner());
+        lists.insert(project.id.clone(), beads.clone());
+    }
     Ok((version, (!held).then_some(beads)))
 }
 

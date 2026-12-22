@@ -354,6 +354,7 @@ pub struct KitchenBridge {
     /// Each local project's latest bead list, under the key of the bd store it was read from
     /// (`beads::store_key`).
     pub(crate) bead_lists: Mutex<crate::beads::ListCache>,
+    pub(crate) unkeyed_lists: Mutex<crate::beads::UnkeyedLists>,
     /// Each project's `bd list` now running, which other reads of it wait on.
     pub(crate) bead_list_runs: Mutex<crate::beads::ListRuns>,
     /// `beads::LIST_GAP`; none in tests, whose stand-in stores are changed by hand.
@@ -426,6 +427,7 @@ impl KitchenBridge {
             recovery_locks: Mutex::new(HashMap::new()),
             idle: Mutex::new(HashMap::new()),
             bead_lists: Mutex::new(HashMap::new()),
+            unkeyed_lists: Mutex::new(HashMap::new()),
             bead_list_runs: Mutex::new(HashMap::new()),
             bead_list_gap: if cfg!(test) {
                 Duration::ZERO
@@ -8088,7 +8090,8 @@ esac
             assert_eq!(snapshot.more.refs[0].id, bead, "with its task pills");
             assert!(!snapshot.more.id_prefixes.is_empty(), "what Hide masks by");
             assert!(snapshot.more.ids_incomplete, "a prefix may be new since");
-            task_snapshot(&rig.bridge, &p.id, &target(Kind::Task, &bead)).unwrap();
+            let task = task_snapshot(&rig.bridge, &p.id, &target(Kind::Task, &bead)).unwrap();
+            assert!(task.more.ids_incomplete);
             assert_eq!(lists_run(&rig), before, "neither ran bd");
             // A task the held list lacks is looked for again before the link is refused.
             let missing = target(Kind::Task, "none-1");

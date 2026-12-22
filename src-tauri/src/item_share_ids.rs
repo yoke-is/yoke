@@ -15,15 +15,8 @@ pub struct Ids {
     prefixes: Vec<String>,
     epics: Vec<String>,
     pattern: Regex,
-}
-
-/// A head any id could have: it may run over hyphens, so `non-blocking-yoke-zo7py` and a
-/// hyphenated prefix are one id-shaped word.
-const ANY_HEAD: &str = r"[a-z][a-z0-9]*(?:-[a-z][a-z0-9]*)*";
-
-/// Words shaped like an id with one of `heads`.
-fn shaped(heads: &str) -> Regex {
-    Regex::new(&format!(r"(?i)(?:{heads})-[a-z0-9]{{3,}}(?:\.[0-9]+)*")).expect("valid pattern")
+    /// The project may have ids of a prefix not in `prefixes` (`or_any`).
+    incomplete: bool,
 }
 
 /// The distinct prefixes of `ids` (`yoke` for `yoke-7k2.5`).
@@ -61,31 +54,59 @@ impl Ids {
         );
         known.sort();
         known.dedup();
+        // With no prefix known, a head may run over hyphens, so `non-blocking-yoke-zo7py` and a
+        // hyphenated prefix are one id-shaped word.
         let heads = if known.is_empty() {
-            ANY_HEAD.to_string()
+            r"[a-z][a-z0-9]*(?:-[a-z][a-z0-9]*)*".to_string()
         } else {
             let mut words = vec!["task".to_string(), "epic".to_string()];
             words.extend(known.iter().map(|p| regex::escape(p)));
             words.join("|")
         };
-        let pattern = shaped(&heads);
+        let pattern = Regex::new(&format!(r"(?i)(?:{heads})-[a-z0-9]{{3,}}(?:\.[0-9]+)*"))
+            .expect("valid pattern");
         Ids {
             aliases,
             prefixes: known,
             epics: Vec::new(),
             pattern,
+            incomplete: false,
         }
     }
 
     /// The same, masking any word shaped like an id as with no prefix known, when the project may
     /// have ids of a prefix not given (`incomplete`). Those with a pill keep their alias.
     pub fn or_any(mut self, incomplete: bool) -> Ids {
-        if incomplete && !self.prefixes.is_empty() {
-            let known: Vec<String> = self.prefixes.iter().map(|p| regex::escape(p)).collect();
-            // The longest head first: a known `yoke` must not end the match inside `yoke-app-1ab`.
-            self.pattern = shaped(&format!("{ANY_HEAD}|{}", known.join("|")));
-        }
+        self.incomplete = incomplete;
         self
+    }
+
+    /// Whether the hyphenated word `run` could hold an id of any prefix: a part that starts with a
+    /// letter, then a later one of three or more characters. Or it holds one of a known prefix.
+    fn could_be(&self, run: &str) -> bool {
+        let parts = run.split('-');
+        let mut after_head = parts.skip_while(|p| !p.starts_with(char::is_alphabetic));
+        after_head.next().is_some() && after_head.any(|p| p.chars().count() >= 3)
+            || self.pattern.is_match(run)
+    }
+
+    /// `ids` for `incomplete`: each hyphenated word is taken whole, so no part of an id is left
+    /// beside a masked one, whichever part of the word its prefix is.
+    fn any_ids(&self, text: &str, masked: bool) -> String {
+        static RUN: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"[\p{L}\p{N}]+(?:-[\p{L}\p{N}]+)+(?:\.[0-9]+)*").unwrap());
+        let mut out = String::with_capacity(text.len());
+        let mut at = 0;
+        for m in RUN.find_iter(text) {
+            if self.could_be(m.as_str()) {
+                out.push_str(&text[at..m.start()]);
+                let bare = !drawn(text, m.start(), m.end());
+                out.push_str(&self.spelled(m.as_str(), masked || bare));
+                at = m.end();
+            }
+        }
+        out.push_str(&text[at..]);
+        out
     }
 
     /// The same, knowing which of the ids are epics, for `masked`.
@@ -121,6 +142,9 @@ impl Ids {
     }
 
     fn ids(&self, text: &str, masked: bool) -> String {
+        if self.incomplete {
+            return self.any_ids(text, masked);
+        }
         let mut out = String::with_capacity(text.len());
         let mut at = 0;
         for m in self.pattern.find_iter(text) {
@@ -136,14 +160,7 @@ impl Ids {
                 continue;
             }
             out.push_str(&text[at..m.start()]);
-            // The page draws a pill only within withPills' bounds in shared-item-client.js,
-            // `(?<![\w./:-])` and `(?![\w-]|\.[A-Za-z0-9])`; outside them an alias would show
-            // as bare text, so its kind's mask shows instead.
-            let mut next = after.chars();
-            let pill = !before.is_some_and(|c| "_./:-".contains(c))
-                && !after.starts_with(['_', '-'])
-                && !(next.next() == Some('.')
-                    && next.next().is_some_and(|c| c.is_ascii_alphanumeric()));
+            let pill = drawn(text, m.start(), m.end());
             out.push_str(&self.spelled(m.as_str(), masked || !pill));
             at = m.end();
         }
@@ -171,6 +188,17 @@ impl Ids {
         let shown = if epic { "epic" } else { "task" };
         format!("{shown}-{MASK}")
     }
+}
+
+/// Whether the page draws the id at `start..end` of `text` as a pill: only within withPills'
+/// bounds in shared-item-client.js, `(?<![\w./:-])` and `(?![\w-]|\.[A-Za-z0-9])`. Outside them
+/// an alias would show as bare text, so its kind's mask shows instead.
+fn drawn(text: &str, start: usize, end: usize) -> bool {
+    let (before, after) = (text[..start].chars().next_back(), &text[end..]);
+    let mut next = after.chars();
+    !before.is_some_and(|c| "_./:-".contains(c))
+        && !after.starts_with(['_', '-'])
+        && !(next.next() == Some('.') && next.next().is_some_and(|c| c.is_ascii_alphanumeric()))
 }
 
 /// The part of a task or epic id before its last `-`: `yoke` for `yoke-7k2.5`.
@@ -241,6 +269,15 @@ mod tests {
             "hidden-1, hidden-3, task-•••, task-••• and task-•••"
         );
         assert!(ids().or_any(false).text(text).contains("newapp-zo7py"));
+        // No part of an id stays beside what is masked, whatever its word goes on with.
+        let odd = "yoke-zo7py-café, app-2024-ab1cd, _yoke-zo7py_, fix/yoke-0cajl.1 on 2026-12-22";
+        let ids = Ids::new(["yoke-0cajl.1"], ["yoke", "app", "3d"]).or_any(true);
+        assert_eq!(
+            ids.text(odd),
+            "task-•••, task-•••, _task-•••_, fix/task-••• on 2026-12-22"
+        );
+        assert_eq!(ids.text("3d-abc and 10-12"), "task-••• and 10-12");
+        assert_eq!(ids.masked("See yoke-0cajl.1."), "See task-•••.");
     }
 
     #[test]
