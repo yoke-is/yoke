@@ -38,6 +38,8 @@ const PING_EVERY: Duration = Duration::from_secs(20);
 const PRESENCE_EVERY: Duration = Duration::from_secs(5);
 /// How often the host's app reads the requests to join, while the room is connected.
 const JOIN_REQUESTS_EVERY: Duration = Duration::from_secs(60);
+/// How often a room's key change that stopped is tried again while its socket stays up.
+const KEY_CHANGE_EVERY: Duration = Duration::from_secs(60);
 /// The longest one read of the requests to join may hold up the room's connection.
 const JOIN_REQUESTS_WAIT: Duration = Duration::from_secs(5);
 /// No frame and no pong for this long: the connection is taken as dead.
@@ -48,7 +50,7 @@ pub fn base() -> String {
 }
 
 /// Yoke's own relays: production and staging.
-const KNOWN_RELAYS: [&str; 2] = [PRODUCTION_RELAY, STAGING_RELAY];
+pub(crate) const KNOWN_RELAYS: [&str; 2] = [PRODUCTION_RELAY, STAGING_RELAY];
 
 /// Whether `relay` may be sent a Clerk access token: one of Yoke's own, or the
 /// one this app is configured with (`base`).
@@ -181,7 +183,7 @@ pub const SHARING_THROTTLED: &str = "Sharing is busy right now. Wait a minute, t
 
 /// The relay refused the access token; the window asks the person to sign in again.
 pub const SIGN_IN_REFUSED: &str =
-    "The relay didn't accept your sign-in. Sign out and sign in again.";
+    "The relay didn't accept your sign-in. Sign out and log in again.";
 
 /// Known sign-in, permission and temporary sharing problems; other errors as `why`.
 fn identity(e: ureq::Error) -> String {
@@ -312,7 +314,7 @@ pub fn create(base: &str, token: &Token, org: &str) -> Result<String, String> {
 /// The relay's 403 `not_member`, in words: the signed-in account isn't the owner the relay has
 /// for this project's sharing (a room made under the old team rules, or another sign-in).
 pub const NOT_MEMBER: &str =
-    "Sharing for this project doesn't recognize your signed-in account. Sign in as whoever shared it; if that's you, use Report a problem.";
+    "Sharing for this project doesn't recognize your signed-in account. Log in as whoever shared it; if that's you, use Report a problem.";
 
 /// The organization the signed-in person owns, which the relay makes (with them as its admin)
 /// when they own none.
@@ -893,6 +895,30 @@ impl crate::room::Links for Api {
     }
 }
 
+impl crate::room::KeyRelay for Api {
+    fn put_rows(&self, rows: &[crate::device::epochs::KeyRow], signer: &str) -> Result<(), String> {
+        let rows: Vec<_> = rows.iter().map(|r| r.wire(signer)).collect();
+        agent()
+            .put(&format!("{}/keys", self.url))
+            .set("Authorization", &bearer(&self.token)?)
+            .send_json(serde_json::json!({ "rows": rows }))
+            .map_err(identity)
+            .map(drop)
+    }
+    fn put_epoch(
+        &self,
+        epoch: u64,
+        announcement: &crate::device::epochs::Announcement,
+    ) -> Result<(), String> {
+        agent()
+            .put(&format!("{}/epochs/{epoch}", self.url))
+            .set("Authorization", &bearer(&self.token)?)
+            .send_json(serde_json::json!({ "announcement": announcement.wire() }))
+            .map_err(identity)
+            .map(drop)
+    }
+}
+
 impl Members for Api {
     fn list(&self) -> Result<Vec<Member>, String> {
         #[derive(serde::Deserialize)]
@@ -935,6 +961,9 @@ impl Members for Api {
         Api::drop_invite(self, invite)
     }
     fn links(&self) -> Option<&dyn crate::room::Links> {
+        Some(self)
+    }
+    fn keys(&self) -> Option<&dyn crate::room::KeyRelay> {
         Some(self)
     }
     fn invite(&self, role: crate::room::RoomRole) -> Result<(String, String), String> {
@@ -1426,6 +1455,7 @@ fn session(
     let presence = || Message::text(serde_json::to_string(&lock().presence()).unwrap_or_default());
     let mut resnapped = Instant::now() - RESNAPSHOT_EVERY;
     let mut polled = Instant::now() - JOIN_REQUESTS_EVERY;
+    let mut rekeyed = Instant::now();
     let end = |greeted: bool, r: Result<(), String>| (greeted, r);
     loop {
         if stop.load(Ordering::Relaxed) {
@@ -1448,6 +1478,14 @@ fn session(
             polled = Instant::now();
             poll_requests(room, members, changed);
             send_name(room, sous, members);
+        }
+        if greeted && rekeyed.elapsed() >= KEY_CHANGE_EVERY {
+            rekeyed = Instant::now();
+            // A change that stopped (the relay refused or timed out) leaves the room frozen; it
+            // goes on here, not only at the next connect.
+            if let Err(e) = lock().retry_key_change(members) {
+                eprintln!("yoke: changing the room's key: {e}");
+            }
         }
         if greeted && resnapped.elapsed() >= RESNAPSHOT_EVERY {
             resnapped = Instant::now();
