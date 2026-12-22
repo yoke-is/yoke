@@ -285,8 +285,10 @@ pub struct OwnedRoomView {
     /// Milliseconds since the epoch.
     pub created: u64,
     pub project: Option<String>,
-    /// The project's name, when it is still on this Mac.
+    /// The project's name, when it is still on this Mac or kept on the server.
     pub name: Option<String>,
+    /// Its project is kept on the server: Stop sharing would erase it, so the server refuses.
+    pub on_server: bool,
 }
 
 /// The host's project rooms, oldest first, and how many they may have on this app's server
@@ -808,7 +810,8 @@ impl Rooms {
                 let name = project
                     .as_ref()
                     .and_then(|p| projects.iter().find(|x| x.id == *p))
-                    .map(|p| p.name.clone());
+                    .map(|p| p.name.clone())
+                    .or(r.name);
                 OwnedRoomView {
                     room: r.room,
                     test_server: !same_relay(&relay, &self.relay)
@@ -817,6 +820,7 @@ impl Rooms {
                     created: r.created,
                     project,
                     name,
+                    on_server: r.on_server,
                 }
             })
             .collect();
@@ -2480,6 +2484,29 @@ mod tests {
 
         test_down.store(true, Ordering::SeqCst);
         assert!(r.owned().is_err(), "nothing could be read: no empty list");
+    }
+
+    #[test]
+    fn a_project_kept_on_the_server_is_listed_as_one_and_a_refused_stop_says_so() {
+        let d = tempfile::tempdir().unwrap();
+        let (own, seen) = relay_routes(|line| {
+            if line.starts_with("GET /api/rooms ") {
+                let body = format!(
+                    r#"{{"rooms":[{{"room":"{ROOM}","org":"o","kind":"project","created":1,"on_server":true,"name":"Launch plan"}},{{"room":"{TEST_ROOM}","org":"o","kind":"project","created":2}}],"quota":50}}"#
+                );
+                return json_reply("200 OK", &body);
+            }
+            json_reply("409 Conflict", r#"{"error":"tasks_on_server"}"#)
+        });
+        std::thread::spawn(move || seen.into_iter().for_each(drop));
+        let r = on_servers(d.path(), &own, NOWHERE);
+        let rooms = r.owned().unwrap().rooms;
+        let shown: Vec<_> = (rooms.iter())
+            .map(|o| (o.name.as_deref(), o.on_server))
+            .collect();
+        assert_eq!(shown, [(Some("Launch plan"), true), (None, false)]);
+        let refused = r.delete(ROOM, &own).unwrap_err();
+        assert_eq!(refused, relay::KEPT_ON_SERVER);
     }
 
     #[test]

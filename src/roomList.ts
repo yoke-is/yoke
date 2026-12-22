@@ -14,7 +14,10 @@ export interface OwnedRoom {
   created: number;
   /** The project on this Mac the room serves, if it is still here. */
   project: string | null;
+  /** Its name, when it is on this Mac or kept on the server. */
   name: string | null;
+  /** Its project is kept on Yoke's server, the only live copy, so it has no Stop sharing here. */
+  on_server?: boolean;
 }
 
 export interface OwnedRooms {
@@ -99,6 +102,18 @@ export function roomListSection(call: Call): HTMLElement {
         ` · shared ${when}${r.test_server ? " on Yoke's test server" : ""}`,
       ),
     );
+    if (r.on_server) {
+      return h(
+        "li",
+        {},
+        label,
+        h(
+          "span",
+          { class: "help" },
+          "Kept on Yoke's server, not on a Mac, so there is no sharing to stop. Open it at app.yoke.is to choose who is in it.",
+        ),
+      );
+    }
     if (confirming === r.room) {
       return h(
         "li",

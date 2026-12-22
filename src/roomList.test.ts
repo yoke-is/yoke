@@ -91,6 +91,18 @@ describe("room list", () => {
     expect(roomCount(1, 1)).toBe("1 of 1 shared project");
   });
 
+  it("offers no Stop sharing for a project kept on the server, and says where it is", async () => {
+    const kept = { ...ELSEWHERE, name: "Launch plan", on_server: true };
+    const el = await mount(fake([HERE, kept]).call);
+    const [here, server] = [...el.querySelectorAll("li")];
+    expect(buttons(here, "Stop sharing…")).toHaveLength(1);
+    expect(server.textContent).toContain("Launch plan");
+    expect(server.textContent).toContain("Kept on Yoke's server");
+    expect(server.textContent).toContain("app.yoke.is");
+    expect(server.querySelectorAll("button")).toHaveLength(0);
+    expect(el.textContent).toContain("2 of 50 shared projects");
+  });
+
   it("deletes a room only on a second, explicit press", async () => {
     const { call, state } = fake();
     const el = await mount(call);
