@@ -5372,3 +5372,38 @@ fn once_paired_the_app_has_the_node_follow_the_projects_this_mac_hosts_there() {
     crate::node_server::follow(&app, home.path()).unwrap();
     assert!(n.shared.lock().follow.projects.is_empty());
 }
+
+#[test]
+fn a_start_reusing_a_forgotten_id_of_an_agent_that_may_still_run_is_refused() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let mut c = Client::connected(&n);
+    // As after 14 days: the agent is still starting or running, but its request id is forgotten.
+    let start = json!({"name": "a1", "project": "p1", "folder": home.path(), "prompt": "work", "autonomy": "teammate"});
+    let begun: super::agents::Start = serde_json::from_value(start.clone()).unwrap();
+    let tag = n.shared.lock().agents.begin("a1", &begun).unwrap();
+    let r = c.ask("a1", "agent.start", start);
+    assert_eq!(body(&r)["ok"], false, "{r:?}");
+    assert_eq!(
+        body(&r)["error"],
+        "An agent with this id may still be running. Start it under another id."
+    );
+    // Untouched, so a Stop still finds it by its tag.
+    let a = n.shared.lock().agents.get("a1").cloned().unwrap();
+    assert_eq!(
+        (a.tag.as_deref(), a.life),
+        (Some(tag.as_str()), super::agents::Life::Starting)
+    );
+    // Refused, not remembered: once it has ended, the same id starts an agent.
+    n.shared
+        .lock()
+        .agents
+        .set("a1", super::agents::Life::Exited, None, Some(0))
+        .unwrap();
+    let r = c.ask("a1", "agent.start", json!({"name": "a1", "project": "p1", "folder": home.path(), "prompt": "work", "runtime": "nope", "autonomy": "teammate"}));
+    assert_eq!(
+        body(&r)["error"],
+        "This Mac's Yoke node doesn't run \"nope\" agents yet.",
+        "{r:?}"
+    );
+}
