@@ -48,6 +48,7 @@ for (const engine of [chromium, webkit]) {
         await reachable('as opened');
         // Opened where the chat holds it below its usual height, a step still counts from what is on screen.
         const opened = Math.round((await box('.term-drawer')).height);
+        await page.waitForFunction((h) => document.querySelector('.term-grip').getAttribute('aria-valuenow') === String(h), opened, { timeout: 5000 });
         await page.locator('.term-grip').focus();
         await page.keyboard.press('ArrowDown');
         assert.equal(Math.round((await box('.term-drawer')).height), opened - 24, 'the first down arrow makes it 24px shorter');

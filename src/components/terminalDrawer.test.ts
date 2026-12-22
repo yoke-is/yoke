@@ -269,6 +269,28 @@ describe("terminal drawer", () => {
       on(window, "pointerup", 5000);
     });
 
+    it("keeps the height picked while the chat holds it lower, until a drag or key changes what shows", () => {
+      const drawer = document.querySelector<HTMLElement>(".term-drawer")!;
+      // A long draft leaves the drawer at most 200px.
+      let room = 200;
+      drawer.getBoundingClientRect = () => ({ height: Math.min(room, parseInt(drawer.style.height)) }) as DOMRect;
+      press("ArrowUp");
+      expect(height()).toBe("280px");
+      for (const y of [600, 500]) {
+        on(grip(), "pointerdown", 600);
+        on(window, "pointermove", y);
+        on(window, "pointerup", y);
+        expect(height(), `moved to ${y}`).toBe("280px");
+      }
+      app.render();
+      expect(height()).toBe("280px");
+      press("ArrowDown");
+      expect(height()).toBe("176px");
+      room = 900;
+      app.render();
+      expect(height()).toBe("176px");
+    });
+
     it("leaves a press on the bar's buttons to them", () => {
       for (const b of document.querySelectorAll(".term-head button")) {
         on(b, "pointerdown", 600);
