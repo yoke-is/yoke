@@ -8,6 +8,7 @@ vi.mock("./app", () => ({ call: vi.fn(), render: vi.fn(), state: { projects: [],
 import { itemsIn } from "./attention";
 import { inboxOf, seenAll } from "./inboxLogic";
 import { readingsIn } from "./readingLogic";
+import { readOnce } from "./readOnce";
 import { asksByAsker, drawnPlaces, HOST, mergePolled, takePolled, roomConversationKeys, settledAsks, turns, waitingAsksAt, type ChatEvent } from "./thread";
 
 const MARK = "<!-- yoke:needs-answer -->";
@@ -142,4 +143,13 @@ it("a page's card opens a newer build once one is published", () => {
   const card = (events: ChatEvent[]) => turns(events).find((t) => t.id === "l")!.replies[0].text;
   expect(card(thread)).toContain("https://build1.example.test/");
   expect(card([...thread, published(2)])).toContain("https://build2.example.test/");
+});
+
+it("a text still being read is kept while newer ones come and go, and an old one isn't", () => {
+  const e = {};
+  const read = vi.fn((text: string) => text.length);
+  for (let n = 1; n <= 10; n++) { readOnce(e, "its own words", "length", read); readOnce(e, `build ${n}`, "length", read); }
+  expect(read.mock.calls.filter(([text]) => text === "its own words")).toHaveLength(1);
+  readOnce(e, "build 1", "length", read);
+  expect(read.mock.calls.filter(([text]) => text === "build 1")).toHaveLength(2);
 });
