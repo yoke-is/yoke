@@ -10779,7 +10779,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_collaborator_joins_and_leaves_a_public_channel_through_the_hosts_app() {
-        use crate::room::RoomRole::{Collaborator, Owner, Viewer};
+        use crate::room::RoomRole::{Collaborator, Lead, Owner, Viewer};
         let d = tempfile::tempdir().unwrap();
         let (mut h, mut g, plans) = private_channel(d.path(), &["m2"]);
         let host_dir = d.path().join("host");
@@ -10880,6 +10880,17 @@ pub(crate) mod tests {
             general,
             Some(Err("Everyone in the project is in General.".into()))
         );
+
+        // A Team lead may too, by their own window's word and by the host's, once let in again: more
+        // power than they were let in with waits for Admit.
+        h.refresh(&people(Lead, Owner)).unwrap();
+        let sam = h.room.members.iter().position(|m| m.id == "m1").unwrap();
+        h.room.members[sam].admitted = true;
+        g.hello(true, Some("host-me"), Some(Lead));
+        for (a, joined) in [(join(&launch.id), true), (leave(&launch.id), false)] {
+            let done = ask_on(&people(Lead, Owner), &mut h, &mut g, a);
+            assert_eq!(done, answered(joined), "a Team lead");
+        }
 
         // A Viewer, as the relay last told the host, is refused; their own window doesn't send it.
         h.refresh(&people(Viewer, Owner)).unwrap();
