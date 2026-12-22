@@ -909,9 +909,8 @@ function build(): Built {
         // and its thread says why when it's opened again.
         if (failed) console.error("send failed", failed.error);
         keep(toVoiceError(failed?.error, SEND_FAILED).message);
-        // Handed back before the redraw, so one that fails can't leave the send on its way for good.
-        back();
         render();
+        back();
         return;
       }
       if (failed && at === handedOff) {
@@ -931,8 +930,8 @@ function build(): Built {
         : problem;
       // The composer's banner says it; don't say it twice.
       chat.sendError.delete(p.id);
-      back();
       render();
+      back();
       throw { kind: "send", message };
     },
   });
