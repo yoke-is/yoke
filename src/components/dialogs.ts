@@ -128,7 +128,8 @@ export function openLinear(project: string) {
   open = { kind: "linear", project };
   linearEl = null;
   render();
-  document.querySelector<HTMLButtonElement>(".dialog .linear-form button")?.focus();
+  // Not on the switch, which can't be undone: a second Enter would press it.
+  document.querySelector<HTMLButtonElement>(".dialog:has(.linear-form) .dialog-x")?.focus();
 }
 
 export function closeDialog() {
