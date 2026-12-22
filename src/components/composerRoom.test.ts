@@ -15,31 +15,47 @@ vi.mock("../voice/backend", async (real) => ({
   }),
 }));
 
-import { cardComposer, type CardComposer } from "../cardComposer";
-import { chat } from "../chat";
-import { ROOM_NOTICE } from "../voice/controller";
-import { takeVoice } from "../voice/holder";
-import { composer } from "./composer";
+afterEach(() => { document.body.replaceChildren(); localStorage.clear(); vi.restoreAllMocks(); });
 
-let card: CardComposer;
-afterEach(() => { card.destroy(); document.body.replaceChildren(); localStorage.clear(); vi.restoreAllMocks(); });
-
-const says = (el: ParentNode) => el.querySelector(".vc-listen")!.textContent!.includes(ROOM_NOTICE);
-
-it.each([["in view", false], ["behind a canvas", true]])("two room answers say why Speak stopped in the box in use, with the card %s and the chat's box built after it", async (_where, hidden) => {
+/** A card's box and the chat's, built in `order` by modules of their own, both in Speak, the card's used last. */
+async function both(order: "card first" | "chat first" | "card alone") {
+  vi.resetModules();
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
-  card = cardComposer({ project: "p", card: "demo-1", epic: false, draft: "", send: async () => {} });
-  const panel = document.createElement("aside");
-  panel.append(card.el);
-  document.body.append(panel);
-  const main = composer(p as never);
-  document.body.append(main);
+  localStorage.setItem("yoke.voice.mode", "speak");
+  const { cardComposer } = await import("../cardComposer");
+  const { chat } = await import("../chat");
+  const { ROOM_NOTICE } = await import("../voice/controller");
+  const { takeVoice } = await import("../voice/holder");
+  const { composer } = await import("./composer");
+  const main = document.createElement("main");
+  const drawer = document.createElement("aside");
+  document.body.append(main, drawer);
+  if (order === "chat first") main.append(composer(p as never));
+  const card = cardComposer({ project: "p", card: "demo-1", epic: false, draft: "", send: async () => {} });
+  drawer.append(card.el);
+  if (order === "card first") main.append(composer(p as never));
   await new Promise((r) => setTimeout(r, 0));
-  [...card.el.querySelectorAll<HTMLButtonElement>(".vc-row button")].find((b) => b.textContent === "Speak")!.click();
   takeVoice(card.el);
-  panel.hidden = hidden;
-  chat.onRoomConversation!("p");
-  chat.onRoomConversation!("p");
+  const says = (el: ParentNode) => !!el.querySelector(".vc-listen")?.textContent!.includes(ROOM_NOTICE);
+  return { main, drawer, card, answer: () => chat.onRoomConversation!("p"), says };
+}
+
+it.each([
+  // order, card behind a canvas, chat on the page, where the notice shows
+  ["card first", false, true, "card"],
+  ["chat first", false, true, "card"],
+  ["card first", true, true, "chat"],
+  ["chat first", true, true, "chat"],
+  ["card first", true, false, "card"],
+  ["chat first", true, false, "card"],
+  ["card alone", true, false, "card"],
+] as const)("two room answers stop Speak and say why where it will be seen: %s, card hidden %s, chat shown %s: in the %s's box", async (order, hidden, shown, where) => {
+  const { main, drawer, card, answer, says } = await both(order);
+  drawer.hidden = hidden;
+  if (!shown) main.remove();
+  answer();
+  answer();
   expect(localStorage.getItem("yoke.voice.mode")).toBe("ptt");
-  await vi.waitFor(() => expect([says(card.el), says(main)]).toEqual([!hidden, hidden]));
+  await vi.waitFor(() => expect([says(drawer), says(main)]).toEqual([where === "card", where === "chat"]));
+  card.destroy();
 });

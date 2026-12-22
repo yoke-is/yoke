@@ -2,7 +2,7 @@
 // key and Speak), posting to the card's chat. One element for as long as its card is open, so a
 // redraw of the card never takes it away mid-word.
 import { chat } from "./chat";
-import { holdsVoice, takeVoice } from "./voice/holder";
+import { takeVoice } from "./voice/holder";
 import { createVoiceComposer, type VoiceComposer } from "./voice/composer";
 import type { TextBox } from "./voice/textBox";
 import { voicePrefs } from "./voicePrefs";
@@ -43,11 +43,10 @@ export function cardComposer(opts: {
   // An update waits for the words in it, as for any draft.
   text.dataset.updateDraft = "";
   vc.controller.handBack(opts.draft);
-  // An answer marked as room conversation counts against the box that was listening, which is
-  // where the notice about it belongs.
+  // The chat's box may not have been built yet, so the card listens for these answers too.
   const before = chat.onRoomConversation;
   const heard = (id: string) => {
-    if (id === opts.project && holdsVoice(vc.el)) vc.noteRoomConversation();
+    if (id === opts.project) vc.noteRoomConversation();
     else before?.(id);
   };
   chat.onRoomConversation = heard;

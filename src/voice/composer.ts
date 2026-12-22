@@ -15,7 +15,7 @@ import { tauriVoiceBackend, type VoiceBackend } from "./backend";
 import { MODES, VoiceController, LEVEL_HISTORY, type Prefs, type VoiceView } from "./controller";
 import { BACKGROUND, ELSEWHERE, OUTPUT_PAUSED, SPEAK_TIP, banner, barHeights, barState, heldLine, MODE_LABEL, modeDisabledReason } from "./present";
 import { bindPushToTalk } from "./pushToTalk";
-import { dropVoice, hearsVoice, holdsVoice, onVoiceHolder, takeVoice } from "./holder";
+import { dropVoice, hearsVoice, onVoiceHolder, takeVoice, whereToTell } from "./holder";
 import { withSettingsLinks } from "../settingsLink";
 import { bridgeFnKey, holdFnFor, talkKeyShort, TALK_KEY_CHANGED } from "./talkKey";
 import { runNodes, textBox, type AgentIcon, type Run } from "./textBox";
@@ -74,8 +74,8 @@ export interface VoiceComposer {
   refreshFront(): void;
   /** Redraw after something outside the composer changed, such as `canSendEmpty`. */
   refresh(): void;
-  /** An answer was marked as room conversation: count it against the composer in use, where the
-   *  notice belongs, or this one when none is. */
+  /** An answer was marked as room conversation: count it in the composer where the person will see
+   *  the notice about it (see `whereToTell`), or this one. */
   noteRoomConversation(): void;
   destroy(): void;
 }
@@ -114,7 +114,7 @@ export const localPrefs: Prefs = {
 const prefReaders = new Set<() => void>();
 /** Room conversation is counted across them all: the person may answer in one, then in another. */
 const roomReplies = { at: [] as number[] };
-const controllers = new Map<HTMLElement, VoiceController>();
+const composers = new Set<{ el: HTMLElement; standsBy: boolean; controller: VoiceController }>();
 
 export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   const root = el("div", "vc");
@@ -463,7 +463,8 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   };
   const unholder = onVoiceHolder(refreshFront);
   prefReaders.add(reloadPrefs);
-  controllers.set(root, controller);
+  const listed = { el: root, standsBy: !!opts.standsBy, controller };
+  composers.add(listed);
   const ticker = window.setInterval(() => controller.tick(), 100);
   const onTalkKey = () => render(controller.view());
   document.addEventListener(TALK_KEY_CHANGED, onTalkKey);
@@ -483,13 +484,12 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     refresh: () => (text.redraw(), drawDraft(), render(controller.view())),
     refreshFront,
     noteRoomConversation() {
-      const used = [...controllers].find(([el]) => holdsVoice(el));
-      (used?.[1] ?? controller).noteRoomConversation();
+      (whereToTell([...composers]) ?? listed).controller.noteRoomConversation();
     },
     destroy() {
       unholder();
       prefReaders.delete(reloadPrefs);
-      controllers.delete(root);
+      composers.delete(listed);
       dropVoice(root);
       window.clearInterval(ticker);
       window.removeEventListener("focus", onFocus);

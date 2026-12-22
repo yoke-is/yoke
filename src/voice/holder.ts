@@ -29,8 +29,13 @@ export function hearsVoice(el: HTMLElement, standsBy: boolean): boolean {
   return holder?.isConnected ? holder === el && !el.closest("[hidden]") : !standsBy;
 }
 
-/** Whether `el` is the one used last and still in view. */
-export const holdsVoice = (el: HTMLElement) => holder === el && el.isConnected && !el.closest("[hidden]");
+/** Of the composers on the page or off it, the one to tell the person something in: the one used
+ *  last if it is in view, else a main one in view, else the one used last, to be read there later. */
+export function whereToTell<T extends { el: HTMLElement; standsBy: boolean }>(all: T[]): T | undefined {
+  const inView = ({ el }: T) => el.isConnected && !el.closest("[hidden]");
+  const last = all.find(({ el }) => el === holder && el.isConnected);
+  return last && inView(last) ? last : all.find((c) => !c.standsBy && inView(c)) ?? last;
+}
 
 export function onVoiceHolder(fn: () => void): () => void {
   listeners.add(fn);
