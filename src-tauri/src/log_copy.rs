@@ -2370,7 +2370,7 @@ mod tests {
                 format!("stop: reopened kitchen k on {want}")
             );
         }
-        let line = "yoke: danger: this machine and that airflow macro may act";
+        let line = "yoke: danger: this machine and that airflow macro may act; bogdana-macbook";
         assert_eq!(cleaned(line, &known), line);
         let known = from_records(
             "Moonbase",
