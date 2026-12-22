@@ -39,6 +39,8 @@ jobs:
         run: python3 scripts/check-ui.py --timeout 180 -- node dev/chatRedrawKeepsPlace.check.mjs
       - name: Chat writes no scroll position while the reader scrolls
         run: python3 scripts/check-ui.py --timeout 240 -- node dev/chatWheelNoWrites.check.mjs
+      - name: Show earlier holds a reader's place as a picture arrives below
+        run: python3 scripts/check-ui.py --timeout 180 -- node dev/chatEarlierPicture.check.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: app-images-${{ github.sha }}
