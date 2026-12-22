@@ -131,10 +131,12 @@ invited person's alike:
 New shares, sign-in and invites then go to your server. An invited person's Yoke goes only to Yoke's
 own servers or the one it is set to, so everyone you invite needs the same three settings.
 
-Projects shared through yoke.is stay there, and don't work on this Mac while it uses your server,
-whether you host them or joined them. To take one you host off yoke.is, use Stop sharing before step 1.
-To go back to yoke.is, sign out, run `launchctl unsetenv` for each of the three names, quit Yoke, open it
-and sign in.
+Projects shared through yoke.is stay there. While this Mac uses your server, one you host keeps working
+here but isn't shared, and one you joined can't be used here. To take one you host off yoke.is for good,
+use Stop sharing before step 1.
+
+To go back to yoke.is, sign out, remove the login item if you made one, run `launchctl unsetenv` for each
+of the three names, quit Yoke, open it and sign in.
 
 ## What works differently on your own server
 
