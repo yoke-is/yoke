@@ -1471,6 +1471,9 @@ pub struct HostRoom {
     /// The relay said the host is no longer in the room's organization (4004): not reconnected
     /// until Yoke starts again, but kept, so rejoining the organization opens it again.
     cut_off: bool,
+    /// The members the relay's list, read on this connection, doesn't have as let in. None until
+    /// one is read, and again once a change to who is in may have been missed.
+    unlisted: Option<Vec<String>>,
     /// The project's bead ids from the last beads snapshot: a guest may draw on these canvases only.
     beads: Option<std::collections::HashSet<String>>,
     /// The bead ids the last beads snapshot carried, after fitting it to a frame: what guests
@@ -1496,9 +1499,6 @@ pub struct HostRoom {
     /// People let in whose leave came while the member list couldn't be read: until a list
     /// read with no removal racing it says whether they are still in, their messages wait.
     unchecked_leaves: Vec<String>,
-    /// The members the relay's list, read on this connection, doesn't have as let in. None until
-    /// one is read, and again once a change to who is in may have been missed.
-    unlisted: Option<Vec<String>>,
     /// The Sends to agents handed to the window, by member and message id, and when.
     offered: std::collections::HashMap<(String, String), std::time::Instant>,
     /// The app's data folder, which holds the project's Library.
@@ -1673,6 +1673,7 @@ impl HostRoom {
             key,
             closed: false,
             cut_off: false,
+            unlisted: None,
             beads: None,
             shared: None,
             canvas: Vec::new(),
@@ -1682,7 +1683,6 @@ impl HostRoom {
             backlog_until: None,
             removals: 0,
             unchecked_leaves: Vec::new(),
-            unlisted: None,
             offered: std::collections::HashMap::new(),
             store_dir: app_dir.to_path_buf(),
             library_in: crate::library_room::Assembler::default(),
