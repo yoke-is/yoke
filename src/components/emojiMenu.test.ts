@@ -139,6 +139,23 @@ describe("emoji in the message box", () => {
     expect(sends()).toBe(1);
   });
 
+  it("closes as soon as the selection leaves the name, and never fills in another one", async () => {
+    const { box, key, type } = await load();
+    await type(":tad ok\n:hap");
+    box.setSelectionRange(0, 12);
+    document.dispatchEvent(new Event("selectionchange"));
+    expect(suggested()).toEqual([]);
+    // At the end of another name, before the page has said the caret moved.
+    await type(":tad ok\n:hap");
+    box.setSelectionRange(4, 4);
+    key("Tab");
+    expect(box.value).toBe(":tad ok\n:hap");
+    // Where the caret stays put, so does the list.
+    await type("so :hap");
+    document.dispatchEvent(new Event("selectionchange"));
+    expect(suggested()).not.toEqual([]);
+  });
+
   it("stays open for a press on its own edge", async () => {
     await load();
     open();

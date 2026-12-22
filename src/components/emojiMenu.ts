@@ -23,6 +23,8 @@ export function emojiMenu(project: () => string | undefined) {
   // Suggestions after a colon.
   let found: Emoji[] = [];
   let selected = 0;
+  /** The name `found` is for. */
+  let named = { start: -1, query: "" };
   /** The colon whose suggestions Escape closed: they stay closed while it is being typed. */
   let closedAt = -1;
 
@@ -41,8 +43,13 @@ export function emojiMenu(project: () => string | undefined) {
     text.setRangeText(e.char, start, end, "end");
     text.focus();
   };
+  /** Where the name the suggestions are for stands, while the caret is still at its end. */
+  const still = () => {
+    const at = text.selectionStart === text.selectionEnd ? emojiAt(text.value, text.selectionStart) : null;
+    return at && at.start === named.start && at.query === named.query ? at : null;
+  };
   const accept = (e: Emoji) => {
-    const at = emojiAt(text.value, text.selectionStart);
+    const at = still();
     if (at) write(e, at.start, text.selectionStart);
   };
   const suggest = () => {
@@ -56,6 +63,7 @@ export function emojiMenu(project: () => string | undefined) {
       return called ? write(called, at.start, caret) : hide();
     }
     found = findEmoji(at.query, SUGGESTIONS);
+    named = at;
     selected = 0;
     list.replaceChildren(h("ul", {}, ...found.map((e) => {
       const li = h("li", { role: "option", class: "emoji-row" }, h("span", { class: "emoji-char", "aria-hidden": "true" }, e.char), h("div", { class: "emoji-code" }, `:${e.code}:`));
@@ -71,8 +79,8 @@ export function emojiMenu(project: () => string | undefined) {
 
   const key = (e: KeyboardEvent): boolean => {
     if (!found.length) return false;
-    // The caret can leave the name with no edit to say so (⌘A, or words the voice composer put in).
-    if (text.selectionStart !== text.selectionEnd || !emojiAt(text.value, text.selectionStart)) {
+    // The voice composer can replace the draft with no edit or caret move to say so.
+    if (!still()) {
       hide();
       return false;
     }
@@ -83,11 +91,7 @@ export function emojiMenu(project: () => string | undefined) {
     else if (e.key === "Escape") {
       closedAt = emojiAt(text.value, text.selectionStart)?.start ?? -1;
       hide();
-    } else {
-      // The caret leaves the name with no edit to say so.
-      if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) hide();
-      return false;
-    }
+    } else return false;
     e.preventDefault();
     e.stopPropagation();
     return true;
@@ -199,6 +203,8 @@ export function emojiMenu(project: () => string | undefined) {
       box.prepend(list);
       text.addEventListener("input", suggest);
       text.addEventListener("pointerdown", hide);
+      // The caret can leave the name with no edit: arrow keys, ⌘A.
+      document.addEventListener("selectionchange", () => found.length && !still() && hide());
       // Moving the box blurs it, and keepingFocus focuses it again once that's done.
       text.addEventListener("blur", () => queueMicrotask(() => document.activeElement !== text && hide()));
     },

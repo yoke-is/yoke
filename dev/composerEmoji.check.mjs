@@ -47,6 +47,12 @@ try {
   assert.equal(await words(), 'Shipped :hap today');
   await page.keyboard.press('Meta+a');
 
+  // Selecting everything closes the suggestions at once.
+  await page.keyboard.type(':hap');
+  await suggestions.waitFor();
+  await page.keyboard.press('Meta+a');
+  await suggestions.waitFor({ state: 'hidden' });
+
   // Ordinary colons, an address and code offer nothing.
   for (const s of ['Meet at 10:30', 'see https://hap', 'note:hap', '`:hap']) {
     await page.keyboard.press('Meta+a');
