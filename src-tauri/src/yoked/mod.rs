@@ -692,8 +692,10 @@ impl agents::Tools for NodeTools {
         let id = started_id(by, id);
         let taken = {
             let s = self.0.lock();
-            if s.agents.get(&id).is_some() {
-                // Sent again: answered as before, below, without spending the budget again.
+            if s.has_request(&id) {
+                // Sent again: answered as before, below, without spending the budget again. Once
+                // the node has forgotten the request, an agent left under that id doesn't make
+                // this the same start, so it is counted.
                 None
             } else {
                 let live = s.agents.live();
