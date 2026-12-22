@@ -24,10 +24,12 @@ const session = (seconds: number, sub = "user_ann", mark = "") =>
 /** What the page asked for: the path after the video's own, and with whose session. */
 let asked: { path: string; token: string | null }[] = [];
 /** Answers in place of the stored one, when a test sets it. */
-let refuse: (path: string, token: string | null) => Response | null = () => null;
+let refuse: (path: string, token: string | null) => Response | null | Promise<Response | null> = () => null;
 let made: Blob | null = null;
 const chunksAsked = () => asked.filter((a) => a.path.startsWith("/chunks/")).map((a) => Number(a.path.slice(8))).sort();
 const says = () => document.querySelector('[role="status"]')!.textContent;
+/** Chunks 0 and 1 have loaded, so what happens to chunk 2 next comes after them. */
+const othersLoaded = () => vi.waitFor(() => expect(document.querySelector("progress")!.value).toBe(2), { timeout: 4000 });
 const video = () => document.querySelector("video")!;
 
 /** Serve the page and run its script. `label` names the words chunk `n` is bound to when sealed. */
@@ -50,7 +52,7 @@ async function open({ label = (n: number) => `yoke video v1 ${n} of 3`, bytes = 
     const path = url.slice(PATH.length);
     const token = (init.headers as Record<string, string>).authorization?.replace("Bearer ", "") ?? null;
     asked.push({ path, token });
-    return refuse(path, token) ?? (path ? new Response(chunks[Number(path.slice(8))]) : Response.json({ sealed: b64(about), bytes: 1 }));
+    return await refuse(path, token) ?? (path ? new Response(chunks[Number(path.slice(8))]) : Response.json({ sealed: b64(about), bytes: 1 }));
   }));
   await vi.importActual("../relay/src/shared-video-client.js");
 }
@@ -90,12 +92,14 @@ it.each([
 });
 
 it("asks again for only the chunks it lacks after a failure", async () => {
-  refuse = (path) => { if (path === "/chunks/2") throw new TypeError("offline"); return null; };
+  refuse = async (path) => {
+    if (path !== "/chunks/2") return null;
+    await othersLoaded();
+    throw new TypeError("offline");
+  };
   await open();
   await vi.waitFor(() => expect(says()).toContain("Couldn't load the video."));
-  // The others may still be landing.
-  await vi.waitFor(() => expect(chunksAsked()).toEqual([0, 1, 2]));
-  await new Promise((r) => setTimeout(r, 50));
+  expect(chunksAsked()).toEqual([0, 1, 2]);
   asked = [];
   refuse = () => null;
   document.querySelector<HTMLButtonElement>("nav button")!.click();
@@ -133,10 +137,12 @@ it("never goes on as another account the sign-in tab has switched to", async () 
 });
 
 it("offers a fresh sign-in when the session ends part way, keeping what it has loaded", async () => {
-  let ended = false;
   const first = session(60);
-  refuse = (path, token) => !token || (ended && token === first) || path === "/chunks/2" && token === first && (ended = true)
-    ? Response.json({ error: "unauthorized" }, { status: 401 }) : null;
+  refuse = async (path, token) => {
+    if (token && !(path === "/chunks/2" && token === first)) return null;
+    if (token) await othersLoaded();
+    return Response.json({ error: "unauthorized" }, { status: 401 });
+  };
   await open();
   const signIn = (token: string) => {
     const tab = new BroadcastChannel("yoke-item-share:" + document.querySelector("nav a")!.getAttribute("href")!.split("/").at(-1));
@@ -146,11 +152,10 @@ it("offers a fresh sign-in when the session ends part way, keeping what it has l
   await vi.waitFor(() => expect(says()).toContain("Only project members can watch this video."));
   signIn(first);
   await vi.waitFor(() => expect(says()).toContain("Your sign-in here expired."));
-  await new Promise((r) => setTimeout(r, 50));
   asked = [];
   signIn(session(60, "user_ann", "again"));
   await played();
-  expect(chunksAsked()).toContain(2);
+  expect(chunksAsked()).toEqual([2]);
   expect(made!.size).toBe(2 * MIB + 3);
 });
 
