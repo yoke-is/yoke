@@ -9,9 +9,11 @@ export const REACTION_TEXT: Record<Reaction, string> = { up: "👍", down: "👎
 
 /** An option's letter at the start of a caption, A to H: "Option B", "B", "B: Dark header", "(C) …",
  *  "D. …", "E — …". A capital alone before other words ("A photo of …") is no option. */
-const OPTION = /^\s*(?:option\s+([A-H])(?![\p{L}\p{N}])|\(([A-H])\)|([A-H])(?=\s*$|\s*[:.)](?:\s|$)|\s+[-–—]))\s*[:.)\-–—]?\s*/iu;
-/** A caption that goes on to name another option compares them: "Option A vs Option B", "A and B". */
-const ANOTHER = /\boption\s+[A-H](?![\p{L}\p{N}])|^(?:and|or|vs\.?|versus|&|\/|,)\s*\(?[A-H](?![\p{L}\p{N}])/iu;
+const OPTION = /^\s*(?:option\s+([A-H])(?![\p{L}\p{N}])|\(([A-H])\)|([A-H])(?=\s*$|\s*[:.)](?:\s|$)|\s+[-–—]))\s*[:.)\-–—,]?\s*/iu;
+/** A caption that compares options: a joiner right after the first letter, then another option
+ *  ("Option A vs Option B", "A and B", "A/B split"). Only after "option" may a letter be lower case,
+ *  so "Option B, a darker header" and "Option B: like Option A" each still name one. */
+const COMPARES = /^\s*(?:[Oo]ption\s+[A-Ha-h]|\(?[A-H]\)?)\s*(?:and|or|vs\.?|versus|&|\/|,)\s*(?:[Oo]ption\s+[A-Ha-h]|\(?[A-H]\)?)(?![\p{L}\p{N}])/u;
 
 /** The option a caption names, and the rest of the caption, or null when it names none. */
 export function captionOption(alt: string): { option: string; rest: string } | null {
@@ -19,8 +21,7 @@ export function captionOption(alt: string): { option: string; rest: string } | n
   const letter = m?.[1] ?? m?.[2] ?? m?.[3];
   // Only "Option x" may be lower case: a bare "a." or "(b)" is as likely a list mark as a choice.
   if (!m || !letter || (!m[1] && letter !== letter.toUpperCase())) return null;
-  const rest = alt.slice(m[0].length).trim();
-  return ANOTHER.test(rest) ? null : { option: letter.toUpperCase(), rest };
+  return COMPARES.test(alt) ? null : { option: letter.toUpperCase(), rest: alt.slice(m[0].length).trim() };
 }
 
 /** What a person sends to choose an option: the reply quoting its image carries the letter too. */

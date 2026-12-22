@@ -34,10 +34,15 @@ describe("options", () => {
     expect(captionOption("D. Wide cards")).toEqual({ option: "D", rest: "Wide cards" });
     expect(captionOption("A — Today's layout")).toEqual({ option: "A", rest: "Today's layout" });
     expect(captionOption("C")).toEqual({ option: "C", rest: "" });
+    expect(captionOption("Option B, a darker header")).toEqual({ option: "B", rest: "a darker header" });
+    expect(captionOption("Option C and a sidebar")).toEqual({ option: "C", rest: "and a sidebar" });
+    expect(captionOption("Option B: like Option A, but darker")).toEqual({ option: "B", rest: "like Option A, but darker" });
+    expect(captionOption("Option C (Option A with a sidebar)")).toEqual({ option: "C", rest: "(Option A with a sidebar)" });
+    expect(captionOption("Option D: as A or B, but wider")).toEqual({ option: "D", rest: "as A or B, but wider" });
   });
 
   it("find no option in a caption that only starts with a capital, a word or a lower-case mark", () => {
-    for (const alt of ["A photo of the Board", "After", "Before", "Options", "b: lower case", "(a) list mark", "Option Z", "Optional", "I", "", "E.g. the narrow window", "D.C. office map", "Option A vs Option B", "Option A and B side by side", "A/B split", "A, B and C"]) {
+    for (const alt of ["A photo of the Board", "After", "Before", "Options", "b: lower case", "(a) list mark", "Option Z", "Optional", "I", "", "E.g. the narrow window", "D.C. office map", "Option A vs Option B", "Option A and B side by side", "A/B split", "A, B and C", "option a or option b", "(A) vs (B)"]) {
       expect(captionOption(alt), alt).toBeNull();
     }
   });
