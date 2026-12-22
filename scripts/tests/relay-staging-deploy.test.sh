@@ -18,6 +18,7 @@ grep -q 'branches: \[main\]' <<<"$code" && ok "push is main only" || bad "push i
 grep -q -- '- relay/\*\*' <<<"$code" && ok "runs for relay/ changes" || bad "no relay/** paths filter"
 grep -qF -- '- src/invitePath.ts' <<<"$code" && ok "runs for shared invite path changes" || bad "no shared invite path filter"
 grep -Eq 'pull_request|workflow_run' <<<"$code" && bad "a PR or workflow_run trigger would run branch code with the token" || ok "no PR triggers"
+grep -qF -- '- src/ringChoice.ts' <<<"$code" && ok "runs for shared colour rule changes" || bad "no shared colour rule filter"
 grep -q "if: github.ref == 'refs/heads/main'" <<<"$code" && ok "the job runs only on main" || bad "the job isn't limited to main"
 grep -q 'environment: relay-staging' <<<"$code" && ok "uses the relay-staging environment" || bad "no relay-staging environment"
 grep -qi 'production' <<<"$code" && bad "the workflow mentions production outside comments" || ok "never names production"

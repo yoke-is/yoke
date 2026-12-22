@@ -221,7 +221,7 @@ reads no body; the error itself goes only to the Worker's log.
 | `DELETE /api/rooms/<room>/invites/<id>` | host | 204; a revoked link lets no one else in, and the members it let in stay until the host removes them |
 | `POST /api/rooms/<room>/invite-email` `{to, link, project?}` | host | 200 `{sent: true}` once Resend accepted one plain-text email to `to` from `INVITE_FROM` (default `Yoke <invites@yoke.is>`), reply-to the host's email, naming the host, `project` and the invite's role. `link` must be a join link to this room on yoke.is, relay-staging.yoke.is or this relay whose fragment is a single-use invite's exactly as the app writes it (`i=`, `relay=` for a room on a different server, `w=`, `b=`, and `c=` after a `b=`, in that order; older links can end with `r=` and `n=`; `test-fixtures/emailed-links.json`); anything else is 400 `bad_link`, above all the room key (`k=`), which neither the relay nor Resend may hold. Its `i=` must be a live single-use invite of the room; else 403 `invite_used_or_unknown`. 400 `bad_email`; 409 `control_room`; 429 `rate_limited` past 10 an hour or 30 a day for the room, or 50 a day for the host. 503 `email_unavailable` while the Worker has no `RESEND_API_KEY`, 502 `email_failed` when Resend refuses or is unreachable: the app then opens the host's mail app. The relay stores neither the address nor the link, only each send's time; Resend keeps the emails it sends for 30 days |
 | `POST /api/rooms/<room>/redeem` `{invite}` | an org member with the secret | 201 `{member, name, email, role, admitted}`; 403 used, revoked or unknown, 410 expired, 409 for the host. Any `name` or `role` sent is ignored: the member takes the invite's role, also when they were already a member. A member the host removed stays removed until the host admits them again: a reusable link refuses them (403 `removed`), and a single-use invite adds them waiting for Admit, never admitted, marked `returning` |
-| `GET /api/rooms/<room>/members` | host | `{members: [{id, name, email, photo, admitted, created, online, role, returning}]}`; `photo` is `null` for someone without one; `returning` is true for someone the host removed who redeemed an invite since and waits for Admit |
+| `GET /api/rooms/<room>/members` | host | `{members: [{id, name, email, photo, ring, admitted, created, online, role, returning}]}`; `photo` is `null` for someone without one, and `ring` for someone who chose no colour; `returning` is true for someone the host removed who redeemed an invite since and waits for Admit |
 | `POST /api/rooms/<room>/members/<user>/admit` | host | 204. The only way a removal ends |
 | `DELETE /api/rooms/<room>/members/<user>` | host | 204; that member's sockets close with 4003, and their frames and `member` frame leave the backlog |
 | `POST /api/rooms/<room>/leave` | the signed-in invited person | 204. A member still waiting for Admit stops being one: their sockets close with 4001, their frames and `member` frame leave the backlog, and the host gets a `member` frame with `"left":true`. An admitted member, or anyone else, changes nothing. Clerk isn't asked |
@@ -459,7 +459,7 @@ room key, so this frame is plain, and the details sit beside an empty body:
 A frame for someone who just redeemed an invite also names it (`invite`, its id) and says how
 they came in (`by`): `link` for a single-use invite, `reusable` for a reusable link, or `address`
 for an email invite to a project on the server, which lets its address's owner in with no Admit.
-A recheck's frame has neither. Someone with a photo also has `photo`, its address. When a recheck of a connected
+A recheck's frame has neither. Someone with a photo also has `photo`, its address, and someone who chose a colour `ring`. When a recheck of a connected
 member finds another name or photo in Clerk, the host gets the frame again, with the
 role they have and no `admitted`, so a change reaches it within about 5 minutes.
 It is sent again when a member redeems another invite with a different role, and
@@ -1087,22 +1087,24 @@ custom-moment pagination. Switching off blocks subsequent requests and preserves
 cached memories. An already admitted request can finish; revocation/settlement
 send accounting metadata only. No real provisioning has been run.
 
-### Name and photo
+### Name, photo and colour
 
-A signed-in person's name and photo are Clerk's own user fields. The app's token
-can't change them, so it asks here, and the relay uses its `CLERK_SECRET_KEY`. The
+A signed-in person's name and photo are Clerk's own user fields, and the colour they
+chose for the ring around their face is `ring` in their Clerk public metadata. The app's
+token can't change them, so it asks here, and the relay uses its `CLERK_SECRET_KEY`. The
 relay keeps no copy, apart from what a room knows of its members (above).
 
 | Route | Result |
 |---|---|
-| `GET /api/account` | 200 `{name, photo}`: `name` is empty when the person never set one, `photo` is `null` without one |
-| `PATCH /api/account` `{name}` | 200 `{name, photo}`. 1 to 40 characters, with something to see in each word and no invisible characters but joiners and variation selectors, in a body of at most 1 KB (400 `bad_name`). The first word is Clerk's first name and the rest its last name. The answer is the name Clerk then holds, which is another one if its settings drop part of it |
-| `PUT /api/account/photo` | 200 `{name, photo}`. The body is the JPEG itself, at most 1 MB: 415 `bad_photo`, 413 `photo_too_large` |
-| `DELETE /api/account/photo` | 200 `{name, photo: null}` |
+| `GET /api/account` | 200 `{name, photo, ring}`: `name` is empty when the person never set one, `photo` is `null` without one, and `ring` is `null` until they choose a colour |
+| `PATCH /api/account` `{name}` | 200 `{name, photo, ring}`. 1 to 40 characters, with something to see in each word and no invisible characters but joiners and variation selectors, in a body of at most 1 KB (400 `bad_name`). The first word is Clerk's first name and the rest its last name. The answer is the name Clerk then holds, which is another one if its settings drop part of it |
+| `PATCH /api/account` `{ring}` | 200 `{name, photo, ring}`. `#` and six hex digits, or `null` for none; 400 `bad_ring` for anything else, for a green (agents are green), for one under 3:1 on the app's gray (`src/ringChoice.ts`), or with a `name` beside it |
+| `PUT /api/account/photo` | 200 `{name, photo, ring}`. The body is the JPEG itself, at most 1 MB: 415 `bad_photo`, 413 `photo_too_large` |
+| `DELETE /api/account/photo` | 200 `{name, photo: null, ring}` |
 
 As with deletion, the verified token's subject is the account, and any id in the URL
 or body is ignored. Reads and edits are each rate-limited per person. 422
-`name_refused` or `photo_refused` means Clerk won't take that value; 503
+`name_refused`, `photo_refused` or `ring_refused` means Clerk won't take that value; 503
 `identity_unavailable` means Clerk can't be asked, or the relay has no secret key.
 What Clerk said is never passed on. Browser pages get no CORS access to these.
 

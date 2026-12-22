@@ -1,3 +1,4 @@
+import { ringChoice } from "../../src/ringChoice";
 import { createRemoteJWKSet, decodeJwt, errors, importSPKI, jwtVerify, type JWTVerifyGetKey } from "jose";
 import { addressDomain } from "./emailDomain";
 import { isEmail } from "./inviteEmail";
@@ -78,6 +79,9 @@ export interface Person {
   email: string;
   /** Where the person's photo is, when they have one. */
   photo?: string | null;
+  /** The colour they chose, null when they haven't; absent when the answer doesn't say, as an
+   *  organization's never does. */
+  ring?: string | null;
   /** The issuer of the instance that said so. */
   issuer?: string;
   /** The org's own name, when Clerk gave it. */
@@ -123,6 +127,12 @@ export function inviteAddress(email: unknown): string | null {
 export function photoOf(user: { has_image?: unknown; image_url?: unknown }): string | null {
   const url = user.image_url;
   return user.has_image === true && typeof url === "string" && url.startsWith("https://img.clerk.com/") ? url : null;
+}
+
+/** The colour the person chose (`PATCH /api/account`), or null. Clerk keeps it in their public
+ *  metadata, which only its secret key can write. */
+export function ringOf(user: { public_metadata?: unknown }): string | null {
+  return ringChoice((user.public_metadata as { ring?: unknown } | null | undefined)?.ring);
 }
 
 /** Clerk could not be asked. Callers refuse new joins rather than guess. */
@@ -286,14 +296,14 @@ export async function profile(settings: ClerkEnv, user: string, issuer: string |
   const data = await res.json<{
     id?: string; first_name?: string | null; last_name?: string | null; username?: string | null;
     banned?: boolean; locked?: boolean; primary_email_address_id?: string | null;
-    email_addresses?: ClerkAddress[]; has_image?: boolean; image_url?: string;
+    email_addresses?: ClerkAddress[]; has_image?: boolean; image_url?: string; public_metadata?: unknown;
   }>().catch(() => { throw new ClerkUnavailable("unreadable answer"); });
   if (!data || data.id !== user) throw new ClerkUnavailable("wrong profile");
   if (data.banned || data.locked) return null;
   const email = data.email_addresses?.find((e) => e.id === data.primary_email_address_id)?.email_address ?? "";
   const name = personName([data.first_name, data.last_name].filter(Boolean).join(" ").trim() || data.username || "");
   const verified = (data.email_addresses ?? []).flatMap((e) => (e.verification?.status === "verified" && inviteAddress(e.email_address)) || []);
-  return { role: "project:member", name, email, photo: photoOf(data), issuer: trimmed(env.CLERK_ISSUER), verified, domains: countsForDomains(settings, issuer) ? verifiedDomains(data.email_addresses) : [] };
+  return { role: "project:member", name, email, photo: photoOf(data), ring: ringOf(data), issuer: trimmed(env.CLERK_ISSUER), verified, domains: countsForDomains(settings, issuer) ? verifiedDomains(data.email_addresses) : [] };
 }
 
 /** Whether `user` can sign in with an address at exactly `domain` that Clerk verified by a mailbox

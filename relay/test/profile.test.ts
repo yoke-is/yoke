@@ -51,7 +51,9 @@ beforeEach(async () => {
     if (clerk === "redirects") return new Response(null, { status: 302, headers: { location: `https://elsewhere.test/?${secret}` } });
     if (typeof clerk === "number") return Response.json({ errors: [{ message: secret }] }, { status: clerk });
     if (clerk === "someone else") return Response.json({ ...me, id: "user_victim" });
-    if (method === "PATCH" && clerk !== "keeps the old name") Object.assign(me, call.json, clerk === "keeps the first name only" && { last_name: null });
+    // The metadata route merges: what it isn't sent stays.
+    if (method === "PATCH" && url === `${ME}/metadata`) me.public_metadata = { ...(me.public_metadata as object), ...(call.json as { public_metadata: object }).public_metadata };
+    else if (method === "PATCH" && clerk !== "keeps the old name") Object.assign(me, call.json, clerk === "keeps the first name only" && { last_name: null });
     if (method === "POST") Object.assign(me, { has_image: true, image_url: "https://img.clerk.com/new" });
     // Clerk still answers with an address then: the picture it draws itself.
     if (method === "DELETE") Object.assign(me, { has_image: false, image_url: "https://img.clerk.com/drawn" });
@@ -65,6 +67,7 @@ function call(method: string, path = "/api/account", body?: BodyInit, headers: R
   return worker.fetch(new Request(`https://relay.test${path}?user=user_victim`, { method, body, headers: { authorization: `Bearer ${auth}`, ...headers } }), settings);
 }
 const rename = (name: unknown) => call("PATCH", "/api/account", JSON.stringify({ name }), { "content-type": "application/json" });
+const recolour = (ring: unknown, more = {}) => call("PATCH", "/api/account", JSON.stringify({ ring, ...more }));
 const upload = (bytes: Uint8Array = JPEG) => call("PUT", "/api/account/photo", bytes, { "content-type": "image/jpeg" });
 const unphoto = () => call("DELETE", "/api/account/photo");
 
@@ -73,23 +76,51 @@ describe("GET /api/account", () => {
     const r = await call("GET");
     expect(r.status).toBe(200);
     expect(r.headers.get("cache-control")).toBe("no-store");
-    expect(await r.json()).toEqual({ name: "Ada Lovelace", photo: PHOTO });
+    expect(await r.json()).toEqual({ name: "Ada Lovelace", photo: PHOTO, ring: null });
     expect(seen).toEqual([{ method: "GET", url: ME, authorization: `Bearer ${secret}` }]);
   });
 
   it("has no photo when Clerk only drew one itself, or when the address isn't on Clerk's image host", async () => {
     me.has_image = false;
-    expect(await (await call("GET")).json()).toEqual({ name: "Ada Lovelace", photo: null });
+    expect(await (await call("GET")).json()).toEqual({ name: "Ada Lovelace", photo: null, ring: null });
     me.has_image = true;
     for (const url of ["http://img.clerk.com/x", "https://img.clerk.com.evil.example/x", "https://img.clerk.com@evil.example/x", "javascript:alert(1)", "", null, 7]) {
       me.image_url = url;
-      expect(await (await call("GET")).json(), String(url)).toEqual({ name: "Ada Lovelace", photo: null });
+      expect(await (await call("GET")).json(), String(url)).toEqual({ name: "Ada Lovelace", photo: null, ring: null });
     }
   });
 
   it("says the name is empty when the person never set one, rather than passing off their email as it", async () => {
     Object.assign(me, { first_name: null, last_name: null });
-    expect(await (await call("GET")).json()).toEqual({ name: "", photo: PHOTO });
+    expect(await (await call("GET")).json()).toEqual({ name: "", photo: PHOTO, ring: null });
+  });
+});
+
+describe("PATCH /api/account with a colour", () => {
+  it("keeps it in the person's public metadata, beside what is there, and null takes it away", async () => {
+    me.public_metadata = { plan: "team" };
+    expect(await (await recolour("#7C3AED")).json()).toEqual({ name: "Ada Lovelace", photo: PHOTO, ring: "#7c3aed" });
+    expect(seen).toEqual([{ method: "PATCH", url: `${ME}/metadata`, authorization: `Bearer ${secret}`, json: { public_metadata: { ring: "#7c3aed" } } }]);
+    expect(me.public_metadata).toEqual({ plan: "team", ring: "#7c3aed" });
+    expect(await (await call("GET")).json()).toMatchObject({ ring: "#7c3aed" });
+    expect(await (await recolour(null)).json()).toMatchObject({ ring: null });
+    expect(me.public_metadata).toEqual({ plan: "team", ring: null });
+  });
+
+  it("refuses green, a pale one, anything that isn't a colour, and a name beside it, without asking Clerk", async () => {
+    for (const ring of ["#2a8f52", "#ffff00", "red", "#7c3aed;background:url(//x)", "", 7, ["#7c3aed"]]) {
+      const r = await recolour(ring);
+      expect([r.status, await r.text()], JSON.stringify(ring)).toEqual([400, '{"error":"bad_ring"}']);
+    }
+    expect((await recolour("#7c3aed", { name: "Ada" })).status).toBe(400);
+    expect(seen).toEqual([]);
+  });
+
+  it("never passes on one Clerk holds that nobody could have chosen", async () => {
+    for (const ring of ["#2a8f52", "red;}", { a: 1 }]) {
+      me.public_metadata = { ring };
+      expect(await (await call("GET")).json()).toMatchObject({ ring: null });
+    }
   });
 });
 
@@ -103,7 +134,7 @@ describe("PATCH /api/account", () => {
   ])("saves %j in Clerk's name fields and answers with what Clerk kept", async (name, first_name, last_name) => {
     const r = await rename(name);
     expect(r.status).toBe(200);
-    expect(await r.json()).toEqual({ name: [first_name, last_name].filter(Boolean).join(" "), photo: PHOTO });
+    expect(await r.json()).toEqual({ name: [first_name, last_name].filter(Boolean).join(" "), photo: PHOTO, ring: null });
     expect(seen).toEqual([{ method: "PATCH", url: ME, authorization: `Bearer ${secret}`, json: { first_name, last_name } }]);
   });
 
@@ -152,10 +183,10 @@ describe("PATCH /api/account", () => {
     clerk = "keeps the old name";
     const r = await rename("Adele");
     expect(r.status).toBe(200);
-    expect(await r.json()).toEqual({ name: "Ada Lovelace", photo: PHOTO });
+    expect(await r.json()).toEqual({ name: "Ada Lovelace", photo: PHOTO, ring: null });
     // An instance with last names switched off keeps the first word.
     clerk = "keeps the first name only";
-    expect(await (await rename("Ada King")).json()).toEqual({ name: "Ada", photo: PHOTO });
+    expect(await (await rename("Ada King")).json()).toEqual({ name: "Ada", photo: PHOTO, ring: null });
   });
 });
 
@@ -164,7 +195,7 @@ describe("PUT /api/account/photo", () => {
     const r = await upload();
     expect(r.status).toBe(200);
     expect(r.headers.get("cache-control")).toBe("no-store");
-    expect(await r.json()).toEqual({ name: "Ada Lovelace", photo: "https://img.clerk.com/new" });
+    expect(await r.json()).toEqual({ name: "Ada Lovelace", photo: "https://img.clerk.com/new", ring: null });
     expect(seen).toEqual([{ method: "POST", url: `${ME}/profile_image`, authorization: `Bearer ${secret}`, file: { type: "image/jpeg", bytes: [...JPEG] } }]);
   });
 
@@ -225,7 +256,7 @@ describe("DELETE /api/account/photo", () => {
   it("removes the photo and leaves the account alone", async () => {
     const r = await unphoto();
     expect(r.status).toBe(200);
-    expect(await r.json()).toEqual({ name: "Ada Lovelace", photo: null });
+    expect(await r.json()).toEqual({ name: "Ada Lovelace", photo: null, ring: null });
     expect(seen).toEqual([{ method: "DELETE", url: `${ME}/profile_image`, authorization: `Bearer ${secret}` }]);
   });
 });

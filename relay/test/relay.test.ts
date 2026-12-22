@@ -15,7 +15,7 @@ const BASE = "https://relay.test";
 type Msg = Record<string, any>;
 
 // A mocked Clerk Backend API: org id -> user id -> membership.
-interface Seat { role: string; first: string; last: string; email: string; photo?: string; banned?: boolean; locked?: boolean }
+interface Seat { role: string; first: string; last: string; email: string; photo?: string; ring?: string; banned?: boolean; locked?: boolean }
 /** A person's picture fields, as Clerk gives them: without a photo of theirs there is still the address of one it drew. */
 const picture = (s: Seat) => ({ has_image: !!s.photo, image_url: s.photo ?? "https://img.clerk.com/drawn" });
 const clerk = {
@@ -106,7 +106,7 @@ beforeEach(() => {
     const userPath = url.pathname.match(/^\/v1\/users\/(user_\w+)$/);
     if (userPath) {
       const person = [...clerk.orgs.values()].map(rows => rows.get(userPath[1])).find(Boolean);
-      return person ? Response.json({ id: userPath[1], first_name: person.first, last_name: person.last, ...picture(person), banned: person.banned ?? false, locked: person.locked ?? false, primary_email_address_id: "email_test", email_addresses: [{ id: "email_test", email_address: person.email }] }) : Response.json({}, { status: 404 });
+      return person ? Response.json({ id: userPath[1], first_name: person.first, last_name: person.last, ...picture(person), public_metadata: { ring: person.ring }, banned: person.banned ?? false, locked: person.locked ?? false, primary_email_address_id: "email_test", email_addresses: [{ id: "email_test", email_address: person.email }] }) : Response.json({}, { status: 404 });
     }
     const m = url.pathname.match(/^\/v1\/organizations\/(org_\w+)\/memberships$/);
     const org = m && clerk.orgs.get(m[1]);
@@ -2751,6 +2751,43 @@ describe("idle storage", () => {
     expect(await (await redeem(r.room, secret, await token(bo))).json()).toMatchObject({ role: "collaborator" });
     const { members } = (await (await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken })).json()) as Msg;
     expect(members.map((m: Msg) => [m.id, m.role])).toEqual([[g.member, "collaborator"], [bo, "collaborator"]]);
+  });
+
+  it("tells the host a member's colour once they say they changed it, and keeps it when an answer doesn't say", async () => {
+    const r = await createRoom();
+    const ada = await guest(r);
+    const host = await authed(r.room, r.hostToken, 1);
+    await authed(r.room, ada.token, 1);
+    const seen = clerk.orgs.get(r.org)!.get(ada.member)!;
+    const changed = () => call(`/api/rooms/${r.room}/profile-changed`, { method: "POST", token: ada.token });
+    seen.ring = "#7c3aed";
+    expect((await changed()).status).toBe(204);
+    expect(await host.next()).toMatchObject({ type: "member", member: ada.member, ring: "#7c3aed" });
+    const list = async () => ((await (await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken })).json()) as Msg).members.map((m: Msg) => m.ring);
+    expect(await list()).toEqual(["#7c3aed"]);
+    // An organization's word on a member never says it, and a member frame always gives it.
+    seen.first = "ADA";
+    await ageCache(r.room);
+    await runInDurableObject(stub(r.room), (relay: Room) => relay.alarm());
+    expect(await host.next()).toMatchObject({ name: "ADA Lovelace", ring: "#7c3aed" });
+    delete seen.ring;
+    expect((await changed()).status).toBe(204);
+    expect(await host.next()).not.toHaveProperty("ring");
+    expect(await list()).toEqual([null]);
+  });
+
+  it("gives a room made before colours its column", async () => {
+    const r = await createRoom();
+    const g = await guest(r);
+    await runInDurableObject(stub(r.room), (relay: Room, state) => {
+      state.storage.sql.exec("ALTER TABLE people DROP COLUMN ring");
+      (relay as unknown as { upgrade(): void }).upgrade();
+      (relay as unknown as { upgrade(): void }).upgrade();
+    });
+    clerk.orgs.get(r.org)!.get(g.member)!.ring = "#0284c7";
+    const host = await authed(r.room, r.hostToken, 1);
+    expect((await call(`/api/rooms/${r.room}/profile-changed`, { method: "POST", token: g.token })).status).toBe(204);
+    expect(await host.next()).toMatchObject({ member: g.member, ring: "#0284c7" });
   });
 
   it("gives a room made before photos its column, and learns the photos of who is already there", async () => {
