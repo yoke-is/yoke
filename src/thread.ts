@@ -1276,7 +1276,8 @@ export function mergePolled(polled: ChatEvent[], shown: ChatEvent[]): { thread: 
     if (n > 0) have.set(eventKey(e), n - 1);
     return n === 0;
   });
-  const thread = [...polled, ...extra];
+  // The same array when nothing is added: what was worked out of it (`kept`) then serves the inbox too.
+  const thread = extra.length ? [...polled, ...extra] : polled;
   return { thread, grew: thread.length !== shown.length };
 }
 
