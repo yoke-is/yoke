@@ -4,7 +4,7 @@ import { ExternalE2EEKeyProvider, Room } from "livekit-client";
 const violations = [];
 document.addEventListener("securitypolicyviolation", (e) => violations.push(`${e.effectiveDirective} ${e.blockedURI} ${e.sample || ""}`.trim()));
 const notes = [];
-let room, audio;
+let room, audio, policy;
 const heard = new Map();
 
 function worker() {
@@ -12,7 +12,7 @@ function worker() {
     return new Worker("/e2ee.worker.js", { type: "module" });
   } catch (e) {
     notes.push(`plain worker refused: ${e.name}`);
-    const policy = trustedTypes.createPolicy("yoke-markup", { createScriptURL: (u) => u });
+    policy ??= trustedTypes.createPolicy("yoke-markup", { createScriptURL: (u) => u });
     return new Worker(policy.createScriptURL("/e2ee.worker.js"), { type: "module" });
   }
 }
@@ -108,6 +108,6 @@ window.call = {
 };
 document.querySelector("button").addEventListener("click", async () => {
   audio = new AudioContext();
-  await audio.resume();
+  await Promise.race([audio.resume(), new Promise((r) => setTimeout(r, 5000))]);
   document.body.dataset.ready = audio.state;
 });

@@ -73,7 +73,10 @@ const near = (rgb, want) => !!rgb && rgb.every((v, i) => Math.abs(v - want[i]) <
 const RED = ["#e02020", [224, 32, 32]], BLUE = ["#2030e0", [32, 48, 224]];
 const senses = async (p, who, rgb, hz) => { const g = await p.perceives(who); return { ...g, done: near(g?.rgb, rgb) && Math.abs((g?.hz ?? 0) - hz) < 40 && g.db > -70 }; };
 
-const fw = (flag) => { for (const [proto, dport] of [["udp", "7882"], ["tcp", "7881"], ["tcp", "7880"]]) execFileSync("sudo", ["iptables", flag, "INPUT", "-p", proto, "--dport", dport, ...(dport === "7880" ? ["-d", "127.0.0.1"] : []), "-j", "DROP"]); };
+const PF = `block drop quick proto udp from any to any port 7882\nblock drop quick proto tcp from any to any port 7881\nblock drop quick proto tcp from any to 127.0.0.1 port 7880\npass all no state\n`;
+const fw = (flag) => {
+  if (process.platform === "darwin") return void (flag === "-I" ? execFileSync("sudo", ["pfctl", "-ef", "-"], { input: PF, stdio: ["pipe", "ignore", "ignore"] }) : execFileSync("sudo", ["pfctl", "-d"], { stdio: "ignore" }));
+  for (const [proto, dport] of [["udp", "7882"], ["tcp", "7881"], ["tcp", "7880"]]) execFileSync("sudo", ["iptables", flag, "INPUT", "-p", proto, "--dport", dport, ...(dport === "7880" ? ["-d", "127.0.0.1"] : []), "-j", "DROP"]); };
 
 let failed;
 try {
@@ -162,5 +165,5 @@ try {
   site.close();
 }
 const kb = (x) => Math.round(gzipSync(x).length / 1024);
-console.log("SUMMARY", JSON.stringify({ pair: [A, B], versions, server: process.env.LIVEKIT, client: JSON.parse(readFileSync("package.json")).dependencies["livekit-client"], gzipKB: { library: kb(built["/page.js"]), worker: kb(built["/e2ee.worker.js"]) }, passed: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).map((r) => r.name), stopped: failed?.message }));
+console.log("SUMMARY", JSON.stringify({ pair: [A, B], versions, server: execFileSync(process.env.LIVEKIT_BIN, ["--version"]).toString().trim(), os: `${process.platform} ${os.release()}`, client: JSON.parse(readFileSync("package.json")).dependencies["livekit-client"], gzipKB: { library: kb(built["/page.js"]), worker: kb(built["/e2ee.worker.js"]) }, passed: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).map((r) => r.name), stopped: failed?.message }));
 process.exit(failed || results.some((r) => !r.ok) ? 1 : 0);

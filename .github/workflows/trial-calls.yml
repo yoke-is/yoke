@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pair: ["chromium chromium", "chromium webkit", "webkit webkit", "chromium firefox"]
+        pair: ["chromium chromium", "chromium firefox"]
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
@@ -35,8 +35,37 @@ jobs:
         run: |
           npm install --ignore-scripts --no-audit --no-fund
           npx playwright-core install --with-deps ${{ matrix.pair }}
+      - name: Give the browsers an audio device that plays nowhere
+        run: |
+          sudo apt-get install -y pulseaudio >/dev/null
+          pulseaudio -D --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=nowhere
       - name: Run the trial
         working-directory: trial/calls
         run: node run.mjs ${{ matrix.pair }}
         env:
           LIVEKIT_BIN: ${{ runner.temp }}/lk/livekit-server
+  # Playwright's WebKit has the encryption hook (RTCRtpScriptTransform) only in its Mac build.
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Install the harness, browsers and call server
+        working-directory: trial/calls
+        run: |
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install livekit
+          npm install --ignore-scripts --no-audit --no-fund
+          npx playwright-core install chromium webkit
+      - name: Run the trial
+        working-directory: trial/calls
+        run: |
+          a=0; b=0
+          node run.mjs webkit webkit || a=$?
+          node run.mjs chromium webkit || b=$?
+          exit $((a + b))
+        env:
+          LIVEKIT_BIN: livekit-server
