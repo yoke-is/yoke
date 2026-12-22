@@ -16,25 +16,37 @@ function files(dir: string): string[] {
     return entry.isDirectory() ? (entry.name === "upstream" ? [] : files(path)) : [path];
   });
 }
+/** `value` without its colours: calc() and var() leave what they hold, a var()'s fallback, and every other function goes. */
+function flat(value: string): string {
+  let now = value.replace(/#[\da-f]+/gi, "").replace(/(?<![\w-])(?:calc\(|var\(\s*--[^\s,()]*\s*,?)/gi, "(");
+  for (let before = ""; now !== before;) {
+    before = now;
+    now = now.replace(/([\w-]*)\(([^()]*)\)/g, (_, name: string, held: string) => (name ? "" : ` ${held} `));
+  }
+  return now;
+}
 // Static guard for explicit borders and inset stripes; visual review also covers gradients and pseudo-elements.
 function problems(body: string, divider = false): string[] {
   const bad: string[] = [];
-  for (const [, property, value] of body.toLowerCase().matchAll(/(?:^|;)\s*([\w-]+)\s*:\s*([^;]+)/g)) {
+  for (const [, name, written] of body.matchAll(/(?:^|;)\s*([^\s:;]+)\s*:\s*([^;]+)/g)) {
+    // CSS reads names and keywords in any case, but --rule and --RULE are two properties.
+    const property = name.startsWith("--") ? name : name.toLowerCase();
+    const value = written.replace(/!\s*important\s*$/i, "").trim();
     if (/^border-(left|inline-start)(-|$)/.test(property)) {
-      const invisible = /^(?:0(?:px)?|none|transparent)(?:\s|$)/.test(value);
-      const structural = divider && property === "border-left" && /^1px solid var\(--(?:b-)?rule\)$/.test(value.trim());
+      const invisible = /^(?:0(?:px)?|none|transparent)(?:\s|$)/i.test(value);
+      const structural = divider && property === "border-left" && /^1px solid var\(--(?:b-)?rule\)$/.test(value);
       if (!invisible && !structural) bad.push(`${property}: ${value}`);
     }
     if (property === "border-width") {
-      const widths = value.trim().split(/\s+/).map(parseFloat);
+      const widths = value.split(/\s+/).map(parseFloat);
       if (widths.length === 4 && widths[3] > widths[1]) bad.push(`left-heavy border-width: ${value}`);
     }
-    // A custom property can hold the shadow that box-shadow then names.
-    if (property === "box-shadow" || property.startsWith("--")) {
-      // Ignore colour functions before reading offsets; a symmetric ring is not a stripe.
-      for (const shadow of value.split(/,(?![^()]*\))/)) {
-        if (!/\binset\b/.test(shadow)) continue;
-        const offsets = shadow.replace(/(?:var|rgba?|hsla?)\([^)]*\)|#[\da-f]+/gi, "").match(/[-+]?\d*\.?\d+(?:px|rem|em)?/g)?.map(parseFloat) ?? [];
+    // A custom property, or @property's initial value, can hold the shadow that box-shadow then names.
+    if (/(?:^|-)box-shadow$|^--|^initial-value$/.test(property)) {
+      // Drop colours before reading offsets; a symmetric ring is not a stripe.
+      for (const shadow of flat(value).split(",")) {
+        if (!/\binset\b/i.test(shadow)) continue;
+        const offsets = shadow.match(/(?<![\w-])[-+]?\d*\.?\d+/g)?.map(parseFloat) ?? [];
         if (offsets[0] > 0 && offsets[1] === 0) bad.push(`left inset shadow: ${shadow.trim()}`);
       }
     }
@@ -42,10 +54,11 @@ function problems(body: string, divider = false): string[] {
   return bad;
 }
 /** `css` with its comments blanked, and the marks that end a block, a declaration or a comment blanked
- *  where they are only text: in a string, an unquoted url() or an escape. Lines keep their numbers. */
+ *  where they are only text: in a string (which a line's end also closes), an unquoted url() or an
+ *  escape. A backslash is left only where it escapes a name. Lines keep their numbers. */
 function plain(css: string): string {
-  const text = /\/\*[\s\S]*?(?:\*\/|$)|"(?:\\[\s\S]|[^"\\\n])*"|'(?:\\[\s\S]|[^'\\\n])*'|(?<![\w-])url\((?!\s*["'])(?:\\[\s\S]|[^)\\])*\)|\\[\s\S]/gi;
-  return css.replace(text, (t) => t.replace(t.startsWith("/*") ? /[^\n]/g : /[{};*]/g, " "));
+  const text = /\/\*[\s\S]*?(?:\*\/|$)|"(?:\\(?:\r\n|[\s\S])|[^"\\\n\r\f])*"?|'(?:\\(?:\r\n|[\s\S])|[^'\\\n\r\f])*'?|(?<![\w#@-]|[^\0-\x7f])url\((?!\s*["'])(?:\\[\s\S]|[^)\\])*\)?|\\[\s\S]/gi;
+  return css.replace(text, (t) => t.replace(t.startsWith("/*") ? /[^\n]/g : t.startsWith("\\") ? /[{};*]/g : /[{};*\\]/g, " "));
 }
 /** Every declaration in `css` (as plain() leaves it) with the selector of the block it is directly in. */
 function declarations(css: string): { selector: string; text: string; line: number }[] {
@@ -59,6 +72,20 @@ function declarations(css: string): { selector: string; text: string; line: numb
   }
   return found;
 }
+/** Every left-edge bar the stylesheet `name` (its path under src/) draws, and which exceptions it used. */
+function leftBars(name: string, source: string) {
+  const { css, found: quotes } = withoutQuoteBars(name, plain(source));
+  const bars: { line: number; selector: string; problem: string }[] = [];
+  const dividers: string[] = [];
+  for (const { selector, text, line } of declarations(css)) {
+    const key = `${name}:${selector}`;
+    if (DIVIDERS.has(key)) dividers.push(key);
+    for (const problem of problems(text, DIVIDERS.has(key))) bars.push({ line, selector, problem });
+  }
+  // An escaped name (bord\65r-left, u\rl) can spell a bar, or hide one, in ways this doesn't read.
+  for (const { index } of css.matchAll(/\\/g)) bars.push({ line: css.slice(0, index).split("\n").length, selector: "", problem: "an escape outside a string or url(): write the name out" });
+  return { bars, dividers, quotes };
+}
 describe("no decorative left-edge accents", () => {
   it("rejects left borders and directional inset shadows, while allowing flat fills and symmetric rings", () => {
     for (const css of ["border-left: 3px solid var(--amber);", "border-width: 0 0 0 3px;", "border-inline-start: 2px solid red;", "border-left-color: orange;", "box-shadow: inset 3px 0 var(--amber);", "box-shadow: inset 3px 0 0 var(--amber);",
@@ -71,26 +98,45 @@ describe("no decorative left-edge accents", () => {
     expect(problems("border-left: 1px solid var(--rule); box-shadow: inset 0 0 0 1px var(--rule);", true)).toEqual([]);
     expect(problems("border-left: 3px solid var(--amber);", true)).not.toEqual([]);
   });
+  const seen = (css: string, name = "x.css") => leftBars(name, css).bars.map((b) => `${b.line} ${b.selector}`);
+  const bar = "border-left: 3px solid red;";
   it("finds a bar wherever its declaration sits in a stylesheet", () => {
-    const seen = (css: string) => declarations(withoutQuoteBars("x.css", plain(css)).css).filter((d) => problems(d.text).length).map((d) => `${d.line} ${d.selector}`);
-    const bar = "border-left: 3px solid red;";
     expect(seen(`.a {\n  ${bar}\n  .b { color: red; }\n}`)).toEqual(["2 .a"]);
     expect(seen(`.a {\n  .b { color: red; }\n  ${bar}\n}`)).toEqual(["3 .a"]);
     expect(seen(`@media (width < 9px) {\n  .a { color: red; }\n  .b { ${bar} }\n}\n.c { color: red; }`)).toEqual(["3 .b"]);
-    // Marks that are only text end nothing.
-    for (const text of ['content: "}"', 'content: "{"', "content: '};'", 'content: "\\"}"', 'content: "/*"', "background: url(a}b.png)", "/* } */ color: red",
-      "background: url(a/*b.png)", "background: URL(a/*b.png)", "background: Url( a}b.png )", "background: url(a\"}b.png)", "background: url(a(}b.png)"]) {
-      expect(seen(`.a::before { ${text}; ${bar} }`), text).toEqual(["1 .a::before"]);
-      expect(seen(`@media print {\n.a { .b { ${text}; } ${bar} } }`), text).toEqual(["2 .a"]);
-    }
-    expect(seen(`.a\\{b { ${bar} }`)).toEqual(["1 .a\\ b"]);
-    expect(seen(`.a { content: "/*"; ${bar} } .b { content: "*/"; }`)).toEqual(["1 .a"]);
+    expect(seen(`@LAYER x { @supports (color: red) { .a { & .b { ${bar} } } } }`)).toEqual(["1 & .b"]);
     expect(seen(".a { border-left: 3px solid red")).toEqual(["1 .a"]);
-    expect(seen(".a { BORDER-LEFT: 3px solid red; } .b { Box-Shadow: INSET 3px 0 0 red; } .c { border-left: NONE; }")).toEqual(["1 .a", "1 .b"]);
-    // A quoted URL is a string in a function, and only url() itself reads its contents as text.
-    expect(seen(`.a { background: URL("a)}/*b.png"); ${bar} }`)).toEqual(["1 .a"]);
-    expect(seen(`.a { background: my-url(/* ) } */ red); ${bar} }`)).toEqual(["1 .a"]);
     expect(seen(`/* .a { ${bar} } */ .b::after { content: "; ${bar}"; }`)).toEqual([]);
+  });
+  // Text that holds a mark which would end a block, a declaration or a comment if it weren't only text.
+  it.each([
+    ["a string", ['content: "}"', 'content: "{"', "content: '};'", 'content: "\\"}"', 'content: "\\\\"', 'content: "\\\r\n}"', 'content: "/*"', `content: "it's {"`]],
+    ["a string its line's end closes", ['content: "a/*\n', "content: 'a/*\r\n", 'content: "a/*\f']],
+    ["url()", ["background: url(a}b)", "background: url(a;b)", "background: url(a/*b)", "background: URL(a/*b)", "background: Url( a}b )", 'background: url(a"/*b)', "background: url(a(}b)", "background: url(a\\)/*b)", 'background: URL("a)}/*b")']],
+    ["a name that only ends in url", ["background: my-url(/* ) } */ a)", "background: éurl(/* ) } */ a)", "background: #url(/* ) } */ a)", "background: 3url(/* ) } */ a)"]],
+    ["a comment", ["/* } */ color: red", '/* " */ color: red', "/* url( */ color: red", "/* \\*/ color: red", "/*/ } /*/ color: red"]],
+    ["brackets or a value in braces", ["width: calc(;)", "--y: {a: b; }", "color red", "@foo bar"]],
+  ])("isn't put off by %s", (_, texts) => {
+    for (const text of texts) {
+      expect(seen(`.a { ${text}; ${bar} }`).map((at) => at.slice(2)), text).toEqual([".a"]);
+      expect(seen(`@media print { .a { .b { ${text}; } ${bar} } }`).map((at) => at.slice(2)), text).toEqual([".a"]);
+    }
+  });
+  it("refuses an escaped name, which could spell a bar or hide one", () => {
+    for (const css of [".a { border\\-left: 3px solid red; }", ".a { \\62order-left: 3px solid red; }", ".a { box-shadow: i\\6e set 3px 0 0 red; }", `.a { background: u\\rl(a/*b); ${bar} }`, `.a { background: \\75 rl(a/*b); ${bar} }`]) expect(seen(css), css).toContain("1 ");
+    expect(seen('.a { content: "\\201C"; background: url(a\\)b); }')).toEqual([]);
+  });
+  it("reads a bar in any case, order or spelling", () => {
+    for (const css of ["BORDER-LEFT: 3PX SOLID RED", "border-left/**/:/* x */3px/**/solid red", "border-left\n:\n3px\nsolid red", "border-left: 3px solid red !important", "border-width: 0 0 0 3px !important", "Box-Shadow: INSET 3PX 0 0 RED",
+      "box-shadow: 3px 0 0 red inset", "box-shadow: #300 inset 3px 0 0", "box-shadow: inset 3e1px 0 0 red", "-webkit-box-shadow: inset 3px 0 0 red", "box-shadow: inset/**/calc(3px)/**/0 0 red", "box-shadow: oklch(0.6 0.2 20) inset 3px 0 0", "box-shadow: rgb(calc(1 + 2) 3 4) inset 3px 0 0", "box-shadow: rgb(1, calc(2), 3) inset 3px 0 0",
+      "box-shadow: var(--none, inset 3px 0 0 red)", "box-shadow: inset var(--none, 3px) 0 0 red", "box-shadow: var(--blue-500) inset 3px 0 0", "--X: inset 3px 0 0 red", "--é: inset 3px 0 0 red", "initial-value: inset 3px 0 0 red"]) expect(seen(`.a { ${css}; }`), css).toEqual(["1 .a"]);
+    for (const css of ["border-left: NONE", "border-left: 0PX solid red", "border-left: 0 !important", "box-shadow: INSET 0 0 0 1px red", "box-shadow: inset 0 3px 0 red", "clip-path: inset(3px 0 0)", "transition: inset 0.3s 0s"]) expect(seen(`.a { ${css}; }`), css).toEqual([]);
+  });
+  it("lets a divider use only the neutral rule colour, whose name is case-sensitive", () => {
+    const panel = (value: string) => seen(`:root { --RULE: red; --rule: gray; } .panel { border-left: ${value}; }`, "styles.css");
+    expect(panel("1px solid var(--rule)")).toEqual([]);
+    expect(panel("1px solid var(--RULE)")).toEqual(["1 .panel"]);
+    expect(seen(".other { border-left: 1px solid var(--rule); }", "styles.css")).toEqual(["1 .other"]);
   });
   it("has no left accent borders or inset stripes in application styles", () => {
     const bad: string[] = [];
@@ -98,13 +144,10 @@ describe("no decorative left-edge accents", () => {
     const usedQuotes: string[] = [];
     for (const file of files(SRC).filter((f) => f.endsWith(".css"))) {
       const name = relative(SRC, file);
-      const { css, found } = withoutQuoteBars(name, plain(readFileSync(file, "utf8")));
-      usedQuotes.push(...found);
-      for (const { selector, text, line } of declarations(css)) {
-        const key = `${name}:${selector}`;
-        if (DIVIDERS.has(key)) usedDividers.add(key);
-        for (const problem of problems(text, DIVIDERS.has(key))) bad.push(`${name}:${line} ${selector}: ${problem}`);
-      }
+      const { bars, dividers, quotes } = leftBars(name, readFileSync(file, "utf8"));
+      usedQuotes.push(...quotes);
+      for (const key of dividers) usedDividers.add(key);
+      for (const { line, selector, problem } of bars) bad.push(`${name}:${line} ${selector}: ${problem}`);
     }
     expect(bad).toEqual([]);
     expect([...DIVIDERS].filter((key) => !usedDividers.has(key))).toEqual([]);
