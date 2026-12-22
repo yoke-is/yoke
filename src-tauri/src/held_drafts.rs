@@ -61,8 +61,9 @@ pub struct Held {
 }
 
 impl Held {
-    /// Keeps every draft the window holds, replacing what it handed over before. `writer` is the
-    /// account signed in when they were written; a project closed now seals its drafts to it.
+    /// Keeps every draft the window holds, beside any no window has taken yet: a window can hand
+    /// over before it took back what the last one did. `writer` is the account signed in when they
+    /// were written; a project closed now seals its drafts to it.
     pub fn keep(
         &mut self,
         dir: &Path,
@@ -70,7 +71,6 @@ impl Held {
         drafts: Vec<Draft>,
         seal: &dyn Seal,
     ) {
-        self.open.clear();
         self.hold(dir, writer, drafts, seal, false);
     }
 
@@ -102,9 +102,14 @@ impl Held {
         };
         for d in drafts.into_iter().filter(|d| !d.text.trim().is_empty()) {
             let Some(project) = d.project.clone().filter(kept_for_writer) else {
-                match returned {
-                    true => self.returned.push(d),
-                    false => self.open.push(d),
+                // The same piece handed over twice is kept once.
+                let into = if returned {
+                    &mut self.returned
+                } else {
+                    &mut self.open
+                };
+                if !into.contains(&d) {
+                    into.push(d);
                 }
                 continue;
             };
@@ -117,6 +122,16 @@ impl Held {
                     (plain, false)
                 }
             };
+            let same = |s: &Sealed| {
+                s.project == project
+                    && s.place == d.place
+                    && s.key == d.key
+                    && s.account.as_ref() == writer
+            };
+            // Given back, it is older than any hand-over of the same piece.
+            if returned && self.sealed.iter().any(same) {
+                continue;
+            }
             // A later copy of the same draft by the same account replaces it; another account's stays.
             self.sealed.retain(|s| {
                 !(s.project == project
@@ -451,6 +466,50 @@ mod tests {
                 .collect();
             texts.sort();
             assert_eq!(texts, ["handed over", "taken, not shown"], "{back_first}");
+        }
+    }
+
+    #[test]
+    fn a_hand_over_before_the_last_one_was_taken_keeps_both() {
+        let d = tempfile::tempdir().unwrap();
+        let mut held = Held::default();
+        let first = draft(Some("p"), "from the first window");
+        let second = draft(Some("q"), "from the second");
+        held.keep(d.path(), Some(&ada()), vec![first.clone()], &InMemory);
+        held.keep(
+            d.path(),
+            Some(&ada()),
+            vec![second.clone(), first.clone()],
+            &InMemory,
+        );
+        assert_eq!(
+            held.take(d.path(), Some(&ada()), &InMemory),
+            [first, second]
+        );
+    }
+
+    #[test]
+    fn a_closed_projects_draft_given_back_never_replaces_a_newer_hand_over() {
+        let d = tempfile::tempdir().unwrap();
+        moved(d.path(), "p");
+        for back_first in [true, false] {
+            let mut held = Held::default();
+            let older = || vec![draft(Some("p"), "older")];
+            let newer = vec![draft(Some("p"), "newer")];
+            if back_first {
+                held.give_back(d.path(), Some(&ada()), older(), &InMemory);
+            }
+            held.keep(d.path(), Some(&ada()), newer, &InMemory);
+            if !back_first {
+                held.give_back(d.path(), Some(&ada()), older(), &InMemory);
+            }
+            member_here(d.path(), "p", &ada());
+            assert_eq!(
+                held.take(d.path(), Some(&ada()), &InMemory),
+                [draft(Some("p"), "newer")],
+                "{back_first}"
+            );
+            std::fs::remove_file(d.path().join("project-access.json")).unwrap();
         }
     }
 
