@@ -78,8 +78,8 @@ class Sketch {
     const discard: HTMLButtonElement = iconButton(X, "Discard sketch", () => {
       if (this.busy) return;
       if (this.editor && this.empty && !this.note.value.trim()) { void this.discard(); return; }
-      // Discard deletes the working draft; a copy Keep draft put in the history stays there.
-      const detail = this.entry ? "Its drawing and note are deleted from this Mac. The copy kept in your sketches below stays." : "Its drawing and note are deleted from this Mac.";
+      // Discard deletes the working draft; a copy kept in the history, as a draft or attached, stays.
+      const detail = this.entry || !this.history.hidden ? "Its drawing and note are deleted from this Mac. Any copy of it in your sketches below stays." : "Its drawing and note are deleted from this Mac.";
       confirmDialog({ title: "Discard this sketch?", detail, yes: "Discard sketch", from: discard, act: () => void this.discard() });
     }, "sketch-discard");
     this.root = h("section", { class: "inline-sketch", "aria-label": "Sketch feedback", "data-draft": "" },

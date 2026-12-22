@@ -3446,8 +3446,8 @@ mockIPC(async (cmd, args) => {
     case "sketch_history_keep": {
       const key = `yoke-mock-sketches-${a.id}`;
       const keep = a.keep as unknown as { id: string | null; name: string; kind: string; scene: string };
-      const list = JSON.parse(localStorage.getItem(key) ?? "[]") as { id: string }[];
-      const id = keep.id ?? `01MOCK${String(Date.now()).padStart(20, "0")}`;
+      const list = JSON.parse(localStorage.getItem(key) ?? "[]") as { id: string; kind: string }[];
+      const id = keep.id && !list.some((e) => e.id === keep.id && e.kind === "attached") ? keep.id : `01MOCK${String(Date.now()).padStart(20, "0")}`;
       const entry = { id, name: keep.name.trim(), kind: keep.kind, at: Date.now() };
       localStorage.setItem(key, JSON.stringify([{ ...entry, scene: keep.scene, thumb: `data:image/png;base64,${a.thumb}` }, ...list.filter((e) => e.id !== id)]));
       return entry;

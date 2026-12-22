@@ -209,12 +209,41 @@ it("keeps an edit made just before the X when the delete then fails",async()=>{
  expect(vi.mocked(r.io.save).mock.calls).toEqual([[null],[{scene:scene("just before"),note:""}]]);
  expect(root.textContent).toContain("Couldn't delete this sketch's saved draft.");
 });
+it("a draft left by an attach whose clean-up failed is kept as a sketch of its own once it is opened again",async()=>{
+ const r=rig({scene:scene("saved"),note:"Logo",entry:"old-1"});let disk:unknown={scene:scene("saved"),note:"Logo",entry:"old-1"};
+ r.io.save=vi.fn(async draft=>{if(draft===null)throw Error("disk busy");disk=draft;});
+ withHistory(r,[{id:"old-1",name:"Logo",kind:"draft",at:1,thumb:null}]);
+ const root=await r.open();root.querySelector<HTMLButtonElement>(".primary")!.click();await flush();
+ expect(root.textContent).toContain("Couldn't clear its saved draft");
+ dropSketches(new Set());
+ // The core makes a new entry for it, since the one it names is attached.
+ const again=rig(disk as never);const history=withHistory(again,[{id:"old-1",name:"Logo",kind:"attached",at:2,thumb:null}]);
+ history.keep=vi.fn(async()=>({id:"new-1"}));
+ const root2=await again.open();again.edit("later");[...root2.querySelectorAll("button")].find(b=>b.textContent==="Keep draft")!.click();await flush();
+ expect(vi.mocked(history.keep).mock.calls[0][0]).toEqual({id:"old-1",name:"Logo",kind:"draft",scene:scene("later")});
+ expect(vi.mocked(again.io.save).mock.calls.at(-1)![0]).toEqual({scene:scene("later"),note:"Logo",entry:"new-1"});
+});
+it("a discard's question says a copy stays for a sketch reopened from an attached one, and one edited after attaching",async()=>{
+ const detail=()=>document.querySelector("dialog.confirm-dialog p")!.textContent;
+ const stays="Its drawing and note are deleted from this Mac. Any copy of it in your sketches below stays.";
+ const r=rig();withHistory(r,[{id:"a1",name:"Red button",kind:"attached",at:2,thumb:null}]);
+ const root=await r.open();root.querySelector<HTMLButtonElement>('[aria-label="Open attached sketch Red button"]')!.click();await flush();
+ discardX(root).click();expect(detail()).toBe(stays);
+ document.querySelector<HTMLButtonElement>("dialog.confirm-dialog .confirm-dialog-cancel")!.click();dropSketches(new Set());
+ // Attached for the first time, with strokes drawn while it went.
+ const late=rig({scene:scene("saved"),note:"Logo"});const history=withHistory(late,[]);let sent:()=>void=()=>{};
+ late.io.attach=vi.fn(()=>new Promise<void>(resolve=>{sent=resolve;}));
+ history.keep=vi.fn(async()=>{history.list=vi.fn(async()=>[{id:"new-1",name:"Logo",kind:"attached" as const,at:3,thumb:null}]);return{id:"new-1"};});
+ const other=await late.open();other.querySelector<HTMLButtonElement>(".primary")!.click();await flush();late.edit("more");sent();await flush();
+ expect(other.textContent).toContain("Your later edits remain a draft.");
+ discardX(other).click();expect(detail()).toBe(stays);
+});
 it("a discard's question says a copy kept in the sketch history stays, and only when there is one",async()=>{
  const detail=()=>document.querySelector("dialog.confirm-dialog p")!.textContent;
  // Reopened from disk as a draft kept in the history.
  const kept=rig({scene:scene("saved"),note:"Move the heading",entry:"h1"});const root=await kept.open();
  discardX(root).click();
- expect(detail()).toBe("Its drawing and note are deleted from this Mac. The copy kept in your sketches below stays.");
+ expect(detail()).toBe("Its drawing and note are deleted from this Mac. Any copy of it in your sketches below stays.");
  document.querySelector<HTMLButtonElement>("dialog.confirm-dialog .confirm-dialog-cancel")!.click();
  dropSketches(new Set());
  const fresh=rig({scene:scene("saved"),note:"Move the heading"});const other=await fresh.open();
