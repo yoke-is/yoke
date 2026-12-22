@@ -37,9 +37,9 @@ export function docLink(path: string, children: Child[], o: DocOpener): HTMLElem
 }
 
 /** Loaded when a document opens: markdownView draws these links, so it imports this file. */
-async function markdownOf(text: string, scope: string, project: string): Promise<HTMLElement[]> {
+async function markdownOf(text: string, scope: string, project: string, folder: string): Promise<HTMLElement[]> {
   const { markdown } = await import("./markdownView");
-  return markdown(text, undefined, undefined, scope, undefined, project);
+  return markdown(text, undefined, undefined, scope, undefined, project, undefined, false, folder);
 }
 
 function showDocument(path: string, from: HTMLElement, o: DocOpener) {
@@ -61,7 +61,7 @@ function showDocument(path: string, from: HTMLElement, o: DocOpener) {
   dismiss.focus();
   o.call("document_read", { id: o.project, path }).then(async (got) => {
     const doc = got as Document;
-    return /\.txt$/i.test(doc.name) ? [h("pre", {}, doc.text)] : markdownOf(doc.text, `doc:${o.project}:${path}`, o.project);
+    return /\.txt$/i.test(doc.name) ? [h("pre", {}, doc.text)] : markdownOf(doc.text, `doc:${o.project}:${path}`, o.project, path.slice(0, path.lastIndexOf("/") + 1));
   }).then(
     (drawn) => {
       if (scrim.isConnected) body.replaceChildren(...drawn);

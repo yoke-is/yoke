@@ -28,6 +28,11 @@ for (const [name, engine] of Object.entries({ chromium, webkit })) {
     await page.keyboard.press('Enter');
     const dialog = page.getByRole('dialog', { name: 'autonomy-by-role-evaluation.md' });
     await dialog.getByRole('cell', { name: 'Intern' }).waitFor();
+    const nested = await dialog.getByRole('link', { name: 'the plan' }).evaluate((el) => {
+      const s = getComputedStyle(el);
+      return [s.cursor, s.textDecorationLine];
+    });
+    assert.deepEqual(nested, ['pointer', 'underline'], 'a link in the document looks like one');
     await page.screenshot({ path: `${out}/document-link-open-${name}${tag}.png` });
     await page.keyboard.press('Escape');
     await dialog.waitFor({ state: 'detached' });

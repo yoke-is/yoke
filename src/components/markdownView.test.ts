@@ -73,6 +73,23 @@ describe("links to a document in the project's folder", () => {
     await vi.waitFor(() => expect(dialog()?.querySelector(".doc-body pre")?.textContent).toBe("*as is*"));
   });
 
+  it.each([
+    ["docs/plan.md", "docs/details.md"],
+    ["plan.md", "details.md"],
+    ["/Users/ada/site/docs/plan.md", "/Users/ada/site/docs/details.md"],
+  ])("in an opened document (%s) are read from that document's folder", async (opened, nested) => {
+    call.mockImplementation(async (cmd) => (cmd === "document_read" ? { name: "plan.md", text: "[details](details.md) [other](/Users/ada/site/other.md)" } : null));
+    const at = await drawn(`[plan](${opened})`);
+    at.querySelector<HTMLElement>('[role="link"]')!.click();
+    await vi.waitFor(() => expect(dialog()?.querySelectorAll('.doc-body [role="link"]').length).toBe(2));
+    const [details, other] = dialog()!.querySelectorAll<HTMLElement>('.doc-body [role="link"]');
+    details.click();
+    expect(call).toHaveBeenLastCalledWith("document_read", { id: "P", path: nested });
+    other.click();
+    expect(call).toHaveBeenLastCalledWith("document_read", { id: "P", path: "/Users/ada/site/other.md" });
+    for (const close of document.querySelectorAll<HTMLElement>(".doc-close")) close.click();
+  });
+
   it("say why a document can't be shown, in the core's words", async () => {
     call.mockImplementation(async (cmd) => {
       if (cmd === "document_read") throw { kind: "refused", message: "There is no such document in the project's folder." };
