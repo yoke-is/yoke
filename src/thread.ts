@@ -559,6 +559,8 @@ function mentionSource(text: string): string {
 /** The recipient handles written outside code and quoted lines, as `mentionKey`s. Where a
  *  mention could mean more than one handle, `knows` picks the longest it knows. */
 export function authoredMentions(text: string, knows?: (key: string) => boolean): string[] {
+  // Most messages of a long thread mention no one, and masking their code and quotes is the slow part.
+  if (!text.includes("@")) return [];
   return mentionsIn(mentionSource(text), knows).map((m) => mentionKey(m.handle));
 }
 
