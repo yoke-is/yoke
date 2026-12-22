@@ -216,8 +216,9 @@ fn ask_lead_to_answer(b: &KitchenBridge, project: &Project, id: &str) -> bool {
 /// How long before an ask for the lead's answer that didn't go is tried again.
 const ASK_AGAIN: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// Ask the lead, once, to answer message `id` from the findings `researcher` left in `file`; one
-/// that didn't go is tried again on a later poll. The message stays open for that answer.
+/// Ask the lead, once, to answer message `id` from the researcher's findings in `file`; one that
+/// didn't go is tried again on a later poll, and none goes while everything is stopped. The
+/// message stays open for that answer.
 fn ask_lead_to_follow_up(
     b: &KitchenBridge,
     project: &Project,
@@ -226,7 +227,9 @@ fn ask_lead_to_follow_up(
     file: &str,
 ) -> Result<()> {
     let now = now_ms();
-    if dispatch.lead_asked || now.saturating_sub(dispatch.ask_tried) < ASK_AGAIN.as_millis() as u64
+    if dispatch.lead_asked
+        || now.saturating_sub(dispatch.ask_tried) < ASK_AGAIN.as_millis() as u64
+        || crate::remote_recovery::running(b).is_err()
     {
         return Ok(());
     }
@@ -1500,8 +1503,10 @@ mod tests {
             .to_string();
         assert_eq!(tickets_to(&r, "sous").len(), 1);
 
-        // Its findings show under the message, which stays open. An ask the lead's swarm refused is
-        // tried again a minute later.
+        // Its findings show under the message, which stays open. While everything is stopped the
+        // lead isn't asked; an ask its swarm refused is tried again a minute later.
+        let stopped = r.bridge.store().dir().join(crate::stop::FILE);
+        fs::write(&stopped, "{}").unwrap();
         let refused = r.dir.path().join("ticket-refused");
         fs::write(&refused, "ERR_KITCHEN unknown cook sous").unwrap();
         write_reply(
@@ -1516,9 +1521,13 @@ mod tests {
             [&format!("{RECEIPT}@researcher-1 is on it."), findings]
         );
         assert!(reply_text(&t, &p.id, &id, true).is_empty());
+        assert_eq!(tickets_to(&r, "sous").len(), 1);
+        fs::remove_file(&stopped).unwrap();
+        t.poll(&r.bridge, &p.id).unwrap();
         fs::remove_file(&refused).unwrap();
         // The refused try is in the calls too.
         let tried = tickets_to(&r, "sous").len();
+        assert!(tried > 1);
         t.poll(&r.bridge, &p.id).unwrap();
         assert_eq!(tickets_to(&r, "sous").len(), tried);
         let record = record_path(&r.bridge, &id, "handoff").unwrap();

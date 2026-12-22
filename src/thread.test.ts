@@ -1056,6 +1056,14 @@ describe("oldestWaiting", () => {
     ];
     expect(oldestWaiting(turns(events), "Y", now)).toBe(45 * 60_000);
   });
+  it("doesn't count a message a researcher is on, until its findings leave the lead to answer", () => {
+    const note = (file: string, more: object) => ({ type: "reply", id: "asked", at: 1, file, seq: null, is_final: false, ...more }) as ChatEvent;
+    const passed = [sent("asked", 0), note("asked.1.md", { text: "<!-- yoke:front-desk-receipt -->@researcher-1 is on it." })];
+    expect(oldestWaiting(turns(passed), "Y", now)).toBeNull();
+    const found = [...passed, note("found.md", { text: "A test timed out.", from: "researcher-1" })];
+    expect(oldestWaiting(turns(found), "Y", now)).toBe(now);
+    expect(waitState(turns(found)[0]!, now)).toBe("slow");
+  });
   it("is null when nothing waits, and leaves out a message left a day ago", () => {
     expect(oldestWaiting([], "Y", now)).toBeNull();
     expect(oldestWaiting(turns([sent("old", 0)]), "Y", 25 * 3600_000)).toBeNull();

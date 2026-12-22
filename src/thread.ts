@@ -271,6 +271,8 @@ function buildTurns(events: ChatEvent[]): Turn[] {
     } else {
       t.replies.push(part(e, { key: eventKey(e), at: e.at, text: e.text, isFinal: e.is_final, ...(e.from ? { from: e.from } : {}) }));
       t.answered ||= e.is_final;
+      // A researcher's findings on what the lead handed it: the message waits for the lead again.
+      if (e.from && !e.is_final) t.handedOff = false;
     }
   }
   // Progress notes in order, the answer last.
