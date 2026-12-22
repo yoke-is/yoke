@@ -5,6 +5,7 @@
 //! loses nothing. It reconnects with backoff; a revoked key doesn't, until it is paired again.
 //! Stop closes it, and only Resume opens it again.
 
+use super::agents::Agent;
 use super::key::NodeKey;
 use super::pairing::{connecting, Paired};
 use super::Shared;
@@ -32,6 +33,22 @@ pub struct Follow {
     /// even when a later change follows them again first.
     #[serde(skip)]
     pub dropped: BTreeSet<String>,
+    /// The pairing `output` was begun in: another account, or a new pairing, begins again.
+    #[serde(default)]
+    to: Option<Paired>,
+    /// For each project's room, whose agents' output goes there and from where.
+    #[serde(default)]
+    output: BTreeMap<String, Output>,
+}
+
+/// The agents whose output goes to a room.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Output {
+    /// The project as the app that starts its agents names it.
+    project: String,
+    /// The tag of each agent it had when the node began to follow it, and how long the agent's
+    /// output was: that much never goes.
+    before: BTreeMap<String, (Option<String>, u64)>,
 }
 
 impl Follow {
@@ -51,11 +68,38 @@ impl Follow {
         super::pairing::write_atomic(dir, FOLLOW_FILE, &serde_json::to_vec(self)?)
     }
 
-    /// `node.follow {projects}`: follow exactly these, keeping the number each already had.
-    pub fn set(&mut self, dir: &Path, projects: &[String]) -> Result<(), String> {
+    /// `node.follow {projects, project_ids}`: follow exactly these, keeping the number each already
+    /// had. `ids` holds the app's own id of the project each room is; one it doesn't name goes by
+    /// its room id. `to` is the pairing now, and `agents` every agent the node has with how long
+    /// its output is.
+    pub fn set(
+        &mut self,
+        dir: &Path,
+        projects: &[String],
+        ids: &BTreeMap<String, String>,
+        to: Option<Paired>,
+        agents: &[(&Agent, u64)],
+    ) -> Result<(), String> {
         if let Some(bad) = projects.iter().find(|p| !valid_project(p)) {
             return Err(format!("{bad:?} isn't a project's room id"));
         }
+        let output = projects
+            .iter()
+            .map(|room| {
+                let project = ids.get(room).unwrap_or(room);
+                // Followed already, in this pairing, for the same project: its place is kept.
+                let same = (self.output.get(room))
+                    .filter(|o| self.to == to && o.project == *project)
+                    .filter(|_| self.projects.contains_key(room));
+                let begun = || Output {
+                    project: project.clone(),
+                    before: (agents.iter().filter(|(a, _)| a.project == *project))
+                        .map(|(a, len)| (a.id.clone(), (a.tag.clone(), *len)))
+                        .collect(),
+                };
+                (room.clone(), same.cloned().unwrap_or_else(begun))
+            })
+            .collect();
         let mut dropped = self.dropped.clone();
         dropped.extend(
             (self.projects.keys())
@@ -63,6 +107,8 @@ impl Follow {
                 .cloned(),
         );
         let next = Follow {
+            to,
+            output,
             projects: projects
                 .iter()
                 .map(|p| (p.clone(), self.projects.get(p).copied().unwrap_or(0)))
@@ -73,6 +119,24 @@ impl Follow {
             .map_err(|e| format!("couldn't save what the node follows: {e}"))?;
         *self = next;
         Ok(())
+    }
+
+    /// The followed room that is `project`, as the app names it.
+    pub fn room(&self, project: &str) -> Option<&str> {
+        (self.output.iter())
+            .find(|(room, o)| o.project == project && self.projects.contains_key(*room))
+            .map(|(room, _)| room.as_str())
+    }
+
+    /// The room `agent`'s output goes to in the pairing `to`, and from where in it.
+    pub fn output(&self, to: &Paired, agent: &Agent) -> Option<(&str, u64)> {
+        let room = self
+            .room(&agent.project)
+            .filter(|_| self.to.as_ref() == Some(to))?;
+        let before = self.output[room].before.get(&agent.id);
+        // One with another tag is an earlier agent that had this id.
+        let from = before.filter(|(tag, _)| *tag == agent.tag);
+        Some((room, from.map_or(0, |(_, len)| *len)))
     }
 }
 
@@ -362,9 +426,11 @@ fn session(
         let ping = ms("ping_ms", 15_000).clamp(Duration::from_millis(50), Duration::from_secs(60));
         let dead = ms("offline_ms", 45_000).max(ping * 2);
         set_state(shared, "online", None);
+        shared.lock().live = Some((p.clone(), BTreeSet::new()));
         follow_loop(shared, dir, &mut ws, (ping, dead), &over, unread)
     };
     let end = run().unwrap_or_else(|e| e);
+    shared.lock().live = None;
     if up.is_some_and(|t| t.elapsed() >= steady) {
         backoff.reset();
     }
@@ -536,6 +602,11 @@ fn publish(shared: &Shared, attached: &BTreeMap<String, bool>) {
         })
         .collect();
     s.uplink["projects"] = projects.into();
+    if let Some((_, live)) = &mut s.live {
+        *live = (attached.iter().filter(|(_, l)| **l))
+            .map(|(k, _)| k.clone())
+            .collect();
+    }
 }
 
 #[cfg(test)]
@@ -565,13 +636,17 @@ mod tests {
     fn following_keeps_each_projects_number_and_refuses_what_isnt_a_room() {
         let dir = tempfile::tempdir().unwrap();
         let (a, b) = ("a".repeat(32), "b".repeat(32));
-        let mut f = Follow::default();
-        f.set(dir.path(), std::slice::from_ref(&a)).unwrap();
+        let (mut f, none) = (Follow::default(), BTreeMap::new());
+        f.set(dir.path(), std::slice::from_ref(&a), &none, None, &[])
+            .unwrap();
         f.projects.insert(a.clone(), 7);
-        f.set(dir.path(), &[a.clone(), b.clone()]).unwrap();
+        f.set(dir.path(), &[a.clone(), b.clone()], &none, None, &[])
+            .unwrap();
         assert_eq!(f.projects[&a], 7, "kept");
         assert_eq!(f.projects[&b], 0, "new from the start");
-        assert!(f.set(dir.path(), &["../x".into()]).is_err());
+        assert!(f
+            .set(dir.path(), &["../x".into()], &none, None, &[])
+            .is_err());
         assert_eq!(
             Follow::read(dir.path()),
             f,
@@ -584,10 +659,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (a, b) = ("a".repeat(32), "b".repeat(32));
         let mut f = Follow::default();
-        f.set(dir.path(), &[a.clone(), b.clone()]).unwrap();
+        let none = BTreeMap::new();
+        f.set(dir.path(), &[a.clone(), b.clone()], &none, None, &[])
+            .unwrap();
         assert!(f.dropped.is_empty());
-        f.set(dir.path(), std::slice::from_ref(&b)).unwrap();
-        f.set(dir.path(), &[a.clone(), b.clone()]).unwrap();
+        f.set(dir.path(), std::slice::from_ref(&b), &none, None, &[])
+            .unwrap();
+        f.set(dir.path(), &[a.clone(), b.clone()], &none, None, &[])
+            .unwrap();
         assert_eq!(f.dropped, BTreeSet::from([a.clone()]));
         // Only the connection's own record: the saved file has the projects alone.
         let saved = Follow::read(dir.path());

@@ -96,6 +96,10 @@ pub struct Frame {
     /// says they hold a verified mailbox, so the relay took them out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left_domain: Option<String>,
+    /// A relay `member` frame with `left`: the creator closed the domain that let them in, which
+    /// takes them out as Remove does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taken_out: Option<bool>,
     /// A relay `member` frame: the host removed them, and they redeemed an invite since. The
     /// relay keeps that mark until the host's app admits them; it lets them in meanwhile only
     /// through a reusable link (`admitted`).
@@ -559,9 +563,17 @@ pub struct Room {
     /// Devices the last key change couldn't wrap its key to, by member and device id.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     key_missed: Vec<(String, String)>,
-    /// The host removed someone since the last key change began: another one is due.
+    /// The host removed someone, or a domain took them out, since the last key change began:
+    /// another one is due.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     rekey: bool,
+    /// Members a domain took out since the last key change began, whose device chains it ends.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    taken_out: Vec<String>,
+    /// People this room's relay has said are let in, kept once the host has device keys: only they
+    /// can go missing from its member list (`note_missing`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    listed: Vec<String>,
     /// Links a key change replaced that the relay hasn't retired yet: tried again until it does.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     retire_links: Vec<String>,
@@ -676,6 +688,8 @@ impl Room {
         r.channel_told.clear();
         // The new relay has recorded no removals: they're sent to it (`resend_removals`).
         r.recorded.clear();
+        // Nor has it let anyone in yet: nobody is missing from its member list.
+        r.listed.clear();
         r.name_sent = None;
         r
     }
@@ -1572,6 +1586,10 @@ pub struct HostRoom {
     /// People let in whose leave came while the member list couldn't be read: until a list
     /// read with no removal racing it says whether they are still in, their messages wait.
     unchecked_leaves: Vec<String>,
+    /// Those of `Room::listed` the relay's member list no longer has, with when that was noted (Unix
+    /// seconds), until a frame says they left or `missing_are_out` settles it. Never kept: the next
+    /// launch's first list notes them again.
+    missing: Vec<(String, u64)>,
     /// The Sends to agents handed to the window, by member and message id, and when.
     offered: std::collections::HashMap<(String, String), std::time::Instant>,
     /// The app's data folder, which holds the project's Library.
@@ -1737,6 +1755,7 @@ impl HostRoom {
             backlog_until: None,
             removals: 0,
             unchecked_leaves: Vec::new(),
+            missing: Vec::new(),
             offered: std::collections::HashMap::new(),
             store_dir: app_dir.to_path_buf(),
             library_in: crate::library_room::Assembler::default(),
@@ -2057,6 +2076,10 @@ impl HostRoom {
             "member" if from == RELAY => match (&f.member, &f.name) {
                 (Some(id), _) if f.left == Some(true) => {
                     let was = self.member(id).cloned();
+                    let by_domain = f.taken_out == Some(true) || f.left_domain.is_some();
+                    if by_domain {
+                        self.taken_out(id);
+                    }
                     self.left(id, members);
                     if let (Some(domain), Some(m)) = (&f.left_domain, was) {
                         if self.member(id).is_none() {
@@ -4140,6 +4163,7 @@ impl HostRoom {
                     self.gone(&id);
                 }
             }
+            self.note_missing(&list, crate::chat::now_ms() / 1000);
         }
         for m in list {
             let unrecorded =
@@ -4949,6 +4973,7 @@ impl HostRoom {
         };
         m.admitted = true;
         m.asked_again = false;
+        self.note_listed(member);
         // A guest admitted after the last snapshot left the relay's backlog still gets one.
         self.forget_snapshots();
         self.persist();
@@ -5607,6 +5632,7 @@ impl HostRoom {
         self.room.held.retain(|h| h.member != id);
         self.room.asking.retain(|h| h.member != id);
         self.room.key_asks.remove(id);
+        self.unlist(id);
         self.drop_unowned_agents();
     }
 
@@ -5649,6 +5675,7 @@ impl HostRoom {
         self.room.held.retain(|h| h.member != member);
         self.room.asking.retain(|h| h.member != member);
         self.room.key_asks.remove(member);
+        self.unlist(member);
         // In the removal's own write, so a key change follows it even after a crash.
         self.room.rekey = self.host_keys.is_some();
         self.drop_unowned_agents();
@@ -6966,6 +6993,8 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         migrated: false,
         key_missed: Vec::new(),
         rekey: false,
+        taken_out: Vec::new(),
+        listed: Vec::new(),
         retire_links: Vec::new(),
         moved_from: None,
         name_sent: None,
@@ -10707,8 +10736,7 @@ pub(crate) mod tests {
             id: "m1".into(),
             at: 1,
             file: "send-unconfirmed-m1.md".into(),
-            text: "Yoke couldn't confirm that Concierge got this message (local diagnostic). It may have arrived: check before sending it again.".into(),
-        };
+            text: "Yoke couldn't confirm that Concierge got this message (local diagnostic). It may have arrived: check before sending it again.".into(), by_concierge: false, };
         assert!(matches!(
             fit_event(event),
             Some(Event::Posted { text, .. })
@@ -12594,6 +12622,7 @@ pub(crate) mod tests {
                 "Choose A\n\n![A](data:image/png;base64,{})",
                 "a".repeat(MAX_PLAIN)
             ),
+            by_concierge: false,
         };
         let Event::Posted { text, .. } = fit_event(event).unwrap() else {
             panic!("posted event");
@@ -12613,6 +12642,7 @@ pub(crate) mod tests {
             at: 1,
             file: "M.md".into(),
             text: format!("Here is the board.\n\n![Board](data:image/png;base64,{data})\n\nDone."),
+            by_concierge: false,
         };
         assert!(serde_json::to_string(&event).unwrap().len() > MAX_PLAIN);
         let fitted = fit_event(shrunk(vec![event], &|| false).remove(0)).unwrap();
@@ -12640,6 +12670,7 @@ pub(crate) mod tests {
                 "{}\n\n![Board](data:image/png;base64,{data})",
                 "a".repeat(MAX_PLAIN - 5_000)
             ),
+            by_concierge: false,
         };
         let crowded = shrunk(vec![crowded], &|| false).remove(0);
         let Event::Posted { text, .. } = fit_event(crowded).unwrap() else {
@@ -12672,6 +12703,7 @@ pub(crate) mod tests {
             at: n,
             file: format!("p{n}.md"),
             text: format!("post {n}"),
+            by_concierge: false,
         };
         let read = |looked, n| Gathered {
             looked,
@@ -12698,6 +12730,7 @@ pub(crate) mod tests {
             at: 1,
             file: format!("{id}.md"),
             text: format!("![Board](data:image/png;base64,{data})"),
+            by_concierge: false,
         };
         let events: Vec<Event> = ["A", "B", "C", "D", "E"].map(shot).into();
         // A deadline already spent (or a stop already pressed) starts no conversion at all.
@@ -12908,6 +12941,7 @@ pub(crate) mod tests {
             at: 2,
             file: "update.md".into(),
             text: "Public update".into(),
+            by_concierge: false,
         };
         let notice: Event = serde_json::from_value(serde_json::json!({
             "type":"sent", "id":"n", "at":3, "text":"@fern task-1 (Ship it) is done.",
