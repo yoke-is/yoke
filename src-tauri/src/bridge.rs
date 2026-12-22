@@ -7961,6 +7961,17 @@ esac
     }
 
     #[test]
+    fn the_boards_comment_reads_dont_start_a_bead_list_after_others_writes() {
+        let (rig, p, manifest) = embedded_project(Duration::from_secs(3600));
+        shown(&rig, &p).unwrap();
+        fs::write(&manifest, "root-2").unwrap();
+        let ids = ["p-1".to_string()];
+        crate::beads::last_comments(&rig.bridge, &p, &ids).unwrap();
+        crate::beads::blocked_comments(&rig.bridge, &p, &ids).unwrap();
+        assert_eq!(lists_run(&rig), 1);
+    }
+
+    #[test]
     fn a_running_bead_list_is_shared_across_others_writes_but_not_yokes_own() {
         for own in [false, true] {
             let (mut rig, p, manifest) = embedded_project(Duration::from_secs(3600));

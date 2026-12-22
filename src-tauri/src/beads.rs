@@ -1069,7 +1069,8 @@ pub fn last_comments(
     project: &Project,
     ids: &[String],
 ) -> Result<std::collections::BTreeMap<String, String>> {
-    Ok(last_comments_in(b, project, &list(b, project)?, ids))
+    let listed = recent(b, project, READ_TIMEOUT)?;
+    Ok(last_comments_in(b, project, &listed, ids))
 }
 
 /// `last_comments` for a list already read, whose comment counts say which tasks to read again.
@@ -1210,7 +1211,7 @@ pub fn blocked_comments(
     project: &Project,
     ids: &[String],
 ) -> Result<std::collections::BTreeMap<String, Option<Vec<Comment>>>> {
-    let counts: std::collections::HashMap<String, u64> = list(b, project)?
+    let counts: std::collections::HashMap<String, u64> = recent(b, project, READ_TIMEOUT)?
         .into_iter()
         .filter_map(|bead| Some((bead.id, bead.comment_count?)))
         .collect();
