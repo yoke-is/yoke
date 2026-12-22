@@ -39,6 +39,9 @@ const DIR: &str = "project-chat";
 pub struct Place {
     /// The newest server event read: the next read asks from here.
     pub seq: u64,
+    /// The room whose log `seq` counts in. A place kept for another room starts over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<String>,
     /// How many of the thread's events have been looked at for posting.
     pub posted: usize,
     /// How many events the thread held when the project was first seen moved: none of them, nor
@@ -111,6 +114,13 @@ pub fn sync(
     running: &dyn Fn() -> bool,
 ) -> Result<Place, String> {
     let saved: Option<Place> = read_json(&path(dir, project)).map_err(|e| e.to_string())?;
+    let room = crate::project_tasks::room_of(dir, project);
+    // In a new room, the event numbers and ids of the old one mean nothing: the project is seen
+    // moved afresh.
+    let saved = saved.filter(|p| match (&p.room, &room) {
+        (Some(was), Some(now)) => was == now,
+        _ => true,
+    });
     let mut place = match saved {
         Some(place) => place,
         // bd is read-only from the start of a move, which can still fail: until the server says it
@@ -127,6 +137,10 @@ pub fn sync(
             }
         }
     };
+    // A place saved before rooms were kept takes the room it is in now as its own.
+    if room.is_some() {
+        place.room = room;
+    }
     let posted = post_new(dir, threads, project, server, running, &mut place);
     save(dir, project, &place)?;
     posted?;

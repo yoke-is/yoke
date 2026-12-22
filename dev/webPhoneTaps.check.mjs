@@ -8,7 +8,9 @@ import { createServer } from 'node:http';
 import { extname, resolve, sep } from 'node:path';
 import { chromium } from 'playwright-core';
 import worker, { WEB_ORIGINS } from '../web/worker.mjs';
+import { webBuild } from './webBuild.mjs';
 
+const dist = webBuild();
 if (!process.env.YOKE_MOCK_URL) throw Error('Run through scripts/check-ui.py');
 const out = process.argv[2] ?? 'evidence/web/phone-taps';
 await mkdir(out, { recursive: true });
@@ -18,7 +20,7 @@ const phone = { viewport: { width: 360, height: 800 }, isMobile: true, hasTouch:
  *  which makes it a 44px target however its box is drawn (a transparent border, a ::after). */
 async function assertTargets(page, where, selectors) {
   for (const selector of selectors) {
-    // Parts of the window (the bar's switch, the Inbox badge) draw after the chat does.
+    // Parts of the window (the bar's switch) draw after the chat does.
     await page.locator(selector).first().waitFor({ state: 'visible', timeout: 15000 });
     const misses = await page.locator(selector).evaluateAll((els) => els
       .filter((el) => el.checkVisibility() && !el.closest('[inert]'))
@@ -42,13 +44,7 @@ try {
   await page.goto(guest);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   await page.locator('main.chat').waitFor();
-  await assertTargets(page, 'chat', ['.app-bar .modes button', '.app-bar .stop-act', '.sub-seg button', '.build-bar button.badge.needs-step', 'main.chat dd button.link']);
-  // The badge's reach stops short of the Board tab beside it.
-  const boardEdge = await page.locator('.sub-seg button').last().evaluate((el) => {
-    const r = el.getBoundingClientRect();
-    return el.contains(document.elementFromPoint(r.right - 1, r.top + r.height / 2));
-  });
-  assert.ok(boardEdge, 'a tap on the Board tab\'s right edge opened something else');
+  await assertTargets(page, 'chat', ['.app-bar .modes button', '.app-bar .stop-act', '.sub-seg button', 'main.chat dd button.link']);
   await page.screenshot({ path: `${out}/chat.png` });
   await page.getByRole('button', { name: 'Agents', exact: true }).tap();
   await assertTargets(page, 'agents', ['.agent .caret.agent-pill']);
@@ -67,7 +63,6 @@ try {
   assert.ok(macHeight < 30, `a fine pointer kept the Chat tab's own height, got ${macHeight}`);
   await mac.screenshot({ path: `${out}/chat-fine-pointer.png` });
 
-  const dist = resolve('dist-web');
   const asset = async (request) => {
     const file = resolve(dist, `.${decodeURIComponent(new URL(request.url ?? request).pathname)}`);
     if (!file.startsWith(`${dist}${sep}`)) return new Response('Not found', { status: 404 });

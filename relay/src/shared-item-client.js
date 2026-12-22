@@ -17,6 +17,12 @@ const asker = { token: null, standing: null, retry: false, reading: null };
 /** Whether the item was redacted on the host's Mac (its snapshot says `floor` or `full`): only then are
  *  placeholders in its words drawn as blurs, so no one can forge one in a link that hides nothing. */
 let blurred = false;
+/** Whether the item's tasks and epics go by aliases (`hidden-1`), as a link for anyone with Hide
+ *  sensitive data on seals them: their pills say `task-•••` and open nothing in the app. */
+let hiddenIds = false;
+const isHidden = id => hiddenIds && /^hidden-[0-9]{1,4}$/.test(id);
+/** The id of the item this page shows: only it can be opened by the page's own link. */
+let ownId = null;
 
 /** A run of the item's words as the page shows them: placeholders as blurs when the item was
  *  redacted. `redactedParts` is `src/redactedText.ts`, which the relay puts before this script. */
@@ -33,6 +39,12 @@ function encodeBase64Url(bytes) {
 
 function itemTarget({ kind, id }) {
   if (typeof id !== 'string' || id.length > 128) return null;
+  // The app finds a task or epic sealed under an alias by its link, which its host keeps.
+  if (kind !== 'message' && isHidden(id)) {
+    if (id !== ownId) return null;
+    const share = main.dataset.item?.split('/').pop();
+    return share && /^[A-Za-z0-9_-]{1,64}$/.test(share) ? new URLSearchParams({ room: main.dataset.room, kind, share }) : null;
+  }
   const valid = kind === 'message' ? /^[A-Za-z0-9_-]+(?:#[0-9]+)?$/ : /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/;
   return valid.test(id) ? new URLSearchParams({ room: main.dataset.room, kind, id }) : null;
 }
@@ -58,6 +70,58 @@ function showUnavailable(message = unavailable) {
 }
 
 let currentKey = null;
+/** The link's key as the fragment gave it, for the key of a member's full copy. */
+let linkBytes = null;
+
+/** Opens a sealed item and checks it is one; `bound` is what it was sealed beside, if anything. */
+async function openItem(key, sealed, bound) {
+  const bytes = decodeBase64Url(sealed);
+  if (bytes.length <= 28) throw new Error(); // An AES-GCM nonce and tag surround the item.
+  const cipher = { name: 'AES-GCM', iv: bytes.subarray(0, 12), ...(bound && { additionalData: bound }) };
+  const plain = await crypto.subtle.decrypt(cipher, key, bytes.subarray(12));
+  const item = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plain));
+  if (!item || !['message', 'task', 'epic'].includes(item.kind) || typeof item.title !== 'string' ||
+      typeof item.text !== 'string') throw new Error();
+  return item;
+}
+
+/**
+ * A member's full copy of a link that hides sensitive data, or null, and then the page shows the
+ * hidden one. Its key needs the link's key and a half the relay gives only to members; it opens
+ * only for this link, beside the hidden copy `hidden` it was sealed with.
+ */
+async function readFull(token, hidden) {
+  try {
+    const response = await fetch(main.dataset.item + '/full', {
+      cache: 'no-store',
+      credentials: 'omit',
+      redirect: 'error',
+      referrerPolicy: 'no-referrer',
+      headers: { authorization: 'Bearer ' + token },
+    });
+    if (!response.ok) return null;
+    const { sealed, half } = await response.json();
+    const halfBytes = decodeBase64Url(half);
+    if (!linkBytes || halfBytes.length !== 32) return null;
+    const words = new TextEncoder();
+    const both = new Uint8Array(64);
+    both.set(linkBytes);
+    both.set(halfBytes, 32);
+    const base = await crypto.subtle.importKey('raw', both, 'HKDF', false, ['deriveKey']);
+    const key = await crypto.subtle.deriveKey(
+      { name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(), info: words.encode('yoke item full copy v1') },
+      base, { name: 'AES-GCM', length: 256 }, false, ['decrypt'],
+    );
+    const id = words.encode(main.dataset.item.split('/').pop());
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', words.encode(hidden)));
+    const bound = new Uint8Array(id.length + digest.length);
+    bound.set(id);
+    bound.set(digest, id.length);
+    return await openItem(key, sealed, bound);
+  } catch {
+    return null;
+  }
+}
 
 async function readItem(key, token) {
   currentKey = key;
@@ -76,14 +140,16 @@ async function readItem(key, token) {
   if (!response.ok) throw new Error();
 
   const { sealed, member } = await response.json();
-  const bytes = decodeBase64Url(sealed);
-  if (bytes.length <= 28) throw new Error(); // An AES-GCM nonce and tag surround the item.
-  const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes.subarray(0, 12) }, key, bytes.subarray(12));
-  const item = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plain));
-  if (!item || !['message', 'task', 'epic'].includes(item.kind) || typeof item.title !== 'string' ||
-      typeof item.text !== 'string') throw new Error();
+  let item = await openItem(key, sealed);
+  if (member === true && token && item.level === 'full') {
+    // The full copy is the item as members see it, so its own level, with nothing hidden, draws it.
+    const full = await readFull(token, sealed);
+    if (full?.kind === item.kind) item = full;
+  }
 
   blurred = item.level === 'floor' || item.level === 'full';
+  hiddenIds = item.level === 'full';
+  ownId = item.id;
   title.replaceChildren(...shown(item.title || 'Shared ' + item.kind));
   showItem(item);
   status.textContent = '';
@@ -156,7 +222,7 @@ function pillOf(raw) {
 }
 
 /** `task-7k2.5` for `yoke-7k2.5`, as the app labels it (beadLabel in src/boardLogic.ts). */
-const labelOf = ({ id, epic }) => (epic ? 'epic-' : 'task-') + id.slice(id.lastIndexOf('-') + 1);
+const labelOf = ({ id, epic }) => (epic ? 'epic-' : 'task-') + (isHidden(id) ? '•••' : id.slice(id.lastIndexOf('-') + 1));
 const wordsOf = ({ status, needsYou, epic }) => {
   const words = status ? COLUMN_NAMES[status] + (needsYou && status !== 'done' ? ', needs you' : '') : 'Status unknown';
   return epic ? 'Epic, ' + words.toLowerCase() : words;
@@ -185,10 +251,11 @@ function beadPill(pill, text) {
   if (pill.priority !== null || pill.size) {
     link.append(el('span', 'badges', pill.priority === null ? null : chiclet(pill.priority), pill.size ? el('span', 'size', pill.size) : null));
   }
-  link.href = appHref(pill.epic ? 'epic' : 'task', pill.id);
+  const hidden = isHidden(pill.id);
+  if (!hidden) link.href = appHref(pill.epic ? 'epic' : 'task', pill.id);
   const details = [wordsOf(pill), pill.priority === null ? null : `P${pill.priority} ${PRIORITY[pill.priority][0]}`, pill.size ? 'Size ' + pill.size : null];
-  link.title = [pill.id, ...details.filter(Boolean), 'open in Yoke for Mac'].join(' · ');
-  link.setAttribute('aria-label', [labelOf(pill), ...details.filter(Boolean), 'Open in Yoke for Mac'].join(' · '));
+  link.title = [hidden ? labelOf(pill) : pill.id, ...details.filter(Boolean), hidden ? null : 'open in Yoke for Mac'].filter(Boolean).join(' · ');
+  link.setAttribute('aria-label', [labelOf(pill), ...details.filter(Boolean), hidden ? null : 'Open in Yoke for Mac'].filter(Boolean).join(' · '));
   return link;
 }
 
@@ -276,7 +343,8 @@ function initials(name) {
  *  and its @-mentions as the app draws them. */
 function withPills(text, refs, mentions = null) {
   const spelled = new Map();
-  for (const ref of refs) for (const spelling of [ref.id, labelOf(ref)]) if (!spelled.has(spelling)) spelled.set(spelling, ref);
+  // A hidden ref's label is the same for every one of them, so only its alias finds it.
+  for (const ref of refs) for (const spelling of isHidden(ref.id) ? [ref.id] : [ref.id, labelOf(ref)]) if (!spelled.has(spelling)) spelled.set(spelling, ref);
   const beads = [...spelled.keys()].sort((a, b) => b.length - a.length).map(escapeRegExp);
   const message = '(?:Yoke msg |msg-)([0-7][0-9A-HJKMNP-TV-Z]{25})';
   const pattern = new RegExp(`(?<![\\w./:-])(?:${message}${beads.length ? '|(' + beads.join('|') + ')' : ''})(?![\\w-]|\\.[A-Za-z0-9])`, 'g');
@@ -1035,6 +1103,7 @@ async function openSharedItem() {
   try {
     const bytes = decodeBase64Url(encoded);
     if (bytes.length !== 32) throw new Error();
+    linkBytes = bytes;
     // Decrypts the item, and encrypts a member's reply for the host's Yoke.
     const key = await crypto.subtle.importKey('raw', bytes, { name: 'AES-GCM' }, false, ['decrypt', 'encrypt']);
     await readItem(key);

@@ -203,11 +203,12 @@ export class Leases {
     this.record(by.user, "stop", task, { outcome, node: by.node });
   }
 
-  /** Puts stopped work back on the board because a person who could stop it says so; nothing else does. */
-  allow(user: string, task: string): void {
+  /** Puts stopped work back on the board because a person who could stop it says so; nothing else does.
+   *  When none of them `canWrite` in the project any more, it is its `creator`'s to allow. */
+  allow(user: string, task: string, creator?: string, canWrite: (user: string) => boolean = () => true): void {
     const r = this.row(task);
     if (!r || r.state !== "stopped") throw new Refused("not_stopped", 409);
-    this.mayStop(user, r);
+    if (user !== creator || canWrite(r.requester) || canWrite(r.user)) this.mayStop(user, r);
     this.sql.exec("UPDATE leases SET state = 'board', outcome = ? WHERE task = ?", r.outcome === "unconfirmed" ? "unconfirmed" : "cancelled", task);
     this.record(user, "stop.lifted", task, { agent: r.agent });
   }
