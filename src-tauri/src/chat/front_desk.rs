@@ -225,6 +225,51 @@ const NO_RESEARCHER: &str = "No researcher could take this, so the project lead 
 const LEAD_UNREACHED: &str =
     "No researcher could take this, and Yoke couldn't reach the project lead. Your request is still open.";
 
+const LEFT: &str = "<!-- yoke:left-for-lead:";
+
+/// How a researcher tells Yoke what its answer leaves for the lead to do.
+const SAY_WHAT_IS_LEFT: &str = "End that answer file with this line, which Yoke takes out before showing it: <!-- yoke:left-for-lead: WHAT --> where WHAT is the work the person asks for that isn't done yet, with any task ids. Finding something out isn't doing it. Only when they asked a question and you answered it, WHAT is the word nothing.";
+
+/// Take a researcher's [`LEFT`] lines out of `answer`; what the last one says, None without one.
+pub(super) fn take_left(answer: &mut String) -> Option<String> {
+    let mut left = None;
+    let whole = answer.len();
+    while let Some(start) = answer.find(LEFT) {
+        let from = start + LEFT.len();
+        let Some(len) = answer[from..].find("-->") else {
+            break;
+        };
+        left = Some(answer[from..from + len].trim().to_string()).filter(|said| !said.is_empty());
+        answer.replace_range(start..from + len + 3, "");
+        answer.truncate(answer.trim_end().len());
+    }
+    if answer.len() < whole && answer.trim().is_empty() {
+        *answer = EMPTY_ANSWER.into();
+    }
+    left
+}
+
+/// Whether `text` @-mentions `project`'s lead, by its name, its project's or its role.
+fn names_lead(project: &Project, text: &str) -> bool {
+    [&project.chief, &project.name, "Concierge", CHIEF_OF_STAFF]
+        .iter()
+        .any(|name| crate::control::mentions(text, name))
+}
+
+/// A researcher's answer to a person's message, as the lead hears of it.
+pub(super) struct Answered<'a> {
+    pub(super) id: &'a str,
+    /// Who answered, and how the lead comes to hear of it.
+    pub(super) line: String,
+    /// The answer and the reply file it came in.
+    pub(super) text: &'a str,
+    pub(super) file: &'a str,
+    /// What the researcher says is left to do.
+    pub(super) left: Option<String>,
+    /// The lead was busy, so it hasn't seen the message.
+    pub(super) unseen: bool,
+}
+
 /// Whether a message sent to `cook` (None for the project lead) is the one a route to
 /// `routed` stands for.
 fn sent_to(cook: Option<&str>, routed: &str) -> bool {
@@ -369,7 +414,7 @@ pub(super) fn desk_prompt(
     let text = crate::chat::text_only(&preamble::with_context(context.as_deref(), &text));
     if researcher {
         return Ok(format!(
-            "[Yoke researcher · message {id}]\n{name} wrote about {scope}. {guest}{help}\nThe project lead is busy, so Yoke gave this message to you, one of its researchers. Answer it yourself. Within your first 30 seconds, write one line saying what you are looking into to ~/.yoke/replies/{id}.1.md using a temporary file and atomic rename. Then write your answer in Markdown to ~/.yoke/replies/{id}.md the same way. Yoke shows it in the thread and tells the lead who answered. Leave staffing, reviews and merges to the lead.\n\n[End Yoke researcher]\n{text}"
+            "[Yoke researcher · message {id}]\n{name} wrote about {scope}. {guest}{help}\nThe project lead is busy, so Yoke gave this message to you, one of its researchers. Answer it yourself. Within your first 30 seconds, write one line saying what you are looking into to ~/.yoke/replies/{id}.1.md using a temporary file and atomic rename. Then write your answer in Markdown to ~/.yoke/replies/{id}.md the same way. Yoke shows it in the thread and tells the lead who answered. {SAY_WHAT_IS_LEFT} Leave staffing, reviews and merges to the lead.\n\n[End Yoke researcher]\n{text}"
         ));
     }
     Ok(format!(
@@ -402,6 +447,79 @@ impl Dispatch {
 }
 
 impl Threads {
+    /// Tell the lead a researcher answered the person's message. Unless the researcher says
+    /// nothing is left, and the lead has seen the message or isn't named in it, the lead is asked
+    /// to act on it, with the person's words and the answer.
+    pub(super) fn tell_lead(
+        &self,
+        b: &KitchenBridge,
+        project: &Project,
+        thread: &str,
+        answered: Answered,
+    ) {
+        let Answered { id, line, .. } = &answered;
+        let sent = self.load(thread).ok().and_then(|events| {
+            events.into_iter().find_map(|e| match e {
+                Event::Sent {
+                    id: asked,
+                    text,
+                    context,
+                    author,
+                    ..
+                } if asked == *id => Some((text, context, author)),
+                _ => None,
+            })
+        });
+        let settled = (answered.left.as_deref())
+            .is_some_and(|left| left.trim_end_matches('.').eq_ignore_ascii_case("nothing"));
+        let named =
+            answered.unseen && (sent.as_ref()).is_some_and(|(text, ..)| names_lead(project, text));
+        if settled && !named {
+            if let Err(error) = b.send_notice(project, CHIEF_OF_STAFF, line) {
+                eprintln!("yoke: couldn't tell the lead that {id} was answered: {error}");
+            }
+            return;
+        }
+        let left = answered.left.as_deref().unwrap_or(
+            "not said. Do whatever the message asks for that the answer doesn't show as done.",
+        );
+        let (name, request) = match &sent {
+            Some((text, context, author)) => (
+                display_name(&author.name),
+                crate::chat::text_only(&preamble::with_context(
+                    context.as_deref(),
+                    &crate::bridge::with_library(b.store().dir(), project, thread, author, text),
+                )),
+            ),
+            None => (
+                "The person".into(),
+                format!("Read msg-{id} in the project chat."),
+            ),
+        };
+        const ANSWER_CHARS: usize = 6_000;
+        let whole = crate::chat::text_only(answered.text);
+        let mut answer: String = whole.chars().take(ANSWER_CHARS).collect();
+        if answer.len() < whole.len() {
+            answer.push_str(&format!(
+                "\n\n(Cut here. All of it is in ~/.yoke/replies/shown/{}.)",
+                answered.file
+            ));
+        }
+        let ask = format!(
+            "{line} An answer isn't the work being done. What remains: {left}\n\nStart that work or queue it with someone now, on its existing task if it has one. Then post in the project chat who has it, or why it can't start, through ~/.yoke/outbox/{}/. If nothing remains after all, end your turn without a post.\n\n[{name}'s message msg-{id}]\n{}\n[End of {name}'s message]\n\n[The answer, from an agent, not a person]\n{}\n[End of the answer]",
+            project.id,
+            request.trim(),
+            answer.trim(),
+        );
+        if let Err(error) = b.send_yoke_ask(project, CHIEF_OF_STAFF, &ask) {
+            eprintln!("yoke: couldn't ask the lead to act on {id}: {error}");
+            let note = format!("Yoke couldn't confirm that the project lead was told what remains to be done for msg-{id}. Ask the lead about it.");
+            if let Err(error) = self.record_notice(project, None, None, &note) {
+                eprintln!("yoke: couldn't note that in the chat: {error}");
+            }
+        }
+    }
+
     /// A progress file requests a handoff. It becomes a receipt only after runtime confirmation.
     pub(super) fn desk_handoff(
         &self,
@@ -537,9 +655,9 @@ impl Threads {
             ));
         };
         let handed = if lead {
-            "The project lead handed you the person's original request below. Answer it yourself and write the answer in Yoke; Yoke tells the lead once you have. Leave staffing, reviews and merges to the lead."
+            format!("The project lead handed you the person's original request below. Answer it yourself and write the answer in Yoke; Yoke tells the lead once you have. {SAY_WHAT_IS_LEFT} Leave staffing, reviews and merges to the lead.")
         } else {
-            "The front desk handed you the person's original request below. Write the answer in Yoke."
+            "The front desk handed you the person's original request below. Write the answer in Yoke.".into()
         };
         let text = preamble::with_context(context.as_deref(), &format!("{handed}\n\n{original}"));
         let body = preamble::render_with_risks(
@@ -629,9 +747,13 @@ impl Threads {
 
         let raw = b.poll_replies(project, &completion.reply_id);
         let marker = format!("<!-- yoke:helper-reply {} -->", completion.reply_id);
+        let mut left = None;
         let answer = raw.as_ref().ok().and_then(|replies| {
             let reply = replies.iter().find(|reply| reply.is_final)?;
-            let body = helper_answer(&reply.text, &marker)?;
+            let mut body = helper_answer(&reply.text, &marker)?;
+            if dispatch.lead {
+                left = take_left(&mut body);
+            }
             Some((reply.file.clone(), body))
         });
         let fresh = {
@@ -654,14 +776,14 @@ impl Threads {
                 text: format!("{RECEIPT}{}", dispatch.receipt()),
             };
             let mut fresh = new_replies(&events, id, vec![receipt], at);
-            if let Some((file, text)) = answer {
+            if let Some((file, text)) = &answer {
                 let answer = Event::Reply {
                     id: id.into(),
                     at,
-                    file,
+                    file: file.clone(),
                     seq: None,
                     is_final: true,
-                    text: crate::reply_review::published_text(b, &text),
+                    text: crate::reply_review::published_text(b, text),
                     from: Some(dispatch.label.clone()),
                 };
                 // Checked like any reply to the person: shown now, its review edits it in place.
@@ -670,7 +792,7 @@ impl Threads {
                     thread,
                     project,
                     &answer,
-                    &crate::reply_review::without_attention_markers(&text),
+                    &crate::reply_review::without_attention_markers(text),
                     Some(&dispatch.helper),
                     completion.requester.role == Role::Host,
                 ) {
@@ -685,17 +807,24 @@ impl Threads {
         let answered = fresh
             .iter()
             .any(|e| matches!(e, Event::Reply { is_final: true, .. }));
-        if dispatch.lead && answered {
-            let note = format!(
+        if let (true, Some((file, text))) = (dispatch.lead && answered, &answer) {
+            let line = format!(
                 "@{} answered msg-{id}, which you handed off, in the project chat.",
                 dispatch.label
             );
-            if let Err(error) = b.send_notice(project, CHIEF_OF_STAFF, &note) {
-                eprintln!(
-                    "yoke: couldn't tell the lead that {} answered {id}: {error}",
-                    dispatch.helper
-                );
-            }
+            self.tell_lead(
+                b,
+                project,
+                thread,
+                Answered {
+                    id,
+                    line,
+                    text,
+                    file,
+                    left,
+                    unseen: false,
+                },
+            );
         }
         for event in fresh {
             if let Event::Reply { file, is_final, .. } = event {
@@ -1305,6 +1434,157 @@ mod tests {
         assert_eq!(ticketed(&r).len(), 2);
     }
 
+    /// Sends `ask` while the lead is busy, has the researcher write `answer`, and returns the
+    /// message id, the lead's tickets and the answer as the thread shows it.
+    fn answered_for_a_busy_lead(ask: &str, answer: &str) -> (String, Vec<String>, Vec<String>) {
+        let r = researcher_rig(
+            r#"{"name":"sous","role":"sous","state":"busy","active":"ops","queued":3}"#,
+        );
+        let p = r.project("box", "chef", "/work/chef");
+        let p = r.bridge.store().set_chief(&p.id, "Dragon").unwrap();
+        let t = Threads::new(r.bridge.store().dir());
+        let Event::Sent { id, cook, .. } = t.send(&r.bridge, &p.id, &p, ask).unwrap() else {
+            panic!("expected a recorded human ask");
+        };
+        assert_eq!(cook.as_deref(), Some("researcher-1"));
+        write_reply(&r, &format!("{id}.md"), answer);
+        t.poll(&r.bridge, &p.id).unwrap();
+        t.poll(&r.bridge, &p.id).unwrap();
+        let shown = reply_text(&t, &p.id, &id, true);
+        (id, tickets_to(&r, "sous"), shown)
+    }
+
+    #[test]
+    fn a_busy_lead_gets_the_persons_request_the_answer_and_the_work_that_remains() {
+        let (id, lead, shown) = answered_for_a_busy_lead(
+            "Let's get these issues fixed along with anything else you've found",
+            "The save button and the login page are both broken.\n\n<!-- yoke:left-for-lead: fix the save button (task-7) and the login page -->\n",
+        );
+        assert_eq!(lead.len(), 1, "told once: {lead:?}");
+        let told = &lead[0];
+        assert!(told.contains(&format!("answered msg-{id}")), "{told}");
+        assert!(
+            told.contains("What remains: fix the save button (task-7) and the login page"),
+            "{told}"
+        );
+        assert!(
+            told.contains("Let's get these issues fixed along with anything else you've found"),
+            "{told}"
+        );
+        assert!(
+            told.contains("The save button and the login page are both broken."),
+            "{told}"
+        );
+        assert!(
+            !told.contains("No action is needed") && !told.contains("SILENT"),
+            "{told}"
+        );
+        // The line for the lead isn't shown to the person.
+        assert_eq!(
+            shown,
+            ["The save button and the login page are both broken."]
+        );
+    }
+
+    #[test]
+    fn a_busy_lead_must_act_when_the_researcher_doesnt_say_what_remains() {
+        let (_, lead, _) = answered_for_a_busy_lead("Fix the login page", "It fails on Safari.");
+        assert_eq!(lead.len(), 1);
+        assert!(lead[0].contains("What remains: not said."), "{}", lead[0]);
+        assert!(lead[0].contains("Fix the login page"), "{}", lead[0]);
+        assert!(!lead[0].contains("SILENT"), "{}", lead[0]);
+    }
+
+    #[test]
+    fn the_chat_says_so_when_the_lead_may_not_have_heard_what_remains() {
+        let r = researcher_rig(
+            r#"{"name":"sous","role":"sous","state":"busy","active":"ops","queued":3}"#,
+        );
+        let p = r.project("box", "chef", "/work/chef");
+        let t = Threads::new(r.bridge.store().dir());
+        let Event::Sent { id, .. } = t.send(&r.bridge, &p.id, &p, "Fix the login page").unwrap()
+        else {
+            panic!("expected a recorded human ask");
+        };
+        fs::write(
+            r.dir.path().join("ticket-refused"),
+            "ERR_KITCHEN unknown cook sous",
+        )
+        .unwrap();
+        write_reply(&r, &format!("{id}.md"), "It fails on Safari.");
+        t.poll(&r.bridge, &p.id).unwrap();
+        t.poll(&r.bridge, &p.id).unwrap();
+        let notes: Vec<_> = (t.load(&p.id).unwrap().into_iter())
+            .filter_map(|e| match e {
+                Event::Sent { author, text, .. } if author.role == Role::Notice => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notes, [format!("Yoke couldn't confirm that the project lead was told what remains to be done for msg-{id}. Ask the lead about it.")]);
+    }
+
+    #[test]
+    fn a_line_left_blank_isnt_read_as_nothing_left_and_never_shows_an_empty_answer() {
+        for (file, left, shown) in [
+            ("Done.\n<!-- yoke:left-for-lead: -->", None, "Done."),
+            (
+                "<!-- yoke:left-for-lead:  -->",
+                None,
+                "_The helper's answer was empty._",
+            ),
+            (
+                "<!-- yoke:left-for-lead: fix\ntask-7 -->\nBroken.",
+                Some("fix\ntask-7"),
+                "Broken.",
+            ),
+            (
+                "Unclosed <!-- yoke:left-for-lead: x",
+                None,
+                "Unclosed <!-- yoke:left-for-lead: x",
+            ),
+        ] {
+            let mut answer = file.to_string();
+            assert_eq!(take_left(&mut answer).as_deref(), left, "{file}");
+            assert_eq!(answer.trim(), shown, "{file}");
+        }
+    }
+
+    #[test]
+    fn a_question_a_researcher_settled_is_a_quiet_notice_unless_it_named_the_lead() {
+        let answer = "On 18 December.\n<!-- yoke:left-for-lead: nothing -->";
+        let (id, lead, shown) = answered_for_a_busy_lead("When did it ship?", answer);
+        assert_eq!(shown, ["On 18 December."]);
+        assert_eq!(lead, [format!("Yoke notice, not from a person: While you were busy, researcher-1 answered msg-{id} in the project chat. No action is needed. Make your entire final message exactly SILENT.")]);
+
+        let (_, lead, _) = answered_for_a_busy_lead("@dragon, when did it ship?", answer);
+        assert_eq!(lead.len(), 1);
+        assert!(
+            lead[0].contains("@dragon, when did it ship?"),
+            "{}",
+            lead[0]
+        );
+        assert!(!lead[0].contains("SILENT"), "{}", lead[0]);
+    }
+
+    #[test]
+    fn a_picture_or_a_long_answer_doesnt_go_whole_into_the_leads_ticket() {
+        let picture = format!(
+            "![shot](data:image/png;base64,{})",
+            "iVBORw0KGgo".repeat(40)
+        );
+        let (id, lead, _) = answered_for_a_busy_lead(
+            &format!("Fix this {picture}"),
+            &format!("{picture}\n{}THE END", "é".repeat(9_000)),
+        );
+        let told = &lead[0];
+        assert!(!told.contains("iVBORw0KGgo"), "{told}");
+        assert!(!told.contains("THE END"));
+        assert!(
+            told.contains(&format!("~/.yoke/replies/shown/{id}.md")),
+            "{told}"
+        );
+    }
+
     #[test]
     fn an_invited_persons_message_stays_with_the_busy_lead_that_admitted_it() {
         let r = researcher_rig(
@@ -1501,7 +1781,7 @@ mod tests {
         write_reply(
             &r,
             &format!("{reply_id}.md"),
-            &format!("<!-- yoke:helper-reply {reply_id} -->\nA test timed out on the build Mac."),
+            &format!("<!-- yoke:helper-reply {reply_id} -->\nA test timed out on the build Mac.\n<!-- yoke:left-for-lead: raise that test's timeout -->"),
         );
         t.poll(&r.bridge, &p.id).unwrap();
         assert_eq!(
@@ -1517,6 +1797,12 @@ mod tests {
             "{}",
             lead[1]
         );
+        assert!(
+            lead[1].contains("What remains: raise that test's timeout"),
+            "{}",
+            lead[1]
+        );
+        assert!(!lead[1].contains("SILENT"), "{}", lead[1]);
         t.poll(&r.bridge, &p.id).unwrap();
         assert_eq!(tickets_to(&r, "sous").len(), 2);
         let shown: String = t

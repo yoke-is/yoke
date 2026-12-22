@@ -2396,9 +2396,16 @@ impl Threads {
         if self.poll_helper(bridge, &project, thread, id)? {
             return Ok(());
         }
-        let raw = bridge.poll_replies(&project, id)?;
+        let mut raw = bridge.poll_replies(&project, id)?;
         if raw.is_empty() {
             return Ok(());
+        }
+        let researcher = front_desk::researcher_of(bridge, id);
+        let mut left = None;
+        if researcher.is_some() {
+            for reply in raw.iter_mut().filter(|reply| reply.is_final) {
+                left = front_desk::take_left(&mut reply.text);
+            }
         }
         let sent = self.load(thread)?.into_iter().find_map(|e| match e {
             Event::Sent {
@@ -2506,20 +2513,33 @@ impl Threads {
             self.append(thread, &fresh)?;
             fresh
         };
-        let answered = fresh
-            .iter()
-            .any(|e| matches!(e, Event::Reply { is_final: true, .. }));
-        if let Some(researcher) = answered
-            .then(|| front_desk::researcher_of(bridge, id))
-            .flatten()
-        {
+        let answer = fresh.iter().find_map(|e| match e {
+            Event::Reply {
+                is_final: true,
+                file,
+                text,
+                ..
+            } => Some((file, original.get(file).unwrap_or(text))),
+            _ => None,
+        });
+        if let (Some(researcher), Some((file, text))) = (researcher, answer) {
             let shown = crate::agents::cook_label(bridge, &project, &researcher)
                 .unwrap_or_else(|_| researcher.clone());
-            let note =
+            let line =
                 format!("While you were busy, {shown} answered msg-{id} in the project chat.");
-            if let Err(error) = bridge.send_notice(&project, crate::bridge::CHIEF_OF_STAFF, &note) {
-                eprintln!("yoke: couldn't tell the lead that {researcher} answered {id}: {error}");
-            }
+            self.tell_lead(
+                bridge,
+                &project,
+                thread,
+                front_desk::Answered {
+                    id,
+                    line,
+                    text,
+                    file,
+                    left,
+                    unseen: true,
+                },
+            );
         }
         let files: Vec<String> = fresh.iter().filter_map(file_of).collect();
         // A failed move leaves the file; it's recorded, so it won't show twice.

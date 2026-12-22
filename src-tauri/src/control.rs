@@ -276,7 +276,7 @@ fn look_while(host: &dyn Host, go: &dyn Fn() -> bool) -> Option<Look> {
 
 /// Whether `text` @-mentions the person named `name` by a handle the app gives them, as a whole
 /// name (`@dan`, not `@danielle`), compared as `mentionKey` in src/thread.ts compares them.
-fn mentions(text: &str, name: &str) -> bool {
+pub(crate) fn mentions(text: &str, name: &str) -> bool {
     let text = mention_key(text);
     let part = |c: char| {
         c.is_alphanumeric()
