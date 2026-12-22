@@ -66,9 +66,9 @@ describe("links to a document in the project's folder", () => {
     expect(document.activeElement).toBe(link);
   });
 
-  it("shows a text file's words as written, not as Markdown", async () => {
-    call.mockImplementation(async () => ({ name: "notes.txt", text: "*as is*" }));
-    const at = await drawn("[notes](notes.txt)");
+  it.each(["notes.txt", "src/app.ts"])("shows a file that isn't Markdown (%s) as written", async (path) => {
+    call.mockImplementation(async () => ({ name: path.split("/").pop(), text: "*as is*" }));
+    const at = await drawn(`[notes](${path})`);
     at.querySelector<HTMLElement>('[role="link"]')!.click();
     await vi.waitFor(() => expect(dialog()?.querySelector(".doc-body pre")?.textContent).toBe("*as is*"));
   });

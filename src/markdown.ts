@@ -37,25 +37,29 @@ export function safeHref(href: string): string | null {
   }
 }
 
+/** The line a file's path points at (`:12`, `:12:4`, `:12-20`). */
+const LINE = /(?::\d+){1,2}(?:-\d+)?$/;
+
 /**
- * The path a link's destination names when it is a Markdown or text document's: from the project's
- * folder, or absolute. Null for any scheme, a hidden name, a ".." or another kind of file, and for
- * a web address without a scheme (yoke.is/robots.txt) that has one of DOMAIN_ENDINGS; a folder
- * named like one is written ./yoke.is/. Whether the file may be read is the core's to decide
+ * The path a link's destination names when it is a file's: from the project's folder, or absolute,
+ * without the line it points at. Null for any scheme, a hidden name, a ".." or a name with no
+ * ending, and for an email or a web address without a scheme (yoke.is/robots.txt) that has one of
+ * DOMAIN_ENDINGS; a folder named like one is written ./yoke.is/. Whether the file may be read is the core's to decide
  * (`document.rs`).
  */
 export function docPath(dest: string): string | null {
-  if (dest.length > 1024 || /^[a-z][a-z0-9+.-]*:/i.test(dest)) return null;
-  DOMAIN.lastIndex = 0;
-  const site = DOMAIN.exec(dest);
-  if (site && dest[site[0].length] === "/") return null;
+  const file = dest.replace(/#.*$/, "").replace(LINE, "");
+  if (dest.length > 1024 || /^[a-z][a-z0-9+.-]*:/i.test(file)) return null;
+  DOMAIN.lastIndex = file.lastIndexOf("@") + 1;
+  const site = DOMAIN.exec(file);
+  if (site && /^(?:\/|$)/.test(file.slice(DOMAIN.lastIndex))) return null;
   let path: string;
   try {
-    path = decodeURIComponent(dest.replace(/#.*$/, "")).replace(/^\.\//, "");
+    path = decodeURIComponent(file).replace(/^\.\//, "");
   } catch {
     return null;
   }
-  if (/[\\?\x00-\x1f\x7f-\x9f]/.test(path) || !/\.(?:md|markdown|txt)$/i.test(path)) return null;
+  if (/[\\?\x00-\x1f\x7f-\x9f]/.test(path) || !/\.[a-z][a-z0-9]*$/i.test(path)) return null;
   const names = path.replace(/^\//, "").split("/");
   return names.some((n) => !n || n.startsWith(".") || n === "~") ? null : path;
 }
@@ -522,7 +526,8 @@ function linkAt(scan: Scan, at: number): Link | null {
     dest = m && to ? { end: b + 1 + m[0].length, to } : null;
     scan.dests.set(b, dest);
   }
-  if (!dest) return null;
+  // A picture named by its path isn't drawn, and stays as written.
+  if (!dest || ("path" in dest.to && scan.s[at - 1] === "!")) return null;
   let link = scan.links.get(at);
   if (!link) {
     link = { length: dest.end - at, label: scan.s.slice(at + 1, b), to: dest.to };

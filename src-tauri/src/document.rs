@@ -1,17 +1,17 @@
 //! A document in a project's folder that a chat message links to, read for the window to show.
 //!
-//! The link comes from a message, so nothing about it is trusted: only a plain text or Markdown
-//! file inside the project's own folder is read, with no symlink and no hidden name on the way.
+//! The link comes from a message, so nothing about it is trusted: only a text file inside the
+//! project's own folder is read, with no symlink and no hidden name on the way, and never one
+//! that by its name or folder holds secrets.
 
 use crate::bridge::BridgeError;
+use crate::site_deploy::{is_private, secret};
 use serde::Serialize;
 use std::fs;
 use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
 
-/// The endings a document may have, as `docPath` in src/markdown.ts.
-const ENDINGS: [&str; 3] = ["md", "markdown", "txt"];
 /// The most of a document the window shows.
 pub const MAX_BYTES: u64 = 1024 * 1024;
 
@@ -25,7 +25,8 @@ const NO_LINKS: i32 = libc::O_NOFOLLOW;
 const NO_FOLDER: &str = "Yoke can't open this project's folder on this Mac.";
 const UNREADABLE: &str = "Yoke couldn't read this document.";
 const OUTSIDE: &str = "Yoke only opens documents inside the project's folder.";
-const NOT_ONE: &str = "Yoke only opens Markdown and text documents here.";
+const NOT_ONE: &str = "That isn't a file, so Yoke can't open it here.";
+const SECRETS: &str = "That file looks like it holds secrets, so Yoke doesn't show it.";
 const MISSING: &str = "There is no such document in the project's folder.";
 const LINKED: &str = "That path goes through a link to another place, so Yoke doesn't open it.";
 const TOO_LONG: &str = "This document is over 1 MB, too long to show here.";
@@ -66,11 +67,20 @@ fn from_root(root: &Path, real: &Path, link: &str) -> Result<PathBuf, BridgeErro
     if !plain || rel.as_os_str().is_empty() {
         return Err(refused(OUTSIDE));
     }
-    let ending = rel.extension().and_then(|e| e.to_str()).unwrap_or_default();
-    if !ENDINGS.iter().any(|e| ending.eq_ignore_ascii_case(e)) {
-        return Err(refused(NOT_ONE));
+    if holds_secrets(rel) {
+        return Err(refused(SECRETS));
     }
     Ok(rel.to_path_buf())
+}
+
+/// As for a published site, except that Markdown about secrets (`secret-links.md`) isn't one.
+fn holds_secrets(rel: &Path) -> bool {
+    let name = rel.file_name().unwrap_or_default().to_string_lossy();
+    let ending = rel.extension().unwrap_or_default();
+    let markdown = ["md", "markdown"]
+        .iter()
+        .any(|e| ending.eq_ignore_ascii_case(e));
+    (secret(&name) && !markdown) || rel.iter().any(|part| is_private(&part.to_string_lossy()))
 }
 
 /// The document `link` names in the project folder `root`.
@@ -169,17 +179,36 @@ mod tests {
     }
 
     #[test]
-    fn hidden_names_and_other_kinds_of_file_are_refused() {
+    fn any_text_file_reads_but_not_one_that_looks_like_secrets() {
+        let d = project();
+        let root = d.path().join("site");
+        fs::create_dir(root.join("Secrets")).unwrap();
+        for name in ["app.ts", "run.log", "data.json", "secret-links.md"] {
+            fs::write(root.join(name), "as written").unwrap();
+            assert_eq!(read(&root, name).unwrap().text, "as written", "{name}");
+        }
+        for name in [
+            "server.pem",
+            "client_secret.json",
+            "credentials.txt",
+            "Secrets/a.md",
+        ] {
+            fs::write(root.join(name), "k").unwrap();
+            assert_eq!(why(&root, name), SECRETS, "{name}");
+        }
+    }
+
+    #[test]
+    fn hidden_names_and_folders_are_refused() {
         let d = project();
         let root = d.path().join("site");
         fs::write(root.join("docs/.private/a.md"), "hidden").unwrap();
         fs::write(root.join(".env.txt"), "KEY=1").unwrap();
-        fs::write(root.join("run.sh"), "echo").unwrap();
         fs::create_dir(root.join("folder.md")).unwrap();
         for link in ["docs/.private/a.md", ".env.txt", ".env"] {
             assert_eq!(why(&root, link), OUTSIDE, "{link:?}");
         }
-        for link in ["run.sh", "docs", "folder.md"] {
+        for link in ["docs", "folder.md"] {
             assert_eq!(why(&root, link), NOT_ONE, "{link:?}");
         }
         assert_eq!(why(&root, "docs/gone.md"), MISSING);

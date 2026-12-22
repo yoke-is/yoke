@@ -189,6 +189,20 @@ describe("links to a document in the project's folder", () => {
     expect(docPath("docs/a%2523.md")).toBe("docs/a%23.md");
   });
 
+  it("reads any kind of file, and leaves off the line it points at", () => {
+    for (const path of ["src/app.ts", "/Users/ada/site/data.json", "run.log", "docs/shot@2x.png"]) expect(docPath(path)).toBe(path);
+    for (const end of [":12", ":12:4", ":12-20", "#L12"]) for (const path of ["docs/plan.md", "lib.rs"]) expect(docPath(path + end)).toBe(path);
+    expect(inline("[app.ts:12](src/app.ts:12)")).toEqual([doc("src/app.ts", "app.ts:12")]);
+  });
+
+  it("keeps a picture named by its path as written", () => {
+    expect(inline("![shot](docs/shot.png)")).toEqual([text("![shot](docs/shot.png)")]);
+  });
+
+  it("keeps a site, a port and an email from reading as a file", () => {
+    for (const dest of ["yoke.is", "yoke.is:8080", "localhost:3000", "localhost:3000/index.html", "yoke.is/a.html:12", "ada@yoke.is"]) expect(docPath(dest), dest).toBeNull();
+  });
+
   it("keeps a web address written without https:// as the address, not a document", () => {
     for (const dest of ["github.com/yoke-is/yoke/blob/main/README.md", "yoke.is/robots.txt", "www.example.com/notes.md"]) {
       expect(docPath(dest)).toBeNull();
@@ -201,7 +215,7 @@ describe("links to a document in the project's folder", () => {
   it.each([
     "file:///Users/ada/site/docs/plan.md", "javascript:x.md", "data:text/plain,x.md", "yoke-image:a.md", "//server/share/plan.md",
     "../plan.md", "docs/../../plan.md", "docs/%2e%2e/plan.md", "docs/%2E%2E%2Fplan.md", "~/plan.md", "docs//plan.md", "docs/./plan.md",
-    ".claude/notes.md", "docs/.private/plan.md", ".env", "docs/.md", ".env.txt", "docs/run.sh", "docs/plan", "docs/plan.md/", "/", "",
+    ".claude/notes.md", "docs/.private/plan.md", ".env", "docs/.md", ".env.txt", "docs/plan", "docs/plan:12", "1.2.3", "docs/plan.md/", "/", "",
     "docs\\plan.md", "docs/plan.md?raw=1", "docs/%00plan.md", "docs/%0aplan.md", "docs/%zz.md", `${"a".repeat(1025)}.md`,
   ])("keeps %j as text", (dest) => {
     expect(docPath(dest)).toBeNull();

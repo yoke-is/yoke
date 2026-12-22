@@ -61,7 +61,7 @@ function showDocument(path: string, from: HTMLElement, o: DocOpener) {
   dismiss.focus();
   o.call("document_read", { id: o.project, path }).then(async (got) => {
     const doc = got as Document;
-    return /\.txt$/i.test(doc.name) ? [h("pre", {}, doc.text)] : markdownOf(doc.text, `doc:${o.project}:${path}`, o.project, path.slice(0, path.lastIndexOf("/") + 1));
+    return /\.(?:md|markdown)$/i.test(doc.name) ? markdownOf(doc.text, `doc:${o.project}:${path}`, o.project, path.slice(0, path.lastIndexOf("/") + 1)) : [h("pre", {}, doc.text)];
   }).then(
     (drawn) => {
       if (scrim.isConnected) body.replaceChildren(...drawn);
