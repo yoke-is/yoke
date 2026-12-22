@@ -17,7 +17,6 @@ import { button, h, keepingFocus, mount } from "./dom";
 import { keepingScroll } from "./scroll";
 import { addForm } from "./components/addForm";
 import { agentsPanel } from "./components/agentsPanel";
-import { announceRestarts } from "./components/kitchenRestart";
 import { agentChatLogPanel, dropAgentChatLogs } from "./components/agentChatLogPanel";
 import { deployView } from "./components/deployView";
 import { shippedView } from "./components/shippedView";
@@ -60,6 +59,7 @@ import { startUpdates, updatePrompt, upgradeNoticeOpen, whatsNewModal } from "./
 import { autonomyReviewCard } from "./components/autonomyReview";
 import { reportModal } from "./components/reportProblem";
 import { shortClipModal } from "./components/shortClip";
+import { announceRestarts } from "./components/kitchenRestart";
 import { dialogOverlay } from "./components/dialogs";
 import { loadPanes, paneHandle, showPanel, sideCollapsed } from "./components/panes";
 import { profileOverlay } from "./profile";
