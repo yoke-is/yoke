@@ -10260,13 +10260,21 @@ mod tests {
             .unwrap();
         let stop = crate::stop::Stop::load(d.path());
         // Which way out the read takes: AI is off, nothing is new, or nothing pays for a read.
-        for (way, project, ai_off) in [
-            ("AI off", &quiet, true),
-            ("nothing new", &quiet, false),
-            ("no credential", &busy, false),
+        for (way, project, ai_off, says) in [
+            (
+                "AI off",
+                &quiet,
+                true,
+                Some("AI Enabled is off on this Mac."),
+            ),
+            ("nothing new", &quiet, false, None),
+            ("no credential", &busy, false, Some("No credits.")),
         ] {
             let mut config = crate::store::Config::default();
             config.set_sparkle(&project.id, true);
+            // Without this the read asks this Mac's own swarm and sign-in for the agents' screens.
+            config.sparkle_transcript_projects.clear();
+            assert!(!config.sparkle_transcripts_allowed(&project.id));
             config.no_ai_enabled = ai_off;
             store.save_config(&config).unwrap();
             let store = crate::store::Store::new(d.path().into());
@@ -10297,8 +10305,11 @@ mod tests {
                 state
             };
             match read(Known("user_ana".into())) {
-                MemoryState::Ready { moments, .. } => {
-                    assert_eq!(moments[0].text, "Ana's find", "{way}: she sees her own")
+                MemoryState::Ready {
+                    moments, notice, ..
+                } => {
+                    assert_eq!(moments[0].text, "Ana's find", "{way}: she sees her own");
+                    assert_eq!(notice.as_deref(), says, "{way}");
                 }
                 other => panic!("{way}: {other:?}"),
             }
