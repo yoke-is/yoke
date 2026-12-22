@@ -109,6 +109,10 @@ and the frame that would undo it, handled later on the same socket loop, can't r
    it scrolls. One exception, which the host asked for (msg-01MA7JK653A2HHBR1F91VBD7MV):
    Needs you and Only you can do collapse from their heading, and Only you can do starts
    closed; the heading keeps the section's count, and an error notice in it stays shown.
+   A second, also the host's (msg-01MADQTHXVTZV6469905F58PJ6): the person can fold the
+   agents panel away from its header, rows that need them included; while it is folded,
+   the app bar's button that opens it carries the panel's counts, shows red while an agent
+   needs the person, and its name says why any Mac's agents aren't listed.
    A rule that clears or hides such a row on its own is replayed over the host's saved
    history first, and the PR gives both counts: the rows it rightly clears and the rows it
    would close while they are still owed. Evidence tied to the item, such as a marker
