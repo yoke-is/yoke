@@ -55,10 +55,14 @@ async function bootWeb() {
   const client = await createWebClient({ issuer, clientId, relay, redirect: location.origin + callbackPath }, env, transport, trustedRelays, async message => window.confirm(message), undefined, callback ? null : initialInvite);
   let sharedItem = initialSharedItem;
   const arrival = { path, cookie: document.cookie, issuer, host: location.hostname, session: env.session, local: () => localStorage };
+  let finishing = false, declined = false;
   client.auth.onSignedOut((_sub, here) => {
     staySignedOut({ ...arrival, cookie: document.cookie }, here);
     takeKeptSharedItem(env.session);
-    location.replace("/");
+    // Declining an account switch ends the sign-in below before anything is on screen. Loading the
+    // page again would only lose the invite.
+    if (finishing && here) declined = true;
+    else location.replace("/");
   });
 
   // Only Back from the sign-in page is the same person returning to the link they had.
@@ -74,17 +78,22 @@ async function bootWeb() {
 
   let resumeJoin: string | null = null;
   if (callback) {
+    finishing = true;
     try {
       await client.finishSignIn(callback);
+      if (declined) return location.replace("/");
       resumeJoin = invite;
       sharedItem = invite || link ? null : item;
       client.restoreInvite(link);
     } catch (error) {
-      notice("Sign-in didn't finish. Try signing in again.");
+      const e = error as { declined?: boolean; stray?: boolean; message: string };
+      notice(`Sign-in didn't finish. ${e.declined ? e.message : "Try signing in again."}`);
       client.restoreInvite(invite ?? link);
       // Held by this page alone, for the same person's next try. A callback this tab never asked
       // for isn't theirs.
-      if (!invite && !link && !(error as { stray?: boolean }).stray) sharedItem = item;
+      if (!invite && !link && !e.stray) sharedItem = item;
+    } finally {
+      finishing = false;
     }
   }
 
