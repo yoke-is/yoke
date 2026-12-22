@@ -1722,11 +1722,16 @@ describe("sockets", () => {
     const idle = await connect(room);
     const after = Date.now();
     // Read from the room, not timed: how long the close takes to get here depends on the machine.
-    const deadline = await runInDurableObject(stub(room), (_: Room, state) =>
-      (state.getWebSockets()[0].deserializeAttachment() as { deadline: number }).deadline);
+    const { deadline, wakes } = await runInDurableObject(stub(room), async (_: Room, state) => ({
+      deadline: (state.getWebSockets()[0].deserializeAttachment() as { deadline: number }).deadline,
+      wakes: await state.storage.getAlarm(),
+    }));
     // 1500 ms from when it connected, as vitest.config.ts sets it.
     expect(deadline).toBeGreaterThanOrEqual(before + 1500);
     expect(deadline).toBeLessThanOrEqual(after + 1500);
+    // The room wakes for it by then, or sooner for something else.
+    expect(wakes).not.toBeNull();
+    expect(wakes!).toBeLessThanOrEqual(deadline);
     const host = await authed(room, hostToken);
     expect(await idle.closed).toBe(4001);
     expect(Date.now()).toBeGreaterThanOrEqual(deadline);
