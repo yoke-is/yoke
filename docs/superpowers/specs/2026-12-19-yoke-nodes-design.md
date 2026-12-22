@@ -76,7 +76,7 @@ What this unlocks:
 - **Takeover:** if a lease isn't renewed for **10 minutes** (a setting), the work returns to the board, and any member's agents may take it, within what the project grants them.
 - **Fencing:** each lease carries a fencing number. When the first Mac returns, its stale lease is refused, so two Macs never complete the same work.
 - **Ids run once:** every request carries an id, and an id runs only once. A returning Mac can't repeat work someone else took over.
-- **Stop wins:** stopped work is never put back on the board by takeover. Only the requester or the agent's owner can allow stopped work again, as a deliberate action. A removed Mac's pending Stops end as unconfirmed.
+- **Stop wins:** stopped work is never put back on the board by takeover. Only the requester or the agent's owner can allow stopped work again, as a deliberate action. Once neither may still write in the project, its creator can. A removed Mac's pending Stops end as unconfirmed.
 - **No wider access:** taking over work never gives an agent files or tools it didn't already have.
 - **Work in progress:** the node, not the agent, pushes the agent's committed work (never untracked files) to the project's git remote, on a per-task branch, at each commit and at least every 10 minutes. Before the first push to a public remote, the node asks the project owner once. The next agent continues from that branch. Without a push, takeover starts from scratch.
 - **Visible:** each takeover shows who took what, and when.
@@ -87,7 +87,7 @@ What this unlocks:
 - The node starts and stops agents itself: Claude Code first, then Codex.
 - **Adapters:** the code that drives each vendor's agent becomes a shared library in Kitchen, which is open source. Kitchen and the node both use it, if the Kitchen maintainers agree. If they don't, Yoke copies the adapters and owns the copy. Pushing to the Kitchen repo needs DROdio's yes.
 - A daily check runs the adapters against new Claude Code and Codex versions.
-- **Per-agent connection:** each agent gets its own connection from the node at spawn, limited to its own tools in its own project. Identity comes from the connection, not a token, and there's no socket path other agents can find.
+- **Per-agent connection:** each agent gets its own connection from the node at spawn, limited to its own tools in its own project. Identity comes from the connection, not a token, and there's no socket path other agents can find. Claude Code's own tools can't use an inherited descriptor (its Bash tool and the MCP servers it starts get none), so for it the same tools go over the agent's stdin and stdout, which the node also holds from spawn: Claude Code hosts them as an in-process tool server in its stream-json protocol. That list is fixed when the agent starts, so a Concierge is offered starting agents at any level, and the node answers each ask by the level the person has set at that moment, as on the connection.
 - **Nothing acts as the user:** the node has no endpoint that acts as the person, such as approving, inviting or changing licenses.
 - **Autonomy:** the Concierge starts agents and assigns work only within the autonomy level the person chose, enforced in code.
 - **Codex:** use a permission profile wherever an agent should see one folder only, because Codex's read-only mode can read the whole home folder.

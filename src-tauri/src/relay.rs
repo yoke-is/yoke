@@ -33,9 +33,11 @@ const BACKOFF_MAX: Duration = Duration::from_secs(60);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const READ_EVERY: Duration = Duration::from_millis(250);
 const PING_EVERY: Duration = Duration::from_secs(20);
-/// How often the host tells guests it is here: well inside the guest's
-/// "host gone" window (`crate::guest::HOST_GONE_AFTER`).
-const PRESENCE_EVERY: Duration = Duration::from_secs(5);
+/// How often the host tells guests it is here while someone may be connected: with one lost,
+/// the gap still stays inside the guest's "host gone" window (`crate::guest::HOST_GONE_AFTER`).
+const PRESENCE_EVERY: Duration = Duration::from_secs(15);
+/// The soonest a guest's word that it came (`crate::room::GUEST_HERE`) draws another heartbeat.
+const PRESENCE_ANSWER_GAP: Duration = Duration::from_secs(1);
 /// How often the host's app reads the requests to join, while the room is connected.
 const JOIN_REQUESTS_EVERY: Duration = Duration::from_secs(60);
 /// How often a room's key change that stopped is tried again while its socket stays up.
@@ -183,7 +185,7 @@ pub const SHARING_THROTTLED: &str = "Sharing is busy right now. Wait a minute, t
 
 /// The relay refused the access token; the window asks the person to sign in again.
 pub const SIGN_IN_REFUSED: &str =
-    "The relay didn't accept your sign-in. Sign out and log in again.";
+    "Yoke's server didn't accept your sign-in. Sign out and log in again.";
 
 /// Known sign-in, permission and temporary sharing problems; other errors as `why`.
 fn identity(e: ureq::Error) -> String {
@@ -219,7 +221,7 @@ fn identity(e: ureq::Error) -> String {
 
 /// The relay answered, but the project's room on it failed (`room_unavailable`): not a sign-in problem.
 pub const ROOM_UNAVAILABLE: &str =
-    "Yoke's relay can't reach this project right now. Try again in a minute.";
+    "Yoke's server can't reach this project right now. Try again in a minute.";
 
 /// Shown when the relay refuses a new room for the quota without saying why.
 pub const ROOM_QUOTA: &str =
@@ -256,7 +258,7 @@ pub fn owned_rooms(base: &str, token: &Token) -> Result<OwnedRooms, String> {
 /// [`CLOSE_DELETED`] and its links stop working. One already gone is fine.
 pub fn delete_room(base: &str, token: &Token, room: &str) -> Result<(), String> {
     if room.len() != 32 || !room.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err("that isn't a room id".into());
+        return Err("that isn't a shared project's id".into());
     }
     gone(
         agent()
@@ -399,7 +401,7 @@ fn invite_answer(
     }
     match (r["id"].as_str(), r["secret"].as_str()) {
         (Some(id), Some(secret)) => Ok((id.into(), secret.into())),
-        _ => Err("the relay sent no invite".into()),
+        _ => Err("Yoke's server sent no invite".into()),
     }
 }
 
@@ -523,6 +525,16 @@ impl Api {
         id: &str,
         may_send: &dyn Fn() -> bool,
     ) -> Result<ureq::Request, String> {
+        self.item_request_at(method, id, "", may_send)
+    }
+
+    fn item_request_at(
+        &self,
+        method: &str,
+        id: &str,
+        sub: &str,
+        may_send: &dyn Fn() -> bool,
+    ) -> Result<ureq::Request, String> {
         if id.len() != 32
             || !id
                 .bytes()
@@ -540,7 +552,7 @@ impl Api {
         }
         let (base, room) = self.url.rsplit_once("/api/rooms/").ok_or(SHARING_FAILED)?;
         let url = format!(
-            "{}/api/rooms/{room}/shares/{id}",
+            "{}/api/rooms/{room}/shares/{id}{sub}",
             base.trim_end_matches('/')
         );
         Ok(ureq::AgentBuilder::new()
@@ -662,6 +674,29 @@ impl Api {
         )
     }
 
+    /// Sends a link's full copy for members.
+    pub(crate) fn put_item_share_full(
+        &self,
+        id: &str,
+        sealed: &str,
+        half: &str,
+        may_send: &dyn Fn() -> bool,
+    ) -> Result<(), String> {
+        let body = serde_json::json!({ "sealed": sealed, "half": half });
+        match self
+            .item_request_at("PUT", id, "/full", may_send)?
+            .send_json(body)
+        {
+            Ok(response) if response.status() == 204 => Ok(()),
+            // An older relay has no such path, a link no longer for anyone with Hide on takes no
+            // full copy, and one whose half the relay holds differs from this Mac's keeps none:
+            // either way members read the hidden one, and sending again changes nothing.
+            Err(ureq::Error::Status(404 | 405 | 409, _)) => Ok(()),
+            Ok(_) => Err(SHARING_FAILED.into()),
+            Err(error) => Err(item_share_error(error)),
+        }
+    }
+
     pub(crate) fn revoke_item_share(&self, id: &str) -> Result<(), String> {
         self.change_item_share("DELETE", id, None, &|| true)
     }
@@ -718,6 +753,9 @@ fn stream_error(error: ureq::Error) -> String {
             "A live stream for anyone with the link must hide sensitive data.".into()
         }
         (_, Some("host_only")) => "Only the project's host can manage its live streams.".into(),
+        (_, Some("tasks_not_here")) => {
+            "Only a project on its server can be live streamed. Move this project to the server first.".into()
+        }
         (404, Some("not_found")) => "That live stream has ended.".into(),
         (404 | 405, _) => {
             "Live streams aren't available on this project's server yet. Try again after it is updated.".into()
@@ -732,20 +770,20 @@ impl crate::streams::StreamApi for Api {
         id: &str,
         visibility: crate::item_shares::Visibility,
         hide: bool,
-        level: crate::redact::Level,
-        publish_hash: &str,
-    ) -> Result<(), crate::streams::CreateError> {
+        token_hash: &str,
+    ) -> Result<crate::streams::Created, crate::streams::CreateError> {
         use crate::streams::CreateError;
-        let body = serde_json::json!({
-            "visibility": visibility, "hide": hide, "level": level.as_str(), "publish_hash": publish_hash,
-        });
+        let body =
+            serde_json::json!({ "visibility": visibility, "hide": hide, "token_hash": token_hash });
         let request = self
             .stream_request("PUT", id)
             .map_err(CreateError::Refused)?;
         match request.send_json(body) {
-            Ok(r) if r.status() == 200 || r.status() == 201 => Ok(()),
-            // The relay's own refusals: the stream was never made. A server error, a timeout a proxy
-            // answers (408) or a rate limit may come after it was.
+            Ok(r) if r.status() == 200 || r.status() == 201 => r
+                .into_json::<crate::streams::Created>()
+                .map_err(|_| CreateError::Unsure(SHARING_FAILED.into())),
+            // The server's own refusals: the stream was never made. A server error, a timeout a
+            // proxy answers (408) or a rate limit may come after it was.
             Err(error @ ureq::Error::Status(400 | 401 | 403 | 404 | 405 | 409 | 413, _)) => {
                 Err(CreateError::Refused(stream_error(error)))
             }
@@ -759,14 +797,20 @@ impl crate::streams::StreamApi for Api {
         &self,
         id: &str,
         visibility: crate::item_shares::Visibility,
-        publish_secret: Option<&str>,
     ) -> Result<(), String> {
-        let mut body = serde_json::json!({ "visibility": visibility });
-        if let Some(secret) = publish_secret {
-            body["publish_secret"] = secret.into();
-        }
+        self.patch_stream(id, serde_json::json!({ "visibility": visibility }))
+    }
+
+    fn set_stream_paused(&self, id: &str, paused: bool) -> Result<bool, String> {
+        let state = if paused { "paused" } else { "live" };
+        let body = serde_json::json!({ "state": state });
         match self.stream_request("PATCH", id)?.send_json(body) {
-            Ok(r) if r.status() == 200 => Ok(()),
+            Ok(r) if r.status() == 200 => Ok(true),
+            // Only the server's own answer counts: a proxy's 404 page says nothing about the stream.
+            Err(ureq::Error::Status(404, r)) => match r.into_json::<serde_json::Value>() {
+                Ok(v) if matches!(v["error"].as_str(), Some("not_found" | "no_room")) => Ok(false),
+                _ => Err(SHARING_FAILED.into()),
+            },
             Ok(_) => Err(SHARING_FAILED.into()),
             Err(error) => Err(stream_error(error)),
         }
@@ -775,11 +819,44 @@ impl crate::streams::StreamApi for Api {
     fn end_stream(&self, id: &str) -> Result<(), String> {
         match self.stream_request("DELETE", id)?.call() {
             Ok(r) if r.status() == 204 => Ok(()),
-            // Only the relay's own answer counts: a proxy's 404 page says nothing about the stream.
+            // Only the server's own answer counts: a proxy's 404 page says nothing about the stream.
             Err(ureq::Error::Status(404, r)) => match r.into_json::<serde_json::Value>() {
                 Ok(v) if matches!(v["error"].as_str(), Some("not_found" | "no_room")) => Ok(()),
                 _ => Err(SHARING_FAILED.into()),
             },
+            Ok(_) => Err(SHARING_FAILED.into()),
+            Err(error) => Err(stream_error(error)),
+        }
+    }
+
+    fn list_streams(&self) -> Result<Vec<crate::streams::Listed>, String> {
+        #[derive(serde::Deserialize)]
+        struct Streams {
+            streams: Vec<crate::streams::Listed>,
+        }
+        let auth = bearer(&self.token)?;
+        let read = ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(15))
+            .redirects(0)
+            .build()
+            .get(&format!("{}/streams", self.url))
+            .set("Authorization", &auth)
+            .call();
+        match read {
+            Ok(r) if r.status() == 200 => r
+                .into_json::<Streams>()
+                .map(|s| s.streams)
+                .map_err(|_| SHARING_FAILED.into()),
+            Ok(_) => Err(SHARING_FAILED.into()),
+            Err(error) => Err(stream_error(error)),
+        }
+    }
+}
+
+impl Api {
+    fn patch_stream(&self, id: &str, body: serde_json::Value) -> Result<(), String> {
+        match self.stream_request("PATCH", id)?.send_json(body) {
+            Ok(r) if r.status() == 200 => Ok(()),
             Ok(_) => Err(SHARING_FAILED.into()),
             Err(error) => Err(stream_error(error)),
         }
@@ -896,6 +973,21 @@ impl Members for Api {
             .into_json()
             .map_err(|e| e.to_string())?;
         Ok(r.members)
+    }
+    fn online(&self) -> Result<bool, String> {
+        let r = agent()
+            .get(&format!("{}/members", self.url))
+            .set("Authorization", &bearer(&self.token)?)
+            .call();
+        if let Err(ureq::Error::Status(404, _)) = r {
+            gone(r, &["no_room"])?;
+            return Err(crate::room::ROOM_GONE.into());
+        }
+        let r: serde_json::Value = r
+            .map_err(identity)?
+            .into_json()
+            .map_err(|e| e.to_string())?;
+        anyone_online(&r)
     }
     fn admit(&self, member: &str) -> Result<(), String> {
         let member = member_segment(member)?;
@@ -1198,6 +1290,67 @@ fn keep_connected(
 
 /// Read the requests to join, without the room locked, and tell the window when that changed what
 /// it shows. A failed read keeps the last one.
+/// Whether the relay's member list (`GET .../members`) says someone let in is connected. An
+/// error when a row doesn't say, as from a relay that predates the `online` field.
+fn anyone_online(list: &serde_json::Value) -> Result<bool, String> {
+    let rows = list["members"]
+        .as_array()
+        .ok_or("a member list without members")?;
+    let mut any = false;
+    for row in rows {
+        let online = row["online"]
+            .as_bool()
+            .ok_or("a member list that doesn't say who is connected")?;
+        any |= online && row["admitted"].as_bool() == Some(true);
+    }
+    Ok(any)
+}
+
+/// When the host's heartbeat goes: only while someone let in may be connected to hear it.
+struct Beat {
+    /// Whether someone let in is connected, as the relay's member list last said; None while it
+    /// couldn't say, which keeps the heartbeat going.
+    others: Option<bool>,
+    /// When a guest last sent something.
+    guest: Option<Instant>,
+    sent: Instant,
+}
+
+impl Beat {
+    fn new(now: Instant) -> Self {
+        Self {
+            others: None,
+            guest: None,
+            sent: now,
+        }
+    }
+    /// The member list's answer to a read started at `asked`: a guest heard from since then is
+    /// connected whatever the list says.
+    fn read(&mut self, online: Result<bool, String>, asked: Instant) {
+        let heard = self.guest.is_some_and(|t| t >= asked);
+        self.others = match online {
+            Ok(any) => Some(any || heard),
+            Err(e) => {
+                eprintln!("yoke: reading who is in the room: {e}");
+                None
+            }
+        };
+    }
+    fn heard(&mut self, now: Instant) {
+        self.guest = Some(now);
+        self.others = Some(true);
+    }
+    fn due(&self, now: Instant) -> bool {
+        self.others != Some(false) && now.duration_since(self.sent) >= PRESENCE_EVERY
+    }
+    fn answer_due(&self, now: Instant) -> bool {
+        now.duration_since(self.sent) >= PRESENCE_ANSWER_GAP
+    }
+    fn sent(&mut self, now: Instant) {
+        self.sent = now;
+    }
+}
+
 pub(crate) fn poll_requests(room: &Mutex<HostRoom>, members: &dyn Members, changed: &dyn Fn()) {
     let lock = || room.lock().unwrap_or_else(|e| e.into_inner());
     let before = lock().answers();
@@ -1296,8 +1449,10 @@ pub fn post_frames(relay: &str, room: &str, token: &Token, frames: &[Frame]) -> 
 }
 
 pub(crate) fn connect(url: &str) -> Result<Socket, String> {
-    let uri: tungstenite::http::Uri = url.parse().map_err(|e| format!("bad relay address: {e}"))?;
-    let host = uri.host().ok_or("bad relay address")?;
+    let uri: tungstenite::http::Uri = url
+        .parse()
+        .map_err(|e| format!("bad server address: {e}"))?;
+    let host = uri.host().ok_or("bad server address")?;
     let port = uri
         .port_u16()
         .unwrap_or(if uri.scheme_str() == Some("wss") {
@@ -1305,7 +1460,7 @@ pub(crate) fn connect(url: &str) -> Result<Socket, String> {
         } else {
             80
         });
-    let mut last = String::from("the relay's address didn't resolve");
+    let mut last = String::from("the server's address didn't resolve");
     let mut tcp = None;
     for addr in (host, port).to_socket_addrs().map_err(|e| e.to_string())? {
         match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {
@@ -1409,7 +1564,7 @@ fn session(
         Instant::now(),
         Instant::now(),
     );
-    let mut present = Instant::now();
+    let mut beat = Beat::new(Instant::now());
     let presence = || Message::text(serde_json::to_string(&lock().presence()).unwrap_or_default());
     let mut resnapped = Instant::now() - RESNAPSHOT_EVERY;
     let mut polled = Instant::now() - JOIN_REQUESTS_EVERY;
@@ -1426,8 +1581,8 @@ fn session(
         out.queue.extend(outbox.try_iter());
         // Not stored by the relay, so sent outside the confirmed queue; ahead of
         // the slow polling below.
-        if greeted && present.elapsed() >= PRESENCE_EVERY {
-            present = Instant::now();
+        if greeted && beat.due(Instant::now()) {
+            beat.sent(Instant::now());
             if let Err(e) = ws.send(presence()) {
                 return end(greeted, Err(e.to_string()));
             }
@@ -1436,6 +1591,8 @@ fn session(
             polled = Instant::now();
             poll_requests(room, members, changed);
             send_name(room, sous, members);
+            let asked = Instant::now();
+            beat.read(members.online(), asked);
         }
         if greeted && rekeyed.elapsed() >= KEY_CHANGE_EVERY {
             rekeyed = Instant::now();
@@ -1501,7 +1658,7 @@ fn session(
                             // Its seq marks where the backlog of what came while away ends.
                             lock().on_frame(f, sous, members);
                             // Announce at once, before the member list is read.
-                            present = Instant::now();
+                            beat.sent(Instant::now());
                             if let Err(e) = ws.send(presence()) {
                                 return end(greeted, Err(e.to_string()));
                             }
@@ -1522,7 +1679,22 @@ fn session(
                             changed();
                             out.add(replies);
                         }
+                        Ok(f) if lock().guest_here(&f) => {
+                            beat.heard(Instant::now());
+                            if beat.answer_due(Instant::now()) {
+                                beat.sent(Instant::now());
+                                if let Err(e) = ws.send(presence()) {
+                                    return end(greeted, Err(e.to_string()));
+                                }
+                            }
+                        }
                         Ok(f) => {
+                            if f.from
+                                .as_deref()
+                                .is_some_and(|m| m != crate::room::HOST && m != crate::room::RELAY)
+                            {
+                                beat.heard(Instant::now());
+                            }
                             // An ask for the room key has no answer before Admit, but whoever sent
                             // it now waits for one.
                             let sent = f.kind == "send" || f.kind == crate::dm::KIND;
@@ -1583,10 +1755,11 @@ fn closed(greeted: bool, c: Option<&tungstenite::protocol::CloseFrame>) -> Resul
     match c.map(|c| u16::from(c.code)) {
         Some(4002) => Err("the relay's sign-in expired; reconnecting with a fresh one".into()),
         Some(4004) => Err(
-            "the relay says you're no longer in the room's organization; not reconnecting".into(),
+            "the relay says you're no longer in the project's organization; not reconnecting"
+                .into(),
         ),
         Some(4013) => Err("the relay can't reach Yoke's sign-in service; retrying".into()),
-        Some(CLOSE_DELETED) => Err("the room was deleted; not reconnecting".into()),
+        Some(CLOSE_DELETED) => Err("sharing for this project was deleted; not reconnecting".into()),
         Some(4001) if !greeted => Err("the relay refused the host's sign-in".into()),
         _ if greeted => Ok(()),
         _ => Err("the relay closed the connection before saying hello".into()),
@@ -3371,5 +3544,248 @@ mod tests {
         assert!(post_frames(&base, room, &none, &[notice("user_a")]).is_err());
         l.set_nonblocking(true).unwrap();
         assert!(l.accept().is_err(), "no connection was made");
+    }
+
+    /// A relay whose member list says who is connected: `online` for everyone listed.
+    struct Connected(Result<bool, String>);
+
+    impl Members for Connected {
+        fn list(&self) -> Result<Vec<Member>, String> {
+            Ok(Vec::new())
+        }
+        fn admit(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn revoke(&self, _: &str) -> Result<bool, String> {
+            Ok(true)
+        }
+        fn drop_invite(&self, _: &str) -> Result<bool, String> {
+            Ok(false)
+        }
+        fn invite(&self, _: crate::room::RoomRole) -> Result<(String, String), String> {
+            Err("down".into())
+        }
+        fn online(&self) -> Result<bool, String> {
+            self.0.clone()
+        }
+    }
+
+    /// A relay stand-in for the heartbeat: hello, then the host's frames for `quiet`, then a
+    /// guest's word that it came, then the host's frames for 3 s more. Returns when each
+    /// presence came, counted from the hello and from the guest's word.
+    fn hear_presence(
+        l: &TcpListener,
+        here: &Frame,
+        quiet: Duration,
+    ) -> (Vec<Duration>, Vec<Duration>) {
+        let (tcp, _) = l.accept().unwrap();
+        let mut ws = tungstenite::accept(tcp).unwrap();
+        ws.read().unwrap();
+        let hello = serde_json::json!({"v": 1, "type": "hello", "member": "host", "role": "host", "admitted": true, "seq": 0, "libraryUnicast": true});
+        ws.send(Message::text(hello.to_string())).unwrap();
+        ws.get_ref()
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let listen = |ws: &mut tungstenite::WebSocket<TcpStream>, until: Instant| {
+            let start = Instant::now();
+            let mut at = Vec::new();
+            while Instant::now() < until {
+                match ws.read() {
+                    Ok(Message::Text(t)) => {
+                        let f: Frame = serde_json::from_str(&t).unwrap();
+                        if f.kind == "presence" {
+                            at.push(start.elapsed());
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(tungstenite::Error::Io(e))
+                        if matches!(
+                            e.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ) => {}
+                    Err(e) => panic!("the host's socket closed: {e}"),
+                }
+            }
+            at
+        };
+        let before = listen(&mut ws, Instant::now() + quiet);
+        ws.send(Message::text(serde_json::to_string(here).unwrap()))
+            .unwrap();
+        let after = listen(&mut ws, Instant::now() + Duration::from_secs(3));
+        (before, after)
+    }
+
+    /// Runs the host's room loop against `members` until `hear_presence` is done.
+    fn presence_with(members: &dyn Members, quiet: Duration) -> (Vec<Duration>, Vec<Duration>) {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let h = host_room(d.path());
+        let key = crate::seal::RoomKey::decode(&h.room.key).unwrap();
+        let here = Frame {
+            v: 1,
+            from: Some("m1".into()),
+            kind: "presence".into(),
+            body: Some(key.seal(
+                crate::seal::Sender::Guest,
+                "presence",
+                "r1",
+                crate::room::GUEST_HERE,
+                b"{}",
+            )),
+            ..Frame::default()
+        };
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut room = h.room.clone();
+        room.relay = format!("http://{}", l.local_addr().unwrap());
+        let url = socket_url(&room);
+        let room = Mutex::new(h);
+        let (_tx, rx) = mpsc::channel();
+        let (stop, online) = (AtomicBool::new(false), AtomicBool::new(false));
+        std::thread::scope(|s| {
+            let relay = s.spawn(|| {
+                let heard = hear_presence(&l, &here, quiet);
+                stop.store(true, Ordering::Relaxed);
+                heard
+            });
+            run(
+                &room,
+                &sous,
+                None,
+                members,
+                &tokens(),
+                &url,
+                &rx,
+                &stop,
+                &online,
+                &|| {},
+            );
+            relay.join().unwrap()
+        })
+    }
+
+    #[test]
+    fn with_nobody_else_connected_the_host_sends_no_heartbeat_until_a_guest_comes() {
+        // Longer than one heartbeat's gap: a host sending on a timer would show one.
+        let (before, after) = presence_with(&Connected(Ok(false)), Duration::from_secs(17));
+        assert_eq!(before.len(), 1, "only the one at connect: {before:?}");
+        assert!(before[0] < Duration::from_secs(1), "{before:?}");
+        assert_eq!(after.len(), 1, "one answer to the guest: {after:?}");
+        assert!(after[0] < Duration::from_secs(1), "{after:?}");
+    }
+
+    #[test]
+    fn a_guest_who_comes_between_heartbeats_hears_the_host_at_once() {
+        // Someone is already connected, so the heartbeat runs; the next is due 15 s after
+        // the one at connect, and the guest comes 5 s in.
+        let (before, after) = presence_with(&Connected(Ok(true)), Duration::from_secs(5));
+        assert_eq!(before.len(), 1, "{before:?}");
+        assert_eq!(after.len(), 1, "an answer, not the next beat: {after:?}");
+        assert!(after[0] < Duration::from_secs(1), "{after:?}");
+    }
+
+    #[test]
+    fn a_host_that_cant_tell_who_is_connected_keeps_sending() {
+        let (before, _) = presence_with(
+            &Connected(Err("no `online` field".into())),
+            Duration::from_secs(17),
+        );
+        assert_eq!(before.len(), 2, "at connect and 15 s later: {before:?}");
+        assert!(
+            (Duration::from_secs(14)..Duration::from_secs(17)).contains(&before[1]),
+            "{before:?}"
+        );
+    }
+
+    #[test]
+    fn the_heartbeat_goes_every_15_s_only_while_someone_may_hear_it() {
+        let t0 = Instant::now();
+        let s = |n: u64| t0 + Duration::from_secs(n);
+        let mut b = Beat::new(t0);
+        // Before the relay says, it sends.
+        assert!(!b.due(s(14)));
+        assert!(b.due(s(15)));
+        b.sent(s(15));
+        b.read(Ok(false), s(16));
+        assert!(!b.due(s(31)));
+        assert!(!b.due(s(600)), "nobody connected: none at all");
+        // A guest's frame says someone is here, whatever the last read said.
+        b.heard(s(600));
+        assert!(b.due(s(600)));
+        b.sent(s(600));
+        assert!(!b.due(s(614)));
+        assert!(b.due(s(615)));
+        // A read started before that guest spoke doesn't count them gone.
+        b.read(Ok(false), s(599));
+        assert!(b.due(s(615)));
+        // A read started after they spoke does.
+        b.read(Ok(false), s(601));
+        assert!(!b.due(s(615)));
+        b.read(Ok(true), s(620));
+        assert!(b.due(s(620)));
+        // A read that fails can't say: it sends.
+        b.read(Ok(false), s(621));
+        b.read(Err("down".into()), s(622));
+        assert!(b.due(s(622)));
+        // Answers to a guest's word come at most once a second.
+        b.sent(s(700));
+        assert!(!b.answer_due(t0 + Duration::from_millis(700_500)));
+        assert!(b.answer_due(s(701)));
+    }
+
+    #[test]
+    fn only_someone_let_in_and_connected_counts_as_hearing_the_heartbeat() {
+        let list = |rows: serde_json::Value| anyone_online(&serde_json::json!({ "members": rows }));
+        assert_eq!(list(serde_json::json!([])), Ok(false));
+        assert_eq!(
+            list(serde_json::json!([{"id": "a", "admitted": true, "online": false}])),
+            Ok(false)
+        );
+        // The relay keeps someone waiting off the host's frames.
+        assert_eq!(
+            list(serde_json::json!([{"id": "a", "admitted": false, "online": true}])),
+            Ok(false)
+        );
+        assert_eq!(
+            list(serde_json::json!([
+                {"id": "a", "admitted": false, "online": true},
+                {"id": "b", "admitted": true, "online": true}
+            ])),
+            Ok(true)
+        );
+        // A relay from before `online` can't say.
+        assert!(list(serde_json::json!([{"id": "a", "admitted": true}])).is_err());
+        assert!(anyone_online(&serde_json::json!({})).is_err());
+    }
+
+    #[test]
+    fn the_relay_member_list_says_whether_anyone_is_connected() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let mut paths = Vec::new();
+            for body in [
+                r#"{"members":[{"id":"a","name":"Sam","admitted":true,"online":true}]}"#,
+                r#"{"members":[{"id":"a","name":"Sam","admitted":true}]}"#,
+            ] {
+                let (mut tcp, _) = l.accept().unwrap();
+                let mut req = [0u8; 4096];
+                let n = std::io::Read::read(&mut tcp, &mut req).unwrap();
+                let head = String::from_utf8_lossy(&req[..n]).to_string();
+                paths.push(head.lines().next().unwrap_or_default().to_string());
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                std::io::Write::write_all(&mut tcp, reply.as_bytes()).unwrap();
+            }
+            paths
+        });
+        let api = Api::at(&base, "r1", tokens());
+        assert_eq!(api.online(), Ok(true));
+        assert!(api.online().is_err(), "no `online` field");
+        assert_eq!(
+            server.join().unwrap(),
+            vec!["GET /api/rooms/r1/members HTTP/1.1"; 2]
+        );
     }
 }

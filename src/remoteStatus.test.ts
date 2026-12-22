@@ -34,14 +34,14 @@ it("does not invent a sighting from absent, invalid, future or unavailable histo
 });
 
 it.each([
-  ["Permission denied (publickey)", "Connection needs attention", "Check Remote Login access on {host}.", "unreachable"],
-  ["Permission denied (gssapi-keyex,gssapi-with-mic,publickey)", "Connection needs attention", "Check Remote Login access on {host}.", "unreachable"],
-  ["Permission denied (hostbased)", "Connection needs attention", "Check Remote Login access on {host}.", "unreachable"],
-  ["Permission denied (password)", "Connection needs attention", "Check Remote Login access on {host}.", "unreachable"],
-  ["Permission denied (keyboard-interactive)", "Connection needs attention", "Check Remote Login access on {host}.", "unreachable"],
-  ["Permission denied, please try again.", "Connection needs attention", "Check Remote Login access on {host}.", "unreachable"],
-  ["Too many authentication failures", "Connection needs attention", "Check Remote Login access on {host}.", "unreachable"],
-  ["Authentication failed", "Connection needs attention", "Check Remote Login access on {host}.", "unreachable"],
+  ["Permission denied (publickey)", "Connection needs attention", "Check the account name, this Mac's SSH key and Remote Login access on {host}.", "unreachable"],
+  ["Permission denied (gssapi-keyex,gssapi-with-mic,publickey)", "Connection needs attention", "Check the account name, this Mac's SSH key and Remote Login access on {host}.", "unreachable"],
+  ["Permission denied (hostbased)", "Connection needs attention", "Check the account name, this Mac's SSH key and Remote Login access on {host}.", "unreachable"],
+  ["Permission denied (password)", "Connection needs attention", "Check the account name, this Mac's SSH key and Remote Login access on {host}.", "unreachable"],
+  ["Permission denied (keyboard-interactive)", "Connection needs attention", "Check the account name, this Mac's SSH key and Remote Login access on {host}.", "unreachable"],
+  ["Permission denied, please try again.", "Connection needs attention", "Check the account name, this Mac's SSH key and Remote Login access on {host}.", "unreachable"],
+  ["Too many authentication failures", "Connection needs attention", "Check the account name, this Mac's SSH key and Remote Login access on {host}.", "unreachable"],
+  ["Authentication failed", "Connection needs attention", "Check the account name, this Mac's SSH key and Remote Login access on {host}.", "unreachable"],
   ["Host key verification failed", "Mac identity unverified", "Verify the identity of {host} before reconnecting.", "unreachable"],
   ["REMOTE HOST IDENTIFICATION HAS CHANGED!", "Mac identity unverified", "Verify the identity of {host} before reconnecting.", "unreachable"],
   // Yoke's own wording for ssh's host key refusal (bridge.rs host_key_unconfirmed).
@@ -57,6 +57,8 @@ it.each([
   ["ssh: Could not resolve hostname imac", "Address not found", "Check the saved address for {host}.", "unreachable"],
   ["Name or service not known", "Address not found", "Check the saved address for {host}.", "unreachable"],
   ["nodename nor servname provided", "Address not found", "Check the saved address for {host}.", "unreachable"],
+  ["mini: ssh: Could not resolve hostname mini.local: nodename nor servname provided, or not known. This Mac may be on another network than mini: connect both to the same network, or turn on Tailscale on both Macs", "Address not found", "This Mac may be on another network than {host}. Join the same network, or turn on Tailscale on both Macs.", "unreachable"],
+  ["mini: ssh: Could not resolve hostname mini.local: nodename nor servname provided, or not known. This Mac may be on another network than mini, and mini isn't online on your tailnet: check that it's awake and signed in to Tailscale", "Address not found", "This Mac may be on another network. Check that {host} is awake and signed in to Tailscale.", "unreachable"],
   ["No route to host", "Offline · Mac unreachable", "Check that {host} is awake and online.", "unreachable"],
   ["kitchen: permission denied", "Swarm unavailable", "Check the swarm on {host}.", "failed"],
   ["authentication token missing in kitchen status", "Swarm unavailable", "Check the swarm on {host}.", "parse"],
