@@ -1739,6 +1739,10 @@ mod tests {
                 Box::new(|| crate::room::KeyRelay::put_rows(&api, &[], "signer").is_err()),
             ),
             (
+                "list_streams",
+                Box::new(|| crate::streams::StreamApi::list_streams(&api).is_err()),
+            ),
+            (
                 "put_epoch",
                 Box::new(|| {
                     let announcement: crate::device::epochs::Announcement =
