@@ -146,10 +146,6 @@ export function setSupportAccount(account: () => string | null): void {
   accountOf = account;
 }
 
-/** Read every half minute; a slow read is never stacked on, but one asked for meanwhile runs after it.
- *  Signed out, nothing leaves the Mac: the Rust side has no token to send. While everything is
- *  stopped, Stop refuses the read (stop.rs). */
-
 /** Everything a read can change on screen. */
 const readState = () => JSON.stringify([owner, member, readError, conversations, open?.conversation]);
 
@@ -157,21 +153,22 @@ const readState = () => JSON.stringify([owner, member, readError, conversations,
  *  the background is marked at a later draw. */
 const openUnread = () => open?.conversation != null && unreadSupport(conversations, reads()).some((i) => i.conversation === open?.conversation);
 
+/** Read every half minute; a slow read is never stacked on, but one asked for meanwhile runs after it.
+ *  Signed out, nothing leaves the Mac: the Rust side has no token to send. While everything is
+ *  stopped, Stop refuses the read (stop.rs). */
 export function startSupportPolling(account: () => string | null): void {
   setSupportAccount(account);
   let again = false;
-  let shown = readState();
   const tick = () => {
     if (polling) {
       again = true;
       return;
     }
     polling = true;
+    // As this read starts: signing out and in, or a send, may have changed and drawn it since the last.
+    const before = readState();
     void refreshSupport().then(() => {
-      const now = readState();
-      if (now === shown && !openUnread()) return;
-      shown = now;
-      render(SOON);
+      if (readState() !== before || openUnread()) render(SOON);
     }).finally(() => {
       polling = false;
       if (again) {

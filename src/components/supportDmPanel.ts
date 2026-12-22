@@ -22,8 +22,9 @@ interface Drawn {
   send: HTMLButtonElement;
   error: HTMLElement;
   count: number;
-  /** What the card and the list were built from. */
-  built: string;
+  /** What the card was built from, and the list's lines by what each was built from. */
+  cardOf: string;
+  lines: Map<string, HTMLElement>;
 }
 let drawn: Drawn | null = null;
 
@@ -56,7 +57,7 @@ function make(key: string, prefill: string): Drawn {
   box.value = prefill;
   const error = h("p", { class: "dm-error support-dm-error", role: "alert" });
   error.hidden = true;
-  const d: Drawn = { key, panel: null as unknown as HTMLElement, card: h("div", { class: "support-dm-card" }), list: h("ol", { class: "dm-lines support-dm-lines", "aria-live": "polite" }), box, send: null as unknown as HTMLButtonElement, error, count: -1, built: "" };
+  const d: Drawn = { key, panel: null as unknown as HTMLElement, card: h("div", { class: "support-dm-card" }), list: h("ol", { class: "dm-lines support-dm-lines", "aria-live": "polite" }), box, send: null as unknown as HTMLButtonElement, error, count: -1, cardOf: "", lines: new Map() };
   const go = () => {
     const text = box.value.trim();
     if (!text || d.send.disabled) return;
@@ -116,14 +117,22 @@ export function supportDmPanel(): HTMLElement | null {
   d.box.placeholder = name ? `Message ${name}` : "";
   d.box.setAttribute("aria-label", name ? `Message to ${name}` : "Message to the Yoke team");
   const messages = c?.messages ?? [];
-  // Built again only when what they say changed: a redraw then keeps the focus on Block and the
-  // words selected in a message, and has nothing new to announce.
-  const built = JSON.stringify([name, c?.as, c?.blocked, messages]);
-  if (built !== d.built) {
-    d.built = built;
+  // Only what changed is built again: a redraw or a new message then keeps the focus on Block and
+  // the words selected in an older message, and only the new line is announced.
+  const cardOf = JSON.stringify([name, c?.as, c?.blocked]);
+  if (cardOf !== d.cardOf) {
+    d.cardOf = cardOf;
     d.card.replaceChildren(...(name ? card(c, name) : []));
-    d.list.replaceChildren(...(messages.length ? messages.map((m) => line(m, name)) : name ? [h("li", { class: "note" }, `No messages with ${name} yet.`)] : []));
   }
+  const lines = new Map<string, HTMLElement>();
+  for (const m of messages) {
+    const of = JSON.stringify([m, name]);
+    lines.set(of, d.lines.get(of) ?? line(m, name));
+  }
+  if (!messages.length && name) lines.set(name, d.lines.get(name) ?? h("li", { class: "note" }, `No messages with ${name} yet.`));
+  d.lines = lines;
+  for (const li of [...d.list.children]) if (![...lines.values()].includes(li as HTMLElement)) li.remove();
+  [...lines.values()].forEach((li, at) => { if (d.list.children[at] !== li) d.list.insertBefore(li, d.list.children[at] ?? null); });
   const error = o.error ?? supportReadError();
   d.error.textContent = error ?? "";
   d.error.hidden = !error;

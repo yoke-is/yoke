@@ -101,9 +101,14 @@ describe("the Yoke team panel", () => {
     expect(line).not.toBeNull();
     expect(panel().querySelector(".support-dm-line")).toBe(line);
     expect(panel().querySelector(".support-dm-block")).toBe(block);
-    app.call.mockResolvedValueOnce(bob(true, 2));
+    app.call.mockResolvedValueOnce(bob(false, 2));
     await s.refreshSupport();
     expect(panel().querySelectorAll(".support-dm-line")).toHaveLength(2);
+    expect(panel().querySelector(".support-dm-line")).toBe(line);
+    expect(panel().querySelector(".support-dm-block")).toBe(block);
+    app.call.mockResolvedValueOnce(bob(true));
+    await s.refreshSupport();
+    expect(panel().querySelector(".support-dm-line")).toBe(line);
     expect(panel().querySelector(".support-dm-block")!.textContent).toBe("Unblock");
   });
 });
