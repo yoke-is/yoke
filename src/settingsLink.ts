@@ -11,7 +11,7 @@ export const OPEN_SETTINGS_EVENT = "yoke:open-settings";
 export const SETTINGS_SECTIONS = [
   "1Password", "Accounts", "Agents", "Autonomy", "Blogs", "Credits", "Guidelines", "Help", "Idle agents",
   "Integrations", "Keyboard shortcuts", "Knightwatch reviews", "Memory", "Plow", "Previews from removed projects",
-  "Read aloud", "Risk levels", "Shipped chart", "Stop everything", "Text replacements", "Tool paths on this Mac",
+  "Risk levels", "Shipped chart", "Stop everything", "Text replacements", "Tool paths on this Mac",
   "Try a bot", "Updates", "Usage limits", "What leaves the Mac", "Your Macs", "Your phone", "Your voice",
 ] as const;
 

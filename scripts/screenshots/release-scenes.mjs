@@ -91,34 +91,6 @@ export const SCENES = {
       return { selector: 'main.chat .thread', pad: 0 };
     },
   },
-  listen: {
-    alt: 'Listen beside an agent’s reply, to hear it read aloud',
-    steps: [
-      { text: 'Press Listen to hear this reply in one of your Mac’s voices.', at: '[data-release-frame] .listen-button' },
-      { text: 'The word being read is highlighted, so you can follow along.', at: '[data-release-frame] p' },
-    ],
-    run: async ({ page }) => {
-      await view(page, 'chat');
-      const reply = page.locator('main.chat .msg:not(.them):not(:has(.message-media)):has(.listen-button)').last();
-      await reply.hover();
-      return { selector: await frame(reply) };
-    },
-  },
-  'read-aloud': {
-    alt: 'Speak reads replies by default, with mute in the listening bar',
-    query: 'voice',
-    steps: [
-      { text: 'Speak reads new replies aloud by default.', at: '[data-mode="speak"]' },
-      { text: 'Mute reply audio here, or press ⌘⇧R. Muted playback still uses credits.', at: '.vc-mute' },
-    ],
-    run: async ({ page }) => {
-      await view(page, 'chat');
-      await page.locator('[data-mode="speak"]').click();
-      await page.locator('.vc-mute').click();
-      await page.locator('.vc-mute[aria-pressed="true"]').waitFor();
-      return { selector: '.vc', pad: 16 };
-    },
-  },
   'image-feedback': {
     alt: 'Thumbs up, thumbs down and Annotate on an image in chat',
     query: 'media',
@@ -337,7 +309,7 @@ export const SCENES = {
     },
   },
   'settings-search': {
-    alt: 'Settings search, with results for “voice”',
+    alt: 'Settings search, with results for “updates”',
     steps: [
       { text: 'Type a setting’s name or what it does. ⌘F jumps here while Settings is open.', at: 'input[type=search][aria-label="Search settings"]' },
       { text: 'Choose a result to jump to that setting.', at: 'nav[aria-label="Settings search results"] a, nav[aria-label="Settings search results"] button' },
@@ -345,7 +317,7 @@ export const SCENES = {
     run: async ({ page }) => {
       await settings(page, 'Autonomy');
       const search = page.getByRole('searchbox', { name: 'Search settings' });
-      await search.fill('voice');
+      await search.fill('updates');
       const results = page.getByRole('navigation', { name: 'Settings search results' });
       await results.waitFor();
       return { selector: await frame(search.locator('xpath=ancestor::*[.//nav[@aria-label="Settings search results"]][1]')), pad: 16 };

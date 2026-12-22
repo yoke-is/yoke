@@ -23,7 +23,6 @@ try {
   const autonomy = nav.getByRole('button', { name: 'Autonomy', exact: true });
   const updates = nav.getByRole('button', { name: 'Updates', exact: true });
   await autonomy.waitFor();
-  await nav.getByRole('button', { name: 'Read aloud', exact: true }).waitFor();
   const screenshot = () => page.screenshot({ path: `${out}/settings-search-${tag}.png`, animations: 'disabled' });
 
   if (tag === 'before') {
@@ -39,12 +38,9 @@ try {
 
     await page.keyboard.press('Meta+f');
     assert.ok(await search.evaluate(input => document.activeElement === input), 'Cmd-F focuses Settings search');
-    await search.fill('gOoGlE NaTuRaL');
-    const naturalVoice = results.getByRole('button', { name: /Use Google natural voice/i });
-    await naturalVoice.waitFor();
+    await search.fill('uNpAiR aLl');
+    await results.getByRole('button', { name: /Unpair all phones/i }).waitFor();
     assert.equal(await updates.isVisible(), false, 'typing filters the unfiltered sections');
-    await search.fill('prepared reply text');
-    await naturalVoice.waitFor();
     await search.fill('cuts off every phone');
     await results.getByRole('button', { name: /Unpair all phones/i }).waitFor();
     await search.fill('moment noise');

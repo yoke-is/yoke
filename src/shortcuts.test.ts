@@ -185,17 +185,9 @@ it.each([
   check();
 });
 
-it("⌘⇧R presses the visible Speak mute control and leaves the key alone when it is absent", () => {
+it("leaves ⌘⇧R to the page: no shortcut mutes reply audio", () => {
   dispose = installShortcuts();
-  const toggle = Object.assign(document.createElement("button"), { className: "vc-mute" });
-  const pressed = vi.fn();
-  toggle.addEventListener("click", pressed);
-  document.body.append(toggle);
-  expect(press("KeyR", { metaKey: true, shiftKey: true }).defaultPrevented).toBe(true);
-  expect(pressed).toHaveBeenCalledTimes(1);
-  toggle.remove();
   expect(press("KeyR", { metaKey: true, shiftKey: true }).defaultPrevented).toBe(false);
-  expect(pressed).toHaveBeenCalledTimes(1);
 });
 
 it("does nothing where the control isn't offered, and leaves the key to others", () => {

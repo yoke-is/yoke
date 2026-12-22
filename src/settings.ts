@@ -5,7 +5,6 @@ import { scrollToShow } from "./settingsNavLogic";
 import { fleetSection } from "./fleet";
 import { autoscaleSection } from "./autoscale";
 import { aiSettings } from "./aiSettings";
-import { readAloudSection } from "./readAloudSettings";
 import "./settings.css";
 import { AUTONOMY_LEVELS, autonomyState, autonomyOverrides, instructionsToSave, shownInstructions, slideTo, type InstructionDrafts, type LevelInstructions, type RiskCode, type RiskSettings } from "./autonomyLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
@@ -262,8 +261,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   const trySelect = h("select", { "aria-label": "Bot" });
   const tryText = h("input", { placeholder: "Say hello", "aria-label": "Message to the bot" });
   const ai = aiSettings(call);
-  const readAloud = readAloudSection(call);
-  disposeAi = () => { ai.dispose(); readAloud.dispose(); };
+  disposeAi = () => ai.dispose();
   const accounts = accountsSection(call, undefined, (list, sequence) => {
     if (view === el) onAccountsRead?.(list, sequence);
   });
@@ -658,7 +656,6 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       keepImprovingSection(),
       autonomySection,
       ai.element,
-      readAloud.element,
       h(
         "section",
         {},

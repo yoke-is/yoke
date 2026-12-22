@@ -1,13 +1,13 @@
 // Headless check that the chat keeps a reader's place: scrolled up (far, or a little), the
 // thread stays put through polls, new turns, a picture, a late note on an older turn being
-// rebuilt and a reply read aloud; at the end, it follows new turns.
+// rebuilt and a long final reply; at the end, it follows new turns.
 //   python3 scripts/check-ui.py --timeout 300 -- node dev/chatScroll.check.mjs [OUT_DIR]
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
 import { ID, PNG, seedThread, record as recordIn } from './threadFixture.mjs';
 
 const out = process.argv[2] ?? null;
-// Four questions wait for their answer, which arrives (and is read aloud) during the check.
+// Four questions wait for their answer, which arrives during the check.
 const WAITING = ['wait1', 'wait2', 'wait3', 'wait4'];
 
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
@@ -15,12 +15,10 @@ const failures = [];
 try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   page.setDefaultTimeout(60_000);
-  // Keep the mock microphone quiet while testing reply playback and reader scrolling.
-  await page.route("**/dev/voice-events.json*", route => route.fulfill({ contentType: "application/javascript", body: "export default [];" }));
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await seedThread(page, WAITING);
-  await page.goto(`${process.env.YOKE_MOCK_URL}?silent&voice&signedin=1&update=none`);
+  await page.goto(`${process.env.YOKE_MOCK_URL}?silent&signedin=1&update=none`);
   await page.locator('html[data-mock-ready]').waitFor();
   await page.locator('.thread [data-msg="wait3"]').waitFor({ state: 'attached' });
 
@@ -52,8 +50,6 @@ try {
     await settled(at);
   };
 
-  await page.locator('[data-mode="speak"]').click();
-  await page.locator('.vc-mute').waitFor();
   let n = 0;
   const cases = {
     polls: async () => afterPolls(2),
@@ -62,16 +58,14 @@ try {
     'a late note on an older turn': async () => { const text = `Late note ${++n}`; await record({ type: 'reply', id: 'q148', at: Date.now(), file: `q148.${n}.md`, seq: n, is_final: false, text }); await page.locator('.thread', { hasText: text }).waitFor({ state: 'attached' }); },
   };
   let waiting = 0;
-  const readAloud = async () => {
-    const id = ['wait1', 'wait2', 'wait3'][waiting++];
-    const before = await page.evaluate(() => window.__tts.filter((x) => x[0] === 'tts_speak').length);
-    await record({ type: 'reply', id, at: Date.now(), file: `${id}.md`, seq: null, is_final: true, text: ['One', 'Two', 'Three'].map((w) => `${w} paragraph of the answer, read aloud.`).join('\n\n') });
-    // The third paragraph has started, so the reading has moved on twice.
-    await page.waitForFunction((b) => window.__tts.filter((x) => x[0] === 'tts_speak').length >= b + 3, before, { timeout: 30_000 });
+  const finalReply = async () => {
+    const id = ['wait1', 'wait2'][waiting++];
+    await record({ type: 'reply', id, at: Date.now(), file: `${id}.md`, seq: null, is_final: true, text: ['One', 'Two', 'Three'].map((w) => `${w} paragraph of the answer to ${id}.`).join('\n\n') });
+    await page.getByText(`Three paragraph of the answer to ${id}.`, { exact: true }).waitFor({ state: 'attached' });
   };
 
   for (const [where, up] of [['far up', 1500], ['a little up', 30]]) {
-    for (const [name, run] of [...Object.entries(cases), ['a reply read aloud', readAloud]]) {
+    for (const [name, run] of [...Object.entries(cases), ['a final reply', finalReply]]) {
       const at = `${where}, ${name}`;
       await scrollTo(up, at);
       const before = await place();
@@ -91,19 +85,6 @@ try {
     const after = await place();
     console.log(`${at}: -> ${shown(after)}`);
     if (after.fromEnd > 1) failures.push(`${at}: left ${after.fromEnd}px from the end`);
-  }
-  {
-    const at = 'at the end, a reply read aloud';
-    await scrollTo(0, at);
-    await readAloud();
-    await settled(at);
-    const seen = await page.evaluate(() => {
-      const t = document.querySelector('.thread').getBoundingClientRect();
-      const r = document.querySelector('.thread [data-msg^="wait3"] .reply-body p:last-of-type')?.getBoundingClientRect();
-      return !!r && r.bottom > t.top && r.top < t.bottom;
-    });
-    console.log(`${at}: the paragraph being read is in view: ${seen}`);
-    if (!seen) failures.push(`${at}: the reading wasn't followed`);
   }
   // The browser delivers the scroll event on a later frame. Draw several chunks of
   // a live reply between moving the viewport and that event.

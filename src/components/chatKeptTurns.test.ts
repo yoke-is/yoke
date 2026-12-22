@@ -5,8 +5,6 @@ vi.mock("../app", () => app);
 vi.mock("./liveView", () => ({ openLive: vi.fn(), liveCook: () => null, liveView: () => null }));
 const railUpdates: { text: string }[][] = [];
 vi.mock("./promptRail", () => ({ promptRail: () => ({ el: document.createElement("div"), update: (prompts: { text: string }[]) => railUpdates.push(prompts.slice()), layout: () => {}, back: () => {} }) }));
-const readNewReply = vi.fn();
-vi.mock("./readAloudSwitch", async (original) => ({ ...(await original<object>()), readNewReply }));
 afterEach(async () => {
   app.state.status.clear(); app.state.projects = []; app.state.role = "host";
   const { chat } = await import("../chat");
@@ -128,18 +126,13 @@ it("never keeps a turn still waiting for its answer: its clock and wait line are
   }
 });
 
-it("still gives the prompt rail and read-aloud every kept turn on each draw", async () => {
+it("still gives the prompt rail every kept turn on each draw", async () => {
   const { msg } = await setup([asked("a", 1, "First ask"), answer("a", 2, "Done"), asked("b", 3, "Second ask"), answer("b", 4, "Also done")]);
   railUpdates.length = 0;
-  readNewReply.mockClear();
   const first = msg("b#0");
   const second = msg("b#0");
   expect(second).toBe(first);
   expect(railUpdates.at(-1)!.map((x) => x.text).sort()).toEqual(["First ask", "Second ask"]);
-  const drawn = readNewReply.mock.calls.map((c) => c[2] as string);
-  // Every final reply, on both draws.
-  expect(drawn.filter((k) => k === "p:a#0")).toHaveLength(2);
-  expect(drawn.filter((k) => k === "p:b#0")).toHaveLength(2);
 });
 
 it("leaves out what was said inside an Inbox card, and shows the message that took it to the main chat", async () => {

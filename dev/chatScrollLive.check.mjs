@@ -1,13 +1,12 @@
-// Headless check that a reader scrolling up with the wheel is never pulled back down. Two cases:
-// the person sends a message and scrolls up while the mock's agent streams its progress note and
-// answer; and a reply is read aloud from the end of the thread while the person scrolls up away
-// from it. Either way they scroll in small wheel steps, as a trackpad does, and every painted
+// Headless check that a reader scrolling up with the wheel is never pulled back down: the person
+// sends a message and scrolls up while the mock's agent streams its progress note and answer.
+// They scroll in small wheel steps, as a trackpad does, and every painted
 // frame records the message at the top of the view: once they have scrolled up, it may only move
 // down the page with them, never back up, without a wheel step down. Runs in Chromium and WebKit.
 //   python3 scripts/check-ui.py --timeout 400 -- node dev/chatScrollLive.check.mjs
 import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
-import { seedThread, record } from './threadFixture.mjs';
+import { seedThread } from './threadFixture.mjs';
 
 /** Record each painted frame: where the view is, the message at its top, and whether a wheel
  *  step went down since the last frame. */
@@ -61,8 +60,6 @@ async function open(engine, query, waiting) {
   page.setDefaultTimeout(60_000);
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
-  // Keep the mock microphone quiet: only the reply playback speaks.
-  await page.route('**/dev/voice-events.json*', (route) => route.fulfill({ contentType: 'application/javascript', body: 'export default [];' }));
   await seedThread(page, waiting);
   await page.goto(`${process.env.YOKE_MOCK_URL}?${query}&signedin=1&update=none`);
   await page.locator('html[data-mock-ready]').waitFor();
@@ -95,32 +92,7 @@ async function answered(engine) {
   }
 }
 
-/** A long reply is read aloud from the end of the thread; the person scrolls up away from it. */
-async function readAloud(engine) {
-  const { browser, page, errors } = await open(engine, 'silent&voice', ['wait1']);
-  try {
-    await page.locator('[data-mode="speak"]').click();
-    await page.locator('.vc-mute').waitFor();
-    await page.evaluate(() => { const t = document.querySelector('.thread'); t.scrollTop = t.scrollHeight; });
-    await watchFrames(page);
-    const spoken = () => page.evaluate(() => window.__tts.filter((x) => x[0] === 'tts_speak').length);
-    const before = await spoken();
-    // Paragraphs of 20 long words: several lines each, so the next one starts below the view while
-    // the one just read is still in it. The mock speaks a word every 250 ms: 5 s a paragraph.
-    const paragraph = (n) => Array.from({ length: 20 }, (_, i) => `paragraph${n}word${i}abcdefghijkl`).join(' ');
-    await record(page, { type: 'reply', id: 'wait1', at: Date.now(), file: 'wait1.md', seq: null, is_final: true, text: [1, 2, 3, 4].map(paragraph).join('\n\n') });
-    await page.waitForFunction((b) => window.__tts.filter((x) => x[0] === 'tts_speak').length > b, before);
-    const frames = await scrollUp(page, 120, 4);
-    const read = (await spoken()) - before;
-    assert.ok(read >= 2, `${engine.name()}: only ${read} paragraphs were read while the reader scrolled`);
-    report(engine, `a reply read aloud (${read} paragraphs)`, frames, errors);
-  } finally {
-    await browser.close();
-  }
-}
-
 for (const engine of [chromium, webkit]) {
   await answered(engine);
-  await readAloud(engine);
 }
 console.log('chat live scroll check passed');

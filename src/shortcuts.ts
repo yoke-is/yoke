@@ -92,12 +92,6 @@ const ACTIONS: Record<string, () => boolean> = {
   },
   "add-agent": () => dialog("bots"),
   invite: () => dialog("invite"),
-  // The visible Speak mute control owns this shortcut.
-  "read-aloud": () => {
-    const toggle = document.querySelector<HTMLButtonElement>(".vc-mute:not([hidden])");
-    toggle?.click();
-    return !!toggle;
-  },
   screenshot: captureAnywhere,
   "emergency-stop": () => {
     if (!stop.state || stop.state.stopped) return false;
