@@ -1235,7 +1235,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   };
   for (const piece of foldReplies(t.replies)) {
     if (piece.kind === "reply") f.append(...replyNodes(piece.at, t.replies[piece.at]));
-    else f.append(updatesFold(`${p.id}|${t.replies[piece.at[0]].key}`, piece.at.map((n) => t.replies[n].from || name), piece.at.map((n) => agentFor(target ?? p, t, t.replies[n].from)), piece.at.flatMap((n) => replyNodes(n, t.replies[n]))));
+    else f.append(updatesFold(piece.at.map((n) => `${p.id}|${t.replies[n].key}`), piece.at.map((n) => t.replies[n].from || name), piece.at.map((n) => agentFor(target ?? p, t, t.replies[n].from)), piece.at.flatMap((n) => replyNodes(n, t.replies[n]))));
   }
   const ticket = pendingTicket(t);
   // Help is the host's, so filing its ticket is theirs.
@@ -1322,17 +1322,19 @@ function askedAgainNote(t: Turn, name: string, grouped: boolean): HTMLElement[] 
   return [h("div", { class: "working note asked-again", title: how }, `${who}Asked again at ${time(at)}`)];
 }
 
-/** Which disclosures of routine updates are open, by project and first update: a redraw keeps them. */
+/** Which disclosures of routine updates are open, by project and first update: a redraw keeps them,
+ *  also when the answer joins one to the updates before it. */
 const openFolds = new Set<string>();
 
 /** A run of routine progress updates as one keyboard-reachable line, "3 agent updates · AD", with
  *  each sender's kind; it opens in place to the updates themselves, in order, with their actions. */
-function updatesFold(key: string, names: string[], senders: (AgentState | undefined)[], nodes: Node[]): HTMLElement {
+function updatesFold(keys: string[], names: string[], senders: (AgentState | undefined)[], nodes: Node[]): HTMLElement {
+  const key = keys[0];
   const kinds = [...new Map(senders.flatMap((a) => { const k = kindOf(a?.backend); return k ? [[k.key, k] as const] : []; })).values()];
   const summary = focusKeyed(h("summary", { class: "chat-fold-line" }, ...kinds.map(kindIcon), h("span", {}, foldLabel(names))), `chat-fold:${key}`);
   const box = h("details", { class: "chat-fold", "data-fold": key }, summary, h("div", { class: "chat-fold-body" }, ...nodes)) as HTMLDetailsElement;
-  box.open = openFolds.has(key);
-  const keep = (open: boolean) => void (open ? openFolds.add(key) : openFolds.delete(key));
+  box.open = keys.some((k) => openFolds.has(k));
+  const keep = (open: boolean) => void (open ? openFolds.add(key) : keys.forEach((k) => openFolds.delete(k)));
   // A press is kept at once, so a redraw before the toggle event lands doesn't undo it.
   summary.addEventListener("click", (e) => void (e.defaultPrevented || keep(!box.open)));
   box.addEventListener("toggle", () => keep(box.open));
