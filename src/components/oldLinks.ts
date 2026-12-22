@@ -70,7 +70,7 @@ export function oldLinks(p: Project): HTMLElement | null {
   return h(
     "div",
     { class: "room-note old-links" },
-    h("p", {}, "Secret links you sent before the move still let people in through the test server. Revoke any you no longer want used."),
+    h("p", {}, "Secret links you sent before sharing moved still let people in through the test server. Revoke any you no longer want used."),
     ...list.map((l) => {
       const busy = revoking.has(`${p.id} ${l.id}`);
       const go = withContext(button(busy ? "Revoking…" : "Revoke", () => void revoke(p, l), "link"), controlContext(`Stop the old ${roleLabel(l.role)} secret link from letting anyone in`, p));

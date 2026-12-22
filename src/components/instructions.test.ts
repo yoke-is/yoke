@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const call = vi.fn(async (..._a: unknown[]) => null as unknown);
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, subtitle: "the app" };
@@ -18,8 +18,6 @@ const app = {
   state: { role: "host", projects: [p] as unknown[], selected: "p", view: "chat", mode: { kind: "view" } as { kind: string }, status: new Map(), loadError: null },
 };
 vi.mock("../app", () => app);
-// Agent rows start a page-wide preview poll; stop it before this file's DOM is torn down.
-afterEach(async () => (await import("./agentPreview")).stopPreviews());
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const answers = (over: Record<string, unknown> = {}) =>

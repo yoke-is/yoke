@@ -79,7 +79,7 @@ const app = {
 };
 vi.mock("../app", () => app);
 vi.mock("../chat", async (real) => ({ ...(await real<typeof import("../chat")>()), loadBots: vi.fn(async () => {}) }));
-vi.mock("../statusLights", () => ({ ensureLights: () => {}, lightOf: () => ({ color: "green", why: "All going" }) }));
+vi.mock("../statusLights", () => ({ ensureLights: () => {}, lightOf: () => ({ color: "green", why: "All going" }), lightBesidesInbox: () => null }));
 vi.mock("./versionLabel", () => ({ updateMenuItems: () => [], updateReady: () => false }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(async () => "/Users/me/picked") }));
 
@@ -249,12 +249,12 @@ describe("sidebar", () => {
     expect(app.setMode).not.toHaveBeenCalled();
   });
 
-  it("lists the projects in a dropdown that ends with New project, and Lucide icons", async () => {
+  it("lists the projects in a dropdown headed by Add project, and Lucide icons", async () => {
     const { sidebar } = await import("./sidebar");
-    expect(sidebar().querySelector(".projects, .new-project")).toBeNull();
+    expect(sidebar().querySelector(".projects, .add-proj")).toBeNull();
     const el = await openSidebar();
-    const make = el.querySelector<HTMLElement>(".project-menu > button.new-project")!;
-    expect([make.textContent, await drawn(make, "Plus"), el.querySelector(".project-menu")!.lastElementChild]).toEqual(["New project", true, make]);
+    const make = el.querySelector<HTMLElement>(".project-menu > .menu-head:first-child > .menu-label + button.add-proj")!;
+    expect([make.getAttribute("aria-label"), await drawn(make, "Plus")]).toEqual(["Add project", true]);
     make.click();
     expect(app.setMode).toHaveBeenCalledWith({ kind: "add" });
     // Settings, Swarms and the version moved into the account menu: the account row ends the sidebar.
@@ -262,7 +262,7 @@ describe("sidebar", () => {
     expect(await drawn(el.querySelector(".trash"), "Trash2")).toBe(true);
     // A guest's sets up this Mac to host its own projects.
     app.state.role = "guest";
-    expect((await openSidebar()).querySelector(".new-project")).not.toBeNull();
+    expect((await openSidebar()).querySelector(".add-proj")).not.toBeNull();
   });
 
   it("renames in place like the row: name and subtitle, focused; clicking away saves, Escape cancels", async () => {
@@ -296,7 +296,9 @@ describe("sidebar", () => {
       const group = el.querySelector<HTMLElement>(".project-sections")!;
       // Right under the project's name, before anything else in the sidebar.
       expect(group.previousElementSibling?.className).toBe("project-switcher");
-      expect([...group.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["People", "Library", "Memory"]);
+      expect([...group.querySelectorAll("button.add")].map((b) => b.textContent)).toEqual(["People", "Library", "Memory"]);
+      // Invite people is the add-person icon beside People.
+      expect(group.querySelector(".people-row > button.people-invite")?.getAttribute("aria-label")).toBe("Invite people");
       expect(group.getAttribute("aria-label")).toBe("Yoke: People, Library, Memory");
       // Another project picked: the same pages, now named for it.
       app.state.projects = [p, other];
@@ -308,6 +310,7 @@ describe("sidebar", () => {
       setSideCollapsed(true);
       const rail = sidebar();
       expect([rail.querySelector(".project-sections"), withText(rail, "Memory")?.parentElement?.tagName]).toEqual([null, "NAV"]);
+      expect(rail.querySelector(".people-invite")).toBeNull();
     } finally {
       (await import("./panes")).setSideCollapsed(false);
       app.state.projects = [p];
@@ -507,6 +510,23 @@ describe("toolbar", () => {
     } finally { app.state.view = "chat"; }
   });
 
+  it("puts the shown board's filters right of Board's tab, and none in Chat's bar", async () => {
+    const { buildBar } = await import("./toolbar");
+    const board = await import("../board");
+    board.boardView(p, (async () => []) as never);
+    app.state.view = "board";
+    try {
+      const sub = buildBar(p);
+      expect([...sub.children].map((c) => c.className)).toEqual(["sub-seg build-views", "board-filters"]);
+      expect([...sub.querySelectorAll(".board-filters button.filter-btn")].map((b) => b.textContent)).toEqual(["Show", "Size", "Priority", "Risk", "Not updated in"]);
+      expect(sub.querySelector(".board-filter-menu"), "no menu open until a button is pressed").toBeNull();
+    } finally {
+      app.state.view = "chat";
+      board.stopBoard();
+    }
+    expect(buildBar(p).querySelector(".board-filters")).toBeNull();
+  });
+
   it("names the project on Build only for screen readers, so the view switch sits right after the Concierge's mark, ahead of the members' circles", async () => {
     vi.doMock("../room", async (real) => ({ ...(await real<typeof import("../room")>()), memberAvatars: () => Object.assign(document.createElement("span"), { className: "member-avatars" }) }));
     try {
@@ -600,7 +620,7 @@ describe("toolbar", () => {
     expect([none.querySelector(".badge"), none.getAttribute("aria-label")]).toEqual([null, "Board"]);
   });
 
-  it("shows the Board badge amber for tasks waiting on work, red with the count of tasks that need you", async () => {
+  it("shows the Board badge amber for tasks waiting on work, and no count for tasks that need you, which the Inbox lists", async () => {
     const { noteBeads } = await import("../chat");
     const task = (id: string, over = {}) => ({ id, title: id, description: "", status: "blocked", issue_type: "task", priority: 2, assignee: null, labels: [] as string[], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...over });
     noteBeads("p", [task("a"), task("b"), task("e", { issue_type: "epic", status: "open", labels: ["needs-you"] })]);
@@ -609,26 +629,10 @@ describe("toolbar", () => {
     noteBeads("p", [task("a"), task("b"), task("c", { status: "open", labels: ["needs-you"] })]);
     const bar = (await import("./toolbar")).buildBar(p);
     board = bar.querySelector(".build-views button[aria-label^=Board]")!;
-    // The red count is a button of its own right after Board's segment; the tab still says the count.
-    const count = board.parentElement!.nextElementSibling!;
-    expect([board.querySelector(".badge"), count.tagName, count.className, count.textContent, count.getAttribute("aria-label"), board.getAttribute("aria-label")]).toEqual([null, "BUTTON", "badge needs-step", "1", "Open your Inbox: 1 task needs you", "Board, 1 task needs you, 3 blocked"]);
-    // The Board badge is the one count: no separate needs-you chip repeats it in either bar.
-    expect(bar.querySelectorAll(".badge").length).toBe(1);
+    // No count beside Chat and Board: the tab's label still says it for screen readers.
+    expect([bar.querySelectorAll(".badge").length, bar.children.length, board.getAttribute("aria-label")]).toEqual([0, 1, "Board, 1 task needs you, 3 blocked"]);
     const top = (await import("./toolbar")).toolbar();
     expect([top.querySelectorAll(".badge").length, top.querySelectorAll(".needs-you-review, .review-needs-you").length]).toEqual([0, 0]);
-  });
-
-  it("opens the Inbox on this project's items from the Board tab's red count", async () => {
-    const { noteBeads } = await import("../chat");
-    const task = (id: string, over = {}) => ({ id, title: id, description: "", status: "open", issue_type: "task", priority: 2, assignee: null, labels: ["needs-you"], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...over });
-    noteBeads("p", [task("t-2"), task("t-10"), task("e", { issue_type: "epic" })]);
-    const { buildBar } = await import("./toolbar");
-    const count = buildBar(p).querySelector<HTMLButtonElement>("button.needs-step")!;
-    expect([count.textContent, count.getAttribute("aria-label")]).toEqual(["2", "Open your Inbox: 2 tasks need you"]);
-    count.click();
-    expect(app.setMode.mock.lastCall?.[0]).toEqual({ kind: "inbox" });
-    const { inboxView } = await import("./inboxView");
-    expect(inboxView().querySelector<HTMLSelectElement>(".inbox-filter-project")!.value).toBe("p");
   });
 
   it("leaves an amber count to the tab: clicking it opens the board and no task", async () => {
@@ -638,14 +642,14 @@ describe("toolbar", () => {
     const { buildBar } = await import("./toolbar");
     const toolbar = () => buildBar(p);
     const opened = vi.spyOn(await import("../board"), "openBead");
-    expect(toolbar().querySelector(".needs-step")).toBeNull();
     toolbar().querySelector<HTMLElement>(".build-views .badge.waiting")!.click();
     expect([app.setView.mock.lastCall?.[0], opened.mock.calls.length]).toEqual(["board", 0]);
   });
 
   it("opens the room from Invite people, and the project details no longer have a Room row", async () => {
-    const bar = (await import("./toolbar")).toolbar();
-    const invite = withText(bar, "Invite people")!;
+    // The project's bar no longer has it: it is beside People in the sidebar.
+    expect(withText((await import("./toolbar")).toolbar(), "Invite people")).toBeUndefined();
+    const invite = (await import("./sidebar")).sidebar().querySelector<HTMLElement>("button.people-invite")!;
     expect(await drawn(invite, "UserPlus")).toBe(true);
     invite.click();
     const { dialogOverlay } = await import("./dialogs");
@@ -661,6 +665,20 @@ describe("toolbar", () => {
     expect([...chatView(p as never).querySelectorAll(".facts dt")].map((x) => x.textContent)).not.toContain("Room");
     d.querySelector<HTMLElement>(".dialog-x")!.click();
     expect(dialogOverlay()).toBeNull();
+  });
+
+  it("draws the whole Share dialog first when the sidebar already read that the project isn't shared", async () => {
+    const { waitingToJoin } = await import("../room");
+    const { dialogOverlay, openDialog } = await import("./dialogs");
+    waitingToJoin(p as never);
+    await flush();
+    const drawn: (string | null)[][] = [];
+    app.render.mockImplementation(() => {
+      const d = dialogOverlay();
+      if (d) drawn.push([...d.querySelectorAll("h3, button.link")].map((x) => x.textContent));
+    });
+    openDialog("invite", "p");
+    expect(drawn[0]).toEqual(["Share a secret link", "Invite by email"]);
   });
 
   /** Add agents, with the Plow chat picker open unless `chats` is false. */
@@ -1423,9 +1441,46 @@ describe("toolbar", () => {
   it("offers Invite people only once the room relay answers", async () => {
     app.state.relayUp = false;
     const { toolbar } = await import("./toolbar");
-    expect([withText(toolbar(), "Invite people"), withText(toolbar(), "Add agents") !== undefined]).toEqual([undefined, true]);
+    const { sidebar } = await import("./sidebar");
+    expect([sidebar().querySelector(".people-invite"), withText(toolbar(), "Add agents") !== undefined]).toEqual([null, true]);
     app.state.relayUp = true;
-    expect(withText(toolbar(), "Invite people")).toBeDefined();
+    expect(sidebar().querySelector(".people-invite")).not.toBeNull();
+  });
+
+  it("puts Invite people at the top right of the People page, and it opens the room", async () => {
+    const { toolbar } = await import("./toolbar");
+    app.state.mode = { kind: "people" };
+    try {
+      const bar = toolbar();
+      const invite = bar.querySelector<HTMLButtonElement>("button.page-invite")!;
+      expect(invite.textContent).toBe("Invite people");
+      // After the breadcrumb, before Here/Away and Stop.
+      expect(invite.compareDocumentPosition(byLabel(bar, "Here")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      invite.click();
+      const { dialogOverlay } = await import("./dialogs");
+      expect(dialogOverlay()!.querySelector("[role=dialog]")!.getAttribute("aria-label")).toBe("Share the Yoke project");
+      dialogOverlay()!.dispatchEvent(new MouseEvent("click"));
+      app.state.relayUp = false;
+      expect(toolbar().querySelector(".page-invite")).toBeNull();
+    } finally {
+      app.state.mode = { kind: "view" };
+    }
+  });
+
+  it("greys Invite people out, saying why, for an admitted Owner while the relay is down", async () => {
+    app.state.role = "guest";
+    app.state.relayUp = false;
+    app.state.joined = { room: p.id, member: "m", name: "Mary", access: "owner", admitted: true, removed: false, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [] };
+    const why = "Yoke is waiting for a connection to sharing.";
+    const icon = (await import("./sidebar")).sidebar().querySelector<HTMLButtonElement>("button.people-invite")!;
+    expect([icon.disabled, icon.title, icon.getAttribute("aria-description")]).toEqual([true, why, why]);
+    app.state.mode = { kind: "people" };
+    try {
+      const b = (await import("./toolbar")).toolbar().querySelector<HTMLButtonElement>("button.page-invite")!;
+      expect([b.disabled, b.title, b.getAttribute("aria-description")]).toEqual([true, why, why]);
+    } finally {
+      app.state.mode = { kind: "view" };
+    }
   });
 
   it("gives a guest neither Invite people nor Add agents (D9)", async () => {
@@ -1443,18 +1498,20 @@ describe("toolbar", () => {
     const { toolbar } = await import("./toolbar");
     const { sidebar } = await import("./sidebar");
     const bar = toolbar();
-    for (const label of ["Deploy", "Shipped", "Invite people", "Add agents", "Here", "Away"]) {
+    for (const label of ["Deploy", "Shipped", "Add agents", "Here", "Away"]) {
       expect(!!byLabel(bar, label), label).toBe(owner);
     }
     expect(!!withText(sidebar(), "People"), "People").toBe(owner);
-    const add = (await openSidebar()).querySelector<HTMLElement>(".new-project")!;
+    const invite = sidebar().querySelector<HTMLElement>(".people-invite");
+    expect(!!invite, "Invite people").toBe(owner);
+    const add = (await openSidebar()).querySelector<HTMLElement>(".add-proj")!;
     expect(!!add).toBe(true);
     add.click();
     expect(app.setMode).toHaveBeenCalledWith({ kind: "add" });
     if (!owner) return;
     expect((byLabel(bar, "Add agents") as HTMLButtonElement).disabled).toBe(false);
     expect((byLabel(bar, "Away") as HTMLButtonElement).disabled).toBe(true);
-    byLabel(bar, "Invite people").click();
+    invite!.click();
     const dialog = (await import("./dialogs")).dialogOverlay()!;
     expect(dialog.querySelector(".dialog")?.textContent).toContain("Copy invite link");
     expect(call).not.toHaveBeenCalledWith("room_view", expect.anything());
@@ -1482,7 +1539,7 @@ describe("toolbar", () => {
   it.each([["collaborator", false], ["viewer", false], ["owner", false], ["collaborator", true], ["owner", true]] as const)("gives a Mac that only joined, as %s (removed %s), Add project for a project of its own", async (access, removed) => {
     app.state.role = "guest";
     app.state.joined = { room: p.id, member: "m", name: "Mary", access, admitted: true, removed, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [] };
-    (await openSidebar()).querySelector<HTMLElement>(".new-project")!.click();
+    (await openSidebar()).querySelector<HTMLElement>(".add-proj")!.click();
     expect(app.setMode).toHaveBeenLastCalledWith({ kind: "add" });
   });
 });

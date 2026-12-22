@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { boardView, stopBoard } from "./board";
+import { boardFilters, boardView, stopBoard } from "./board";
 import type { Bead } from "./boardLogic";
 import type { Project } from "./logic";
 import { beads, room } from "./boardTestFixtures";
@@ -32,8 +32,16 @@ const host = (list: Bead[], comments: Record<string, string> = {}) => {
   return { el, call };
 };
 const age = (el: HTMLElement, id: string) => el.querySelector(`[data-bead-id="${id}"] .card-age`)?.textContent ?? null;
+/** The filters beside the Board tab of the board shown for `project` (the host's by default). */
+const filters = (project = "p-age") => boardFilters(project)!;
+const staleButton = (project = "p-age") => filters(project).querySelector<HTMLButtonElement>('button[name="filter-stale"]');
+/** Pick a "Not updated in" choice from its menu. */
+const pickStale = (key: string, project = "p-age") => {
+  staleButton(project)!.click();
+  filters(project).querySelector<HTMLButtonElement>(`.board-filter-menu .filter-item[data-value="${key}"]`)!.click();
+};
 /** The first comment-time read answered: ages and the filter hold from here. */
-const readDone = (el: HTMLElement) => vi.waitFor(() => expect(el.querySelector(".board-stale-reading")).toBeNull());
+const readDone = () => vi.waitFor(() => expect(filters().querySelector(".board-stale-reading")).toBeNull());
 const shown = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>(".lane-in_progress .card")].map((c) => c.dataset.beadId);
 
 describe("an in-progress card's last update", () => {
@@ -75,7 +83,7 @@ describe("an in-progress card's last update", () => {
     const el = boardView(room, call as never, true);
     await vi.waitFor(() => expect(el.querySelector('[data-bead-id="t-1"]')).not.toBeNull());
     expect(age(el, "t-1")).toBeNull();
-    expect(el.querySelector(".board-stale")).toBeNull();
+    expect(staleButton(room.id)).toBeNull();
   });
 
   it("a task the host says has no comments counts from bd's update alone", async () => {
@@ -89,11 +97,10 @@ describe("In progress, not updated in", () => {
   it("over 1 day hides a card updated an hour ago and keeps the one stuck for two days", async () => {
     const { el } = host([task("t-hour", { updated_at: ago(HOUR) }), task("t-stuck", { updated_at: ago(2 * 86_400_000) })]);
     await vi.waitFor(() => expect(shown(el)).toEqual(expect.arrayContaining(["t-hour", "t-stuck"])));
-    await readDone(el);
-    const pick = el.querySelector<HTMLSelectElement>('.board-stale select[name="stale"]')!;
-    pick.value = "day";
-    pick.dispatchEvent(new Event("change"));
+    await readDone();
+    pickStale("day");
     expect(shown(el)).toEqual(["t-stuck"]);
+    expect(staleButton()!.textContent).toBe("Not updated in:Over 1 day");
     expect(el.querySelector(".lane-in_progress h3 span")?.textContent, "the count is what is shown").toBe("1");
     expect(JSON.parse(localStorage.getItem("yoke.board.stale.p-age")!)).toEqual({ key: "day" });
   });
@@ -104,7 +111,7 @@ describe("In progress, not updated in", () => {
     const { el, call } = host([task("t-quiet", { updated_at: ago(3 * 86_400_000) }), task("t-stuck", { updated_at: ago(3 * 86_400_000) })], { "t-quiet": ago(HOUR) });
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("bead_activity", expect.anything()));
     await vi.waitFor(() => expect(shown(el)).toEqual(["t-stuck"]));
-    expect(el.querySelector<HTMLSelectElement>('.board-stale select[name="stale"]')!.value).toBe("day");
+    expect(staleButton()!.textContent).toBe("Not updated in:Over 1 day");
   });
 
   it("works on a guest's board too, a comment the host sent counting as movement", async () => {
@@ -115,21 +122,21 @@ describe("In progress, not updated in", () => {
     ];
     const el = boardView(room, (async (cmd: string) => (cmd === "beads_list" ? list : null)) as never, true);
     await vi.waitFor(() => expect(shown(el)).toEqual(["t-stuck"]));
-    expect(el.querySelector<HTMLSelectElement>('.board-stale select[name="stale"]')!.value).toBe("day");
+    expect(staleButton(room.id)!.textContent).toBe("Not updated in:Over 1 day");
   });
 
   it("a chosen time: over 3 hours", async () => {
     const { el } = host([task("t-2h", { updated_at: ago(2 * HOUR) }), task("t-4h", { updated_at: ago(4 * HOUR) })]);
     await vi.waitFor(() => expect(shown(el).length).toBe(2));
-    await readDone(el);
-    const pick = el.querySelector<HTMLSelectElement>('.board-stale select[name="stale"]')!;
-    pick.value = "custom";
-    pick.dispatchEvent(new Event("change"));
-    const amount = el.querySelector<HTMLInputElement>('.board-stale input[name="stale-amount"]')!;
+    await readDone();
+    pickStale("custom");
+    // Over… keeps its menu open for the amount and unit.
+    const amount = filters().querySelector<HTMLInputElement>('.board-filter-menu input[name="stale-amount"]')!;
     amount.value = "3";
     amount.dispatchEvent(new Event("change"));
-    expect(el.querySelector<HTMLSelectElement>('.board-stale select[name="stale-unit"]')!.value).toBe("hours");
+    expect(filters().querySelector<HTMLSelectElement>('.board-filter-menu select[name="stale-unit"]')!.value).toBe("hours");
     expect(shown(el)).toEqual(["t-4h"]);
+    expect(staleButton()!.textContent).toBe("Not updated in:3 hours");
   });
 
   it("leaves an epic its tasks put in In progress: it has no age of its own", async () => {
@@ -152,14 +159,15 @@ describe("In progress, not updated in", () => {
     localStorage.setItem("yoke.board.stale.p-age", JSON.stringify({ key: "custom", amount: 3, unit: "hours" }));
     const { el } = host([task("t-2h", { updated_at: ago(2 * HOUR) }), task("t-4h", { updated_at: ago(4 * HOUR) })]);
     await vi.waitFor(() => expect(shown(el)).toEqual(["t-4h"]));
-    const amount = el.querySelector<HTMLInputElement>('.board-stale input[name="stale-amount"]')!;
+    staleButton()!.click();
+    const amount = filters().querySelector<HTMLInputElement>('.board-filter-menu input[name="stale-amount"]')!;
     amount.value = "0";
     amount.dispatchEvent(new Event("change"));
     expect(amount.value).toBe("3");
     expect(shown(el)).toEqual(["t-4h"]);
     // A unit picked while the amount is bad doesn't stand either: the fields show what holds.
     amount.value = "1.5";
-    const unit = el.querySelector<HTMLSelectElement>('.board-stale select[name="stale-unit"]')!;
+    const unit = filters().querySelector<HTMLSelectElement>('.board-filter-menu select[name="stale-unit"]')!;
     unit.value = "days";
     unit.dispatchEvent(new Event("change"));
     expect([amount.value, unit.value]).toEqual(["3", "hours"]);
@@ -167,16 +175,71 @@ describe("In progress, not updated in", () => {
     expect(JSON.parse(localStorage.getItem("yoke.board.stale.p-age")!)).toEqual({ key: "custom", amount: 3, unit: "hours" });
   });
 
-  it("keeps focus on the choice just made", async () => {
+  it("keeps a half-typed amount, and the focus in it, when a poll redraws the board", async () => {
+    const list = [task("t-2h", { updated_at: ago(2 * HOUR) }), task("t-4h", { updated_at: ago(4 * HOUR) })];
+    const { el } = host(list);
+    document.body.append(filters());
+    await vi.waitFor(() => expect(shown(el).length).toBe(2));
+    await readDone();
+    pickStale("custom");
+    const amount = filters().querySelector<HTMLInputElement>('input[name="stale-amount"]')!;
+    amount.focus();
+    amount.value = "12";
+    // Someone moves a task: the next poll's list differs, so the board draws again.
+    list.push(task("t-new", { updated_at: ago(5 * HOUR) }));
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(shown(el)).toContain("t-new"));
+    const again = filters().querySelector<HTMLInputElement>('input[name="stale-amount"]')!;
+    expect(again, "the filters were drawn anew").not.toBe(amount);
+    expect([again.value, document.activeElement === again]).toEqual(["12", true]);
+  });
+
+  it("closes an open menu on Escape from anywhere, and when focus tabs out of it", async () => {
     const { el } = host([task("t-1", { updated_at: ago(HOUR) })]);
+    document.body.append(filters());
     await vi.waitFor(() => expect(shown(el)).toEqual(["t-1"]));
-    await readDone(el);
-    const pick = el.querySelector<HTMLSelectElement>('.board-stale select[name="stale"]')!;
-    pick.focus();
-    pick.value = "hour";
-    pick.dispatchEvent(new Event("change"));
-    expect(document.activeElement).toBe(el.querySelector('.board-stale select[name="stale"]'));
-    expect(document.activeElement).not.toBe(pick);
+    const open = () => filters().querySelector(".board-filter-menu");
+    staleButton()!.click();
+    expect(open()).not.toBeNull();
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(open()).toBeNull();
+
+    staleButton()!.click();
+    const item = filters().querySelector<HTMLElement>(".filter-item")!;
+    item.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: el.querySelector<HTMLElement>(".card")! }));
+    expect(open()).toBeNull();
+    // Focus moving within the filters leaves it open.
+    staleButton()!.click();
+    filters().querySelector<HTMLElement>(".filter-item")!.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: staleButton() }));
+    expect(open()).not.toBeNull();
+  });
+
+  it("stops listening for clicks and keys once the board is stopped", async () => {
+    const add = vi.spyOn(document, "addEventListener");
+    const remove = vi.spyOn(document, "removeEventListener");
+    try {
+      const { el } = host([task("t-1", { updated_at: ago(HOUR) })]);
+      await vi.waitFor(() => expect(shown(el)).toEqual(["t-1"]));
+      // The board's own: added in the capture phase.
+      const mine = add.mock.calls.filter(([type, , capture]) => (type === "click" || type === "keydown") && capture === true);
+      expect(mine.map(([type]) => type)).toEqual(expect.arrayContaining(["click", "keydown"]));
+      stopBoard();
+      for (const [type, fn] of mine) expect(remove).toHaveBeenCalledWith(type, fn, true);
+    } finally {
+      add.mockRestore();
+      remove.mockRestore();
+    }
+  });
+
+  it("hands focus back to its button once a choice is made", async () => {
+    const { el } = host([task("t-1", { updated_at: ago(HOUR) })]);
+    document.body.append(filters());
+    await vi.waitFor(() => expect(shown(el)).toEqual(["t-1"]));
+    await readDone();
+    const before = staleButton()!;
+    pickStale("hour");
+    expect(document.activeElement).toBe(staleButton());
+    expect(document.activeElement, "the button was drawn anew").not.toBe(before);
   });
 });
 
@@ -194,11 +257,11 @@ describe("reading comment times", () => {
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("bead_activity", expect.anything()));
     expect(shown(el), "no filter on a guess").toEqual(["t-talked", "t-stuck"]);
     expect(age(el, "t-talked"), "no age from updated_at alone").toBeNull();
-    expect(el.querySelector(".board-stale")?.textContent).toContain("Reading last updates…");
+    expect(filters().textContent).toContain("Reading last updates…");
     answer({ "t-talked": ago(HOUR) });
     await vi.waitFor(() => expect(shown(el)).toEqual(["t-stuck"]));
     expect(age(el, "t-stuck")).toBe("Last update 3 days ago");
-    expect(el.querySelector(".board-stale")?.textContent).not.toContain("Reading");
+    expect(filters().textContent).not.toContain("Reading");
   });
 
   it("says when the read failed, and the next poll's answer ends the wait", async () => {
@@ -210,18 +273,18 @@ describe("reading comment times", () => {
     });
     const el = boardView(proj, call as never, false);
     document.body.append(el);
-    await vi.waitFor(() => expect(el.querySelector(".board-stale-reading")?.textContent).toBe("Couldn't read last updates. Trying again…"));
+    await vi.waitFor(() => expect(filters().querySelector(".board-stale-reading")?.textContent).toBe("Couldn't read last updates. Trying again…"));
     expect(age(el, "t-1")).toBeNull();
     fail = false;
     window.dispatchEvent(new Event("focus"));
     await vi.waitFor(() => expect(age(el, "t-1")).toBe("Last update 1 hour ago"));
-    await readDone(el);
+    await readDone();
   });
 
   it("an answer with no comments ends the reading too", async () => {
     const { el } = host([task("t-1", { updated_at: ago(HOUR) })]);
     await vi.waitFor(() => expect(age(el, "t-1")).toBe("Last update 1 hour ago"));
-    expect(el.querySelector(".board-stale")?.textContent).not.toContain("Reading");
+    expect(filters().textContent).not.toContain("Reading");
   });
 
   it("once per list version, one read at a time", async () => {

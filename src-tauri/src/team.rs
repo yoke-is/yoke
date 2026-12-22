@@ -489,7 +489,15 @@ fn apply_undo(b: &KitchenBridge, a: &ProjectAction) -> Result<()> {
             b.store()
                 .modify_project(&a.project, |p| p.kitchen = before.clone())?;
         }
-        (ActionKind::Added, _) => b.store().remove_project(&a.project)?,
+        (ActionKind::Added, _) => {
+            // Undo doesn't ask, so it deletes only an empty Library; Remove asks first.
+            if crate::project_forget::library_held(b, &a.project)? {
+                return Err(BridgeError::Invalid(
+                    "Its Library has items, and Undo doesn't delete them. Remove the project from the sidebar instead: it asks first.".into(),
+                ));
+            }
+            crate::project_forget::remove_unasked(b, &a.project)?
+        }
         (ActionKind::OwnTeam, None) | (ActionKind::ClaudePointer, _) => {
             return Err(BridgeError::Invalid("there's nothing to undo".into()))
         }
@@ -819,6 +827,40 @@ mod tests {
     }
 
     #[test]
+    fn an_added_project_stays_logged_and_remove_forgets_it_keeping_its_folder() {
+        let rig = rig_with(&[proj("yoke", LOCAL, "yoke", "/y")]);
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("notes.md"), "mine").unwrap();
+        let path = folder.path().to_str().unwrap();
+        // The swarm already running in that folder, so the add uses it.
+        rig.kitchen_cases(&format!(
+            "  ls) echo '{{\"kitchens\":[{{\"id\":\"g1\",\"name\":\"gator\",\"cwd\":\"{path}\",\"running\":true}}]}}' ;;"
+        ));
+        let p = crate::setup::open_named(&rig.bridge, path, "Gator").unwrap();
+        // What the project menu's Remove (`remove_project`) forgets it with.
+        rig.bridge
+            .store()
+            .remove_project_with_preview_cleanup(&p.id, "https://relay.example")
+            .unwrap();
+        let left = rig.bridge.store().load_projects().unwrap().unwrap();
+        assert_eq!(
+            left.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            ["yoke"]
+        );
+        assert_eq!(
+            std::fs::read_to_string(folder.path().join("notes.md")).unwrap(),
+            "mine"
+        );
+        let logged = rig.bridge.store().actions().unwrap();
+        assert!(
+            logged.iter().any(|a| a.project == p.id
+                && a.kind == ActionKind::Added
+                && a.summary.starts_with("Added Gator with its own swarm in ")),
+            "{logged:?}"
+        );
+    }
+
+    #[test]
     fn undoing_an_add_forgets_the_project_only() {
         let rig = rig_with(&[proj("yoke", LOCAL, "yoke", "/y")]);
         let p = crate::setup::open_named(&rig.bridge, "/work/chef", "Chef").unwrap();
@@ -833,6 +875,37 @@ mod tests {
         let left = rig.bridge.store().load_projects().unwrap().unwrap();
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].id, "yoke");
+    }
+
+    #[test]
+    fn undoing_an_add_turns_its_memory_off_and_clears_what_remove_would() {
+        use crate::project_forget::tests::{assert_forgotten, assert_kept, seed};
+        let rig = rig_with(&[proj("yoke", LOCAL, "yoke", "/y")]);
+        let p = crate::setup::open_named(&rig.bridge, "/work/chef", "Chef").unwrap();
+        seed(&rig.bridge, &p.id, false);
+        seed(&rig.bridge, "yoke", true);
+        let a = last_undoable(&rig.bridge, &p.id).unwrap().unwrap();
+        undo(&rig.bridge, &a.id).unwrap();
+        assert_forgotten(&rig.bridge, &p.id);
+        assert_kept(&rig.bridge, "yoke", true);
+    }
+
+    #[test]
+    fn undoing_an_add_whose_library_has_items_is_refused_and_changes_nothing() {
+        use crate::project_forget::tests::{assert_kept, seed};
+        let rig = rig_with(&[proj("yoke", LOCAL, "yoke", "/y")]);
+        let p = crate::setup::open_named(&rig.bridge, "/work/chef", "Chef").unwrap();
+        seed(&rig.bridge, &p.id, true);
+        let a = last_undoable(&rig.bridge, &p.id).unwrap().unwrap();
+        let e = undo(&rig.bridge, &a.id).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "Its Library has items, and Undo doesn't delete them. Remove the project from the sidebar instead: it asks first."
+        );
+        assert!(rig.bridge.store().get_project(&p.id).is_ok());
+        assert_kept(&rig.bridge, &p.id, true);
+        // Still offered, for once the Library is emptied.
+        assert_eq!(last_undoable(&rig.bridge, &p.id).unwrap().unwrap().id, a.id);
     }
 }
 

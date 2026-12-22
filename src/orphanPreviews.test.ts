@@ -25,7 +25,7 @@ it("asks the relay only on Check, lists previews of removed projects, and takes 
   expect(el.querySelector("h2")!.textContent).toBe("Previews from removed projects");
   button(el, "Check").click();
   await tick();
-  expect(el.textContent).toContain("Couldn't reach the relay. Sign in and try again.");
+  expect(el.textContent).toContain("Couldn't reach Yoke's server. Log in and try again.");
   button(el, "Check again").click();
   await tick();
   const rows = () => [...el.querySelectorAll("li")];

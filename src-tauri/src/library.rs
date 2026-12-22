@@ -1281,6 +1281,60 @@ pub fn forget_project(store: &Path, project: &str) -> io::Result<()> {
     }
 }
 
+/// Whether project `project`'s Library holds anything, so deleting it unasked could lose the
+/// only copy of what someone put there.
+pub fn held(store: &Path, project: &str) -> io::Result<bool> {
+    let lib = Library::of(store, project)?;
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    lib.holds_anything()
+}
+
+/// Deletes project `project`'s Library only while it holds nothing ([`held`]). True when no
+/// Library is left.
+pub fn forget_if_empty(store: &Path, project: &str) -> io::Result<bool> {
+    let lib = Library::of(store, project)?;
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if lib.holds_anything()? {
+        return Ok(false);
+    }
+    match fs::remove_dir_all(&lib.dir) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(true),
+    }
+}
+
+impl Library {
+    /// Empty only while its folder has nothing but an index of no items (none removed or edited
+    /// that Undo could bring back), its change log and an empty `files/`: anything else in it, or
+    /// an index that can't be read, counts as held.
+    fn holds_anything(&self) -> io::Result<bool> {
+        let entries = match fs::read_dir(&self.dir) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            entries => entries?,
+        };
+        for entry in entries {
+            let entry = entry?;
+            let held = match entry.file_name().to_str() {
+                Some("items.json") => {
+                    let index = self.read()?;
+                    !(index.items.is_empty()
+                        && index.removed.is_empty()
+                        && index.replaced.is_empty())
+                }
+                Some("changes.jsonl") => false,
+                Some("files") if entry.file_type()?.is_dir() => {
+                    fs::read_dir(entry.path())?.next().is_some()
+                }
+                _ => true,
+            };
+            if held {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
 fn not_found(item: &str) -> io::Error {
     io::Error::new(
         io::ErrorKind::NotFound,
@@ -1487,7 +1541,7 @@ pub fn attached_in(events: &[crate::chat::Event], msg: &str, path: &str) -> bool
 }
 
 /// A kept attachment's media type, by its name's extension, so the Library previews it.
-fn mime_of(name: &str) -> &'static str {
+pub(crate) fn mime_of(name: &str) -> &'static str {
     let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
     match ext.as_deref() {
         Some("png") => "image/png",
@@ -3195,5 +3249,56 @@ mod tests {
         add(30 + KEEP_REMOVED_MS);
         assert!(!path.exists());
         assert!(l.restore(&first.id, "Ana", 30 + KEEP_REMOVED_MS).is_err());
+    }
+
+    #[test]
+    fn only_an_empty_library_is_forgotten_unasked() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path();
+        let lib = |id: &str| store.join("library").join(id);
+        // None at all, or one with nothing in it.
+        assert!(!held(store, "01NONE").unwrap());
+        assert!(forget_if_empty(store, "01NONE").unwrap());
+        std::fs::create_dir_all(lib("01EMPTY").join("files")).unwrap();
+        std::fs::write(lib("01EMPTY").join("items.json"), r#"{"items":[]}"#).unwrap();
+        std::fs::write(lib("01EMPTY").join("changes.jsonl"), "{}\n").unwrap();
+        assert!(!held(store, "01EMPTY").unwrap());
+        // Anything else is held, and kept as it was.
+        type Fill<'a> = &'a dyn Fn(&Path);
+        let cases: [(&str, Fill); 4] = [
+            ("01FILE", &|d| {
+                std::fs::write(d.join("files/a.txt"), "x").unwrap()
+            }),
+            ("01OTHER", &|d| {
+                std::fs::write(d.join("notes.md"), "x").unwrap()
+            }),
+            ("01EDITED", &|d| {
+                std::fs::write(
+                    d.join("items.json"),
+                    r#"{"items":[],"replaced":[{"item":"lib-1","file":"old.txt","at":1}]}"#,
+                )
+                .unwrap()
+            }),
+            ("01LINK", &|d| {
+                std::fs::remove_dir(d.join("files")).unwrap();
+                std::os::unix::fs::symlink(d.join("elsewhere"), d.join("files")).unwrap()
+            }),
+        ];
+        for (id, fill) in cases {
+            std::fs::create_dir_all(lib(id).join("files")).unwrap();
+            std::fs::write(lib(id).join("items.json"), r#"{"items":[]}"#).unwrap();
+            fill(&lib(id));
+            assert!(held(store, id).unwrap(), "{id}");
+            assert!(!forget_if_empty(store, id).unwrap(), "{id}");
+            assert!(lib(id).join("items.json").exists(), "{id}");
+        }
+        std::fs::write(lib("01FILE").join("items.json"), "{").unwrap();
+        assert!(forget_if_empty(store, "01FILE").is_err());
+        assert!(lib("01FILE").join("files/a.txt").exists());
+        // Only its own folder goes.
+        assert!(forget_if_empty(store, "01EMPTY").unwrap());
+        assert!(!lib("01EMPTY").exists());
+        assert!(lib("01OTHER").join("notes.md").exists());
+        assert!(held(store, "../library").is_err());
     }
 }

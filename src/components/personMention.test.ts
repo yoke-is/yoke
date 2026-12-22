@@ -39,6 +39,8 @@ const app = {
 vi.mock("../app", () => app);
 const openLive = vi.hoisted(() => vi.fn());
 vi.mock("./liveView", async (actual) => ({ ...(await actual<typeof import("./liveView")>()), openLive }));
+const openAgentPanel = vi.hoisted(() => vi.fn());
+vi.mock("./agentPanel", async (actual) => ({ ...(await actual<typeof import("./agentPanel")>()), openAgentPanel }));
 const store = new Map<string, string>();
 vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k), clear: () => store.clear() });
 
@@ -77,16 +79,16 @@ describe("@-mentioning the project's people", () => {
   it("offers the host the people admitted to the room, by first name, then themself, never someone waiting", async () => {
     const { text, type, rows } = await composerOn();
     await type("thanks @ma");
-    expect(rows()).toEqual(["@Mark Mark Smith, person here", "@Mary Person here", "@marble Agent here"]);
+    expect(rows()).toEqual(["Mark Smith", "Mary", "@marble Agent here"]);
     await type("thanks @");
-    expect(rows().filter((r) => /(person here|You)$/i.test(r!) && !r!.startsWith("@all"))).toEqual(["@Mark Mark Smith, person here", "@Mary Person here", "@Ana You"]);
+    expect([...document.querySelectorAll(".mentions li[data-kind=people]")].map((li) => li.textContent).filter((r) => !r!.startsWith("@all"))).toEqual(["Mark Smith", "Mary", "Ana Lee You"]);
     await type("@wr");
     expect(rows()).toEqual([]);
     // A reminder to themself: their own name is offered too, after everyone else's.
     await type("@an");
-    expect(rows()).toEqual(["@Ana You"]);
+    expect(rows()).toEqual(["Ana Lee You"]);
     await type("thanks @Mark-");
-    expect(rows()).toEqual(["@Mark-Smith Mark Smith, person here"]);
+    expect(rows()).toEqual(["Mark Smith"]);
     await type("thanks @mar");
     text.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     expect(text.value).toBe("thanks @Mark ");
@@ -122,7 +124,7 @@ describe("@-mentioning the project's people", () => {
     ]);
     expect(reply.textContent).toContain("@Mark Smith and");
     expect(reply.querySelector("code")!.textContent).toBe("@Mary");
-    // Each one opens: the person's side panel beside the chat, the agent's live view.
+    // Each one opens: the person's side panel beside the chat, the agent's panel.
     const { personPanelOpen } = await import("./personPanel");
     app.setMode.mockClear();
     (pills[1] as HTMLElement).click();
@@ -135,7 +137,7 @@ describe("@-mentioning the project's people", () => {
     expect(personPanelOpen("p", { name: "Ana Lee", role: "host" })).toBe(false);
     expect(app.setMode).not.toHaveBeenCalled();
     (pills[2] as HTMLElement).click();
-    expect(openLive).toHaveBeenLastCalledWith(p, "marble");
+    expect(openAgentPanel).toHaveBeenLastCalledWith(p, "marble");
   });
 
   it("leaves addresses and link words as written in a reply, and draws a group by its name", async () => {
@@ -185,7 +187,7 @@ describe("@-mentioning the project's people", () => {
     // The agent's pill opens that agent.
     expect(pills[2].tagName).toBe("BUTTON");
     (pills[2] as HTMLElement).click();
-    expect(openLive).toHaveBeenLastCalledWith(p, "marble");
+    expect(openAgentPanel).toHaveBeenLastCalledWith(p, "marble");
   });
 
   it("draws an agent's pill whatever case its @name is written in; a name no one has stays text; an agent's name is the agent's", async () => {
@@ -206,9 +208,9 @@ describe("@-mentioning the project's people", () => {
       ["BUTTON", "@mary", true],
     ]);
     expect(document.querySelector(".msg .bubble")!.textContent).toContain("@nobody");
-    expect(pills[0].getAttribute("aria-label")).toMatch(/^Live view of @marble/);
+    expect(pills[0].getAttribute("aria-label")).toMatch(/^Details for @marble/);
     (pills[0] as HTMLElement).click();
-    expect(openLive).toHaveBeenLastCalledWith(p, "marble");
+    expect(openAgentPanel).toHaveBeenLastCalledWith(p, "marble");
   });
 
   it("draws an agent mentioned by the name it is shown by as its pill, which opens it", async () => {
@@ -226,9 +228,9 @@ describe("@-mentioning the project's people", () => {
       }
       const pills = [...document.querySelectorAll<HTMLElement>(".msg .bubble .agent-pill")];
       expect(pills.map((m) => [m.textContent, m.dataset.agent])).toEqual([["@Pebble", "marble"]]);
-      expect(pills[0].getAttribute("aria-label")).toMatch(/^Live view of @Pebble/);
+      expect(pills[0].getAttribute("aria-label")).toMatch(/^Details for @Pebble/);
       pills[0].click();
-      expect(openLive).toHaveBeenLastCalledWith(p, "marble");
+      expect(openAgentPanel).toHaveBeenLastCalledWith(p, "marble");
     } finally {
       delete agents.aliases.p;
     }
@@ -253,9 +255,9 @@ describe("@-mentioning the project's people", () => {
     try {
       const { type, rows } = await composerOn();
       await type("hi @lu");
-      expect(rows()).toEqual(["@Łukasz Łukasz Nowak, person here"]);
+      expect(rows()).toEqual(["Łukasz Nowak"]);
       await type("hi @Zoë");
-      expect(rows()).toEqual(["@Zoe Zoë, person here"]);
+      expect(rows()).toEqual(["Zoë"]);
       const { chat } = await import("../chat");
       const view = await import("./chatView");
       const draw = () => document.body.replaceChildren(view.chatView(p as never));
@@ -275,7 +277,7 @@ describe("@-mentioning the project's people", () => {
     try {
       const { type, rows } = await composerOn();
       await type("note to self @an");
-      expect(rows()).toEqual(["@Ana You"]);
+      expect(rows()).toEqual(["Ana Lee You"]);
       const { chat } = await import("../chat");
       const view = await import("./chatView");
       chat.threads.set("p", [{ type: "sent", id: "r1", at: 1, text: "@Ana renew the domain", to: "p", label: "AD" }] as never);
@@ -292,8 +294,8 @@ describe("@-mentioning the project's people", () => {
   it("offers a guest the host and the room's other people, then themself", async () => {
     app.state.role = "guest";
     app.state.joined = { room: "p", member: "m9", name: "Sam", host: { name: "Ana Lee" }, access: "collaborator", admitted: true };
-    const { type, rows } = await composerOn();
+    const { type } = await composerOn();
     await type("hi @");
-    expect(rows().filter((r) => /(person here|You)$/i.test(r!) && !r!.startsWith("@all"))).toEqual(["@Ana Ana Lee, person here", "@Mark Mark Smith, person here", "@Sam You"]);
+    expect([...document.querySelectorAll(".mentions li[data-kind=people]")].map((li) => li.textContent).filter((r) => !r!.startsWith("@all"))).toEqual(["Ana Lee", "Mark Smith", "Sam You"]);
   });
 });

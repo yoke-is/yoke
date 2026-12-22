@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type AgentOwner, ownerGroups, ownerLine, ownerTitle, rowOwnerLine, workerLine, workersOf } from "./ownerLogic";
+import { type AgentOwner, ownerGroups, ownerLine, ownerTitle, rowOwnerLine, withViewerFirst, workerLine, workersOf } from "./ownerLogic";
 
 describe("owner line", () => {
   it("names the signed-in owner, and marks a name taken from this Mac", () => {
@@ -21,7 +21,7 @@ describe("owner line", () => {
 
 describe("row owner line", () => {
   it("keeps a Mac-account owner visible when a signed-in viewer's identity cannot be matched", () => {
-    expect(rowOwnerLine({ name: "Dan Rodio", this_mac: true }, "local", "user_signed_in")).toBe("Dan Rodio's agent · this Mac");
+    expect(rowOwnerLine({ name: "Dan Rodio", this_mac: true }, "local", { user_id: "user_signed_in", name: "Dan Rodio" })).toBe("Dan Rodio's agent · this Mac");
   });
 });
 
@@ -52,6 +52,8 @@ describe("agents grouped by person", () => {
   const names = (gs: ReturnType<typeof ownerGroups<ReturnType<typeof a>>>) =>
     gs.map((g) => [g.owner?.name ?? null, g.agents.map((x) => x.name)]);
 
+  const me = (user_id: string, name: string) => ({ user_id, name });
+
   it("makes one group of agents that all belong to one person", () => {
     expect(ownerGroups([a("sous", dro, "sous"), a("app", dro)], null)).toEqual([
       { key: "id:user_dro", owner: dro, you: false, agents: [a("sous", dro, "sous"), a("app", dro)] },
@@ -66,13 +68,13 @@ describe("agents grouped by person", () => {
 
   it("puts the viewer's own agents first, so a guest finds theirs at the top", () => {
     const list = [a("sous", dro, "sous"), a("app", dro), a("m1", mark)];
-    expect(names(ownerGroups(list, "user_mark"))).toEqual([["Mark Ku", ["m1"]], ["DROdio", ["sous", "app"]]]);
+    expect(names(ownerGroups(list, me("user_mark", "Mark Ku")))).toEqual([["Mark Ku", ["m1"]], ["DROdio", ["sous", "app"]]]);
   });
 
   it("orders the rest by name, and agents whose owner is unknown last", () => {
     const zed = { name: "Zed", this_mac: false };
     const list = [a("x", null), a("z", zed), a("m", mark), a("d", dro)];
-    expect(names(ownerGroups(list, "user_other"))).toEqual([["DROdio", ["d"]], ["Mark Ku", ["m"]], ["Zed", ["z"]], [null, ["x"]]]);
+    expect(names(ownerGroups(list, me("user_other", "Other")))).toEqual([["DROdio", ["d"]], ["Mark Ku", ["m"]], ["Zed", ["z"]], [null, ["x"]]]);
   });
 
   it("puts this Mac's agents first on the host, signed in or not, but not on a guest's view", () => {
@@ -80,23 +82,52 @@ describe("agents grouped by person", () => {
     const list = [a("sous", dro, "sous"), a("r", bo)];
     expect(names(ownerGroups(list, null))).toEqual([["Bo", ["r"]], ["DROdio", ["sous"]]]);
     expect(names(ownerGroups(list, null, true))).toEqual([["DROdio", ["sous"]], ["Bo", ["r"]]]);
-    expect(names(ownerGroups(list, "user_other"))).toEqual([["Bo", ["r"]], ["DROdio", ["sous"]]]);
+    expect(names(ownerGroups(list, me("user_other", "Other")))).toEqual([["Bo", ["r"]], ["DROdio", ["sous"]]]);
+  });
+
+  it("keeps the viewer one person on their own Mac after they sign in to another account", () => {
+    const before = { name: "drodio", user_id: "user_old", this_mac: false };
+    const now = { name: "drodio@example.com", user_id: "user_new", this_mac: false };
+    const list = [a("sous", now, "sous"), a("app", before), a("m1", mark)];
+    const groups = ownerGroups(list, me("user_new", "DROdio"));
+    expect(groups.map((g) => [g.you, g.agents.map((x) => x.name)])).toEqual([[true, ["sous", "app"]], [false, ["m1"]]]);
+    // An open row names no owner for their own agent.
+    expect(rowOwnerLine(before, "local", me("user_new", "DROdio"))).toBeNull();
+    // An email is one person's: another one isn't theirs, though it starts the same.
+    const emailed = { user_id: "user_new", name: "drodio", email: "drodio@example.com" };
+    const old = { ...now, user_id: "user_old" }, other = { name: "drodio@example.org", user_id: "user_x", this_mac: false };
+    expect(ownerGroups([a("x", old), a("y", other)], emailed).map((g) => g.you)).toEqual([true, false]);
+    // In someone else's project two people can share a name.
+    expect(ownerGroups(list, me("user_new", "DROdio"), true)).toHaveLength(3);
+    // No name to go by says nothing.
+    expect(ownerGroups(list, me("user_new", " "))).toHaveLength(3);
   });
 
   it("makes the viewer's sign-in and this Mac's account one person, named by the sign-in", () => {
     const mac = { name: "DROdio", this_mac: true };
     const email = { name: "drodio@gmail.com", user_id: "user_dro", this_mac: false };
     const list = [a("sous", mac, "sous"), a("hazel", email), a("maple", dro), a("m1", mark)];
-    const groups = ownerGroups(list, "user_dro");
+    const groups = ownerGroups(list, me("user_dro", "DROdio"));
     expect(names(groups)).toEqual([["drodio@gmail.com", ["sous", "hazel", "maple"]], ["Mark Ku", ["m1"]]]);
     expect(groups.map((g) => g.you)).toEqual([true, false]);
     // A guest can't tell the host's Mac account from a person, so there they stay apart.
-    expect(ownerGroups(list, "user_dro", true)).toHaveLength(3);
+    expect(ownerGroups(list, me("user_dro", "DROdio"), true)).toHaveLength(3);
   });
 
   it("keeps two people who share a name apart by their sign-in", () => {
     const other = { name: "DROdio", user_id: "user_other", this_mac: false };
     expect(ownerGroups([a("a", dro), a("b", other)], null)).toHaveLength(2);
+  });
+
+  it("gives a known viewer their own group first while only another person's agents are here", () => {
+    const list = [a("sous", dro, "sous"), a("app", dro)];
+    const you = { key: "you", owner: null, you: true, agents: [] };
+    expect(withViewerFirst(ownerGroups(list, me("user_erica", "Viewer")), true)).toEqual([you, ...ownerGroups(list, me("user_erica", "Viewer"))]);
+    // Not for a viewer nobody knows, once the viewer's own are listed, or when no owner is known.
+    expect(withViewerFirst(ownerGroups(list, null), false)).toEqual(ownerGroups(list, null));
+    expect(withViewerFirst(ownerGroups(list, me("user_dro", "DROdio")), true)).toEqual(ownerGroups(list, me("user_dro", "DROdio")));
+    expect(withViewerFirst(ownerGroups([a("x", null)], me("user_erica", "Viewer")), true)).toHaveLength(1);
+    expect(withViewerFirst(ownerGroups([], me("user_erica", "Viewer")), true)).toEqual([]);
   });
 
   it("treats a blank owner name as unknown", () => {

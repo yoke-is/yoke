@@ -27,7 +27,7 @@ try {
   assert.deepEqual(await names(), ['Launch'], 'this Mac only joined Launch');
 
   await openProjects();
-  const add = side.getByRole('button', { name: 'New project' });
+  const add = side.getByRole('button', { name: 'Add project' });
   await add.waitFor();
   await shot('1-joined-only');
   await add.click();
@@ -45,11 +45,11 @@ try {
 
   // From now on Add project is a host's own form.
   await openProjects();
-  await side.getByRole('button', { name: 'New project' }).click();
-  const folder = page.locator('main input[name=folder]');
-  await folder.waitFor();
+  await side.getByRole('button', { name: 'Add project' }).click();
+  // A new project needs only its name; its folder is made under ~/Projects.
   await page.locator('main input[name=name]').fill('Mary notes');
-  await folder.fill('/Users/mary/code/notes');
+  assert.equal(await page.locator('main input[name=folder]').isVisible(), false, 'no Folder field until asked for');
+  assert.equal(await page.locator('main input[name=host]').isVisible(), false, 'no Host field until asked for');
   await shot('5-add-form');
   await page.locator('main').getByRole('button', { name: 'Add project', exact: true }).click();
   await page.locator('.app-bar h1', { hasText: 'Mary notes' }).waitFor();
