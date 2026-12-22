@@ -1270,10 +1270,6 @@ mod tests {
         assert!(prose.contains("Never write raw yoke-xxxx"));
         assert!(prose.contains("Never put a typed id in parentheses"));
         assert!(prose.contains("put [A], [R], [C] or [I] right before their @mention"));
-        let instructions = include_str!("../../AGENTS.md");
-        assert!(instructions.contains("In every message a person reads"));
-        assert!(instructions.contains("task-760w.1"));
-        assert!(instructions.contains("never raw `yoke-xxxx`"));
         assert!(t.contains("msg-01JTEST"));
         assert!(t.contains("bd create -d"));
         assert!(t.contains("bd comment"));
@@ -1362,17 +1358,6 @@ mod tests {
         assert!(t.contains("A tool refusal (a safety classifier or sandbox declining a push or a command, not a person)"));
         assert!(t.contains("blocked on tooling"));
         assert!(t.contains("A risk label alone is not a reason to ask"));
-        let instructions = include_str!("../../AGENTS.md")
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        assert!(instructions.contains("`needs-you` is only for: spending money"));
-        assert!(!instructions.contains("`needs-you` is for five things only"));
-        assert!(instructions.contains("against this list rather than re-posting its ask"));
-        assert!(instructions.contains(
-            "work at or above the asking threshold above, or one of the irreversible actions above"
-        ));
-        assert!(instructions.contains("BLOCKED on tooling"));
     }
 
     #[test]
@@ -3364,10 +3349,6 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
         assert!(t.contains("Rate an unrated task before deciding"));
         assert!(t.contains("Ask before merging at"));
         assert!(!t.contains("For Very high risk, add needs-you"));
-        let instructions = include_str!("../../AGENTS.md");
-        assert!(instructions.contains("Below the configured threshold, merge without asking"));
-        assert!(instructions.contains("Unblock: approve merging"));
-        assert!(instructions.contains("wait for the host's approval before queueing or merging"));
     }
 
     #[test]

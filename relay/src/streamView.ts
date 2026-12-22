@@ -251,8 +251,8 @@ export function projectMember(p: Projection, m: Person): Fields {
   }
 }
 
-/** Event kinds and what a viewer gets of each. `null`: never sent, as a comment, a memory, or a
- *  channel's leaving, which only the one who left is told. A kind missing here is withheld. */
+/** Event kinds and what a viewer gets of each. `null`: never sent, as a comment, a memory, the
+ *  email domains that may join, or a channel's leaving, which only the one who left is told. A kind missing here is withheld. */
 export const EVENT_RULES: Record<string, ((p: Projection, e: Event) => Fields) | null> = {
   message: (p, { data }) => {
     const to = data.to as { member?: string; agent?: string } | undefined;
@@ -277,6 +277,7 @@ export const EVENT_RULES: Record<string, ((p: Projection, e: Event) => Fields) |
     state: known((v) => v === "live" || v === "paused" || v === "ended")(p, data.state),
   }),
   comment: null,
+  domain: null,
   memory: null,
   channel_left: null,
 };
