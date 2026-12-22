@@ -13,6 +13,8 @@ const tag = process.env.SHOT_TAG ?? 'now';
 const SETUPS = [
   ['host', 1280], ['host', 1000], ['host', 1100], ['host', 1700],
   ['guest', 1280], ['guest', 560],
+  // Until the host's channels arrive, an invited person has no list.
+  ['guest', 1280, false], ['guest', 560, false],
 ];
 
 function events(now) {
@@ -27,8 +29,8 @@ function events(now) {
   ];
 }
 
-async function run(engine, view, width, panel) {
-  const name = `${engine.name()}-${view}-${width}-${panel ? 'panel' : 'nopanel'}`;
+async function run(engine, view, width, channels, panel) {
+  const name = `${engine.name()}-${view}-${width}-${panel ? 'panel' : 'nopanel'}${channels ? '' : '-nochannels'}`;
   const page = await browsers.get(engine).newPage({ viewport: { width, height: 760 }, deviceScaleFactor: out ? 2 : 1 });
   try {
     page.setDefaultTimeout(30_000);
@@ -45,11 +47,13 @@ async function run(engine, view, width, panel) {
       chat.threads.set(id, chat.threads.get(id).filter((e) => ['pause', 'long'].includes(e.id)));
       render();
     }, ID);
-    // Chat always has the panel beside it, but for an invited person's narrow window, where it starts
-    // closed. Taking it out stands for a chat with none.
-    if (!panel) await page.evaluate(() => { document.querySelector('aside.panel')?.remove(); document.querySelector('.window').classList.add('no-panel'); });
     await page.waitForTimeout(500);
-    const got = await page.evaluate(() => {
+    // Chat always has the panel beside it, but for an invited person's narrow window, where it starts
+    // closed. Taking it out stands for a chat with none; so with the channels list. A redraw brings
+    // both back, so they go in the same step as the measuring.
+    const got = await page.evaluate(({ panel, channels }) => {
+      if (!panel) { document.querySelector('aside.panel')?.remove(); document.querySelector('.window').classList.add('no-panel'); }
+      if (!channels) document.querySelector('.channels')?.remove();
       const box = (el) => { const r = el.getBoundingClientRect(); return [r.left, r.right].map((x) => Math.round(x * 10) / 10); };
       const main = document.querySelector('main.chat');
       const list = main.querySelector('.channels');
@@ -61,12 +65,13 @@ async function run(engine, view, width, panel) {
         const b = e.getBoundingClientRect(); return b.width > 1 && (b.left < l - 1 || b.right > r + 1);
       }).map((e) => `${e.tagName}.${e.className} ${box(e)}`).slice(0, 5);
       const row = composer.querySelector('.vc-row').getBoundingClientRect(); const send = composer.querySelector('.vc-send').getBoundingClientRect();
-      return { send: Math.round(row.right - send.right), edges: [beside ? box(list)[1] : box(main)[0], box(main.querySelector('.rail-line'))[0]], messages: [l, r], composer: box(composer), panel: !!document.querySelector('aside.panel'),
+      return { send: Math.round(row.right - send.right), edges: [beside ? box(list)[1] : box(main)[0], box(main.querySelector('.rail-line'))[0]], messages: [l, r], composer: box(composer), panel: !!document.querySelector('aside.panel'), channels: !!list,
         narrow: main.classList.contains('narrow'), attached: composer.querySelectorAll('.attach-strip > *').length, out, sideways: main.querySelector('.thread').scrollWidth - main.querySelector('.thread').clientWidth };
-    });
+    }, { panel, channels });
     console.log(`${name}: ${JSON.stringify(got)}`);
     if (out) await page.screenshot({ path: `${out}/${name}-${tag}.png` });
     if (tag === 'before') return;
+    assert.deepEqual([got.panel, got.channels], [panel, channels], `${name}: the panel and the channels list are as asked`);
     const near = (a, b, what) => assert.ok(Math.abs(a - b) <= 1, `${name}: ${what}: ${a} and ${b}`);
     near(got.messages[0], got.composer[0], 'left edges of the messages and the message box');
     near(got.messages[1], got.composer[1], 'right edges of the messages and the message box');
@@ -82,7 +87,7 @@ async function run(engine, view, width, panel) {
 const browsers = new Map();
 for (const engine of [chromium, webkit]) browsers.set(engine, await engine.launch({ headless: true }));
 try {
-  for (const [view, width] of SETUPS) await Promise.all([...browsers.keys()].flatMap((engine) => [true, false].map((panel) => run(engine, view, width, panel))));
+  for (const [view, width, channels = true] of SETUPS) await Promise.all([...browsers.keys()].flatMap((engine) => [true, false].map((panel) => run(engine, view, width, channels, panel))));
 } finally {
   for (const b of browsers.values()) await b.close();
 }

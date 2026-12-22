@@ -431,7 +431,7 @@ input, select { font: inherit; color: inherit; }
 main.chat { --channels-w: 168px; --chat-left: 0px; --chat-right: calc(var(--rail-gap) + 9px); --chat-inset: 36px; --rail-w: 28px; }
 .window:not(.compact-guest) > main.chat:not(.narrow):has(> .thread-box > .channels) { --chat-left: var(--channels-w); }
 .window:not(.compact-guest):has(> aside.panel) > main.chat { --chat-right: calc(var(--rail-gap) + 2px); }
-.compact-guest > main.chat { --chat-inset: 12px; }
+.compact-guest > main.chat { --chat-inset: 28px; }
 .window > main.chat:is(.narrow, .compact-guest > *):has(> .thread-box > .channels) { --chat-inset: 12px; --rail-w: 0px; }
 /* Beside the Agents panel, the prompt rail's line is the one line between chat and panel; it is
    gone by the top of the rail's lowest mark (`--rail-end`, set by the rail), or with no mark, a little
