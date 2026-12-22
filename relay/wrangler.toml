@@ -31,7 +31,8 @@ routes = [{ pattern = "relay-staging.yoke.is", custom_domain = true }]
 # Until they are set, every sign-in is refused.
 # APNs (push to the owner's phone). Public config, per environment: APNS_KEY_ID, APNS_TEAM_ID,
 # APNS_TOPIC (the iOS bundle id). APNS_KEY (the .p8) is a Worker secret only:
-# `wrangler secret put APNS_KEY`. Until all four are set, nothing is pushed.
+# `wrangler secret put APNS_KEY`. Until all four are set, nothing is pushed. APNS_TEAM_ID and
+# APNS_TOPIC also name the app in /.well-known/apple-app-site-association, a 404 until both are set.
 # Invite email: RESEND_API_KEY is a Worker secret only (`wrangler secret put RESEND_API_KEY`), a
 # Resend key with sending access to yoke.is. INVITE_FROM (optional var) is the sender. Without the
 # key, email invites go through the host's own mail app.
@@ -165,6 +166,8 @@ routes = [
   { pattern = "yoke.is/sign-up*", zone_name = "yoke.is" },
   { pattern = "yoke.is/signed-in*", zone_name = "yoke.is" },
   { pattern = "yoke.is/auth-logo.svg", zone_name = "yoke.is" },
+  # Apple reads this file, without a query, to let the iPhone app claim its sign-in address.
+  { pattern = "yoke.is/.well-known/apple-app-site-association", zone_name = "yoke.is" },
 ]
 durable_objects.bindings = [
   { name = "ROOMS", class_name = "Room" },
