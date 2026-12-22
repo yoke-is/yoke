@@ -1135,6 +1135,102 @@ describe("remote agents", () => {
     expect(agentsPanel(ph as never).querySelector(".restart-failed p")!.textContent).toBe("Yoke couldn't start this project's agents again.");
   });
 
+  describe.each([
+    { whose: "a project's own", id: "p", says: "Yoke couldn't start this project's agents again." },
+    { whose: "another Mac's", id: "ph", says: "Yoke couldn't start the agents on imac again." },
+  ])("a failed restart of $whose agents, redrawn", ({ id, says }) => {
+    const failed = (message = "exit 1") => app.state.status.set(id, { kind: "restart_failed", message });
+    /** Draws the panel in the page, as the window does on every poll: a new one in place of the last. */
+    const draw = async () => {
+      const { agentsPanel } = await import("./agentsPanel");
+      const { announceRestarts } = await import("./kitchenRestart");
+      const { keepingFocus } = await import("../dom");
+      const root = document.querySelector("#root")!;
+      keepingFocus(() => root.replaceChildren(agentsPanel(p as never)));
+      announceRestarts(root);
+    };
+    const details = () => document.querySelector<HTMLDetailsElement>("#root .restart-details")!;
+    const region = () => document.querySelector(".restart-live")!;
+    /** What a screen reader hears: each text put in the region, and each alert drawn anew. */
+    const heard = () => {
+      const said: string[] = [];
+      const hear = (records: MutationRecord[]) => {
+        for (const m of records) for (const n of m.addedNodes) {
+          if (m.target === region()) said.push(n.textContent!);
+          else if (n instanceof HTMLElement) said.push(...[...n.querySelectorAll("[role=alert] > p")].map((x) => x.textContent!));
+        }
+      };
+      const seen = new MutationObserver(hear);
+      seen.observe(document.body, { childList: true, subtree: true });
+      return () => { hear(seen.takeRecords()); return said; };
+    };
+    beforeEach(async () => {
+      document.body.innerHTML = '<div id="root"></div>';
+      app.refreshProject.mockClear();
+      await draw();
+    });
+
+    it("is announced once, and again when it is new", async () => {
+      const said = heard();
+      failed();
+      await draw();
+      expect(said()).toEqual([says]);
+      await draw();
+      await draw();
+      expect(said(), "the same failure drawn again").toEqual([says]);
+      app.state.status.set(id, { kind: "restarting", message: "" });
+      await draw();
+      expect(region().textContent).toBe("");
+      failed();
+      await draw();
+      expect(said(), "it failed again").toEqual([says, says]);
+    });
+
+    it("is announced again when Try again fails before the window saw it start", async () => {
+      failed();
+      await draw();
+      const said = heard();
+      app.refreshProject.mockImplementationOnce(draw);
+      click(document.querySelector("#root .restart-retry"));
+      await vi.waitFor(() => expect(app.refreshProject).toHaveBeenCalledWith(id));
+      await vi.waitFor(() => expect(said()).toEqual([says]));
+    });
+
+    it("says nothing new when Try again is refused", async () => {
+      failed();
+      await draw();
+      const said = heard();
+      call.mockResolvedValueOnce("These agents are already starting again.");
+      app.refreshProject.mockImplementationOnce(draw);
+      click(document.querySelector("#root .restart-retry"));
+      await vi.waitFor(() => expect(app.refreshProject).toHaveBeenCalledWith(id));
+      await draw();
+      expect(said()).toEqual([]);
+    });
+
+    it("keeps Details as the person left it, with the keyboard on it", async () => {
+      failed();
+      await draw();
+      expect(details().open).toBe(false);
+      details().open = true;
+      details().dispatchEvent(new Event("toggle"));
+      details().querySelector("summary")!.tabIndex = 0;
+      details().querySelector("summary")!.focus();
+      await draw();
+      expect(details().open).toBe(true);
+      expect(document.activeElement).toBe(details().querySelector("summary"));
+      details().open = false;
+      details().dispatchEvent(new Event("toggle"));
+      await draw();
+      expect(details().open).toBe(false);
+      details().open = true;
+      details().dispatchEvent(new Event("toggle"));
+      failed("exit 2");
+      await draw();
+      expect(details().open, "another failure starts closed").toBe(false);
+    });
+  });
+
   it("folded, another Mac's row keeps a failed restart in view and not one under way", async () => {
     const { macRows } = await import("./remoteAgents");
     const fold = { caret: () => document.createElement("button"), shut: () => true, keep: () => false, personShut: true };

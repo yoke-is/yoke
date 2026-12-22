@@ -17,6 +17,7 @@ import { button, h, keepingFocus, mount } from "./dom";
 import { keepingScroll } from "./scroll";
 import { addForm } from "./components/addForm";
 import { agentsPanel } from "./components/agentsPanel";
+import { announceRestarts } from "./components/kitchenRestart";
 import { agentChatLogPanel, dropAgentChatLogs } from "./components/agentChatLogPanel";
 import { deployView } from "./components/deployView";
 import { shippedView } from "./components/shippedView";
@@ -155,6 +156,7 @@ function render(came?: ReadonlySet<string>) {
       dialog.dataset.scrollScope = `dialog:${project}:${dialog.getAttribute("aria-label") ?? dialog.className}`;
     }
   });
+  announceRestarts(root);
   noteDraw(performance.now() - began, chat.threads.get(state.selected ?? "")?.length ?? 0);
 }
 
