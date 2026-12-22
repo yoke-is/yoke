@@ -160,8 +160,8 @@ describe("who opens a video link", () => {
 describe("a chunk the bucket is slow to answer with", () => {
   it.each([
     ["the link is revoked", "members", (p: Project, v: ReturnType<typeof links>) => v.send(p.host, "DELETE"), true, 404],
-    ["a member reading is removed", "members", (p: Project, _: unknown, ann: Someone) => p.rooms("DELETE", `/members/${ann.user}`), true, 404],
-    ["it is narrowed to members, read signed out", "anyone", (p: Project, v: ReturnType<typeof links>) => v.send(p.host, "PATCH", "", JSON.stringify({ visibility: "members" })), false, 404],
+    ["a member reading is removed", "members", (p: Project, _: unknown, ann: Someone) => p.rooms("DELETE", `/members/${ann.user}`), true, 403],
+    ["it is narrowed to members, read signed out", "anyone", (p: Project, v: ReturnType<typeof links>) => v.send(p.host, "PATCH", "", JSON.stringify({ visibility: "members" })), false, 401],
     ["it is narrowed to members, read by one", "anyone", (p: Project, v: ReturnType<typeof links>) => v.send(p.host, "PATCH", "", JSON.stringify({ visibility: "members" })), true, 200],
     ["a member is removed, of a link for anyone", "anyone", (p: Project, _: unknown, ann: Someone) => p.rooms("DELETE", `/members/${ann.user}`), true, 200],
   ] as const)("goes by who may read when it answers: %s", async (_, visibility, meanwhile, asMember, status) => {

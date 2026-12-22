@@ -876,7 +876,8 @@ export class Room extends DurableObject<RoomEnv> {
       const video = this.videos.get(id);
       return video?.state === "live" ? video : null;
     };
-    const reader = await this.linkReader(request, () => live()?.visibility);
+    const ask = () => this.linkReader(request, () => live()?.visibility);
+    const reader = await ask();
     if (reader instanceof Response) return reader;
     const video = live();
     if (!video) return error("not_found", 404);
@@ -886,10 +887,13 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (part >= chunkCount(video.bytes)) return error("not_found", 404);
     const chunk = await this.videos.read(id, part);
-    // The link may have been narrowed or revoked, or this member removed, while the bucket answered.
-    if (!chunk || !reader.still()) {
-      void chunk?.body.cancel().catch(() => {});
-      return error("not_found", 404);
+    if (!chunk) return error("not_found", 404);
+    // The link may have been narrowed or revoked, or this member removed, while the bucket answered:
+    // asked again, the page hears which, and offers a sign-in where one would help.
+    const now = reader.still() ? reader : await ask();
+    if (now instanceof Response) {
+      void chunk.body.cancel().catch(() => {});
+      return now;
     }
     return new Response(chunk.body, { headers: { "content-type": "application/octet-stream", "content-length": String(chunk.size) } });
   }
