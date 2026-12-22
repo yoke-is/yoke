@@ -25,6 +25,12 @@ describe("itemsIn", () => {
     "a post nobody asked for: $name", ({ text, notifies }) => {
       expect(itemsIn([posted("p1", text)], HOST, "AD")).toEqual(notifies ? [{ key: "posted|p1", who: "AD", text }] : []);
     });
+  it("an undelivered note marked as needing an answer notifies only the person who sent the request", () => {
+    const text = "<!-- yoke:needs-answer -->\nAgent message was not delivered.";
+    const note = (person?: true): ChatEvent => ({ type: "agent_chat", id: "not-delivered-r1", at: 4, from: { name: "Yoke", project: "Y" }, to: { name: "AD", project: "Y", person }, reply_to: "r1", is_final: true, text });
+    expect(itemsIn([note()], HOST, "AD")).toEqual([]);
+    expect(itemsIn([note(true)], HOST, "AD")).toEqual([{ key: "agent_chat|not-delivered-r1", who: "Yoke", text }]);
+  });
 });
 
 describe("firstLine", () => {
