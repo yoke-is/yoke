@@ -290,8 +290,8 @@ pub(super) fn holding(bridge: &KitchenBridge, project: &Project, ticket: &str) -
     }
 }
 
-/// Whether `project`'s swarm says that `agent` has `ticket` and is neither blocked, as one stopped
-/// mid-turn is, nor paused.
+/// Whether `project`'s swarm says that `agent` has `ticket` and is neither blocked nor paused. One
+/// stopped mid-turn is blocked until someone types at it; the Concierge never reads as blocked.
 pub(super) fn still_with(
     bridge: &KitchenBridge,
     project: &Project,

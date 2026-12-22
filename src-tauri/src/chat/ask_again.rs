@@ -171,7 +171,8 @@ impl Threads {
 
     /// Whether someone interrupted `sent`'s agent after it was sent, from any project's chat: the
     /// line is kept in the one it was pressed in. It may name another project that shares the swarm,
-    /// so an interrupt of any agent of that name counts, whichever project it names.
+    /// so an interrupt of any agent of that name counts, whichever project it names. Only Yoke's own
+    /// Interrupt is known here: one pressed in the agent's session leaves no line.
     fn interrupted(&self, sent: &SentLine) -> io::Result<bool> {
         let agent = sent.cook.unwrap_or("sous");
         for file in fs::read_dir(&self.dir)? {
@@ -189,10 +190,11 @@ impl Threads {
             }
             let found = (fs::read_to_string(&path)?.lines())
                 .filter(|l| l.contains("\"interrupted\""))
-                .filter_map(|l| serde_json::from_str(l).ok())
-                .any(|e| {
-                    matches!(e, Event::Interrupted { at, cook, .. }
-                        if at >= sent.at && cook == agent)
+                .any(|l| match serde_json::from_str(l) {
+                    Ok(Event::Interrupted { at, cook, .. }) => at >= sent.at && cook == agent,
+                    Ok(_) => false,
+                    // One torn as it was written.
+                    Err(_) => true,
                 });
             if found {
                 return Ok(true);
@@ -1449,7 +1451,7 @@ mod tests {
     #[test]
     fn what_let_a_message_through_before_ends_when_its_agent_no_longer_has_it() {
         type Change = fn(&Swarm);
-        let changes: [(&str, Change); 12] = [
+        let changes: [(&str, Change); 13] = [
             ("its ticket ended", |s| {
                 app_says(s, idle(), &[("t0", "app", "interrupted")])
             }),
@@ -1491,6 +1493,11 @@ mod tests {
                     s.threads.append(&other.id, &[line]).unwrap()
                 },
             ),
+            ("an interrupt's line is torn", |s| {
+                let line = serde_json::to_string(&interrupted_app(s)).unwrap();
+                let torn = &line[..line.len() - 4];
+                fs::write(s.threads.path("another"), torn).unwrap()
+            }),
             ("a new agent took its name outside Yoke", |s| {
                 s.add(
                     serde_json::from_value(serde_json::json!({
