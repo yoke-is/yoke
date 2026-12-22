@@ -15,7 +15,7 @@ import { reviewBadge } from "../components/reviewBadge";
 import { markdown } from "../components/markdownView";
 import type { Project } from "../logic";
 import { chiefLabel, elapsed, OPENING_QUESTION, SLOW_MS, stripMarkers, type Turn } from "../thread";
-import { HELP, isHelpTurn, toHelp, withoutTicket } from "../help";
+import { HELP, isHelpTurn, pendingTicket, toHelp, withoutTicket } from "../help";
 import { SEND_FAILED } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
 import { voicePrefs } from "../voicePrefs";
@@ -212,6 +212,7 @@ function turnEl(p: Project, t: Turn): HTMLElement {
       ),
     );
   }
+  if (pendingTicket(t)) parts.push(h("div", { class: "working note" }, "Help wrote a support ticket for this. File it in the project’s chat."));
   if (t.cancelled && !t.answered) parts.push(h("div", { class: "working note cancelled" }, "Cancelled"));
   else if (!t.answered) {
     parts.push(

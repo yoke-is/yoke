@@ -81,6 +81,7 @@ describe("selection popover", () => {
     await new Promise((r) => setTimeout(r, 600));
     expect(pop.el.textContent).toContain("Looks like a bug.");
     expect(pop.el.innerHTML).not.toContain("yoke:ticket");
+    expect(pop.el.textContent).toContain("Help wrote a support ticket for this. File it in the project’s chat.");
 
     await pop.close();
     expect(chat.onRoomConversation).toBe(main);
@@ -121,7 +122,10 @@ describe("selection popover", () => {
     vi.useRealTimers();
     await vi.waitFor(() => expect(composerSend).not.toBeNull());
     await composerSend!("why is it grey?");
-    expect(sent.mock.calls.map((c) => c.slice(1, 3))).toEqual([["@help Tell me about this.", "[Selected] h"], ["@help why is it grey?", "[Selected] h"]]);
+    await composerSend!("@app can you look?");
+    expect(sent.mock.calls.map((c) => c.slice(1, 3))).toEqual([
+      ["@help Tell me about this.", "[Selected] h"], ["@help why is it grey?", "[Selected] h"], ["@app can you look?", "[Selected] h"],
+    ]);
     await pop.close();
     // Asked before: it shows, under Help's name, and isn't asked again.
     chat.threads.set("p", [{ type: "sent", id: "h1", at: Date.now(), text: "@help Tell me about this.", to: "p", label: "Dragon", context: "[Selected] h" }]);

@@ -826,6 +826,24 @@ describe("a question asked about a selection", () => {
     expect(chatView(p as never).textContent).toContain("Want me to raise it to Senior?");
   });
 
+  it("shows one where Help offered a ticket, to file it and then to keep its link", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const { contextBlock } = await import("../drag/selection");
+    app.state.projects = [p];
+    const block = contextBlock([{ kind: "region", text: "Save is greyed out" }], "Settings");
+    const asked = [
+      { type: "sent", id: "m2", at: 2, text: "@help Tell me about this.", to: "p", label: "Concierge", context: block },
+      { type: "reply", id: "m2", at: 3, file: "m2.md", seq: null, is_final: true, text: "That's a bug.\n\n<!-- yoke:ticket\nsubject: Save is grey\nsummary: It stays grey\n-->" },
+    ] as const;
+    chat.threads.set("p", [...asked] as never);
+    expect(chatView(p as never).querySelector(".help-card")?.textContent).toContain("Save is grey");
+    chat.threads.set("p", [...asked, { type: "reply", id: "m2", at: 4, file: "f.md", seq: null, is_final: true, from: "Help", text: "Filed. Your ticket is at https://yoke.is/support/7." }] as never);
+    const view = chatView(p as never);
+    expect(view.querySelector(".help-card")).toBeNull();
+    expect(view.textContent).toContain("Filed. Your ticket is at");
+  });
+
   it("shows one still unanswered past the wait, where the chat offers to ask again", async () => {
     const { chat } = await import("../chat");
     const { chatView } = await import("./chatView");
