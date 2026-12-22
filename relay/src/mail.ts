@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { verifyToken, type ClerkEnv } from "./clerk";
 import { AUTH_TIMEOUT_MS, cleanName } from "./room";
 import { jsonWithin } from "./body";
+import { VIDEO_QUOTA, VIDEOS_MAX } from "./videoLinks";
 
 /** Unacked mail waits this long for its Mac, then the sender is told it expired. */
 export const MAIL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -78,6 +79,7 @@ export class Directory extends DurableObject<MailEnv> {
       CREATE TABLE IF NOT EXISTS grants (grantee TEXT PRIMARY KEY, expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS rooms (id TEXT PRIMARY KEY, org TEXT NOT NULL, kind TEXT NOT NULL, created INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS invite_emails (at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS videos (room TEXT NOT NULL, id TEXT NOT NULL, bytes INTEGER NOT NULL, PRIMARY KEY (room, id));
       CREATE TABLE IF NOT EXISTS listed (room TEXT PRIMARY KEY, at INTEGER NOT NULL);
     `);
   }
@@ -168,6 +170,20 @@ export class Directory extends DurableObject<MailEnv> {
 
   async releaseRoom(room: string): Promise<void> {
     this.sql.exec("DELETE FROM rooms WHERE id = ?", room);
+  }
+
+  /** Counts a video link of this person's against what they may have hosted, in all their rooms.
+   *  False, counting nothing, when it doesn't fit or they deleted their account. */
+  async claimVideo(room: string, id: string, bytes: number): Promise<boolean> {
+    if (await this.accountDeleted()) return false;
+    const { n, held } = this.sql.exec<{ n: number; held: number }>("SELECT count(*) AS n, coalesce(sum(bytes), 0) AS held FROM videos").one();
+    if (n >= VIDEOS_MAX || held + bytes > VIDEO_QUOTA) return false;
+    this.sql.exec("INSERT INTO videos (room, id, bytes) VALUES (?, ?, ?)", room, id, bytes);
+    return true;
+  }
+
+  async releaseVideo(room: string, id: string): Promise<void> {
+    this.sql.exec("DELETE FROM videos WHERE room = ? AND id = ?", room, id);
   }
 
   /** Notes a project to ask when listing: one this person joined or, in an invited address's object

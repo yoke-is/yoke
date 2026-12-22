@@ -19,6 +19,8 @@ export default defineConfig({
     cloudflareTest({
       wrangler: { configPath: "./wrangler.toml" },
       miniflare: {
+        // Not in wrangler.toml until its bucket exists.
+        r2Buckets: ["VIDEOS"],
         bindings: {
           SPARKLE_PARTNER_KEY: "spk_test_fake_partner",
           SPARKLE_API_URL: "https://sparkle.test/public/v1",

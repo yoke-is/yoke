@@ -278,7 +278,7 @@ hands the item's tab a Clerk session token over a `BroadcastChannel` named
 `yoke-item-share:<random id>`, with the account's name. A token lasts about a minute, so while
 that tab stays open it answers each `ask` with a fresh one, and the page asks before posting a reply
 with a token that has under 30 s left, keeping the fresh one only for the same account
-(`freshSession` in `relay/src/shared-item-client.js`). Once that tab closes and the
+(`freshSession` in `relay/src/shared-link-session.js`). Once that tab closes and the
 token runs out, the reader signs in again. The page sends the token as a bearer only on this
 section's routes that take a browser session: the member read (GET), Request to join and the reply post.
 Every route that changes the room still needs the desktop app's OAuth token. The link's key never
@@ -338,6 +338,45 @@ The token proves the guest's ask for the room key (below). A reusable link carri
 uses the role stored for the invite secret. The shared link includes `relay=` only
 when the room is on a different server. The join page hands either link to the
 Mac app as `yoke://join/<room>#…`, with display hints for older apps.
+
+### Video links
+
+A screen video opens at `/s/v/<room>/<id>#k=<key>`. No released app makes one yet. The id and key are
+made as a shared item's are, and the key stays in the fragment: the relay and its bucket hold only
+ciphertext. The host's Mac seals the video in chunks of 1 MiB (1,048,576 bytes; the last holds the rest).
+Each chunk, and the description, is a fresh random 12-byte nonce, then the AES-256-GCM ciphertext and
+its tag, so 28 bytes longer than what it holds. The additional data, in ASCII, says what it is:
+
+- the description: `yoke video v1 about`, over the JSON
+  `{"title": "How the board works", "project": "Yoke", "bytes": 41943040}`, sent as unpadded base64url
+- chunk `n` of `count`, from 0: `yoke video v1 <n> of <count>`, sent as raw bytes
+
+The page works out `count` from the sealed `bytes`, so a relay that dropped, swapped or repeated a chunk
+serves a video that doesn't open. It loads every chunk, four at once, before it plays, since the Mac's
+MP4 isn't fragmented and `MediaSource` takes only one that is. A video can't be redacted: whoever may
+open the link sees whatever was on screen.
+
+All of these are under `/api/rooms/<room>/videos/<id>` on a project room, and every answer is `no-store`.
+
+| Method | Who | Result |
+|---|---|---|
+| POST `{visibility, sealed, bytes}` | Host | 201, ready for its chunks. `visibility` is `anyone` or `members`, `sealed` the description, `bytes` the video's own size. 400 `bad_video`, 403 `video_quota` (below), 409 `share_id_used`, 413 `video_too_large` over 250 MiB, 429 `rate_limited` per client address |
+| PUT `/chunks/<n>` | Host | 204. 400 `bad_chunk` when it isn't exactly its size. A chunk already here is kept, not written again, so one whose answer was lost can be resent. The last one missing makes the link live |
+| GET `/upload` | Host | `{missing: [<n>, …]}`, to go on after a dropped connection; empty once live |
+| GET | Anyone for `anyone`; the host and currently admitted members for `members`, a same-origin browser session included, as for a shared item | `{sealed, bytes}` once live. 401, 403 `not_member`, 404 until then or once it ended |
+| GET `/chunks/<n>` | The same, checked again on every chunk | The sealed chunk |
+| PATCH `{visibility}` | Host | 204 |
+| DELETE | Host | 204. Nothing reads the link from then on, and its id can't be used again |
+
+One person's links hold at most 5 GiB and 500 videos over all their rooms, counted in their directory by
+the size each was made with. A link ends 90 days after it was last opened (noted at most once a day), and an upload
+a day after its last chunk. An ended link's chunks are deleted at once; when the bucket won't, the room's
+alarm tries again every minute, and the quota counts them until they are gone. Deleting the room or its
+host's account ends every link in it, and isn't done until their chunks are deleted.
+
+The chunks are in an R2 bucket bound as `VIDEOS`, under `videos/<room object id>/<id>/<n>`. While none
+is bound every route but DELETE answers 503 `videos_unavailable`. `npm run test:shared-item -- sharedVideo`
+plays one in Chromium against a local relay and bucket.
 
 ## Control rooms
 
@@ -1147,8 +1186,8 @@ To keep a copy, its creator reads the project through `/events`, `/tasks`, `/cha
    that room. Known limits: a room someone joined before rooms listed themselves (2026-12-19), and
    hasn't connected to since, isn't listed, so it keeps them; and deletion reaches only the relay
    the app deletes through, so rooms on another relay (`relay-staging.yoke.is`) keep them.
-4. Next, the person's directory is marked deleted, and the item links shared from every
-   room it lists are revoked. A room it doesn't list (made before quotas, or one whose
+4. Next, the person's directory is marked deleted, and the item and video links shared from every
+   room it lists are revoked, the videos' chunks deleted with them. A room it doesn't list (made before quotas, or one whose
    deletion stopped after freeing its slot) checks the mark before it serves or takes a
    shared item, a reply to one or a request to join from one, and closes its items the first time it finds it. From then on no room of
    theirs takes a new item, as a token can outlive the account.
