@@ -418,6 +418,7 @@ it("keeps the -m message for the commit a person makes after resolving what stil
 it.each([
   [["BASE", "main", "-m"], "usage"],
   [["-m", "", "BASE", "main"], "the merge message is empty"],
+  [["-m", " \t\n ", "BASE", "main"], "the merge message is empty"],
   [["-m", "one", "-F", "msg.txt", "BASE", "main"], "-m or -F, not both"],
   [["-F", "no-such-file.txt", "BASE", "main"], "can't read no-such-file.txt"],
   [["-x", "BASE", "main"], "usage"],

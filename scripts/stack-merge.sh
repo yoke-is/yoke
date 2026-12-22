@@ -32,7 +32,8 @@ while getopts ':m:F:' opt; do
         # Read now: the run moves to the top of the checkout below, where a relative path means another file.
         message=$(cat -- "$OPTARG" 2>/dev/null) || { echo "stack-merge: can't read $OPTARG"; exit 2; }
       fi
-      [ -n "$message" ] || { echo "stack-merge: the merge message is empty"; exit 2; } ;;
+      # git strips whitespace and refuses what is left empty, which would stop the run mid-merge.
+      [[ $message =~ [^[:space:]] ]] || { echo "stack-merge: the merge message is empty"; exit 2; } ;;
     *) echo "$usage"; exit 2 ;;
   esac
 done
