@@ -32,7 +32,7 @@ VALUES ($1, $2::jsonb)
 RETURNING id;
 ```
 
-The task document uses Beads fields such as `title`, `description`, `priority`, `issue_type`, `status`, `labels`, `parent`, `assignee` and `metadata.rank`. Comments are a JSON array alongside the task. Saved memories have a key and a text body with optional priority and attribution. Agents should scope every query to the supplied project ID. Beads-specific history, retro scheduling and automatic claim commands require Beads.
+The task document uses Beads fields such as `title`, `description`, `priority`, `issue_type`, `status`, `labels`, `parent`, `assignee` and `metadata.rank`. Comments are a JSON array alongside the task. Saved memories have a key and a text body with optional priority and attribution. Agents should scope every query to the supplied project ID. An agent claims a task only when nobody has it, none of its child tasks is still open, and neither it nor anything above it is labelled `one-reading`, as in a Beads project; its instructions say so for Postgres and Linear. Beads-specific history, retro scheduling and automatic claim commands require Beads.
 
 ## Services
 

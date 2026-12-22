@@ -287,6 +287,22 @@ pub(crate) struct Brief {
     pub server_memory: bool,
 }
 
+/// `beads::clear_to_take` in words, for an agent that claims in the tracker itself.
+const CLEAR_TO_TAKE: &str = "Never claim a task that has a child task (one whose parent is it)
+             not yet closed: what is left of it is in its children. Never claim one labelled
+             one-reading, or one with a task or epic above it, at any level, labelled so.";
+
+/// What an agent is told about a Linear project's tasks; `scope` names the team, and the Linear
+/// project when there is one.
+fn linear_tasks(scope: &str) -> String {
+    format!(
+        "Use only Linear team {scope}. Use its native issue identifiers, workflow states
+             and comments. Label epics epic. Map P0 to Urgent, P1 to High, P2 to Medium,
+             P3 to Low and P4 to No priority. Claim an issue only if unassigned.
+             {CLEAR_TO_TAKE} A completed or canceled issue counts as closed."
+    )
+}
+
 pub(crate) fn brief(store: &Store, project: &crate::store::Project) -> Result<Brief> {
     let id = &project.id;
     let (registry, _) = store.registry(id, None)?;
@@ -296,10 +312,11 @@ pub(crate) fn brief(store: &Store, project: &crate::store::Project) -> Result<Br
         Tasks::Postgres => Some(format!(
             "Use Postgres yoke.tasks only for project_id '{id}'. Store title, description,
              status (open, in_progress, blocked or closed), issue_type (task or epic), labels,
-             priority (0 to 4) and assignee in the task JSON object. Insert with project_id and
+             priority (0 to 4), assignee and parent (the id of the task or epic it is under,
+             if any) in the task JSON object. Insert with project_id and
              task, returning id. Append objects with author, text and created_at to the comments
              JSON array. Scope updates by project_id and id. Claim with a conditional update
-             only if unassigned."
+             only if unassigned. {CLEAR_TO_TAKE}"
         )),
         Tasks::Linear => {
             let creds = credentials(store.dir(), id)?;
@@ -307,11 +324,7 @@ pub(crate) fn brief(store: &Store, project: &crate::store::Project) -> Result<Br
             if let Some(project) = creds.linear_project {
                 team.push_str(&format!(", only issues in Linear project ID {project}"));
             }
-            Some(format!(
-                "Use only Linear team {team}. Use its native issue identifiers, workflow states
-                 and comments. Label epics epic. Map P0 to Urgent, P1 to High, P2 to Medium,
-                 P3 to Low and P4 to No priority."
-            ))
+            Some(linear_tasks(&team))
         }
     };
     let memories = match plan.memories {
