@@ -832,6 +832,8 @@ impl Threads {
                 continue;
             };
             let names: Vec<String> = slots.iter().map(|(slot, _)| slot.clone()).collect();
+            // Before the files' ages are read, so none counts as written later than it was.
+            let read_at = now_ms();
             let left = match b.left_replies(&project, &names) {
                 Ok(left) if left.is_empty() => continue,
                 Ok(left) => left,
@@ -864,7 +866,9 @@ impl Threads {
                 };
                 let known = recorded.contains(&(message.as_str(), file.as_str()));
                 let leads_own = slot == *message && leads.contains_key(message);
-                if known && (reply.filed == Filed::Same || !leads_own) {
+                let refiled =
+                    reply.filed == Filed::Same || (!leads_own && reply.filed == Filed::Nothing);
+                if known && refiled {
                     shown.entry((slot, message.clone())).or_default().push(file);
                 } else if leads_own {
                     answers.entry(slot).or_default().push((reply, known));
@@ -873,8 +877,15 @@ impl Threads {
                 }
             }
             for (id, files) in answers {
-                match self.show_late_answers(b, thread, &project, &id, files, leads[&id].as_deref())
-                {
+                match self.show_late_answers(
+                    b,
+                    thread,
+                    &project,
+                    &id,
+                    files,
+                    read_at,
+                    leads[&id].as_deref(),
+                ) {
                     Ok((files, unshown)) => {
                         late.extend(unshown);
                         shown.entry((id.clone(), id)).or_default().extend(files);
@@ -916,7 +927,7 @@ impl Threads {
 
     /// Show `files`, left in message `id`'s own slot after it ended, each as a further answer
     /// under it. One marked true has the name of a reply already recorded, and gets a name of its
-    /// own unless it is that reply. `researcher` had the message first, if one did. The files now
+    /// own unless it is that reply. The files' ages are as of `read_at`. `researcher` had the message first, if one did. The files now
     /// recorded, and those not shown with why.
     fn show_late_answers(
         &self,
@@ -925,6 +936,7 @@ impl Threads {
         project: &Project,
         id: &str,
         files: Vec<(LeftReply, bool)>,
+        read_at: u64,
         researcher: Option<&str>,
     ) -> Result<(Vec<String>, Vec<Unshown>)> {
         // The lead and a researcher write in the same slot, and a file doesn't say whose it is.
@@ -934,7 +946,6 @@ impl Threads {
                 Ok::<_, BridgeError>(format!("{} or {researcher}", super::desk_label(project)))
             })
             .transpose()?;
-        let now = now_ms();
         let raw = b.poll_replies(project, id)?;
         let events = self.load(thread)?;
         let ended_at = events.iter().find_map(|e| match e {
@@ -962,19 +973,22 @@ impl Threads {
             let Some((left, known)) = files.iter().find(|(left, _)| left.file == reply.file) else {
                 continue;
             };
-            // Its move to `shown/` failed: the text the thread has ends with what was written.
+            // Its move to `shown/` failed: the thread has the same words, or the receipt that
+            // stands for a handoff.
             if *known && left.filed == Filed::Nothing {
                 let written = crate::reply_review::without_attention_markers(&reply.text);
+                let handoff = reply.text.trim_start().starts_with(HANDOFF);
                 if events.iter().any(|e| {
                     matches!(e, Event::Reply { id: old, file, text, .. }
-                        if old == id && *file == reply.file && text.ends_with(&written))
+                        if old == id && *file == reply.file
+                            && if handoff { text.starts_with(RECEIPT) } else { super::post_body(text) == written })
                 }) {
                     recorded.push(reply.file);
                     continue;
                 }
             }
             // File times are whole seconds, so one from the second it ended counts as after.
-            let written_at = now / 1000 - left.age_secs.min(now / 1000);
+            let written_at = (read_at / 1000).saturating_sub(left.age_secs);
             let progress = !reply.is_final && ended_at.is_some_and(|at| written_at < at / 1000);
             let why = unshown(&events, id, &reply.text).or(progress.then_some(LATE_PROGRESS));
             if let Some(why) = why {
@@ -1582,11 +1596,12 @@ mod tests {
         assert_eq!(answers(&t, &p.id, &id).len(), 3, "already shown");
         assert_eq!(filed(&own), "The researcher's answer.");
         fs::remove_file(replies.join("shown").join(&own)).unwrap();
-        write_reply(&r, &own, "Written over it.");
+        // Even when it ends as the first one did.
+        write_reply(&r, &own, "Not so. The researcher's answer.");
         sweep(&r, &t, &p.id);
         let shown = answers(&t, &p.id, &id);
         assert_eq!(shown.len(), 4, "{shown:?}");
-        assert!(shown[3].1.contains("Written over it."));
+        assert!(shown[3].1.contains("Not so."));
     }
 
     #[test]
@@ -1623,6 +1638,13 @@ mod tests {
         t.poll(&r.bridge, &p.id).unwrap();
         assert_eq!(answers(&t, &p.id, &id).len(), 1);
 
+        // The handoff's own move had failed: it was handed on, so nothing says otherwise. The
+        // researcher rewriting its shown answer doesn't replace the copy of what was shown.
+        let handed_on = format!("{id}.1.md");
+        fs::remove_file(replies.join("shown").join(&handed_on)).unwrap();
+        lead_hand_off(&r, &id);
+        let own = format!("{slot}.md");
+        write_reply(&r, &own, "Changed my mind.");
         let second = format!("{id}.2.md");
         write_reply(&r, &second, "Filed, and an agent has it.");
         // A second handoff, an empty file and the researcher's own afterthought don't show.
@@ -1643,7 +1665,12 @@ mod tests {
         assert_eq!((&shown[1].0, &shown[1].2), (&second, &None));
         assert!(shown[1].1.contains("Filed, and an agent has it."));
         assert!(replies.join("shown").join(&second).exists());
+        assert!(replies.join("shown").join(&handed_on).exists());
+        assert!(!replies.join("late").join(&handed_on).exists());
+        let kept = fs::read_to_string(replies.join("shown").join(&own)).unwrap();
+        assert_eq!(kept, answer);
         for (file, why) in [
+            (&own, LATE_HELPER),
             (&handoff, LATE_HANDOFF),
             (&empty, LATE_EMPTY),
             (&afterthought, LATE_HELPER),
