@@ -8,7 +8,7 @@ import { ago } from "../agoLogic";
 import { firstLine } from "../attention";
 import { beadPriority, chat, threadTurns, writableAgents } from "../chat";
 import { openDm } from "../dm";
-import { putSettingsBehind, settingsInFront } from "../settingsFront";
+import { hidePanels, onHide, putSettingsBehind, settingsInFront } from "../settingsFront";
 import { button, h } from "../dom";
 import type { InboxItem } from "../inboxLogic";
 import type { Project } from "../logic";
@@ -164,6 +164,7 @@ export function togglePersonPanel(p: Project, who: Author): void {
   const key = keyOf(who);
   open = personPanelOpen(p.id, who) ? null : { project: p.id, who, key };
   putSettingsBehind(p.id);
+  if (open) hidePanels(p.id, "log");
   render();
 }
 
@@ -181,8 +182,11 @@ export function closePersonPanel(): void {
   render();
 }
 
-/** The open person's panel in project `p`, if there is one. */
+onHide("person", (project) => { if (open?.project === project) open = null; });
+
+/** The open person's panel in project `p`, if there is one and a channel's settings don't cover it. */
 export function personPanel(p: Project): HTMLElement | null {
+  if (settingsInFront(p.id)) return null;
   if (!open || open.project !== p.id) {
     drawn = null;
     return null;

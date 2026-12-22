@@ -9,7 +9,7 @@ import { button, focusKeyed, h } from "../dom";
 import { drewAllAfterPress, earlierLabel, listWindow, showEarlier, windowStart, type ListWindow } from "../listWindow";
 import type { Project } from "../logic";
 import { isGuestIn, viewerIn } from "../role";
-import { putSettingsBehind, settingsInFront } from "../settingsFront";
+import { onHide, putSettingsBehind, settingsInFront } from "../settingsFront";
 import { waitingAsks } from "../thread";
 import { chatTaskRequest } from "./chatTaskPanel";
 import { agentLogWorld, agentMessage } from "./chatView";
@@ -55,6 +55,7 @@ export function agentChatLogButton(p: Project, label = AGENT_CHAT_LOG_TITLE, unr
 export function hideAgentChatLog(): void {
   openFor = null;
 }
+onHide("log", (project) => { if (openFor === project) hideAgentChatLog(); });
 
 function closeAgentChatLog(): void {
   const project = openFor;

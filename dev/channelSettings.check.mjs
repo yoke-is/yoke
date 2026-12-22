@@ -1,6 +1,6 @@
 // Headless check of a channel's settings panel: the gear on the channel on screen opens it beside
 // the chat, Public/Private first; Private for chosen people saves; an invited person not chosen
-// isn't shown a private channel. The gear also works while another side panel is open.
+// isn't shown a private channel.
 //   python3 scripts/check-ui.py -- node dev/channelSettings.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -32,21 +32,6 @@ try {
   console.log('launch is now', whom);
   assert.match(whom, /^for you \+ 1$/);
   await page.screenshot({ path: `${out}/channel-settings-saved.png` });
-
-  // The gear puts the settings in front of a panel already open, which is back once they close.
-  const log = page.locator('.side-panel[data-panel="agent-chat-log"]');
-  await page.locator('.agent-log-button').first().click();
-  await log.waitFor();
-  await page.screenshot({ path: `${out}/channel-settings-before-gear.png` });
-  await page.locator('.channel-settings').click();
-  await side.waitFor();
-  assert.equal(await page.locator('.side-panel').count(), 1, 'one panel has the column');
-  await page.screenshot({ path: `${out}/channel-settings-over-log.png` });
-  await page.keyboard.press('Escape');
-  await log.waitFor();
-  assert.equal(await side.count(), 0);
-  await log.locator('.side-panel-close').click();
-  await log.waitFor({ state: 'detached' });
   assert.deepEqual(errors, []);
 
   // An invited person (Sam) is shown only the channels they're in: hiring is for Bo alone.

@@ -17,7 +17,7 @@ import { button, h, keepingFocus, mount } from "./dom";
 import { keepingScroll } from "./scroll";
 import { addForm } from "./components/addForm";
 import { agentsPanel } from "./components/agentsPanel";
-import { dropAgentChatLogs } from "./components/agentChatLogPanel";
+import { agentChatLogPanel, dropAgentChatLogs } from "./components/agentChatLogPanel";
 import { deployView } from "./components/deployView";
 import { shippedView } from "./components/shippedView";
 import { boardView } from "./components/boardView";
@@ -37,9 +37,10 @@ import { chatTaskPanel, chatTaskRequest, clearChatTask } from "./components/chat
 import { onBoardTask, stopBoard } from "./board";
 import { inboxView, noteInboxSeen } from "./components/inboxView";
 import { inboxCardOverlay } from "./components/inboxCard";
-import { sideColumn } from "./components/sideColumn";
-import { keepAgentPanelFor } from "./components/agentPanel";
-import { dropChannelSettings } from "./components/channelsPanel";
+import { dmPanel } from "./components/dmPanel";
+import { agentPanel, keepAgentPanelFor } from "./components/agentPanel";
+import { channelSettingsPanel, dropChannelSettings } from "./components/channelsPanel";
+import { personPanel } from "./components/personPanel";
 import { startDmPolling } from "./dm";
 import { directoryView, leaveDirectory } from "./components/directoryView";
 import { closeSettings, focusSettingsSection, settingsView } from "./settings";
@@ -251,7 +252,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   // The log and the task take turns when both are requested. The task is laid over the normal view.
   // Settings and other modes leave it as it was: it shows again on the way back.
   if (p) keepAgentPanelFor(p.id);
-  const side = p && state.mode.kind === "view" ? sideColumn(p, main.classList.contains("chat")) : null;
+  const side = p && state.mode.kind === "view" ? agentChatLogPanel(p) ?? personPanel(p) ?? agentPanel(p) ?? dmPanel(p) ?? (main.classList.contains("chat") ? channelSettingsPanel(p) : null) : null;
   const parts = new Map<string, HTMLElement>();
   const panel = settled(parts, "side", came, side) ?? settled(parts, "agents", came, p && main.classList.contains("chat") ? agentsPanel(p) : null);
   const taskPanel = p && taskRequest && !side ? chatTaskPanel(p) : null;

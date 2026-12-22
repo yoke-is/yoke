@@ -8,29 +8,30 @@ const app = vi.hoisted(() => ({
   call: vi.fn(), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), select: vi.fn(), showNotice: vi.fn(),
   state: { role: "host", joined: null, projects: [] as unknown[], selected: "p", view: "chat", mode: { kind: "view" }, status: new Map(), beads: new Map(), rooms: new Map() },
 }));
-vi.mock("../app", () => app);
+vi.mock("./app", () => app);
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => undefined) }));
-vi.mock("./liveView", () => ({ openLive: vi.fn(), liveCook: () => null, liveView: () => null }));
+vi.mock("./components/liveView", () => ({ openLive: vi.fn(), liveCook: () => null, liveView: () => null }));
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" } as never;
 const mark = { id: "m1", name: "Mark", role: "guest" } as const;
 const flush = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0)); };
 
-let side: typeof import("./sideColumn");
-let channels: typeof import("./channelsPanel");
-let agent: typeof import("./agentPanel");
-let person: typeof import("./personPanel");
-let log: typeof import("./agentChatLogPanel");
-let dm: typeof import("../dm");
+let channels: typeof import("./components/channelsPanel");
+let agent: typeof import("./components/agentPanel");
+let person: typeof import("./components/personPanel");
+let log: typeof import("./components/agentChatLogPanel");
+let dm: typeof import("./dm");
+let dmp: typeof import("./components/dmPanel");
 
 beforeAll(async () => {
   // One at a time: these import each other, and loading them together never finishes.
-  side = await import("./sideColumn");
-  channels = await import("./channelsPanel");
-  agent = await import("./agentPanel");
-  person = await import("./personPanel");
-  log = await import("./agentChatLogPanel");
-  dm = await import("../dm");
+  await import("./components/chatView");
+  channels = await import("./components/channelsPanel");
+  agent = await import("./components/agentPanel");
+  person = await import("./components/personPanel");
+  log = await import("./components/agentChatLogPanel");
+  dm = await import("./dm");
+  dmp = await import("./components/dmPanel");
 }, 30_000);
 beforeEach(async () => {
   app.call.mockReset();
@@ -58,10 +59,10 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-/** What main.ts draws: the agent panel settled first, then the one panel that has the column. */
+/** What main.ts's draw does: settle the agent panel, then the first panel open has the column. */
 const draw = (inChat = true): string | null => {
   agent.keepAgentPanelFor("p");
-  const panel = side.sideColumn(p, inChat);
+  const panel = log.agentChatLogPanel(p) ?? person.personPanel(p) ?? agent.agentPanel(p) ?? dmp.dmPanel(p) ?? (inChat ? channels.channelSettingsPanel(p) : null);
   document.body.replaceChildren(...(panel ? [panel] : []));
   return panel?.dataset.panel ?? null;
 };
@@ -180,4 +181,18 @@ it("says nothing under the settings is open or read: not the person, the convers
   expect(log.agentChatLogOpen("p")).toBe(false);
   channels.closeChannelSettings();
   expect(log.agentChatLogOpen("p")).toBe(true);
+});
+
+// Three panels: the one opened over the settings shows, not the one the settings covered.
+it.each([
+  ["agent-chat-log", "person"], ["agent-chat-log", "dm"], ["agent-chat-log", "agent"],
+  ["person", "dm"], ["person", "agent"], ["person", "agent-chat-log"],
+  ["dm", "person"], ["dm", "agent"], ["dm", "agent-chat-log"],
+  ["agent", "person"], ["agent", "dm"], ["agent", "agent-chat-log"],
+] as [keyof typeof others, keyof typeof others][])("with %s under the settings, opening %s shows it", (under, opened) => {
+  others[under]();
+  settings();
+  expect(draw()).toBe("channel-settings");
+  others[opened]();
+  expect(draw()).toBe(opened);
 });

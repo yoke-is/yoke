@@ -1,6 +1,6 @@
 // Whether a channel's settings are in front of the other side panels. The panel opened last has the
 // column on the right: opening the settings puts them in front, opening another panel puts them
-// behind it, and a panel underneath stays open but doesn't count as shown.
+// behind it, and a panel underneath stays open but isn't drawn and doesn't count as shown.
 let front: string | null = null;
 
 /** Whether the channel settings opened in `project` cover whatever other side panel is open there. */
@@ -15,4 +15,17 @@ export function putSettingsInFront(project: string): void {
 /** Another panel opened in `project`, or its settings closed. */
 export function putSettingsBehind(project: string): void {
   if (front === project) front = null;
+}
+
+type Hidden = "log" | "person";
+const hides = new Map<Hidden, (project: string) => void>();
+/** How the agents' log or a person's panel closes without drawing, for one opened later. Registered
+ *  here because dm.ts can't import either: both reach the chat, which reads dm.ts. */
+export function onHide(panel: Hidden, hide: (project: string) => void): void {
+  hides.set(panel, hide);
+}
+
+/** Close the panels that would otherwise keep the column from the one just opened in `project`. */
+export function hidePanels(project: string, ...panels: Hidden[]): void {
+  for (const panel of panels) hides.get(panel)?.(project);
 }

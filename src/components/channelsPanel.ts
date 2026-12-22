@@ -227,6 +227,8 @@ export const boxEmptied = (project: string) => void written.delete(project);
 function moveTo(project: string, channel: string) {
   if (channel !== currentChannel(project)) leaving(project);
   chosen.set(project, channel);
+  // Before the draw, so a panel the settings covered shows in it.
+  if (settings?.project === project && settings.channel !== channel) shutSettings();
 }
 
 /** Asks where words written for `was` go, with a button for each channel; `pick` gets the answer. */
