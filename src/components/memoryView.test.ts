@@ -1589,6 +1589,9 @@ describe("Memory left open while the account changes", () => {
       memoryView(q);
       await flush(); await flush();
       expect(undoText(q)).toBe("Deleted mem:never-idle. Undo");
+      memoryView(p);
+      await flush(); await flush();
+      expect(undoText(p)).toBe("Deleted mem:crawl-cap. Undo");
     });
 
     it("is not handed on from one time signed out to the next", async () => {
