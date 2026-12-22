@@ -1161,6 +1161,13 @@ mod failure_tests {
             store::write_json(&path, &review).unwrap();
             aged(&path, if last { 30 } else { 0 });
             answer(&rig, &review, &hash, None, false);
+            // Settled and old enough to go, but its turn comes after this look.
+            let other = path.with_file_name("other.json");
+            let mut done = review.clone();
+            done.at = 0;
+            done.earlier = None;
+            store::write_json(&other, &done).unwrap();
+            aged(&other, 29);
             let before = fs::read_to_string(&path).unwrap();
             let reply = rig
                 .dir
@@ -1182,6 +1189,7 @@ mod failure_tests {
             assert_eq!(opened(), reads, "last: {last}");
             assert!(reply.exists(), "reads: {reads}, last: {last}");
             assert_eq!(fs::read_to_string(&path).unwrap(), before);
+            assert!(other.exists(), "reads: {reads}, last: {last}");
 
             // Once Yoke goes on, the next sweep reads the answer.
             sweep(&rig.bridge, std::time::SystemTime::now(), &|| false).unwrap();
@@ -2799,6 +2807,9 @@ pub(crate) fn sweep(
             // A failed read (an unreachable Mac) leaves it for the next sweep.
             let late = collect_late(bridge, &hash, &review, stopped);
             if late.is_err() {
+                if stopped() {
+                    return Ok(swept);
+                }
                 unreachable.insert(review.project.clone());
             } else {
                 looked.insert(hash.clone());
@@ -2846,6 +2857,9 @@ pub(crate) fn sweep(
             }
             swept.polled += 1;
             if collect_late(bridge, &hash, &review, stopped).is_err() {
+                if stopped() {
+                    return Ok(swept);
+                }
                 unreachable.insert(review.project.clone());
                 continue;
             }
