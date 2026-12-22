@@ -3730,9 +3730,8 @@ async fn beads_list(
         let project = b.store().get_project(&id)?;
         // Without `known` the answer is the list itself, as it always was.
         let Some(known) = known else {
-            return Ok(
-                serde_json::to_value(beads::list(b, &project)?).map_err(std::io::Error::other)?
-            );
+            let beads = beads::recent(b, &project, beads::READ_TIMEOUT)?;
+            return Ok(serde_json::to_value(beads).map_err(std::io::Error::other)?);
         };
         let (version, beads) = beads::list_since(b, &project, Some(&known))?;
         let mut answer = serde_json::json!({ "version": version });
@@ -7599,7 +7598,8 @@ fn export_to(path: &std::path::Path, ext: &str, bytes: &[u8]) -> Result<String, 
 }
 
 /// What the host can do to a room: `refresh` members, `admit`/`revoke` one,
-/// `approve`/`discard` (deny) a held message, or `close` the room.
+/// `approve`/`discard` (deny) a held message, `remove_agent` an Owner's approved `agent`, or
+/// `close` the room.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn room_act(
@@ -7611,6 +7611,7 @@ async fn room_act(
     act: String,
     member: Option<String>,
     msg: Option<String>,
+    agent: Option<String>,
 ) -> R<Option<rooms::RoomView>> {
     let (streams, stop) = (Arc::clone(streams.inner()), Arc::clone(s.inner()));
     let shares = Arc::clone(shares.inner());
@@ -7636,6 +7637,10 @@ async fn room_act(
                 let (frames, done) = h.discard(&m, &msg, sous);
                 (done, frames)
             }
+            "remove_agent" => (
+                h.remove_agent(&m, agent.as_deref().unwrap_or_default()),
+                Vec::new(),
+            ),
             other => (Err(format!("unknown room action {other:?}")), Vec::new()),
         })?;
         Ok(r.view(&id))

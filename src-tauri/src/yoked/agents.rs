@@ -124,9 +124,11 @@ pub struct Agent {
     pub role: Role,
     /// The autonomy it was started at, which chose its [`access`]; a Concierge's also says
     /// whether it may start agents, and at what level they start. The person may change a
-    /// Concierge's since with `agent.autonomy`, which asks their Touch ID or password to raise it;
-    /// that changes what it may start from its next ask, on its connection or over its stdin and
-    /// stdout alike, not the [`access`] it is already running with.
+    /// Concierge's since with `agent.autonomy`, which asks their Touch ID or password to raise it.
+    /// Whether it may start agents follows its current level from its next ask, on its connection or
+    /// over its stdin and stdout alike; they start at the lower of that and the level it was started
+    /// at. A raise changes its [`access`] at its next start; a lower brings its running
+    /// access down now, or stops it when its runtime can't (`agent_autonomy`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autonomy: Option<Autonomy>,
     pub life: Life,
@@ -157,9 +159,13 @@ impl Agent {
     /// started for it wherever it went, still runs.
     pub fn may_run(&self, procs: &[tree::Proc]) -> bool {
         match self.life {
+            // A node that stops mid-start saves it as unconfirmed when it loads again, so a
+            // start listed by a running node is one under way.
             Life::Starting => true,
             Life::Running => self.runs(procs),
-            _ => false,
+            // Spawned, perhaps, before the node stopped: what carries its tag is its process.
+            Life::Unconfirmed => tree::tagged_runs(procs, self.tag()),
+            Life::Exited | Life::Stopped => false,
         }
     }
 }
