@@ -14,6 +14,8 @@ import { dmLists, dmName, dmOpen, openDm } from "../dm";
 import { dmRows } from "../dmLogic";
 
 const views = new Map<string, ChannelsView>();
+/** How often each project's `views` was set: a read begun before the last time may be older. */
+const versions = new Map<string, number>();
 const chosen = new Map<string, string>();
 /** Each channel's name as last read, by project, so one that is gone can still be named. */
 const names = new Map<string, Map<string, string>>();
@@ -94,10 +96,15 @@ function noteNames(project: string, view: ChannelsView | undefined) {
   names.set(project, known);
 }
 
+function setView(project: string, view: ChannelsView) {
+  views.set(project, view);
+  versions.set(project, (versions.get(project) ?? 0) + 1);
+}
+
 /** Keep the host's channels as just read. */
 function take(project: string, view: ChannelsView | null) {
   if (!view) return;
-  views.set(project, view);
+  setView(project, view);
   noteNames(project, view);
   // Someone else removed the channel its Agents or People form is for.
   if (editing?.project === project && !view.channels.some((c) => c.id === editing!.channel)) editing = null;
@@ -140,8 +147,8 @@ export function watchChannels() {
   });
 }
 
-/** Whether `channel` is on the project's server, where a private one can't be opened to everyone again. */
-const onServer = (project: string, channel: string) => !!views.get(project)?.on_server?.includes(channel);
+/** Whether the project moved to its server, where a private channel can't be opened to everyone again. */
+const moved = (project: string) => views.get(project)?.moved === true;
 
 /** What is known of the project's channels without asking for them. */
 function known(project: string): ChannelsView | undefined {
@@ -162,8 +169,12 @@ export function channelsOf(project: string): ChannelsView {
 async function loadChannels(project: string) {
   loading.add(project);
   asked.set(project, Date.now());
+  const version = versions.get(project);
   try {
-    take(project, readChannels(await call<unknown>("channels_list", { id: project })));
+    const view = readChannels(await call<unknown>("channels_list", { id: project }));
+    // Changed here while it was read, so it may lack that change.
+    if (versions.get(project) === version) take(project, view);
+    else again.add(project);
   } catch (e) {
     // Refused before the swarm is ready: the app draws once it is, and that draw reads again. Not
     // drawn now, or the draw would ask at once and be refused again.
@@ -274,7 +285,7 @@ export function placeSent(project: string, message: string, channel: string) {
     return;
   }
   const view = views.get(project);
-  if (view) views.set(project, { ...view, placed: { ...view.placed, [message]: channel } });
+  if (view) setView(project, { ...view, placed: { ...view.placed, [message]: channel } });
   // Not read yet: the backend has it, so read it now rather than show the message in General.
   else if (!loading.has(project)) void loadChannels(project);
 }
@@ -373,7 +384,7 @@ async function setPart(project: string, channel: string, part: Part, list: strin
     const r = await call<{ view: unknown; before?: string[] | null }>(part === "agents" ? "channel_agents" : "channel_people", { id: project, channel, ...(list ? { [part]: list } : {}) });
     take(project, readChannels(r.view));
     // Made private on the project's server, it stays so: there is no way back to offer.
-    const stays = part === "people" && !r.before && !!list && onServer(project, channel);
+    const stays = part === "people" && !r.before && !!list && moved(project);
     if (stays) changed.delete(project);
     else if (into) into.parts.push({ part, before: r.before ?? null });
     else if (!undoing) changed.set(project, { channel, parts: [{ part, before: r.before ?? null }] });
@@ -553,7 +564,7 @@ function addForm(p: Project, cooks: Cooks, people: People): HTMLElement {
     }
   });
   const agents = adding && cooks.length ? picker("channel-agents-choice", "Agents in it", "Every agent", "channel-every", "channel-agent", cooks.map((c) => ({ id: c.name, label: c.label })), adding.agents) : null;
-  const whom = adding && people.length ? picker("channel-people-choice", "People in it", "Everyone in the project", "channel-everyone", "channel-person", people, adding.people, ONLY_THEM) : null;
+  const whom = adding && people.length ? picker("channel-people-choice", "People in it", "Everyone in the project", "channel-everyone", "channel-person", people, adding.people, moved(p.id) ? `${ONLY_THEM} ${STAYS}` : ONLY_THEM) : null;
   const form = h("form", { class: "channel-form" }, input, agents, whom, button("Add", () => void add(p.id), "btn primary"),
     adding?.error ? h("p", { class: "channel-error", role: "alert" }, adding.error) : null);
   form.addEventListener("submit", (e) => {
@@ -574,7 +585,7 @@ function editForm(p: Project, cooks: Cooks, people: People): HTMLElement | null 
   const name = channel?.name ?? "this channel";
   const save = () => void setPart(p.id, now.channel, now.part, chosenOf(now.pick));
   const agents = (): Item[] => [...cooks.map((c) => ({ id: c.name, label: c.label })), ...goneAgents({ agents: channel?.agents }, cooks).map((a) => ({ id: a, label: a, gone: true }))];
-  const there = onServer(p.id, now.channel);
+  const there = moved(p.id);
   const form = h("form", { class: `channel-form channel-${now.part}-form` },
     now.part === "agents"
       ? picker("channel-agents-choice", `Agents in ${name}`, "Every agent", "channel-every", "channel-agent", agents(), now.pick)
@@ -632,7 +643,7 @@ export function channelSettingsPanel(p: Project): HTMLElement | null {
   }
   const { cooks, people } = offered.get(p.id) ?? { cooks: [], people: [] };
   const isPrivate = !now.people.every;
-  const there = onServer(p.id, now.channel);
+  const there = moved(p.id);
   const side = (kind: "public" | "private", label: string, glyph: typeof Hash, why: string | null) => {
     const b = button([icon(glyph), label], () => {
       now.people = kind === "public" ? { ...now.people, every: true } : { ...now.people, every: false };

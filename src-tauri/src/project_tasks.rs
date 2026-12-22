@@ -67,6 +67,11 @@ const MADE: &[&str] = &["created_at", "created_by"];
 /// The project server's API for one project.
 pub trait Server {
     fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal>;
+
+    /// The id of the person it is asked as, when that is known.
+    fn person(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Why the server didn't do something: its own code for it (`http_NNN` when it answered with a
@@ -108,6 +113,10 @@ fn retried(status: u16) -> bool {
 }
 
 impl Server for Project {
+    fn person(&self) -> Option<String> {
+        crate::auth::sub_claim(&(self.token)().ok()?)
+    }
+
     fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
         let unasked = |why: String| Refusal { code: None, why };
         let agent = ureq::AgentBuilder::new().timeout(SERVER_TIMEOUT).build();

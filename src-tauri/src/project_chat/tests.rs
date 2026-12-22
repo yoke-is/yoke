@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 /// A project server's chat, as `relay/src/projectLog.ts` keeps it: each event's `by` is whoever is
 /// signed in, never what the client says.
 pub(crate) struct Log {
-    signed_in: RefCell<String>,
+    pub(crate) signed_in: RefCell<String>,
     pub(crate) events: RefCell<Vec<Value>>,
     pub(crate) posted: RefCell<Vec<Value>>,
     /// The channels besides General, and each request id that added one with its answer.
@@ -133,6 +133,10 @@ impl Log {
 }
 
 impl Server for Log {
+    fn person(&self) -> Option<String> {
+        Some(self.signed_in.borrow().clone())
+    }
+
     fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
         if self.down.get() {
             return Err(Refusal {

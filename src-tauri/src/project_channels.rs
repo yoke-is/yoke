@@ -9,11 +9,12 @@ use std::path::Path;
 use serde_json::{json, Value};
 
 use crate::bridge::{BridgeError, Result};
-use crate::channels::{self, Channel, Listed, View};
+use crate::channels::{self, Channel, Listed, Took, View};
 use crate::project_tasks::{Refusal, Server};
 use crate::store::Project;
 
-/// The server that has `project`'s channels, when it moved to one.
+/// The server that has `project`'s channels, when it moved to one. Refused while everything is
+/// stopped, since a change there would go over the network.
 pub(crate) fn server_of(dir: &Path, project: &Project) -> Result<Option<Box<dyn Server>>> {
     if !crate::bd_mirror::kept_here(project) {
         // Its folder says it moved. A change made here alone while that can't be read would leave
@@ -27,9 +28,37 @@ pub(crate) fn server_of(dir: &Path, project: &Project) -> Result<Option<Box<dyn 
         }
         return Ok(None);
     }
+    if stopped(dir) {
+        return Err(refused_stopped());
+    }
     let server = crate::bd_mirror::server_of(dir)(&project.id).map_err(BridgeError::Refused)?;
     let is = holds_channels(dir, &project.id, server.as_ref())?;
     Ok(is.then_some(server))
+}
+
+fn stopped(dir: &Path) -> bool {
+    dir.join(crate::stop::FILE).exists()
+}
+
+fn refused_stopped() -> BridgeError {
+    BridgeError::Refused(crate::beads::STOPPED_ON_SERVER.into())
+}
+
+/// Runs `change`, a change the host asked for to one of `project`'s channels, and tells `changed`
+/// when it failed but left the channels other than they were: the answer to one that worked has
+/// them, and an error doesn't.
+pub(crate) fn telling<T>(
+    dir: &Path,
+    project: &str,
+    changed: &dyn Fn(&str),
+    change: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let before = channels::view(dir, project).ok();
+    let done = change();
+    if done.is_err() && channels::view(dir, project).ok() != before {
+        changed(project);
+    }
+    done
 }
 
 /// Whether `server` has `project`'s channels yet. Its folder says it moved from the start of a
@@ -42,39 +71,60 @@ fn holds_channels(dir: &Path, project: &str, server: &dyn Server) -> Result<bool
     crate::project_tasks::finished(server).map_err(BridgeError::Refused)
 }
 
-/// Bring `project`'s channels up to date with its server: those from before the move are added
-/// there, then all of them are read from it. Fails, partway, once `running` says to stop.
+/// Bring `project`'s channels up to date with its server: those that aren't there are added, then
+/// all of them are read from it. Fails, partway, once `running` says to stop.
 pub(crate) fn refresh(
     dir: &Path,
     project: &str,
     server: &dyn Server,
     running: &dyn Fn() -> bool,
 ) -> std::result::Result<(), String> {
-    carry(dir, project, server, running)?;
-    // Asked again when the host changed a channel meanwhile.
+    // Again when the host changed a channel meanwhile, or one has to be added there again.
     for _ in 0..3 {
-        let known = channels::known(dir, project).map_err(|e| e.to_string())?;
-        let said = server.ask("GET", "/channels", None)?;
-        let listed: Vec<Listed> =
-            serde_json::from_value(said["channels"].clone()).map_err(|e| e.to_string())?;
-        if channels::take(dir, project, &known, &listed).map_err(|e| e.to_string())? {
+        carry(dir, project, server, None, running)?;
+        if read(dir, project, server)? == Took::All {
             return Ok(());
         }
     }
-    Err("the project's channels kept changing while they were read".into())
+    Err(KEPT_CHANGING.into())
 }
 
-/// Add each channel this Mac made before the move to the server. A private one goes with those of
-/// its people who are still in the project: the server refuses anyone else. The host may change one
+const KEPT_CHANGING: &str = "the project's channels kept changing while they were read";
+
+/// Read `project`'s channels from its server, and make those here the same.
+fn read(dir: &Path, project: &str, server: &dyn Server) -> std::result::Result<Took, String> {
+    let known = channels::known(dir, project).map_err(|e| e.to_string())?;
+    let said = server.ask("GET", "/channels", None)?;
+    let listed: Vec<Listed> =
+        serde_json::from_value(said["channels"].clone()).map_err(|e| e.to_string())?;
+    let lists_all = known.misses_private(&listed) && is_creator(server)?;
+    channels::take(dir, project, &known, &listed, lists_all).map_err(|e| e.to_string())
+}
+
+/// Whether the person `server` is asked as made the project, so it lists them every private
+/// channel.
+fn is_creator(server: &dyn Server) -> std::result::Result<bool, String> {
+    let Some(me) = server.person() else {
+        return Ok(false);
+    };
+    let said = server.ask("GET", "/members", None)?;
+    Ok(said["host"].as_str() == Some(&me))
+}
+
+/// Add each channel that isn't on the server there, or `only` that one: those this Mac made before
+/// the move, and any removed there with messages in it here. A private one goes with those of its
+/// people who are still in the project: the server refuses anyone else. The host may change one
 /// while the others are being added, so each is read again just before it is asked for.
 fn carry(
     dir: &Path,
     project: &str,
     server: &dyn Server,
+    only: Option<&str>,
     running: &dyn Fn() -> bool,
 ) -> std::result::Result<(), String> {
     let mut members: Option<BTreeSet<String>> = None;
-    for c in channels::not_on_server(dir, project).map_err(|e| e.to_string())? {
+    let missing = channels::not_on_server(dir, project).map_err(|e| e.to_string())?;
+    for c in (missing.into_iter()).filter(|c| only.is_none_or(|id| c.id == id)) {
         if !running() {
             return Err("everything was stopped while channels were being added".into());
         }
@@ -135,7 +185,8 @@ fn made_id(made: &Value) -> std::result::Result<&str, String> {
     (made["id"].as_str()).ok_or_else(|| "The project server didn't name the channel.".into())
 }
 
-/// The server's id of channel `id`, which is added there first if it was made before the move.
+/// The server's id of channel `id`, which is added there first, alone, if it isn't there. Refused
+/// when everything was stopped meanwhile.
 fn id_there(dir: &Path, project: &str, server: &dyn Server, id: &str) -> Result<String> {
     if let Some(there) = channels::on_server(dir, project)?.remove(id) {
         return Ok(there);
@@ -143,7 +194,11 @@ fn id_there(dir: &Path, project: &str, server: &dyn Server, id: &str) -> Result<
     if !channels::has(dir, project, id)? {
         return Err(BridgeError::Invalid("That channel is gone.".into()));
     }
-    refresh(dir, project, server, &|| true).map_err(BridgeError::Refused)?;
+    let carried = carry(dir, project, server, Some(id), &|| !stopped(dir));
+    if stopped(dir) {
+        return Err(refused_stopped());
+    }
+    carried.map_err(BridgeError::Refused)?;
     channels::on_server(dir, project)?
         .remove(id)
         .ok_or_else(|| refused("no_channel", String::new()))
@@ -189,7 +244,10 @@ fn ask_change(
         Ok(said) => Ok(Some(said)),
         Err(r) if r.code.is_some() => Err(why_not(r)),
         Err(r) => {
-            if refresh(dir, project, server, &|| true).is_err() {
+            // The list alone: this change is no reason to add this Mac's other channels there.
+            let mut reads = (0..3).map(|_| read(dir, project, server));
+            let settled = reads.find(|r| *r != Ok(Took::Stale));
+            if !settled.is_some_and(|r| r.is_ok()) {
                 return Err(BridgeError::Refused(format!(
                     "{} Yoke couldn't check whether the change was made: look at the channel \
                      again once the server can be reached.",

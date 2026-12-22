@@ -3212,22 +3212,47 @@ async fn channels_list(b: State<'_, Bridge>, id: String) -> R<channels::View> {
     .await
 }
 
+/// Runs `change` on a channel of project `id` with the project's server, when it moved to one, and
+/// the host's name. The window reads the channels again when a change that failed left them changed.
+async fn change_channel<T: Send + 'static>(
+    app: tauri::AppHandle,
+    b: &State<'_, Bridge>,
+    id: String,
+    change: impl FnOnce(
+            &std::path::Path,
+            &str,
+            Option<&dyn project_tasks::Server>,
+            &str,
+        ) -> bridge::Result<T>
+        + Send
+        + 'static,
+) -> R<T> {
+    blocking(b, move |b| {
+        use tauri::Emitter;
+        let dir = b.store().dir();
+        let server = project_channels::server_of(dir, &b.store().get_project(&id)?)?;
+        let author = b.host_author().name;
+        let changed = |project: &str| drop(app.emit("channels-changed", project));
+        Ok(project_channels::telling(dir, &id, &changed, || {
+            change(dir, &id, server.as_deref(), &author)
+        })?)
+    })
+    .await
+}
+
 /// Add a channel named `name` to project `id`, holding `agents` by name (every agent when
 /// absent). Logged; `channel_remove` is its undo.
 #[tauri::command]
 async fn channel_add(
+    app: tauri::AppHandle,
     b: State<'_, Bridge>,
     id: String,
     name: String,
     agents: Option<Vec<String>>,
     people: Option<Vec<String>>,
 ) -> R<serde_json::Value> {
-    blocking(&b, move |b| {
-        let server = project_channels::server_of(b.store().dir(), &b.store().get_project(&id)?)?;
-        let server = server.as_deref();
-        let author = b.host_author().name;
-        let (channel, view) =
-            project_channels::add(b.store().dir(), &id, server, &name, agents, people, &author)?;
+    change_channel(app, &b, id, move |dir, id, server, by| {
+        let (channel, view) = project_channels::add(dir, id, server, &name, agents, people, by)?;
         Ok(serde_json::json!({ "channel": channel, "view": view }))
     })
     .await
@@ -3237,17 +3262,14 @@ async fn channel_add(
 /// when absent). Logged; its Undo is this again with the `before` it answers.
 #[tauri::command]
 async fn channel_people(
+    app: tauri::AppHandle,
     b: State<'_, Bridge>,
     id: String,
     channel: String,
     people: Option<Vec<String>>,
 ) -> R<serde_json::Value> {
-    blocking(&b, move |b| {
-        let server = project_channels::server_of(b.store().dir(), &b.store().get_project(&id)?)?;
-        let server = server.as_deref();
-        let author = b.host_author().name;
-        let (view, before) =
-            project_channels::set_people(b.store().dir(), &id, server, &channel, people, &author)?;
+    change_channel(app, &b, id, move |dir, id, server, by| {
+        let (view, before) = project_channels::set_people(dir, id, server, &channel, people, by)?;
         Ok(serde_json::json!({ "view": view, "before": before }))
     })
     .await
@@ -3257,17 +3279,14 @@ async fn channel_people(
 /// its Undo is this again with the `before` it answers.
 #[tauri::command]
 async fn channel_agents(
+    app: tauri::AppHandle,
     b: State<'_, Bridge>,
     id: String,
     channel: String,
     agents: Option<Vec<String>>,
 ) -> R<serde_json::Value> {
-    blocking(&b, move |b| {
-        let server = project_channels::server_of(b.store().dir(), &b.store().get_project(&id)?)?;
-        let server = server.as_deref();
-        let author = b.host_author().name;
-        let (view, before) =
-            project_channels::set_agents(b.store().dir(), &id, server, &channel, agents, &author)?;
+    change_channel(app, &b, id, move |dir, id, server, by| {
+        let (view, before) = project_channels::set_agents(dir, id, server, &channel, agents, by)?;
         Ok(serde_json::json!({ "view": view, "before": before }))
     })
     .await
@@ -3275,17 +3294,14 @@ async fn channel_agents(
 
 /// Undo of `channel_add`: remove channel `channel` from project `id` while nothing was sent in it.
 #[tauri::command]
-async fn channel_remove(b: State<'_, Bridge>, id: String, channel: String) -> R<channels::View> {
-    blocking(&b, move |b| {
-        let server = project_channels::server_of(b.store().dir(), &b.store().get_project(&id)?)?;
-        let server = server.as_deref();
-        Ok(project_channels::remove(
-            b.store().dir(),
-            &id,
-            server,
-            &channel,
-            &b.host_author().name,
-        )?)
+async fn channel_remove(
+    app: tauri::AppHandle,
+    b: State<'_, Bridge>,
+    id: String,
+    channel: String,
+) -> R<channels::View> {
+    change_channel(app, &b, id, move |dir, id, server, by| {
+        project_channels::remove(dir, id, server, &channel, by)
     })
     .await
 }

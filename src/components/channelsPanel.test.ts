@@ -357,7 +357,7 @@ describe("the Channels panel", () => {
     const people = [{ id: "m1", label: "Bo" }];
     const drawWith = () => document.body.replaceChildren(panel.channelsPanel(s, [], new Set(), [], people));
     const s = { ...(p as object), id: "served" } as never;
-    const view = (only?: string[]) => ({ channels: [{ id: "general", name: "General", at: 0 }, { id: "c-0", name: "plans", at: 1, ...(only ? { people: only } : {}) }], placed: {}, on_server: ["c-0"] });
+    const view = (only?: string[]) => ({ channels: [{ id: "general", name: "General", at: 0 }, { id: "c-0", name: "plans", at: 1, ...(only ? { people: only } : {}) }], placed: {}, moved: true });
     const click = (q: string) => document.querySelector<HTMLElement>(q)!.click();
     app.call.mockResolvedValueOnce(view());
     drawWith();
@@ -382,6 +382,59 @@ describe("the Channels panel", () => {
     click(".channel-people-cancel");
   });
 
+  it("says while a private channel is added to a moved project that it can't be opened again", async () => {
+    const people = [{ id: "m1", label: "Bo" }];
+    const note = async (id: string, moved: boolean) => {
+      const q = { ...(p as object), id } as never;
+      const drawWith = () => document.body.replaceChildren(panel.channelsPanel(q, [], new Set(), [], people));
+      app.call.mockResolvedValueOnce({ channels: [general], placed: {}, ...(moved ? { moved } : {}) });
+      drawWith();
+      await flush();
+      drawWith();
+      document.querySelector<HTMLElement>(".channel-add")!.click();
+      drawWith();
+      const said = document.querySelector(".channel-form .channel-people-choice .channel-note")!.textContent;
+      document.querySelector<HTMLElement>(".channel-add")!.click();
+      return said;
+    };
+    expect(await note("add-moved", true)).toContain("it can't be opened to everyone again");
+    expect(await note("add-here", false)).toBe("From now on, only you and the people chosen can read what's said here.");
+  });
+
+  it("drops a read begun before a change made here, and reads again", async () => {
+    const q = { ...(p as object), id: "raced" } as never;
+    const plans = { id: "c-plans", name: "plans", at: 1 };
+    const before = { channels: [general], placed: {} };
+    const after = { channels: [general, plans], placed: {} };
+    const drawIt = () => document.body.replaceChildren(panel.channelsPanel(q, [], new Set()));
+    const listed = () => names().map(([n]) => n);
+    app.call.mockResolvedValueOnce(before);
+    drawIt();
+    await flush();
+    drawIt();
+    document.querySelector<HTMLElement>(".channel-add")!.click();
+    drawIt();
+    const input = document.querySelector<HTMLInputElement>(".channel-input")!;
+    input.value = "plans";
+    input.dispatchEvent(new Event("input"));
+    let answer: (v: unknown) => void = () => undefined;
+    app.call.mockImplementationOnce(() => new Promise((r) => { answer = r; }));
+    told({ payload: "raced" });
+    app.call.mockResolvedValueOnce({ channel: plans, view: after });
+    document.querySelector<HTMLElement>(".channel-form .btn.primary")!.click();
+    await flush();
+    let last: (v: unknown) => void = () => undefined;
+    app.call.mockImplementationOnce(() => new Promise((r) => { last = r; }));
+    answer(before);
+    await flush();
+    drawIt();
+    expect(listed()).toEqual(["General", "plans"]);
+    last({ channels: [general, plans, { id: "c-web", name: "web", at: 2 }], placed: {} });
+    await flush();
+    drawIt();
+    expect(listed()).toEqual(["General", "plans", "web"]);
+  });
+
   it("offers no way back to Public in the settings of a private channel on the project's server", async () => {
     const people = [{ id: "m1", label: "Bo" }];
     const s = { ...(p as object), id: "served-settings" } as never;
@@ -389,7 +442,7 @@ describe("the Channels panel", () => {
       const list = panel.channelsPanel(s, [], new Set(), [], people);
       document.body.replaceChildren(list, ...[panel.channelSettingsPanel(s)].filter((x) => x !== null));
     };
-    const view = (only?: string[]) => ({ channels: [{ id: "general", name: "General", at: 0 }, { id: "c-0", name: "plans", at: 1, ...(only ? { people: only } : {}) }], placed: {}, on_server: ["c-0"] });
+    const view = (only?: string[]) => ({ channels: [{ id: "general", name: "General", at: 0 }, { id: "c-0", name: "plans", at: 1, ...(only ? { people: only } : {}) }], placed: {}, moved: true });
     const click = (q: string) => {
       document.querySelector<HTMLElement>(q)!.click();
       drawWith();
@@ -718,7 +771,7 @@ describe("a channel's settings panel", () => {
   });
   it("sends only what was changed in it, and follows someone else's change to the rest", async () => {
     const plans = { id: "c-plans", name: "plans", at: 4, people: ["m1", "m2"] };
-    saved = { channels: [general, plans], placed: {}, on_server: [plans.id] } as typeof saved;
+    saved = { channels: [general, plans], placed: {}, moved: true } as typeof saved;
     told({ payload: "p" });
     await flush();
     panel.choose("p", plans.id);
@@ -751,7 +804,7 @@ describe("a channel's settings panel", () => {
 
   it("shows a channel someone else made private as private while its settings are open", async () => {
     const notes: { id: string; name: string; at: number; people?: string[] } = { id: "c-notes", name: "notes", at: 5 };
-    saved = { channels: [general, notes], placed: {}, on_server: [notes.id] } as typeof saved;
+    saved = { channels: [general, notes], placed: {}, moved: true } as typeof saved;
     told({ payload: "p" });
     await flush();
     panel.choose("p", notes.id);
@@ -771,7 +824,7 @@ describe("a channel's settings panel", () => {
   });
   /** A private channel for Bo and Cy on the project's server, its settings open. */
   const openPlans = async () => {
-    saved = { channels: [general, { id: "c-plans", name: "plans", at: 4, people: ["m1", "m2"] }], placed: {}, on_server: ["c-plans"] } as typeof saved;
+    saved = { channels: [general, { id: "c-plans", name: "plans", at: 4, people: ["m1", "m2"] }], placed: {}, moved: true } as typeof saved;
     told({ payload: "p" });
     await flush();
     panel.choose("p", "c-plans");
@@ -919,7 +972,7 @@ describe("a channel's settings panel", () => {
   });
 
   it("lists the people of a channel someone else made private in the row's People form", async () => {
-    saved = { channels: [general, { id: "c-plans", name: "plans", at: 4 }], placed: {}, on_server: ["c-plans"] } as typeof saved;
+    saved = { channels: [general, { id: "c-plans", name: "plans", at: 4 }], placed: {}, moved: true } as typeof saved;
     told({ payload: "p" });
     await flush();
     panel.choose("p", "c-plans");

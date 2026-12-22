@@ -17,8 +17,8 @@ export interface Channel {
 export interface ChannelsView {
   channels: Channel[];
   placed: Record<string, string>;
-  /** The channels on the project's server, where a private one can't be opened to everyone again. */
-  on_server?: string[];
+  /** The project moved to its server, where a private channel can't be opened to everyone again. */
+  moved?: boolean;
 }
 
 /** A project before its channels are read: General alone. */
@@ -38,8 +38,7 @@ export function readChannels(x: unknown): ChannelsView | null {
     }));
   if (!channels.some((c) => c.id === GENERAL)) return null;
   const placed = Object.fromEntries(Object.entries(v.placed).filter((e): e is [string, string] => typeof e[1] === "string"));
-  const there = Array.isArray(v.on_server) ? v.on_server.filter((c): c is string => typeof c === "string") : [];
-  return { channels, placed, ...(there.length ? { on_server: there } : {}) };
+  return { channels, placed, ...(v.moved === true ? { moved: true } : {}) };
 }
 
 /** The channel a message is in: the one it was sent in, or General. Something posted unasked, and
