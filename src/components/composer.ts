@@ -240,11 +240,19 @@ const taskMentions = new Map<string, string[]>();
 /** Long pastes in each project's next message, sent after the words. One object per paste, so
  *  two identical pastes stay two. */
 const pastes = new Map<string, { text: string }[]>();
+/** `taken`: a reload's hand-over has the words, so the send doesn't go too. */
+interface Waiting {
+  project: string;
+  text: string;
+  taken?: boolean;
+}
 /** Sends holding their words while an earlier message from the same project goes: the box is empty
  *  by then, and only the send has them. */
-const waitingSends = new Set<{ project: string; text: string }>();
+const waitingSends = new Set<Waiting>();
 /** The box is letting its words go to another composer: neither it nor the drafts hold them yet. */
 let lettingGo = false;
+/** What the box last let go of, for a hand-over that waited for it. */
+let released: { project: string; text: string } | null = null;
 // Each project's unsent words and long pastes go across a reload; the words in the box are the
 // shown project's draft.
 carry("composer", async () => {
@@ -254,6 +262,8 @@ carry("composer", async () => {
   const copy = (): Map<string, Carried> => {
     const out = new Map<string, Carried>();
     const put = (project: string, key: string, text: string) => out.set(key, { project, place: "composer", key, text });
+    // First, so what comes back is known to be theirs before it is in the box.
+    for (const x of state.projects) if (isWritten(x.id)) put(x.id, `${x.id}#channels`, JSON.stringify(channelsWritten(x.id)));
     for (const [id, text] of drafts) put(id, id, text);
     if (built && current) put(current.id, current.id, built.text.value);
     for (const [id, list] of pastes) list.forEach((x, i) => put(id, `${id}#paste${i}`, x.text));
@@ -263,6 +273,9 @@ carry("composer", async () => {
     return out;
   };
   const before = copy();
+  const held = new Set(waitingSends);
+  for (const w of held) w.taken = true;
+  const letting = lettingGo;
   // A project switch in progress still writes to the built composer, and a box letting its words go
   // hasn't put them in the draft yet.
   while (switching || lettingGo) await new Promise((r) => setTimeout(r, 50));
@@ -270,7 +283,9 @@ carry("composer", async () => {
   const p = current;
   let said: string | null = null;
   if (b && p) {
-    // Words still being transcribed are finished first; the box keeps them if no reload follows.
+    // Words still being transcribed are finished first; the box keeps them if no reload follows. What
+    // a send under way holds is its own to put back from here, as after any hand-off.
+    handedOff += 1;
     said = await b.vc.controller.handOff();
     if (built === b && current === p) setDraft(b, said);
   }
@@ -281,7 +296,12 @@ carry("composer", async () => {
   for (const [k, c] of before) if (!now.has(k) && c.project && !listed.has(c.project)) now.set(k, c);
   if (b && p && said !== null) now.set(p.id, { project: p.id, place: "composer", key: p.id, text: said });
   // Older than what the box or the draft holds.
-  for (const w of [...waitingSends].reverse()) {
+  const lost = letting && released && !listed.has(released.project) ? [released] : [];
+  for (const w of waitingSends) held.add(w);
+  for (const w of [...held, ...lost].reverse()) {
+    // One that ended meanwhile put its words back in its draft, unless its project is gone from the list.
+    if (!lost.includes(w) && !waitingSends.has(w) && listed.has(w.project)) continue;
+    if (w !== released) (w as Waiting).taken = true;
     if (w.text) now.set(w.project, { project: w.project, place: "composer", key: w.project, text: [w.text, now.get(w.project)?.text].filter(Boolean).join(" ") });
   }
   return [...now.values()];
@@ -289,6 +309,10 @@ carry("composer", async () => {
   for (const c of items) {
     if (!c.project) continue;
     const part = c.key.startsWith(`${c.project}#`) ? c.key.slice(c.project.length + 1) : "";
+    if (part === "channels") {
+      for (const channel of JSON.parse(c.text) as string[]) wroteIn(c.project, channel);
+      continue;
+    }
     if (part === "ref") {
       if (!refs.has(c.project)) refs.set(c.project, c.text);
       continue;
@@ -308,7 +332,9 @@ carry("composer", async () => {
     const before = built && current?.id === c.project ? built.text.value : drafts.get(c.project);
     const words = before?.trim() && before !== c.text ? `${before}\n${c.text}` : c.text;
     drafts.set(c.project, words);
-    if (built && current?.id === c.project) setDraft(built, words);
+    const box = built;
+    // Put back, not written now: where the words were written stays as carried.
+    if (box && current?.id === c.project) puttingBack(() => setDraft(box, words));
   }
   if (built) {
     showPastes(built);
@@ -623,7 +649,10 @@ const mic = handover({
     if (!b) return;
     try {
       const words = await b.vc.controller.release();
-      if (p) keepDraft(p.id, words);
+      if (p) {
+        keepDraft(p.id, words);
+        released = { project: p.id, text: words };
+      }
     } finally {
       lettingGo = false;
       b.vc.destroy();
@@ -881,12 +910,18 @@ function build(): Built {
       if (going.has(p.id)) {
         const from = currentChannel(p.id);
         wroteIn(p.id);
-        const waiting = { project: p.id, text };
+        const waiting: Waiting = { project: p.id, text };
         waitingSends.add(waiting);
         try {
           while (going.has(p.id)) await going.get(p.id)!.over;
         } finally {
           waitingSends.delete(waiting);
+        }
+        if (waiting.taken) {
+          wroteIn(p.id, from);
+          if (text) keep("Yoke was about to reload this window, so this message wasn't sent. Press Send to send it.");
+          render();
+          return;
         }
         if (current?.id !== p.id || currentChannel(p.id) !== from || waitingWords(p.id)) {
           wroteIn(p.id, from);

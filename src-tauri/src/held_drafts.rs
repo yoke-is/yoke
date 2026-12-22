@@ -261,6 +261,8 @@ impl Held {
         self.sealed
             .iter()
             .filter(|s| s.project == project && s.account.as_ref() == account)
+            // Which channels the words were written in, which goes with them.
+            .filter(|s| !s.key.ends_with("#channels"))
             .count()
     }
 }
@@ -780,6 +782,22 @@ mod tests {
         held.take_back(dir, &shown);
         member_here(dir, "p", &bea());
         assert_eq!(held.take_back(dir, &shown), [draft(Some("p"), "bea's")]);
+    }
+
+    #[test]
+    fn the_channels_words_were_written_in_arent_counted_as_something_unsent() {
+        let d = tempfile::tempdir().unwrap();
+        moved(d.path(), "p");
+        let mut held = Held::default();
+        let channels = Draft {
+            key: "p#channels".into(),
+            ..draft(Some("p"), "[\"c1\"]")
+        };
+        let given = vec![channels, draft(Some("p"), "unsent")];
+        held.keep(d.path(), Some(&ada()), given.clone(), &InMemory);
+        assert_eq!(held.sealed_in("p", Some(&ada())), 1);
+        member_here(d.path(), "p", &ada());
+        assert_eq!(held.take(d.path(), Some(&ada()), &InMemory), given);
     }
 
     #[test]

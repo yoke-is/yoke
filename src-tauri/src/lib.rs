@@ -1353,11 +1353,22 @@ pub(crate) fn named_swarms(b: &KitchenBridge) -> stop::Named {
         return stop::Named::All;
     }
     // What can't be read names nothing.
-    let open: Vec<Project> = b.store().open_projects().ok().flatten().unwrap_or_default();
-    let before = (b.store().actions().unwrap_or_default().into_iter())
-        .filter(|a| open.iter().any(|p| p.id == a.project))
-        .filter_map(|a| a.before);
-    let used = open.iter().map(|p| p.kitchen.clone()).chain(before);
+    let all: Vec<Project> = b.store().load_projects().ok().flatten().unwrap_or_default();
+    let actions = b.store().actions().unwrap_or_default();
+    let swarms = |theirs: &dyn Fn(&str) -> bool| -> (Vec<_>, Vec<_>) {
+        let now = all
+            .iter()
+            .filter(|p| theirs(&p.id))
+            .map(|p| p.kitchen.clone());
+        let before =
+            (actions.iter().filter(|a| theirs(&a.project))).filter_map(|a| a.before.clone());
+        (now.collect(), before.collect())
+    };
+    let (now, before) = swarms(&|id| !closed.contains_key(id) && all.iter().any(|p| p.id == id));
+    // One an open project shared before a repair can be a closed one's still.
+    let (closed_now, closed_before) = swarms(&|id| closed.contains_key(id));
+    let theirs = |k: &store::KitchenRef| closed_now.contains(k) || closed_before.contains(k);
+    let used = (now.into_iter()).chain(before.into_iter().filter(|k| !theirs(k)));
     stop::Named::Only(used.collect())
 }
 
@@ -5028,8 +5039,9 @@ async fn autoscale_state_unshown(
     let (r, s) = (Arc::clone(r.inner()), Arc::clone(s.inner()));
     blocking(&b, move |b| {
         let state = r.state().map_err(BridgeError::Failed)?;
+        // A closed project's note goes first, so a pause can take its place.
         Ok(autoscale::shown(
-            state,
+            autoscale_shown(b.store().dir(), state),
             autoscale::pause(s.is_stopped(), b.store().dir()),
         ))
     })
@@ -5068,8 +5080,9 @@ async fn autoscale_set_unshown(
     let (r, s) = (Arc::clone(r.inner()), Arc::clone(s.inner()));
     blocking(&b, move |b| {
         let state = r.set(enabled).map_err(BridgeError::Failed)?;
+        // A closed project's note goes first, so a pause can take its place.
         Ok(autoscale::shown(
-            state,
+            autoscale_shown(b.store().dir(), state),
             autoscale::pause(s.is_stopped(), b.store().dir()),
         ))
     })
@@ -11468,7 +11481,7 @@ mod tests {
         let atlas = store
             .add_project("Atlas", "/work/atlas", at("atlas"))
             .unwrap();
-        store
+        let birch = store
             .add_project("Birch", "/work/birch", at("birch"))
             .unwrap();
         assert_eq!(crate::named_swarms(&rig.bridge), Named::All);
@@ -11477,8 +11490,35 @@ mod tests {
             crate::named_swarms(&rig.bridge),
             Named::Only(vec![at("birch")])
         );
+        // Birch shared Atlas's swarm before it got its own: that one is still Atlas's.
+        let moved = |before: &str| crate::store::ProjectAction {
+            id: format!("act-{before}"),
+            at: 1,
+            project: birch.id.clone(),
+            kind: crate::store::ActionKind::OwnTeam,
+            before: Some(at(before)),
+            summary: "Gave Birch its own swarm".into(),
+            after: at("birch"),
+            file: None,
+            undone: false,
+            dismissed: false,
+        };
+        store.log_action(&moved("atlas")).unwrap();
+        store.log_action(&moved("birch-old")).unwrap();
+        assert_eq!(
+            crate::named_swarms(&rig.bridge),
+            Named::Only(vec![at("birch"), at("birch-old")])
+        );
         std::fs::write(store.dir().join("projects.json"), "not json").unwrap();
         assert_eq!(crate::named_swarms(&rig.bridge), Named::Only(vec![]));
+        // The phone's report is made of the same state.
+        let phone = include_str!("control.rs");
+        let stop = phone.split("impl Host for AppHost {").nth(1).unwrap();
+        assert!(stop
+            .split("fn projects(")
+            .next()
+            .unwrap()
+            .contains("named_swarms("));
     }
 
     #[test]

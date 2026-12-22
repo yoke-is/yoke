@@ -488,6 +488,9 @@ fn hire_change(p: &Pool, h: &Host, name: String, reviewer: bool, at: i64) -> Cha
         at,
     }
 }
+/// Added to a note when the change it tells of couldn't be written to the audit log.
+const AUDIT_NOTE: &str = ". The staffing audit log needs checking.";
+
 impl State {
     /// What the window may see of this: nothing about a project `closed` names, whose agents
     /// its own fields key by project, and no note about a change in one.
@@ -495,10 +498,14 @@ impl State {
         let of = |k: &str, sep: char| k.split_once(sep).is_some_and(|(p, _)| closed(p));
         let hides = |c: &Option<Change>| c.as_ref().is_some_and(|c| closed(&c.project));
         // One saved before notes said whose they are is known by the agent it names.
-        let older = (self.last.iter().chain(&self.pending))
-            .any(|c| closed(&c.project) && self.note.contains(&c.name));
-        if self.note_of.take().is_some_and(|p| closed(&p)) || older {
-            self.note.clear();
+        let hidden = match self.note_of.take() {
+            Some(p) => closed(&p),
+            None => (self.last.iter().chain(&self.pending))
+                .any(|c| closed(&c.project) && self.note.contains(&c.name)),
+        };
+        if hidden {
+            let warned = self.note.ends_with(AUDIT_NOTE);
+            self.note = AUDIT_NOTE[2..].repeat(usize::from(warned));
         }
         if hides(&self.last) {
             self.last = None;
@@ -859,9 +866,7 @@ impl Runner {
         let audited = self.audit(change, outcome);
         saved?;
         if let Err(error) = audited {
-            state
-                .note
-                .push_str(". The staffing audit log needs checking.");
+            state.note.push_str(AUDIT_NOTE);
             let _ = self.save(state);
             crate::applog::write(&format!(
                 "Automatic staffing audit could not be written: {error}"
@@ -1969,6 +1974,19 @@ mod tests {
         let closed = |p: &str| p == c.project;
         assert_eq!(s.clone().without(&closed).note, "");
         assert_eq!(s.clone().without(&|p| p == "other").note, s.note);
+        // One about an open project stays, though its agent's name holds a closed project's agent's.
+        let mut near = s.clone();
+        near.last = Some(c.clone());
+        near.note = format!("Queued ready work for {}-2 (codex)", c.name);
+        near.note_of = Some("other".into());
+        assert_eq!(near.clone().without(&closed).note, near.note);
+        // What it says of nobody stays: the audit log's warning.
+        let mut warned = s.clone();
+        warned.note.push_str(AUDIT_NOTE);
+        assert_eq!(
+            warned.without(&closed).note,
+            "The staffing audit log needs checking."
+        );
         // A pause, which names nobody, is still shown beside a closed project's change.
         let on = State {
             enabled: true,

@@ -768,6 +768,87 @@ describe("content written in more than one channel, or after the chat moved", ()
     await flush();
   });
 
+  it("a waiting message a reload took isn't sent too, and is in the box if no reload follows", async () => {
+    const { gather } = await import("../carry");
+    let take!: (e: unknown) => void;
+    answer = () => new Promise((yes) => (take = yes));
+    type("First");
+    await enter();
+    await lendOut();
+    type("Second");
+    await enter();
+    await gather();
+    take(null);
+    await flush();
+    expect(went()).toEqual([["First", "c1"]]);
+    expect(box().value).toBe("Second");
+  });
+
+  it("a message refused while its box hands over is kept", async () => {
+    const { gather } = await import("../carry");
+    let refuse!: (e: unknown) => void;
+    answer = () => new Promise((_, no) => (refuse = no));
+    type("First");
+    await enter();
+    await gather();
+    refuse({ kind: "failed", message: "no" });
+    await flush();
+    expect(box().value).toBe("First");
+  });
+
+  it("a closing project's waiting and released words go across though it is no longer listed", async () => {
+    const { gather } = await import("../carry");
+    const mine = async (given: Promise<{ key: string; text: string }[]>) => (await given).filter((c) => c.key === "p").map((c) => c.text);
+    let take!: (e: unknown) => void;
+    answer = () => new Promise((yes) => (take = yes));
+    type("First");
+    await enter();
+    await lendOut();
+    type("Second");
+    await enter();
+    const given = gather();
+    app.state.projects = [];
+    take(null);
+    try {
+      expect(await mine(given)).toEqual(["Second"]);
+    } finally {
+      app.state.projects = [p];
+    }
+    type("Kept");
+    const by = {};
+    const parked = composer.parkComposer(by);
+    const released = gather();
+    app.state.projects = [];
+    try {
+      expect(await mine(released)).toEqual(["Kept"]);
+      await parked;
+    } finally {
+      app.state.projects = [p];
+    }
+    await composer.unparkComposer(by, async () => {});
+  });
+
+  it("words a reload carried still ask before they go to another channel than the one they were written in", async () => {
+    const carry = await import("../carry");
+    type("Our secret");
+    const given = await carry.gather();
+    // The next window, which starts in General.
+    vi.resetModules();
+    document.body.replaceChildren();
+    panel = await import("./channelsPanel");
+    composer = await import("./composer");
+    app.render.mockImplementation(draw);
+    draw();
+    await flush();
+    (await import("../carry")).restore(given);
+    draw();
+    await flush();
+    expect(box().value).toBe("Our secret");
+    expect(asks()).toBe("You wrote this message for secret. Choose where it goes:");
+    await enter();
+    expect(went()).toEqual([]);
+  });
+
   it("words the box is letting go of go across a reload", async () => {
     const { gather } = await import("../carry");
     type("Kept");

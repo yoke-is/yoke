@@ -495,7 +495,8 @@ impl Stop {
 
     /// `k`, or when it isn't among `named`, the same row without what could name it.
     fn row_naming(&self, k: KitchenStop, named: &Named) -> KitchenStop {
-        if named.has(&k) {
+        // One whose swarm isn't known has no name to hide, and its reason says so.
+        if k.name.is_empty() || named.has(&k) {
             return k;
         }
         KitchenStop {
@@ -2851,6 +2852,12 @@ mod tests {
             "every row stays, and an open project's swarm keeps its name"
         );
         assert_eq!(s.state().kitchens[0].name, "atlas");
+        // A project whose swarm isn't known names nothing, so its row keeps its reason.
+        let unknown = KitchenStop {
+            problem: Some("Yoke couldn't find this project's swarm".into()),
+            ..KitchenStop::of(&kref("local", ""))
+        };
+        assert_eq!(s.row_naming(unknown.clone(), &named), unknown);
         s.dropped.lock().unwrap().push(kref("local", "dogwood"));
         assert_eq!(
             s.state_naming(&named).left_suspended,
