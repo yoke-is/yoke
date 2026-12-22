@@ -101,5 +101,5 @@
 .ship-legend .ship-legend-gap { margin-left: 12px; }
 .epic-deploy-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .epic-deploy-target { max-width: 100%; }
-.epic-deploy-status { overflow-wrap: anywhere; }
+.epic-deploy-status { overflow-wrap: anywhere; white-space: pre-line; }
 .epic-deploy-status:empty { display: none; }

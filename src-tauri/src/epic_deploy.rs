@@ -91,6 +91,15 @@ pub fn choose(
         .map_err(|_| "Couldn't save where this epic deploys.".to_string())
 }
 
+/// Forget where a removed project's epics deployed. A project added again starts with none.
+pub fn forget_project(dir: &Path, project: &str) -> io::Result<()> {
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    match std::fs::remove_file(file(dir, project)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -175,5 +184,28 @@ mod tests {
             );
         }
         assert!(!file(d.path(), "p1").exists());
+    }
+
+    #[test]
+    fn a_removed_project_s_epics_forget_their_picks() {
+        let d = tempfile::tempdir().unwrap();
+        let all = targets(&project(), &[listed("p1.admin", "Admin")]);
+        choose(d.path(), "p1", "yoke-e1", Some("p1.admin"), &all).unwrap();
+        choose(
+            d.path(),
+            "p2",
+            "yoke-e1",
+            Some("p2"),
+            &[Target {
+                preview: "p2".into(),
+                name: "Other".into(),
+            }],
+        )
+        .unwrap();
+        forget_project(d.path(), "p1").unwrap();
+        assert!(chosen(d.path(), "p1").unwrap().is_empty());
+        // Forgetting twice, or a project that never picked, is fine.
+        forget_project(d.path(), "p1").unwrap();
+        forget_project(d.path(), "p3").unwrap();
     }
 }

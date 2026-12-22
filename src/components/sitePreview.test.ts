@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 vi.mock("../app", () => ({ call: vi.fn(), render: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 import { open } from "@tauri-apps/plugin-dialog";
-import { checksNotice, previewSection, reloadPreview, sitePreview, unlistedSection, type HeadChecks, type Preview, readAccess, setAccess } from "./sitePreview";
+import { checksNotice, noteDeployed, previewSection, reloadPreview, sitePreview, unlistedSection, type HeadChecks, type Preview, readAccess, setAccess } from "./sitePreview";
 
 /** Pick `value` in the section's Access menu, as a person does. */
 function pick(view: HTMLElement, value: string): HTMLSelectElement {
@@ -446,4 +446,16 @@ it("tells the owner how to keep their project's own preview when it went missing
   expect(button({ busy: true }).disabled).toBe(true);
   expect(button(undefined, true).disabled, "while the project deploys").toBe(true);
   expect(button().disabled).toBe(false);
+});
+
+it("shows a deploy made from an epic's panel once the tab is drawn again", async () => {
+  const p = { id: "epic-deployed", name: "Yoke", folder: "/code/yoke" } as Project;
+  const url = "https://ydp-epic.example.test";
+  let live = false;
+  vi.mocked(call).mockImplementation(async () => ({ local: true, site: "dist", live: live ? url : null, access: "permissioned", pack: { state: live ? "live" : "none", price_credits: 5, paid_until: null } }));
+  await vi.waitFor(() => expect(sitePreview(p)?.querySelector(".deploy-site")?.textContent).toBe("Deploy preview"));
+  live = true;
+  noteDeployed(p.id);
+  await vi.waitFor(() => expect(sitePreview(p)?.querySelector(".deploy-live")?.getAttribute("href")).toBe(url));
+  expect(sitePreview(p)?.querySelector(".deploy-site")?.textContent).toBe("Deploy again");
 });

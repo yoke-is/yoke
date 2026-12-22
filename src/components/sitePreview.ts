@@ -267,6 +267,26 @@ export function checksNotice(c: HeadChecks): string | null {
   }
 }
 
+/** What a deploy to this preview publishes, and who can open it: the Preview section's first
+ *  line, and the line beside an epic's Deploy button. */
+export function siteLine(v: SiteState): string {
+  if (v.site === null) return v.refused ?? "No site found. Add an index.html, or build into dist, build, out or public.";
+  const live = v.live;
+  if (v.pack?.state === "paused") return "Preview paused.";
+  if (live && v.pack?.state === "down") return "This preview is down. Deploy again to bring it back as Permissioned.";
+  if (live) return v.access === "public" ? "Public: anyone with the address can open it." : v.access === "permissioned" ? "Permissioned: only signed-in project members, and anyone who used a link from Shipped, can open it." : v.access === "ungated" ? "Public: anyone with the address can open it. Deploy again to make it Permissioned." : "Preview access couldn't be read. Refresh to check it.";
+  if (v.without_worker) return `Publishes ${v.site ? `${v.site}/` : "the project folder"} without the Worker in ${v.without_worker}: Yoke's relay can't host a project's own Worker yet. New previews are Permissioned.`;
+  if (v.worker) return `Builds the Worker in ${v.worker} with the project's own wrangler, then publishes it${v.site ? ` with ${v.site}/` : ""}. New previews are Permissioned.`;
+  return `Publishes ${v.site ? `${v.site}/` : "the project folder"}. New previews are Permissioned.`;
+}
+
+/** The epic panel deployed preview `id`: read it again where this tab has it, so the tab shows
+ *  the new upload, its address and its history when it is next drawn. */
+export function noteDeployed(id: string) {
+  const state = previews.get(id);
+  if (state && !state.busy && !state.accessBusy && !state.loading) void load(id, state);
+}
+
 /** Kept apart from loading so each state renders without a backend. */
 export function previewSection(s: Preview, deploy: () => void, takeDown: () => void, checks?: HeadChecks | null, rollBack: () => void = () => {}, changeAccess: (access: "public" | "permissioned") => void = () => {}, openPreview?: () => void, title = "Preview", id = ""): HTMLElement | null {
   const v = s.value;
@@ -314,9 +334,7 @@ export function previewSection(s: Preview, deploy: () => void, takeDown: () => v
   link?.addEventListener("click", e => { e.preventDefault(); if (openPreview) openPreview(); else void call("open_url", { url: live }).catch(() => {}); });
   return h("section", attrs,
     h("h3", {}, title),
-    v.site === null
-      ? h("p", {}, v.refused ?? "No site found. Add an index.html, or build into dist, build, out or public.")
-      : h("p", {}, paused ? "Preview paused." : live && down ? "This preview is down. Deploy again to bring it back as Permissioned." : live ? v.access === "public" ? "Public: anyone with the address can open it." : v.access === "permissioned" ? "Permissioned: only signed-in project members, and anyone who used a link from Shipped, can open it." : v.access === "ungated" ? "Public: anyone with the address can open it. Deploy again to make it Permissioned." : "Preview access couldn't be read. Refresh to check it." : v.without_worker ? `Publishes ${v.site ? `${v.site}/` : "the project folder"} without the Worker in ${v.without_worker}: Yoke's relay can't host a project's own Worker yet. New previews are Permissioned.` : v.worker ? `Builds the Worker in ${v.worker} with the project's own wrangler, then publishes it${v.site ? ` with ${v.site}/` : ""}. New previews are Permissioned.` : `Publishes ${v.site ? `${v.site}/` : "the project folder"}. New previews are Permissioned.`),
+    h("p", {}, siteLine(v)),
     ask ?? h("label", {}, "Access ", select),
     link ? h("p", {}, link) : null,
     v.site !== null || live || paused ? (line => h("p", { class: line.paused ? "deploy-pack paused" : "deploy-pack", ...(line.paused ? { role: "status" } : {}) }, line.text))(packLine(v.pack, !!live)) : null,

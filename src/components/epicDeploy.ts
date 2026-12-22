@@ -1,11 +1,11 @@
 import "../deploy.css";
 import { call } from "../app";
-import { button, h } from "../dom";
+import { button, focusKeyed, h } from "../dom";
 import type { Project } from "../logic";
 import { roleIn } from "../role";
 import { connectionPauseReason, connectionsRunning } from "../stopSignal";
 import { packLine } from "./deployPackLogic";
-import { readSite, type DeployEntry, type SiteState } from "./sitePreview";
+import { noteDeployed, readSite, siteLine, type DeployEntry, type SiteState } from "./sitePreview";
 
 /** A preview an epic can deploy to: the project's own, or one of its named products. */
 export interface Target { preview: string; name: string }
@@ -13,16 +13,19 @@ export interface Target { preview: string; name: string }
  *  epic id → where it deploys; an epic not listed deploys to the project's own. */
 export interface Targets { targets: Target[]; chosen: Record<string, Target> }
 
-type Read<T> = { value?: T; at: number; error?: boolean };
+type Read<T> = { value?: T; at: number; loading?: boolean; error?: boolean };
 /** What each project's epics can deploy to, as last read. */
 const targetsRead = new Map<string, Read<Targets>>();
-/** Each preview's state (its site, price and address), as last read. */
+/** Each preview's state (its site, price and access), as last read. */
 const sitesRead = new Map<string, Read<SiteState>>();
 /** Per epic (`project/epic`): a deploy or a choice on its way, and what the last one said. */
 const doing = new Map<string, { busy?: "choosing" | "deploying"; status?: string }>();
 /** The section drawn for each epic. It is redrawn in place when a read or an action ends: the
  *  Board redraws its drawer only when the task itself changed. */
 const drawn = new Map<string, HTMLElement>();
+/** Per epic: the control a person had focused when a redraw disabled it (a deploy on its way), to
+ *  focus again once it can take focus. */
+const refocus = new Map<string, string>();
 const READ_AGAIN_MS = 10_000;
 
 /** The epic's target: its choice when it made one, else the project's own preview. `gone`: the
@@ -36,34 +39,37 @@ export function targetOf(value: Targets, project: string, epic: string): { targe
   return { target: chose, gone: !value.targets.some((t) => t.preview === chose.preview) };
 }
 
-const stale = (r: Read<unknown> | undefined) => !r || Date.now() - r.at > READ_AGAIN_MS;
+/** Read again: never read, or not while a read is on its way, after a failed read or once it is old. */
+const stale = (r: Read<unknown> | undefined) => !r || (!r.loading && (!!r.error || Date.now() - r.at > READ_AGAIN_MS));
 
-function redrawProject(project: string) {
-  for (const key of drawn.keys()) if (key.startsWith(`${project}/`)) redrawEpic(project, key.slice(project.length + 1));
-}
+const epicsOf = (project: string) => [...drawn.keys()].filter((key) => key.startsWith(`${project}/`)).map((key) => key.slice(project.length + 1));
 
 async function loadTargets(project: string) {
   const was = targetsRead.get(project);
   const at = Date.now();
-  targetsRead.set(project, { ...was, at });
+  targetsRead.set(project, { value: was?.value, at, loading: true });
   try {
     targetsRead.set(project, { value: await call<Targets>("epic_deploy_targets", { id: project }), at });
   } catch {
     targetsRead.set(project, { value: was?.value, at, error: true });
   }
-  redrawProject(project);
+  for (const epic of epicsOf(project)) {
+    readChosen(project, epic);
+    redrawEpic(project, epic);
+  }
 }
 
 async function loadSite(project: string, preview: string) {
   const was = sitesRead.get(preview);
   const at = Date.now();
-  sitesRead.set(preview, { ...was, at });
+  sitesRead.set(preview, { value: was?.value, at, loading: true });
   try {
     sitesRead.set(preview, { value: await readSite(preview), at });
   } catch {
-    sitesRead.set(preview, { value: was?.value, at, error: true });
+    // A failed read can't vouch for the price or access read before it: they may have changed.
+    sitesRead.set(preview, { value: was?.value && { ...was.value, access: null, pack: null }, at, error: true });
   }
-  redrawProject(project);
+  for (const epic of epicsOf(project)) redrawEpic(project, epic);
 }
 
 /** Read the chosen preview's state once its target is known, unless a fresh read is in hand. */
@@ -85,7 +91,6 @@ async function choose(project: string, epic: string, preview: string) {
     doing.set(key, { status: err?.kind === "invalid" && err.message ? err.message : "Couldn't save where this epic deploys. Try again." });
   }
   await loadTargets(project);
-  readChosen(project, epic);
 }
 
 async function deploy(project: string, epic: string, target: Target) {
@@ -100,7 +105,10 @@ async function deploy(project: string, epic: string, target: Target) {
   let status: string;
   try {
     const entry = await call<DeployEntry>("site_deploy", { id: target.preview });
+    const skipped = entry.ok ? entry.skipped ?? [] : [];
     status = entry.ok && entry.url ? `Deployed to ${target.name}: ${entry.url}` : entry.reason ?? `${target.name} wasn't deployed. Try again.`;
+    if (skipped.length) status += `\n${skipped.length} ${skipped.length === 1 ? "file" : "files"} skipped because ${skipped.length === 1 ? "it looks" : "they look"} private: ${skipped.join(", ")}`;
+    if (entry.ok) noteDeployed(target.preview);
   } catch (e) {
     const err = e as { kind?: string; message?: string } | null;
     status = (err?.kind === "invalid" || err?.kind === "stopped") && err.message ? err.message : `${target.name} wasn't deployed. Try again.`;
@@ -109,19 +117,34 @@ async function deploy(project: string, epic: string, target: Target) {
   await loadSite(project, target.preview);
 }
 
+/** Redraw an epic's section: its controls are replaced, keeping the focus a person had on one,
+ *  and its status line keeps its element, so a screen reader announces the new words. */
 function redrawEpic(project: string, epic: string) {
   const section = drawn.get(`${project}/${epic}`);
-  if (section) section.replaceChildren(...contents(project, epic));
+  if (!section) return;
+  const key = `${project}/${epic}`;
+  const body = section.querySelector<HTMLElement>(".epic-deploy-body")!;
+  const active = document.activeElement;
+  const focused = active instanceof HTMLElement && body.contains(active) ? active.dataset.focusKey : undefined;
+  // Only while nothing else took focus in between.
+  const want = focused ?? (!active || active === document.body ? refocus.get(key) : undefined);
+  body.replaceChildren(...contents(project, epic));
+  section.querySelector(".epic-deploy-status")!.textContent = doing.get(key)?.status ?? "";
+  refocus.delete(key);
+  if (!want) return;
+  const to = [...body.querySelectorAll<HTMLElement>("[data-focus-key]")].find((el) => el.dataset.focusKey === want);
+  to?.focus({ preventScroll: true });
+  if (!to || document.activeElement !== to) refocus.set(key, want);
 }
 
 function contents(project: string, epic: string): HTMLElement[] {
-  const head = h("h3", {}, "Deploy");
+  const key = `${project}/${epic}`;
   const r = targetsRead.get(project);
-  if (!r?.value) return [head, h("p", { class: "muted", role: "status" }, r?.error ? "Couldn't read where this epic can deploy. Open the epic again to retry." : "Reading where this epic can deploy…")];
+  if (!r?.value) return [h("p", { class: "muted", role: "status" }, r?.error ? "Couldn't read where this epic can deploy. Open the epic again to retry." : "Reading where this epic can deploy…")];
   const at = targetOf(r.value, project, epic);
-  if (!at) return [head, h("p", { class: "muted" }, "This project has no preview to deploy to.")];
-  const state = doing.get(`${project}/${epic}`) ?? {};
-  const select = h("select", { class: "epic-deploy-target", "aria-label": "Deploys to" }) as HTMLSelectElement;
+  if (!at) return [h("p", { class: "muted" }, "This project has no preview to deploy to.")];
+  const state = doing.get(key) ?? {};
+  const select = focusKeyed(h("select", { class: "epic-deploy-target", "aria-label": "Deploys to" }) as HTMLSelectElement, `epic-deploy-target:${key}`);
   for (const t of r.value.targets) select.append(h("option", { value: t.preview }, t.preview === project ? `${t.name} (the project's usual)` : t.name));
   if (at.gone) select.append(h("option", { value: at.target.preview }, `${at.target.name} (taken down)`));
   select.value = at.target.preview;
@@ -129,26 +152,26 @@ function contents(project: string, epic: string): HTMLElement[] {
   select.addEventListener("change", () => void choose(project, epic, select.value));
   const site = sitesRead.get(at.target.preview);
   const v = site?.value;
-  const go = button(state.busy === "deploying" ? "Deploying…" : `Deploy to ${at.target.name}`, () => void deploy(project, epic, at.target), "btn epic-deploy");
+  const go = focusKeyed(button(state.busy === "deploying" ? "Deploying…" : `Deploy to ${at.target.name}`, () => void deploy(project, epic, at.target), "btn epic-deploy"), `epic-deploy:${key}`);
   go.disabled = !!state.busy || at.gone || !v || v.site === null;
-  const about = at.gone ? `${at.target.name} was taken down. Choose where this epic deploys.`
-    : !v ? site?.error ? `Couldn't read ${at.target.name}. Open the epic again to retry.` : `Reading ${at.target.name}…`
-    : v.site === null ? v.refused ?? "No site found. Add an index.html, or build into dist, build, out or public."
-    : packLine(v.pack, !!v.live).text;
-  return [head,
+  const lines = at.gone ? [`${at.target.name} was taken down. Choose where this epic deploys.`]
+    : !v ? [site?.error ? `Couldn't read ${at.target.name}. Open the epic again to retry.` : `Reading ${at.target.name}…`]
+    : [...(site?.error ? [`Couldn't read ${at.target.name} again. Open the epic again to retry.`] : []), siteLine(v), ...(v.site !== null || v.live ? [packLine(v.pack, !!v.live).text] : [])];
+  return [
     h("label", { class: "epic-deploy-row" }, "Deploys to ", select),
-    h("p", { class: "epic-deploy-about" }, about),
+    ...lines.map((line) => h("p", { class: "epic-deploy-about" }, line)),
     h("div", { class: "epic-deploy-actions" }, go),
-    h("p", { class: "epic-deploy-status", role: "status" }, state.status ?? "")];
+  ];
 }
 
 /** The epic panel's Deploy section, for a project on this Mac that the person hosts: where the
  *  epic deploys, chosen from the project's previews, and a button that deploys there. */
 export function epicDeploySection(project: string, epic: string): HTMLElement {
-  const section = h("section", { class: "task-section epic-deploy-section", "data-task-section": "deploy" });
+  const section = h("section", { class: "task-section epic-deploy-section", "data-task-section": "deploy" },
+    h("h3", {}, "Deploy"), h("div", { class: "epic-deploy-body" }), h("p", { class: "epic-deploy-status", role: "status" }));
   drawn.set(`${project}/${epic}`, section);
-  section.replaceChildren(...contents(project, epic));
-  if (stale(targetsRead.get(project))) void loadTargets(project).then(() => readChosen(project, epic));
+  redrawEpic(project, epic);
+  if (stale(targetsRead.get(project))) void loadTargets(project);
   else readChosen(project, epic);
   return section;
 }
@@ -165,4 +188,5 @@ export function resetEpicDeploy() {
   sitesRead.clear();
   doing.clear();
   drawn.clear();
+  refocus.clear();
 }

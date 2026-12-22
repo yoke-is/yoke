@@ -1750,6 +1750,9 @@ async fn remove_project(
         if let Err(e) = hired_on::forget_project(b.store(), &id) {
             eprintln!("yoke: couldn't forget the removed project's agents' accounts: {e}");
         }
+        if let Err(e) = epic_deploy::forget_project(b.store().dir(), &id) {
+            eprintln!("yoke: couldn't forget where the removed project's epics deploy: {e}");
+        }
         if let Err(e) = agent_autonomy::forget_project(b.store().dir(), &id) {
             eprintln!("yoke: couldn't clear the removed project's agents' autonomy: {e}");
         }
