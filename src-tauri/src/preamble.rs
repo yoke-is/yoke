@@ -1226,6 +1226,8 @@ mod tests {
             "actual before and after pictures at the same window size",
             "a recording of mock data, never their real screen",
             "Before the rename, run perl ~/.yoke/check-pictures.pl FILE and fix what it lists.",
+            "Draw a concept from the app's real parts and status colors.",
+            "If you'd depart from a look they named, show them options before you build it.",
             "Other answers need no picture.",
         ] {
             assert!(t.contains(line), "{line}");
