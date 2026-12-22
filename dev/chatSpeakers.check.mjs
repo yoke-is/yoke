@@ -76,7 +76,7 @@ async function run(engine, view, width, height) {
           round: getComputedStyle(q(key, face)).borderRadius, color: getComputedStyle(q(key, face)).color,
         };
       };
-      const agent = (key) => ({ ...row(key, ' > .who > .kind', ' > .who > b', ' > .reply-body p'), kind: q(key, ' > .who > .kind')?.getAttribute('aria-label'), who: q(key, ' > .who > b')?.textContent, mark: Math.round(box(q(key, ' > .who > .kind > svg'))?.width ?? 0) });
+      const agent = (key) => ({ ...row(key, ' > .who > .kind', ' > .who > b', ' > .reply-body p'), kind: q(key, ' > .who > .kind')?.getAttribute('aria-label'), who: q(key, ' > .who > b')?.textContent, dot: (({ content, width, height }) => [content, width, height].join(' '))(getComputedStyle(q(key, ' > .who > .kind'), '::before')), mark: Math.round(box(q(key, ' > .who > .kind > svg'))?.width ?? 0) });
       const mine = [...document.querySelectorAll('.thread .msg.me')].map((m) => m.dataset.msg);
       const person = ['pause', 'stop'].find((k) => !mine.includes(k));
       return {
@@ -100,7 +100,8 @@ async function run(engine, view, width, height) {
       const at = `${name}, ${key}`;
       assert.deepEqual([a.face, a.name, a.font, a.words, a.level], [got.person.face, got.person.name, got.person.font, got.person.words, got.person.level], `${at}: the mark, name and words line up as a person's do`);
       assert.ok(Math.abs(a.below - got.person.below) <= 2, `${at}: the words start as far under the mark (${a.below}px) as a person's (${got.person.below}px)`);
-      assert.equal(a.mark, a.kind === 'Agent' ? 0 : 22, `${at}: the backend's full mark, or the plain dot`);
+      assert.equal(a.mark, a.kind === 'Agent' ? 0 : 22, `${at}: the backend's full mark`);
+      if (a.kind === 'Agent') assert.equal(a.dot, '"" 12px 12px', `${at}: a plain dot for a backend with no mark`);
       assert.equal(a.color, 'rgb(42, 143, 82)', `${at}: in the agents' green`);
       assert.notEqual(a.round, got.person.round, `${at}: square where a person is round`);
       assert.ok(a.inside, `${at}: the mark stays inside its message`);
