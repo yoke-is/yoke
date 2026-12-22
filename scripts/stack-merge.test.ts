@@ -460,3 +460,23 @@ it.each([true, false])("with merge.ff %s, says what became of the message when t
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it.each(["at main", "past an earlier merge of main"])("says the message went unused when the stack is %s already", (where) => {
+  const { dir, git, baseHead } = fixture({ "mock.ts": "mock, other PR\n" });
+  try {
+    let base = baseHead;
+    if (where === "at main") {
+      git("switch", "-qC", "level", "main");
+      base = git("rev-parse", "HEAD");
+    } else {
+      expect(spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env }).status).toBe(0);
+    }
+    const before = git("rev-parse", "HEAD");
+    const run = spawnSync("bash", [script, "-m", "Catch up with main", base, "main"], { cwd: dir, encoding: "utf8", env });
+    expect(run.stdout).toContain("main is already in your branch, so the message you passed went unused");
+    expect(run.stdout).not.toContain("fast-forwarded");
+    expect(git("rev-parse", "HEAD")).toBe(before);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

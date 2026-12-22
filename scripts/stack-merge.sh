@@ -109,6 +109,10 @@ keep_message() {
   fi
 }
 
+if [ "$has_message" -eq 1 ] && git merge-base --is-ancestor "$main_sha" "$mine"; then
+  echo "stack-merge: $main is already in your branch, so the message you passed went unused"
+fi
+
 conflicted=0
 if git merge-base --is-ancestor "$mine" "$main_sha"; then
   if [ "$has_message" -eq 0 ]; then
@@ -119,7 +123,7 @@ if git merge-base --is-ancestor "$mine" "$main_sha"; then
     if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
       keep_message
       git commit -q --no-edit || { echo "stack-merge: committing the merge of $main failed (above); git merge --abort undoes it"; exit 2; }
-    else
+    elif [ "$mine" != "$main_sha" ]; then
       echo "stack-merge: $main fast-forwarded with no merge commit, so the message you passed went unused"
     fi
   fi
