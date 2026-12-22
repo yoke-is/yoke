@@ -644,6 +644,15 @@ export function watchRelay(every = 60 * 60 * 1000, retry = 30_000) {
 }
 
 const creating = new Set<string>();
+/** Make the room, counted in `creating` until it answers; Retry runs this again. */
+async function createRoom(id: string) {
+  creating.add(id);
+  try {
+    return await call<RoomView>("room_create", { id });
+  } finally {
+    creating.delete(id);
+  }
+}
 /** Projects whose room `prepareInvite` is reading. */
 const preparing = new Set<string>();
 /** Share is on its way for `p`: its room is being read or made, or that waits on sign-in. */
@@ -679,9 +688,7 @@ export async function prepareInvite(p: Project) {
   // A retry after signing in again goes through the same checks, so it never makes a second room.
   const create = (again: boolean) => {
     if (rooms.get(p.id) || unreadable.has(p.id) || creating.has(p.id)) return;
-    creating.add(p.id);
-    void run(p, () => call<RoomView>("room_create", { id: p.id }), again ? () => create(false) : undefined)
-      .finally(() => (creating.delete(p.id), render()));
+    void run(p, () => createRoom(p.id), again ? () => create(false) : undefined);
   };
   signedIn(sharing(p), () => create(true));
 }

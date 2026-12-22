@@ -1163,6 +1163,22 @@ describe("opening Share for a project that isn't shared yet", () => {
     expect(surface()).toEqual([[], true]);
   });
 
+  it("keeps the cards up while Retry makes the room, and opening Share again makes no second one", async () => {
+    const create = held<typeof openRoom>();
+    let tries = 0;
+    answers.mockImplementation((cmd: string) => (cmd !== "room_create" ? Promise.resolve(null) : ++tries === 1 ? Promise.reject(throttle) : create.wait));
+    const p = project("retry-held");
+    open(p);
+    await vi.waitFor(() => expect(find("Retry")).toBeDefined());
+    find("Retry")!.click();
+    app.render();
+    expect(surface()).toEqual(share);
+    expect(open(p)).toEqual([share]);
+    create.answer(openRoom);
+    await vi.waitFor(() => expect(find("Create secret link")).toBeDefined());
+    expect(tries).toBe(2);
+  });
+
   it("shows why once the room can't be read", async () => {
     const view = held<null>();
     answers.mockImplementation((cmd: string) => (cmd === "room_view" ? view.wait : Promise.resolve(null)));
