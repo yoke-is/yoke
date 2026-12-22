@@ -180,33 +180,52 @@ impl HostRoom {
         self.room.rekey = true;
     }
 
-    /// Note who is let in here with a trusted device but no longer at the relay, by its member
-    /// `list`. A frame saying they left or were taken out may still be on its way in the backlog,
-    /// or have aged out of it: `missing_are_out` settles it.
-    pub(super) fn note_missing(&mut self, list: &[Member]) {
-        let Some(chains) = self
-            .room
-            .chains
-            .as_ref()
-            .filter(|_| self.host_keys.is_some())
-        else {
-            return;
-        };
-        self.missing = (self.room.members.iter())
-            .filter(|m| m.admitted && chains.members.contains_key(&m.id))
-            .filter(|m| !list.iter().any(|l| l.id == m.id && l.admitted))
-            .map(|m| m.id.clone())
-            .collect();
+    /// The relay let `member` in.
+    pub(super) fn note_listed(&mut self, member: &str) {
+        if self.host_keys.is_some() && !self.room.listed.iter().any(|m| m == member) {
+            self.room.listed.push(member.into());
+        }
     }
 
-    /// Those noted as missing whom no frame has taken out by now count as taken out by a domain:
-    /// nothing says they left by themselves.
-    fn missing_are_out(&mut self) {
-        if self.frozen() {
+    /// `member` is out, and the host knows how.
+    pub(super) fn unlist(&mut self, member: &str) {
+        self.room.listed.retain(|m| m != member);
+        self.missing.retain(|(m, _)| m != member);
+    }
+
+    /// Note who the relay let in before but no longer has in its member `list`. A frame saying they
+    /// left or were taken out may still be on its way in the backlog, or have aged out of it:
+    /// `missing_are_out` settles it. Someone listed again meanwhile was out all the same.
+    pub(super) fn note_missing(&mut self, list: &[Member], now: u64) {
+        if self.host_keys.is_none() {
             return;
         }
-        let out = std::mem::take(&mut self.missing);
+        for id in &self.room.listed {
+            let here = list.iter().any(|m| m.id == *id && m.admitted);
+            if !here && !self.missing.iter().any(|(m, _)| m == id) {
+                self.missing.push((id.clone(), now));
+            }
+        }
+        for m in list {
+            // One the host removed is there only until the relay hears of it.
+            if m.admitted && !self.room.revoked.contains(&m.id) {
+                self.note_listed(&m.id);
+            }
+        }
+    }
+
+    /// Those missing for `MISSING_FOR` whom no frame has taken out count as taken out by a domain:
+    /// nothing says they left by themselves.
+    fn missing_are_out(&mut self, now: u64) {
+        if self.host_keys.is_none() || self.frozen() {
+            return;
+        }
+        let out: Vec<String> = (self.missing.iter())
+            .filter(|(_, since)| now.saturating_sub(*since) >= MISSING_FOR)
+            .map(|(m, _)| m.clone())
+            .collect();
         for id in &out {
+            self.unlist(id);
             self.taken_out(id);
         }
         if !out.is_empty() {
@@ -218,7 +237,8 @@ impl HostRoom {
     /// (under way, at migration, after a Remove or a domain's take-out, or a replaced link not yet
     /// retired).
     pub fn retry_key_change(&mut self, members: &dyn Members) -> Result<(), String> {
-        self.missing_are_out();
+        let now = crate::chat::now_ms() / 1000;
+        self.missing_are_out(now);
         let due = self.room.key_change.is_some()
             || !self.room.migrated
             || self.room.rekey
@@ -227,7 +247,7 @@ impl HostRoom {
             self.key_failed = None;
             return Ok(());
         }
-        self.drive_key_change(members, crate::chat::now_ms() / 1000)
+        self.drive_key_change(members, now)
     }
 
     /// Start or resume the key change this room needs: the migration until it is recorded, or
@@ -368,6 +388,10 @@ impl HostRoom {
                 })
                 .cloned()
                 .collect();
+            // The host's own devices aren't on the list, and only its `hello` says who the host is.
+            if me.is_none() && rows.len() < c.rows.len() {
+                return Err("not connected to the relay yet".into());
+            }
             for part in rows.chunks(ROWS_PER_WRITE) {
                 relay.put_rows(part, &host)?;
             }
@@ -455,6 +479,10 @@ impl HostRoom {
         }
     }
 }
+
+/// Seconds someone is missing from the relay's member list before they count as taken out: time for
+/// the backlog's frames, which come after the list is read, to say they left.
+const MISSING_FOR: u64 = 60;
 
 /// Rows the relay takes in one write (`ROWS_PER_WRITE` in relay/src/roomKeys.ts).
 const ROWS_PER_WRITE: usize = 100;

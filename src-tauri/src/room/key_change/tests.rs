@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 
 const ANN: &str = "user_ann";
 const BO: &str = "user_bo";
+const HOST_ID: &str = "user_host";
 
 /// A Keychain item, shared so a room loaded again reads what the first one wrote.
 #[derive(Clone, Default)]
@@ -87,7 +88,8 @@ impl KeyRelay for Relay {
     fn put_rows(&self, rows: &[KeyRow], signer: &str) -> Result<(), String> {
         // All or none, as `writeKeyRows` in relay/src/roomKeys.ts.
         let members = self.members.borrow();
-        if !(rows.iter()).all(|r| members.iter().any(|m| m.id == r.body.member && m.admitted)) {
+        let let_in = |id: &str| members.iter().any(|m| m.id == id && m.admitted);
+        if !(rows.iter()).all(|r| r.body.member == HOST_ID || let_in(&r.body.member)) {
             return Err("no_member".into());
         }
         let mut kept = self.rows.borrow_mut();
@@ -117,6 +119,7 @@ fn hello() -> Frame {
         v: 1,
         kind: "hello".into(),
         seq: Some(0),
+        member: Some(HOST_ID.into()),
         ..Frame::default()
     }
 }
@@ -308,7 +311,15 @@ fn migrated(dir: &std::path::Path, relay: &Relay, dev: &Kc, kc: &Kc) -> HostRoom
     h.on_frame(hello(), &FakeSous::default(), relay);
     assert_eq!((h.key.epoch(), relay.rows.borrow().len()), (1, 3));
     relay.rows.borrow_mut().clear();
+    h.merge_read(relay.list().unwrap(), h.removals());
     h
+}
+
+/// Anyone noted as missing has been for a minute.
+fn a_minute_later(h: &mut HostRoom) {
+    for (_, since) in &mut h.missing {
+        *since -= MISSING_FOR;
+    }
 }
 
 /// The relay's word that `id` is out, with what else it says of it.
@@ -375,6 +386,10 @@ fn someone_who_leaves_by_themselves_changes_no_key_and_keeps_their_devices() {
     relay.take_out(BO);
     // The host's app was away: the member list comes before the frame that says Bo left.
     h.merge_read(relay.list().unwrap(), h.removals());
+    // Too soon to say Bo was taken out: the frame may be next.
+    h.retry_key_change(&relay).unwrap();
+    assert_eq!(h.key.epoch(), 1);
+    a_minute_later(&mut h);
     h.on_frame(out(1, BO, Frame::default()), &FakeSous::default(), &relay);
     assert!(h.member(BO).is_none());
     h.retry_key_change(&relay).unwrap();
@@ -399,6 +414,7 @@ fn a_take_out_the_host_never_heard_of_changes_the_key_once() {
     relay.take_out(BO);
     for _ in 0..2 {
         h.merge_read(relay.list().unwrap(), h.removals());
+        a_minute_later(&mut h);
         h.retry_key_change(&relay).unwrap();
         assert_eq!(h.key.epoch(), 2);
     }
@@ -419,9 +435,53 @@ fn someone_waiting_again_after_a_take_out_the_host_never_heard_of_loses_their_de
     });
     h.merge_read(relay.list().unwrap(), h.removals());
     assert!(h.member(BO).is_some_and(|m| !m.admitted));
+    // Yoke quits before that is settled, then reads the list again.
+    drop(h);
+    let mut h = HostRoom::load(d.path(), "P").unwrap().unwrap();
+    h.use_device_keys(keys(&dev, &kc), 2);
+    h.on_frame(hello(), &FakeSous::default(), &relay);
+    h.merge_read(relay.list().unwrap(), h.removals());
+    a_minute_later(&mut h);
     h.retry_key_change(&relay).unwrap();
     assert_eq!(h.key.epoch(), 2);
     assert!(!h.room.chains.as_ref().unwrap().members.contains_key(BO));
+}
+
+#[test]
+fn nobody_is_taken_out_for_not_having_come_to_a_moved_room_yet() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let (dev, kc) = (Kc::default(), Kc::default());
+    let mut h = migrated(d.path(), &relay, &dev, &kc);
+    h.room = (h.room).moved_to("https://other.test", "r1", "org_1", HOST_ID, 0);
+    relay.members.borrow_mut().clear();
+    h.merge_read(relay.list().unwrap(), h.removals());
+    a_minute_later(&mut h);
+    h.retry_key_change(&relay).unwrap();
+    assert_eq!(h.key.epoch(), 1);
+    assert_eq!(h.room.chains.as_ref().unwrap().members.len(), 3);
+}
+
+#[test]
+fn a_key_for_the_hosts_own_other_mac_waits_until_the_relay_says_who_the_host_is() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let (dev, kc) = (Kc::default(), Kc::default());
+    let host = DeviceKey::load_or_make(&dev).unwrap();
+    let mut h = room(d.path(), &relay);
+    let mut chains = crate::device::HostChains::new("r1");
+    chains
+        .admit_device(&host, HOST_ID, DeviceKey::random().public(), "Mac", 1)
+        .unwrap();
+    h.room.chains = Some(chains);
+    h.room.migrated = true;
+    h.persist();
+    h.use_device_keys(keys(&dev, &kc), 1);
+    h.revoke(BO, &relay).unwrap();
+    assert_eq!(h.key.epoch(), 0);
+    h.on_frame(hello(), &FakeSous::default(), &relay);
+    assert_eq!(h.key.epoch(), 1);
+    assert_eq!(relay.rows.borrow()[0].0.body.member, HOST_ID);
 }
 
 #[test]
