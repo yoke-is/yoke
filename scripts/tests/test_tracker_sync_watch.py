@@ -29,7 +29,7 @@ elif name == "dolt" and args[0] == "fetch":
 elif name == "dolt":
     q = args[-1]
     if "dolt_remotes" in q: rows = [{"url": w["remote"]}]
-    elif "dolt_remote_branches" in q: rows = [{"newest": w["newest"]}] if w["newest"] else []
+    elif q.endswith("from dolt_remote_branches where name = 'remotes/origin/main'"): rows = [{"newest": w["newest"]}] if w["newest"] else []
     else:
         n, oldest = w["unsent"] if "origin/main..main" in q else w["unread"]
         rows = [{"n": n, "oldest": oldest} if n else {"n": 0}]
@@ -87,10 +87,18 @@ class TrackerSyncWatch(unittest.TestCase):
             state[key] -= value * 60
         path.write_text(json.dumps(state))
 
+    def fail_for_half_an_hour(self):
+        self.run_watch(fetch="fetch failed: could not resolve host")
+        self.age_state(failing=31)
+
+    def failed_runs(self):
+        return json.loads((self.dir / "state.json").read_text())["failed_runs"]
+
     def test_a_list_in_sync_or_just_changed_says_nothing_and_leaves_bd_alone(self):
         self.run_watch()  # the first run looks once for a report left open
-        for unsent in ([0, None], [5, ago(10)]):
-            self.assertEqual(self.run_watch(unsent=unsent)[0], 0)
+        for unsent, newest in (([0, None], ago(1)), ([5, ago(10)], ago(1)), ([0, None], ago(600))):
+            self.assertEqual(self.run_watch(unsent=unsent, newest=newest)[0], 0)
+            self.assertEqual(self.failed_runs(), 0)
             self.assertNotIn("bd ", self.calls)
             self.assertNotIn("gh ", self.calls)
 
@@ -148,16 +156,20 @@ class TrackerSyncWatch(unittest.TestCase):
         self.assertIn("hasn't been told (error connecting to github.com)", said)
 
     def test_a_store_other_processes_hold_says_nothing_while_the_list_syncs(self):
-        self.run_watch()
-        for minutes in (0, 31):
-            self.assertEqual(self.run_watch(fetch=LOCKED, newest=ago(10), unsent=[2, ago(5)])[0], 0)
-            self.assertEqual(json.loads((self.dir / "state.json").read_text())["failed_runs"], 0)
-            self.age_state(ok=minutes)
+        self.fail_for_half_an_hour()
+        self.assertEqual(self.run_watch(fetch=LOCKED, newest=ago(10), unsent=[2, ago(5)])[0], 0)
+        self.assertEqual(self.failed_runs(), 0)
         self.assertNotIn("bd ", self.calls)
+
+    def test_a_held_store_whose_late_change_was_just_sent_says_nothing(self):
+        self.fail_for_half_an_hour()
+        self.assertEqual(self.run_watch(fetch=LOCKED, newest=ago(31), unsent=[1, ago(31)])[0], 0)
+        self.assertIn("bd dolt push --remote origin", self.calls)
+        self.assertEqual(self.failed_runs(), 0)
 
     def test_a_held_store_with_a_change_unsent_for_half_an_hour_is_told(self):
         self.run_watch(fetch=LOCKED, newest=ago(1), unsent=[3, ago(31)], pull="Error: database is locked")
-        code, said = self.run_watch()
+        code, said = self.run_watch(newest=ago(40))
         self.assertEqual(code, 1)
         self.assertIn("3 changes here not sent", said)
         self.assertIn("pull: Error: database is locked", said)

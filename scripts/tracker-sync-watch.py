@@ -99,8 +99,9 @@ def heard_lately(store, now):
     return bool(rows) and age(rows[0]["newest"], now) <= LIMIT
 
 
-def behind(store, now):
-    """What is overdue on this Mac's copy, or None. Raises Failed when it can't be read."""
+def behind(store, now, synced=False):
+    """What is overdue on this Mac's copy, or None. Raises Failed when it can't be read.
+    `synced`: a pull and a push just worked, so the store holds the shared list as it is now."""
     held = None
     try:
         fetch(store)
@@ -111,7 +112,7 @@ def behind(store, now):
     unsent, unsent_age = waiting(store, "origin/main..main", now)
     unread, unread_age = waiting(store, "main..origin/main", now)
     if unsent_age <= LIMIT and unread_age <= LIMIT and unsent < PILE:
-        if held and not heard_lately(store, now):
+        if held and not synced and not heard_lately(store, now):
             raise held
         return None
     return f"{unsent} changes here not sent, {unread} from other Macs not received"
@@ -132,7 +133,7 @@ def check(beads, now):
         except Failed as e:
             return overdue, f"{step}: {e}"
     try:
-        overdue = behind(store, now)
+        overdue = behind(store, now, synced=True)
     except Failed as e:
         return "couldn't compare it with the shared list", str(e)
     return (overdue, "bd's pull and push both said they worked") if overdue else None
