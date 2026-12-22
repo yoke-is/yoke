@@ -192,6 +192,13 @@ export const channelGone = (project: string, channel: string): boolean =>
 export const channelName = (project: string, channel: string): string =>
   known(project)?.channels.find((c) => c.id === channel)?.name ?? names.get(project)?.get(channel) ?? "that channel";
 
+/** Whether the project's channels were read and there is just one, so there is nothing to choose. An
+ *  invited person whose host shares none has the whole thread. */
+function oneChannel(project: string): boolean {
+  if (!isGuestIn(project)) return views.get(project)?.channels.length === 1;
+  return state.joined?.room === project && (guestShared(project)?.view.channels.length ?? 1) === 1;
+}
+
 /** The channel the message box's words are for, when Send has to wait for the person to choose
  *  where they go: that channel is gone, or the chat moved to another without them choosing it. */
 export function waitingWords(project: string): { channel: string; gone: boolean } | null {
@@ -200,8 +207,7 @@ export function waitingWords(project: string): { channel: string; gone: boolean 
   const channel = all.find((c) => channelGone(project, c)) ?? all.find((c) => c !== now) ?? now;
   const gone = channelGone(project, channel);
   if (gone || channel !== now) return { channel, gone };
-  // With one channel there is nothing to choose; channels not read yet may be more.
-  return unplaced.attached(project) && known(project)?.channels.length !== 1 ? { channel: UNPLACED, gone: true } : null;
+  return unplaced.attached(project) && !oneChannel(project) ? { channel: UNPLACED, gone: true } : null;
 }
 
 /** The channel Send asks about for a sketch whose own nobody knows, one kept before drafts had a

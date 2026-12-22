@@ -1083,6 +1083,21 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     expect(went()).toEqual([]);
   });
 
+  it("an invited person's, whose channel nobody knows, asks until the project's channels have arrived and are just one", async () => {
+    app.state.role = "guest";
+    app.state.joined = view([general, secret, other]);
+    keptSketch = { scene, note: "Move the logo" };
+    await launch();
+    await canvas();
+    await attach();
+    const asked = (joined: unknown) => { app.state.joined = joined; return panel.waitingWords("p")?.channel; };
+    expect(asked(view([general, secret, other]))).toBe("");
+    expect(asked(null)).toBe("");
+    expect(asked(view([general]))).toBeUndefined();
+    // The host's app shares no channels: they have the whole thread.
+    expect(asked(view(null))).toBeUndefined();
+  });
+
   it("kept before its channel was saved, is kept again without one", async () => {
     keptSketch = { scene, note: "Move the logo" };
     await launch();
