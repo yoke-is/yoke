@@ -8,10 +8,10 @@ const bead = (id: string, title: string, issue_type = "task", parent: string | n
 const moment = (id: string, kind: string, text: string, key: string, name: string, at = 0): Moment => ({ id, kind, title: null, text, speaker: { key, name }, at, turn_ids: [] });
 
 describe("what the Memory view keeps from Sparkle's moments", () => {
-  it("files decisions, memories and the three action kinds, and drops the rest", () => {
+  it("files decisions and memories, and drops work, which is the Board's, and the rest", () => {
     expect(categoryOf("decision")).toBe("decision");
     expect(categoryOf("memory")).toBe("memory");
-    for (const k of ["request.do", "work_item", "next_steps"]) expect(categoryOf(k)).toBe("action");
+    for (const k of ["request.do", "work_item", "next_steps", "blocker", "bug_report", "feature_request", "approval_needed", "risky_action_flagged"]) expect(categoryOf(k)).toBeNull();
     for (const k of ["question.open", "reference", "knowledge_gap", "ideas_wanted"]) expect(categoryOf(k)).toBeNull();
   });
 
@@ -50,7 +50,7 @@ describe("what the Memory view keeps from Sparkle's moments", () => {
     const ms = [
       traced(moment("1", "decision", "Ship srch-45", "person:Lena Ortiz", "Lena Ortiz", 10), "Lena Ortiz", "m1"),
       // An agent's answer is the asker's: Dev defined it, the tests agent put it in words.
-      traced(moment("2", "request.do", "I'll write srch-43", "agent:tests", "tests", 30), "Dev Okafor", "m2"),
+      traced(moment("2", "decision", "I'll write srch-43", "agent:tests", "tests", 30), "Dev Okafor", "m2"),
       // An agent writing unasked has no human behind it.
       traced(moment("3", "memory", "Crawls stall on Fridays", "agent:crawler", "crawler", 35), null, "o1"),
       moment("4", "question.open", "Why?", "person:Dev Okafor", "Dev Okafor", 40),
@@ -76,9 +76,6 @@ describe("what the Memory view keeps from Sparkle's moments", () => {
       concierge("2", "memory", "Saved as mem:staging-resets-sunday", 20),
       lena("3", "decision", "Postgres for the job queue", 11),
       concierge("4", "decision", "Noted: the job queue moves to Postgres", 21),
-      // An action the agent's reply names stays: it can add work the person's line didn't.
-      lena("5", "request.do", "Write the migration plan by Thursday", 12),
-      concierge("6", "request.do", "Migration plan Thursday; schema review tomorrow", 22),
       // A memory the agent puts in words for a message with no memory of the person's own stays.
       concierge("7", "memory", "Lena prefers short replies", 30, "m2"),
       // So does a different memory the agent notes in the same message as the person's.
@@ -88,13 +85,11 @@ describe("what the Memory view keeps from Sparkle's moments", () => {
     expect(all.map((i) => [i.id, i.category, creditLine(i)])).toEqual([
       ["7", "memory", "Lena Ortiz via Concierge"],
       ["8", "memory", "Lena Ortiz via Concierge"],
-      ["6", "action", "Lena Ortiz via Concierge"],
-      ["5", "action", "Lena Ortiz"],
       ["3", "decision", "Lena Ortiz"],
       ["1", "memory", "Lena Ortiz"],
     ]);
     // Counts match under every filter: the echo is gone from People too.
-    expect(memoryItems(ms, new Set(), "people").map((i) => i.id)).toEqual(["7", "8", "6", "5", "3", "1"]);
+    expect(memoryItems(ms, new Set(), "people").map((i) => i.id)).toEqual(["7", "8", "3", "1"]);
   });
 
   it("links an item back to the line it came from in the chat, or to nothing once the thread has lost it", () => {
@@ -117,7 +112,7 @@ describe("the relationship graph", () => {
   const items = memoryItems(
     [
       moment("d", "decision", "Start srch-44 with 500 sites", "person:Marcus Webb", "Marcus Webb", 1),
-      moment("a", "request.do", "I'll cover srch-43 and srch-44", "agent:tests", "tests", 2),
+      moment("a", "decision", "I'll cover srch-43 and srch-44", "agent:tests", "tests", 2),
       moment("m", "memory", "Infra caps crawl at 4x", "person:Marcus Webb", "Marcus Webb", 3),
       moment("x", "decision", "Lunch at noon", "person:Lena Ortiz", "Lena Ortiz", 4),
     ],
@@ -214,18 +209,14 @@ describe("moment kinds", () => {
     const items = memoryItems(ms, new Set(), "all");
     expect(items.map((i) => [i.id, i.kind, i.category, kindLabel(i.kind)])).toEqual([
       ["g", "gotcha", "memory", "Gotcha"],
-      ["b", "blocker", "action", "Blocker"],
       ["c", "coding_rule", "memory", "Coding rule"],
-      ["r", "request.do", "action", "Action"],
     ]);
     expect(kindsIn(items)).toEqual([
       { key: "gotcha", label: "Gotcha" },
-      { key: "blocker", label: "Blocker" },
       { key: "coding_rule", label: "Coding rule" },
-      { key: "action", label: "Action" },
     ]);
     expect(items.filter((i) => passesKind(i, "gotcha")).map((i) => i.id)).toEqual(["g"]);
-    expect(items.filter((i) => passesKind(i, null))).toHaveLength(4);
+    expect(items.filter((i) => passesKind(i, null))).toHaveLength(2);
   });
 
   it("keeps a kind the catalog has switched off out of Memory", () => {

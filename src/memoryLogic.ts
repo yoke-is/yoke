@@ -36,10 +36,11 @@ export type MemoryState =
   | { state: "error"; message: string }
   | { state: "ready"; moments: Moment[]; feedback?: MomentFeedback[]; missing?: string[]; reading?: boolean; notice?: string | null; key?: "own"; ask_agents?: boolean; ask_transcripts?: boolean; sessions_unkept?: boolean };
 
-export type Category = "decision" | "memory" | "action";
+export type Category = "decision" | "memory";
 /** Who stands behind an item: a person, an agent acting unasked, or nobody on record. */
 export type Source = "person" | "agent" | "unknown";
-export type Filter = "all" | "people" | "agents";
+/** Whose memories show: everyone's, all people's, all agents', one person's or agent's, or those with nobody on record. */
+export type Filter = "all" | "people" | "agents" | "unknown" | `person:${string}` | `agent:${string}`;
 
 export interface Item {
   id: string;
@@ -76,37 +77,31 @@ export interface SavedMemory {
   said: { by: string; at: number; message: string | null } | null;
 }
 
-const ACTIONS = ["request.do", "work_item", "next_steps"];
-/** Yoke's catalog moments that ask for work; the rest are knowledge, shown like memories. */
-const ACTION_MOMENTS = ["approval_needed", "risky_action_flagged", "blocker", "bug_report", "feature_request"];
+/** Moments that ask for work. Work belongs on the Board, so Memory shows none of these. */
+const WORK = ["approval_needed", "risky_action_flagged", "blocker", "bug_report", "feature_request", "request.do", "work_item", "next_steps"];
 const CATALOG = new Map(catalog.moments.filter((m) => m.enabled).map((m) => [m.name, m.label]));
 
 export function categoryOf(kind: string): Category | null {
   if (kind === "decision") return "decision";
   if (kind === "memory") return "memory";
-  if (ACTIONS.includes(kind) || ACTION_MOMENTS.includes(kind)) return "action";
-  return CATALOG.has(kind) ? "memory" : null;
+  return CATALOG.has(kind) && !WORK.includes(kind) ? "memory" : null;
 }
 
 /** What a moment kind is called in Memory: the catalog's label, else Sparkle's built-in kind's. */
 export function kindLabel(kind: string): string {
   if (kind === "decision") return "Decision";
-  if (kind === "action" || ACTIONS.includes(kind)) return "Action";
   return CATALOG.get(kind) ?? "Memory";
 }
-
-/** A kind filter's key: Sparkle's three action kinds read as one, "Action". */
-export const kindKey = (kind: string): string => (ACTIONS.includes(kind) ? "action" : kind);
 
 /** The kinds `items` hold, as filter choices, in the order they first appear. */
 export function kindsIn(items: Item[]): { key: string; label: string }[] {
   const out = new Map<string, string>();
-  for (const it of items) if (!out.has(kindKey(it.kind))) out.set(kindKey(it.kind), kindLabel(it.kind));
+  for (const it of items) if (!out.has(it.kind)) out.set(it.kind, kindLabel(it.kind));
   return [...out].map(([key, label]) => ({ key, label }));
 }
 
 /** Whether `item` shows under kind filter `kind` (null: every kind). */
-export const passesKind = (item: Item, kind: string | null): boolean => kind === null || kindKey(item.kind) === kind;
+export const passesKind = (item: Item, kind: string | null): boolean => kind === null || item.kind === kind;
 
 /** Yoke names each turn's speaker `agent:<name>` or `person:<name>`. */
 export function sourceOf(key: string): "person" | "agent" {
@@ -114,9 +109,22 @@ export function sourceOf(key: string): "person" | "agent" {
 }
 
 /** People: what a person defined, said by them or by an agent at their request. Agents: what
- *  an agent raised unasked. An item with nobody on record shows only under All. */
-export function passes(source: Source, filter: Filter): boolean {
-  return filter === "all" || (filter === "people" ? source === "person" : source === "agent");
+ *  an agent raised unasked. An item with nobody on record shows only under All and its own choice. */
+export function passes(it: Pick<Item, "human" | "via" | "source">, filter: Filter): boolean {
+  switch (filter) {
+    case "all": return true;
+    case "people": return it.source === "person";
+    case "agents": return it.source === "agent";
+    case "unknown": return it.source === "unknown";
+  }
+  return it.source === "person" ? filter === `person:${it.human}` : it.source === "agent" && filter === `agent:${it.via}`;
+}
+
+/** Everyone who created one of `items`, by name, and whether any has nobody on record. */
+export function creatorsIn(items: Item[]): { people: string[]; agents: string[]; unknown: boolean } {
+  const names = (source: Source, of: (it: Item) => string | null) =>
+    [...new Set(items.filter((it) => it.source === source).map(of).filter((n) => n !== null))].sort((a, b) => a.localeCompare(b));
+  return { people: names("person", (it) => it.human), agents: names("agent", (it) => it.via), unknown: items.some((it) => it.source === "unknown") };
 }
 
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -155,13 +163,12 @@ export function memoryItems(moments: Moment[], known: Set<string>, filter: Filte
     items.push({ id: m.id, category, kind: m.kind, text: headline(m), human, via, source, at: m.at, message: m.message ?? null, messageAt: m.at, turnIds: m.turn_ids, ...(m.library_item ? { libraryItem: m.library_item } : {}), beads: refs(`${m.title ?? ""} ${m.text}`), origin: "found" });
   }
   return withoutEchoes(items)
-    .filter((it) => passes(it.source, filter))
+    .filter((it) => passes(it, filter))
     .sort((a, b) => b.at - a.at);
 }
 
 /** Kinds an agent's reply only confirms ("Saved as mem:…", "Noted: …") when the person's own line
- *  in that message already said it. An action isn't one: the reply can add work. */
-const ECHOED: Category[] = ["memory", "decision"];
+ *  in that message already said it. */
 
 /** The words of 4 letters or more in `text`, lower-cased: "mem:staging-resets-sunday" has three. */
 const wordsOf = (text: string) => new Set(text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 4));
@@ -172,14 +179,14 @@ function withoutEchoes(items: Item[]): Item[] {
   const key = (it: Item) => `${it.category}\u0000${it.message}`;
   const said = new Map<string, Set<string>[]>();
   for (const it of items) {
-    if (!it.message || it.via || !ECHOED.includes(it.category)) continue;
+    if (!it.message || it.via) continue;
     said.set(key(it), [...(said.get(key(it)) ?? []), wordsOf(it.text)]);
   }
   const echoes = (it: Item) => {
     const words = wordsOf(it.text);
     return (said.get(key(it)) ?? []).some((own) => [...words].filter((w) => own.has(w)).length >= 2);
   };
-  return items.filter((it) => !(it.message && it.via && ECHOED.includes(it.category) && echoes(it)));
+  return items.filter((it) => !(it.message && it.via && echoes(it)));
 }
 
 export interface Topic {
@@ -244,7 +251,7 @@ export function savedItems(saved: SavedMemory[], known: Set<string>, filter: Fil
       key: m.key,
       priority: m.priority,
     }))
-    .filter((it) => passes(it.source, filter));
+    .filter((it) => passes(it, filter));
 }
 
 /** Where `message` is drawn in the chat (see `showInChat`): the message itself, or the reply

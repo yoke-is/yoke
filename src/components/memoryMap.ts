@@ -1,5 +1,5 @@
 // A project plex of compact thoughts, with full records kept in the side detail.
-import { Gavel, Layers, MessageSquare, SquareCheckBig, Users, SlidersHorizontal, ShieldCheck, Network } from "lucide";
+import { Gavel, MessageSquare, Users, SlidersHorizontal, ShieldCheck, Network } from "lucide";
 import { button, h, type Child } from "../dom";
 import { groupMembers, plexLayout, thoughtTitle, routeUpperLink, placeTag, type LinkSegment, type MemoryGraph, type MemoryNavigation, type Thought } from "../memoryMapLogic";
 import { icon, MemoryIcon, type Icon } from "./icons";
@@ -14,21 +14,79 @@ export function disposeMemoryMap() {
   frame = null;
   animations.forEach((animation) => animation.cancel()); animations = [];
 }
-const groupIcon: Record<string, Icon> = { rules: ShieldCheck, decisions: Gavel, preferences: SlidersHorizontal, people: Users, work: SquareCheckBig, knowledge: MemoryIcon };
-const glyph = (n: Thought): Icon => n.kind === "group" ? groupIcon[n.group!] ?? MemoryIcon : n.kind === "project" ? Network : n.kind === "person" ? Users : n.kind === "chat" ? MessageSquare : n.kind === "epic" ? Layers : n.kind === "task" || n.kind === "action" ? SquareCheckBig : n.kind === "decision" ? Gavel : MemoryIcon;
+const groupIcon: Record<string, Icon> = { rules: ShieldCheck, decisions: Gavel, preferences: SlidersHorizontal, people: Users, knowledge: MemoryIcon };
+const glyph = (n: Thought): Icon => n.kind === "group" ? groupIcon[n.group!] ?? MemoryIcon : n.kind === "project" ? Network : n.kind === "person" ? Users : n.kind === "chat" ? MessageSquare : n.kind === "decision" ? Gavel : MemoryIcon;
 const kind = (n: Thought) => n.item ? n.item.origin === "saved" ? "Saved memory" : `${n.kind} · Found in ${n.item.libraryItem ? "the Library" : "chat"}` : n.kind === "chat" ? "Source message" : n.kind;
 
+/** What opens beside the map or the timeline, and what its controls do. `editor` gives a thought
+ *  open for editing its form, shown in place of the read-only detail. */
+export interface ThoughtActions {
+  select: (id: string) => void;
+  close: () => void;
+  destination: (node: Thought) => HTMLElement;
+  editor?: (node: Thought) => HTMLElement | null;
+  prose?: (text: string) => Child[];
+  librarySource?: (id: string) => HTMLElement | null;
+}
+
+/** The detail of an open thought or group in a closable side panel; none for the whole project. */
+export function thoughtPanel(graph: MemoryGraph, focus: Thought, { select, close, destination, editor, prose = (t) => [t], librarySource }: ThoughtActions): HTMLElement | null {
+  if (focus.kind === "project") return null;
+  const detail = h("div", { class: "mem-map-detail" });
+  if (focus.kind === "group") {
+    const members = groupMembers(graph, focus.id);
+    const list = h("ul", { class: "mem-group-list" });
+    for (const member of members) {
+      const open = button([icon(glyph(member), 13), h("span", { class: "mem-thought-title" }, member.title)], () => select(member.id), `mem-group-member mem-tone-${member.group ?? "knowledge"}`);
+      open.dataset.memoryFocus = `${member.id}:member`;
+      list.append(h("li", {}, open));
+    }
+    detail.append(h("p", {}, `${members.length} ${members.length === 1 ? "thought" : "thoughts"}. ${focus.credit}`), members.length ? list : h("p", { class: "mem-map-empty" }, "Nothing here yet."));
+  } else {
+    const form = editor?.(focus) ?? null;
+    if (form) detail.append(form);
+    else detail.append(h("p", { class: "mem-detail-text" }, ...prose(focus.title)), h("p", { class: "mem-thought-credit" }, focus.credit));
+    if (!form && (focus.item || focus.message)) {
+      const route = destination(focus); route.dataset.memoryFocus = `${focus.id}:route`;
+      detail.append(h("div", { class: "mem-thought-route" }, route));
+    }
+    if (focus.item?.libraryItem) {
+      const source = librarySource?.(focus.item.libraryItem);
+      if (source) detail.append(h("div", { class: "mem-thought-route" }, source));
+    } else if (focus.item && !graph.edges.some((edge) => edge.to === focus.id && edge.kind === "source")) {
+      detail.append(h("p", { class: "mem-map-empty" }, focus.item.message || focus.item.turnIds?.length ? "Source message unavailable" : "No source message recorded"));
+    }
+  }
+  const panel = sidePanel({ name: "memory", label: focus.kind === "group" ? `${focus.title} panel` : "Thought detail", kicker: kind(focus), title: thoughtTitle(focus), onClose: close }, detail);
+  // A redraw puts keyboard focus back on the panel's X or resize edge, as on any map control.
+  panel.querySelector<HTMLElement>(".side-panel-close")?.setAttribute("data-memory-focus", "panel:close");
+  panel.querySelector<HTMLElement>(".side-panel-resize")?.setAttribute("data-memory-focus", "panel:resize");
+  return panel;
+}
+
+/** Notes the control inside `old` that has keyboard focus; the function it returns gives focus to
+ *  the same control in the redrawn `section`, or to `fallback` when that one is gone or off. */
+export function keepFocus(old: HTMLElement | null): (section: HTMLElement, fallback: string) => void {
+  const was = document.activeElement instanceof HTMLElement && old?.contains(document.activeElement) ? document.activeElement : null;
+  const key = was?.dataset.memoryFocus;
+  return (section, fallback) => {
+    if (!key || was?.isConnected || document.activeElement !== document.body) return;
+    const same = section.querySelector<HTMLButtonElement>(`[data-memory-focus="${CSS.escape(key)}"]`);
+    const target = same && !same.disabled ? same : section.querySelector<HTMLElement>(fallback);
+    target?.focus({ preventScroll: true });
+  };
+}
+
 /** The map around the open thought; anything but the whole project also opens its detail in a
- *  closable side panel, which returns the map to the whole project. `editor` gives a thought
- *  open for editing its form, shown in the panel in place of the read-only detail. */
-export function memoryMap(graph: MemoryGraph, nav: MemoryNavigation, select: (id: string) => void, close: () => void, destination: (node: Thought) => HTMLElement, editor?: (node: Thought) => HTMLElement | null, prose: (text: string) => Child[] = (t) => [t], librarySource?: (id: string) => HTMLElement | null): HTMLElement {
+ *  closable side panel, which returns the map to the whole project. */
+export function memoryMap(graph: MemoryGraph, nav: MemoryNavigation, actions: ThoughtActions): HTMLElement {
+  const { select } = actions;
   const old = document.querySelector<HTMLElement>(".mem-map");
   const oldFocus = old?.dataset.focus;
   const sameProject = old?.dataset.project === graph.nodes.get("project")?.title;
   const positions = new Map<string, DOMRect>();
   if (sameProject) for (const el of old!.querySelectorAll<HTMLElement>("[data-node]")) positions.set(el.dataset.node!, el.getBoundingClientRect());
-  const previousControl = document.activeElement instanceof HTMLElement && old?.contains(document.activeElement) ? document.activeElement : null;
-  const focusKey = previousControl?.dataset.memoryFocus;
+  const refocus = keepFocus(old);
   disposeMemoryMap();
   const layout = plexLayout(graph, nav);
   const focus = layout.nodes[0].node;
@@ -49,10 +107,6 @@ export function memoryMap(graph: MemoryGraph, nav: MemoryNavigation, select: (id
     control.setAttribute("aria-label", `${kind(node)}: ${node.title}`);
     control.style.left = `${placed.x}%`; control.style.top = `${placed.y}%`;
     if (placed.role === "focus") { control.setAttribute("aria-current", "true"); control.classList.add("mem-thought-active"); }
-    if (node.status) {
-      control.append(h("small", { class: `mem-node-status${node.status === "blocked" ? " mem-node-blocked" : ""}` }, node.status.replace(/_/g, " ")));
-      control.setAttribute("aria-label", `${kind(node)}: ${node.title}, ${node.status.replace(/_/g, " ")}`);
-    }
     if (placed.count !== undefined) control.append(h("small", {}, String(placed.count)));
     map.append(control);
   }
@@ -62,32 +116,6 @@ export function memoryMap(graph: MemoryGraph, nav: MemoryNavigation, select: (id
     control.dataset.memoryFocus = `${more.group}:more`;
     control.style.left = `${more.x}%`; control.style.top = `${more.y}%`;
     map.append(control);
-  }
-  const detail = h("div", { class: "mem-map-detail" });
-  if (focus.kind === "group") {
-    const members = groupMembers(graph, focus.id);
-    const list = h("ul", { class: "mem-group-list" });
-    for (const member of members) {
-      const open = button([icon(glyph(member), 13), h("span", { class: "mem-thought-title" }, member.title)], () => select(member.id), `mem-group-member mem-tone-${member.group ?? "knowledge"}`);
-      open.dataset.memoryFocus = `${member.id}:member`;
-      if (member.status) open.append(h("small", { class: `mem-node-status${member.status === "blocked" ? " mem-node-blocked" : ""}` }, member.status.replace(/_/g, " ")));
-      list.append(h("li", {}, open));
-    }
-    detail.append(h("p", {}, `${members.length} ${members.length === 1 ? "thought" : "thoughts"}. ${focus.credit}`), members.length ? list : h("p", { class: "mem-map-empty" }, "Nothing here yet."));
-  } else if (focus.kind !== "project") {
-    const form = editor?.(focus) ?? null;
-    if (form) detail.append(form);
-    else detail.append(h("p", { class: "mem-detail-text" }, ...prose(focus.title)), h("p", { class: "mem-thought-credit" }, focus.credit));
-    if (!form && (focus.item || focus.bead || focus.message)) {
-      const route = destination(focus); route.dataset.memoryFocus = `${focus.id}:route`;
-      detail.append(h("div", { class: "mem-thought-route" }, route));
-    }
-    if (focus.item?.libraryItem) {
-      const source = librarySource?.(focus.item.libraryItem);
-      if (source) detail.append(h("div", { class: "mem-thought-route" }, source));
-    } else if (focus.item && !graph.edges.some((edge) => edge.to === focus.id && edge.kind === "source")) {
-      detail.append(h("p", { class: "mem-map-empty" }, focus.item.message || focus.item.turnIds?.length ? "Source message unavailable" : "No source message recorded"));
-    }
   }
   const changePage = (delta: number) => {
     (nav.pages ??= {})[focus.id] = layout.page + delta;
@@ -100,10 +128,7 @@ export function memoryMap(graph: MemoryGraph, nav: MemoryNavigation, select: (id
     prev.dataset.memoryFocus = "page:previous"; next.dataset.memoryFocus = "page:next";
     pagination.append(prev, h("span", { "aria-live": "polite" }, `Page ${layout.page + 1} of ${layout.pages}`), next);
   }
-  const panel = focus.kind === "project" ? null : sidePanel({ name: "memory", label: focus.kind === "group" ? `${focus.title} panel` : "Thought detail", kicker: kind(focus), title: thoughtTitle(focus), onClose: close }, detail);
-  // A redraw puts keyboard focus back on the panel's X or resize edge, as on any map control.
-  panel?.querySelector<HTMLElement>(".side-panel-close")?.setAttribute("data-memory-focus", "panel:close");
-  panel?.querySelector<HTMLElement>(".side-panel-resize")?.setAttribute("data-memory-focus", "panel:resize");
+  const panel = thoughtPanel(graph, focus, actions);
   const section = h("section", { class: "mem-map", "aria-label": "Memory map", "data-focus": focus.id, "data-project": graph.nodes.get("project")!.title }, header,
     h("div", { class: "mem-plex" }, h("div", { class: "mem-plex-viewport" }, map),
       panel),
@@ -169,11 +194,7 @@ export function memoryMap(graph: MemoryGraph, nav: MemoryNavigation, select: (id
       if (typeof svg.animate === "function") animations.push(svg.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 360 }));
       void Promise.allSettled(animations.map((animation) => animation.finished)).then(() => { if (map.isConnected) lines(); });
     }
-    if (focusKey && !previousControl?.isConnected && document.activeElement === document.body) {
-      const same = section.querySelector<HTMLButtonElement>(`[data-memory-focus="${CSS.escape(focusKey)}"]`);
-      const target = same && !same.disabled ? same : section.querySelector<HTMLButtonElement>('.mem-plex-focus[aria-current="true"]');
-      target?.focus({ preventScroll: true });
-    }
+    refocus(section, '.mem-plex-focus[aria-current="true"]');
   });
   return section;
 }

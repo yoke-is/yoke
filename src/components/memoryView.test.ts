@@ -96,10 +96,18 @@ vi.mock("../app", () => ({
   state: { projects: [], role: "host", selected: "p1", mode: { kind: "view" }, view: "memory" },
 }));
 
-const { focusMemory, memoryView, resetMemory, leaveMemory, memoryBlocksRestart } = await import("./memoryView");
+const { focusMemory, memoryView, memoryViewSwitch, resetMemory, leaveMemory, memoryBlocksRestart } = await import("./memoryView");
 const p: Project = { id: "p1", name: "Search", folder: "/x", kitchen: { host: "local", name: "search" } };
 const flush = () => new Promise((r) => setTimeout(r, 0));
 const moment = (id: string, kind: string, text: string, key: string, at: number, human?: string | null, message?: string) => ({ id, kind, title: null, text, speaker: { key, name: key.split(":")[1] }, at, turn_ids: [], human, message });
+
+/** Pick who created what shows. */
+function by(el: HTMLElement, who: string) {
+  const select = el.querySelector<HTMLSelectElement>("select.mem-who-filter")!;
+  select.value = who;
+  select.dispatchEvent(new Event("change"));
+}
+const show = (name: "Timeline" | "Graph") => [...memoryViewSwitch().querySelectorAll("button")].find((b) => b.textContent === name)!.click();
 
 /** Draw, let the reads land, draw again (as the app's render would). */
 async function drawn(): Promise<HTMLElement> {
@@ -350,21 +358,22 @@ describe("the Memory view", () => {
     };
     const el = await drawn();
     const kinds = (root: HTMLElement) => [...root.querySelectorAll(".mem-timeline .mem-row:not(.saved) .mem-kind")].map((k) => k.textContent);
-    expect(kinds(el)).toEqual(["Gotcha", "Coding rule", "Bug report"]);
+    // A bug report is work: the Board's, not Memory's.
+    expect(kinds(el)).toEqual(["Gotcha", "Coding rule"]);
     const icons = [...el.querySelectorAll(".mem-timeline .mem-row:not(.saved) .mem-kind svg")].map((s) => s.outerHTML);
-    expect(new Set(icons).size).toBe(3);
+    expect(new Set(icons).size).toBe(2);
     const picker = el.querySelector<HTMLSelectElement>("select.mem-kind-filter")!;
-    expect([...picker.options].map((o) => o.textContent)).toEqual(["All kinds", "Gotcha", "Coding rule", "Bug report", "Memory"]);
+    expect([...picker.options].map((o) => o.textContent)).toEqual(["All kinds", "Gotcha", "Coding rule", "Memory"]);
     picker.value = "gotcha";
     picker.dispatchEvent(new Event("change"));
     const gotchas = memoryView(p);
     expect([...gotchas.querySelectorAll(".mem-timeline .mem-row .mem-text")].map((t) => t.textContent)).toEqual(["Retries skip robots.txt"]);
     expect(gotchas.querySelector<HTMLSelectElement>("select.mem-kind-filter")!.value).toBe("gotcha");
-    [...gotchas.querySelectorAll(".mem-filter button")].find((b) => b.textContent === "Agents")!.dispatchEvent(new Event("click"));
-    expect(memoryView(p).querySelector(".mem-note")!.textContent).toBe("No gotcha moments from agents unasked yet.");
+    by(gotchas, "person:Priya Raman");
+    expect(memoryView(p).querySelector(".mem-note")!.textContent).toBe("Nothing matches these filters.");
   });
 
-  it("lists decisions, memories and actions, each credited to its human, with a filter for people or agents", async () => {
+  it("lists decisions and memories, each credited to its human, without tasks, and filters by who created them", async () => {
     memory = {
       state: "ready",
       moments: [
@@ -376,11 +385,9 @@ describe("the Memory view", () => {
       ],
     };
     const el = await drawn();
-    expect(el.querySelector(".mem-map h2")!.textContent).toBe("Project memory");
     const rows = () => [...el.querySelectorAll(".mem-timeline .mem-row:not(.saved)")].map((r) => [r.querySelector(".mem-text")!.textContent, r.querySelector(".mem-who")!.textContent]);
     expect(rows()).toEqual([
       ["Crawls stall on Fridays", "crawler, unasked"],
-      ["I'll start srch-44 once approved", "Marcus Webb via crawler"],
       ["Start srch-44 with 500 sites", "Marcus Webb"],
       ["Infra caps the crawl at 4x", "Marcus Webb"],
     ]);
@@ -388,37 +395,107 @@ describe("the Memory view", () => {
     expect(el.querySelector('.mem-history [data-id="mem:crawl-cap"] .mem-origin')!.textContent).toBe("Saved");
     // Saved memories name their human and when too, or say nobody is on record.
     expect([...el.querySelectorAll(".mem-history .mem-row.saved .mem-who")].map((w) => w.textContent)).toEqual(["Lena Ortiz", "Not recorded"]);
-    [...el.querySelectorAll(".mem-filter button")].find((b) => b.textContent === "Agents")!.dispatchEvent(new Event("click"));
+    const who = el.querySelector<HTMLSelectElement>("select.mem-who-filter")!;
+    expect([...who.options].map((o) => o.textContent)).toEqual(["Everyone", "All people", "Lena Ortiz", "Marcus Webb", "All agents", "crawler", "Not recorded"]);
+    by(el, "agent:crawler");
     const agents = memoryView(p);
     // An agent's answer to Marcus is his; only what an agent raised unasked is the agents'.
     expect([...agents.querySelectorAll(".mem-timeline .mem-row .mem-text")].map((t) => t.textContent)).toEqual(["Crawls stall on Fridays"]);
     expect(agents.querySelectorAll(".mem-history .mem-row.saved")).toHaveLength(0);
     // The timeline shows an agent's find, so it never also says there are none.
     expect(agents.querySelector(".mem-saved-notes .mem-empty")).toBeNull();
-    [...agents.querySelectorAll(".mem-filter button")].find((b) => b.textContent === "People")!.dispatchEvent(new Event("click"));
+    by(agents, "people");
     const people = memoryView(p);
-    expect(people.querySelectorAll(".mem-timeline .mem-row:not(.saved)")).toHaveLength(3);
-    // A memory with nobody on record is under All only.
+    expect(people.querySelectorAll(".mem-timeline .mem-row:not(.saved)")).toHaveLength(2);
+    // A memory with nobody on record isn't a person's.
     expect([...people.querySelectorAll(".mem-history .mem-row.saved")].map((r) => r.getAttribute("data-id"))).toEqual(["mem:crawl-cap"]);
+    const ids = () => [...memoryView(p).querySelectorAll(".mem-timeline .mem-row")].map((r) => r.getAttribute("data-id"));
+    by(people, "person:Lena Ortiz");
+    expect(ids()).toEqual(["mem:crawl-cap"]);
+    by(people, "unknown");
+    expect(ids()).toEqual(["mem:never-idle"]);
   });
 
-  it("shows the map above combined newest-first saved and found history", async () => {
+  it("shows the timeline or the graph, one at a time, with the same filter", async () => {
     memory = { state: "ready", moments: [
       moment("old", "memory", "Older memory", "person:Pat", 1_000, "Pat"),
-      moment("new", "decision", "Newest decision", "person:Pat", 3_000, "Pat"),
-      moment("middle", "request.do", "Middle action", "agent:helper", 2_000, null),
+      moment("new", "decision", "Newest decision", "person:Kim", 3_000, "Kim"),
     ] };
     const el = await drawn();
-    const body = el.querySelector(".mem-body")!;
-    const map = body.querySelector('[aria-label="Memory map"]')!;
-    expect(map).not.toBeNull();
-    expect(map.querySelector('[aria-current="true"]')).not.toBeNull();
-    expect(body.firstElementChild).toBe(map);
-    expect(body.lastElementChild?.contains(el.querySelector(".mem-history"))).toBe(true);
+    expect(el.querySelector(".mem-map")).toBeNull();
     const cards = [...el.querySelectorAll(".mem-timeline .mem-card")];
-    expect(cards.map((card) => card.querySelector(".mem-text")!.textContent)).toEqual(["Newest decision", "Middle action", "Older memory"]);
+    expect(cards.map((card) => card.querySelector(".mem-text")!.textContent)).toEqual(["Newest decision", "Older memory"]);
     expect(cards.every((card) => card.querySelector("time") && card.querySelector(".mem-credit"))).toBe(true);
-    expect([...el.querySelectorAll(".mem-filter button")].map((b) => b.textContent)).toEqual(["All", "People", "Agents"]);
+    show("Graph");
+    let graph = memoryView(p);
+    expect(graph.querySelector(".mem-timeline")).toBeNull();
+    expect(graph.querySelector(".mem-map")!.textContent).toContain("Newest decision");
+    expect(graph.querySelector(".mem-map")!.textContent).not.toMatch(/Work in flight|Raise the crawl rate/);
+    expect(memoryViewSwitch().querySelector('[aria-pressed="true"]')!.textContent).toBe("Graph");
+    by(graph, "person:Pat");
+    graph = memoryView(p);
+    expect(graph.querySelector(".mem-map")!.textContent).toContain("Older memory");
+    expect(graph.querySelector(".mem-map")!.textContent).not.toContain("Newest decision");
+    show("Timeline");
+    const back = memoryView(p);
+    expect(back.querySelector(".mem-map")).toBeNull();
+    expect([...back.querySelectorAll(".mem-timeline .mem-text")].map((t) => t.textContent)).toEqual(["Older memory"]);
+  });
+
+  it("shows what Memory had on a later visit, and replaces it when the new read lands", async () => {
+    memory = { state: "ready", moments: [moment("first", "memory", "Read last time", "person:Pat", 1_000, "Pat")] };
+    await drawn();
+    leaveMemory();
+    let answer = () => {};
+    holdRead = new Promise<void>((done) => { answer = done; });
+    memory = { state: "ready", moments: [moment("second", "memory", "Found since", "person:Pat", 2_000, "Pat")] };
+    const texts = (el: HTMLElement) => [...el.querySelectorAll(".mem-timeline .mem-card .mem-text")].map((t) => t.textContent);
+    const again = await drawn();
+    expect(texts(again)).toEqual(["Read last time"]);
+    expect(again.textContent).not.toContain("Reading the chat");
+    expect(again.querySelector(".mem-refreshing")!.textContent).toBe("Refreshing…");
+    answer();
+    await flush();
+    const after = memoryView(p);
+    expect(texts(after)).toEqual(["Found since"]);
+    expect(after.querySelector(".mem-refreshing")!.textContent).toBe("");
+  });
+
+  it("keeps the saved memories it had when they can't be read again, and says so", async () => {
+    memory = { state: "ready", moments: [] };
+    await drawn();
+    leaveMemory();
+    listFails = true;
+    try {
+      const el = await drawn();
+      expect([...el.querySelectorAll(".mem-timeline .mem-row.saved")]).toHaveLength(2);
+      expect(el.querySelector(".mem-saved-notes")!.textContent).toBe("Couldn't refresh saved memories: bd is busy");
+    } finally { listFails = false; }
+  });
+
+  it("shows saved memories without waiting for Sparkle's answer", async () => {
+    let answer = () => {};
+    holdRead = new Promise<void>((done) => { answer = done; });
+    memory = { state: "ready", moments: [] };
+    const el = await drawn();
+    expect(el.querySelectorAll(".mem-timeline .mem-row.saved")).toHaveLength(2);
+    answer();
+    await flush();
+  });
+
+  it("lets a later visit's read win over an earlier one that lands after it", async () => {
+    let first = () => {};
+    holdRead = new Promise<void>((done) => { first = done; });
+    memory = { state: "ready", moments: [moment("stale", "memory", "Asked first", "person:Pat", 1_000, "Pat")] };
+    memoryView(p);
+    await flush();
+    leaveMemory();
+    holdRead = null;
+    memory = { state: "ready", moments: [moment("fresh", "memory", "Asked last", "person:Pat", 2_000, "Pat")] };
+    await drawn();
+    first();
+    await flush();
+    expect([...memoryView(p).querySelectorAll(".mem-timeline .mem-card .mem-text")].map((t) => t.textContent)).toEqual(["Asked last"]);
   });
 
   it("keeps rendering a moment whose timestamp is invalid", async () => {
@@ -773,11 +850,9 @@ it("keeps newer typing back to the original value while a save is pending", asyn
   } finally { land(); holdSave = null; saved = before; }
 });
 
-describe("Memory map navigation", () => {
-  it("refocuses from rows, routes destination pills, and closes the detail panel back to the project", async () => {
+describe("Memory navigation", () => {
+  it("opens thoughts beside the graph and the timeline, routes their pills, and closes back to the project", async () => {
     const { chat } = await import("../chat");
-    const { chatTask } = await import("./chatTaskPanel");
-    const { leaveMemory } = await import("./memoryView");
     const before = saved;
     saved = [{ key: "cap", text: "Cap srch-44", priority: 1, said: { by: "Pat", at: 1000, message: "source" } }];
     memory = { state: "ready", moments: [moment("connected", "memory", "Check srch-44", "person:Pat", 2000, "Pat", "source"), moment("unlinked", "decision", "Unrelated", "person:Pat", 3000, "Pat")] };
@@ -785,65 +860,69 @@ describe("Memory map navigation", () => {
     const draw = () => { const el = memoryView(p); document.body.replaceChildren(el); return el; };
     const active = (el: HTMLElement) => el.querySelector('[aria-current="true"]')?.closest<HTMLElement>("[data-node]")?.dataset.node;
     try {
+      show("Graph");
       let el = await drawn();
       expect(active(el)).toBe("project");
       el.querySelector<HTMLButtonElement>('[data-node="item:mem:cap"]')!.click();
       el = draw();
       expect(active(el)).toBe("item:mem:cap");
-      el.querySelector<HTMLButtonElement>('[data-node="bead:srch-44"]')!.click();
-      el = draw();
-      expect(active(el)).toBe("bead:srch-44");
-      setView.mockClear();
-      el.querySelector<HTMLButtonElement>('.mem-map-detail .bead-pill')!.click();
-      expect(chatTask(p.id)).toBe("srch-44");
-      expect(setView).not.toHaveBeenCalled();
+      expect(el.querySelector('[data-node^="bead:"]')).toBeNull();
       leaveMemory();
       el = await drawn();
-      expect(active(el)).toBe("bead:srch-44");
-      expect(el.querySelector(".side-panel h3")?.textContent).toBe("Raise the crawl rate");
+      expect(active(el)).toBe("item:mem:cap");
       el.querySelector<HTMLButtonElement>('[aria-label="Close Thought detail"]')!.click();
       el = draw();
       expect(active(el)).toBe("project");
       expect(el.querySelector(".side-panel")).toBeNull();
       el.querySelector<HTMLButtonElement>('[data-node="item:mem:cap"]')!.click();
       el = draw();
-      expect(active(el)).toBe("item:mem:cap");
       el.querySelector<HTMLButtonElement>('[data-node="chat:source"]')!.click();
       el = draw();
       el.querySelector<HTMLButtonElement>('.mem-map-detail .msg-pill')!.click();
       expect(setView).toHaveBeenLastCalledWith("chat");
+      show("Timeline");
+      el = draw();
       el.querySelector<HTMLButtonElement>('[data-id="connected"] .mem-history-select')!.click();
       el = draw();
-      expect(active(el)).toBe("item:connected");
-      leaveMemory();
-      el = await drawn();
-      expect(active(el)).toBe("item:connected");
-      [...el.querySelectorAll<HTMLButtonElement>(".mem-history-scope button")].find((b) => b.textContent?.startsWith("In this context"))!.click();
-      el = draw();
-      expect(el.querySelector('[data-id="unlinked"]')).toBeNull();
-      [...el.querySelectorAll<HTMLButtonElement>(".mem-history-scope button")].find((b) => b.textContent?.startsWith("All history"))!.click();
-      el = draw();
-      expect(el.querySelector('[data-id="unlinked"]')).not.toBeNull();
+      expect(el.querySelector(".side-panel .mem-detail-text")?.textContent).toBe("Check srch-44");
       el.querySelector<HTMLButtonElement>('.mem-map-detail .mem-pill')!.click();
       expect(setView).toHaveBeenLastCalledWith("memory");
+      el = draw();
+      el.querySelector<HTMLButtonElement>('[aria-label="Close Thought detail"]')!.click();
+      el = draw();
+      expect(el.querySelector(".side-panel")).toBeNull();
+      expect(el.querySelector(".mem-timeline .on")).toBeNull();
     } finally { saved = before; chat.threads.delete("p1"); }
+  });
+
+  it("puts keyboard focus back on the timeline row when its panel closes", async () => {
+    memory = { state: "ready", moments: [moment("row", "memory", "A thought", "person:Pat", 1000, "Pat")] };
+    const { render } = await import("../app");
+    vi.mocked(render).mockImplementation(() => document.body.replaceChildren(memoryView(p)));
+    try {
+      await drawn();
+      document.querySelector<HTMLButtonElement>('[data-id="row"] .mem-history-select')!.click();
+      document.querySelector<HTMLButtonElement>('[aria-label="Close Thought detail"]')!.click();
+      expect(document.activeElement).toBe(document.querySelector('[data-id="row"] .mem-history-select'));
+    } finally { vi.mocked(render).mockReset(); }
   });
 });
 
-it("keeps the focused thought while the history author filter changes", async () => {
+it("keeps the open thought while the creator filter changes", async () => {
   memory = { state: "ready", moments: [moment("filter-person", "memory", "A person's thought", "person:Pat", 1000, "Pat", "ask"), moment("filter-agent", "memory", "An unasked thought", "agent:Builder", 2000, null, "unasked")] };
   const draw = () => { const pane = memoryView(p); document.body.replaceChildren(pane); return pane; };
   let pane = await drawn();
   pane.querySelector<HTMLButtonElement>('[data-id="filter-person"] .mem-history-select')!.click();
+  by(draw(), "agents");
   pane = draw();
-  [...pane.querySelectorAll<HTMLButtonElement>(".mem-filter button")].find((b) => b.textContent === "Agents")!.click();
-  pane = draw();
-  expect(pane.querySelector('[aria-current="true"]')?.closest<HTMLElement>('[data-node]')?.dataset.node).toBe("item:filter-person");
+  expect(pane.querySelector(".side-panel .mem-detail-text")?.textContent).toBe("A person's thought");
   expect(pane.querySelector('[data-id="filter-person"]')).toBeNull();
   expect(pane.querySelector('[data-id="filter-agent"]')).not.toBeNull();
-  [...pane.querySelectorAll<HTMLButtonElement>(".mem-filter button")].find((b) => b.textContent === "All")!.click();
-  pane = draw();
-  expect(pane.querySelector('[data-id="filter-person"]')?.classList.contains("on")).toBe(true);
+  show("Graph");
+  expect(draw().querySelector<HTMLElement>('[aria-current="true"]')?.dataset.node).toBe("item:filter-person");
+  show("Timeline");
+  by(draw(), "all");
+  expect(draw().querySelector('[data-id="filter-person"]')?.classList.contains("on")).toBe(true);
 });
 
 it("dismisses a found moment and restores persistent Undo after reopening Memory", async () => {

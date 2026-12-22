@@ -16,9 +16,11 @@
 .memory .mem-note button { border-radius: var(--radius-control); padding: 6px 12px; background: var(--ink); color: var(--white); }
 .memory .mem-note button.primary { background: var(--amber); color: var(--ink); }
 
-.memory .mem-body { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 65fr) minmax(0, 35fr); flex: 1; min-height: 0; }
+.memory .mem-body { display: flex; flex: 1; min-height: 0; }
 
-.memory .mem-map { min-height: 0; border-bottom: 1px solid var(--rule); }
+.memory .mem-graph { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
+.memory .mem-map { flex: 1; min-height: 0; }
+.memory .mem-refreshing { color: var(--muted); font-size: 12px; }
 
 .memory .mem-kind { display: inline-flex; align-items: center; gap: 4px; font: 700 10px/1 var(--text); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
 .memory .mem-id { font: 500 11px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); }
@@ -85,10 +87,7 @@
 .memory .bead-pill, .memory .msg-pill { display: inline-flex; align-items: center; gap: 4px; padding: 0 6px; font: 500 11px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; border-radius: 6px; box-shadow: inset 0 0 0 1px var(--rule); background: var(--side); color: var(--ink); cursor: pointer; }
 .memory .bead-pill:hover, .memory .msg-pill:hover { background: var(--side-sel); }
 
-.memory .mem-history { display: flex; flex-direction: column; min-height: 0; background: var(--white); }
-.memory .mem-history-head { border-bottom: 1px solid var(--rule); }
-.memory .mem-history-scope { display: flex; gap: 4px; margin-left: auto; }
-.memory .mem-history-scope button[aria-pressed="false"] { color: var(--muted); background: none; box-shadow: inset 0 0 0 1px var(--rule); }
+.memory .mem-history { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; background: var(--white); }
 .memory .mem-history .mem-timeline { min-height: 0; flex: 1; }
 .memory .mem-history .saved { margin-left: 28px; }
 .memory .mem-history .saved > .mem-pill { align-self: flex-start; margin-left: 36px; }
@@ -99,9 +98,9 @@
 
 /* A still-at-rest plex: full records stay beside the canvas. */
 .memory .mem-map { display: flex; flex-direction: column; overflow: hidden; }
-.memory .mem-map-head, .memory .mem-history-head { display: flex; align-items: center; gap: 12px; padding: 9px 22px; flex: none; }
-.memory .mem-map-head h2, .memory .mem-history-head h2 { font-size: 14px; margin: 0; }
-.memory .mem-map-head button, .memory .mem-plex-pagination button, .memory .mem-history-head button { display: inline-flex; align-items: center; gap: 5px; border-radius: 5px; padding: 4px 8px; background: var(--ink); color: var(--white); cursor: pointer; }
+.memory .mem-map-head { display: flex; align-items: center; gap: 12px; padding: 9px 22px; flex: none; }
+.memory .mem-map-head h2 { font-size: 14px; margin: 0; }
+.memory .mem-map-head button, .memory .mem-plex-pagination button { display: inline-flex; align-items: center; gap: 5px; border-radius: 5px; padding: 4px 8px; background: var(--ink); color: var(--white); cursor: pointer; }
 .memory .mem-map-head .mem-map-count { margin-left: auto; color: var(--muted); font-size: 12px; }
 .memory .mem-map button:disabled { opacity: .45; cursor: default; }
 .memory .mem-plex { display: flex; flex: 1; min-height: 0; }
@@ -135,23 +134,20 @@
 .memory .mem-tone-decisions { --thought-color: #76508f; --thought-tint: #f2ebf7; }
 .memory .mem-tone-preferences { --thought-color: #99602d; --thought-tint: #faf0e4; }
 .memory .mem-tone-people { --thought-color: #256b60; --thought-tint: #e6f3ee; }
-.memory .mem-tone-work { --thought-color: #77542b; --thought-tint: #f8efdf; }
 .memory .mem-tone-knowledge { --thought-color: #4c637b; --thought-tint: #edf1f5; }
 .memory .mem-project-tag { position: absolute; transform: translate(-50%, -50%); padding: 2px 7px; border: 1px solid color-mix(in srgb, var(--thought-color) 22%, transparent); border-radius: 6px; font-size: 9px; color: var(--thought-color); background: var(--thought-tint); }
 @media (max-width: 1000px) {
-  .memory .mem-map-head, .memory .mem-history-head { padding-inline: 12px; }
+  .memory .mem-map-head { padding-inline: 12px; }
 }
 @media (max-width: 750px) {
-  .memory .mem-plex { flex-direction: column; overflow: auto; }
+  .memory .mem-plex, .memory .mem-body { flex-direction: column; overflow: auto; }
   .memory .mem-plex-viewport { min-height: 360px; flex: none; }
   .memory .mem-project-plex { min-height: 540px; }
   .memory .side-panel { width: auto; max-width: none; flex: none; border-left: 0; border-top: 1px solid var(--rule); }
   .memory .side-panel-resize { display: none; }
-  .memory .mem-history-head, .memory .mem-map-legend { flex-wrap: wrap; }
+  .memory .mem-map-legend { flex-wrap: wrap; }
 }
 
 .memory .mem-feedback { padding: 8px 16px; font-size: 12.5px; }
 .memory .mem-dismiss, .memory .mem-feedback button { border-radius: 5px; padding: 4px 8px; background: var(--ink); color: var(--white); cursor: pointer; }
 .memory .mem-dismiss { margin-top: 6px; }
-.memory .mem-node-status { flex: none; font-size: 11px; font-weight: 400; color: var(--muted); }
-.memory .mem-node-blocked { color: var(--danger); }
