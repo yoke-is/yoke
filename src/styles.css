@@ -874,6 +874,8 @@ main.chat:has(> .composer-wrap.sketching) > .thread-box { min-height: 64px; }
 main.chat > .notice { box-sizing: border-box; width: min(680px, calc(100% - 64px)); align-self: center; margin: 0 0 8px; }
 .notice { color: var(--muted); background: var(--side); border-radius: 7px; padding: 8px 12px; margin: 0 0 18px; }
 button.link { text-decoration: underline; font-weight: 500; }
+.file-link { display: inline; font: inherit; text-align: left; overflow-wrap: anywhere; }
+.file-link-note { color: var(--muted); }
 button.link-action { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .banner { display: flex; align-items: center; gap: 10px; padding: 9px 20px; background: #fbedeb; color: var(--danger); font-size: 12.5px; border-bottom: 1px solid #f1d3cf; }
 .banner .spacer { flex: 1; }
@@ -1261,6 +1263,9 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .blog-list .muted { color: var(--muted); }
 /* A PDF: its pages one under another, scrolled inside the viewer. */
 .image-dialog.pdf { width: min(900px, 100%); height: calc(100vh - 48px); }
+.viewer-text { flex: 1; min-height: 0; overflow: auto; padding: 24px max(24px, calc(50% - 360px)); border-radius: 6px; background: var(--white); color: var(--ink); font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
+.viewer-text > * { margin: 0 0 12px; }
+.viewer-text ul, .viewer-text ol { padding-left: 22px; }
 .viewer-pages { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 2px; border-radius: 6px; }
 .viewer-pages:focus-visible { outline: 2px solid #f4f3ef; }
 .viewer-pages img { display: block; width: 100%; height: auto; border-radius: 4px; background: white; box-shadow: 0 1px 4px #0006; }

@@ -3494,6 +3494,12 @@ mockIPC(async (cmd, args) => {
       ((window as unknown as { __revealed?: unknown[] }).__revealed ??= []).push(a.path);
       return null;
     }
+    // As project_file.rs: a text file in the project's own folder, on this Mac.
+    case "project_file_read": {
+      const p = find(a.id);
+      if (guestIn(a.id) || !p?.folder || !String(a.path).startsWith(`${p.folder}/`)) throw { kind: "refused", message: "That file is outside this project's folder, so Yoke doesn't open it. Ask the agent to put it in its reply." };
+      return `# Autonomy by role\n\nWhat each role may do **without asking**, as measured this week.\n\n- Owners: every level\n- Collaborators: up to Medium\n\n| Role | Asks |\n| --- | --- |\n| Owner | 2 |\n| Collaborator | 9 |\n\nSource: ${String(a.path).split("/").pop()}`;
+    }
     // Every PDF in the mock has MOCK_PDF_PAGES pages; ?pdf=fail: none can be read on this Mac.
     case "pdf_pages": {
       if (params.get("pdf") === "fail") throw { kind: "invalid", message: `${a.path} isn't on this Mac.` };

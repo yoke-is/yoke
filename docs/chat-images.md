@@ -20,6 +20,13 @@ The person's image attachments keep their original agent-readable paths and add
 a PNG preview, up to 1600 pixels on the longest side and 4 MiB, to the message.
 Click a chat picture to enlarge it; Escape or Close dismisses it.
 
+An agent can link a text file in the project's folder by its full path, such as
+`[Launch plan](/Users/me/code/yoke/docs/launch.md)`. The host clicks it to read the
+file in Yoke. Yoke refuses a file outside the project's folder (links on disk are
+followed first), one kept as a secret, one that isn't text and one over 512 KB. In a
+project on another Mac, and for everyone but the host, the link shows only its label,
+marked as not shared.
+
 Memory receives an image placeholder, never image bytes. Shared room messages
 still have their existing 190 kB frame limit: a larger message shares an image
 notice instead of an incomplete data URL; its full images remain on the host Mac.

@@ -44,6 +44,7 @@ export function quoteText(text: string): string {
   const inline = (parts: Inline[]): string => parts.map((part) => {
     if ("text" in part) return part.text;
     const label = inline(part.children);
+    if (part.kind === "file") return `${label} (${part.path})`;
     if (part.kind !== "link" || label === part.href || `https://${label}` === part.href) return label;
     return `${label} (${part.href})`;
   }).join("");

@@ -11,6 +11,7 @@ import { holderPicker, newTask, statusPicker, type NewTask } from "./components/
 import { restorePeopleSuggestions, taskPeoplePicker, type PersonFace } from "./components/taskPeoplePicker";
 import "./board.css";
 import "./boardEpicPills.css";
+import { fileNotOpened } from "./components/fileLink";
 import { markdownTable } from "./components/markdownTable";
 import { taskIdPill, type TaskPillOptions } from "./components/taskIdPill";
 import { watchEpicPillOverflow } from "./epicPillOverflow";
@@ -2860,6 +2861,7 @@ class Board {
         link.addEventListener("keydown", (e) => { if (e.key === "Enter") open(); });
         return [link];
       }
+      if (x.kind === "file") return [fileNotOpened(inlineText(x.children), "This file isn't shared on the card.")];
       return [h(x.kind, {}, ...inline(x.children))];
     });
     const draw = (b: Block): HTMLElement[] => {

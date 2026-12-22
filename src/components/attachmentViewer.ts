@@ -1,5 +1,6 @@
 // An attachment or a message's image, shown large over the window. A PDF opens on the picture
-// of its first page and fills in the rest, a few pages at a time, as the person scrolls.
+// of its first page and fills in the rest, a few pages at a time, as the person scrolls. A text
+// document opens the same way, drawn by whoever opens it.
 import { Copy, Download, MessageSquare } from "lucide";
 import { button, h } from "../dom";
 import { browserGuest } from "../platform";
@@ -15,6 +16,8 @@ export interface Viewed {
   picture: string;
   /** A PDF, and where it is on this Mac when it is. */
   pdf?: { path?: string };
+  /** A document's drawn text, shown in place of a picture. */
+  text?: HTMLElement[];
 }
 
 export interface ViewerActions {
@@ -54,20 +57,22 @@ export function useViewerBackend(b: typeof backend) {
  *  (or to what it returns then, for an opener a redraw may have replaced). */
 export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLElement | null), actions?: ViewerActions): HTMLElement | null {
   if (document.querySelector(".image-scrim")) return null;
-  const label = v.pdf ? "Close PDF" : "Close image";
+  const label = v.text ? "Close document" : v.pdf ? "Close PDF" : "Close image";
   const close = h("button", { type: "button", class: "btn viewer-close", "aria-label": label }, "Close");
   const detail = h("span", { class: "viewer-detail" }, v.pdf ? "PDF" : "");
   const head = h("div", { class: "viewer-head" }, h("span", { class: "viewer-name", title: v.name }, v.name), detail, close);
   const first = h("img", { src: v.picture, alt: v.pdf ? `${v.name}, page 1` : v.name }) as HTMLImageElement;
-  const body = v.pdf
+  const body = v.text
+    ? h("div", { class: "viewer-text", tabindex: "0", role: "region", "aria-label": v.name }, ...v.text)
+    : v.pdf
     ? h("div", { class: "viewer-pages", tabindex: "0", role: "region", "aria-label": `${v.name}, pages` }, first)
     : first;
   const note = h("p", { class: "viewer-note", role: "status" });
-  const share = !v.pdf && !browserGuest && isShareableImage(v.picture) ? shareActions(first, note) : null;
+  const share = !v.pdf && !v.text && !browserGuest && isShareableImage(v.picture) ? shareActions(first, note) : null;
   const tools = !v.pdf && actions ? imageActions(actions, first, note, startAnnotation, () => shut(), share?.trigger) : null;
   const bar = tools?.bar ?? (share && h("div", { class: "viewer-actions", role: "group", "aria-label": "Image actions" }, share.trigger));
   note.hidden = !bar;
-  const dialog = h("div", { class: v.pdf ? "image-dialog viewer pdf" : "image-dialog viewer", role: "dialog", "aria-modal": "true", "aria-label": v.name }, head, body, bar, share?.panel, note);
+  const dialog = h("div", { class: v.pdf || v.text ? "image-dialog viewer pdf" : "image-dialog viewer", role: "dialog", "aria-modal": "true", "aria-label": v.name }, head, body, bar, share?.panel, note);
   const scrim = h("div", { class: "image-scrim" }, dialog);
   let watcher: IntersectionObserver | null = null;
   let annotation: ReturnType<typeof createViewerAnnotation> | null = null;
@@ -130,7 +135,7 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
     const stops = annotation ? [close, ...[...annotation.el.querySelectorAll<HTMLElement>(
       "button, input, select, textarea, [tabindex]",
     )].filter((el) => el.tabIndex >= 0 && !el.matches(":disabled") && el.getClientRects().length)] :
-      v.pdf ? [close, body] : [close, ...buttons.flatMap((tool) =>
+      v.text ? [close, body, ...body.querySelectorAll<HTMLElement>("button:not(:disabled), [tabindex='0']")] : v.pdf ? [close, body] : [close, ...buttons.flatMap((tool) =>
         share && !share.panel.hidden && tool === share.trigger ? [tool, ...share.controls().filter((control) => !(control as HTMLButtonElement).disabled && !control.closest("[hidden]"))] : [tool],
       )];
     const at = stops.indexOf(document.activeElement as HTMLElement);

@@ -93,6 +93,7 @@ pub mod product_links;
 pub mod products;
 pub mod project_channels;
 pub mod project_chat;
+mod project_file;
 mod project_forget;
 pub mod project_tasks;
 pub mod pull_requests;
@@ -268,6 +269,7 @@ const HOST_ONLY: &[&str] = &[
     // Reads the host's files.
     "chat_record",
     "pdf_pages",
+    "project_file_read",
     "reveal_file",
     "short_clip_record",
     // Reactions are recorded in the host's thread file; a room doesn't carry them yet.
@@ -8425,6 +8427,26 @@ async fn pdf_pages(
     .await
 }
 
+/// The text of a file an agent linked to, inside the folder of project `id` on this Mac.
+#[tauri::command]
+async fn project_file_read(b: State<'_, Bridge>, id: String, path: String) -> R<String> {
+    blocking(&b, move |b| {
+        let project = b.store().get_project(&id)?;
+        // A project on another Mac names files there; this reads only this Mac's.
+        if project.kitchen.host != store::LOCAL {
+            return Err(BridgeError::Refused(
+                "That file is on the project's own Mac. Open the project there to read it.".into(),
+            )
+            .into());
+        }
+        Ok(project_file::read(
+            std::path::Path::new(&project.folder),
+            &path,
+        )?)
+    })
+    .await
+}
+
 /// Show an attachment's file at `path` selected in Finder.
 #[tauri::command]
 async fn reveal_file(b: State<'_, Bridge>, path: String) -> R<()> {
@@ -9774,6 +9796,7 @@ pub fn run() {
             terminal::terminal_close,
             chat_attach,
             pdf_pages,
+            project_file_read,
             reveal_file,
             screenshot_access,
             screenshot_request_access,

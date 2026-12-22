@@ -5,11 +5,14 @@ import { connectionsRunning } from "../stopSignal";
 import { pageMedia, pageSummary } from "../pageMediaLogic";
 import { pagePreview } from "./pagePreview";
 import { pageDeployAccess } from "./pageDeploy";
+import { LOCAL } from "../logic";
 import { roleIn } from "../role";
+import { fileLink, fileNotOpened } from "./fileLink";
 import { prPill, prText } from "./prPill";
 import { prReferences, saysPr } from "../prReferenceLogic";
 import { h, type Child } from "../dom";
 import { parseMarkdown, type Block, type Inline } from "../markdown";
+import { inlineText } from "../thread";
 import { markdownTable } from "./markdownTable";
 import { messageImage, type ImageTools } from "./messageImage";
 import { codeBlock, codeChip, codeText } from "./codeSnippet";
@@ -30,7 +33,14 @@ export function markdown(text: string, decorate: Decorate = (t) => [t], codeActi
   const inl = (xs: Inline[]): Child[] => {
     const context = saysPr(literal(prose(xs)));
     const pr = agent ? (t: string) => prText(t, project, decorate, call, context, true) : (t: string) => prText(t, project, decorate, call, context);
-    return xs.flatMap(x => inline(x, pr, project, literal));
+    return xs.flatMap(x => inline(x, pr, project, literal, file));
+  };
+  const file: FileRef = (path, label) => {
+    const p = state.projects.find((x) => x.id === project);
+    if (!p || roleIn(p.id) !== "host") return fileNotOpened(label, "This file is on the host's Mac. Ask for what you need from it here.");
+    if (!agent) return fileNotOpened(label, "Yoke opens only the files an agent links to.");
+    if (p.kitchen.host !== LOCAL) return fileNotOpened(label, "This file is on the project's own Mac.");
+    return fileLink(p.id, path, label);
   };
   let images = 0;
   let pastes = 0;
@@ -61,7 +71,9 @@ export function markdown(text: string, decorate: Decorate = (t) => [t], codeActi
   return grouped;
 }
 
-function inline(x: Inline, decorate: Decorate, project: string | null, literal: (text: string) => string, inLink = false): Child[] {
+type FileRef = (path: string, label: string) => HTMLElement;
+
+function inline(x: Inline, decorate: Decorate, project: string | null, literal: (text: string) => string, file: FileRef, inLink = false): Child[] {
   switch (x.kind) {
     case "text":
       return decorate(x.text);
@@ -70,9 +82,11 @@ function inline(x: Inline, decorate: Decorate, project: string | null, literal: 
       return [inLink ? codeText(literal(x.text)) : codeChip(literal(x.text))];
     case "strong":
     case "em":
-      return [h(x.kind, {}, ...x.children.flatMap((c) => inline(c, decorate, project, literal, inLink)))];
+      return [h(x.kind, {}, ...x.children.flatMap((c) => inline(c, decorate, project, literal, file, inLink)))];
     case "link":
-      return [link(x.href, x.children.flatMap((c) => inline(c, (t) => [literal(t)], project, literal, true)), project)];
+      return [link(x.href, x.children.flatMap((c) => inline(c, (t) => [literal(t)], project, literal, file, true)), project)];
+    case "file":
+      return [file(x.path, literal(inlineText(x.children)))];
   }
 }
 

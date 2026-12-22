@@ -169,6 +169,22 @@ describe("parseMarkdown inline", () => {
   });
 });
 
+describe("links to files", () => {
+  const inline = (s: string) => (parseMarkdown(s)[0] as { inline: Inline[] }).inline;
+  const file = (path: string, label = "Plan"): Inline => ({ kind: "file", path, children: [text(label)] });
+
+  it("name an absolute path, without the line pointed at", () => {
+    expect(inline("Read [autonomy-by-role-evaluation.md](/Users/me/yoke/docs/autonomy-by-role-evaluation.md).")).toEqual([text("Read "), file("/Users/me/yoke/docs/autonomy-by-role-evaluation.md", "autonomy-by-role-evaluation.md"), text(".")]);
+    for (const end of [":12", ":12:4", ":12-20", "#L12"]) expect(inline(`[Plan](/y/a.md${end})`)).toEqual([file("/y/a.md")]);
+    expect(inline("[Plan](/y/my%20plan.md)")).toEqual([file("/y/my plan.md")]);
+    expect(inline("[Plan](/y/100%.md)")).toEqual([file("/y/100%.md")]);
+  });
+
+  it("stay as written for any other address, and for a picture named by its path", () => {
+    for (const plain of ["[x](file:///etc/hosts)", "[x](//evil.test/a.md)", "[x](docs/a.md)", "[x](../a.md)", "[x](~/a.md)", "[x](javascript:alert)", "[x](/a%00b.md)", "![x](/y/a.png)"]) expect(inline(plain), plain).toEqual([text(plain)]);
+  });
+});
+
 describe("safeHref", () => {
   it("allows only http and https", () => {
     expect(safeHref("https://yoke.is/a?b=1")).toBe("https://yoke.is/a?b=1");

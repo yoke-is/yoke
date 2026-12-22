@@ -7,7 +7,9 @@ export type Inline =
   | { kind: "text"; text: string }
   | { kind: "strong" | "em"; children: Inline[] }
   | { kind: "code"; text: string }
-  | { kind: "link"; href: string; children: Inline[] };
+  | { kind: "link"; href: string; children: Inline[] }
+  /** A link to a file on someone's Mac: never a URL, and what may open is the backend's to decide. */
+  | { kind: "file"; path: string; children: Inline[] };
 
 export type TableBlock = { kind: "table"; align: ("left" | "center" | "right" | null)[]; header: Inline[][]; rows: Inline[][][] };
 
@@ -32,6 +34,19 @@ export function safeHref(href: string): string | null {
   } catch {
     return null;
   }
+}
+
+/** The file a link's destination names: an absolute path, without the line an agent may point at
+ *  (`:12`, `#L12`). Null for anything else, `//host` and `file:` addresses among them. */
+function filePath(dest: string): string | null {
+  if (!/^\/[^/]/.test(dest) || dest.length > 4096) return null;
+  let path = dest.replace(/#.*$/, "").replace(/(?::\d+)+(?:-\d+)?$/, "");
+  try {
+    path = decodeURIComponent(path);
+  } catch {
+    // A "%" of the name's own.
+  }
+  return /[\x00-\x1f\x7f-\x9f]/.test(path) ? null : path;
 }
 
 type Bare = { href: string | null; length: number } | null;
@@ -439,7 +454,8 @@ const isWord = (c: string | undefined) => c !== undefined && /[\p{L}\p{N}]/u.tes
 /** A link's `(destination "title")`, matched at the `(` right after its label's `]`. */
 const DEST = /\(\s*([^\s()]+(?:\([^\s()]*\)[^\s()]*)*)(?:\s+"[^"]*")?\s*\)/y;
 
-type Link = { length: number; label: string; href: string };
+type Target = { kind: "link"; href: string } | { kind: "file"; path: string };
+type Link = { length: number; label: string; to: Target };
 
 /**
  * One run of inline text and what has been worked out about it by position, so repeated
@@ -448,7 +464,7 @@ type Link = { length: number; label: string; href: string };
 interface Scan {
   s: string;
   /** Destinations by the index of the `]` before them: every `[` sharing a `]` shares one match. */
-  dests: Map<number, { end: number; href: string } | null>;
+  dests: Map<number, { end: number; to: Target } | null>;
   links: Map<number, Link>;
   codes: Map<number, number>;
   /** For each position, the index of the next `]` that comes before the next newline, or -1. */
@@ -484,13 +500,16 @@ function linkAt(scan: Scan, at: number): Link | null {
     DEST.lastIndex = b + 1;
     const m = DEST.exec(scan.s);
     const href = m ? safeHref(m[1] ?? "") : null;
-    dest = m && href ? { end: b + 1 + m[0].length, href } : null;
+    const path = m && !href ? filePath(m[1] ?? "") : null;
+    const to: Target | null = href ? { kind: "link", href } : path ? { kind: "file", path } : null;
+    dest = m && to ? { end: b + 1 + m[0].length, to } : null;
     scan.dests.set(b, dest);
   }
-  if (!dest) return null;
+  // A picture named by its path isn't loaded, and stays as written.
+  if (!dest || (dest.to.kind === "file" && scan.s[at - 1] === "!")) return null;
   let link = scan.links.get(at);
   if (!link) {
-    link = { length: dest.end - at, label: scan.s.slice(at + 1, b), href: dest.href };
+    link = { length: dest.end - at, label: scan.s.slice(at + 1, b), to: dest.to };
     scan.links.set(at, link);
   }
   return link;
@@ -596,7 +615,7 @@ export function parseInline(s: string, failed = new Map<string, number>(), autol
       if (link) {
         flush();
         // A link's label never holds another link.
-        out.push({ kind: "link", href: link.href, children: parseInline(link.label, failed, false) });
+        out.push({ ...link.to, children: parseInline(link.label, failed, false) });
         i += link.length;
         continue;
       }
