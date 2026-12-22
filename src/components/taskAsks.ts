@@ -87,10 +87,9 @@ function focusChatBox(project: string, task: string, since: number) {
   // The card itself takes it as it opens, which is no reason to stop.
   if (state.selected !== project || state.view !== "board") return;
   const busy = document.activeElement;
-  if (busy?.matches("input, textarea, select, [contenteditable='true']") && !busy.matches(".drawer .card-discussion textarea")) return;
-  const box = boardTask(project) === task ? document.querySelector<HTMLTextAreaElement>(".drawer .card-discussion textarea") : null;
+  if (busy?.matches("input, textarea, select, [contenteditable='true']") && !busy.matches(".drawer .task-compose .vc-text")) return;
+  const box = boardTask(project) === task ? document.querySelector<HTMLElement>(".drawer .task-compose .vc-text") : null;
   if (box) {
-    box.scrollIntoView({ block: "nearest" });
     box.focus();
     return;
   }

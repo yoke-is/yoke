@@ -1332,7 +1332,7 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .task-id-pill .pill-open { display: inline-flex; align-items: center; gap: 5px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .task-id-pill .pill-open:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 .chip.task-id-pill .prio { border-radius: 4px; }
-.task-id-pill .pill-size { border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; padding: 2px 4px; border: 1px solid var(--rule); font: 700 10.5px/1 system-ui, sans-serif; }
+:is(.task-id-pill, .task-labels) .pill-size { border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; padding: 2px 4px; border: 1px solid var(--rule); font: 700 10.5px/1 system-ui, sans-serif; }
 
 .task-id-pill .pill-badges { display: inline-flex; align-items: center; flex: none; gap: 4px; }
 .task-id-pill .pill-open { min-width: 0; max-width: 100%; }

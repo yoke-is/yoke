@@ -107,7 +107,18 @@
   background: #fff; border-left: 1px solid var(--b-rule); box-shadow: -8px 0 24px rgba(21, 20, 15, 0.08);
   container: task-drawer / inline-size;
 }
-.board-view .task-panel-content { height: 100%; overflow-y: auto; padding: 14px 20px 24px; }
+/* Only the card's chat scrolls: the title, what the card is about and who has it stay above it, and
+   the message box below. A long middle (an epic's tasks, an opened audit log) scrolls by itself
+   rather than push the chat or the box out of the panel. */
+.board-view .task-panel-content { height: 100%; display: flex; flex-direction: column; overflow: hidden; padding-top: 14px; }
+.board-view .task-top { flex: none; padding: 0 20px; }
+.board-view .task-meta { flex: 0 1 auto; min-height: 0; max-height: 55%; overflow-y: auto; padding: 0 20px 12px; }
+.board-view .task-meta:last-child { flex: 1; max-height: none; }
+.board-view .task-chat { flex: 1 1 96px; min-height: 96px; overflow-y: auto; border-top: 1px solid var(--b-rule); padding: 12px 20px; }
+.board-view .task-compose { flex: none; padding: 8px 20px 14px; }
+@container task-drawer (max-width: 320px) {
+  .board-view :is(.task-top, .task-meta, .task-chat, .task-compose) { padding-inline: 12px; }
+}
 .board-view .task-panel-shade { position: absolute; inset: 0; z-index: 2; background: rgba(21, 20, 15, .10); pointer-events: none; }
 .board-view .task-panel-resize { position: absolute; z-index: 1; left: 0; top: 0; bottom: 0; width: 8px; cursor: col-resize; touch-action: none; }
 .board-view .task-panel-resize:hover, .board-view .task-panel-resize:focus-visible { background: rgba(21, 20, 15, .12); outline: none; }
@@ -126,6 +137,10 @@
 .board-view .task-canvas-toggle[aria-pressed="true"] { color: var(--ink); background: var(--side-sel); border-color: var(--b-rule); }
 @container (max-width: 410px) {
   .board-view .drawer-head .pill-badges { display: none; }
+}
+/* The header is the drawer less its padding: what it drops at 410px, the row of chips below picks up. */
+@container task-drawer (min-width: 450.1px) {
+  .board-view .drawer .narrow-only { display: none; }
 }
 @container (max-width: 340px) {
   .board-view .task-canvas-label { display: none; }
@@ -155,10 +170,6 @@
   .board-view .drawer-head h2.task-title, .board-view .drawer-head h2.task-title:not(:focus) { white-space: normal; overflow-wrap: anywhere; -webkit-mask-image: none; mask-image: none; }
 }
 .board-view .drawer h3 { font-size: 12.5px; color: var(--b-muted); margin: 18px 0 8px; }
-.board-view .drawer dl { display: grid; grid-template-columns: 80px 1fr; gap: 6px 12px; margin: 0 0 12px; font-size: 13px; }
-.board-view .drawer dt { color: var(--b-faint); }
-.board-view .drawer dd { margin: 0; }
-.board-view .drawer dd[data-status="blocked"] { color: var(--bad, #a61b1b); }
 .board-view .drawer .unblock { border: 1.5px solid var(--warn-mark, #b05e00); border-radius: 8px; padding: 10px 12px; margin: 0 0 14px; font-size: 13px; line-height: 1.45; }
 .board-view .drawer .unblock h3 { margin: 0 0 4px; color: var(--ink, #15140F); }
 /* Needs you is red like its dot: its person must act. A wait is amber, with an ink heading. */
@@ -171,22 +182,30 @@
 .board-view .drawer .unblock-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .board-view .drawer .unblock-actions button { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 4px 10px; background: var(--ink); color: var(--white); border-radius: 6px; font-size: 12.5px; }
 .board-view .drawer .unblock-actions .approve { background: var(--amber); color: var(--ink); }
-.board-view .drawer .desc { white-space: pre-wrap; line-height: 1.5; font-size: 13px; }
-.board-view .drawer .discussion-list { list-style: none; margin: 6px 0 0; padding: 0; }
-.board-view .drawer .discussion-line { border-top: 1px solid var(--b-rule); padding: 8px 0; font-size: 13px; }
-.board-view .drawer .discussion-line.reply { margin-left: 16px; }
-.board-view .drawer .discussion-line .who { display: flex; align-items: center; gap: 6px; color: var(--b-faint); font-size: 11.5px; }
+.board-view .drawer .desc { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; font-size: 13px; }
+.board-view .drawer .desc.clamped { max-height: 7.5em; overflow: hidden; }
+.board-view .drawer .desc-more { padding: 0; border: 0; background: none; color: var(--b-muted); font-size: 12.5px; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.board-view .drawer .desc-more[hidden] { display: none; }
+.board-view .drawer .task-labels { margin: 8px 0 0; }
+.board-view .drawer .arci-rows { margin-top: 12px; }
+.board-view .drawer .task-status { display: flex; align-items: center; gap: 8px; margin: 10px 0 0; font-size: 13px; color: var(--b-faint); }
+/* The card's chat reads as the main chat does: the person's own messages in a bubble on the right. */
+.board-view .drawer .discussion-list { list-style: none; margin: 0; padding: 0; }
+.board-view .drawer .discussion-line { display: flex; flex-direction: column; align-items: flex-start; margin: 0 0 16px; font-size: 14px; line-height: 1.5; }
+.board-view .drawer .discussion-line.mine { align-items: flex-end; }
+.board-view .drawer .discussion-line .who { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--b-faint); font-size: 11.5px; }
 .board-view .drawer .discussion-line .who b { color: var(--ink); }
-.board-view .drawer .discussion-line .text { margin: 4px 0 0; overflow-wrap: anywhere; }
+.board-view .drawer .discussion-line .text { max-width: 100%; margin: 4px 0 0; overflow-wrap: anywhere; }
 .board-view .drawer .discussion-line .text p { margin: 4px 0; }
+.board-view .drawer .discussion-line.mine .text { max-width: 85%; padding: 5px 13px; border-radius: 14px 14px 4px 14px; background: #f4f3ef; }
 .board-view .drawer .discussion-line.card-comment .text { white-space: pre-wrap; }
-.board-view .drawer .discussion-error { margin: 0; color: var(--ink); font-size: 12.5px; }
+.board-view .drawer .discussion-error { margin: 0 0 6px; color: var(--ink); font-size: 12.5px; }
 .board-view .drawer .discussion-tasks { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; font-size: 11.5px; }
 .board-view .drawer .muted { padding: 0; color: var(--b-faint); }
 
 /* Priority chiclet (P0 red … P3 gray, P4 outlined) and the menu it opens; size is a muted code. */
 /* The pill shape, shared by the priority chiclet and task fields. */
-.board-view .prio, .bead-pill .prio, .board-view .size-pill, .board-view .task-agent {
+.board-view .prio, .bead-pill .prio, .board-view .task-agent {
   display: inline-flex; align-items: center; justify-content: center; min-width: 22px; padding: 2px 4px; border-radius: var(--radius-chip); white-space: nowrap;
   font: 700 10.5px/1 system-ui, sans-serif; font-variant-numeric: tabular-nums;
 }
@@ -227,14 +246,10 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .board-view .drawer .title-edit:hover { border-color: var(--b-rule); }
 .board-view .drawer .title-edit:focus { border-color: #cfccc4; outline: none; background: #fff; }
 .board-view .drawer .close, .board-view .drawer .refer { display: inline-flex; align-items: center; }
-.board-view .comment-box { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
-.board-view .comment-box textarea { font: inherit; font-size: 13px; padding: 8px; border: 1px solid var(--b-rule); border-radius: 6px; resize: vertical; }
-.board-view .comment-box div { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; }
-.board-view .comment-box .post, .board-toast button, .board-prompt button {
+.board-toast button, .board-prompt button {
   display: inline-flex; align-items: center; gap: 5px; font: 500 12.5px/1 system-ui, sans-serif;
   background: var(--ink); color: #fff; border: 0; border-radius: 6px; padding: 6px 10px; cursor: pointer;
 }
-.board-view .comment-box .post:disabled { opacity: 0.5; cursor: default; }
 .board-toast {
   position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 5;
   display: flex; align-items: center; gap: 12px; background: var(--ink); color: #fff; font-size: 13px;
@@ -282,7 +297,7 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .board-view .drawer .canvas-thumb:hover { border-color: var(--b-muted); }
 .board-view .drawer .canvas-thumb img { max-width: 100%; max-height: 100%; object-fit: contain; }
 /* Labels in a task's panel: each a small chip that filters the board to it. */
-.board-view .drawer dd.labels { display: flex; flex-wrap: wrap; gap: 4px; }
+.board-view .drawer .labels { display: flex; flex-wrap: wrap; gap: 4px; }
 .board-view .label-chip, .board-filters .label-chip {
   display: inline-flex; align-items: center; padding: 2px 6px; border-radius: 4px;
   font: 500 11.5px/1.3 system-ui, sans-serif; color: var(--ink); background: #f3f2ee; border: 1px solid var(--b-rule);
@@ -290,7 +305,6 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .board-view button.label-chip { cursor: pointer; }
 .board-view button.label-chip:hover { border-color: #cfccc4; background: #ebe9e3; }
 /* The panel's size: outlined in black, not filled. */
-.board-view .size-pill { color: var(--ink, #15140F); background: transparent; border: 1px solid var(--ink, #15140F); }
 /* The label the lanes are narrowed to, over the board, with its way back. */
 .board-view .board-filter {
   display: flex; align-items: center; gap: 6px; margin: 12px 22px 0; font-size: 12.5px; color: var(--b-muted);
@@ -319,7 +333,6 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
   display: inline-flex; align-items: center; padding: 2px 6px; border-radius: 4px; white-space: nowrap;
   font: 600 11.5px/1.3 system-ui, sans-serif; color: var(--ink, #15140F); background: #fff; border: 1px solid #7c3aed;
 }
-.board-view .drawer dd.worker { display: flex; flex-wrap: wrap; gap: 4px; }
 .board-view .drawer .task-agent-pick .arci-chip { border-radius: var(--radius-chip); }
 .board-view .drawer :is(.task-assignee, .unblock-actions) button { white-space: nowrap; }
 
@@ -333,9 +346,9 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .window.compact-guest > .board-view.task-panel { grid-area: auto; left: 0; }
 .window.compact-guest > .board-view.task-panel :is(.drawer, .canvas-panel) { width: 100%; }
 .window.compact-guest > .board-view.task-panel .task-panel-resize { display: none; }
-.board-view .drawer .comment-box { margin: 0 0 10px; }
 
 .board-view .drawer .task-section { margin: 16px 0 0; }
+.board-view .drawer :is(.task-meta, .task-chat) > .task-section:first-child { margin-top: 0; }
 .board-view .drawer .task-section > h3 { margin: 0 0 8px; font-size: 12.5px; font-weight: 600; color: var(--b-muted); }
 .board-view .drawer .task-audit { margin: 16px 0 0; }
 .board-view .drawer .task-audit > summary { cursor: pointer; font-size: 12.5px; font-weight: 600; color: var(--b-muted); }
@@ -345,14 +358,8 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .board-view .drawer .audit-list .text { white-space: pre-wrap; color: var(--ink); }
 .board-view .task-assignee { margin: 0 0 4px; }
 /* The four ARCI rows: letter, label, then the people, each column lined up across the rows. */
-.drawer .arci-rows { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; align-items: start; gap: 8px 8px; }
-/* The section's heading, with its ? at the top right. */
-.drawer .arci-head { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 8px; }
-.drawer .arci-head > h3 { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--b-muted); }
-.drawer .arci-head > .term-help-text { grid-column: 1 / -1; }
-/* Each row's ? sits right of its people, and opens its explanation under the label. */
-.drawer .arci-row > .term-help { margin-top: 4px; }
-.drawer .arci-row > .term-help-text { grid-column: 2 / -1; }
+.drawer .arci-rows { display: grid; grid-template-columns: auto auto minmax(0, 1fr); align-items: start; gap: 8px 8px; }
+.drawer .arci-rows > h3 { grid-column: 1 / -1; margin: 0; font-size: 12.5px; font-weight: 600; color: var(--b-muted); }
 /* Start now waits, greyed, for someone Responsible. */
 .drawer .start-task:disabled { opacity: 1; background: var(--rule); border-color: var(--rule); color: var(--muted); cursor: not-allowed; }
 .board-view .drawer .unblock.needs-you { position: relative; }

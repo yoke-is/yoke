@@ -26,7 +26,7 @@ async function setup(over = {}, working = false) {
   document.body.append(el);
   await vi.waitFor(() => expect(el.querySelector(".card, .epic")).not.toBeNull());
   await openBead("demo-1");
-  await vi.waitFor(() => expect(el.querySelector(".drawer dl")).not.toBeNull());
+  await vi.waitFor(() => expect(el.querySelector(".drawer .arci-rows")).not.toBeNull());
   return { el, draw, tell, setReason: (value: string | null) => { why = value; } };
 }
 
@@ -53,7 +53,7 @@ it.each([{ assignee: "cook" }, { issue_type: "epic" }, { status: "closed" }])("d
 
 it.each(["open", "in_progress"])("does not imply an agent is missing when a worker is already on the unassigned %s task", async (status) => {
   const { el } = await setup({ status }, true);
-  expect(el.querySelector(".drawer .worker")?.textContent).toContain("worker");
+  expect(el.querySelector(".drawer .task-agent")?.textContent).toContain("worker");
   expect(el.querySelector(".start-availability")).toBeNull();
   expect(el.querySelector(".drawer")?.textContent).not.toContain("Waiting for an agent assignment");
   expect(el.querySelector(".start-task")).toBeNull();

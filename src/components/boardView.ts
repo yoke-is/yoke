@@ -12,7 +12,7 @@ import { openLinear } from "./dialogs";
 import { button, focusKeyed, h } from "../dom";
 import { taskStartReason } from "../taskStartLogic";
 import type { Project, UiError } from "../logic";
-import { accessIn, isGuestIn, onServer, roleIn } from "../role";
+import { accessIn, isGuestIn, onServer, roleIn, viewerIn } from "../role";
 import { beadMentions } from "../thread";
 import { taskMedia } from "../taskMediaLogic";
 import { memoryChip, showInChat } from "./chatView";
@@ -72,7 +72,7 @@ function content(p: Project, presentation?: DetailPresentation) {
     },
     pageAccess: () => pageDeployAccess(p.id, roleIn(p.id) !== "host"),
     mentions: (id) => beadMentions(threadTurns(p.id), id),
-    discussion: (id) => discussionOf(threadTurns(p.id), id, agentChatLog(chat.threads.get(p.id) ?? [])),
+    discussion: (id) => discussionOf(threadTurns(p.id), id, agentChatLog(chat.threads.get(p.id) ?? []), viewerIn(p.id)),
     // A Viewer reads the discussion; anyone who may write in the chat may post to it.
     mayDiscuss: () => accessIn(p.id) !== "viewer",
     discuss: async (id, words, epic, holder) => {

@@ -2,6 +2,7 @@ import { vi } from "vitest";
 import { boardView } from "./board";
 import type { Bead } from "./boardLogic";
 import type { Project } from "./logic";
+import type { TextBox } from "./voice/textBox";
 
 // A guest room renders the host snapshot without a local folder.
 export const room: Project = { id: "r1", name: "Shared project", folder: "", kitchen: { host: "the host's Mac", name: "kitchen" } };
@@ -38,3 +39,12 @@ export const hostBoard = (status = "open", over: Partial<Bead> = {}, others: Bea
 };
 export const hostCard = (el: HTMLElement) => el.querySelector<HTMLElement>('[data-bead="yoke-5si.6"]')!;
 export const hostDrawer = (el: HTMLElement) => el.querySelector<HTMLElement>(".drawer");
+
+/** The open card's message box, null when the card has none. */
+export const cardBox = (el: ParentNode) => el.querySelector<TextBox>(".drawer .task-compose .vc-text");
+export const cardSend = (el: ParentNode) => el.querySelector<HTMLButtonElement>(".drawer .task-compose .vc-send")!;
+export const typeInCard = (el: ParentNode, words: string) => {
+  const box = cardBox(el)!;
+  box.value = words;
+  box.dispatchEvent(new Event("input"));
+};

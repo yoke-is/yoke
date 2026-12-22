@@ -47,8 +47,8 @@ try {
   const drawer = page.locator('.drawer');
   const needsYou = drawer.locator('.unblock.needs-you');
   await needsYou.getByRole('button', { name: 'Approve', exact: true }).waitFor();
-  assert.ok(await needsYou.evaluate((el) => el.previousElementSibling?.matches('.drawer-head') &&
-    el.previousElementSibling.querySelector('.title-edit')));
+  // Under the title, after what the task is about.
+  assert.ok(await needsYou.evaluate((el) => !el.previousElementSibling || el.previousElementSibling.matches('[data-task-section="description"]')));
   assert.deepEqual(await needsYou.locator('strong').allTextContents(), ['The blocker', 'Proposed fix', 'What you can do']);
   assert.equal(await needsYou.locator('.why').textContent(), 'Staging still serves yesterday’s build.');
   assert.equal(await needsYou.locator('.proposal').textContent(), 'Deploy the build that passed the smoke checks.');
@@ -92,7 +92,7 @@ try {
   await screenshot('needs-you-compact.png', true);
 
   await needsYou.getByRole('button', { name: 'Approve', exact: true }).click();
-  await drawer.locator('.comment').getByText('Approved. Go ahead.', { exact: true }).waitFor();
+  await drawer.locator('.card-comment').getByText('Approved. Go ahead.', { exact: true }).waitFor();
   await needsYou.getByRole('button', { name: 'Approve', exact: true }).waitFor({ state: 'hidden' });
   assert.equal(await needsYou.locator('.how').textContent(), 'Approve the staging deploy.');
   assert.deepEqual(errors, []);

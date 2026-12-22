@@ -33,7 +33,7 @@ try {
   await agentLine.waitFor();
   // The epic's own comments sit among them too; this check is about the chat's lines.
   const lines = await section.locator(".discussion-line:not(.card-comment)").evaluateAll((ls) => ls.map((l) => l.dataset.msg));
-  console.log(await section.locator("h3").textContent(), lines);
+  console.log(lines);
   // In time order among the chat's messages about the epic; the unrelated agent line stays out.
   assert.deepEqual(lines, ["01EPICASK", "01EPICASK#0", "agent_chat|01AGENTLINE1"]);
   assert.equal(await agentLine.locator(".who b").textContent(), "AD");

@@ -149,19 +149,20 @@ try {
       assert.equal(await drawer.locator('details:not(.task-audit)').count(), 0, 'only the audit log collapses');
       const audit = drawer.locator('details.task-audit');
       assert.equal(await audit.evaluate((d) => d.open), false, 'audit log starts closed');
-      assert.equal(await drawer.locator('[data-task-section]').last().getAttribute('data-task-section'), 'audit log');
+      assert.deepEqual((await drawer.locator('[data-task-section]').evaluateAll((all) => all.map((n) => n.dataset.taskSection))).slice(-2), ['audit log', 'discussion']);
       await audit.locator('summary').click();
       await audit.locator('.audit-list li').first().waitFor();
       assert.match(await audit.textContent(), /Mic prompt wired behind the Talk button/);
       await audit.locator('.audit-list li').last().scrollIntoViewIfNeeded();
       await shot('audit');
-      const risk = drawer.locator('[data-task-section="details"] .risk-pill');
-      assert.equal(await risk.textContent(), 'High', 'the Details row names the level beside its Risk label');
+      const risk = drawer.locator('.task-labels .risk-pill');
+      assert.equal(await risk.textContent(), 'High', 'the panel names the level');
       assert.match(await risk.getAttribute('title'), /^High risk: Auth, API keys/);
+      await drawer.locator('.task-meta').evaluate((el) => { el.scrollTop = 0; });
       const titleBox = await title.boundingBox();
-      const row = await drawer.locator('.task-assignee').boundingBox();
+      const row = await drawer.locator('.task-meta > :first-child').boundingBox();
       const gap = row.y - (titleBox.y + titleBox.height);
-      assert.ok(gap >= 0 && gap <= 14, `assignee row ${gap}px under the title`);
+      assert.ok(gap >= 0 && gap <= 14, `what the task is about is ${gap}px under the title`);
     }
 
     await title.fill(longTitle);

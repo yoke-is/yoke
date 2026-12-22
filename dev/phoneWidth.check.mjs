@@ -74,10 +74,10 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
     }).then((h) => h.jsonValue());
     assert.ok(box.x >= 0 && box.x + box.width <= viewport.width + 1, `${name}: the task panel spans ${JSON.stringify(box)}`);
     await fits('item');
-    // The whole title reads, and the panel's content scrolls inside it, not the page.
+    // The whole title reads, and the panel's chat scrolls inside it, not the page.
     const panel = await drawer.evaluate((el) => {
       const t = el.querySelector('.task-title');
-      return { cut: t.scrollWidth - t.clientWidth, scrolls: getComputedStyle(el.querySelector('.task-panel-content')).overflowY };
+      return { cut: t.scrollWidth - t.clientWidth, scrolls: getComputedStyle(el.querySelector('.task-chat, .task-meta:last-child')).overflowY };
     });
     console.log(`${name} task panel:`, JSON.stringify(panel));
     assert.ok(panel.cut <= 1, `${name}: the task's title is cut by ${panel.cut}px`);

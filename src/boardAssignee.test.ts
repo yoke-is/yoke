@@ -30,7 +30,7 @@ async function setup(over: Partial<typeof task> = {}, members: { id: string; nam
   document.body.append(el);
   await vi.waitFor(() => expect(el.querySelector(".card, .epic")).not.toBeNull());
   await openBead("demo-1");
-  await vi.waitFor(() => expect(el.querySelector(".drawer dl")).not.toBeNull());
+  await vi.waitFor(() => expect(el.querySelector(".drawer .arci-rows")).not.toBeNull());
   const pick = () => el.querySelector<HTMLElement>(".drawer .arci-row-r");
   return { el, call, pick, renameFromBoard: (title: string) => { bead = { ...bead, title }; } };
 }

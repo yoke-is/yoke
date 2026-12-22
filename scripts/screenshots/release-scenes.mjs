@@ -823,23 +823,24 @@ export const SCENES = {
     },
   },
   'task-page': {
-    alt: 'A task’s page with Details and Discussion open, and a High risk chip',
+    alt: 'A task’s page with its description, a High risk chip, and its chat',
     steps: [
       { text: 'The chip says it’s the risk. Point at it to see what that level means.', at: '.drawer .risk-pill' },
-      { text: 'Details and Discussion are always open.', at: '.drawer h3:text-matches("^Discussion")' },
+      { text: 'Its chat scrolls by itself, with the message box always under it.', at: '.drawer .task-chat' },
     ],
     run: async ({ page }) => {
       await view(page, 'board');
       await page.locator('main.board [data-bead="srch-42"]').click();
-      await settled(page, '.drawer dl:has(.risk-pill)');
-      return { selector: '.drawer dl:has(.risk-pill)', pad: 110 };
+      await page.locator('.drawer .task-compose .vc-send').waitFor();
+      await settled(page, '.drawer');
+      return { selector: '.drawer', pad: 0 };
     },
   },
   'audit-log': {
-    alt: 'A task’s page with its audit log open under Discussion',
+    alt: 'A task’s page with its audit log open above its chat',
     query: 'people=1',
     steps: [
-      { text: 'Open Audit log, under Discussion, to see what was done and when.', at: '.drawer .task-audit summary' },
+      { text: 'Open Audit log, above the chat, to see what was done and when.', at: '.drawer .task-audit summary' },
       { text: 'It keeps agents’ progress notes and each change of who’s Accountable.', at: '.drawer .task-audit .audit-list li .text' },
     ],
     run: async ({ page }) => {
@@ -1228,17 +1229,17 @@ export const SCENES = {
     },
   },
   'epic-discussion': {
-    alt: 'An epic’s panel, with its Discussion and the box to post in it',
+    alt: 'An epic’s panel, with its chat and the message box under it',
     steps: [
-      { text: 'Every chat message about the epic, with its replies and the tasks filed from it.', at: '.drawer .epic-discussion h3' },
-      { text: 'Write here to post in the project chat about this epic.', at: '.drawer .epic-discussion .discussion-box textarea' },
+      { text: 'Every chat message about the epic, with its replies and the tasks filed from it.', at: '.drawer .epic-discussion .discussion-line .who' },
+      { text: 'Write or talk here to post in the project chat about this epic.', at: '.drawer .task-compose .vc-text' },
     ],
     run: async ({ page }) => {
       await view(page, 'board');
       await page.locator('main.board .lane .card.epic-card').first().click();
-      await page.locator('.drawer .epic-discussion .discussion-box textarea').waitFor();
-      await settled(page, '.drawer .epic-discussion');
-      return { selector: '.drawer .epic-discussion', pad: 24 };
+      await page.locator('.drawer .task-compose .vc-text').waitFor();
+      await settled(page, '.drawer .task-compose');
+      return { selector: '.drawer .task-compose', pad: 120 };
     },
   },
   'board-kinds': {
@@ -1611,10 +1612,10 @@ export const SCENES = {
     },
   },
   'arci-rows': {
-    alt: 'A task’s panel with Accountable, Responsible, Consult and Inform rows above Details',
+    alt: 'A task’s panel with Accountable, Responsible, Consult and Inform rows under its description',
     query: 'hooli=1&signedin=1&silent=1&update=none&relay=up',
     steps: [
-      { text: 'Who is Accountable, Responsible, Consulted and Informed: four rows above Details.', at: '.drawer .arci-rows > .arci-row' },
+      { text: 'Who is Accountable, Responsible, Consulted and Informed: four rows under the description.', at: '.drawer .arci-rows > .arci-row' },
       { text: 'Add more people to Consult and Inform.', at: '.drawer .arci-row-c' },
     ],
     run: async ({ page }) => {

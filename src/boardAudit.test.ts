@@ -150,12 +150,12 @@ describe("the task page's audit log", () => {
     return call;
   }
 
-  it("sits closed under Discussion, holding log notes and each Accountable change", async () => {
+  it("sits closed above the chat, holding log notes and each Accountable change", async () => {
     const changes: unknown[] = [];
     await openTask([c("DROdio", "Make it blue."), c("finch", "Log: Tests pass at 78a7916a."), c("finch", "Unblock: approve the colour?")], async () => changes.slice());
     await vi.waitFor(() => expect(title()).toBe("Audit log (1)"));
     const drawer = document.querySelector<HTMLElement>(".drawer")!;
-    expect([...drawer.querySelectorAll("[data-task-section]")].map((n) => n.getAttribute("data-task-section")).slice(-2)).toEqual(["discussion", "audit log"]);
+    expect([...drawer.querySelectorAll("[data-task-section]")].map((n) => n.getAttribute("data-task-section")).slice(-2)).toEqual(["audit log", "discussion"]);
     expect(audit().open).toBe(false);
     expect([...drawer.querySelectorAll(".card-comment .text")].map((n) => n.textContent)).toEqual(["Make it blue.", "Unblock: approve the colour?"]);
     expect(audit().querySelector(".audit-list .text")!.textContent).toBe("Tests pass at 78a7916a.");

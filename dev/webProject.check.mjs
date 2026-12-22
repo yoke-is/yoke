@@ -169,7 +169,7 @@ async function check(name, type, viewport, host, visitor) {
     await until('where the task stands', async () => (await made()).status === 'in_progress');
     // Writing about the task posts in the project chat, naming the task.
     await page.getByRole('textbox', { name: 'Message about this task' }).fill('White, two coats.');
-    await page.locator('.drawer .discussion-box').getByRole('button', { name: 'Send', exact: true }).click();
+    await page.locator('.drawer .task-compose .vc-send').click();
     const said = await until('the message about the task', async () => (await api(host, 'GET', `${p.at}/channels/general/messages`)).messages.find(m => m.data.text?.endsWith('White, two coats.')));
     assert.match(said.data.text, /^re: task-\S+ White, two coats\.$/);
     assert.equal(said.by, 'user_visitor');

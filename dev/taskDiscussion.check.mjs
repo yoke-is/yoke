@@ -30,15 +30,15 @@ try {
   await drawer.screenshot({ path: `${out}/task-discussion${tag}.png` });
 
   const before = await section.locator(".discussion-line").count();
-  const box = section.locator(".discussion-box textarea");
-  assert.equal(await box.getAttribute("placeholder"), "Message about this task…");
+  const box = drawer.locator(".task-compose .vc-text");
+  assert.equal(await box.getAttribute("aria-label"), "Message about this task");
   await box.fill("Is the mock data ready for review?");
-  await section.locator(".discussion-box button.post").click();
+  await drawer.locator(".task-compose .vc-send").click();
   await section.locator(".discussion-line").nth(before).waitFor({ timeout: 30_000 });
-  assert.equal(await box.inputValue(), "");
+  assert.equal(await box.evaluate((b) => b.value), "");
   assert.match(await section.locator(".discussion-line").nth(before).locator(".text").textContent(), /mock data ready/);
   await section.locator(".discussion-line.reply").last().waitFor({ timeout: 30_000 });
-  console.log(await section.locator("h3").textContent(), await section.locator(".discussion-line .who b").allTextContents());
+  console.log(await section.locator(".discussion-line .who b").allTextContents());
   await section.scrollIntoViewIfNeeded();
   await drawer.screenshot({ path: `${out}/task-discussion-posted${tag}.png` });
 
@@ -50,7 +50,7 @@ try {
 
   // An epic's panel looks the same.
   await page.getByText("Board", { exact: true }).first().click();
-  await page.locator('button.epic[data-epic="yoke-7k2"]').click();
+  await page.locator('.epic-card[data-epic="yoke-7k2"]').click();
   await drawer.locator(".card-discussion.epic-discussion").waitFor();
   await drawer.locator(".card-discussion").scrollIntoViewIfNeeded();
   await drawer.screenshot({ path: `${out}/epic-discussion${tag}.png` });

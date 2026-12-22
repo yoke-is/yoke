@@ -119,7 +119,7 @@ describe("the board's layout", () => {
     await vi.waitFor(() => expect(el.querySelector(".drawer .chip")?.querySelector(".pill-id")?.textContent).toBe("task-1.3"));
   });
 
-  it("draws the epic's mini board in its panel after its discussion; a pill opens its task", async () => {
+  it("draws the epic's mini board in its panel between its description and its chat; a pill opens its task", async () => {
     const all = [epic, ...kids.map((b) => ({ ...b, labels: [...b.labels, "size:S"] }))];
     const call = vi.fn(async (cmd: string, args?: { bead?: string }) =>
       cmd === "beads_list" ? all : cmd === "bead_show" ? { bead: all.find((b) => b.id === args!.bead), comments: [] } : null,
@@ -131,12 +131,11 @@ describe("the board's layout", () => {
     await vi.waitFor(() => expect(panel()?.querySelector(".epic-board")).not.toBeNull());
     const board = panel().querySelector(".epic-board")!;
     expect([...board.querySelectorAll(".col-name")].map((n) => n.textContent)).toEqual(["Backlog 0", "Blocked 0", "In progress 1", "Done 2"]);
-    // After the description and its discussion.
     const description = panel().querySelector('[data-task-section="description"]')!;
     const discussion = panel().querySelector('[data-task-section="discussion"]')!;
     expect(description).not.toBeNull(); expect(discussion).not.toBeNull();
-    expect(description.compareDocumentPosition(discussion) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(discussion.compareDocumentPosition(board) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(description.compareDocumentPosition(board) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(board.compareDocumentPosition(discussion) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const pill = board.querySelector<HTMLElement>(".col-done .task-id-pill")!;
     expect(board.querySelectorAll(".task-id-pill")).toHaveLength(3);
     // A column's pills stack in one grid that sizes them all to the widest; an empty column has none.

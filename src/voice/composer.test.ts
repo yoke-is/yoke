@@ -745,3 +745,64 @@ describe("Push to talk names its key as a pill", () => {
     expect(hint.textContent).toBe("Fn to talk");
   });
 });
+
+describe("two composers on the page", () => {
+  const page = () => {
+    const starts: string[] = [];
+    const make = (name: string, mode: string, standsBy: boolean) => {
+      const backend: VoiceBackend = {
+        status: async () => ({ available: true, mic: "authorized", settings_link: false, model_ready: true, model_loaded: true, listening: false }),
+        prepare: async () => {}, start: async () => (starts.push(`${name} on`), "Mic"), stop: async () => (starts.push(`${name} off`), ""),
+        openSettings: async () => {}, onEvent: async () => () => {},
+      };
+      const vc = createVoiceComposer({ send: () => {}, backend, onlyOnScreen: true, standsBy, prefs: { get: (k) => (k === "yoke.voice.mode" ? mode : null), set: () => {} } });
+      document.body.append(vc.el);
+      vc.refreshFront();
+      return vc;
+    };
+    return { starts, make };
+  };
+  const use = (vc: ReturnType<typeof makeComposer>) => vc.el.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+
+  it("keeps Speak listening in the first until the other is used, and gives it back once that one is gone", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const { starts, make } = page();
+    const chat = make("chat", "speak", false);
+    await vi.waitFor(() => expect(starts).toEqual(["chat on"]));
+    const card = make("card", "speak", true);
+    await card.controller.init();
+    await flush();
+    expect(starts).toEqual(["chat on"]);
+    use(card);
+    await vi.waitFor(() => expect(starts).toEqual(expect.arrayContaining(["chat on", "chat off", "card on"])));
+    expect(chat.el.querySelector(".vc-listen")!.textContent).toContain("Click this box to talk here");
+    use(chat);
+    await vi.waitFor(() => expect(starts.filter((s) => s === "chat on")).toHaveLength(2));
+    use(card);
+    await vi.waitFor(() => expect(starts.filter((s) => s === "chat off")).toHaveLength(2));
+    card.destroy();
+    card.el.remove();
+    await vi.waitFor(() => expect(starts.filter((s) => s === "chat on")).toHaveLength(3));
+    chat.el.remove();
+  });
+
+  it("sends the talk key to the one used last, never to both", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const { starts, make } = page();
+    const chat = make("chat", "ptt", false);
+    const card = make("card", "ptt", true);
+    await Promise.all([chat.controller.init(), card.controller.init()]);
+    const press = (type: string) => document.body.dispatchEvent(new KeyboardEvent(type, { key: "Fn", code: "Fn", bubbles: true }));
+    press("keydown");
+    await vi.waitFor(() => expect(starts).toEqual(["chat on"]));
+    press("keyup");
+    await vi.waitFor(() => expect(starts).toEqual(["chat on", "chat off"]));
+    use(card);
+    press("keydown");
+    await vi.waitFor(() => expect(starts).toEqual(["chat on", "chat off", "card on"]));
+    press("keyup");
+    await vi.waitFor(() => expect(starts).toHaveLength(4));
+    chat.el.remove();
+    card.el.remove();
+  });
+});

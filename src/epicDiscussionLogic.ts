@@ -4,7 +4,7 @@
 import type { AgentChat } from "./agentChatLogic";
 import { beadLabel, type Comment } from "./boardLogic";
 import { afterPrefix } from "./markdown";
-import { authorName, beadMentions, leadingMention, namesBead, stripMarkers, type Turn } from "./thread";
+import { authorName, beadMentions, isMine, leadingMention, namesBead, stripMarkers, type Author, type Turn } from "./thread";
 
 export interface DiscussionLine {
   /** The turn's id for the message sent, `turn#n` for its nth reply: what a msg pill opens. */
@@ -15,6 +15,8 @@ export interface DiscussionLine {
   at: number;
   text: string;
   reply: boolean;
+  /** The person looking wrote it. */
+  mine?: true;
   /** An agent's line to another agent, kept in the agent-to-agent chat log rather than the chat. */
   agent?: true;
   /** A comment on the card in bd: no chat message to open. */
@@ -29,7 +31,7 @@ export const AGENT_LINE = "agent_chat|";
  * its final replies, and every agent line in `agentLines` that names it, placed by time between
  * whole turns. Progress notes and status lines are left out, as the chat folds them away.
  */
-export function discussionOf(turns: Turn[], id: string, agentLines: readonly AgentChat[] = []): DiscussionLine[] {
+export function discussionOf(turns: Turn[], id: string, agentLines: readonly AgentChat[] = [], viewer?: Author): DiscussionLine[] {
   const about = new Set(beadMentions(turns, id).map((m) => m.key.split("#")[0]));
   const names = [id, beadLabel(id, true), beadLabel(id, false)].map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
   const ownRef = new RegExp(`^(?:(@\\S+) )?re: (?:${names})([ \\n])`);
@@ -44,7 +46,7 @@ export function discussionOf(turns: Turn[], id: string, agentLines: readonly Age
     while (next < agents.length && agents[next].at < t.at) out.push(agents[next++]);
     // Inside the card, the "re: <card>" a post carries to the chat says nothing new.
     const text = t.text.replace(ownRef, (_, lead?: string, gap = "") => (lead ? lead + gap : ""));
-    if (!t.posted && text.trim()) out.push({ key: t.id, turn: t.id, who: authorName(t.author), at: t.at, text, reply: false });
+    if (!t.posted && text.trim()) out.push({ key: t.id, turn: t.id, who: authorName(t.author), at: t.at, text, reply: false, ...(viewer && isMine(t, viewer) ? { mine: true as const } : {}) });
     t.replies.forEach((r, n) => {
       if (r.note || !r.isFinal) return;
       out.push({ key: `${t.id}#${n}`, turn: t.id, who: r.from || t.label, at: r.at, text: stripMarkers(r.text), reply: true });

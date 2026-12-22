@@ -35,9 +35,9 @@ try {
   await page.waitForTimeout(2_000);
   assert.equal(await card.locator('.task-ask').count(), 2);
   await page.getByRole('button', { name: 'Chat about task-7k2.6 Scale the countdown with transcript confidence' }).click();
-  const box = page.locator('.drawer .card-discussion textarea');
+  const box = page.locator('.drawer .task-compose .vc-text');
   await box.waitFor({ timeout: 15_000 });
-  await page.waitForFunction(() => document.activeElement?.matches('.drawer .card-discussion textarea'), null, { timeout: 10_000 });
+  await page.waitForFunction(() => document.activeElement?.matches('.drawer .task-compose .vc-text'), null, { timeout: 10_000 });
   assert.match(await page.locator('.drawer').innerText(), /Scale the countdown with transcript confidence/);
   assert.deepEqual(await rows(), ['Ana Lee is keeping you informed about epic-7k2 Voice composer']);
   await page.screenshot({ path: `${out}/asked-chat-opened.png` });

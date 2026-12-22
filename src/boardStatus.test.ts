@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { openBead, stopBoard } from "./board";
+import { stopBoard } from "./board";
 import { hostBoard as setup, hostTask as task, hostCard as card, hostDrawer as drawer } from "./boardTestFixtures";
 
 afterEach(() => stopBoard());
@@ -83,16 +83,5 @@ describe("the host's card panel and moves", () => {
     card(el).click();
     expect(drawer(el)).not.toBeNull();
     expect(writes.length).toBe(2);
-  });
-
-
-  it("names the status by its column alone, bd's word for it only in the tooltip", async () => {
-    const { el } = setup("open");
-    await vi.waitFor(() => expect(card(el)).not.toBeNull());
-    await openBead("yoke-5si.6");
-    await vi.waitFor(() => expect(drawer(el)!.querySelector("dl")).not.toBeNull());
-    const status = [...drawer(el)!.querySelectorAll("dt")].find((dt) => dt.textContent === "Status")!.nextElementSibling as HTMLElement;
-    expect(status.textContent).toBe("Backlog");
-    expect(status.title).toBe("bd status: open");
   });
 });
