@@ -592,7 +592,7 @@ describe("Settings lead audit", () => {
     const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
       if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, backlog_sweep: false, lead_audit: saved, guidelines: "", instructions: "" };
       if (cmd === "set_lead_audit") {
-        if (args?.on === false) throw new Error("Everything is stopped");
+        if (args?.on === false) throw { kind: "stopped", message: "Everything is stopped" };
         saved = args?.on === true;
       }
       if (cmd === "accounts_list") return [];
