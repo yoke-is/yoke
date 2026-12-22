@@ -158,15 +158,18 @@ pub fn list(b: &KitchenBridge, project: &Project) -> Result<Vec<Bead>> {
     list_within(b, project, READ_TIMEOUT)
 }
 
-/// [`list`] for a background look: a list already running finishes first, so the two don't wait on
-/// the store's lock together.
+/// [`list`] for a background look: a list running since before the latest write finishes first, so
+/// the two don't wait on the store's lock together. [`list`] shares one from after it.
 pub fn list_in_turn(b: &KitchenBridge, project: &Project) -> Result<Vec<Bead>> {
     let runs = b.bead_list_runs.lock().unwrap_or_else(|e| e.into_inner());
     let running = runs.get(&project.id).cloned();
     drop(runs);
+    let folder = std::path::Path::new(&project.folder);
     if let Some(run) = running {
-        // Its answer may be from before the latest write, so only its end matters here.
-        let _ = run.wait(READ_TIMEOUT);
+        let shared = run.key.is_some() && run.key == store_key(folder);
+        if !shared || run.writes != writes_to(folder) {
+            let _ = run.wait(READ_TIMEOUT);
+        }
     }
     list(b, project)
 }

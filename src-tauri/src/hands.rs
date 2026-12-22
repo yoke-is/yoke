@@ -1002,11 +1002,12 @@ fn sync_tasks_at(
         };
         let mut wanted = BTreeSet::new();
         let mut unknown = BTreeSet::new();
-        for task in tasks.into_iter().filter(|b| {
+        let asks = |b: &crate::beads::Bead| {
             b.status != "closed"
                 && b.issue_type != "epic"
                 && b.labels.iter().any(|l| l == "needs-you")
-        }) {
+        };
+        for task in tasks.into_iter().filter(asks) {
             if stopped() {
                 return read(bridge);
             }
@@ -1066,6 +1067,10 @@ fn sync_tasks_at(
                     continue;
                 }
             };
+            // Closed, or its label taken off, since the list was read: a sweep can take a while.
+            if !asks(&detail.bead) {
+                continue;
+            }
             let candidate = task_candidate(&detail);
             let hash = crate::reply_review::key(&project.id, &source, &candidate, &policy);
             // Asked before the review is read: a verdict, once written, stays, so this outcome
@@ -1415,6 +1420,28 @@ mod task_intake_tests {
         fs::write(rig.dir.path().join("list.json"), "[]").unwrap();
         sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(122)).unwrap();
         assert!(!read(&rig.bridge).unwrap().items[0].active);
+    }
+
+    #[test]
+    fn a_task_that_stopped_asking_since_the_list_was_read_is_not_reviewed() {
+        let _sweep = lock_task_sweeps();
+        for (change, reviewed) in [("", true), ("closed", false), ("label", false)] {
+            let (rig, _) = sign_in_task();
+            let show = rig.dir.path().join("bead.json");
+            let mut task: serde_json::Value =
+                serde_json::from_slice(&fs::read(&show).unwrap()).unwrap();
+            match change {
+                "closed" => task[0]["status"] = "closed".into(),
+                "label" => task[0]["labels"] = serde_json::json!([]),
+                _ => {}
+            }
+            fs::write(&show, task.to_string()).unwrap();
+            sync_tasks_at(&rig.bridge, &|| true, Instant::now()).unwrap();
+            let asked =
+                |what: &str| (rig.calls().iter()).any(|c| c.first().is_some_and(|a| a == what));
+            assert!(asked("show"), "{change}: it read the task");
+            assert_eq!(asked("ticket"), reviewed, "{change}");
+        }
     }
 
     /// The asks Yoke ticketed to agents: who to, and what.

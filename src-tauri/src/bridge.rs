@@ -7985,6 +7985,24 @@ esac
     }
 
     #[test]
+    fn a_background_look_shares_a_running_bead_list_of_an_unchanged_store() {
+        let (rig, p, _) = embedded_project(Duration::from_secs(3600));
+        fs::write(rig.dir.path().join("list-delay"), "2").unwrap();
+        // Long enough that the first reader is still parsing it when a waiter would look for it.
+        let task = r#"{"id":"r-1","title":"Remote bead","status":"open","issue_type":"task"}"#;
+        let many = format!("[{}]", vec![task; 50_000].join(","));
+        fs::write(rig.dir.path().join("list.json"), many).unwrap();
+        std::thread::scope(|s| {
+            let before = s.spawn(|| shown(&rig, &p));
+            std::thread::sleep(Duration::from_millis(700));
+            assert_eq!(lists_run(&rig), 1, "the first list is running");
+            crate::beads::list_in_turn(&rig.bridge, &p).unwrap();
+            before.join().unwrap().unwrap();
+        });
+        assert_eq!(lists_run(&rig), 1);
+    }
+
+    #[test]
     fn a_bead_list_that_ends_late_doesnt_replace_one_started_after_it() {
         let (rig, p, manifest) = embedded_project(Duration::from_secs(3600));
         let delay = rig.dir.path().join("list-delay");
