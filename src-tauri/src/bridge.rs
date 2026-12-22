@@ -181,6 +181,14 @@ impl KitchenStatus {
     }
 }
 
+/// A reply file still in its slot after its message ended.
+pub(crate) struct LeftReply {
+    pub(crate) slot: String,
+    pub(crate) file: String,
+    /// A file of this name was shown and filed already, and this one says something else.
+    pub(crate) rewritten: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Reply {
     /// File name in `~/.yoke/replies/`.
@@ -2431,12 +2439,12 @@ impl KitchenBridge {
         Ok(())
     }
 
-    /// The reply files still in each slot, as `(slot, file)`.
+    /// The reply files still in each slot.
     pub(crate) fn left_replies(
         &self,
         project: &Project,
         slots: &[String],
-    ) -> Result<Vec<(String, String)>> {
+    ) -> Result<Vec<LeftReply>> {
         for slot in slots {
             check_id(slot)?;
         }
@@ -2455,29 +2463,71 @@ impl KitchenBridge {
             .stdout
             .lines()
             .filter_map(|line| {
-                let (slot, file) = line.split_once(' ')?;
-                (slots.iter().any(|s| s == slot) && parse_reply_name(slot, file).is_some())
-                    .then(|| (slot.to_string(), file.to_string()))
+                let (slot, rest) = line.split_once(' ')?;
+                let (file, rewritten) = match rest.strip_suffix(" rewritten") {
+                    Some(file) => (file, true),
+                    None => (rest, false),
+                };
+                (slots.iter().any(|s| s == slot) && parse_reply_name(slot, file).is_some()).then(
+                    || LeftReply {
+                        slot: slot.to_string(),
+                        file: file.to_string(),
+                        rewritten,
+                    },
+                )
             })
             .collect())
     }
 
+    /// Rename reply file `file` of `slot` to that slot's first progress name from `from` on that
+    /// no reply has used, so it can be shown and filed beside the one that had its name. The new
+    /// name.
+    pub(crate) fn renumber_reply(
+        &self,
+        project: &Project,
+        slot: &str,
+        file: &str,
+        from: u32,
+    ) -> Result<String> {
+        check_id(slot)?;
+        if parse_reply_name(slot, file).is_none() {
+            return Err(BridgeError::Invalid(format!(
+                "not a reply file for {slot}: {file}"
+            )));
+        }
+        let script = format!(
+            "set -- {} {} {from}\n{RENUMBER_SCRIPT}",
+            sh_quote(slot),
+            sh_quote(file)
+        );
+        let out = self.run_script(&project.kitchen.host, &script)?;
+        let name = out.stdout.trim();
+        if !out.success() || !matches!(parse_reply_name(slot, name), Some(Some(_))) {
+            return Err(BridgeError::Failed(format!(
+                "renaming a reply: {}",
+                out.stderr.trim()
+            )));
+        }
+        Ok(name.to_string())
+    }
+
     /// Move reply files that were never shown into `~/.yoke/replies/late/`, each `(slot, file,
-    /// message)` with a `<file>.msg` naming the message it came for.
+    /// message, why)` with a `<file>.msg` naming the message it came for and a `<file>.why`
+    /// saying why it wasn't shown.
     pub(crate) fn set_aside_late_replies(
         &self,
         project: &Project,
-        files: &[(String, String, String)],
+        files: &[(String, String, String, &str)],
     ) -> Result<()> {
         let mut args = Vec::new();
-        for (slot, file, message) in files {
+        for (slot, file, message, why) in files {
             check_id(message)?;
             if parse_reply_name(slot, file).is_none() {
                 return Err(BridgeError::Invalid(format!(
                     "not a reply file for {slot}: {file}"
                 )));
             }
-            args.push(format!("{file}:{message}"));
+            args.push(format!("{file}:{message}:{why}"));
         }
         if args.is_empty() {
             return Ok(());
@@ -3214,24 +3264,42 @@ done
 exit "$missing"
 "#;
 
-/// Each argument is a reply slot: prints `<slot> <file>` for each reply file still in it.
+/// Each argument is a reply slot: prints `<slot> <file>` for each reply file still in it, and
+/// ` rewritten` after one that says something else than the file of that name in `shown/`.
 const LEFT_SCRIPT: &str = r#"d="$HOME/.yoke/replies"
 for slot; do
   for f in "$d/$slot".*.md "$d/$slot".md; do
-    if [ -f "$f" ]; then printf '%s %s\n' "$slot" "${f##*/}"; fi
+    [ -f "$f" ] || continue
+    n=${f##*/}; new=
+    if [ -f "$d/shown/$n" ]; then cmp -s "$f" "$d/shown/$n" || new=' rewritten'; fi
+    printf '%s %s%s\n' "$slot" "$n" "$new"
   done
 done
 "#;
 
-/// Each argument is `<file>:<message id>`: the file moves to `late/`, with a `<file>.msg` naming
-/// the message. One already gone is skipped.
+/// `$1` a reply slot, `$2` a file in it, `$3` the first number to try. `ln` refuses a name that
+/// is taken, so a reply written meanwhile is never replaced.
+const RENUMBER_SCRIPT: &str = r#"d="$HOME/.yoke/replies"; k=$3
+while [ "$k" -lt 100000 ]; do
+  n="$1.$k.md"; k=$((k + 1))
+  if [ -e "$d/$n" ] || [ -e "$d/shown/$n" ] || [ -e "$d/late/$n" ]; then continue; fi
+  ln "$d/$2" "$d/$n" && rm -f "$d/$2" || exit 1
+  printf '%s\n' "$n"
+  exit 0
+done
+exit 1
+"#;
+
+/// Each argument is `<file>:<message id>:<why>`: the file moves to `late/`, with a `<file>.msg`
+/// naming the message and a `<file>.why` saying why it wasn't shown. One already gone is skipped.
 const LATE_SCRIPT: &str = r#"d="$HOME/.yoke/replies"
 mkdir -p "$d/late" || exit 1
 for pair; do
-  n=${pair%%:*}; id=${pair#*:}
+  n=${pair%%:*}; rest=${pair#*:}; id=${rest%%:*}; why=${rest#*:}
   [ -e "$d/$n" ] || continue
   mv -f "$d/$n" "$d/late/$n" || exit 1
   printf 'msg-%s\n' "$id" > "$d/late/$n.msg" || exit 1
+  printf '%s\n' "$why" > "$d/late/$n.why" || exit 1
 done
 "#;
 
