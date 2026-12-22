@@ -121,7 +121,7 @@ const SIPS_SANDBOX: &str = r##"(version 1)
 (allow file-read* (literal "/usr/bin/sips") (subpath (param "DIR")))
 (allow file-write* (subpath (param "DIR")))
 (allow file-write* (regex #"^/private/var/folders/[^/]+/[^/]+/T/\.UUID-[0-9A-Za-z][0-9A-Za-z][0-9A-Za-z][0-9A-Za-z][0-9A-Za-z][0-9A-Za-z]$"))
-(allow file-read* file-write-create file-write-unlink (regex #"^/private/var/folders/[^/]+/[^/]+/T/UUID$"))
+(allow file-read* file-write-create file-write-unlink (require-all (vnode-type REGULAR-FILE) (regex #"^/private/var/folders/[^/]+/[^/]+/T/UUID$")))
 "##;
 
 /// Runs sips, held to the folder `only` (its real path) by [`SIPS_SANDBOX`] when given.
@@ -913,12 +913,15 @@ mod tests {
 
         // Beside sips's scratch file, another app's file stays closed to it.
         let beside = tempfile::Builder::new()
-            .suffix("-0B9C4E5A-1111-4222-8333-444455556666")
+            .prefix("0B9C4E5A-1111-4222-8333-444455556666-")
             .tempfile()
             .unwrap();
-        fs::write(beside.path(), png).unwrap();
+        let kept = include_bytes!("../icons/128x128.png");
+        fs::write(beside.path(), kept).unwrap();
         let beside = beside.path().canonicalize().unwrap();
         assert!(!draw(&beside, &dir.join("beside.png")));
+        draw(&dir.join("in.png"), &beside);
+        assert!(fs::read(&beside).unwrap() == kept);
     }
 
     #[test]
