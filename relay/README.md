@@ -502,7 +502,9 @@ use it yet: they still use room frames.
 
 Every route is under `/api/projects/<room id>` and takes a Clerk access token. Any admitted member
 may read; a Viewer may not write. 401 `unauthorized`, 403 `not_member`, `viewer` or `host_only`, 404
-`not_found`.
+`not_found`. Once the log went with its creator's account, every route answers 404 `project_erased` to
+anyone, signed in or not, so a Mac can tell that from a log it isn't let in to (`not_member`) and from a
+deleted room (404 `no_room`).
 
 | Route | Result |
 |---|---|
@@ -513,7 +515,7 @@ may read; a Viewer may not write. 401 `unauthorized`, 403 `not_member`, `viewer`
 | `POST /tasks/<id>/comments` | 201. Takes `text` |
 | `GET /leases` | `{leases, seq}`: each task a Mac took and hasn't finished ([below](#leases-takeover-and-stop)), `{task, state, user, node, agent, requester, expires, outcome}` |
 | `POST /tasks/<id>/stop` | `{task, outcome}`. Stops the work on it; `outcome` is null until its Mac says how it ended. 403 `not_yours` unless the caller put the task here or owns the agent on it |
-| `POST /tasks/<id>/allow` | `{task}`. Puts stopped work back on the board, for those who may stop it. 409 `not_stopped` |
+| `POST /tasks/<id>/allow` | `{task}`. Puts stopped work back on the board, for those who may stop it, or the project's creator once neither of them can. 409 `not_stopped` |
 | `GET /memories` | `{memories, seq}`: what agents are to remember about the project, each `{key, seq, text}` |
 | `POST /memories` | `{key, seq}`. Saves `text` (under 64 KiB, as bd takes) under `key` (at most 200 characters), in place of what it had: what `bd remember --key` does in a project not moved. A null `text` forgets it; 404 `no_memory` |
 | `GET /members` | `{host, members, seq}`: everyone let in, the creator first, each `{id, name, photo, role, admitted, online}`. An Owner also gets `email`, and who is waiting for Admit; the creator alone, how someone with no name [`joined`](#joining-without-a-name) |
@@ -652,6 +654,7 @@ connection ([Nodes](#nodes)) and renews it with each ping. No released app does 
   A Mac that finishes the task first ends the Stop as `already_finished` and the task is closed; from `stopped`, `already_finished` only says the agent had ended, so the task stays stopped. A task nobody ever took answers `not_found`.
   Stopped work is never put back by a takeover or by setting the task to `open`, only by `allow`.
 - **Who:** only whoever put the task here (the person whose sign-in wrote it) and the owner of the agent on it may stop or allow it.
+  Once neither is still let in with a role that may write, the project's creator may allow it, but not stop it.
 - **A Mac that is gone:** revoking its key, or its owner leaving or being removed, puts its work back and ends its Stops as `unconfirmed`.
 
 **Private channels.** A channel with `people` is read by them and the project's creator, and by no one else:
@@ -692,7 +695,8 @@ a proxy it runs serves HTTPS. workerd listens only on a Unix socket in a folder 
 a client's address: `front.mjs` takes the requests (WebSockets included) on `YOKE_LISTEN`, serves HTTPS when given a
 certificate, and passes them on with `CF-Connecting-IP` and `X-Forwarded-Proto` set to what it saw, replacing any a
 client sent. With `YOKE_TRUST_PROXY=1` it keeps the proxy's instead, so that proxy must overwrite both, never pass a
-client's through. `ROOMS_RL` and `SPEECH_RL` are Cloudflare's, so `selfhost/ratelimit.js` stands in for them: the
+client's through. Either way an IPv6 client goes on as its /64 (`2001:db8:aa:1::`), which one client usually
+holds whole, so the limits per address count it once (`clientKey`). `ROOMS_RL` and `SPEECH_RL` are Cloudflare's, so `selfhost/ratelimit.js` stands in for them: the
 same limits, counted in memory. Set `NODE_SERVER_ORIGIN` to the origin nodes dial (`https://yoke.example`): workerd
 takes any `Host` a caller sends, so with it set `front.mjs` answers any other `Host` with 421.
 The bundle's `.wasm` module (the redactor) is embedded as `wasm`, the rest of its extra modules as `text`.

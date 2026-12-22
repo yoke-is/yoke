@@ -413,6 +413,17 @@ export class ProjectLog {
     return { status: was ? 200 : 201, body: { id: ref, seq } };
   }
 
+  /** Runs a change to one of the project's live streams and, in the same transaction, records what
+   *  it changed as a `stream` event every member reads, so no one learns from elsewhere that their
+   *  project is shown outside it. */
+  streamChange<T extends { event?: { id: string; data: Fields } }>(author: Author, run: () => T): T {
+    return this.commit(() => {
+      const answer = run();
+      if (answer.event) this.append(author, "stream", answer.event.id, answer.event.data);
+      return answer;
+    });
+  }
+
   /** The project is now called `name`, which the room keeps. */
   rename(author: Author, name: string): Answer {
     return { status: 200, body: { seq: this.append(author, "project", "name", { name }) } };
@@ -560,11 +571,11 @@ export class ProjectLog {
     return { status: 200, body: this.work.stop(author.user, id) };
   }
 
-  /** Lets stopped work be taken again. */
-  allowTask(author: Author, id: string, body: Fields): Answer {
+  /** Lets stopped work be taken again. `canWrite` says who may still write in the project. */
+  allowTask(author: Author, id: string, body: Fields, canWrite: (user: string) => boolean): Answer {
     checked(body, {});
     this.read(id);
-    this.work.allow(author.user, id);
+    this.work.allow(author.user, id, this.host, canWrite);
     return { status: 200, body: { task: id } };
   }
 

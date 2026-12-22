@@ -8,6 +8,7 @@ import { SaveQueue, type SaveState } from "./canvasLogic";
 import { canvasBrief, hasDrawing } from "./brief";
 import { blobToBase64 } from "../base64";
 import { ExportIcon, iconButton } from "../components/icons";
+import { plainWords } from "../logic";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -18,10 +19,6 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, 
   for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
   el.append(...children);
   return el;
-}
-
-function message(e: unknown): string {
-  return e && typeof e === "object" && "message" in e ? String((e as { message: unknown }).message) : String(e);
 }
 
 /** A canvas shared with a room (see live.ts). */
@@ -182,7 +179,7 @@ export class CanvasPanel {
       this.editor = adapter.mount(this.host, initial, (s) => this.edited(s), this.live?.link);
     } catch (e) {
       if (this.closed) return;
-      this.host.replaceChildren(h("p", { class: "canvas-note error" }, `Couldn't open this canvas: ${message(e)}`));
+      this.host.replaceChildren(h("p", { class: "canvas-note error" }, `Couldn't open this canvas: ${this.why(e)}`));
     }
   }
 
@@ -264,7 +261,7 @@ export class CanvasPanel {
       this.status.textContent = SAVED;
       (this.opts.onAttached ?? (() => {}))();
     } catch (e) {
-      this.status.textContent = `Couldn't add it: ${message(e)}`;
+      this.status.textContent = `Couldn't add it: ${this.why(e)}`;
       this.status.classList.add("error");
       this.add.disabled = false;
     } finally {
@@ -298,7 +295,7 @@ export class CanvasPanel {
       this.status.textContent = `Exported to ${path}`;
       this.status.classList.remove("error");
     } catch (e) {
-      this.say(`Couldn't export it: ${message(e)}`);
+      this.say(`Couldn't export it: ${this.why(e)}`);
     } finally {
       this.exporting = false;
     }
@@ -330,10 +327,10 @@ export class CanvasPanel {
     try {
       await this.queue.flush();
       const scene = this.scene;
-      if (this.queue.unsaved || scene === null) throw new Error("it isn't saved yet, so nothing was sent");
-      if (!hasDrawing(scene)) throw new Error("there's nothing on it. Draw something first");
+      if (this.queue.unsaved || scene === null) throw new Error("it isn't saved yet, so nothing was sent.");
+      if (!hasDrawing(scene)) throw new Error("there's nothing on it. Draw something first.");
       const brief = canvasBrief(scene, this.bead, this.canvas);
-      if (!brief) throw new Error("it couldn't be put into words for agents");
+      if (!brief) throw new Error("it couldn't be put into words for agents.");
       const png = await this.png(scene);
       const dir = await this.call<string>("canvas_send", { ...this.key(), scene, png, brief });
       const told = await onSent(dir, png !== null).catch(() => false);
@@ -342,7 +339,7 @@ export class CanvasPanel {
       this.status.classList.toggle("error", !told);
     } catch (e) {
       this.sendFailed = true;
-      this.status.textContent = `Couldn't send it: ${message(e)}`;
+      this.status.textContent = `Couldn't send it: ${this.why(e)}`;
       this.status.classList.add("error");
     }
   }
@@ -358,7 +355,7 @@ export class CanvasPanel {
       await askHost();
       this.status.textContent = "Asked the project owner to send it to agents. Your message in the chat shows how it went.";
     } catch (e) {
-      this.status.textContent = `Couldn't send it: ${message(e)}`;
+      this.status.textContent = `Couldn't send it: ${this.why(e)}`;
       this.status.classList.add("error");
     }
   }
@@ -399,8 +396,12 @@ export class CanvasPanel {
     this.status.classList.add("error");
   }
 
+  private why(e: unknown): string {
+    return plainWords(this.call, e, { from: "the project folder", failed: "something went wrong." });
+  }
+
   private show(s: SaveState) {
-    this.status.textContent = s.kind === "saving" ? "Saving…" : s.kind === "saved" ? SAVED : `Couldn't save: ${s.message}`;
+    this.status.textContent = s.kind === "saving" ? "Saving…" : s.kind === "saved" ? SAVED : `Couldn't save: ${this.why(s.error)}`;
     this.status.classList.toggle("error", s.kind === "failed");
     if (s.kind === "saved") this.discard.hidden = true;
   }
