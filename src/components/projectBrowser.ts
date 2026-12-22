@@ -20,7 +20,8 @@ export interface BrowserParts {
   rename: (p: Project, end: () => void) => HTMLElement;
   add: () => void;
   /** The project and page on screen: the window closes when the person moves to another, but not
-   *  when the project they were in is gone, as after Forget. */
+   *  when the project they were in no longer `exists`, as after Forget. */
+  exists: (id: string | null) => boolean;
   where: () => { project: string | null; page: string };
 }
 
@@ -83,7 +84,7 @@ export function openProjectBrowser(parts: BrowserParts, from: HTMLElement | null
     const all = parts.projects();
     if (shown) {
       const now = parts.where(), was = shown.at;
-      if (now.page !== was.page || (now.project !== was.project && all.some((p) => p.id === was.project))) return close(false);
+      if (now.page !== was.page || (now.project !== was.project && parts.exists(was.project))) return close(false);
       shown.at = now;
     }
     if (renaming && !all.some((p) => p.id === renaming)) renaming = form = null;

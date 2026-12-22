@@ -205,6 +205,13 @@ it("stays open when the project on screen is forgotten, and closes when the pers
   app.state.selected = "c";
   draw();
   expect($(".project-browser")).toBeNull();
+  // The same from an agent on another Mac, which has no row.
+  app.state.projects = [...app.state.projects, { ...project("mini", "Mac mini"), remote_agent: true }];
+  app.state.selected = "mini";
+  openWindow();
+  app.state.selected = "c";
+  draw();
+  expect($(".project-browser")).toBeNull();
 });
 
 it("closes when the page changes under it, and keeps a row that hasn't changed", () => {
