@@ -4,7 +4,7 @@
 import { call, render, state } from "./app";
 import { agentName } from "./agentLogic";
 import { agents } from "./agents";
-import { answerFailed, closedOnItsOwn, promptCandidates, type AgentPrompt, type PromptRead } from "./promptLogic";
+import { answerFailed, promptCandidates, type AgentPrompt, type PromptRead } from "./promptLogic";
 import type { KitchenStatus, Project } from "./logic";
 import { isGuestIn } from "./role";
 
@@ -17,6 +17,8 @@ export const prompts = {
   note: new Map<string, string>(),
   /** Real prompts the last read of their project didn't show, by id: one more miss closes them. */
   missed: new Set<string>(),
+  /** Each project's real prompts that left their screen with no answer from here, for `CLOSED_MS`. */
+  closed: new Map<string, AgentPrompt[]>(),
   /** Each prompt just answered, by id: when, and on which project's agent. */
   answered: new Map<string, { at: number; project: string; agent: string }>(),
 };
@@ -30,6 +32,13 @@ const bump = (id: string) => {
 };
 /** How long a prompt just answered stays hidden: the agent's screen may not have redrawn yet. */
 export const ANSWERED_MS = 10_000;
+/** How long a prompt that closed on its own stays on the thread, without its buttons. */
+const CLOSED_MS = 60_000;
+
+function setClosed(id: string, list: AgentPrompt[]) {
+  if (list.length) prompts.closed.set(id, list);
+  else prompts.closed.delete(id);
+}
 
 /** Projects whose read is still out: a slow host skips its next read instead of stacking them. */
 const reading = new Set<string>();
@@ -81,7 +90,15 @@ export async function readPrompts(p: Project, st: KitchenStatus) {
   if (ids(was) !== ids(found)) {
     // What the last answer said was about prompts that have moved on.
     prompts.note.delete(p.id);
-    if (closed.length) prompts.note.set(p.id, closedOnItsOwn([...new Set(closed.map((x) => shownName(p, x.agent)))]));
+    // What an agent asks now takes the place of what it asked before.
+    const asking = new Set(found.map((x) => x.agent));
+    setClosed(p.id, [...(prompts.closed.get(p.id) ?? []), ...closed].filter((x) => !asking.has(x.agent)));
+    if (closed.length) setTimeout(() => {
+      const left = (prompts.closed.get(p.id) ?? []).filter((x) => !closed.includes(x));
+      if (left.length === (prompts.closed.get(p.id) ?? []).length) return;
+      setClosed(p.id, left);
+      render();
+    }, CLOSED_MS);
     render();
   }
 }

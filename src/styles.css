@@ -1136,6 +1136,9 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .agent-prompt .options { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
 .agent-prompt .cut-off { margin: 0; font-size: 12.5px; color: var(--muted); }
 .agent-prompt .options .btn { text-align: left; font-weight: 500; }
+.agent-prompt.closed { background: transparent; color: var(--muted); }
+.agent-prompt.closed .closed-why { margin: 0 0 6px; font-size: 13px; font-weight: 500; }
+.agent-prompt.closed .question { margin: 0; }
 .agent-offer { display: flex; align-items: center; gap: 12px; padding: 8px 12px; background: transparent; border-style: dashed; }
 .agent-offer .offer { margin: 0; flex: 1; font-size: 12.5px; color: var(--muted); }
 .agent-offer .offer-dismiss { flex: none; font-weight: 500; }

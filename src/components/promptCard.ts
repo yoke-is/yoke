@@ -1,7 +1,7 @@
 // A card at the end of the thread for each agent stopped at a numbered choice
 // on its screen: what it asks, what about, and one button per option.
 
-import { answerPrompt, prompts } from "../agentPrompts";
+import { answerPrompt, prompts, shownName } from "../agentPrompts";
 import { agentName } from "../agentLogic";
 import { agents } from "../agents";
 import { state } from "../app";
@@ -15,7 +15,7 @@ export function promptCards(p: Project, beforeOpenLive?: () => void): HTMLElemen
   if (isGuestIn(p.id)) return [];
   const list = prompts.open.get(p.id) ?? [];
   const note = prompts.note.get(p.id);
-  const cards = list.map((ask) => card(p, ask, beforeOpenLive));
+  const cards = [...list.map((ask) => card(p, ask, beforeOpenLive)), ...(prompts.closed.get(p.id) ?? []).map((ask) => closedCard(p, ask))];
   return note ? [...cards, h("p", { class: "prompt-note", role: "status" }, note)] : cards;
 }
 
@@ -24,6 +24,24 @@ function dismissal(options: string[]): number {
   const norm = options.map((o) => o.replace(/\u2019/g, "'").trim().toLowerCase());
   const i = norm.indexOf("not now");
   return (i >= 0 ? i : norm.indexOf("don't show again")) + 1;
+}
+
+/** The lines above the question say what it is about (the command, the file). */
+function aboutLines(ask: AgentPrompt): HTMLElement | null {
+  const about = (ask.subject ?? "").split("\n").filter((l) => l.trim() && l.trim() !== ask.question.trim());
+  return about.length ? h("pre", { class: "about" }, about.join("\n")) : null;
+}
+
+/** A question that left the agent's screen with no answer from here. How it ended isn't known, so it doesn't say. */
+function closedCard(p: Project, ask: AgentPrompt): HTMLElement {
+  const who = shownName(p, ask.agent);
+  return h(
+    "section",
+    { class: "agent-prompt closed", "aria-label": `${who}'s closed question`, "data-ask": ask.id },
+    h("p", { class: "closed-why", role: "status" }, `${who} is no longer asking this.`),
+    aboutLines(ask),
+    h("p", { class: "question" }, ask.question),
+  );
 }
 
 function card(p: Project, ask: AgentPrompt, beforeOpenLive?: () => void): HTMLElement {
@@ -46,13 +64,11 @@ function card(p: Project, ask: AgentPrompt, beforeOpenLive?: () => void): HTMLEl
     );
   }
   const sending = prompts.sending.has(ask.id);
-  // The lines above the question say what it is about (the command, the file).
-  const about = (ask.subject ?? "").split("\n").filter((l) => l.trim() && l.trim() !== ask.question.trim());
   return h(
     "section",
     { class: "agent-prompt", "aria-label": `${who} is waiting on you`, "data-ask": ask.id },
     h("h3", {}, `${who} is waiting on you`),
-    about.length ? h("pre", { class: "about" }, about.join("\n")) : null,
+    aboutLines(ask),
     h("p", { class: "question" }, ask.question),
     ask.options?.length ? h(
       "div",
