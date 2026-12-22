@@ -1016,6 +1016,8 @@ function rememberScroll(s: Scroller, beforeLayoutChange = false) {
   if (top === s.pinned || (beforeLayoutChange && s.pinned === null && top === s.top)) return;
   const height = el.clientHeight;
   if (beforeLayoutChange && height === 0) return;
+  // The reader moved, so the place kept for them is gone; a redraw reads a new one.
+  if (Math.abs(top - s.top) >= 1) s.anchor = s.below = null;
   s.top = top;
   const atEnd = el.scrollHeight - top - height <= AT_END_PX;
   // The end of a window that stops short of the thread's end isn't the newest message.
@@ -1046,8 +1048,6 @@ function scroller(id: string): Scroller {
     el.addEventListener("click", () => pressing(made), true);
     el.addEventListener("scroll", () => {
       if (made.restore) return;
-      // The reader moved, so the place kept for them is gone; a redraw reads a new one.
-      if (Math.abs(el.scrollTop - made.top) >= 1) made.anchor = made.below = null;
       rememberScroll(made);
       // Once they stop, their new place is kept too, so what grows above it without a redraw (a
       // pull request's state, a picture) leaves it where it is. Not during the scroll: putting the
