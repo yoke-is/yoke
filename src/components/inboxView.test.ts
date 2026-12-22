@@ -177,6 +177,19 @@ it("the inbox reads the backend's saved copy, not lines only shown on screen", a
   spy.mockRestore();
 });
 
+it("shares the chat's build of a conversation instead of building it again", async () => {
+  const { turns } = await import("../thread");
+  let builds = 0;
+  const ask = Object.defineProperty({ type: "sent", id: "s9", at: 10, text: "Ship it", label: "AD" }, "to", { enumerable: true, get: () => (builds++, "p") }) as ChatEvent;
+  const thread: ChatEvent[] = [ask, { type: "reply", id: "s9", at: 20, file: "f9", seq: 1, is_final: true, text: "Shipped." }];
+  chat.threads = new Map([["p", thread]]);
+  turns(thread);
+  expect(builds).toBe(1);
+  const { currentInbox } = await import("./inboxView");
+  currentInbox();
+  expect(builds).toBe(1);
+});
+
 
 it("a project's chat and its agents' conversation each count what came since their own cursor", async () => {
   localStorage.clear();

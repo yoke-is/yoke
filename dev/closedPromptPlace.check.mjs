@@ -35,17 +35,26 @@ for (const [name, type] of [['chromium', chromium], ['webkit', webkit]]) {
       // The card's height with names of many lengths, so a heading that wraps in one state only shows.
       const heights = () => page.evaluate(async (inbox) => {
         const { render, state } = await import('/src/app.ts');
-        const { prompts } = await import('/src/agentPrompts.ts');
+        const { prompts, shownName } = await import('/src/agentPrompts.ts');
         const p = state.projects.find((x) => [...(prompts.open.get(x.id) ?? []), ...(prompts.closed.get(x.id) ?? [])].some((a) => a.id === 'pmock1'));
         const was = p.chief;
+        const card = () => document.querySelector(`${inbox ? '.hands-live' : '.thread'} [data-ask="pmock1"]`);
+        // The chat may draw a moment after `render` returns.
+        const drawn = async () => {
+          render();
+          const named = () => [' is waiting on you', ' stopped asking.'].some((rest) => card()?.querySelector('h3').textContent === name() + rest);
+          for (let i = 0; i < 300 && !named(); i++) await new Promise((r) => setTimeout(r, 10));
+          if (!named()) throw new Error(`the card never showed the name ${name()}`);
+        };
+        const name = () => shownName(p, 'sous');
         const out = {};
         for (let n = 30; n <= 110; n += 2) {
           p.chief = 'Release notes and review '.repeat(5).slice(0, n).trim();
-          render();
-          out[n] = document.querySelector(`${inbox ? '.hands-live' : '.thread'} [data-ask="pmock1"]`).getBoundingClientRect().height;
+          await drawn();
+          out[n] = card().getBoundingClientRect().height;
         }
         p.chief = was;
-        render();
+        await drawn();
         return out;
       }, view === 'inbox');
       const open = await heights();
@@ -81,6 +90,7 @@ for (const [name, type] of [['chromium', chromium], ['webkit', webkit]]) {
       if (under !== 'pmock2: 1. Yes') failures.push(`${where}: under the pointer is ${under}`);
       if (await first.locator('button').count()) failures.push(`${where}: the closed question still has a button`);
       if (await first.locator('.options').isVisible().catch(() => false)) failures.push(`${where}: the closed question still shows its options`);
+      if (await first.locator('.source').isVisible()) failures.push(`${where}: the closed question still says to answer it`);
       if (name === 'chromium' && width === 1280) await page.screenshot({ path: `${out}/closed-prompt-${view}-${tag}.png` });
       assert.deepEqual(errors, [], where);
       await page.close();
