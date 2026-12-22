@@ -38,14 +38,12 @@ export function openAgentChatLog(project: string): void {
   render();
 }
 
-/** The button beside a heading that opens `p`'s log, with how many of its lines are new. */
-export function agentChatLogButton(p: Project, label = AGENT_CHAT_LOG_TITLE, unread = 0): HTMLElement {
-  const named = unread ? `${label}, ${unread} new` : label;
-  const b = iconButton(MessagesSquare, named, () => {
+/** The button beside a heading that opens `p`'s log. */
+export function agentChatLogButton(p: Project, label = AGENT_CHAT_LOG_TITLE): HTMLElement {
+  const b = iconButton(MessagesSquare, label, () => {
     if (state.selected !== p.id) select(p.id);
     openAgentChatLog(p.id);
   }, "agent-log-button");
-  if (unread) b.append(h("span", { class: "unread-badge", "aria-hidden": "true" }, unread > 99 ? "99+" : String(unread)));
   return withContext(focusKeyed(b, `agent-log:${p.id}`), controlContext("Show what the agents in this project said to each other", p));
 }
 

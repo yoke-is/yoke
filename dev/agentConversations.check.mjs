@@ -41,8 +41,8 @@ try {
   const side = page.getByRole('navigation', { name: 'Projects' });
   assert.equal(await side.locator('.agent-talk, [aria-label="Agent conversations"]').count(), 0, 'the sidebar lists no agent conversations');
 
-  const open = head.getByRole('button', { name: /^Agent-to-agent chat log, 5 new$/ });
-  assert.equal(await open.locator('.unread-badge').textContent(), '5', 'the panel counts what is new between the agents');
+  const open = head.getByRole('button', { name: /^Agent-to-agent chat log$/ });
+  assert.equal(await head.locator('.unread-badge').count(), 0, 'the panel puts no count of what is new between the agents on its button');
   await head.screenshot({ path: `${out}/${tag}-2-panel-head.png` });
   await open.click();
   const log = page.getByRole('complementary', { name: 'Agent-to-agent chat log' });
@@ -70,7 +70,7 @@ try {
   await log.getByText('Line 5').waitFor();
   await page.screenshot({ path: `${out}/${tag}-5-board-log.png` });
   assert.deepEqual(errors, []);
-  console.log(`${tag}: agent conversations open from the agents panel, with their count`);
+  console.log(`${tag}: agent conversations open from the agents panel`);
 } finally {
   await browser.close();
 }

@@ -58,7 +58,7 @@ import { autonomyReviewCard } from "./components/autonomyReview";
 import { reportModal } from "./components/reportProblem";
 import { shortClipModal } from "./components/shortClip";
 import { dialogOverlay } from "./components/dialogs";
-import { loadPanes, paneHandle, showPanel, sideCollapsed } from "./components/panes";
+import { agentsPanelCollapsed, loadPanes, paneHandle, showPanel, sideCollapsed } from "./components/panes";
 import { profileOverlay } from "./profile";
 import { loadPerson, signInOverlay, signedIn, signedInPerson } from "./signin";
 import { logUiErrors } from "./uiErrors";
@@ -225,7 +225,7 @@ function draw(top: HTMLElement[]) {
   // Settings and other modes leave it as it was: it shows again on the way back.
   if (p) keepAgentPanelFor(p.id);
   const side = p && state.mode.kind === "view" ? agentChatLogPanel(p) ?? personPanel(p) ?? agentPanel(p) ?? dmPanel(p) ?? (main.classList.contains("chat") ? channelSettingsPanel(p) : null) : null;
-  const panel = side ?? (p && main.classList.contains("chat") ? agentsPanel(p) : null);
+  const panel = side ?? (p && main.classList.contains("chat") && !agentsPanelCollapsed() ? agentsPanel(p) : null);
   const taskPanel = p && taskRequest && !side ? chatTaskPanel(p) : null;
   if (p && guest && state.mode.kind === "view") {
     main.dataset.askProject = p.id;

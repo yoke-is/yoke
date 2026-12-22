@@ -18,7 +18,7 @@ import { ownerGroups, rowOwnerLine, ownerTitle, withViewerFirst, type OwnerGroup
 import { modelText } from "../addAgent";
 import { shownName, signedInPerson } from "../signin";
 import { featuresIn, isGuestIn, onServer } from "../role";
-import { BotPlus, ChevronRight, Monitor, Pencil } from "lucide";
+import { BotPlus, ChevronRight, Monitor, PanelRightClose, Pencil } from "lucide";
 import { isFolded, isOpen, setFolded, setOpen } from "../agentOpen";
 import { icon, iconButton } from "./icons";
 import { kindIcon } from "./kindIcon";
@@ -33,7 +33,7 @@ import { nodeAgents } from "./nodeAgents";
 import { liveCook, openLive } from "./liveView";
 import { trashButton } from "./trash";
 import { markColor } from "./agentColor";
-import { questionsLink } from "./agentQuestions";
+import { setAgentsPanelCollapsed } from "./panes";
 import { atTip } from "../agentPrompts";
 import type { LightColor } from "../agentLogic";
 import { limitedChannel } from "./channelsPanel";
@@ -42,7 +42,6 @@ import { browserGuest } from "../platform";
 import { agentPreview, previewFailing, previewOf } from "./agentPreview";
 import { AGENT_CHAT_LOG_TITLE, agentChatLogButton } from "./agentChatLogPanel";
 import { leadsList } from "./leadsView";
-import { unreadCount } from "./inboxView";
 import { menuItem, menuNote, rowMenu } from "./rowMenu";
 import { keptPaused, setKeptPaused } from "./limitBanner";
 import { withHelpAsk } from "./helpAsk";
@@ -68,6 +67,8 @@ export function agentsPanel(p: Project): HTMLElement {
   let body: Node;
   /** Whether this project's agents are listed, with the person's other Macs among them. */
   let listed = false;
+  /** Every agent the panel lists, counted by its mark: the header's total. */
+  let total: MarkCounts | null = null;
   if (problem && !problem.connected) body = remoteProblemNote(p, problem);
   else if (st === undefined || st === "loading") body = h("p", { class: "note" }, "Checking…");
   else if (restartOf(st)) body = restartNote(p, restartOf(st)!);
@@ -95,6 +96,8 @@ export function agentsPanel(p: Project): HTMLElement {
       }
     }
     const ordered = orderAgents(only ? st.agents.filter((a) => only.agents.includes(a.name)) : st.agents);
+    // Another Mac's agents are the project's, never a channel's.
+    total = (only ? [] : otherMacs(p)).map((r) => macCounts(r, p.id)).reduce(addCounts, agentCounts(p, ordered));
     const everyone = () => {
       const ul = h("ul", { class: "agents" });
       // With more than one person's agents here, or the person's other Macs, each person gets a header
@@ -138,7 +141,8 @@ export function agentsPanel(p: Project): HTMLElement {
         const counts = agentCounts(p, g.agents);
         const here = countsBadge(counts);
         if (mac && here) mac.append(here);
-        const all = countsBadge([...macCount.values()].reduce(addCounts, counts));
+        // With one person listed, the header's total is theirs, so their row doesn't repeat it.
+        const all = groups.length > 1 ? countsBadge([...macCount.values()].reduce(addCounts, counts)) : null;
         if (person && all) person.append(all);
       }
       return ul;
@@ -155,11 +159,19 @@ export function agentsPanel(p: Project): HTMLElement {
   }
   // While this project's own agents can't be listed, the person's other Macs still are.
   const macsAlone = listed || only ? [] : macRows(p, (r, a) => remoteAgentRow(r, a, p.id), (r) => countsBadge(macCounts(r, p.id)), macFold(p, false));
-  if (macsAlone.length) body = h("div", {}, body, h("ul", { class: "agents" }, ...macsAlone));
+  if (macsAlone.length) {
+    body = h("div", {}, body, h("ul", { class: "agents" }, ...macsAlone));
+    total = otherMacs(p).map((r) => macCounts(r, p.id)).reduce(addCounts);
+  }
   // The room never carries what agents say to each other, so a guest's log would always be empty.
-  const log = isGuestIn(p.id) ? null : agentChatLogButton(p, AGENT_CHAT_LOG_TITLE, unreadCount(p.id, "agents"));
-  const heading = h("h2", {}, `Agents in ${only ? `#${only.name}` : p.name}`);
-  return withHelpAsk(h("aside", { class: "panel" }, h("div", { class: "panel-head" }, heading, log), makeRemoteAgent(p), only ? null : savedFrontDesk(p, st), body, only ? null : nodeAgents(p), only ? null : sessionGroup(p, (name) => openSessionSetup(p.id, name)), only ? null : plowChatsGroup(p)), heading, "the agents list");
+  const log = isGuestIn(p.id) ? null : agentChatLogButton(p, AGENT_CHAT_LOG_TITLE);
+  const named = `Agents in ${only ? `#${only.name}` : p.name}`;
+  // Its band shortens a long name: the title still says it whole.
+  const heading = h("h2", { title: named }, named);
+  const collapse = iconButton(PanelRightClose, "Collapse the agents panel", () => { setAgentsPanelCollapsed(true); render(); }, "agents-collapse");
+  const add = canAddAgents(p) ? iconButton(BotPlus, `Add agents to ${p.name}`, () => openDialog("bots", p.id), "panel-add-agent") : null;
+  const counts = total ? countsBadge(total) : null;
+  return withHelpAsk(h("aside", { class: "panel" }, h("div", { class: "panel-head" }, collapse, heading, log, add, counts), makeRemoteAgent(p), only ? null : savedFrontDesk(p, st), body, only ? null : nodeAgents(p), only ? null : sessionGroup(p, (name) => openSessionSetup(p.id, name)), only ? null : plowChatsGroup(p)), heading, "the agents list");
 }
 
 /** The agents of a project on the server: those that have written in its chat, and whose each is. The
@@ -179,8 +191,7 @@ function canAddAgents(p: Project): boolean {
 }
 
 /** A person's header: their avatar and name. The viewer's own shows their sign-in's name and photo,
- *  whichever names their agents were recorded under, and, when they may add agents, a button to the
- *  right of the name that opens Add agents. */
+ *  whichever names their agents were recorded under. */
 function personHead(p: Project, g: OwnerGroup<AgentState>): HTMLElement {
   const guest = isGuestIn(p.id);
   const me = g.you ? signedInPerson() : null;
@@ -189,8 +200,7 @@ function personHead(p: Project, g: OwnerGroup<AgentState>): HTMLElement {
   const recorded = g.owner?.name.trim() ?? "";
   const name = signedIn || (/^[^@\s]+@[^@\s]+$/.test(recorded) ? recorded.split("@")[0] : recorded) || (g.you ? "You" : "Owner unknown");
   const title: Record<string, string> = me ? { title: signedIn ? `Your agents, signed in to Yoke as ${signedIn}` : "Your agents" } : g.owner ? { title: ownerTitle(g.owner, guest) } : {};
-  const add = g.you && canAddAgents(p) ? iconButton(BotPlus, `Add agents to ${p.name}`, () => openDialog("bots", p.id), "owner-add-agent") : null;
-  return h("li", { class: "owner-head", ...title }, g.owner || g.you ? avatar(name, me ? ownPhoto() : null) : null, foldCaret(p, `person:${g.key}`, g.you ? "your agents" : `${name}'s agents`), h("span", { class: "owner-name" }, name), add);
+  return h("li", { class: "owner-head", ...title }, g.owner || g.you ? avatar(name, me ? ownPhoto() : null) : null, foldCaret(p, `person:${g.key}`, g.you ? "your agents" : `${name}'s agents`), h("span", { class: "owner-name" }, name));
 }
 
 /** Folds a group of the panel's rows, or shows it again; the choice is kept. Inside a folded `parent`
@@ -345,8 +355,6 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const { color, why } = agentMark(p, a, task);
   const mark = kind ? kindIcon(kind) : h("span", { class: "kind" });
   mark.setAttribute("title", `${kind ? `${kind.label}, ` : ""}${why}`);
-  // Red for questions in the chat: the row says so, and opens the chat at the oldest one.
-  const asks = color === "red" ? questionsLink(p, a, "agent-asks") : null;
   // Retiring is the host's (D9) and never the Concierge's. An idle agent goes at once; a working
   // agent's question says what it loses, on a line of its own.
   const host = !guest && !sous;
@@ -409,7 +417,6 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
     owner,
     peek,
     paused,
-    asks,
     retireLine,
     // Retire's question takes a line of its own.
     asking ? retire : null,

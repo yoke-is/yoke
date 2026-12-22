@@ -125,8 +125,19 @@ describe("live view", () => {
     app.state.status.set("p", { kitchen_id: "k", agents: [{ ...agent, autonomy: { level: "senior", inherited: false } }] });
     lv.liveOverlay();
     expect([button.textContent, button.title]).toEqual(["Autonomy: Senior", "Set for app. Change its level"]);
-    // The Concierge has no level of its own.
+    // The Concierge has no level of its own: it shows the host's, and opens Settings to change it.
     app.state.status.set("p", { kitchen_id: "k", agents: [{ ...agent, role: "sous" }] });
+    lv.liveOverlay();
+    expect([button.textContent, button.hidden, button.title]).toEqual(["Autonomy: YOLO", false, "Concierge goes by your level in Settings. Change it there"]);
+    const opened: unknown[] = [];
+    const heard = (e: Event) => opened.push((e as CustomEvent).detail);
+    window.addEventListener("yoke:open-settings", heard);
+    vi.mocked(openAutonomy).mockClear();
+    button.click();
+    window.removeEventListener("yoke:open-settings", heard);
+    expect([opened, vi.mocked(openAutonomy).mock.calls]).toEqual([["Autonomy"], []]);
+    // A level saved for it would be one Settings doesn't change, so none is offered.
+    app.state.status.set("p", { kitchen_id: "k", agents: [{ ...agent, role: "sous", autonomy: { level: "senior", inherited: false } }] });
     lv.liveOverlay();
     expect(button.hidden).toBe(true);
     app.state.status.delete("p");
