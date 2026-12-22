@@ -284,7 +284,7 @@ export function checksNotice(c: HeadChecks): string | null {
 
 /** What Deploy again sends for a live Worker project, which the access text alone doesn't say. */
 function againSends(v: SiteState): string | null {
-  if (v.without_worker) return `Deploy again publishes ${v.site ? `${v.site}/` : "the project folder"} without the Worker in ${v.without_worker}: Yoke's relay can't host a project's own Worker yet.`;
+  if (v.without_worker) return `Deploy again publishes ${v.site ? `${v.site}/` : "the project folder"} without the Worker in ${v.without_worker}: Yoke's server can't host a project's own Worker yet.`;
   if (v.worker) return `Deploy again builds the Worker in ${v.worker} with the project's own wrangler, then publishes it${v.site ? ` with ${v.site}/` : ""}.`;
   return null;
 }
@@ -303,7 +303,7 @@ export function siteLine(v: SiteState, readAgain = "Refresh to check it."): stri
       : `Preview access couldn't be read. ${readAgain}`;
     return [now, v.live ? againSends(v) : null].filter(Boolean).join(" ");
   }
-  if (v.without_worker) return `Publishes ${v.site ? `${v.site}/` : "the project folder"} without the Worker in ${v.without_worker}: Yoke's relay can't host a project's own Worker yet. New previews are Permissioned.`;
+  if (v.without_worker) return `Publishes ${v.site ? `${v.site}/` : "the project folder"} without the Worker in ${v.without_worker}: Yoke's server can't host a project's own Worker yet. New previews are Permissioned.`;
   if (v.worker) return `Builds the Worker in ${v.worker} with the project's own wrangler, then publishes it${v.site ? ` with ${v.site}/` : ""}. New previews are Permissioned.`;
   return `Publishes ${v.site ? `${v.site}/` : "the project folder"}. New previews are Permissioned.`;
 }

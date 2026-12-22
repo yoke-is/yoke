@@ -168,6 +168,18 @@ it("says what its button sends for a Worker that is already live, as the Deploy 
   expect(section.textContent).toContain("can open it. Deploy again builds the Worker in wrangler.jsonc with the project's own wrangler, then publishes it with public/.");
 });
 
+it("says its button leaves the Worker out where Yoke's server can't host one, before the first deploy and after", async () => {
+  site = { ...site, site: "public", without_worker: "wrangler.toml" };
+  const first = epicDeploySection("p1", "e-first");
+  await ready(first);
+  expect(first.textContent).toContain("Publishes public/ without the Worker in wrangler.toml: Yoke's server can't host a project's own Worker yet. New previews are Permissioned.");
+  resetEpicDeploy();
+  site = { ...site, live: "https://ydp-p1.example.test", pack: { ...pack, state: "live" }, access: "permissioned" };
+  const again = epicDeploySection("p1", "e-again");
+  await ready(again);
+  expect(again.textContent).toContain("can open it. Deploy again publishes public/ without the Worker in wrangler.toml: Yoke's server can't host a project's own Worker yet.");
+});
+
 it("names the files a deploy skipped as private", async () => {
   const section = document.body.appendChild(epicDeploySection("p1", "yoke-e1"));
   await ready(section);
