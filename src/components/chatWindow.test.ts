@@ -782,6 +782,39 @@ describe("after a slow redraw", () => {
     expect(document.activeElement).toBe(email);
   });
 
+  it("keeps why a reading was refused beside its Listen button", async () => {
+    app.call.mockImplementation((async (cmd: string) =>
+      cmd === "ai_status" ? { enabled: true, active: true, balance_units: 100, units_per_credit: 1, problem: null }
+      : cmd === "tts_charge" ? { status: "no_credits" } : null) as never);
+    try {
+      const { box, lands, redraw } = await shown();
+      const { chat } = await import("../chat");
+      const { chatView } = await import("./chatView");
+      const notice = () => box.querySelector('[data-msg="new#0"] .listen-button + .listen-notice')?.textContent;
+      // Still changing, so every redraw makes its Listen button anew.
+      const reply = { type: "reply" as const, id: "new", at: 90_001, file: "new.md", seq: null, is_final: true, text: "Answer" };
+      const draw = async (text: string) => {
+        chat.threads.set("w", [...thread(5), { type: "sent", id: "new", at: 90_000, to: "w", label: "AD", text }, reply]);
+        chatView(p as never);
+        await Promise.resolve();
+        pass(50);
+      };
+      await redraw(0);
+      pass(50);
+      expect(lands()).toBe(true);
+      await draw("New");
+      const button = box.querySelector<HTMLButtonElement>('[data-msg="new#0"] .listen-button')!;
+      button.click();
+      for (let i = 0; i < 50 && !notice(); i++) await Promise.resolve();
+      expect(notice()).toContain("no credits left");
+      await draw("New, edited");
+      expect(box.querySelector('[data-msg="new#0"] .listen-button')).not.toBe(button);
+      expect(notice()).toContain("no credits left");
+    } finally {
+      app.call.mockImplementation(async () => null);
+    }
+  });
+
   it("keeps the project's details whole until the new ones are on the page", async () => {
     const { box, redraw } = await shown();
     const fields = () => box.querySelector(".project-facts")!.querySelectorAll("*").length;
