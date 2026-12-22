@@ -18,7 +18,7 @@ import { blockedDialog, type BlockedDetail, type BlockedDialog } from "./compone
 import { taskIdPill, type TaskPillOptions } from "./components/taskIdPill";
 import { watchEpicPillOverflow } from "./epicPillOverflow";
 import { RISK_LEVELS, riskOf, type RiskLevel } from "./riskLogic";
-import { prPill, prText } from "./components/prPill";
+import { prPill, prText, rereadPrPills } from "./components/prPill";
 import { assigneeChoices } from "./assigneeLogic";
 import { readProjectAccountable } from "./projectAccountableLogic";
 import { accountableChoices, accountableFor, accountablePeople, chosenOption, defaultLabel, PROJECT, sentChoices, sentDefaults, sentPicks, type AccountableFrom, type Member, type MemberNames, type MessageAuthor } from "./accountableLogic";
@@ -1694,6 +1694,7 @@ class Board {
       const text = lastUpdateText(now - Number(el.dataset.moved));
       if (el.textContent !== text) el.textContent = text;
     }
+    if (this.blockedOpen) rereadPrPills(this.blockedOpen.dialog.el);
   }
 
   /** No comment times have been read yet for this board, so no age can be told. */

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { boardView, openBead, stopBoard } from "./board";
 import { type Bead } from "./boardLogic";
 import { room, beads, hostBoard as setup, hostTask as task, hostCard as card, hostDrawer as drawer, cardBox, cardSend, typeInCard } from "./boardTestFixtures";
+import { observeStop } from "./stopSignal";
 
 afterEach(() => stopBoard());
 
@@ -79,6 +80,29 @@ describe("a blocked card's dialog", () => {
     expect(shown().querySelector(".task-status-word")!.textContent).toBe("Backlog");
     // Its button is gone, so focus stays in the card.
     expect(document.activeElement).toBe(shown().querySelector("button.close"));
+  });
+
+  it("reads a pull request it names again while it stays open, though no task changes", async () => {
+    observeStop(false);
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+    try {
+      let state = "open";
+      const { el, call, comments } = setup("open", { labels: ["blocked"] });
+      const tasks = call.getMockImplementation()!;
+      call.mockImplementation(async (cmd, args) => cmd === "pull_request" ? { repo: "team/app", url: "https://github.com/team/app/pull/77", state } as never : tasks(cmd, args));
+      comments.push({ author: "ops", text: "Unblock: merge https://github.com/team/app/pull/77", created_at: null });
+      document.body.replaceChildren(el);
+      await vi.waitFor(() => expect(card(el)).not.toBeNull());
+      await openBead("yoke-5si.6");
+      const dialog = openBlocked(el);
+      const pill = () => dialog.querySelector<HTMLElement>(".pr-pill");
+      await vi.waitFor(() => expect(pill()?.dataset.state).toBe("open"));
+      const kept = pill();
+      state = "merged";
+      vi.advanceTimersByTime(121_000);
+      await vi.waitFor(() => expect(pill()?.dataset.state).toBe("merged"));
+      expect(pill()).toBe(kept);
+    } finally { vi.useRealTimers(); }
   });
 
   it("says the label that holds a card waiting on nothing else", async () => {
