@@ -1946,7 +1946,8 @@ fn a_request_whose_id_a_member_used_first_is_set_aside_and_never_taken_or_answer
         "user_eve",
         None,
         "general",
-        json!({"id": ASKED, "text": "Not the host"}),
+        // A request of Eve's own to the host's agent, which the host's account could change.
+        json!({"id": ASKED, "text": "Not the host", "to": {"member": "user_host", "agent": "ada"}}),
     );
     threads
         .add_from_server(PROJECT, &[host_message(ASKED, "Ship the fix", Some("ada"))])
@@ -1964,6 +1965,10 @@ fn a_request_whose_id_a_member_used_first_is_set_aside_and_never_taken_or_answer
     assert!(
         changes(&log).is_empty(),
         "eve's message is never marked taken or done"
+    );
+    assert_eq!(
+        log.requests.borrow().get(ASKED).map(String::as_str),
+        Some("waiting")
     );
     assert!(!posted_texts(&log).contains(&json!("Shipped")));
 }
