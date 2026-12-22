@@ -137,7 +137,7 @@ async function run(p: Project, f: RoomAction, retry?: () => void) {
     const v = await f();
     if (v !== undefined) setRoom(p.id, v);
   } catch (e) {
-    if (retry && signInAgain(e, sharing(p), retry, true)) {
+    if (retry && signInAgain(e, sharing(p), retry)) {
       render();
       return;
     }
@@ -674,7 +674,7 @@ export async function prepareInvite(p: Project) {
     void run(p, () => call<RoomView>("room_create", { id: p.id }), again ? () => create(false) : undefined)
       .finally(() => creating.delete(p.id));
   };
-  signedIn(sharing(p), () => create(true), true);
+  signedIn(sharing(p), () => create(true));
 }
 
 /** Projects whose move to the live server is under way. */
@@ -776,7 +776,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
     if (!retry || retries.get(p.id) !== retry) return;
     retryButton!.disabled = true;
     void runSignedIn(p, retry);
-  }, true), "link") : null;
+  }), "link") : null;
   const retryControl = retryButton ? tag(retryButton, "Retry sharing this project") : null;
   const noteAttrs: Record<string, string> = retry ? { class: "room-note", role: "alert" } : { class: "room-note" };
   if (!r) {
@@ -788,7 +788,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
         ? h(
             "span",
             {},
-            "Forget it? Links to items shared from this project stop working, and people who joined can't be removed from the relay without it. ",
+            "Forget it? Links to items shared from this project stop working, and people who joined can't be removed from Yoke's server without it. ",
             button("Forget", () => {
               closing.delete(p.id);
               unreadable.delete(p.id);

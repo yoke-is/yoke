@@ -52,7 +52,7 @@ function fake(rooms = [HERE, ELSEWHERE]) {
         throw {
           kind: "failed",
           message:
-            "The relay didn't accept your sign-in. Sign out and log in again.",
+            "Yoke's server didn't accept your sign-in. Sign out and log in again.",
         };
       return { rooms: state.rooms, quota: state.quota, unlisted: state.unlisted };
     }
@@ -132,7 +132,7 @@ describe("room list", () => {
     state.failList = true;
     let el = await mount(call);
     expect(el.textContent).toContain(
-      "Can't list your shared projects: The relay didn't accept your sign-in.",
+      "Can't list your shared projects: Yoke's server didn't accept your sign-in.",
     );
     expect(el.querySelector("li")).toBeNull();
     document.body.replaceChildren();
@@ -443,7 +443,7 @@ describe("room list when the server can't be reached", () => {
 
   it.each([
     ["signed out; sign in again", "You're signed out. Log in to see your shared projects."],
-    ["The relay didn't accept your sign-in. Sign out and log in again.", "The relay didn't accept your sign-in."],
+    ["Yoke's server didn't accept your sign-in. Sign out and log in again.", "Yoke's server didn't accept your sign-in."],
     ["Sharing is busy right now. Wait a minute, then try again.", "Sharing is busy right now."],
   ])("doesn't try again by itself after %s", async (why, says) => {
     const h = byHand();
@@ -469,7 +469,7 @@ describe("room list when the server can't be reached", () => {
 
   it("recognises the words the Mac app uses", () => {
     const relay = readFileSync("src-tauri/src/relay.rs", "utf8");
-    for (const words of ["Yoke can't reach the sharing service.", "Sharing didn't work just now.", "sign-in service can't be reached right now", "The relay didn't accept your sign-in.", "Sharing is busy right now."]) expect(relay).toContain(words);
+    for (const words of ["Yoke can't reach the sharing service.", "Sharing didn't work just now.", "sign-in service can't be reached right now", "Yoke's server didn't accept your sign-in.", "Sharing is busy right now."]) expect(relay).toContain(words);
     const auth = readFileSync("src-tauri/src/auth.rs", "utf8");
     for (const words of ["signed out; sign in again", "sign-in failed: "]) expect(auth).toContain(words);
     const rooms = readFileSync("src-tauri/src/rooms.rs", "utf8");
@@ -502,7 +502,7 @@ describe("Stop sharing that gets no clear answer", () => {
     [[HERE, ELSEWHERE], [], "Website is still listed as shared, so Stop sharing hasn't gone through. Press it again to stop. If it keeps failing, use Report a problem."],
     [[ELSEWHERE], [], "Website is no longer shared."],
     [[{ ...HERE, room: "11112222333344445555666677778888" }], [], "Website is still shared: it's in the list below."],
-    [[TEST], [unread("The relay didn't accept your sign-in.")], "Yoke couldn't confirm whether Website stopped being shared."],
+    [[TEST], [unread("Yoke's server didn't accept your sign-in.")], "Yoke couldn't confirm whether Website stopped being shared."],
   ])("says what the list then shows (%#)", async (rooms, unlisted, says) => {
     const h = byHand();
     const el = await mount(h.call);

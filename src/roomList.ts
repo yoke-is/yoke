@@ -271,7 +271,7 @@ export function roomListSection(call: Call): { el: HTMLElement; stop: () => void
   const intro = [
     h("h2", {}, "Shared projects"),
     h("p", { class: "help" }, "Stopping disconnects everyone."),
-    settingsHelp("Each project you invite people to is shared through Yoke's relay. Stop sharing one you no longer use: everyone in it is disconnected, and you can share it again later."),
+    settingsHelp("Each project you invite people to is shared through Yoke's server. Stop sharing one you no longer use: everyone in it is disconnected, and you can share it again later."),
   ];
   const notes = h("div", { class: "room-notes", role: "status" });
   const retry = h("div", {});

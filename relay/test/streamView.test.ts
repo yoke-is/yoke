@@ -399,11 +399,36 @@ it("reads the Attached: block as the Mac does", () => {
 });
 
 it("strips hidden parts in time linear in the text, whatever it holds", () => {
-  for (const text of ["![".repeat(30_000), "- /a ".repeat(12_000) + "\nx", "data:".repeat(12_000), "<!-- ".repeat(12_000), "![a](data:" + "x".repeat(60_000), "\n\nAttached:\n" + "- /a\n".repeat(12_000) + "x"]) {
-    const at = performance.now();
-    hidden(text);
-    expect(performance.now() - at, text.slice(0, 12)).toBeLessThan(250);
-  }
+  // Each input at n repeats, and at an eighth of that: linear time grows about 8 times, quadratic
+  // about 64. Measured as a ratio, a busy machine slows both alike; the fastest of a few runs leaves
+  // out a pause. Under 40 ms in all, no input of this size is quadratic, whatever the ratio says.
+  const inputs = [
+    (n: number) => "![".repeat(n),
+    (n: number) => "- /a ".repeat(n) + "\nx",
+    (n: number) => "data:".repeat(n),
+    (n: number) => "<!-- ".repeat(n),
+    (n: number) => "![a](data:" + "x".repeat(n),
+    (n: number) => "\n\nAttached:\n" + "- /a\n".repeat(n) + "x",
+  ];
+  const sizes = [30_000, 12_000, 12_000, 12_000, 60_000, 12_000];
+  const fastest = (text: string, runs: number) => {
+    let best = Infinity;
+    for (let i = 0; i < runs; i++) {
+      const at = performance.now();
+      hidden(text);
+      best = Math.min(best, performance.now() - at);
+    }
+    return best;
+  };
+  inputs.forEach((input, i) => {
+    const small = input(sizes[i] / 8);
+    const large = input(sizes[i]);
+    hidden(small);
+    const tSmall = fastest(small, 3);
+    const tLarge = fastest(large, 2);
+    const growth = tLarge / Math.max(tSmall, 0.01);
+    expect(tLarge < 40 || growth < 24, `${large.slice(0, 12)}: ${tSmall.toFixed(1)} ms, then ${tLarge.toFixed(1)} ms at 8 times the length`).toBe(true);
+  });
 });
 
 it("rules on every field the log keeps for a task, and a new one fails until it is", () => {
