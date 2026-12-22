@@ -776,7 +776,7 @@ function placeNow(s: Scroller): ScrollRestore {
 // corrects the view for it (`putBack`), or for what grew without one (`regrow`), in one short piece
 // of work, and only when the position it reads is the reader's own. A redraw can hold the page for
 // seconds while macOS goes on scrolling it, so after one the step waits (`waitToStep`). Everything
-// else that moves the chat is something the reader pressed, or the reading aloud they follow.
+// else that moves the chat is something the reader pressed.
 
 /** Take the step once the reader's position has arrived, they aren't scrolling, and no press is
  *  under way that the step would take the element of. */
