@@ -1214,6 +1214,8 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .message-image img { display: block; max-width: 100%; width: auto; max-height: 240px; object-fit: contain; }
 .message-image.loading img, .message-image.missing img { background: var(--rule); }
 .message-image:not(.sized).loading img, .message-image:not(.sized).missing img { width: 240px; height: 160px; }
+.message-image.missing { cursor: default; }
+.media-missing { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; }
 /* Feedback on an image: its toolbar sits over the image's top corner, shown on hover or keyboard focus. */
 .message-media:has(> .image-feedback) { position: relative; width: fit-content; max-width: 100%; }
 .image-tools { position: absolute; top: 6px; right: 6px; display: flex; gap: 2px; padding: 2px; border: 1px solid var(--rule); border-radius: 6px; background: var(--white); opacity: 0; pointer-events: none; }

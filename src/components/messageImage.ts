@@ -38,14 +38,28 @@ export function messageImage(src: string, alt: string, project: string | null, t
   const img = h("img", lazy ? (stand ? { src: stand, alt } : { alt }) : { src: ready, alt, loading: "lazy" }) as HTMLImageElement;
   const button = h("button", { type: "button", class: lazy ? (stand ? "message-image loading sized" : "message-image loading") : "message-image", "aria-label": `Enlarge ${alt || "image"}` }, img);
   let shown = ready ?? null;
+  // Neither fetched nor drawn (bytes that aren't a picture, or another thread's): the box says so,
+  // and offers nothing to enlarge.
+  const cantShow = () => {
+    if (button.classList.contains("missing")) return;
+    shown = null;
+    button.classList.remove("loading", "sized");
+    button.classList.add("missing");
+    button.disabled = true;
+    img.alt = `${alt || "Image"} (couldn't load)`;
+    button.after(h("span", { class: "media-missing" }, "This image can't be shown."));
+    missing?.();
+  };
+  // The stand-in drawn while it loads is always a picture, so an error is the image's own.
+  img.addEventListener("error", cantShow);
   if (lazy) {
     whenNear(button, () => {
       imageData(src, project).then(
         (data) => { shown = data; img.src = data; button.classList.remove("loading", "sized"); },
-        () => { button.classList.remove("loading"); button.classList.add("missing"); button.disabled = true; img.alt = `${alt || "Image"} (couldn't load)`; missing?.(); },
+        cantShow,
       );
     });
-  } else if (missing) img.addEventListener("error", missing, { once: true });
+  }
   button.addEventListener("click", () => {
     if (shown !== null) openViewer({ name: alt || "Image", picture: shown }, button);
   });

@@ -120,6 +120,33 @@ describe("a message's referenced image", () => {
     const button = shown.querySelector<HTMLButtonElement>(".message-image")!;
     expect(button.classList.contains("missing") && button.disabled).toBe(true);
     expect(shown.querySelector("img")!.alt).toBe("shot (couldn't load)");
+    expect(shown.querySelector(".media-missing")?.textContent).toBe("This image can't be shown.");
+  });
+
+  it("says it can't be shown when the bytes it got aren't a picture, and offers nothing to enlarge", async () => {
+    const opened = vi.spyOn(await import("./components/attachmentViewer"), "openViewer").mockImplementation(() => null);
+    try {
+      for (const lazy of [true, false]) {
+        call.mockResolvedValue(PNG);
+        const missing = vi.fn();
+        const shown = messageImage(lazy ? REF : PNG, "Option B", "01T", undefined, 1, missing);
+        if (lazy) {
+          near();
+          await tick();
+        }
+        expect(shown.querySelector(".media-missing")).toBeNull();
+        const img = shown.querySelector("img")!;
+        img.dispatchEvent(new Event("error"));
+        img.dispatchEvent(new Event("error"));
+        const button = shown.querySelector<HTMLButtonElement>(".message-image")!;
+        expect([button.classList.contains("missing"), button.disabled, [...shown.querySelectorAll(".media-missing")].map((n) => n.textContent), img.alt, missing.mock.calls.length]).toEqual([true, true, ["This image can't be shown."], "Option B (couldn't load)", 1]);
+        button.click();
+        expect(opened).not.toHaveBeenCalled();
+        forgetImages();
+      }
+    } finally {
+      opened.mockRestore();
+    }
   });
 
   it("an inline image still shows straight away", () => {

@@ -1,0 +1,89 @@
+// python3 scripts/check-ui.py -- node dev/replyImages.check.mjs OUT_DIR
+// An agent's reply with images: each shows under its caption with the bytes the agent wrote, again
+// after a reload, and Enlarge opens it. One whose bytes aren't a picture, or that names another
+// project's thread, says it can't be shown instead of leaving an empty box.
+import assert from "node:assert/strict";
+import { mkdirSync } from "node:fs";
+import { chromium } from "playwright-core";
+
+const out = process.argv[2] ?? ".";
+const tag = process.env.SHOT_TAG ?? "after";
+mkdirSync(out, { recursive: true });
+const HERE = "01SEEDLOCAL";
+// A 1x1 PNG, and bytes that aren't any picture.
+const PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+const BROKEN = "data:image/png;base64,aGVsbG8gdGhlcmU=";
+const now = Date.now();
+const thread = [
+  { type: "sent", id: "01VISUALASK", at: now - 3 * 60_000, to: HERE, label: "AD", text: "Mock up the header two ways" },
+  { type: "reply", id: "01VISUALASK", at: now - 2 * 60_000, file: "a.md", seq: null, is_final: true, text: [
+    "Option A keeps the title.",
+    "",
+    `![Option A: tighter header](${PNG})`,
+    "",
+    `![Option B: wide header](${BROKEN})`,
+    "",
+    "![Option C: from elsewhere](yoke-image:01OTHERPROJECT.0.0.100)",
+  ].join("\n") },
+];
+
+const browser = await chromium.launch({ headless: true });
+try {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.addInitScript(([id, events]) => localStorage.setItem(`yoke-mock-thread-${id}`, JSON.stringify(events)), [HERE, thread]);
+  const media = (caption) => page.locator(".message-media", { has: page.locator(".media-caption", { hasText: caption }) });
+  const state = async (caption) => {
+    const m = media(caption);
+    await m.waitFor();
+    // Each image settles: loaded, or marked as one that can't be shown.
+    await page.waitForFunction((el) => {
+      const img = el.querySelector("img");
+      return el.querySelector(".message-image:not(.loading)") && img && (img.complete || el.querySelector(".missing"));
+    }, await m.elementHandle(), { timeout: 10_000 }).catch(() => {});
+    return m.evaluate((el) => {
+      const img = el.querySelector("img");
+      const button = el.querySelector("button.message-image");
+      return {
+        src: img.getAttribute("src"),
+        drawn: img.complete && img.naturalWidth > 0,
+        enlarge: !button.disabled,
+        missing: button.classList.contains("missing"),
+        // What a person reads in the box, besides its caption.
+        says: [...el.querySelectorAll(".media-missing")].filter((n) => n.checkVisibility()).map((n) => n.textContent).join(" "),
+      };
+    });
+  };
+  const read = async () => ({
+    a: await state("Option A: tighter header"),
+    b: await state("Option B: wide header"),
+    c: await state("Option C: from elsewhere"),
+  });
+
+  await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&silent=1&update=none`);
+  await page.locator("html[data-mock-ready]").waitFor({ state: "attached" });
+  const first = await read();
+  console.log(JSON.stringify(first));
+  await page.locator(".thread .msg").filter({ hasText: "Option A keeps the title." }).last().screenshot({ path: `${out}/reply-images-${tag}.png` });
+  await page.reload();
+  await page.locator("html[data-mock-ready]").waitFor({ state: "attached" });
+  const again = await read();
+  console.log(JSON.stringify(again));
+
+  for (const r of [first, again]) {
+    // The agent's own bytes, drawn, under its caption, and enlarged on a press.
+    assert.deepEqual([r.a.src, r.a.drawn, r.a.enlarge, r.a.missing, r.a.says], [PNG, true, true, false, ""]);
+    // Neither empty box is offered for enlarging, and each says why it is empty.
+    assert.deepEqual([r.b.drawn, r.b.enlarge, r.b.missing, r.b.says], [false, false, true, "This image can't be shown."]);
+    assert.deepEqual([r.c.drawn, r.c.enlarge, r.c.missing, r.c.says], [false, false, true, "This image can't be shown."]);
+  }
+  await media("Option A: tighter header").locator("button.message-image").click();
+  const viewer = page.locator(".viewer-head").locator("xpath=..").getByRole("img", { name: "Option A: tighter header", exact: true });
+  await viewer.waitFor();
+  assert.equal(await viewer.getAttribute("src"), PNG);
+  assert.deepEqual(errors, []);
+  console.log("ok reply images");
+} finally {
+  await browser.close();
+}

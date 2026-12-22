@@ -5834,6 +5834,65 @@ exit 5
     }
 
     #[test]
+    fn an_image_in_an_agents_reply_file_is_shown_with_its_caption_after_a_restart() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project("box", "k", "/");
+        let id = crate::store::new_id();
+        Threads::new(rig.bridge.store().dir())
+            .append(
+                "T",
+                &[Event::Sent {
+                    ticket: None,
+                    group_id: None,
+                    unwatched: false,
+                    id: id.clone(),
+                    at: now_ms(),
+                    text: "Mock up the header".into(),
+                    to: p.id.clone(),
+                    label: "X".into(),
+                    cook: None,
+                    context: None,
+                    author: Author::default(),
+                }],
+            )
+            .unwrap();
+        // A 1x1 PNG, as a researcher embeds one in its reply file.
+        let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+        let replies = rig.dir.path().join(".yoke/replies");
+        fs::create_dir_all(&replies).unwrap();
+        fs::write(
+            replies.join(format!("{id}.md")),
+            format!("Option A keeps the title.\n\n![Option A: tighter header]({png})\n"),
+        )
+        .unwrap();
+        Threads::new(rig.bridge.store().dir())
+            .poll(&rig.bridge, "T")
+            .unwrap();
+
+        // After a restart the window gets the reply with its image by reference, under its
+        // caption, and the reference gives back the bytes the agent wrote.
+        let t = Threads::new(rig.bridge.store().dir());
+        let shown = t.history("T").unwrap();
+        let text = shown
+            .iter()
+            .find_map(|e| match e {
+                Event::Reply { id: r, text, .. } if r == &id => Some(text.clone()),
+                _ => None,
+            })
+            .unwrap();
+        let reference = text
+            .strip_prefix("Option A keeps the title.\n\n![Option A: tighter header](")
+            .and_then(|rest| rest.strip_suffix(')'))
+            .unwrap_or_else(|| panic!("{text:?}"));
+        assert!(reference.starts_with("yoke-image:T."), "{reference}");
+        assert!(
+            reference.ends_with(&format!(".0.{}.1.1", png.len())),
+            "{reference}"
+        );
+        assert_eq!(t.image(reference).unwrap(), png);
+    }
+
+    #[test]
     fn one_unreachable_message_does_not_hide_the_others() {
         let rig = crate::bridge::tests::Rig::new();
         let up = rig.project("box", "k", "/");
