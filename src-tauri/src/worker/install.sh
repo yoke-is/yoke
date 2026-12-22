@@ -54,23 +54,19 @@ if [ "$("$root/bd/bin/bd" --version 2>/dev/null </dev/null | awk 'NR==1 {print $
   mv -f bd "$root/bd/bin/bd"
 fi
 "$root/bd/bin/bd" --version >/dev/null 2>&1 </dev/null || exit 23
-# Shims are created only where no executable is already found. Existing tool setups stay intact.
+# Shims are created only where no executable is already found, and never for bd: one could come
+# before a bd the person has where setup doesn't look. The app and its scripts find Yoke's last. Existing tool setups stay intact.
 mkdir -p "$HOME/.local/bin"
-for tool in node npm rustc cargo codex claude kitchen tmux bd; do
-  # Any bd the login shell finds is the person's, wherever it is: a shim could come before it.
-  [ "$tool" != bd ] || [ "$(command -v bd)" = "$root/bd/bin/bd" ] || continue
+for tool in node npm rustc cargo codex claude kitchen tmux; do
   if ! PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin" command -v "$tool" >/dev/null 2>&1; then
     dest="$HOME/.local/bin/$tool"
     [ ! -e "$dest" ] && [ ! -L "$dest" ] || continue
-    case "$tool" in node|npm) exec_path="$root/node/bin/$tool" ;; rustc|cargo) exec_path="$root/cargo/bin/$tool" ;; codex|claude) exec_path="$root/npm/bin/$tool" ;; kitchen|tmux) exec_path="$root/bin/$tool" ;; bd) exec_path="$root/bd/bin/bd" ;; esac
+    case "$tool" in node|npm) exec_path="$root/node/bin/$tool" ;; rustc|cargo) exec_path="$root/cargo/bin/$tool" ;; codex|claude) exec_path="$root/npm/bin/$tool" ;; kitchen|tmux) exec_path="$root/bin/$tool" ;; esac
     [ -x "$exec_path" ] || continue
     # Fixed home-relative paths avoid interpolating shell metacharacters from a user path.
     profile=''
-    run=$tool
-    # bd's folder is last on PATH, after this shim, so the shim names it in full.
-    [ "$tool" != bd ] || run='"$HOME/.local/share/yoke-worker/bd/bin/bd"'
     [ "$tool" != claude ] || profile='export CLAUDE_CONFIG_DIR="$HOME/.local/share/yoke-worker/claude"'
-    printf '#!/bin/sh\n# Yoke worker tool shim\n%s\nexport CARGO_HOME="$HOME/.local/share/yoke-worker/cargo" RUSTUP_HOME="$HOME/.local/share/yoke-worker/rustup"\nexport PATH="$HOME/.local/share/yoke-worker/bin:$HOME/.local/share/yoke-worker/node/bin:$HOME/.local/share/yoke-worker/cargo/bin:$HOME/.local/share/yoke-worker/npm/bin:$PATH"\nexec %s "$@"\n' "$profile" "$run" > "$dest"
+    printf '#!/bin/sh\n# Yoke worker tool shim\n%s\nexport CARGO_HOME="$HOME/.local/share/yoke-worker/cargo" RUSTUP_HOME="$HOME/.local/share/yoke-worker/rustup"\nexport PATH="$HOME/.local/share/yoke-worker/bin:$HOME/.local/share/yoke-worker/node/bin:$HOME/.local/share/yoke-worker/cargo/bin:$HOME/.local/share/yoke-worker/npm/bin:$PATH"\nexec %s "$@"\n' "$profile" "$tool" > "$dest"
     chmod 700 "$dest"
   fi
 done

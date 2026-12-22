@@ -124,7 +124,7 @@ trait Remote {
 /// the same swarm engine as the app, not the worker's own copy first on PATH. A path that went
 /// missing fails the call rather than falling back to that copy.
 fn script(target: &Target, body: &str) -> String {
-    format!("{{\numask 077\nroot=\"$HOME/.local/share/yoke-worker\"\nexport CLAUDE_CONFIG_DIR=\"$root/claude\"\nfolder={}\nexport PATH=\"$root/bin:$root/node/bin:$root/cargo/bin:$root/npm/bin:$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin${{PATH:+:$PATH}}:$root/bd/bin\"\n[ ! -d \"$root/rustup\" ] || export CARGO_HOME=\"$root/cargo\" RUSTUP_HOME=\"$root/rustup\"\n[ -z \"${{yoke_kitchen-}}\" ] || kitchen() {{ \"$yoke_kitchen\" \"$@\"; }}\n{}\n}}\n", sh_quote(&target.folder), body)
+    format!("{{\numask 077\nroot=\"$HOME/.local/share/yoke-worker\"\nexport CLAUDE_CONFIG_DIR=\"$root/claude\"\nfolder={}\nexport PATH=\"$root/bin:$root/node/bin:$root/cargo/bin:$root/npm/bin:$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin${{PATH:+:$PATH}}:$HOME/bin:$root/bd/bin\"\n[ ! -d \"$root/rustup\" ] || export CARGO_HOME=\"$root/cargo\" RUSTUP_HOME=\"$root/rustup\"\n[ -z \"${{yoke_kitchen-}}\" ] || kitchen() {{ \"$yoke_kitchen\" \"$@\"; }}\n{}\n}}\n", sh_quote(&target.folder), body)
 }
 /// `script` with the kitchen the app runs on that Mac (none yet: empty).
 fn with_kitchen(kitchen: &str, script: &str) -> String {
@@ -400,7 +400,7 @@ fi
         r#"mkdir -p "$root/shim"
 [ ! -L "$root/shim" ] || exit 22
 shim=$(mktemp "$root/shim/kitchen.XXXXXX")
-printf '#!/bin/sh\n# Yoke worker kitchen\nexport PATH="$HOME/.local/share/yoke-worker/bin:$HOME/.local/share/yoke-worker/node/bin:$HOME/.local/share/yoke-worker/cargo/bin:$HOME/.local/share/yoke-worker/npm/bin:$PATH:$HOME/.local/share/yoke-worker/bd/bin"\nexec "$HOME/.local/share/yoke-worker/bin/kitchen" "$@"\n' > "$shim"
+printf '#!/bin/sh\n# Yoke worker kitchen\nexport PATH="$HOME/.local/share/yoke-worker/bin:$HOME/.local/share/yoke-worker/node/bin:$HOME/.local/share/yoke-worker/cargo/bin:$HOME/.local/share/yoke-worker/npm/bin:$PATH:$HOME/bin:$HOME/.local/share/yoke-worker/bd/bin"\nexec "$HOME/.local/share/yoke-worker/bin/kitchen" "$@"\n' > "$shim"
 chmod 700 "$shim"
 mv -f "$shim" "$root/shim/kitchen"
 printf 'kitchen_path=%s\n' "$root/shim/kitchen"
@@ -2576,6 +2576,25 @@ mod tests {
             .output()
             .unwrap();
         assert_eq!(String::from_utf8(ran.stdout).unwrap(), "yoke-kitchen ls\n");
+        // Its agents find Yoke's bd, and the person's before it, even one only in ~/bin.
+        let finds_bd = || {
+            let probe = b"#!/bin/sh\ncommand -v bd\n";
+            with_kitchen_run(&sh, &old, probe).unwrap();
+            let ran = std::process::Command::new(&shim)
+                .env_clear()
+                .env("HOME", dir.path())
+                .env("PATH", "/usr/bin:/bin")
+                .output()
+                .unwrap();
+            String::from_utf8(ran.stdout).unwrap().trim().to_string()
+        };
+        for at in [".local/share/yoke-worker/bd/bin/bd", "bin/bd"] {
+            let bd = dir.path().join(at);
+            std::fs::create_dir_all(bd.parent().unwrap()).unwrap();
+            std::fs::write(&bd, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&bd, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(finds_bd(), bd.display().to_string());
+        }
         // The old one is left as it was.
         assert!(std::fs::read_to_string(&old)
             .unwrap()
@@ -4503,6 +4522,71 @@ esac
         let stop = Arc::new(crate::stop::Stop::load(dir.path()));
         (dir, Arc::new(bridge), stop, target, log)
     }
+    /// `reuse_rig` with a swarm (running or not) in another folder than the one being set up, tools
+    /// that work but aren't Yoke's latest, and an `install.sh` that only leaves its stamp.
+    fn old_tools_rig(
+        running: bool,
+    ) -> (
+        tempfile::TempDir,
+        Arc<KitchenBridge>,
+        Arc<crate::stop::Stop>,
+        Target,
+    ) {
+        let (dir, bridge, stop, mut target, _) = reuse_rig(&[running]);
+        let folder = dir.path().join("second");
+        std::fs::create_dir(&folder).unwrap();
+        target.folder = folder.display().to_string();
+        let home = sh_quote(&dir.path().display().to_string());
+        let old = sh_quote(&facts(true, true).replace("latest=1\n", ""));
+        let ssh = format!("#!/bin/sh\nbody=$(cat)\ncase \"$body\" in\n*'Only machine facts'*) printf '%s' {old}; [ ! -f {home}/installed ] || echo latest=1 ;;\n*YOKE_ARTIFACT*) echo sent >> {home}/artifacts; exit 1 ;;\n*bd_version=*) touch {home}/installed ;;\n*) printf '%s' \"$body\" | HOME={home} /bin/sh -s ;;\nesac\n");
+        std::fs::write(dir.path().join("ssh"), ssh).unwrap();
+        (dir, bridge, stop, target)
+    }
+    #[test]
+    fn setting_up_a_second_folder_keeps_the_engine_the_first_ones_swarm_runs_on() {
+        let (dir, bridge, stop, target) = old_tools_rig(true);
+        let act = |action| {
+            act(
+                Arc::clone(&bridge),
+                Arc::clone(&stop),
+                target.clone(),
+                action,
+            )
+        };
+        assert_eq!(act(Action::Check).unwrap().phase, "missing");
+        // Replacing the engine would send it first, and this Mac refuses it.
+        assert_eq!(act(Action::Install).unwrap().phase, "ready");
+        assert!(dir.path().join("installed").exists());
+        assert!(!dir.path().join("artifacts").exists());
+    }
+    #[test]
+    fn a_folder_yoke_already_connected_isnt_asked_to_install_again() {
+        let (_dir, bridge, stop, target) = old_tools_rig(false);
+        let check = || {
+            act(
+                Arc::clone(&bridge),
+                Arc::clone(&stop),
+                target.clone(),
+                Action::Check,
+            )
+            .unwrap()
+            .phase
+        };
+        assert_eq!(check(), "missing");
+        let connection = |folder: &str| Connection {
+            host: target.host.clone(),
+            folder: folder.into(),
+            project: "p".into(),
+            cook: target.cook(),
+            kitchen: "i1".into(),
+            created_project: false,
+            created_engine: false,
+        };
+        save(&bridge, &[connection("/another")]).unwrap();
+        assert_eq!(check(), "missing");
+        save(&bridge, &[connection(&target.folder)]).unwrap();
+        assert_eq!(check(), "ready");
+    }
     #[test]
     fn a_running_engine_is_reused_without_a_second_claude_signin() {
         let (_dir, bridge, stop, target, log) = reuse_rig(&[true]);
@@ -5380,25 +5464,24 @@ chmod 755 "$root/bin/$t""#,
         let mac = FakeMac::new(&has);
         assert_eq!(mac.install(), Some(0));
         let v = crate::setup::BD_VERSION;
-        let shim = mac.0.path().join(".local/bin/bd");
-        let ran = std::process::Command::new("/usr/bin/perl")
-            .args(["-e", "alarm 20; exec @ARGV"])
-            .arg(shim)
-            .env_clear()
-            .env("HOME", mac.0.path())
-            .env(
-                "PATH",
-                format!(
-                    "{}:/usr/bin:/bin",
-                    mac.0.path().join(".local/bin").display()
-                ),
-            )
-            .output()
-            .unwrap();
         assert_eq!(
-            String::from_utf8(ran.stdout).unwrap(),
+            mac.run("bd --version").1,
             format!("bd version {v} (yoke)\n")
         );
+        // Nothing is put where it could come before a bd the person has or installs later.
+        assert!(!mac.0.path().join(".local/bin/bd").exists());
+    }
+    #[test]
+    fn a_bd_in_the_home_bin_folder_is_still_the_one_used() {
+        let has: Vec<_> = EVERY_TOOL.iter().copied().filter(|t| *t != "bd").collect();
+        let mac = FakeMac::new(&has);
+        mac.tool("bd", "echo old bd");
+        let bin = mac.0.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        std::fs::rename(mac.0.path().join("own-bin/bd"), bin.join("bd")).unwrap();
+        assert_eq!(mac.install(), Some(0));
+        assert_eq!(mac.run("bd --version").1, "old bd\n");
+        assert!(!mac.0.path().join(".local/bin/bd").exists());
     }
     #[test]
     fn a_bd_only_the_login_shell_finds_is_still_the_one_used() {

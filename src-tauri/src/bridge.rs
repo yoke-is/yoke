@@ -3143,6 +3143,9 @@ const RESOLVE_SCRIPT: &str = r#"for t in kitchen bd plow ssh; do
       if [ -x "$d/$t" ]; then p="$d/$t"; break; fi
     done
   fi
+  # Yoke's own bd comes last: a newer bd can't open the task databases an older one made.
+  own="$HOME/.local/share/yoke-worker/bd/bin/bd"
+  [ "$t" != bd ] || [ -n "$p" ] || [ ! -x "$own" ] || p="$own"
   printf '%s=%s\n' "$t" "$p"
 done
 "#;
@@ -4311,6 +4314,31 @@ pub(crate) mod tests {
         assert!(strict.is_some_and(|i| i > 0 && a[i - 1] == "-o" && i < a.len() - 3));
     }
 
+    #[test]
+    fn yokes_own_bd_is_found_only_where_the_mac_has_no_other() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        // Only this folder's tools: not the ones on the Mac running the test.
+        let script = RESOLVE_SCRIPT
+            .replace("/bin/zsh -lc", "false")
+            .replace(" /opt/homebrew/bin /usr/local/bin ", " ");
+        let found = || {
+            let out = std::process::Command::new("/bin/sh")
+                .args(["-c", &script])
+                .env("HOME", home.path())
+                .output()
+                .unwrap();
+            parse_resolved(&String::from_utf8(out.stdout).unwrap()).bd
+        };
+        assert_eq!(found(), None);
+        for at in [".local/share/yoke-worker/bd/bin/bd", "bin/bd"] {
+            let bd = home.path().join(at);
+            std::fs::create_dir_all(bd.parent().unwrap()).unwrap();
+            std::fs::write(&bd, "").unwrap();
+            std::fs::set_permissions(&bd, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(found(), Some(bd.display().to_string()));
+        }
+    }
     #[test]
     fn resolved_tools_ignore_blank_and_non_absolute() {
         let t = parse_resolved("kitchen=/a/kitchen\nbd=\nplow=alias plow=x\nssh=/usr/bin/ssh\n");
