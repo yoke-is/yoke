@@ -25,8 +25,6 @@ const INSIDE_WORDS: usize = 4;
 /// Who speaks for Yoke itself in its records: its notices, the Concierge's notes, the Help bot.
 /// They aren't people, and their names are in nearly every log line.
 const OWN_SPEAKERS: [&str; 3] = ["Yoke", "Concierge", "Help"];
-/// Keys that say who wrote an object: everything inside it was said by someone.
-const SAID_BY: [&str; 4] = ["author", "from", "sender", "by"];
 
 /// What this Mac knows that the log must not show.
 #[derive(Default)]
@@ -91,30 +89,17 @@ impl ChatMatch {
         }
     }
 
-    /// Note what someone said: each RUN-word run of it, or the whole of a message of 2 to RUN-1
-    /// words written with a space (`ship it`, not `in_progress` or `2026-12-21`).
+    /// Note one record: each RUN-word run of it. A value with no space in it (an id, a status, a
+    /// date) and a path or link, whose words name folders and sites a log needs to show, add
+    /// none. Shorter messages are hidden where a log quotes them (`clean`).
     pub fn message(&mut self, text: &str) {
-        self.note(text, text.trim().contains(char::is_whitespace));
-    }
-
-    /// Note a stored value no one is known to have said: only its RUN-word runs, and none of a
-    /// path or a link, whose words name folders and sites a log needs to show.
-    pub fn stored(&mut self, text: &str) {
         let t = text.trim();
         let address = t.starts_with('/') || t.starts_with("~/") || t.contains("://");
-        if t.contains(char::is_whitespace) && !address {
-            self.note(text, false);
+        if !t.contains(char::is_whitespace) || address {
+            return;
         }
-    }
-
-    fn note(&mut self, text: &str, whole: bool) {
         let ws: Vec<String> = words(&plain(text)).into_iter().map(|w| w.2).collect();
-        let runs: Vec<&[String]> = match ws.len() {
-            n if n >= RUN => ws.windows(RUN).collect(),
-            n if n >= 2 && whole => vec![&ws[..]],
-            _ => Vec::new(),
-        };
-        for run in runs {
+        for run in ws.windows(RUN) {
             let h = hash(run);
             if self.want.contains(&h) {
                 self.found.insert(h);
@@ -166,13 +151,13 @@ pub struct Found {
 
 /// Every string of every JSON file and JSON line under `dir` (threads, direct messages, rooms, a
 /// joined project's copy, memory finds, the Library's lists), whatever field holds it, given to
-/// `each` with whether someone said it (it sits in an object that names who wrote it); a line or
-/// file that isn't JSON goes to `each` as text no one is known to have said. Files are read
-/// whatever their size, and links are followed, each folder once. A file or folder that can't be
-/// read is an error, so nothing it holds slips past; a link to nothing holds nothing.
+/// `each`; a line of a file that isn't JSON (the Library's pasted texts, `.md` and `.txt`) goes to
+/// `each` as it is. Files are read whatever their size, and links are followed, each folder once.
+/// A file or folder that can't be read is an error, so nothing it holds slips past; a link that
+/// leads nowhere (to nothing, or round in a loop) holds nothing.
 pub fn read_records(
     dir: &Path,
-    each: &mut dyn FnMut(&str, bool),
+    each: &mut dyn FnMut(&str),
     found: &mut Found,
 ) -> std::io::Result<()> {
     let mut stack = vec![dir.to_path_buf()];
@@ -185,7 +170,13 @@ pub fn read_records(
             let path = entry?.path();
             let linked = std::fs::symlink_metadata(&path)?.file_type().is_symlink();
             let meta = match std::fs::metadata(&path) {
-                Err(e) if linked && e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e)
+                    if linked
+                        && (e.kind() == std::io::ErrorKind::NotFound
+                            || e.raw_os_error() == Some(libc::ELOOP)) =>
+                {
+                    continue
+                }
                 m => m?,
             };
             if meta.is_dir() {
@@ -199,8 +190,8 @@ pub fn read_records(
                     while lines.read_until(b'\n', &mut line)? > 0 {
                         let text = String::from_utf8_lossy(&line);
                         match serde_json::from_str::<serde_json::Value>(&text) {
-                            Ok(v) => walk(&v, None, false, each, found),
-                            Err(_) => each(&text, false),
+                            Ok(v) => walk(&v, None, each, found),
+                            Err(_) => each(&text),
                         }
                         line.clear();
                     }
@@ -210,9 +201,14 @@ pub fn read_records(
                     std::fs::File::open(&path)?.read_to_end(&mut bytes)?;
                     let text = String::from_utf8_lossy(&bytes);
                     match serde_json::from_str::<serde_json::Value>(&text) {
-                        Ok(v) => walk(&v, None, false, each, found),
-                        Err(_) => text.lines().for_each(|l| each(l, false)),
+                        Ok(v) => walk(&v, None, each, found),
+                        Err(_) => text.lines().for_each(&mut *each),
                     }
+                }
+                Some("md" | "txt") => {
+                    let mut bytes = Vec::new();
+                    std::fs::File::open(&path)?.read_to_end(&mut bytes)?;
+                    String::from_utf8_lossy(&bytes).lines().for_each(&mut *each);
                 }
                 _ => {}
             }
@@ -239,18 +235,11 @@ fn named(o: &serde_json::Map<String, serde_json::Value>, key: Option<&str>) -> O
     person.then_some(false)
 }
 
-fn walk(
-    v: &serde_json::Value,
-    key: Option<&str>,
-    said: bool,
-    each: &mut dyn FnMut(&str, bool),
-    found: &mut Found,
-) {
+fn walk(v: &serde_json::Value, key: Option<&str>, each: &mut dyn FnMut(&str), found: &mut Found) {
     match v {
-        serde_json::Value::String(s) => each(s, said),
-        serde_json::Value::Array(a) => a.iter().for_each(|v| walk(v, key, said, each, found)),
+        serde_json::Value::String(s) => each(s),
+        serde_json::Value::Array(a) => a.iter().for_each(|v| walk(v, key, each, found)),
         serde_json::Value::Object(o) => {
-            let said = said || SAID_BY.iter().any(|k| o.contains_key(*k));
             let text = |k: &str| o.get(k).and_then(|v| v.as_str()).map(str::trim);
             if let Some(name) = text("name").filter(|n| !n.is_empty()) {
                 match named(o, key) {
@@ -272,7 +261,7 @@ fn walk(
                 }
             }
             for (k, v) in o {
-                walk(v, Some(k), said, each, found);
+                walk(v, Some(k), each, found);
             }
         }
         _ => {}
@@ -303,7 +292,7 @@ pub fn gather(
     host: Option<String>,
 ) -> std::io::Result<Known> {
     let mut found = Found::default();
-    read_records(dir, &mut |_, _| {}, &mut found)?;
+    read_records(dir, &mut |_| {}, &mut found)?;
     let mut people: Vec<String> = projects.iter().flat_map(|p| members(&p.id)).collect();
     people.extend(host);
     people.extend(account_name());
@@ -386,6 +375,55 @@ fn project_pattern(name: &str) -> Regex {
     Regex::new(&pattern).expect("an escaped name is a valid pattern")
 }
 
+/// `text` with each quoted span of more than one word shown as `[quoted]`, in its own quotes: a
+/// log line that quotes a message, its own or inside another tool's error, shows none of it,
+/// however short. A one-word quote (a file name, an id, a status) stays readable.
+fn quotes_hidden(text: &str) -> String {
+    let word = |c: Option<&char>| c.is_some_and(|c| c.is_alphanumeric());
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let q = chars[i];
+        // An opening quote follows a space or punctuation; a `'` inside a word is an apostrophe.
+        let opens = (q == '"' || q == '\'') && !word(i.checked_sub(1).and_then(|p| chars.get(p)));
+        let close = opens
+            .then(|| {
+                let mut k = i + 1;
+                while k < chars.len() && chars[k] != '\n' {
+                    if q == '"' && chars[k] == '\\' {
+                        k += 2;
+                        continue;
+                    }
+                    if chars[k] == q && (q == '"' || !word(chars.get(k + 1))) {
+                        return Some(k);
+                    }
+                    k += 1;
+                }
+                None
+            })
+            .flatten();
+        match close {
+            Some(k) => {
+                let inner: String = chars[i + 1..k].iter().collect();
+                if inner.contains(char::is_whitespace) || inner.contains("\\n") {
+                    out.push(q);
+                    out.push_str("[quoted]");
+                    out.push(q);
+                } else {
+                    out.extend(&chars[i..=k]);
+                }
+                i = k + 1;
+            }
+            None => {
+                out.push(chars[i]);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
 /// The log lines cleaned: chat hidden, projects numbered, member ids and everything
 /// `Level::Full` hides removed, then each line cut. `chat` gives the records to compare with.
 pub fn clean(
@@ -403,6 +441,7 @@ pub fn clean(
             .collect::<Vec<_>>()
             .join("\n"),
     );
+    text = quotes_hidden(&text);
     let mut matcher = ChatMatch::new(&text);
     chat(&mut matcher);
     text = matcher.hide(&text);
@@ -449,8 +488,8 @@ pub fn text(
     let head = format!(
         "Yoke {version}\n{os}\n\nYoke's recent log ({} lines), cleaned on this Mac before copying: keys and tokens, \
          email addresses, phone numbers, street and IP addresses, home folder names, the names of people in your \
-         projects, member ids, and runs of five or more words that match this Mac's chats are hidden; projects are \
-         shown as project-1, project-2 and so on.\n\n",
+         projects, member ids, quoted text, and runs of five or more words that match this Mac's chats are hidden; \
+         projects are shown as project-1, project-2 and so on.\n\n",
         lines.len()
     );
     let room = crate::report::MAX_DIAGNOSTICS.saturating_sub(head.len());
@@ -475,8 +514,7 @@ pub fn copy_text(
 ) -> std::io::Result<String> {
     let mut failed = None;
     let out = text(version, os, lines, known, home, &mut |m| {
-        let mut each = |t: &str, said: bool| if said { m.message(t) } else { m.stored(t) };
-        if let Err(e) = read_records(dir, &mut each, &mut Found::default()) {
+        if let Err(e) = read_records(dir, &mut |t| m.message(t), &mut Found::default()) {
             failed = Some(e);
         }
     });
@@ -518,7 +556,7 @@ mod tests {
             "yoke: reading /Users/dwhit/Projects/moonbase/notes.md failed".into(),
             "yoke: Moonbase Ops: swarm reopened; Moonbase: ok".into(),
             "yoke: member user_2xYzAbCdEfGh123 left".into(),
-            "yoke: agent said: ship it".into(),
+            "yoke: agent said: \"ship it\"".into(),
         ]
     }
 
@@ -555,7 +593,7 @@ mod tests {
             "[email] bounced; [name] asked [name]",
             "project-2: swarm reopened; project-1: ok",
             "[member] left",
-            "yoke: agent said: [chat]",
+            "yoke: agent said: \"[quoted]\"",
             "Yoke 9.9.9\nmacos 15 arm",
         ] {
             assert!(out.contains(kept), "{kept} missing in:\n{out}");
@@ -614,22 +652,14 @@ mod tests {
         .unwrap();
         let mut seen = Vec::new();
         let mut found = Found::default();
-        read_records(
-            d.path(),
-            &mut |t, said| seen.push((t.to_string(), said)),
-            &mut found,
-        )
-        .unwrap();
-        for (text, said) in [
-            ("move the launch party to thursday", true),
-            ("my bank pin is the usual one", true),
-            ("approve deleting the staging database now", false),
-            ("not json\n", false),
+        read_records(d.path(), &mut |t| seen.push(t.to_string()), &mut found).unwrap();
+        for text in [
+            "move the launch party to thursday",
+            "my bank pin is the usual one",
+            "approve deleting the staging database now",
+            "not json\n",
         ] {
-            assert!(
-                seen.iter().any(|s| s.0 == text && s.1 == said),
-                "{text} ({said}) not in {seen:?}"
-            );
+            assert!(seen.iter().any(|s| s == text), "{text} not in {seen:?}");
         }
         found.people.sort();
         assert_eq!(found.people, ["Guesty McGuest", "Petra Vance", "Rafe Odum"]);
@@ -754,6 +784,7 @@ mod tests {
             "yoke: reading ~/Library/Application Support/is.yoke.app/threads/P2.jsonl failed"
                 .to_string(),
             "yoke: agent said ship it".to_string(),
+            "yoke: kitchen failed: error: no such ticket \"ship it\" (exit 1); see 'move it now', \"config.json\" and 'P2'".to_string(),
         ];
         let out = copy_text("1", "mac", &lines, &known, None, d.path()).unwrap();
         let body = out.split("\n\n").last().unwrap();
@@ -765,10 +796,47 @@ mod tests {
                 "yoke: kitchen said connection",
                 "refused by peer",
                 "yoke: reading ~/Library/Application Support/[link] failed",
-                "yoke: agent said [chat]",
+                "yoke: agent said ship it",
+                "yoke: kitchen failed: error: no such ticket \"[quoted]\" (exit 1); see '[quoted]', \"config.json\" and 'P2'",
             ]
             .join("\n")
         );
+    }
+
+    #[test]
+    fn quoted_words_are_hidden_wherever_a_log_quotes_them() {
+        let lines = vec![
+            "yoke: kitchen: error: pathspec 'fire bob quietly' did not match; wasn't sent"
+                .to_string(),
+            "yoke: ticket Some(\"please fire\\nbob\") and \"ok\" and \"a\" \"b c\"".to_string(),
+            "yoke: it's the agents' turn, isn't it".to_string(),
+            "yoke: relay said {\"error\":\"bad token\",\"code\":\"expired\"}".to_string(),
+        ];
+        let out = clean(&lines, &Known::default(), None, &mut |_| {});
+        assert_eq!(
+            out,
+            [
+                "yoke: kitchen: error: pathspec '[quoted]' did not match; wasn't sent",
+                "yoke: ticket Some(\"[quoted]\") and \"ok\" and \"a\" \"[quoted]\"",
+                "yoke: it's the agents' turn, isn't it",
+                "yoke: relay said {\"error\":\"[quoted]\",\"code\":\"expired\"}",
+            ]
+            .join("\n")
+        );
+    }
+
+    #[test]
+    fn the_librarys_pasted_texts_are_compared_too() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("library/P1/files")).unwrap();
+        std::fs::write(
+            d.path().join("library/P1/files/a.md"),
+            "# Notes\nthe quarterly layoffs list is attached here\n",
+        )
+        .unwrap();
+        let lines = vec!["yoke: read the quarterly layoffs list is attached here".to_string()];
+        let out = copy_text("1", "mac", &lines, &Known::default(), None, d.path()).unwrap();
+        assert!(out.ends_with("yoke: read [chat]"), "{out}");
     }
 
     #[test]
@@ -793,6 +861,7 @@ mod tests {
         std::os::unix::fs::symlink(elsewhere.path(), d.path().join("threads")).unwrap();
         std::os::unix::fs::symlink(d.path(), d.path().join("loop")).unwrap();
         std::os::unix::fs::symlink("/nonexistent/x", d.path().join("stale")).unwrap();
+        std::os::unix::fs::symlink(d.path().join("self"), d.path().join("self")).unwrap();
         let known = gather(d.path(), &[], &|_| Vec::new(), None).unwrap();
         let lines =
             vec!["yoke: ticket the merger with acme closes on friday from Rafe Odum".to_string()];
@@ -829,19 +898,21 @@ mod tests {
             "yoke: Moonbase: ticket \"move the launch party to thursday at noon\" unconfirmed"
                 .to_string(),
             "yoke: Rafe Odum, Dana Whitfield and Hollis Quent are in the room".to_string(),
+            "yoke: kitchen said move the launch party to thursday at noon".to_string(),
         ];
         let out = copy_text("1", "mac", &lines, &known, None, d.path()).unwrap();
         for gone in ["Moonbase", "launch party", "Rafe", "Odum", "Dana", "Hollis"] {
             assert!(!out.contains(gone), "{gone} in:\n{out}");
         }
         assert!(
-            out.contains("yoke: project-1: ticket \"[chat]\" unconfirmed"),
+            out.contains("yoke: project-1: ticket \"[quoted]\" unconfirmed"),
             "{out}"
         );
         assert!(
-            out.contains("yoke: [chat], [name] and [name] are in the room"),
+            out.contains("yoke: [name], [name] and [name] are in the room"),
             "{out}"
         );
+        assert!(out.contains("yoke: kitchen said [chat]"), "{out}");
     }
 
     #[test]
