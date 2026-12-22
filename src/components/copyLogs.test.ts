@@ -143,6 +143,8 @@ describe("copy logs", () => {
     expect(find(mod, "button.copy-logs-copy")!.disabled).toBe(true);
     find(mod, "button.copy-logs-make-link")!.click();
     press(mod);
+    // A second call from anywhere else (a key, a stale handler) is refused as well.
+    mod.makeLink();
     expect(pending.log_link_make).toHaveLength(1);
     expect(pending.log_copy_text).toHaveLength(1);
     pending.log_link_make[0].resolve(LINK);
@@ -184,6 +186,7 @@ describe("copy logs", () => {
     expect(text(mod)).toContain("Deleting…");
     expect(find(mod, "button.copy-logs-link-delete")!.disabled).toBe(true);
     find(mod, "button.copy-logs-link-delete")!.click();
+    mod.deleteLink(LINK.url);
     expect(pending.log_link_delete).toHaveLength(1);
     expect(call).toHaveBeenCalledWith("log_link_delete", { url: LINK.url });
     pending.log_link_delete[0].reject("Couldn't reach yoke.is, so the link still works. Try again.");
