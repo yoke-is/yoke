@@ -9,6 +9,7 @@ import { button, focusKeyed, h } from "../dom";
 import { drewAllAfterPress, earlierLabel, listWindow, showEarlier, windowStart, type ListWindow } from "../listWindow";
 import type { Project } from "../logic";
 import { isGuestIn, viewerIn } from "../role";
+import { putSettingsBehind, settingsInFront } from "../settingsFront";
 import { waitingAsks } from "../thread";
 import { chatTaskRequest } from "./chatTaskPanel";
 import { agentLogWorld, agentMessage } from "./chatView";
@@ -24,16 +25,17 @@ let openFor: string | null = null;
 let over: object | null = null;
 
 /** Whether the log has the right-hand column. A task opened after it, from one of its pills say,
- *  takes the column until it closes. */
+ *  takes the column until it closes, and so do a channel's settings. */
 export function agentChatLogOpen(project: string): boolean {
   const task = chatTaskRequest(project);
-  return openFor === project && (task === null || task === over);
+  return openFor === project && !settingsInFront(project) && (task === null || task === over);
 }
 
 /** Opens the log for `project`, leaving it open if it already is. */
 export function openAgentChatLog(project: string): void {
   if (agentChatLogOpen(project)) return;
   openFor = project;
+  putSettingsBehind(project);
   over = chatTaskRequest(project);
   render();
 }

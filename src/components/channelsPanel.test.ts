@@ -1113,6 +1113,8 @@ describe("direct messages above the channels", () => {
 
   it("lists each conversation by the other person's name, newest first, with its unread count, and opens one", () => {
     dm.dmLists.set("p", { me: "me", conversations: [{ with: "ann", last: last("ann", 3), unread: 2 }, { with: "bo", last: last("bo", 9), unread: 0 }] });
+    // Settings an earlier test left open would cover the conversation.
+    panel.closeChannelSettings();
     dm.open = "bo";
     const opened: string[] = [];
     dm.openDm = (project, other) => void opened.push(`${project}:${other}`);
