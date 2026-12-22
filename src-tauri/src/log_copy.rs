@@ -35,6 +35,8 @@ pub struct Known {
     pub agents: Vec<String>,
     /// Project names, in the order `project-N` numbers them.
     pub projects: Vec<String>,
+    /// Each project's folder name, with that project's place in `projects`.
+    pub folders: Vec<(usize, String)>,
 }
 
 /// One spelling for text that reads the same: composed accents, plain apostrophes and quotes,
@@ -336,11 +338,21 @@ pub fn gather(
     let mut names: Vec<String> = projects.iter().map(|p| p.name.clone()).collect();
     names.extend(found.projects);
     let mut seen = HashSet::new();
-    names.retain(|n| !n.trim().is_empty() && seen.insert(plain(n.trim()).to_lowercase()));
+    let same = |n: &str| plain(n.trim()).to_lowercase();
+    names.retain(|n| !n.trim().is_empty() && seen.insert(same(n)));
+    let folders = projects
+        .iter()
+        .filter_map(|p| {
+            let at = names.iter().position(|n| same(n) == same(&p.name))?;
+            let folder = Path::new(&p.folder).file_name()?.to_string_lossy();
+            Some((at, folder.into_owned()))
+        })
+        .collect();
     Ok(Known {
         people: spellings(people),
         agents: tidy(agents),
         projects: names,
+        folders,
     })
 }
 
@@ -391,31 +403,52 @@ fn readable(text: &str) -> String {
     .into_owned()
 }
 
-/// Where a project's `name` shows in a log. A name of INSIDE_WORDS characters or more is found in
-/// any capitals, inside longer words too (a folder or repo named after it); a shorter one only
-/// as written and between characters that aren't letters, so it doesn't eat ordinary words.
+/// What may stand between the words of a project's name: `moon-base` is also `moon_base`,
+/// `moon.base`, `Moon\ Base`, `moon%20base` and `moonbase` in a log.
+const BETWEEN: &str = r"(?:[-_.+\\\s]|%20){0,3}";
+
+fn between(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '-' | '_' | '.')
+}
+
+/// Where a project's `name` shows in a log, in any capitals. A name of INSIDE_WORDS characters or
+/// more is found inside longer words too (a folder or repo named after it), with its words joined
+/// or split; a shorter one only between characters that aren't letters, so it doesn't eat parts
+/// of ordinary words.
 fn project_pattern(name: &str) -> Regex {
-    // `moon-base` is also `moon_base`, `moon base` and `moonbase` in a log.
-    let escaped: String = name
-        .chars()
-        .map(|c| match c {
-            '-' | '_' | ' ' => r"[-_\s]?".to_string(),
-            c => regex::escape(&c.to_string()),
-        })
-        .collect();
-    // A short name only as a word of its own. The letter after it is checked by `projects_numbered`
-    // rather than matched, so `Zed/Zed` gives both a match.
-    let pattern = if name.chars().count() >= INSIDE_WORDS {
-        format!("(?i)(){escaped}")
-    } else {
-        format!(r"(^|[^\p{{L}}]){escaped}")
-    };
+    let chars: Vec<char> = name.chars().collect();
+    let long = chars.len() >= INSIDE_WORDS;
+    let mut pattern = String::from(if long { "(?i)()" } else { r"(?i)(^|[^\p{L}])" });
+    for (i, &c) in chars.iter().enumerate() {
+        if between(c) {
+            if !between(chars[i - 1]) {
+                pattern.push_str(BETWEEN);
+            }
+            continue;
+        }
+        if long && i > 0 && !between(chars[i - 1]) {
+            // `HarborLights` splits at its capitals; elsewhere a mark may still split a name
+            // written as one word (`harborlights` in the folder `harbor-lights`).
+            let capital = c.is_uppercase() && !chars[i - 1].is_uppercase();
+            pattern.push_str(if capital { BETWEEN } else { "[-_]?" });
+        }
+        pattern.push_str(&regex::escape(&c.to_string()));
+    }
+    // The letter after a short name is checked by `project_marked` rather than matched, so
+    // `Zed/Zed` gives both a match.
     Regex::new(&pattern).expect("an escaped name is a valid pattern")
 }
 
-/// `text` with each match of `name`'s pattern as `project-N`; a short name followed by a letter
-/// is part of another word and stays.
-fn projects_numbered(text: &str, name: &str, n: usize) -> String {
+/// Stands for project N while the others are looked for, so that one named `project` or `1`
+/// isn't found inside a `project-1` already written.
+const PROJECT_MARK: u32 = 0xF0000;
+
+/// `text` with each match of `name`'s pattern as project `n`'s mark; a short name followed by a
+/// letter is part of another word and stays.
+fn project_marked(text: &str, name: &str, n: usize) -> String {
+    let Some(mark) = char::from_u32(PROJECT_MARK + n as u32) else {
+        return text.to_string();
+    };
     let inside = name.chars().count() >= INSIDE_WORDS;
     let mut out = String::with_capacity(text.len());
     let mut from = 0;
@@ -430,11 +463,38 @@ fn projects_numbered(text: &str, name: &str, n: usize) -> String {
             continue;
         }
         out.push_str(&text[from..lead.end()]);
-        out.push_str(&format!("project-{n}"));
+        out.push(mark);
         from = all.end();
     }
     out.push_str(&text[from..]);
     out
+}
+
+/// `text` with every known project's name and folder name as `project-N`.
+fn projects_numbered(text: &str, known: &Known) -> String {
+    let names = known.projects.iter().enumerate();
+    let folders = known.folders.iter().map(|(i, f)| (*i, f));
+    let mut spelled: Vec<(usize, String)> = names
+        .chain(folders)
+        .map(|(i, p)| (i, plain(p).trim_matches(between).to_string()))
+        .filter(|(_, p)| !p.is_empty())
+        .collect();
+    // Longest first, so a project named inside another's name doesn't split it.
+    spelled.sort_by_key(|(_, p)| std::cmp::Reverse(p.chars().count()));
+    let mut text = text.to_string();
+    for (i, name) in spelled {
+        text = project_marked(&text, &name, i + 1);
+    }
+    let last = PROJECT_MARK + known.projects.len() as u32;
+    text.chars().fold(String::new(), |mut out, c| {
+        match c as u32 {
+            m if m > PROJECT_MARK && m <= last => {
+                out.push_str(&format!("project-{}", m - PROJECT_MARK))
+            }
+            _ => out.push(c),
+        }
+        out
+    })
 }
 
 /// Any mark another tool may quote with, as the `"` or `'` it stands for: an escaped `\"` (a JSON
@@ -529,7 +589,10 @@ pub fn clean(
     } else {
         hidden_by_either(&text, &quoted, &unquoted)
     };
-    both.lines()
+    // The report redactor's own mark, also as `quote_marks` spells one the log already held.
+    both.replace("«redacted»", "[hidden]")
+        .replace("\"redacted\"", "[hidden]")
+        .lines()
         .map(|l| match l.char_indices().nth(LINE_CHARS) {
             Some((at, _)) => format!("{}…", &l[..at]),
             None => l.to_string(),
@@ -594,38 +657,38 @@ fn redacted(text: &str, known: &Known, home: Option<&str>) -> String {
         .map(|l| crate::report::redact(l, home))
         .collect::<Vec<_>>()
         .join("\n");
-    // Longest first, so a project named inside another's name doesn't split it.
-    let mut projects: Vec<(usize, String)> = known
-        .projects
-        .iter()
-        .enumerate()
-        .map(|(i, p)| (i, plain(p.trim())))
-        .filter(|(_, p)| !p.is_empty())
-        .collect();
-    projects.sort_by_key(|(_, p)| std::cmp::Reverse(p.chars().count()));
-    for (i, name) in projects {
-        text = projects_numbered(&text, &name, i + 1);
-    }
+    text = projects_numbered(&text, known);
     text = MEMBER.replace_all(&text, "${1}[member]").into_owned();
     // A name of one word (a surname alone, `May`, `Will`) is hidden only where it starts with a
     // capital, so the words it also is stay readable; a full name is hidden however it is written.
-    let (full, words): (Vec<String>, Vec<String>) = known
+    let (full, mut words): (Vec<String>, Vec<String>) = known
         .people
         .iter()
         .cloned()
         .partition(|n| n.contains(|c: char| c.is_whitespace() || c == '-'));
+    // The redactor would hide a full name's first name however it is written (`may`, `will`), but
+    // leaves an agent's name, so first names go to it as agents' and follow the capitals rule.
+    let firsts: Vec<String> = full
+        .iter()
+        .flat_map(|n| {
+            let first = n.split_whitespace().next().map(str::to_string);
+            first.into_iter().chain(crate::mention::handles(n))
+        })
+        .filter(|f| !f.contains(|c: char| c.is_whitespace() || c == '-'))
+        .collect();
+    words.extend(firsts.iter().cloned());
     let people = People {
         host: None,
         names: full,
-        agents: known.agents.clone(),
+        agents: [known.agents.clone(), firsts].concat(),
     };
     // Full names first, so `Rafe Odum` is one `[name]`.
     let text = readable(&redact::redact(&text, Level::Full, &people));
     capitalized_hidden(&text, &words, &known.agents)
 }
 
-/// `text` with each of `words` as `[name]` where it stands as a word starting with a capital,
-/// spelled with or without its accents; an agent's name stays.
+/// `text` with each of `words` as `[name]` where it stands as a word starting with a capital or
+/// after an `@`, spelled with or without its accents; an agent's name stays.
 fn capitalized_hidden(text: &str, words: &[String], agents: &[String]) -> String {
     use unicode_normalization::char::is_combining_mark;
     let bare = |w: &str| -> String { w.nfd().filter(|c| !is_combining_mark(*c)).collect() };
@@ -644,6 +707,7 @@ fn capitalized_hidden(text: &str, words: &[String], agents: &[String]) -> String
                 regex::escape(&head),
                 regex::escape(cs.as_str())
             ));
+            forms.push(format!(r"@(?i:{})\b", regex::escape(&f)));
         }
     }
     if forms.is_empty() {
@@ -651,11 +715,21 @@ fn capitalized_hidden(text: &str, words: &[String], agents: &[String]) -> String
     }
     forms.sort_by_key(|f| std::cmp::Reverse(f.len()));
     forms.dedup();
+    let hide = |re: &Regex, t: &str| {
+        re.replace_all(t, |c: &regex::Captures| {
+            if c[0].starts_with('@') {
+                "@[name]"
+            } else {
+                "[name]"
+            }
+        })
+        .into_owned()
+    };
     match Regex::new(&forms.join("|")) {
-        Ok(re) => re.replace_all(text, "[name]").into_owned(),
+        Ok(re) => hide(&re, text),
         // Too many names for one pattern: one at a time.
         Err(_) => forms.iter().fold(text.to_string(), |t, f| {
-            Regex::new(f).map_or(t.clone(), |re| re.replace_all(&t, "[name]").into_owned())
+            Regex::new(f).map_or(t.clone(), |re| hide(&re, &t))
         }),
     }
 }
@@ -672,8 +746,8 @@ pub fn text(
     let mut body = clean(lines, known, home, chat);
     let head = format!(
         "Yoke {version}\n{os}\n\nYoke's recent log ({} lines), cleaned on this Mac before copying: keys and tokens, \
-         email addresses, phone numbers, street and IP addresses, home folder names, the names of people in your \
-         projects, member ids, quoted phrases, and runs of five or more words that match this Mac's chats are hidden; \
+         email addresses, phone numbers, street and IP addresses, links, home folder names, the names of people \
+         in your projects, member ids, quoted phrases, and runs of five or more words that match this Mac's chats are hidden; \
          projects are shown as project-1, project-2 and so on.\n\n",
         lines.len()
     );
@@ -894,6 +968,7 @@ mod tests {
             ]),
             agents: vec!["otter".into()],
             projects: vec!["Moonbase".into(), "X".into(), "sky-port".into()],
+            ..Known::default()
         };
         let lines = vec![
             "yoke: Whitfield asked otter".to_string(),
@@ -1132,8 +1207,7 @@ mod tests {
     fn a_name_of_one_word_is_hidden_only_where_it_starts_with_a_capital() {
         let known = Known {
             people: spellings(vec!["Will May".into(), "Ångström".into()]),
-            agents: vec![],
-            projects: vec![],
+            ..Known::default()
         };
         let lines: Vec<String> = [
             "yoke: May asked; Will left; will may run in may",
@@ -1310,5 +1384,131 @@ mod tests {
         let out = text("1", "mac", &lines, &Known::default(), None, &mut |_| {});
         assert!(out.len() <= crate::report::MAX_DIAGNOSTICS);
         assert!(out.ends_with("line 1999 ".to_string().as_str()) || out.contains("line 1999"));
+    }
+
+    /// What a Mac with one project and these members hides, read the way the app reads it.
+    fn from_records(name: &str, folder: &str, members: &[&str]) -> Known {
+        let d = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::new(d.path().to_path_buf());
+        let kitchen = crate::store::KitchenRef {
+            host: "local".into(),
+            name: String::new(),
+        };
+        store.add_project(name, folder, kitchen).unwrap();
+        let projects = store.load_projects().unwrap().unwrap();
+        let members = |_: &str| members.iter().map(|m| m.to_string()).collect();
+        gather(d.path(), &projects, &members, None).unwrap()
+    }
+
+    fn cleaned(line: &str, known: &Known) -> String {
+        clean(&[line.to_string()], known, None, &mut |_| {})
+    }
+
+    #[test]
+    fn a_short_project_name_is_hidden_in_any_case_as_a_word_of_its_own() {
+        let known = from_records("Zed", "/tmp/elsewhere", &[]);
+        assert_eq!(
+            cleaned(
+                "yoke: zed-12 blocked; ~/dev/zed/a.rs; ZED ok; amazed",
+                &known
+            ),
+            "yoke: project-1-12 blocked; ~/dev/project-1/a.rs; project-1 ok; amazed"
+        );
+    }
+
+    #[test]
+    fn a_project_named_like_a_number_or_a_placeholder_doesnt_rewrite_the_others() {
+        let known = Known {
+            projects: vec!["Moonbase".into(), "project".into(), "1".into()],
+            ..Known::default()
+        };
+        assert_eq!(
+            cleaned("yoke: moonbase; project; 1", &known),
+            "yoke: project-1; project-2; project-3"
+        );
+    }
+
+    #[test]
+    fn a_projects_folder_name_is_hidden_and_so_is_each_way_to_join_or_split_it() {
+        let known = from_records("Lighthouse Relaunch", "/tmp/harbor-lights/", &[]);
+        assert_eq!(
+            cleaned(
+                "yoke: ~/dev/harbor-lights/a; HarborLights; harborlights; harbor_lights; Harbor Lights",
+                &known
+            ),
+            "yoke: ~/dev/project-1/a; project-1; project-1; project-1; project-1"
+        );
+        let known = from_records("HarborLights", "/tmp/hl", &[]);
+        assert_eq!(
+            cleaned(
+                "yoke: harbor-lights/a; harbor_lights; Harbor Lights; harbor.lights; Harbor\\ Lights; harbor%20lights; hl-3; html",
+                &known
+            ),
+            "yoke: project-1/a; project-1; project-1; project-1; project-1; project-1; project-1-3; html"
+        );
+        // Written as one lower-case word, a name has no known place to split.
+        let known = from_records("harborlights", "/tmp/x9", &[]);
+        assert_eq!(
+            cleaned("yoke: harbor-lights/a; harbor_lights", &known),
+            "yoke: project-1/a; project-1"
+        );
+    }
+
+    #[test]
+    fn a_first_name_that_is_an_ordinary_word_stays_readable_in_lower_case() {
+        let known = from_records(
+            "Moonbase",
+            "/tmp/moonbase",
+            &[
+                "Will Carter",
+                "May Li",
+                "Bo Ek",
+                "Mary-Jane Holt",
+                "山田 太郎",
+            ],
+        );
+        assert_eq!(
+            cleaned("yoke: this may fail and will retry", &known),
+            "yoke: this may fail and will retry"
+        );
+        assert_eq!(
+            cleaned(
+                "yoke: Will left; May asked; Bo said; WILL; will carter; may-li; @will and @bo; mary-jane; 山田 left",
+                &known
+            ),
+            "yoke: [name] left; [name] asked; [name] said; [name]; [name]; [name]; @[name] and @[name]; [name]; [name] left"
+        );
+    }
+
+    #[test]
+    fn a_commit_sha_reads_as_hidden() {
+        let sha = "0a1b2c3d4e".repeat(4);
+        assert_eq!(
+            cleaned(&format!("yoke: at {sha} ok"), &Known::default()),
+            "yoke: at [hidden] ok"
+        );
+        assert_eq!(
+            cleaned(&format!("yoke: at {sha} and `{sha}`"), &Known::default()),
+            "yoke: at [hidden] and \"[hidden]\""
+        );
+        // A line redacted before it reached the log.
+        assert_eq!(
+            cleaned("yoke: at «redacted» ok", &Known::default()),
+            "yoke: at [hidden] ok"
+        );
+    }
+
+    #[test]
+    fn the_copy_says_links_are_hidden() {
+        let lines = [
+            "yoke: GET http://127.0.0.1:1420/a failed".to_string(),
+            "yoke: GET https://yoke.is/x#k=abc failed".to_string(),
+        ];
+        let out = text("1", "mac", &lines, &Known::default(), None, &mut |_| {});
+        assert!(out.contains("street and IP addresses, links, "), "{out}");
+        assert!(
+            out.ends_with("yoke: GET [link] failed\nyoke: GET [link] failed"),
+            "{out}"
+        );
     }
 }
