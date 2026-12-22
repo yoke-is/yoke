@@ -110,7 +110,7 @@ export function roomListSection(call: Call): HTMLElement {
         h(
           "span",
           { class: "help" },
-          "Kept on Yoke's server, not on a Mac, so there is no sharing to stop. Open it at app.yoke.is to choose who is in it.",
+          "This project is kept on Yoke's server, so sharing can't be stopped here. Open it at app.yoke.is to choose who is in it.",
         ),
       );
     }

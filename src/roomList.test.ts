@@ -97,7 +97,7 @@ describe("room list", () => {
     const [here, server] = [...el.querySelectorAll("li")];
     expect(buttons(here, "Stop sharing…")).toHaveLength(1);
     expect(server.textContent).toContain("Launch plan");
-    expect(server.textContent).toContain("Kept on Yoke's server");
+    expect(server.textContent).toContain("kept on Yoke's server");
     expect(server.textContent).toContain("app.yoke.is");
     expect(server.querySelectorAll("button")).toHaveLength(0);
     expect(el.textContent).toContain("2 of 50 shared projects");

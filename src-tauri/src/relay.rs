@@ -189,7 +189,7 @@ pub const SIGN_IN_REFUSED: &str =
 
 /// Deleting the room would erase the only live copy of its project, so the relay refused.
 pub const KEPT_ON_SERVER: &str =
-    "This project is kept on Yoke's server, so Stop sharing can't end it. Open it at app.yoke.is to choose who is in it.";
+    "This project is kept on Yoke's server, so sharing can't be stopped here. Open it at app.yoke.is to choose who is in it.";
 
 /// Known sign-in, permission and temporary sharing problems; other errors as `why`.
 fn identity(e: ureq::Error) -> String {

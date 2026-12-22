@@ -757,7 +757,7 @@ impl Rooms {
     /// The signed-in person's project rooms (phone links aren't listed: they don't count against
     /// the limit) on this app's server and on each Yoke server a project here is shared on, each
     /// with the project here it serves. A moved project's old room is left out while its new one
-    /// is listed: that row's Stop sharing ends both. A server that can't be read is named in
+    /// is listed: that row's Stop sharing ends both, unless the server keeps the project. A server that can't be read is named in
     /// `unlisted`, and the others are listed still.
     pub fn owned(&self) -> Result<OwnedRoomsView, String> {
         let here = self.here();
@@ -787,7 +787,10 @@ impl Rooms {
         if listed.is_empty() && unlisted.len() == servers.len() {
             return Err(unlisted.join(" "));
         }
-        let ids: Vec<String> = listed.iter().map(|(_, r)| r.room.clone()).collect();
+        // One kept on the server has no Stop sharing, so the room it moved from keeps its own.
+        let ids: Vec<String> = (listed.iter().filter(|(_, r)| !r.on_server))
+            .map(|(_, r)| r.room.clone())
+            .collect();
         let old_of = |room: &str| {
             shared
                 .iter()
@@ -834,7 +837,8 @@ impl Rooms {
     /// Stop sharing through the host's room `room` on `server` for good (its guests are cut off
     /// and its links stop working), then forget it here: its project can open a new room. For a
     /// moved project, either of its rooms ends both, the old one first, so nothing still lets
-    /// people in when the new one can't be deleted. The rooms deleted.
+    /// people in when the new one can't be deleted. The rooms deleted: only the old one when that
+    /// was asked for and the server keeps the project in the new one.
     pub fn delete(&self, room: &str, server: &str) -> Result<Vec<String>, String> {
         if !self.trusts(server) {
             return Err("That project is shared on a server Yoke doesn't know.".into());
@@ -864,7 +868,12 @@ impl Rooms {
                 OLD_ROOM_KEPT.to_string()
             })?;
         }
-        relay::delete_room(&relay, &self.token, &now)?;
+        match relay::delete_room(&relay, &self.token, &now) {
+            Err(e) if e == relay::KEPT_ON_SERVER && now != room => {
+                return Ok(vec![room.to_string()]);
+            }
+            r => r?,
+        }
         self.forget(&now);
         Ok(from.map(|f| f.room).into_iter().chain([now]).collect())
     }
@@ -2507,6 +2516,41 @@ mod tests {
         assert_eq!(shown, [(Some("Launch plan"), true), (None, false)]);
         let refused = r.delete(ROOM, &own).unwrap_err();
         assert_eq!(refused, relay::KEPT_ON_SERVER);
+    }
+
+    #[test]
+    fn the_room_a_server_kept_project_moved_from_can_still_be_ended() {
+        let d = tempfile::tempdir().unwrap();
+        let (own, seen) = relay_routes(|line| {
+            if line.starts_with("GET /api/rooms ") {
+                let body = format!(
+                    r#"{{"rooms":[{{"room":"{ROOM}","org":"o","kind":"project","created":9,"on_server":true}}],"quota":50}}"#
+                );
+                return json_reply("200 OK", &body);
+            }
+            json_reply("409 Conflict", r#"{"error":"tasks_on_server"}"#)
+        });
+        std::thread::spawn(move || seen.into_iter().for_each(drop));
+        let (test, test_held) = server(&[OLD_ROOM], &Arc::default());
+        let r = on_servers(d.path(), &own, &test);
+        let old = room::new_room("Moved", &test, OLD_ROOM, "org_1", 0);
+        HostRoom::new(d.path(), old.moved_to(&own, ROOM, "org_1", "host", 0)).unwrap();
+
+        let name = Some("Moved".to_string());
+        assert_eq!(
+            listed(&r),
+            [
+                (OLD_ROOM.to_string(), test.clone(), name.clone()),
+                (ROOM.to_string(), own.clone(), name),
+            ]
+        );
+        assert_eq!(r.delete(OLD_ROOM, &test).unwrap(), [OLD_ROOM]);
+        assert!(test_held.lock().unwrap().is_empty());
+        assert!(
+            room::path(d.path(), "Moved").exists(),
+            "still shared from the server"
+        );
+        assert_eq!(listed(&r).len(), 1);
     }
 
     #[test]
