@@ -268,7 +268,11 @@ carry("composer", async () => {
     said = await b.vc.controller.handOff();
     if (built === b && current === p) setDraft(b, said);
   }
-  const now = new Map([...before, ...copy()]);
+  // The first copy only stands in for a project the list no longer shows (closed meanwhile, its
+  // state dropped by a redraw); for one still listed, what was sent or cleared meanwhile is gone.
+  const listed = new Set(state.projects.map((x) => x.id));
+  const now = copy();
+  for (const [k, c] of before) if (!now.has(k) && c.project && !listed.has(c.project)) now.set(k, c);
   if (b && p && said !== null) now.set(p.id, { project: p.id, place: "composer", key: p.id, text: said });
   return [...now.values()];
 }, (items) => {

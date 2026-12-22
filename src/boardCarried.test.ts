@@ -27,6 +27,18 @@ describe("a card's post a reload carried", () => {
     await vi.waitFor(() => expect(hostDrawer(el)?.querySelector<HTMLTextAreaElement>(".discussion-box textarea")?.value).toBe("Not sent yet"));
   });
 
+  it("shows a carried post in its card's box when that card is already open", async () => {
+    const { el } = hostBoard();
+    await vi.waitFor(() => expect(el.textContent).toContain("Card panel"));
+    await openBead("yoke-5si.6");
+    await vi.waitFor(() => expect(hostDrawer(el)?.querySelector(".discussion-box textarea")).not.toBeNull());
+    // The person is in the box: a redraw keeps a focused field's own value.
+    hostDrawer(el)!.querySelector<HTMLTextAreaElement>(".discussion-box textarea")!.focus();
+    restore([{ project: hostProject.id, place: "board", key: "discussion:yoke-5si.6", text: "Came back" }]);
+    // An earlier test's post for the same card may come first.
+    await vi.waitFor(() => expect(hostDrawer(el)?.querySelector<HTMLTextAreaElement>(".discussion-box textarea")?.value).toContain("Came back"));
+  });
+
   it("keeps an epic post it carried through another view too", async () => {
     const carried = { project: hostProject.id, place: "board", key: "discussion:epic-1", text: "About the epic" };
     restore([carried]);

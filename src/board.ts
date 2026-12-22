@@ -1061,7 +1061,10 @@ class Board {
   private async close(): Promise<boolean> {
     if (!(await this.closeCanvas())) return false;
     // An unsent post goes with its card: nothing else would show it, or keep it through a restart.
-    if (this.detail) this.discussionDrafts.delete(this.detail.id);
+    if (this.detail) {
+      this.discussionDrafts.delete(this.detail.id);
+      this.carriedDiscussions.delete(this.detail.id);
+    }
     this.detail = null;
     this.render();
     this.presentation?.close();
@@ -2936,6 +2939,12 @@ class Board {
       const before = this.discussionDrafts.get(id);
       this.discussionDrafts.set(id, before?.trim() && before !== c.text ? `${before}\n${c.text}` : c.text);
     }
+    // A card already open shows it now, so the next keystroke there doesn't replace it; its box
+    // may have focus, and a redraw puts a focused field's own value back.
+    const open = this.detail ? this.discussionDrafts.get(this.detail.id) : undefined;
+    const box = this.el.querySelector<HTMLTextAreaElement>(".drawer .discussion-box textarea");
+    if (open !== undefined && box) box.value = open;
+    if (this.detail && items.length) this.render();
   }
 
   /** Posts to the project chat about the card: a person or an agent answers as in the chat. */

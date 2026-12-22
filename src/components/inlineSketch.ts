@@ -275,4 +275,8 @@ export function openInlineSketch(id: string, io: SketchIO) {
 }
 export function inlineSketch(id: string): HTMLElement | null { const sketch = sketches.get(id); return sketch?.open ? sketch.root : null; }
 export function hasSketchDrafts(): boolean { return carriedSketches.size > 0 || heldSketches.size > 0 || [...sketches.values()].some(sketch => sketch.open || sketch.busy || !sketch.empty || !!sketch.note.value); }
-export function dropSketches(keep: Set<string>) { for (const [id, sketch] of sketches) if (!keep.has(id)) { sketch.destroy(); sketches.delete(id); } }
+export function dropSketches(keep: Set<string>) {
+  for (const [id, sketch] of sketches) if (!keep.has(id)) { sketch.destroy(); sketches.delete(id); }
+  // A project gone from the list takes what a reload carried for it too.
+  for (const id of [...carriedSketches.keys(), ...heldSketches.keys()]) if (!keep.has(id)) { carriedSketches.delete(id); heldSketches.delete(id); }
+}

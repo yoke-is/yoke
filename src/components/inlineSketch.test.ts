@@ -60,6 +60,13 @@ it("acknowledges a staged sketch when Stop wins before draft cleanup",async()=>{
  expect(r.io.attach).toHaveBeenCalledTimes(1);expect(root.textContent).toContain("Sketch attached");expect(root.textContent).toContain("Stopped");
  running=true;root.querySelector<HTMLButtonElement>(".primary")!.click();await flush();expect(r.io.attach).toHaveBeenCalledTimes(1);
 });
+it("forgets what a reload carried for a project gone from the list",async()=>{
+ const {restore}=await import("../carry");
+ restore([{project:"gone",place:"sketch",key:"gone",text:JSON.stringify({scene:scene("carried"),note:""})}]);
+ expect(hasSketchDrafts()).toBe(true);
+ dropSketches(new Set(["p1"]));
+ expect(hasSketchDrafts()).toBe(false);
+});
 it("counts a sketch a reload carried as one started, until it opens",async()=>{
  const {restore}=await import("../carry");
  const {sketchInProgress,hasSketchDrafts}=await import("./inlineSketch");

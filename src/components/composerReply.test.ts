@@ -80,9 +80,27 @@ describe("reply drafts in the composer", () => {
     draw();
     referTo(p as never, "yoke-9");
     const going = gather();
-    // The relist's redraw, without the closed project, runs while the hand-off waits.
+    // The relist, without the closed project, and its redraw run while the hand-off waits.
+    app.state.projects = [];
     dropComposers(new Set());
-    expect((await going).filter((c) => c.key === "p#ref").map((c) => c.text)).toEqual(["yoke-9"]);
+    try {
+      expect((await going).filter((c) => c.key === "p#ref").map((c) => c.text)).toEqual(["yoke-9"]);
+    } finally {
+      app.state.projects = [p];
+    }
+  });
+
+  it("doesn't bring back what was cleared in a project still listed while the words are finished", async () => {
+    const { composer, referTo, dropComposers } = await import("./composer");
+    const { gather } = await import("../carry");
+    const draw = () => document.body.replaceChildren(composer(p as never));
+    app.render.mockImplementation(draw);
+    draw();
+    referTo(p as never, "yoke-9");
+    const going = gather();
+    // Cleared meanwhile, as a send does; the project is still listed.
+    dropComposers(new Set());
+    expect((await going).filter((c) => c.key === "p#ref")).toEqual([]);
   });
 
   it("hands over what was added while the words being said are finished, too", async () => {
