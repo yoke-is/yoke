@@ -264,14 +264,189 @@ fn excerpt(text: &str, chars: usize, file: &str) -> String {
     format!("{cut}\n\n(Cut here. All of it is in ~/.yoke/replies/shown/{file}.)")
 }
 
-/// A ticket for the lead that Yoke holds while everything is stopped, in `lead-tickets/<project id>/`.
+/// Where a message a researcher answered stands with the lead. None of these says the work is
+/// done: the answer is research, and only the task on the Board says it was carried out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Stage {
+    /// Not sent to the lead yet.
+    #[default]
+    Waiting,
+    /// Being sent. Found so by a later poll, Yoke quit in between and the lead may have it.
+    Sending,
+    /// The lead was asked, and hasn't recorded what it did about it.
+    Asked,
+    /// The lead recorded who has the work.
+    Queued,
+    /// The lead recorded why the work can't start.
+    Blocked,
+    /// The lead recorded that the message needs no work after all.
+    Nothing,
+}
+
+/// What the lead is told of a researcher's answer, one file per message in
+/// `lead-tickets/<project id>/`. One that asks for work stays there, so a message never asks the
+/// lead twice.
 #[derive(Serialize, Deserialize)]
 struct LeadTicket {
     /// The message it is about.
     id: String,
-    /// It asks for work; otherwise it is a notice.
+    /// It asks the lead to act; otherwise it is a notice.
     ask: bool,
+    /// The ticket's words, dropped once the lead records what it did.
     text: String,
+    /// The lead must record what it did about the work that remains.
+    #[serde(default)]
+    work: bool,
+    #[serde(default)]
+    stage: Stage,
+    /// What remains, for the lead's list of open handoffs.
+    #[serde(default)]
+    remains: String,
+    /// The words whose tasks the ticket lists when it is sent.
+    #[serde(default)]
+    names: String,
+    /// Not sent before this, in ms, after the swarm refused it.
+    #[serde(default)]
+    not_before: u64,
+    /// The chat already says the lead couldn't be told.
+    #[serde(default)]
+    noted: bool,
+    /// What the lead wrote when it recorded what it did.
+    #[serde(default)]
+    recorded: String,
+}
+
+/// Held while a [`LeadTicket`] file is read and rewritten, never while one is sent.
+static LEAD_TICKETS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// How long a ticket the swarm refused waits before Yoke sends it again.
+const LEAD_RETRY_MS: u64 = 60_000;
+
+/// Starts a post in which the lead records what it did about a handoff.
+const RECORD: &str = "<!-- yoke:handoff ";
+
+/// Change the saved ticket at `path` by `change`; whether it was there to change.
+fn change_ticket(
+    path: &Path,
+    change: impl FnOnce(&mut LeadTicket) -> bool,
+) -> std::io::Result<bool> {
+    let _g = LEAD_TICKETS.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut ticket) = read_json::<LeadTicket>(path)? else {
+        return Ok(false);
+    };
+    if !change(&mut ticket) {
+        return Ok(false);
+    }
+    write_json(path, &ticket)?;
+    Ok(true)
+}
+
+/// Take the lines at the top of the lead's post that record what it did about a handoff, such as
+/// `<!-- yoke:handoff msg-ID queued -->`, and save each. What is left to show, None when that is
+/// nothing. A record that says neither who has the work nor why it can't start isn't one: the
+/// post stays as written and the handoff stays open.
+pub(super) fn take_records(
+    store: &Path,
+    project: &str,
+    post: &str,
+) -> std::io::Result<Option<String>> {
+    let mut records = Vec::new();
+    let mut rest = post.trim_start();
+    while let Some((said, after)) = (rest.strip_prefix(RECORD)).and_then(|r| r.split_once("-->")) {
+        let mut words = said.split_whitespace();
+        let (Some(id), Some(stage), None) = (words.next(), words.next(), words.next()) else {
+            break;
+        };
+        let stage = match stage {
+            "queued" => Stage::Queued,
+            "blocked" => Stage::Blocked,
+            "nothing" => Stage::Nothing,
+            _ => break,
+        };
+        let id = id.strip_prefix("msg-").unwrap_or(id);
+        if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
+            break;
+        }
+        records.push((id, stage));
+        rest = after.trim_start();
+    }
+    let unsaid = rest.is_empty() && records.iter().any(|(_, stage)| *stage != Stage::Nothing);
+    if records.is_empty() || unsaid {
+        return Ok(Some(post.into()));
+    }
+    for (id, stage) in records {
+        let path = held_dir(store, project).join(format!("{id}.json"));
+        change_ticket(&path, |ticket| {
+            ticket.stage = stage;
+            ticket.recorded = rest.chars().take(2_000).collect();
+            ticket.text.clear();
+            ticket.names.clear();
+            ticket.work
+        })?;
+    }
+    Ok((!rest.is_empty()).then(|| rest.into()))
+}
+
+/// The handoffs `project`'s lead was asked to act on and hasn't recorded anything about, oldest
+/// first, a line each.
+pub(crate) fn open_handoffs(store: &Path, project: &str) -> Vec<String> {
+    let mut open: Vec<LeadTicket> = (fs::read_dir(held_dir(store, project)).into_iter())
+        .flatten()
+        .flatten()
+        .filter_map(|entry| read_json(&entry.path()).ok().flatten())
+        .filter(|ticket: &LeadTicket| ticket.work && ticket.stage == Stage::Asked)
+        .collect();
+    // A message's id starts with when it was sent.
+    open.sort_by(|a, b| a.id.cmp(&b.id));
+    const SHOWN: usize = 10;
+    let mut lines: Vec<String> = (open.iter().take(SHOWN))
+        .map(|ticket| {
+            let remains: String = ticket.remains.chars().take(200).collect();
+            format!("msg-{}: {remains}", ticket.id)
+        })
+        .collect();
+    if open.len() > SHOWN {
+        let ids: Vec<_> = open[SHOWN..]
+            .iter()
+            .map(|t| format!("msg-{}", t.id))
+            .collect();
+        lines.push(format!("Also {}", ids.join(", ")));
+    }
+    lines
+}
+
+/// The tasks on the Board that `text` names, for the lead's ticket.
+fn tasks_named(b: &KitchenBridge, project: &Project, text: &str) -> String {
+    let beads = match crate::beads::list_within(b, project, Duration::from_secs(5)) {
+        Ok(beads) => beads,
+        Err(error) => {
+            eprintln!("yoke: reading the tasks a handoff names: {error}");
+            return "Yoke couldn't read the Board to list the tasks this names.".into();
+        }
+    };
+    let named = crate::accountable::named(text, &beads);
+    if named.is_empty() {
+        return "This names no task on the Board.".into();
+    }
+    const SHOWN: usize = 20;
+    let mut out = String::from("[Tasks this names, as the Board has them]");
+    for bead in named.iter().take(SHOWN) {
+        let who =
+            (bead.assignee.as_deref().filter(|who| !who.is_empty())).unwrap_or("nobody has it");
+        out.push_str(&format!(
+            "\n- {} ({}, {}): {}",
+            bead.id,
+            bead.status,
+            preamble::inline(who),
+            preamble::inline(&bead.title)
+        ));
+    }
+    if named.len() > SHOWN {
+        let more: Vec<_> = named[SHOWN..].iter().map(|bead| bead.id.as_str()).collect();
+        out.push_str(&format!("\n- Also {}", more.join(", ")));
+    }
+    out + "\n[End of tasks]"
 }
 
 fn held_dir(store: &Path, project: &str) -> PathBuf {
@@ -484,83 +659,135 @@ impl Dispatch {
 }
 
 impl Threads {
-    /// Tell the lead a researcher answered the person's message. Unless the researcher says
-    /// nothing is left, and the lead has seen the message or isn't named in it, the lead is asked
-    /// to act on it, with the person's words and the answer.
-    pub(super) fn tell_lead(
+    /// Save what the lead is told of a researcher's answer, before the answer shows, so Yoke
+    /// quitting in between loses nothing. Unless the researcher says nothing is left, and the lead
+    /// has seen the message or isn't named in it, the lead is asked to act on it, with the
+    /// person's words and the answer. A message the lead was already asked about isn't saved again.
+    pub(super) fn keep_lead_ticket(
         &self,
         b: &KitchenBridge,
         project: &Project,
         thread: &str,
         answered: Answered,
-    ) {
+    ) -> std::io::Result<()> {
         let ticket = self.lead_ticket(b, project, thread, answered);
-        if crate::remote_recovery::running(b).is_ok() {
-            return self.send_lead_ticket(b, project, &ticket);
-        }
         let held = held_dir(b.store().dir(), &project.id);
-        let kept = fs::create_dir_all(&held)
-            .and_then(|()| write_json(&held.join(format!("{}.json", ticket.id)), &ticket));
-        if let Err(error) = kept {
-            eprintln!(
-                "yoke: couldn't keep the lead's ticket on {}: {error}",
-                ticket.id
-            );
-            self.note_lead_untold(project, &ticket);
+        fs::create_dir_all(&held)?;
+        let path = held.join(format!("{}.json", ticket.id));
+        let _g = LEAD_TICKETS.lock().unwrap_or_else(|e| e.into_inner());
+        if path.exists() {
+            return Ok(());
         }
+        write_json(&path, &ticket)
     }
 
-    /// Send the lead what [`Self::tell_lead`] held for `project` while everything was stopped,
-    /// each once. For a poll that reaches every project: an answered message is no longer polled.
-    pub(super) fn send_held_lead_tickets(
+    /// Send the lead what [`Self::keep_lead_ticket`] saved for `project`, each once: at once, and
+    /// from a poll that reaches every project, since an answered message is no longer polled.
+    pub(super) fn send_lead_tickets(
         &self,
         b: &KitchenBridge,
         project: &Project,
         deliver: &dyn Fn() -> bool,
     ) {
+        // One sender at a time, so a ticket found half sent is one an earlier run left.
+        let Ok(_active) = self.agent_enter(&project.id, "lead-tickets") else {
+            return;
+        };
         let Ok(held) = fs::read_dir(held_dir(b.store().dir(), &project.id)) else {
             return;
         };
-        for path in held.flatten().map(|entry| entry.path()) {
-            if !deliver() || crate::remote_recovery::running(b).is_err() {
-                return;
-            }
+        let mut held: Vec<PathBuf> = held.flatten().map(|entry| entry.path()).collect();
+        held.sort();
+        for path in held {
             let Ok(Some(ticket)) = read_json::<LeadTicket>(&path) else {
                 continue;
             };
-            // Gone from disk first, so a ticket that may have been queued is never sent again.
-            if fs::remove_file(&path).is_ok() {
-                self.send_lead_ticket(b, project, &ticket);
+            if !matches!(ticket.stage, Stage::Waiting | Stage::Sending)
+                || ticket.not_before > now_ms()
+            {
+                continue;
+            }
+            if !deliver() || crate::remote_recovery::running(b).is_err() {
+                return;
+            }
+            if let Err(error) = self.send_lead_ticket(b, project, &path, &ticket) {
+                eprintln!("yoke: telling the lead {} was answered: {error}", ticket.id);
             }
         }
     }
 
-    fn send_lead_ticket(&self, b: &KitchenBridge, project: &Project, ticket: &LeadTicket) {
-        let sent = if ticket.ask {
-            b.send_yoke_ask(project, CHIEF_OF_STAFF, &ticket.text)
+    fn send_lead_ticket(
+        &self,
+        b: &KitchenBridge,
+        project: &Project,
+        path: &Path,
+        ticket: &LeadTicket,
+    ) -> std::io::Result<()> {
+        if !ticket.ask {
+            // Gone from disk first, so one that may have been queued is never sent again.
+            fs::remove_file(path)?;
+            if let Err(error) = b.send_notice(project, CHIEF_OF_STAFF, &ticket.text) {
+                eprintln!(
+                    "yoke: couldn't tell the lead {} was answered: {error}",
+                    ticket.id
+                );
+            }
+            return Ok(());
+        }
+        let sent = if ticket.stage == Stage::Sending {
+            Err(BridgeError::Unconfirmed(
+                "Yoke quit while sending it".into(),
+            ))
         } else {
-            b.send_notice(project, CHIEF_OF_STAFF, &ticket.text)
+            let text = if ticket.work {
+                let tasks = tasks_named(b, project, &ticket.names);
+                format!("{}\n\n{tasks}", ticket.text)
+            } else {
+                ticket.text.clone()
+            };
+            change_ticket(path, |t| {
+                t.stage = Stage::Sending;
+                true
+            })?;
+            b.send_yoke_ask(project, CHIEF_OF_STAFF, &text)
         };
+        // Only `Unconfirmed` may have queued it; any other failure came first.
+        let refused = matches!(&sent, Err(e) if !matches!(e, BridgeError::Unconfirmed(_)));
+        change_ticket(path, |t| {
+            // The lead may have recorded what it did already.
+            if t.stage == Stage::Sending {
+                t.stage = if refused {
+                    Stage::Waiting
+                } else {
+                    Stage::Asked
+                };
+            }
+            t.not_before = if refused { now_ms() + LEAD_RETRY_MS } else { 0 };
+            t.noted |= sent.is_err();
+            true
+        })?;
         if let Err(error) = sent {
             eprintln!(
-                "yoke: couldn't tell the lead {} was answered: {error}",
+                "yoke: couldn't ask the lead to act on {}: {error}",
                 ticket.id
             );
-            self.note_lead_untold(project, ticket);
+            if !ticket.noted {
+                self.note_lead_untold(
+                    project,
+                    &if refused {
+                        format!("The project lead hasn't been told yet what remains to be done for msg-{}. Yoke will keep trying.", ticket.id)
+                    } else {
+                        format!("Yoke couldn't confirm that the project lead was told what remains to be done for msg-{}. Ask the lead about it.", ticket.id)
+                    },
+                );
+            }
         }
+        Ok(())
     }
 
-    /// Tell the host the lead may not know what is left to do; a notice that asked for nothing
-    /// is no loss.
-    fn note_lead_untold(&self, project: &Project, ticket: &LeadTicket) {
-        if !ticket.ask {
-            return;
-        }
-        let note = format!(
-            "Yoke couldn't confirm that the project lead was told what remains to be done for msg-{}. Ask the lead about it.",
-            ticket.id
-        );
-        if let Err(error) = self.record_notice(project, None, None, &note) {
+    /// Tell the host the lead may not know what is left to do.
+    pub(super) fn note_lead_untold(&self, project: &Project, note: &str) {
+        if let Err(error) = self.record_notice(project, None, None, note) {
             eprintln!("yoke: couldn't note that in the chat: {error}");
         }
     }
@@ -589,13 +816,29 @@ impl Threads {
             .is_some_and(|left| left.trim_end_matches('.').eq_ignore_ascii_case("nothing"));
         let named =
             answered.unseen && (sent.as_ref()).is_some_and(|(text, ..)| names_lead(project, text));
-        let ticket = |ask, text| LeadTicket {
+        let ticket = LeadTicket {
             id: id.into(),
-            ask,
-            text,
+            ask: true,
+            text: String::new(),
+            work: !settled,
+            stage: Stage::Waiting,
+            remains: preamble::inline(
+                answered
+                    .left
+                    .as_deref()
+                    .unwrap_or("the researcher didn't say what remains"),
+            ),
+            names: String::new(),
+            not_before: 0,
+            noted: false,
+            recorded: String::new(),
         };
         if settled && !named {
-            return ticket(false, line);
+            return LeadTicket {
+                ask: false,
+                text: line,
+                ..ticket
+            };
         }
         let outbox = format!("through ~/.yoke/outbox/{}/", project.id);
         let remains = match answered.left.as_deref() {
@@ -605,7 +848,7 @@ impl Threads {
                     Some(left) => format!("\n\n[What remains, in the researcher's words]\n{}\n[End of what remains]", excerpt(left, 2_000, file)),
                     None => " The researcher didn't say what remains, so that is whatever the message asks for that the answer doesn't show as done.".into(),
                 };
-                format!("An answer isn't the work being done. Start what remains, or queue it with someone, now, on its existing task if it has one. Then post in the project chat who has it, or why it can't start, {outbox}. If nothing remains after all, end your turn without a post.{what}")
+                format!("The research is answered; the work isn't done. Start what remains, or queue it with someone, now, on its existing task if it has one. Then post in the project chat who has it and on which task, {outbox}. Make the file's first line <!-- yoke:handoff msg-{id} queued -->, which Yoke takes out. If it can't start, put blocked in place of queued and write why. If the message needs no work after all, put nothing; that needs no other words. Yoke keeps this on your list of open handoffs until one of those is posted.{what}")
             }
         };
         let (name, request) = match &sent {
@@ -621,14 +864,19 @@ impl Threads {
                 format!("Read msg-{id} in the project chat."),
             ),
         };
-        ticket(
-            true,
-            format!(
+        LeadTicket {
+            text: format!(
                 "{line} {remains}\n\n[{name}'s message msg-{id}]\n{}\n[End of {name}'s message]\n\n[The answer, from an agent, not a person]\n{}\n[End of the answer]",
                 request.trim(),
                 excerpt(answered.text, 6_000, file),
             ),
-        )
+            names: format!(
+                "{request}\n{}\n{}",
+                answered.left.as_deref().unwrap_or_default(),
+                crate::chat::text_only(answered.text)
+            ),
+            ..ticket
+        }
     }
 
     /// A progress file requests a handoff. It becomes a receipt only after runtime confirmation.
@@ -912,30 +1160,30 @@ impl Threads {
                 }
                 fresh.push(answer);
             }
+            if let (true, Some((file, text))) = (dispatch.lead, &answer) {
+                let line = format!(
+                    "@{} answered msg-{id}, which you handed off, in the project chat.",
+                    dispatch.label
+                );
+                self.keep_lead_ticket(
+                    b,
+                    project,
+                    thread,
+                    Answered {
+                        id,
+                        line,
+                        text,
+                        file,
+                        left,
+                        unseen: false,
+                    },
+                )?;
+            }
             self.append(thread, &fresh)?;
             fresh
         };
-        let answered = fresh
-            .iter()
-            .any(|e| matches!(e, Event::Reply { is_final: true, .. }));
-        if let (true, Some((file, text))) = (dispatch.lead && answered, &answer) {
-            let line = format!(
-                "@{} answered msg-{id}, which you handed off, in the project chat.",
-                dispatch.label
-            );
-            self.tell_lead(
-                b,
-                project,
-                thread,
-                Answered {
-                    id,
-                    line,
-                    text,
-                    file,
-                    left,
-                    unseen: false,
-                },
-            );
+        if dispatch.lead && answer.is_some() {
+            self.send_lead_tickets(b, project, &|| true);
         }
         for event in fresh {
             if let Event::Reply { file, is_final, .. } = event {
@@ -1721,14 +1969,336 @@ mod tests {
         .unwrap();
         write_reply(&r, &format!("{id}.md"), "It fails on Safari.");
         t.poll(&r.bridge, &p.id).unwrap();
-        t.poll(&r.bridge, &p.id).unwrap();
-        let notes: Vec<_> = (t.load(&p.id).unwrap().into_iter())
+        retry_now(&r, &p, &id);
+        t.outbox(&r.bridge, &p.id).unwrap();
+        assert_eq!(notes(&t, &p), [format!("The project lead hasn't been told yet what remains to be done for msg-{id}. Yoke will keep trying.")]);
+        let tried = tickets_to(&r, "sous").len();
+        assert_eq!(tried, 2);
+
+        // The swarm takes it the next time, and once.
+        fs::remove_file(r.dir.path().join("ticket-refused")).unwrap();
+        t.outbox(&r.bridge, &p.id).unwrap();
+        assert_eq!(tickets_to(&r, "sous").len(), tried, "waits before a retry");
+        retry_now(&r, &p, &id);
+        for _ in 0..3 {
+            t.outbox(&r.bridge, &p.id).unwrap();
+        }
+        assert_eq!(tickets_to(&r, "sous").len(), tried + 1);
+        assert_eq!(notes(&t, &p).len(), 1);
+    }
+
+    fn notes(t: &Threads, p: &Project) -> Vec<String> {
+        (t.load(&p.id).unwrap().into_iter())
             .filter_map(|e| match e {
                 Event::Sent { author, text, .. } if author.role == Role::Notice => Some(text),
                 _ => None,
             })
-            .collect();
-        assert_eq!(notes, [format!("Yoke couldn't confirm that the project lead was told what remains to be done for msg-{id}. Ask the lead about it.")]);
+            .collect()
+    }
+
+    fn saved(r: &Rig, p: &Project, id: &str) -> PathBuf {
+        held_dir(r.bridge.store().dir(), &p.id).join(format!("{id}.json"))
+    }
+
+    fn retry_now(r: &Rig, p: &Project, id: &str) {
+        assert!(change_ticket(&saved(r, p, id), |t| {
+            t.not_before = 0;
+            true
+        })
+        .unwrap());
+    }
+
+    /// What the saved ticket's file says of where it stands.
+    fn stage(r: &Rig, p: &Project, id: &str) -> String {
+        let text = fs::read_to_string(saved(r, p, id)).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        json["stage"].as_str().unwrap().into()
+    }
+
+    /// The lead posts `text` in the project chat; what the chat shows of all its posts.
+    fn lead_posts(r: &Rig, t: &Threads, p: &Project, file: &str, text: &str) -> Vec<String> {
+        let outbox = r.dir.path().join(".yoke/outbox").join(&p.id);
+        fs::create_dir_all(&outbox).unwrap();
+        fs::write(outbox.join(file), text).unwrap();
+        t.outbox(&r.bridge, &p.id).unwrap();
+        assert!(!outbox.join(file).exists(), "{file} was read");
+        (t.load(&p.id).unwrap().into_iter())
+            .filter_map(|e| match e {
+                Event::Posted { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// DROdio's message named the lead and the researcher, went to the researcher alone, and
+    /// nobody did the work (2026-12-22).
+    #[test]
+    fn a_message_to_dragon_that_reached_a_researcher_stays_open_until_dragon_records_the_work() {
+        let r = researcher_rig(
+            r#"{"name":"sous","role":"sous","state":"busy","active":"ops","queued":3}"#,
+        );
+        let p = r.project("box", "chef", "/work/chef");
+        let p = r.bridge.store().set_chief(&p.id, "Dragon").unwrap();
+        let t = Threads::new(r.bridge.store().dir());
+        let ask = "@Dragon and @researcher-1 Let's get these issues fixed along with anything else you've found";
+        let Event::Sent { id, cook, .. } = t.send(&r.bridge, &p.id, &p, ask).unwrap() else {
+            panic!("expected a recorded human ask");
+        };
+        assert_eq!(cook.as_deref(), Some("researcher-1"));
+        assert!(tickets_to(&r, "sous").is_empty());
+        write_reply(
+            &r,
+            &format!("{id}.md"),
+            "The save button is broken.\n<!-- yoke:left-for-lead: fix the save button -->",
+        );
+        t.poll(&r.bridge, &p.id).unwrap();
+        let lead = tickets_to(&r, "sous");
+        assert_eq!(lead.len(), 1, "{lead:?}");
+        for part in [
+            ask,
+            "The save button is broken.",
+            "fix the save button\n[End of what remains]",
+            "The research is answered; the work isn't done.",
+            &format!("<!-- yoke:handoff msg-{id} queued -->"),
+        ] {
+            assert!(lead[0].contains(part), "{part}: {}", lead[0]);
+        }
+        assert!(!lead[0].contains("SILENT"), "{}", lead[0]);
+
+        // Answered in the chat, and still open, after a restart too; never sent twice.
+        assert_eq!(
+            reply_text(&t, &p.id, &id, true),
+            ["The save button is broken."]
+        );
+        let t = Threads::new(r.bridge.store().dir());
+        for _ in 0..3 {
+            t.poll(&r.bridge, &p.id).unwrap();
+            t.outbox(&r.bridge, &p.id).unwrap();
+        }
+        assert_eq!(tickets_to(&r, "sous").len(), 1);
+        assert_eq!(stage(&r, &p, &id), "asked");
+        let dir = r.bridge.store().dir();
+        let open = [format!("msg-{id}: fix the save button")];
+        assert_eq!(open_handoffs(dir, &p.id), open);
+
+        // A post that records nothing leaves it open.
+        lead_posts(&r, &t, &p, "a.md", "Looking at it.");
+        assert_eq!(open_handoffs(dir, &p.id), open);
+
+        let shown = lead_posts(
+            &r,
+            &t,
+            &p,
+            "b.md",
+            &format!("<!-- yoke:handoff msg-{id} queued -->\nfern has the save button, on task-7."),
+        );
+        assert_eq!(
+            shown,
+            ["Looking at it.", "fern has the save button, on task-7."]
+        );
+        // Queued is its own state: neither the answer nor the post says the work is done.
+        assert_eq!(stage(&r, &p, &id), "queued");
+        assert!(open_handoffs(dir, &p.id).is_empty());
+        t.outbox(&r.bridge, &p.id).unwrap();
+        assert_eq!(tickets_to(&r, "sous").len(), 1);
+    }
+
+    #[test]
+    fn the_leads_ticket_lists_the_tasks_the_handoff_names_as_the_board_has_them() {
+        let r = researcher_rig(
+            r#"{"name":"sous","role":"sous","state":"busy","active":"ops","queued":3}"#,
+        );
+        let folder = r.dir.path().join("proj");
+        fs::create_dir_all(&folder).unwrap();
+        let p = r.project("box", "chef", folder.to_str().unwrap());
+        let t = Threads::new(r.bridge.store().dir());
+        let bead = crate::beads::list(&r.bridge, &p).unwrap().remove(0);
+        let tail = bead.id.rsplit_once('-').unwrap().1.to_string();
+        for (ask, listed) in [
+            (format!("Finish task-{tail} and task-zz9"), true),
+            ("Fix the login page".to_string(), false),
+        ] {
+            let Event::Sent { id, .. } = t.send(&r.bridge, &p.id, &p, &ask).unwrap() else {
+                panic!("expected a recorded human ask");
+            };
+            let ticket = LeadTicket {
+                text: ask.clone(),
+                names: ask,
+                ..serde_json::from_str(&format!(
+                    r#"{{"id":"{id}","ask":true,"text":"","work":true}}"#
+                ))
+                .unwrap()
+            };
+            fs::create_dir_all(saved(&r, &p, &id).parent().unwrap()).unwrap();
+            write_json(&saved(&r, &p, &id), &ticket).unwrap();
+            t.outbox(&r.bridge, &p.id).unwrap();
+            let told = tickets_to(&r, "sous").pop().unwrap();
+            assert_eq!(
+                told.contains(&format!("as the Board has them]\n- {} (", bead.id))
+                    && told.contains("): Remote bead\n[End of tasks]"),
+                listed,
+                "{told}"
+            );
+            assert_eq!(told.contains("This names no task on the Board."), !listed);
+            assert!(!told.contains("zz9 ("), "{told}");
+        }
+    }
+
+    #[test]
+    fn an_answer_that_couldnt_be_saved_for_the_lead_isnt_shown_until_it_is() {
+        let r = researcher_rig(
+            r#"{"name":"sous","role":"sous","state":"busy","active":"ops","queued":3}"#,
+        );
+        let p = r.project("box", "chef", "/work/chef");
+        let t = Threads::new(r.bridge.store().dir());
+        let Event::Sent { id, .. } = t.send(&r.bridge, &p.id, &p, "Fix the login page").unwrap()
+        else {
+            panic!("expected a recorded human ask");
+        };
+        // A file where the folder goes: nothing can be saved there.
+        let blocked = r.bridge.store().dir().join("lead-tickets");
+        fs::write(&blocked, "").unwrap();
+        write_reply(&r, &format!("{id}.md"), "It fails on Safari.");
+        t.poll(&r.bridge, &p.id).unwrap();
+        assert!(reply_text(&t, &p.id, &id, true).is_empty());
+        fs::remove_file(&blocked).unwrap();
+        t.poll(&r.bridge, &p.id).unwrap();
+        assert_eq!(reply_text(&t, &p.id, &id, true), ["It fails on Safari."]);
+        assert_eq!(tickets_to(&r, "sous").len(), 1);
+    }
+
+    #[test]
+    fn an_answer_read_again_after_yoke_quit_before_showing_it_doesnt_ask_the_lead_again() {
+        let r = researcher_rig(
+            r#"{"name":"sous","role":"sous","state":"busy","active":"ops","queued":3}"#,
+        );
+        let p = r.project("box", "chef", "/work/chef");
+        let t = Threads::new(r.bridge.store().dir());
+        let Event::Sent { id, .. } = t.send(&r.bridge, &p.id, &p, "Fix the login page").unwrap()
+        else {
+            panic!("expected a recorded human ask");
+        };
+        // The earlier run asked the lead, who recorded the work, before the answer showed.
+        let path = saved(&r, &p, &id);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            format!(r#"{{"id":"{id}","ask":true,"text":"","work":true,"stage":"queued"}}"#),
+        )
+        .unwrap();
+        write_reply(&r, &format!("{id}.md"), "It fails on Safari.");
+        t.poll(&r.bridge, &p.id).unwrap();
+        t.outbox(&r.bridge, &p.id).unwrap();
+        assert_eq!(reply_text(&t, &p.id, &id, true), ["It fails on Safari."]);
+        assert!(tickets_to(&r, "sous").is_empty());
+        assert_eq!(stage(&r, &p, &id), "queued");
+    }
+
+    #[test]
+    fn the_leads_next_message_lists_the_handoffs_it_left_open() {
+        let r = researcher_rig(r#"{"name":"sous","role":"sous","state":"idle","queued":0}"#);
+        let p = r.project("box", "chef", "/work/chef");
+        let t = Threads::new(r.bridge.store().dir());
+        let held = held_dir(r.bridge.store().dir(), &p.id);
+        fs::create_dir_all(&held).unwrap();
+        let save = |id: &str, stage: &str, work: bool| {
+            let json = format!(
+                r#"{{"id":"{id}","ask":true,"text":"x","work":{work},"stage":"{stage}","remains":"fix {id}"}}"#
+            );
+            fs::write(held.join(format!("{id}.json")), json).unwrap();
+        };
+        save("01B", "asked", true);
+        save("01A", "asked", true);
+        save("01C", "blocked", true);
+        save("01D", "asked", false);
+        t.send(&r.bridge, &p.id, &p, "Morning").unwrap();
+        let lead = tickets_to(&r, "sous");
+        assert!(
+            lead[0].contains("researcher's words:\n  - msg-01A: fix 01A\n  - msg-01B: fix 01B\n"),
+            "{}",
+            lead[0]
+        );
+        assert!(!lead[0].contains("01C") && !lead[0].contains("01D"));
+    }
+
+    #[test]
+    fn a_ticket_yoke_quit_while_sending_is_not_sent_again_and_the_chat_says_so() {
+        let r = researcher_rig(
+            r#"{"name":"sous","role":"sous","state":"busy","active":"ops","queued":3}"#,
+        );
+        let p = r.project("box", "chef", "/work/chef");
+        let t = Threads::new(r.bridge.store().dir());
+        let path = saved(&r, &p, "01A");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            r#"{"id":"01A","ask":true,"text":"x","work":true,"stage":"sending","remains":"fix it"}"#,
+        )
+        .unwrap();
+        t.outbox(&r.bridge, &p.id).unwrap();
+        t.outbox(&r.bridge, &p.id).unwrap();
+        assert!(tickets_to(&r, "sous").is_empty());
+        assert_eq!(notes(&t, &p), ["Yoke couldn't confirm that the project lead was told what remains to be done for msg-01A. Ask the lead about it."]);
+        // The lead still sees it with its next message.
+        assert_eq!(
+            open_handoffs(r.bridge.store().dir(), &p.id),
+            ["msg-01A: fix it"]
+        );
+    }
+
+    #[test]
+    fn a_post_records_a_handoff_only_when_it_says_who_has_the_work_or_why_not() {
+        let r = rig();
+        let p = r.project("box", "chef", "/work/chef");
+        let dir = r.bridge.store().dir();
+        fs::create_dir_all(held_dir(dir, &p.id)).unwrap();
+        for (post, shown, after) in [
+            (
+                "<!-- yoke:handoff msg-01A queued -->\nfern",
+                Some("fern"),
+                "queued",
+            ),
+            (
+                "<!-- yoke:handoff msg-01A blocked -->\n<!-- yoke:needs-answer -->\nWhich one?",
+                Some("<!-- yoke:needs-answer -->\nWhich one?"),
+                "blocked",
+            ),
+            ("<!-- yoke:handoff msg-01A nothing -->\n", None, "nothing"),
+            (
+                "<!-- yoke:handoff msg-01B queued -->\n<!-- yoke:handoff msg-01A queued -->\nfern",
+                Some("fern"),
+                "queued",
+            ),
+            (
+                "<!-- yoke:handoff msg-01A queued -->",
+                Some("<!-- yoke:handoff msg-01A queued -->"),
+                "asked",
+            ),
+            (
+                "<!-- yoke:handoff msg-01A done -->\nfern",
+                Some("<!-- yoke:handoff msg-01A done -->\nfern"),
+                "asked",
+            ),
+            (
+                "<!-- yoke:handoff ../01A queued -->\nfern",
+                Some("<!-- yoke:handoff ../01A queued -->\nfern"),
+                "asked",
+            ),
+            (
+                "See <!-- yoke:handoff msg-01A queued -->",
+                Some("See <!-- yoke:handoff msg-01A queued -->"),
+                "asked",
+            ),
+        ] {
+            fs::write(
+                saved(&r, &p, "01A"),
+                r#"{"id":"01A","ask":true,"text":"x","work":true,"stage":"asked"}"#,
+            )
+            .unwrap();
+            let left = take_records(dir, &p.id, post).unwrap();
+            assert_eq!(left.as_deref(), shown, "{post}");
+            assert_eq!(stage(&r, &p, "01A"), after, "{post}");
+        }
     }
 
     #[test]

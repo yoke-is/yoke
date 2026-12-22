@@ -16,7 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 mod activity;
 mod ask_again;
 pub(crate) use activity::OBSERVED_NOTE;
-pub(crate) use front_desk::{forget_held as forget_lead_tickets, HANDOFF};
+pub(crate) use front_desk::{forget_held as forget_lead_tickets, open_handoffs, HANDOFF};
 mod agent;
 /// The handle that reaches a project's Concierge from another project: its name as a slug.
 pub(crate) use agent::slug as project_handle;
@@ -2077,7 +2077,7 @@ impl Threads {
         let _done = Done(&self.polling, key);
         let mut errors = Vec::new();
         if let Ok(project) = bridge.store().get_project(thread) {
-            self.send_held_lead_tickets(bridge, &project, deliver);
+            self.send_lead_tickets(bridge, &project, deliver);
             let read = self.poll_outbox(bridge, thread, &project, held, deliver);
             // The inboxes are on the same Mac: one that just didn't answer isn't asked again.
             let left = match read {
@@ -2336,7 +2336,18 @@ impl Threads {
                         }
                     }
                 } else {
-                    ordinary.push(post.clone());
+                    let mut post = post.clone();
+                    match front_desk::take_records(bridge.store().dir(), &project.id, &post.text) {
+                        Ok(Some(text)) => {
+                            post.text = text;
+                            ordinary.push(post);
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            failed.get_or_insert(error.into());
+                            continue;
+                        }
+                    }
                 }
                 files.push(post.file);
             }
@@ -2401,7 +2412,10 @@ impl Threads {
         if raw.is_empty() {
             return Ok(());
         }
-        let researcher = front_desk::researcher_of(bridge, id);
+        // Named here, before the thread is locked: the name can be read from another Mac.
+        let researcher = front_desk::researcher_of(bridge, id).map(|researcher| {
+            crate::agents::cook_label(bridge, &project, &researcher).unwrap_or(researcher)
+        });
         let mut left = None;
         if researcher.is_some() {
             for reply in raw.iter_mut().filter(|reply| reply.is_final) {
@@ -2511,36 +2525,37 @@ impl Threads {
                     }
                 }
             }
+            let answer = fresh.iter().find_map(|e| match e {
+                Event::Reply {
+                    is_final: true,
+                    file,
+                    text,
+                    ..
+                } => Some((file, original.get(file).unwrap_or(text))),
+                _ => None,
+            });
+            if let (Some(shown), Some((file, text))) = (&researcher, answer) {
+                let line =
+                    format!("While you were busy, {shown} answered msg-{id} in the project chat.");
+                self.keep_lead_ticket(
+                    bridge,
+                    &project,
+                    thread,
+                    front_desk::Answered {
+                        id,
+                        line,
+                        text,
+                        file,
+                        left,
+                        unseen: true,
+                    },
+                )?;
+            }
             self.append(thread, &fresh)?;
             fresh
         };
-        let answer = fresh.iter().find_map(|e| match e {
-            Event::Reply {
-                is_final: true,
-                file,
-                text,
-                ..
-            } => Some((file, original.get(file).unwrap_or(text))),
-            _ => None,
-        });
-        if let (Some(researcher), Some((file, text))) = (researcher, answer) {
-            let shown = crate::agents::cook_label(bridge, &project, &researcher)
-                .unwrap_or_else(|_| researcher.clone());
-            let line =
-                format!("While you were busy, {shown} answered msg-{id} in the project chat.");
-            self.tell_lead(
-                bridge,
-                &project,
-                thread,
-                front_desk::Answered {
-                    id,
-                    line,
-                    text,
-                    file,
-                    left,
-                    unseen: true,
-                },
-            );
+        if researcher.is_some() {
+            self.send_lead_tickets(bridge, &project, &|| true);
         }
         let files: Vec<String> = fresh.iter().filter_map(file_of).collect();
         // A failed move leaves the file; it's recorded, so it won't show twice.

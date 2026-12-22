@@ -476,6 +476,23 @@ pub fn names_a_bead(text: &str) -> bool {
     NAMED.is_match(text)
 }
 
+/// The tasks and epics of `beads` that `text` names, by their own id (`yoke-760w`) or as people
+/// write it (`task-760w`), in the order it names them.
+pub fn named<'a>(text: &str, beads: &'a [Bead]) -> Vec<&'a Bead> {
+    let mut found: Vec<&Bead> = Vec::new();
+    let words = text.split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '.' | '_'));
+    for word in words.map(|word| word.trim_matches(['.', '-'])) {
+        let tail = (word.strip_prefix("task-")).or_else(|| word.strip_prefix("epic-"));
+        let bead = beads.iter().find(|b| {
+            b.id == word || tail.is_some() && b.id.rsplit_once('-').map(|(_, t)| t) == tail
+        });
+        if let Some(bead) = bead.filter(|b| !found.iter().any(|f| f.id == b.id)) {
+            found.push(bead);
+        }
+    }
+    found
+}
+
 /// The most tasks one ticket says this of; the rest are listed by id in one more line.
 const MAX_ASKED: usize = 20;
 
@@ -1842,5 +1859,21 @@ mod tests {
         );
         let shown = project_accountable(&saved(dir, "P").unwrap(), "DROdio", &back);
         assert_eq!((shown.name.as_str(), shown.chosen), ("Benji", true));
+    }
+
+    #[test]
+    fn the_tasks_a_text_names_are_found_by_either_way_of_writing_them() {
+        let beads: Vec<Bead> = serde_json::from_str(
+            r#"[{"id":"yoke-ab1"},{"id":"yoke-ab1.2"},{"id":"yoke-c3"},{"id":"yoke-d4"}]"#,
+        )
+        .unwrap();
+        let ids = |text: &str| -> Vec<String> {
+            named(text, &beads).iter().map(|b| b.id.clone()).collect()
+        };
+        assert_eq!(
+            ids("Fix yoke-c3, (task-ab1.2) and epic-ab1. Then yoke-c3."),
+            ["yoke-c3", "yoke-ab1.2", "yoke-ab1"]
+        );
+        assert!(ids("re-d4 yoke-zz task-d44 d4 my-yoke-d4").is_empty());
     }
 }

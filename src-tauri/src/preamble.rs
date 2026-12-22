@@ -39,6 +39,9 @@ pub struct Scope {
     /// Who asked for, and who is Accountable for, the tasks the message names, when that is
     /// someone other than its author ([`crate::accountable::asked_lines`]).
     pub asked: Vec<String>,
+    /// For the project lead: the handoffs it was asked to act on and hasn't recorded anything
+    /// about ([`crate::chat::open_handoffs`]).
+    pub handoffs: Vec<String>,
     /// For a person's message: where messages that join it wait ([`crate::waiting::brief`]).
     pub waiting: Option<String>,
     /// The message is the host's, to a project lead with researchers it can hand slow
@@ -378,6 +381,20 @@ fn asked_brief(lines: &[String]) -> String {
     out
 }
 
+/// The preamble's lines on the lead's open handoffs.
+fn handoffs_brief(lines: &[String]) -> String {
+    if lines.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from(
+        "- Handoffs still open: a researcher answered these, and you haven't recorded the\n  work. An answer isn't the work done. Close each with an outbox post that starts\n  <!-- yoke:handoff msg-ID queued --> (who has it, on which task), or blocked (why)\n  or nothing (no work needed) in place of queued. What remains, in the\n  researcher's words:\n",
+    );
+    for line in lines {
+        out.push_str(&format!("  - {}\n", inline(line)));
+    }
+    out
+}
+
 /// Free text that goes inside a preamble line: one line.
 pub(crate) fn inline(s: &str) -> String {
     s.chars()
@@ -686,6 +703,7 @@ fn scope(id: &str) -> Scope {
         jobs: None,
         storage: Default::default(),
         asked: Vec::new(),
+        handoffs: Vec::new(),
         waiting: None,
         hand_off: false,
     }
@@ -960,7 +978,10 @@ pub fn render_with_risks(
             ("library", &library),
             ("jobs", project.jobs.as_deref().unwrap_or_default()),
             ("waiting", project.waiting.as_deref().unwrap_or_default()),
-            ("asked", &asked_brief(&project.asked)),
+            (
+                "asked",
+                &(asked_brief(&project.asked) + &handoffs_brief(&project.handoffs)),
+            ),
             ("agent_names", &agent_names),
             ("presence_read", &crate::presence::agent_read()),
         ],
@@ -2957,6 +2978,7 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
         assert!(s.jobs.is_some(), "the lead's jobs section is on");
         s.library = Some("\n  - lib-01A: pasted text \"Brief\", file \"01A.txt\"".into());
         s.asked = vec!["- Pat asked for yoke-1; Sam is Accountable.".into()];
+        s.handoffs = vec!["msg-01A: fix the save button".into()];
         let loaded = head(render_with("01J", &s, &host("Pat"), "Be brief.", "hi", 0));
         let fix = "Put long text in a file Yoke writes and name the file instead.";
         assert!(
