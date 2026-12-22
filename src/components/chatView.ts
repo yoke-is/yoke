@@ -14,7 +14,7 @@ import { messagePill, messageReferences } from "./messageReference";
 import { call, initBeads, render, setView, state } from "../app";
 import { refreshRequestCap, requestCapField } from "../requestCap";
 import { keepAttachmentButton, keepMessageAction } from "./keepInLibrary";
-import { drewAllAfterPress, earlierLabel, laterLabel, listWindow, showAround, showEarlier, showLater, windowEnd, windowStart, type ListWindow } from "../listWindow";
+import { drewAllAfterPress, earlierLabel, fillPage, laterLabel, listWindow, showAround, showEarlier, showLater, windowEnd, windowStart, type ListWindow } from "../listWindow";
 import { beadIdsIn, beadLabel, pillDot, type Column } from "../boardLogic";
 import { workLine, type WorkState } from "../workStateLogic";
 import { beadChip } from "./beadChip";
@@ -116,8 +116,9 @@ const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: 
  *  could be read for one.
  *  `next` puts the latest redraw's messages on the page, once the reader's position can be trusted
  *  (see `step`); `callOff` stops waiting for that. `pressed`: something in the thread is being
- *  pressed, whose redraw doesn't wait for a scroll to end. `slowAt`: when the last slow redraw ended. */
-interface Scroller { el: HTMLElement; rail: Rail; top: number; win: ListWindow; fromBottom: number | null; reading?: Anchor | null; below: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; unseen: boolean; seen?: { channel: string; ids: Set<string> }; pill?: HTMLButtonElement; main?: HTMLElement; box?: HTMLElement; col?: HTMLElement; inputAt?: number; pressed?: boolean; next?: Next; callOff?: () => void; slowAt?: number; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
+ *  pressed, whose redraw doesn't wait for a scroll to end. `filling` calls off the
+ *  wait to draw older turns above a reader who left the end (see `fillAbove`). `slowAt`: when the last slow redraw ended. */
+interface Scroller { el: HTMLElement; rail: Rail; top: number; win: ListWindow; fromBottom: number | null; filling?: () => void; reading?: Anchor | null; below: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; unseen: boolean; seen?: { channel: string; ids: Set<string> }; pill?: HTMLButtonElement; main?: HTMLElement; box?: HTMLElement; col?: HTMLElement; inputAt?: number; pressed?: boolean; next?: Next; callOff?: () => void; slowAt?: number; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
 /** `kept`: the thread was on the page when the redraw began, so a redraw leaves it mounted, and
  *  `at` its scroll when `anchor` was read: a scroll under way (a trackpad's glide) moves it on. */
 interface ScrollRestore { anchor: Anchor | null; target: string | null; refocus: boolean; kept: boolean; at: number }
@@ -149,8 +150,10 @@ const readerScrolling = (s: Scroller) => s.inputAt !== undefined && performance.
 export const BACK_MS = 30_000;
 export const BACK_FADE_MS = 4_000;
 
-/** Turns drawn at first, and added by each "Show earlier" press. */
+/** Turns added by each "Show earlier" press, and drawn once a reader scrolls up from the end. */
 export const CHAT_PAGE = 100;
+/** Turns drawn while the reader is at the end, where every message that arrives redraws them. */
+export const CHAT_OPENING = 30;
 
 /** A message to bring into view at the next draw of its project's thread (see `showInChat`). */
 let jump: { project: string; key: string; until: number } | null = null;
@@ -310,8 +313,9 @@ export function chatView(p: Project): HTMLElement {
   // A message asked for from elsewhere opens the channel it is in.
   const channelsRead = jump?.project !== p.id || revealChannel(p.id, jump.key, jump);
   // What the reader asked for doesn't wait for a scroll before it to end: another channel, a
-  // message to go to, what a press in the thread changed.
-  const asked = !!s.pressed || s.fromBottom !== null || jump?.project === p.id || (!!s.seen && s.seen.channel !== currentChannel(p.id));
+  // message to go to, what a press in the thread changed. Older messages already waiting for it
+  // (`next`) go on waiting.
+  const asked = !!s.pressed || (s.fromBottom !== null && !s.next) || jump?.project === p.id || (!!s.seen && s.seen.channel !== currentChannel(p.id));
   if (asked) s.inputAt = undefined;
   const turns = mainTurns(p);
   const { groups, firstId } = groupTurns(turns);
@@ -803,7 +807,9 @@ function step(s: Scroller) {
   regrow(s);
   if (!next) return;
   rememberScroll(s, true);
-  if (s.fromBottom !== null) readEarlier(s);
+  // Gone back to the end while the step waited, they follow it instead.
+  if (s.win.atBottom) s.fromBottom = s.reading = null;
+  else if (s.fromBottom !== null) readEarlier(s);
   const place = placeNow(s);
   let target: string | null = null;
   const room = s.win.atBottom && s.fromBottom === null ? makeRoom(s) : 0;
@@ -962,6 +968,21 @@ function earlier(s: Scroller) {
   render();
 }
 
+/** The reader left the end: draw the rest of a page above them, keeping their place. They pressed
+ *  nothing, so it waits until they have stopped, and for nothing if they went back or away. */
+function fillAbove(s: Scroller) {
+  s.filling ??= whenStill(s.el, () => readerScrolling(s) || pressInProgress(), () => {
+    s.filling = undefined;
+    if (s.restore || !s.el.isConnected || !s.earlier?.isConnected) return;
+    rememberScroll(s, true);
+    // While Show earlier is on screen they stay with it and the project's details above it, which
+    // the older messages would carry away.
+    if (s.earlier.offsetTop + s.earlier.offsetHeight >= s.top || !fillPage(s.win)) return;
+    readEarlier(s);
+    render();
+  });
+}
+
 function rememberScroll(s: Scroller, beforeLayoutChange = false) {
   const el = s.el;
   // Until the queued restore runs, a reattached box can report its reset position.
@@ -986,7 +1007,7 @@ function scroller(id: string): Scroller {
   if (!s) {
     // Its scroll is this file's to keep (see `ScrollRestore`), not the window redraw's.
     const el = h("div", { class: "thread", "data-scroll-managed": "true" });
-    const made: Scroller = { el, rail: promptRail(el, []), top: 0, win: listWindow(CHAT_PAGE), fromBottom: null, factsOpen: false, pinned: null, anchor: null, below: null, restore: null, back: null, unseen: false };
+    const made: Scroller = { el, rail: promptRail(el, []), top: 0, win: listWindow(CHAT_PAGE, CHAT_OPENING), fromBottom: null, factsOpen: false, pinned: null, anchor: null, below: null, restore: null, back: null, unseen: false };
     let still: ReturnType<typeof setTimeout> | undefined;
     const reading = () => { made.inputAt = performance.now(); };
     el.addEventListener("wheel", reading, { passive: true });
@@ -1008,6 +1029,7 @@ function scroller(id: string): Scroller {
       // view right then would stop a glide. A reader at the very top stays there, as a redraw keeps them.
       clearTimeout(still);
       still = setTimeout(() => {
+        if (!made.win.atBottom) fillAbove(made);
         if (made.restore || made.pinned !== null || made.top <= AT_END_PX || !el.isConnected || Math.abs(el.scrollTop - made.top) >= 1) return;
         made.anchor = steadyAnchor(made);
       }, SETTLED_MS);
