@@ -69,6 +69,22 @@ async function run(engine, width) {
     assert.ok(apart.every((gap) => gap >= 6), `${name}: the pills stand apart (${apart})`);
     assert.equal(await panel.locator('li button:not(.channel-row, .channel-settings)').count(), 0, `${name}: nothing to press under a channel`);
 
+    // Sketching in a narrow chat puts the channels on one line: a note there stays clear of its pill.
+    if (width < 1000) {
+      const line = await page.evaluate(() => {
+        const wrap = document.querySelector('main.chat > .composer-wrap');
+        wrap.classList.add('sketching');
+        const note = Object.assign(document.createElement('p'), { className: 'channel-note channel-gone', textContent: "dev isn't in this project any more." });
+        document.querySelector('.channel-row[data-channel="c-design"]').closest('li').append(note);
+        const notes = [...document.querySelectorAll('.channels li > .channel-note')].map((n) => Math.round(n.getBoundingClientRect().left - n.parentElement.querySelector('.channel-row').getBoundingClientRect().right));
+        const tops = new Set([...document.querySelectorAll('.channels .channel-row')].map((x) => Math.round(x.getBoundingClientRect().top)));
+        wrap.classList.remove('sketching');
+        note.remove();
+        return { notes, lines: tops.size };
+      });
+      assert.ok(line.lines === 1 && line.notes.length > 0 && line.notes.every((gap) => gap >= 0), `${name}: sketching, each note is beside its pill (${JSON.stringify(line)})`);
+    }
+
     // From the keyboard: the new channel, then its gear, then Undo in its settings.
     const added = panel.locator('.channel-row', { hasText: LONG });
     await added.focus();

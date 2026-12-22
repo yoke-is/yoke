@@ -701,7 +701,8 @@ describe("a channel's settings panel", () => {
     await flush();
     expect([now().people, now().agents]).toEqual([["m1"], undefined]);
     drawBoth();
-    expect(document.body.textContent).toContain("The project's Mac didn't answer.");
+    // Said once, where Undo was pressed.
+    expect([".channels", ".channel-settings-panel"].map((at) => document.querySelector(at)!.textContent!.includes("The project's Mac didn't answer."))).toEqual([false, true]);
     expect([undo()?.classList.contains("channel-people-undo"), undo()?.classList.contains("channel-agents-undo")]).toEqual([true, false]);
     undo()!.click();
     await flush();

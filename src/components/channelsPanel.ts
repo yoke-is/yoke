@@ -341,14 +341,22 @@ async function add(project: string) {
   render();
 }
 
+/** Say why an Undo on `channel` was refused: in its settings, where it was pressed, while they're
+ *  open, else under the Channels list. */
+function refused(project: string, channel: string, why: string) {
+  if (settings?.project === project && settings.channel === channel) settings.error = why;
+  else problems.set(project, why);
+}
+
 async function undo(project: string, channel: string) {
   problems.delete(project);
+  delete settings?.error;
   try {
     take(project, readChannels(await call<unknown>("channel_remove", { id: project, channel })));
     added.delete(project);
     if (currentChannel(project) === channel) moveTo(project, GENERAL);
   } catch (e) {
-    problems.set(project, (e as UiError | null)?.message ?? "Couldn't remove the channel.");
+    refused(project, channel, (e as UiError | null)?.message ?? "Couldn't remove the channel.");
   }
   render();
 }
@@ -374,7 +382,7 @@ async function setPart(project: string, channel: string, part: Part, list: strin
   } catch (e) {
     const why = (e as UiError | null)?.message ?? (part === "agents" ? "Couldn't change the channel's agents." : "Couldn't change who the channel is for.");
     if (into) return why;
-    problems.set(project, why);
+    refused(project, channel, why);
     render();
     return why;
   }
@@ -385,6 +393,7 @@ async function setPart(project: string, channel: string, part: Part, list: strin
 /** Set back each part of the project's last change, the latest first. One that is refused keeps its
  *  Undo, with the parts before it. */
 async function undoChange(project: string, last: Change) {
+  delete settings?.error;
   for (let i = last.parts.length - 1; i >= 0; i--) {
     const { part, before } = last.parts[i];
     if (await setPart(project, last.channel, part, before)) {

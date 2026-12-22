@@ -1459,6 +1459,7 @@ export const SCENES = {
   'channel-agents': {
     alt: 'Changing which agents a channel holds, in the settings its gear opens',
     steps: [
+      { text: 'The gear in a channel’s row opens its settings.', at: '.channels .channel-settings' },
       { text: 'Tick the agents this channel holds, then Save.', at: '.channel-settings-panel .channel-agent' },
     ],
     run: async ({ page }) => {
