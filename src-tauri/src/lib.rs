@@ -803,6 +803,23 @@ fn switched(
     Some(at)
 }
 
+/// Asks `reload` of the window whenever someone signs in while it holds another person's words.
+fn watch_sign_ins(dir: std::path::PathBuf, reload: impl Fn(u64) + Send + Sync + 'static) {
+    project_access::on_signed_in(move || {
+        let now = project_access::account(&dir);
+        if let Some(at) = now.and_then(|now| switched(&RELOADS, &held_drafts::SHOWN, &now)) {
+            reload(at);
+        }
+    });
+}
+
+/// The window `label` loads a page: as the app's own begins, its words are whoever's is signed in.
+fn page_loads(label: &str, event: tauri::webview::PageLoadEvent, dir: &std::path::Path) {
+    if label == "main" && event == tauri::webview::PageLoadEvent::Started {
+        held_drafts::SHOWN.page_began(project_access::account(dir));
+    }
+}
+
 /// Has the window hand over what it holds and reload, the reload begun as `asked`.
 fn reload_window(app: &tauri::AppHandle, asked: u64) {
     use tauri::{Emitter, Manager};
@@ -9862,11 +9879,8 @@ pub fn run() {
         })
         .on_page_load(|webview, load| {
             use tauri::Manager;
-            if webview.label() != "main" || load.event() != tauri::webview::PageLoadEvent::Started {
-                return;
-            }
             if let Some(b) = webview.try_state::<Bridge>() {
-                held_drafts::SHOWN.page_began(project_access::account(b.store().dir()));
+                page_loads(webview.label(), load.event(), b.store().dir());
             }
         })
         .plugin(tauri_plugin_dialog::init())
@@ -9918,18 +9932,12 @@ pub fn run() {
                 };
                 reload_window(&closing, asked);
             });
-            let switching = app.handle().clone();
-            project_access::on_signed_in(move || {
-                let Some(b) = switching.try_state::<Bridge>() else {
-                    return;
-                };
-                let Some(now) = project_access::account(b.store().dir()) else {
-                    return;
-                };
-                if let Some(at) = switched(&RELOADS, &held_drafts::SHOWN, &now) {
-                    reload_window(&switching, at);
-                }
-            });
+            if let Some(b) = app.try_state::<Bridge>() {
+                let switching = app.handle().clone();
+                watch_sign_ins(b.store().dir().to_path_buf(), move |at| {
+                    reload_window(&switching, at)
+                });
+            }
             // The launch's own batch went out before the hook above was there: shells of a
             // project already closed are hidden from the start.
             if let Some(b) = app.try_state::<Bridge>() {
@@ -11551,6 +11559,93 @@ mod tests {
         let shown = crate::open_cards(cards, &|id| id.starts_with("closed"));
         let names: Vec<&str> = shown.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["shared", "idle"]);
+    }
+
+    /// Who is signed in, and whose words the window holds, are the whole app's, so this runs in a
+    /// program of its own: from a sign-in, as `auth` tells it, to the reload asked of the window.
+    #[test]
+    fn a_sign_in_as_someone_else_asks_the_window_to_reload() {
+        const ALONE: &str = "YOKE_TEST_SIGN_IN_ALONE";
+        const NAME: &str = "tests::a_sign_in_as_someone_else_asks_the_window_to_reload";
+        if std::env::var_os(ALONE).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([NAME, "--exact", "--nocapture"])
+                .env(ALONE, "1")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            // A renamed test would find nothing to run, too.
+            if let Some(me) = std::thread::current().name().filter(|n| *n != "main") {
+                assert_eq!(me, NAME);
+            }
+            // Checkouts that share a build folder replace each other's programs, even during a run:
+            // another's doesn't have this test. CI shares none.
+            if said.contains("running 0 tests") && std::env::var_os("CI").is_none() {
+                eprintln!("not checked: another build replaced this program");
+                return;
+            }
+            assert!(
+                out.status.success() && said.contains("1 passed"),
+                "{said}{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
+        use crate::held_drafts::{Draft, SHOWN};
+        use tauri::webview::PageLoadEvent::{Finished, Started};
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        let who = |id: &str| crate::project_access::Account {
+            issuer: "https://clerk.example".into(),
+            id: id.into(),
+        };
+        // No project here has moved, so no server and no sign-in is asked.
+        let stop = std::sync::Arc::new(crate::stop::Stop::load(dir));
+        crate::project_access::start(dir, stop);
+        let (tell, asked) = std::sync::mpsc::channel();
+        let tell = std::sync::Mutex::new(tell);
+        crate::watch_sign_ins(dir.to_path_buf(), move |at| {
+            tell.lock().unwrap().send(at).unwrap()
+        });
+        let soon = std::time::Duration::from_secs(5);
+        let quiet = std::time::Duration::from_millis(300);
+        crate::page_loads("main", Started, dir);
+        crate::project_access::signed_in(who("ada"));
+        assert!(asked.recv_timeout(quiet).is_err(), "nobody's words yet");
+        crate::project_access::signed_in(who("bea"));
+        asked
+            .recv_timeout(soon)
+            .expect("ada's words are in the window");
+        assert_eq!(SHOWN.writer(None), Some(who("ada")));
+        // It hands over and its next page begins, which another window's or a page's end isn't.
+        crate::held_drafts::with(|h| h.hand_over(dir, &SHOWN, Vec::<Draft>::new()));
+        crate::RELOADS.answered();
+        crate::page_loads("other", Started, dir);
+        crate::page_loads("main", Finished, dir);
+        assert_eq!(SHOWN.writer(None), Some(who("ada")));
+        crate::page_loads("main", Started, dir);
+        assert_eq!(SHOWN.writer(None), Some(who("bea")));
+        crate::project_access::signed_out();
+        crate::project_access::signed_in(who("bea"));
+        assert!(asked.recv_timeout(quiet).is_err(), "bea again");
+        crate::project_access::signed_out();
+        crate::project_access::signed_in(who("ada"));
+        asked.recv_timeout(soon).expect("after a sign-out too");
+    }
+
+    #[test]
+    fn the_app_watches_page_loads_and_sign_ins() {
+        let app = include_str!("lib.rs").split("mod tests {").next().unwrap();
+        let after = |hook: &str| app.split(hook).nth(1).unwrap_or_default();
+        let near = |hook: &str| after(hook).chars().take(300).collect::<String>();
+        assert!(near(".on_page_load(").contains("page_loads(webview.label(), load.event(),"));
+        let setup = after(".setup(move |app| {");
+        let watch = setup.split("watch_sign_ins(").nth(1).unwrap_or_default();
+        assert!(watch
+            .chars()
+            .take(200)
+            .collect::<String>()
+            .contains("reload_window("));
     }
 
     #[test]
