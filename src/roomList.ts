@@ -43,7 +43,7 @@ const PASSING = /can't reach the sharing service|sharing didn't work just now|si
 const SIGNED_OUT = /signed out; sign in again/;
 /** This press of Stop sharing did nothing. It says nothing of an earlier press, so never that the
  *  project is still shared. Any other failure can come after the server acted, and doesn't tell. */
-const REFUSED = /signed out; sign in again|sign-in failed: |didn't accept your sign-in|Sharing is busy right now|Sharing didn't stop: |Only the person who shared|doesn't recognize your signed-in account|on a server Yoke doesn't know/;
+const REFUSED = /signed out; sign in again|sign-in failed: |didn't accept your sign-in|Sharing is busy right now|Sharing didn't stop: |Only the person who shared|doesn't recognize your signed-in account|on a server Yoke doesn't know|so sharing can't be stopped here/;
 
 /** Yoke's relays, as the Mac app names them in `unlisted` (server_name in src-tauri/src/rooms.rs). */
 const TEST_RELAY = "https://relay-staging.yoke.is";

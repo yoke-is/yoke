@@ -183,6 +183,15 @@ describe("room list", () => {
     expect(el.querySelectorAll("li")).toHaveLength(2);
   });
 
+  it("says why a project kept on the server can't be stopped, when the list didn't know it yet", async () => {
+    const { call, state } = fake();
+    state.failDelete = "This project is kept on Yoke's server, so sharing can't be stopped here. Open it at app.yoke.is to choose who is in it.";
+    const el = await mount(call);
+    await stopSharing(el);
+    expect(el.textContent).toContain(`Stop sharing didn't go through for Website: ${state.failDelete}`);
+    expect(el.textContent).not.toContain("couldn't confirm");
+  });
+
   it("lists a project on the test server apart from the limit, and stops it there", async () => {
     const { call } = fake([HERE, TEST]);
     const el = await mount(call);
@@ -505,7 +514,7 @@ describe("room list when the server can't be reached", () => {
 
   it("recognises the words the Mac app uses", () => {
     const relay = readFileSync("src-tauri/src/relay.rs", "utf8");
-    for (const words of ["Yoke can't reach the sharing service.", "Sharing didn't work just now.", "sign-in service can't be reached right now", "Yoke's server didn't accept your sign-in.", "Sharing is busy right now."]) expect(relay).toContain(words);
+    for (const words of ["Yoke can't reach the sharing service.", "Sharing didn't work just now.", "sign-in service can't be reached right now", "Yoke's server didn't accept your sign-in.", "Sharing is busy right now.", "so sharing can't be stopped here."]) expect(relay).toContain(words);
     const auth = readFileSync("src-tauri/src/auth.rs", "utf8");
     for (const words of ["signed out; sign in again", "sign-in failed: "]) expect(auth).toContain(words);
     const rooms = readFileSync("src-tauri/src/rooms.rs", "utf8");
