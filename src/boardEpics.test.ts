@@ -46,6 +46,18 @@ describe("the board's layout", () => {
     { ...beads[0], id: "e-1.3", parent: "e-1", status: "in_progress", assignee: "eng1" },
   ];
 
+  it("puts a ? in each lane's heading, asking about the whole of it", async () => {
+    const el = boardView(room, vi.fn(async () => [epic, ...kids, beads[0]]) as never, true);
+    await vi.waitFor(() => expect(el.querySelector(".epic-card")).not.toBeNull());
+    const asks = [...el.querySelectorAll<HTMLButtonElement>("h3 > button.help-ask")];
+    expect(asks.map((b) => b.getAttribute("aria-label"))).toEqual([
+      "Ask about the Backlog lane", "Ask about the Blocked lane", "Ask about the In progress lane", "Ask about the Done lane",
+    ]);
+    expect(asks.map((b) => b.closest(".help-ask-host")!.matches("section.lane"))).toEqual(asks.map(() => true));
+    expect([...el.querySelectorAll(".lane h3")].map((h) => h.textContent), "the ? adds nothing to the heading's words").toEqual(
+      [...el.querySelectorAll(".lane h3")].map((h) => `${h.firstChild!.textContent}${h.querySelector("span")!.textContent}`));
+  });
+
   it("has no Epics column: an epic sits in the lane its tasks put it in, and a click hides no task", async () => {
     const el = boardView(room, vi.fn(async () => [epic, ...kids, beads[0]]) as never, true);
     await vi.waitFor(() => expect(el.querySelector(".epic-card")).not.toBeNull());

@@ -3050,7 +3050,10 @@ done
 
 /// Each finished file is first claimed (renamed into `claimed/`), so what is read is what the
 /// ack moves even if the Concierge writes the same name again; that one waits for the next poll.
-/// Claimed files are printed until acked.
+/// Claimed files are printed until acked, oldest first by when they were written (a rename keeps
+/// that time): agents name them with `mktemp`, so their names say nothing of their order, and an
+/// answer must not go out before the post it answers. `outbox_name` allows no space or newline
+/// in a name, so `ls` lists one per line.
 const OUTBOX_POLL_SCRIPT: &str = r#"d="$HOME/.yoke/outbox/$1"; c="$d/claimed"
 [ -d "$d" ] || exit 0
 mkdir -p "$c" || exit 1
@@ -3058,9 +3061,11 @@ for f in "$d"/*.md; do
   [ -f "$f" ] || continue
   [ -e "$c/${f##*/}" ] || mv "$f" "$c/" || exit 1
 done
-for f in "$c"/*.md; do
+ls -1tr "$c" | while IFS= read -r n; do
+  case $n in *.md) ;; *) continue ;; esac
+  f="$c/$n"
   [ -f "$f" ] || continue
-  printf '\036YOKE-FILE %s\n' "${f##*/}"
+  printf '\036YOKE-FILE %s\n' "$n"
   cat "$f"
   printf '\n\036YOKE-END\n'
 done
@@ -3981,6 +3986,51 @@ pub(crate) mod tests {
         sh(format!("set -- {ID} a.md\n{OUTBOX_ACK_SCRIPT}"));
         assert_eq!(fs::read_to_string(d.join("sent/a.md")).unwrap(), "old");
         assert_eq!(parse_files(&poll()), [("a.md".into(), "new".into())]);
+    }
+
+    #[test]
+    fn outbox_posts_come_out_in_the_order_they_were_written_not_by_name() {
+        let rig = Rig::new();
+        // A project on this Mac and one over SSH; the rig's fake host shares its HOME, so each
+        // poll is checked before the next project's files are written.
+        for (host, folder) in [(LOCAL, "/work/here"), ("box", "/work/there")] {
+            let project = rig.project(host, "chef", folder);
+            let d = rig.dir.path().join(".yoke/outbox").join(&project.id);
+            fs::create_dir_all(d.join("claimed")).unwrap();
+            // Written z, then m, then a, 50 ms apart: their names sort the other way. z was
+            // already claimed by an earlier poll, the others wait to be.
+            let written = std::time::SystemTime::now() - Duration::from_secs(60);
+            for (i, path) in [d.join("claimed/z.md"), d.join("m.md"), d.join("a.md")]
+                .iter()
+                .enumerate()
+            {
+                fs::write(path, format!("post {i}")).unwrap();
+                fs::File::options()
+                    .write(true)
+                    .open(path)
+                    .unwrap()
+                    .set_modified(written + Duration::from_millis(50 * i as u64))
+                    .unwrap();
+            }
+            // A note beside a claimed file isn't a post.
+            fs::write(d.join("claimed/z.md.held"), "held for now").unwrap();
+            let read: Vec<(String, String)> = rig
+                .bridge
+                .poll_outbox(&project)
+                .unwrap()
+                .into_iter()
+                .map(|o| (o.file, o.text))
+                .collect();
+            assert_eq!(
+                read,
+                [
+                    ("z.md".to_string(), "post 0".to_string()),
+                    ("m.md".to_string(), "post 1".to_string()),
+                    ("a.md".to_string(), "post 2".to_string()),
+                ],
+                "{host}"
+            );
+        }
     }
 
     #[test]
