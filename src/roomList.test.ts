@@ -616,7 +616,7 @@ describe("Stop sharing that gets no clear answer", () => {
     const el = await mount(h.call);
     await h.answer(h.reads[0], listed([{ ...TEST, project: "p1", name: "Website" }], [unread("Yoke's server didn't accept your sign-in.")]));
     buttons(el, "Stop sharing…")[0].click();
-    expect(el.textContent).toContain("Yoke can't tell right now whether the project stays shared from Yoke's server.");
+    expect(el.textContent).toContain("Everyone who joined may be disconnected, and its links stop working. If the project is kept on Yoke's server, it stays shared from there.");
     expect(el.textContent).not.toContain("Everyone who joined is disconnected");
   });
 

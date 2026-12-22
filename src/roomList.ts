@@ -301,7 +301,7 @@ export function roomListSection(call: Call): { el: HTMLElement; stop: () => void
             r.old_room
               ? "End the old sharing for good? Its old links stop working, and anyone who hasn't moved over yet needs a new invite. The project stays shared from Yoke's server."
               : r.test_server && r.project !== null && problems.length
-              ? "Stop sharing for good? Its links on Yoke's test server stop working. Yoke can't tell right now whether the project stays shared from Yoke's server."
+              ? "Stop sharing for good? Everyone who joined may be disconnected, and its links stop working. If the project is kept on Yoke's server, it stays shared from there."
               : "Stop sharing for good? Everyone who joined is disconnected, and its links stop working.",
           ),
           button(r.old_room ? "End old sharing" : "Stop sharing", () => void remove(r), "danger"),
