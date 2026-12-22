@@ -540,6 +540,19 @@ describe('a Mac Yoke has never reached', () => {
   expect(app.contact.mock.calls.filter(c=>c[0]==='worker_contact').length,'the password step isn\'t asked again').toBe(1);
   expect(view.querySelector('.worker-password')).toBeNull();
  });
+ it.each([['proxied','through another machine'],['not_own_key','shared list']] as const)('never asks for a password a Mac would refuse (%s)', async (no_password, says) => {
+  const view=await form();
+  app.contact.mockResolvedValueOnce({...ready,step:'own_key',no_password});
+  click(view,'Check this Mac');await flush();
+  expect(view.querySelector('.worker-contact h4')!.textContent).toBe("Set up this Mac's key on fake-worker.local yourself");
+  expect(view.querySelector('.worker-contact')!.textContent).toContain(says);
+  expect(view.querySelector('.worker-password'),'no password field').toBeNull();
+  expect(buttons(view)).not.toContain('Connect');
+  app.call.mockRejectedValueOnce({kind:'unreachable',message:'Permission denied'});
+  click(view,"I'll set up the key myself");await flush();
+  expect(app.call.mock.calls.filter(c=>c[0]==='worker_setup').map(c=>c[1].action)).toEqual(['check']);
+  expect(app.contact.mock.calls.filter(c=>c[0]==='worker_authorize')).toEqual([]);
+ });
  it('lets a Mac that takes no password go on to setup\'s own check', async () => {
   const view=await form();
   app.contact.mockResolvedValueOnce({...ready,step:'login'});

@@ -17,15 +17,49 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Serialize, PartialEq)]
 pub struct Contact {
     /// `ready`, `trust` (an unsaved host key), `changed` (a saved key differs), `login`
-    /// (the Mac doesn't let this Mac's key in yet), `proxied` (an unsaved host key on a Mac the ssh
+    /// (the Mac doesn't let this Mac's key in yet), `own_key` (as `login`, on a Mac Yoke won't send
+    /// the password to: `no_password` says why), `proxied` (an unsaved host key on a Mac the ssh
     /// config reaches through another machine, which ssh itself has to confirm) or `unreachable`.
     pub step: &'static str,
+    /// Why the person sets up this Mac's key there themselves, at `own_key`.
+    pub no_password: Option<NoPassword>,
     pub address: String,
     /// The key the Mac offers, as `SHA256:…`, while it waits to be trusted.
     pub fingerprint: Option<String>,
     pub key_type: Option<String>,
     /// Steps Yoke took for this Mac that can still be undone.
     pub undo: Vec<&'static str>,
+}
+
+/// Why Yoke won't use the person's password for a Mac that wants a login.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum NoPassword {
+    /// The ssh config reaches the Mac through another machine.
+    Proxied,
+    /// No key in the person's own known_hosts files vouches for the Mac.
+    NotOwnKey,
+}
+
+impl NoPassword {
+    fn refusal(self) -> BridgeError {
+        refused(match self {
+            NoPassword::Proxied => PASSWORD_PROXIED,
+            NoPassword::NotOwnKey => PASSWORD_NOT_OWN_KEY,
+        })
+    }
+}
+
+/// Why the password login won't be used for the Mac `reach` and `target` describe, if it won't.
+fn no_password(
+    link: &dyn Link,
+    reach: &WorkerReach,
+    target: &Target,
+) -> Result<Option<NoPassword>> {
+    if target.proxied {
+        return Ok(Some(NoPassword::Proxied));
+    }
+    Ok((!saved_by_person(link, reach, target)?).then_some(NoPassword::NotOwnKey))
 }
 
 /// What the first-contact steps do on this Mac and over SSH; faked in tests.
@@ -253,6 +287,7 @@ pub fn look(link: &dyn Link, host: &str) -> Result<Contact> {
     let reach = link.reach(host)?;
     let mut contact = Contact {
         step: "ready",
+        no_password: None,
         address: reach.address.clone(),
         fingerprint: None,
         key_type: None,
@@ -260,7 +295,16 @@ pub fn look(link: &dyn Link, host: &str) -> Result<Contact> {
     };
     match reach.step {
         ReachStep::Ready => {}
-        ReachStep::Login => contact.step = "login",
+        ReachStep::Login => {
+            // The same checks `authorize` makes, so the window never asks for a password it refuses.
+            let target = link.target(&reach.address)?;
+            contact.no_password = no_password(link, &reach, &target)?;
+            contact.step = if contact.no_password.is_some() {
+                "own_key"
+            } else {
+                "login"
+            };
+        }
         ReachStep::Unreachable => contact.step = "unreachable",
         ReachStep::HostKey => {
             let target = link.target(&reach.address)?;
@@ -376,11 +420,8 @@ pub fn authorize(link: &dyn Link, host: &str, password: &str) -> Result<Contact>
         return look(link, host);
     }
     let target = link.target(&reach.address)?;
-    if target.proxied {
-        return Err(refused(PASSWORD_PROXIED));
-    }
-    if !saved_by_person(link, &reach, &target)? {
-        return Err(refused(PASSWORD_NOT_OWN_KEY));
+    if let Some(why) = no_password(link, &reach, &target)? {
+        return Err(why.refusal());
     }
     // The add must be recordable before anything changes there, or it couldn't be undone.
     writable(&link.log())?;

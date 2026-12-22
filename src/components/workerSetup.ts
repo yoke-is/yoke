@@ -217,7 +217,7 @@ export function workerSetup(): HTMLElement {
           if (!password.value) { error.textContent = "Type the password of your account on that Mac."; password.focus(); return; }
           void contactAction("worker_authorize", { password: password.value });
         }, "btn primary worker-authorize") : null,
-        reach!.step === "login" ? button("I'll set up the key myself", () => { ownKey = true; reach = null; void run("worker_check"); }, "link worker-own-key") : null) : null,
+        reach!.step === "login" || reach!.step === "own_key" ? button("I'll set up the key myself", () => { ownKey = true; reach = null; void run("worker_check"); }, reach!.step === "own_key" ? "btn primary worker-own-key" : "link worker-own-key") : null) : null,
       ...undo.map(what => button(CONTACT_UNDO[what], () => void contactAction("worker_contact_undo", { what }), "link worker-contact-undo")),
     ].filter((x) => x !== null));
     contactBox.querySelectorAll<HTMLButtonElement>("button").forEach(b => b.disabled = busy);
