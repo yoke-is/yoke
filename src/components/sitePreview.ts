@@ -16,7 +16,7 @@ interface NamedPreview { id: string; name: string }
 /** A preview the relay has up for this account that this Mac never logged: Yoke stopped after the
  * relay published its first deploy and before writing it down. Its name and folder were never sent. */
 export interface Unlisted extends Pack { id: string; url: string | null }
-export interface SiteState { local: boolean; site: string | null; live: string | null; access?: "public" | "permissioned" | "ungated" | null; skipped?: string[]; history?: DeployEntry[]; can_roll_back?: boolean; pack?: Pack | null; products?: NamedPreview[]; unlisted?: Unlisted[] }
+export interface SiteState { local: boolean; site: string | null; worker?: string | null; refused?: string | null; without_worker?: string | null; live: string | null; access?: "public" | "permissioned" | "ungated" | null; skipped?: string[]; history?: DeployEntry[]; can_roll_back?: boolean; pack?: Pack | null; products?: NamedPreview[]; unlisted?: Unlisted[] }
 type Action = "deploying" | "taking_down" | "rolling_back";
 type Busy = Action | null;
 const COMMAND: Record<Action, string> = { deploying: "site_deploy", taking_down: "site_take_down", rolling_back: "site_roll_back" };
@@ -70,12 +70,13 @@ async function load(id: string, s: Preview) {
   }
 }
 
-/** After an action: the history and whether Roll back has somewhere to go come from the log, and
- * the preview's state and access from the relay. The action's own answer already set the address. */
+/** After an action: the history and whether Roll back has somewhere to go come from the log, the
+ * preview's state and access from the relay, and what the next deploy sends from a fresh plan. The
+ * action's own answer already set the address. */
 async function refreshHistory(id: string, s: Preview) {
   try {
-    const { history, can_roll_back, access, pack } = await readSite(id);
-    if (s.value) s.value = { ...s.value, history, can_roll_back, access, pack };
+    const { history, can_roll_back, access, pack, site, worker, without_worker, refused } = await readSite(id);
+    if (s.value) s.value = { ...s.value, history, can_roll_back, access, pack, site, worker, without_worker, refused };
   } catch { unread(s); }
   render();
 }
@@ -138,7 +139,7 @@ function productSection(id: string, state: Preview, title: string, checks?: Head
     try { await setAccess(id, access); await load(id, state); }
     catch { await load(id, state); state.error = "Couldn't finish saving preview access. Check the current setting before retrying."; }
     finally { state.accessBusy = false; render(); }
-  }, () => { void call("site_preview_open", { id }).catch(() => { state.error = "Couldn't open the preview. Sign in and try again."; render(); }); }, title, id);
+  }, () => { void call("site_preview_open", { id }).catch(() => { state.error = "Couldn't open the preview. Log in and try again."; render(); }); }, title, id);
 }
 
 type Draft = { name: string; folder: string; busy?: boolean; choosing?: boolean; error?: string };
@@ -267,7 +268,15 @@ export function checksNotice(c: HeadChecks): string | null {
   }
 }
 
+/** What Deploy again sends for a live Worker project, which the access text alone doesn't say. */
+function againSends(v: SiteState): string | null {
+  if (v.without_worker) return `Deploy again publishes ${v.site ? `${v.site}/` : "the project folder"} without the Worker in ${v.without_worker}: Yoke's relay can't host a project's own Worker yet.`;
+  if (v.worker) return `Deploy again builds the Worker in ${v.worker} with the project's own wrangler, then publishes it${v.site ? ` with ${v.site}/` : ""}.`;
+  return null;
+}
+
 /** Kept apart from loading so each state renders without a backend. */
+
 export function previewSection(s: Preview, deploy: () => void, takeDown: () => void, checks?: HeadChecks | null, rollBack: () => void = () => {}, changeAccess: (access: "public" | "permissioned") => void = () => {}, openPreview?: () => void, title = "Preview", id = ""): HTMLElement | null {
   const v = s.value;
   const attrs = { class: "deploy-note deploy-preview", "aria-label": title };
@@ -315,8 +324,8 @@ export function previewSection(s: Preview, deploy: () => void, takeDown: () => v
   return h("section", attrs,
     h("h3", {}, title),
     v.site === null
-      ? h("p", {}, "No site found. Add an index.html, or build into dist, build, out or public.")
-      : h("p", {}, paused ? "Preview paused." : live && down ? "This preview is down. Deploy again to bring it back as Permissioned." : live ? v.access === "public" ? "Public: anyone with the address can open it." : v.access === "permissioned" ? "Permissioned: only signed-in project members, and anyone who used a link from Shipped, can open it." : v.access === "ungated" ? "Public: anyone with the address can open it. Deploy again to make it Permissioned." : "Preview access couldn't be read. Refresh to check it." : `Publishes ${v.site ? `${v.site}/` : "the project folder"}. New previews are Permissioned.`),
+      ? h("p", {}, v.refused ?? "No site found. Add an index.html, or build into dist, build, out or public.")
+      : h("p", {}, paused || live ? [paused ? "Preview paused." : down ? "This preview is down. Deploy again to bring it back as Permissioned." : v.access === "public" ? "Public: anyone with the address can open it." : v.access === "permissioned" ? "Permissioned: only signed-in project members, and anyone who used a link from Shipped, can open it." : v.access === "ungated" ? "Public: anyone with the address can open it. Deploy again to make it Permissioned." : "Preview access couldn't be read. Refresh to check it.", live ? againSends(v) : null].filter(Boolean).join(" ") : v.without_worker ? `Publishes ${v.site ? `${v.site}/` : "the project folder"} without the Worker in ${v.without_worker}: Yoke's relay can't host a project's own Worker yet. New previews are Permissioned.` : v.worker ? `Builds the Worker in ${v.worker} with the project's own wrangler, then publishes it${v.site ? ` with ${v.site}/` : ""}. New previews are Permissioned.` : `Publishes ${v.site ? `${v.site}/` : "the project folder"}. New previews are Permissioned.`),
     ask ?? h("label", {}, "Access ", select),
     link ? h("p", {}, link) : null,
     v.site !== null || live || paused ? (line => h("p", { class: line.paused ? "deploy-pack paused" : "deploy-pack", ...(line.paused ? { role: "status" } : {}) }, line.text))(packLine(v.pack, !!live)) : null,

@@ -32,6 +32,7 @@ describe("Settings → Blogs", () => {
     expect(field("Key").value).toBe("");
     expect(el.textContent).toContain("Team blog is connected. Its server can’t delete drafts, so Undo won’t be offered for them.");
     expect(el.querySelector(".blog-list")!.textContent).toContain("Team blog");
+    expect([...el.querySelectorAll("button")].find((b) => b.textContent === "Disconnect")!.classList.contains("danger")).toBe(true);
     [...el.querySelectorAll("button")].find((b) => b.textContent === "Disconnect")!.click();
     await flush();
     expect(call).toHaveBeenCalledWith("blog_disconnect", { id: "b1" });

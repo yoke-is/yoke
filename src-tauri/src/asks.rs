@@ -368,10 +368,18 @@ fn hash(parts: &[&str]) -> String {
         .collect()
 }
 
+/// `text`'s lines with keys hidden, a key the terminal wrapped onto the next line included, gluing
+/// the text inside the prompt's box so its borders don't split a wrapped key.
+fn redact_box(text: &str) -> String {
+    let lines: Vec<&str> = text.split('\n').collect();
+    crate::secrets::redact_lines_glued(&lines, inner).join("\n")
+}
+
 /// The ask for a prompt on `agent`'s screen. Its id covers the screen around
 /// the prompt, not just its question: "Do you want to proceed? 1. Yes" asks
 /// about a different command each time, and an answer must only ever go to
-/// the one the person saw.
+/// the one the person saw. Its words are the screen's with keys hidden, since the
+/// ask goes on to the owner's phone; the id and the press still read the screen as it is.
 pub fn prompt_ask(project: &str, agent: &str, p: &Prompt) -> Ask {
     let mut parts = vec![project, agent, p.question.as_str(), p.subject.as_str()];
     parts.extend(p.options.iter().map(String::as_str));
@@ -381,10 +389,14 @@ pub fn prompt_ask(project: &str, agent: &str, p: &Prompt) -> Ask {
         kind: Kind::Prompt,
         agent: agent.into(),
         bead: None,
-        question: p.question.clone(),
-        subject: p.subject.clone(),
-        excerpt: p.excerpt.clone(),
-        options: p.options.clone(),
+        question: crate::secrets::redact(&p.question),
+        subject: redact_box(&p.subject),
+        excerpt: redact_box(&p.excerpt),
+        options: p
+            .options
+            .iter()
+            .map(|o| crate::secrets::redact(o))
+            .collect(),
         multi_select: p.multi_select,
         optional: p.optional,
     }
@@ -596,6 +608,34 @@ Proceed with the deploy?
             "Auto mode works better when it knows your environment. Takes about a minute."
         );
         assert!(!p.excerpt.contains("Lark"), "{}", p.excerpt);
+    }
+
+    #[test]
+    fn a_key_the_terminal_wrapped_inside_the_box_is_hidden_from_the_card() {
+        // Built here so no raw text matches a provider's key pattern.
+        let (head, tail) = (format!("sk{}ant", '-'), "-api03-Q7xZ9kLm");
+        let screen = lines(&format!(
+            "\
+⏺ Bash(curl)
+╭──────────────────────────────────────────╮
+│ Bash command                             │
+│   curl -H 'x-api-key: {head}            │
+│   {tail}' https://api.example.com │
+│ Do you want to proceed?                  │
+│ ❯ 1. Yes                                 │
+│   2. No                                  │
+╰──────────────────────────────────────────╯"
+        ));
+        let p = prompt(&screen).unwrap();
+        let ask = prompt_ask("p", "cook", &p);
+        for (field, text) in [("excerpt", &ask.excerpt), ("subject", &ask.subject)] {
+            assert!(!text.contains(&head), "{field}: {text}");
+            assert!(!text.contains("Q7xZ9kLm"), "{field}: {text}");
+            assert!(text.contains("[REDACTED SECRET]"), "{field}: {text}");
+            assert!(text.contains("https://api.example.com"), "{field}: {text}");
+        }
+        // Only the card is hidden: the press still checks the screen as it is.
+        assert_eq!(p.anchor, format!("{tail}' https://api.example.com"));
     }
 
     #[test]
