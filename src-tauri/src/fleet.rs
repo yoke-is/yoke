@@ -57,6 +57,9 @@ pub struct Mac {
     pub capacity: Option<u32>,
     pub free_memory_percent: Option<f64>,
     pub idle_cpu_percent: Option<f64>,
+    /// Free disk, and what a task that builds wants, in GiB. `None` when it couldn't be read.
+    pub free_disk_gib: Option<f64>,
+    pub build_disk_gib: Option<f64>,
     /// `None` when the tasks couldn't be read (`claims_problem` says why) or the agents weren't.
     pub claimed: Option<Vec<Claim>>,
     pub claims_problem: Option<String>,
@@ -67,7 +70,8 @@ pub struct Mac {
 pub trait Reach: Sync {
     /// Every Mac to read: this one and each host a project runs on.
     fn hosts(&self) -> Result<Vec<String>, String>;
-    /// The capacity probe's output (`capacity::PROBE`), or `None` when it failed.
+    /// The capacity probe's output (`capacity::PROBE`), then a line with the free disk and what a
+    /// build wants (`autoscale::disk_probe`), or `None` when it failed.
     fn load(&self, host: &str, by: Instant) -> Option<String>;
     /// The roster of each running kitchen on the Mac. One that can't be read makes the whole
     /// Mac's agents unknown: counts missing a swarm would read as complete.
@@ -98,10 +102,24 @@ fn holds_a_place(a: &AgentState) -> bool {
     a.state != "exited"
 }
 
+/// The load probe's text without its disk line, and that line's two numbers. The disk line is the
+/// only one with two.
+fn split_disk(text: &str) -> (&str, Option<(f64, f64)>) {
+    let last = text.trim_end().rfind('\n').map_or(0, |i| i + 1);
+    let numbers: Vec<f64> = text[last..]
+        .split_whitespace()
+        .filter_map(|n| n.parse().ok())
+        .collect();
+    match numbers[..] {
+        [free, build] if last > 0 => (&text[..last], Some((free, build))),
+        _ => (text, None),
+    }
+}
+
 fn read_mac(r: &dyn Reach, host: String) -> Mac {
     let by = Instant::now() + PER_MAC;
     let load = r.load(&host, by);
-    let text = load.as_deref().unwrap_or("");
+    let (text, disk) = split_disk(load.as_deref().unwrap_or(""));
     let sample = crate::capacity::sample(text);
     let mut mac = Mac {
         problem: None,
@@ -111,6 +129,8 @@ fn read_mac(r: &dyn Reach, host: String) -> Mac {
         capacity: crate::capacity::capacity(text),
         free_memory_percent: sample.map(|s| s[2]),
         idle_cpu_percent: sample.map(|s| s[3]),
+        free_disk_gib: disk.map(|(free, _)| free),
+        build_disk_gib: disk.map(|(_, build)| build),
         claimed: None,
         claims_problem: None,
         host,
@@ -194,6 +214,13 @@ pub fn text(macs: &[Mac]) -> String {
             _ => String::new(),
         };
         out.push_str(&format!("  {room}{load}\n"));
+        if let (Some(free), Some(build)) = (m.free_disk_gib, m.build_disk_gib) {
+            if free < build {
+                out.push_str(&format!(
+                    "  disk {free} GB free, needs {build} GB to build\n"
+                ));
+            }
+        }
         let (Some(c), None) = (&m.agents, &m.problem) else {
             let problem = m.problem.as_deref().unwrap_or("not read");
             out.push_str(&format!("  agents unknown: {problem}\n"));
@@ -261,7 +288,11 @@ impl Reach for Live<'_> {
     }
 
     fn load(&self, host: &str, by: Instant) -> Option<String> {
-        let argv = ["/bin/sh".into(), "-c".into(), crate::capacity::PROBE.into()];
+        let argv = [
+            "/bin/sh".into(),
+            "-c".into(),
+            crate::autoscale::room_probe(),
+        ];
         let timeout = left(host, by).ok()?.min(LOAD_TIMEOUT);
         let out = self.0.run(host, None, &argv, timeout).ok()?;
         out.success().then_some(out.stdout)
@@ -488,6 +519,24 @@ mod tests {
         // Headroom says 8, but the Mac runs about 6 and two of its agents hold places.
         assert_eq!(macs[1].capacity, Some(6));
         assert_eq!(macs[1].room, Some(4));
+    }
+
+    #[test]
+    fn a_disk_too_full_to_build_on_is_said_and_one_with_room_is_not() {
+        let mut f = fleet();
+        let imac = f.0.get_mut("imac").unwrap();
+        let load = imac.load.clone().unwrap();
+        imac.load = Some(format!("{}\n15 20\n", load.trim_end()));
+        let macs = read(&f).unwrap();
+        assert_eq!(macs[1].free_disk_gib, Some(15.0));
+        assert_eq!(macs[1].room, Some(4), "the load still reads as before");
+        assert!(
+            text(&macs).contains("CPU 90% idle\n  disk 15 GB free, needs 20 GB to build\n"),
+            "{}",
+            text(&macs)
+        );
+        f.0.get_mut("imac").unwrap().load = Some(format!("{}\n20 20\n", load.trim_end()));
+        assert!(!text(&read(&f).unwrap()).contains("disk"));
     }
 
     #[test]

@@ -23,7 +23,7 @@ export function fleetSection(call: Call): HTMLElement {
     box.replaceChildren(
       h("h2", {}, "Your Macs"),
       h("p", { class: "help" }, "Each Mac's agents, room for more, queue and claimed tasks."),
-      settingsHelp("Read asks each Mac Yoke reaches, over the connection it already uses for it, how many agents are working, idle or blocked, how much room its memory and CPU leave for more, how many tickets wait, and which tasks its agents hold. It starts and changes nothing. A Mac that doesn't answer within a minute shows as unknown, with why."),
+      settingsHelp("Read asks each Mac Yoke reaches, over the connection it already uses for it, how many agents are working, idle or blocked, how much room its memory and CPU leave for more, whether its disk has room for a build, how many tickets wait, and which tasks its agents hold. It starts and changes nothing. A Mac that doesn't answer within a minute shows as unknown, with why."),
       h("div", { class: "row" }, read),
       ...(failed ? [h("p", { role: "alert" }, failed)] : []),
       ...(found ? [h("ul", { class: "fleet-macs" }, ...found.map(mac))] : []),
