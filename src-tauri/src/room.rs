@@ -728,17 +728,6 @@ pub fn link_lasts(lasts: Option<u64>) -> Result<Option<u64>, String> {
     }
 }
 
-/// The length to make a link again with, for one that stops at `expires` (None: until revoked),
-/// so the new one never outlives it: the longest in `LINK_LASTS` that ends by then. None when
-/// none does: it ran out, or is about to.
-pub fn lasts_until(expires: Option<u64>, now: u64) -> Option<Option<u64>> {
-    let Some(end) = expires else {
-        return Some(None);
-    };
-    let fits = |ms: &&u64| now.saturating_add(**ms) <= end;
-    LINK_LASTS.iter().rfind(fits).map(|&ms| Some(ms))
-}
-
 /// A length in words, as the room-links log's undo names it.
 pub fn lasts_words(lasts: Option<u64>) -> &'static str {
     match lasts {
@@ -887,6 +876,9 @@ pub type NewLink = (String, String, u64, Option<u64>);
 pub trait Links {
     /// A new reusable link for `role` that works for `lasts` from now (None: until revoked).
     fn create_link(&self, role: RoomRole, lasts: Option<u64>) -> Result<NewLink, String>;
+    /// A new reusable link for `role` that stops at exactly `end`, a time the relay gave another
+    /// link. None when that has passed by the relay's clock, so none was made.
+    fn create_link_until(&self, role: RoomRole, end: u64) -> Result<Option<NewLink>, String>;
     /// Make the secret link `id` work for `lasts` from now, whether or not it had run out: its
     /// new expiry.
     fn set_lasts(&self, id: &str, lasts: Option<u64>) -> Result<Option<u64>, String>;
@@ -13212,11 +13204,10 @@ pub(crate) mod tests {
         lasted: RefCell<Vec<(String, Option<u64>)>>,
     }
 
-    impl Links for FakeLinks {
-        fn create_link(&self, role: RoomRole, lasts: Option<u64>) -> Result<NewLink, String> {
+    impl FakeLinks {
+        fn make(&self, role: RoomRole, expires: Option<u64>) -> NewLink {
             let n = *self.made.borrow();
             *self.made.borrow_mut() += 1;
-            let expires = lasts.map(|ms| *self.now.borrow() + ms);
             self.held.borrow_mut().push(RelayInvite {
                 id: format!("l{n}"),
                 joined: 0,
@@ -13226,12 +13217,21 @@ pub(crate) mod tests {
                 expires,
                 used: false,
             });
-            Ok((
+            (
                 format!("l{n}"),
                 format!("secret{n}"),
                 100 + u64::from(n),
                 expires,
-            ))
+            )
+        }
+    }
+
+    impl Links for FakeLinks {
+        fn create_link(&self, role: RoomRole, lasts: Option<u64>) -> Result<NewLink, String> {
+            Ok(self.make(role, lasts.map(|ms| *self.now.borrow() + ms)))
+        }
+        fn create_link_until(&self, role: RoomRole, end: u64) -> Result<Option<NewLink>, String> {
+            Ok((end > *self.now.borrow()).then(|| self.make(role, Some(end))))
         }
         fn set_lasts(&self, id: &str, lasts: Option<u64>) -> Result<Option<u64>, String> {
             let expires = lasts.map(|ms| *self.now.borrow() + ms);
@@ -13289,16 +13289,6 @@ pub(crate) mod tests {
         );
         let live = seen.history.iter().find(|v| v.id == "l1").unwrap();
         assert_eq!((live.status, live.expires), (InviteStatus::Active, None));
-    }
-
-    #[test]
-    fn a_link_made_again_gets_the_longest_length_that_ends_in_time() {
-        assert_eq!(lasts_until(None, 5), Some(None));
-        assert_eq!(lasts_until(Some(5 + DAY), 5), Some(Some(DAY)));
-        assert_eq!(lasts_until(Some(4 + DAY), 5), Some(Some(3_600_000)));
-        assert_eq!(lasts_until(Some(5 + 400 * DAY), 5), Some(Some(365 * DAY)));
-        assert_eq!(lasts_until(Some(4 + MINUTE), 5), None);
-        assert_eq!(lasts_until(Some(4), 5), None);
     }
 
     #[test]
