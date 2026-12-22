@@ -889,6 +889,13 @@ it("revokes every open link from the invite history at once, and offers it only 
   expect(find("Share secret link")).toBeUndefined();
 });
 
+it("offers Revoke all links while a link shows as expired, since the relay's clock may still let people in", async () => {
+  const entry = { id: "l-viewer", role: "viewer", reusable: true, created: 1, expires: 2, status: "expired", revoked: null, by: "host", revoked_by: null, people: [] };
+  answers.mockImplementation(async (cmd: string) => (cmd === "room_view" ? openRoom : cmd === "room_links" ? [] : cmd === "room_history" ? [entry] : null));
+  mount(project("sharing-revoke-all-expired"));
+  await vi.waitFor(() => expect(find("Revoke all links")).toBeTruthy());
+});
+
 it("reads the invites again when Revoke all links fails partway, and shows why", async () => {
   let closed = false;
   const entry = (status: string) => ({ id: "l-owner", role: "owner", reusable: true, created: 1, expires: null, status, revoked: null, by: "host", revoked_by: null, people: [] });

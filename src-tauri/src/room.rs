@@ -4402,10 +4402,11 @@ impl HostRoom {
         Ok(Some(used))
     }
 
-    /// Close every invite the relay lists as still open: each secret link revoked, each unused
-    /// single-use invite withdrawn, and one this room has no record of dropped on the relay, so
-    /// no link it lists lets anyone in. Used and expired invites stay in the history. The ones
-    /// closed, and the first error, after trying the rest.
+    /// Close every invite the relay lists: each secret link revoked, each unused single-use invite
+    /// withdrawn, and one this room has no record of dropped on the relay, so no link it lists
+    /// lets anyone in. One that ran out by this Mac's clock goes too, since the relay's clock
+    /// decides and may be behind. Used invites stay in the history. The ones closed, and the first
+    /// error, after trying the rest.
     pub fn revoke_all_links(
         &mut self,
         links: &dyn Links,
@@ -4417,7 +4418,7 @@ impl HostRoom {
         let mut failed = None;
         for v in open
             .into_iter()
-            .filter(|v| v.status == InviteStatus::Active)
+            .filter(|v| matches!(v.status, InviteStatus::Active | InviteStatus::Expired))
         {
             let done = match self.revoke_link(&v.id, members) {
                 Ok(Some(_)) => Ok(()),
@@ -13612,7 +13613,8 @@ pub(crate) mod tests {
         for role in [RoomRole::Owner, RoomRole::Collaborator, RoomRole::Viewer] {
             h.link(role, &relay).unwrap();
         }
-        // An emailed invite this room made, one only the relay knows, one used and one expired.
+        // An emailed invite this room made, one only the relay knows, one used, and one this Mac's
+        // clock calls expired.
         h.room.invites.push("mailed".into());
         relay.held.borrow_mut().extend([
             single_use("mailed", 1, 500, false),
@@ -13624,14 +13626,10 @@ pub(crate) mod tests {
         assert_eq!(failed, None);
         let mut ids: Vec<_> = closed.iter().map(|v| v.id.as_str()).collect();
         ids.sort_unstable();
-        assert_eq!(ids, ["l0", "l1", "l2", "mailed", "unknown"]);
+        assert_eq!(ids, ["expired", "l0", "l1", "l2", "mailed", "unknown"]);
         let mut left: Vec<_> = relay.held.borrow().iter().map(|i| i.id.clone()).collect();
         left.sort_unstable();
-        assert_eq!(
-            left,
-            ["expired", "used"],
-            "the relay lets no one in through the rest"
-        );
+        assert_eq!(left, ["used"], "the relay lets no one in through the rest");
         assert!(h.room.links.is_empty() && h.room.invites.is_empty());
         let history = h.sharing(&relay, 100).unwrap().history;
         assert!(history.iter().all(|v| v.status != InviteStatus::Active));
@@ -13640,6 +13638,23 @@ pub(crate) mod tests {
         // Nothing left open: a second press closes nothing.
         let (again, _) = h.revoke_all_links(&relay, &relay, 100).unwrap();
         assert!(again.is_empty());
+    }
+
+    #[test]
+    fn revoking_all_links_closes_one_that_ran_out_only_by_this_macs_clock() {
+        let d = tempfile::tempdir().unwrap();
+        let relay = FakeLinks::default();
+        let mut h = host_room(d.path());
+        h.link_lasting(RoomRole::Viewer, Some(MINUTE), &relay, 0)
+            .unwrap();
+        // Half a minute on for the relay, which still lets people in; an hour on for this Mac.
+        *relay.now.borrow_mut() = MINUTE / 2;
+        let here = 60 * MINUTE;
+        let seen = h.sharing(&relay, here).unwrap().history;
+        assert_eq!(seen[0].status, InviteStatus::Expired);
+        let (closed, failed) = h.revoke_all_links(&relay, &relay, here).unwrap();
+        assert_eq!((closed.len(), failed), (1, None));
+        assert!(relay.held.borrow().is_empty() && h.room.links.is_empty());
     }
 
     #[test]
