@@ -270,7 +270,7 @@ it("doesn't read a down preview, or one while stopped, again on each redraw", as
     await new Promise((r) => setTimeout(r, 20));
     expect(reads()).toBe(1);
     // Stopped, the relay isn't asked, so access can't be read: that is the answer too.
-    site = { ...site, pack };
+    site = { ...site, pack: null };
     resetEpicDeploy();
     await ready(document.body.appendChild(epicDeploySection("p1", "yoke-e1")));
     observeStop(true);
