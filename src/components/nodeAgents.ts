@@ -3,6 +3,7 @@
 
 import { call, render, showNotice } from "../app";
 import { button, h } from "../dom";
+import { SOON } from "../renderSoon";
 import { isGuestIn } from "../role";
 import type { Project, UiError } from "../logic";
 import { nodeLife, stoppable, type NodeAgent } from "../nodeAgentsLogic";
@@ -30,7 +31,7 @@ async function load(project: string) {
     read.set(project, { at: Date.now(), agents: read.get(project)?.agents ?? [], unanswered: true });
   } finally {
     reading.delete(project);
-    if (JSON.stringify({ ...read.get(project), at: 0 }) !== before) render();
+    if (JSON.stringify({ ...read.get(project), at: 0 }) !== before) render(SOON);
     clearTimeout(next.get(project));
     next.set(project, setTimeout(() => {
       next.delete(project);
