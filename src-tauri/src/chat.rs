@@ -765,6 +765,8 @@ pub struct Threads {
     outbox_notes: Mutex<HashSet<String>>,
     /// When each project on another Mac may next have its agent activity read over SSH.
     remote_activity: Mutex<HashMap<String, std::time::Instant>>,
+    /// When each project whose swarm wasn't open may have its agent activity read again.
+    closed_swarms: Mutex<HashMap<String, std::time::Instant>>,
     /// When each thread's ended front-desk messages were last swept for reply files left behind.
     desk_swept: Mutex<HashMap<String, std::time::Instant>>,
     /// Each project's latest failure to read its agents' activity, until a read works.
@@ -793,6 +795,7 @@ impl Threads {
             held_notes: Mutex::new(HashSet::new()),
             outbox_notes: Mutex::new(HashSet::new()),
             remote_activity: Mutex::new(HashMap::new()),
+            closed_swarms: Mutex::new(HashMap::new()),
             desk_swept: Mutex::new(HashMap::new()),
             activity_errors: Mutex::new(HashMap::new()),
             sending: Mutex::new(HashSet::new()),
