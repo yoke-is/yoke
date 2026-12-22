@@ -92,6 +92,15 @@ function noteNames(project: string, view: ChannelsView | undefined) {
   const known = names.get(project) ?? new Map<string, string>();
   for (const c of view?.channels ?? []) known.set(c.id, c.name);
   names.set(project, known);
+  if ([...known.keys()].some((id) => id !== GENERAL)) try { localStorage.setItem(SEVERAL_KEY + project, "1"); } catch { /* known for this session */ }
+}
+
+/** Kept once a project has had a channel beside General, not which: it outlasts the channel and a
+ *  restart, so a sketch from it is never taken for one drawn in General. */
+const SEVERAL_KEY = "yoke.severalChannels.";
+function everSeveral(project: string): boolean {
+  if ([...(names.get(project)?.keys() ?? [])].some((id) => id !== GENERAL)) return true;
+  try { return localStorage.getItem(SEVERAL_KEY + project) !== null; } catch { return true; }
 }
 
 /** Keep the host's channels as just read. */
@@ -192,11 +201,11 @@ export const channelGone = (project: string, channel: string): boolean =>
 export const channelName = (project: string, channel: string): string =>
   known(project)?.channels.find((c) => c.id === channel)?.name ?? names.get(project)?.get(channel) ?? "that channel";
 
-/** Whether the project's channels were read and there was never more than one, so there is nothing to
- *  choose. One left of several isn't that: the sketch may be from the one that went. An invited
+/** Whether the project's channels were read and this Mac never saw more than one, so there is nothing
+ *  to choose. One left of several isn't that: the sketch may be from the one that went. An invited
  *  person whose host shares none has the whole thread. */
 function oneChannel(project: string): boolean {
-  if ([...(names.get(project)?.keys() ?? [])].some((id) => id !== GENERAL)) return false;
+  if (everSeveral(project)) return false;
   if (!isGuestIn(project)) return views.get(project)?.channels.length === 1;
   return state.joined?.room === project && (guestShared(project)?.view.channels.length ?? 1) === 1;
 }

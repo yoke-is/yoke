@@ -1058,7 +1058,8 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     }
   });
 
-  it("a past sketch asks nothing in a project with one channel", async () => {
+  it("a past sketch asks nothing in a project that only ever had one channel", async () => {
+    store.clear();
     hostChannels = [general];
     pastSketches = [{ id: "h1", name: "Logo", kind: "draft", at: 1, thumb: null }];
     await launch();
@@ -1101,6 +1102,7 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
   it("an invited person's, whose channel nobody knows, asks nothing when only General, or the whole thread, was ever shared", async () => {
     app.state.role = "guest";
     for (const channels of [[general], null]) {
+      store.clear();
       app.state.joined = view(channels);
       keptSketch = { scene, note: "Move the logo" };
       await launch();
@@ -1110,13 +1112,14 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     }
   });
 
-  for (const [how, lose] of LOSSES) for (const first of ["lost", "attached"]) {
-    it(`an invited person's past sketch asks when ${how}, ${first} first`, async () => {
+  for (const [how, lose] of LOSSES) for (const first of ["lost", "attached", "lost and Yoke restarted"]) {
+    it(`an invited person's past sketch asks when ${how}: ${first} first`, async () => {
       app.state.role = "guest";
       app.state.joined = view([general, secret]);
       pastSketches = [{ id: "h1", name: "Secret plan", kind: "attached", at: 1, thumb: null }];
       await launch();
-      if (first === "lost") (lose(), draw());
+      if (first !== "attached") (lose(), draw());
+      if (first === "lost and Yoke restarted") await launch();
       await canvas();
       document.querySelector<HTMLButtonElement>(".sketch-history-item")!.click();
       await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>(".inline-sketch input")!.value).toBe("Secret plan"));
