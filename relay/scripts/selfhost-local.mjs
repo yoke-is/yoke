@@ -86,15 +86,12 @@ function secretShapes() {
   for (const shape of SECRET_SHAPES) assert(!shape.test(code), `${shape} matches ordinary code`);
 }
 
-/** What the bundle doesn't hold today: the redactor, a second copy of a package, and files nobody has listed. */
+/** Yoke's own files, a package with several files, and files nobody has listed a notice for. */
 function bundledNotices() {
   const names = (inputs, files) => noticesFor(inputs, files).map(([name]) => name.split(" ")[0]);
   assert.deepEqual(names(["src/index.ts", "../src/invitePath.ts"], ["index.js", "ab-yoke-logo.svg", "ab-sign-in.html"]), [], "Yoke's own files need no notice");
   assert.deepEqual(names(["node_modules/jose/a.js", "node_modules/jose/b.js"], []), ["jose"], "a package is named once");
-  const crates = noticesFor([], ["ab-redact.wasm"]);
-  for (const name of ["regex", "aho-corasick", "tinyvec", "zmij"]) assert(crates.some(([n]) => n.startsWith(`${name} `)), `the redactor's ${name} is left out`);
-  assert.match(crates.find(([n]) => n.startsWith("unicode-normalization "))[1], /UNICODE LICENSE V3/i, "its Unicode tables have a license of their own");
-  for (const f of ["ab-plow.svg", "ab-other.wasm"]) assert.throws(() => noticesFor([], [f]), /no license notice listed/, `${f} would ship without a notice`);
+  for (const f of ["ab-plow.svg", "ab-redact.wasm"]) assert.throws(() => noticesFor([], [f]), /no license notice listed/, `${f} would ship without a notice`);
 }
 
 async function check() {

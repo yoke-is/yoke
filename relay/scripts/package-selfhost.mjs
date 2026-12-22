@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const relay = resolve(import.meta.dirname, "..");
@@ -27,26 +27,19 @@ export function manifestFrom(toml) {
 /** Shapes of secrets that must never be in the download. */
 export const SECRET_SHAPES = [/\bsk_(?:live|test)_[A-Za-z0-9]{8,}/, /\bpk_live_[A-Za-z0-9]{8,}/, /-----BEGIN (?:RSA |EC )?PRIVATE KEY-----\s*[A-Za-z0-9+/]{40}/, /\bre_[A-Za-z0-9]{8}_[A-Za-z0-9]{24,}\b/];
 
-/** A folder's own license files. Where a crate offers a choice, MIT is the one taken. */
-function licensesIn(folder, name, wanted = /^licen[sc]e/i) {
-  const files = readdirSync(folder).filter((f) => wanted.test(f)).sort();
+/** An npm package's own license files. */
+function licensesIn(folder, name) {
+  const files = readdirSync(folder).filter((f) => /^licen[sc]e/i.test(f)).sort();
   assert(files.length, `${name} is bundled but has no license file to copy`);
   return files.map((f) => readFileSync(join(folder, f), "utf8").trim()).join("\n\n");
-}
-
-/** The redactor's Rust crates (redact-wasm/), the ones only its build uses included. */
-export function crateNotices() {
-  const manifest = join(relay, "redact-wasm", "Cargo.toml");
-  const listed = spawnSync("cargo", ["metadata", "--format-version", "1", "--locked", "--filter-platform", "wasm32-unknown-unknown", "--manifest-path", manifest], { encoding: "utf8", maxBuffer: 1 << 26 });
-  assert.equal(listed.status, 0, listed.stderr || String(listed.error));
-  const crates = JSON.parse(listed.stdout).packages.filter((p) => p.manifest_path !== manifest);
-  return crates.map((p) => [`${p.name} ${p.version}`, licensesIn(dirname(p.manifest_path), p.name, /^licen[sc]e-(mit|unicode)/i)]);
 }
 
 /**
  * The notices of everything in the bundle that isn't Yoke's own, as [name, text] pairs. `inputs` are the
  * files wrangler built index.js from, and `files` the modules it wrote beside it. An icon or a wasm
- * module this doesn't know fails the build, so nothing new ships without its notice.
+ * module this doesn't know fails the build, so neither ships without its notice. The redactor
+ * (redact.wasm) is one: bundling it needs the notices of its crates (regex-syntax has a second one
+ * in src/unicode_tables/) and of Rust's standard library (COPYRIGHT-library.html in the toolchain).
  */
 export function noticesFor(inputs, files) {
   const repoLicense = (f) => readFileSync(join(relay, "..", "LICENSES", f), "utf8").trim();
@@ -65,10 +58,8 @@ export function noticesFor(inputs, files) {
   const notices = [...found.values()];
   const others = files.filter((f) => /\.(svg|wasm)$/.test(f) && !f.endsWith("-yoke-logo.svg"));
   const icons = others.filter((f) => /-(antigravity|claudecode|codex|gemini|grok|muse)\.svg$/.test(f));
-  const redactor = others.filter((f) => f.endsWith("-redact.wasm"));
-  assert.deepEqual(others.filter((f) => !icons.includes(f) && !redactor.includes(f)), [], "the bundle holds files with no license notice listed here");
+  assert.deepEqual(others.filter((f) => !icons.includes(f)), [], "the bundle holds files with no license notice listed in noticesFor");
   if (icons.length) notices.push(["LobeHub icons", repoLicense("MIT-lobehub-icons.txt")]);
-  if (redactor.length) notices.push(...crateNotices());
   return notices;
 }
 
