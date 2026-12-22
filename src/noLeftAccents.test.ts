@@ -19,7 +19,7 @@ function files(dir: string): string[] {
 // Static guard for explicit borders and inset stripes; visual review also covers gradients and pseudo-elements.
 function problems(body: string, divider = false): string[] {
   const bad: string[] = [];
-  for (const [, property, value] of body.matchAll(/(?:^|;)\s*([\w-]+)\s*:\s*([^;]+)/g)) {
+  for (const [, property, value] of body.toLowerCase().matchAll(/(?:^|;)\s*([\w-]+)\s*:\s*([^;]+)/g)) {
     if (/^border-(left|inline-start)(-|$)/.test(property)) {
       const invisible = /^(?:0(?:px)?|none|transparent)(?:\s|$)/.test(value);
       const structural = divider && property === "border-left" && /^1px solid var\(--(?:b-)?rule\)$/.test(value.trim());
@@ -44,7 +44,7 @@ function problems(body: string, divider = false): string[] {
 /** `css` with its comments blanked, and the marks that end a block, a declaration or a comment blanked
  *  where they are only text: in a string, an unquoted url() or an escape. Lines keep their numbers. */
 function plain(css: string): string {
-  const text = /\/\*[\s\S]*?(?:\*\/|$)|"(?:\\[\s\S]|[^"\\\n])*"|'(?:\\[\s\S]|[^'\\\n])*'|url\((?:\\[\s\S]|[^"'()\\])*\)|\\[\s\S]/g;
+  const text = /\/\*[\s\S]*?(?:\*\/|$)|"(?:\\[\s\S]|[^"\\\n])*"|'(?:\\[\s\S]|[^'\\\n])*'|(?<![\w-])url\((?!\s*["'])(?:\\[\s\S]|[^)\\])*\)|\\[\s\S]/gi;
   return css.replace(text, (t) => t.replace(t.startsWith("/*") ? /[^\n]/g : /[{};*]/g, " "));
 }
 /** Every declaration in `css` (as plain() leaves it) with the selector of the block it is directly in. */
@@ -78,13 +78,18 @@ describe("no decorative left-edge accents", () => {
     expect(seen(`.a {\n  .b { color: red; }\n  ${bar}\n}`)).toEqual(["3 .a"]);
     expect(seen(`@media (width < 9px) {\n  .a { color: red; }\n  .b { ${bar} }\n}\n.c { color: red; }`)).toEqual(["3 .b"]);
     // Marks that are only text end nothing.
-    for (const text of ['content: "}"', 'content: "{"', "content: '};'", 'content: "\\"}"', 'content: "/*"', "background: url(a}b.png)", "/* } */ color: red"]) {
+    for (const text of ['content: "}"', 'content: "{"', "content: '};'", 'content: "\\"}"', 'content: "/*"', "background: url(a}b.png)", "/* } */ color: red",
+      "background: url(a/*b.png)", "background: URL(a/*b.png)", "background: Url( a}b.png )", "background: url(a\"}b.png)", "background: url(a(}b.png)"]) {
       expect(seen(`.a::before { ${text}; ${bar} }`), text).toEqual(["1 .a::before"]);
       expect(seen(`@media print {\n.a { .b { ${text}; } ${bar} } }`), text).toEqual(["2 .a"]);
     }
     expect(seen(`.a\\{b { ${bar} }`)).toEqual(["1 .a\\ b"]);
     expect(seen(`.a { content: "/*"; ${bar} } .b { content: "*/"; }`)).toEqual(["1 .a"]);
     expect(seen(".a { border-left: 3px solid red")).toEqual(["1 .a"]);
+    expect(seen(".a { BORDER-LEFT: 3px solid red; } .b { Box-Shadow: INSET 3px 0 0 red; } .c { border-left: NONE; }")).toEqual(["1 .a", "1 .b"]);
+    // A quoted URL is a string in a function, and only url() itself reads its contents as text.
+    expect(seen(`.a { background: URL("a)}/*b.png"); ${bar} }`)).toEqual(["1 .a"]);
+    expect(seen(`.a { background: my-url(/* ) } */ red); ${bar} }`)).toEqual(["1 .a"]);
     expect(seen(`/* .a { ${bar} } */ .b::after { content: "; ${bar}"; }`)).toEqual([]);
   });
   it("has no left accent borders or inset stripes in application styles", () => {
