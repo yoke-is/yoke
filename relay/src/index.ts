@@ -1,4 +1,5 @@
 import { authLogo, signInPage, signedInPage, type SignInEnv } from "./sign-in";
+import { link } from "./link";
 import { CreditAccount, credits, type CreditEnv } from "./credits";
 import { memory, type SparkleEnv } from "./sparkle";
 import { speech, type SpeechEnv } from "./speech";
@@ -228,6 +229,8 @@ const handler = {
     if (pathname === "/api/account" && request.method === "DELETE") return deleteAccount(request, env);
     if (pathname === "/api/account/projects") return accountProjects(request, env);
     if (pathname === "/api/account" || pathname === "/api/account/photo") return ownProfile(request, env);
+
+    if (pathname === "/api/link") return link(request, env);
 
     if (pathname === "/api/nodes" || pathname.startsWith("/api/nodes/")) return nodes(request, env, pathname.slice("/api/nodes".length));
 

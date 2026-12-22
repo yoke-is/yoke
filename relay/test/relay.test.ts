@@ -9,7 +9,7 @@ import {
   AUTH_TIMEOUT_MS, BACKLOG_MAX, BACKLOG_MS, CLEANUP_SLACK_MS, DEVICES_MAX, HELD_MAX, INVITE_KEEP_MS, JOIN_REQUESTS_MAX, LINK_LASTS_MS, MEMBER_TTL_MS, Room, YJS_BACKLOG_MAX, DM_BACKLOG_MAX, BOARDS_BACKLOG_MAX,
   deliverable,
 } from "../src/room";
-import { MEMBERS_ROWS_MAX, MEMBER_ROWS_MAX, ROOM_ROWS_MAX, ROWS_PER_WRITE } from "../src/roomKeys";
+import { CHAIN_MEMBER_MAX, MEMBERS_ROWS_MAX, MEMBER_ROWS_MAX, ROOM_ROWS_MAX, ROWS_PER_WRITE } from "../src/roomKeys";
 
 const BASE = "https://relay.test";
 type Msg = Record<string, any>;
@@ -3772,10 +3772,106 @@ describe("room keys and epochs", () => {
     await runInDurableObject(stub(r.room), (_: Room, state) => {
       state.storage.sql.exec("DROP TABLE room_keys");
       state.storage.sql.exec("DROP TABLE epochs");
+      state.storage.sql.exec("DROP TABLE device_chain");
     });
     await runInDurableObject(stub(r.room), (relay: Room) => (relay as unknown as { upgrade(): void }).upgrade());
     expect((await read(r, r.hostToken)).rows).toEqual([]);
     expect((await call(`/api/rooms/${r.room}/epochs`, { method: "GET", token: r.hostToken })).status).toBe(200);
+    expect((await call(`/api/rooms/${r.room}/chain`, { method: "GET", token: r.hostToken })).status).toBe(200);
+  });
+});
+
+describe("device chains", () => {
+  const device = (n: number) => `dev${String(n).padStart(19, "0")}`;
+  const row = (member: string, dev: string, revoked: string | null = null, statement = "T".repeat(300)) =>
+    ({ member, device: dev, statement, signature: "G".repeat(86), signer: "S".repeat(22), revoked });
+  const put = (r: Room_, tok: string, rows: unknown) => call(`/api/rooms/${r.room}/chain`, { method: "PUT", token: tok, body: { rows } });
+  const read = async (r: Room_, tok: string, query = "") => {
+    const res = await call(`/api/rooms/${r.room}/chain${query}`, { method: "GET", token: tok });
+    return { status: res.status, rows: res.ok ? ((await res.json()) as Msg).rows as Msg[] : null };
+  };
+  const what = (rows: Msg[] | null) => rows?.map((x) => `${x.member} ${x.device} ${x.host ? "host" : "own"} ${x.statement.slice(0, 1)}${x.revoked ? " revoked" : ""}`);
+  const error = async (res: Response) => ((await res.json()) as Msg).error;
+
+  it("a member's old Mac adds a new one to their own chain, never to someone else's or over the host's", async () => {
+    const r = await createRoom();
+    const ada = await guest(r), ben = await guest(r, { name: "Ben" });
+    expect((await put(r, r.hostToken, [row(ada.member, device(1)), row(ben.member, device(2))])).status).toBe(204);
+    // Ada's old Mac's statement adding her new one (K3), kept for the host.
+    expect((await put(r, ada.token, [row(ada.member, device(3))])).status).toBe(204);
+    expect((await put(r, ada.token, [row(ada.member, device(3), null, "U".repeat(300))])).status).toBe(204);
+    expect((await put(r, ada.token, [row(ben.member, device(4))])).status).toBe(403);
+    const held = await put(r, ada.token, [row(ada.member, device(5)), row(ada.member, device(1), null, "U".repeat(300))]);
+    expect(held.status).toBe(409);
+    expect(await error(held)).toBe("row_held");
+    expect(what((await read(r, ada.token)).rows)).toEqual([`${ada.member} ${device(1)} host T`, `${ada.member} ${device(3)} own U`]);
+    expect((await read(r, ada.token, `?member=${ben.member}`)).status).toBe(403);
+    expect(what((await read(r, r.hostToken, `?member=${ben.member}`)).rows)).toEqual([`${ben.member} ${device(2)} host T`]);
+    expect((await read(r, r.hostToken)).rows!.length).toBe(3);
+    // The host takes the statement over once it countersigns it.
+    expect((await put(r, r.hostToken, [row(ada.member, device(3))])).status).toBe(204);
+    expect(what((await read(r, ada.token)).rows)).toEqual([`${ada.member} ${device(1)} host T`, `${ada.member} ${device(3)} host T`]);
+  });
+
+  it("no write takes a revocation back, the host's included", async () => {
+    const r = await createRoom();
+    const ada = await guest(r);
+    expect((await put(r, ada.token, [row(ada.member, device(1), "R".repeat(200))])).status).toBe(204);
+    for (const tok of [ada.token, r.hostToken]) {
+      const back = await put(r, tok, [row(ada.member, device(1))]);
+      expect(back.status).toBe(409);
+      expect(await error(back)).toBe("chain_revoked");
+    }
+    expect(what((await read(r, ada.token)).rows)).toEqual([`${ada.member} ${device(1)} own T revoked`]);
+  });
+
+  it("is closed to anyone the host hasn't admitted", async () => {
+    const r = await createRoom();
+    const waiting = await guest(r, { admit: false });
+    const stranger = await token(seat(r.org, "Eve"));
+    for (const tok of [waiting.token, stranger]) {
+      expect((await read(r, tok)).status).toBe(403);
+      expect((await put(r, tok, [row(waiting.member, device(1))])).status).toBe(403);
+    }
+    expect((await call(`/api/rooms/${r.room}/chain`, { method: "GET" })).status).toBe(401);
+    const refused = await put(r, r.hostToken, [row(waiting.member, device(1))]);
+    expect(refused.status).toBe(409);
+    expect(await error(refused)).toBe("no_member");
+  });
+
+  it("refuses a malformed write whole, and a chain past its size", async () => {
+    const r = await createRoom();
+    const ada = await guest(r);
+    const good = row(ada.member, device(1));
+    for (const rows of [
+      [], [{ ...good, device: "short" }], [{ ...good, member: "org_1" }], [{ ...good, statement: "T".repeat(4097) }],
+      [{ ...good, statement: "x y" }], [{ ...good, revoked: "" }], [{ ...good, revoked: 1 }], [{ ...good, more: 1 }],
+      [good, good],
+    ]) {
+      expect((await put(r, ada.token, rows)).status).toBe(400);
+    }
+    expect((await call(`/api/rooms/${r.room}/chain`, { method: "POST", token: ada.token, body: { rows: [good] } })).status).toBe(405);
+    expect((await call(`/api/rooms/${r.room}/chain?member=org_1`, { method: "GET", token: r.hostToken })).status).toBe(400);
+    const many = Array.from({ length: CHAIN_MEMBER_MAX + 1 }, (_, i) => row(ada.member, device(i)));
+    const over = await put(r, ada.token, many);
+    expect(over.status).toBe(409);
+    expect(await error(over)).toBe("too_many_rows");
+    expect((await read(r, ada.token)).rows).toEqual([]);
+    expect((await put(r, ada.token, many.slice(1))).status).toBe(204);
+  });
+
+  it("forgets a removed member's chain, and only theirs", async () => {
+    const r = await createRoom();
+    const ada = await guest(r), ben = await guest(r, { name: "Ben" });
+    expect((await put(r, ada.token, [row(ada.member, device(1))])).status).toBe(204);
+    expect((await put(r, r.hostToken, [row(ada.member, device(2)), row(ben.member, device(3))])).status).toBe(204);
+    expect((await call(`/api/rooms/${r.room}/members/${ada.member}`, { method: "DELETE", token: r.hostToken })).status).toBe(204);
+    expect(what((await read(r, r.hostToken)).rows)).toEqual([`${ben.member} ${device(3)} host T`]);
+  });
+
+  it("isn't in a control room", async () => {
+    const control = await createControlRoom();
+    expect((await call(`/api/rooms/${control.room}/chain`, { method: "GET", token: control.hostToken })).status).toBe(404);
   });
 });
 

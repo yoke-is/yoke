@@ -3,7 +3,10 @@ import { askedOf, ClerkUnavailable, countsForDomains, domainsSetUp, inviteAddres
 import type { Directory } from "./mail";
 import { pushAll, type Device, type PushEnv } from "./push";
 import { jsonWithin } from "./body";
-import { EPOCHS_TABLE, ROOM_KEYS_TABLE, announcement, forgetMemberKeys, isDevice, isEpoch, isMember, keyRows, putEpoch, readEpochs, readKeyRows, writeKeyRows } from "./roomKeys";
+import {
+  DEVICE_CHAIN_TABLE, EPOCHS_TABLE, ROOM_KEYS_TABLE, announcement, chainRows, forgetMemberKeys, isDevice, isEpoch, isMember, keyRows, putEpoch,
+  readChainRows, readEpochs, readKeyRows, writeChainRows, writeKeyRows,
+} from "./roomKeys";
 import { ProjectLog, eraseLog, Refused, authored, type Answer, type Author, type Event, type LogEnv, type NodeWork, type Page } from "./projectLog";
 import type { Lease } from "./leases";
 import type { NodeHub } from "./nodes";
@@ -339,6 +342,7 @@ export class Room extends DurableObject<RoomEnv> {
     this.sql.exec(JOIN_REQUESTS_TABLE);
     this.sql.exec(ROOM_KEYS_TABLE);
     this.sql.exec(EPOCHS_TABLE);
+    this.sql.exec(DEVICE_CHAIN_TABLE);
     this.sql.exec(ADDRESS_INVITES_TABLE);
     this.sql.exec(DOMAINS_TABLE);
     const table = this.has("SELECT 1 FROM frames LIMIT 0");
@@ -464,6 +468,7 @@ export class Room extends DurableObject<RoomEnv> {
       ${JOIN_REQUESTS_TABLE};
       ${ROOM_KEYS_TABLE};
       ${EPOCHS_TABLE};
+      ${DEVICE_CHAIN_TABLE};
       ${ADDRESS_INVITES_TABLE};
       ${DOMAINS_TABLE};
     `);
@@ -978,7 +983,7 @@ export class Room extends DurableObject<RoomEnv> {
     if (pathname === "/redeem" && method === "POST") return this.redeem(request);
     if (pathname === "/leave" && method === "POST") return this.leave(request);
     if (pathname === "/profile-changed" && method === "POST") return this.profileChanged(request);
-    if (pathname === "/keys" || pathname === "/epochs" || pathname.startsWith("/epochs/")) return this.keys(request, pathname);
+    if (pathname === "/keys" || pathname === "/chain" || pathname === "/epochs" || pathname.startsWith("/epochs/")) return this.keys(request, pathname);
 
     // Everything below is the host's alone: the room's creator, not any org admin.
     const caller = await this.caller(request);
@@ -1751,13 +1756,13 @@ export class Room extends DurableObject<RoomEnv> {
     post(ws, JSON.stringify({ type: att.log === "live" ? "live" : "more", seq }));
   }
 
-  /** Key rows (`/keys`) and epoch announcements (`/epochs`, `/epochs/:epoch`) of a project room, for
-   *  its host and admitted members. Who may write what is in `roomKeys.ts`. */
+  /** Key rows (`/keys`), device chains (`/chain`) and epoch announcements (`/epochs`, `/epochs/:epoch`)
+   *  of a project room, for its host and admitted members. Who may write what is in `roomKeys.ts`. */
   private async keys(request: Request, pathname: string): Promise<Response> {
     if (this.meta("kind") !== "project") return error("not_found", 404);
     const method = request.method;
     const epochPath = /^\/epochs\/(\d{1,10})$/.exec(pathname);
-    const allowed = pathname === "/keys" ? ["GET", "PUT"] : pathname === "/epochs" ? ["GET"] : epochPath ? ["PUT"] : null;
+    const allowed = pathname === "/keys" || pathname === "/chain" ? ["GET", "PUT"] : pathname === "/epochs" ? ["GET"] : epochPath ? ["PUT"] : null;
     if (!allowed) return error("not_found", 404);
     if (!allowed.includes(method)) return error("method_not_allowed", 405);
     const caller = await this.caller(request);
@@ -1782,6 +1787,22 @@ export class Room extends DurableObject<RoomEnv> {
       if (put === "created") return new Response(null, { status: 201 });
       if (put === "same") return new Response(null, { status: 204 });
       return error(put === "taken" ? "epoch_taken" : "too_many_epochs", 409);
+    }
+    if (pathname === "/chain") {
+      if (method === "GET") {
+        const member = url.searchParams.get("member") ?? undefined;
+        if (member !== undefined && !isMember(member)) return error("bad_query", 400);
+        // A member reads only their own chain; the host reads any.
+        if (!isHost && member !== undefined && member !== caller.user) return error("not_yours", 403);
+        return json({ rows: readChainRows(this.sql, isHost ? member : caller.user) });
+      }
+      const rows = chainRows(read?.body);
+      if (!rows) return error("bad_rows", 400);
+      const written = writeChainRows(this.ctx.storage, caller.user, isHost, rows, admitted);
+      if (written === "ok") return new Response(null, { status: 204 });
+      if (written === "not_yours") return error("not_yours", 403);
+      const why = { not_member: "no_member", row_held: "row_held", revoked: "chain_revoked", too_many: "too_many_rows" } as const;
+      return error(why[written], 409);
     }
     if (method === "GET") {
       const member = url.searchParams.get("member") ?? undefined;

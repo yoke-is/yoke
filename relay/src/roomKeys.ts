@@ -1,5 +1,5 @@
-// A room's key rows and epoch announcements (docs/superpowers/specs/2026-12-16-device-sealed-room-key-design.md,
-// K5, K6a and §6). The relay keeps them and checks only their size and who may write which row:
+// A room's key rows, epoch announcements and device chains (docs/superpowers/specs/2026-12-16-device-sealed-room-key-design.md,
+// K2, K5, K6a and §6). The relay keeps them and checks only their size and who may write which row:
 // every row and announcement is signed, and the host's app and the devices check the signatures.
 
 /** Each wrap of an epoch key to one device: `(epoch, member, device)` is one row. `host` marks a
@@ -156,7 +156,109 @@ export function readEpochs(sql: SqlStorage): { epoch: number; announcement: stri
   return sql.exec<{ epoch: number; announcement: string }>("SELECT epoch, announcement FROM epochs ORDER BY epoch").toArray();
 }
 
-/** A removed member's rows go with them (§6). */
+/** A removed member's rows go with them, their device chain's too (§6). */
 export function forgetMemberKeys(sql: SqlStorage, member: string) {
   sql.exec("DELETE FROM room_keys WHERE member = ?", member);
+  sql.exec("DELETE FROM device_chain WHERE member = ?", member);
+}
+
+/** Each member's devices (K2): one signed statement per device, such as the one a member's old Mac
+ *  signs adding a new one (K3), kept until the host countersigns it. `revoked` caches a signed
+ *  revocation statement, which devices check for themselves. `host` marks a row the host wrote. */
+export const DEVICE_CHAIN_TABLE = `CREATE TABLE IF NOT EXISTS device_chain (
+  member TEXT NOT NULL, device TEXT NOT NULL, statement TEXT NOT NULL, signature TEXT NOT NULL,
+  signer TEXT NOT NULL, revoked TEXT, created INTEGER NOT NULL, host INTEGER NOT NULL,
+  PRIMARY KEY (member, device))`;
+/** Devices one member's chain may hold, and every chain in a room together. */
+export const CHAIN_MEMBER_MAX = 50;
+export const CHAIN_ROOM_MAX = 2000;
+const CHAIN_SIZES = { statement: 4096, signer: 64, signature: 128, revoked: 4096 };
+
+export type ChainRow = {
+  member: string;
+  device: string;
+  statement: string;
+  signature: string;
+  signer: string;
+  revoked: string | null;
+};
+
+/** The rows of a chain write's body, exactly their six fields each, or null if any is malformed. */
+export function chainRows(body: unknown): ChainRow[] | null {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return null;
+  const { rows, ...rest } = body as { rows?: unknown };
+  if (Object.keys(rest).length || !Array.isArray(rows) || !rows.length || rows.length > ROWS_PER_WRITE) return null;
+  const out: ChainRow[] = [];
+  const seen = new Set<string>();
+  for (const r of rows) {
+    if (!r || typeof r !== "object" || Array.isArray(r) || Object.keys(r).length !== 6) return null;
+    const { member, device, statement, signature, signer, revoked } = r as Record<string, unknown>;
+    if (!isMember(member) || !isDevice(device)) return null;
+    if (!b64(statement, CHAIN_SIZES.statement) || !b64(signature, CHAIN_SIZES.signature) || !b64(signer, CHAIN_SIZES.signer)) return null;
+    if (revoked !== null && !b64(revoked, CHAIN_SIZES.revoked)) return null;
+    if (seen.has(`${member}\0${device}`)) return null;
+    seen.add(`${member}\0${device}`);
+    out.push({ member, device, statement, signature, signer, revoked });
+  }
+  return out;
+}
+
+export type ChainResult = "ok" | "not_member" | "not_yours" | "row_held" | "revoked" | "too_many";
+
+/** Writes chain `rows` as `writer`, all or none: the host for any admitted member, anyone else only
+ *  for their own member id and never over a row the host wrote. No write takes a revocation back.
+ *  `admitted` as in `writeKeyRows`: no await between it and here. */
+export function writeChainRows(
+  storage: DurableObjectStorage, writer: string, isHost: boolean, rows: ChainRow[], admitted: (member: string) => boolean,
+): ChainResult {
+  for (const r of rows) {
+    if (!isHost && r.member !== writer) return "not_yours";
+    if (!admitted(r.member)) return "not_member";
+  }
+  const sql = storage.sql;
+  const now = Date.now();
+  try {
+    return storage.transactionSync(() => {
+      for (const r of rows) {
+        const had = sql
+          .exec<{ host: number; revoked: string | null }>("SELECT host, revoked FROM device_chain WHERE member = ? AND device = ?", r.member, r.device)
+          .toArray()[0];
+        if (!isHost && had?.host) throw new ChainRollback("row_held");
+        if (had?.revoked && !r.revoked) throw new ChainRollback("revoked");
+        sql.exec(
+          `INSERT INTO device_chain (member, device, statement, signature, signer, revoked, created, host) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (member, device) DO UPDATE SET statement = excluded.statement, signature = excluded.signature,
+             signer = excluded.signer, revoked = excluded.revoked, created = excluded.created, host = excluded.host`,
+          r.member, r.device, r.statement, r.signature, r.signer, r.revoked, now, isHost ? 1 : 0,
+        );
+      }
+      const count = (where: string, ...args: SqlStorageValue[]) => sql.exec<{ n: number }>(`SELECT count(*) AS n FROM device_chain ${where}`, ...args).one().n;
+      if (count("") > CHAIN_ROOM_MAX) throw new ChainRollback("too_many");
+      for (const member of new Set(rows.map((r) => r.member))) {
+        if (count("WHERE member = ?", member) > CHAIN_MEMBER_MAX) throw new ChainRollback("too_many");
+      }
+      return "ok";
+    });
+  } catch (e) {
+    if (e instanceof ChainRollback) return e.result;
+    throw e;
+  }
+}
+
+class ChainRollback extends Error {
+  constructor(readonly result: ChainResult) {
+    super(result);
+  }
+}
+
+/** The chain rows of `member`, or of every member when it isn't given, by member then device. */
+export function readChainRows(sql: SqlStorage, member: string | undefined): (ChainRow & { created: number; host: boolean })[] {
+  return sql
+    .exec<ChainRow & { created: number; host: number }>(
+      `SELECT member, device, statement, signature, signer, revoked, created, host FROM device_chain
+       WHERE ?1 IS NULL OR member = ?1 ORDER BY member, device`,
+      member ?? null,
+    )
+    .toArray()
+    .map((r) => ({ ...r, host: r.host === 1 }));
 }
