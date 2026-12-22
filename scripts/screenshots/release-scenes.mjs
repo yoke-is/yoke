@@ -831,7 +831,7 @@ export const SCENES = {
     run: async ({ page }) => {
       await view(page, 'board');
       await page.locator('main.board [data-bead="srch-42"]').click();
-      await page.locator('.drawer dl:has(.risk-pill)').waitFor();
+      await settled(page, '.drawer dl:has(.risk-pill)');
       return { selector: '.drawer dl:has(.risk-pill)', pad: 110 };
     },
   },
@@ -1196,19 +1196,19 @@ export const SCENES = {
     },
   },
   'move-live': {
-    alt: 'Share, for a project on Yoke’s test server, with Move to the live server',
+    alt: 'Share, for a project shared through Yoke’s test server, with Move sharing to the live server',
     query: 'signedin=1&relay=up&testserver',
     steps: [
-      { text: 'A project shared on the test server says so in Share.', at: '.room-note:has(button:text-is("Move to the live server"))' },
-      { text: 'Move it to the live server. Everyone you let in keeps their access, with no new link.', at: '.room-note button:text-is("Move to the live server")' },
+      { text: 'A project shared on the test server says so in Share.', at: '.room-note:has(button:text-is("Move sharing to the live server"))' },
+      { text: 'Move sharing to the live server. Everyone you let in keeps their access, with no new link. The project’s tasks and chat stay on your Mac.', at: '.room-note button:text-is("Move sharing to the live server")' },
     ],
     run: async ({ page }) => {
       await view(page, 'chat');
       await page.locator('.side button.people-invite').click();
-      const note = page.locator('.room-note').filter({ has: page.getByRole('button', { name: 'Move to the live server' }) });
+      const note = page.locator('.room-note').filter({ has: page.getByRole('button', { name: 'Move sharing to the live server' }) });
       await note.waitFor();
       await note.scrollIntoViewIfNeeded();
-      return { selector: '.room-note:has(button:text-is("Move to the live server"))', pad: 90 };
+      return { selector: '.room-note:has(button:text-is("Move sharing to the live server"))', pad: 90 };
     },
   },
   'inbox-needs-you': {
@@ -1523,20 +1523,26 @@ export const SCENES = {
     },
   },
   'autonomy-from-settings': {
-    alt: 'An agent’s row, open, saying its autonomy is YOLO, from Settings',
+    alt: 'An agent’s Autonomy, following Settings at YOLO',
     steps: [
-      { text: 'An agent with no level of its own follows Settings → Autonomy.', at: 'aside.panel .agent-autonomy:has-text("YOLO, from Settings")' },
-      { text: 'To give one agent its own level, use its ⋯ menu.', at: 'button[aria-label="More for app"]' },
+      { text: 'An agent with no level of its own follows Settings → Autonomy.', at: '.dialog .autonomy-form label.follow-settings' },
+      { text: 'At YOLO, other people’s requests go straight to it.', at: '.dialog .autonomy-form .help' },
     ],
     run: async ({ page }) => {
       await page.evaluate(() => localStorage.setItem('yoke-mock-risk-levels', JSON.stringify({ ask_before_merging_at: 'very-high', autonomy: 'yolo', low: 'a', medium: 'b', high: 'c', very_high: 'd' })));
+      // The rows show the level from each project's last read, and the next one can be 15 s away.
+      // Every project, not the selected one: the first `app` row is another Mac's.
+      await page.evaluate(async () => {
+        const { refreshProject, state } = await import('/src/app.ts');
+        await Promise.all(state.projects.map((p) => refreshProject(p.id)));
+      });
       await view(page, 'chat');
-      const row = page.locator('aside.panel li.agent', { has: page.locator('button[aria-label="More for app"]') }).first();
-      await row.waitFor();
-      if (!(await row.locator('.agent-autonomy').count())) await row.locator('button[aria-label="Details for app"]').click();
-      await row.locator('.agent-autonomy', { hasText: 'YOLO, from Settings' }).waitFor();
-      await row.hover();
-      return { selector: 'aside.panel li.agent:has(.agent-autonomy)', pad: 60 };
+      const more = page.locator('button[aria-label="More for app"]').first();
+      await page.locator('li.agent', { has: more }).first().hover();
+      await more.click();
+      await page.locator('[role="menu"]').getByText('Autonomy', { exact: true }).click();
+      await page.locator('.dialog .autonomy-form label.follow-settings', { hasText: 'Follow Settings (YOLO)' }).waitFor();
+      return { selector: '.dialog:has(.autonomy-form)', pad: 24 };
     },
   },
   'person-panel': {

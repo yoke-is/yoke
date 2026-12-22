@@ -69,3 +69,13 @@ it("keeps a section and its same-named control, skipping hidden controls and cha
   expect(search("public subsection")).toHaveLength(1);
   for (const query of ["saved value", "recent response", "secret option", "hidden feature"]) expect(search(query)).toEqual([]);
 });
+
+it("doesn't list a heading's ? help icon as a setting", () => {
+  const search = find(`
+    <section>
+      <h2>Updates<button class="help-ask" aria-label="Ask about the Updates settings"></button></h2>
+      <label>Check for updates automatically <input type="checkbox"></label>
+    </section>`);
+  expect(search("ask about").map((item) => item.title)).toEqual([]);
+  expect(search("updates").map((item) => item.title)).toEqual(["Updates", "Check for updates automatically"]);
+});
