@@ -2784,6 +2784,25 @@ mod tests {
     }
 
     #[test]
+    fn a_room_that_halts_during_a_refresh_pass_is_left_out_of_the_rest_of_it() {
+        use crate::item_shares::{Kind, Target};
+        let d = tempfile::tempdir().unwrap();
+        let r = on_servers(d.path(), NOWHERE, NOWHERE);
+        let kc = keyed(&r);
+        let mut live = Vec::new();
+        for (p, id) in [("A", ROOM), ("B", TEST_ROOM)] {
+            HostRoom::new(d.path(), room::new_room(p, NOWHERE, id, "org_1", 0)).unwrap();
+            let id = "t-1".to_string();
+            let kind = Kind::Task;
+            live.push((p.to_string(), Target { kind, id }));
+        }
+        let mut pass = crate::item_share_snapshots::to_refresh(&r, live);
+        assert_eq!(pass.next().map(|(p, _)| p).as_deref(), Some("A"));
+        kc.numbers().raise(TEST_ROOM, 5).unwrap();
+        assert!(pass.next().is_none());
+    }
+
+    #[test]
     fn stop_sharing_in_settings_forgets_the_rooms_number_last() {
         let d = tempfile::tempdir().unwrap();
         let (own, _) = server(&[ROOM], &Arc::default());
