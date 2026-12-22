@@ -595,12 +595,16 @@ fn redactions(text: &str, views: &[View]) -> (Vec<Hit>, Vec<Hit>) {
         // On the line after its name, all of that line, as when both are on one.
         static BELOW: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(
-                r#"(?i)(?:password|passwd|secret|token|credential|api[_-]?key|private[_-]?key)[\w-]*["']?[ \t]*[:=][ \t]*\n([^\n]+)"#,
+                r#"(?i)(?:password|passwd|pwd|secret|token|credential|dsn|api[_-]?key|private[_-]?key)[\w-]*["']?[ \t]*[:=][ \t]*\n([^\n]+)"#,
             )
             .unwrap()
         });
-        let below = BELOW.captures_iter(&view.text).filter_map(|c| c.get(1));
-        secrets.extend(below.map(|m| view.log(&m.range())));
+        let mut from = 0;
+        while let Some(m) = BELOW.captures_at(&view.text, from).and_then(|c| c.get(1)) {
+            secrets.push(view.log(&m.range()));
+            // The line hidden can name the one below it in turn.
+            from = m.start();
+        }
         let shaped = crate::report::secrets(&view.text).into_iter();
         secrets.extend(shaped.map(|r| view.log(&r)));
     }
@@ -668,22 +672,13 @@ fn bare(name: &str) -> String {
         .collect()
 }
 
-/// How a project's name is looked for.
-#[derive(Clone, Copy, PartialEq)]
-enum Spelling {
-    /// Joined, split and inside longer words, unless it is short.
-    Any,
-    /// Joined or split, as words of their own.
-    Word,
-    /// As it is written, as a word of its own.
-    Written,
-}
-
 /// Every known project's name and folder name, as `project-N`.
 fn project_hits(text: &str, known: &Known) -> Vec<Hit> {
     let names = known.projects.iter().enumerate();
     let folders = known.folders.iter().map(|(i, f)| (*i, f));
-    let mut spelled: Vec<(usize, String, Spelling)> = names
+    // Each spelling, and whether it is the whole name: what is left of one stands only as words
+    // of its own.
+    let mut spelled: Vec<(usize, String, bool)> = names
         .chain(folders)
         // Yoke makes ids and handles of a name's letters and digits (`dana-s-site`).
         .flat_map(|(i, p)| {
@@ -692,27 +687,20 @@ fn project_hits(text: &str, known: &Known) -> Vec<Hit> {
             // A slug keeps ASCII only. `Forêt` is `for-t`, which is in `for the` too, and what is
             // left of `Проект 1` is every 1.
             let slugs = [p.clone(), bare(&p)].map(|p| {
-                let broken = p.split(|c: char| !c.is_alphanumeric()).any(|w| {
-                    w.contains(|c: char| c.is_ascii()) && w.contains(|c: char| !c.is_ascii())
-                });
                 let slug = crate::chat::agent::slug(&p);
-                let how = match count(&slug) < count(&p) {
-                    false => Spelling::Any,
-                    true if broken => Spelling::Written,
-                    true => Spelling::Word,
-                };
-                (slug, how)
+                let whole = count(&slug) == count(&p);
+                (slug, whole)
             });
             let slugs = slugs
                 .into_iter()
-                .filter(move |(s, how)| *how == Spelling::Any || count(s) >= INSIDE_WORDS);
-            let names = [(bare(&p), Spelling::Any), (p, Spelling::Any)];
+                .filter(move |(s, whole)| *whole || count(s) >= INSIDE_WORDS);
+            let names = [(bare(&p), true), (p, true)];
             names
                 .into_iter()
                 .chain(slugs)
-                .map(move |(p, how)| (i, p, how))
+                .map(move |(p, whole)| (i, p, whole))
         })
-        .map(|(i, p, how)| (i, p.trim_matches(between).to_string(), how))
+        .map(|(i, p, whole)| (i, p.trim_matches(between).to_string(), whole))
         .filter(|(_, p, _)| !p.is_empty())
         .collect();
     // Shortest first: a later hit is shown over an earlier one, so a project named inside
@@ -721,13 +709,9 @@ fn project_hits(text: &str, known: &Known) -> Vec<Hit> {
     spelled.dedup();
     spelled
         .iter()
-        .flat_map(|(i, name, how)| {
-            let re = if *how == Spelling::Written {
-                Regex::new(&format!("(?i){}", regex::escape(name))).expect("an escaped name")
-            } else {
-                project_pattern(name)
-            };
-            let inside = *how == Spelling::Any && name.chars().count() >= INSIDE_WORDS;
+        .flat_map(|(i, name, whole)| {
+            let re = project_pattern(name);
+            let inside = *whole && name.chars().count() >= INSIDE_WORDS;
             alone(&re, text, inside)
                 .map(|r| (r, format!("project-{}", i + 1)))
                 .collect::<Vec<_>>()
@@ -831,7 +815,7 @@ fn name_hits(text: &str, known: &Known) -> Vec<Hit> {
                 || text[..r.start].ends_with('@')
         }));
         static MAC: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"(?i)^'?s[- _](?:macbook|imac|mac|mini|mbp|air|iphone|ipad)(?:[^a-z]|$)")
+            Regex::new(r"(?i)^'?s[- _](?:macbook|macmini|macstudio|macpro|imac|iphone|ipad|(?:mac|mini|mbp|air)(?:[^a-z]|$))")
                 .unwrap()
         });
         hits.extend(re.find_iter(text).filter_map(|m| {
@@ -893,7 +877,7 @@ pub fn clean(
         Regex::new(r"(?:^|[^A-Za-z0-9])((?:user|org|sess|client)_[A-Za-z0-9]{8,})").unwrap()
     });
     static COLOUR: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\x1b\[[0-?]*[ -/]*[@-~]").unwrap());
+        LazyLock::new(|| Regex::new(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|[()*+][0-9A-Za-z])").unwrap());
     let text = plain(&lines.join("\n"));
     let mut text = COLOUR.replace_all(&text, "").into_owned();
     if let Some(home) = home.filter(|h| h.len() > 1) {
@@ -1908,6 +1892,11 @@ mod tests {
             ),
             (format!("yoke: op said password:\n  {pw}"), pw.as_str()),
             ("yoke: op said password:\n  hunter&2xq9z".to_string(), "2xq9z"),
+            (format!("yoke: op said pwd:\n  {pw}"), pw.as_str()),
+            (
+                "yoke: credentials:\n  password:\n    correct horse battery".to_string(),
+                "battery",
+            ),
             ("yoke: op said password:\n  correct horse battery".to_string(), "battery"),
             (format!("yoke: \u{1b}[31mpassword\u{1b}[m\u{1b}[K: {pw}"), pw.as_str()),
             (
@@ -1968,6 +1957,13 @@ mod tests {
         assert_eq!(
             cleaned("yoke: unlocked; auth: locked", &Known::default()),
             "yoke: unlocked; auth: [hidden]"
+        );
+        assert_eq!(
+            cleaned(
+                r"yoke: GET https:\/\/acme.example.com\/dana ok",
+                &Known::default()
+            ),
+            "yoke: GET [link] ok"
         );
         // The digits of a link aren't a secret to look for again.
         assert_eq!(
@@ -2158,6 +2154,15 @@ mod tests {
             ),
             "yoke: [name]-Mini and [name]-mbp; [name] left"
         );
+        assert_eq!(
+            cleaned(
+                "yoke: danas-macbookpro, Danas-MacBookAir, danas-macmini; \u{1b}(BDana",
+                &known
+            ),
+            "yoke: [name]-macbookpro, [name]-MacBookAir, [name]-macmini; [name]"
+        );
+        let known = from_records("Moonbase", "/tmp/x9", &["Cecil Day-Lewis"]);
+        assert_eq!(cleaned("yoke: day-lewis left", &known), "yoke: [name] left");
     }
 
     #[test]
