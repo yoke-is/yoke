@@ -23,7 +23,8 @@ async function assertTargets(page, where, selectors) {
     // Parts of the window (the bar's switch) draw after the chat does. Found and measured in one
     // call: a redraw between two (as in locator.evaluateAll) leaves only removed elements to measure.
     const measured = await page.waitForFunction((css) => {
-      const els = [...document.querySelectorAll(css)].filter((el) => el.checkVisibility() && !el.closest('[inert]'));
+      const drawn = (el) => { const r = el.getBoundingClientRect(); return el.checkVisibility({ visibilityProperty: true }) && r.width > 0 && r.height > 0; };
+      const els = [...document.querySelectorAll(css)].filter((el) => drawn(el) && !el.closest('[inert]'));
       return els.length > 0 && els.map((el) => {
         el.scrollIntoView({ block: 'center', inline: 'center' });
         const r = el.getBoundingClientRect();
