@@ -6,8 +6,25 @@ import { room, beads, hostBoard as setup, hostTask as task, hostCard as card, ho
 
 afterEach(() => stopBoard());
 
-describe("unblock dependency button labels", () => {
-  it.each(["task", "epic"])("shows the %s alias and opens its canonical bead id", async (kind) => {
+/** Press the open card's Blocked button: the dialog it opens. */
+function openBlocked(el: HTMLElement): HTMLElement {
+  el.querySelector<HTMLButtonElement>(".drawer .task-top .blocked-button")!.click();
+  return document.querySelector<HTMLElement>("dialog.blocked-dialog")!;
+}
+
+/** A card open that waits on another task. */
+async function waiting() {
+  const other = { ...task, id: "yoke-5si.7", title: "Other", status: "open" } as Bead;
+  const { el } = setup("open", { dependencies: [{ depends_on_id: "yoke-5si.7", type: "blocks" }] }, [other]);
+  document.body.replaceChildren(el);
+  await vi.waitFor(() => expect(card(el)).not.toBeNull());
+  await openBead("yoke-5si.6");
+  await vi.waitFor(() => expect(el.querySelector(".drawer .blocked-button")).not.toBeNull());
+  return { el, other, shown: () => drawer(el)! };
+}
+
+describe("a blocked card's dialog", () => {
+  it.each(["task", "epic"])("lists the %s it waits on by its alias and title, and its pill opens it and closes the dialog", async (kind) => {
     const blocker = { ...beads[0], id: "demo-2", issue_type: kind };
     const task = { ...beads[0], dependencies: [{ depends_on_id: blocker.id, type: "blocks" }] };
     const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
@@ -18,11 +35,111 @@ describe("unblock dependency button labels", () => {
     const el = boardView({ ...room, folder: "/work" }, call as never, false);
     await vi.waitFor(() => expect(el.querySelector('[data-bead="demo-1"]')).not.toBeNull());
     await openBead(task.id);
-    const open = el.querySelector<HTMLButtonElement>(".unblock-actions button")!;
-    expect(open.textContent).toBe(`Open ${kind}-2`);
-    open.click();
+    const dialog = openBlocked(el);
+    const row = dialog.querySelector<HTMLElement>(".blockers li")!;
+    expect(row.querySelector(".pill-id")!.textContent).toBe(`${kind}-2`);
+    expect(row.lastElementChild!.textContent).toBe(blocker.title);
+    row.querySelector<HTMLElement>(".pill-id")!.click();
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("bead_show", { id: "r1", bead: "demo-2" }));
     await vi.waitFor(() => expect(el.querySelector(".drawer-head .chip")?.querySelector(".pill-id")?.textContent).toBe(`${kind}-2`));
+    expect(document.querySelector("dialog.blocked-dialog")).toBeNull();
+  });
+
+  it("stands in for the status, closes on Escape with focus back on its button, and leaves the card open", async () => {
+    const { el, shown } = await waiting();
+    expect(shown().querySelector(".task-status-word")).toBeNull();
+    expect(shown().querySelector(".unblock")).toBeNull();
+    const dialog = openBlocked(el);
+    expect(dialog.querySelector("h2")!.textContent).toBe("What blocks task-5si.6");
+    expect(document.activeElement).toBe(dialog.querySelector(".dialog-x"));
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    expect(document.querySelector("dialog.blocked-dialog")).toBeNull();
+    expect(document.activeElement).toBe(shown().querySelector(".blocked-button"));
+  });
+
+  it("follows the card while open: a new title shows, the same words stay put, and it closes once nothing blocks the card", async () => {
+    const { el, other, shown } = await waiting();
+    const dialog = openBlocked(el);
+    const list = dialog.querySelector(".blockers");
+    window.dispatchEvent(new Event("focus"));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(dialog.querySelector(".blockers")).toBe(list);
+    dialog.querySelector<HTMLElement>(".blockers button, .blockers [tabindex]")!.focus();
+    other.title = "Renamed meanwhile";
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(dialog.querySelector(".blockers")!.textContent).toContain("Renamed meanwhile"));
+    expect(dialog.querySelector(".blockers")!.contains(document.activeElement)).toBe(true);
+    other.status = "closed";
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(document.querySelector("dialog.blocked-dialog")).toBeNull());
+    expect(shown().querySelector(".blocked-button")).toBeNull();
+    expect(shown().querySelector(".task-status-word")!.textContent).toBe("Backlog");
+  });
+
+  it("says the label that holds a card waiting on nothing else", async () => {
+    const { el } = setup("open", { labels: ["blocked"] });
+    document.body.replaceChildren(el);
+    await vi.waitFor(() => expect(card(el)).not.toBeNull());
+    await openBead("yoke-5si.6");
+    const dialog = openBlocked(el);
+    expect([dialog.querySelector(".why")!.textContent, dialog.querySelector(".blockers")]).toEqual(["Marked blocked", null]);
+  });
+
+  it("goes when the board does", async () => {
+    const { el } = await waiting();
+    openBlocked(el);
+    stopBoard();
+    expect(document.querySelector("dialog.blocked-dialog")).toBeNull();
+  });
+});
+
+describe("the row under a card's title", () => {
+  it("names the status and the epic a task is part of, whose pill opens it; an epic names none", async () => {
+    const epic = { ...task, id: "yoke-5si", title: "The epic", issue_type: "epic", status: "open" } as Bead;
+    const { el, call } = setup("in_progress", { parent: "yoke-5si", assignee: "cook" }, [epic]);
+    await vi.waitFor(() => expect(card(el)).not.toBeNull());
+    await openBead("yoke-5si.6");
+    const row = () => drawer(el)!.querySelector<HTMLElement>(".task-top > .task-state")!;
+    expect(row().querySelector(".task-status-word")!.textContent).toBe("In progress");
+    expect(row().querySelector(".task-from")!.firstChild!.textContent).toBe("From");
+    expect(row().querySelector<HTMLElement>(".task-from .chip")!.title).toContain("The epic");
+    row().querySelector<HTMLElement>(".task-from .pill-id")!.click();
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("bead_show", expect.objectContaining({ bead: "yoke-5si" })));
+    await vi.waitFor(() => expect(drawer(el)!.dataset.card).toBe("yoke-5si"));
+    expect(row().querySelector(".task-from")).toBeNull();
+  });
+
+  it("still opens an epic the list doesn't hold, and says Blocked in words where Needs you has the detail", async () => {
+    const { el, call } = setup("open", { parent: "yoke-gone", labels: ["needs-you"] });
+    await vi.waitFor(() => expect(card(el)).not.toBeNull());
+    await openBead("yoke-5si.6");
+    const row = drawer(el)!.querySelector<HTMLElement>(".task-state")!;
+    expect([row.querySelector(".task-status-word")!.textContent, row.querySelector(".blocked-button")]).toEqual(["Blocked", null]);
+    expect(drawer(el)!.querySelector(".task-meta .unblock.needs-you")).not.toBeNull();
+    row.querySelector<HTMLElement>(".task-from .pill-id")!.click();
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("bead_show", expect.objectContaining({ bead: "yoke-gone" })));
+  });
+});
+
+describe("a card's ARCI", () => {
+  it("starts open, folds from its heading and stays folded over redraws, and is open again on another card", async () => {
+    const other = { ...task, id: "yoke-5si.7", title: "Other", status: "open" } as Bead;
+    const { el } = setup("open", {}, [other]);
+    document.body.replaceChildren(el);
+    await vi.waitFor(() => expect(card(el)).not.toBeNull());
+    await openBead("yoke-5si.6");
+    const toggle = () => drawer(el)!.querySelector<HTMLButtonElement>(".arci-toggle")!;
+    const rows = () => drawer(el)!.querySelectorAll(".arci-row").length;
+    expect([toggle().textContent, toggle().getAttribute("aria-expanded"), rows() > 0]).toEqual(["ARCI", "true", true]);
+    toggle().focus();
+    toggle().click();
+    expect([toggle().getAttribute("aria-expanded"), rows(), document.activeElement === toggle()]).toEqual(["false", 0, true]);
+    window.dispatchEvent(new Event("focus"));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(rows()).toBe(0);
+    await openBead("yoke-5si.7");
+    expect([toggle().getAttribute("aria-expanded"), rows() > 0]).toEqual(["true", true]);
+    el.remove();
   });
 });
 
@@ -200,17 +317,20 @@ describe("the host's card panel and moves", () => {
   });
 
   it("shows a structured note on a blocked card without Needs you as its blocker, fix and next step, never its labels", async () => {
-    const { el, comments } = setup("blocked");
+    const { el, writes, comments } = setup("blocked");
     comments.push({ author: "ops", text: "Unblock:\nThe blocker: Staging still uses yesterday's build.\nProposed fix: Deploy the tested build.\nWhat you can do: Approve the staging deploy.", created_at: null });
     await vi.waitFor(() => expect(card(el)).not.toBeNull());
     await openBead("yoke-5si.6");
-    await vi.waitFor(() => expect(drawer(el)!.querySelector(".unblock .how")?.textContent).toBe("Next: Approve the staging deploy."));
-    const section = drawer(el)!.querySelector<HTMLElement>(".unblock")!;
-    expect(section.classList.contains("needs-you")).toBe(false);
-    expect(section.querySelector("h3")?.textContent).toBe("Blocked");
+    await vi.waitFor(() => expect(drawer(el)!.querySelector(".blocked-button")).not.toBeNull());
+    const section = openBlocked(el);
+    await vi.waitFor(() => expect(section.querySelector(".how")?.textContent).toBe("Next: Approve the staging deploy."));
     expect(section.querySelector(".why")?.textContent).toBe("Staging still uses yesterday's build.");
     expect(section.querySelector(".proposal")?.textContent).toBe("Proposed fix: Deploy the tested build.");
     expect(section.textContent).not.toMatch(/The blocker:|What you can do:/);
+    // Approving answers it: the dialog closes and the card shows the comment.
+    section.querySelector<HTMLButtonElement>(".approve")!.click();
+    expect(document.querySelector("dialog.blocked-dialog")).toBeNull();
+    await vi.waitFor(() => expect(writes).toEqual([{ kind: "comment", text: "Approved. Go ahead." }]));
   });
 
   it("draws code in the description, the Needs you box and comments as chat does: a code chip with a copy button", async () => {
@@ -229,22 +349,6 @@ describe("the host's card panel and moves", () => {
     expect(drawer(el)!.querySelector(".desc")!.textContent).toContain("Then ship.");
     expect(drawer(el)!.querySelector(".desc")!.textContent).not.toContain("`");
     expect(chips(".card-comment")).toContainEqual(["bd close yoke-9", true]);
-  });
-
-  it("links a card waiting on another task to that task", async () => {
-    const other = { ...task, id: "yoke-5si.7", title: "Other", status: "open" } as Bead;
-    const { el } = setup("open", { dependencies: [{ depends_on_id: "yoke-5si.7", type: "blocks" }] }, [other]);
-    await vi.waitFor(() => expect(card(el)).not.toBeNull());
-    await openBead("yoke-5si.6");
-    await vi.waitFor(() => expect(drawer(el)!.querySelector(".unblock")).not.toBeNull());
-    const section = drawer(el)!.querySelector(".unblock")!;
-    expect(section.textContent).toContain("Finish task-5si.7 P1,");
-    expect(section.classList.contains("needs-you")).toBe(false);
-    expect(drawer(el)!.querySelector(".task-assignee")!.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    const open = [...drawer(el)!.querySelectorAll<HTMLButtonElement>(".unblock-actions button")].find((b) => b.textContent === "Open task-5si.7")!;
-    expect(open.title).toBe("Open task-5si.7");
-    open.click();
-    await vi.waitFor(() => expect(drawer(el)!.querySelector(".drawer-head .chip")!.querySelector(".pill-id")?.textContent).toBe("task-5si.7"));
   });
 
   it("posts an Approve pressed while a rename is still saving", async () => {

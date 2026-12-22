@@ -14,6 +14,7 @@ import { restorePeopleSuggestions, taskPeoplePicker, type PersonFace } from "./c
 import "./board.css";
 import "./boardEpicPills.css";
 import { markdownTable } from "./components/markdownTable";
+import { blockedDialog, type BlockedDialog } from "./components/blockedDialog";
 import { taskIdPill, type TaskPillOptions } from "./components/taskIdPill";
 import { watchEpicPillOverflow } from "./epicPillOverflow";
 import { RISK_LEVELS, riskOf, type RiskLevel } from "./riskLogic";
@@ -442,6 +443,7 @@ class Board {
     this.descSize?.disconnect();
     this.composer?.destroy();
     this.composer = null;
+    this.blockedOpen?.dialog.close();
     document.removeEventListener("click", this.closeFilters, true);
     document.removeEventListener("keydown", this.escapeFilters, true);
     this.filtersEl.remove();
@@ -524,6 +526,7 @@ class Board {
       this.peopleOpen = null;
       this.auditOpen = false;
       this.descOpen = false;
+      this.arciClosed = false;
     }
     // Another card opened by hand: the invite's canvas doesn't open over it later.
     if (this.landingCanvas !== id) this.landingCanvas = null;
@@ -707,6 +710,9 @@ class Board {
   /** The box + is opening on this draw, which lists who can be added as it takes focus. */
   private peopleSuggest: string | null = null;
 
+  /** The open card's ARCI rows are put away, to leave the chat more room. */
+  private arciClosed = false;
+
   /** The four ARCI rows of `b`'s panel, each with its letter: who is Accountable, who is
    *  Responsible, whom to Consult and whom to Inform. A row the window can't show (a guest's board
    *  holds no Consult or Inform lists) is left out. */
@@ -721,10 +727,16 @@ class Board {
           : h("span", { class: "arci-row-label", id: `${field}-label:${b.id}` }, label),
         h("div", { class: "arci-row-value", role: "group", "aria-labelledby": `${field}-label:${b.id}` }, ...value));
     };
+    const toggle = h("button", { type: "button", class: "arci-toggle", "aria-expanded": String(!this.arciClosed), "data-focus-key": "arci-toggle" }, "ARCI");
+    toggle.addEventListener("click", () => {
+      this.arciClosed = !this.arciClosed;
+      this.render();
+    });
+    if (this.arciClosed) return h("div", { class: "task-assignee arci-rows" }, h("h3", {}, toggle));
     const a = this.accountableRow(b, byId);
     const lists = this.arciRows(b, byId);
     return h("div", { class: "task-assignee arci-rows" },
-      h("h3", {}, "ARCI"),
+      h("h3", {}, toggle),
       a ? row("A", "accountable-label", "Accountable", a.readOnly ? null : `accountable-pick:${b.id}`, a.pick) : null,
       row("R", "assignee-label", "Responsible", this.room || this.server ? null : `assignee-pick:${b.id}`, this.assigneeRow(b, worker), this.startAvailability(b)),
       lists ? row("C", "arci-consulted", "Consult", `consulted-pick:${b.id}`, lists.consulted) : null,
@@ -1430,7 +1442,9 @@ class Board {
     // A keyed control, such as a pill's x, hands focus to what stands in for it once redrawn.
     const keyed = !keep && active instanceof HTMLElement && active.dataset.focusKey && this.el.contains(active) ? active : null;
     this.stopPillOverflow();
+    this.blockedDetail = null;
     this.mount(this.body());
+    this.redrawBlocked();
     this.drawFilters();
     this.stopPillOverflow = watchEpicPillOverflow(this.content);
     const again = keep && this.el.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[name="${keep.name}"]`);
@@ -1487,6 +1501,44 @@ class Board {
   private descSize: ResizeObserver | null = null;
   /** The open card's whole description is shown. */
   private descOpen = false;
+
+  /** What the open card's Blocked button shows, as last drawn: null when it has no such button. */
+  private blockedDetail: HTMLElement | null = null;
+  private blockedOpen: { id: string; dialog: BlockedDialog } | null = null;
+
+  /** The open card's Blocked button: a dialog says what blocks it and what comes next. */
+  private blockedButton(id: string, why: string): HTMLElement {
+    const open = h("button", { type: "button", class: "blocked-button", "aria-haspopup": "dialog", title: why, "data-focus-key": "blocked" }, "Blocked");
+    open.addEventListener("click", () => {
+      if (!this.blockedDetail || this.blockedOpen) return;
+      const dialog = blockedDialog({ title: `What blocks ${this.label(id)}`, detail: this.blockedDetail, from: open, closed: () => { this.blockedOpen = null; } });
+      this.blockedOpen = { id, dialog };
+    });
+    return open;
+  }
+
+  /** Keep an open dialog in step with the card: close it once another card is open or nothing blocks this one. */
+  private redrawBlocked() {
+    if (!this.blockedOpen) return;
+    const { id, dialog } = this.blockedOpen;
+    if (this.blockedDetail && this.detail?.id === id) dialog.show(this.blockedDetail);
+    else dialog.close();
+  }
+
+  /** The row under the title: its status, or the Blocked button that says it and why, and the epic
+   *  it is part of. */
+  private stateRow(b: Bead, byId: Map<string, Bead>, status: Column, blocked: HTMLElement | null): HTMLElement {
+    const parent = b.parent ? byId.get(b.parent) : undefined;
+    // An epic the list doesn't hold still opens, by its id.
+    const epic = parent ? this.identityPill(parent, byId) : b.parent ? taskIdPill({ id: b.parent }, () => void this.open(b.parent!), { stopPropagation: true }) : null;
+    if (parent && epic) epic.title = `${parent.title}\n${epic.title}`;
+    // On a project server nothing else changes a task's status without a mouse.
+    const state = this.server?.write && !isEpic(b)
+      ? h("div", { class: "task-status", "data-status": status }, h("span", { "aria-hidden": "true" }, "Status"), statusPicker(status, (to) => void this.move(b, to)))
+      : status === "blocked" && blocked ? null : h("span", { class: "task-status-word", "data-status": status, title: `bd status: ${b.status}` }, columnTitle(status));
+    return h("div", { class: "task-state", role: "group", "aria-label": "Status and epic" }, state, blocked,
+      epic ? h("span", { class: "task-from" }, "From", epic) : null);
+  }
 
   /** A claimable task's place in the line agents claim from, on a guest's card. */
   private place(b: Bead): HTMLElement | null {
@@ -2493,6 +2545,7 @@ class Board {
   private drawer(id: string, data: BeadDetail | UiError | null): HTMLElement {
     let body: Node[];
     let talk: HTMLElement | null = null;
+    let state: HTMLElement | null = null;
     // A task with no read yet, or whose read bd was too slow for, is drawn from the Board's list.
     // Its comments aren't known, so neither is what depends on them; each poll reads it again.
     const failed = data && "kind" in data ? data : null;
@@ -2529,15 +2582,15 @@ class Board {
       const newer = early && (fromList || early.length > data.comments.length) ? early : undefined;
       const unblock = this.unblockSection(known, byId, newer ?? data.comments, !!fromList && !newer);
       const waitsForPerson = needsYou(known);
+      // What only the person can clear stays on the card; any other block is a button away.
+      this.blockedDetail = waitsForPerson ? null : unblock;
+      state = this.stateRow(known, byId, status, this.blockedDetail && this.blockedButton(b.id, blockedWhy(known, byId)));
       talk = this.discussionSection(assignee, byId, this.server ? this.withPosted(b.id, data.comments) : this.room ? [] : fromList ? null : splitComments(this.withPosted(b.id, data.comments)).comments);
       body = [
         b.description ? this.description(b.description) : null,
         waitsForPerson ? unblock : null,
         h("div", { class: `task-labels labels${chips.length ? "" : " narrow-only"}`, role: "group", "aria-label": "Risk, agents and labels" }, ...narrow, ...chips),
         this.peopleRows(assignee, byId, responsible),
-        // On a project server nothing else changes a task's status without a mouse.
-        this.server?.write && !isEpic(b) ? h("div", { class: "task-status", "data-status": status }, h("span", { "aria-hidden": "true" }, "Status"), statusPicker(status, (to) => void this.move(known, to))) : null,
-        waitsForPerson ? null : unblock,
         this.mediaSection(data),
         // Each child as its task ID pill, under its status column.
         isEpic(known) ? epicBoard(summarizeEpic(known, this.beads ?? [], byId).strip, (task) => void this.open(task), (id, open) => {
@@ -2562,7 +2615,7 @@ class Board {
     const epic = !!talk?.classList.contains("epic-discussion");
     const panel = h("aside", { class: "drawer", "aria-label": "Task details", "data-card": id, "data-parts": [talk && "chat", writes && "box", this.canvas && "canvas"].filter(Boolean).join(" ") }, this.resize,
       h("div", { class: "task-panel-content", "data-scroll-scope": `task:${this.project.id}:${id}` },
-        h("div", { class: "task-top" }, head),
+        h("div", { class: "task-top" }, head, state),
         h("div", { class: "task-meta" }, note, ...body),
         talk ? h("div", { class: "task-chat" }, talk) : null,
         writes ? h("div", { class: "task-compose", "data-epic": String(epic) }) : null));
@@ -2667,7 +2720,8 @@ class Board {
     // Blockers come from the list; instructions and approval come from comments not read yet.
     if (unread && !held) plan.how = plan.blockers.length ? `${plan.how} Any other instructions are in comments Yoke hasn't read yet.` : "Any instructions are in comments Yoke hasn't read yet.";
     const actions: HTMLElement[] = [];
-    for (const id of plan.blockers) {
+    const waits = needsYou(b);
+    for (const id of waits ? plan.blockers : []) {
       // A long label is cut short on one line; the tooltip carries all of it.
       const label = `Open ${beadLabel(id, isEpic(byId.get(id)!))}`;
       const open = h("button", { type: "button", title: label }, label);
@@ -2678,7 +2732,10 @@ class Board {
     if (canApprove) {
       const approve = h("button", { type: "button", class: "approve", title: `Posts "${APPROVED}" here; the Concierge is told too` }, "Approve");
       approve.disabled = this.posting;
-      approve.addEventListener("click", () => void this.comment(b, APPROVED));
+      approve.addEventListener("click", () => {
+        this.blockedOpen?.dialog.close();
+        void this.comment(b, APPROVED);
+      });
       actions.push(approve);
     }
     // The move Share offers, here where the task asks for it, so the person needn't find the menu.
@@ -2689,7 +2746,7 @@ class Board {
     const buttons = actions.length ? h("div", { class: "unblock-actions" }, ...actions) : null;
     const explanation = plan.needsExplanation ? h("p", { class: "muted" }, "Ask the Concierge to explain these technical terms.") : null;
     const knownBlocker = plan.blockers.length || b.labels.includes("stalled") ? plan.why : null;
-    if (needsYou(b)) {
+    if (waits) {
       const missing = unread || this.room ? "—" : null;
       const blocker = plan.blocker ?? knownBlocker ?? missing ?? "No blocker details yet.";
       const proposal = plan.proposal ?? missing ?? "No separate fix was recorded.";
@@ -2709,12 +2766,14 @@ class Board {
     }
     return h(
       "section",
-      { class: "unblock", "aria-label": "Why it's blocked" },
-      h("h3", {}, "Blocked"),
-      // A structured note's blocker and fix show as they do under Needs you; an open dependency's
-      // reason stays beside them.
+      { class: "unblock" },
+      // A structured note's blocker and fix show as they do under Needs you, beside the tasks it
+      // waits on or, with neither, the label that holds it.
       plan.blocker ? h("div", { class: "why" }, ...this.references(plan.blocker)) : null,
-      knownBlocker ? h("div", { class: "why" }, ...this.references(knownBlocker)) : null,
+      !plan.blockers.length && (knownBlocker || !plan.blocker) && plan.why !== "Blocked" ? h("div", { class: "why" }, ...this.references(plan.why)) : null,
+      // Each task it waits on, by pill and title; the pill opens that task.
+      plan.blockers.length ? h("div", { class: "why" }, "Waiting on:") : null,
+      plan.blockers.length ? h("ul", { class: "blockers", "aria-label": "Waiting on" }, ...plan.blockers.map((id) => h("li", {}, this.identityPill(byId.get(id)!, byId), h("span", {}, byId.get(id)!.title)))) : null,
       plan.proposal ? h("div", { class: "proposal" }, h("b", {}, "Proposed fix: "), ...this.references(plan.proposal)) : null,
       explanation,
       h("div", { class: "how" }, h("b", {}, "Next: "), ...this.references(plan.how)),

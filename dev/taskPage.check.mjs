@@ -159,10 +159,13 @@ try {
       assert.equal(await risk.textContent(), 'High', 'the panel names the level');
       assert.match(await risk.getAttribute('title'), /^High risk: Auth, API keys/);
       await drawer.locator('.task-meta').evaluate((el) => { el.scrollTop = 0; });
-      const titleBox = await title.boundingBox();
-      const row = await drawer.locator('.task-meta > :first-child').boundingBox();
-      const gap = row.y - (titleBox.y + titleBox.height);
-      assert.ok(gap >= 0 && gap <= 14, `what the task is about is ${gap}px under the title`);
+      // The status row right under the title, and what the task is about right under that.
+      const boxes = [title, drawer.locator('.task-top > .task-state'), drawer.locator('.task-meta > :first-child')];
+      const [titleBox, state, about] = await Promise.all(boxes.map((b) => b.boundingBox()));
+      for (const [above, below, what] of [[titleBox, state, 'the status row'], [state, about, 'what the task is about']]) {
+        const gap = below.y - (above.y + above.height);
+        assert.ok(gap >= 0 && gap <= 14, `${what} is ${gap}px under what is above it`);
+      }
     }
 
     await title.fill(longTitle);

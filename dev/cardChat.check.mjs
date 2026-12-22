@@ -2,7 +2,8 @@
 // windows, in Chromium and WebKit: the title, ARCI heading and the whole message box (Send, the
 // talk key and Speak) are in view as the card opens, with nothing scrolled to reach them; the chat
 // opens at its newest message; and the wheel moves the chat alone. Then: a redraw neither moves a
-// reader nor takes the box's words, and the talk key and Speak write in the card's box, not the
+// reader nor takes the box's words; the row under the title names the status and a task's epic, a
+// blocked task's button opens what blocks it, and ARCI folds to leave the chat its room; and the talk key and Speak write in the card's box, not the
 // chat's. The mic is the mock's (dev/voice-events.json); nothing records.
 //   python3 scripts/check-ui.py --timeout 240 -- node dev/cardChat.check.mjs [OUT_DIR]
 import assert from 'node:assert/strict';
@@ -12,7 +13,8 @@ import { chromium, webkit } from 'playwright-core';
 const out = process.argv[2];
 if (out) mkdirSync(out, { recursive: true });
 const PROJECT = '01SEEDLOCAL';
-const CARDS = { task: 'yoke-7k2.4', epic: 'yoke-7k2' };
+const CARDS = { task: 'yoke-7k2.4', epic: 'yoke-7k2', blocked: 'yoke-7k2.5' };
+const KINDS = ['task', 'epic', 'blocked'];
 const SIZES = [['wide', 1280, 900], ['narrow', 700, 800], ['phone', 390, 760], ['short', 1000, 560]];
 
 async function open(browser, [, width, height], card, mode) {
@@ -65,7 +67,7 @@ const read = (page) => page.evaluate(() => {
   const chat = panel.querySelector('.task-chat');
   return {
     panel: box('.task-panel-content'), window: { width: innerWidth, height: innerHeight },
-    title: box('.drawer-head'), arci: box('.arci-rows > h3'), meta: box('.task-meta'), chat: box('.task-chat'),
+    title: box('.drawer-head'), state: box('.task-state'), arci: box('.arci-rows > h3'), meta: box('.task-meta'), chat: box('.task-chat'),
     compose: box('.task-compose'), text: box('.task-compose .vc-text'), send: box('.task-compose .vc-send'),
     modes: [...panel.querySelectorAll('.task-compose .vc-row button')].filter((b) => b.offsetParent).map((b) => { const r = b.getBoundingClientRect(); return { name: b.textContent.trim(), left: r.left, right: r.right, bottom: r.bottom }; }),
     top: chat.scrollTop, fromEnd: chat.scrollHeight - chat.scrollTop - chat.clientHeight, long: chat.scrollHeight > chat.clientHeight * 2,
@@ -82,7 +84,7 @@ async function layout(browser, engine, size, kind) {
   const at = await read(page);
   if (out) await page.screenshot({ path: `${out}/${engine}-${size[0]}-${kind}.png` });
   const inView = (r, what) => assert.ok(r && r.height !== 0 && r.top >= 0 && r.bottom <= at.window.height + 0.5 && r.left >= 0 && r.right <= at.window.width + 0.5, `${name}: ${what} is in the window: ${JSON.stringify(r)}`);
-  inView(at.title, 'the title'); inView(at.arci, 'ARCI'); inView(at.text, 'the text box'); inView(at.send, 'Send'); inView(at.compose, 'the message box');
+  inView(at.title, 'the title'); inView(at.state, 'the status row'); inView(at.arci, 'ARCI'); assert.ok(at.arci.bottom <= at.meta.bottom + 0.5, `${name}: ARCI's heading isn't scrolled out of its area: ${at.arci.bottom} > ${at.meta.bottom}`); inView(at.text, 'the text box'); inView(at.send, 'Send'); inView(at.compose, 'the message box');
   const names = at.modes.map((m) => m.name);
   assert.ok(names.some((n) => /to talk/.test(n)) && names.includes('Speak') && names.includes('Send'), `${name}: ${names}`);
   for (const m of at.modes) assert.ok(m.left >= 0 && m.right <= at.window.width + 0.5 && m.bottom <= at.window.height + 0.5, `${name}: ${m.name} is in the window`);
@@ -96,8 +98,66 @@ async function layout(browser, engine, size, kind) {
   await page.waitForFunction((top) => document.querySelector('.drawer .task-chat').scrollTop < top - 100, at.top);
   await page.waitForTimeout(200);
   const up = await read(page);
-  for (const part of ['title', 'arci', 'compose']) assert.equal(up[part].top, at[part].top, `${name}: ${part} stays put while the chat scrolls`);
+  for (const part of ['title', 'state', 'arci', 'compose']) assert.equal(up[part].top, at[part].top, `${name}: ${part} stays put while the chat scrolls`);
   assert.deepEqual([up.metaTop, up.panelTop], [at.metaTop, 0], `${name}: only the chat scrolled`);
+  assert.deepEqual(errors, [], name);
+  await context.close();
+  return name;
+}
+
+/** The row under the title, the Blocked dialog by keyboard and by its pill, and ARCI folded: the
+ *  message box stays in view throughout. */
+async function states(browser, engine, size) {
+  const name = `${engine} ${size[0]} states`;
+  const { page, context, errors } = await open(browser, size, CARDS.blocked);
+  const panel = page.locator('.drawer');
+  const row = panel.locator('.task-top > .task-state');
+  const boxInView = async (when) => { const at = await read(page); assert.ok(at.compose.bottom <= at.window.height + 0.5 && at.send.top >= 0 && at.chat.height >= 90, `${name}: the box and chat are in view ${when}`); return at; };
+  // Blocked, in an epic: the button stands for the status, and nothing about the block is inline.
+  const button = row.getByRole('button', { name: 'Blocked', exact: true });
+  assert.deepEqual([await button.count(), await row.locator('.task-status-word').count(), await panel.locator('.unblock').count()], [1, 0, 0], name);
+  assert.equal(await button.evaluate((b) => getComputedStyle(b).borderTopColor === getComputedStyle(b).color), true, `${name}: its stroke and words are the same red`);
+  assert.match(await row.locator('.task-from').innerText(), /^From\s*epic-7k2/, name);
+  await button.focus();
+  await page.keyboard.press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'What blocks task-7k2.5' });
+  await dialog.waitFor();
+  assert.equal(await dialog.locator('.pill-id', { hasText: 'task-7k2.4' }).count(), 1, `${name}: the blocker is named once`);
+  assert.match(await dialog.locator('.blockers li').innerText(), /task-7k2\.4[\s\S]*Detect when speech starts and stops/, name);
+  const fits = await dialog.evaluate((d) => { const r = d.getBoundingClientRect(); return r.top >= 0 && r.left >= 0 && r.bottom <= innerHeight && r.right <= innerWidth && d.scrollWidth <= d.clientWidth; });
+  assert.ok(fits, `${name}: the dialog fits the window`);
+  if (out) await page.screenshot({ path: `${out}/${engine}-${size[0]}-blocked-dialog.png` });
+  for (let i = 0; i < 8; i++) {
+    await page.keyboard.press(i % 3 ? 'Tab' : 'Shift+Tab');
+    assert.ok(await dialog.evaluate((d) => d.contains(document.activeElement)), `${name}: Tab stays in the dialog`);
+  }
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'detached' });
+  assert.deepEqual(await page.evaluate(() => [document.activeElement.className, document.querySelector('.drawer').dataset.card]), ['blocked-button', CARDS.blocked], `${name}: Escape gives focus back and leaves the card open`);
+  // Folded, ARCI gives its room to the chat; the fold survives a redraw.
+  const before = await boxInView('with ARCI open');
+  const toggle = panel.locator('.arci-toggle');
+  await toggle.focus();
+  await page.keyboard.press('Enter');
+  await panel.locator('.arci-row').first().waitFor({ state: 'detached' });
+  const after = await boxInView('with ARCI folded');
+  assert.ok(after.chat.height > before.chat.height + 20 && after.fromEnd <= 2, `${name}: the chat grew from ${before.chat.height} to ${after.chat.height} and stays at its newest message`);
+  assert.ok(after.arci.bottom <= after.meta.bottom + 0.5, `${name}: the folded heading is in view`);
+  assert.deepEqual([await toggle.getAttribute('aria-expanded'), await page.evaluate(() => document.activeElement.className)], ['false', 'arci-toggle'], name);
+  if (out) await page.screenshot({ path: `${out}/${engine}-${size[0]}-arci-folded.png` });
+  await toggle.click();
+  await panel.locator('.arci-row').first().waitFor();
+  // The blocker's pill opens it, in place of the dialog.
+  await button.click();
+  await dialog.locator('.blockers .pill-id').click();
+  await page.waitForFunction((id) => document.querySelector('.drawer')?.dataset.card === id && !document.querySelector('dialog[open]'), CARDS.task);
+  assert.equal(await row.locator('.task-status-word').innerText(), 'In progress', name);
+  assert.equal(await row.locator('.blocked-button').count(), 0, name);
+  // The epic's pill opens the epic, which has no parent to name.
+  await row.locator('.task-from .pill-id').click();
+  await page.waitForFunction((id) => document.querySelector('.drawer')?.dataset.card === id, CARDS.epic);
+  assert.equal(await row.locator('.task-from').count(), 0, name);
+  assert.ok(await row.innerText(), `${name}: an epic says its status`);
   assert.deepEqual(errors, [], name);
   await context.close();
   return name;
@@ -198,11 +258,12 @@ await Promise.all(Object.entries(engines).map(async ([engine, type]) => {
   const browser = await type.launch({ headless: true, ...(type === chromium && process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
   try {
     const jobs = [
-      ...SIZES.flatMap((size) => Object.keys(CARDS).map((kind) => () => layout(browser, engine, size, kind))),
+      ...SIZES.flatMap((size) => KINDS.map((kind) => () => layout(browser, engine, size, kind))),
+      ...SIZES.map((size) => () => states(browser, engine, size)),
       () => redraw(browser, engine),
       () => saved(browser, engine),
       () => beside(browser, engine),
-      ...Object.keys(CARDS).map((kind) => () => voice(browser, engine, kind)),
+      ...['task', 'epic'].map((kind) => () => voice(browser, engine, kind)),
     ];
     // Two at a time: each page keeps its own timers, and more slow each other.
     await Promise.all([0, 1].map(async () => { for (let job; (job = jobs.shift());) console.log('ok', await job()); }));

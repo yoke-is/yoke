@@ -18,8 +18,11 @@ export const hostBoard = (status = "open", over: Partial<Bead> = {}, others: Bea
   const comments: { author: string; text: string; created_at: null }[] = [];
   const writes: unknown[] = [];
   const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
-    if (cmd === "beads_list") return [{ ...bead }, ...others];
-    if (cmd === "bead_show") return { bead: { ...bead }, comments: [...comments] };
+    if (cmd === "beads_list") return [{ ...bead }, ...others.map((o) => ({ ...o }))];
+    if (cmd === "bead_show") {
+      const other = others.find((o) => o.id === args!.bead);
+      return other ? { bead: { ...other }, comments: [] } : { bead: { ...bead }, comments: [...comments] };
+    }
     if (cmd === "bead_write") {
       const w = args!.write as { kind: string; title?: string; text?: string; status?: string };
       writes.push(w);

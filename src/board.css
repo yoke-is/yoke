@@ -184,11 +184,41 @@
 .board-view .drawer .unblock-actions .approve { background: var(--amber); color: var(--ink); }
 .board-view .drawer .desc { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; font-size: 13px; }
 .board-view .drawer .desc.clamped { max-height: 7.5em; overflow: hidden; }
+/* Fewer lines where room is short, so ARCI's heading is still in view under them. */
+@media (max-height: 620px) { .board-view .drawer .desc.clamped { max-height: 3em; } }
+@container task-drawer (max-width: 320px) { .board-view .drawer .desc.clamped { max-height: 3em; } }
+/* There, what is above the chat is cut to its share already: folding ARCI gives the chat room only
+   if that share shrinks too. ARCI's heading stays in view, to open it again. */
+@media (max-height: 620px) { .board-view .drawer .task-meta:has(.arci-toggle[aria-expanded="false"]):not(:has(.desc:not(.clamped))) { max-height: 102px; } .board-view .drawer .task-meta:has(.arci-toggle[aria-expanded="false"]):not(:has(.desc:not(.clamped))) .desc { max-height: 1.5em; } }
+@container task-drawer (max-width: 320px) { .board-view .drawer .task-meta:has(.arci-toggle[aria-expanded="false"]):not(:has(.desc:not(.clamped))) { max-height: 102px; } .board-view .drawer .task-meta:has(.arci-toggle[aria-expanded="false"]):not(:has(.desc:not(.clamped))) .desc { max-height: 1.5em; } }
 .board-view .drawer .desc-more { padding: 0; border: 0; background: none; color: var(--b-muted); font-size: 12.5px; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 .board-view .drawer .desc-more[hidden] { display: none; }
 .board-view .drawer .task-labels { margin: 8px 0 0; }
 .board-view .drawer .arci-rows { margin-top: 12px; }
-.board-view .drawer .task-status { display: flex; align-items: center; gap: 8px; margin: 10px 0 0; font-size: 13px; color: var(--b-faint); }
+/* Under the title: the status, or the red Blocked button in its place, and the epic it is part of. */
+.board-view .drawer .task-state { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 0 0 8px; font-size: 13px; }
+.board-view .drawer .task-status-word { color: var(--b-muted); font-weight: 600; }
+.board-view .drawer .task-status { display: flex; align-items: center; gap: 8px; color: var(--b-faint); }
+.board-view .drawer .task-from { display: inline-flex; align-items: center; gap: 6px; min-width: 0; color: var(--b-muted); }
+.board-view .drawer .blocked-button { padding: 2px 10px; border: 1.5px solid var(--bad, #a61b1b); border-radius: 6px; background: var(--white); color: var(--bad, #a61b1b); font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.board-view .drawer .blocked-button:hover { background: #fdf1f0; }
+.board-view .drawer .arci-toggle { display: inline-flex; align-items: center; gap: 8px; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.board-view .drawer .arci-toggle::after { content: "›"; font-weight: 400; }
+.board-view .drawer .arci-toggle[aria-expanded="true"]::after { transform: rotate(90deg); }
+.board-view .drawer :is(.arci-toggle, .blocked-button):focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.blocked-dialog { margin: auto; padding: 0; border: 1px solid var(--line); border-radius: 12px; width: min(480px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; color: var(--ink); background: var(--white); box-shadow: 0 20px 80px #15140f30; }
+.blocked-dialog::backdrop { background: #15140f45; }
+.blocked-dialog-card { position: relative; padding: 22px 26px 24px; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+.blocked-dialog h2 { font-size: 18px; margin: 0 28px 10px 0; }
+.blocked-dialog .unblock > * { margin: 0 0 10px; }
+.blocked-dialog .unblock > :last-child { margin-bottom: 0; }
+.blocked-dialog :is(.how, .proposal) { white-space: pre-wrap; }
+.blocked-dialog .why:has(+ .blockers) { margin-bottom: 6px; }
+.blocked-dialog .blockers { display: grid; gap: 8px; padding: 0; list-style: none; }
+.blocked-dialog .blockers li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.blocked-dialog .unblock-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.blocked-dialog .unblock-actions button { padding: 6px 14px; border-radius: 6px; background: var(--ink); color: var(--white); cursor: pointer; }
+.blocked-dialog .unblock-actions .approve { background: var(--amber); color: var(--ink); }
 /* The card's chat reads as the main chat does: the person's own messages in a bubble on the right. */
 .board-view .drawer .discussion-list { list-style: none; margin: 0; padding: 0; }
 .board-view .drawer .discussion-line { display: flex; flex-direction: column; align-items: flex-start; margin: 0 0 16px; font-size: 14px; line-height: 1.5; }
