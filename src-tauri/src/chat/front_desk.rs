@@ -832,8 +832,6 @@ impl Threads {
                 continue;
             };
             let names: Vec<String> = slots.iter().map(|(slot, _)| slot.clone()).collect();
-            // Before the files' ages are read, so none counts as written later than it was.
-            let read_at = now_ms();
             let left = match b.left_replies(&project, &names) {
                 Ok(left) if left.is_empty() => continue,
                 Ok(left) => left,
@@ -877,15 +875,8 @@ impl Threads {
                 }
             }
             for (id, files) in answers {
-                match self.show_late_answers(
-                    b,
-                    thread,
-                    &project,
-                    &id,
-                    files,
-                    read_at,
-                    leads[&id].as_deref(),
-                ) {
+                match self.show_late_answers(b, thread, &project, &id, files, leads[&id].as_deref())
+                {
                     Ok((files, unshown)) => {
                         late.extend(unshown);
                         shown.entry((id.clone(), id)).or_default().extend(files);
@@ -927,7 +918,7 @@ impl Threads {
 
     /// Show `files`, left in message `id`'s own slot after it ended, each as a further answer
     /// under it. One marked true has the name of a reply already recorded, and gets a name of its
-    /// own unless it is that reply. The files' ages are as of `read_at`. `researcher` had the message first, if one did. The files now
+    /// own unless it is that reply. `researcher` had the message first, if one did. The files now
     /// recorded, and those not shown with why.
     fn show_late_answers(
         &self,
@@ -936,7 +927,6 @@ impl Threads {
         project: &Project,
         id: &str,
         files: Vec<(LeftReply, bool)>,
-        read_at: u64,
         researcher: Option<&str>,
     ) -> Result<(Vec<String>, Vec<Unshown>)> {
         // The lead and a researcher write in the same slot, and a file doesn't say whose it is.
@@ -988,8 +978,8 @@ impl Threads {
                 }
             }
             // File times are whole seconds, so one from the second it ended counts as after.
-            let written_at = (read_at / 1000).saturating_sub(left.age_secs);
-            let progress = !reply.is_final && ended_at.is_some_and(|at| written_at < at / 1000);
+            let progress =
+                !reply.is_final && ended_at.is_some_and(|at| left.written_at < at / 1000);
             let why = unshown(&events, id, &reply.text).or(progress.then_some(LATE_PROGRESS));
             if let Some(why) = why {
                 late.push((id.to_string(), reply.file, id.to_string(), why));

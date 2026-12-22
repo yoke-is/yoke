@@ -185,8 +185,8 @@ impl KitchenStatus {
 pub(crate) struct LeftReply {
     pub(crate) slot: String,
     pub(crate) file: String,
-    /// How long ago it was written, by its own Mac's clock.
-    pub(crate) age_secs: u64,
+    /// When it was written, in seconds by this Mac's clock, whatever its own Mac's says.
+    pub(crate) written_at: u64,
     pub(crate) filed: Filed,
 }
 
@@ -2462,6 +2462,9 @@ impl KitchenBridge {
         }
         let script = format!("set -- {}\n{LEFT_SCRIPT}", sh_join(slots));
         let out = self.run_script(&project.kitchen.host, &script)?;
+        // After the ages are read, so a slow answer can only make a file look newer: better an old
+        // note shown than an answer hidden.
+        let read_at = crate::chat::now_ms() / 1000;
         if !out.success() {
             return Err(BridgeError::Failed(format!(
                 "listing replies: {}",
@@ -2474,7 +2477,7 @@ impl KitchenBridge {
             .filter_map(|line| {
                 let mut words = line.split(' ');
                 let (slot, file) = (words.next()?, words.next()?);
-                let age_secs = words.next()?.parse().ok()?;
+                let age: u64 = words.next()?.parse().ok()?;
                 let filed = match words.next()? {
                     "same" => Filed::Same,
                     "different" => Filed::Different,
@@ -2484,7 +2487,7 @@ impl KitchenBridge {
                     || LeftReply {
                         slot: slot.to_string(),
                         file: file.to_string(),
-                        age_secs,
+                        written_at: read_at.saturating_sub(age),
                         filed,
                     },
                 )
