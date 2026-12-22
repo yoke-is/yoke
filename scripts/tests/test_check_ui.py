@@ -364,7 +364,9 @@ server.serve_forever()
             return 143
         try:
             signal.signal(signal.SIGHUP, signal.SIG_IGN)
-            with patch.object(sys, "argv", ["check-ui.py", "--", "true"]), patch.object(ui, "check", side_effect=interrupted_check):
+            # The Node this Mac puts first on PATH isn't what this test is about.
+            with patch.object(sys, "argv", ["check-ui.py", "--", "true"]), patch.object(ui, "check", side_effect=interrupted_check), \
+                    patch.object(ui, "node_too_old", return_value=None):
                 self.assertEqual(ui.main(), 143)
             self.assertEqual(signal.getsignal(signal.SIGHUP), signal.SIG_IGN)
         finally:
@@ -478,6 +480,85 @@ server.serve_forever()
                             "no-such-ref", port=self.port, server_command=self.command, startup_timeout=5)
         self.assertEqual(result, 1)
         self.assertFalse((self.repo / "ran").exists())
+
+    def base_repo(self):
+        """This folder as a repo whose HEAD has server.py, with hooks of its own so none of the Mac's run."""
+        git = lambda *a: subprocess.run(["git", "-C", str(self.repo), *a], check=True, capture_output=True)
+        hooks = self.repo.parent / f"{self.repo.name}-hooks"
+        hooks.mkdir()
+        self.addCleanup(lambda: hooks.rmdir())
+        git("-c", f"core.hooksPath={hooks}", "init", "-q")
+        git("config", "--local", "core.hooksPath", str(hooks))
+        git("add", "server.py")
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base")
+
+    def compare_said(self, code="raise SystemExit(1)"):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            result = ui.compare(self.repo, [sys.executable, "-c", code], "HEAD", port=self.port,
+                                server_command=self.command, startup_timeout=5)
+        return result, out.getvalue()
+
+    def test_base_says_vite_didnt_start_on_the_base_instead_of_comparing_exit_codes(self):
+        # The stand-in starts only where serve.txt is: in this checkout, not in HEAD's exported files.
+        source = self.server_script.read_text()
+        self.server_script.write_text("import sys\nfrom pathlib import Path\nif not Path('serve.txt').exists(): sys.exit(1)\n" + source)
+        self.base_repo()
+        (self.repo / "serve.txt").write_text("")
+        result, said = self.compare_said("raise SystemExit(0)")
+        self.assertEqual(result, 1, "an error, though the check passed on this checkout")
+        self.assertIn("Vite didn't start on HEAD, so nothing was compared", said)
+        self.assertNotIn("Check exited", said)
+        self.assert_server_gone()
+
+    def test_base_says_vite_didnt_start_on_either_side(self):
+        self.server_script.write_text("import sys; sys.exit(1)")
+        self.base_repo()
+        result, said = self.compare_said()
+        self.assertEqual(result, 1)
+        self.assertIn("Vite didn't start on this checkout or HEAD, so nothing was compared", said)
+        self.assertNotIn("Check exited", said)
+
+    def test_base_still_compares_exit_codes_when_vite_started_on_both_sides(self):
+        self.base_repo()
+        result, said = self.compare_said("raise SystemExit(1)")
+        self.assertEqual(result, 1)
+        self.assertIn("Check exited 1 on this checkout and 1 on HEAD", said)
+        self.assertNotIn("didn't start", said)
+
+    def fake_node(self, version):
+        bin_dir = self.repo / "fake-bin"
+        bin_dir.mkdir(exist_ok=True)
+        node = bin_dir / "node"
+        node.write_text(f"#!/bin/sh\necho {version}\n")
+        node.chmod(0o755)
+        return patch.dict(os.environ, {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"})
+
+    def test_a_node_older_than_nvmrc_is_refused_in_one_line(self):
+        (self.repo / ".nvmrc").write_text("22\n")
+        with self.fake_node("v16.15.0"):
+            said = ui.node_too_old(self.repo)
+        self.assertEqual(said, "check-ui: node on PATH is v16.15.0, but this checkout needs Node 22 (.nvmrc): switch first, e.g. nvm use 22")
+        for version in ("v22.24.0", "v25.9.0"):
+            with self.fake_node(version):
+                self.assertIsNone(ui.node_too_old(self.repo), version)
+        (self.repo / ".nvmrc").unlink()
+        with self.fake_node("v16.15.0"):
+            self.assertIsNone(ui.node_too_old(self.repo), "no .nvmrc, nothing to hold it to")
+
+    def test_main_refuses_an_old_node_before_it_starts_anything(self):
+        (self.repo / ".nvmrc").write_text("22\n")
+        script = Path(ui.__file__)
+        with self.fake_node("v16.15.0"):
+            run = subprocess.run([sys.executable, str(script), "--repo", str(self.repo), "--",
+                                  sys.executable, "-c", 'from pathlib import Path; Path("ran").touch()'],
+                                 capture_output=True, text=True, timeout=30, cwd=self.repo)
+        self.assertEqual(run.returncode, 2)
+        self.assertEqual(run.stderr.strip().splitlines(), [
+            "check-ui: node on PATH is v16.15.0, but this checkout needs Node 22 (.nvmrc): switch first, e.g. nvm use 22"])
+        self.assertEqual(run.stdout, "")
+        self.assertFalse((self.repo / "ran").exists())
+        self.assertFalse((self.repo / "slots").exists(), "no slot taken")
 
     def test_missing_check_or_nonpositive_deadlines_are_refused(self):
         with self.assertRaises(ValueError):
