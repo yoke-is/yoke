@@ -5,7 +5,8 @@
 // status lines, notices, a reviewer's edits, redraws, and a page that freezes. It fails if
 //  - in any frame, the chat grew above the message being read by more than 1 px that the app didn't
 //    make up for in the same frame, or
-//  - after any glide, the message isn't where the glide's own steps put it, within 1 px.
+//  - after any glide, the reader wasn't scrolled by all of the glide's own steps, within 1 px, or
+//    what the app's corrections left over adds up to more than their rounding (ROUNDING_PX).
 // The message being read is the first whole one in the upper half of the view, or the one that
 // fills it: the one the chat holds. TRACE=1 prints each frame it moved in and what had just arrived.
 import assert from 'node:assert/strict';
@@ -78,7 +79,7 @@ function inPage(ID, TURNS, WAITING_AFTER) {
   const broke = [];
   const recent = [];
   const strays = [];
-  let moved = 0, frames = 0, grewAbove = 0, clamped = 0;
+  let scrolled = 0, left = 0, frames = 0, grewAbove = 0, clamped = 0;
   const blind = [];
   /** Each message near the view: where its top and bottom are, from the view's top. */
   const places = (t) => {
@@ -112,6 +113,7 @@ function inPage(ID, TURNS, WAITING_AFTER) {
     if (was) {
       frames++;
       const reader = appMoved - (scrollTop - was.scrollTop);
+      scrolled += reader;
       const key = reading(was.at, reader, t.clientHeight);
       const from = was.at.get(key);
       // As the chat does: a message that got another identity is found by its place in its turn.
@@ -119,7 +121,7 @@ function inPage(ID, TURNS, WAITING_AFTER) {
       if (!to) blind.push(`${key} after ${recent.slice(-4).join(', ')}`);
       else {
         const stray = to.top - from.top - reader;
-        moved += to.top - from.top;
+        left += stray;
         if (Math.abs(appMoved) >= 1) grewAbove++;
         if (Math.abs(stray) > 1) strays.push({ at: Math.round(performance.now()), key, px: Math.round(stray * 10) / 10, reader: Math.round(reader), app: Math.round(appMoved), after: recent.slice(-4).join(', ') });
       }
@@ -195,8 +197,8 @@ function inPage(ID, TURNS, WAITING_AFTER) {
       next();
     },
     stop: () => { window.check.stopped = true; },
-    moved: () => moved,
-    grew: () => grewAbove,
+    /** So far: how far the reader scrolled, what the app's corrections left over, and how many there were. */
+    sums: () => JSON.stringify({ scrolled, left, grew: grewAbove }),
     result: () => JSON.stringify({ frames, grewAbove, clamped, blind, strays, arrived, above, broke, notes: thread().textContent.includes('stopped listening'), shorter: (thread().textContent.match(/, shorter\./g) ?? []).length }),
   };
 }
@@ -211,6 +213,10 @@ const down = (steps) => steps.map((px) => -px);
 /** Up and down by the same in all, so the reader stays among what arrives. */
 const GLIDES = [up(flick(60, 40)), down(flick(40, 30)), up(Array(24).fill(12)), down(flick(70, 45)), up(flick(30, 60)), down(Array(30).fill(9)), up(flick(80, 20)), down(flick(50, 40))];
 const ROUNDS = 2;
+/** The scroll position is whole pixels, so a correction leaves the message up to half a pixel out.
+ *  The next one puts that right and can be as much out itself: 1 px between them, and no more
+ *  however many follow, while the reader is still. A scroll starts that afresh: half a pixel more. */
+const ROUNDING_PX = 1.5;
 
 const page = open();
 let failed = 0;
@@ -234,21 +240,25 @@ try {
   await page.js('check.busy()');
   const off = [];
   const grew = [];
+  let worst = 0;
   for (let i = 0; i < GLIDES.length * ROUNDS; i++) {
     // Every other glide starts as a redraw goes on the page, which it does a moment after it is made.
     if (i % 2) { await page.said(); await sleep(40 + (i * 11) % 50); }
-    const before = await page.js('check.moved()');
+    const before = JSON.parse(await page.js('check.sums()'));
     const sent = await page.glide(GLIDES[i % GLIDES.length]);
     // Different each time, so the next glide starts at every point of a redraw.
     await sleep(700 + (i * 37) % 200);
-    const went = (await page.js('check.moved()')) - before;
-    if ((i + 1) % GLIDES.length === 0) grew.push((await page.js('check.grew()')) - grew.reduce((sum, n) => sum + n, 0));
-    if (Math.abs(went - sent) > 1) off.push(`glide ${i + 1} sent ${sent}px and the message moved ${went.toFixed(1)}px`);
+    const now = JSON.parse(await page.js('check.sums()'));
+    if ((i + 1) % GLIDES.length === 0) grew.push(now.grew - grew.reduce((sum, n) => sum + n, 0));
+    const went = now.scrolled - before.scrolled, left = now.left - before.left;
+    worst = Math.max(worst, Math.abs(left));
+    if (Math.abs(went - sent) > 1) off.push(`glide ${i + 1} sent ${sent}px and scrolled ${went.toFixed(1)}px`);
+    if (Math.abs(left) > ROUNDING_PX) off.push(`glide ${i + 1}: the app's corrections left the message ${left.toFixed(1)}px from its place`);
   }
   await page.js('check.stop()');
   await sleep(1500);
   const r = JSON.parse(await page.js('check.result()'));
-  console.log(`${r.frames} frames, ${GLIDES.length * ROUNDS} glides, the app made up for growth above in ${grew.join(' and ')} frames of its two rounds; arrived: ${Object.entries(r.arrived).map(([k, n]) => `${n} ${k}${r.above[k] ? ` (${r.above[k]} above)` : ''}`).join(', ')}; drawn: ${r.shorter} edits, notes ${r.notes}; at an end in ${r.clamped} frames, no message followed in ${r.blind.length}`);
+  console.log(`${r.frames} frames, ${GLIDES.length * ROUNDS} glides, the app made up for growth above in ${grew.join(' and ')} frames of its two rounds; arrived: ${Object.entries(r.arrived).map(([k, n]) => `${n} ${k}${r.above[k] ? ` (${r.above[k]} above)` : ''}`).join(', ')}; drawn: ${r.shorter} edits, notes ${r.notes}; at an end in ${r.clamped} frames, no message followed in ${r.blind.length}; at most ${worst.toFixed(1)}px of rounding in a glide`);
   for (const line of off) console.log(`FAIL ${line}`);
   for (const s of r.strays.slice(0, process.env.TRACE ? 99 : 5)) console.log(`FAIL ${s.key} moved ${s.px}px by itself at ${s.at} ms (the reader ${s.reader}px, the app ${s.app}px) after ${s.after}`);
   failed = off.length + r.strays.length;
