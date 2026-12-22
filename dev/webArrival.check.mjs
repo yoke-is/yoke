@@ -366,6 +366,62 @@ async function check(name, browser, viewport) {
       assert.equal(await kept(page), false, `${when}: taken from the tab once read`);
       await done();
     }
+    // A sign-in that comes back refused or failed: trying again still reaches the item, but only
+    // from that page. Whoever opens the app in the tab after it gets nothing.
+    const failures = {
+      refused: [`${issuer}/oauth/authorize?*`, (route) => {
+        const asked = new URL(route.request().url()).searchParams;
+        const to = `${asked.get('redirect_uri')}?${new URLSearchParams({ state: asked.get('state'), error: 'access_denied' })}`;
+        return route.fulfill({ contentType: 'text/html', body: `<script>location.replace(${JSON.stringify(to)})</script>` });
+      }],
+      'token exchange failed': [`${issuer}/oauth/token`, route => route.fulfill({ status: 503, headers: { 'access-control-allow-origin': app } })],
+    };
+    for (const [failure, [url, answer]] of Object.entries(failures)) for (const retry of [true, false]) {
+      const when = `shared item, ${failure}, ${retry ? 'tried again' : 'left'}`;
+      const { page, waited, done, context } = await leave(when, 1797500000);
+      let failed = 0;
+      await context.route(url, (route) => { failed++; return answer(route); });
+      await pressContinue(page);
+      await page.getByText("Sign-in didn't finish.").waitFor({ timeout: 15_000 });
+      await waited();
+      assert.equal(failed, 1, `${when}: the sign-in failed once`);
+      assert.equal(await kept(page), false, `${when}: nothing waits in the tab`);
+      await context.unroute(url);
+      if (retry) {
+        await page.locator('.dialog.signin').getByRole('button', { name: 'Log in' }).click({ timeout: 15_000 }).catch(() => assert.fail(`${when}: no sign-in step`));
+      } else {
+        await page.waitForLoadState('networkidle');
+        // Signed in on yoke.is, so the app starts the next sign-in by itself.
+        await page.goto(app, { waitUntil: 'commit' });
+      }
+      // The sign-in page remembers the first Continue for a moment, and may carry on without another.
+      const proceed = page.getByRole('button', { name: 'Continue', exact: true });
+      const finished = page.getByRole('button', { name: 'Sign out', exact: true });
+      await proceed.or(finished).first().waitFor({ timeout: 15_000 });
+      if (await proceed.isVisible()) await proceed.click();
+      await signedIn(page);
+      if (retry) await opened(page).waitFor({ timeout: 15_000 }).catch(() => assert.fail(`${when}: the item is lost`));
+      else await nothing(page, when);
+      assert.equal(await kept(page), false, `${when}: taken from the tab once read`);
+      await done();
+    }
+    {
+      // A callback this tab never asked for isn't the first person coming back.
+      const when = 'shared item, a stray callback';
+      const { page, waited, done } = await leave(when, 1797500000);
+      await page.goto(`${app}/oauth/callback?code=stray&state=stray`);
+      await page.getByText("Sign-in didn't finish.").waitFor({ timeout: 15_000 });
+      await waited();
+      await page.waitForLoadState('networkidle');
+      await page.waitForTimeout(1000);
+      assert.equal(await page.locator('.dialog.signin').count(), 0, `${when}: no step for the item`);
+      await page.locator('.web-welcome > button', { hasText: 'Sign up or log in' }).click();
+      await page.locator('.dialog.signin').getByRole('button', { name: 'Log in' }).click();
+      await pressContinue(page);
+      await signedIn(page);
+      await nothing(page, when);
+      await done();
+    }
     // `uat` is the yoke.is sign-in: with one, the app starts the next sign-in by itself.
     for (const uat of [1797500000, 0]) {
       const when = `shared item, sign-in abandoned, yoke.is sign-in ${uat}`;

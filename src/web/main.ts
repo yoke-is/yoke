@@ -79,9 +79,12 @@ async function bootWeb() {
       resumeJoin = invite;
       sharedItem = invite || link ? null : item;
       client.restoreInvite(link);
-    } catch {
+    } catch (error) {
       notice("Sign-in didn't finish. Try signing in again.");
       client.restoreInvite(invite ?? link);
+      // Held by this page alone, for the same person's next try. A callback this tab never asked
+      // for isn't theirs.
+      if (!invite && !link && !(error as { stray?: boolean }).stray) sharedItem = item;
     }
   }
 
