@@ -642,6 +642,12 @@ mod tests {
             marked(&s, &["typed"], &as_id("user_1", "dro@example.com")),
             [None]
         );
+        // Until Clerk verifies it.
+        marked(&s, &["typed"], &as_id("user_typed", "dro@example.com"));
+        assert_eq!(
+            marked(&s, &["typed"], &as_id("user_1", "dro@example.com")),
+            [Some("user_1".to_string())]
+        );
         // With nobody signed in there is no one to be.
         let mut st = status(&cooks);
         stamp(&s, "p", &mut st, || None).unwrap();
