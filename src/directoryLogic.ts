@@ -1,7 +1,7 @@
 /** The People and agents directory: who to ask and what they can do, with each agent under the
  *  person it belongs to. Built from what Yoke already knows: the host, each project room's members
  *  and their roles, and each project's agents with their recorded owner. */
-import type { AgentOwner } from "./ownerLogic";
+import { isViewer, type AgentOwner, type Viewer } from "./ownerLogic";
 import { stateWord } from "./agentLogic";
 
 export interface DirMember {
@@ -124,7 +124,7 @@ function status(a: DirAgent): string {
  * With `joined`, the viewer is an invited person and `projects` is the one project they joined:
  * the host still comes first, not as "you", and the viewer is the member `joined.member`.
  */
-export function directory(host: string, viewer: string | null, projects: readonly DirProject[], joined?: Joined): Person[] {
+export function directory(host: string, viewer: Viewer | null, projects: readonly DirProject[], joined?: Joined): Person[] {
   const people: Person[] = [];
   const add = (name: string, you: boolean, mac: string | null, id: string | null = null): Person => {
     const p = { key: personKey({ you, id, name, mac }), name: name.trim(), photo: null, you, mac, roles: [], agents: [] };
@@ -175,14 +175,14 @@ export function directory(host: string, viewer: string | null, projects: readonl
       const o = a.owner;
       const owner = o?.name?.trim() ?? "";
       const id = o?.user_id;
-      // As the agents panel decides (rowOwnerLine): by sign-in id when the owner has one; a Mac
+      // As the agents panel decides (rowOwnerLine): by account when the owner has one; a Mac
       // account's name, or the host's name, only while nobody is signed in.
       // For an invited person: the host's account (by name until the relay names the host), no
       // owner recorded, or an owner with neither an account nor a Mac account (an older record)
       // under the host's name; a Mac account's name is its own, as above.
       const mine = joined
         ? id ? (joined.hostId ? id === joined.hostId : !!owner && folded(owner) === folded(me.name)) : !owner || (!o?.this_mac && folded(owner) === folded(me.name))
-        : id ? id === viewer : !owner || (!viewer && ((!!o?.this_mac && p.local) || folded(owner) === folded(me.name)));
+        : id ? isViewer({ name: owner, user_id: id }, viewer) : !owner || (!viewer && ((!!o?.this_mac && p.local) || folded(owner) === folded(me.name)));
       // Each Mac's account is its own: the same name on two Macs is two accounts.
       const to = mine ? me : id ? account(id, owner) : legacy(owner, p.mac);
       const now = status(a);

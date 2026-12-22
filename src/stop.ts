@@ -3,7 +3,8 @@ import { OctagonX } from "lucide";
 import { call, loadProjects, render } from "./app";
 import { button, focusKeyed, h } from "./dom";
 import { icon } from "./components/icons";
-import type { KitchenRef, UiError } from "./logic";
+import type { KitchenRef } from "./logic";
+import { plainSentence, plainWords } from "./logic";
 import { afterResume, canResume, canRetry, isStopKey, kitchenLine, kitchensUnchecked, nodeUnconfirmed, stopLine, stopSince, stopTitle, type StopState } from "./stopLogic";
 import { stopped, observeStop, resumed } from "./stopSignal";
 import { confirmEmergencyStop, dismissEmergencyStop } from "./components/emergencyStop";
@@ -23,6 +24,7 @@ export const stop = {
   dismissedReopen: "",
 };
 
+const why = (e: unknown) => plainWords(call, e, { from: "Yoke", failed: "something went wrong." });
 const kitchenKey = (k: KitchenRef) => `${k.host}\u0000${k.name}`;
 
 /** After an unreadable saved stop, read which project kitchens are suspended now, once. */
@@ -32,7 +34,7 @@ async function loadSuspended() {
   try {
     stop.suspended = await call<KitchenRef[]>("stop_suspended_kitchens");
   } catch (e) {
-    stop.error = `Couldn't read which swarms are suspended: ${(e as UiError).message}`;
+    stop.error = `Couldn't read which swarms are suspended: ${why(e)}`;
   }
   render();
 }
@@ -61,7 +63,7 @@ export async function loadStop() {
     take(await call<StopState>("stop_state"));
     stop.readError = "";
   } catch (e) {
-    stop.readError = `Couldn't read whether everything is stopped: ${(e as UiError).message}`;
+    stop.readError = `Couldn't read whether everything is stopped: ${why(e)}`;
   }
   render();
 }
@@ -89,7 +91,7 @@ export async function stopAll(by: "key" | "button") {
     take(await call<StopState>("stop_all", { by }));
     stop.error = "";
   } catch (e) {
-    stop.error = `Couldn't stop: ${(e as UiError).message}`;
+    stop.error = `Couldn't stop: ${why(e)}`;
   }
   render();
 }
@@ -99,7 +101,7 @@ async function retryReopen() {
   try {
     take(await call<StopState>("stop_retry_reopen"));
   } catch (e) {
-    stop.error = (e as UiError).message;
+    stop.error = plainSentence(call, e, { from: "Yoke", failed: "Yoke couldn't reopen the swarms." });
   }
   render();
 }
@@ -112,7 +114,7 @@ async function resumeAll() {
     take(await call<StopState>("resume_all", { reopen }));
     stop.error = "";
   } catch (e) {
-    stop.error = (e as UiError).message;
+    stop.error = plainSentence(call, e, { from: "Yoke", failed: "Yoke couldn't resume." });
   }
   render();
 }

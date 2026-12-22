@@ -1,6 +1,7 @@
 // Settings > Accounts: the Claude and Codex subscriptions on this Mac, each with its plan usage as
 // the CLI last reported it: through kitchen for agents, or an opt-in status line for Claude
 // sessions outside kitchen. Yoke keeps folder paths only; the CLIs own every login.
+import { plainSentence, plainWords } from "./logic";
 import { settingsHelp } from "./settingsDetails";
 import type { Call } from "./settings";
 import { agentTypeIcon } from "./components/agentTypeIcon";
@@ -394,7 +395,7 @@ export function accountsSection(call: Call, now = () => Date.now(), onRead?: (ac
         // A refresh sent before the rename may still land with the old name; this one can't.
         void load();
       } catch (e) {
-        status = (e as { message?: string })?.message ?? String(e);
+        status = plainSentence(call, e, { from: "Yoke", failed: "Yoke couldn't rename that account." });
         stale = true;
       }
       rename.end();
@@ -414,7 +415,7 @@ export function accountsSection(call: Call, now = () => Date.now(), onRead?: (ac
       unpublished = read;
     } catch (e) {
       if (read !== readNumber) return;
-      status = `Can't read accounts: ${(e as { message?: string })?.message ?? e}`;
+      status = `Can't read accounts: ${plainWords(call, e, { from: "Yoke", failed: "something went wrong." })}`;
     }
     redraw();
     watchSignIn();
@@ -436,7 +437,7 @@ export function accountsSection(call: Call, now = () => Date.now(), onRead?: (ac
       await call(cmd, args);
       status = done;
     } catch (e) {
-      status = (e as { message?: string })?.message ?? String(e);
+      status = plainSentence(call, e, { from: "Yoke", failed: "Yoke couldn't change that account." });
     }
     await load();
   };

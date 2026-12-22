@@ -475,7 +475,7 @@ pub fn precheck(settings: &Settings) -> Result<String, String> {
 /// The assets folder a config names, inside `folder` once its links are followed. A folder outside
 /// the project, or one in a hidden, `node_modules` or private folder, is refused, as a picked
 /// product's folder is.
-fn assets_dir(folder: &Path, directory: &str) -> Result<PathBuf, String> {
+pub(crate) fn assets_dir(folder: &Path, directory: &str) -> Result<PathBuf, String> {
     let outside = || format!("The assets folder {directory} isn't inside this project.");
     let root = folder.canonicalize().map_err(|_| outside())?;
     let dir = folder.join(directory);
@@ -506,8 +506,9 @@ fn assets_dir(folder: &Path, directory: &str) -> Result<PathBuf, String> {
     Ok(real)
 }
 
-/// Runs the project's own wrangler, in the person's login shell so it finds the node their
-/// Terminal does, to bundle the Worker into `out`. Nothing is uploaded: `--dry-run` stops before.
+/// Runs the project's own wrangler, in the person's login shell so it finds the node that shell's
+/// profile sets up (not one set only in an interactive file such as `.zshrc`), to bundle the
+/// Worker into `out`. Nothing is uploaded: `--dry-run` stops before.
 /// The build runs in a process group of its own, so Stop or the timeout ends whatever it started
 /// too (a config's build command, esbuild).
 fn build(

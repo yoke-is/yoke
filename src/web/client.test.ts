@@ -1,7 +1,7 @@
 import { it, expect, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
 import { BrowserStore } from './store';
-import { createWebClient, takeSignInInvite } from './client';
+import { createWebClient, takeSignInInvite, takeSignInLink } from './client';
 import { encode } from './seal';
 import type { WebAuthEnv } from './auth';
 const cfg = { issuer: 'https://clerk.test', clientId: 'test', relay: 'https://yoke.is', redirect: 'https://app.test/oauth/callback' };
@@ -94,6 +94,53 @@ it('carries only the chosen trusted invitation to the OAuth callback and reads i
   await redirected;
   expect(takeSignInInvite(s.env.session)).toBe(invite);
   expect(takeSignInInvite(s.env.session)).toBeNull();
+  s.client.dispose();
+});
+
+it('carries a link nobody pressed Join on apart from one to join, and reads it once', async () => {
+  const s = await setup();
+  const invite = `${cfg.relay}/join/${'a'.repeat(32)}#k=${encode(new Uint8Array(32))}&i=test`;
+  const signIn = () => new Promise<void>(resolve => { s.env.navigate = () => resolve(); void s.client.invoke('auth_sign_in'); });
+  await s.client.invoke('web_prepare_invite', { link: invite, join: false });
+  await signIn();
+  expect(takeSignInInvite(s.env.session)).toBeNull();
+  expect(takeSignInLink(s.env.session)).toBe(invite);
+  expect(takeSignInLink(s.env.session)).toBeNull();
+  // A cancelled sign-in, and words that aren't an invite, leave nothing behind.
+  await s.client.invoke('web_prepare_invite', { link: invite, join: false });
+  await signIn();
+  await s.client.invoke('auth_cancel_sign_in');
+  expect(takeSignInLink(s.env.session)).toBeNull();
+  await s.client.invoke('web_prepare_invite', { link: invite, join: false });
+  await expect(s.client.invoke('web_prepare_invite', { link: 'hello', join: false })).rejects.toThrow();
+  await signIn();
+  expect(takeSignInLink(s.env.session)).toBeNull();
+  // Nor does a sign-in that can't start, or Forget this browser's projects.
+  await s.client.invoke('web_prepare_invite', { link: invite, join: false });
+  s.env.navigate = () => { throw new Error('blocked'); };
+  await expect(s.client.invoke('auth_sign_in')).rejects.toBeTruthy();
+  expect(takeSignInLink(s.env.session)).toBeNull();
+  await signIn();
+  await s.client.invoke('web_forget');
+  expect(takeSignInLink(s.env.session)).toBeNull();
+  s.client.dispose();
+});
+
+it("forgets a link kept for a sign-in that turned out not to be needed, but not one to join", async () => {
+  const s = await setup();
+  const invite = `${cfg.relay}/join/${'a'.repeat(32)}#k=${encode(new Uint8Array(32))}&i=test`;
+  await s.signIn();
+  const again = () => new Promise<void>(resolve => { s.env.navigate = () => resolve(); void s.client.invoke('auth_sign_in'); });
+  // Pressed while the saved session was still being read, which then names someone.
+  const reading = s.client.invoke('auth_person');
+  await s.client.invoke('web_prepare_invite', { link: invite, join: false });
+  expect(await reading).toMatchObject({ user_id: 'B' });
+  await again();
+  expect(takeSignInLink(s.env.session)).toBeNull();
+  await s.client.invoke('web_prepare_invite', { link: invite });
+  await s.client.invoke('auth_person');
+  await again();
+  expect(takeSignInInvite(s.env.session)).toBe(invite);
   s.client.dispose();
 });
 
