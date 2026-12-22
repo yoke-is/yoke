@@ -30,9 +30,10 @@ export function repeatArgs(args) {
   return { scene: values.scene, repeat, parallel, throttle };
 }
 
-/** A release capture of one scene without the picture or the second try a capture can get. */
-export function runScene(id, scene, open) {
-  const shoot = async (page, _id, selector, pad, steps) => { await framed(page, id, selector, pad, steps); };
+/** A release capture of one scene without the picture or the second try a capture can get. It
+ *  measures for up to `forMs`, as framed() does. */
+export function runScene(id, scene, open, forMs) {
+  const shoot = async (page, _id, selector, pad, steps) => { await framed(page, id, selector, pad, steps, forMs); };
   return captureScene(id, scene, open, shoot, [], true);
 }
 

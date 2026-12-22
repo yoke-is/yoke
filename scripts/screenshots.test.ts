@@ -326,9 +326,13 @@ describe("captureScene", () => {
     const { framed } = await import("./screenshots/release-features.mjs");
     const sized = { x: 10, y: 10, width: 20, height: 20 };
     /** A page whose frame and control each show the next of `frames` and `controls`, then the last one again. */
-    const page = (frames: (typeof sized | null)[], controls: (typeof sized | null)[], marks = 1) => {
+    const page = (frames: (typeof sized | null | Error)[], controls: (typeof sized | null | Error)[], marks = 1) => {
       let f = 0, c = 0;
-      const next = <T>(from: T[], at: number) => from[Math.min(at, from.length - 1)];
+      const next = <T>(from: (T | Error)[], at: number) => {
+        const found = from[Math.min(at, from.length - 1)];
+        if (found instanceof Error) throw found;
+        return found;
+      };
       const locator = (at: string) => ({
         first: () => ({ boundingBox: async () => next(frames, f++) }),
         all: async () => (at === ".go" ? [{ evaluate: async () => next(controls, c++) }] : []),
@@ -342,6 +346,10 @@ describe("captureScene", () => {
     const redrawn = page([sized, null, sized], [null, sized]);
     expect((await run(redrawn)).steps).toEqual([{ text: "Press it.", x: 50, y: 50 }]);
     expect(redrawn.measures()).toBe(3);
+
+    const gone = Error("locator.evaluate: Element is not attached to the DOM");
+    expect((await run(page([gone, sized], [gone, sized]))).steps).toEqual([{ text: "Press it.", x: 50, y: 50 }]);
+    await expect(run(page([Error("Target closed"), sized], [sized]))).rejects.toThrow(/^Target closed$/);
 
     await expect(run(page([sized], [null]), ".card", 120)).rejects.toThrow(/^Nothing in the picture for "Press it\."/);
     const unmarked = page([null], [sized], 0);
