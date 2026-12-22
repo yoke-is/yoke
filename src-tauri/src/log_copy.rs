@@ -845,11 +845,16 @@ fn name_hits(text: &str, known: &Known) -> Vec<Hit> {
             let start = !text[..m.start()].ends_with(char::is_alphabetic);
             let after = &text[m.end()..];
             let end = m.end() + usize::from(after.starts_with(['s', 'S']));
-            // `Danas Beats`: a capital is enough, as it is for the name alone.
-            let owns = end > m.end()
+            // `Danas Beats`: a capital is enough. `Thi` and an s are `This`, so a short name counts
+            // only in a Mac's own name for itself (`zoes-macbook`).
+            let long = m.as_str().chars().count() >= 4;
+            let spaced = text[end..].starts_with(char::is_whitespace);
+            let owns = long
+                && end > m.end()
                 && !text[end..].starts_with(char::is_alphabetic)
                 && !m.as_str().starts_with(char::is_lowercase);
-            (start && (owns || MAC.is_match(after))).then(|| m.start()..end)
+            let mac = (long || !spaced) && MAC.is_match(after);
+            (start && (owns || mac)).then(|| m.start()..end)
         }));
     }
     hits.into_iter()
@@ -1783,6 +1788,8 @@ mod tests {
             format!(r#"yoke: login failed: "bad password {pw}" body={{"password": {pw}}}"#),
             // The name's quote marks are escaped.
             format!(r#"yoke: got "two words" body={{\"password\": {pw}}}"#),
+            // The same again on the next line.
+            format!("yoke: tried {pw}; password: {pw}\nyoke: tried {pw}; password: {pw}"),
             // The chat match takes the name.
             format!("yoke: said please tell me the password: {pw}"),
             // A mark touches the other copy.
@@ -2190,6 +2197,11 @@ mod tests {
             ),
             "yoke: [name]-macbookpro, [name]-MacBookAir, [name]-macmini; [name]"
         );
+        let known = from_records("Moonbase", "/tmp/x9", &["Zoe Park"]);
+        assert_eq!(
+            cleaned("yoke: zoes-macbook-pro.local", &known),
+            "yoke: [name]-macbook-pro.local"
+        );
         let known = from_records("Moonbase", "/tmp/x9", &["Cecil Day-Lewis"]);
         assert_eq!(cleaned("yoke: day-lewis left", &known), "yoke: [name] left");
     }
@@ -2198,6 +2210,9 @@ mod tests {
     fn an_initial_or_a_longer_word_doesnt_make_ordinary_words_a_name() {
         let known = from_records("Moonbase", "/tmp/x9", &["Mark A. Jones", "Grant Lowe"]);
         let line = "yoke: mark a task done; grants minimum access";
+        assert_eq!(cleaned(line, &known), line);
+        let known = from_records("Moonbase", "/tmp/x9", &["Nguyen Thi Ha", "John Doe"]);
+        let line = "yoke: This Mac's node didn't answer; Has it? Does it?";
         assert_eq!(cleaned(line, &known), line);
     }
 
