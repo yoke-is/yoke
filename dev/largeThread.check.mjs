@@ -37,12 +37,15 @@ try {
       for (const e of list.getEntries()) window.__long.push({ start: e.startTime, ms: e.duration });
     }).observe({ type: 'longtask', buffered: true });
   });
-  /** Wait until no long task has started for `quiet` ms, then return the longest since `from`. */
+  /** Wait until the page has run no long task for `quiet` ms, counted from now at the earliest (so
+   *  work a step sets off after its element shows is still waited for), then return the longest
+   *  since `from`. */
   const longestSince = async (from, quiet = 1_500) => {
-    await page.waitForFunction((quiet) => {
+    const calledAt = await now();
+    await page.waitForFunction(([calledAt, quiet]) => {
       const last = window.__long.at(-1);
-      return performance.now() - (last ? last.start + last.ms : 0) > quiet;
-    }, quiet, { polling: 100 });
+      return performance.now() - Math.max(calledAt, last ? last.start + last.ms : 0) > quiet;
+    }, [calledAt, quiet], { polling: 100 });
     return page.evaluate((from) => {
       const mine = window.__long.filter((t) => t.start >= from);
       return { longest: Math.round(Math.max(0, ...mine.map((t) => t.ms))), count: mine.length, total: Math.round(mine.reduce((s, t) => s + t.ms, 0)) };
