@@ -312,6 +312,41 @@ it("still lets someone waiting for Admit after a single-use link take the invite
   expect((await p.api(p.host, "GET", "/invites")).body).toEqual({ invites: [] });
 });
 
+it("ends the invite to someone who joins a team's project by a link, as Clerk reads their addresses", async () => {
+  const host = await person("host");
+  const { body: { room } } = await call(host, "POST", "/api/rooms", { org: "org_t" });
+  const api = (method: string, path: string, body?: Msg) => call(host, method, `/api/projects/${room}${path}`, body && { id: requestId(), ...body });
+  const held = (await api("POST", "/import", { tasks: [], first: true })).body;
+  expect((await api("POST", "/import/finish", held)).status).toBe(200);
+  const ada = await person("ada");
+  expect((await api("POST", "/invites", { email: mail(ada), role: "owner" })).status).toBe(201);
+  const reusable = (await call(host, "POST", `/api/rooms/${room}/invites`, { role: "viewer", reusable: true })).body;
+  expect((await call(ada, "POST", `/api/rooms/${room}/redeem`, { invite: reusable.secret })).body).toMatchObject({ role: "viewer", admitted: true });
+  expect((await api("GET", "/invites")).body).toEqual({ invites: [] });
+});
+
+it("leaves an invite that changes the role of someone already in, and one Clerk couldn't be asked about", async () => {
+  const p = await project();
+  const ada = await person("ada");
+  const reusable = (await p.rooms("POST", "/invites", { role: "viewer", reusable: true })).body;
+  expect((await call(ada, "POST", `/api/rooms/${p.room}/redeem`, { invite: reusable.secret })).status).toBe(201);
+  await p.invite(mail(ada), "owner");
+  // Opening the link again, or an Admit pressed again, doesn't take it from them.
+  expect((await call(ada, "POST", `/api/rooms/${p.room}/redeem`, { invite: reusable.secret })).status).toBe(201);
+  expect((await p.api(p.host, "POST", `/members/${ada.user}/admit`)).status).toBe(204);
+  expect((await p.api(p.host, "GET", "/invites")).body.invites.map((i: { email: string }) => i.email)).toEqual([mail(ada)]);
+  expect((await p.api(ada, "POST", "/join")).body).toMatchObject({ role: "owner", admitted: true });
+  // Admitted while Clerk can't answer: they are in, and the invite to their address waits.
+  const bo = await person("bo");
+  await p.invite(mail(bo), "owner");
+  const single = (await p.rooms("POST", "/invites", { role: "viewer" })).body;
+  expect((await call(bo, "POST", `/api/rooms/${p.room}/redeem`, { invite: single.secret })).status).toBe(201);
+  clerk.answers = 0;
+  expect((await p.api(p.host, "POST", `/members/${bo.user}/admit`)).status).toBe(204);
+  clerk.answers = Infinity;
+  expect((await p.api(p.host, "GET", "/invites")).body.invites.map((i: { email: string }) => i.email)).toEqual([mail(bo)]);
+});
+
 it("ends the invites to someone the host removes, so another account of theirs can't use one", async () => {
   for (const through of ["address", "link"]) {
     const p = await project();

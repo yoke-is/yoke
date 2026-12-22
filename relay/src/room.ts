@@ -1157,14 +1157,33 @@ export class Room extends DurableObject<RoomEnv> {
     return addresses.filter((address) => this.sql.exec("DELETE FROM address_invites WHERE address = ?", address).rowsWritten);
   }
 
-  /** The creator lets in someone waiting for Admit: the invites still waiting for the verified
-   *  addresses the room keeps with them end, as they do for someone let in at once. */
+  /** The creator lets in someone waiting for Admit, whose invites to their addresses then end. */
   private async admitWaiting(member: string): Promise<Response> {
+    const waited = this.sql.exec<{ admitted: number }>("SELECT admitted FROM members WHERE id = ?", member).toArray()[0]?.admitted === 0;
     const answer = this.admit(member);
-    if (answer.status !== 204) return answer;
-    const kept = this.sql.exec<{ value: string }>("SELECT value FROM people, json_each(people.addresses) WHERE people.id = ?", member).toArray();
-    await this.unnote(this.endInvitesAt(kept.map((r) => r.value)));
+    if (answer.status === 204 && waited) await this.endInvitesOnceIn(member);
     return answer;
+  }
+
+  /** Someone just let in: the invites still waiting for the addresses Clerk says are theirs, as
+   *  taking an invite reads them (`profile`'s `verified`), end. Only a project on the server invites
+   *  addresses. Read from Clerk when the request that let them in didn't: when Clerk can't answer,
+   *  the invites stay, for the creator to withdraw or for them to take. */
+  private async endInvitesOnceIn(member: string, proved?: readonly string[]): Promise<void> {
+    if (!this.meta("tasks_on_server")) return;
+    let addresses = proved;
+    if (!addresses) {
+      const issuer = this.sql.exec<{ issuer: string }>("SELECT issuer FROM people WHERE id = ?", member).toArray()[0]?.issuer;
+      try {
+        addresses = (await profile(this.env, member, issuer || undefined))?.verified ?? [];
+      } catch (e) {
+        if (e instanceof ClerkUnavailable) return;
+        throw e;
+      }
+      // Taken out while Clerk was being asked: what remains of them is for that to settle.
+      if (!this.sql.exec("SELECT 1 FROM members WHERE id = ? AND admitted = 1", member).toArray().length) return;
+    }
+    await this.unnote(this.endInvitesAt(addresses));
   }
 
   /** The project's log, made when the project first uses it. */
@@ -1970,10 +1989,9 @@ export class Room extends DurableObject<RoomEnv> {
     );
     const admitted = !hold && (by !== "link" || was?.admitted === 1);
     // However they came in, once they are in, an invite still waiting for an address of theirs would
-    // show the creator someone already here as invited, and could change their role later. Only the
-    // addresses this sign-in proved are theirs count; someone still waiting for Admit keeps theirs,
-    // which can still let them in.
-    const ended = admitted ? this.endInvitesAt(person.verified ?? []) : [];
+    // show the creator someone already here as invited. Someone still waiting for Admit keeps theirs,
+    // which can still let them in, and a member already in keeps one that changes their role.
+    const arrived = admitted && was?.admitted !== 1;
     const { name, email, photo } = person;
     const moved = !was || was.role !== role || admitted !== (was.admitted === 1);
     if (moved) {
@@ -2005,7 +2023,7 @@ export class Room extends DurableObject<RoomEnv> {
       await this.schedule();
     }
     await this.listFor(member);
-    await this.unnote(ended);
+    if (arrived) await this.endInvitesOnceIn(member, person.verified);
     return json({ member, name, email, role, admitted }, 201);
   }
 
