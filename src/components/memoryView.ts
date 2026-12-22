@@ -458,7 +458,7 @@ export function memoryView(p: Project): HTMLElement {
     (id) => guest ? null : libraryPill(p.id, id),
   );
   const body = h("div", { class: "mem-body" }, map, history);
-  return h("main", { class: "memory" }, head(kinds), guest ? null : memoryStorage(p, (apply) => changeProvider(p, apply)), h("p", { class: "mem-redaction" }, "When chat is sent to Sparkle, secret-looking strings are replaced with [REDACTED SECRET]. This screen may miss secrets and may also hide ordinary hashes, identifiers or paths."), sparkleNote(p, m, guest), guest ? null : agentsAsk(p, m), guest ? null : feedbackNotes(p, m), body);
+  return h("main", { class: "memory" }, head(kinds), guest ? null : memoryStorage(p, (apply) => changeProvider(p, apply)), h("p", { class: "mem-redaction" }, "Passwords, API keys and invite links are hidden before chat is sent to Sparkle, though Yoke can miss one."), sparkleNote(p, m, guest), guest ? null : agentsAsk(p, m), guest ? null : feedbackNotes(p, m), body);
 }
 
 /** What the empty timeline says: what is happening, or what would fill it. */
@@ -498,8 +498,8 @@ function agentsAsk(p: Project, m: MemoryState | "loading"): HTMLElement | null {
   if (m === "loading" || m.state !== "ready" || !(m.ask_agents || m.ask_transcripts)) return null;
   const failed = allowErrors.get(p.id);
   const [words, label] = m.ask_agents
-    ? ["Memory can now also send the conversations your agents have with each other to Sparkle: their requests, final replies, tickets and reports, and their terminal sessions, with words that look like keys or tokens hidden first. Until you allow it, Memory sends this project's chat as before, without those.", "Send agent conversations too"]
-    : ["Memory can now also send your agents' terminal sessions to Sparkle, with words that look like keys or tokens hidden first. Until you allow it, Memory sends this project's chat and agent conversations as before, without those.", "Send terminal sessions too"];
+    ? ["Memory can now also send the conversations your agents have with each other to Sparkle: their requests, final replies, tickets and reports, and their terminal sessions, with passwords, API keys and invite links hidden first. Until you allow it, Memory sends this project's chat as before, without those.", "Send agent conversations too"]
+    : ["Memory can now also send your agents' terminal sessions to Sparkle, with passwords, API keys and invite links hidden first. Until you allow it, Memory sends this project's chat and agent conversations as before, without those.", "Send terminal sessions too"];
   return h("div", { class: "mem-notice", role: "group", "aria-label": "Agent conversations" },
     h("span", {}, words),
     failed ? h("span", { role: "alert" }, failed) : null,

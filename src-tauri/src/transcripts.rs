@@ -1,7 +1,7 @@
 //! Agents' terminal sessions as Memory turns, for projects whose host allowed it
 //! (`Config::sparkle_transcripts_allowed`). When Memory is read, each agent's screen
 //! (`kitchen peek --full`) is cut down to the lines that are new since the last read, stripped
-//! of control codes and the terminal UI's frame, and redacted like chat (`secrets::redact`)
+//! of control codes and the terminal UI's frame, and redacted like chat (`secrets::redact_for_memory`)
 //! before it is kept in `memory/transcripts-<project>.json`. Each chunk then goes once, as an
 //! agent turn of the project's live Sparkle conversation, with the chat. Unticking the project
 //! deletes the file (`sparkle::forget`).
@@ -167,17 +167,32 @@ const MIN_REST: usize = 8;
 /// lines the terminal wrapped can't be told once indents are trimmed, so every pair is tried.
 fn redacted(lines: Vec<String>) -> Vec<String> {
     let word = |c: char| c.is_ascii_alphanumeric() || "_+/=-".contains(c);
-    let mut out: Vec<String> = lines.iter().map(|l| crate::secrets::redact(l)).collect();
+    let mut out: Vec<String> = lines
+        .iter()
+        .map(|l| crate::secrets::redact_for_memory(l))
+        .collect();
     for i in 1..lines.len() {
         let (a, b) = (&lines[i - 1], &lines[i]);
+        // A hidden link or password that reaches the end of its line: the rest of it, from the
+        // next line's start to its first space.
+        let rest = b.split(char::is_whitespace).next().unwrap_or_default();
+        if out[i - 1].ends_with(crate::secrets::MARKER)
+            && rest.len() >= MIN_REST
+            && (rest.bytes()).any(|c| c.is_ascii_digit() || c.is_ascii_uppercase())
+        {
+            if out[i].starts_with(rest) {
+                out[i] = format!("{}{}", crate::secrets::MARKER, &out[i][rest.len()..]);
+            }
+            continue;
+        }
         let tail = &a[a.trim_end_matches(word).len()..];
         let head = &b[..b.len() - b.trim_start_matches(word).len()];
         if tail.is_empty() || head.is_empty() {
             continue;
         }
-        let alone = |w: &str| crate::secrets::redact(w) != w;
+        let alone = |w: &str| crate::secrets::redact_for_memory(w) != w;
         let joined = format!("{tail}{head}");
-        if crate::secrets::redact(&joined) == joined {
+        if crate::secrets::redact_for_memory(&joined) == joined {
             continue;
         }
         // After a key that was one on its own, a short word is the next word, not the key's rest.
@@ -453,6 +468,12 @@ mod tests {
         let long = "ghp_".to_string() + &"a1".repeat(30);
         let out = redacted(vec![long.clone(), long.clone(), "tail".into()]);
         assert!(out.iter().all(|l| !l.contains("a1a1")), "{out:?}");
+        // An invite link wrapped inside its secret.
+        let out = redacted(lines(&[
+            "join at https://yoke.is/join/acme/0123456789abcdef#i=ab",
+            "c12&w=Zx81kQ then say hi",
+        ]));
+        assert_eq!(out, [format!("join at {m}"), format!("{m} then say hi")]);
         // Ordinary words split across lines are left alone.
         assert_eq!(redacted(lines(&["cargo", "test"])), ["cargo", "test"]);
     }
@@ -462,7 +483,11 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let key = ["b4Rk9TqZ2wLmX7vNcP3s", "YhG8jD5fKa1eU6oVi0Bz"].concat();
         assert_eq!(key.len(), 40);
-        assert_ne!(crate::secrets::redact(&key), key, "the whole key is one");
+        assert_ne!(
+            crate::secrets::redact_for_memory(&key),
+            key,
+            "the whole key is one"
+        );
         let (first, rest) = key.split_at(20);
         let screen = vec![(
             "eng1".to_string(),

@@ -550,7 +550,7 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                 channel: "remote",
                 start,
                 end: start + SLOT / 2.0,
-                text: crate::secrets::redact(&crate::chat::text_only(&text))
+                text: crate::secrets::redact_for_memory(&crate::chat::text_only(&text))
                     .chars()
                     .take(MAX_TEXT)
                     .collect(),
@@ -672,7 +672,7 @@ pub struct LibraryInput {
 
 impl LibraryInput {
     pub fn new(item: &str, text: &str, at: u64, human: &str) -> Result<Self, String> {
-        let text = crate::secrets::redact(&crate::chat::text_only(text));
+        let text = crate::secrets::redact_for_memory(&crate::chat::text_only(text));
         let text = text.trim();
         if text.is_empty() {
             return Err("There is no readable text to find memories in.".into());
@@ -1480,9 +1480,9 @@ fn screened(turns: &[Turn]) -> Vec<Turn> {
     turns
         .iter()
         .map(|t| Turn {
-            name: crate::secrets::redact(&t.name),
-            speaker: crate::secrets::redact(&t.speaker),
-            text: crate::secrets::redact(&crate::chat::text_only(&t.text)),
+            name: crate::secrets::redact_for_memory(&t.name),
+            speaker: crate::secrets::redact_for_memory(&t.speaker),
+            text: crate::secrets::redact_for_memory(&crate::chat::text_only(&t.text)),
             ..t.clone()
         })
         .collect()
@@ -1493,7 +1493,10 @@ impl Api for Http {
         true
     }
     fn open(&self, title: &str) -> Result<String, String> {
-        Ok(self.live.open(&crate::secrets::redact(title))?.id)
+        Ok(self
+            .live
+            .open(&crate::secrets::redact_for_memory(title))?
+            .id)
     }
 
     fn add(&self, id: &str, turns: &[Turn]) -> Result<(), String> {

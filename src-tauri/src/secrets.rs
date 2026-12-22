@@ -201,6 +201,104 @@ pub fn redact(text: &str) -> String {
     out
 }
 
+/// What [`redact_for_memory`] hides by its shape: a labelled value, a sign-in in a link, an
+/// Authorization header and an invite link. The value is the group named `v`, else the match.
+static LABELLED: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    [
+        // `password: x`, `DB_PASSWORD=x`, `"apiKey": "x"`, `the password is x`.
+        r#"(?i)(?:pass(?:word|wd|code|phrase)|(?:\b|_)pass|secret|api[_\- ]?key|access[_\- ]?key(?:[_\- ]?id)?|private[_\- ]?key|client[_\- ]?secret|(?:access|auth|refresh|bearer|session|deploy|api|bot)[_\- ]?token|token)["'`]?\s*(?:=|:|:=|=>)\s*(?:"(?P<v>[^"\n]+)"|'(?P<w>[^'\n]+)'|`(?P<x>[^`\n]+)`|(?P<y>[^\s"'`,;]+))"#,
+        // `PWD=/folder` is where a shell is.
+        r#"(?i)\bpwd\s*[=:]\s*["']?(?P<v>[^\s"'/~][^\s"']*)"#,
+        r#"(?i)\b(?:password|passcode|passphrase|api key|secret key|access token)\s+(?:is|was)\s+["'`]?(?P<v>[^\s"'`]*[0-9!@#$%^&*][^\s"'`]*)"#,
+        r"(?i)\b(?:authorization\s*:\s*)?(?:bearer|basic)\s+(?P<v>[A-Za-z0-9._~+/=-]{16,})",
+        r"[A-Za-z][A-Za-z0-9+.-]*://[^\s/@:]*:(?P<v>[^\s/@]+)@",
+        // Yoke's invite and secret links, and any link that carries a key in its fragment.
+        r"(?i)(?:https?|yoke)://[^\s<>()]*?/?join/[^\s<>()]+",
+        r"(?i)[a-z][a-z0-9+.-]*://[^\s<>()#]+#(?:[^\s<>()]*&)?(?:k|i|w|key|token)=[^\s<>()]+",
+    ]
+    .iter()
+    .map(|r| Regex::new(r).expect("valid"))
+    .collect()
+});
+
+/// A random key with no known prefix: long, with letters and digits, changing between upper case,
+/// lower case and digits as words and file paths don't. A hash, a UUID and other all-hex ids
+/// aren't one, and neither is a path, which is judged a part at a time.
+fn random_key(word: &str) -> bool {
+    static HEX: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"[0-9a-f]{16,}|[0-9A-F]{16,}").expect("valid"));
+    let one = |w: &str| {
+        let w = &HEX.replace_all(w, "");
+        let kinds: Vec<u8> = (w.bytes())
+            .filter_map(|b| match b {
+                b'a'..=b'z' => Some(0),
+                b'A'..=b'Z' => Some(1),
+                b'0'..=b'9' => Some(2),
+                _ => None,
+            })
+            .collect();
+        let changes = kinds.windows(2).filter(|p| p[0] != p[1]).count();
+        w.len() >= 32
+            && kinds.contains(&2)
+            && w.bytes()
+                .any(|b| b.is_ascii_alphabetic() && !b.is_ascii_hexdigit())
+            && changes * 10 >= kinds.len() * 3
+    };
+    word.split('/').any(one) || (word.len() == 40 && word.matches('/').count() <= 3 && one(word))
+}
+
+/// `text` for Memory, whose people chose to send their chat to Sparkle: passwords, API keys,
+/// tokens and invite links are hidden, and ordinary ids, hashes, links and file paths stay, which
+/// [`redact`] would hide.
+pub fn redact_for_memory(text: &str) -> String {
+    let mut hide: Vec<Range<usize>> = PEM.find_iter(text).map(|m| m.range()).collect();
+    for shape in LABELLED.iter() {
+        for c in shape.captures_iter(text) {
+            let value = ["v", "w", "x", "y"].iter().find_map(|n| c.name(n));
+            hide.push(value.or_else(|| c.get(0)).expect("a match").range());
+        }
+    }
+    let is_word = |c: char| c.is_ascii_alphanumeric() || "_+/=-".contains(c);
+    let mut at = 0;
+    while let Some(c) = text[at..].chars().next() {
+        let rest = &text[at..];
+        if !is_word(c) {
+            at += c.len_utf8();
+            continue;
+        }
+        let end = |ok: &dyn Fn(char) -> bool| rest.find(|c| !ok(c)).unwrap_or(rest.len());
+        let jwt = rest.starts_with("eyJ");
+        let len = if jwt {
+            rest[..end(&|c| is_word(c) || c == '.')]
+                .trim_end_matches('.')
+                .len()
+        } else {
+            end(&is_word)
+        };
+        let word = &rest[..len];
+        if (jwt && len >= 11) || prefixed(word) || strict_prefixed(word) || random_key(word) {
+            hide.push(at..at + len);
+        }
+        at += len;
+    }
+    hide.sort_by_key(|r| r.start);
+    let mut out = String::with_capacity(text.len());
+    let mut done = 0;
+    for r in hide {
+        if r.end <= done {
+            continue;
+        }
+        // A part of what the last one hid adds no second marker.
+        if r.start >= done {
+            out.push_str(&text[done..r.start]);
+            out.push_str(MARKER);
+        }
+        done = r.end;
+    }
+    out.push_str(&text[done..]);
+    out
+}
+
 /// `lines` with each secret-looking word replaced by [`MARKER`], a word a terminal wrapped onto
 /// the next line included, gluing each line trimmed of its spaces, the way a wrap pads it (see
 /// [`redact_lines_glued`]).
@@ -264,6 +362,75 @@ pub fn redact_lines_glued(lines: &[&str], part: impl Fn(&str) -> &str) -> Vec<St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memory_hides_passwords_keys_and_invite_links() {
+        let key = ["b4Rk9TqZ2wLmX7vNcP3s", "YhG8jD5fKa1eU6oVi0Bz"].concat();
+        let slashed = ["wJalrXUtnFEMI/K7MDENG/", "bPxRfiCYEXAMPLEKEY"].concat();
+        let hex = "9f86d081884c7d659a2feaa0c55ad015";
+        for (text, secret) in [
+            ("password: hunter2".to_string(), "hunter2"),
+            ("DB_PASSWORD=s3cr.t! next".into(), "s3cr.t!"),
+            (r#"{"apiKey": "two words"}"#.into(), "two words"),
+            ("the password is Tr0ub4dor&3".into(), "Tr0ub4dor"),
+            (format!("API key: {hex}"), hex),
+            ("GH_TOKEN=abc123".into(), "abc123"),
+            (["ghp_", "abcdefghijklmnop1234"].concat(), "ghp_"),
+            (["sk-ant-", "api03-abcdefgh12345678"].concat(), "sk-ant"),
+            (format!("sk_live_{}", "a1".repeat(12)), "sk_live"),
+            (["AKIA", "IOSFODNN7EXAMPLE"].concat(), "AKIA"),
+            (format!("use {key} here"), &key[..]),
+            (format!("aws {slashed}"), &slashed[..]),
+            (
+                ["eyJ", "hbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc-def_1"].concat(),
+                "eyJ",
+            ),
+            (
+                "Authorization: Bearer abcdefghijklmnop".into(),
+                "abcdefghijklmnop",
+            ),
+            (["postgres://me:", "pa55@db.host/x"].concat(), "pa55"),
+            (
+                "-----BEGIN KEY-----\nMIIabc\n-----END KEY-----".into(),
+                "MIIabc",
+            ),
+            (
+                "join https://yoke.is/join/acme/0123456789abcdef#i=abc&w=def ok".into(),
+                "0123456789abcdef",
+            ),
+            ("yoke://join/0123456789abcdef#k=xyz&i=abc".into(), "xyz"),
+            ("https://yoke.is/s/item#k=abcdefgh".into(), "abcdefgh"),
+        ] {
+            let out = redact_for_memory(&text);
+            assert!(
+                out.contains(MARKER) && !out.contains(secret),
+                "{text} -> {out}"
+            );
+        }
+        assert_eq!(
+            redact_for_memory("password: hunter2, then log in"),
+            format!("password: {MARKER}, then log in")
+        );
+    }
+
+    #[test]
+    fn memory_keeps_ordinary_ids_hashes_links_and_paths() {
+        for text in [
+            "merged 82bc9c3e2301086344716d98e2ae750fb59402b6 to main",
+            "e2b6cf19-0e03-4c30-9772-bf2f70dd2aa0",
+            "msg-01MAFH0EKRFX7SSBBR01N179Q2 and yoke-sdvir",
+            "/Users/ana/Library/Application Support/is.yoke.app/memory-accounts/projects.json",
+            "src-tauri/src/components/memoryView/MemoryTimelineAndGraph2.test.ts",
+            "https://github.com/yoke-is/yoke/pull/2607/files#diff-9f86d081884c7d659a2feaa0c55ad015",
+            "https://chief.bot/shared/capture/c0b76988465fcafc8d70da9b8ee6f5dbc9c02455156d0f4d",
+            "wt.noindex/kitchen-174-142bb490/yoke-app/src-tauri/target/debug/deps",
+            "The password field wraps. A token costs money, and the secret is patience.",
+            "PWD=/Users/ana/work and the compass: north",
+            "a_long_snake_case_function_name_that_keeps_every_word_readable_v2",
+        ] {
+            assert_eq!(redact_for_memory(text), text);
+        }
+    }
 
     #[test]
     fn redact_lines_hides_a_key_wrapped_over_lines_and_keeps_the_rest() {
