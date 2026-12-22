@@ -830,11 +830,16 @@ fn devices(text: &str) -> Vec<Range<usize>> {
     words.map(|w| w.range()).collect()
 }
 
+/// Words of a network name, or of a model beside one, that hold a short name.
+const HOST_WORDS: [&str; 9] = [
+    "airpods", "gemini", "imac", "iphone", "local", "macbook", "mini", "studio", "tail",
+];
+
 /// Where the name `re` finds stands in one of `devices`, first or last or between, as each
 /// language puts it: `macbook-pro-de-dana`, `MacBook-Pro-dEmma`, `dana-work-mbp`. It may have
 /// one or two letters before it (`dEmma`, the initial in `jsmith-mbp`) and up to three after it.
-/// A name of two
-/// letters counts only between marks, and an initial never: both are in too many other words.
+/// A name of two letters counts only between marks, and an initial never: both are in too many
+/// other words.
 fn in_devices(re: &Regex, text: &str, devices: &[Range<usize>]) -> Vec<Range<usize>> {
     static ENDING: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(&format!(
@@ -852,9 +857,9 @@ fn in_devices(re: &Regex, text: &str, devices: &[Range<usize>]) -> Vec<Range<usi
                 continue;
             };
             let whole = glued.is_empty() && ending.is_empty();
-            // `Min` and an i are `mini`.
-            let found = format!("{}{}", m.as_str(), ending.as_str()).to_lowercase();
-            let own = !whole && ["mini", "studio", "local", "tail"].contains(&found.as_str());
+            // `Min` and an i are `mini`, and `Cal` is in `local`.
+            let found = format!("{glued}{}{}", m.as_str(), ending.as_str()).to_lowercase();
+            let own = !whole && HOST_WORDS.contains(&found.as_str());
             let starts = glued.chars().count() <= 2;
             let long = m.as_str().chars().count() >= if whole { 2 } else { 3 };
             if starts && long && !own {
@@ -2461,8 +2466,14 @@ mod tests {
             cleaned("yoke: li-mbp and macbook-pro-de-li", &known),
             "yoke: [name]-mbp and macbook-pro-de-[name]"
         );
-        let known3 = from_records("Moonbase", "/tmp/x9", &["Min Seo", "Loc Tran"]);
-        let line = "yoke: gpt-5-mini on mac-mini.local";
+        let known3 = from_records(
+            "Moonbase",
+            "/tmp/x9",
+            &[
+                "Min Seo", "Loc Tran", "Cal Reed", "Udi Bar", "Hon Lee", "Emi Ito",
+            ],
+        );
+        let line = "yoke: gpt-5-mini on mac-mini.local, mac-studio, iphone-15 and gemini-mac";
         assert_eq!(cleaned(line, &known3), line);
         assert_eq!(
             cleaned("yoke: LinoMacBook-Pro", &known),
