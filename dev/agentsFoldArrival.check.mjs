@@ -38,15 +38,21 @@ try {
   const kept = {};
   for (const [id, tag] of [[HERE, 'near'], [HERE, 'again'], [ELSEWHERE, 'far']]) {
     await page.evaluate(([id, tag]) => import('/src/app.ts').then(({ call }) => call('chat_record', { id, event: { type: 'posted', id: tag, at: Date.now(), file: `${tag}.md`, text: `Arrived ${tag}.` } })), [id, tag]);
-    await page.waitForTimeout(1800);
+    // Drawn: here in the thread; in another project, once the poll that brings it has come.
+    if (id === HERE) await page.locator('.thread', { hasText: `Arrived ${tag}.` }).waitFor();
+    else await page.waitForTimeout(1800);
     counts[tag] = await openers();
     kept[tag] = await bar();
   }
   console.log(JSON.stringify(counts));
+  // A draw of the whole window makes the bar anew, with its one button.
+  await page.evaluate(() => import('/src/app.ts').then(({ render }) => render()));
+  counts.drawn = await openers();
+  kept.drawn = await bar();
   console.log(`bar kept: ${JSON.stringify(kept)}`);
-  assert.deepEqual(counts, { folded: 1, near: 1, again: 1, far: 1 });
-  // A message in the chat on screen leaves the bar as it was.
-  assert.deepEqual([kept.near, kept.again], [true, true]);
+  assert.deepEqual(counts, { folded: 1, near: 1, again: 1, far: 1, drawn: 1 });
+  // A message leaves the bar as it was, here or in another project; a full draw replaces it.
+  assert.deepEqual(kept, { near: true, again: true, far: true, drawn: false });
   assert.equal(await page.locator('aside.panel').count(), 0, 'the panel stays folded');
   assert.deepEqual(errors, []);
   console.log('ok');
