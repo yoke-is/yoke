@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# Tests for scripts/ios-check-signing.sh's Info.plist and signature checks, against fake app
+# folders (macOS: needs PlistBuddy and codesign). The settings check after them needs a generated
+# Xcode project: a fake xcodebuild that fails stands in, so a production app that passes ends there.
+# Run: bash scripts/tests/ios-check-signing.test.sh
+set -uo pipefail
+cd "$(dirname "$0")/../.."
+
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+pb=/usr/libexec/PlistBuddy
+mkdir -p "$tmp/bin"
+printf '#!/usr/bin/env bash\nexit 1\n' > "$tmp/bin/xcodebuild"
+chmod +x "$tmp/bin/xcodebuild"
+
+failures=0
+check() { # name expected-substring actual
+  case "$3" in *"$2"*) echo "ok   $1" ;; *) echo "FAIL $1: expected [$2] in [$3]"; failures=$((failures + 1)) ;; esac
+}
+refute() { # name unexpected-substring actual
+  case "$3" in *"$2"*) echo "FAIL $1: [$2] in [$3]"; failures=$((failures + 1)) ;; *) echo "ok   $1" ;; esac
+}
+# app NAME [PlistBuddy commands…]: a fake .app whose Info.plist holds what the commands add.
+app() {
+  local dir="$tmp/$1.app"
+  shift
+  mkdir -p "$dir"
+  "$pb" -c "Add :YokeAPNsEnvironment string production" -c "Add :CFBundleVersion string 12" "$@" "$dir/Info.plist" >/dev/null
+  echo "$dir"
+}
+run() { PATH="$tmp/bin:$PATH" bash scripts/ios-check-signing.sh "$@" 2>&1; }
+# signed NAME [APS]: a production app whose executable is signed ad hoc, with an aps-environment
+# entitlement of APS when given (as the Tauri CLI signs the archived app with the entitlements
+# file as written), and with no signature at all when APS is "unsigned".
+signed() {
+  local dir
+  dir=$(app "$1" -c 'Add :ITSAppUsesNonExemptEncryption bool false' -c 'Add :CFBundleExecutable string Yoke' \
+    -c "Add :CFBundleIdentifier string is.yoke.test.$1")
+  cp /usr/bin/true "$dir/Yoke"
+  codesign --remove-signature "$dir/Yoke"
+  case "${2:-}" in
+    unsigned) ;;
+    "") codesign --force -s - "$dir" 2>/dev/null ;;
+    *)
+      "$pb" -c "Add :aps-environment string $2" "$tmp/$1.entitlements" >/dev/null
+      codesign --force -s - --entitlements "$tmp/$1.entitlements" "$dir" 2>/dev/null
+      ;;
+  esac
+  echo "$dir"
+}
+
+check "a production app without the export-compliance key fails" \
+  "Info.plist has no ITSAppUsesNonExemptEncryption, expected false" "$(run "$(app none)" production 12)"
+check "a production app that says it uses non-exempt encryption fails" \
+  "ITSAppUsesNonExemptEncryption is 'true', expected 'false'" \
+  "$(run "$(app yes -c 'Add :ITSAppUsesNonExemptEncryption bool true')" production 12)"
+out=$(run "$(app no -c 'Add :ITSAppUsesNonExemptEncryption bool false')" production 12)
+refute "a production app that says it doesn't passes the key check" "ITSAppUsesNonExemptEncryption" "$out"
+check "and goes on to the entitlement check" "xcodebuild couldn't read the Release settings" "$out"
+check "a sandbox app needs no export-compliance key" \
+  "is sandbox, build 12" "$(run "$(app sim -c 'Set :YokeAPNsEnvironment sandbox')" sandbox 12)"
+
+out=$(run "$(signed literal '$(YOKE_APS_ENTITLEMENT)')" production 12)
+check "a signed app whose aps-environment Xcode never expanded fails" \
+  "the signed app's aps-environment is '\$(YOKE_APS_ENTITLEMENT)', expected 'production'" "$out"
+check "and its signature's entitlements are printed" '"aps-environment" => "$(YOKE_APS_ENTITLEMENT)"' "$out"
+check "a signed app with the development entitlement fails" \
+  "aps-environment is 'development', expected 'production'" "$(run "$(signed dev development)" production 12)"
+out=$(run "$(signed prod production)" production 12)
+refute "a signed app with the production entitlement passes the signature check" "aps-environment is" "$out"
+check "and goes on to the project's settings" "xcodebuild couldn't read the Release settings" "$out"
+out=$(run "$(signed unsigned unsigned)" production 12)
+refute "an unsigned app has no signature to check" "aps-environment is" "$out"
+check "and goes on to the project's settings" "xcodebuild couldn't read the Release settings" "$out"
+out=$(run "$(signed adhoc)" production 12)
+refute "an ad hoc signature without entitlements, as the linker leaves, isn't checked" "aps-environment is" "$out"
+
+[ "$failures" -eq 0 ] || { echo "$failures failed"; exit 1; }
+echo "all passed"

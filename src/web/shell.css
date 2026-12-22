@@ -48,3 +48,19 @@ body { display: flex; flex-direction: column; height: 100dvh; }
   .server-people input, .server-people .btn, .server-invite-role, .new-task-title, .new-task .btn, .server-task-status, .server-task-holder { min-height: 44px; font-size: 16px; }
   .server-people .link { min-height: 44px; }
 }
+
+/* The start page: two big choices side by side, stacked on a phone. */
+.web-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: .75rem; margin: .5rem 0; }
+.web-choice { display: flex; flex-direction: column; align-items: flex-start; gap: .3rem; padding: .9rem 1rem; text-align: left; white-space: normal; height: auto; }
+.web-choice strong { font-size: 1rem; }
+.web-choice .note { margin: 0; color: var(--white); }
+.web-start label { display: grid; gap: .35rem; }
+.web-start input[name="project-name"] { padding: .45rem .6rem; background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; font: inherit; }
+.web-start .web-back { align-self: flex-start; margin-top: .25rem; }
+.web-start-join { display: grid; gap: 1rem; }
+/* The step's cards are .add-form boxes, centred at min(520px, 100% - 64px), so Back starts where they do. */
+.web-start-join .web-back { justify-self: start; margin-inline-start: max(32px, (100% - 520px) / 2); }
+@media (pointer: coarse) {
+  .web-start input[name="project-name"] { min-height: 44px; font-size: 16px; }
+  .web-start .web-back { min-height: 44px; }
+}

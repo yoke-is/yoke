@@ -919,6 +919,8 @@ fn read_receipt(b: &KitchenBridge, target: &Target, attempt: &str) -> Result<Rec
     })
 }
 fn suspend_engine(b: &KitchenBridge, target: &Target, id: &str) -> bool {
+    // One suspended on purpose stays down even if its Mac then restarts.
+    crate::kitchen_revive::forget(b.store().dir(), &target.host, id);
     let body = format!("kitchen --kitchen-id {} suspend </dev/null", sh_quote(id));
     b.worker_script(
         &target.host,
@@ -1305,6 +1307,22 @@ fn list_folders(remote: &dyn Remote, path: &str) -> Result<Folders> {
         .collect();
     folders.sort_by_key(|n| n.to_lowercase());
     Ok(Folders { path, folders })
+}
+
+/// `act`, then `close` each project a Disconnect forgot: one its setup made, which may have been
+/// shared since, so its room is closed as Remove closes it.
+pub fn act_closing(
+    b: Arc<KitchenBridge>,
+    stop: Arc<crate::stop::Stop>,
+    target: Target,
+    action: Action,
+    close: impl FnMut(String),
+) -> Result<Check> {
+    let run = || act(Arc::clone(&b), stop, target, action);
+    if !matches!(action, Action::Disconnect) {
+        return run();
+    }
+    crate::closing_dropped(&b, run, close)
 }
 
 pub fn act(
@@ -3852,7 +3870,14 @@ printf '%s\n' "$!" > "$1/helper""#,
                 .count(),
             1
         );
-        act(Arc::clone(&bridge), stop, target, Action::Disconnect).unwrap();
+        let mut closed = Vec::new();
+        let close = |id| closed.push(id);
+        act_closing(Arc::clone(&bridge), stop, target, Action::Disconnect, close).unwrap();
+        assert_eq!(
+            closed,
+            [made[0].id.clone()],
+            "the project its setup made is closed"
+        );
         assert!(!marker.exists());
         assert!(load(&bridge).unwrap().is_empty());
         assert!(folder.is_dir());
@@ -5126,6 +5151,22 @@ echo wrong-kitchen >> {}
         assert!(root.join("download.link").is_symlink());
     }
     #[test]
+    fn each_way_a_mac_turns_ssh_away_gets_its_own_words() {
+        use crate::bridge::*;
+        let crate::bridge::tests::Rig { dir, bridge } = crate::bridge::tests::Rig::new();
+        let stop = Arc::new(crate::stop::Stop::load(dir.path()));
+        let said = |host: &str| folders(&bridge, Arc::clone(&stop), host, "").unwrap_err();
+        let refused = |s: &str| BridgeError::Refused(s.into());
+        assert_eq!(said("refused"), refused(WORKER_REMOTE_LOGIN_OFF));
+        assert_eq!(said("down"), refused(WORKER_ASLEEP));
+        assert_eq!(said("nowhere"), refused(WORKER_NOT_FOUND));
+        assert_eq!(said("denied"), refused(WORKER_SIGNIN_SAME_NAME));
+        assert_eq!(said("pat@denied"), refused(WORKER_SIGNIN_TYPED_NAME));
+        // Anything else ssh says stays off the screen.
+        assert_eq!(said("reset"), BridgeError::Unreachable("reset".into()));
+    }
+
+    #[test]
     fn a_resumed_noncheck_action_replaces_its_cancelled_token_before_fake_ssh() {
         let crate::bridge::tests::Rig { dir, bridge } = crate::bridge::tests::Rig::new();
         let mut t = target();
@@ -5141,9 +5182,10 @@ echo wrong-kitchen >> {}
             Action::Install,
         )
         .unwrap_err();
-        assert!(
-            matches!(error, BridgeError::Unreachable(_)),
-            "it must reach fake SSH, not reuse a cancelled token: {error}"
+        assert_eq!(
+            error,
+            BridgeError::Refused(crate::bridge::WORKER_ASLEEP.into()),
+            "it must reach fake SSH, not reuse a cancelled token"
         );
         assert!(!jobs()
             .lock()
