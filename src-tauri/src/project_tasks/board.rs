@@ -2,7 +2,7 @@
 //! goes to the server, and the caller then brings the bd copy up to date (`beads::catch_up`). Each ask
 //! carries a request id (`Project::ask`), so one whose answer was lost runs once when sent again.
 
-use super::{Refusal, Server, NO_ANSWER};
+use super::{Refusal, Server};
 use crate::beads::{NewKind, Write};
 use crate::bridge::BridgeError;
 use serde_json::{json, Value};
@@ -25,7 +25,7 @@ pub fn create(server: &dyn Server, kind: NewKind, title: &str) -> Result<String,
             Some(json!({ "title": title, "issue_type": kind.name() })),
         )
         .map_err(|r| {
-            if r.code.is_none() && r.why.starts_with(NO_ANSWER) {
+            if r.maybe_done() {
                 BridgeError::Unconfirmed(r.why)
             } else {
                 BridgeError::Refused(words(r))

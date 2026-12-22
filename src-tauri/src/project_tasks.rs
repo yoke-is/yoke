@@ -77,6 +77,14 @@ pub struct Refusal {
     pub why: String,
 }
 
+impl Refusal {
+    /// Whether the server may have done what was asked all the same: no answer came, or none Yoke
+    /// could read.
+    pub(crate) fn maybe_done(&self) -> bool {
+        self.code.is_none() && self.why.starts_with(NO_ANSWER)
+    }
+}
+
 impl From<Refusal> for String {
     fn from(r: Refusal) -> String {
         r.why
@@ -88,7 +96,7 @@ pub(crate) const SIGN_IN_AGAIN: &str =
     "The project server didn't accept your sign-in. Sign out, log in again, then try again.";
 
 /// How a refusal starts when no answer came: the server may still have done what was asked.
-pub(crate) const NO_ANSWER: &str = "Yoke can't reach the project server";
+const NO_ANSWER: &str = "Yoke can't reach the project server";
 
 /// One project on the relay at `relay`, asked with the signed-in person's token.
 pub struct Project {
@@ -123,9 +131,13 @@ impl Server for Project {
             b
         });
         let mut tries = 0;
+        let no_answer = |why: &str| unasked(format!("{NO_ANSWER}: {}.", why.trim_end_matches('.')));
         loop {
             tries += 1;
-            let token = (self.token)().map_err(unasked)?;
+            // A write sent on an earlier try may have been taken, whatever stops the next one.
+            let sent = tries > 1 && body.is_some();
+            let token =
+                (self.token)().map_err(|why| if sent { no_answer(&why) } else { unasked(why) })?;
             let request = agent
                 .request(method, &format!("{}{path}", self.url))
                 .set("Authorization", &format!("Bearer {token}"));
@@ -134,7 +146,10 @@ impl Server for Project {
                 None => request.call(),
             };
             let failed = match answer {
-                Ok(r) => return r.into_json().map_err(|e| unasked(e.to_string())),
+                Ok(r) => return r.into_json().map_err(|e| no_answer(&e.to_string())),
+                Err(ureq::Error::Status(401, _)) if sent => {
+                    return Err(no_answer(SIGN_IN_AGAIN));
+                }
                 // The sign-in wasn't taken: like being signed out, the server wasn't asked.
                 Err(ureq::Error::Status(401, _)) => {
                     return Err(unasked(SIGN_IN_AGAIN.into()));
@@ -158,7 +173,7 @@ impl Server for Project {
                 Err(ureq::Error::Transport(t)) => t.kind().to_string(),
             };
             if tries == 3 {
-                return Err(unasked(format!("{NO_ANSWER}: {failed}.")));
+                return Err(no_answer(&failed));
             }
             std::thread::sleep(Duration::from_secs(tries));
         }

@@ -78,9 +78,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       case 'has_beads': return p.beads().length > 0;
       case 'bead_show': return p.bead(args.bead);
       case 'bead_comments': return (await p.bead(args.bead)).comments;
-      case 'bead_create':
-        try { return await p.create(args.title, args.kind); }
-        catch (e) { throw e instanceof ApiError && e.code === 'unreachable' ? { kind: 'unconfirmed', message: e.message } : e; }
+      case 'bead_create': return p.create(args.title, args.kind);
       case 'bead_write': return p.change(args.bead, args.write);
       case 'bead_set_priority': return p.change(args.bead, { kind: 'priority', priority: args.priority });
       case 'guest_members': return p.members();

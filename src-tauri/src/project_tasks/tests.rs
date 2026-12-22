@@ -1287,3 +1287,52 @@ fn what_a_mirror_found_is_kept_when_bd_wont_take_a_memory() {
         Some("bd didn't take the project server's version of empty.")
     );
 }
+
+/// A real `Project` asked to add a task, over a server that gives each connection the next of
+/// `answers` (an empty one hangs up); its sign-in works `tokens` times.
+fn asked_over_http(answers: &'static [&'static str], tokens: usize) -> Refusal {
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = format!("http://{}", listener.local_addr().unwrap());
+    // one-shot: a local stand-in with one response per expected request
+    std::thread::spawn(move || {
+        for answer in answers {
+            let (mut c, _) = listener.accept().unwrap();
+            let mut got = Vec::new();
+            let mut part = [0; 1024];
+            while !String::from_utf8_lossy(&got).contains("Water") {
+                match c.read(&mut part) {
+                    Ok(n) if n > 0 => got.extend(&part[..n]),
+                    _ => break,
+                }
+            }
+            let _ = c.write_all(answer.as_bytes());
+        }
+    });
+    let left = AtomicUsize::new(tokens);
+    let token: crate::relay::Token = std::sync::Arc::new(move || {
+        if left.load(SeqCst) == 0 {
+            return Err("Signed out.".to_string());
+        }
+        left.fetch_sub(1, SeqCst);
+        Ok("token".to_string())
+    });
+    super::Project::new(&at, "room", token)
+        .ask("POST", "/tasks", Some(json!({ "title": "Water" })))
+        .unwrap_err()
+}
+
+#[test]
+fn a_write_the_server_may_have_taken_says_so() {
+    const GARBLED: &str =
+        "HTTP/1.1 201 Created\r\nContent-Length: 4\r\nConnection: close\r\n\r\noops";
+    const REFUSED: &str =
+        "HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+    assert!(asked_over_http(&[GARBLED], 1).maybe_done());
+    assert!(asked_over_http(&[""], 1).maybe_done());
+    assert!(asked_over_http(&["", REFUSED], 2).maybe_done());
+    // Nothing was sent, or it was turned away at the first try.
+    assert!(!asked_over_http(&[], 0).maybe_done());
+    assert!(!asked_over_http(&[REFUSED], 1).maybe_done());
+}

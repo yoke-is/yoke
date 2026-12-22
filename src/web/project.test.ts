@@ -201,6 +201,22 @@ it('adds a task once, whole when its event comes', async () => {
   await vi.waitFor(() => expect(f.p.beads().filter(b => b.id === 't2')).toMatchObject([{ created_at: '2026-12-18T00:00:00Z' }]));
 });
 
+it('says a new task may have been added unless the server refused it', async () => {
+  const f = fixture(); await f.start();
+  const maybe = { kind: 'unconfirmed' };
+  f.net.down = true;
+  await expect(f.p.create('Water', 'task')).rejects.toMatchObject(maybe);
+  f.net.down = false; f.net.reply = {};
+  await expect(f.p.create('Water', 'task')).rejects.toMatchObject(maybe);
+  f.net.refuse = { status: 502, error: '' };
+  await expect(f.p.create('Water', 'task')).rejects.toMatchObject(maybe);
+  for (const status of [401, 403, 429]) {
+    f.net.refuse = { status, error: 'viewer' };
+    await expect(f.p.create('Water', 'task')).rejects.toMatchObject({ kind: 'project' });
+  }
+  expect(f.p.beads()).toHaveLength(1);
+});
+
 it("keeps the server's own fields when a new task's event beats the answer", async () => {
   const f = fixture(); await f.start();
   f.say({ type: 'event', seq: 9, at: 9, by: ME, kind: 'task', ref: 't2', data: { title: 'Water', status: 'open', priority: 1, labels: ['garden'] } });

@@ -1857,6 +1857,14 @@ pub fn create(
     })
 }
 
+/// Why bd didn't add an item, as `Unconfirmed` when it may have.
+fn maybe_added(e: BridgeError) -> BridgeError {
+    match e {
+        BridgeError::Timeout(why) | BridgeError::Unreachable(why) => BridgeError::Unconfirmed(why),
+        e => e,
+    }
+}
+
 fn create_with(
     b: &KitchenBridge,
     project: &Project,
@@ -1890,10 +1898,7 @@ fn create_with(
         "--actor",
         actor,
     ];
-    let said = bd(b, project, &args).map_err(|e| match e {
-        BridgeError::Timeout(why) | BridgeError::Unreachable(why) => BridgeError::Unconfirmed(why),
-        e => e,
-    })?;
+    let said = bd(b, project, &args).map_err(maybe_added)?;
     // A notice may come before the id, which is the last line.
     let id = said.trim().lines().last().unwrap_or_default().trim();
     check_bead_id(id)
@@ -4161,6 +4166,21 @@ mod tests {
         rig.kitchen_cases("  create) echo 'all done here' ;;");
         let said = add("Water").unwrap_err();
         assert!(matches!(said, BridgeError::Unconfirmed(_)), "{said}");
+        // A swarm's Mac out of reach part way may have added it too; a refusal by bd didn't.
+        let down = Project {
+            kitchen: crate::store::KitchenRef {
+                host: "down".into(),
+                ..p.kitchen.clone()
+            },
+            ..p.clone()
+        };
+        let lost = create(&rig.bridge, &down, NewKind::Task, "Water", "Pat").unwrap_err();
+        assert!(matches!(lost, BridgeError::Unconfirmed(_)), "{lost}");
+        let timed_out = maybe_added(BridgeError::Timeout("bd".into()));
+        assert!(matches!(timed_out, BridgeError::Unconfirmed(_)));
+        rig.kitchen_cases("  create) echo no >&2; exit 1 ;;");
+        let refused = add("Water").unwrap_err();
+        assert!(!matches!(refused, BridgeError::Unconfirmed(_)), "{refused}");
     }
 
     #[test]
