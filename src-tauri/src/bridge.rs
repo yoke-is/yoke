@@ -2733,6 +2733,25 @@ impl KitchenBridge {
         Ok(())
     }
 
+    /// Writes the idle check and backlog drain scripts (`keep_busy::install`) on `host`.
+    pub fn publish_keep_busy(&self, host: &str) -> Result<()> {
+        self.no_guest()?;
+        // Bounded as presence's write is: both run on the presence loop.
+        let script = crate::keep_busy::install();
+        let out = if host == LOCAL {
+            self.run_script(host, &script)?
+        } else {
+            self.ssh(host, &script, PRESENCE_TIMEOUT)?
+        };
+        if !out.success() {
+            return Err(BridgeError::Failed(format!(
+                "writing the idle check: {}",
+                out.stderr.trim()
+            )));
+        }
+        Ok(())
+    }
+
     pub(crate) fn run_script(&self, host: &str, script: &str) -> Result<Output> {
         if host == LOCAL {
             let args = vec!["-s".to_string()];

@@ -10,6 +10,9 @@ pub(crate) struct Log {
     /// The channels besides General, and each request id that added one with its answer.
     pub(crate) channels: RefCell<Vec<Value>>,
     added: RefCell<HashMap<String, Value>>,
+    /// Each request's state, and every change of one, in order.
+    requests: RefCell<HashMap<String, String>>,
+    changes: RefCell<Vec<(String, String)>>,
     /// The next answer to a channel's adding is lost on its way.
     pub(crate) lose_answer: Cell<bool>,
     page: usize,
@@ -27,6 +30,8 @@ impl Log {
             posted: RefCell::default(),
             channels: RefCell::default(),
             added: RefCell::default(),
+            requests: RefCell::default(),
+            changes: RefCell::default(),
             lose_answer: Cell::new(false),
             page: 500,
             down: Cell::new(false),
@@ -163,6 +168,11 @@ impl Server for Log {
                     });
                 }
                 drop(events);
+                if let (Some(id), Some(_)) = (body["id"].as_str(), body.get("to")) {
+                    (self.requests.borrow_mut())
+                        .entry(id.into())
+                        .or_insert_with(|| "waiting".into());
+                }
                 let channel = body["channel"].take();
                 let agent = body["agent"].take();
                 let o = body.as_object_mut().unwrap();
@@ -176,6 +186,33 @@ impl Server for Log {
                 }
                 self.events.borrow_mut().push(e);
                 Ok(json!({ "seq": seq }))
+            }
+            ("PATCH", p) if p.starts_with("/requests/") => {
+                let id = &p["/requests/".len()..];
+                let to = body.unwrap()["state"].as_str().unwrap().to_string();
+                let mut requests = self.requests.borrow_mut();
+                let is = requests.get_mut(id).unwrap();
+                let from: &[&str] = match to.as_str() {
+                    "taken" => &["waiting"],
+                    "done" => &["taken"],
+                    _ => &["waiting", "taken"],
+                };
+                if !from.contains(&is.as_str()) {
+                    let code = format!("request_{is}");
+                    return Err(Refusal {
+                        why: code.clone(),
+                        code: Some(code),
+                    });
+                }
+                is.clone_from(&to);
+                self.changes.borrow_mut().push((id.into(), to));
+                if self.lose_answer.replace(false) {
+                    return Err(Refusal {
+                        code: None,
+                        why: "timed out".into(),
+                    });
+                }
+                Ok(json!({}))
             }
             ("GET", "/import?after=0") if self.importing.get() => {
                 Ok(json!({"tasks": [], "memories": [], "next": null}))
@@ -315,7 +352,8 @@ fn the_hosts_message_and_its_agents_reply_reach_the_server_as_whoever_is_signed_
     // Nothing in what the Mac sends says who wrote it: the server takes that from the sign-in.
     assert_eq!(
         posted[0],
-        json!({"id": ASKED, "text": "Ship the fix", "channel": "general"})
+        json!({"id": ASKED, "text": "Ship the fix", "channel": "general",
+            "to": {"member": "user_host", "agent": "ada"}})
     );
     assert_eq!(posted[1]["text"], "On it");
     assert_eq!(posted[1]["re"], ASKED);
@@ -1349,11 +1387,241 @@ fn the_hosts_imessage_and_its_answer_stay_here_while_the_rest_go() {
         posted_texts(&log),
         [json!("Ship the fix"), json!("Shipped")]
     );
+    // Nor is there a request for it, so nothing says it was taken or answered.
+    let asked: Vec<_> = changes(&log).into_iter().map(|(id, _)| id).collect();
+    assert_eq!(asked, [ASKED, ASKED]);
     // A later pass doesn't send them either.
     sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
     let posted = log.posted.borrow().clone();
     assert_eq!(posted.len(), 2, "{posted:?}");
     assert!(!format!("{posted:?}").contains("PIN"), "{posted:?}");
+}
+
+fn changes(log: &Log) -> Vec<(String, String)> {
+    log.changes.take()
+}
+
+fn to(state: &str) -> Vec<(String, String)> {
+    vec![(ASKED.into(), state.into())]
+}
+
+#[test]
+fn an_ask_to_an_agent_here_is_a_request_taken_at_once_and_done_on_its_final_reply() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    let log = Log::new();
+    let pass = |events: &[Event]| {
+        threads.add_from_server(PROJECT, events).unwrap();
+        sync(dir.path(), &threads, PROJECT, &log, &always)
+    };
+    // The answer to the take is lost, so it goes again and nothing is changed twice.
+    log.lose_answer.set(true);
+    pass(&[host_message(ASKED, "Ship the fix", Some("ada"))]).unwrap_err();
+    waited(dir.path());
+    pass(&[]).unwrap();
+    assert_eq!(changes(&log), to("taken"));
+    assert_eq!(texts(&threads), ["Ship the fix"]);
+
+    let mut note = reply(ASKED, "r0.md", "Looking");
+    if let Event::Reply { is_final, .. } = &mut note {
+        *is_final = false;
+    }
+    pass(&[note]).unwrap();
+    assert!(changes(&log).is_empty(), "a progress note doesn't end it");
+    pass(&[reply(ASKED, "r1.md", "Shipped")]).unwrap();
+    assert_eq!(changes(&log), to("done"));
+    pass(&[reply(ASKED, "r2.md", "One more thing")]).unwrap();
+    assert!(changes(&log).is_empty());
+    assert!(notices(&threads).is_empty());
+}
+
+#[test]
+fn an_ask_to_the_concierge_is_a_request_and_a_cancel_cancels_it() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    let log = Log::new();
+    threads
+        .add_from_server(PROJECT, &[host_message(ASKED, "Plan it", None)])
+        .unwrap();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    assert_eq!(log.posted.borrow()[0]["to"]["agent"], "Concierge");
+    assert_eq!(changes(&log), to("taken"));
+    let cancelled = Event::Cancelled {
+        id: ASKED.into(),
+        at: 1,
+        deleted: false,
+    };
+    threads.add_from_server(PROJECT, &[cancelled]).unwrap();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    assert_eq!(changes(&log), to("cancelled"));
+}
+
+#[test]
+fn a_message_that_is_no_ask_of_one_agent_here_is_no_request() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    let log = Log::new();
+    let mut events = Vec::new();
+    for (n, what) in ["elsewhere", "setup", "group", "group"].iter().enumerate() {
+        let mut e = host_message(&format!("01HOSTMESSAGE000000000001{n}"), what, Some("ada"));
+        if let Event::Sent {
+            to,
+            unwatched,
+            group_id,
+            ..
+        } = &mut e
+        {
+            match *what {
+                "elsewhere" => *to = "another".into(),
+                "setup" => *unwatched = true,
+                _ => *group_id = Some("g1".into()),
+            }
+        }
+        events.push(e);
+    }
+    threads.add_from_server(PROJECT, &events).unwrap();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    assert_eq!(posted_texts(&log), ["elsewhere", "setup", "group"]);
+    assert!(log.posted.borrow().iter().all(|b| b.get("to").is_none()));
+    assert!(changes(&log).is_empty());
+}
+
+#[test]
+fn what_the_concierge_posts_and_the_host_types_to_an_agent_go_and_yokes_notes_stay() {
+    let dir = tempfile::tempdir().unwrap();
+    let threads = Threads::new(dir.path());
+    let post = |id: &str, text: &str, by_concierge| Event::Posted {
+        id: id.into(),
+        at: 1,
+        file: "note.md".into(),
+        text: text.into(),
+        by_concierge,
+    };
+    let steer = |id: &str, text: &str, entered, author: Author| Event::Steered {
+        id: id.into(),
+        at: 1,
+        text: text.into(),
+        to: PROJECT.into(),
+        label: "Ada".into(),
+        cook: "ada".into(),
+        entered,
+        author,
+    };
+    let log = Log::new();
+    threads
+        .add_from_server(
+            PROJECT,
+            &[post("01POST00000000000000000001", "before", true)],
+        )
+        .unwrap();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    let mut lead = host_message(ASKED, "Hi", None);
+    if let Event::Sent { label, .. } = &mut lead {
+        *label = "Remy".into();
+    }
+    threads
+        .add_from_server(
+            PROJECT,
+            &[
+                lead,
+                post("01POST00000000000000000002", "The build is green", true),
+                post(
+                    "01POST00000000000000000003",
+                    "Held: a note of Yoke's",
+                    false,
+                ),
+                steer(
+                    "01STEER0000000000000000001",
+                    "use main",
+                    true,
+                    Author::default(),
+                ),
+                steer(
+                    "01STEER0000000000000000002",
+                    "left in the input",
+                    false,
+                    Author::default(),
+                ),
+                steer(
+                    "01STEER0000000000000000003",
+                    "a guest's",
+                    true,
+                    Author::guest("m", "M"),
+                ),
+            ],
+        )
+        .unwrap();
+    for _ in 0..2 {
+        sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    }
+    assert_eq!(
+        posted_texts(&log),
+        ["Hi", "The build is green", "@ada use main"]
+    );
+    let posted = log.posted.borrow().clone();
+    assert_eq!(
+        (&posted[1]["agent"], &posted[1]["channel"]),
+        (&json!("Remy"), &json!("general"))
+    );
+    assert!(posted[2].get("agent").is_none());
+    // Read back, none of it is shown twice.
+    assert_eq!(texts(&threads), ["Hi"]);
+}
+
+/// A server that won't let this Mac's account change any request.
+struct NotYours(Log);
+
+impl Server for NotYours {
+    fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+        if method == "PATCH" && path.starts_with("/requests/") {
+            return Err(Refusal {
+                code: Some("not_yours".into()),
+                why: "not_yours".into(),
+            });
+        }
+        self.0.ask(method, path, body)
+    }
+}
+
+#[test]
+fn a_request_that_isnt_this_accounts_to_change_doesnt_hold_up_the_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    let next = "01HOSTMESSAGE0000000000002";
+    threads
+        .add_from_server(
+            PROJECT,
+            &[
+                host_message(ASKED, "do it", Some("ada")),
+                host_message(next, "and this", None),
+            ],
+        )
+        .unwrap();
+    let server = NotYours(Log::new());
+    sync(dir.path(), &threads, PROJECT, &server, &always).unwrap();
+    assert_eq!(server.0.posted.borrow().len(), 2);
+}
+
+#[test]
+fn an_ask_whose_agent_left_the_channel_is_set_aside_in_words() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    let log = Log::new();
+    *log.refuse.borrow_mut() = Some("agent_not_in_channel");
+    threads
+        .add_from_server(PROJECT, &[host_message(ASKED, "hi", Some("ada"))])
+        .unwrap();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    let said = notices(&threads);
+    assert!(
+        said[0].contains("isn't in that channel any more"),
+        "{said:?}"
+    );
 }
 
 /// This Mac keeps `room` as the project's: its log is the server's.
@@ -1649,4 +1917,100 @@ fn an_answer_whose_post_went_unanswered_is_posted_once_under_the_same_id() {
         read(other.path(), PROJECT).unwrap().secret,
         read(dir.path(), PROJECT).unwrap().secret
     );
+}
+
+/// A server that keeps the first request it is sent and loses its answer.
+struct LosesFirstRequest<'a> {
+    log: &'a Log,
+    lost: Cell<bool>,
+}
+
+impl Server for LosesFirstRequest<'_> {
+    fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+        let request = method == "POST" && body.as_ref().is_some_and(|b| b.get("to").is_some());
+        let answer = self.log.ask(method, path, body);
+        if request && !self.lost.replace(true) {
+            return Err(Refusal {
+                code: None,
+                why: "timed out".into(),
+            });
+        }
+        answer
+    }
+}
+
+#[test]
+fn a_request_whose_post_went_unanswered_is_posted_again_under_its_id_and_taken_once() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    let log = Log::new();
+    let server = LosesFirstRequest {
+        log: &log,
+        lost: Cell::new(false),
+    };
+    threads
+        .add_from_server(PROJECT, &[host_message(ASKED, "Ship the fix", Some("ada"))])
+        .unwrap();
+    sync(dir.path(), &threads, PROJECT, &server, &always).unwrap_err();
+    waited(dir.path());
+    sync(dir.path(), &threads, PROJECT, &server, &always).unwrap();
+    let sent: Vec<Value> = log
+        .posted
+        .borrow()
+        .iter()
+        .filter(|b| b["id"] == ASKED)
+        .cloned()
+        .collect();
+    assert_eq!(sent.len(), 2, "sent again under the same id");
+    let kept = log
+        .events
+        .borrow()
+        .iter()
+        .filter(|e| e["data"]["id"] == ASKED)
+        .count();
+    assert_eq!(kept, 1, "the server kept it once");
+    assert_eq!(changes(&log), to("taken"));
+    threads
+        .add_from_server(PROJECT, &[reply(ASKED, "r1.md", "Shipped")])
+        .unwrap();
+    sync(dir.path(), &threads, PROJECT, &server, &always).unwrap();
+    assert_eq!(changes(&log), to("done"));
+}
+
+#[test]
+fn a_request_whose_id_a_member_used_first_is_set_aside_and_never_taken_or_answered() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    let log = Log::new();
+    log.say(
+        "user_eve",
+        None,
+        "general",
+        // A request of Eve's own to the host's agent, which the host's account could change.
+        json!({"id": ASKED, "text": "Not the host", "to": {"member": "user_host", "agent": "ada"}}),
+    );
+    threads
+        .add_from_server(PROJECT, &[host_message(ASKED, "Ship the fix", Some("ada"))])
+        .unwrap();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    assert!(read(dir.path(), PROJECT)
+        .unwrap()
+        .not_posted
+        .iter()
+        .any(|(id, _)| id == ASKED));
+    threads
+        .add_from_server(PROJECT, &[reply(ASKED, "r1.md", "Shipped")])
+        .unwrap();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    assert!(
+        changes(&log).is_empty(),
+        "eve's message is never marked taken or done"
+    );
+    assert_eq!(
+        log.requests.borrow().get(ASKED).map(String::as_str),
+        Some("waiting")
+    );
+    assert!(!posted_texts(&log).contains(&json!("Shipped")));
 }
