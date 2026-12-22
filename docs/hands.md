@@ -10,9 +10,8 @@ An agent's replies and posts are shown as written: nothing reviews them, and non
 to this list. What does is a sweep of open `needs-you` tasks with their current comments.
 It sends each task to the project's Concierge as a review ticket, judged against the
 current owner's autonomy policy, which can answer with `human_only: {title, steps}` and
-`urgent: true`;
-a label alone does not establish that a person must act. A task is reviewed
-again when its title, description, labels or comments change. Audit-log notes
+`urgent: true`: a label alone does not establish that a person must act. A task is
+reviewed again when its title, description, labels or comments change. Audit-log notes
 (comments that start with `Log:` and ask nothing) are left out of the review,
 so a new one doesn't repeat it, and neither does a changed status or claim.
 Evidence the reviewer needs belongs in the Unblock itself. Closed or unlabelled
@@ -27,6 +26,9 @@ This is a quality convenience, not an authorization boundary.
 Reviews are recorded in `reply-reviews/` before the ticket goes, so a restart doesn't
 send one twice, and an unanswered one is sent once more after 15 minutes. Stop and AI
 Enabled off pause them. `no_reply_review: true` in config.json turns them off.
+
+Earlier versions could hold a reply until a reviewer answered, and asked the person
+here to restore the reviewer. Yoke publishes each such reply and clears its item.
 
 ## Which agent posts notify the host
 

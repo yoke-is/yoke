@@ -614,82 +614,36 @@ mod tests {
     }
 }
 
-fn archive_missing_held_replies(bridge: &KitchenBridge, allowed: &impl Fn() -> bool) -> Result<()> {
-    let saved = load(bridge)?;
-    let mut by_project = BTreeMap::<&str, Vec<(&str, &str)>>::new();
-    for item in saved.items.values().filter(|item| item.active) {
-        if let Some(file) = crate::reply_review::held_reply_file(&item.source) {
-            by_project
-                .entry(&item.project)
-                .or_default()
-                .push((&item.id, file));
-        }
-    }
-
-    let mut missing = BTreeSet::new();
-    for (project, items) in by_project {
+/// Earlier versions held a reply whose check couldn't be sent, and asked the person here to
+/// restore the reviewer. Nothing checks replies now, so each one is published to the thread that
+/// asked for it and its item goes. A Mac that can't be read keeps its items for the next pass.
+fn release_held_replies(bridge: &KitchenBridge, allowed: &impl Fn() -> bool) -> Result<()> {
+    let threads = crate::chat::Threads::new(bridge.store().dir());
+    let mut released = BTreeSet::new();
+    for item in load(bridge)?.items.values().filter(|item| item.active) {
+        let Some(file) = crate::reply_review::held_reply_file(&item.source) else {
+            continue;
+        };
         if !allowed() || crate::remote_recovery::running(bridge).is_err() {
-            return Ok(());
+            break;
         }
-        let Ok(project) = bridge.store().get_project(project) else {
-            continue;
-        };
-        let files: Vec<_> = items.iter().map(|(_, file)| *file).collect();
-        // Only a completed check can establish absence. An inaccessible directory
-        // or a failed connection leaves its items active.
-        let script = format!(
-            r#"set -- {}
-[ -d "$HOME" ] && [ -x "$HOME" ] || exit 1
-for directory in "$HOME/.yoke" "$HOME/.yoke/replies"; do
-    if [ ! -e "$directory" ] && [ ! -L "$directory" ]; then
-        printf '%s\n' "$@"
-        exit 0
-    fi
-    [ -d "$directory" ] && [ -x "$directory" ] || exit 1
-done
-for name; do
-    reply="$directory/$name"
-    if [ ! -e "$reply" ] && [ ! -L "$reply" ]; then
-        printf '%s\n' "$name"
-    fi
-done"#,
-            crate::quote::sh_join(&files)
-        );
-        let Ok(out) = bridge.run_script(&project.kitchen.host, &script) else {
-            continue;
-        };
-        if out.success() {
-            let absent: BTreeSet<_> = out.stdout.lines().collect();
-            missing.extend(
-                items
-                    .into_iter()
-                    .filter_map(|(id, file)| absent.contains(file).then_some(id)),
-            );
+        // `<message>.md`, or `<message>.<n>.md` for a progress note.
+        let message = file.split('.').next().unwrap_or(file);
+        if threads.publish_held(bridge, &item.project, message).is_ok() {
+            released.insert(item.id.clone());
         }
     }
-
-    if !missing.is_empty() {
-        let _lock = bridge.store().lock();
-        let mut current = load(bridge)?;
-        let mut changed = false;
-        for id in missing {
-            let (Some(item), Some(checked)) = (current.items.get_mut(id), saved.items.get(id))
-            else {
-                continue;
-            };
-            if item.active
-                && item.project == checked.project
-                && item.source == checked.source
-                && item.done == checked.done
-            {
-                item.active = false;
-                changed = true;
-            }
-        }
-        if changed {
-            store::write_json(&path(bridge), &current)?;
+    if released.is_empty() {
+        return Ok(());
+    }
+    let _lock = bridge.store().lock();
+    let mut saved = load(bridge)?;
+    for id in released {
+        if let Some(item) = saved.items.get_mut(&id) {
+            item.active = false;
         }
     }
+    store::write_json(&path(bridge), &saved)?;
     Ok(())
 }
 
@@ -874,9 +828,9 @@ fn sync_tasks_at(
     // for a remote project). Comments don't change `updated_at`, so their count is part of it.
     static SETTLED: OnceLock<Mutex<BTreeMap<SettledKey, Settled>>> = OnceLock::new();
     let settled_tasks = SETTLED.get_or_init(Default::default);
-    // A failed cleanup leaves held-reply items active; it never blocks task intake.
-    if let Err(error) = archive_missing_held_replies(bridge, allowed) {
-        crate::report::record(&format!("Could not check held replies: {error}"));
+    // A failed release leaves held-reply items active; it never blocks task intake.
+    if let Err(error) = release_held_replies(bridge, allowed) {
+        crate::report::record(&format!("Could not release held replies: {error}"));
     }
     if let Err(error) = settle_answered_replies(bridge) {
         crate::report::record(&format!("Could not check settled replies: {error}"));
@@ -1153,63 +1107,82 @@ mod task_intake_tests {
     }
 
     #[test]
-    fn held_reply_items_clear_when_their_files_disappear() {
+    fn a_reply_an_earlier_version_held_is_published_once_and_its_item_goes() {
         let rig = crate::bridge::tests::Rig::new();
         rig.review_replies();
         let project = rig.project("box", "chef", "/work/chef");
+        let asker = rig.project("box", "asker", "/work/asker");
         let offline = rig.project("down", "chef", "/work/other");
+        // The request is in another project's thread, and long past the day replies are polled for.
+        let dir = rig.bridge.store().dir().join("threads");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join(format!("{}.jsonl", asker.id)),
+            serde_json::json!({"type": "sent", "id": "HELD", "at": 1, "text": "Is it out?", "to": project.id, "label": "AD"}).to_string() + "\n",
+        )
+        .unwrap();
+        let replies = rig.dir.path().join(".yoke/replies");
+        fs::create_dir_all(&replies).unwrap();
+        fs::write(replies.join("HELD.1.md"), "Checking.").unwrap();
+        fs::write(replies.join("HELD.md"), "It is out.").unwrap();
         let need = Need {
             title: "Restore review".into(),
             steps: vec!["Check the Concierge.".into()],
         };
-        let replies = rig.dir.path().join(".yoke/replies");
-        fs::create_dir_all(&replies).unwrap();
-        fs::write(replies.join("msg-held_reply.1.md"), "Held progress").unwrap();
-        fs::write(replies.join("msg-held_reply.md"), "Held final reply").unwrap();
-        for (id, project, file) in [
-            ("progress", &project, "msg-held_reply.1.md"),
-            ("final", &project, "msg-held_reply.md"),
-            ("offline", &offline, "offline.md"),
+        for (id, project, source) in [
+            (
+                "progress",
+                &project,
+                "restore-reply-review/~/.yoke/replies/HELD.1.md",
+            ),
+            (
+                "final",
+                &project,
+                "restore-reply-review/~/.yoke/replies/HELD.md",
+            ),
+            (
+                "gone",
+                &project,
+                "restore-reply-review/~/.yoke/replies/GONE.md",
+            ),
+            (
+                "offline",
+                &offline,
+                "restore-reply-review/~/.yoke/replies/OFF.md",
+            ),
+            ("other", &project, "manual"),
         ] {
-            collect(
-                &rig.bridge,
-                id,
-                &project.id,
-                &format!("restore-reply-review/~/.yoke/replies/{file}"),
-                need.clone(),
-            )
-            .unwrap();
+            collect(&rig.bridge, id, &project.id, source, need.clone()).unwrap();
         }
-        collect(&rig.bridge, "other", &project.id, "manual", need).unwrap();
+        fs::write(
+            dir.join(format!("{}.jsonl", offline.id)),
+            serde_json::json!({"type": "sent", "id": "OFF", "at": 1, "text": "Hi", "to": offline.id, "label": "AD"}).to_string() + "\n",
+        )
+        .unwrap();
 
-        let active = || {
-            read(&rig.bridge)
-                .unwrap()
-                .items
-                .into_iter()
-                .filter(|item| item.active)
-                .map(|item| item.id)
-                .collect::<Vec<_>>()
+        let active = || -> Vec<String> {
+            let items = read(&rig.bridge).unwrap().items;
+            let left = items.into_iter().filter(|item| item.active);
+            left.map(|item| item.id).collect()
         };
-        archive_missing_held_replies(&rig.bridge, &|| true).unwrap();
-        assert_eq!(active(), ["final", "offline", "other", "progress"]);
+        release_held_replies(&rig.bridge, &|| false).unwrap();
+        assert_eq!(active().len(), 5, "nothing is read while stopped");
+        for _ in 0..2 {
+            release_held_replies(&rig.bridge, &|| true).unwrap();
+        }
 
-        fs::remove_file(replies.join("msg-held_reply.1.md")).unwrap();
-        archive_missing_held_replies(&rig.bridge, &|| true).unwrap();
-        assert_eq!(active(), ["final", "offline", "other"]);
-
-        // A folder that can't be searched proves nothing about the files in it.
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&replies, fs::Permissions::from_mode(0o000)).unwrap();
-        let checked = archive_missing_held_replies(&rig.bridge, &|| true);
-        fs::set_permissions(&replies, fs::Permissions::from_mode(0o755)).unwrap();
-        checked.unwrap();
-        assert_eq!(active(), ["final", "offline", "other"]);
-
-        // Without a replies folder there is no held file left to show.
-        fs::remove_dir_all(&replies).unwrap();
-        archive_missing_held_replies(&rig.bridge, &|| true).unwrap();
         assert_eq!(active(), ["offline", "other"]);
+        let shown: Vec<_> = crate::chat::Threads::new(rig.bridge.store().dir())
+            .load(&asker.id)
+            .unwrap()
+            .into_iter()
+            .filter_map(|e| match e {
+                crate::chat::Event::Reply { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(shown, ["Checking.", "It is out."]);
+        assert!(!rig.calls().iter().any(|call| call[0] == "ticket"));
     }
 
     #[test]

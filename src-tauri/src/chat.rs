@@ -2366,6 +2366,17 @@ impl Threads {
         }
     }
 
+    /// Publishes what the agents of project `to` answered message `id`, in whichever thread holds
+    /// that message, however old it is. Nothing to do when no thread does.
+    pub(crate) fn publish_held(&self, bridge: &KitchenBridge, to: &str, id: &str) -> Result<()> {
+        for project in bridge.store().load_projects()?.unwrap_or_default() {
+            if self.load(&project.id)?.iter().any(|e| matches!(e, Event::Sent { id: asked, .. } | Event::AgentChat { id: asked, .. } if asked == id)) {
+                return self.poll_message(bridge, &project.id, id, to);
+            }
+        }
+        Ok(())
+    }
+
     fn poll_message(&self, bridge: &KitchenBridge, thread: &str, id: &str, to: &str) -> Result<()> {
         let project = bridge.store().get_project(to)?;
         if self.poll_helper(bridge, &project, thread, id)? {
