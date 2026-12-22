@@ -1,5 +1,6 @@
 // Headless check: Invite people is an add-person icon beside People in the sidebar and a button at the
-// top right of the People page, both opening the project's invite; the project's bar no longer has it.
+// top right of the People page, and a plus after the people in the project's bar; each opens the
+// project's invite. The bar's people are humans only: no agent's name or backend mark is there.
 //   python3 scripts/check-ui.py -- node dev/invitePeople.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
@@ -11,22 +12,34 @@ try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 820 }, deviceScaleFactor: 2 });
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
-  await page.goto(`${process.env.YOKE_MOCK_URL}?relay=up&signedin=1&silent=1&update=none`);
+  await page.goto(`${process.env.YOKE_MOCK_URL}?relay=up&signedin=1&silent=1&update=none&members=3`);
   await page.locator('html[data-mock-ready]').waitFor();
   await page.locator('.app-bar').first().waitFor();
   await page.waitForTimeout(500);
   await page.screenshot({ path: `${out}/invite${tag}-chat.png` });
   await page.locator('.side').screenshot({ path: `${out}/invite${tag}-sidebar.png` });
-  const inBar = await page.locator('.app-bar [aria-label="Invite people"]').count();
+  const strip = await page.locator('.app-bar').evaluate((bar) => ({
+    people: [...bar.querySelectorAll('.member-avatar-open')].map((b) => b.getAttribute('aria-label')),
+    agents: bar.querySelectorAll('.kind, .meta').length,
+    plus: bar.querySelectorAll('.bar-invite[aria-label="Invite people"]').length,
+  }));
   const sideIcon = page.locator('.side .people-row button.people-invite');
   const hasIcon = await sideIcon.count();
-  console.log(JSON.stringify({ inBar, hasIcon }));
-  assert.equal(inBar, 0, "the project's bar has no Invite people");
+  console.log(JSON.stringify({ strip, hasIcon }));
+  assert.ok(strip.people.length >= 2, 'the bar shows the people in the project');
+  assert.equal(strip.agents, 0, 'the bar shows no agent');
+  assert.equal(strip.plus, 1, 'a plus follows the people');
+  assert.ok(await page.locator('main.chat, aside.panel').locator('.kind svg').count() > 0, 'the Agents panel keeps its backend icons');
   assert.equal(hasIcon, 1, 'an add-person icon sits beside People in the sidebar');
   assert.equal(await sideIcon.getAttribute('aria-label'), 'Invite people');
 
-  await sideIcon.click();
   const dialog = page.getByRole('dialog', { name: /^Share the .+ project$/ });
+  await page.locator('.app-bar .bar-invite').focus();
+  await page.keyboard.press('Enter');
+  await dialog.waitFor();
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'detached' });
+  await sideIcon.click();
   await dialog.waitFor();
   await page.keyboard.press('Escape');
   await dialog.waitFor({ state: 'detached' });

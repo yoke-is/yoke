@@ -17,9 +17,9 @@
 /* The live view's header shows the agent's mark in the same colour as its row. */
 .live-view .live-name .kind { color: var(--idle); }
 /* The project square's four colours (toneColor, agentColor), on agent rows, the live view's header and the toolbar's Concierge mark: red when a person must act (a blocked agent, a question or a task that needs them), amber waiting otherwise, green working, gray idle. */
-.agent.mark-green .kind, .live-name.mark-green .kind, .app-bar .concierge-mark.mark-green .kind { color: var(--ok); }
-.agent.mark-amber .kind, .live-name.mark-amber .kind, .app-bar .concierge-mark.mark-amber .kind { color: var(--warn-mark); }
-.agent.mark-red .kind, .live-name.mark-red .kind, .app-bar .concierge-mark.mark-red .kind { color: var(--bad); }
+.agent.mark-green .kind, .live-name.mark-green .kind { color: var(--ok); }
+.agent.mark-amber .kind, .live-name.mark-amber .kind { color: var(--warn-mark); }
+.agent.mark-red .kind, .live-name.mark-red .kind { color: var(--bad); }
 .agent .acts { grid-row: 1; grid-column: 3; display: inline-flex; align-items: center; gap: 2px; }
 .agent .who { grid-row: 1; grid-column: 1 / 3; display: flex; align-items: center; gap: 6px; min-width: 0; }
 /* The name keeps its width; the role and model take what's left, on one line. */

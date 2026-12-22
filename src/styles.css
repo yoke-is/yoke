@@ -84,7 +84,7 @@ input, select { font: inherit; color: inherit; }
 .compact-guest > .joined-owner::after { content: ""; flex-basis: 100%; height: 0; order: 2; }
 .compact-guest > .joined-owner h1 { flex: 1; max-width: none; }
 .compact-guest > .joined-owner .guest-pane-toggle { order: 1; }
-.compact-guest > .joined-owner :is(.view-toggle, .availability, .bar-acts) { order: 3; }
+.compact-guest > .joined-owner :is(.view-toggle, .bar-invite, .availability, .bar-acts) { order: 3; }
 .compact-guest > .joined-owner :is(.meta, .spacer) { display: none; }
 .guest-pane-toggle { min-height: 44px; padding-inline: 8px; border-radius: var(--radius-control); font-weight: 600; cursor: pointer; }
 .guest-pane-toggle:hover, .guest-pane-toggle[aria-expanded="true"] { background: var(--side-sel); }
@@ -96,7 +96,7 @@ input, select { font: inherit; color: inherit; }
   /* The segment's border and padding take 4px of --sub-h, so its buttons are 44px. */
   .compact-guest { --sub-bar-h: 61px; }
   .compact-guest .sub-bar { --sub-h: 48px; }
-  .compact-guest .app-bar :is(.modes button, .bar-act, .page-invite) { min-width: 44px; min-height: 44px; justify-content: center; }
+  .compact-guest .app-bar :is(.modes button, .bar-act, .page-invite, .bar-invite) { min-width: 44px; min-height: 44px; justify-content: center; }
   .compact-guest .sub-seg button { min-width: 44px; justify-content: center; }
   .compact-guest :is(dd button.link, .agent .caret.agent-pill, .channel-row) { min-height: 44px; }
   /* A card's id pill: the row under it moves down by the pill's extra reach, so nothing covers it. */
@@ -265,10 +265,6 @@ input, select { font: inherit; color: inherit; }
 .app-bar .page-breadcrumb > [role="heading"] .breadcrumb-back { max-width: 24ch; }
 .app-bar .breadcrumb-back { cursor: pointer; max-width: 28ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .app-bar .breadcrumb-back:hover { text-decoration: underline; }
-.app-bar .concierge-mark { display: inline-flex; flex: none; }
-.app-bar .concierge-mark .kind { width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; color: var(--idle); }
-.app-bar .concierge-mark .kind:empty::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: currentColor; }
-.app-bar .concierge-mark .kind svg { width: 100%; height: 100%; }
 .app-bar h1 { font: 600 15px/1 var(--display); margin: 0; white-space: nowrap; flex-shrink: 0; max-width: 28%; overflow: hidden; text-overflow: ellipsis; }
 .app-bar .meta { color: var(--faint); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .app-bar .spacer { flex: 1; }
@@ -1377,6 +1373,10 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 /* A circle that opens its person's panel. */
 .app-bar .member-avatar-open { padding: 0; cursor: pointer; }
 .app-bar .member-avatar-open:hover, .app-bar .member-avatar-open[aria-pressed="true"] { border-color: var(--ink-2); }
+/* The plus after the people: a circle their size, dashed as a place no one has taken yet. */
+.app-bar .bar-invite { flex: none; display: inline-grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 1px dashed var(--muted); border-radius: 50%; color: var(--muted); }
+.app-bar .bar-invite:enabled:hover { border-color: var(--ink-2); background: rgba(21, 20, 15, 0.06); color: var(--ink); }
+.app-bar .bar-invite:disabled { border-color: var(--faint); color: var(--faint); }
 
 .project-facts { margin-bottom: 16px; }
 .project-facts > summary { cursor: pointer; color: var(--ink-2); font-size: 12.5px; }

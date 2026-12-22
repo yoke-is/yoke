@@ -1,6 +1,6 @@
 // Where the project's name shows in the app bar: on a wide window the sidebar names the project, so
-// the bar's name is a heading for screen readers only and Build's switch follows the Concierge's
-// mark. Folded to its icon tiles, the sidebar names no project, so the bar shows the name, and it
+// the bar's name is a heading for screen readers only and Build's switch comes
+// first. Folded to its icon tiles, the sidebar names no project, so the bar shows the name, and it
 // hides again once the sidebar opens. A narrow guest window hides the sidebar behind a pane
 // toggle, so there the bar shows the name too, and an admitted Owner's first row keeps the pane
 // toggle at its right end.
@@ -12,7 +12,7 @@ const shot = async (page, name) => process.env.SHOT_DIR && page.screenshot({ pat
 const bar = (page) => page.evaluate(() => {
   const el = document.querySelector(".app-bar");
   const box = (s) => { const r = el.querySelector(s)?.getBoundingClientRect(); return r && { left: Math.round(r.left), right: Math.round(r.right), top: Math.round(r.top), width: Math.round(r.width) }; };
-  return { name: el.querySelector("h1")?.textContent, h1: box("h1"), mark: box(".concierge-mark"), toggle: box(".view-toggle"), pane: box(".guest-pane-toggle") };
+  return { edge: Math.round(el.getBoundingClientRect().left), name: el.querySelector("h1")?.textContent, h1: box("h1"), toggle: box(".view-toggle"), pane: box(".guest-pane-toggle") };
 });
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
@@ -26,7 +26,7 @@ try {
   const wide = await bar(page);
   assert.equal(wide.name, "Yoke", "the bar's heading still names the project");
   assert.ok(wide.h1.width <= 1, `the wide bar shows the project's name: ${JSON.stringify(wide)}`);
-  assert.ok(wide.toggle.left - wide.mark.right < 16, `Build's switch doesn't follow the Concierge's mark: ${JSON.stringify(wide)}`);
+  assert.ok(wide.toggle.left - wide.edge < 32, `Build's switch isn't the bar's first item: ${JSON.stringify(wide)}`);
   await shot(page, "host-wide");
 
   // Folded to its icon tiles, the sidebar names no project, so the bar shows the name again.

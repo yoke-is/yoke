@@ -4,27 +4,26 @@ import { lastBuildView, selectedProject, setMode, setView, state } from "../app"
 import { controlContext, withContext } from "../context";
 import { button, focusKeyed, h } from "../dom";
 import { chat } from "../chat";
-import { conciergeName, kindOf } from "../agentLogic";
-import { kitchenLabel, type Project } from "../logic";
+import { conciergeName } from "../agentLogic";
+import type { Project } from "../logic";
 import { openDialog } from "./dialogs";
 import { icon, type Icon } from "./icons";
-import { kindIcon } from "./kindIcon";
-import { markColor } from "./agentColor";
 import { needsYouTasks } from "./needsYouTasks";
 import { withShortcut } from "../shortcuts";
-import { BotPlus, Hammer, PackageCheck, UserPlus, Rocket } from "lucide";
+import { BotPlus, Hammer, PackageCheck, Plus, UserPlus, Rocket } from "lucide";
 import { inviteOffer } from "./inviteOffer";
 import { memberAvatars, type Member } from "../room";
 import { personPanelOpen, togglePersonPanel } from "./personPanel";
 import type { Author } from "../thread";
-import { admittedOwner, featuresIn, guestHere, onServer } from "../role";
+import { admittedOwner, featuresIn, guestHere } from "../role";
 import { browserGuest } from "../platform";
 import { shownPerson } from "./directoryView";
 
-/** A project's Chat, Board, Deploy and Shipped: the Concierge's mark (then "Project › Section" on
- *  Deploy and Shipped), the Build | Deploy | Shipped tabs, and the host's Add agent. Every other
- *  page has a breadcrumb bar; People's also has Invite people, which the sidebar offers too,
- *  beside People.
+/** A project's Chat, Board, Deploy and Shipped: "Project › Section" on Deploy and Shipped, the
+ *  Build | Deploy | Shipped tabs, the people in the project with a plus to invite another, and the
+ *  host's Add agent. Agents aren't among the people: the Agents panel shows each with its state.
+ *  Every other page has a breadcrumb bar; People's also has Invite people, which the sidebar
+ *  offers too, beside People.
  *  The Yoke logo stays in the sidebar; Chat | Board is in `buildBar`. */
 export function toolbar(): HTMLElement {
   const p = selectedProject();
@@ -64,7 +63,6 @@ export function toolbar(): HTMLElement {
   const bar = h(
     "header",
     { class: owner ? "app-bar joined-owner" : "app-bar" },
-    conciergeMark(p),
     // Deploy and Shipped say where you are as "Project › Section", like every other page.
     buildView() === null && (state.view === "deploy" || state.view === "shipped")
       ? crumbNav([projectCrumb(p), state.view === "deploy"
@@ -77,7 +75,8 @@ export function toolbar(): HTMLElement {
       open: (m) => togglePersonPanel(p, memberAuthor(m)),
       pressed: (m) => personPanelOpen(p.id, memberAuthor(m)),
     }),
-    h("span", { class: "meta", ...(guest ? {} : { title: `${conciergeName(p)} · ${kitchenLabel(p)}` }) }, guest ? `${onServer(p.id) ? "" : `The project owner's ${conciergeName(p)}`}${state.joined ? `${onServer(p.id) ? "You're" : " · you're"} ${state.joined.name}${state.joined.access ? `, ${state.joined.access[0].toUpperCase()}${state.joined.access.slice(1)}` : ""}` : ""}` : conciergeName(p)),
+    guest && state.joined ? h("span", { class: "meta" }, `You're ${state.joined.name}${state.joined.access ? `, ${state.joined.access[0].toUpperCase()}${state.joined.access.slice(1)}` : ""}`) : null,
+    inviteButton(p, [icon(Plus, 14)], "bar-invite"),
     h("span", { class: "spacer" }),
     availability(),
     can.invite ? h("span", { class: "bar-acts" },
@@ -163,9 +162,14 @@ function crumbBar(crumbs: Crumb[], availability: HTMLElement | null): HTMLElemen
 /** On the People page, Invite people at the top right, beside Here/Away. */
 function peopleInvite(): HTMLElement | null {
   const p = selectedProject();
-  const offer = state.mode.kind === "people" && p ? inviteOffer(p) : null;
-  if (!p || !offer) return null;
-  const b = focusKeyed(button([icon(UserPlus), h("span", { class: "bar-word" }, "Invite people")], () => openDialog("invite", p.id), "page-invite"), "page-invite");
+  return state.mode.kind === "people" && p ? inviteButton(p, [icon(UserPlus), h("span", { class: "bar-word" }, "Invite people")], "page-invite") : null;
+}
+
+/** Opens the project's invite, or says why it can't yet; null for someone who can't invite here. */
+function inviteButton(p: Project, content: Node[], cls: string): HTMLElement | null {
+  const offer = inviteOffer(p);
+  if (!offer) return null;
+  const b = focusKeyed(button(content, () => openDialog("invite", p.id), cls), cls);
   b.title = offer.unavailable ?? "Invite people";
   b.setAttribute("aria-label", "Invite people");
   if (offer.unavailable) {
@@ -210,20 +214,6 @@ export function buildBar(p: Project): HTMLElement {
 export function withBuildBar(main: HTMLElement, p: Project | undefined): HTMLElement {
   if (p && state.mode.kind === "view" && (main.classList.contains("chat") || main.classList.contains("board"))) main.prepend(buildBar(p));
   return main;
-}
-
-/** The Concierge's own agent icon, in the colour of its agents-panel row (its task bead included); a plain gray dot until its status is known. */
-function conciergeMark(p: Project): HTMLElement {
-  const st = state.status.get(p.id);
-  const sous = st && typeof st === "object" && "agents" in st ? st.agents.find((a) => a.role === "sous") : undefined;
-  const kind = kindOf(sous?.backend);
-  const mark = kind ? kindIcon(kind) : h("span", { class: "kind" });
-  const shown = sous ? markColor(p, sous) : null;
-  const label = shown ? `${conciergeName(p)}, ${shown.why}` : conciergeName(p);
-  mark.setAttribute("role", "img");
-  mark.setAttribute("title", label);
-  mark.setAttribute("aria-label", label);
-  return h("span", { class: `concierge-mark mark-${shown?.color ?? "gray"}` }, mark);
 }
 
 /** A room member as the person panel knows them: an invited person, by their room id. */

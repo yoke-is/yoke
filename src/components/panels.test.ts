@@ -401,13 +401,11 @@ describe("agents panel", () => {
     expect(row(el, "ops").classList.contains("blocked")).toBe(true);
     expect(row(el, "ops").classList.contains("problem")).toBe(false);
     const css = (await import("node:fs")).readFileSync("src/agents.css", "utf8") + (await import("node:fs")).readFileSync("src/styles.css", "utf8");
-    // The toolbar's Concierge mark, the rows and the live view's header share one colour per state.
+    // The rows and the live view's header share one colour per state.
     for (const [color, colour] of [["green", "--ok"], ["amber", "--warn-mark"], ["red", "--bad"]]) {
-      expect(css).toContain(`.agent.mark-${color} .kind, .live-name.mark-${color} .kind, .app-bar .concierge-mark.mark-${color} .kind { color: var(${colour}); }`);
+      expect(css).toContain(`.agent.mark-${color} .kind, .live-name.mark-${color} .kind { color: var(${colour}); }`);
     }
-    expect(css).not.toMatch(/\.concierge-mark\.(ok|problem|blocked)\b/);
     expect(css).toMatch(/\.agent \.kind \{[^}]*color: var\(--idle\)/);
-    expect(css).toMatch(/\.app-bar \.concierge-mark \.kind \{[^}]*color: var\(--idle\)/);
   });
 
   it("shows the model and effort kitchen started an agent with beside its role, and nothing for the runtime's own", async () => {
@@ -952,50 +950,6 @@ describe("agents panel", () => {
     expect([len(1), len(0.5), len(0.1), len(0.08), len(0.01), len(0.0001)]).toEqual([64.4, 32.2, 6.44, 5.15, 5.15, 5.15]);
     expect(countdownRing(0.5).querySelector(".dot")).toBeNull();
     expect(countdownRing(0).querySelector("svg")).toBeNull();
-  });
-
-  it("heads a project with the Concierge's own icon, in its state's colour, not the Yoke logo", async () => {
-    const { toolbar } = await import("./toolbar");
-    app.state.projects = [p];
-    const status = app.state.status.get("p") as { agents: { role: string; state: string; backend?: string }[] };
-    status.agents[0].backend = "claude";
-    let mark = toolbar().querySelector(".concierge-mark")!;
-    expect(toolbar().querySelector("img")).toBeNull();
-    expect(mark.classList.contains("mark-gray")).toBe(true);
-    expect(mark.querySelector(".kind svg")).not.toBeNull();
-    expect(mark.querySelector(".kind")!.getAttribute("aria-label")).toBe("Concierge, idle");
-    status.agents[0].state = "busy";
-    mark = toolbar().querySelector(".concierge-mark")!;
-    expect(mark.classList.contains("mark-green")).toBe(true);
-    expect(mark.querySelector(".kind")!.getAttribute("title")).toBe("Concierge, working");
-    (status.agents[0] as { blocked?: unknown }).blocked = "waiting on a login";
-    mark = toolbar().querySelector(".concierge-mark")!;
-    expect([mark.classList.contains("mark-red"), mark.querySelector(".kind")!.getAttribute("title")]).toEqual([true, "Concierge, blocked"]);
-    delete (status.agents[0] as { blocked?: unknown }).blocked;
-    // Like its agents-panel row, it takes amber (blocked) or red (needs you) from its task bead too.
-    status.agents[0].state = "idle";
-    const { chat } = await import("../chat");
-    chat.beadIds.set("p", new Set(["yoke-9rp"]));
-    chat.beadClaims.set("p", new Map([[(status.agents[0] as unknown as { name: string }).name, "yoke-9rp"]]));
-    chat.beadColumns.set("p", new Map([["yoke-9rp", "blocked"]]));
-    mark = toolbar().querySelector(".concierge-mark")!;
-    expect([mark.classList.contains("mark-amber"), mark.querySelector(".kind")!.getAttribute("title")]).toEqual([true, "Concierge, idle, its task is blocked"]);
-    chat.beadColumns.set("p", new Map([["yoke-9rp", "backlog"]]));
-    chat.beadNeedsYou.set("p", new Set(["yoke-9rp"]));
-    mark = toolbar().querySelector(".concierge-mark")!;
-    expect([mark.classList.contains("mark-red"), mark.querySelector(".kind")!.getAttribute("title")]).toEqual([true, "Concierge, idle, its task needs you"]);
-    chat.beadNeedsYou.delete("p");
-    mark = toolbar().querySelector(".concierge-mark")!;
-    expect([mark.classList.contains("mark-gray"), mark.querySelector(".kind")!.getAttribute("title")]).toEqual([true, "Concierge, idle"]);
-    // Before its status is known, or when it can't be read: a plain gray dot.
-    for (const st of [undefined, "loading", { kind: "unreachable", message: "can't reach box" }]) {
-      if (st === undefined) app.state.status.delete("p");
-      else app.state.status.set("p", st as never);
-      mark = toolbar().querySelector(".concierge-mark")!;
-      expect(mark.classList.contains("mark-gray")).toBe(true);
-      expect(mark.querySelector(".kind")!.childElementCount).toBe(0);
-      expect(mark.querySelector(".kind")!.getAttribute("aria-label")).toBe("Concierge");
-    }
   });
 
   it("keeps an open question to its own project when another has a cook of the same name", async () => {

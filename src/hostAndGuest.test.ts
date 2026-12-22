@@ -240,7 +240,7 @@ describe("a Mac that hosts a project, invited to someone else's", TESTS, () => {
 
   it("keeps joined Owner controls separate from its own projects' tools", async () => {
     await open("Rocket");
-    expect(texts(".app-bar .meta")).toEqual(["The project owner's Concierge · you're Ana Lee, Owner"]);
+    expect(texts(".app-bar .meta")).toEqual(["You're Ana Lee, Owner"]);
     expect(texts(".thread .msg.them .who b")).toContain("Lena Ortiz");
     expect(texts(".thread .msg.me .bubble").join()).toContain("Add a countdown");
     expect(texts(".thread .msg.me .bubble").join()).not.toContain("Plan the launch");
@@ -259,7 +259,7 @@ describe("a Mac that hosts a project, invited to someone else's", TESTS, () => {
 
   it("is still the host of its own", async () => {
     await open("Harbor");
-    expect(texts(".app-bar .meta")).toEqual(["Concierge"]);
+    expect(texts(".app-bar .meta")).toEqual([]);
     expect(texts(".thread .msg.me .bubble").join()).toContain("Fix the pier lights");
     expect(has("", "Leave project…")).toBe(false);
     for (const control of ["Invite people", "Add agents", "Deploy", "Shipped", "Memory", "Terminal", "Attach a file", "Take a screenshot", "Draw on a canvas", "Run in terminal (pastes it; you press Return)"]) expect([control, has("", control)]).toEqual([control, true]);
@@ -350,7 +350,7 @@ describe("a Mac that hosts a project, invited to someone else's", TESTS, () => {
     await launch();
     expect(texts(".projects .name")).toEqual(["Harbor", "Rocket"]);
     await open("Rocket");
-    expect(texts(".app-bar .meta")).toEqual(["The project owner's Concierge · you're Ana Lee, Owner"]);
+    expect(texts(".app-bar .meta")).toEqual(["You're Ana Lee, Owner"]);
   });
 
   it("keeps its own project when it leaves the shared one", async () => {
@@ -415,7 +415,7 @@ describe("a Mac that hosts a project, joined to someone else's as a Viewer", TES
 
   it("can only view the shared project: no message box, steer, attachments or prompt cards", async () => {
     await open("Rocket");
-    expect(texts(".app-bar .meta")).toEqual(["The project owner's Concierge · you're Ana Lee, Viewer"]);
+    expect(texts(".app-bar .meta")).toEqual(["You're Ana Lee, Viewer"]);
     const box = root().querySelector<HTMLTextAreaElement>(".composer-wrap.view-only textarea")!;
     expect([box.disabled, box.placeholder]).toEqual([true, "You can view only"]);
     expect(root().querySelector(".composer-wrap .vc-send")).toBeNull();

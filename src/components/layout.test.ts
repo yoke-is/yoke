@@ -526,7 +526,7 @@ describe("toolbar", () => {
     expect(buildBar(p).querySelector(".board-filters")).toBeNull();
   });
 
-  it("names the project on Build only for screen readers, so the view switch sits right after the Concierge's mark, ahead of the members' circles", async () => {
+  it("names the project on Build only for screen readers, so the view switch comes first, then the members' circles", async () => {
     vi.doMock("../room", async (real) => ({ ...(await real<typeof import("../room")>()), memberAvatars: () => Object.assign(document.createElement("span"), { className: "member-avatars" }) }));
     try {
       const bar = (await import("./toolbar")).toolbar();
@@ -534,7 +534,7 @@ describe("toolbar", () => {
       // The sidebar already shows the project's name; a visible copy beside Build repeated it.
       expect([heading.textContent, heading.className]).toEqual([p.name, "visually-hidden"]);
       const shown = [...bar.children].filter((el) => !el.classList.contains("visually-hidden")).map((el) => el.className);
-      expect(shown.slice(0, 3)).toEqual(["concierge-mark mark-gray", "modes view-toggle", "member-avatars"]);
+      expect(shown.slice(0, 2)).toEqual(["modes view-toggle", "member-avatars"]);
     } finally { vi.doUnmock("../room"); }
   });
 
@@ -1446,6 +1446,27 @@ describe("toolbar", () => {
     expect(sidebar().querySelector(".people-invite")).not.toBeNull();
   });
 
+  it("shows the project's people and a plus to invite another, and no agent, in the project's bar", async () => {
+    vi.doMock("../room", async (real) => ({ ...(await real<typeof import("../room")>()), memberAvatars: () => Object.assign(document.createElement("span"), { className: "member-avatars" }) }));
+    try {
+      app.state.status.set("p", { agents: [{ name: "Dragon", role: "sous", state: "busy", backend: "claude" }] });
+      const { toolbar } = await import("./toolbar");
+      const bar = toolbar();
+      expect([bar.querySelector(".kind"), bar.querySelector(".meta"), bar.textContent!.includes("Dragon")]).toEqual([null, null, false]);
+      const plus = bar.querySelector(".member-avatars")!.nextElementSibling as HTMLButtonElement;
+      expect([plus.className, plus.getAttribute("aria-label"), plus.disabled]).toEqual(["bar-invite", "Invite people", false]);
+      plus.click();
+      const { dialogOverlay } = await import("./dialogs");
+      expect(dialogOverlay()!.querySelector("[role=dialog]")!.getAttribute("aria-label")).toBe("Share the Yoke project");
+      dialogOverlay()!.dispatchEvent(new MouseEvent("click"));
+      app.state.relayUp = false;
+      expect(toolbar().querySelector(".bar-invite")).toBeNull();
+    } finally {
+      vi.doUnmock("../room");
+      app.state.status.delete("p");
+    }
+  });
+
   it("puts Invite people at the top right of the People page, and it opens the room", async () => {
     const { toolbar } = await import("./toolbar");
     app.state.mode = { kind: "people" };
@@ -1473,9 +1494,12 @@ describe("toolbar", () => {
     const why = "Yoke is waiting for a connection to sharing.";
     const icon = (await import("./sidebar")).sidebar().querySelector<HTMLButtonElement>("button.people-invite")!;
     expect([icon.disabled, icon.title, icon.getAttribute("aria-description")]).toEqual([true, why, why]);
+    const { toolbar } = await import("./toolbar");
+    const plus = toolbar().querySelector<HTMLButtonElement>("button.bar-invite")!;
+    expect([plus.disabled, plus.title, plus.getAttribute("aria-description")]).toEqual([true, why, why]);
     app.state.mode = { kind: "people" };
     try {
-      const b = (await import("./toolbar")).toolbar().querySelector<HTMLButtonElement>("button.page-invite")!;
+      const b = toolbar().querySelector<HTMLButtonElement>("button.page-invite")!;
       expect([b.disabled, b.title, b.getAttribute("aria-description")]).toEqual([true, why, why]);
     } finally {
       app.state.mode = { kind: "view" };
@@ -1497,7 +1521,7 @@ describe("toolbar", () => {
     const { toolbar } = await import("./toolbar");
     const { sidebar } = await import("./sidebar");
     const bar = toolbar();
-    for (const label of ["Deploy", "Shipped", "Add agents", "Here", "Away"]) {
+    for (const label of ["Deploy", "Shipped", "Invite people", "Add agents", "Here", "Away"]) {
       expect(!!byLabel(bar, label), label).toBe(owner);
     }
     expect(!!withText(sidebar(), "People"), "People").toBe(owner);
@@ -1546,5 +1570,5 @@ describe("toolbar", () => {
  it("does not expose host machine metadata in the guest toolbar tooltip", async () => {
   app.state.role = "guest";
   const bar = (await import("./toolbar")).toolbar();
-  expect(bar.querySelector(".meta")?.getAttribute("title")).toBeNull();
+  expect(bar.querySelector(".meta[title]")).toBeNull();
  });

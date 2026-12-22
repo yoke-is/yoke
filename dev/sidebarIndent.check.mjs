@@ -17,7 +17,7 @@ try {
   assert.equal(await page.locator(".app-bar > .view-toggle").count(), 1, "the project bar holds the View toggle");
   const edges = () => page.evaluate(() => {
     const box = (s) => document.querySelector(s).getBoundingClientRect();
-    return { highlight: box(".channels .channel-row.current").left, tabs: box(".build-bar .build-views").left, bar: box(".app-bar > :first-child").left, column: box(".channels").left };
+    return { highlight: box(".channels .channel-row.current").left, tabs: box(".build-bar .build-views").left, bar: [...document.querySelectorAll(".app-bar > *")].map((el) => el.getBoundingClientRect()).find((r) => r.width > 1).left, column: box(".channels").left };
   });
   const at = await edges();
   if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/sidebar-indent-${process.env.SHOT_TAG ?? "after"}.png`, clip: { x: 0, y: 0, width: 640, height: 260 } });

@@ -51,7 +51,7 @@ try {
           tabs: [...bar.querySelectorAll('.view-toggle button')].map((b) => b.getAttribute('aria-label')),
           words: [...bar.querySelectorAll('.view-toggle .view-word')].every(shown),
           actions: [...bar.querySelectorAll('.bar-act')].map((b) => b.getAttribute('aria-label')),
-          invite: [...bar.querySelectorAll('.bar-act')].some((b) => b.getAttribute('aria-label') === 'Invite people'),
+          invite: ((b) => b && ((r) => r.width >= 22 && r.right <= bar.getBoundingClientRect().right)(b.getBoundingClientRect()))(bar.querySelector('.bar-invite')),
           modeWords: ((w) => w.length === 2 && w.every(shown))([...bar.querySelectorAll('.availability-modes .mode-word')]),
           chips: bar.querySelectorAll('.needs-you-review, .review-needs-you').length,
           modes: [...bar.querySelectorAll('.availability-modes button')].map((b) => b.getAttribute('aria-label')),
@@ -72,7 +72,7 @@ try {
         assert.ok(!m.circles.cut, `${at}: a member circle is cut off part-way`);
         if (width >= 1200) assert.ok(m.circles.shown >= 3, `${at}: only ${m.circles.shown} member circles show`);
       }
-      assert.equal(m.invite, false, `${at}: Invite people is beside People in the sidebar, not in the app bar`);
+      assert.equal(m.invite, relay === 'up' ? true : null, `${at}: the plus after the people is whole while sharing is up, and gone while it isn't`);
       assert.ok(m.scroll <= m.client, `${at}: app bar content is ${m.scroll}px in ${m.client}px`);
       assert.ok(m.tabs.every(Boolean), `${at}: a view tab has no name`);
       assert.ok(m.actions.every(Boolean), `${at}: an action button has no name`);
