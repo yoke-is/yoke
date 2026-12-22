@@ -1233,6 +1233,7 @@ describe("remote agents", () => {
       await vi.waitFor(() => expect(app.refreshProject).toHaveBeenCalledWith(id));
       await draw();
       expect(said()).toEqual([]);
+      expect(document.querySelector("#root .restart-failed > p")!.textContent, "nothing started").toBe(says);
     });
 
     it("keeps Details as the person left it, with the keyboard on it", async () => {
