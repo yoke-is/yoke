@@ -20,7 +20,7 @@ const { accountMenu, resetAccountMenu } = await import("./components/accountMenu
 const personChip = () => (signedInPerson() ? accountMenu() : null);
 /** Open the account menu from its row. */
 const openMenu = () => accountMenu().querySelector<HTMLButtonElement>(".account-row")!.click();
-const { roomFacts } = await import("./room");
+const { prepareInvite, roomFacts } = await import("./room");
 const { welcome } = await import("./guest");
 
 const ANA: { user_id: string; name: string; email: string; org: string | null; org_name: string | null } = {
@@ -84,6 +84,19 @@ describe("sign-in", () => {
     expect(calls()).toContain("room_create");
   });
 
+  it("draws Share's cards behind Sign in, and the way to start again after Cancel", async () => {
+    const p = { ...project, id: "behind-sign-in" };
+    await loadRoom(null, p.id);
+    const shown = () => [...roomFacts(p).querySelectorAll("h3, button.link")].map((x) => x.textContent);
+    void prepareInvite(p);
+    await settle();
+    expect(signInOverlay()).not.toBeNull();
+    expect(shown()).toEqual(["Share a secret link", "Invite by email"]);
+    signInOverlay()!.querySelector<HTMLButtonElement>(".dialog-x")!.click();
+    expect(signInOverlay()).toBeNull();
+    expect(shown()).toEqual(["Invite someone to this project"]);
+  });
+
   it("puts Sign in before a secret link, then copies it", async () => {
     const copy = vi.fn();
     vi.stubGlobal("navigator", { clipboard: { writeText: copy } });
@@ -109,7 +122,7 @@ describe("sign-in", () => {
     click(roomFacts({ ...project, id: "p9" }, "t-1"), "Create secret link");
     if (signInOverlay()) await signInFromStep("Share the Site project");
     await settle();
-    expect(app.call).toHaveBeenCalledWith("room_link", { id: "p9", role: "owner", name: "Site" });
+    expect(app.call).toHaveBeenCalledWith("room_link", { id: "p9", role: "owner", name: "Site", lasts: null });
     expect(copy).toHaveBeenCalledWith("https://yoke.is/join/r#k=x&i=s&b=t-1");
   });
 
@@ -185,7 +198,7 @@ describe("sign-in", () => {
     const original = app.call.getMockImplementation()!;
     app.call.mockImplementation(async (cmd: string, ...args: unknown[]) => {
       if (cmd === "auth_person") return ANA;
-      if (cmd === command) throw { kind: "auth", message: "The relay didn't accept your sign-in. Sign out and log in again." };
+      if (cmd === command) throw { kind: "auth", message: "Yoke's server didn't accept your sign-in. Sign out and log in again." };
       return original(cmd, ...args);
     });
     vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn() } });
@@ -417,7 +430,7 @@ it("Log in starts the same browser sign-in as Sign up, opened on Log in, and the
   click(signInOverlay()!, "Log in");
   await settle();
   expect(signInOverlay()).toBeNull();
-  expect(app.call).toHaveBeenCalledWith("auth_sign_in", { prepareOrganization: true, logIn: true });
+  expect(app.call).toHaveBeenCalledWith("auth_sign_in", { logIn: true });
   expect(calls()).toContain("room_create");
 });
 
@@ -481,18 +494,23 @@ it("shares after a sign-in that brought no organization, and never says to sign 
   expect(calls()).toContain("room_create");
   expect(signInOverlay()).toBeNull();
 });
-it("only a sign-in for sharing goes through the page that sets up project access", async () => {
+it("joining and sharing ask for the same sign-in, which always goes through the relay's page", async () => {
+  // The backend has no way left to skip the page (auth.rs sign_in), so each caller sends only logIn.
   const signIns = () => app.call.mock.calls.filter((c) => c[0] === "auth_sign_in").map((c) => c[1]);
-  signedIn("join this project", () => {});
+  app.state.role = "fresh";
+  backend();
+  const form = welcome(() => {}).querySelector("form")!;
+  form.querySelector("textarea")!.value = "https://yoke.is/join/r#k=x&i=y";
+  form.dispatchEvent(new Event("submit", { cancelable: true }));
   await signInFromStep("Join this project");
-  expect(signIns()).toEqual([{ prepareOrganization: false, logIn: false }]);
+  expect(signIns()).toEqual([{ logIn: false }]);
 
   app.call.mockReset(); resetSignIn(); resetAccountMenu();
   const p = { ...project, id: "hosted-org-setup" };
   await loadRoom(null, p.id, ANA);
   click(roomFacts(p), "Invite someone to this project");
   click(signInOverlay()!, "Sign up"); await settle();
-  expect(signIns()).toEqual([{ prepareOrganization: true, logIn: false }]);
+  expect(signIns()).toEqual([{ logIn: false }]);
 });
 
 describe("Remove this Mac and Delete account", () => {

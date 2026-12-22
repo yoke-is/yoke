@@ -13,8 +13,14 @@ vi.mock("./app", () => ({
     if (cmd === "item_share_members_apart") return false;
     if (cmd === "stream_state") return streams.map((s) => ({ ...s }));
     if (cmd === "stream_create") {
-      const s: StreamView = { id: "s1", project: "p", url: "https://app.yoke.is/live/r/s1#k=key", visibility: args.visibility as "anyone", hide: true, state: "live" };
+      const s: StreamView = { id: "s1", project: "p", url: "https://app.yoke.is/live/r/s1#t=token", visibility: args.visibility as "anyone", visibility_unconfirmed: false, hide: true, state: "live", ends_at: new Date(2026, 11, 27, 15, 4).getTime(), viewers: null };
       streams.push(s);
+      return { ...s };
+    }
+    if (cmd === "stream_set_visibility") {
+      const s = streams.find((x) => x.id === args.stream)!;
+      s.visibility = args.visibility as "anyone";
+      s.visibility_unconfirmed = false;
       return { ...s };
     }
     if (cmd === "stream_stop") {
@@ -62,10 +68,12 @@ it("creates a stream from the dialog, and the project's status then says Live wi
   await vi.waitFor(() => expect(status.textContent).toContain("Live"));
   expect(status.hidden).toBe(false);
   expect(buttonIn(status, "Stop")).toBeDefined();
+  // The server ends it by itself 7 days on, and the dialog says when.
+  await vi.waitFor(() => expect(dialog.textContent).toContain("Opens a read-only view of the whole project, live. Ends December 27 at 3:04 PM."));
 });
 
 it("stops from the status, which says Stopping… while the relay hasn't confirmed and clears once it has", async () => {
-  streams = [{ id: "s1", project: "p", url: "https://app.yoke.is/live/r/s1#k=key", visibility: "anyone", hide: true, state: "live" }];
+  streams = [{ id: "s1", project: "p", url: "https://app.yoke.is/live/r/s1#t=token", visibility: "anyone", visibility_unconfirmed: false, hide: true, state: "live", ends_at: null, viewers: null }];
   stopConfirms = false;
   const { liveStreamStatus, POLL_MS } = await import("./liveStream");
   const { element: status, dispose } = liveStreamStatus("p");
@@ -88,7 +96,7 @@ it("stops from the status, which says Stopping… while the relay hasn't confirm
 });
 
 it("stops reading once disposed", async () => {
-  streams = [{ id: "s1", project: "p", url: null, visibility: "anyone", hide: true, state: "stopping" }];
+  streams = [{ id: "s1", project: "p", url: null, visibility: "anyone", visibility_unconfirmed: false, hide: true, state: "stopping", ends_at: null, viewers: null }];
   const { liveStreamStatus, POLL_MS } = await import("./liveStream");
   const { element: status, dispose } = liveStreamStatus("p");
   disposers.push(dispose);
@@ -108,7 +116,7 @@ it("stops reading once disposed", async () => {
 });
 
 it("keeps Stopping… and its poll when a read of the Mac's file fails", async () => {
-  streams = [{ id: "s1", project: "p", url: null, visibility: "anyone", hide: true, state: "stopping" }];
+  streams = [{ id: "s1", project: "p", url: null, visibility: "anyone", visibility_unconfirmed: false, hide: true, state: "stopping", ends_at: null, viewers: null }];
   vi.useFakeTimers({ shouldAdvanceTime: true });
   const app = await import("./app");
   const { liveStreamStatus, POLL_MS } = await import("./liveStream");
@@ -129,7 +137,7 @@ it("keeps Stopping… and its poll when a read of the Mac's file fails", async (
 });
 
 it("reads again when its first read fails, and then learns of a stop the Mac is still trying", async () => {
-  streams = [{ id: "s1", project: "p", url: null, visibility: "anyone", hide: true, state: "stopping" }];
+  streams = [{ id: "s1", project: "p", url: null, visibility: "anyone", visibility_unconfirmed: false, hide: true, state: "stopping", ends_at: null, viewers: null }];
   vi.useFakeTimers({ shouldAdvanceTime: true });
   const app = await import("./app");
   vi.mocked(app.call).mockRejectedValueOnce(new Error("busy"));
@@ -145,4 +153,42 @@ it("reads again when its first read fails, and then learns of a stop the Mac is 
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("says a paused stream is paused in the dialog, never that it is live", async () => {
+  streams = [{ id: "s1", project: "p", url: "https://app.yoke.is/live/r/s1#t=token", visibility: "anyone", visibility_unconfirmed: false, hide: true, state: "paused", ends_at: new Date(2026, 11, 27, 15, 4).getTime(), viewers: 0 }];
+  const { openLiveStream } = await import("./liveStream");
+  const dialog = (await openLiveStream("p", "Launch plan"))!;
+  await vi.waitFor(() => expect(dialog.textContent).toContain("Paused: viewers get nothing new. Yoke sets it live again once everything is resumed. Ends December 27 at 3:04 PM."));
+  expect(dialog.textContent).not.toContain("whole project, live");
+});
+
+it("reads how many watch as often as the Mac asks its server, never more often than it can answer", async () => {
+  const { VIEWERS_MS } = await import("./liveStream");
+  // src-tauri/src/streams.rs READ_EVERY: polled faster, every second read would find the count fresh.
+  expect(VIEWERS_MS).toBe(30_000);
+});
+
+it("opens on a change of who can watch the server never confirmed, and either choice is sent", async () => {
+  streams = [{ id: "s1", project: "p", url: "https://app.yoke.is/live/r/s1#t=token", visibility: "members", visibility_unconfirmed: true, hide: true, state: "live", ends_at: null, viewers: null }];
+  const { openLiveStream } = await import("./liveStream");
+  const dialog = (await openLiveStream("p", "Launch plan"))!;
+  expect(dialog.textContent).toContain("Who can watch is unconfirmed. Choose it again or stop the live stream.");
+  const select = dialog.querySelector("select")!;
+  // Nothing reads as chosen, so choosing the earlier one is a change too.
+  expect(select.selectedOptions[0].textContent).toBe("Choose who can watch");
+  select.value = "members";
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+  await vi.waitFor(() => expect(calls.find((c) => c.cmd === "stream_set_visibility")?.args).toEqual({ id: "p", stream: "s1", visibility: "members" }));
+  await vi.waitFor(() => expect(select.value).toBe("members"));
+  expect(dialog.textContent).not.toMatch(/unconfirmed|Choose who can watch/);
+  // The stream's link is the same one, and still opens.
+  await vi.waitFor(() => expect(dialog.querySelector(".secret-share-status")!.textContent).toBe("Link updated."));
+});
+
+it("still says a stream is paused, and when it ends, while who can watch is unconfirmed", async () => {
+  streams = [{ id: "s1", project: "p", url: "https://app.yoke.is/live/r/s1#t=token", visibility: "anyone", visibility_unconfirmed: true, hide: true, state: "paused", ends_at: new Date(2026, 11, 27, 15, 4).getTime(), viewers: null }];
+  const { openLiveStream } = await import("./liveStream");
+  const dialog = (await openLiveStream("p", "Launch plan"))!;
+  expect(dialog.textContent).toContain("Paused: viewers get nothing new. Yoke sets it live again once everything is resumed. Ends December 27 at 3:04 PM.");
 });
