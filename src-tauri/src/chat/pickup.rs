@@ -290,6 +290,27 @@ pub(super) fn holding(bridge: &KitchenBridge, project: &Project, ticket: &str) -
     }
 }
 
+/// Whether `project`'s swarm says that `agent` has `ticket` and is neither blocked, as one stopped
+/// mid-turn is, nor paused.
+pub(super) fn still_with(
+    bridge: &KitchenBridge,
+    project: &Project,
+    ticket: &str,
+    agent: &str,
+) -> bool {
+    let record = match record(bridge, project, vec![ticket.to_string()]) {
+        Ok(record) => record,
+        Err(e) => {
+            eprintln!("yoke: reading ticket {ticket} in {}: {e}", project.id);
+            return false;
+        }
+    };
+    let its = (record.tickets.iter()).any(|t| t.id == ticket && t.cook == agent);
+    let free = (record.agents.iter())
+        .any(|v| v.agent.name == agent && v.agent.blocked.is_none() && v.agent.paused.is_none());
+    its && free && held(&record.pickup(ticket))
+}
+
 fn held(pickup: &Pickup) -> bool {
     match pickup {
         Pickup::Taken | Pickup::Behind => true,

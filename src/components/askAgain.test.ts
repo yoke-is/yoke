@@ -140,6 +140,18 @@ describe("Ask again", () => {
     await vi.waitFor(() => expect(lines(m.draw(), "m1")[0]).toMatch(/^Asked again at /));
   });
 
+  it.each([["the host", null, "Ask again"], ["an invited person", { access: "collaborator" }, "To ask again, send it as a new message."], ["a Viewer", { access: "viewer" }, ""]])("offers %s after an interrupt only what the host's app would take", async (_, room, offered) => {
+    const m = room ? await asSam(room) : await load();
+    const author = room ? { id: "g", name: "Sam", role: "guest" } : undefined;
+    m.chat.threads.set("p", [
+      { type: "sent", id: "m1", at: Date.now() - 12 * MINUTE, text: "Ship the fix", to: "p", label: "App", cook: "app", author },
+      { type: "interrupted", id: "i1", at: Date.now() - MINUTE, to: "p", label: "App", cook: "app", author: { id: "h", name: "Dana", role: "host" } },
+    ] as never);
+    const wait = m.draw().querySelector<HTMLElement>(".interrupted-wait")!;
+    expect(wait.textContent!.split("told to go on. ")[1].replace("Tell it to go on", "").trim()).toBe(offered);
+    expect(buttons(wait)).toHaveLength(room ? 0 : 1);
+  });
+
   it("says when nobody could confirm that the agent was asked, and doesn't offer another press yet", async () => {
     const m = await asSam({});
     const askedAt = Date.now() - 2 * MINUTE;

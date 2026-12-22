@@ -974,8 +974,14 @@ pub trait Sous {
         Err("The host's Yoke can't ask an agent again".into())
     }
     /// Ask again for an answer to `member`'s own `message`, as the host's own Ask again does, if
-    /// `agent` still has it.
-    fn ask_again(&self, _message: &str, _member: &str, _agent: &str) -> Result<Event, String> {
+    /// `agent` still has it. `relied`: only what let the message through before lets this go.
+    fn ask_again(
+        &self,
+        _message: &str,
+        _member: &str,
+        _agent: &str,
+        _relied: bool,
+    ) -> Result<Event, String> {
         Err("The host's Yoke can't ask an agent again".into())
     }
     /// Cancel unanswered `message` if room member `member` sent it, as the host's own cancel does.
@@ -1445,13 +1451,16 @@ pub const CANCEL_ROLE: &str =
 /// Collaborator.
 pub const ASK_AGAIN_ROLE: &str =
     "Only an Owner or Collaborator who has been let in can ask an agent again";
-/// Why asking again is refused when what let the message through no longer stands (another agent has
-/// it, or its agent was interrupted), while the host approves each request first.
+/// Why asking again is refused when what let the message through no longer stands, or can't be told
+/// to ([`crate::chat::MayAsk::let_through`]), while the host approves each request first.
 pub const ASK_AGAIN_HELD: &str =
-    "The agent with that message has changed or was interrupted since the host let it through, and the host approves each request first. Send it again as a new message";
+    "The host approves each request first, and the host's Yoke can't tell that the agent this one was let through to still has it and was never stopped. Send it again as a new message";
 /// Why asking again is refused for a message in a channel they can't read now.
 const ASK_AGAIN_CHANNEL: &str =
     "That message is in a channel you can't write in any more, so its agent wasn't asked again.";
+/// Why asking again is refused when the agent that has the message isn't in its channel.
+const ASK_AGAIN_CHANNEL_AGENT: &str =
+    "The agent with that message isn't in its channel any more, so it wasn't asked again. Send it as a new message to an agent that is.";
 /// Why asking again is refused when it couldn't be entered in the project's audit log.
 const ASK_AGAIN_NOT_LOGGED: &str =
     "The host's Yoke couldn't record this in the project's audit log, so its agent wasn't asked again. Try again";
@@ -5405,21 +5414,22 @@ impl HostRoom {
         };
         match self.channel_refusal(member, &asked) {
             Some(why) if why == CHANNELS_UNREAD => return Err(why),
+            Some(why) if why == CHANNEL_AGENTS => return Err(ASK_AGAIN_CHANNEL_AGENT.into()),
             Some(_) => return Err(ASK_AGAIN_CHANNEL.into()),
             None => {}
         }
-        // It is in the thread, so it was let through to its first agent once; asking that agent
-        // about it again is no new request. Another agent's owner hasn't let it through, and
+        // It is in the thread, so it was let through to its first agent once; reminding that agent,
+        // while it still has it, is no new request. Another agent's owner hasn't let it through, and
         // interrupting its agent took that back.
+        let passes = self.passes(member, asked.cook.as_deref(), sous);
+        let relied = passes.is_none();
         let before = || {
             let_through.then(|| Approval::Rule {
                 by: sous.host_name(),
                 rule: "a request let through before".into(),
             })
         };
-        let approval = (self.passes(member, asked.cook.as_deref(), sous))
-            .or_else(before)
-            .ok_or(ASK_AGAIN_HELD)?;
+        let approval = passes.or_else(before).ok_or(ASK_AGAIN_HELD)?;
         let unread = crate::request_cap::unread_note(&cap_label(&agent));
         let spent = (self.cap(&asked, sous)).map_err(|why| {
             if why == unread {
@@ -5434,7 +5444,7 @@ impl HostRoom {
             self.refund(spent);
             return Err(ASK_AGAIN_NOT_LOGGED.into());
         }
-        match sous.ask_again(message, member, &agent) {
+        match sous.ask_again(message, member, &agent, relied) {
             Ok(mut e) => {
                 no_ticket(&mut e);
                 Ok(e)
@@ -6638,10 +6648,16 @@ impl Sous for AppSous<'_> {
             .may_ask_again(self.bridge, &p.id, message, member)
             .map_err(ask_again_words)
     }
-    fn ask_again(&self, message: &str, member: &str, agent: &str) -> Result<Event, String> {
+    fn ask_again(
+        &self,
+        message: &str,
+        member: &str,
+        agent: &str,
+        relied: bool,
+    ) -> Result<Event, String> {
         let p = self.project()?;
         (self.threads)
-            .ask_again_by(self.bridge, &p.id, message, member, agent)
+            .ask_again_by(self.bridge, &p.id, message, member, agent, relied)
             .map_err(ask_again_words)
     }
     fn cancel(&self, message: &str, member: &str) -> Result<(), String> {
@@ -7198,6 +7214,8 @@ pub(crate) mod tests {
         pub may_ask: RefCell<Option<crate::chat::MayAsk>>,
         /// Asking again fails, with nothing sent.
         pub ask_fails: std::cell::Cell<bool>,
+        /// Whether the last ask again went only on what let its message through before.
+        pub relied: std::cell::Cell<bool>,
         /// Each message asked again about, and who asked.
         pub asked_again: RefCell<Vec<(String, String)>>,
         /// How many times what runs an agent was read.
@@ -7268,7 +7286,14 @@ pub(crate) mod tests {
         fn may_ask_again(&self, message: &str, _: &str) -> Result<crate::chat::MayAsk, String> {
             (self.may_ask.borrow().clone()).ok_or(format!("{message} can't be asked again"))
         }
-        fn ask_again(&self, message: &str, member: &str, _: &str) -> Result<Event, String> {
+        fn ask_again(
+            &self,
+            message: &str,
+            member: &str,
+            _: &str,
+            relied: bool,
+        ) -> Result<Event, String> {
+            self.relied.set(relied);
             if self.ask_fails.get() {
                 return Err(
                     "The host's Yoke couldn't ask its agent again right now; try again".into(),
@@ -10487,6 +10512,7 @@ pub(crate) mod tests {
         assert_eq!(went(), 0);
         *sous.may_ask.borrow_mut() = Some(may_ask("app", true));
         assert!(asks_again(&h, &sous).is_ok());
+        assert!(sous.relied.get(), "the core checks that again as it goes");
         let entry = format!("{:?}", crate::audit::read(d.path(), "P").unwrap());
         assert!(entry.contains("a request let through before"), "{entry}");
         sous.asked_again.borrow_mut().clear();
@@ -10496,6 +10522,7 @@ pub(crate) mod tests {
         let one = crate::request_cap::Limit { per_day: Some(1) };
         crate::request_cap::set(d.path(), "P", one, "Dan", 0).unwrap();
         let went_as = asks_again(&h, &sous).unwrap();
+        assert!(!sous.relied.get(), "it would pass as a new request");
         assert!(
             matches!(went_as, Event::AskedAgain { ticket: None, .. }),
             "the host's ticket id stays on the Mac"
@@ -10551,6 +10578,14 @@ pub(crate) mod tests {
         crate::channels::set_people(d.path(), "P", &made.id, Some(vec!["m2".into()]), "Dan")
             .unwrap();
         assert_eq!(asks_again(&h, &sous), Err(ASK_AGAIN_CHANNEL.to_string()));
+        // They can still write there, but the agent isn't in it any more.
+        crate::channels::set_people(d.path(), "P", &made.id, None, "Dan").unwrap();
+        crate::channels::set_agents(d.path(), "P", &made.id, Some(vec!["web".into()]), "Dan")
+            .unwrap();
+        assert_eq!(
+            asks_again(&h, &sous),
+            Err(ASK_AGAIN_CHANNEL_AGENT.to_string())
+        );
         assert_eq!(sous.asked_again.borrow().len(), 1);
     }
 

@@ -124,7 +124,7 @@ impl Threads {
             return Err(BridgeError::Invalid(NOT_THEIRS.into()));
         };
         let project = bridge.store().get_project(sent.to)?;
-        let (agent, _) = held_by(bridge, &events, message, &sent);
+        let (agent, ticket) = held_by(bridge, &events, message, &sent);
         if agent != "sous" {
             let here = bridge.status(&project)?;
             if !(here.agents.iter()).any(|a| a.name == agent && a.role != "sous") {
@@ -135,14 +135,73 @@ impl Threads {
             }
         }
         Ok(MayAsk {
-            let_through: same_agent(bridge, &sent, &agent) && !interrupted(&events, &sent),
+            let_through: self.still_let_through(
+                bridge,
+                &project,
+                &events,
+                &sent,
+                &agent,
+                ticket.as_deref(),
+            ),
             agent,
             text: sent.text.to_string(),
         })
     }
 
+    /// Whether what let `sent` through once still covers asking about it: the very agent it went to
+    /// has the ticket now, by its swarm's own word, is free to go on with it, and nobody interrupted
+    /// it since. Whatever can't be read counts against it.
+    fn still_let_through(
+        &self,
+        bridge: &KitchenBridge,
+        project: &Project,
+        events: &[Event],
+        sent: &SentLine,
+        agent: &str,
+        ticket: Option<&str>,
+    ) -> bool {
+        same_agent(bridge, sent, agent)
+            && !replaced(events, sent, agent)
+            && ticket.is_some_and(|t| pickup::still_with(bridge, project, t, agent))
+            && !self.interrupted(sent).unwrap_or_else(|e| {
+                eprintln!("yoke: looking for an interrupt of {agent}: {e}");
+                true
+            })
+    }
+
+    /// Whether someone interrupted `sent`'s agent after it was sent, from any project's chat: the
+    /// line is kept in the one it was pressed in.
+    fn interrupted(&self, sent: &SentLine) -> io::Result<bool> {
+        let agent = sent.cook.unwrap_or("sous");
+        for file in fs::read_dir(&self.dir)? {
+            let path = file?.path();
+            if path.extension().is_none_or(|x| x != "jsonl") {
+                continue;
+            }
+            // Lines are only ever added, each no later than its file last changed.
+            let changed = fs::metadata(&path)?.modified()?;
+            if changed
+                .duration_since(std::time::UNIX_EPOCH)
+                .is_ok_and(|t| t.as_millis() < u128::from(sent.at))
+            {
+                continue;
+            }
+            let found = (fs::read_to_string(&path)?.lines())
+                .filter(|l| l.contains("\"interrupted\""))
+                .filter_map(|l| serde_json::from_str(l).ok())
+                .any(|e| {
+                    matches!(e, Event::Interrupted { at, to, cook, .. }
+                        if at >= sent.at && to == sent.to && cook == agent)
+                });
+            if found {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// [`member_may`], and the message isn't waiting in line for its agent, where Yoke itself sends
-    /// it again if it must ([`crate::waiting`]).
+    /// it again if it must ([`crate::waiting`]), nor handed on to a helper, who answers it.
     fn member_ready(
         &self,
         bridge: &KitchenBridge,
@@ -152,6 +211,11 @@ impl Threads {
         now: u64,
     ) -> Result<()> {
         member_may(events, message, member, now)?;
+        if let Some(helper) = front_desk::handed_to(bridge, message)? {
+            return Err(BridgeError::Invalid(format!(
+                "That message was handed on to {helper}, so its first agent can't be asked again. Send {helper} a new message if you still need an answer."
+            )));
+        }
         match crate::waiting::ticket_of(bridge.store().dir(), message) {
             Some(_) => Err(BridgeError::Invalid(
                 "That message is still waiting in line for its agent, so it can't be asked again yet.".into(),
@@ -162,7 +226,10 @@ impl Threads {
 
     /// `ask_again` for room member `member`, about their own open message, to `agent`: the one
     /// [`Self::may_ask_again`] named and the room's checks were made for. What goes is what this
-    /// Mac's thread holds of it, and words that go again are theirs, never the host's.
+    /// Mac's thread holds of it, and words that go again are theirs, never the host's. `relied`: only
+    /// what let the message through before lets this go. It is then checked again, right before
+    /// anything goes, and none of the words do: only a reminder.
+    #[allow(clippy::too_many_arguments)]
     pub fn ask_again_by(
         &self,
         bridge: &KitchenBridge,
@@ -170,6 +237,7 @@ impl Threads {
         message: &str,
         member: &str,
         agent: &str,
+        relied: bool,
     ) -> Result<Event> {
         let _active = self.agent_enter(thread, message).map_err(|_| {
             BridgeError::Invalid("That message is being asked again or cancelled.".into())
@@ -197,7 +265,7 @@ impl Threads {
             text,
             context,
             None,
-            Some(member),
+            Some(Asker { member, relied }),
             now,
         )?
         .ok_or_else(|| BridgeError::Invalid("That message wasn't asked again.".into()))
@@ -290,7 +358,7 @@ impl Threads {
 
     /// Reminds `message`'s agent of it, or sends its words again, and records which. A retry of
     /// Yoke's own (`retry`) is held back, returning `None`, while an earlier reminder of it still
-    /// waits in the agent's queue, so at most one ever waits there. `member`: the room member who
+    /// waits in the agent's queue, so at most one ever waits there. `asker`: the room member who
     /// asks, about their own message; otherwise it must be the host's.
     #[allow(clippy::too_many_arguments)]
     fn ask(
@@ -302,7 +370,7 @@ impl Threads {
         text: &str,
         context: Option<&str>,
         retry: Option<u8>,
-        member: Option<&str>,
+        asker: Option<Asker>,
         now: u64,
     ) -> Result<Option<Event>> {
         let Some(original) = find_sent(events, message) else {
@@ -311,8 +379,9 @@ impl Threads {
             ));
         };
         let (at, author) = (original.at, original.author);
-        let theirs = member.is_some_and(|m| author.role == Role::Guest && author.id == m);
-        if !theirs && (member.is_some() || author.role != Role::Host) {
+        let theirs =
+            (asker.as_ref()).is_some_and(|a| author.role == Role::Guest && author.id == a.member);
+        if !theirs && (asker.is_some() || author.role != Role::Host) {
             return Err(BridgeError::Invalid(
                 "only the host's own messages can be asked again".into(),
             ));
@@ -336,7 +405,20 @@ impl Threads {
         // person, a swarm that can't be read counts as not having it: the words go again rather
         // than lean on a copy nobody can show is there. On its own, Yoke sends them again only
         // when the swarm says their delivery failed.
-        let holding = if replied_to(events, message) {
+        let relied = asker.is_some_and(|a| a.relied);
+        if relied
+            && !self.still_let_through(
+                bridge,
+                &project,
+                events,
+                &original,
+                &agent,
+                ticket.as_deref(),
+            )
+        {
+            return Err(BridgeError::Refused(crate::room::ASK_AGAIN_HELD.into()));
+        }
+        let holding = if relied || replied_to(events, message) {
             pickup::Holding::Has
         } else {
             (ticket.as_deref()).map_or(pickup::Holding::Unknown, |t| {
@@ -405,9 +487,23 @@ impl Threads {
             author,
         };
         let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
-        self.append(thread, std::slice::from_ref(&e))?;
+        if let Err(err) = self.append(thread, std::slice::from_ref(&e)) {
+            // Yoke's own next retry goes by this line, so one that isn't kept ends them.
+            if retry.is_some() {
+                return Err(err.into());
+            }
+            // It already went: an error here would invite asking twice.
+            eprintln!("yoke: {message} was asked again but that wasn't recorded: {err}");
+        }
         Ok(Some(e))
     }
+}
+
+/// The room member asking again about their own message. `relied`: only what let it through before
+/// lets them.
+struct Asker<'a> {
+    member: &'a str,
+    relied: bool,
 }
 
 const NOT_THEIRS: &str = "You can ask again only about your own messages.";
@@ -427,8 +523,8 @@ fn words_of<'a>(events: &'a [Event], message: &str) -> Option<(&'a str, Option<&
 pub struct MayAsk {
     /// The agent that has it now; `sous`: the Concierge.
     pub agent: String,
-    /// What let the message through still stands: the very agent it went to has it, and nobody
-    /// interrupted that agent since.
+    /// What let the message through still stands, so its agent can be reminded of it: the very agent
+    /// it went to still has it, and nobody interrupted that agent since.
     pub let_through: bool,
     pub text: String,
 }
@@ -466,14 +562,13 @@ fn find_sent<'a>(events: &'a [Event], message: &str) -> Option<SentLine<'a>> {
     })
 }
 
-/// Whether someone interrupted `sent`'s agent after it was sent: stopping it takes back what let the
-/// message through.
-fn interrupted(events: &[Event], sent: &SentLine) -> bool {
-    events.iter().any(|e| match e {
-        Event::Interrupted { at, to, cook, .. } => {
-            *at >= sent.at && to == sent.to && sent.cook.unwrap_or("sous") == cook
-        }
-        _ => false,
+/// Whether `events` show an agent called `agent` joining or leaving the swarm after `sent`, which
+/// Yoke notices even when the change wasn't made through it.
+fn replaced(events: &[Event], sent: &SentLine, agent: &str) -> bool {
+    events.iter().any(|e| {
+        matches!(e, Event::AgentChat {
+            at, to, activity: Some(AgentActivity::Hired | AgentActivity::ClockedOut), ..
+        } if *at >= sent.at && to.name == agent)
     })
 }
 
@@ -963,7 +1058,7 @@ mod tests {
     }
     fn sam_asks(s: &Swarm) -> Result<Event> {
         s.threads
-            .ask_again_by(&s.rig.bridge, &s.project.id, "m1", "g1", "sous")
+            .ask_again_by(&s.rig.bridge, &s.project.id, "m1", "g1", "sous", false)
     }
 
     #[test]
@@ -1100,7 +1195,7 @@ mod tests {
             assert_eq!(may(), ("app2".to_string(), false), "{named:?}");
         }
         // An agent the checks weren't made for gets nothing.
-        let r = (s.threads).ask_again_by(&s.rig.bridge, &s.project.id, "m1", "g1", "app");
+        let r = (s.threads).ask_again_by(&s.rig.bridge, &s.project.id, "m1", "g1", "app", false);
         assert!(r.unwrap_err().to_string().contains("just moved"));
         assert!(tickets(&s).is_empty());
     }
@@ -1294,6 +1389,180 @@ mod tests {
         assert!(tickets(&s).is_empty());
     }
 
+    /// Sam's message `id` to `app`, sent 11 minutes ago, as ticket `t0`, which `app` has. `app` was
+    /// in the swarm before it.
+    fn with_app(id: &str) -> Swarm {
+        let s = Swarm::on(LOCAL);
+        s.add(Event::Sent {
+            id: id.into(),
+            at: now_ms() - 11 * 60_000,
+            text: "Fix the login page".into(),
+            to: s.project.id.clone(),
+            label: "App".into(),
+            cook: Some("app".into()),
+            context: None,
+            author: Author::guest("g1", "Sam"),
+            ticket: Some("t0".into()),
+            group_id: None,
+            unwatched: false,
+        });
+        owned(&s, "app", 20);
+        app_says(&s, idle(), &[("t0", "app", "delivered")]);
+        s
+    }
+    fn app_says(s: &Swarm, app: serde_json::Value, tickets: &[(&str, &str, &str)]) {
+        s.says(&[("sous", idle()), ("app", app)], tickets);
+        list_agents(s);
+    }
+    fn interrupted_app(s: &Swarm) -> Event {
+        Event::Interrupted {
+            id: "i1".into(),
+            at: now_ms(),
+            to: s.project.id.clone(),
+            label: "App".into(),
+            cook: "app".into(),
+            author: Author::default(),
+        }
+    }
+    /// Sam asks `app` again with nothing but what let their message through before.
+    fn relies(s: &Swarm) -> Result<Event> {
+        (s.threads).ask_again_by(&s.rig.bridge, &s.project.id, "m1", "g1", "app", true)
+    }
+
+    #[test]
+    fn what_let_a_message_through_before_lets_only_a_reminder_go() {
+        let s = with_app("m1");
+        let may = || {
+            (s.threads)
+                .may_ask_again(&s.rig.bridge, &s.project.id, "m1", "g1")
+                .unwrap()
+        };
+        assert!(may().let_through);
+        assert!(!resent(&relies(&s).unwrap()));
+        let sent = tickets(&s);
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].contains("is still waiting"), "{}", sent[0]);
+        assert!(!sent[0].contains("Fix the login page"), "{}", sent[0]);
+    }
+
+    #[test]
+    fn what_let_a_message_through_before_ends_when_its_agent_no_longer_has_it() {
+        type Change = fn(&Swarm);
+        let changes: [(&str, Change); 11] = [
+            ("its ticket ended", |s| {
+                app_says(s, idle(), &[("t0", "app", "interrupted")])
+            }),
+            ("its ticket failed", |s| {
+                app_says(s, idle(), &[("t0", "app", "failed")])
+            }),
+            // As after the project moved to another swarm, which has an `app` too.
+            ("the swarm doesn't know the ticket", |s| {
+                app_says(s, idle(), &[])
+            }),
+            ("another agent has the ticket", |s| {
+                app_says(s, idle(), &[("t0", "web", "delivered")])
+            }),
+            ("it is blocked, as Escape leaves it", |s| {
+                let app = serde_json::json!({"blocked": "stopped"});
+                app_says(s, app, &[("t0", "app", "delivered")])
+            }),
+            ("it is paused", |s| {
+                let app = serde_json::json!({"paused": "by hand"});
+                app_says(s, app, &[("t0", "app", "delivered")])
+            }),
+            ("the swarm can't be read", |s| s.unreadable(true)),
+            ("it was interrupted from this chat", |s| {
+                s.add(interrupted_app(s))
+            }),
+            ("it was interrupted from another project's chat", |s| {
+                (s.threads)
+                    .append("another", &[interrupted_app(s)])
+                    .unwrap()
+            }),
+            ("a new agent took its name outside Yoke", |s| {
+                s.add(
+                    serde_json::from_value(serde_json::json!({
+                        "type": "agent_chat", "id": "h1", "at": now_ms(), "text": "Joined.",
+                        "from": {"name": "sous", "project": s.project.id},
+                        "to": {"name": "app", "project": s.project.id},
+                        "is_final": true, "activity": "hired",
+                    }))
+                    .unwrap(),
+                )
+            }),
+            ("a new agent took its name in Yoke", |s| owned(s, "app", 5)),
+        ];
+        for (what, change) in changes {
+            let s = with_app("m1");
+            let may = || (s.threads).may_ask_again(&s.rig.bridge, &s.project.id, "m1", "g1");
+            assert!(may().unwrap().let_through, "{what}: before");
+            // Between the look and the ask, too: it is checked again as it goes.
+            change(&s);
+            assert!(!may().is_ok_and(|m| m.let_through), "{what}");
+            let why = relies(&s).unwrap_err().to_string();
+            assert!(why.contains(crate::room::ASK_AGAIN_HELD), "{what}: {why}");
+            assert!(tickets(&s).is_empty(), "{what}");
+        }
+    }
+
+    #[test]
+    fn an_interrupt_of_another_agent_or_before_the_message_ends_nothing() {
+        let s = with_app("m1");
+        let mut early = interrupted_app(&s);
+        if let Event::Interrupted { at, .. } = &mut early {
+            *at -= 12 * 60_000;
+        }
+        let mut other = interrupted_app(&s);
+        if let Event::Interrupted { cook, .. } = &mut other {
+            *cook = "web".into();
+        }
+        s.threads.append("another", &[early, other]).unwrap();
+        assert!(relies(&s).is_ok());
+    }
+
+    #[test]
+    fn a_message_handed_on_to_a_helper_isnt_asked_about_where_it_was() {
+        let id = "01JFQ0000000000000000000AB";
+        for (outcome, held) in [
+            (serde_json::json!({"queued": {"ticket": "t9"}}), true),
+            (serde_json::json!("unconfirmed"), true),
+            (serde_json::json!("in_flight"), true),
+            (serde_json::json!("refused"), false),
+        ] {
+            let s = with_app(id);
+            let dir = s.rig.bridge.store().dir().join("front-desk");
+            fs::create_dir_all(&dir).unwrap();
+            let record = serde_json::json!({"file": format!("{id}.1.md"), "helper": "fern",
+                "label": "Fern", "outcome": outcome});
+            fs::write(dir.join(format!("{id}.handoff.json")), record.to_string()).unwrap();
+            let may = (s.threads).may_ask_again(&s.rig.bridge, &s.project.id, id, "g1");
+            assert_eq!(may.is_err(), held, "{outcome}: {may:?}");
+            let asked =
+                (s.threads).ask_again_by(&s.rig.bridge, &s.project.id, id, "g1", "app", false);
+            assert_eq!(asked.is_err(), held, "{outcome}");
+            if held {
+                let why = asked.unwrap_err().to_string();
+                assert!(why.contains("handed on to fern"), "{why}");
+            }
+            assert_eq!(tickets(&s).len(), usize::from(!held), "{outcome}");
+        }
+    }
+
+    #[test]
+    fn an_ask_that_went_but_couldnt_be_recorded_isnt_said_to_have_failed() {
+        let s = with_app("m1");
+        let thread = s.threads.path(&s.project.id);
+        let mut mode = fs::metadata(&thread).unwrap().permissions();
+        mode.set_readonly(true);
+        fs::set_permissions(&thread, mode).unwrap();
+        let asked =
+            (s.threads).ask_again_by(&s.rig.bridge, &s.project.id, "m1", "g1", "app", false);
+        assert!(matches!(asked, Ok(Event::AskedAgain { .. })), "{asked:?}");
+        assert_eq!(tickets(&s).len(), 1);
+        let kept = s.threads.load(&s.project.id).unwrap();
+        assert_eq!(kept.len(), 1, "nothing could be written");
+    }
+
     #[test]
     fn a_members_words_that_go_again_are_theirs_never_the_hosts() {
         let s = Swarm::on(LOCAL);
@@ -1340,9 +1609,14 @@ mod tests {
         from_sam(&s, 11);
         // Someone else's, the host's, or none at all: the same words for each.
         let ask = |message: &str, member: &str| {
-            why(s
-                .threads
-                .ask_again_by(&s.rig.bridge, &s.project.id, message, member, "sous"))
+            why(s.threads.ask_again_by(
+                &s.rig.bridge,
+                &s.project.id,
+                message,
+                member,
+                "sous",
+                false,
+            ))
         };
         s.message("h1", "t9");
         assert_eq!(ask("m1", "g2"), NOT_THEIRS);
