@@ -1295,7 +1295,10 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "products",
     "starter_ci_state",
     // A live stream's stop and narrowing end exposure, so they go while stopped; its state reads
-    // streams.json alone; widening is refused while stopped.
+    // streams.json alone; widening is refused while stopped. Whether one ended by itself, and
+    // dismissing that, touch only the Mac's own file.
+    "stream_dismiss_ended",
+    "stream_ended",
     "stream_set_visibility",
     "stream_state",
     "stream_stop",
