@@ -132,22 +132,30 @@ fn a_menu_that_stays_up_is_shown_to_the_person_and_not_pressed_again() {
 }
 
 #[test]
-fn the_phones_read_of_a_held_agent_skips_the_menu_too() {
+fn the_phones_look_skips_the_menu_but_its_answer_does_not() {
     let rig = held("codex", "startup");
     let p = rig.project(LOCAL, "chef", "/work/chef");
     show(&rig, "peek.json", "blocked", MENU);
     show(&rig, "next.json", "idle", &["› Ask Codex to do anything"]);
     rig.kitchen_cases(&key_shows_next(&rig));
     let store = rig.bridge.store().dir().to_path_buf();
-    // The folder goes when `_dir` does, after the last read.
-    let Rig { dir: _dir, bridge } = rig;
+    let Rig { dir, bridge } = rig;
     let host = crate::control::AppHost {
         bridge: std::sync::Arc::new(bridge),
         threads: std::sync::Arc::new(crate::chat::Threads::new(&store)),
         stop: std::sync::Arc::new(crate::stop::Stop::load(&store)),
     };
-    let screen = host.screen(&p.id, "sable").unwrap();
-    assert_eq!(screen, ["› Ask Codex to do anything"]);
+    let pressed = || {
+        let log = fs::read_to_string(dir.path().join("kitchen.log")).unwrap();
+        log.split('\x1e').any(|c| c.starts_with("press"))
+    };
+    // The read that checks a person's answer leaves the menu for that answer.
+    assert_eq!(host.screen(&p.id, "sable").unwrap(), MENU);
+    assert!(!pressed());
+    crate::control::look(&host).unwrap();
+    assert!(pressed());
+    let after = host.screen(&p.id, "sable").unwrap();
+    assert_eq!(after, ["› Ask Codex to do anything"]);
 }
 
 #[test]
@@ -241,7 +249,15 @@ fn nothing_is_pressed_while_everything_is_stopped() {
     let rig = held("codex", "startup");
     let p = rig.project(LOCAL, "chef", "/work/chef");
     show(&rig, "peek.json", "blocked", MENU);
-    fs::write(rig.bridge.store().dir().join(crate::stop::FILE), "{}").unwrap();
+    // Stop lands while kitchen is being asked about the agent, the last read before the key.
+    let stop = rig.bridge.store().dir().join(crate::stop::FILE);
+    let stop_file = sh_quote(stop.to_str().unwrap());
+    rig.kitchen_cases(&format!("  status) echo '{{}}' > {stop_file}; exit 99 ;;"));
     assert_eq!(asks(&rig, &p).len(), 1);
-    assert!(presses(&rig).is_empty());
+    assert!(stop.exists() && presses(&rig).is_empty());
+    // It wasn't tried, so it is skipped after Resume.
+    fs::remove_file(&stop).unwrap();
+    rig.kitchen_cases("  none) ;;");
+    asks(&rig, &p);
+    assert_eq!(presses(&rig).len(), 1);
 }

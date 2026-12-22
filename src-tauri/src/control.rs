@@ -67,6 +67,11 @@ pub trait Host {
     /// The desktop board's comment: on the bead, and passed to the Concierge.
     fn comment(&self, project: &str, bead: &str, text: &str) -> Result<(), String>;
     fn screen(&self, project: &str, agent: &str) -> Result<Vec<String>, String>;
+    /// A held agent's screen, to find what it waits on: past what Yoke clears by itself. An answer
+    /// is checked against `screen`, so it never meets a key of Yoke's own.
+    fn held_screen(&self, project: &str, agent: &str) -> Result<Vec<String>, String> {
+        self.screen(project, agent)
+    }
     /// Press `key` in `agent`'s pane while `expect` is on its screen.
     fn press(&self, project: &str, agent: &str, expect: &str, key: &str) -> Result<(), String>;
     /// The global stop, as the phone asked for it, and where it got within
@@ -248,7 +253,7 @@ fn look_while(host: &dyn Host, go: &dyn Fn() -> bool) -> Option<Look> {
             let mut prompts = Vec::new();
             let mut unread = agents.is_err();
             for a in agents.iter().flatten().filter(|a| a.blocked.is_some()) {
-                match host.screen(&id, &a.name) {
+                match host.held_screen(&id, &a.name) {
                     // An optional offer or tip waits on nobody: the phone isn't told of it.
                     Ok(s) => prompts.extend(asks::prompt(&s).filter(|p| !p.optional).map(|p| {
                         let p = p.answerable(|| a.backend.clone());
@@ -1365,6 +1370,11 @@ impl Host for AppHost {
         )
     }
     fn screen(&self, project: &str, agent: &str) -> Result<Vec<String>, String> {
+        crate::agents::peek(&self.bridge, &self.project(project)?, agent, false)
+            .map(|s| s.lines)
+            .map_err(|e| e.to_string())
+    }
+    fn held_screen(&self, project: &str, agent: &str) -> Result<Vec<String>, String> {
         crate::codex_update::screen(&self.bridge, &self.project(project)?, agent)
             .map(|s| s.lines)
             .map_err(|e| e.to_string())

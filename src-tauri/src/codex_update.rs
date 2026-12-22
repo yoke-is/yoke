@@ -8,7 +8,7 @@ use crate::bridge::{KitchenBridge, Result};
 use crate::store::Project;
 use regex::Regex;
 use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 /// The option only this menu has: kitchen presses only while it is on screen.
@@ -19,9 +19,9 @@ const CHECKS: usize = 10;
 const WAIT: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 500 });
 
 /// The last hold a skip was tried for, by (data folder, project, agent), as when kitchen says the
-/// hold began: each start that stops at the menu is a new one. Locked through a skip, so the
-/// window's read and the phone's never both press.
-type Tried = HashMap<(std::path::PathBuf, String, String), u64>;
+/// hold began: each start that stops at the menu is a new one. An agent's own is locked through a
+/// skip, so the window's read and the phone's never both press.
+type Tried = HashMap<(std::path::PathBuf, String, String), Arc<Mutex<Option<u64>>>>;
 static TRIED: LazyLock<Mutex<Tried>> = LazyLock::new(Mutex::default);
 
 /// Whether `lines` end in Codex's update menu, word for word, with its cursor still on the first
@@ -64,23 +64,29 @@ pub(crate) fn screen(b: &KitchenBridge, project: &Project, cook: &str) -> Result
     if !is_menu(&first.lines) {
         return Ok(first);
     }
-    let mut tried = TRIED.lock().unwrap_or_else(|e| e.into_inner());
-    // Another read may have skipped it, or the person answered, while this one waited.
-    let now = peek(b, project, cook, false)?;
-    if !is_menu(&now.lines) || crate::remote_recovery::running(b).is_err() {
-        return Ok(now);
-    }
-    let Some(since) = held_since(b, project, cook) else {
-        return Ok(now);
-    };
     let key = (
         b.store().dir().to_path_buf(),
         project.id.clone(),
         cook.to_string(),
     );
-    if tried.insert(key, since) == Some(since) {
+    let mine = {
+        let mut all = TRIED.lock().unwrap_or_else(|e| e.into_inner());
+        Arc::clone(all.entry(key).or_default())
+    };
+    let mut tried = mine.lock().unwrap_or_else(|e| e.into_inner());
+    // Another read may have skipped it, or the person answered, while this one waited.
+    let now = peek(b, project, cook, false)?;
+    if !is_menu(&now.lines) {
         return Ok(now);
     }
+    let Some(since) = held_since(b, project, cook) else {
+        return Ok(now);
+    };
+    // The reads above can take a while on another Mac, so Stop is checked last.
+    if *tried == Some(since) || crate::remote_recovery::running(b).is_err() {
+        return Ok(now);
+    }
+    *tried = Some(since);
     let k = b.kitchen_of(project)?;
     let expect = format!("--expect={ONLY_HERE}");
     let log = |what: &str| {
