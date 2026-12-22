@@ -538,6 +538,9 @@ fn repeated(value: &str) -> Vec<(&str, bool)> {
     // value is looked for both ways.
     let mut out = repeated_words(value, "\"'`,;&{}()[]<>«»");
     out.extend(repeated_words(value, "\"'`,;&{}()[]<>«»:=@"));
+    if value.trim().chars().count() >= 6 {
+        out.push((value.trim(), false));
+    }
     out
 }
 
@@ -577,7 +580,7 @@ fn redactions(text: &str, views: &[View]) -> (Vec<Hit>, Vec<Hit>) {
         // Named another way than the redactors know: a command's flag, a URL-encoded `=`, a tag.
         static NAMED: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(
-                r#"(?i)(?:--[\w-]*(?:password|passwd|secret|token|key)[ \t]+|(?:password|passwd|secret|token|key)(?:%3D|%3A|>))(?:"([^"\n]+)|'([^'\n]+)|`([^`\n]+)|([^\s"'`&<]+))"#,
+                r#"(?i)(?:--[\w-]*(?:password|passwd|secret|token|key)[ \t]+|(?:password|passwd|secret|token|key)(?:%3D|%3A|>))(?:"((?:[^"\\\n]|\\.)+)|'((?:[^'\\\n]|\\.)+)|`([^`\n]+)|([^\s"'`&<]+))"#,
             )
             .unwrap()
         });
@@ -661,31 +664,40 @@ fn bare(name: &str) -> String {
 fn project_hits(text: &str, known: &Known) -> Vec<Hit> {
     let names = known.projects.iter().enumerate();
     let folders = known.folders.iter().map(|(i, f)| (*i, f));
-    let mut spelled: Vec<(usize, String)> = names
+    // Each spelling, and whether it stands only as written and as a word of its own.
+    let mut spelled: Vec<(usize, String, bool)> = names
         .chain(folders)
         // Yoke makes ids and handles of a name's letters and digits (`dana-s-site`).
         .flat_map(|(i, p)| {
             let p = plain(p);
             let slugs = [p.clone(), bare(&p)].map(|p| crate::chat::agent::slug(&p));
-            // A slug keeps ASCII only: what is left of `Проект 1` is every 1.
+            // A slug keeps ASCII only: `Forêt` is `for-t`, which is in `for the` too, and what is
+            // left of `Проект 1` is every 1.
             let count = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).count();
-            let whole = |s: &String| count(s) == count(&p) || count(s) >= INSIDE_WORDS;
-            let slugs: Vec<String> = slugs.into_iter().filter(whole).collect();
-            let names = [bare(&p), p];
-            names.into_iter().chain(slugs).map(move |p| (i, p))
+            let all = count(&p);
+            let slugs = slugs.map(|s| (count(&s), s)).into_iter();
+            let slugs = slugs
+                .filter(move |(n, _)| *n == all || *n >= INSIDE_WORDS)
+                .map(move |(n, s)| (s, n < all));
+            let names = [(bare(&p), false), (p, false)];
+            names.into_iter().chain(slugs).map(move |(p, w)| (i, p, w))
         })
-        .map(|(i, p)| (i, p.trim_matches(between).to_string()))
-        .filter(|(_, p)| !p.is_empty())
+        .map(|(i, p, w)| (i, p.trim_matches(between).to_string(), w))
+        .filter(|(_, p, _)| !p.is_empty())
         .collect();
     // Shortest first: a later hit is shown over an earlier one, so a project named inside
     // another's name doesn't split it.
-    spelled.sort_by_key(|(i, p)| (p.chars().count(), std::cmp::Reverse(*i)));
+    spelled.sort_by_key(|(i, p, _)| (p.chars().count(), std::cmp::Reverse(*i)));
     spelled.dedup();
     spelled
         .iter()
-        .flat_map(|(i, name)| {
-            let re = project_pattern(name);
-            let inside = name.chars().count() >= INSIDE_WORDS;
+        .flat_map(|(i, name, word)| {
+            let re = if *word {
+                Regex::new(&format!("(?i){}", regex::escape(name))).expect("an escaped name")
+            } else {
+                project_pattern(name)
+            };
+            let inside = !word && name.chars().count() >= INSIDE_WORDS;
             alone(&re, text, inside)
                 .map(|r| (r, format!("project-{}", i + 1)))
                 .collect::<Vec<_>>()
@@ -1827,7 +1839,15 @@ mod tests {
                 r#"yoke: ran op --db-password "hunter'2xq9z" --ok"#.to_string(),
                 "2xq9z",
             ),
+            (
+                r#"yoke: ran op --db-password "ab\"hunter2xq" --ok"#.to_string(),
+                "hunter2",
+            ),
             // Another copy of it on the line, without its name.
+            (
+                r#"yoke: tried hunter&2xq9z; ran op --db-password "hunter&2xq9z" --ok"#.to_string(),
+                "2xq9z",
+            ),
             (
                 "yoke: tried P@ssword; password: P@ssword".to_string(),
                 "ssword;",
@@ -1913,6 +1933,12 @@ mod tests {
         assert_eq!(cleaned(line, &known), line.replace("Проект 1", "project-1"));
         let known = from_records("日本 AI", "/tmp/x9", &[]);
         assert_eq!(cleaned(line, &known), line.replace("日本 AI", "project-1"));
+        // The handle Yoke makes of it (`for-t`) isn't part of other words.
+        let known = from_records("Forêt", "/tmp/x9", &[]);
+        assert_eq!(
+            cleaned("yoke: waiting for the lock of @for-t in Forêt", &known),
+            "yoke: waiting for the lock of @project-1 in project-1"
+        );
         // Named with a digit alone, it isn't part of a longer number.
         let known = from_records("1", "/tmp/x9", &[]);
         assert_eq!(
