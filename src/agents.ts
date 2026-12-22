@@ -96,10 +96,10 @@ export async function retireAgent(project: string, cook: string, warned: boolean
 }
 
 /** Auto-retire's look at an idle agent: retired, asked for a handoff first, or waiting on a job
- *  it left running. `waited`: it has had the long wait too. */
-async function retireFinished(project: string, cook: string, waited: boolean): Promise<"retired" | "asked" | "waiting" | UiError> {
+ *  it left running. `waited`: it has had the long wait too. `idle`: ms since it went idle. */
+async function retireFinished(project: string, cook: string, waited: boolean, idle: number): Promise<"retired" | "asked" | "waiting" | UiError> {
   try {
-    return (await call<{ state: "retired" | "asked" | "waiting" }>("agent_retire_finished", { id: project, cook, waited })).state;
+    return (await call<{ state: "retired" | "asked" | "waiting" }>("agent_retire_finished", { id: project, cook, waited, idle })).state;
   } catch (e) {
     return e as UiError;
   } finally {
@@ -145,7 +145,7 @@ export async function sweepIdle(now = Date.now()) {
         const shown = agentName(p, st.agents.find((a) => a.name === cook)!, agents.aliases[p.id]);
         const idle = now - autoRetire.idleSince.get(k)!.since;
         // The backend refuses one that picked up work since this read.
-        const did = await retireFinished(p.id, cook, idle >= STANDBY_MS);
+        const did = await retireFinished(p.id, cook, idle >= STANDBY_MS, idle);
         if (did === "waiting") {
           standBy(autoRetire, k, now);
           continue;

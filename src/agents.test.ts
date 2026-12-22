@@ -71,7 +71,7 @@ describe("auto-retire sweep", () => {
     });
     for (let t = 0; t <= autoRetire.delayMs; t += 60_000) await sweepIdle(t);
     const retires = call.mock.calls.filter(([cmd]) => cmd === "agent_retire_finished");
-    expect(retires).toEqual([["agent_retire_finished", { id: "b", cook: "rev", waited: false }]]);
+    expect(retires).toEqual([["agent_retire_finished", { id: "b", cook: "rev", waited: false, idle: 120_000 }]]);
     expect(app.showNotice).toHaveBeenCalledWith("Retired rev in B, idle 2m");
     expect(published.at(-1)).toEqual(["b", idle]);
   });
@@ -88,14 +88,14 @@ describe("auto-retire sweep", () => {
     });
     for (let t = 0; t <= 3 * autoRetire.delayMs; t += 60_000) await sweepIdle(t);
     // C, without Keep improving, loses its idle improver; B keeps its own.
-    expect(call.mock.calls.filter(([cmd]) => cmd === "agent_retire_finished")).toEqual([["agent_retire_finished", { id: "c", cook: "improver", waited: false }]]);
+    expect(call.mock.calls.filter(([cmd]) => cmd === "agent_retire_finished")).toEqual([["agent_retire_finished", { id: "c", cook: "improver", waited: false, idle: 120_000 }]]);
     (app.state.projects[0] as { improving?: boolean }).improving = false;
     // Turned off, it gets the whole delay from then, not at once.
     const off = 3 * autoRetire.delayMs + 60_000;
     for (let t = off; t < off + autoRetire.delayMs - 60_000; t += 60_000) await sweepIdle(t);
     expect(call.mock.calls.filter(([cmd]) => cmd === "agent_retire_finished").length).toBe(1);
     await sweepIdle(off + autoRetire.delayMs);
-    expect(call.mock.calls.filter(([cmd]) => cmd === "agent_retire_finished").at(-1)).toEqual(["agent_retire_finished", { id: "b", cook: "improver", waited: false }]);
+    expect(call.mock.calls.filter(([cmd]) => cmd === "agent_retire_finished").at(-1)).toEqual(["agent_retire_finished", { id: "b", cook: "improver", waited: false, idle: 180_000 }]);
   });
 
   it("stops for a Keep, a switch-off or a new delay made during the sweep, and waits a whole delay after a failed retire", async () => {

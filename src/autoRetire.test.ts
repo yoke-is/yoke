@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clockKey, loadAutoRetire, observe, retireCount, retireText, retiresIn, saveAutoRetire, setDelay, shortTime, standBy, type AutoRetire } from "./autoRetire";
+import { clockKey, foundWaiting, loadAutoRetire, observe, retireCount, retireText, retiresIn, saveAutoRetire, setDelay, shortTime, standBy, type AutoRetire } from "./autoRetire";
 import type { AgentState } from "./logic";
 
 const H = 3600_000;
@@ -97,6 +97,17 @@ describe("auto-retire", () => {
     setDelay(s, 7_200_000);
     saveAutoRetire(s, disk);
     expect(loadAutoRetire(disk).delayMs).toBe(7_200_000);
+  });
+
+  it("shows no countdown for one found waiting, and looks at it again every 10 minutes", () => {
+    const s = fresh();
+    s.delayMs = 2 * M;
+    const list = [agent("waits")];
+    expect(watch(s, list, 0, 2 * M)).toEqual(["waits"]);
+    standBy(s, clockKey("p", "waits"), 2 * M);
+    expect(watch(s, list, 3 * M, 11 * M)).toEqual([]);
+    expect([retiresIn(s, "p", "waits", 11 * M), foundWaiting(s, "p", "waits")]).toEqual([null, true]);
+    expect(observe(s, "p", list, 12 * M)).toEqual(["waits"]);
   });
 
   it("gives a reviewer, and an agent told to stand by, 2 hours however short the delay", () => {

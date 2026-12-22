@@ -28,6 +28,9 @@ struct RosterEntry {
     execution: String,
     ready: bool,
     baseline: bool,
+    /// Whether its newest report says a job it started still runs; None before its first.
+    #[serde(default)]
+    job_left: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -233,14 +236,12 @@ impl Threads {
             .contains(thread)
     }
 
-    /// Whether `cook`'s newest report, since Yoke started, on work the thread leaves out (another
-    /// swarm's, or Yoke's own notice) says a job it started still runs.
-    pub(crate) fn job_left_unshown(&self, thread: &str, cook: &str) -> bool {
-        self.jobs_left
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(thread)
-            .is_some_and(|cooks| cooks.contains(cook))
+    /// Whether `cook`'s newest report says a job it started still runs, one the thread leaves out
+    /// (on another swarm's work, or Yoke's own notice) included. None: none read yet.
+    pub(crate) fn job_left(&self, thread: &str, cook: &str) -> Option<bool> {
+        let path = self.dir.join("agent-audit").join(format!("{thread}.json"));
+        let read: Option<Checkpoint> = read_json(&path).ok()?;
+        read?.roster.get(cook)?.job_left
     }
 
     /// Reads the project's activity into its thread, keeping a failure for the polls to show.
@@ -540,23 +541,13 @@ impl Threads {
                 ticket.queued_at,
             );
         }
-        let mut reports: Vec<_> = snapshot.reports.iter().collect();
-        reports.sort_by_key(|r| r.received_at);
-        for report in reports {
-            let unshown = report
-                .ticket
-                .as_ref()
-                .is_some_and(|id| external_tickets.contains(id) || notice(id, None));
+        for report in &snapshot.reports {
+            if report.cook == "sous"
+                || report
+                    .ticket
+                    .as_ref()
+                    .is_some_and(|id| external_tickets.contains(id) || notice(id, None))
             {
-                let mut left = self.jobs_left.lock().unwrap_or_else(|e| e.into_inner());
-                let cooks = left.entry(project.id.clone()).or_default();
-                if unshown && crate::retire_finished::left_running(&report.text) {
-                    cooks.insert(report.cook.clone());
-                } else {
-                    cooks.remove(&report.cook);
-                }
-            }
-            if report.cook == "sous" || unshown {
                 continue;
             }
             // Older Kitchen releases expose a variable-length display prefix.
@@ -590,9 +581,15 @@ impl Threads {
                 let old = baseline
                     .and_then(|p| p.roster.get(&agent.name))
                     .filter(|old| old.execution == agent.execution);
+                let newest = (snapshot.reports.iter())
+                    .filter(|r| r.cook == agent.name)
+                    .max_by_key(|r| r.received_at);
                 (
                     agent.name.clone(),
                     RosterEntry {
+                        job_left: newest
+                            .map(|r| crate::retire_finished::left_running(&r.text))
+                            .or_else(|| old.and_then(|old| old.job_left)),
                         execution: agent.execution.clone(),
                         ready: agent.ready || old.is_some_and(|old| old.ready),
                         baseline: baseline.is_none() || old.is_some_and(|old| old.baseline),
@@ -1181,31 +1178,42 @@ mod polling_tests {
     }
 
     #[test]
-    fn a_job_left_by_a_turn_the_thread_leaves_out_counts_until_the_next_report() {
+    fn a_job_left_by_a_turn_the_thread_leaves_out_counts_until_the_next_report_or_agent() {
         let jobs = "Waiting.\n\nBackground work remains: [{\"id\":\"b1\"}]. The turn has finished; these tasks are not awaited.";
-        let read = |reports: serde_json::Value| {
-            serde_json::from_value::<Snapshot>(serde_json::json!({"kitchen_id":"K", "cursor":"c.1", "agents":[],
-                "tickets":[{"id":"t1","cook":"eng","text":"Look","origin":"/other/kitchen"}], "reports":reports}))
-            .unwrap()
-        };
         let rig = Rig::new();
         let p = rig.project("box", "remote", "/");
-        let t = Threads::new(rig.bridge.store().dir());
-        let path = rig.dir.path().join("checkpoint.json");
+        let dir = rig.bridge.store().dir();
+        // Each read starts from what is on disk, as after a restart.
+        let read = |execution: &str, reports: serde_json::Value| {
+            let snapshot = serde_json::from_value::<Snapshot>(serde_json::json!({"kitchen_id":"K", "cursor":"c.1",
+                "agents":[{"agent":{"name":"eng","execution":execution,"ready":true}}],
+                "tickets":[{"id":"t1","cook":"eng","text":"Look","origin":"/other/kitchen"}], "reports":reports}))
+            .unwrap();
+            let t = Threads::new(dir);
+            let path = t.dir.join("agent-audit").join(format!("{}.json", p.id));
+            let old = read_json(&path).unwrap();
+            t.ingest_activity(&p, snapshot, old, &path).unwrap();
+            t.job_left(&p.id, "eng")
+        };
         let one =
             serde_json::json!({"id":"r1","cook":"eng","ticket":"t1","text":jobs,"received_at":1});
-        t.ingest_activity(&p, read(serde_json::json!([one])), None, &path)
-            .unwrap();
-        assert!(
-            t.load(&p.id).unwrap().is_empty(),
-            "the thread leaves it out"
-        );
-        assert!(t.job_left_unshown(&p.id, "eng"));
-        assert!(!t.job_left_unshown(&p.id, "qa"));
         let two = serde_json::json!({"id":"r2","cook":"eng","ticket":"t2","text":"Done.","received_at":2});
-        t.ingest_activity(&p, read(serde_json::json!([two, one])), None, &path)
-            .unwrap();
-        assert!(!t.job_left_unshown(&p.id, "eng"));
+        assert_eq!(read("e1", serde_json::json!([])), None);
+        assert_eq!(read("e1", serde_json::json!([one])), Some(true));
+        assert!(!Threads::new(dir)
+            .load(&p.id)
+            .unwrap()
+            .iter()
+            .any(|e| matches!(
+                e,
+                Event::AgentChat {
+                    activity: Some(AgentActivity::Report),
+                    ..
+                }
+            )));
+        assert_eq!(read("e1", serde_json::json!([])), Some(true), "kept");
+        assert_eq!(read("e2", serde_json::json!([])), None, "a new agent");
+        assert_eq!(read("e2", serde_json::json!([two, one])), Some(false));
     }
 
     #[test]

@@ -771,9 +771,6 @@ pub struct Threads {
     activity_errors: Mutex<HashMap<String, String>>,
     /// Threads whose last activity read failed for any reason, one the person isn't told of too.
     activity_stale: Mutex<HashSet<String>>,
-    /// Thread → the agents whose newest report says a job they started still runs, reports the
-    /// thread leaves out included.
-    jobs_left: Mutex<HashMap<String, HashSet<String>>>,
     /// The host's messages being sent now (thread, project and words), so the same words can't
     /// go twice at once.
     sending: Mutex<HashSet<String>>,
@@ -801,7 +798,6 @@ impl Threads {
             desk_swept: Mutex::new(HashMap::new()),
             activity_errors: Mutex::new(HashMap::new()),
             activity_stale: Mutex::new(HashSet::new()),
-            jobs_left: Mutex::new(HashMap::new()),
             sending: Mutex::new(HashSet::new()),
             #[cfg(test)]
             read: Default::default(),

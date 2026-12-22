@@ -5,7 +5,7 @@ import { remoteProblemNote } from "./remoteProblem";
 import { restartNote } from "./kitchenRestart";
 import { restartOf } from "../kitchenRestartLogic";
 import { agents, autoRetire, clearFrontDesk, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
-import { clockKey, retireText, retiresIn, waitOf } from "../autoRetire";
+import { clockKey, retireText, foundWaiting, retiresIn, waitOf } from "../autoRetire";
 import { agentName, guestWorkingLine, hasWork, heldDetails, heldLine, heldTone, kindOf, leadingBead, retireQuestion, rowTask, stateWord, taskBead, workingLine } from "../agentLogic";
 import { beadTitle, chat, ensureBeadIds, loadBeadIds, threadTurns } from "../chat";
 import { agentsPaused, elapsed, oldestWaiting } from "../thread";
@@ -359,8 +359,8 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const left = idle ? retiresIn(autoRetire, p.id, a.name, Date.now(), !!p.improving) : null;
   const at = left !== null ? String(Date.now() + left) : "";
   const kept = host && autoRetire.kept.has(clockKey(p.id, a.name));
-  // Staffing may retire an agent it added without a countdown on screen, so Keep is offered then too.
-  const keepable = left !== null || (idle && !kept && !!autoRetire.staffed?.has(clockKey(p.id, a.name)));
+  // Staffing, or a later look at one found waiting, may retire an agent without a countdown on screen, so Keep is offered then too.
+  const keepable = left !== null || (idle && !kept && (!!autoRetire.staffed?.has(clockKey(p.id, a.name)) || foundWaiting(autoRetire, p.id, a.name)));
   // Only Claude agents move to another account, so only they can be kept paused on a limit.
   const movesOnLimit = host && (a.backend ?? "claude") === "claude";
   const keptOnLimit = movesOnLimit && keptPaused(p.id, a.name);

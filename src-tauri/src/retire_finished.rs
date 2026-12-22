@@ -63,8 +63,9 @@ fn uncertain(cook: &str) -> String {
     format!("Yoke may not have told @{cook}: ")
 }
 
-/// How long an ask counts. One idle again later than this did something else in between, which
-/// the thread may not show (another swarm's ticket), so it is asked again.
+/// One that went idle longer than this after the ask did something else in between, which the
+/// thread may not show (another swarm's ticket), so it is asked again. An ask that may not have
+/// arrived is sent again after this long too.
 const ASK_COUNTS_MS: u64 = 60 * 60_000;
 
 #[derive(PartialEq)]
@@ -75,12 +76,12 @@ enum Asked {
     Yes,
 }
 
-/// Whether the last thing `cook` was sent is the ask for a handoff. Work sent since then means a
-/// new handoff.
-fn asked(history: &[Event], cook: &str, now: u64) -> Asked {
-    let counts = |at: u64, said: Asked| {
-        if now.saturating_sub(at) < ASK_COUNTS_MS {
-            said
+/// Whether the last thing `cook`, idle since `since`, was sent is the ask for a handoff. Work sent
+/// since then means a new handoff.
+fn asked(history: &[Event], cook: &str, now: u64, since: u64) -> Asked {
+    let heard = |at: u64| {
+        if since.saturating_sub(at) < ASK_COUNTS_MS {
+            Asked::Yes
         } else {
             Asked::No
         }
@@ -95,9 +96,13 @@ fn asked(history: &[Event], cook: &str, now: u64) -> Asked {
                 text,
                 at,
                 ..
-            } if author.role == Role::Notice => text
-                .starts_with(&uncertain(cook))
-                .then(|| counts(*at, Asked::Unsure)),
+            } if author.role == Role::Notice => text.starts_with(&uncertain(cook)).then(|| {
+                if now.saturating_sub(*at) < ASK_COUNTS_MS {
+                    Asked::Unsure
+                } else {
+                    Asked::No
+                }
+            }),
             Event::Sent {
                 author,
                 cook: Some(to),
@@ -105,11 +110,19 @@ fn asked(history: &[Event], cook: &str, now: u64) -> Asked {
                 at,
                 ..
             } if to == cook => Some(if author.role == Role::Notice && text.contains(ASK) {
-                counts(*at, Asked::Yes)
+                heard(*at)
             } else {
                 Asked::No
             }),
             Event::Steered { cook: to, .. } if to == cook => Some(Asked::No),
+            // An unconfirmed ask that did arrive, read back from the swarm.
+            Event::AgentChat {
+                activity: Some(AgentActivity::Ticket),
+                to,
+                text,
+                at,
+                ..
+            } if to.name == cook && text.contains(ASK) => Some(heard(*at)),
             Event::AgentChat {
                 activity:
                     Some(AgentActivity::Ticket | AgentActivity::Hired | AgentActivity::ClockedOut),
@@ -142,7 +155,7 @@ fn ask(tasks: &[&beads::Bead]) -> String {
     )
 }
 
-/// Retire `cook` if it is finished. `waited`: it has been idle for the long wait too, so a job
+/// Retire `cook`, idle for `idle` ms, if it is finished. `waited`: it has been idle for the long wait too, so a job
 /// still running, or a Board that can't be read, no longer keeps it.
 pub fn look(
     b: &KitchenBridge,
@@ -150,23 +163,26 @@ pub fn look(
     project: &Project,
     cook: &str,
     waited: bool,
+    idle: u64,
 ) -> Result<Look> {
     let history = threads.load(&project.id)?;
-    let asked = asked(&history, cook, crate::chat::now_ms());
+    let now = crate::chat::now_ms();
+    let asked = asked(&history, cook, now, now.saturating_sub(idle));
     // It may never have heard the ask, so it isn't retired on it: it is asked again once that
     // no longer counts.
     if asked == Asked::Unsure {
         return Ok(Look::Waiting);
     }
+    // While the agents' reports can't be read, a running job wouldn't show. Its handoff can leave
+    // one too, such as a push.
+    if !waited
+        && (threads.activity_unread(&project.id)
+            || (threads.job_left(&project.id, cook))
+                .unwrap_or_else(|| has_job_running(&history, cook)))
+    {
+        return Ok(Look::Waiting);
+    }
     if asked == Asked::No {
-        // While the agents' reports can't be read, a running job wouldn't show.
-        if !waited
-            && (threads.activity_unread(&project.id)
-                || threads.job_left_unshown(&project.id, cook)
-                || has_job_running(&history, cook))
-        {
-            return Ok(Look::Waiting);
-        }
         let beads = match beads::list(b, project) {
             Ok(beads) => beads,
             Err(_) if !waited => return Ok(Look::Waiting),
@@ -272,12 +288,17 @@ mod tests {
         }
 
         fn look(&self, waited: bool) -> Result<Look> {
+            self.look_idle(waited, if waited { 2 * 3_600_000 } else { 120_000 })
+        }
+
+        fn look_idle(&self, waited: bool, idle: u64) -> Result<Look> {
             look(
                 &self.rig.bridge,
                 &self.threads,
                 &self.project,
                 "eng",
                 waited,
+                idle,
             )
         }
 
@@ -382,10 +403,47 @@ mod tests {
             author: Default::default(),
         });
         assert_eq!(s.look(false).unwrap(), Look::Asked);
-        s.age(61 * 60_000);
+        s.age(63 * 60_000);
         assert_eq!(s.look(false).unwrap(), Look::Asked);
         assert_eq!(s.calls("ticket").len(), 3);
         assert!(s.calls("clock-out").is_empty());
+    }
+
+    #[test]
+    fn an_ask_counts_however_long_the_agent_then_idles() {
+        for hours in [1, 2, 8] {
+            let s = Swarm::new(TASK);
+            assert_eq!(s.look(true).unwrap(), Look::Asked);
+            // Idle again five minutes after the ask, then for the whole delay.
+            s.age(hours * 3_600_000 + 300_000);
+            let look = s.look_idle(hours >= 2, hours * 3_600_000);
+            assert_eq!(look.unwrap(), Look::Retired, "{hours} h");
+            assert_eq!(s.calls("ticket").len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_job_the_handoff_left_running_holds_the_agent_too() {
+        let s = Swarm::new(TASK);
+        assert_eq!(s.look(false).unwrap(), Look::Asked);
+        s.heard(AgentActivity::Report, JOBS);
+        assert_eq!(s.look(false).unwrap(), Look::Waiting);
+        assert!(s.calls("clock-out").is_empty());
+        assert_eq!(s.look(true).unwrap(), Look::Retired);
+    }
+
+    #[test]
+    fn an_unconfirmed_ask_the_swarm_shows_did_arrive_counts() {
+        let s = Swarm::new(TASK);
+        std::fs::write(s.rig.dir.path().join("ticket-disconnect"), "").unwrap();
+        assert_eq!(s.look(false).unwrap(), Look::Asked);
+        std::fs::remove_file(s.rig.dir.path().join("ticket-disconnect")).unwrap();
+        s.heard(
+            AgentActivity::Ticket,
+            &format!("Yoke, not a person, asks: {ASK} …"),
+        );
+        assert_eq!(s.look(false).unwrap(), Look::Retired);
+        assert_eq!(s.calls("ticket").len(), 1);
     }
 
     #[test]

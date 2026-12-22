@@ -100,14 +100,18 @@ export function setDelay(s: AutoRetire, ms: number) {
 }
 
 /** Ms left before `cook` is retired; null when it won't be (off, kept, working, the Concierge,
- *  the improver while `improving`). */
+ *  the improver while `improving`), or no time is known: found waiting, it goes at whichever look
+ *  finds it done. */
 export function retiresIn(s: AutoRetire, project: string, cook: string, now: number, improving = false): number | null {
   const k = clockKey(project, cook);
   const c = s.idleSince.get(k);
   // Not read lately: the next reading starts it over, so there's nothing true to count down.
-  if (!s.on || !c || spared(s, k, cook, improving) || s.staffed?.has(k) || now - c.seen > GAP_MS) return null;
+  if (!s.on || !c || c.looked !== undefined || spared(s, k, cook, improving) || s.staffed?.has(k) || now - c.seen > GAP_MS) return null;
   return Math.max(0, waitOf(s, k) - (now - c.since));
 }
+
+/** Whether the host app found `cook` waiting on something and looks at it again every so often. */
+export const foundWaiting = (s: AutoRetire, project: string, cook: string) => s.on && s.idleSince.get(clockKey(project, cook))?.looked !== undefined;
 
 /** Time left before an auto-retire as the agents list shows it: "1.9" hrs, then "36" min in the
  *  last hour, then "36" sec in the last minute. Rounded down, except seconds round up so it never
