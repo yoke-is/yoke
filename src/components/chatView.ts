@@ -14,7 +14,7 @@ import { messagePill, messageReferences } from "./messageReference";
 import { call, initBeads, render, setView, state } from "../app";
 import { refreshRequestCap, requestCapField } from "../requestCap";
 import { keepAttachmentButton, keepMessageAction } from "./keepInLibrary";
-import { drewAllAfterPress, earlierLabel, laterLabel, listWindow, showAround, showEarlier, showLater, windowEnd, windowStart, type ListWindow } from "../listWindow";
+import { drewAllAfterPress, earlierLabel, fillPage, laterLabel, listWindow, showAround, showEarlier, showLater, windowEnd, windowStart, type ListWindow } from "../listWindow";
 import { beadIdsIn, beadLabel, pillDot, type Column } from "../boardLogic";
 import { workLine, type WorkState } from "../workStateLogic";
 import { beadChip } from "./beadChip";
@@ -149,8 +149,10 @@ const readerScrolling = (s: Scroller) => s.inputAt !== undefined && performance.
 export const BACK_MS = 30_000;
 export const BACK_FADE_MS = 4_000;
 
-/** Turns drawn at first, and added by each "Show earlier" press. */
+/** Turns added by each "Show earlier" press, and drawn once a reader scrolls up from the end. */
 export const CHAT_PAGE = 100;
+/** Turns drawn while the reader is at the end, where every message that arrives redraws them. */
+export const CHAT_OPENING = 30;
 
 /** A message to bring into view at the next draw of its project's thread (see `showInChat`). */
 let jump: { project: string; key: string; until: number } | null = null;
@@ -946,6 +948,13 @@ function earlier(s: Scroller) {
   render();
 }
 
+/** The reader left the end: draw the rest of a page above them, keeping their place. */
+function fillAbove(s: Scroller) {
+  if (s.restore || !s.el.isConnected || !s.earlier?.isConnected || !fillPage(s.win)) return;
+  readEarlier(s);
+  render();
+}
+
 function rememberScroll(s: Scroller, beforeLayoutChange = false) {
   const el = s.el;
   // Until the queued restore runs, a reattached box can report its reset position.
@@ -970,7 +979,7 @@ function scroller(id: string): Scroller {
   if (!s) {
     // Its scroll is this file's to keep (see `ScrollRestore`), not the window redraw's.
     const el = h("div", { class: "thread", "data-scroll-managed": "true" });
-    const made: Scroller = { el, rail: promptRail(el, []), top: 0, win: listWindow(CHAT_PAGE), fromBottom: null, factsOpen: false, pinned: null, anchor: null, below: null, restore: null, back: null, unseen: false };
+    const made: Scroller = { el, rail: promptRail(el, []), top: 0, win: listWindow(CHAT_PAGE, CHAT_OPENING), fromBottom: null, factsOpen: false, pinned: null, anchor: null, below: null, restore: null, back: null, unseen: false };
     let still: ReturnType<typeof setTimeout> | undefined;
     const reading = () => { made.inputAt = performance.now(); };
     el.addEventListener("wheel", reading, { passive: true });
@@ -992,6 +1001,7 @@ function scroller(id: string): Scroller {
       // view right then would stop a glide. A reader at the very top stays there, as a redraw keeps them.
       clearTimeout(still);
       still = setTimeout(() => {
+        fillAbove(made);
         if (made.restore || made.pinned !== null || made.top <= AT_END_PX || !el.isConnected || Math.abs(el.scrollTop - made.top) >= 1) return;
         made.anchor = steadyAnchor(made);
       }, SETTLED_MS);

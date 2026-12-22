@@ -50,17 +50,17 @@ beforeEach(() => {
   document.body.replaceChildren();
 });
 
-it("draws a bounded window of a long thread, so a redraw costs the same at 1,000 turns as at 100", async () => {
+it("draws a bounded window of a long thread, so a redraw costs the same at 1,000 turns as at 30", async () => {
   const { chat } = await import("../chat");
-  const { chatView, CHAT_PAGE, dropScrollers } = await import("./chatView");
+  const { chatView, dropScrollers } = await import("./chatView");
   dropScrollers(new Set());
   chat.threads.set("w", thread(1000));
   const view = chatView(p as never);
   const ids = turnIds(view);
-  expect(ids).toHaveLength(CHAT_PAGE);
+  expect(ids).toHaveLength(30);
   expect(ids.at(-1)).toBe("t999");
-  expect(view.querySelector(".thread")!.getElementsByTagName("*").length).toBeLessThan(CHAT_PAGE * 46); // Each reply has both Reply and Keep controls.
-  expect(view.querySelector(".chat-earlier")?.textContent).toBe(`Show ${CHAT_PAGE} earlier (${1000 - CHAT_PAGE} more)`);
+  expect(view.querySelector(".thread")!.getElementsByTagName("*").length).toBeLessThan(30 * 46); // Each reply has both Reply and Keep controls.
+  expect(view.querySelector(".chat-earlier")?.textContent).toBe("Show 100 earlier (970 more)");
 });
 
 it("keeps a narrow chat's mark on all through a redraw, and drops what else was set on it", async () => {
@@ -88,14 +88,14 @@ it("keeps a narrow chat's mark on all through a redraw, and drops what else was 
 
 it("draws earlier turns on request, keeping the same button for keyboard focus", async () => {
   const { chat } = await import("../chat");
-  const { chatView, CHAT_PAGE, dropScrollers } = await import("./chatView");
+  const { chatView, dropScrollers } = await import("./chatView");
   dropScrollers(new Set());
-  chat.threads.set("w", thread(250));
+  chat.threads.set("w", thread(180));
   const first = chatView(p as never).querySelector<HTMLButtonElement>(".chat-earlier")!;
   first.click();
   expect(app.render).toHaveBeenCalled();
   const view = chatView(p as never);
-  expect(turnIds(view)).toHaveLength(2 * CHAT_PAGE);
+  expect(turnIds(view)).toHaveLength(130);
   expect(view.querySelector(".chat-earlier")).toBe(first);
   document.body.replaceChildren(view);
   first.click();
@@ -106,9 +106,9 @@ it("draws earlier turns on request, keeping the same button for keyboard focus",
   // The pressed button is gone, so the keyboard lands on the oldest message.
   await Promise.resolve();
   expect(document.activeElement).toBe(all.querySelector(".thread .msg[data-msg]"));
-  // Back at the bottom, the window shrinks to one page.
+  // Back at the bottom, the window shrinks to what it opened with.
   all.querySelector(".thread")!.dispatchEvent(new Event("scroll"));
-  expect(turnIds(chatView(p as never))).toHaveLength(CHAT_PAGE);
+  expect(turnIds(chatView(p as never))).toHaveLength(30);
 });
 
 it("reaches back to an old message shown from elsewhere", async () => {
@@ -129,13 +129,13 @@ it("reaches back to an old message shown from elsewhere", async () => {
 
 it("keeps grouped recipients together at the page edge and follows each recipient's links", async () => {
   const { chat } = await import("../chat");
-  const { chatView, CHAT_PAGE, showInChat, dropScrollers } = await import("./chatView");
+  const { chatView, CHAT_OPENING, showInChat, dropScrollers } = await import("./chatView");
   dropScrollers(new Set());
   const shared = { type: "sent" as const, at: 0, text: "Review the handoff", to: "w", group_id: "handoff" };
   const first = { ...shared, id: "handoff-first", label: "Build", cook: "build" };
   const second = { ...shared, id: "handoff-second", label: "Review", cook: "review" };
   const reply = { type: "reply" as const, id: second.id, at: 2, file: "review.md", seq: null, is_final: true, text: "The handoff is ready." };
-  chat.threads.set("w", [first, second, reply, ...thread(CHAT_PAGE - 1)]);
+  chat.threads.set("w", [first, second, reply, ...thread(CHAT_OPENING - 1)]);
   const atEdge = chatView(p as never);
   expect(atEdge.querySelector('.msg.me[data-msg="handoff-first"]')).not.toBeNull();
   expect(atEdge.querySelector('.msg.me[data-msg="handoff-second"]')).toBeNull();
@@ -586,7 +586,6 @@ describe("while the reader scrolls", () => {
   });
 
   it("draws Show earlier at once, pressed right after a wheel step or with Space", async () => {
-    const { CHAT_PAGE } = await import("./chatView");
     for (const how of ["wheel", "Space"]) {
       const { box, size, draw, press } = await shown(250);
       const button = box.querySelector<HTMLButtonElement>(".chat-earlier")!;
@@ -595,9 +594,54 @@ describe("while the reader scrolls", () => {
       app.render.mockImplementationOnce(() => { size.height = 2000; draw(); });
       button.click();
       await Promise.resolve();
-      expect(turnIds(box), how).toHaveLength(2 * CHAT_PAGE);
+      expect(turnIds(box), how).toHaveLength(130);
       // The 1000 px drawn above moves the view down as far, so the reader sees the same messages.
       expect(box.scrollTop, how).toBe(1400);
+    }
+  });
+
+  it("draws the rest of a page above a reader who scrolled up, once they stop, and leaves them where they were", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { box, size, draw } = await shown(250);
+      expect(turnIds(box)).toHaveLength(30);
+      app.render.mockClear();
+      app.render.mockImplementationOnce(() => { size.height = 2000; draw(); });
+      vi.advanceTimersByTime(149);
+      box.dispatchEvent(new Event("scroll"));
+      vi.advanceTimersByTime(149);
+      expect(app.render).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      await Promise.resolve();
+      expect(turnIds(box)).toHaveLength(100);
+      expect(turnIds(box)[0]).toBe("t150");
+      expect(box.scrollTop).toBe(1400);
+      expect(document.activeElement).toBe(document.body);
+      // Older ones than that wait for Show earlier, so the project's details above stay in reach.
+      box.scrollTop = 50;
+      box.dispatchEvent(new Event("scroll"));
+      vi.advanceTimersByTime(1000);
+      expect(app.render).toHaveBeenCalledTimes(1);
+      expect(box.querySelector(".chat-earlier")?.textContent).toBe("Show 100 earlier (150 more)");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("draws nothing more for a reader at the end, or in a chat already drawn whole", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const long = await shown(250);
+      long.box.scrollTop = 900;
+      long.box.dispatchEvent(new Event("scroll"));
+      app.render.mockClear();
+      vi.advanceTimersByTime(1000);
+      await shown(20);
+      app.render.mockClear();
+      vi.advanceTimersByTime(1000);
+      expect(app.render).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
     }
   });
 
