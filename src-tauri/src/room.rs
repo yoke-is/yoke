@@ -11139,7 +11139,8 @@ pub(crate) mod tests {
         assert!(h.member("m1").is_none());
         // The saved read still shows whom the relay lists.
         let read = std::fs::read_to_string(members_path(d.path(), "P")).unwrap();
-        assert!(read.contains(r#""id":"m1""#), "{read}");
+        let read: serde_json::Value = serde_json::from_str(&read).unwrap();
+        assert_eq!(read["relay"][0]["id"], "m1");
     }
 
     /// The relay's list with `m1` back through a single-use invite, waiting for Admit.
