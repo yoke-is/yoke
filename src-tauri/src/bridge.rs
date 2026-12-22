@@ -4275,12 +4275,33 @@ pub(crate) mod tests {
         names.sort();
         assert_eq!(names, ["check-pictures.pl", "presence.json"]);
         // Presence is still written when the check can't be.
-        fs::remove_file(d.join("check-pictures.pl")).unwrap();
-        fs::create_dir_all(d.join("check-pictures.pl/x")).unwrap();
-        write(r#"{"mode":"away","automatic":false}"#);
+        fs::write(d.join("check-pictures.pl"), "an older check").unwrap();
+        let bin = home.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let mv = bin.join("mv");
+        fs::write(
+            &mv,
+            "#!/bin/sh\ncase $3 in *check-pictures.pl) exit 1 ;; esac\nexec /bin/mv \"$@\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&mv, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let out = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(presence_script(r#"{"mode":"away","automatic":false}"#))
+            .env_clear()
+            .env("HOME", home.path())
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
         assert!(fs::read_to_string(d.join("presence.json"))
             .unwrap()
             .contains("away"));
+        assert_eq!(
+            fs::read_to_string(d.join("check-pictures.pl")).unwrap(),
+            "an older check"
+        );
+        assert_eq!(fs::read_dir(&d).unwrap().count(), 2, "no temporary file");
     }
 
     #[test]
