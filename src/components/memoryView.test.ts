@@ -1208,7 +1208,9 @@ describe("Memory left open while the account changes", () => {
       const after = memoryView(p);
       expect(after.querySelector(".mem-deleted")!.textContent).toContain("mem:never-idle");
       expect(after.querySelector(".mem-deleted")!.textContent).not.toContain("bd is locked");
-      if (fails) expect(after.textContent).toContain("Couldn't restore mem:crawl-cap: bd is locked");
+      expect(calls.filter(([cmd]) => cmd === "memory_restore").map(([, a]) => (a as { memory: { key: string } }).memory.key)).toEqual(["crawl-cap"]);
+      if (fails) expect(after.textContent).toContain(`Couldn't restore mem:crawl-cap ("Cap srch-44 at 4x"): bd is locked`);
+      else expect(after.querySelector('.mem-history [data-id="mem:crawl-cap"]')).not.toBeNull();
     } finally { saved = before; }
   });
 
@@ -1275,7 +1277,7 @@ describe("Memory left open while the account changes", () => {
     box.dispatchEvent(new Event("input"));
   };
 
-  it("lets Ben switch storage while Ana's unsaved edit waits for her", async () => {
+  it("drops Ana's unsaved edit when Ben signs in, so Ben can switch storage", async () => {
     memory = { state: "no_key" };
     await typeUnsaved("Ana typed this, unsaved");
     expect(memoryBlocksRestart()).toBe(true);
@@ -1292,19 +1294,73 @@ describe("Memory left open while the account changes", () => {
     dialog.remove();
   });
 
-  it("drops Ana's unsaved edit of a memory Ben deleted, so it holds up nobody's restart", async () => {
+  it.each([
+    ["while she is signed in", "ana"],
+    ["while she is signed out", null],
+  ])("drops Ana's unsaved edit of a memory deleted %s, so it holds up no restart", async (_when, deleter) => {
     const before = saved;
     memory = { state: "no_key" };
     try {
       await typeUnsaved("Ana typed this, unsaved");
-      account = "ben";
+      account = deleter;
       const el = await drawn();
+      expect(memoryBlocksRestart()).toBe(true);
       el.querySelector<HTMLButtonElement>('[aria-label="Delete mem:crawl-cap"]')!.click();
       await flush(); await flush();
       account = "ana";
       await drawn();
       expect(memoryBlocksRestart()).toBe(false);
     } finally { saved = before; }
+  });
+
+  it("shows nobody Ana's unsaved edit while she is signed out", async () => {
+    memory = { state: "no_key" };
+    await typeUnsaved("Ana typed this, unsaved");
+    account = null;
+    await drawn();
+    focusMemory("crawl-cap");
+    expect((await drawn()).querySelector<HTMLTextAreaElement>('.mem-edit[data-id="mem:crawl-cap"] textarea')!.value).toBe("Cap srch-44 at 4x");
+  });
+
+  it("gives Ben what he typed while signed out after Ana had signed out", async () => {
+    memory = { state: "no_key" };
+    await typeUnsaved("Ana typed this, unsaved");
+    account = null;
+    await drawn();
+    await typeUnsaved("Ben typed this before signing in");
+    account = "ben";
+    await drawn();
+    focusMemory("crawl-cap");
+    expect((await drawn()).querySelector<HTMLTextAreaElement>('.mem-edit[data-id="mem:crawl-cap"] textarea')!.value).toBe("Ben typed this before signing in");
+  });
+
+  it("keeps what Ana typed while signed out over her set-aside edit when she signs in again", async () => {
+    memory = { state: "no_key" };
+    await typeUnsaved("Ana's first words");
+    account = null;
+    await drawn();
+    await typeUnsaved("Ana's later words");
+    account = "ana";
+    await drawn();
+    focusMemory("crawl-cap");
+    expect((await drawn()).querySelector<HTMLTextAreaElement>('.mem-edit[data-id="mem:crawl-cap"] textarea')!.value).toBe("Ana's later words");
+  });
+
+  it("drops Ana's set-aside edit when the project's storage is switched while she is signed out", async () => {
+    memory = { state: "no_key" };
+    await typeUnsaved("Ana typed this, unsaved");
+    account = null;
+    const el = await drawn();
+    [...el.querySelectorAll("button")].find((b) => b.textContent === "Connect Memory Stack")!.click();
+    const dialog = document.querySelector("dialog.project-registry")!;
+    dialog.querySelector("input")!.value = "fixture";
+    dialog.querySelector<HTMLButtonElement>("button.primary")!.click();
+    await flush(); await flush();
+    dialog.remove();
+    expect(calls.filter(([c]) => c === "change_memory_provider")).toHaveLength(1);
+    account = "ana";
+    await drawn();
+    expect(memoryBlocksRestart()).toBe(false);
   });
 
   it("keeps the deleted memory and error of Ana's Undo that fails after Ben signed in out of Ben's view", async () => {

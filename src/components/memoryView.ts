@@ -129,16 +129,22 @@ let saveError: string | null = null;
 /** Unsaved work stays with its project and memory until saved or explicitly cancelled. */
 const drafts = new Map<string, { text: string; priority: number | null }>();
 const draftKey = (project: string, key: string) => JSON.stringify([project, key]);
-/** Whose unsaved edits `drafts` holds: the last person signed in, kept across a sign-out or an expired session. */
+/** Whose unsaved edits `drafts` holds: the person signed in, or nobody for edits typed while signed out. */
 let draftsOf: string | null = null;
+/** A person's edits set aside while they are signed out (an expired session too), for when they sign in again. */
+let parked: { of: string; drafts: Map<string, { text: string; priority: number | null }> } | null = null;
 
-/** Another person signing in drops the last person's unsaved edits: they are never shown to anyone else. */
+/** Edits are only ever shown to the person who typed them; ones typed while signed out go to whoever signs in next. */
 function settleDrafts() {
   const who = account();
-  if (who === null) return;
-  if (draftsOf !== null && draftsOf !== who) {
+  if (who === draftsOf) return;
+  if (who === null) {
+    parked = { of: draftsOf!, drafts: new Map(drafts) };
     drafts.clear();
-    pendingDrafts.clear();
+  } else {
+    if (draftsOf !== null) drafts.clear();
+    else if (parked?.of === who) for (const [id, d] of parked.drafts) if (!drafts.has(id)) drafts.set(id, d);
+    parked = null;
   }
   draftsOf = who;
 }
@@ -230,7 +236,7 @@ const saving = new Map<string, Promise<void>>();
 const pendingDrafts = new Map<string, Set<symbol>>();
 export const memoryBlocksRestart = () => {
   settleDrafts();
-  return drafts.size > 0 || saving.size > 0 || feedbackPending.size > 0;
+  return drafts.size > 0 || (parked?.drafts.size ?? 0) > 0 || saving.size > 0 || feedbackPending.size > 0;
 };
 
 /** Run `work` after the project's earlier saves, deletes and undos, whichever way they ended. */
@@ -253,6 +259,8 @@ function changeProvider(p: Project, apply: () => Promise<void>) {
       throw new Error("Save or cancel your memory edits before switching storage.");
     }
     await apply();
+    // Set-aside edits were made against the storage just left.
+    for (const id of [...(parked?.drafts.keys() ?? [])]) if (JSON.parse(id)[0] === p.id) parked!.drafts.delete(id);
     memoryRevision.set(p.id, (memoryRevision.get(p.id) ?? 0) + 1);
     loaded.delete(p.id);
     forPills.delete(p.id);
@@ -309,6 +317,7 @@ function forget(p: Project, key: string): Promise<void> {
       render();
     }
     drafts.delete(id);
+    parked?.drafts.delete(id);
     if (editing === key) edit(null);
     const got = current();
     if (got) {
@@ -339,7 +348,7 @@ function undoForget(p: Project): Promise<void> {
     } catch (e) {
       const got = current();
       // A later delete's Undo stays on screen; this one's failure still shows.
-      if (got && got.deleted && got.deleted.memory.key !== memory.key) got.deleteError = `Couldn't restore mem:${memory.key}: ${(e as UiError).message}`;
+      if (got && got.deleted && got.deleted.memory.key !== memory.key) got.deleteError = `Couldn't restore mem:${memory.key} ("${memory.text}"): ${(e as UiError).message}`;
       else if (got) got.deleted = { memory, error: (e as UiError).message };
       render();
       return;
@@ -803,6 +812,7 @@ function timeline(p: Project, items: Item[], selected: string | null, guest: boo
 export function resetMemory() {
   readFor = undefined;
   draftsOf = null;
+  parked = null;
   allowErrors.clear();
   restoring.clear();
   feedbackWrites.clear();
