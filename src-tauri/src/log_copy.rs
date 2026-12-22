@@ -538,6 +538,11 @@ fn repeated(value: &str) -> Vec<(&str, bool)> {
     // value is looked for both ways.
     let mut out = repeated_words(value, "\"'`");
     out.extend(repeated_words(value, "\"'`,;&{}()[]<>«»:=@"));
+    // A passphrase, or a value with a quote mark in it, only as a whole.
+    let value = value.trim();
+    if value.chars().count() >= 6 && value.contains([' ', '"', '\'', '`']) {
+        out.push((value, false));
+    }
     out
 }
 
@@ -595,6 +600,7 @@ fn redactions(text: &str, views: &[View]) -> (Vec<Hit>, Vec<Hit>) {
     }
     secrets.sort_by_key(|r| (r.start, r.end));
     secrets.dedup();
+    let found = secrets.clone();
     for r in &mut secrets {
         // A token's pattern can stop at a mark inside a password (`abcdefgh1!Rest`).
         if text[r.end..].starts_with(['!', '@', '#', '$', '%', '^', '*', '?', '~', '|']) {
@@ -604,7 +610,7 @@ fn redactions(text: &str, views: &[View]) -> (Vec<Hit>, Vec<Hit>) {
         }
     }
     let mut again = Vec::new();
-    for r in &secrets {
+    for r in found.iter().chain(&secrets) {
         let start = text[..r.start].rfind('\n').map_or(0, |i| i + 1);
         let end = text[r.start..]
             .find('\n')
@@ -656,32 +662,51 @@ fn bare(name: &str) -> String {
         .collect()
 }
 
+/// How a project's name is looked for.
+#[derive(Clone, Copy, PartialEq)]
+enum Spelling {
+    /// Joined, split and inside longer words, unless it is short.
+    Any,
+    /// Joined or split, as words of their own.
+    Word,
+    /// As it is written, as a word of its own.
+    Written,
+}
+
 /// Every known project's name and folder name, as `project-N`.
 fn project_hits(text: &str, known: &Known) -> Vec<Hit> {
     let names = known.projects.iter().enumerate();
     let folders = known.folders.iter().map(|(i, f)| (*i, f));
-    // Each spelling, and whether it stands only as written and as a word of its own.
-    let mut spelled: Vec<(usize, String, bool)> = names
+    let mut spelled: Vec<(usize, String, Spelling)> = names
         .chain(folders)
         // Yoke makes ids and handles of a name's letters and digits (`dana-s-site`).
         .flat_map(|(i, p)| {
             let p = plain(p);
-            let slugs = [p.clone(), bare(&p)].map(|p| crate::chat::agent::slug(&p));
+            let count = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).count();
             // A slug keeps ASCII only. `Forêt` is `for-t`, which is in `for the` too, and what is
             // left of `Проект 1` is every 1.
-            let count = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).count();
-            let all = count(&p);
-            let broken = p
-                .split(|c: char| !c.is_alphanumeric())
-                .any(|w| w.contains(|c: char| c.is_ascii()) && w.contains(|c: char| !c.is_ascii()));
-            let slugs = slugs.map(|s| (count(&s), s)).into_iter();
+            let slugs = [p.clone(), bare(&p)].map(|p| {
+                let broken = p.split(|c: char| !c.is_alphanumeric()).any(|w| {
+                    w.contains(|c: char| c.is_ascii()) && w.contains(|c: char| !c.is_ascii())
+                });
+                let slug = crate::chat::agent::slug(&p);
+                let how = match count(&slug) < count(&p) {
+                    false => Spelling::Any,
+                    true if broken => Spelling::Written,
+                    true => Spelling::Word,
+                };
+                (slug, how)
+            });
             let slugs = slugs
-                .filter(move |(n, _)| *n == all || *n >= INSIDE_WORDS)
-                .map(move |(n, s)| (s, broken && n < all));
-            let names = [(bare(&p), false), (p, false)];
-            names.into_iter().chain(slugs).map(move |(p, w)| (i, p, w))
+                .into_iter()
+                .filter(move |(s, how)| *how == Spelling::Any || count(s) >= INSIDE_WORDS);
+            let names = [(bare(&p), Spelling::Any), (p, Spelling::Any)];
+            names
+                .into_iter()
+                .chain(slugs)
+                .map(move |(p, how)| (i, p, how))
         })
-        .map(|(i, p, w)| (i, p.trim_matches(between).to_string(), w))
+        .map(|(i, p, how)| (i, p.trim_matches(between).to_string(), how))
         .filter(|(_, p, _)| !p.is_empty())
         .collect();
     // Shortest first: a later hit is shown over an earlier one, so a project named inside
@@ -690,13 +715,13 @@ fn project_hits(text: &str, known: &Known) -> Vec<Hit> {
     spelled.dedup();
     spelled
         .iter()
-        .flat_map(|(i, name, word)| {
-            let re = if *word {
+        .flat_map(|(i, name, how)| {
+            let re = if *how == Spelling::Written {
                 Regex::new(&format!("(?i){}", regex::escape(name))).expect("an escaped name")
             } else {
                 project_pattern(name)
             };
-            let inside = !word && name.chars().count() >= INSIDE_WORDS;
+            let inside = *how == Spelling::Any && name.chars().count() >= INSIDE_WORDS;
             alone(&re, text, inside)
                 .map(|r| (r, format!("project-{}", i + 1)))
                 .collect::<Vec<_>>()
@@ -1844,6 +1869,19 @@ mod tests {
             ),
             // Another copy of it on the line, without its name.
             (
+                "yoke: tried swordf; postgres://u:swordf@db/x failed".to_string(),
+                "swordf",
+            ),
+            (
+                r#"yoke: tried correct horse battery; ran op --db-password "correct horse battery" --ok"#
+                    .to_string(),
+                "horse",
+            ),
+            (
+                r#"yoke: tried hunter'2xq9z; ran op --db-password "hunter'2xq9z" --ok"#.to_string(),
+                "2xq9z",
+            ),
+            (
                 "yoke: tried hunter&2xq9z; password: hunter&2xq9z rejected".to_string(),
                 "2xq9z",
             ),
@@ -1914,6 +1952,8 @@ mod tests {
                 "~/project-1/a",
             ),
             ("Zoë's Shop", "~/zoe-s-shop/a", "~/project-1/a"),
+            ("Проект Test", "latest test ok", "latest project-1 ok"),
+            ("Globex Café 東京", "Globex_Cafe ok", "project-1 ok"),
             (
                 "Globex Merger 東京",
                 "Globex_Merger ok; globex-merger ok",
