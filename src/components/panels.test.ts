@@ -1217,12 +1217,13 @@ describe("remote agents", () => {
     // Other Macs are grouped by why, and counted.
     const studio = { id: "st", name: "Studio", folder: "/Users/me/Plow/agents/studio", kitchen: { host: "studio", name: "studio" } };
     const mini = { id: "mi", name: "Mini", folder: "/Users/me/Plow/agents/mini", kitchen: { host: "mini", name: "mini" } };
-    app.state.projects = [...app.state.projects, studio, mini];
+    const projects = app.state.projects;
+    app.state.projects = [...projects, studio, mini];
     app.state.status.set("st", { kind: "unreachable", message: "ssh: timed out" } as never);
     app.state.status.set("mi", { kind: "restarting", message: "" } as never);
     app.state.status.set("p", roster);
     expect(label()).toEqual(["Open the agents panel: 1 working, 0 idle, 1 needs you; 2 other Macs' agents can't be read; another Mac's agents starting again", true]);
-    app.state.projects = app.state.projects.filter((x: { id: string }) => x.id !== "st" && x.id !== "mi");
+    app.state.projects = projects;
     app.state.status.delete("st");
     app.state.status.delete("mi");
     app.state.status.set("ph", { kitchen_id: "k2", agents: [] } as never);
