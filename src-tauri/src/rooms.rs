@@ -748,6 +748,19 @@ impl Rooms {
         why.map_or(Ok(()), |why| Err(why.into()))
     }
 
+    /// Whether a live stream of the project may be shown to `who`: only to its members while the
+    /// host can do nothing else in its room, which never shows it to more people.
+    pub(crate) fn may_show_to(
+        &self,
+        project: &str,
+        who: crate::item_shares::Visibility,
+    ) -> Result<(), String> {
+        match who {
+            crate::item_shares::Visibility::Members => Ok(()),
+            crate::item_shares::Visibility::Anyone => self.host_can_act(project),
+        }
+    }
+
     /// Make an item-only room on this app's relay and keep it with `save`.
     fn new_item_room(
         &self,
@@ -2745,6 +2758,19 @@ mod tests {
             assert_eq!(link("Well", true), Ok(true));
             assert_eq!(r.host_can_act("Here"), Err(OUT_OF_STEP.to_string()));
             assert_eq!(r.host_can_act("Well"), Ok(()));
+            use crate::item_shares::{Kind, Target, Visibility};
+            let out = Err(OUT_OF_STEP.to_string());
+            assert_eq!(r.may_show_to("Here", Visibility::Anyone), out);
+            assert_eq!(r.may_show_to("Here", Visibility::Members), Ok(()));
+            assert_eq!(r.may_show_to("Well", Visibility::Anyone), Ok(()));
+            let task = |p: &str| {
+                let id = "t-1".to_string();
+                let kind = Kind::Task;
+                (p.to_string(), Target { kind, id })
+            };
+            let live = vec![task("Here"), task("Well")];
+            let fresh = crate::item_share_snapshots::to_refresh(&r, live);
+            assert_eq!(fresh.into_keys().collect::<Vec<_>>(), ["Well"]);
         };
         assert!(r.view("Here").is_none());
         check();

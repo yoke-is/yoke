@@ -7168,9 +7168,7 @@ async fn stream_set_visibility(
         if !guest.hosts(&id) {
             return Err("Only the project's host can manage its live streams.".into());
         }
-        if visibility == item_shares::Visibility::Anyone {
-            r.host_can_act(&id)?;
-        }
+        r.may_show_to(&id, visibility)?;
         let api = stream_api(&streams, &id, &stream)?;
         streams.set_visibility(&id, &stream, visibility, &api, stop.is_stopped())
     })
@@ -7318,7 +7316,9 @@ fn message_preview(
 
 /// Change who can open an item's link and whether it hides sensitive data. A message's link that
 /// would be sealed at another level for anyone with it is made again, from the words the window
-/// sends, and the old one revoked: the Mac keeps no copy of a message's text.
+/// sends, and the old one revoked: the Mac keeps no copy of a message's text. While the host can do
+/// nothing else in the project's room this is refused whichever way it goes, since even a narrower
+/// link is sealed and sent again; revoking it still works.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn item_share_visibility(
@@ -11661,18 +11661,20 @@ mod tests {
 
     #[test]
     fn a_link_or_stream_is_shown_to_more_people_only_where_the_host_can_act() {
-        let before = |command: &str, act: &str| {
+        let before = |command: &str, ask: &str, act: &str| {
             let src = include_str!("lib.rs");
             let body = &src[src.find(&format!("async fn {command}(")).unwrap()..];
             let body = &body[..body.find("\n}\n").unwrap()];
             let asked = body
-                .find("r.host_can_act(&id)?;")
+                .find(ask)
                 .unwrap_or_else(|| panic!("{command} doesn't ask"));
             assert!(asked < body.find(act).unwrap(), "{command} asks too late");
         };
-        before("item_share_visibility", "shares.revoke(");
-        before("item_share_visibility", "shares.set_visibility(");
-        before("stream_set_visibility", "streams.set_visibility(");
+        let ask = "r.host_can_act(&id)?;";
+        before("item_share_visibility", ask, "shares.revoke(");
+        before("item_share_visibility", ask, "shares.set_visibility(");
+        let ask = "r.may_show_to(&id, visibility)?;";
+        before("stream_set_visibility", ask, "streams.set_visibility(");
     }
 
     #[test]

@@ -355,6 +355,22 @@ fn snapshot_from_beads(beads: &[Bead], target: &Target) -> Option<Snapshot> {
 
 const EVERY: Duration = Duration::from_secs(20);
 
+/// The tasks and epics to publish afresh, by project. A project's links keep what they last showed
+/// while the host can do nothing in its room, and a message's always do.
+pub(crate) fn to_refresh(
+    rooms: &Rooms,
+    live: Vec<(String, Target)>,
+) -> BTreeMap<String, Vec<Target>> {
+    let mut projects: BTreeMap<String, Vec<Target>> = BTreeMap::new();
+    for (project, target) in live {
+        if !matches!(target.kind, Kind::Message) {
+            projects.entry(project).or_default().push(target);
+        }
+    }
+    projects.retain(|project, _| rooms.host_can_act(project).is_ok());
+    projects
+}
+
 struct Publisher {
     shares: Arc<Shares>,
     rooms: Arc<Rooms>,
@@ -376,19 +392,9 @@ impl Publisher {
         let Ok(live) = self.shares.live_items() else {
             return;
         };
-        let mut projects: BTreeMap<String, Vec<Target>> = BTreeMap::new();
-        for (project, target) in live {
-            if !matches!(target.kind, Kind::Message) {
-                projects.entry(project).or_default().push(target);
-            }
-        }
-        for (project, targets) in projects {
+        for (project, targets) in to_refresh(&self.rooms, live) {
             if !may_send() {
                 return;
-            }
-            // Its links keep what they last showed while the host can do nothing in the room.
-            if self.rooms.host_can_act(&project).is_err() {
-                continue;
             }
             let Ok((name, beads)) = project_beads(&self.bridge, &project) else {
                 continue;
