@@ -542,6 +542,21 @@ describe("the Memory view", () => {
       expect(pill()).toBe("Newly saved");
     });
 
+    it("doesn't put the old text back while Memory is reading again", async () => {
+      memory = { state: "no_key" };
+      await drawn();
+      heldLists = [];
+      const el = reopen();
+      await flush();
+      await saveIn(el, "Newly saved");
+      await answer(1);
+      reopen();
+      await flush();
+      await answer(0);
+      expect(heldLists).toHaveLength(3);
+      expect(row()).toContain("Newly saved");
+    });
+
     it("keeps the note that the list shown is from before the save", async () => {
       memory = { state: "no_key" };
       await drawn();
