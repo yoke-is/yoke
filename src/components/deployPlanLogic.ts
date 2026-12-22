@@ -7,7 +7,7 @@ export interface Sends { site: string | null; worker?: string | null; refused?: 
 export function sendsLine(v: Sends): string {
   if (v.site === null) return v.refused ?? "No site found. Add an index.html, or build into dist, build, out or public.";
   const site = v.site ? `${v.site}/` : "the project folder";
-  if (v.without_worker) return `Publishes ${site} without the Worker in ${v.without_worker}: Yoke's relay can't host a project's own Worker yet. New previews are Permissioned.`;
+  if (v.without_worker) return `Publishes ${site} without the Worker in ${v.without_worker}: Yoke's server can't host a project's own Worker yet. New previews are Permissioned.`;
   if (v.worker) return `Builds the Worker in ${v.worker} with the project's own wrangler, then publishes it${v.site ? ` with ${v.site}/` : ""}. New previews are Permissioned.`;
   return `Publishes ${site}. New previews are Permissioned.`;
 }

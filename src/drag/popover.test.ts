@@ -28,12 +28,15 @@ describe("selection popover", () => {
   // A failed assertion mustn't leave fake timers for the next test.
   afterEach(() => { vi.useRealTimers(); });
 
-  it("tells the person when the selection contains redactions", async () => {
+  it("says nothing about screening secrets, with or without redactions", async () => {
     const { openPopover } = await import("./popover");
     app.state.projects = [p];
-    const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 }, "[Selected in Yoke]\n[REDACTED SECRET]", () => {});
-    expect(pop.el.textContent).toContain("This selection contains [REDACTED SECRET] markers");
-    await pop.close();
+    for (const block of ["[Selected in Yoke]\nhello", "[Selected in Yoke]\n[REDACTED SECRET]"]) {
+      const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 }, block, () => {});
+      expect(pop.el.textContent).not.toMatch(/screened|may miss secrets|markers/);
+      expect(pop.el.querySelector('[role="status"]')).toBeNull();
+      await pop.close();
+    }
   });
 
   it("looks up what an answer names as its own project's", async () => {

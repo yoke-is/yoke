@@ -481,7 +481,7 @@ fn reason(status: u16, error: &str, path: Option<&str>) -> String {
         }
         (403, _) => "Deploys are open to invited people only for now.".into(),
         (409, "workers_not_hosted") => {
-            "Yoke's relay can't host a project's own Worker yet, only static sites.".into()
+            "Yoke's server can't host a project's own Worker yet, only static sites.".into()
         }
         (503, _) => "Deploys are switched off right now. Try again later.".into(),
         (429, "daily_quota") => {
@@ -575,7 +575,7 @@ pub enum Plan {
 
 /// A Worker project's deploy when the relay couldn't be asked whether it hosts Workers.
 const UNCHECKED: &str =
-    "Yoke couldn't check whether its relay can host this project's Worker. Check that you're signed in and online, then try again.";
+    "Yoke couldn't check whether its server can host this project's Worker. Check that you're signed in and online, then try again.";
 
 /// What a deploy of `folder` sends (`Plan`). A project whose wrangler config names a Worker
 /// (`main`) deploys as that Worker only when `hosts_workers` says the relay hosts one; when the
@@ -631,7 +631,7 @@ pub fn plan(id: &str, folder: &Path, hosts_workers: &dyn Fn() -> Option<bool>) -
         },
         Some(dir) => Plan::Static(dir),
         None if wants_worker => Plan::WorkerRefused(
-            "Yoke's relay can't host a project's own Worker yet, only static sites.".into(),
+            "Yoke's server can't host a project's own Worker yet, only static sites.".into(),
         ),
         None => Plan::Refused(
             if is_code(folder) {
@@ -2376,7 +2376,7 @@ pub(crate) mod tests {
         )]);
         assert_eq!(
             deploy_at(&base, &token(), "01PROJECT", d.path(), &|| false),
-            refused("Yoke's relay can't host a project's own Worker yet, only static sites.")
+            refused("Yoke's server can't host a project's own Worker yet, only static sites.")
         );
     }
 
@@ -2392,7 +2392,7 @@ pub(crate) mod tests {
             assert_eq!(
                 deploy_at(&base, &token(), "01PROJECT", d.path(), &|| false),
                 refused(
-                    "Yoke couldn't check whether its relay can host this project's Worker. Check that you're signed in and online, then try again."
+                    "Yoke couldn't check whether its server can host this project's Worker. Check that you're signed in and online, then try again."
                 ),
                 "{}",
                 status.0
@@ -2659,7 +2659,7 @@ pub(crate) mod tests {
         ]);
         assert_eq!(
             deploy_at(&base, &token(), "01PROJECT", d.path(), &|| false),
-            refused("Yoke's relay can't host a project's own Worker yet, only static sites.")
+            refused("Yoke's server can't host a project's own Worker yet, only static sites.")
         );
         let (base, _) = relay(vec![
             HOSTS_WORKERS,
@@ -2714,7 +2714,7 @@ pub(crate) mod tests {
         assert_eq!(config, d.path().join("wrangler.jsonc"));
         assert_eq!(assets.as_deref(), Some("./static/"));
         // No word from the relay: nothing to send, and the Deploy tab says to try again.
-        const TRY_AGAIN: &str = "Yoke couldn't check whether its relay can host this project's Worker. Check that you're signed in and online, then try again.";
+        const TRY_AGAIN: &str = "Yoke couldn't check whether its server can host this project's Worker. Check that you're signed in and online, then try again.";
         assert_eq!(
             plan("01P", d.path(), &hosts(None)),
             Plan::WorkerRefused(TRY_AGAIN.into())
@@ -2729,7 +2729,7 @@ pub(crate) mod tests {
         assert_eq!(
             plan("01P", d.path(), &hosts(Some(false))),
             Plan::WorkerRefused(
-                "Yoke's relay can't host a project's own Worker yet, only static sites.".into()
+                "Yoke's server can't host a project's own Worker yet, only static sites.".into()
             )
         );
         std::fs::create_dir_all(d.path().join("static")).unwrap();
@@ -2891,7 +2891,7 @@ pub(crate) mod tests {
         assert_eq!(
             picked_shown(&p, api, &|| None),
             Ok(Shown {
-                refused: Some("Yoke couldn't check whether its relay can host this project's Worker. Check that you're signed in and online, then try again.".into()),
+                refused: Some("Yoke couldn't check whether its server can host this project's Worker. Check that you're signed in and online, then try again.".into()),
                 ..Shown::default()
             })
         );

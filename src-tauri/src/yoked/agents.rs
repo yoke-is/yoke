@@ -153,21 +153,38 @@ pub struct Agent {
 }
 
 impl Agent {
-    /// Whether it is starting or may still run, in `procs` (a [`tree::snapshot`]). `running`
+    /// Whether it is starting or may still run, in `procs` (a [`tree::listed`]). `running`
     /// alone may be out of date: a node that restarted isn't told when an agent it finds still
     /// running exits, so this asks, as [`Agents::list`] does, whether anything in its session, or
-    /// started for it wherever it went, still runs.
+    /// started for it wherever it went, still runs, or its own pid does, which a listing can
+    /// skip as it does a process it can't read.
     pub fn may_run(&self, procs: &[tree::Proc]) -> bool {
         match self.life {
             // A node that stops mid-start saves it as unconfirmed when it loads again, so a
             // start listed by a running node is one under way.
             Life::Starting => true,
-            Life::Running => self.runs(procs),
+            Life::Running => self.runs(procs) || self.leader_may_run(),
             // Spawned, perhaps, before the node stopped: what carries its tag is its process.
             Life::Unconfirmed => tree::tagged_runs(procs, self.tag()),
             Life::Exited | Life::Stopped => false,
         }
     }
+}
+
+/// Whether none of `agents` may run, by this Mac's processes as `listed` reads them. With one
+/// saved as running, or whose spawn wasn't confirmed, a listing that fails, or is empty, which a
+/// real one can't be (it would hold the reader), can't tell nothing of it runs, so it may.
+pub fn none_may_run(agents: &[Agent], listed: impl FnOnce() -> Option<Vec<tree::Proc>>) -> bool {
+    let read = |a: &Agent| matches!(a.life, Life::Running | Life::Unconfirmed);
+    let procs = if agents.iter().any(read) {
+        match listed().filter(|p| !p.is_empty()) {
+            Some(procs) => procs,
+            None => return false,
+        }
+    } else {
+        Vec::new()
+    };
+    !agents.iter().any(|a| a.may_run(&procs))
 }
 
 /// How a Stop of one agent ended, as the spec names the four.
@@ -313,8 +330,9 @@ impl Agents {
             Err(e) => return Err(e),
         };
         // Without a listing nothing seems to run, so a running agent keeps its saved life:
-        // marking it exited here would be saved for good.
-        let procs = listed();
+        // marking it exited here would be saved for good. An empty one is no listing: a real one
+        // holds the node.
+        let procs = listed().filter(|p| !p.is_empty());
         for a in by_id.values_mut() {
             if a.life == Life::Starting {
                 a.life = Life::Unconfirmed;
@@ -359,8 +377,9 @@ impl Agents {
         let any = self.by_id.values().any(|a| {
             a.life == Life::Running || (unsure && a.life == Life::Unconfirmed && a.tag.is_some())
         });
+        // An empty listing failed too: a real one holds the node.
         let procs = if any {
-            (self.listed)()
+            (self.listed)().filter(|p| !p.is_empty())
         } else {
             Some(Vec::new())
         };
@@ -393,6 +412,14 @@ impl Agents {
             (agents, true) => Ok(only_running(agents)),
             (_, false) => Err(UNLISTED_ALL),
         }
+    }
+
+    /// Whether no agent here may run, as [`none_may_run`] tells it from this node's listing. It
+    /// reads the agents as saved: [`Agents::list`] would already show one `exited` by an empty
+    /// listing.
+    pub fn idle(&self) -> bool {
+        let saved: Vec<Agent> = self.saved().cloned().collect();
+        none_may_run(&saved, self.listed)
     }
 
     /// Whether anything agent `id` started may still run, whatever its saved life: its session, a
