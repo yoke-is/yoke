@@ -558,15 +558,20 @@ describe("a press that finds its prompt gone", () => {
   });
 
   it("names another agent's question that closed in the same read beside the note", async () => {
-    const { prompts } = await import("../agentPrompts");
+    const { prompts, readPrompts } = await import("../agentPrompts");
     const { promptCards } = await import("./promptCard");
-    prompts.open.set("p", [ask, { ...ask, id: "pbea", agent: "bea" }]);
+    prompts.open.set("p", [ask, { ...ask, id: "pbea", agent: "bea" }, { ...ask, id: "pcee", agent: "cee" }]);
     prompts.missed.add("pbea");
     world(() => "gone", []);
     promptCards(p as never)[0].querySelector("button")!.click();
     await settle();
     expect(prompts.note.get("p")).toBe(`${missed} bea's question closed without an answer from here: it was answered in its terminal, or is no longer needed.`);
     expect(prompts.about.get("p")).toEqual(["sous", "bea"]);
+    // A later read closes cee's too: the note still belongs to all three.
+    await readPrompts(p as never, busySous as never);
+    expect(prompts.note.get("p")).toContain("bea's question closed");
+    expect(prompts.note.get("p")).toContain("cee's question closed");
+    expect(prompts.about.get("p")).toEqual(["sous", "bea", "cee"]);
   });
 });
 

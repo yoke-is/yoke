@@ -103,7 +103,7 @@ export async function readPrompts(p: Project, st: KitchenStatus) {
     const kept = late === undefined ? undefined : prompts.note.get(p.id);
     if (!kept) prompts.note.delete(p.id);
     const agents = [...new Set(closed.map((x) => x.agent))].filter((a) => !kept || a !== late);
-    if (agents.length) say(p, kept ? [late!, ...agents] : agents, [kept, closedOnItsOwn(agents.map((a) => shownName(p, a)))].filter(Boolean).join(" "));
+    if (agents.length) say(p, kept ? [...new Set([...(prompts.about.get(p.id) ?? []), ...agents])] : agents, [kept, closedOnItsOwn(agents.map((a) => shownName(p, a)))].filter(Boolean).join(" "));
     render();
   }
 }
