@@ -62,9 +62,12 @@ it("acknowledges a staged sketch when Stop wins before draft cleanup",async()=>{
 });
 
 function withHistory(r:ReturnType<typeof rig>,items:SketchHistoryItem[]=[]){
- const scenes=new Map<string,string>(items.map(i=>[i.id,scene(`kept-${i.id}`)]));let next=0;
+ const scenes=new Map<string,string>(items.map(i=>[i.id,scene(`kept-${i.id}`)]));let next=0;let gone:SketchHistoryItem[]=[];
  const history:SketchHistory={list:vi.fn(async()=>items.map(i=>({...i}))),scene:vi.fn(async(id:string)=>scenes.get(id)!),
-  keep:vi.fn(async(keep,_thumb)=>{const id=keep.id??`new-${++next}`;scenes.set(id,keep.scene);items=[{id,name:keep.name,kind:keep.kind,at:1,thumb:"data:image/png;base64,AA=="},...items.filter(i=>i.id!==id)];return{id};})};
+  keep:vi.fn(async(keep,_thumb)=>{const id=keep.id??`new-${++next}`;scenes.set(id,keep.scene);items=[{id,name:keep.name,kind:keep.kind,at:1,thumb:"data:image/png;base64,AA=="},...items.filter(i=>i.id!==id)];return{id};}),
+  remove:vi.fn(async(id:string)=>{gone=[items.find(i=>i.id===id)!,...gone];items=items.filter(i=>i.id!==id);}),
+  restore:vi.fn(async(id:string)=>{items=[...items,gone.find(i=>i.id===id)!].sort((a,b)=>b.at-a.at);gone=gone.filter(i=>i.id!==id);}),
+  removed:vi.fn(async()=>gone.map(({id,name})=>({id,name})))};
  r.io.history=history;return history;
 }
 const press=(root:HTMLElement,text:string)=>[...root.querySelectorAll<HTMLButtonElement>("button")].find(b=>b.textContent===text)!.click();
@@ -133,6 +136,58 @@ it("a sketch reopened from the history can be added to the Library as it was reo
 });
 const discardX=(root:HTMLElement)=>root.querySelector<HTMLButtonElement>('button.sketch-discard[aria-label="Discard sketch"]')!;
 const dialogButton=(label:string)=>[...document.querySelectorAll<HTMLButtonElement>("dialog.confirm-dialog button")].find(b=>b.textContent===label)!;
+const three:SketchHistoryItem[]=[{id:"d3",name:"Header",kind:"draft",at:3,thumb:null},{id:"a2",name:"Red button",kind:"attached",at:2,thumb:null},{id:"d1",name:"",kind:"draft",at:1,thumb:null}];
+const bin=(root:HTMLElement,name:string)=>root.querySelector<HTMLButtonElement>(`[aria-label="Remove sketch ${name}"]`)!;
+const removedLine=(root:HTMLElement)=>root.querySelector<HTMLElement>(".sketch-history-removed")!;
+it("removes a past sketch, offers Undo for the last one removed, and Undo puts it back where it was",async()=>{
+ const r=rig();const history=withHistory(r,[...three]);const root=await r.open();
+ expect(removedLine(root).hidden).toBe(true);
+ const pressed=bin(root,"Red button");pressed.focus();pressed.click();await flush();
+ expect(history.remove).toHaveBeenCalledWith("a2");expect(strip(root)).toEqual(["HeaderDraft","Untitled sketchDraft"]);
+ expect(removedLine(root).textContent).toBe("Removed Red button. You can undo this for a day. Undo");
+ expect(document.activeElement).toBe(bin(root,"Untitled sketch"));
+ bin(root,"Untitled sketch").click();await flush();expect(document.activeElement).toBe(bin(root,"Header"));
+ bin(root,"Header").click();await flush();
+ expect(root.querySelector<HTMLElement>(".sketch-history")!.hidden).toBe(true);expect(document.activeElement).toBe(removedLine(root).querySelector("button"));
+ press(root,"Undo");await flush();expect(strip(root)).toEqual(["HeaderDraft"]);
+ expect(removedLine(root).textContent).toContain("Removed Untitled sketch.");
+ press(root,"Undo");await flush();press(root,"Undo");await flush();
+ expect(strip(root)).toEqual(["HeaderDraft","Red buttonAttached","Untitled sketchDraft"]);expect(removedLine(root).hidden).toBe(true);
+});
+it("still offers Undo when the sketch is closed and opened again",async()=>{
+ const r=rig();withHistory(r,[...three]);const root=await r.open();bin(root,"Header").click();await flush();
+ dropSketches(new Set());const again=await r.open();
+ expect(removedLine(again).textContent).toContain("Removed Header.");
+});
+it("removing the entry of the sketch that is open leaves the sketch, and keeping it makes a new entry",async()=>{
+ const r=rig({scene:scene("saved"),note:"Header",entry:"d3"});const history=withHistory(r,[...three]);const root=await r.open();
+ bin(root,"Header").click();await flush();
+ expect(inlineSketch("p1")).toBe(root);expect(root.querySelector("input")!.value).toBe("Header");
+ expect(vi.mocked(r.io.save).mock.calls.at(-1)![0]).toEqual({scene:scene("saved"),note:"Header"});
+ press(root,"Keep draft");await flush();
+ expect(vi.mocked(history.keep).mock.calls[0][0].id).toBeNull();
+});
+it("says why a sketch couldn't be removed or brought back, and keeps showing it",async()=>{
+ const r=rig();const history=withHistory(r,[...three]);const root=await r.open();
+ vi.mocked(history.remove).mockRejectedValueOnce({kind:"failed",message:"The disk is full."});
+ bin(root,"Header").click();await flush();
+ expect(removedLine(root).textContent).toBe("Couldn't remove Header: The disk is full.");expect(strip(root)).toHaveLength(3);
+ bin(root,"Header").click();await flush();expect(strip(root)).toHaveLength(2);
+ vi.mocked(history.restore).mockRejectedValueOnce({kind:"invalid",message:"That sketch can't be brought back any more."});
+ press(root,"Undo");await flush();expect(removedLine(root).textContent).toBe("Couldn't bring that sketch back: That sketch can't be brought back any more.");
+});
+it("waits for a keep under way before removing, and an older listing never draws a removed sketch again",async()=>{
+ const r=rig();const history=withHistory(r,[...three]);const root=await r.open();r.edit("new");
+ let kept:()=>void=()=>{};const keep=vi.mocked(history.keep).getMockImplementation()!;
+ vi.mocked(history.keep).mockImplementationOnce(async(k,t)=>{await new Promise<void>(resolve=>{kept=resolve;});return keep(k,t);});
+ press(root,"Keep draft");await flush();bin(root,"Header").click();await flush();expect(history.remove).not.toHaveBeenCalled();
+ // The listing after the keep is slow: it answers only once the removal has been drawn.
+ let answer:()=>void=()=>{};const before=[...three];
+ vi.mocked(history.list).mockImplementationOnce(()=>new Promise(resolve=>{answer=()=>resolve(before);}));
+ kept();await flush();expect(history.remove).toHaveBeenCalledWith("d3");
+ expect(strip(root)).toEqual(["Untitled sketchDraft","Red buttonAttached","Untitled sketchDraft"]);
+ answer();await flush();expect(strip(root)).toEqual(["Untitled sketchDraft","Red buttonAttached","Untitled sketchDraft"]);
+});
 it("closes an untouched sketch from the header X without asking, and deletes its draft",async()=>{
  const r=rig();const root=await r.open();discardX(root).click();await flush();
  expect(document.querySelector("dialog.confirm-dialog")).toBeNull();
