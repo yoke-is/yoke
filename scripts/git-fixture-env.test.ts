@@ -21,7 +21,7 @@ function signingRepo() {
   const env = gitFixtureEnv();
   execFileSync("git", ["init", "-q", "-b", "main", join(dir, "repo")], { env });
   const repo = join(dir, "repo");
-  for (const [k, v] of [["commit.gpgsign", "true"], ["tag.gpgsign", "true"], ["gpg.program", gpg]]) {
+  for (const [k, v] of [["commit.gpgsign", "true"], ["tag.gpgsign", "true"], ["gpg.format", "openpgp"], ["gpg.program", gpg]]) {
     execFileSync("git", ["config", "--local", k, v], { cwd: repo, env });
   }
   return { dir, repo };
@@ -44,7 +44,7 @@ it("never signs a fixture's commits or tags, and keeps the config the caller pas
   expect(commit.status).toBe(0);
   expect(git("tag", "-a", "v1", "-m", "tag").status).toBe(0);
   expect(git("cat-file", "-p", "HEAD").stdout).not.toContain("gpgsig");
-  expect(git("cat-file", "-p", "v1").stdout).not.toContain("BEGIN PGP");
+  expect(git("cat-file", "-p", "v1").stdout).not.toContain("-----BEGIN");
   expect(existsSync(join(dir, "gpg-ran"))).toBe(false);
   expect(git("config", "--get", "core.hooksPath").stdout.trim()).toBe("/dev/null");
 });

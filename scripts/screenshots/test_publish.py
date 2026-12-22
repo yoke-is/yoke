@@ -53,13 +53,13 @@ class PublishTest(unittest.TestCase):
         # test seven more git processes, and the suite runs in one test with a fixed time limit.
         # Throwaway commits must not depend on the person's own signing setup (a gpg waiting on a passphrase).
         with open(self.remote / "config", "a") as config:
-            config.write(f"[core]\n\thooksPath = {json.dumps(str(hooks))}\n")
+            config.write(f"[core]\n\thooksPath = {json.dumps(str(hooks), ensure_ascii=False)}\n")
         with open(self.repo / ".git" / "config", "a") as config:
             config.write(
-                f"[core]\n\thooksPath = {json.dumps(str(hooks))}\n"
+                f"[core]\n\thooksPath = {json.dumps(str(hooks), ensure_ascii=False)}\n"
                 "[user]\n\tname = Test\n\temail = test@example.com\n"
                 "[commit]\n\tgpgsign = false\n[tag]\n\tgpgsign = false\n"
-                f"[remote \"origin\"]\n\turl = {json.dumps(str(self.remote))}\n"
+                f"[remote \"origin\"]\n\turl = {json.dumps(str(self.remote), ensure_ascii=False)}\n"
                 "\tfetch = +refs/heads/*:refs/remotes/origin/*\n"
             )
         self.first = self.commit("first")
