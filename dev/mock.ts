@@ -2299,6 +2299,15 @@ mockIPC(async (cmd, args) => {
       const answer = listed as { beads?: Record<string, unknown>[] };
       return answer.beads ? { ...answer, beads: withLastComments(answer.beads) } : listed;
     }
+    case "bead_create": {
+      const hooks = window as unknown as { __bdWriteMs?: number; __bdWriteFails?: unknown };
+      if (hooks.__bdWriteMs) await new Promise((r) => setTimeout(r, hooks.__bdWriteMs));
+      if (hooks.__bdWriteFails) throw hooks.__bdWriteFails;
+      const bead = `yoke-new${SAMPLE_BEADS.length}`;
+      const at = new Date().toISOString();
+      SAMPLE_BEADS.push({ id: bead, title: a.title, description: "", status: "open", issue_type: a.kind, priority: 2, assignee: null, labels: [], parent: null, dependencies: [], created_at: at, updated_at: at, closed_at: null });
+      return bead;
+    }
     case "bead_set_priority":
       logField(a.bead, "priority", priorities.get(a.bead) ?? (SAMPLE_BEADS.find((x) => x.id === a.bead) as { priority?: number } | undefined)?.priority, Number(a.priority));
       priorities.set(a.bead, Number(a.priority));

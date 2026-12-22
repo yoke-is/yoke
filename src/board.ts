@@ -7,7 +7,8 @@ import type { RiskSettings } from "./autonomyLogic";
 import { focusAgain } from "./dom";
 import { browserGuest } from "./platform";
 import { ARCI, ARCI_HELP, RACI_HELP } from "./arciLogic";
-import { holderPicker, newTask, statusPicker, type NewTask } from "./components/serverTask";
+import { newItem, newItemForm, type NewKind } from "./components/newItem";
+import { holderPicker, statusPicker } from "./components/serverTask";
 import { restorePeopleSuggestions, taskPeoplePicker, type PersonFace } from "./components/taskPeoplePicker";
 import "./board.css";
 import "./boardEpicPills.css";
@@ -31,7 +32,7 @@ import { closesOnEscape } from "./components/sidePanel";
 import { STALE_CHOICES, STALE_UNITS, keptByStale, lastMoved, lastUpdateText, readStaleFilter, type StaleFilter, type StaleUnit } from "./boardAgeLogic";
 import { hiddenByKindText, keptByKind, readBoardKinds, toggleBoardKind, type BoardKind, type BoardKinds } from "./boardKindsLogic";
 import { anyFacet, hiddenByFacetsText, keptByFacets, NO_FACETS, PRIORITY_VALUES, readBoardFacets, SIZE_CODES, type BoardFacets } from "./boardFacetsLogic";
-import { Check, ChevronDown, GitMerge, GitPullRequest, MessageSquare, Rocket, Send, Undo2, X } from "lucide";
+import { Check, ChevronDown, GitMerge, GitPullRequest, MessageSquare, Plus, Rocket, Send, Undo2, X } from "lucide";
 import { taskShipping } from "./shipStage";
 import { shippedIn, type Shipping } from "./shipStageLogic";
 import {
@@ -1032,7 +1033,7 @@ class Board {
     return bead ? { bead, comments: [] } : { kind: "failed", message: "This task isn't in what the project owner has shared." };
   }
 
-  private readonly newTask: NewTask = { draft: "", adding: false };
+  private readonly adding = { epic: newItem(), task: newItem() };
 
   private get server() {
     return this.links.server?.();
@@ -1046,6 +1047,12 @@ class Board {
   /** This person can't change a task here. */
   private get fixed(): boolean {
     return this.room && !this.server?.write;
+  }
+
+  /** This person can add tasks and epics here. Yoke adds none to a Postgres or Linear Board. */
+  private get addable(): boolean {
+    if (this.fixed || !this.beads) return false;
+    return !!this.server || (this.project.storage?.tasks ?? "beads") === "beads";
   }
 
   get openTask(): string | null {
@@ -1454,7 +1461,6 @@ class Board {
     if (this.stale && !this.presentation) nodes.push(h("p", { class: "board-updating", role: "status" }, "Updating…"));
     if (this.error && !this.presentation) nodes.push(this.refreshNote(this.error));
     if (this.labelFilter !== null && !this.presentation) nodes.push(this.labelFilterBar(this.labelFilter));
-    if (!this.presentation && this.server?.write) nodes.push(newTask(this.newTask, (title) => this.create(title), () => this.render()));
     const byId = new Map(known.map((b) => [b.id, b]));
     // A guest's work waits in the same line as the host's: their cards say where.
     // A snapshot that left tasks out can't number the line truly, so it doesn't number it.
@@ -1717,12 +1723,14 @@ class Board {
     const focusKey = inside ? active.dataset.filterKey : undefined;
     // A poll redraws the filters too: what is half typed in the custom amount stays, with the focus.
     const typing = inside && active instanceof HTMLInputElement && active.name ? { name: active.name, value: active.value } : null;
-    this.filtersEl.replaceChildren(...(this.presentation ? [] : this.filterButtons()));
+    const caret = typing && active instanceof HTMLInputElement && active.type === "text" ? [active.selectionStart, active.selectionEnd] as const : null;
+    this.filtersEl.replaceChildren(...(this.presentation ? [] : [...this.filterButtons(), ...(this.addable ? [this.addButtons()] : [])]));
     if (typing) {
       const again = this.filtersEl.querySelector<HTMLInputElement>(`input[name="${typing.name}"]`);
       if (again) {
         again.value = typing.value;
         again.focus({ preventScroll: true });
+        if (caret) again.setSelectionRange(...caret);
       }
     } else if (focusKey) this.filtersEl.querySelector<HTMLElement>(`[data-filter-key="${focusKey}"]`)?.focus({ preventScroll: true });
   }
@@ -1804,6 +1812,24 @@ class Board {
     }
     if (this.readingAges()) nodes.push(h("span", { class: "board-stale-reading", role: "status" }, this.commentsFailed ? "Couldn't read last updates. Trying again…" : "Reading last updates…"));
     return nodes;
+  }
+
+  /** + Epic and + Task, at the end of the filter row, each with its form while open. */
+  private addButtons(): HTMLElement {
+    return h("span", { class: "board-add" }, ...(["epic", "task"] as const).map((kind) => {
+      const name = `new-${kind}`;
+      const open = this.filterOpen === name;
+      const b = h("button", { type: "button", class: "add-item", "data-filter-key": `filter-${name}`, "aria-expanded": String(open), "aria-label": `New ${kind}` }, icon(Plus, 13), kind === "epic" ? "Epic" : "Task");
+      b.addEventListener("click", () => this.openFilter(open ? null : name, open ? undefined : `${name}-title`));
+      const form = open ? newItemForm(kind, this.adding[kind], {
+        add: () => void this.create(kind),
+        cancel: () => {
+          this.adding[kind] = newItem();
+          this.openFilter(null, `filter-${name}`);
+        },
+      }) : null;
+      return h("span", { class: "add-item-wrap" }, b, form);
+    }));
   }
 
   /** "Not updated in": narrows In progress to tasks that haven't moved for the chosen time. */
@@ -2501,16 +2527,37 @@ class Board {
     return panel;
   }
 
-  private async create(title: string): Promise<boolean> {
+  /** Adds what is typed in `kind`'s form, then opens it, so it is in view whatever the filters hide. */
+  private async create(kind: NewKind) {
+    const form = this.adding[kind];
+    form.adding = true;
+    form.error = "";
+    this.drawFilters();
+    let id: string;
     try {
-      const id = await this.call<string>("bead_create", { id: this.project.id, title });
-      this.reread();
-      this.toast(`Added ${this.label(id)} to Backlog.`);
-      return true;
+      id = await this.call<string>("bead_create", { id: this.project.id, title: form.draft.trim(), kind });
     } catch (e) {
-      this.toast(`Couldn't add the task: ${plainWords(this.call, e)}`);
-      return false;
+      form.adding = false;
+      form.error = `Couldn't add the ${kind}: ${plainWords(this.call, e)}`;
+      // One that timed out can still have been added.
+      void this.reread();
+      if (this.filterOpen === `new-${kind}`) this.drawFilters();
+      else this.toast(form.error);
+      return;
     }
+    this.adding[kind] = newItem();
+    if (this.filterOpen === `new-${kind}`) this.filterOpen = null;
+    void this.reread();
+    const label = beadLabel(id, kind === "epic");
+    this.toast(`Added ${label}.`, () => void this.unadd(id, label));
+    await this.open(id);
+  }
+
+  /** Undo of an add: closes it, which keeps its history. */
+  private async unadd(id: string, label: string) {
+    if ((await this.write(id, { kind: "status", status: "closed" })) !== null) this.toast(`Closed ${label}.`);
+    void this.reread();
+    if (this.detail?.id === id) await this.reload(id);
   }
 
   private async hold(b: Bead, to: string) {

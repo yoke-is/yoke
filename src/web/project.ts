@@ -310,10 +310,10 @@ export class ServerProject {
   status() {
     return { kitchen_id: this.id, agents: this.agents().map(({ name, owner }) => ({ name, role: 'cook', state: 'unknown', active: null, owner: { id: owner, name: this.name(owner) } })) };
   }
-  async create(title: string): Promise<string> {
-    const { id, seq } = await this.write<{ id: string; seq: number }>('POST', '/tasks', { title });
+  async create(title: string, kind: 'task' | 'epic'): Promise<string> {
+    const { id, seq } = await this.write<{ id: string; seq: number }>('POST', '/tasks', { title, issue_type: kind });
     // Its own event, with every field, may have come first.
-    if (!this.tasks.has(id)) await this.apply({ kind: 'task', ref: id, seq, data: { title, status: 'open', issue_type: 'task', priority: 2, labels: [] } } as unknown as LogEvent);
+    if (!this.tasks.has(id)) await this.apply({ kind: 'task', ref: id, seq, data: { title, status: 'open', issue_type: kind, priority: 2, labels: [] } } as unknown as LogEvent);
     return id;
   }
   /** Changes fields, and shows them at once rather than when their event comes back. */

@@ -3,7 +3,7 @@
 //! carries a request id (`Project::ask`), so one whose answer was lost runs once when sent again.
 
 use super::{Refusal, Server};
-use crate::beads::Write;
+use crate::beads::{NewKind, Write};
 use serde_json::{json, Value};
 
 /// How many times a change worked out from what the task held is tried when someone else changed
@@ -12,6 +12,21 @@ const TRIES: usize = 3;
 
 pub fn priority(server: &dyn Server, id: &str, priority: u8) -> Result<(), String> {
     patch(server, id, json!({ "priority": priority }))
+}
+
+/// Adds an open task or epic called `title`; returns the id the server gave it.
+pub fn create(server: &dyn Server, kind: NewKind, title: &str) -> Result<String, String> {
+    let made = server
+        .ask(
+            "POST",
+            "/tasks",
+            Some(json!({ "title": title, "issue_type": kind.name() })),
+        )
+        .map_err(words)?;
+    made["id"].as_str().map(str::to_string).ok_or_else(|| {
+        "The project server didn't say what it added. Check the Board before adding it again."
+            .into()
+    })
 }
 
 /// Applies `w`, as `beads::write` would to bd, to task `id`. `w` was checked by then.

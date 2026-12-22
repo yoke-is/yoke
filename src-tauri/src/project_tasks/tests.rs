@@ -270,6 +270,12 @@ impl Server for Fake {
                 self.change(id, body);
                 Ok(json!({ "id": id, "seq": self.task(id)["seq"] }))
             }
+            // As relay/src/projectLog.ts addTask.
+            ("POST", "/tasks") => {
+                let id = format!("t-{}", self.tasks.borrow().len());
+                self.change(&id, body.unwrap());
+                Ok(json!({ "id": id, "seq": self.events.borrow().len() }))
+            }
             ("POST", one) if one.starts_with("/tasks/") && one.ends_with("/comments") => {
                 let id = &one["/tasks/".len()..one.len() - "/comments".len()];
                 if self.task(id).is_null() {

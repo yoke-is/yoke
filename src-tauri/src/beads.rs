@@ -1827,6 +1827,86 @@ pub enum Write {
     },
 }
 
+/// What a person can add from the Board.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NewKind {
+    Task,
+    Epic,
+}
+
+impl NewKind {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            NewKind::Task => "task",
+            NewKind::Epic => "epic",
+        }
+    }
+}
+
+/// Add an open task or epic called `title`, in no epic, as `actor`; returns its id.
+pub fn create(
+    b: &KitchenBridge,
+    project: &Project,
+    kind: NewKind,
+    title: &str,
+    actor: &str,
+) -> Result<String> {
+    reaching(b, |moved| {
+        create_with(b, project, kind, title, actor, moved)
+    })
+}
+
+fn create_with(
+    b: &KitchenBridge,
+    project: &Project,
+    kind: NewKind,
+    title: &str,
+    actor: &str,
+    moved: &Moved,
+) -> Result<String> {
+    let title = title.trim();
+    if title.is_empty() || title.contains(['\n', '\r']) {
+        return Err(BridgeError::Invalid("a title is one line of text".into()));
+    }
+    if TaskStore::for_project(b.store(), &project.id)?.is_some() {
+        return Err(BridgeError::Refused(
+            "Yoke can't add tasks where this project keeps them. Add it there and it shows here."
+                .into(),
+        ));
+    }
+    if let Some(server) = moved_to(b, project, moved.servers)? {
+        let id = project_tasks::board::create(server.as_ref(), kind, title)
+            .map_err(BridgeError::Refused)?;
+        (moved.catch_up)(project);
+        return Ok(id);
+    }
+    // `=` keeps a title that starts with `-` the flag's value.
+    let args = [
+        "create",
+        &format!("--title={title}"),
+        "--type",
+        kind.name(),
+        "--silent",
+        "--actor",
+        actor,
+    ];
+    let said = bd(b, project, &args).map_err(|e| match e {
+        BridgeError::Timeout(_) => BridgeError::Unconfirmed(
+            "it may have been added. Check the Board before adding it again".into(),
+        ),
+        e => e,
+    })?;
+    // A notice may come before the id, which is the last line.
+    let id = said.trim().lines().last().unwrap_or_default().trim();
+    check_bead_id(id).map_err(|_| {
+        BridgeError::Unconfirmed(
+            "bd didn't say what it added. Check the Board before adding it again".into(),
+        )
+    })?;
+    Ok(id.to_string())
+}
+
 /// Why `bead` may not go In progress: a task needs someone Responsible for it (its
 /// assignee) first, and stays in Backlog until it has one. An epic's status comes from its
 /// tasks.
@@ -4056,6 +4136,56 @@ mod tests {
         assert_eq!(task["status"], "closed");
         assert_eq!(task["labels"], serde_json::json!(["ui", "ux"]));
         assert_eq!(task["metadata"], serde_json::json!({ "team": "x" }));
+        assert!(rig.calls().is_empty(), "bd was asked: {:?}", rig.calls());
+    }
+
+    #[test]
+    fn a_new_task_or_epic_goes_to_bd_and_answers_with_its_id() {
+        let (rig, p, _) = on_server(false);
+        rig.kitchen_cases("  create) echo 'note: syncing'; echo p-9 ;;");
+        let add = |kind, title: &str| create(&rig.bridge, &p, kind, title, "Pat");
+        assert_eq!(add(NewKind::Epic, " -x plan ").unwrap(), "p-9");
+        assert_eq!(add(NewKind::Task, "Water").unwrap(), "p-9");
+        assert_eq!(
+            rig.calls(),
+            [
+                "create|--title=-x plan|--type|epic|--silent|--actor|Pat",
+                "create|--title=Water|--type|task|--silent|--actor|Pat",
+            ]
+            .map(|line| line.split('|').map(str::to_string).collect::<Vec<_>>())
+        );
+    }
+
+    #[test]
+    fn a_new_task_needs_a_one_line_title_and_an_answer_with_no_id_says_to_look_first() {
+        let (rig, p, _) = on_server(false);
+        let add = |title: &str| create(&rig.bridge, &p, NewKind::Task, title, "Pat");
+        for title in ["  ", "a\nb"] {
+            assert!(matches!(add(title), Err(BridgeError::Invalid(_))));
+        }
+        assert!(rig.calls().is_empty());
+        rig.kitchen_cases("  create) echo 'all done here' ;;");
+        let said = add("Water").unwrap_err();
+        assert!(matches!(said, BridgeError::Unconfirmed(_)), "{said}");
+        assert!(said.to_string().contains("Check the Board"), "{said}");
+    }
+
+    #[test]
+    fn a_new_epic_in_a_moved_project_is_made_on_its_server_and_not_in_bd() {
+        let (rig, p, server) = on_server(true);
+        let caught_up = std::cell::Cell::new(0);
+        let catch_up = |_: &Project| caught_up.set(caught_up.get() + 1);
+        let servers = the(&server);
+        let moved = Moved {
+            servers: &servers,
+            catch_up: &catch_up,
+        };
+        let id = create_with(&rig.bridge, &p, NewKind::Epic, "Plan", "Pat", &moved).unwrap();
+        assert_eq!(server.task(&id)["title"], "Plan");
+        assert_eq!(server.task(&id)["issue_type"], "epic");
+        assert_eq!(caught_up.get(), 1);
+        server.refuse("viewer");
+        assert!(create_with(&rig.bridge, &p, NewKind::Epic, "Two", "Pat", &moved).is_err());
         assert!(rig.calls().is_empty(), "bd was asked: {:?}", rig.calls());
     }
 

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
-import { boardView, openBead, stopBoard } from "./board";
+import { boardFilters, boardView, openBead, stopBoard } from "./board";
 import { room, beads } from "./boardTestFixtures";
 afterEach(() => stopBoard());
 
@@ -22,14 +22,17 @@ it("lets someone who may work add a task, hand it over and write about it", asyn
   holder.value = "Vera";
   holder.dispatchEvent(new Event("change"));
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("bead_write", { id: room.id, bead: beads[0].id, write: { kind: "assignee", assignee: "Vera" } }));
-  const title = el.querySelector<HTMLInputElement>(".new-task-title")!;
+  const bar = boardFilters(room.id)!;
+  bar.querySelector<HTMLButtonElement>('[aria-label="New task"].add-item')!.click();
+  const title = bar.querySelector<HTMLInputElement>(".new-item-title")!;
   title.value = "Water";
   title.dispatchEvent(new Event("input"));
-  el.querySelector<HTMLFormElement>(".new-task")!.requestSubmit();
-  await vi.waitFor(() => expect(call).toHaveBeenCalledWith("bead_create", { id: room.id, title: "Water" }));
-  // The box on screen afterwards, not the one pressed, is empty and ready for the next.
-  await vi.waitFor(() => expect(el.querySelector<HTMLButtonElement>(".new-task-add")!.disabled).toBe(false));
-  expect(el.querySelector<HTMLInputElement>(".new-task-title")!.value).toBe("");
+  bar.querySelector<HTMLFormElement>(".new-item")!.requestSubmit();
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith("bead_create", { id: room.id, title: "Water", kind: "task" }));
+  await vi.waitFor(() => expect(bar.querySelector(".new-item")).toBeNull());
+  // The mock answers every write "Vera", so that is the new task's id; go back to the first one.
+  await openBead(beads[0].id);
+  await vi.waitFor(() => expect(el.querySelector(".drawer .server-task-status")).not.toBeNull());
   const status = el.querySelector<HTMLSelectElement>(".drawer .server-task-status")!;
   status.value = "done";
   status.dispatchEvent(new Event("change"));
@@ -40,5 +43,7 @@ it("lets someone who may work add a task, hand it over and write about it", asyn
 
 it("gives a viewer the comments and nothing that changes a task or writes about it", async () => {
   const { el } = await board(false);
-  expect(el.querySelector(".new-task, .discussion-box, .server-task-status, .server-task-holder, [data-drag], input.task-title")).toBeNull();
+  expect(boardFilters(room.id)!.querySelector(".filter-btn")).not.toBeNull();
+  expect(boardFilters(room.id)!.querySelector(".add-item")).toBeNull();
+  expect(el.querySelector(".discussion-box, .server-task-status, .server-task-holder, [data-drag], input.task-title")).toBeNull();
 });
