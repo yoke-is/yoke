@@ -281,6 +281,7 @@ impl Threads {
             thread,
             self,
             false,
+            resent && crate::preamble::in_card_discussion(&words),
         )?;
         // A retry is Yoke's doing, not the person's: it never counts as them writing.
         let author = match retry {
@@ -434,6 +435,25 @@ mod tests {
                 1,
                 "{status}"
             );
+        }
+    }
+
+    #[test]
+    fn a_discussion_post_sent_again_keeps_its_card_brief_and_a_reminder_of_one_has_none() {
+        let brief = "posted in a card's Discussion";
+        let words = "re: task-x1 grill this plan";
+        for (status, again) in [("failed", true), ("queued", false)] {
+            let s = Swarm::on(LOCAL);
+            s.message("m1", "t0");
+            s.says(&[("sous", idle())], &[("t0", "sous", status)]);
+            let e = s
+                .threads
+                .ask_again(&s.rig.bridge, &s.project.id, "m1", words, None)
+                .unwrap();
+            assert_eq!(resent(&e), again, "{status}");
+            let sent = tickets(&s);
+            assert_eq!(sent.len(), 1, "{status}");
+            assert_eq!(sent[0].contains(brief), again, "{status}: {}", sent[0]);
         }
     }
 

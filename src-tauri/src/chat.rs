@@ -1585,6 +1585,7 @@ impl Threads {
                 thread,
                 self,
                 hand_off,
+                crate::preamble::in_card_discussion(text),
             )
         };
         let unconfirmed = match sent {
