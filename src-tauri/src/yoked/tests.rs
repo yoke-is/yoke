@@ -154,7 +154,9 @@ impl Client {
     }
 
     fn next(&mut self, want: &dyn Fn(&Message) -> bool) -> Message {
-        self.next_within(want, Duration::from_secs(5))
+        // Long: an answer can wait on a sync to disk or a system program, as pairing's does, and
+        // a busy Mac has held those up for over 5 s.
+        self.next_within(want, Duration::from_secs(20))
             .expect("no matching message")
     }
 
@@ -1209,6 +1211,130 @@ fn a_concierge_starts_an_agent_and_is_refused_another_projects_report_over_stdio
         !events.iter().map(body).any(|e| e["kind"] == "agent.report"),
         "{events:?}"
     );
+}
+
+/// A stand-in Claude Code Concierge that, in its turn, lists the node's tools over its own stdout,
+/// then asks to start a helper each time `go1.txt`, `go2.txt` and `go3.txt` appear, and records
+/// each answer. The helper it starts (prompt "help") just ends its turn.
+const RAISED_CLAUDE: &str = r#"#!/bin/sh
+[ "$1" = auth ] && { echo '{"loggedIn": true}'; exit 0; }
+[ -f args.txt ] || printf '%s\n' "$*" > args.txt
+call() {
+  printf '{"type":"control_request","request_id":"%s","request":{"subtype":"mcp_message","server_name":"yoke","message":{"jsonrpc":"2.0","id":%s,"method":"tools/call","params":{"name":"%s","arguments":%s}}}}\n' "$1" "$2" "$3" "$4"
+}
+start_when() {
+  while [ ! -f "$1" ]; do sleep 0.05; done
+  call "$2" "$3" start_agent '{"name":"helper","prompt":"help"}'
+}
+while read -r line; do
+  case "$line" in
+    *'"request_id":"k0"'*) printf '%s\n' "$line" >> tools.txt; start_when go1.txt k1 1 ;;
+    *'"request_id":"k1"'*) printf '%s\n' "$line" >> tools.txt; start_when go2.txt k2 2 ;;
+    *'"request_id":"k2"'*) printf '%s\n' "$line" >> tools.txt; start_when go3.txt k3 3 ;;
+    *'"request_id":"k3"'*)
+      printf '%s\n' "$line" >> tools.txt
+      echo '{"type":"result","subtype":"success","is_error":false,"result":"done"}' ;;
+    *control_request*) echo '{"type":"control_response","response":{"subtype":"success","request_id":"open"}}' ;;
+    *'"content":"help"'*)
+      echo '{"type":"system","subtype":"init","session_id":"s2"}'
+      echo '{"type":"result","subtype":"success","is_error":false,"result":"helped"}' ;;
+    *'"type":"user"'*)
+      echo '{"type":"system","subtype":"init","session_id":"s1"}'
+      echo '{"type":"control_request","request_id":"k0","request":{"subtype":"mcp_message","server_name":"yoke","message":{"jsonrpc":"2.0","id":0,"method":"tools/list"}}}' ;;
+  esac
+done
+"#;
+
+#[test]
+fn a_concierge_raised_and_lowered_as_it_runs_is_answered_by_its_level_now_over_stdio() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let bin = home.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(bin.join("claude"), RAISED_CLAUDE).unwrap();
+    fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+    let n = node(
+        home.path(),
+        Arc::new(StandInKitchen::default()),
+        Timing::default(),
+    );
+    let _end = EndAgents(n.shared.clone());
+    let mut c = Client::connected(&n);
+    let work = home.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let r = c.ask(
+        "con",
+        "agent.start",
+        json!({"name": "Lead", "project": "p1", "folder": work, "prompt": "lead", "runtime": "claude",
+               "role": "concierge", "autonomy": "intern"}),
+    );
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    let tools = work.join("tools.txt");
+    let answer = |k: usize| -> Value {
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            let lines: Vec<String> = fs::read_to_string(&tools)
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_string)
+                .collect();
+            if lines.len() > k {
+                let a: Value = serde_json::from_str(&lines[k]).unwrap();
+                return a["response"]["response"]["mcp_response"].clone();
+            }
+            assert!(Instant::now() < until, "no answer {k}: {lines:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let refused = json!({"content": [{"type": "text",
+        "text": "At Intern, the Concierge asks its person before starting an agent."}], "isError": true});
+
+    // Started at Intern, it is still offered the tool, and allowed to ask for it unprompted.
+    let listed: Vec<Value> = answer(0)["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].clone())
+        .collect();
+    assert_eq!(
+        listed,
+        [json!("whoami"), json!("report"), json!("start_agent")]
+    );
+    let args = fs::read_to_string(work.join("args.txt")).unwrap();
+    assert!(args.contains("mcp__yoke__start_agent"), "{args}");
+    // At Intern the node refuses it.
+    fs::write(work.join("go1.txt"), "").unwrap();
+    assert_eq!(answer(1)["result"], refused);
+
+    // Raised as it runs, its next ask starts the helper.
+    let r = c.ask(
+        "up",
+        "agent.autonomy",
+        json!({"agent": "con", "autonomy": "teammate"}),
+    );
+    assert_eq!(body(&r)["result"], "Teammate", "{r:?}");
+    fs::write(work.join("go2.txt"), "").unwrap();
+    let started = answer(2);
+    assert_eq!(started["id"], 2);
+    assert_eq!(started["result"]["isError"], false, "{started}");
+    let list = body(&c.ask("l", "agent.list", json!({})));
+    let names: Vec<&str> = list["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|a| a["name"].as_str())
+        .collect();
+    assert!(names.contains(&"helper"), "{list}");
+
+    // Lowered again, its next ask is refused.
+    let r = c.ask(
+        "down",
+        "agent.autonomy",
+        json!({"agent": "con", "autonomy": "intern"}),
+    );
+    assert_eq!(body(&r)["result"], "Intern", "{r:?}");
+    fs::write(work.join("go3.txt"), "").unwrap();
+    assert_eq!(answer(3)["result"], refused);
 }
 
 #[test]
@@ -2687,6 +2813,7 @@ fn a_project_the_server_cant_read_is_attached_again_after_a_growing_wait() {
         drop: (Duration::from_millis(50), Duration::from_secs(1)),
         unread: (Duration::from_millis(300), Duration::from_secs(10)),
         steady: Duration::from_secs(60),
+        ..Default::default()
     };
     let quit = Arc::new(AtomicBool::new(false));
     let (s, q) = (n.shared.clone(), quit.clone());
@@ -2767,6 +2894,7 @@ fn following(
         drop: (Duration::from_millis(50), Duration::from_secs(1)),
         unread,
         steady: Duration::from_secs(60),
+        ..Default::default()
     };
     let quit = Arc::new(AtomicBool::new(false));
     let (s, q) = (n.shared.clone(), quit.clone());
@@ -3238,14 +3366,24 @@ fn verify(key: &super::key::NodeKey, message: &str, sig: &Value) {
         .expect("signed this challenge");
 }
 
-/// The next binary frame on a data connection: its header line, and how many bytes follow.
-fn part(ws: &mut ServerSide) -> (Value, usize) {
+/// The next binary frame on a data connection: its header line, how many bytes follow, and the
+/// acknowledgement relay/src/nodeData.ts sends for it, which counts the whole frame.
+fn part(ws: &mut ServerSide) -> (Value, usize, Value) {
+    let until = Instant::now() + Duration::from_secs(10);
     loop {
-        if let tungstenite::Message::Binary(b) = ws.read().unwrap() {
+        assert!(Instant::now() < until, "no part came");
+        let m = match ws.read() {
+            Err(tungstenite::Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                continue
+            }
+            m => m.unwrap(),
+        };
+        if let tungstenite::Message::Binary(b) = m {
             let nl = b.iter().position(|&c| c == b'\n').expect("a header line");
             let header: Value = serde_json::from_slice(&b[..nl]).unwrap();
             assert!(nl <= 1024, "the header fits the server's slack");
-            return (header, b.len() - nl - 1);
+            let ack = json!({"type": "ack", "bytes": b.len()});
+            return (header, b.len() - nl - 1, ack);
         }
     }
 }
@@ -3287,13 +3425,13 @@ fn agent_output_goes_on_the_data_connection_and_a_transfer_there_holds_up_no_sto
         let mut f = fs::OpenOptions::new().append(true).open(&out).unwrap();
         f.write_all(&vec![b'x'; 8 << 20]).unwrap();
     }
-    fs::create_dir_all(local.parent().unwrap()).unwrap();
-    fs::write(&local, "local only\n").unwrap();
     let start: super::agents::Start = serde_json::from_value(
         json!({"name": "l1", "project": "p1", "folder": work, "prompt": "work", "autonomy": "teammate"}),
     )
     .unwrap();
     n.shared.lock().agents.begin("l1", &start).unwrap();
+    fs::create_dir_all(local.parent().unwrap()).unwrap();
+    fs::write(&local, "local only\n").unwrap();
 
     let quit = Arc::new(AtomicBool::new(false));
     let (s, q) = (n.shared.clone(), quit.clone());
@@ -3343,7 +3481,7 @@ fn agent_output_goes_on_the_data_connection_and_a_transfer_there_holds_up_no_sto
     );
 
     // The output goes in 1 MiB parts, the next only once the last is acknowledged.
-    let (h, bytes) = part(&mut wire);
+    let (h, bytes, ack) = part(&mut wire);
     assert_eq!(
         (
             h["type"].as_str(),
@@ -3354,11 +3492,13 @@ fn agent_output_goes_on_the_data_connection_and_a_transfer_there_holds_up_no_sto
         (Some("output"), Some("a1"), Some(project.as_str()), Some(0))
     );
     assert_eq!((h["bytes"].as_u64(), bytes), (Some(1 << 20), 1 << 20));
-    post(&mut wire, json!({"type": "ack", "bytes": bytes}));
-    let (h, _) = part(&mut wire);
+    post(&mut wire, ack);
+    let (h, ..) = part(&mut wire);
     assert_eq!(h["offset"].as_u64(), Some(1 << 20), "{h}");
     assert_eq!(
-        super::data::Sent::read(&n.dir).agents["a1"],
+        super::data::Sent::read(&n.dir, &super::pairing::Paired::read(&n.dir, &key).unwrap())
+            .agents["a1"]
+            .bytes,
         1 << 20,
         "what the server acknowledged is saved"
     );
@@ -3393,13 +3533,7 @@ fn agent_output_goes_on_the_data_connection_and_a_transfer_there_holds_up_no_sto
     // Stop everything: the data connection closes, and sends nothing until Resume.
     let r = c.ask("s2", "stop", json!({"agents_only": true}));
     assert_eq!(body(&r)["ok"], true, "{r:?}");
-    let until = Instant::now() + Duration::from_secs(5);
-    loop {
-        match wire.read() {
-            Ok(tungstenite::Message::Close(_)) | Err(_) => break,
-            Ok(_) => assert!(Instant::now() < until, "the data connection stays open"),
-        }
-    }
+    closes(&mut wire);
     l.set_nonblocking(true).unwrap();
     std::thread::sleep(Duration::from_millis(800));
     assert!(l.accept().is_err(), "no data connection while stopped");
@@ -3419,14 +3553,14 @@ fn agent_output_goes_on_the_data_connection_and_a_transfer_there_holds_up_no_sto
     let mut offset = 1 << 20;
     let total = fs::metadata(&out).unwrap().len();
     while offset < total {
-        let (h, bytes) = part(&mut wire);
+        let (h, bytes, ack) = part(&mut wire);
         assert_eq!(
             (h["agent"].as_str(), h["offset"].as_u64()),
             (Some("a1"), Some(offset))
         );
         assert!(bytes <= 1 << 20, "parts never pass the relay's 1 MiB");
         offset += bytes as u64;
-        post(&mut wire, json!({"type": "ack", "bytes": bytes}));
+        post(&mut wire, ack);
     }
     wire.get_ref()
         .set_read_timeout(Some(Duration::from_millis(800)))
@@ -3438,6 +3572,208 @@ fn agent_output_goes_on_the_data_connection_and_a_transfer_there_holds_up_no_sto
     quit.store(true, Ordering::SeqCst);
     up.join().unwrap();
     data.join().unwrap();
+}
+
+/// A node paired with a stand-in server, following one project, where agent `a1` has written
+/// `text`; its data connection runs until this is dropped.
+struct DataNode {
+    n: Node,
+    c: Client,
+    key: Arc<super::key::NodeKey>,
+    l: std::net::TcpListener,
+    server: String,
+    project: String,
+    out: PathBuf,
+    quit: Arc<AtomicBool>,
+    data: Option<std::thread::JoinHandle<()>>,
+}
+
+impl DataNode {
+    /// Its waits are long enough that a test held up on a busy Mac doesn't lose its connection.
+    fn new(home: &Path, text: &str) -> DataNode {
+        DataNode::hearing(home, text, Duration::from_secs(20))
+    }
+
+    /// One that waits `quiet` to hear from the server.
+    fn hearing(home: &Path, text: &str, quiet: Duration) -> DataNode {
+        let n = node(home, Arc::default(), Timing::default());
+        let key = Arc::new(super::key::for_test());
+        n.shared.lock().node_key = super::server::KeyState::Ready(key.clone());
+        let (l, server) = stand_in_server();
+        let mut c = Client::connected(&n);
+        let project = "a".repeat(32);
+        let r = c.ask("f1", "node.follow", json!({"projects": [project]}));
+        assert_eq!(body(&r)["ok"], true, "{r:?}");
+        pair_with(&mut c, "p1", &server, &key.id());
+        let out = n.shared.lock().agents.output("a1");
+        fs::create_dir_all(out.parent().unwrap()).unwrap();
+        let d = DataNode {
+            n,
+            c,
+            key,
+            l,
+            server,
+            project,
+            out,
+            quit: Arc::default(),
+            data: None,
+        };
+        d.begin();
+        fs::write(&d.out, text).unwrap();
+        let mut d = d;
+        let (s, q) = (d.n.shared.clone(), d.quit.clone());
+        let waits = super::uplink::Waits {
+            drop: (Duration::from_millis(50), Duration::from_millis(100)),
+            quiet,
+            ..Default::default()
+        };
+        // one-shot: ends when `quit` is set.
+        d.data = Some(std::thread::spawn(move || {
+            super::data::data_with(&s, &q, waits)
+        }));
+        d
+    }
+
+    /// Record `a1` as spawned, as a start does.
+    fn begin(&self) {
+        let start = serde_json::from_value(json!({"name": "a1", "project": self.project,
+            "folder": "/", "prompt": "work", "autonomy": "teammate"}))
+        .unwrap();
+        self.n.shared.lock().agents.begin("a1", &start).unwrap();
+    }
+
+    /// Wait until `bytes` of `a1`'s output are saved as acknowledged.
+    fn saved(&self, bytes: u64) {
+        wait_for("the acknowledgement to be saved", &|| {
+            let p = super::pairing::Paired::read(&self.n.dir, &self.key).unwrap();
+            let sent = super::data::Sent::read(&self.n.dir, &p);
+            sent.agents.get("a1").is_some_and(|a| a.bytes == bytes)
+        });
+    }
+
+    fn sign_in(&self, nonce: &str) -> ServerSide {
+        data_sign_in(&self.l, &self.key, &self.server, nonce)
+    }
+}
+
+impl Drop for DataNode {
+    fn drop(&mut self) {
+        self.quit.store(true, Ordering::SeqCst);
+        let ended = self.data.take().unwrap().join();
+        assert!(ended.is_ok() || std::thread::panicking());
+    }
+}
+
+/// Where the next part starts, and how much it carries; it is acknowledged.
+fn takes(ws: &mut ServerSide) -> (u64, usize) {
+    let (h, bytes, ack) = part(ws);
+    post(ws, ack);
+    (h["offset"].as_u64().unwrap(), bytes)
+}
+
+#[test]
+fn output_counts_as_sent_only_once_the_server_acknowledges_the_whole_part() {
+    let home = tempfile::tempdir().unwrap();
+    let d = DataNode::new(home.path(), "0123456789");
+    // Answers that don't acknowledge the part: the connection drops at once, and the part goes
+    // again on the next one.
+    let wrong = [
+        json!({"type": "ack", "bytes": 4}),
+        json!({"type": "ack"}),
+        json!({"type": "ack", "bytes": 1 << 20}),
+        json!({"type": "error", "error": "storage"}),
+    ];
+    for (i, answer) in wrong.into_iter().enumerate() {
+        let mut ws = d.sign_in(&format!("nonce-{i}"));
+        let (h, bytes, _) = part(&mut ws);
+        assert_eq!(
+            (h["offset"].as_u64(), bytes),
+            (Some(0), 10),
+            "before {answer}"
+        );
+        post(&mut ws, answer);
+        closes(&mut ws);
+    }
+    let mut ws = d.sign_in("nonce-right");
+    assert_eq!(takes(&mut ws), (0, 10));
+    use std::io::Write;
+    let mut f = fs::OpenOptions::new().append(true).open(&d.out).unwrap();
+    f.write_all(b"abc").unwrap();
+    assert_eq!(takes(&mut ws), (10, 3), "only what is new");
+}
+
+#[test]
+fn output_goes_from_the_start_again_after_a_new_pairing() {
+    let home = tempfile::tempdir().unwrap();
+    let mut d = DataNode::new(home.path(), "0123456789");
+    let mut ws = d.sign_in("nonce-1");
+    assert_eq!(takes(&mut ws), (0, 10));
+    d.saved(10);
+    // Paired again with the same server, account and key: the server may have lost what it had.
+    pair_with(&mut d.c, "p2", &d.server, &d.key.id());
+    let mut ws = d.sign_in("nonce-2");
+    assert_eq!(takes(&mut ws), (0, 10), "paired again");
+    d.saved(10);
+    // Unpaired first, which makes a new key.
+    let r = d.c.ask("u1", "node.unpaired", json!({}));
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    d.key = d.n.shared.lock().signer().unwrap();
+    pair_with(&mut d.c, "p3", &d.server, &d.key.id());
+    let mut ws = d.sign_in("nonce-3");
+    assert_eq!(takes(&mut ws), (0, 10), "unpaired and paired");
+}
+
+#[test]
+fn a_replaced_output_file_goes_from_its_start() {
+    let home = tempfile::tempdir().unwrap();
+    let d = DataNode::new(home.path(), "0123456789");
+    let mut ws = d.sign_in("nonce-1");
+    assert_eq!(takes(&mut ws), (0, 10));
+    fs::write(&d.out, "new").unwrap();
+    // Not acknowledged: the shorter file is remembered on the next connection too, though by
+    // then it is longer than what was sent before.
+    let (h, bytes, _) = part(&mut ws);
+    assert_eq!((h["offset"].as_u64(), bytes), (Some(0), 3));
+    fs::write(&d.out, "newer than before").unwrap();
+    drop(ws);
+    let mut ws = d.sign_in("nonce-2");
+    assert_eq!(takes(&mut ws), (0, 17), "shorter than what was sent");
+}
+
+#[test]
+fn an_agent_with_an_earlier_ones_id_sends_only_its_own_output() {
+    let home = tempfile::tempdir().unwrap();
+    let d = DataNode::new(home.path(), "0123456789");
+    let mut ws = d.sign_in("nonce-1");
+    assert_eq!(takes(&mut ws), (0, 10));
+    d.saved(10);
+    d.begin();
+    assert!(!d.out.exists(), "the earlier one's output is gone");
+    fs::write(&d.out, "its own, longer").unwrap();
+    assert_eq!(takes(&mut ws), (0, 15));
+}
+
+#[test]
+fn a_data_connection_that_answers_no_ping_is_opened_again() {
+    let home = tempfile::tempdir().unwrap();
+    let quiet = Duration::from_secs(2);
+    let d = DataNode::hearing(home.path(), "", quiet);
+    // Nothing reads this end, so no ping is answered.
+    let _silent = d.sign_in("nonce-1");
+    let mut ws = d.sign_in("nonce-2");
+    // Reading answers pings: this one stays, well past when a silent one is given up.
+    ws.get_ref()
+        .set_read_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
+    let until = Instant::now() + quiet * 2 + quiet / 2;
+    while Instant::now() < until {
+        match ws.read() {
+            Ok(tungstenite::Message::Close(_)) => panic!("closed though it answered"),
+            Err(tungstenite::Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(e) => panic!("{e}"),
+            Ok(_) => {}
+        }
+    }
 }
 
 #[test]
@@ -4817,28 +5153,11 @@ fn a_call_whose_id_isnt_a_request_id_is_refused_before_it_starts_anything() {
 }
 
 #[test]
-fn only_a_concierge_that_may_start_agents_is_offered_the_tool() {
+fn a_concierge_is_offered_start_agent_whatever_its_level_and_an_agent_never() {
     use super::agents::{tools_for, Role};
-    use crate::risk::Autonomy;
-    let names = |role, level| {
-        tools_for(role, level)
-            .iter()
-            .map(|t| t.name)
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(
-        names(Role::Agent, Some(Autonomy::Yolo)),
-        ["whoami", "report"]
-    );
-    assert_eq!(
-        names(Role::Concierge, Some(Autonomy::Apprentice)),
-        ["whoami", "report"]
-    );
-    assert_eq!(names(Role::Concierge, None), ["whoami", "report"]);
-    assert_eq!(
-        names(Role::Concierge, Some(Autonomy::Teammate)),
-        ["whoami", "report", "start_agent"]
-    );
+    let names = |role| tools_for(role).iter().map(|t| t.name).collect::<Vec<_>>();
+    assert_eq!(names(Role::Agent), ["whoami", "report"]);
+    assert_eq!(names(Role::Concierge), ["whoami", "report", "start_agent"]);
 }
 
 /// Ends the session `pid` leads when the test ends, whatever it asserted.
@@ -4876,6 +5195,88 @@ fn a_failed_listing_at_start_up_keeps_a_running_agent_running() {
     super::tree::end(pid, None, Duration::ZERO);
     assert_eq!(after.list()[0].life, Life::Exited);
     assert!(after.running_listed().unwrap().is_empty());
+}
+
+#[test]
+fn an_agent_that_ended_after_a_restart_frees_its_place_in_the_start_budget() {
+    use super::agents::{Agents, Life};
+    let home = tempfile::tempdir().unwrap();
+    let pid = survivor(home.path(), "sleep 60\n");
+    let _end = EndSession(pid);
+    let dir = home.path().join("yoked");
+    // Found running at start-up, so no thread waits for it to end.
+    let mut agents = Agents::open(&dir).unwrap();
+    let ids = |a: &Agents| -> Vec<String> { a.live().iter().map(|a| a.id.clone()).collect() };
+    assert_eq!(ids(&agents), ["a1"]);
+
+    super::tree::end(pid, None, Duration::ZERO);
+    // Still saved as running, but nothing of it runs.
+    let saved: Value =
+        serde_json::from_slice(&fs::read(dir.join("agents/agents.json")).unwrap()).unwrap();
+    assert_eq!(saved["a1"]["life"], "running");
+    assert!(ids(&agents).is_empty());
+
+    // A listing that fails can't tell it ended, so it keeps its place.
+    agents.set_listing(unlisted);
+    assert_eq!(ids(&agents), ["a1"]);
+    agents.set_listing(super::tree::listed);
+
+    // An agent started at the same moment counts, before its spawn and once it runs.
+    let start: super::agents::Start = serde_json::from_value(json!({
+        "name": "a2", "project": "p1", "folder": "/", "prompt": "go",
+    }))
+    .unwrap();
+    agents.begin("a2", &start).unwrap();
+    assert_eq!(ids(&agents), ["a2"]);
+    let other = tempfile::tempdir().unwrap();
+    let pid2 = survivor(other.path(), "sleep 60\n");
+    let _end2 = EndSession(pid2);
+    agents.set("a2", Life::Running, Some(pid2), None).unwrap();
+    assert_eq!(ids(&agents), ["a2"]);
+}
+
+/// A listing that came back empty, which a real one can't be: it would hold the node.
+fn listed_empty() -> Option<Vec<super::tree::Proc>> {
+    Some(Vec::new())
+}
+
+/// A listing that skipped every process but this one, as one does a process it can't read.
+fn listed_only_this() -> Option<Vec<super::tree::Proc>> {
+    let this = std::process::id() as i32;
+    Some(
+        super::tree::listed()?
+            .into_iter()
+            .filter(|p| p.pid == this)
+            .collect(),
+    )
+}
+
+#[test]
+fn an_empty_listing_frees_no_place_in_the_start_budget() {
+    use super::agents::Agents;
+    let home = tempfile::tempdir().unwrap();
+    let pid = survivor(home.path(), "sleep 60\n");
+    let _end = EndSession(pid);
+    let mut agents = Agents::open(&home.path().join("yoked")).unwrap();
+    super::tree::end(pid, None, Duration::ZERO);
+    agents.set_listing(listed_empty);
+    let live: Vec<&str> = agents.live().iter().map(|a| a.id.as_str()).collect();
+    assert_eq!(live, ["a1"]);
+}
+
+#[test]
+fn an_agent_a_listing_skipped_keeps_its_place_while_its_pid_runs() {
+    use super::agents::Agents;
+    let home = tempfile::tempdir().unwrap();
+    let pid = survivor(home.path(), "sleep 60\n");
+    let _end = EndSession(pid);
+    let mut agents = Agents::open(&home.path().join("yoked")).unwrap();
+    agents.set_listing(listed_only_this);
+    let live: Vec<&str> = agents.live().iter().map(|a| a.id.as_str()).collect();
+    assert_eq!(live, ["a1"]);
+    // Once its pid has ended too, the same listing frees its place.
+    super::tree::end(pid, None, Duration::ZERO);
+    assert!(agents.live().is_empty());
 }
 
 #[test]

@@ -52,11 +52,31 @@ async function limiterAlone() {
 function frontDoor() {
   const spoofed = { host: "yoke.example", "cf-connecting-ip": "198.51.100.9", "x-forwarded-proto": "https" };
   assert.deepEqual(frontHeaders(spoofed, "::ffff:203.0.113.4", { proxied: false, tls: false }), { host: "yoke.example", "cf-connecting-ip": "203.0.113.4", "x-forwarded-proto": "http" });
-  assert.deepEqual(frontHeaders(spoofed, "2001:db8::1", { proxied: false, tls: true }), { host: "yoke.example", "cf-connecting-ip": "2001:db8::1", "x-forwarded-proto": "https" });
+  assert.deepEqual(frontHeaders(spoofed, "2001:db8::1", { proxied: false, tls: true }), { host: "yoke.example", "cf-connecting-ip": "2001:db8:0:0::", "x-forwarded-proto": "https" });
   assert.deepEqual(frontHeaders(spoofed, "10.0.0.2", { proxied: true, tls: false }), spoofed);
   assert.deepEqual(frontHeaders({ host: "yoke.example" }, "10.0.0.2", { proxied: true, tls: false }), { host: "yoke.example", "cf-connecting-ip": "10.0.0.2", "x-forwarded-proto": "http" });
   assert.equal(frontHeaders({ "cf-connecting-ip": "198.51.100.9, 10.0.0.2" }, "10.0.0.2", { proxied: true, tls: false })["cf-connecting-ip"], "10.0.0.2", "a proxy's list is not an address");
   console.log("PASS the front door replaces a client's own CF-Connecting-IP and X-Forwarded-Proto with what it saw, and keeps a trusted proxy's.");
+  // An IPv6 client usually holds a whole /64, so the per-address limits count that /64 as one address.
+  const client = (remote, headers = {}, proxied = false) => frontHeaders(headers, remote, { proxied, tls: false })["cf-connecting-ip"];
+  assert.equal(client("2001:db8:aa:1::1"), "2001:db8:aa:1::");
+  assert.equal(client("2001:0db8:00aa:0001:ffff:1:2:3"), "2001:db8:aa:1::", "two addresses in one /64 are one key");
+  assert.equal(client("2001:db8:aa:2::1"), "2001:db8:aa:2::", "the next /64 is another");
+  assert.equal(client("2001:db8::"), "2001:db8:0:0::");
+  assert.equal(client("::1"), "0:0:0:0::");
+  assert.equal(client("fe80::1%en0"), "fe80:0:0:0::");
+  assert.equal(client("64:ff9b::198.51.100.7"), "64:ff9b:0:0::");
+  assert.equal(client("::ffff:203.0.113.4"), "203.0.113.4", "an IPv4 client stays its own address");
+  assert.equal(client("203.0.113.4"), "203.0.113.4");
+  // However a proxy writes an IPv4-mapped address, it is that IPv4 client, not one shared ::/64.
+  assert.equal(client("::ffff:cb00:7104"), "203.0.113.4");
+  assert.equal(client("::FFFF:CB00:7105"), "203.0.113.5", "another IPv4 client is another key");
+  assert.equal(client("0:0:0:0:0:ffff:203.0.113.4"), "203.0.113.4");
+  assert.equal(client("0000:0000:0000:0000:0000:ffff:cb00:7104"), "203.0.113.4");
+  assert.equal(client("::ffff:0:cb00:7104"), "0:0:0:0::", "an IPv4-translated address is not a mapped one");
+  assert.equal(client("10.0.0.2", { "cf-connecting-ip": "2001:db8:aa:1:2:3:4:5" }, true), "2001:db8:aa:1::", "so does an address a trusted proxy names");
+  assert.equal(client("10.0.0.2", { "cf-connecting-ip": "::ffff:198.51.100.9" }, true), "198.51.100.9");
+  console.log("PASS the front door counts an IPv6 client by its /64 and an IPv4 client by its address.");
 }
 
 function secretShapes() {

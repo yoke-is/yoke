@@ -523,6 +523,15 @@ describe("namespace hosting", () => {
     expect(await workers()).toBe(false);
     settings.DEPLOY_DISPATCH_NAMESPACE = "projects";
     expect(await workers()).toBe(false);
+    // Hosting half set up: the deploy route takes no Worker project either, before reading it.
+    const account = settings.CREDITS.get(settings.CREDITS.idFromName(subject));
+    const before = (await account.account()).balance_units;
+    const seen = calls.length;
+    const half = await call("POST", "w-half", { files: [], worker: workerCode({ assets: {} }) });
+    expect(half.status).toBe(503);
+    expect(await half.json()).toEqual({ error: "hosting_not_configured" });
+    expect(calls).toHaveLength(seen);
+    expect((await account.account()).balance_units).toBe(before);
     settings.DEPLOY_CONTENT_DOMAIN = "users.example.test";
     expect(await workers()).toBe(true);
     // The deploy route takes a Worker project exactly when the status says so.

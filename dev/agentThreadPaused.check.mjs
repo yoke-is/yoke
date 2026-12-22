@@ -20,7 +20,13 @@ try {
   assert.match(await row.getAttribute('class'), /\bmark-gray\b/, 'an idle Concierge stays gray');
   const paused = row.getByText("Agents' thread paused. Write in this chat to resume it.");
   await paused.waitFor();
-  const [words, panel] = [await paused.boundingBox(), await row.boundingBox()];
+  // A redraw can replace either element between two reads, so read both until both are there.
+  let words = null, panel = null;
+  for (const until = Date.now() + 10_000; !(words && panel) && Date.now() < until; ) {
+    [words, panel] = [await paused.boundingBox(), await row.boundingBox()];
+    if (!(words && panel)) await page.waitForTimeout(100);
+  }
+  assert.ok(words && panel, 'the paused words and the row both have a box');
   assert.ok(words.x >= panel.x && words.x + words.width <= panel.x + panel.width + 1, 'the words fit the row');
   await page.screenshot({ path: `${out}/agent-thread-paused.png` });
   await page.getByRole("textbox", { name: "Message", exact: true }).fill('Go on.');

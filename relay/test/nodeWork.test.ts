@@ -265,6 +265,28 @@ it("lets only whoever put the task here and the agent's owner stop it or allow i
   expect((await press(ada, "nothing")).status).toBe(404);
 });
 
+it("lets the project's creator allow stopped work only once neither person who could is still able to", async () => {
+  const p = await project();
+  const [ada, bo, cy] = [await p.member("ada"), await p.member("bo"), await p.member("cy", "owner")];
+  const [stopped, held] = [await newTask(p, bo), await newTask(p, bo)];
+  const conn = await (await mac(ada, p)).open();
+  for (const t of [stopped, held]) await conn.take(t);
+  await p.api(bo, "POST", `/tasks/${stopped}/stop`, {});
+  await conn.say("stopped", { task: stopped, fence: 1, outcome: "cancelled" });
+  const allow = (who: Someone) => p.api(who, "POST", `/tasks/${stopped}/allow`, {});
+  const refused = { status: 403, body: { error: "not_yours" } };
+  await p.api(bo, "POST", "/leave", {});
+  // Ada, whose agent had it, can still allow it.
+  expect(await allow(p.host)).toMatchObject(refused);
+  await sql(p, (s) => void s.exec("UPDATE members SET role = 'viewer' WHERE id = ?", ada.user));
+  // Now nobody else can. It is the creator's to allow, not another Owner's, and allowing is all they may do.
+  expect(await allow(cy)).toMatchObject(refused);
+  expect(await p.api(p.host, "POST", `/tasks/${held}/stop`, {})).toMatchObject(refused);
+  expect((await allow(p.host)).status).toBe(200);
+  expect(await shown(p, stopped)).toMatchObject({ status: "open", assignee: null });
+  expect((await about(p, stopped)).at(-1)).toEqual(["stop.lifted", p.host.user, { agent: "app" }]);
+});
+
 it("takes no work from a Viewer's Mac or one of someone not let in, but hears how a Stop ended", async () => {
   const p = await project();
   const ada = await p.member("ada");

@@ -1,6 +1,6 @@
 // The rate limits on a self-hosted server: Cloudflare's rate-limiting binding's `limit({ key })`, as a
 // fixed window of `period` seconds per key, counted in this process's memory. A restart forgets the counts.
-// front.mjs gives every request its client's address, so per-address keys are real addresses.
+// front.mjs gives every request its client's address (an IPv6 client's /64), so per-address keys are real clients.
 export const MAX_KEYS = 50000;
 
 export default function ({ limit, period }) {
