@@ -107,7 +107,7 @@ fn an_image_is_made_closed_and_opens_with_its_key_to_what_was_put_in_it() {
     assert!(p.bundle.is_dir());
     // Its own key alone: the making's is gone.
     assert_eq!(keys.items.borrow().len(), 1);
-    assert!(keys.items.borrow().contains_key(&p.id));
+    assert!(keys.items.borrow().contains_key(&p.id().unwrap()));
     open(&p, &keys, &disk).unwrap();
     assert_eq!(settle(&p, &keys, &disk), Ok(State::Open));
     std::fs::write(p.at.join("thread.jsonl"), "hello\n").unwrap();
@@ -208,7 +208,7 @@ fn a_key_the_keychain_gives_back_wrong_is_never_used() {
 fn an_image_whose_key_is_gone_is_kept_and_not_opened() {
     let (_d, keys, disk, p) = stand_ins();
     make(&p, &keys, &disk).unwrap();
-    keys.delete(&p.id).unwrap();
+    keys.delete(&p.id().unwrap()).unwrap();
     assert_eq!(settle(&p, &keys, &disk), Ok(State::KeyMissing));
     assert_eq!(
         open(&p, &keys, &disk),
@@ -225,16 +225,16 @@ fn a_making_key_beside_an_image_with_no_other_is_kept() {
     let (_d, keys, disk, p) = stand_ins();
     settle(&p, &keys, &disk).unwrap();
     steps(&p, &keys, &disk, &killed_at(Step::Named)).unwrap_err();
-    keys.delete(&p.id).unwrap();
+    keys.delete(&p.id().unwrap()).unwrap();
     assert_eq!(settle(&p, &keys, &disk), Ok(State::KeyMissing));
-    assert!(keys.items.borrow().contains_key(&p.making_id()));
+    assert!(keys.items.borrow().contains_key(&p.making_id().unwrap()));
 }
 
 #[test]
 fn a_key_whose_image_cant_be_found_is_neither_deleted_nor_replaced() {
     let (d, keys, disk, p) = stand_ins();
     make(&p, &keys, &disk).unwrap();
-    let key = keys.items.borrow()[&p.id].clone();
+    let key = keys.items.borrow()[&p.id().unwrap()].clone();
     let away = d.path().join("away");
     std::fs::rename(&p.bundle, &away).unwrap();
     assert_eq!(make(&p, &keys, &disk), Ok(State::ImageMissing));
@@ -242,7 +242,7 @@ fn a_key_whose_image_cant_be_found_is_neither_deleted_nor_replaced() {
         open(&p, &keys, &disk),
         Err("the image can't be found".into())
     );
-    assert_eq!(keys.items.borrow().get(&p.id), Some(&key));
+    assert_eq!(keys.items.borrow().get(&p.id().unwrap()), Some(&key));
     assert!(!p.bundle.exists());
     std::fs::rename(&away, &p.bundle).unwrap();
     open(&p, &keys, &disk).unwrap();
@@ -266,9 +266,9 @@ fn a_folder_that_cant_be_read_isnt_taken_for_an_image_that_is_gone() {
 fn an_image_that_is_already_there_is_left_as_it_is() {
     let (_d, keys, disk, p) = stand_ins();
     make(&p, &keys, &disk).unwrap();
-    let key = keys.items.borrow()[&p.id].clone();
+    let key = keys.items.borrow()[&p.id().unwrap()].clone();
     assert_eq!(make(&p, &keys, &disk), Ok(State::Closed));
-    assert_eq!(keys.items.borrow()[&p.id], key);
+    assert_eq!(keys.items.borrow()[&p.id().unwrap()], key);
 }
 
 #[test]
@@ -315,7 +315,9 @@ fn each_project_and_account_has_an_image_of_its_own_and_so_do_direct_messages() 
     for (i, a) in all.iter().enumerate() {
         assert!(a.bundle.starts_with(d.path().join("private")));
         for b in &all[i + 1..] {
-            assert!(a.id != b.id && a.bundle != b.bundle && a.at != b.at && a.mark() != b.mark());
+            assert!(
+                a.whose != b.whose && a.bundle != b.bundle && a.at != b.at && a.mark() != b.mark()
+            );
         }
     }
     for bad in ["", "..", "a/b", "a b"] {
@@ -334,8 +336,8 @@ fn another_projects_image_is_closed_again_and_refused() {
     // The other project's image and key end up under this one's names.
     std::fs::rename(&p.bundle, d.path().join("away")).unwrap();
     std::fs::rename(&other.bundle, &p.bundle).unwrap();
-    let key = keys.items.borrow()[&other.id].clone();
-    keys.set(&p.id, &key).unwrap();
+    let key = keys.items.borrow()[&other.id().unwrap()].clone();
+    keys.set(&p.id().unwrap(), &key).unwrap();
     let refused = Err("that image belongs to another project or account".into());
     assert_eq!(open(&p, &keys, &disk), refused);
     assert!(!disk.mounted(&p.at));
@@ -367,11 +369,11 @@ fn another_copy_of_yoke_on_this_mac_never_meets_these_keys() {
     let other = tempfile::tempdir().unwrap();
     let theirs = place(other.path());
     assert_eq!(make(&p, &keys, &disk), Ok(State::Closed));
-    let key = keys.items.borrow()[&p.id].clone();
+    let key = keys.items.borrow()[&p.id().unwrap()].clone();
     // The same project and account, in the same Keychain.
     assert_eq!(make(&theirs, &keys, &disk), Ok(State::Closed));
     assert_eq!(keys.items.borrow().len(), 2);
-    assert_eq!(keys.items.borrow()[&p.id], key);
+    assert_eq!(keys.items.borrow()[&p.id().unwrap()], key);
     open(&p, &keys, &disk).unwrap();
     close(&p, &disk, false).unwrap();
     // The data folder's id is kept, and moves with it.
@@ -386,12 +388,51 @@ fn a_data_folders_id_isnt_made_anew_while_it_has_images() {
     let (d, keys, disk, p) = stand_ins();
     make(&p, &keys, &disk).unwrap();
     std::fs::remove_file(d.path().join("private/id")).unwrap();
-    let again = Place::project(d.path(), "p-1", "https://sign-in", "acct-1");
-    assert!(again.err().unwrap().contains("names the keys"));
+    let gone = open(&p, &keys, &disk).unwrap_err();
+    assert!(gone.contains("names the keys"), "{gone}");
+    let direct = Place::direct(d.path(), "https://sign-in", "acct-1").unwrap();
+    make(&direct, &keys, &disk).unwrap_err();
     std::fs::write(d.path().join("private/id"), "").unwrap();
-    let again = Place::direct(d.path(), "https://sign-in", "acct-1");
-    assert!(again.err().unwrap().contains("can't be read as an id"));
+    let bad = open(&p, &keys, &disk).unwrap_err();
+    assert!(bad.contains("can't be read as an id"), "{bad}");
     assert!(p.bundle.is_dir());
+    assert_eq!(keys.items.borrow().len(), 1);
+}
+
+#[test]
+fn a_look_or_a_close_before_any_image_doesnt_stop_one_being_made() {
+    let (_d, keys, disk, p) = stand_ins();
+    close(&p, &disk, true).unwrap();
+    assert_eq!(make(&p, &keys, &disk), Ok(State::Closed));
+}
+
+#[test]
+fn an_open_image_can_be_closed_with_the_data_folders_id_gone() {
+    let (d, keys, disk, p) = stand_ins();
+    make(&p, &keys, &disk).unwrap();
+    open(&p, &keys, &disk).unwrap();
+    std::fs::remove_file(d.path().join("private/id")).unwrap();
+    close(&place(d.path()), &disk, false).unwrap();
+    assert!(!disk.mounted(&p.at));
+}
+
+#[test]
+fn an_open_image_whose_mark_cant_be_read_just_now_stays_open() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_d, keys, disk, p) = stand_ins();
+    make(&p, &keys, &disk).unwrap();
+    open(&p, &keys, &disk).unwrap();
+    let mark = p.at.join(MARK);
+    let mode = |m| std::fs::set_permissions(&mark, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o000);
+    let unread = open(&p, &keys, &disk).unwrap_err();
+    assert!(
+        unread.contains("couldn't read the image's mark"),
+        "{unread}"
+    );
+    assert!(disk.mounted(&p.at));
+    mode(0o600);
+    open(&p, &keys, &disk).unwrap();
 }
 
 #[test]
@@ -439,7 +480,7 @@ fn nothing_can_be_written_where_a_closed_image_opens() {
     settle(&p, &keys, &disk).unwrap();
     refused();
     open_at(&p.at).unwrap();
-    keys.delete(&p.id).unwrap();
+    keys.delete(&p.id().unwrap()).unwrap();
     settle(&p, &keys, &disk).unwrap();
     refused();
 }

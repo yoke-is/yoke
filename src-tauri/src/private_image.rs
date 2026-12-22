@@ -190,18 +190,15 @@ pub struct Place {
     pub bundle: PathBuf,
     /// The folder it opens at.
     pub at: PathBuf,
-    /// The Keychain item's name.
-    pub id: String,
-    /// What its mark says after the format's line.
+    /// Yoke's folder of images.
+    private: PathBuf,
+    /// Whose it is: in its mark after the format's line, and in its key's name.
     whose: String,
 }
 
 impl Place {
     /// The image of project `project`'s files for the account `account` of the sign-in service
     /// `issuer`: an account's id is only its own within one service.
-    ///
-    /// Its key's name carries the data folder's own id: another copy of Yoke on this Mac, with a data
-    /// folder of its own, uses the same Keychain and must never meet this one's keys.
     pub fn project(dir: &Path, project: &str, issuer: &str, account: &str) -> Result<Self, String> {
         let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
         if project.is_empty() || !project.chars().all(plain) {
@@ -229,13 +226,12 @@ impl Place {
         }
         let private = dir.join("private");
         let folder = private.join(folder);
-        let own = folder_id(&private)?;
         let hash = sha2::Sha256::digest(format!("{}:{issuer}{account}", issuer.len()));
         let name: String = hash.iter().map(|b| format!("{b:02x}")).collect();
         Ok(Self {
             bundle: folder.join(format!("{name}.sparsebundle")),
             at: folder.join(&name),
-            id: format!("{own}/{of}/{name}"),
+            private,
             whose: format!("{of}/{name}"),
         })
     }
@@ -246,9 +242,16 @@ impl Place {
         self.bundle.with_extension("making.sparsebundle")
     }
 
+    /// The Keychain item's name. It carries the data folder's own id: another copy of Yoke on this
+    /// Mac, with a data folder of its own, uses the same Keychain and must never meet this one's keys.
+    /// Only a key needs it, so an image can be closed whatever became of that id.
+    fn id(&self) -> Result<String, String> {
+        Ok(format!("{}/{}", folder_id(&self.private)?, self.whose))
+    }
+
     /// The Keychain item a making's key is saved under until the image is checked.
-    fn making_id(&self) -> String {
-        format!("{}/making", self.id)
+    fn making_id(&self) -> Result<String, String> {
+        Ok(format!("{}/making", self.id()?))
     }
 
     fn mark(&self) -> String {
@@ -296,20 +299,21 @@ fn private_folder(at: &Path) -> Result<(), String> {
         .map_err(|e| format!("couldn't make {}: {e}", at.display()))
 }
 
-/// The id of the data folder `private` is in, made up when the first image is. It goes with the
+/// The id of the data folder `private` is in, made up when it is first needed. It goes with the
 /// folder when that is moved. Lost while images are there, it isn't made anew: their keys are named
 /// by it.
 fn folder_id(private: &Path) -> Result<String, String> {
     use std::io::Write;
     let file = private.join("id");
     let failed = |e: std::io::Error| format!("couldn't keep {}: {e}", file.display());
+    // Looked for again after the images: another maker may have made it, and one, in between.
+    if !there(&file)? && any_image(private)? && !there(&file)? {
+        return Err(format!(
+            "{} is gone, and it names the keys of the images beside it",
+            file.display()
+        ));
+    }
     if !there(&file)? {
-        if there(&private.join("projects"))? || there(&private.join("direct"))? {
-            return Err(format!(
-                "{} is gone, and it names the keys of the images beside it",
-                file.display()
-            ));
-        }
         private_folder(private)?;
         let mut new = tempfile::NamedTempFile::new_in(private).map_err(failed)?;
         new.write_all(&new_key()?[..32]).map_err(failed)?;
@@ -327,6 +331,31 @@ fn folder_id(private: &Path) -> Result<String, String> {
         true => Ok(id),
         false => Err(format!("{} can't be read as an id", file.display())),
     }
+}
+
+/// Whether a made image is in `folder` or below it. One still being made isn't.
+fn any_image(folder: &Path) -> Result<bool, String> {
+    let failed = |e: std::io::Error| format!("couldn't look in {}: {e}", folder.display());
+    let all = match std::fs::read_dir(folder) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        all => all.map_err(failed)?,
+    };
+    for e in all {
+        let e = e.map_err(failed)?;
+        let name = e.file_name().to_string_lossy().into_owned();
+        if let Some(name) = name.strip_suffix(".sparsebundle") {
+            if !name.ends_with(".making") {
+                return Ok(true);
+            }
+        } else if e.file_type().map_err(failed)?.is_dir() {
+            // The folder an image opens at is as deep as this goes.
+            let opens = folder.join(format!("{name}.sparsebundle"));
+            if there(&opens)? || any_image(&e.path())? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Said when another process, or another part of Yoke, is making, opening or closing the image.
@@ -355,7 +384,7 @@ pub fn settle(place: &Place, keys: &dyn Keys, disk: &dyn Disk) -> Result<State, 
 fn settled(place: &Place, keys: &dyn Keys, disk: &dyn Disk) -> Result<State, String> {
     let made = there(&place.bundle)?;
     let making = place.making();
-    let making_id = place.making_id();
+    let (id, making_id) = (place.id()?, place.making_id()?);
     if !made && there(&making)? {
         // Only a making that never finished uses this name, so nothing in it is anyone's data. Its
         // key goes first where it was already kept as the image's own: once the unfinished image is
@@ -364,8 +393,8 @@ fn settled(place: &Place, keys: &dyn Keys, disk: &dyn Disk) -> Result<State, Str
             disk.detach(&place.at, true).map_err(|e| format!("{e:?}"))?;
         }
         let its = keys.get(&making_id)?;
-        if its.is_some() && keys.get(&place.id)? == its {
-            keys.delete(&place.id)?;
+        if its.is_some() && keys.get(&id)? == its {
+            keys.delete(&id)?;
         }
         std::fs::remove_dir_all(&making)
             .map_err(|e| format!("couldn't clear {}: {e}", making.display()))?;
@@ -373,7 +402,7 @@ fn settled(place: &Place, keys: &dyn Keys, disk: &dyn Disk) -> Result<State, Str
     if !disk.mounted(&place.at) {
         lock_folder(&place.at)?;
     }
-    let key = keys.get(&place.id)?;
+    let key = keys.get(&id)?;
     let left = keys.get(&making_id)?;
     // A making's key is spare once it is kept as the image's own, and useless with no image to open.
     // Beside an image whose own key is gone it may be the last one, so it stays.
@@ -431,7 +460,7 @@ fn steps(
     stop: &dyn Fn(Step) -> Result<(), String>,
 ) -> Result<(), String> {
     let key = new_key()?;
-    save_key(keys, &place.making_id(), &key)?;
+    save_key(keys, &place.making_id()?, &key)?;
     stop(Step::KeySaved)?;
 
     let making = place.making();
@@ -447,16 +476,16 @@ fn steps(
     stop(Step::Marked)?;
 
     let again = keys
-        .get(&place.making_id())?
+        .get(&place.making_id()?)?
         .ok_or("the Keychain lost the key")?;
     disk.attach(&making, &place.at, &again)?;
     stop(Step::Reopened)?;
-    check_mark(place)?;
+    check_mark(place).map_err(Mark::words)?;
     disk.detach(&place.at, true).map_err(|e| format!("{e:?}"))?;
     flush(&making).map_err(|e| format!("couldn't flush the image to the disk: {e}"))?;
     stop(Step::Checked)?;
 
-    save_key(keys, &place.id, &again)?;
+    save_key(keys, &place.id()?, &again)?;
     stop(Step::KeyKept)?;
 
     lock_folder(&place.at)?;
@@ -489,41 +518,65 @@ fn flush(path: &Path) -> std::io::Result<()> {
 pub fn open(place: &Place, keys: &dyn Keys, disk: &dyn Disk) -> Result<(), String> {
     let _held = place.hold()?;
     match settled(place, keys, disk)? {
-        State::Open => return kept_if_its_own(place, disk),
+        // What is open may be in use: only one known to be another's is closed.
+        State::Open => {
+            return match check_mark(place) {
+                Err(Mark::Wrong(e)) => Err(shut(place, disk, e)),
+                checked => checked.map_err(Mark::words),
+            }
+        }
         State::Closed => {}
         State::None => return Err("there is no image to open".into()),
         State::KeyMissing => return Err("the image's key isn't in the Keychain".into()),
         State::ImageMissing => return Err("the image can't be found".into()),
     }
     let key = keys
-        .get(&place.id)?
+        .get(&place.id()?)?
         .ok_or("the image's key isn't in the Keychain")?;
     open_at(&place.at)?;
     if let Err(e) = disk.attach(&place.bundle, &place.at, &key) {
         // One that was given up on may be open all the same.
         if disk.mounted(&place.at) {
-            let _ = disk.detach(&place.at, true);
+            return Err(shut(place, disk, e));
         }
-        let _ = lock_unless_open(place, disk);
+        let _ = lock_folder(&place.at);
         return Err(e);
     }
-    kept_if_its_own(place, disk)
+    check_mark(place).map_err(|e| shut(place, disk, e.words()))
 }
 
-/// Checks the mark of the image open at `place`, and closes one that doesn't belong there.
-fn kept_if_its_own(place: &Place, disk: &dyn Disk) -> Result<(), String> {
-    let checked = check_mark(place);
-    if checked.is_err() {
-        let _ = disk.detach(&place.at, true);
-        let _ = lock_unless_open(place, disk);
+/// Closes the image open at `place` because of `why`, which it gives back, with why that failed if
+/// it did.
+fn shut(place: &Place, disk: &dyn Disk, why: String) -> String {
+    let closed = match disk.detach(&place.at, true) {
+        Ok(()) => lock_folder(&place.at),
+        Err(e) => Err(format!("{e:?}")),
+    };
+    match closed {
+        Ok(()) => why,
+        Err(e) => format!("{why}, and it couldn't be closed: {e}"),
     }
-    checked
+}
+
+/// Why an image's mark didn't check out.
+enum Mark {
+    /// It couldn't be read, which says nothing of whose the image is.
+    Unread(String),
+    Wrong(String),
+}
+
+impl Mark {
+    fn words(self) -> String {
+        match self {
+            Mark::Unread(e) | Mark::Wrong(e) => e,
+        }
+    }
 }
 
 /// Whether the image open at `place` is the one that belongs there, in a format this Yoke knows.
-fn check_mark(place: &Place) -> Result<(), String> {
+fn check_mark(place: &Place) -> Result<(), Mark> {
     let mark = std::fs::read_to_string(place.at.join(MARK))
-        .map_err(|e| format!("couldn't read the image's mark: {e}"))?;
+        .map_err(|e| Mark::Unread(format!("couldn't read the image's mark: {e}")))?;
     if mark == place.mark() {
         return Ok(());
     }
@@ -531,10 +584,13 @@ fn check_mark(place: &Place) -> Result<(), String> {
         .lines()
         .next()
         .and_then(|l| l.strip_prefix("yoke-image "));
-    match format.and_then(|n| n.parse::<u32>().ok()) {
-        Some(n) if n > FORMAT => Err("that image was made by a newer Yoke".into()),
-        _ => Err("that image belongs to another project or account".into()),
-    }
+    Err(Mark::Wrong(
+        match format.and_then(|n| n.parse::<u32>().ok()) {
+            Some(n) if n > FORMAT => "that image was made by a newer Yoke",
+            _ => "that image belongs to another project or account",
+        }
+        .into(),
+    ))
 }
 
 /// Close the image. Without `force` it stays open while a program uses a file in it
@@ -548,13 +604,6 @@ pub fn close(place: &Place, disk: &dyn Disk, force: bool) -> Result<(), Closing>
         disk.detach(&place.at, force)?;
     }
     lock_folder(&place.at).map_err(Closing::Failed)
-}
-
-fn lock_unless_open(place: &Place, disk: &dyn Disk) -> Result<(), String> {
-    match disk.mounted(&place.at) {
-        true => Ok(()),
-        false => lock_folder(&place.at),
-    }
 }
 
 /// While closed, the folder the image opens at is an ordinary one: make it unwritable, so nothing
