@@ -273,13 +273,16 @@ describe("on a real checkout", () => {
 
   it("says how to get the target that builds redact.wasm instead of running the relay tests without it", () => {
     const dir = checkout({ "package.json": '{"scripts":{"test":"echo ui:"}}', "scripts/slot.sh": '#!/bin/sh\necho "slot: $*"\n' });
-    const bin = `${dir}-bin`;
-    made.push(bin);
+    // Rust only where rustup puts it, which this shell doesn't have on its PATH.
+    const home = `${dir}-home`, bin = join(home, ".cargo/bin"), node = join(home, "node");
+    made.push(home);
     write(bin, { rustc: '#!/bin/sh\necho "$*" > "$(dirname "$0")/asked"\necho "$(dirname "$0")/wasm-libs"\n' });
     chmodSync(join(bin, "rustc"), 0o755);
+    mkdirSync(node);
+    symlinkSync(process.execPath, join(node, "node"));
     for (const folder of ["node_modules", "relay/node_modules"]) mkdirSync(join(dir, folder));
     write(dir, { "relay/src/room.ts": "export const room = 2;" });
-    const run = () => spawnSync("node", [script, "--base", "main"], { cwd: dir, encoding: "utf8", env: gitFixtureEnv({ PATH: `${bin}:${process.env.PATH}` }) });
+    const run = () => spawnSync("node", [script, "--base", "main"], { cwd: dir, encoding: "utf8", env: gitFixtureEnv({ HOME: home, PATH: `${node}:/usr/bin:/bin` }) });
     const without = run();
     expect(readFileSync(join(bin, "asked"), "utf8")).toContain("--target wasm32-unknown-unknown");
     expect(without.stdout).not.toContain("slot:");
