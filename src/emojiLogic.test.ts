@@ -36,13 +36,18 @@ describe("finding emoji", () => {
     expect(chars("star", 1)).toEqual(["⭐"]);
     expect(chars("smile", 1)).toEqual(["😄"]);
     expect(emojiCalled("TADA")?.char).toBe("🎉");
-    expect(emojiCalled("tad")).toBeUndefined();
+    expect(emojiCalled("lol")?.char).toBe("😂");
+    expect(emojiCalled("giraffe_face")?.char).toBe("🦒");
+    for (const word of ["tad", "face", "with", "of"]) expect(emojiCalled(word), word).toBeUndefined();
   });
   it("offers each emoji once, all named, the common ones first", () => {
     const all = EMOJI_GROUPS.flatMap((g) => g.emoji);
     expect(new Set(all.map((e) => e.char)).size).toBe(all.length);
     expect(all.length).toBeGreaterThan(1300);
-    expect(all.filter((e) => !e.code)).toEqual([]);
+    // Each name shown is one that can be typed.
+    expect(all.filter((e) => emojiAt(`:${e.code}`, e.code.length + 1)?.query !== e.code).map((e) => e.code)).toEqual([]);
+    // Parts of joined emoji aren't emoji to send.
+    expect(all.filter((e) => e.code.includes("component"))).toEqual([]);
     expect(EMOJI_GROUPS[0].title).toBe("Common");
     expect(EMOJI_GROUPS[0].emoji.length).toBe(80);
   });

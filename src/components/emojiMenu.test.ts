@@ -127,6 +127,28 @@ describe("emoji in the message box", () => {
     expect(box.value).toBe("");
   });
 
+  it("lets Enter send once the selection has left the name with no edit", async () => {
+    const { box, key, type } = await load();
+    await type("ok :hap");
+    expect(suggested()).not.toEqual([]);
+    // As ⌘A does.
+    box.setSelectionRange(0, 7);
+    key("Enter");
+    await flush();
+    expect(suggested()).toEqual([]);
+    expect(sends()).toBe(1);
+  });
+
+  it("stays open for a press on its own edge", async () => {
+    await load();
+    open();
+    for (const [sel, kept] of [[".emoji-name", true], [".emoji-picker", true], [".emoji-search", false]] as const) {
+      const e = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+      $(sel).dispatchEvent(e);
+      expect(e.defaultPrevented, sel).toBe(kept);
+    }
+  });
+
   it("writes a name typed colon to colon, and leaves one it doesn't know", async () => {
     const { box, type } = await load();
     await type(":tada");

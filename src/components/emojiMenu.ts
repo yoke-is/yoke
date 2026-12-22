@@ -71,6 +71,11 @@ export function emojiMenu(project: () => string | undefined) {
 
   const key = (e: KeyboardEvent): boolean => {
     if (!found.length) return false;
+    // The caret can leave the name with no edit to say so (⌘A, or words the voice composer put in).
+    if (text.selectionStart !== text.selectionEnd || !emojiAt(text.value, text.selectionStart)) {
+      hide();
+      return false;
+    }
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       selected = stepRow(selected, e.key === "ArrowDown" ? 1 : -1, found.length);
       mark();
@@ -156,9 +161,10 @@ export function emojiMenu(project: () => string | undefined) {
   // The press itself doesn't take focus from the box or the picker.
   button.addEventListener("mousedown", (e) => e.preventDefault());
   search.addEventListener("input", draw);
-  grid.addEventListener("mousedown", (e) => {
+  picker.addEventListener("mousedown", (e) => {
     const option = (e.target as Element).closest<HTMLElement>(".emoji-pick");
-    e.preventDefault();
+    // A press anywhere but the search leaves focus in it, so the picker stays open.
+    if (e.target !== search) e.preventDefault();
     if (option) choose(Number(option.dataset.at));
   });
   grid.addEventListener("mouseover", (e) => {

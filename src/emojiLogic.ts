@@ -3,10 +3,12 @@
 import { codeRanges } from "./markdown";
 import names from "./emojiNames.json";
 
-/** `code` is what stands between the colons; `words` are what a search matches. */
+/** `code` is what stands between the colons, and `called` it and its other whole names; `words` are
+ *  what a search matches. */
 export interface Emoji {
   char: string;
   code: string;
+  called: string[];
   words: string[];
 }
 
@@ -17,9 +19,9 @@ const COMMON: Record<string, string> = {
   "😀": "grinning happy smile", "😄": "smile happy", "😃": "smiley happy", "😊": "blush happy smile", "🙂": "slight_smile happy", "😁": "grin happy", "😂": "joy laugh lol tears", "🤣": "rofl laugh lol", "😅": "sweat_smile phew", "😉": "wink",
   "😍": "heart_eyes love", "🥰": "smiling_hearts love", "😎": "sunglasses cool", "🤩": "star_struck wow", "🥳": "partying happy celebrate birthday", "🤔": "thinking hmm", "🤨": "raised_eyebrow doubt", "😐": "neutral meh", "🙄": "eye_roll", "😬": "grimacing awkward",
   "😢": "cry sad", "😭": "sob sad cry", "😞": "disappointed sad", "😡": "rage angry mad", "😱": "scream shocked", "🤯": "mind_blown exploding", "😴": "sleeping tired zzz", "🤷": "shrug dunno", "🤦": "facepalm", "🙈": "see_no_evil monkey",
-  "🙏": "pray thanks please", "👏": "clap applause bravo", "🙌": "raised_hands hooray", "👋": "wave hello hi bye", "👌": "ok_hand perfect", "🤝": "handshake deal agree", "💪": "muscle strong", "🤞": "fingers_crossed luck", "✌️": "v peace", "👉": "point_right",
-  "🔥": "fire hot lit", "💯": "100 hundred", "🚀": "rocket ship launch", "✨": "sparkles new shiny", "⭐": "star", "💡": "bulb idea", "⚡": "zap fast lightning", "🎯": "dart target goal", "🏆": "trophy win", "🎂": "birthday cake",
-  "❌": "x no wrong", "⚠️": "warning careful", "🚨": "rotating_light alert urgent", "🛑": "stop", "❓": "question", "❗": "exclamation", "🚧": "construction wip", "🐛": "bug", "🔧": "wrench fix", "🔒": "lock secure", "📌": "pushpin pin", "📎": "paperclip attach",
+  "🙏": "pray thanks please", "👏": "clap applause bravo", "🙌": "raised_hands hooray", "👋": "wave hello hi bye", "👌": "ok_hand perfect", "🤝": "handshake deal agree", "💪": "muscle strong", "🤞": "fingers_crossed luck", "✌️": "peace v", "👉": "point_right",
+  "🔥": "fire hot lit", "💯": "hundred 100", "🚀": "rocket ship launch", "✨": "sparkles new shiny", "⭐": "star", "💡": "bulb idea", "⚡": "zap fast lightning", "🎯": "dart target goal", "🏆": "trophy win", "🎂": "birthday cake",
+  "❌": "cross x no wrong", "⚠️": "warning careful", "🚨": "rotating_light alert urgent", "🛑": "stop", "❓": "question", "❗": "exclamation", "🚧": "construction wip", "🐛": "bug", "🔧": "wrench fix", "🔒": "lock secure", "📌": "pushpin pin", "📎": "paperclip attach",
   "📝": "memo note write", "📅": "calendar date", "⏰": "alarm_clock time", "⏳": "hourglass waiting", "🔗": "link url", "🔍": "mag search find", "📈": "chart_up growth", "📉": "chart_down", "💰": "moneybag money", "☕": "coffee", "🍕": "pizza", "🍺": "beer",
 };
 
@@ -31,7 +33,7 @@ function emoji(entry: string): Emoji {
   const char = entry.slice(0, space), name = entry.slice(space + 1);
   const known = COMMON[char]?.split(" ") ?? [];
   const own = name.replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
-  return { char, code: known[0] ?? own, words: [...new Set([...known, own, ...known.flatMap(parts), ...parts(own)])] };
+  return { char, code: known[0] ?? own, called: [...known, own], words: [...new Set([...known, own, ...known.flatMap(parts), ...parts(own)])] };
 }
 
 const GROUPS = Object.entries(names).map(([title, list]) => ({ title, emoji: list.map(emoji) }));
@@ -61,8 +63,8 @@ export function findEmoji(query: string, most = Infinity): Emoji[] {
     .map((x) => x.e);
 }
 
-/** The emoji called exactly `code`. */
-export const emojiCalled = (code: string): Emoji | undefined => ALL.find((e) => e.code === code.toLowerCase()) ?? ALL.find((e) => e.words.includes(code.toLowerCase()) && code.length > 1);
+/** The emoji called exactly `code`, by any of its whole names. */
+export const emojiCalled = (code: string): Emoji | undefined => ALL.find((e) => e.code === code.toLowerCase()) ?? ALL.find((e) => e.called.includes(code.toLowerCase()));
 
 /** The ":name" the caret is at the end of, from its colon; `closed` when its second colon is
  *  typed. Null for any other colon: one inside a word, an address or a time ("https://", "10:30"),
