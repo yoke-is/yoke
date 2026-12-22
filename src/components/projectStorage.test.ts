@@ -26,6 +26,12 @@ it("defaults to local and asks just once for a shared database", async () => {
   copy.mockRestore();
 });
 
+it("offers no Memory Stack for saved memories", () => {
+  const { element } = projectStorage();
+  expect([...element.querySelectorAll("[name=memories] option")].map((o) => o.textContent)).toEqual(["Local · Beads", "Local · Markdown", "Postgres"]);
+  expect(element.textContent).not.toMatch(/memory ?stack/i);
+});
+
 it("offers Beads and Postgres for tasks, not Linear", () => {
   const { element } = projectStorage();
   expect([...element.querySelectorAll("[name=tasks] option")].map((o) => o.textContent)).toEqual(["Local · Beads", "Postgres"]);
@@ -35,18 +41,13 @@ it("offers Beads and Postgres for tasks, not Linear", () => {
 it.each(["local","staging","prod"])("keeps cloud choices independent of the %s category", environment => {
   const picker = projectStorage();
   const input = (name: string) => picker.element.querySelector<HTMLInputElement>(`[name=${name}]`)!;
-  for (const [name, value] of Object.entries({environment, tasks:"beads", memories:"memorycloud", chat:"webdav"})) {
+  for (const [name, value] of Object.entries({environment, tasks:"beads", memories:"markdown", chat:"webdav"})) {
     input(name).value = value;
     input(name).dispatchEvent(new Event("change"));
   }
-  expect(input("memorycloud").type).toBe("password");
+  expect(picker.error()).toMatch(/WebDAV/);
   for (const [name,value] of Object.entries({archive:"https://host/a",username:"me",password:"app"})) input(name).value = value;
-  expect(picker.error()).toMatch(/Memory Stack/);
-  input("memorycloud").value = "example";
   expect(picker.error()).toBeNull();
   expect(picker.value().environment ?? "local").toBe(environment);
-  expect(picker.value()).toMatchObject({tasks:"beads",memories:"memorycloud",chat:"webdav"});
-  input("memories").value = "beads";
-  input("memories").dispatchEvent(new Event("change"));
-  expect(picker.value().credentials).not.toHaveProperty("memorycloud");
+  expect(picker.value()).toMatchObject({tasks:"beads",memories:"markdown",chat:"webdav"});
 });

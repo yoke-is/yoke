@@ -436,8 +436,14 @@ describe("the Memory view", () => {
     expect(after.querySelector('.mem-history [data-id="mem:never-idle"]')!.textContent).toContain("P0");
   });
 
+  it("offers no Memory Stack to a project that isn't on it", async () => {
+    expect((await drawn()).textContent).not.toMatch(/memory ?stack/i);
+  });
+
   it("waits for the local save and its reload before switching memory providers", async () => {
     gated = [];
+    const before = p.storage;
+    p.storage = { tasks: "beads", memories: "memorycloud", chat: "jsonl" };
     try {
       focusMemory("never-idle");
       const el = await drawn();
@@ -445,19 +451,18 @@ describe("the Memory view", () => {
       editor.querySelector("textarea")!.value = "Updated locally";
       [...editor.querySelectorAll("button")].find(b => b.textContent === "Save")!.click();
       await flush();
-      [...el.querySelectorAll("button")].find(b => b.textContent === "Connect Memory Stack")!.click();
+      [...el.querySelectorAll("button")].find(b => b.textContent === "Use local memories")!.click();
       const dialog = document.querySelector("dialog.project-registry")!;
-      dialog.querySelector("input")!.value = "fixture";
       dialog.querySelector<HTMLButtonElement>("button.primary")!.click();
       await flush();
       expect(calls.some(([c]) => c === "change_memory_provider")).toBe(false);
       gated.shift()!();
       await flush();
       expect(calls.filter(([c]) => c === "change_memory_provider")).toEqual([
-        ["change_memory_provider", { id: "p1", provider: "beads", choice: { provider: "memorycloud", memorycloud: "fixture" } }],
+        ["change_memory_provider", { id: "p1", provider: "memorycloud", choice: { provider: "beads" } }],
       ]);
       expect(calls.map(([c]) => c).slice(-3)).toEqual(["memory_save", "memories_list", "change_memory_provider"]);
-    } finally { gated = null; }
+    } finally { gated = null; p.storage = before; }
   });
 
   it("keeps the last text saved when an earlier save of the same memory would finish after it", async () => {

@@ -5,7 +5,7 @@ In **Host setup** or **Add project**, choose a location for each component under
 | Component | Local default | Postgres | Service |
 | --- | --- | --- | --- |
 | Tasks and epics | Beads in the project folder | `yoke.tasks` | None |
-| Saved memories | Beads, with Markdown also available | `yoke.memories` | Hosted Memory Stack or self-hosted MemoryStack |
+| Saved memories | Beads, with Markdown also available | `yoke.memories` | None |
 | Chat log | JSONL on this Mac | `yoke.chat` | Private WebDAV folder, such as Nextcloud |
 
 Beads runs where the project folder lives, including on a Mac reached over SSH. Yoke keeps Markdown in its application data folder under `saved-memories/<project id>/<key>.md`. The choice covers memories people explicitly save. Sparkle’s separate processing of chat and terminal sessions still has its own settings.
@@ -42,9 +42,7 @@ On a Board that uses Linear, add the `epic` label to an issue to represent an ep
 
 **Linear sync** reloads the connected Board from Linear. Edits already go directly to Linear. With Beads, **GitHub sync** asks before running `bd github sync --json` in the project folder. This can publish local tasks to people who can read the configured GitHub repository. Check the destination first with `bd github status`. Postgres boards use **Refresh**.
 
-**Hosted Memory Stack** is available in **Memory → Connect Memory Stack** for an existing project with Beads or Markdown memories. Create an API key in [Memory Stack](https://memory-stack.com/app#today), enter it in the Mac app and confirm. New saves use the dedicated project `yoke-<project id>` and a first line of `Yoke · <key>`. Yoke only reads and edits records matching both. It sends the saved text and key, without chat or attachments. **Manage Memory Stack → Use local memories** lets you reopen Beads or Markdown and leaves the hosted records intact. Switching providers never copies older memories.
-
-**Self-hosted MemoryStack** needs a trusted HTTPS API base including `/api/v1` and a key. The deployment must support direct memory import, listing, editing and deletion. Yoke uses the project ID as `user_id` and stores the project and key in metadata. Direct import preserves the original text and attribution.
+**Memory Stack**, hosted or self-hosted, can no longer be connected. A project that already uses it keeps working. For the hosted service, **Memory → Use local memories** reopens Beads or Markdown and removes the saved key. The hosted records stay at Memory Stack, nothing is copied, and you can’t connect it again.
 
 **WebDAV** needs an existing, private HTTPS folder with read and write access, a username and an app password. Use a folder URL that accepts requests directly. Yoke refuses redirects. Plow's chat API delivers messages to participants, so Yoke does not send a project log through that API.
 

@@ -1,4 +1,5 @@
-//! Hosted Memory Stack (memory-stack.com), separate from self-hosted /api/v1.
+//! Hosted Memory Stack (memory-stack.com), separate from self-hosted /api/v1, for a project
+//! connected by an earlier version.
 //! Only explicit saves enter the provider. Never send chat history here.
 use super::*;
 use serde_json::{json, Value};
@@ -137,26 +138,18 @@ pub(super) fn write(
 #[derive(Deserialize)]
 pub(crate) struct MemoryChoice {
     pub provider: Memories,
-    #[serde(default)]
-    memorycloud: String,
 }
 pub(crate) fn change_memory(store: &Store, id: &str, choice: MemoryChoice) -> Result<()> {
     let to = choice.provider;
     let local = |m| matches!(m, Memories::Beads | Memories::Markdown);
     let before = store.storage(id)?.memories;
-    if !(local(before) || before == Memories::MemoryCloud)
-        || !(local(to) || (to == Memories::MemoryCloud && local(before)))
-    {
+    if !local(to) {
+        return Err(refused(NO_STACK));
+    }
+    if !(local(before) || before == Memories::MemoryCloud) {
         return Err(refused(
             "This project already has a remote memory provider.",
         ));
-    }
-    let new = Credentials {
-        memorycloud: choice.memorycloud,
-        ..Default::default()
-    };
-    if to == Memories::MemoryCloud {
-        list(store.dir(), id, &new)?;
     }
     store.change_storage(
         id,
@@ -183,13 +176,7 @@ pub(crate) fn change_memory(store: &Store, id: &str, choice: MemoryChoice) -> Re
                 }
                 .remote(),
                 save,
-                |c| {
-                    if to == Memories::MemoryCloud {
-                        c.memorycloud = new.memorycloud;
-                    } else {
-                        c.memorycloud.clear();
-                    }
-                },
+                |c| c.memorycloud.clear(),
             )
         },
     )

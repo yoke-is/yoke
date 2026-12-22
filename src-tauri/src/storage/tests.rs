@@ -405,3 +405,61 @@ fn a_local_beads_project_saves_memories_on_its_server_once_bd_says_it_moved() {
     assert!(moved.server_memory);
     assert_eq!(moved.memories, None);
 }
+
+#[test]
+fn memory_stack_cannot_be_connected_and_a_project_on_it_can_go_back() {
+    for provider in ["memorycloud", "memorystack"] {
+        let mut setup: Setup = serde_json::from_value(serde_json::json!({
+            "tasks": "beads", "memories": provider, "chat": "jsonl",
+            "credentials": {"memorycloud": "k", "memorystack": "k", "endpoint": "https://m.test/api/v1"}
+        }))
+        .unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let refusal = setup.prepare(tmp.path(), "P").unwrap_err().to_string();
+        assert!(refusal.contains(NO_STACK), "{refusal}");
+        let store = Store::new(tmp.path().into());
+        store
+            .add_with_storage(
+                "P".into(),
+                "Project",
+                "/folder",
+                KitchenRef {
+                    host: "local".into(),
+                    name: "example".into(),
+                },
+                Plan::default(),
+            )
+            .unwrap();
+        let choice = |to: &str| -> MemoryChoice {
+            serde_json::from_value(serde_json::json!({ "provider": to })).unwrap()
+        };
+        assert!(change_memory(&store, "P", choice(provider)).is_err());
+        assert_eq!(store.storage("P").unwrap().memories, Memories::Beads);
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::new(tmp.path().into());
+    let id = "memory-stack-goes-back";
+    store
+        .add_with_storage(
+            id.into(),
+            "Project",
+            "/folder",
+            KitchenRef {
+                host: "local".into(),
+                name: "example".into(),
+            },
+            Plan {
+                memories: Memories::MemoryCloud,
+                ..Plan::default()
+            },
+        )
+        .unwrap();
+    let c = Credentials {
+        memorycloud: "k".into(),
+        ..Credentials::default()
+    };
+    keychain::set(SERVICE, id, &serde_json::to_vec(&c).unwrap()).unwrap();
+    let back = serde_json::from_value(serde_json::json!({ "provider": "beads" })).unwrap();
+    change_memory(&store, id, back).unwrap();
+    assert_eq!(store.storage(id).unwrap().memories, Memories::Beads);
+}
