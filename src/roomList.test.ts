@@ -49,13 +49,13 @@ function fake(rooms = [HERE, ELSEWHERE]) {
         throw {
           kind: "failed",
           message:
-            "The relay didn't accept your sign-in. Sign out and log in again.",
+            "Yoke's server didn't accept your sign-in. Sign out and log in again.",
         };
       return { rooms: state.rooms, quota: state.quota, unlisted: state.unlisted };
     }
     if (cmd === "room_delete") {
       if (state.failDelete)
-        throw { kind: "failed", message: "couldn't reach the relay" };
+        throw { kind: "failed", message: "couldn't reach Yoke's server" };
       state.rooms = state.rooms.filter((r) => r.room !== args?.room);
       return null;
     }
@@ -122,7 +122,7 @@ describe("room list", () => {
     state.failList = true;
     let el = await mount(call);
     expect(el.textContent).toContain(
-      "Can't list your shared projects: The relay didn't accept your sign-in.",
+      "Can't list your shared projects: Yoke's server didn't accept your sign-in.",
     );
     expect(el.querySelector("li")).toBeNull();
     document.body.replaceChildren();
@@ -135,7 +135,7 @@ describe("room list", () => {
     buttons(el, "Stop sharing")[0].click();
     await flush();
     expect(el.textContent).toContain(
-      "Couldn't stop sharing: couldn't reach the relay",
+      "Couldn't stop sharing: couldn't reach Yoke's server",
     );
     expect(el.querySelectorAll("li")).toHaveLength(2);
   });

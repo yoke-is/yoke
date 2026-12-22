@@ -32,9 +32,11 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: bash scripts/screenshots/install-chromium.sh
+      - run: bash scripts/screenshots/install-chromium.sh webkit
       - name: Capture current app and demo scenes
         run: python3 scripts/check-ui.py --timeout 180 -- node scripts/screenshots/capture.mjs "$RUNNER_TEMP/app-images"
+      - name: Chat keeps a reader's place through redraws
+        run: python3 scripts/check-ui.py --timeout 180 -- node dev/chatRedrawKeepsPlace.check.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: app-images-${{ github.sha }}

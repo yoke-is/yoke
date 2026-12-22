@@ -25,7 +25,7 @@ import { cooksOf } from "./agentLogic";
 import { steerRefusal } from "./steerLogic";
 import { isGuestIn, ownProjects, roleIn, viewerIn } from "./role";
 import { ALL_AGENTS } from "./groupMentionLogic";
-import { HOST, answeredCook, authoredMentions, mentionKey, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, routeOf, isBotRoute, turns, type Author, type ChatEvent, type Routes, type SwarmTarget, type Target, type Turn } from "./thread";
+import { HOST, answeredCook, authoredMentions, mentionKey, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, routeOf, isBotRoute, turns, waitingSince, type Author, type ChatEvent, type Routes, type SwarmTarget, type Target, type Turn } from "./thread";
 import { forgetList, keepList } from "./beadLists";
 import { decodeReply } from "./replyLogic";
 import { channelName, currentChannel, limitedChannel, placeSent, sendingIn } from "./components/channelsPanel";
@@ -108,6 +108,17 @@ const savedCopies = new Map<string, ChatEvent[]>();
  *  Unlike the thread on screen it holds no line that was only shown, and nothing is merged into it. */
 export function savedThread(id: string): readonly ChatEvent[] | undefined {
   return savedCopies.get(id);
+}
+
+/** A redraw this long freezes the window (clicks and scrolling wait), so it goes into Yoke's log. */
+export const SLOW_DRAW_MS = 1000;
+let slowDrawLogged = -Infinity;
+/** Log a redraw of `ms` milliseconds when it was slow, with how many events the thread on screen
+ *  holds and never their words; at most once a minute, so a busy Mac doesn't fill the log. */
+export function noteDraw(ms: number, events: number, now = Date.now()) {
+  if (ms < SLOW_DRAW_MS || now - slowDrawLogged < 60_000) return;
+  slowDrawLogged = now;
+  void call("log_ui", { line: `slow redraw: ${Math.round(ms)} ms, ${events} events in the thread on screen` }).catch(() => {});
 }
 
 export function threadTurns(projectId: string): Turn[] {
@@ -311,7 +322,11 @@ export async function loadThreads(projects: Project[]) {
       .filter((p) => !chat.threads.has(p.id))
       .map(async (p) => {
         try {
-          const events = await call<ChatEvent[]>("chat_history", { id: p.id });
+          // With its cursor, so the first poll reads only what came after it, not the whole
+          // thread again; a joined room's thread (and an older backend) comes without one.
+          const got = await call<ChatEvent[] | Polled>("chat_history", { id: p.id, cursor: true });
+          const events = Array.isArray(got) ? got : got.events;
+          if (!Array.isArray(got) && typeof got.cursor === "number") held.set(p.id, { cursor: got.cursor, events });
           baseline(p.id, events);
           savedCopies.set(p.id, events);
           chat.threads.set(p.id, events);
@@ -743,15 +758,27 @@ export async function agentThreadPost(project: string, text: string): Promise<{ 
   }
 }
 
-/** Send the same text again to whoever got it: the same chief of staff, or the same cook. */
+/** Messages being asked again now, by id. */
+const askingAgain = new Set<string>();
+export const isAskingAgain = (id: string) => askingAgain.has(id);
+
+/** Ask again for an answer to the host's message `t`. The core reminds its agent while it still has
+ *  the message, and sends the words again only when it doesn't, so no second copy waits; either
+ *  way the message's own line says it was asked again, and its wait starts over. */
 export async function askAgain(p: Project, t: Turn) {
-  // The channel it is shown in when pressed, not the one on screen once its pictures are read.
-  const channel = currentChannel(p.id);
+  if (askingAgain.has(t.id)) return;
+  askingAgain.add(t.id);
+  chat.sendError.delete(p.id);
+  render();
   try {
     const [text, context] = await Promise.all([inlineImages(p.id, t.text), t.context === undefined ? undefined : inlineImages(p.id, t.context)]);
-    await sendTo(p, t.to, text, context, t.cook, false, [], false, channel);
+    const e = await call<ChatEvent>("chat_ask_again", { id: p.id, message: t.id, text, ...(context ? { context } : {}) });
+    const current = chat.threads.get(p.id) ?? [];
+    if (!current.some((item) => eventKey(item) === eventKey(e))) chat.threads.set(p.id, [...current, e]);
   } catch (e) {
-    chat.sendError.set(p.id, `couldn't send again: ${(e as UiError).message}`);
+    chat.sendError.set(p.id, `couldn't ask again: ${(e as UiError).message}`);
+  } finally {
+    askingAgain.delete(t.id);
     render();
   }
 }
@@ -995,7 +1022,7 @@ function open(id: string): Turn[] {
 }
 
 export function inWindow(t: Turn): boolean {
-  return Date.now() - t.at < POLL_FOR_MS;
+  return Date.now() - waitingSince(t) < POLL_FOR_MS;
 }
 
 /** Poll every thread with an open message, and every project's thread now and then for what
