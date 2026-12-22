@@ -151,6 +151,12 @@ async function small() {
   await menu.locator('.browse .unread-badge').waitFor();
   assert.deepEqual(await fits(menu), good);
   await page.screenshot({ path: `${out}/5-small-menu.png` });
+  const clear = await menu.locator('.browse').evaluate((row) => {
+    const words = document.createRange();
+    words.selectNodeContents(row.querySelector('.label'));
+    return row.querySelector('.unread-badge').getBoundingClientRect().left - words.getBoundingClientRect().right;
+  });
+  assert.ok(clear >= 0, `the count covers ${-clear}px of Browse all`);
   await menu.locator('.browse').click();
   await win.waitFor();
   const box = await win.boundingBox();

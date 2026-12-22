@@ -192,7 +192,7 @@ input, select { font: inherit; color: inherit; }
 .menu-act:hover { background: var(--side-hover); }
 .menu-act > .icon { width: 20px; color: var(--faint); }
 .menu-act.needs-you > .icon { color: var(--bad); }
-.menu-act > .label { flex: 1; min-width: 0; white-space: nowrap; }
+.menu-act > .label { flex: 1; min-width: min-content; }
 .menu-act > .mention-badge { margin-left: 0; }
 .side.collapsed .menu-act { position: relative; justify-content: center; gap: 0; padding: 6px 0; }
 .side.collapsed .menu-act > :is(.unread-badge, .mention-badge) { display: none; }
