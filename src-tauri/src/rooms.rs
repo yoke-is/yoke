@@ -78,6 +78,31 @@ pub fn log_stream(
     }
 }
 
+/// Opening a project on the project server to an email domain, or closing it, in
+/// `room-links.jsonl` with its undo: the domain and its role, never a token or an address.
+pub fn log_domain(
+    dir: &Path,
+    project: &str,
+    action: &str,
+    domain: &str,
+    role: Option<room::RoomRole>,
+    undo: &str,
+) {
+    use std::io::Write;
+    let line = serde_json::json!({
+        "at": crate::chat::now_ms(), "project": project, "action": action, "domain": domain,
+        "role": role, "undo": undo,
+    });
+    let written = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join(LINK_LOG))
+        .and_then(|mut f| writeln!(f, "{line}"));
+    if let Err(e) = written {
+        eprintln!("yoke: logging a sharing domain for {project}: {e}");
+    }
+}
+
 /// Every answer the host gave a request to join, and each Admit that went through by itself when
 /// the person who asked used the invite, one JSON line each, with its undo. Never an address
 /// or a link.
@@ -234,6 +259,9 @@ pub struct RoomView {
     /// hasn't opened the project since it was updated. None while the relay can't carry it.
     pub channel_readers: Option<Vec<String>>,
     pub held: Vec<Held>,
+    /// People a domain let in whom the relay took out when their mailbox there lapsed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub left_domain: Vec<room::LeftDomain>,
     /// Requests to join from shared items that wait on the host or were answered with an invite.
     pub requests: Vec<RequestView>,
 }
@@ -492,11 +520,11 @@ impl Rooms {
             return Err("Everything is stopped. Resume to move this project.".into());
         }
         let _one = self.creating.lock().unwrap_or_else(|e| e.into_inner());
-        let (room, _, _) = self.live(project).ok_or("this project has no room")?;
+        let (room, _, _) = self.live(project).ok_or("this project isn't shared")?;
         let (old, me) = {
             let h = room.lock().unwrap_or_else(|e| e.into_inner());
             if h.is_closed() || h.is_cut_off() {
-                return Err("this project has no room".into());
+                return Err("this project isn't shared".into());
             }
             if !movable(&h.room, &self.relay) {
                 return Err(NOT_MOVABLE.into());
@@ -535,7 +563,7 @@ impl Rooms {
         crate::node_server::follow_later(self.dir.clone());
         self.forward_later(project);
         self.view(project)
-            .ok_or_else(|| "the room didn't start".into())
+            .ok_or_else(|| "sharing didn't start".into())
     }
 
     /// Whether `project`'s room is connected or connecting (not halted or closed).
@@ -566,7 +594,7 @@ impl Rooms {
                 crate::node_server::follow_later(self.dir.clone());
                 return self
                     .view(project)
-                    .ok_or_else(|| "the room didn't start".into());
+                    .ok_or_else(|| "sharing didn't start".into());
             }
             Ok(None) => {}
             Err(e) => {
@@ -583,7 +611,7 @@ impl Rooms {
         self.start(h);
         crate::node_server::follow_later(self.dir.clone());
         self.view(project)
-            .ok_or_else(|| "the room didn't start".into())
+            .ok_or_else(|| "sharing didn't start".into())
     }
 
     /// Resolve the item's room without starting project sync. A dormant room starts
@@ -1016,6 +1044,7 @@ impl Rooms {
             member_names: h.room.member_names.clone(),
             channel_readers: h.channel_readers(),
             held: h.room.held.iter().map(Held::for_window).collect(),
+            left_domain: h.room.left_domain.clone(),
             requests: shown_requests(&h)
                 .map(|r| RequestView {
                     item: crate::item_shares::shared_item(&self.dir, &r.share),
@@ -1055,11 +1084,11 @@ impl Rooms {
         project: &str,
         f: impl FnOnce(&mut HostRoom, &AppSous, &Api) -> (Result<T, String>, Vec<Frame>),
     ) -> Result<T, String> {
-        let (room, outbox, _) = self.live(project).ok_or("this project has no room")?;
+        let (room, outbox, _) = self.live(project).ok_or("this project isn't shared")?;
         let mut h = room.lock().unwrap_or_else(|e| e.into_inner());
         // Closed while this waited for the lock.
         if h.is_closed() {
-            return Err("this project has no room".into());
+            return Err("this project isn't shared".into());
         }
         let sous = AppSous {
             bridge: &self.bridge,
@@ -1365,9 +1394,7 @@ impl Rooms {
     fn old_room(&self, project: &str) -> Result<Api, String> {
         let f = self.moved_from(project).ok_or(NOT_MOVED)?;
         if !relay::trusted(&f.relay, &self.relay) {
-            return Err(
-                "The room this project moved from is on a server Yoke doesn't know.".into(),
-            );
+            return Err("This project moved from a server Yoke doesn't know.".into());
         }
         Ok(Api::at(&f.relay, &f.room, self.token.clone()))
     }
@@ -1455,7 +1482,7 @@ impl Rooms {
                             Ok(Some(h)) => shut_saved(&self.dir, &self.relay, h),
                             Ok(None) => Ok(()),
                             Err(e) if removed => {
-                                Err(format!("its saved room couldn't be read: {e}"))
+                                Err(format!("its saved sharing details couldn't be read: {e}"))
                             }
                             Err(_) => {
                                 // Its item links name the room being forgotten, so no later
@@ -1756,7 +1783,7 @@ fn shut_saved(dir: &Path, relay: &str, mut h: HostRoom) -> Result<(), String> {
 pub const NOT_MOVABLE: &str =
     "Only a project shared on Yoke's test server can move to the live server.";
 /// Stop sharing a moved project when its old room can't be deleted.
-pub const OLD_ROOM_KEPT: &str = "Sharing didn't stop: the project's room on Yoke's test server couldn't be deleted, so its links would still let people in. Try again in a minute.";
+pub const OLD_ROOM_KEPT: &str = "Sharing didn't stop: sharing for this project on Yoke's test server couldn't be deleted, so its links would still let people in. Try again in a minute.";
 
 /// Whether `room` can move to this app's relay `base`: a project's room on Yoke's test server,
 /// while this app uses the live one.
@@ -1771,7 +1798,7 @@ pub const MOVE_OFFLINE: &str =
 /// How often a moved room's old room sends people on.
 const FORWARD_EVERY: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 /// What undoes a move, for its log line: there is no going back to the old room.
-const MOVE_UNDO: &str = "Stop sharing in Settings ends the new room and the old one";
+const MOVE_UNDO: &str = "Stop sharing in Settings ends sharing on both servers";
 
 /// Send the people let in to a moved room's old room on to the new one, each with a sealed
 /// notice routed to them alone on the old relay; how many were sent.
@@ -1779,11 +1806,15 @@ fn forward(room: &Mutex<HostRoom>, base: &str, token: &relay::Token) -> Result<u
     let lock = || room.lock().unwrap_or_else(|e| e.into_inner());
     let (from, here) = {
         let h = lock();
-        let f = h.room.moved_from.clone().ok_or("this room didn't move")?;
+        let f = h
+            .room
+            .moved_from
+            .clone()
+            .ok_or("sharing for this project didn't move")?;
         (f, h.room.clone())
     };
     if !relay::trusted(&from.relay, base) {
-        return Err("the old room is on a relay Yoke doesn't know".into());
+        return Err("the old server is one Yoke doesn't know".into());
     }
     use room::Members as _;
     let old = Api::at(&from.relay, &from.room, token.clone()).list()?;

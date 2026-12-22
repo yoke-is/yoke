@@ -417,7 +417,7 @@ it("rules on every kind of event the log writes, and withholds one it hasn't", (
     const kinds = [...logSource.matchAll(/this\.append\([^,]+,\s*"(\w+)"/g)].map((m) => m[1]);
     // `stream` is ruled on whether or not the log writes it yet.
     kinds.push("stream");
-    expect(new Set(kinds)).toEqual(new Set(["message", "request", "channel", "channel_left", "project", "member", "task", "comment", "memory", "stream"]));
+    expect(new Set(kinds)).toEqual(new Set(["message", "request", "channel", "channel_left", "project", "member", "task", "comment", "memory", "stream", "domain"]));
     for (const kind of kinds) expect(Object.hasOwn(EVENT_RULES, kind), kind).toBe(true);
     people(log);
     sql.exec("INSERT INTO events (at, by, kind, ref, data) VALUES (1, ?, 'novel', 'x', ?)", HOST, JSON.stringify({ secret: "unruled-words" }));
@@ -430,6 +430,18 @@ it("rules on every kind of event the log writes, and withholds one it hasn't", (
     expect(sent).not.toContain("unruled");
     expect(view.since(ctx("none"), 0).events.find((e) => e.kind === "novel")).toEqual({ seq: expect.any(Number), at: 1, kind: "novel", data: {}, withheld: true });
     expect(view.since(ctx("none"), 0).events.at(-1)).toMatchObject({ kind: "task", data: { status: "open" } });
+  }));
+
+it("never sends which email domains may join, at any level", () =>
+  withLog((log) => {
+    people(log);
+    log.domain({ user: HOST }, "ibm.com", "viewer");
+    log.domain({ user: HOST }, "ibm.com", null, 2);
+    for (const level of ["none", "full"] as const) {
+      const view = new StreamView(log, "s1");
+      expect(everything(view, ctx(level))).not.toContain("ibm.com");
+      expect(view.since(ctx(level), 0).events.filter((e) => e.kind === "domain")).toEqual([]);
+    }
   }));
 
 it("sends who can watch a stream, its Hide and its state, never which stream or anything else", () =>

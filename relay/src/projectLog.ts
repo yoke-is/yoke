@@ -436,6 +436,12 @@ export class ProjectLog {
     this.commit(() => this.append(SERVER, "member", id, { role, ...(name && { name }) }));
   }
 
+  /** Records that the creator opened the project to `domain` at `role`, or closed it (`role` null),
+   *  taking out the `removed` people it had let in. */
+  domain(author: Author, domain: string, role: string | null, removed?: number) {
+    this.commit(() => this.append(author, "domain", domain, { role, ...(removed !== undefined && { removed }) }));
+  }
+
   /** Takes someone who is out of the project out of its channels, so coming back doesn't put them in
    *  again, and settles their requests: nothing they asked for starts, and nothing waits for them.
    *  What their Macs had taken goes back to the board. */
@@ -565,11 +571,11 @@ export class ProjectLog {
     return { status: 200, body: this.work.stop(author.user, id) };
   }
 
-  /** Lets stopped work be taken again. */
-  allowTask(author: Author, id: string, body: Fields): Answer {
+  /** Lets stopped work be taken again. `canWrite` says who may still write in the project. */
+  allowTask(author: Author, id: string, body: Fields, canWrite: (user: string) => boolean): Answer {
     checked(body, {});
     this.read(id);
-    this.work.allow(author.user, id);
+    this.work.allow(author.user, id, this.host, canWrite);
     return { status: 200, body: { task: id } };
   }
 
