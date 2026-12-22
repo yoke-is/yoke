@@ -344,10 +344,20 @@ impl HostRoom {
             // A link already made again in an earlier try isn't made twice.
             if let Some(was) = self.room.links.iter().find(|l| l.id == old).cloned() {
                 let ls = members.links().ok_or("This relay can't make links.")?;
+                let mut now = crate::chat::now_ms();
                 // One that ran out is only retired.
-                if let Some(lasts) = super::lasts_until(was.expires, crate::chat::now_ms()) {
+                while let Some(lasts) = super::lasts_until(was.expires, now) {
                     let (id, secret, created, expires) = ls.create_link(role, lasts)?;
                     self.room.invites.push(id.clone());
+                    // The relay counts the length from its own clock. If that ends past the old
+                    // link, retire this one and pick a shorter length by that clock.
+                    if let (Some(ms), Some(end), Some(e)) = (lasts, was.expires, expires) {
+                        if e > end {
+                            self.room.retire_links.push(id);
+                            now = e.saturating_sub(ms);
+                            continue;
+                        }
+                    }
                     self.room.links.push(SecretLink {
                         id,
                         role,
@@ -358,6 +368,7 @@ impl HostRoom {
                         by: was.by.clone(),
                         by_role: was.by_role,
                     });
+                    break;
                 }
                 // The old one leaves the list at once; retiring it at the relay is tried again
                 // until it goes, and doesn't hold up the change.
