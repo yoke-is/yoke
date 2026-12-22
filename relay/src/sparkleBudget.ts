@@ -9,13 +9,16 @@ export type Lease = {
 
 /** Only counts and scoped credentials pass through the relay. Chat stays on the direct SDK path. */
 export class SparkleBudget {
+  /** Sparkle's public API, without a trailing slash. */
+  readonly base: string;
   private member: string;
   organization: string | undefined;
   constructor(private env: SparkleEnv, user: string) {
     const base = new URL(env.SPARKLE_API_URL ?? "https://api.sparkle.ai/public/v1");
     if (!env.SPARKLE_PARTNER_KEY || base.protocol !== "https:" || base.username || base.password || base.search || base.hash
       || !/^[A-Za-z0-9_-]{1,128}$/.test(user)) throw new Error("memory_not_configured");
-    this.member = `${base.href.replace(/\/$/, "")}/partner/members/${user}`;
+    this.base = base.href.replace(/\/$/, "");
+    this.member = `${this.base}/partner/members/${user}`;
   }
   private async send(suffix: string, method: string, body?: unknown, operation?: string, missingOk = false) {
     const response = await fetch(`${this.member}${suffix}`, {
@@ -43,15 +46,20 @@ export class SparkleBudget {
   }
   async purge() { await this.send("", "DELETE", undefined, undefined, true); }
   async revoke() { await this.send("/keys", "DELETE"); }
+  async revokeKey(id: string) { await this.send(`/keys/${id}`, "DELETE", undefined, undefined, true); }
   async key(lease: Lease): Promise<{ raw_key: string; key_id: string }> {
     // Operation IDs are not secrets. Namespace the provider's idempotency cache by member,
     // so another person's chosen nonce can never recover this person's credential.
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${this.member}:${lease.operation}`));
     const keyOperation = `yoke-memory-${Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("")}`;
-    const response = await this.send("/keys", "POST", {
-      expires_at: new Date(lease.expires).toISOString(),
-      scopes: ["conversation:view", "conversation:create", "conversation:edit", "custom_moment:view"],
-    }, keyOperation);
+    return this.mint(["conversation:view", "conversation:create", "conversation:edit", "custom_moment:view"], lease.expires, keyOperation);
+  }
+  /** A key for the member's custom moments alone, good for a minute. It never leaves the relay. */
+  async momentsKey(write: boolean) {
+    return this.mint(["custom_moment:view", ...(write ? ["custom_moment:create", "custom_moment:edit"] : [])], Date.now() + 60_000, crypto.randomUUID());
+  }
+  private async mint(scopes: string[], expires: number, operation: string): Promise<{ raw_key: string; key_id: string }> {
+    const response = await this.send("/keys", "POST", { expires_at: new Date(expires).toISOString(), scopes }, operation);
     const value = await response.json<{ raw_key?: string; api_key?: { id?: string } }>();
     if (!value.raw_key || !/^spk_(test|live)_[A-Za-z0-9_-]+$/.test(value.raw_key)
       || !value.api_key?.id || !/^[A-Za-z0-9_-]{1,128}$/.test(value.api_key.id)) throw new Error("memory_unavailable");

@@ -48,7 +48,8 @@ routes = [{ pattern = "relay-staging.yoke.is", custom_domain = true }]
 # becomes three.
 # Memory provisioning: SPARKLE_PARTNER_KEY is a Worker secret (owner role with
 # partner_member:manage). Never put it in vars or the desktop app. Optional vars:
-# SPARKLE_API_URL (default https://api.sparkle.ai/public/v1),
+# SPARKLE_API_URL (default https://api.sparkle.ai/public/v1), and SPARKLE_MOMENTS="dry-run", which logs
+# the moments an organization needs instead of creating them.
 # Cumulative funded seconds come from the credit ledger. No provisioning
 # is available until the partner secret is configured. Configure only after the
 # partner account's payer and owner have been decided.
