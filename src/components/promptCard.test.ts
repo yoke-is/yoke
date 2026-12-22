@@ -41,6 +41,7 @@ describe("an agent waiting at a prompt", () => {
     expect(app.call).toHaveBeenCalledWith("agent_prompts", { id: "p", cooks: ["sous"] });
     const [card] = promptCards(p as never);
     expect(card.querySelector("h3")!.textContent).toBe("Concierge is waiting on you");
+    expect(card.querySelector(".source")!.textContent).toBe("Asked on Concierge's terminal. Pick an answer here and Yoke presses it there.");
     expect(card.querySelector(".about")!.textContent).toBe("Bash command\ngit push origin main");
     expect(card.querySelector(".question")!.textContent).toBe("Do you want to proceed?");
     expect([...card.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["1. Yes", "2. Yes, and don't ask again", "3. No"]);
@@ -81,6 +82,7 @@ describe("an agent waiting at a prompt", () => {
     const [card] = promptCards(p as never);
     expect(card.querySelector(".about")!.textContent).toContain("git push origin main");
     expect(card.textContent).toContain("The start of this prompt is off the agent's screen");
+    expect(card.querySelector(".source")!.textContent).toBe("Asked on Concierge's terminal.");
     const buttons = [...card.querySelectorAll("button")];
     expect(buttons.map((b) => b.textContent)).toEqual(["Open live view"]);
     buttons[0].click();
@@ -100,10 +102,30 @@ describe("an agent waiting at a prompt", () => {
     await settle();
     const shown = promptCards(p as never);
     expect(shown.map((e) => e.className)).toEqual(["prompt-note"]);
-    expect(shown[0].textContent).toMatch(/already answered or changed, so nothing was pressed/);
+    expect(shown[0].textContent).toBe("Nothing was pressed: Concierge's question \u201cBash command\u201d was no longer on its screen.");
     prompts.open.set("p", [ask]);
     app.state.role = "guest";
     expect(promptCards(p as never)).toEqual([]);
+  });
+
+  it("names the agent and the card's first line when a press finds the prompt gone", async () => {
+    const { prompts } = await import("../agentPrompts");
+    const { promptCards } = await import("./promptCard");
+    const update = {
+      id: "pupd", project: "p", agent: "sous",
+      question: "Release notes:\nhttps://github.com/openai/codex/releases/latest",
+      subject: "Update available · 0.177.4 → 0.179.0\nRelease notes:\nhttps://github.com/openai/codex/releases/latest",
+      options: ["Update now", "Skip", "Skip until next version"],
+    };
+    prompts.open.set("p", [update]);
+    const [card] = promptCards(p as never);
+    expect(card.querySelector(".source")!.textContent).toBe("Asked on Concierge's terminal. Pick an answer here and Yoke presses it there.");
+    app.call.mockImplementation(async () => "gone");
+    card.querySelectorAll("button")[1].click();
+    await settle();
+    expect(promptCards(p as never).map((e) => e.textContent)).toEqual([
+      "Nothing was pressed: Concierge's question \u201cUpdate available · 0.177.4 → 0.179.0\u201d was no longer on its screen.",
+    ]);
   });
 
   it("clears the card once two reads in a row find the agent no longer held", async () => {

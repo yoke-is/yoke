@@ -7,7 +7,7 @@ import { agents } from "../agents";
 import { state } from "../app";
 import { button, h } from "../dom";
 import type { Project } from "../logic";
-import type { AgentPrompt } from "../promptLogic";
+import { askTitle, type AgentPrompt } from "../promptLogic";
 import { liveCook, openLive } from "./liveView";
 import { isGuestIn } from "../role";
 
@@ -32,7 +32,7 @@ function card(p: Project, ask: AgentPrompt, beforeOpenLive?: () => void): HTMLEl
   const who = agentName(p, { name: ask.agent, role }, agents.aliases[p.id]);
   if (ask.optional) {
     // The offer's own first line names it ("Teach auto mode about your environment?").
-    const title = (ask.subject ?? "").split("\n").find((l) => l.trim())?.trim() || ask.question;
+    const title = askTitle(ask);
     // Pressing the tip's own way out lets an agent go on that the tip holds.
     const n = dismissal(ask.options ?? []);
     const label = n ? ask.options![n - 1] : null;
@@ -52,6 +52,8 @@ function card(p: Project, ask: AgentPrompt, beforeOpenLive?: () => void): HTMLEl
     "section",
     { class: "agent-prompt", "aria-label": `${who} is waiting on you`, "data-ask": ask.id },
     h("h3", {}, `${who} is waiting on you`),
+    // Says the program on that agent's screen asks this, so it isn't read as a message to another agent.
+    h("p", { class: "source" }, ask.options?.length ? `Asked on ${who}'s terminal. Pick an answer here and Yoke presses it there.` : `Asked on ${who}'s terminal.`),
     about.length ? h("pre", { class: "about" }, about.join("\n")) : null,
     h("p", { class: "question" }, ask.question),
     ask.options?.length ? h(
