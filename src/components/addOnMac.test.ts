@@ -3,14 +3,15 @@ import { beforeEach, expect, it, vi } from "vitest";
 
 const ipc = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", async (original) => ({ ...(await original<object>()), invoke: ipc }));
-import { onRender, state } from "../app";
-import { closeDialog, dialogOverlay, openAddOnMac } from "./dialogs";
+import { onRender, render, state } from "../app";
+import { closeDialog, dialogOverlay, openAddOnMac, openDialog } from "./dialogs";
 
 const here = { id: "p", name: "Site", folder: "/p", kitchen: { host: "local", name: "p" } };
 const mac = { id: "m", name: "Pool House iMac", folder: "/shop", kitchen: { host: "pool.local", name: "w" }, remote_agent: true };
 /** A project the person already had in that folder there, which setup reuses. */
 const reused = { ...mac, id: "r", name: "Shop", remote_agent: false };
 let listed: object[] = [];
+let settings = false;
 const dialog = () => document.querySelector('[role="dialog"]');
 /** Connects a session in the open dialog, and what it then says. */
 async function connected(name: string) {
@@ -33,7 +34,8 @@ beforeEach(() => {
   listed = [here, mac, reused];
   state.projects = [here] as never;
   state.selected = "p";
-  onRender(() => document.body.replaceChildren(...[dialogOverlay()].filter((x) => x !== null)));
+  settings = false;
+  onRender(() => document.body.replaceChildren(...[dialogOverlay(settings)].filter((x) => x !== null)));
   closeDialog();
   document.body.replaceChildren();
 });
@@ -59,4 +61,19 @@ it("says so, opening nothing, for a project that isn't on another Mac or isn't l
   expect(await openAddOnMac("p", "providers")).toContain("couldn't find that Mac");
   expect(await openAddOnMac("gone", "providers")).toContain("couldn't find that Mac");
   expect(dialog()).toBeNull();
+});
+
+it("shows over Settings, which pauses a project's own dialogs and keeps them", async () => {
+  openDialog("bots", "p");
+  const own = dialog();
+  expect(own).not.toBeNull();
+  settings = true;
+  render();
+  expect(dialog()).toBeNull();
+  settings = false;
+  render();
+  expect(dialog()).toBe(own);
+  settings = true;
+  await openAddOnMac("m", "providers");
+  expect(dialog()!.getAttribute("aria-label")).toBe("Add agents on Pool House iMac");
 });

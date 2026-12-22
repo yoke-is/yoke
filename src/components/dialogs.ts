@@ -105,9 +105,6 @@ export async function openAddOnMac(project: string, part: MacPart): Promise<stri
   return null;
 }
 
-/** Whether the open dialog belongs over Settings, which pauses the others. */
-export const overSettings = (): boolean => open?.kind === "mac-agents";
-
 /** An agent's instructions: edit its own, or with `reset`, give it the default from Settings. */
 export function openInstructions(project: string, cook: string, shown: string, reset: boolean) {
   noteOpener();
@@ -203,7 +200,9 @@ function modal(title: string, ...body: (Node | null)[]): HTMLElement {
   return scrim;
 }
 
-export function dialogOverlay(): HTMLElement | null {
+/** The open dialog. `inSettings` pauses it, kept as it is, unless it belongs over Settings. */
+export function dialogOverlay(inSettings = false): HTMLElement | null {
+  if (inSettings && open?.kind !== "mac-agents") return null;
   // Another Mac's agent's Instructions and Autonomy stay over the project they were opened over.
   const overMac = (open?.kind === "instructions" || open?.kind === "autonomy") && open.project !== state.selected && open.over === state.selected;
   const onMac = open?.kind === "mac-agents" && open.over === state.selected ? open.project : null;
