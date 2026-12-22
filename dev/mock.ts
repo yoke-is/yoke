@@ -149,8 +149,9 @@
 //                       pending; failed: a copy failed), no chat chosen yet, or one copy pending
 //   pressfail=timeout|unreachable|failed  the page's first Press Enter fails that way
 //   project=NAME        the name of the room a guest sees
-//   prompt[=cut|multi|offer]  the Concierge waits at a prompt (cut: its options are missing;
-//                       offer: an optional tip, dismissed by its Not now); __promptLeaves() clears it
+//   prompt[=cut|multi|offer|two]  the Concierge waits at a prompt (cut: its options are missing;
+//                       offer: an optional tip, dismissed by its Not now; two: ops waits at one too,
+//                       which stays); __promptLeaves() clears the Concierge's
 //   prompts=N           the local thread starts with N answered prompts
 //   prs[=unavailable]   PR references in chat and tasks, in all three states (or unreadable)
 //   bareprs             an agent's reply names pull requests by bare number, in bold and in list items

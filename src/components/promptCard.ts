@@ -28,22 +28,16 @@ function dismissal(options: string[]): number {
   return (i >= 0 ? i : norm.indexOf("don't show again")) + 1;
 }
 
-/** The lines above the question say what it is about (the command, the file). */
-function aboutLines(ask: AgentPrompt): HTMLElement | null {
-  const about = (ask.subject ?? "").split("\n").filter((l) => l.trim() && l.trim() !== ask.question.trim());
-  return about.length ? h("pre", { class: "about" }, about.join("\n")) : null;
-}
-
-/** A question that left the agent's screen with no answer from here. How it ended isn't known, so it doesn't say. */
+/** A question that left the agent's screen with no answer from here. How it ended isn't known, so it doesn't say.
+ *  It keeps its heading, and its options as hidden text, so it keeps its height and no button below moves under the pointer. */
 function closedCard(p: Project, ask: AgentPrompt): HTMLElement {
   const who = shownName(p, ask.agent);
-  return h(
-    "section",
-    { class: "agent-prompt closed", "aria-label": `${who}'s closed question`, "data-ask": ask.id },
-    h("p", { class: "closed-why", role: "status" }, `${who} is no longer asking this.`),
-    aboutLines(ask),
-    h("p", { class: "question" }, ask.question),
-  );
+  const el = card(p, ask);
+  el.classList.add("closed");
+  el.setAttribute("aria-label", `${who}'s closed question`);
+  el.querySelector("h3")!.replaceChildren(h("span", { role: "status" }, `${who} is no longer asking this.`));
+  for (const b of el.querySelectorAll("button")) b.replaceWith(h("span", { class: b.className }, b.textContent));
+  return el;
 }
 
 function card(p: Project, ask: AgentPrompt, beforeOpenLive?: () => void): HTMLElement {
@@ -66,11 +60,13 @@ function card(p: Project, ask: AgentPrompt, beforeOpenLive?: () => void): HTMLEl
     );
   }
   const sending = prompts.sending.has(ask.id);
+  // The lines above the question say what it is about (the command, the file).
+  const about = (ask.subject ?? "").split("\n").filter((l) => l.trim() && l.trim() !== ask.question.trim());
   return h(
     "section",
     { class: "agent-prompt", "aria-label": `${who} is waiting on you`, "data-ask": ask.id },
     h("h3", {}, `${who} is waiting on you`),
-    aboutLines(ask),
+    about.length ? h("pre", { class: "about" }, about.join("\n")) : null,
     h("p", { class: "question" }, ask.question),
     ask.options?.length ? h(
       "div",
