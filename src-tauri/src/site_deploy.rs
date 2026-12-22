@@ -1778,6 +1778,13 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_kept_deploy_token_is_not_handed_to_another_server() {
+        let token = DeployAccount::holding("t", "http://127.0.0.1:1").token();
+        assert_eq!(token("http://127.0.0.1:1"), Ok("t".into()));
+        assert!(token("https://not-yoke.invalid").is_err());
+    }
+
+    #[test]
     fn each_preview_request_asks_for_the_token_of_the_relay_it_goes_to() {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         l.set_nonblocking(true).unwrap();
