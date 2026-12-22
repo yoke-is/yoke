@@ -313,8 +313,9 @@ impl Agents {
             Err(e) => return Err(e),
         };
         // Without a listing nothing seems to run, so a running agent keeps its saved life:
-        // marking it exited here would be saved for good.
-        let procs = listed();
+        // marking it exited here would be saved for good. An empty one is no listing: a real one
+        // holds the node.
+        let procs = listed().filter(|p| !p.is_empty());
         for a in by_id.values_mut() {
             if a.life == Life::Starting {
                 a.life = Life::Unconfirmed;
@@ -359,8 +360,9 @@ impl Agents {
         let any = self.by_id.values().any(|a| {
             a.life == Life::Running || (unsure && a.life == Life::Unconfirmed && a.tag.is_some())
         });
+        // An empty listing failed too: a real one holds the node.
         let procs = if any {
-            (self.listed)()
+            (self.listed)().filter(|p| !p.is_empty())
         } else {
             Some(Vec::new())
         };

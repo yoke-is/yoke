@@ -178,20 +178,14 @@ input, select { font: inherit; color: inherit; }
 .project-switch .name-text { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-switch .sub { grid-column: 2; grid-row: 2; font-size: 11.5px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-switch .switch-marks { grid-column: 3; grid-row: 1; display: flex; align-items: center; }
+.need-mark { flex: none; width: 8px; height: 8px; margin-left: 6px; border-radius: 2px; background: var(--bad); }
 .project-switch > .icon { grid-column: 4; grid-row: 1; width: 14px; height: 14px; color: var(--muted); transition: transform .12s; }
 .project-switch[aria-expanded="true"] > .icon { transform: rotate(180deg); }
-.switch-needs { list-style: none; margin: 2px 0 0; padding: 0; }
-.switch-need { width: 100%; text-align: left; display: flex; align-items: center; gap: 8px; padding: 4px 10px; border-radius: var(--radius-control); font-size: 12px; color: var(--ink); }
-.switch-need:hover { background: var(--side-hover); }
-.switch-need > span:last-child { min-width: 0; overflow-wrap: anywhere; }
-.switch-need .mono { flex: none; width: 16px; height: 16px; border-radius: 4px; background: var(--bad); color: var(--white); font: 600 9px/16px var(--display); text-align: center; }
 .project-menu { position: absolute; z-index: 30; left: 0; right: 0; top: 100%; margin-top: 4px; max-height: 60vh; overflow-y: auto; padding: 4px; border: 1px solid var(--rule); border-radius: 8px; background: var(--white); box-shadow: 0 8px 24px rgba(21, 20, 15, .14); }
-.project-menu .menu-label { display: block; padding: 4px 8px 2px; font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+/* Stays at the top while the projects scroll under it. */
+.project-menu .menu-head { position: sticky; top: -4px; z-index: 1; display: flex; align-items: center; justify-content: space-between; margin: -4px -4px 2px; padding: 6px 8px 4px 12px; background: var(--white); }
+.project-menu .menu-label { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
 .project-menu .proj:hover { background: var(--side-hover); }
-.project-menu hr { margin: 4px 2px; border: 0; border-top: 1px solid var(--rule); }
-.project-menu .new-project { width: 100%; display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: var(--radius-control); background: var(--ink); color: var(--white); font-weight: 500; }
-.project-menu .new-project:hover { opacity: .9; }
-.project-menu .new-project .icon { width: 16px; height: 16px; }
 .side .grow { flex: 1; min-height: 8px; }
 .side .add { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: var(--radius-control); color: var(--muted); font-weight: 500; }
 .side .add:hover { background: var(--side-hover); color: var(--ink); }
@@ -494,7 +488,7 @@ input, select { font: inherit; color: inherit; }
 .channels-head { display: flex; align-items: center; justify-content: space-between; padding: 0 4px 0 8px; margin-bottom: 4px; color: var(--muted); font-weight: 600; font-size: 12px; }
 .channel-add { width: 22px; height: 22px; border: 0; border-radius: var(--radius-control); background: none; color: var(--muted); font: 500 16px/1 var(--text); cursor: pointer; }
 .channel-add:hover, .channel-add[aria-expanded="true"] { background: var(--side-hover); color: var(--ink); }
-.channels ul { list-style: none; margin: 0; padding: 0; }
+.channels ul { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; }
 .dm-list { margin-bottom: 14px; }
 @media (pointer: coarse) { .compact-guest .dm-row { min-height: 44px; } }
 .channels li { display: flex; flex-wrap: wrap; align-items: center; gap: 0 4px; }

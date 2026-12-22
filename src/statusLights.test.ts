@@ -9,7 +9,7 @@ vi.mock("./app", () => app);
 const room = vi.hoisted(() => ({ waitingToJoin: vi.fn((): { name: string }[] => []), askingToJoin: vi.fn((): string[] => []) }));
 vi.mock("./room", () => room);
 
-const { BEADS_EVERY, LIGHT_MS, PROMPT_MS, lightOf, startLights } = await import("./statusLights");
+const { BEADS_EVERY, LIGHT_MS, PROMPT_MS, lightBesidesInbox, lightOf, startLights } = await import("./statusLights");
 const { prompts, waitingAgents } = await import("./agentPrompts");
 const { chat, loadBeadIds, noteBeads } = await import("./chat");
 
@@ -150,6 +150,8 @@ describe("status lights", () => {
     await vi.advanceTimersByTimeAsync(LIGHT_MS);
     expect(waitingAgents(p)).toEqual(["a"]);
     expect(app.state.status.get("p")).toEqual(recovered);
+    // The Inbox lists the prompt itself, so it isn't a second reason there.
+    expect([lightOf(p)?.color, lightBesidesInbox(p)?.color]).toEqual(["red", "gray"]);
   });
 
   it.each([
@@ -282,6 +284,10 @@ describe("status lights", () => {
     const ask = "<!-- yoke:needs-answer -->\nWhich account should I bill?";
     chat.threads.set("p", [{ type: "posted", id: "o1", at: 2, file: "o1.md", text: ask }]);
     expect(lightOf(p)).toEqual({ color: "red", why: "1 question waits on your answer; 1 agent is working" });
+    // The Inbox lists the question itself; what it has no row for still turns this one red.
+    expect(lightBesidesInbox(p)?.color).toBe("green");
+    room.waitingToJoin.mockReturnValueOnce([{ name: "Mary" }]);
+    expect(lightBesidesInbox(p)?.color).toBe("red");
     chat.threads.set("p", [{ type: "posted", id: "o1", at: 2, file: "o1.md", text: ask }, { type: "sent", id: "m", at: 3, text: "The team one", to: "p", label: "Concierge" }]);
     expect(lightOf(p)?.color).toBe("green");
     chat.threads.delete("p");

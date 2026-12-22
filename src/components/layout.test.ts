@@ -79,7 +79,7 @@ const app = {
 };
 vi.mock("../app", () => app);
 vi.mock("../chat", async (real) => ({ ...(await real<typeof import("../chat")>()), loadBots: vi.fn(async () => {}) }));
-vi.mock("../statusLights", () => ({ ensureLights: () => {}, lightOf: () => ({ color: "green", why: "All going" }) }));
+vi.mock("../statusLights", () => ({ ensureLights: () => {}, lightOf: () => ({ color: "green", why: "All going" }), lightBesidesInbox: () => null }));
 vi.mock("./versionLabel", () => ({ updateMenuItems: () => [], updateReady: () => false }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(async () => "/Users/me/picked") }));
 
@@ -249,12 +249,12 @@ describe("sidebar", () => {
     expect(app.setMode).not.toHaveBeenCalled();
   });
 
-  it("lists the projects in a dropdown that ends with New project, and Lucide icons", async () => {
+  it("lists the projects in a dropdown headed by Add project, and Lucide icons", async () => {
     const { sidebar } = await import("./sidebar");
-    expect(sidebar().querySelector(".projects, .new-project")).toBeNull();
+    expect(sidebar().querySelector(".projects, .add-proj")).toBeNull();
     const el = await openSidebar();
-    const make = el.querySelector<HTMLElement>(".project-menu > button.new-project")!;
-    expect([make.textContent, await drawn(make, "Plus"), el.querySelector(".project-menu")!.lastElementChild]).toEqual(["New project", true, make]);
+    const make = el.querySelector<HTMLElement>(".project-menu > .menu-head:first-child > .menu-label + button.add-proj")!;
+    expect([make.getAttribute("aria-label"), await drawn(make, "Plus")]).toEqual(["Add project", true]);
     make.click();
     expect(app.setMode).toHaveBeenCalledWith({ kind: "add" });
     // Settings, Swarms and the version moved into the account menu: the account row ends the sidebar.
@@ -262,7 +262,7 @@ describe("sidebar", () => {
     expect(await drawn(el.querySelector(".trash"), "Trash2")).toBe(true);
     // A guest's sets up this Mac to host its own projects.
     app.state.role = "guest";
-    expect((await openSidebar()).querySelector(".new-project")).not.toBeNull();
+    expect((await openSidebar()).querySelector(".add-proj")).not.toBeNull();
   });
 
   it("renames in place like the row: name and subtitle, focused; clicking away saves, Escape cancels", async () => {
@@ -1504,7 +1504,7 @@ describe("toolbar", () => {
     expect(!!withText(sidebar(), "People"), "People").toBe(owner);
     const invite = sidebar().querySelector<HTMLElement>(".people-invite");
     expect(!!invite, "Invite people").toBe(owner);
-    const add = (await openSidebar()).querySelector<HTMLElement>(".new-project")!;
+    const add = (await openSidebar()).querySelector<HTMLElement>(".add-proj")!;
     expect(!!add).toBe(true);
     add.click();
     expect(app.setMode).toHaveBeenCalledWith({ kind: "add" });
@@ -1539,7 +1539,7 @@ describe("toolbar", () => {
   it.each([["collaborator", false], ["viewer", false], ["owner", false], ["collaborator", true], ["owner", true]] as const)("gives a Mac that only joined, as %s (removed %s), Add project for a project of its own", async (access, removed) => {
     app.state.role = "guest";
     app.state.joined = { room: p.id, member: "m", name: "Mary", access, admitted: true, removed, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [] };
-    (await openSidebar()).querySelector<HTMLElement>(".new-project")!.click();
+    (await openSidebar()).querySelector<HTMLElement>(".add-proj")!.click();
     expect(app.setMode).toHaveBeenLastCalledWith({ kind: "add" });
   });
 });
