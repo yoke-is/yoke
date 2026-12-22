@@ -53,7 +53,7 @@ class Sketch {
   /** WebKit keeps a text box's caret when a button is focused, and typing then still goes into the
    *  box, so the caret goes too. */
   private takeFocus() {
-    this.expander.focus();
+    if (!this.root.contains(document.activeElement)) this.expander.focus();
     const caret = getSelection();
     if (caret?.anchorNode && !this.root.contains(caret.anchorNode)) caret.removeAllRanges();
   }
@@ -103,7 +103,7 @@ class Sketch {
     this.expander.setAttribute("aria-label", label);
     this.expander.setAttribute("title", label);
     // WebKit doesn't focus a clicked button, so the message box may still have the focus.
-    if (on && !this.root.contains(document.activeElement)) this.takeFocus();
+    if (on) this.takeFocus();
   }
 
   private async start() {

@@ -107,6 +107,8 @@ it("expanding takes the focus and the caret out of the message box it covers, an
  box.focus();getSelection()!.selectAllChildren(box);expander.click();
  expect(document.activeElement).toBe(expander);expect(getSelection()!.rangeCount).toBe(0);
  expander.click();const note=root.querySelector("input")!;note.focus();expander.click();expect(document.activeElement).toBe(note);
+ // Expanded by the keyboard, the expander has the focus already but the box can still have the caret.
+ expander.click();expander.focus();getSelection()!.selectAllChildren(box);expander.click();expect(getSelection()!.rangeCount).toBe(0);
 });
 it("while expanded, focus that lands behind the sketch comes back to it; collapsed or destroyed, it doesn't",async()=>{
  const r=rig();const root=await r.open();const behind=document.createElement("button");document.body.append(behind);
