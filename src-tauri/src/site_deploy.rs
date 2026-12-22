@@ -319,13 +319,20 @@ fn read_ignore(file: &Path, dir: &Path, site: &Path) -> Result<Gitignore, String
         .enumerate()
     {
         // Wrangler drops tabs at the end too, the crate only spaces.
-        let line = line.trim_end_matches([' ', '\t']);
-        if line.is_empty() || line.starts_with('#') {
+        let trimmed = line.trim_end_matches([' ', '\t']);
+        if trimmed.is_empty() || line.starts_with('#') {
             continue;
         }
-        if !read_alike(line) || patterns.add_line(None, line).is_err() {
+        // It takes `a/` with a space after it for the `a` at the top alone.
+        if trimmed.ends_with('/') && trimmed != line {
             return Err(format!(
-                "Yoke can't follow line {} of the site's {shown} file: {line}",
+                "Yoke can't follow line {} of the site's {shown} file until the space after {trimmed} is removed.",
+                i + 1
+            ));
+        }
+        if !read_alike(trimmed) || patterns.add_line(None, trimmed).is_err() {
+            return Err(format!(
+                "Yoke can't follow line {} of the site's {shown} file: {trimmed}",
                 i + 1
             ));
         }
@@ -2607,6 +2614,14 @@ pub(crate) mod tests {
             assert_eq!(
                 bundle(d.path()).unwrap_err(),
                 format!("Yoke can't follow line 3 of the site's client/.assetsignore file: {line}")
+            );
+        }
+        for space in [" ", "\t"] {
+            let text = format!("*\n!*/{space}\n!*.js\n");
+            std::fs::write(d.path().join("client/.assetsignore"), text).unwrap();
+            assert_eq!(
+                bundle(d.path()).unwrap_err(),
+                "Yoke can't follow line 2 of the site's client/.assetsignore file until the space after !*/ is removed."
             );
         }
     }
