@@ -201,5 +201,7 @@ describe("the sign-up grant", () => {
     expect(mailbox("A.B+c@GMail.com")).toBe("ab@gmail.com");
     expect(mailbox("a.b@googlemail.com")).toBe("ab@gmail.com");
     expect(mailbox("A.B+c@Example.test")).toBe("a.b@example.test");
+    expect(mailbox("J\u030c@example.test")).toBe(mailbox("\u01f0@example.test"));
+    expect(mailbox("a.b@gmail.com.")).toBe("ab@gmail.com");
   });
 });

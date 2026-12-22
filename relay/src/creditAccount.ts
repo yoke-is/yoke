@@ -12,7 +12,7 @@ export function grantsSignup(env: ClerkEnv, issuer: string | undefined): boolean
 /** A domain in its ASCII form, which is one for every way to write an international one. */
 function asciiDomain(domain: string): string {
   try {
-    return new URL(`http://${domain}`).hostname;
+    return new URL(`http://${domain}`).hostname.replace(/\.$/, "");
   } catch {
     return domain.toLowerCase();
   }
@@ -23,7 +23,7 @@ function asciiDomain(domain: string): string {
 export function mailbox(address: string): string {
   const s = address.trim().normalize("NFC");
   const at = s.lastIndexOf("@");
-  let local = s.slice(0, at).toLowerCase().split("+")[0];
+  let local = s.slice(0, at).toLowerCase().normalize("NFC").split("+")[0];
   let domain = asciiDomain(s.slice(at + 1));
   if (domain === "googlemail.com") domain = "gmail.com";
   if (domain === "gmail.com") local = local.replaceAll(".", "");
