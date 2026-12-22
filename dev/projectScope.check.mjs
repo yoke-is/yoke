@@ -71,7 +71,7 @@ try {
     assert.ok(seen.peopleDrodio.stillPeople, 'picking another project keeps People open');
     assert.equal(seen.peopleDrodio.crumb, 'Yoke › DROdio › People');
     assert.deepEqual(seen.peopleDrodio.people, ['Me']);
-    assert.deepEqual(seen.peopleDrodio.roles, ['Owner in DROdio: runs the project from this Mac and approves what ships']);
+    assert.deepEqual(seen.peopleDrodio.roles, ['Owner in DROdio: manages the project and approves what ships']);
     assert.equal(seen.libraryYoke.crumb, 'Yoke › Yoke › Library');
     assert.equal(seen.libraryDrodio.crumb, 'Yoke › DROdio › Library');
     assert.equal(seen.libraryDrodio.items, 0);

@@ -82,7 +82,7 @@ export function currentDirectory(): Person[] {
         return { ...a, shown: agentName(p, a, agentsState.aliases[p.id]), on: bead ? beadTitle(p.id, bead) ?? null : null };
       });
       const local = p.kitchen.host === "local";
-      return { id: p.id, name: p.name, members: members.get(p.id) ?? [], agents, local, remote: isRemoteAgent(p), mac: local ? "this Mac" : p.kitchen.host };
+      return { id: p.id, name: p.name, members: members.get(p.id) ?? [], agents, local, remote: isRemoteAgent(p), mac: v ? "the project owner's Mac" : local ? "this Mac" : p.kitchen.host };
     }),
     v ? { member: v.member, hostId: v.host_id ?? null, hostPhoto: v.host?.photo ?? null } : undefined,
   );
@@ -209,7 +209,7 @@ export function directoryView(): HTMLElement {
   const p = selectedProject();
   if (!p) return h("main", { class: "form-view directory", "aria-label": "People" }, h("p", { class: "muted" }, "Add a project to see who's in it."));
   if (!shownProject())
-    return h("main", { class: "form-view directory", "aria-label": `People in ${p.name}` }, h("p", { class: "muted" }, `People lists the projects you run. ${p.name} is run from the project owner's Mac.`));
+    return h("main", { class: "form-view directory", "aria-label": `People in ${p.name}` }, h("p", { class: "muted" }, `You can't see who's in ${p.name} here.`));
   const people = currentDirectory();
   const key = state.mode.kind === "people" ? state.mode.person : undefined;
   if (key !== undefined) {

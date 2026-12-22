@@ -10,7 +10,7 @@ use crate::auth::{AuthError, Person};
 use crate::bridge::{KitchenBridge, KitchenStatus, Result};
 use crate::store::{read_json, write_json, Store};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const FILE: &str = "owners.json";
@@ -141,6 +141,34 @@ pub fn stamp(
         }
     }
     Ok(())
+}
+
+/// Mark, in a project's `status` for this window, each owner that is an earlier account of `me`
+/// (`same_as`, their id now). Someone's account id changes when they sign in through another
+/// Clerk instance or make their account again. Two facts together prove it is them: every account
+/// in `all` is one that signed in on this Mac (`current`), and this one did under the address Clerk
+/// says `me` has verified. A shown name proves nothing. It changes whose name the agents show
+/// under, never a record or what anyone may do.
+pub fn mark_earlier_accounts(all: &Owners, me: &Person, status: &mut serde_json::Value) {
+    let email = me.email.trim();
+    if !me.email_verified || email.is_empty() {
+        return;
+    }
+    let current = all.projects.values().flat_map(BTreeMap::values);
+    let past = all.past.values().flatten().map(|p| &p.owner);
+    let theirs: BTreeSet<&str> = current
+        .chain(past)
+        .filter(|o| o.who.name.trim().eq_ignore_ascii_case(email))
+        .filter_map(|o| o.who.user_id.as_deref())
+        .collect();
+    for a in status["agents"].as_array_mut().into_iter().flatten() {
+        let Some(id) = a["owner"]["user_id"].as_str() else {
+            continue;
+        };
+        if id != me.user_id && theirs.contains(id) {
+            a["owner"]["same_as"] = me.user_id.as_str().into();
+        }
+    }
 }
 
 /// Record `who` as the owner of `cook`, just hired by Yoke's Add agent. A
@@ -459,6 +487,7 @@ mod tests {
             user_id: "user_1".into(),
             name: name.into(),
             email: email.into(),
+            email_verified: true,
             photo: None,
             org: None,
             org_name: None,
@@ -496,6 +525,54 @@ mod tests {
             name: name.into(),
             user_id: Some(id.into()),
         }
+    }
+
+    /// The `same_as` each of `p`'s agents gets in the window, for `me`.
+    fn marked(s: &Store, cooks: &[&str], me: &Person) -> Vec<Option<String>> {
+        let mut st = status(cooks);
+        stamp(s, "p", &mut st, || panic!("every cook is recorded")).unwrap();
+        let mut v = serde_json::to_value(st).unwrap();
+        mark_earlier_accounts(&load(s).unwrap(), me, &mut v);
+        (v["agents"].as_array().unwrap().iter())
+            .map(|a| a["owner"]["same_as"].as_str().map(String::from))
+            .collect()
+    }
+
+    #[test]
+    fn an_account_that_signed_in_here_under_the_verified_email_is_the_persons_whatever_name_it_had()
+    {
+        let (_d, s) = store();
+        let add = |project: &str, cook: &str, who: Who| {
+            stamp(&s, project, &mut status(&[cook]), || Some(who)).unwrap();
+        };
+        // The earlier account: by email in one project, since retired, and by name in another.
+        add(
+            "old",
+            "gone",
+            signed_in_as("Dro@Example.com ", "user_before"),
+        );
+        retired(&s, "old", "gone").unwrap();
+        add("p", "before", signed_in_as("DROdio", "user_before"));
+        add("p", "now", signed_in_as("dro@example.com", "user_1"));
+        add("p", "mac", mac("DROdio"));
+        // Someone else who signed in here, under the same shown name; and another address.
+        add("p", "namesake", signed_in_as("DROdio", "user_other"));
+        add("p", "near", signed_in_as("dro@example.org", "user_near"));
+        let cooks = ["before", "now", "mac", "namesake", "near"];
+
+        let me = person("DROdio", "dro@example.com");
+        let yours = Some("user_1".to_string());
+        assert_eq!(marked(&s, &cooks, &me), [yours, None, None, None, None]);
+        // Unverified, anyone could have typed the address; with none there is nothing to match.
+        let unverified = Person {
+            email_verified: false,
+            ..me.clone()
+        };
+        assert_eq!(marked(&s, &cooks, &unverified), vec![None::<String>; 5]);
+        assert_eq!(marked(&s, &cooks, &person("DROdio", "")), vec![None; 5]);
+        // The record itself still says which account it was.
+        let kept = &load(&s).unwrap().projects["p"]["before"].who;
+        assert_eq!(kept.user_id.as_deref(), Some("user_before"));
     }
 
     #[test]

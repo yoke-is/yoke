@@ -8350,6 +8350,7 @@ pub(crate) mod tests {
             user_id: "user_1".into(),
             name: name.into(),
             email: "dan@example.com".into(),
+            email_verified: false,
             photo: host.photo.clone(),
             org: None,
             org_name: None,

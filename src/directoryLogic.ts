@@ -76,15 +76,12 @@ export interface Person {
 
 /** What each room role may do, in the words the Share dialog uses. */
 export const CAN: Record<string, string> = {
-  host: "runs the project from this Mac and approves what ships",
+  host: "manages the project and approves what ships",
   owner: "invites people, sets the project's jobs and edits the Library",
   lead: "messages the agents and adds to the Library",
   collaborator: "messages the agents and adds to the Library",
   viewer: "can look, not act",
 };
-
-/** The host's line as an invited person reads it. */
-const HOST_ELSEWHERE = "runs the project from their Mac and approves what ships";
 
 /** The room as an invited person's Yoke sees it: who they are in it, and who runs it. */
 export interface Joined {
@@ -95,7 +92,7 @@ export interface Joined {
   hostPhoto: string | null;
 }
 
-/** How the People page names a role: whoever runs the project on their Mac is its Owner too. */
+/** How the People page names a role: the project's host is its Owner too. */
 export const roleLabel = (role: string) => (role === "host" ? "Owner" : role[0].toUpperCase() + role.slice(1));
 
 const folded = (name: string) => name.trim().toLowerCase();
@@ -117,8 +114,8 @@ function status(a: DirAgent): string {
 /**
  * Everyone in the host's projects, the host first, then by name; each with their roles and their
  * agents. An agent belongs to its recorded owner; it is the host's when that owner is the signed-in
- * host (`viewer`, their sign-in id), this Mac's own account on a local agent, or the host by name,
- * and when no owner is recorded (it runs on the host's Mac). Room members supply the display name
+ * host (`viewer`) under any account of theirs (`isViewer`), this Mac's own account, or, with nobody
+ * signed in, the host by name, and when no owner is recorded. Room members supply the display name
  * and photo for their account, while the owners' records may carry an older name.
  *
  * With `joined`, the viewer is an invited person and `projects` is the one project they joined:
@@ -165,7 +162,7 @@ export function directory(host: string, viewer: Viewer | null, projects: readonl
   // The room's profile takes precedence over the name saved when an agent was added.
   for (const p of projects) {
     if (p.remote) continue;
-    me.roles.push({ project: p.id, projectName: p.name, role: "host", can: joined ? HOST_ELSEWHERE : CAN.host });
+    me.roles.push({ project: p.id, projectName: p.name, role: "host", can: CAN.host });
     for (const m of p.members) {
       if (m.admitted && m.id && m.name.trim()) account(m.id, m.name).photo ??= m.photo ?? null;
     }
@@ -175,14 +172,15 @@ export function directory(host: string, viewer: Viewer | null, projects: readonl
       const o = a.owner;
       const owner = o?.name?.trim() ?? "";
       const id = o?.user_id;
-      // As the agents panel decides (rowOwnerLine): by account when the owner has one; a Mac
-      // account's name, or the host's name, only while nobody is signed in.
+      // As the agents panel groups them (`own` in ownerLogic.ts): by account when the owner has one.
+      // An owner without one is this Mac's account, whose agents are the person's at this Mac; the
+      // host's name alone counts only while nobody is signed in.
       // For an invited person: the host's account (by name until the relay names the host), no
       // owner recorded, or an owner with neither an account nor a Mac account (an older record)
       // under the host's name; a Mac account's name is its own, as above.
       const mine = joined
         ? id ? (joined.hostId ? id === joined.hostId : !!owner && folded(owner) === folded(me.name)) : !owner || (!o?.this_mac && folded(owner) === folded(me.name))
-        : id ? isViewer({ name: owner, user_id: id }, viewer) : !owner || (!viewer && ((!!o?.this_mac && p.local) || folded(owner) === folded(me.name)));
+        : id ? isViewer(o!, viewer) : !owner || !!o?.this_mac || (!viewer && folded(owner) === folded(me.name));
       // Each Mac's account is its own: the same name on two Macs is two accounts.
       const to = mine ? me : id ? account(id, owner) : legacy(owner, p.mac);
       const now = status(a);

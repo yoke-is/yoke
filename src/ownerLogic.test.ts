@@ -86,21 +86,21 @@ describe("agents grouped by person", () => {
   });
 
   it("keeps the viewer one person on their own Mac after they sign in to another account", () => {
-    const before = { name: "drodio", user_id: "user_old", this_mac: false };
+    const before = { name: "drodio@example.com", user_id: "user_old", this_mac: false, same_as: "user_new" };
     const now = { name: "drodio@example.com", user_id: "user_new", this_mac: false };
     const list = [a("sous", now, "sous"), a("app", before), a("m1", mark)];
     const groups = ownerGroups(list, me("user_new", "DROdio"));
     expect(groups.map((g) => [g.you, g.agents.map((x) => x.name)])).toEqual([[true, ["sous", "app"]], [false, ["m1"]]]);
     // An open row names no owner for their own agent.
     expect(rowOwnerLine(before, "local", me("user_new", "DROdio"))).toBeNull();
-    // An email is one person's: another one isn't theirs, though it starts the same.
-    const emailed = { user_id: "user_new", name: "drodio", email: "drodio@example.com" };
-    const old = { ...now, user_id: "user_old" }, other = { name: "drodio@example.org", user_id: "user_x", this_mac: false };
-    expect(ownerGroups([a("x", old), a("y", other)], emailed).map((g) => g.you)).toEqual([true, false]);
-    // In someone else's project two people can share a name.
+    // Neither the viewer's shown name nor their email makes another account theirs.
+    const emailed = { user_id: "user_new", name: "DROdio", email: "drodio@example.com" };
+    const unproven = { ...before, same_as: undefined }, named = { name: "DROdio", user_id: "user_x", this_mac: false };
+    expect(ownerGroups([a("sous", now, "sous"), a("x", unproven), a("y", named)], emailed).map((g) => g.you)).toEqual([true, false, false]);
+    // Proven for whoever was signed in then, not for the next person to sign in.
+    expect(ownerGroups(list, me("user_next", "DROdio")).some((g) => g.you)).toBe(false);
+    // In someone else's project only the account says.
     expect(ownerGroups(list, me("user_new", "DROdio"), true)).toHaveLength(3);
-    // No name to go by says nothing.
-    expect(ownerGroups(list, me("user_new", " "))).toHaveLength(3);
   });
 
   it("makes the viewer's sign-in and this Mac's account one person, named by the sign-in", () => {

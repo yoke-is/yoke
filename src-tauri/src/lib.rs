@@ -2551,6 +2551,9 @@ async fn kitchen_status(
             eprintln!("yoke: couldn't read which account each agent runs on: {e}");
         }
         let mut st = serde_json::to_value(st).map_err(std::io::Error::other)?;
+        if let Some(me) = auth::known_person() {
+            owners::mark_earlier_accounts(&owners::load(b.store())?, &me, &mut st);
+        }
         let dir = b.store().dir();
         agent_autonomy::stamp(dir, &risk::for_settings(dir).0, &id, &mut st);
         Ok(st)

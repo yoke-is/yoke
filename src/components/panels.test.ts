@@ -724,8 +724,10 @@ describe("agents panel", () => {
     const local = await panel();
     expect(row(local, "Concierge").querySelector(".owner")).toBeNull();
     expect(row(local, "app").querySelector(".owner")!.textContent).toBe("Erica's agent · this Mac");
-    // An earlier account of the viewer's is still them.
-    st.agents[1].owner = { name: "drodio", this_mac: false, user_id: "viewer-before" };
+    // An earlier account the core knows as the viewer's is still them; one with only their name isn't.
+    st.agents[1].owner = { name: "DROdio", this_mac: false, user_id: "viewer-before" };
+    expect(row(await panel(), "app").querySelector(".owner")!.textContent).toBe("DROdio's agent · this Mac");
+    st.agents[1].owner = { name: "DROdio", this_mac: false, user_id: "viewer-before", same_as: "viewer" };
     expect(row(await panel(), "app").querySelector(".owner")).toBeNull();
     const { agentsPanel } = await import("./agentsPanel");
     const remote = agentsPanel({ ...p, kitchen: { ...p.kitchen, host: "imac" } } as never);
