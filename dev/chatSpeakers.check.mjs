@@ -76,7 +76,7 @@ async function run(engine, view, width, height) {
           round: getComputedStyle(q(key, face)).borderRadius, color: getComputedStyle(q(key, face)).color,
         };
       };
-      const agent = (key) => ({ ...row(key, ' > .who > .kind', ' > .who > b', ' > .reply-body p'), kind: q(key, ' > .who > .kind')?.getAttribute('aria-label'), who: q(key, ' > .who > b')?.textContent, dot: (({ content, width, height }) => [content, width, height].join(' '))(getComputedStyle(q(key, ' > .who > .kind'), '::before')), mark: Math.round(box(q(key, ' > .who > .kind > svg'))?.width ?? 0) });
+      const agent = (key) => ({ ...row(key, ' > .who > .kind', ' > .who > b', ' > .reply-body p'), kind: q(key, ' > .who > .kind')?.getAttribute('aria-label'), who: q(key, ' > .who > b')?.textContent, dot: ((el) => { const dot = el && getComputedStyle(el, '::before'); return dot && [dot.content, dot.width, dot.height].join(' '); })(q(key, ' > .who > .kind')), mark: Math.round(box(q(key, ' > .who > .kind > svg'))?.width ?? 0) });
       const mine = [...document.querySelectorAll('.thread .msg.me')].map((m) => m.dataset.msg);
       const person = ['pause', 'stop'].find((k) => !mine.includes(k));
       return {
