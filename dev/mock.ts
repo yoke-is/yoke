@@ -96,6 +96,8 @@
 //   madebefore          a message link and a task link for anyone were made before Hide sensitive data
 //   media               a reply carries pictures
 //   reactions           an agent reacted to a message and a reply, and you to the reply
+//   slowrecords=MS      the words of the agents' records in a thread arrive MS after each ask (default 1500);
+//                       =held waits until the check calls window.__sendRecords()
 //   slowimages=MS       a chat picture's data arrives MS after it's asked for (default 1500)
 //   replymentions       with members=N: an agent's reply @-mentions two people (one by name with a space) and an agent
 //   members=N           the first room is open with N admitted people and one waiting; the app
@@ -1096,6 +1098,10 @@ function referImages(id: string, events: ChatEvent[], from = 0): ChatEvent[] {
     return x;
   });
 }
+const RECORDS = 4000;
+/** The agents' records `chat_history` gives without their words, as chat.rs's `is_record` picks them. */
+const isRecord = (e: ChatEvent): e is ChatEvent & { type: "agent_chat" } =>
+  e.type === "agent_chat" && !!e.activity && !e.reply_to && !e.thread && !e.request_hash && !e.from.person && !!e.text.trim() && !/^\s*<!-- yoke:/m.test(e.text);
 /** The data URL a reference stands for. */
 function referredImage(reference: string): string {
   const [id, at, n] = reference.replace(/^yoke-image:/, "").split(".");
@@ -2058,8 +2064,21 @@ mockIPC(async (cmd, args) => {
     case "worker_cancel": return { phase:"blocked",free_gb:39.6,tools:[],detail:"Cancellation requested. Check this Mac to confirm setup stopped. Installed tools and your project files were kept.",demo:true };
     case "chat_history":
       // `cursor`: with the cursor the first poll reads on from, as the core answers the host.
-      if ((args as { cursor?: unknown }).cursor === true && !guestIn(a.id)) return polled("chat_history", a.id, asRead(a.id, thread(a.id)), undefined);
+      if ((args as { cursor?: unknown }).cursor === true && !guestIn(a.id)) {
+        const all = asRead(a.id, thread(a.id));
+        const later = all.flatMap((e, i) => (isRecord(e) ? [i] : []));
+        const events = referImages(a.id, all.map((e) => (isRecord(e) ? { ...e, text: "" } : e)));
+        return wire("chat_history", { events, errors: [], cursor: all.length, full: true, ...(later.length ? { later } : {}) });
+      }
       return wire("chat_history", referImages(a.id, asRead(a.id, thread(a.id))));
+    case "chat_record_texts": {
+      // A stretch is RECORDS lines here, a number of bytes in the core. `?slowrecords` holds each back.
+      if (params.get("slowrecords") === "held") await new Promise<void>((r) => { (window as unknown as { __sendRecords: () => void }).__sendRecords = r; });
+      else if (params.has("slowrecords")) await new Promise((r) => setTimeout(r, Number(params.get("slowrecords")) || 1500));
+      const { from, until } = args as unknown as { from: number; until: number };
+      const end = Math.min(until, from + RECORDS);
+      return wire("chat_record_texts", { texts: referImages(a.id, thread(a.id).slice(from, end), from).flatMap((e) => (isRecord(e) ? [[e.id, e.text]] : [])), next: end < until ? end : null });
+    }
     case "chat_image":
       if (params.has("slowimages")) await new Promise((r) => setTimeout(r, Number(params.get("slowimages")) || 1500));
       return wire("chat_image", referredImage((args as { reference: string }).reference));

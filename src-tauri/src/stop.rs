@@ -1353,6 +1353,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "chat_poll",
     "chat_react",
     "chat_record",
+    "chat_record_texts",
     "dismiss_project_action",
     "last_project_action",
     "point_claude_md",

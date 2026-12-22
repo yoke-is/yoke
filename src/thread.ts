@@ -35,6 +35,17 @@ function kept<T>(events: ChatEvent[], key: string, work: () => T): T {
   return held.answers.get(key) as T;
 }
 
+/** The agents' records whose words haven't come yet (`Polled.later`). */
+const wordless = new WeakSet<ChatEvent>();
+export const wordsToCome = (e: ChatEvent): boolean => wordless.has(e);
+
+/** Note which of `events`, by place, came without their words, and give those back. */
+export function withoutWords(events: ChatEvent[], later: readonly number[]): ChatEvent[] {
+  const found = later.map((i) => events[i]);
+  for (const e of found) wordless.add(e);
+  return found;
+}
+
 /** Per event, whether it only records what agents did among themselves: a ticket, a report, one
  *  added or stopped. Nearly all of a long thread is that. One that carries a mark of Yoke's (an ask,
  *  an urgent warning) can be the person's to act on, so it isn't. */
@@ -1293,6 +1304,8 @@ export interface Polled {
   errors: [string, string][];
   cursor?: number | null;
   full?: boolean;
+  /** Which of `events`, by place, came without their words: a long thread's agents' records. */
+  later?: number[];
 }
 
 /** `events`, with each one that is in `shown` word for word given as the object there. */

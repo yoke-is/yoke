@@ -8,6 +8,7 @@ import { ago } from "../agoLogic";
 import { agentName, heldDetails, heldLine, stateWord } from "../agentLogic";
 import { atTip } from "../agentPrompts";
 import { recentActivity } from "../agentPanelLogic";
+import { wordsToCome } from "../thread";
 import { firstLine } from "../attention";
 import { chat } from "../chat";
 import { closeDm, dmOpen } from "../dm";
@@ -111,7 +112,7 @@ function activity(p: Project, a: AgentState, shown: string): HTMLElement {
   const now = Date.now();
   const rows = lines.map(({ event, way, other }) => h("li", { class: "agent-panel-line" },
     h("span", { class: "muted" }, `${way === "to" ? "To" : "From"} ${other} · ${ago(now - event.at)}`),
-    h("span", {}, firstLine(event.text, 160))));
+    h("span", {}, wordsToCome(event) ? "Loading…" : firstLine(event.text, 160))));
   const log = button("Agent-to-agent chat log", () => { openFor = null; openAgentChatLog(p.id); }, "link");
   return h("section", { class: "agent-panel-activity" },
     h("h4", {}, "Recent activity"),

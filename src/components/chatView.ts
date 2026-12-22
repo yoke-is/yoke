@@ -30,7 +30,7 @@ import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../l
 import { conciergeName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
-import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, canDelete, SLOW_MS, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
+import { cookMentionables, elapsed, wordsToCome, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, canDelete, SLOW_MS, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { projectAccountableHost } from "./projectAccountable";
 import { peopleMentions } from "../people";
@@ -653,6 +653,10 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
     cache.set(key, row);
     fresh = true;
   }
+  // Its words come after the messages of a long thread do: drawn again with them.
+  const loading = wordsToCome(e);
+  if (row.hasAttribute("data-loading") && !loading) fresh = true;
+  row.toggleAttribute("data-loading", loading);
   const summary = row.querySelector("summary")!;
   // Closed, a line is one stop for the Tab key; opened, its pills are stops too.
   const stops = () => { for (const b of summary.querySelectorAll("button")) b.tabIndex = row!.open ? 0 : -1; };
@@ -665,8 +669,8 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
       direction(),
       lead,
       where && h("span", { class: "agent-chat-mac", title: where }, where),
-      h("span", { class: "agent-chat-preview" }, ...rowText(prText(said, p.id, (t) => unwrapPills(beadRuns(p, t)), call, saysPr(agentPreview(e)), true), lead)),
-      agentReviewBadge(e.text),
+      loading ? h("span", { class: "agent-chat-preview muted" }, "Loading…") : h("span", { class: "agent-chat-preview" }, ...rowText(prText(said, p.id, (t) => unwrapPills(beadRuns(p, t)), call, saysPr(agentPreview(e)), true), lead)),
+      loading ? null : agentReviewBadge(e.text),
     ].filter((n) => n instanceof HTMLElement));
     stops();
   } else repaintAgentPills(p, [summary], rosterOf(p), projectRoster);
@@ -698,7 +702,7 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
   }
   const body = row.querySelector<HTMLElement>(".agent-chat-body")!;
   const controls = row;
-  const draw = () => body.replaceChildren(h("div", { class: "who" }, where ? h("span", {}, where) : null, ...tools()), ...paragraphs(p, text, `${p.id}:${e.id}`), ...[agentRequestControls(p, e, controls)].filter((n): n is HTMLElement => n !== null));
+  const draw = () => body.replaceChildren(h("div", { class: "who" }, where ? h("span", {}, where) : null, ...(loading ? [] : tools())), ...(loading ? [h("p", { class: "muted" }, "Loading…")] : paragraphs(p, text, `${p.id}:${e.id}`)), ...[agentRequestControls(p, e, controls)].filter((n): n is HTMLElement => n !== null));
   row.ontoggle = () => { stops(); if (row!.open) draw(); else body.replaceChildren(); };
   if (row.open) draw(); else body.replaceChildren();
   return withContext(row, context);

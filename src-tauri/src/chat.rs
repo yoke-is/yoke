@@ -317,6 +317,18 @@ pub enum Event {
 }
 
 impl Event {
+    /// Whether it only records what agents did among themselves (a ticket, a report), which the
+    /// window shows in the agents' log alone. Nearly all of a long thread's words are in these. One
+    /// with a line that starts with a mark of Yoke's can ask the person something, so it isn't one:
+    /// `isRoutine` in src/thread.ts reads marks the same way.
+    fn is_record(&self) -> bool {
+        matches!(self, Event::AgentChat {
+            activity: Some(_), reply_to: None, thread: None, request_hash: None, from, text, ..
+        } if !from.person
+            && !text.trim().is_empty()
+            && !text.lines().any(|l| l.trim_start().starts_with("<!-- yoke:")))
+    }
+
     /// When it was recorded, epoch ms.
     pub fn at(&self) -> u64 {
         match self {
@@ -351,7 +363,23 @@ pub struct Polled {
     /// the events didn't come from a file.
     #[serde(skip)]
     pub lines: Vec<u64>,
+    /// Which of `events`, by place, came without their words, for `Threads::record_texts` to give.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub later: Vec<usize>,
 }
+
+/// The words of a stretch of a thread's records that `history_from` gave without them, oldest
+/// first, each with its event's id.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct RecordTexts {
+    pub texts: Vec<(String, String)>,
+    /// Where the next stretch starts; None when this was the last.
+    pub next: Option<u64>,
+}
+
+/// How much of a thread's file one `record_texts` reads: small enough that the window takes each
+/// answer in without a pause.
+const RECORDS_BYTES: u64 = 8 * 1024 * 1024;
 
 impl Polled {
     /// The whole thread, with no cursor to resume from.
@@ -363,6 +391,7 @@ impl Polled {
             cursor: None,
             full: true,
             lines: Vec::new(),
+            later: Vec::new(),
         }
     }
 
@@ -453,6 +482,29 @@ fn shown_images(text: &str) -> Vec<ShownImage> {
         }
     }
     found
+}
+
+/// The events of `buf`'s whole lines, each with the byte where its line starts, `buf` starting at
+/// byte `from` of its file; and the byte just past the last of them.
+fn whole_lines(buf: &[u8], from: u64) -> (Vec<Line>, u64) {
+    let end = buf.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+    let mut events = Vec::new();
+    let mut at = from;
+    let mut take = |line: &str, len: usize| {
+        if let Ok(e) = serde_json::from_str::<Event>(line.trim_end()) {
+            events.push((at, e));
+        }
+        at += len as u64;
+    };
+    // A valid file splits fast as text; invalid bytes are replaced line by line, so each event
+    // keeps the byte where its line starts.
+    match std::str::from_utf8(&buf[..end]) {
+        Ok(text) => text.split_inclusive('\n').for_each(|l| take(l, l.len())),
+        Err(_) => buf[..end]
+            .split_inclusive(|&b| b == b'\n')
+            .for_each(|l| take(&String::from_utf8_lossy(l), l.len())),
+    }
+    (events, from + end as u64)
 }
 
 /// The texts of an event the window draws, in the order image references number them.
@@ -936,24 +988,64 @@ impl Threads {
         f.read_to_end(&mut buf)?;
         #[cfg(test)]
         self.count_read(buf.len());
-        let end = buf.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
-        let mut events = Vec::new();
-        let mut at = from;
-        let mut take = |line: &str, len: usize| {
-            if let Ok(e) = serde_json::from_str::<Event>(line.trim_end()) {
-                events.push((at, e));
-            }
-            at += len as u64;
+        let (events, cursor) = whole_lines(&buf, from);
+        Ok((events, cursor, start.is_none()))
+    }
+
+    /// The words `history_from` left out, from byte `from` of the thread's file, the start of a
+    /// line, up to `until`, the cursor it gave: one stretch of the file at a time.
+    pub fn record_texts(&self, thread: &str, from: u64, until: u64) -> io::Result<RecordTexts> {
+        check_name(thread)?;
+        let changed = || {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "This thread's file changed while it was being read.",
+            )
         };
-        // A valid file splits fast as text; invalid bytes are replaced line by line, so each
-        // event keeps the byte where its line starts.
-        match std::str::from_utf8(&buf[..end]) {
-            Ok(text) => text.split_inclusive('\n').for_each(|l| take(l, l.len())),
-            Err(_) => buf[..end]
-                .split_inclusive(|&b| b == b'\n')
-                .for_each(|l| take(&String::from_utf8_lossy(l), l.len())),
+        let mut f = fs::File::open(self.path(thread))?;
+        if from > until || until > f.metadata()?.len() {
+            return Err(changed());
         }
-        Ok((events, from + end as u64, start.is_none()))
+        if from > 0 {
+            let mut last = [0u8];
+            f.seek(SeekFrom::Start(from - 1))?;
+            f.read_exact(&mut last)?;
+            if last[0] != b'\n' {
+                return Err(changed());
+            }
+        }
+        f.seek(SeekFrom::Start(from))?;
+        let mut buf = Vec::new();
+        // On until a line ends: one line can be longer than a stretch.
+        while !buf.contains(&b'\n') && from + (buf.len() as u64) < until {
+            let left = until - from - buf.len() as u64;
+            if (&mut f)
+                .take(left.min(RECORDS_BYTES))
+                .read_to_end(&mut buf)?
+                == 0
+            {
+                return Err(changed());
+            }
+        }
+        let (events, end) = whole_lines(&buf, from);
+        if end == from && from < until {
+            return Err(changed());
+        }
+        let texts = events
+            .into_iter()
+            .filter(|(_, e)| e.is_record())
+            .filter_map(|(at, mut e)| {
+                refer_images(&mut e, thread, at);
+                match e {
+                    Event::AgentChat { id, text, .. } => Some((id, text)),
+                    _ => None,
+                }
+            })
+            .collect();
+        Ok(RecordTexts {
+            texts,
+            next: (end < until).then_some(end),
+        })
     }
 
     /// The whole thread as the window gets it: images by reference (`Polled::refer_images`).
@@ -969,10 +1061,21 @@ impl Threads {
     }
 
     /// `history`, with the cursor a poll picks up from, so the window's first poll after it
-    /// reads only what was recorded since instead of the whole thread again.
+    /// reads only what was recorded since instead of the whole thread again. The agents' records
+    /// come without their words (`later`), so a long thread's messages aren't held up by them.
     pub fn history_from(&self, thread: &str) -> io::Result<Polled> {
         let (lines, cursor, _) = self.read_lines(thread, None)?;
-        let (lines, events) = lines.into_iter().unzip();
+        let (lines, mut events): (Vec<u64>, Vec<Event>) = lines.into_iter().unzip();
+        let mut later = Vec::new();
+        for (i, e) in events.iter_mut().enumerate() {
+            if !e.is_record() {
+                continue;
+            }
+            if let Event::AgentChat { text, .. } = e {
+                text.clear();
+                later.push(i);
+            }
+        }
         Ok(Polled {
             events,
             errors: Vec::new(),
@@ -980,6 +1083,7 @@ impl Threads {
             cursor: Some(cursor),
             full: true,
             lines,
+            later,
         }
         .refer_images(thread))
     }
@@ -1048,6 +1152,7 @@ impl Threads {
             cursor: Some(cursor),
             full,
             lines,
+            later: Vec::new(),
         })
     }
 
@@ -5096,6 +5201,109 @@ exit 5
         // A thread with no file yet: no events, and a cursor at its start.
         let none = t.history_from("U").unwrap();
         assert_eq!((none.events.len(), none.cursor), (0, Some(0)));
+    }
+
+    #[test]
+    fn a_long_threads_records_come_first_without_their_words_and_then_with_them() {
+        let d = tempfile::tempdir().unwrap();
+        let t = Threads::new(d.path());
+        let peer = |name: &str, person| AgentPeer {
+            name: name.into(),
+            project: "T".into(),
+            mac: None,
+            session: false,
+            person,
+        };
+        let line =
+            |id: &str, text: &str, person, activity, reply_to: Option<&str>| Event::AgentChat {
+                id: id.into(),
+                at: 1,
+                from: peer("wren", person),
+                to: peer("AD", false),
+                text: text.into(),
+                file: None,
+                reply_to: reply_to.map(Into::into),
+                is_final: true,
+                request_hash: None,
+                activity,
+                observed: None,
+                resend_of: None,
+                thread: None,
+            };
+        let png = format!("data:image/png;base64,{}", "A".repeat(4096));
+        let report = Some(AgentActivity::Report);
+        let big = "é".repeat(RECORDS_BYTES as usize / 2 + 9);
+        let all = [
+            line("r1", "All \"done\".", false, report, None),
+            line(
+                "ask",
+                "Hi.\n  <!-- yoke:needs-answer -->\nMay I?",
+                false,
+                report,
+                None,
+            ),
+            line(
+                "quoted",
+                "It says `<!-- yoke:needs-answer -->`.",
+                false,
+                report,
+                None,
+            ),
+            line("said", "A message.", false, None, None),
+            line("host", "Mine.", true, report, None),
+            line("re", "About it.", false, report, Some("m")),
+            line("big", &big, false, report, None),
+            line("r2", &format!("See\n![a]({png})"), false, report, None),
+        ];
+        t.append("T", &all).unwrap();
+        let first = t.history_from("T").unwrap();
+        assert_eq!(first.later, [0, 2, 6, 7]);
+        let whole = t.history("T").unwrap();
+        for (i, (got, want)) in first.events.iter().zip(&whole).enumerate() {
+            if first.later.contains(&i) {
+                assert_eq!(texts(got), [""]);
+            } else {
+                assert_eq!(got, want);
+            }
+        }
+        let until = first.cursor.unwrap();
+        // Recorded since: the next poll brings it whole, so it isn't among these.
+        t.append("T", &[line("new", "New.", false, report, None)])
+            .unwrap();
+        let (mut got, mut from, mut stretches) = (Vec::new(), 0, 0);
+        loop {
+            let part = t.record_texts("T", from, until).unwrap();
+            got.extend(part.texts);
+            stretches += 1;
+            match part.next {
+                Some(next) => from = next,
+                None => break,
+            }
+        }
+        assert!(stretches > 1, "a long thread comes in parts");
+        let want: Vec<(String, String)> = first
+            .later
+            .iter()
+            .map(|&i| match &whole[i] {
+                Event::AgentChat { id, text, .. } => (id.clone(), text.clone()),
+                e => panic!("{e:?}"),
+            })
+            .collect();
+        assert_eq!(got, want);
+        assert!(got[3].1.contains(IMAGE_REF));
+        // A file that changed under it is an error, never other words.
+        assert!(t.record_texts("T", 1, until).is_err());
+        assert!(t.record_texts("T", 0, until + 10_000).is_err());
+        assert!(t.record_texts("T", until, 0).is_err());
+        // An empty thread has nothing to come.
+        fs::write(t.path("U"), "").unwrap();
+        assert_eq!(
+            t.record_texts("U", 0, 0).unwrap(),
+            RecordTexts {
+                texts: vec![],
+                next: None
+            }
+        );
     }
 
     #[test]

@@ -25,7 +25,7 @@ import { cooksOf } from "./agentLogic";
 import { steerRefusal } from "./steerLogic";
 import { isGuestIn, ownProjects, roleIn, viewerIn } from "./role";
 import { ALL_AGENTS } from "./groupMentionLogic";
-import { asShown, HOST, answeredCook, authoredMentions, mentionKey, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, routeOf, isBotRoute, turns, waitingSince, type Author, type ChatEvent, type Routes, type SwarmTarget, type Target, type Turn } from "./thread";
+import { asShown, HOST, answeredCook, authoredMentions, mentionKey, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, withoutWords, wordsToCome, roomConversationKeys, NO_BOTS, route, routes, routeOf, isBotRoute, turns, waitingSince, type Author, type ChatEvent, type Routes, type SwarmTarget, type Target, type Turn } from "./thread";
 import { forgetList, keepList } from "./beadLists";
 import { decodeReply } from "./replyLogic";
 import { channelName, currentChannel, limitedChannel, placeSent, sendingIn } from "./components/channelsPanel";
@@ -326,7 +326,10 @@ export async function loadThreads(projects: Project[]) {
           // thread again; a joined room's thread (and an older backend) comes without one.
           const got = await call<ChatEvent[] | Polled>("chat_history", { id: p.id, cursor: true });
           const events = Array.isArray(got) ? got : got.events;
-          if (!Array.isArray(got) && typeof got.cursor === "number") held.set(p.id, { cursor: got.cursor, events });
+          if (!Array.isArray(got) && typeof got.cursor === "number") {
+            held.set(p.id, { cursor: got.cursor, events });
+            if (got.later?.length) fillWords(p.id, withoutWords(events, got.later), got.cursor);
+          }
           baseline(p.id, events);
           savedCopies.set(p.id, events);
           chat.threads.set(p.id, events);
@@ -338,6 +341,49 @@ export async function loadThreads(projects: Project[]) {
       }),
   );
   render(SOON);
+}
+
+/** Resolves once the messages just loaded are on screen. A long thread's first draw holds the
+ *  window for longer than any wait worth setting, and a timer due by then runs ahead of the paint:
+ *  so a wait for the draw to begin, then for a frame. A hidden window gets no frames. */
+const onScreen = async () => {
+  await new Promise((r) => setTimeout(r, 500));
+  await new Promise((r) => { requestAnimationFrame(() => setTimeout(r, 0)); setTimeout(r, 1000); });
+};
+/** One thread's records at a time, so the words of several long ones don't come all at once. */
+let filling: Promise<void> = Promise.resolve();
+
+/** Fetch the words `records` of `id`'s thread came without, up to its history's cursor `until`, and
+ *  put them in place all at once: the messages are on screen meanwhile, and are drawn once more. */
+function fillWords(id: string, records: ChatEvent[], until: number) {
+  filling = filling.then(async () => {
+    const whole = new Map<ChatEvent, ChatEvent>();
+    await onScreen();
+    try {
+      for (let from: number | null = 0; from !== null; ) {
+        const part: { texts: [string, string][]; next: number | null } = await call("chat_record_texts", { id, from, until });
+        for (const [record, text] of part.texts) {
+          const e = records[whole.size];
+          if (e?.id !== record) throw new Error("the thread changed");
+          whole.set(e, { ...e, text } as ChatEvent);
+        }
+        from = part.next;
+      }
+      if (whole.size !== records.length) throw new Error("the thread changed");
+    } catch {
+      // The next poll sends no cursor, so it brings the whole thread, words and all.
+      if (held.get(id)?.events.some(wordsToCome)) held.delete(id);
+      return;
+    }
+    const fill = (events: ChatEvent[]) => events.map((e) => whole.get(e) ?? e);
+    const mine = held.get(id);
+    if (mine) held.set(id, { cursor: mine.cursor, events: fill(mine.events) });
+    for (const copies of [savedCopies, chat.threads]) {
+      const events = copies.get(id);
+      if (events) copies.set(id, fill(events));
+    }
+    render(SOON);
+  });
 }
 
 let agentGroups: (p: Project) => readonly string[] = () => ALL_AGENTS;

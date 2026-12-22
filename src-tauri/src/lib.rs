@@ -275,6 +275,8 @@ const HOST_ONLY: &[&str] = &[
     // The host posts into the agent thread as themself; a guest reads it only.
     "agent_thread_post",
     "chat_image",
+    // The agents' records are the host's; rooms leave them out.
+    "chat_record_texts",
     // The terminal is the person's own shell on this Mac.
     "account_accept",
     "account_add",
@@ -3045,6 +3047,27 @@ async fn chat_image(
     }
     let t = Arc::clone(t.inner());
     blocking(&b, move |_| Ok(t.image(&reference)?)).await
+}
+
+/// The words of the agents' records that `chat_history` gave without them, from byte `from` of
+/// project `id`'s thread to `until`, the cursor it gave, one stretch at a time.
+#[tauri::command]
+async fn chat_record_texts(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    g: GuestState<'_>,
+    id: String,
+    from: u64,
+    until: u64,
+) -> R<chat::RecordTexts> {
+    if !g.hosts(&id) {
+        return Err(UiError {
+            kind: "invalid".into(),
+            message: "Only the host has the agents' records.".into(),
+        });
+    }
+    let t = Arc::clone(t.inner());
+    blocking(&b, move |_| Ok(t.record_texts(&id, from, until)?)).await
 }
 
 /// Whether `reference` names an image in project `id`'s own thread on this Mac. A message in a
@@ -9337,6 +9360,7 @@ pub fn run() {
             dismiss_project_action,
             chat_history,
             chat_image,
+            chat_record_texts,
             chat_send,
             chat_interrupt,
             hands_list,
