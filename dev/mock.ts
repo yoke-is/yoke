@@ -1011,6 +1011,8 @@ let ownedRooms = [
     relay: "https://relay-staging.yoke.is",
     test_server: true,
   },
+  { room: "8899aabbccddeeff0011223344556677", created: Date.UTC(2026, 11, 9), project: null, name: "Launch plan", on_server: true, ...onLiveServer },
+  { room: "7788990011aabbccddeeff2233445566", created: Date.UTC(2026, 6, 20), project: null, name: "Launch plan", old_room: true, relay: "https://relay-staging.yoke.is", test_server: true },
 ];
 /** Cooks `agent_retire` clocked out; they leave the mock's status. */
 const retired = new Set<string>(params.has("agentnames") ? ["app", "mock", "ops", "guest", "reviewer"] : []);
@@ -2692,8 +2694,11 @@ mockIPC(async (cmd, args) => {
     case "room_owned":
       return { rooms: ownedRooms, quota: 50, unlisted: [] };
     case "room_delete":
+    {
+      const old = ownedRooms.some((r) => r.room === a.room && "old_room" in r);
       ownedRooms = ownedRooms.filter((r) => r.room !== a.room);
-      return null;
+      return old;
+    }
     case "room_invite_email":
       return { how: "emailed", invite: Math.random().toString(16).slice(2, 18).padEnd(16, "0") };
     case "room_invite":

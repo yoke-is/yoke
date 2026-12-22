@@ -187,6 +187,10 @@ pub const SHARING_THROTTLED: &str = "Sharing is busy right now. Wait a minute, t
 pub const SIGN_IN_REFUSED: &str =
     "Yoke's server didn't accept your sign-in. Sign out and log in again.";
 
+/// Deleting the room would erase the only live copy of its project, so the relay refused.
+pub const KEPT_ON_SERVER: &str =
+    "This project is kept on Yoke's server, so sharing can't be stopped here. Open it at app.yoke.is to choose who is in it.";
+
 /// Known sign-in, permission and temporary sharing problems; other errors as `why`.
 fn identity(e: ureq::Error) -> String {
     match e {
@@ -204,6 +208,16 @@ fn identity(e: ureq::Error) -> String {
                 },
                 other => {
                     eprintln!("yoke: the relay refused this ({})", other.unwrap_or("403"));
+                    SHARING_FAILED.into()
+                }
+            }
+        }
+        ureq::Error::Status(409, r) => {
+            let body = r.into_json::<serde_json::Value>().unwrap_or_default();
+            match body["error"].as_str() {
+                Some("tasks_on_server") => KEPT_ON_SERVER.into(),
+                other => {
+                    eprintln!("yoke: the relay refused this ({})", other.unwrap_or("409"));
                     SHARING_FAILED.into()
                 }
             }
@@ -235,6 +249,12 @@ pub struct OwnedRoom {
     pub kind: String,
     /// Milliseconds since the epoch.
     pub created: u64,
+    /// Its project is kept on the server, so [`delete_room`] is refused.
+    #[serde(default)]
+    pub on_server: bool,
+    /// The project's name, for one kept on the server.
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 /// The rooms the signed-in person created, oldest first, and how many project rooms they may own.
