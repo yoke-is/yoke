@@ -464,6 +464,24 @@ describe("sendMessage", () => {
     } finally { app.call.mockReset(); }
   });
 
+  it("shows one message and no error when a second copy to the same agent was dropped", async () => {
+    const { chat, sendMessage } = await import("./chat");
+    setupFanout();
+    const first = { type: "sent", id: "fan-one", at: 1, text: "hi", to: fanHome.id, cook: "dragon", label: "dragon" };
+    try {
+      // The core answers with the message that already went, or with nothing while it is being sent.
+      for (const second of [first, null]) {
+        chat.threads.delete(fanHome.id);
+        let sends = 0;
+        app.call.mockImplementation(async (cmd: string) => (cmd === "chat_send" ? (sends++ ? second : first) : null));
+        expect(await sendMessage(fanHome as never, "@Dragon and @AP, can you check?")).toBe(true);
+        expect(sends).toBe(2);
+        expect(chat.sendError.get(fanHome.id)).toBeUndefined();
+        expect(chat.threads.get(fanHome.id)?.map((e) => e.id)).toEqual(["fan-one"]);
+      }
+    } finally { app.call.mockReset(); }
+  });
+
   it("answers a Plow alias or a bare @agent in the composer and sends nothing to the swarm for it", async () => {
     const { chat, draftRecipients, sendMessage } = await import("./chat");
     setupFanout();

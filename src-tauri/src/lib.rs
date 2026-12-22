@@ -3242,7 +3242,7 @@ async fn chat_send(
         // A press sends once: a retry under the same id, or the same words while the first
         // still waits, sends nothing more. A steer and Yoke's setup message aren't waited on.
         let sent = if steer || unwatched {
-            placed(None)?
+            Some(placed(None)?)
         } else {
             let to_id = to.id.clone();
             t.send_host_once(
@@ -3251,11 +3251,12 @@ async fn chat_send(
                 cook.as_deref(),
                 &text,
                 context.as_deref(),
+                channel.as_deref(),
                 message.as_deref(),
                 || placed(message.clone()),
             )?
         };
-        Ok(Some(sent))
+        Ok(sent)
     })
     .await
 }
