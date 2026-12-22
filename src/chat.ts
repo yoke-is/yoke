@@ -972,8 +972,11 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
     const errors = polled.errors.filter(([m]) => m !== activityKey);
     const { agent_requests } = polled;
     const beforeReview = reviewNotice();
-    // Every view shows the replies held for review, in any project.
-    const news = () => (reviewNotice() === beforeReview ? new Arrival(id) : SOON);
+    const drawNews = () => {
+      render(new Arrival(id));
+      // Every view shows the replies held for review, in any project.
+      if (reviewNotice() !== beforeReview) render(SOON);
+    };
     const reviews = errors.filter(([, why]) => why.startsWith(REVIEW_PREFIX));
     const by = reviewStatus.get(id) ?? new Map<string, { why: string; count: number }>();
     if (reviews.length) by.set(cmd, { why: reviews[0]![1], count: reviews.length });
@@ -998,7 +1001,7 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
     }
     // Nothing recorded since the last poll: the thread as shown stands.
     if (!events) {
-      if (errorsChanged || requestChanged) render(news());
+      if (errorsChanged || requestChanged) drawNews();
       return;
     }
     const savedChanged = tookBackendCopy(id, events);
@@ -1010,7 +1013,7 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
     noteThread(id, thread, viewerIn(id));
     // A reply may name beads filed since the last look.
     if (grew) void loadBeadIds(id, true);
-    if (changed) render(news());
+    if (changed) drawNews();
   } catch (e) {
     if (cmd !== "chat_poll") return;
     for (const t of open(id)) chat.pollError.set(t.id, (e as UiError).message);

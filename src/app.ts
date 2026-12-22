@@ -130,6 +130,7 @@ export function render(when?: unknown) {
   // A hidden window has no frames. What arrives there is drawn at once, so that on the way back it
   // isn't all new, and read aloud (readAloudSwitch.ts).
   if (when === SOON || (when instanceof Arrival && !document.hidden)) {
+    if (when !== SOON) document.addEventListener("visibilitychange", drawBeforeHidden);
     if (soonFrame || soonTimer) return;
     const nextFrame = () => {
       soonFrame = requestAnimationFrame(() => {
@@ -146,6 +147,11 @@ export function render(when?: unknown) {
     return;
   }
   draw();
+}
+
+/** What arrived and still waits for a frame is drawn as the window is hidden, for the same reason. */
+function drawBeforeHidden() {
+  if (document.hidden && arrived.size) draw();
 }
 
 /** Clears what waits and stamps the time before drawing, so a draw that throws still counts

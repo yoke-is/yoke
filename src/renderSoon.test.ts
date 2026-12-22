@@ -185,3 +185,17 @@ it("draws what arrives in a hidden window at once, so it isn't all new on the wa
   render(new Arrival("a"));
   expect(draws).toHaveBeenCalledTimes(2);
 });
+
+it("draws what arrived and still waits when the window is hidden, and nothing when nothing arrived", () => {
+  const draws = vi.fn();
+  quiet(draws);
+  render(new Arrival("a"));
+  expect(draws).toHaveBeenCalledTimes(1);
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  document.dispatchEvent(new Event("visibilitychange"));
+  document.dispatchEvent(new Event("visibilitychange"));
+  expect(came(draws)).toEqual(["everything", ["a"]]);
+  hidden.mockRestore();
+  frame();
+  expect(draws).toHaveBeenCalledTimes(2);
+});
