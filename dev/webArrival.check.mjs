@@ -381,8 +381,11 @@ async function check(name, browser, viewport) {
       const visit = await profile(browser, viewport, uat, { decline });
       const page = await visit.open();
       await page.goto(link);
+      const logIn = page.locator('.dialog.signin').getByRole('button', { name: 'Log in' });
+      // The app makes its database before this step shows.
+      await logIn.waitFor();
       if (decline) await margosProjects(page);
-      await page.locator('.dialog.signin').getByRole('button', { name: 'Log in' }).click();
+      await logIn.click();
       await page.getByRole('heading', { name: 'Continue as Sam' }).waitFor();
       // The sign-in page is another origin, so read the app's own storage as the tab next opens it.
       await page.addInitScript(() => { window.itemOnArrival = sessionStorage.getItem('yoke.web.pendingSharedItem'); });
