@@ -62,6 +62,8 @@ export interface PersonAgent {
 export interface Person {
   /** Tells this person from another of the same name: their page's address in People. */
   key: string;
+  /** Their account's id, when it is known. */
+  id: string | null;
   name: string;
   /** Where their photo is, when a room has one for them. */
   photo: string | null;
@@ -127,7 +129,7 @@ function status(a: DirAgent): string {
 export function directory(host: string, viewer: Viewer | null, projects: readonly DirProject[], joined?: Joined): Person[] {
   const people: Person[] = [];
   const add = (name: string, you: boolean, mac: string | null, id: string | null = null): Person => {
-    const p = { key: personKey({ you, id, name, mac }), name: name.trim(), photo: null, you, mac, roles: [], agents: [] };
+    const p = { key: personKey({ you, id, name, mac }), id, name: name.trim(), photo: null, you, mac, roles: [], agents: [] };
     people.push(p);
     return p;
   };

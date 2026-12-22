@@ -536,10 +536,10 @@ input, select { font: inherit; color: inherit; }
    shows while the pointer is on the rail. The current prompt's mark always shows. */
 .rail { position: relative; flex: 0 0 28px; margin-right: var(--rail-gap, 4px); touch-action: none; user-select: none; }
 .rail-line { position: absolute; top: 0; bottom: 0; right: 7px; width: 2px; border-radius: 1px; background: var(--rule); }
-.rail-line i { position: absolute; right: 0; width: var(--len, 4px); height: 2px; border-radius: 1px; background: color-mix(in srgb, var(--mention) 40%, var(--white)); transform: translateY(-50%); pointer-events: none; opacity: 0; transition: opacity 0.15s, background-color 0.1s; }
+.rail-line i { position: absolute; right: 0; width: var(--len, 4px); height: 2px; border-radius: 1px; background: var(--tick, var(--faint)); transform: translateY(-50%); pointer-events: none; opacity: 0; transition: opacity 0.15s; }
 .rail:hover .rail-line i, .rail.scrub .rail-line i { opacity: 1; }
-/* Ticks are lighter strengths of the mention blue, so a mention's mark still stands out among them. */
-.rail-line i.hot { background: color-mix(in srgb, var(--mention) 75%, var(--white)); }
+/* A tick is in the colour of who wrote its message (set inline), so the one under the pointer is told by its weight. */
+.rail-line i.hot { height: 4px; border-radius: 2px; }
 .rail-line i.cur { right: 50%; width: 8px; height: 8px; border-radius: 50%; background: var(--amber); box-shadow: 0 0 0 1.5px var(--ink); transform: translate(50%, -50%); opacity: 1; z-index: 1; }
 /* The current prompt's amber dot slides over the red and blue marks' dots, whose layer comes after it. */
 .rail-answers { background: none; pointer-events: none; }
@@ -1469,6 +1469,10 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .shipped-state.idle { color: var(--muted); }
 .shipped-by { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .member-avatar { flex: none; width: 22px; height: 22px; border-radius: 50%; display: inline-grid; place-items: center; font: 600 10px/1 var(--display); background: var(--side-sel); color: var(--ink); }
+/* A person's own colour (`--ring`, set inline), around their photo or letters. */
+.ringed, .app-bar .member-avatar.ringed { border: 2px solid var(--ring); }
+.app-bar .member-avatar.ringed:not(:first-child) { margin-left: 2px; }
+:is(.person-mention, .person-pill-chip) .member-avatar.ringed { border-width: 1.5px; }
 /* A person's photo, in place of their letters. */
 :is(.avatar, .member-avatar) > .face { display: block; width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
 :is(.facts, .agent-prompt) .member-avatar { vertical-align: middle; margin: 2px 4px 2px 0; }

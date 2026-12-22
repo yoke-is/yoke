@@ -4,6 +4,7 @@ import { call, render, state } from "../app";
 import { button, h } from "../dom";
 import { initials } from "../memberAvatarsLogic";
 import { photoAt, memberAvatar } from "../photos";
+import { ringFor } from "../ringLogic";
 import type { UiError } from "../logic";
 import { ROLES, type RoomRole } from "../room";
 import type { ServerPerson } from "../serverProjectLogic";
@@ -63,7 +64,7 @@ export function serverPeople(room: string, me: string, mine: boolean, people: re
   }
   const off = (b: HTMLButtonElement) => ((b.disabled = s.busy), b);
   const row = (p: ServerPerson) => h("li", {},
-    memberAvatar(initials(p.name), p.name, photoAt(p.photo), null),
+    memberAvatar(initials(p.name), p.name, photoAt(p.photo), null, ringFor(p)),
     h("span", {}, `${p.name}${p.id === me ? " (you)" : ""} · ${roleName(p.role)}${p.admitted ? "" : " · waiting to be let in"}`),
     mine && p.id !== me && !p.admitted ? off(button(`Let ${p.name} in`, () => void act(room, async () => (await call("server_admit", { id: room, member: p.id }), `${p.name} is in.`)), "link server-admit")) : null,
     mine && p.id !== me ? remove(p) : null);

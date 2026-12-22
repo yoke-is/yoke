@@ -76,15 +76,24 @@ function face(photo: string | null | undefined, letters: string): HTMLElement | 
   return el;
 }
 
-/** The signed-in person's own avatar: their photo, or their name's first character. */
-export function avatar(name: string, photo: string | null | undefined): HTMLElement {
+/** `el` with its person's colour (ringLogic.ts) as a ring around it; as it was without one. */
+function ringed(el: HTMLElement, ring: string | null | undefined): HTMLElement {
+  if (ring) {
+    el.classList.add("ringed");
+    el.style.setProperty("--ring", ring);
+  }
+  return el;
+}
+
+/** An avatar with one letter: a person's photo, or their name's first character. */
+export function avatar(name: string, photo: string | null | undefined, ring?: string | null): HTMLElement {
   const first = new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(name)[Symbol.iterator]().next().value?.segment;
-  return h("span", { class: "avatar", "aria-hidden": "true" }, face(photo, (first ?? "?").toUpperCase()));
+  return ringed(h("span", { class: "avatar", "aria-hidden": "true" }, face(photo, (first ?? "?").toUpperCase())), ring);
 }
 
 /** A project member's avatar, with who it is on hover and for a screen reader (`label`). Beside
- *  their name it needs no words of its own: `label` is null there. */
-export function memberAvatar(letters: string, name: string, photo?: string | null, label: string | null = name): HTMLElement {
+ *  their name it needs no words of its own: `label` is null there. `ring` is their colour. */
+export function memberAvatar(letters: string, name: string, photo?: string | null, label: string | null = name, ring?: string | null): HTMLElement {
   const words: Record<string, string> = label === null ? { "aria-hidden": "true" } : { title: name, role: "img", "aria-label": label };
-  return h("span", { class: "member-avatar", ...words }, face(photo, letters));
+  return ringed(h("span", { class: "member-avatar", ...words }, face(photo, letters)), ring);
 }

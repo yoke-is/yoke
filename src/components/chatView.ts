@@ -41,6 +41,8 @@ import { groupMentions, isGroupMention, reachesAgents, reachesPeople } from "../
 import { browserStore, markOpened, mentionKey, mentionMarks, openedIn } from "../mentionMarksLogic";
 import { initials } from "../memberAvatarsLogic";
 import { memberAvatar, photoAt } from "../photos";
+import { ownRing } from "../ownRing";
+import { AGENT_COLOUR, ringFor } from "../ringLogic";
 import { composer, replyTo, writeDecisionChange } from "./composer";
 import { unblockDecision } from "./unblockDecision";
 import { runAction, terminalDrawer } from "./terminalDrawer";
@@ -223,7 +225,7 @@ showMessagesWith((project, key) => showInChat(project, key));
  *  In a project this Mac runs, it opens their side panel, as their name on a message does, and
  *  pressed again closes it; one with no panel to open (`mentionAuthor`) doesn't press. */
 function personMentionPill(p: Project, m: PersonMention, written: string): HTMLElement {
-  const face = memberAvatar(initials(m.label), m.label, photoAt(m.person.photo), null);
+  const face = memberAvatar(initials(m.label), m.label, photoAt(m.person.photo), null, m.person.ring);
   const who = mentionAuthor(m.person, isGuestIn(p.id));
   if (!who) return h("span", { class: "mention person-mention", title: m.label }, face, written);
   const pill = button([face, written], () => togglePersonPanel(p, who), "mention person-mention");
@@ -599,6 +601,9 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
     canShareSecretItem(p.id),
     // Who the host is, on their messages to a guest; their photo loads after those are first drawn.
     state.joined?.host,
+    state.joined?.host_id,
+    // The viewer's own colour, on mentions of them.
+    ownRing(),
     // The other people's names and photos, on their messages to the host.
     isGuestIn(p.id) ? null : (roomMembers(p) ?? []).map((m) => [m.id, m.name, m.photo ?? null]),
     !!photoAt(state.joined?.host?.photo),
@@ -1165,7 +1170,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const sent = h(
       "div",
       { class: mine ? "msg me" : "msg them", "data-msg": t.id },
-      mine ? h("div", { class: "who mine" }, h("b", {}, "You"), h("span", {}, time(t.at))) : h("div", { class: "who" }, face ? memberAvatar(initials(face.name), face.name, photoAt(face.photo), null) : null, personPill(p, t.author), h("span", {}, `${onServer(p.id) ? "" : `${authorPlace(t.author)}, `}${time(t.at)}`), listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), reactionAdd(p, t.id), ...sentTools),
+      mine ? h("div", { class: "who mine" }, h("b", {}, "You"), h("span", {}, time(t.at))) : h("div", { class: "who" }, face ? memberAvatar(initials(face.name), face.name, photoAt(face.photo), null, ringFor(face)) : null, personPill(p, t.author), h("span", {}, `${onServer(p.id) ? "" : `${authorPlace(t.author)}, `}${time(t.at)}`), listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), reactionAdd(p, t.id), ...sentTools),
       t.context ? quotedContext(t.context, replies) : null,
       h(
         "div",
@@ -1181,7 +1186,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
       ),
       reactionRow(p, t.id),
     );
-    after.push((prompts) => prompts.push({ el: sent, text: t.text, at: t.at, who: mine ? "You" : authorName(t.author) }));
+    after.push((prompts) => prompts.push({ el: sent, text: t.text, at: t.at, who: mine ? "You" : authorName(t.author), colour: mine ? ownRing() : ringFor(face!) }));
     const recipients = group.map((member) => member.label).join(", ");
     f.append(withContext(sent, { kind: "chat-message", project: p.name, id: t.id, from: author, to: recipients, text: t.text }));
   }
@@ -1231,6 +1236,8 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     out.push(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: display }));
     const settledBy = r.isFinal && needsAnswer(r.text) ? settledAsks(chat.threads.get(p.id) ?? []).get(r.key) : undefined;
     if (settledBy !== undefined) out.push(settledNote(p, settledBy));
+    // A person may have written a Plow chat's answer, so it isn't in the agents' green.
+    if (r.isFinal) after.push((prompts) => prompts.push({ el: msg, text: display, at: r.at, who, colour: t.bot && !help ? undefined : AGENT_COLOUR, answer: true }));
     if (r.isFinal) after.push(() => readNewReply(`${p.id}:${t.id}@${r.at}`, r.at, `${p.id}:${t.id}#${n}`, () => msg.querySelector(":scope > .reply-body"), readAloudVoice));
     return out;
   };

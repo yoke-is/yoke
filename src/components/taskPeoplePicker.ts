@@ -12,6 +12,8 @@ export interface PersonFace {
   photo?: string | null;
   /** A photo already read, such as the signed-in person's own. */
   src?: string | null;
+  /** Their colour (ringLogic.ts); an agent has none. */
+  ring?: string | null;
 }
 
 interface PersonPill {
@@ -35,7 +37,7 @@ interface PersonPill {
 export function personPill({ label, face, field, remove, busy, muted, title, focusAfter }: PersonPill): HTMLElement {
   const shown = face?.name.trim() ? face.shown?.trim() || face.name : label;
   const pill = h("span", { class: `arci-chip person-pill-chip${muted ? " arci-default" : ""}`, title: title ?? label, "data-label": label },
-    face?.name.trim() ? memberAvatar(initials(face.name), face.name, face.src ?? photoAt(face.photo), null) : null,
+    face?.name.trim() ? memberAvatar(initials(face.name), face.name, face.src ?? photoAt(face.photo), null, face.ring) : null,
     h("span", { class: "arci-person" }, shown));
   if (remove) {
     const said = `Remove ${label} from ${field}`;
@@ -177,7 +179,7 @@ export function taskPeoplePicker({ key, label, inputClass, names, faces, choices
       }
       const option = h("div", {
         id: `${list.id}-${index}-${encodeURIComponent(choice.name)}`, class: "task-people-option", role: "option", "aria-selected": "false",
-      }, choice.face?.name.trim() ? memberAvatar(initials(choice.face.name), choice.face.name, choice.face.src ?? photoAt(choice.face.photo), null) : null, h("span", { class: "task-people-name" }, choice.name));
+      }, choice.face?.name.trim() ? memberAvatar(initials(choice.face.name), choice.face.name, choice.face.src ?? photoAt(choice.face.photo), null, choice.face.ring) : null, h("span", { class: "task-people-name" }, choice.name));
       option.addEventListener("click", () => {
         input.value = "";
         hide();

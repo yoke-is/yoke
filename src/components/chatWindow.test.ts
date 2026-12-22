@@ -580,10 +580,10 @@ describe("while the reader scrolls", () => {
   it("waits to draw what arrives, and leaves the rail's marks as they are until then", async () => {
     const { box, landed } = await shown(5);
     const marks = () => box.parentElement!.querySelector<HTMLElement>(".rail-line i")!.title;
-    expect(marks()).toBe("5 prompts");
+    expect(marks()).toBe("10 messages");
     box.dispatchEvent(new Event("wheel"));
     expect(await landed()).toBe(false);
-    expect(marks()).toBe("5 prompts");
+    expect(marks()).toBe("10 messages");
     now += 300;
     expect(await landed()).toBe(true);
     expect(marks()).toBe("7 prompts");

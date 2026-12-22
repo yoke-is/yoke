@@ -135,7 +135,7 @@ it("still gives the prompt rail and read-aloud every kept turn on each draw", as
   const first = msg("b#0");
   const second = msg("b#0");
   expect(second).toBe(first);
-  expect(railUpdates.at(-1)!.map((x) => x.text).sort()).toEqual(["First ask", "Second ask"]);
+  expect(railUpdates.at(-1)!.map((x) => x.text).sort()).toEqual(["Also done", "Done", "First ask", "Second ask"]);
   const drawn = readNewReply.mock.calls.map((c) => c[2] as string);
   // Every final reply, on both draws.
   expect(drawn.filter((k) => k === "p:a#0")).toHaveLength(2);

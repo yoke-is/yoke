@@ -1,6 +1,6 @@
 // The prompt rail: a thin line at the thread's right edge, in place of its
-// scrollbar, with a short tick per prompt placed by where it sits in the thread
-// and sized by how much it says.
+// scrollbar, with a short tick per message placed by where it sits in the thread,
+// sized by how much it says and in the colour of who said it.
 
 import { ago } from "../agoLogic";
 import { button, focusKeyed, h } from "../dom";
@@ -12,7 +12,13 @@ export interface RailPrompt {
   text: string;
   at: number;
   who: string;
+  /** The colour of who wrote it, as CSS writes it; gray without one. */
+  colour?: string;
+  /** An agent's answer: it has a tick, but Option+Up and Option+Down pass over it, and the dot
+   *  for the prompt being read is never on it. */
+  answer?: boolean;
 }
+
 
 export interface RailAnswer {
   el: HTMLElement;
@@ -32,11 +38,20 @@ export interface RailBack {
   open: () => void;
 }
 
-/** One dot on the rail: prompts `first`..`last` (one, or a cluster), at `y` px. */
+/** One dot on the rail: messages `first`..`last` (one, or a cluster), at `y` px. */
 export interface Dot {
   y: number;
   first: number;
   last: number;
+}
+
+/** The background of a tick for messages by people of these colours: one colour, or an equal length
+ *  of each when messages by several are too near to have their own ticks. */
+export function tickColour(colours: (string | undefined)[]): string {
+  const all = [...new Set(colours.map((c) => c ?? "var(--faint)"))];
+  if (all.length === 1) return all[0];
+  const share = (n: number) => `${Math.round((n / all.length) * 1000) / 10}%`;
+  return `linear-gradient(to right, ${all.map((c, i) => `${c} ${share(i)} ${share(i + 1)}`).join(", ")})`;
 }
 
 /** A tick's shortest and longest length in px, and the text length that earns the longest. */
@@ -146,13 +161,19 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
   let hot: HTMLElement | null = null;
   let hoverY = 0;
   let tops: number[] = [];
+  /** The messages that aren't answers, by their place in `prompts`. */
+  let asks: number[] = [];
   // A press on an answer tick opens it unless it moves: then it scrubs like the rail.
   let drag: { y0: number; moved: boolean; tick: HTMLButtonElement | null } | null = null;
 
   const layout = () => {
     // Everything is measured before anything is written: each measure after a write makes the
     // browser lay the page out again, which a long chat takes tens of milliseconds over.
-    tops = prompts.map((p) => p.el.offsetTop);
+    // Answers are drawn by time, among other people's messages, so what is given isn't in page order.
+    const placed = prompts.map((p) => ({ p, top: p.el.offsetTop })).sort((a, b) => a.top - b.top);
+    prompts = placed.map((x) => x.p);
+    tops = placed.map((x) => x.top);
+    asks = prompts.flatMap((p, i) => (p.answer ? [] : [i]));
     const total = thread.scrollHeight;
     const view = thread.clientHeight;
     const scrolled = thread.scrollTop;
@@ -168,7 +189,8 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
       let chars = 0;
       for (let i = d.first; i <= d.last; i++) chars = Math.max(chars, prompts[i].text.length);
       dot.style.setProperty("--len", `${lineLength(chars)}px`);
-      if (many) dot.title = `${d.last - d.first + 1} prompts`;
+      dot.style.setProperty("--tick", tickColour(prompts.slice(d.first, d.last + 1).map((p) => p.colour)));
+      if (many) dot.title = `${d.last - d.first + 1} messages`;
       return dot;
     });
     line.replaceChildren(...dotEls);
@@ -195,7 +217,7 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
   };
   // On scroll only the current dot changes: nothing is measured or redrawn.
   const mark = (scrolled = thread.scrollTop, view = thread.clientHeight, total = thread.scrollHeight) => {
-    const cur = currentPrompt(tops, scrolled, view, total);
+    const cur = asks[currentPrompt(asks.map((i) => tops[i]), scrolled, view, total)] ?? -1;
     dots.forEach((d, i) => dotEls[i].classList.toggle("cur", cur >= d.first && cur <= d.last));
   };
 
@@ -300,7 +322,7 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
     onChange.set(thread, { scroll: () => { if (!drag) showCard(null); mark(); }, resize: layout });
     active = { thread, step: (dir) => {
       layout();
-      jump(stepTarget(tops, thread.scrollTop, thread.clientHeight, thread.scrollHeight, dir));
+      jump(asks[stepTarget(asks.map((i) => tops[i]), thread.scrollTop, thread.clientHeight, thread.scrollHeight, dir)] ?? -1);
     } };
   };
   claim();

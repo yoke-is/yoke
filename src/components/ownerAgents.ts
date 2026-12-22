@@ -8,6 +8,7 @@ import { button, h } from "../dom";
 import type { Project } from "../logic";
 import { ownerAgentGroups, ownerAgentLine, removeOwnerAgentQuestion, type SharedOwnerAgent } from "../ownerAgentsLogic";
 import { avatar } from "../photos";
+import { ringFor } from "../ringLogic";
 import { isGuestIn } from "../role";
 import { hostOwnerAgents, removeOwnerAgent } from "../room";
 import { confirmDialog } from "./confirmDialog";
@@ -33,7 +34,7 @@ export function ownerAgentsGroup(p: Project): HTMLElement | null {
       "ul",
       { class: "owner-agents" },
       ...groups.flatMap((g) => [
-        h("li", { class: "owner-agents-head", title: `${g.name}'s own agents, on their Mac` }, avatar(g.name, null), h("span", { class: "owner-name" }, g.name)),
+        h("li", { class: "owner-agents-head", title: `${g.name}'s own agents, on their Mac` }, avatar(g.name, null, ringFor({ id: g.member, name: g.name })), h("span", { class: "owner-name" }, g.name)),
         ...g.agents.map((a) => row(p, a, host)),
       ]),
     ),

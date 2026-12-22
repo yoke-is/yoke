@@ -16,6 +16,8 @@ import { personFacts, type PersonFacts } from "../personLogic";
 import { isPersonMention } from "../peopleMentionLogic";
 import { addedBy, asksFor, sentBy } from "../personPanelLogic";
 import { memberAvatar, photoAt } from "../photos";
+import { ownRing } from "../ownRing";
+import { ringFor } from "../ringLogic";
 import { featuresIn, isGuestIn } from "../role";
 import { roomMembers } from "../room";
 import { authorName, type Author, type ChatEvent } from "../thread";
@@ -34,7 +36,7 @@ const ITEMS_SHOWN = 12;
 /** What this window knows of `who` in `p`: name, role, photo, and a note such as not being let in. */
 export function factsIn(p: Project, who: Author): PersonFacts {
   const guest = isGuestIn(p.id);
-  return personFacts(who, guest ? null : roomMembers(p), guest ? state.joined?.host ?? null : null);
+  return personFacts(who, guest ? null : roomMembers(p), guest && state.joined?.host ? { ...state.joined.host, id: state.joined.host_id } : null);
 }
 
 /** Whether `who` is the person at this window. */
@@ -196,7 +198,7 @@ export function personPanel(p: Project): HTMLElement | null {
   const title = drawn.panel.querySelector(".side-panel-head h3");
   if (title) title.textContent = facts.name;
   drawn.body.replaceChildren(
-    h("div", { class: "person-head" }, memberAvatar(initials(facts.name), facts.name, photoAt(facts.photo), null),
+    h("div", { class: "person-head" }, memberAvatar(initials(facts.name), facts.name, photoAt(facts.photo), null, isViewer(p, open.who) ? ownRing() : ringFor(facts)),
       h("div", {}, h("span", {}, facts.role), facts.note ? h("span", { class: "muted" }, facts.note) : null)),
     ...personDetails(p, open.who, opening));
   return drawn.panel;

@@ -5,6 +5,7 @@ import { call, render, setMode, state } from "../app";
 import { button, h } from "../dom";
 import { avatar } from "../photos";
 import { openProfile, ownPhoto } from "../profile";
+import { ownRing } from "../ownRing";
 import { clearWelcome, openAccount, recheckSignIn, shownName, signedInPerson, signInUnchecked, signOut, startSignIn, welcomeLine, type Person } from "../signin";
 import { openHelp } from "./helpCard";
 import { icon, iconButton } from "./icons";
@@ -77,7 +78,7 @@ function item(label: string, onClick: () => void): HTMLButtonElement {
 function menu(p: Person | null): HTMLElement {
   const then = (go: () => void) => () => { close(); go(); };
   const head = p
-    ? button([avatar(shownName(p), ownPhoto()), h("span", { class: "who" }, h("b", {}, shownName(p)), h("span", { class: "sub" }, p.org_name || p.email)), icon(ChevronRight, 16)], () => {
+    ? button([avatar(shownName(p), ownPhoto(), ownRing()), h("span", { class: "who" }, h("b", {}, shownName(p)), h("span", { class: "sub" }, p.org_name || p.email)), icon(ChevronRight, 16)], () => {
         accountShown = !accountShown;
         render();
       }, "item menu-head")
@@ -122,7 +123,7 @@ export function accountMenu(): HTMLElement {
   const caret = icon(ChevronDown, 16);
   let row: HTMLElement;
   if (p) {
-    const b = button([avatar(shownName(p), photo), h("span", { class: "name" }, shownName(p)), caret], () => {
+    const b = button([avatar(shownName(p), photo, ownRing()), h("span", { class: "name" }, shownName(p)), caret], () => {
       clearWelcome();
       setOpen(!open);
     }, "account-row");

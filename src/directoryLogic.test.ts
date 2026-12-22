@@ -164,7 +164,7 @@ describe("directory", () => {
   });
 
   it("with no host name yet, the host is You", () => {
-    expect(directory("", null, [])[0]).toEqual({ key: "you", name: "You", photo: null, you: true, mac: null, roles: [], agents: [] });
+    expect(directory("", null, [])[0]).toEqual({ key: "you", id: null, name: "You", photo: null, you: true, mac: null, roles: [], agents: [] });
   });
 
   it("keys each person apart, even two who share a name, as a mention of them is keyed", () => {

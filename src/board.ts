@@ -117,6 +117,7 @@ import type { PageAccess } from "./components/pagePreview";
 import { publishedPage } from "./pagePublicationLogic";
 import { forgetDetail, forgetList, keepList, lastList, keepDetail, lastDetail } from "./beadLists";
 import { beadsRead } from "./beadsReads";
+import { ringFor } from "./ringLogic";
 import { KEEP_SHOWN, NEEDS_YOU_HELP, NEEDS_YOU_TITLE, needsDisclosure } from "./components/needsDisclosure";
 import { termHelp } from "./components/termHelp";
 import { withHelpAsk } from "./components/helpAsk";
@@ -661,17 +662,17 @@ class Board {
 
   /** Who a people field's pill shows for `entry`: their name, or `shown` when the label must tell
    *  them from a namesake or say they left, and their photo when this board knows it (the host's
-   *  own, or a member's found by id or by a name no one else has). */
+   *  own, or a member's found by id or by a name no one else has), and their colour. */
   private faceOf(entry: ArciEntry, shown?: string): PersonFace | undefined {
     const name = arciName(entry).trim();
     if (!name) return undefined;
     const p = this.people;
     if (!p) return { name, shown };
     const id = typeof entry === "string" ? undefined : entry.id;
-    if (id ? id === p.hostId : name.toLowerCase() === p.host.trim().toLowerCase()) return { name, shown, src: p.hostPhoto?.() };
+    if (id ? id === p.hostId : name.toLowerCase() === p.host.trim().toLowerCase()) return { name, shown, src: p.hostPhoto?.(), ring: ringFor({ id: p.hostId, name: p.host }) };
     const named = p.members.filter((m) => m.admitted && m.name.trim().toLowerCase() === name.toLowerCase());
     const member = id ? p.members.find((m) => m.id === id) : named.length === 1 ? named[0] : undefined;
-    return { name, shown, photo: member?.photo };
+    return { name, shown, photo: member?.photo, ring: member && ringFor(member) };
   }
 
   private assigneePicker(b: Bead, worker?: Worker): HTMLElement {

@@ -12,6 +12,8 @@ export interface Person {
   id?: string;
   name: string;
   photo?: string | null;
+  /** Their colour (ringLogic.ts). */
+  ring?: string | null;
   /** The person at this Mac. */
   self?: boolean;
 }

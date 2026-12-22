@@ -11,6 +11,8 @@ import { directory, roleLabel, type DirMember, type Person, type PersonAgent } f
 import { initials } from "../memberAvatarsLogic";
 import { memberAvatar, photoAt } from "../photos";
 import { ownPhoto } from "../profile";
+import { ownRing } from "../ownRing";
+import { ringFor } from "../ringLogic";
 import { openAgent, openPerson, openPersonInbox } from "./directoryOpen";
 import { inboxView } from "./inboxView";
 import { personDetails } from "./personPanel";
@@ -113,7 +115,7 @@ function personHeading(p: Person, project: string | null): HTMLElement {
     name = button(p.name, () => openPerson(project, p.key), "dir-person-name");
     name.setAttribute("title", `About ${p.name}`);
   }
-  return h("h2", {}, memberAvatar(initials(p.name), p.name, p.you ? ownPhoto() : photoAt(p.photo), null), name, p.you ? h("span", { class: "muted" }, " (you)") : p.mac ? h("span", { class: "muted" }, ` (account on ${p.mac})`) : null, here ? h("span", { class: `dir-here ${here.toLowerCase()}` }, here) : null);
+  return h("h2", {}, memberAvatar(initials(p.name), p.name, p.you ? ownPhoto() : photoAt(p.photo), null, p.you ? ownRing() : ringFor(p)), name, p.you ? h("span", { class: "muted" }, " (you)") : p.mac ? h("span", { class: "muted" }, ` (account on ${p.mac})`) : null, here ? h("span", { class: `dir-here ${here.toLowerCase()}` }, here) : null);
 }
 
 /** What People says of a person: their roles, then their agents and what each is on. */

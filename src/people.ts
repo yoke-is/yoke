@@ -4,8 +4,10 @@
 
 import { call, render, state } from "./app";
 import type { Project } from "./logic";
+import { ownRing } from "./ownRing";
 import { personMentions, type Person, type PersonMention } from "./peopleMentionLogic";
 import { isGuestIn } from "./role";
+import { ringFor } from "./ringLogic";
 import { admittedMembers } from "./room";
 import { signedInPerson } from "./signin";
 
@@ -61,12 +63,12 @@ export function projectPeople(p: Project): Person[] {
   if (isGuestIn(p.id)) {
     const room = state.joined;
     if (!room || room.room !== p.id) return [];
-    const host = room.host?.name.trim() ? [{ name: room.host.name, photo: room.host.photo }] : [];
-    return [...host, { name: room.name, self: true }, ...roomNames(p).map((name) => ({ name }))];
+    const host = room.host?.name.trim() ? [{ name: room.host.name, photo: room.host.photo, ring: ringFor({ id: room.host_id, name: room.host.name }) }] : [];
+    return [...host, { name: room.name, self: true, ring: ownRing() }, ...roomNames(p).map((name) => ({ name }))];
   }
-  const members = admittedMembers(p).map((m) => ({ id: m.id, name: m.name, photo: m.photo }));
+  const members = admittedMembers(p).map((m) => ({ id: m.id, name: m.name, photo: m.photo, ring: ringFor(m) }));
   // Without a room there is no one else to mention.
-  return members.length ? [{ name: ownName(), self: true }, ...members] : [];
+  return members.length ? [{ name: ownName(), self: true, ring: ownRing() }, ...members] : [];
 }
 
 /** The project's people as @-mention handles, clear of the handles in `taken`. In a project no
@@ -74,5 +76,5 @@ export function projectPeople(p: Project): Person[] {
 export function peopleMentions(p: Project, taken: Iterable<string>): PersonMention[] {
   const people = projectPeople(p);
   if (people.length || isGuestIn(p.id) || !ownName()) return personMentions(p.id, people, taken);
-  return personMentions(p.id, [{ name: ownName(), self: true }], taken);
+  return personMentions(p.id, [{ name: ownName(), self: true, ring: ownRing() }], taken);
 }

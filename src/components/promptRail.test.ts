@@ -100,6 +100,30 @@ describe("the rail", () => {
   };
   const pointer = (el: HTMLElement, type: string, y: number) => el.dispatchEvent(new PointerEvent(type, { clientY: y, bubbles: true }));
 
+  it("draws each tick in its writer's colour, and an equal length of each where writers share one", () => {
+    // 100 messages on 400 px: every tick stands for two, 4 px apart.
+    prompts = prompts.map((p, i) => ({ ...p, colour: i < 2 ? "#7c3aed" : i === 2 ? "#0284c7" : i === 3 ? "var(--ok)" : undefined }));
+    const ticks = [...mount().querySelectorAll<HTMLElement>(".rail-line i")].map((e) => e.style.getPropertyValue("--tick"));
+    expect(ticks.slice(0, 3)).toEqual(["#7c3aed", "linear-gradient(to right, #0284c7 0% 50%, var(--ok) 50% 100%)", "var(--faint)"]);
+  });
+
+  it("gives an agent's answer a tick and its card, wherever it comes in the list, but steps and marks only what people asked", () => {
+    const answer = { ...prompts[10], text: "All done", who: "AD", colour: "var(--ok)", answer: true };
+    // Two asks at the top and at message 20's place, and the answer between them, given last.
+    prompts = [prompts[0], prompts[20], answer];
+    const el = mount();
+    const ticks = [...el.querySelectorAll<HTMLElement>(".rail-line i")];
+    expect(ticks.map((e) => e.style.getPropertyValue("--tick"))).toEqual(["var(--faint)", "var(--ok)", "var(--faint)"]);
+    pointer(el, "pointermove", parseFloat(ticks[1].style.top));
+    expect(el.querySelector(".rail-card")!.textContent).toContain("All done");
+    thread.scrollTop = 4_000;
+    thread.dispatchEvent(new Event("scroll"));
+    expect(ticks.map((e) => e.classList.contains("cur"))).toEqual([true, false, false]);
+    thread.scrollTop = 0;
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", altKey: true, bubbles: true }));
+    expect(thread.scrollTop).toBe(20 * 400 - 16);
+  });
+
   it("measures everything before it writes, and nothing when told of a place to go back to", () => {
     const r = promptRail(thread, prompts);
     document.body.append(r.el);
@@ -137,8 +161,8 @@ describe("the rail", () => {
     const rail = mount();
     const lines = rail.querySelectorAll<HTMLElement>(".rail-line i");
     // Prompts 0–1 share the first dot, 2–3 the second.
-    expect(lines[0].title).toBe("2 prompts");
-    expect(lines[1].title).toBe("2 prompts");
+    expect(lines[0].title).toBe("2 messages");
+    expect(lines[1].title).toBe("2 messages");
     expect(lines[1].style.top).toBe("8px");
     expect(lines[0].style.getPropertyValue("--len")).toBe("20px");
     expect(lines[1].style.getPropertyValue("--len")).toBe(`${lineLength(40)}px`);
