@@ -991,6 +991,40 @@ describe("invites", () => {
     }
   });
 
+  it("makes a reusable link that stops at the exact time asked for, and none once that has passed", async () => {
+    const r = await createRoom();
+    const make = (body: Msg, t = r.hostToken) => call(`/api/rooms/${r.room}/invites`, { token: t, body });
+    const listed = async () => ((await (await call(`/api/rooms/${r.room}/invites`, { method: "GET", token: r.hostToken })).json()) as Msg).invites as Msg[];
+    const year = 365 * 86_400_000;
+    const old = (await (await make({ role: "viewer", reusable: true, lasts: year })).json()) as Msg;
+    // Made again twice, each from the last one's end: it doesn't move.
+    let end = old.expires as number;
+    for (const guest of ["Ada", "Bob"]) {
+      const res = await make({ role: "viewer", reusable: true, until: end });
+      expect(res.status).toBe(201);
+      const link = (await res.json()) as Msg;
+      expect(link).toMatchObject({ role: "viewer", reusable: true, expires: old.expires });
+      expect((await listed()).find((l) => l.id === link.id)?.expires).toBe(old.expires);
+      expect((await redeem(r.room, link.secret, await token(seat(r.org, guest)))).status).toBe(201);
+      end = link.expires;
+    }
+    const count = (await listed()).length;
+    const past = await make({ reusable: true, until: Date.now() - 1 });
+    expect(past.status).toBe(409);
+    expect(await past.json()).toEqual({ error: "ended" });
+    const soon = Date.now() + 60_000;
+    for (const body of [
+      { until: soon }, { reusable: false, until: soon }, { reusable: true, until: soon, lasts: 60_000 }, { reusable: true, until: soon, lasts: null },
+      { reusable: true, until: null }, { reusable: true, until: String(soon) }, { reusable: true, until: soon + 0.5 }, { reusable: true, until: -1 },
+      { reusable: true, until: Date.now() + year + 60_000 },
+    ]) {
+      const res = await make(body);
+      expect(res.status, JSON.stringify(body)).toBe(400);
+      expect(await res.json()).toEqual({ error: "bad_until" });
+    }
+    expect(await listed()).toHaveLength(count);
+  });
+
   it("refuses a reusable that isn't true or false", async () => {
     const r = await createRoom();
     for (const reusable of ["yes", 1, null]) {
