@@ -490,6 +490,9 @@ fn apply_undo(b: &KitchenBridge, a: &ProjectAction) -> Result<()> {
                 .modify_project(&a.project, |p| p.kitchen = before.clone())?;
         }
         (ActionKind::Added, _) => {
+            // Before the Library: Remove, which its refusal sends people to, refuses this one too.
+            crate::server_move::keep_room(b.store().dir(), &a.project)
+                .map_err(BridgeError::Refused)?;
             // Undo doesn't ask, so it deletes only an empty Library; Remove asks first.
             if crate::project_forget::library_held(b, &a.project)? {
                 return Err(BridgeError::Invalid(
@@ -880,15 +883,17 @@ mod tests {
     #[test]
     fn undoing_an_add_never_forgets_a_project_that_moved_to_its_server() {
         use crate::project_forget::tests::{assert_kept, seed};
-        let rig = rig_with(&[proj("yoke", LOCAL, "yoke", "/y")]);
-        let p = crate::setup::open_named(&rig.bridge, "/work/chef", "Chef").unwrap();
-        let a = last_undoable(&rig.bridge, &p.id).unwrap().unwrap();
-        seed(&rig.bridge, &p.id, false);
-        crate::server_move::keep_moved(rig.bridge.store().dir(), &p.id);
-        let why = undo(&rig.bridge, &a.id).unwrap_err().to_string();
-        assert!(why.contains(crate::server_move::KEPT), "{why}");
-        assert!(rig.bridge.store().get_project(&p.id).is_ok());
-        assert_kept(&rig.bridge, &p.id, false);
+        for held in [false, true] {
+            let rig = rig_with(&[proj("yoke", LOCAL, "yoke", "/y")]);
+            let p = crate::setup::open_named(&rig.bridge, "/work/chef", "Chef").unwrap();
+            let a = last_undoable(&rig.bridge, &p.id).unwrap().unwrap();
+            seed(&rig.bridge, &p.id, held);
+            crate::server_move::keep_moved(rig.bridge.store().dir(), &p.id);
+            let why = undo(&rig.bridge, &a.id).unwrap_err().to_string();
+            assert!(why.contains(crate::server_move::KEPT), "{held}: {why}");
+            assert!(rig.bridge.store().get_project(&p.id).is_ok());
+            assert_kept(&rig.bridge, &p.id, held);
+        }
     }
 
     #[test]

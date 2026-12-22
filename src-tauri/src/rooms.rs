@@ -870,6 +870,8 @@ impl Rooms {
                 OLD_ROOM_KEPT.to_string()
             })?;
         }
+        // A move may have started while the old room was being deleted.
+        crate::server_move::keep_room_id(&self.dir, &now)?;
         relay::delete_room(&relay, &self.token, &now)?;
         self.forget(&now);
         Ok(from.map(|f| f.room).into_iter().chain([now]).collect())
@@ -2580,6 +2582,34 @@ mod tests {
             "the old room is still there"
         );
         assert_eq!(*own_held.lock().unwrap(), [ROOM]);
+    }
+
+    #[test]
+    fn a_move_that_starts_while_the_old_room_goes_keeps_the_new_one() {
+        let d = tempfile::tempdir().unwrap();
+        let (own_down, test_down) = (Arc::default(), Arc::default());
+        let (own, own_held) = server(&[ROOM], &own_down);
+        let (test, test_held) = server(&[OLD_ROOM, TEST_ROOM], &test_down);
+        let mut r = on_servers(d.path(), &own, &test);
+        let old = room::new_room("Moved", &test, OLD_ROOM, "org_1", 0);
+        HostRoom::new(d.path(), old.moved_to(&own, ROOM, "org_1", "host", 0)).unwrap();
+        // The move writes its record once Stop sharing has asked for the old room to go.
+        let record = d.path().join("project-server/Moved.json");
+        let binding = serde_json::json!({"relay": own, "room": ROOM, "by": "Ada", "asked": 1,
+            "moved": null, "nothing_there": false, "chat_from": null});
+        let token = Arc::clone(&r.token);
+        r.token = Arc::new(move || {
+            std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+            std::fs::write(&record, binding.to_string()).unwrap();
+            token()
+        });
+        assert_eq!(
+            r.delete(ROOM, &own),
+            Err(crate::server_move::MAYBE_KEPT.to_string())
+        );
+        assert_eq!(*test_held.lock().unwrap(), [TEST_ROOM], "the old room went");
+        assert_eq!(*own_held.lock().unwrap(), [ROOM], "the new one didn't");
+        assert!(room::path(d.path(), "Moved").exists());
     }
 
     #[test]
