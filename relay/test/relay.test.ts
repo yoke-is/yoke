@@ -2073,12 +2073,32 @@ describe("sockets", () => {
       const forward = (relay as unknown as { forward(frame: Msg): void }).forward.bind(relay);
       for (const from of ["a", "a", "b"]) forward({ v: 1, from, type: "event", body: "" });
       forward({ v: 1, from: "b", type: "yjs", body: "" });
+      // The relay's word that b changed their name is b's; its other frames stay its own.
+      forward({ v: 1, from: "relay", type: "member", body: "", member: "b", name: "Bea" });
+      forward({ v: 1, from: "relay", type: "event", body: "" });
       sql.exec(`DROP TRIGGER frames_sender_insert; DROP TRIGGER frames_sender_delete; DROP TRIGGER frames_sender_update;
         DROP TABLE sender_counts; DROP INDEX frames_by_sender; ALTER TABLE frames DROP COLUMN sender`);
       new Room(state, env as never);
       expect([...sql.exec("SELECT yjs, sender, n FROM sender_counts ORDER BY yjs, sender")])
-        .toEqual([{ yjs: 0, sender: "a", n: 2 }, { yjs: 0, sender: "b", n: 1 }, { yjs: 1, sender: "b", n: 1 }]);
+        .toEqual([{ yjs: 0, sender: "a", n: 2 }, { yjs: 0, sender: "b", n: 2 }, { yjs: 0, sender: "relay", n: 1 }, { yjs: 1, sender: "b", n: 1 }]);
     });
+  });
+
+  it("counts the relay's frames about a member as that member's when the backlog is trimmed", async () => {
+    const { room } = await createRoom();
+    const kept = await runInDurableObject(stub(room), (relay: Room, state) => {
+      const forward = (relay as unknown as { forward(frame: Msg): void }).forward.bind(relay);
+      forward({ v: 1, from: "quiet", type: "event", body: "q0" });
+      // A member who keeps changing their photo fills the backlog with the relay's frames about them.
+      for (let i = 0; i < BACKLOG_MAX; i++) forward({ v: 1, from: "relay", type: "member", body: "", member: "restless", photo: `p${i}` });
+      forward({ v: 1, from: "relay", type: "member", body: "", member: "quiet", name: "Quinn" });
+      return {
+        counts: [...state.storage.sql.exec("SELECT sender, n FROM sender_counts WHERE yjs = 0 ORDER BY sender")],
+        quiet: [...state.storage.sql.exec("SELECT coalesce(json_extract(frame, '$.name'), json_extract(frame, '$.body')) said FROM frames WHERE sender = 'quiet' ORDER BY seq")].map((r) => r.said),
+      };
+    });
+    expect(kept.counts).toEqual([{ sender: "quiet", n: 2 }, { sender: "restless", n: BACKLOG_MAX - 2 }]);
+    expect(kept.quiet).toEqual(["q0", "Quinn"]);
   });
 
   it("yjs updates and other frames each keep their own backlog budget", async () => {

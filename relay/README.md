@@ -550,7 +550,8 @@ Sent again by the same person it answers as it first did and does nothing; from 
 **An event** is `{seq, at, by, agent?, kind, ref, data}`. `seq` only goes up, and a client may see gaps in it. `task`: `ref` is the task
 and `data` the fields that changed (all of them for a new task). `comment`: `ref` is the task. `memory`: `ref` is its key and `data` is `{text}`, null when forgotten. `message`,
 `channel` and `request`: `ref` is the channel. `member`: `ref` is who, and `data` is `{role, name?}`, their role now,
-or null when they are no longer let in. `lease.taken`, `lease.takeover`, `lease.ended`, `lease.done`, `stop` and `stop.lifted`: `ref` is the task
+or null when they are no longer let in. `domain`: `ref` is the domain and `data` is `{role}` when the creator opens the
+project to it, or `{role: null, removed}` when they close it, `removed` counting the people it took out. `lease.taken`, `lease.takeover`, `lease.ended`, `lease.done`, `stop` and `stop.lifted`: `ref` is the task
 ([below](#leases-takeover-and-stop)). What the server does by itself has `by` `server`.
 
 ### Your projects, and invites to an address
@@ -560,7 +561,8 @@ are in, `{project, name, role, admitted, host}`, `name` null until an Owner name
 A project that hasn't moved here is in it too, with `onServer: false`, once its creator's app has connected to its room
 or someone is in it (a room kept only for a project's shared links is not). Its `name` is the one the creator's app sets with
 `PATCH /api/projects/<room>/name` once its room is connected, and again after a rename; null until then.
-`invites`: each server project an address of theirs is invited to and they haven't joined, the same without `admitted`.
+`invites`: each server project an address of theirs is invited to and they haven't joined, the same without `admitted`,
+and each one open to a domain where they hold a verified mailbox (below), with `domain` beside the rest.
 `incomplete: true` means a room couldn't answer just now, so one may be missing.
 
 An invite is to an address, not to whoever holds a link: only someone Clerk says has **verified** that address can see
@@ -571,8 +573,36 @@ The room keeps the address until then. The email names the project, who invited 
 carries no secret. It counts toward the limits on emailed invite links; past them, or with no Resend key, the
 invite stands and `emailed` is false. Sent again with the same `id`, it makes and emails nothing new, and the answer is only `{id, role, created}` as first made, even if the invite has been used since.
 
+### Sharing by domain
+
+The creator can open a project on the server to everyone who signs in with an email at a domain, at one role:
+`POST /api/projects/<room>/domains` `{domain, role?}` (201 `{domain, role, created}`; the role defaults to Collaborator),
+`GET /api/projects/<room>/domains` (`{domains: [{domain, role, created, joined}]}`, `joined` counting the members it let in)
+and `DELETE /api/projects/<room>/domains/<domain>` (200 `{domain, removed}`). These are the creator's alone (403 `host_only`),
+and only for a project whose tasks are here (409 `tasks_not_here`). The domain is stored trimmed, lower case and in its
+`xn--` form; 400 `bad_domain` for one that isn't a host name of two or more labels, 400 `free_domain` for a free-mail or
+disposable one (`src/emailDomain.ts`, with the vendored lists' licenses in `LICENSES/`). Up to 10 (409 `too_many_domains`).
+A domain's role is fixed: adding it again at the same role answers 200 with it as it is, at another 409 `domain_exists`.
+
+`POST /api/projects/<room>/join` `{domain}` lets the caller in at once at the domain's role, with no Admit, when Clerk says
+one of their addresses there is verified by a code, a link or Google's sign-in, and the domain after its last `@` is exactly
+the stored one: `eng.ibm.com` is not `ibm.com`, and an address verified only by another OAuth provider (Microsoft's
+multi-tenant sign-in lets a tenant claim any address) doesn't count. Only sign-ins from an issuer named in
+`CLERK_DOMAIN_ISSUERS` count, which should name production Clerk instances only: unset or misspelled, no one joins through
+a domain. Clerk's reserved test addresses never count. Otherwise 403 `not_at_domain`, also for a banned
+or locked user; 403 `not_invited` for a domain the project isn't open to. Someone the creator removed waits for Admit. A
+member already in keeps their role and how they joined, and gets 200 with `already: true`.
+
+A member let in by a domain is checked again at each membership refresh (every 5 minutes, when they next ask): once Clerk
+no longer has a verified mailbox of theirs there, they are taken out, and the creator's app gets a `member` frame with
+`left: true` and `left_domain`. While Clerk can't be asked they stay, as they do (with 503 `identity_unavailable`) when they come with a sign-in that
+doesn't count for domains or isn't from the instance that knew them here; their Macs then stop following the project and
+their open sockets close with 4013. Removing the domain takes out everyone it let in
+(those who came another way stay) as Remove does: each gets a `member` frame with `left: true`, and comes back only
+through the creator's Admit, even if the domain is added again.
+
 Each person's `Directory` notes which rooms they joined, and one named for each invited address notes which rooms invited it. These only say
-which rooms to ask. Each room then answers from its own members and invites, and a line whose room says no is dropped. Someone who
+which rooms to ask, as one named for each domain notes which rooms are open to it. Each room then answers from its own members, invites and domains, and a line whose room says no is dropped. Someone who
 joined before the list existed is noted the next time they connect.
 
 ### Mailbox
@@ -651,7 +681,8 @@ a proxy it runs serves HTTPS. workerd listens only on a Unix socket in a folder 
 a client's address: `front.mjs` takes the requests (WebSockets included) on `YOKE_LISTEN`, serves HTTPS when given a
 certificate, and passes them on with `CF-Connecting-IP` and `X-Forwarded-Proto` set to what it saw, replacing any a
 client sent. With `YOKE_TRUST_PROXY=1` it keeps the proxy's instead, so that proxy must overwrite both, never pass a
-client's through. `ROOMS_RL` and `SPEECH_RL` are Cloudflare's, so `selfhost/ratelimit.js` stands in for them: the
+client's through. Either way an IPv6 client goes on as its /64 (`2001:db8:aa:1::`), which one client usually
+holds whole, so the limits per address count it once (`clientKey`). `ROOMS_RL` and `SPEECH_RL` are Cloudflare's, so `selfhost/ratelimit.js` stands in for them: the
 same limits, counted in memory. Set `NODE_SERVER_ORIGIN` to the origin nodes dial (`https://yoke.example`): workerd
 takes any `Host` a caller sends, so with it set `front.mjs` answers any other `Host` with 421.
 The bundle's `.wasm` module (the redactor) is embedded as `wasm`, the rest of its extra modules as `text`.
