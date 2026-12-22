@@ -14,7 +14,7 @@ function rig(saved:SketchDraft|null=null){
 }
 // jsdom draws nothing: what shows at any point, for the expanded sketch to ask. An open <dialog> is
 // over everything.
-let shown:Element|null=null;document.elementFromPoint=()=>shown??document.querySelector("dialog[open]");
+let shown:Element|null=null;let asked:number[]=[];document.elementFromPoint=(x,y)=>{asked=[x,y];return shown??document.querySelector("dialog[open]");};
 afterEach(()=>{shown=null;dropSketches(new Set());document.body.replaceChildren();document.querySelectorAll("dialog").forEach(d=>d.remove());vi.useRealTimers();});
 it("reopens a disk draft and preserves its editor and note when hidden",async()=>{
  const r=rig({scene:scene("saved"),note:"Move the heading"});const root=await r.open();
@@ -122,7 +122,10 @@ it("while expanded, focus that lands behind the sketch comes back to it; collaps
  // An overlay keeps the focus when it is what shows there, not when the sketch covers it too.
  const overlay=document.createElement("div");const cancel=document.createElement("button");overlay.append(cancel);document.body.append(overlay);
  expander.click();shown=root;cancel.focus();expect(document.activeElement).toBe(expander);
- shown=overlay;cancel.focus();expect(document.activeElement).toBe(cancel);shown=null;
+ shown=overlay;cancel.focus();expect(document.activeElement).toBe(cancel);cancel.blur();
+ // Asked at the control's middle, or at the nearest edge when it is off the window (1024 by 768 here).
+ const at=(...r:[number,number,number,number])=>{cancel.getBoundingClientRect=()=>new DOMRect(...r);cancel.focus();cancel.blur();return asked;};
+ expect(at(100,200,40,20)).toEqual([120,210]);expect(at(2000,-500,40,20)).toEqual([1023,0]);expect(at(-90,900,40,20)).toEqual([0,767]);shown=null;
  dropSketches(new Set());behind.focus();expect(document.activeElement).toBe(behind);
 });
 

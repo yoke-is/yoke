@@ -1,11 +1,11 @@
 // Headless check of the sketch's expand control in the mock: inline, over the whole window, and back.
 // 1000 px tall: in a shorter window the thread covers the inline sketch's header (a separate bug).
-//   python3 scripts/check-ui.py -- node dev/sketchExpand.check.mjs OUT_DIR   (BROWSER=webkit for WebKit)
+//   python3 scripts/check-ui.py -- node dev/sketchExpand.check.mjs OUT_DIR   (ENGINE=webkit for WebKit)
 import * as engines from 'playwright-core';
 import assert from 'node:assert/strict';
 
 const out = process.argv[2] ?? '.';
-const engine = process.env.BROWSER ?? 'chromium';
+const engine = process.env.ENGINE === 'webkit' ? 'webkit' : 'chromium';
 const browser = await engines[engine].launch({ headless: true, ...(engine === 'chromium' && process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
