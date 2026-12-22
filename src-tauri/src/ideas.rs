@@ -1,5 +1,5 @@
 //! Ideas: things people want to think over before any work starts. An idea is a task in the
-//! project's own tracker labelled `idea`, so it has a page, comments and a history like any other,
+//! project's own tracker labelled `yoke:idea`, so it has a page, comments and a history like any other,
 //! and `discussion`, the label every released version already keeps agents off. Agents aren't
 //! offered one (`beads::clear_to_take`), and the task lists the app shows, and their counts, leave
 //! ideas out (`without`).
@@ -16,7 +16,8 @@ use crate::beads::{self, Bead, Write};
 use crate::bridge::{BridgeError, KitchenBridge, Result};
 use crate::store::Project;
 
-pub const LABEL: &str = "idea";
+/// Named for Yoke: a tracker may already use `idea` for its own tasks, which stay on the Board.
+pub const LABEL: &str = "yoke:idea";
 
 /// What an idea's task is labelled with from the moment it exists.
 pub(crate) const LABELS: [&str; 2] = [LABEL, "discussion"];
@@ -408,6 +409,13 @@ mod tests {
     fn no_agent_is_offered_an_idea_by_this_version_or_a_released_one() {
         let Some(t) = real() else { return };
         let id = t.create("Pocket Yoke", "");
+        assert_eq!(
+            beads::show(&t.rig.bridge, &t.project, &id)
+                .unwrap()
+                .bead
+                .labels,
+            ["discussion", "yoke:idea"]
+        );
         let released = format!(
             "bd ready --unassigned --exclude-label {RELEASED_SKIPS} --limit 0 --json | jq -r '.[].id'"
         );
@@ -459,6 +467,19 @@ mod tests {
         set_aside(b, &t.project, &aside, "Pat").unwrap();
         assert_eq!(t.ideas().len(), 2);
         assert_eq!(lists(), before);
+    }
+
+    #[test]
+    fn a_task_a_person_labelled_idea_stays_work() {
+        let Some(t) = real() else { return };
+        t.agent_runs("bd update tt-1 --add-label idea");
+        assert_eq!(t.ideas(), []);
+        let board = board_list(&t.rig.bridge, &t.project, None).unwrap();
+        assert_eq!(board[0]["id"], "tt-1");
+        assert_eq!(
+            t.agent_runs(&crate::preamble::pull_order()),
+            "tt-1  P2  Water\n"
+        );
     }
 
     #[test]

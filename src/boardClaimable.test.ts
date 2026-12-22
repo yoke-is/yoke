@@ -36,7 +36,7 @@ it("counts only what the claim command may take: open, unheld, unblocked tasks w
 });
 
 it("never counts an idea as claimable, whatever else it is labelled", () => {
-  expect(claimableNow(bead("idea", { labels: ["idea"] }), byId)).toBe(false);
+  expect(claimableNow(bead("idea", { labels: ["yoke:idea"] }), byId)).toBe(false);
 });
 
 it("leaves out the same labels as the claim command", () => {

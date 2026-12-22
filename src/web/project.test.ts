@@ -205,8 +205,8 @@ it('leaves ideas out of the tasks, so the Board counts the same with and without
   const f = fixture(); await f.start();
   const before = f.p.beads();
   expect(before.map(b => b.id)).toEqual(['t1']);
-  f.say({ type: 'event', seq: 9, at: 9, by: ME, kind: 'task', ref: 'i1', data: { title: 'Pocket', status: 'open', labels: ['idea', 'discussion'] } });
-  f.say({ type: 'event', seq: 10, at: 10, by: ME, kind: 'task', ref: 't2', data: { title: 'Water', status: 'open', labels: [] } });
+  f.say({ type: 'event', seq: 9, at: 9, by: ME, kind: 'task', ref: 'i1', data: { title: 'Pocket', status: 'open', labels: ['yoke:idea', 'discussion'] } });
+  f.say({ type: 'event', seq: 10, at: 10, by: ME, kind: 'task', ref: 't2', data: { title: 'Water', status: 'open', labels: ['idea'] } });
   await vi.waitFor(() => expect(f.p.beads().map(b => b.id)).toEqual(['t1', 't2']));
 });
 

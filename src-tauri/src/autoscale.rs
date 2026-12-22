@@ -3470,7 +3470,7 @@ mod tests {
         let mut access = bead("access");
         access.labels.push("needs-access".into());
         let mut idea = bead("idea");
-        idea.labels.push("idea".into());
+        idea.labels.push("yoke:idea".into());
         let mut epic = bead("epic");
         epic.issue_type = "epic".into();
         let mut assigned = bead("assigned");

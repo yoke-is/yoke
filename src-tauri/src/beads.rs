@@ -4130,7 +4130,7 @@ mod tests {
                 &p,
                 "Pocket",
                 "Words",
-                &["idea", "discussion"],
+                &["yoke:idea", "discussion"],
                 "Pat",
                 &moved,
             )
@@ -4139,7 +4139,10 @@ mod tests {
         let made = server.task(&id);
         assert_eq!(made["title"], "Pocket");
         assert_eq!(made["description"], "Words");
-        assert_eq!(made["labels"], serde_json::json!(["idea", "discussion"]));
+        assert_eq!(
+            made["labels"],
+            serde_json::json!(["yoke:idea", "discussion"])
+        );
         server.refuse("viewer");
         assert!(matches!(add(), Err(BridgeError::Refused(_))));
         assert!(rig.calls().is_empty(), "bd was asked: {:?}", rig.calls());
@@ -4148,7 +4151,7 @@ mod tests {
     #[test]
     fn an_add_that_may_have_happened_is_unconfirmed() {
         let (rig, p, _) = on_server(false);
-        let add = || add_labelled(&rig.bridge, &p, "Pocket", "", &["idea"], "Pat");
+        let add = || add_labelled(&rig.bridge, &p, "Pocket", "", &["yoke:idea"], "Pat");
         rig.kitchen_cases("  create) echo 'note: syncing'; echo p-9 ;;");
         assert_eq!(add().unwrap(), "p-9");
         rig.kitchen_cases("  create) echo 'all done here' ;;");
