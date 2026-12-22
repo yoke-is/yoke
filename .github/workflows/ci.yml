@@ -5,7 +5,9 @@ on:
 permissions:
   contents: read
 jobs:
-  hdiutil-trial:
+  # Named as CI names it, so main's Rust cache is found.
+  build-and-test:
+    name: hdiutil-trial
     runs-on: macos-latest
     timeout-minutes: 40
     steps:
