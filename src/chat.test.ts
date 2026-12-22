@@ -278,6 +278,31 @@ describe("sendMessage", () => {
     }
   });
 
+  it("lets a researcher be spoken to by plain name only in a channel the Concierge isn't in", async () => {
+    const { agents } = await import("./agents");
+    const { sendMessage } = await import("./chat");
+    const { channelsOf } = await import("./components/channelsPanel");
+    setupFanout();
+    agents.frontDesks = {};
+    app.state.status.set(fanHome.id, { agents: [{ name: "dragon", role: "eng" }, { name: "researcher-1", role: "researcher" }] });
+    const cooks: (string | undefined)[] = [];
+    app.call.mockImplementation(async (cmd: string, args) => {
+      if (cmd === "channels_list") return { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "room", at: 1, agents: ["dragon", "researcher-1"] }], placed: {} };
+      if (cmd === "chat_send") cooks.push(args.cook);
+      return null;
+    });
+    try {
+      channelsOf(fanHome.id);
+      await vi.waitFor(() => expect(channelsOf(fanHome.id).channels).toHaveLength(2));
+      const text = "researcher-1, can you look?";
+      await sendMessage(fanHome as never, text, undefined, false, undefined, [], "c1");
+      await sendMessage(fanHome as never, text, undefined, false);
+      expect(cooks).toEqual(["researcher-1", undefined]);
+    } finally {
+      app.call.mockReset();
+    }
+  });
+
   it("refuses a message to a Plow chat said in another channel when the chat shows General by the time settings are read", async () => {
     const { chat, sendMessage } = await import("./chat");
     const { channelsOf, choose } = await import("./components/channelsPanel");

@@ -187,7 +187,7 @@ export function queuedBehind(all: Turn[], mine: { id?: string; at: number; to?: 
   const sameAgent = (t: Turn) => !t.bot && !t.posted && !answerless(t) && t.to === mine.to && (t.cook ?? "") === (mine.cook ?? "");
   const before = all.filter((t) => t.id !== mine.id && t.at <= mine.at && sameAgent(t));
   return before.find((t, i) =>
-    !t.answered && !t.cancelled && !t.handedOff && (t.foundAt ?? 0) <= mine.at && !isMine(t, viewer) && now - t.at < SLOW_MS
+    !t.answered && !t.cancelled && !t.handedOff && (t.foundAt ?? 0) <= mine.at && !isMine(t, viewer) && now - Math.max(t.at, t.foundAt ?? 0) < SLOW_MS
     && !before.slice(i + 1).some((later) => later.answered && !later.steered && !later.interrupted),
   ) ?? null;
 }

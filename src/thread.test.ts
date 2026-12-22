@@ -557,6 +557,10 @@ describe("queuedBehind", () => {
     const found: ChatEvent = { type: "reply", id: "b", at: 4, file: "found.md", seq: null, is_final: false, text: "Found it", from: "researcher-1" };
     expect(queuedBehind(turns([sent("b", 2), receipt, sent("c", 3, sam), found]), mine("c", 3), sam, 10)).toBeNull();
     expect(queuedBehind(turns([sent("b", 2), receipt, found, sent("c", 5, sam)]), mine("c", 5), sam, 10)?.id).toBe("b");
+    // Its ten minutes count from the findings.
+    const late = [sent("b", 2), receipt, { ...found, at: 15 * MIN }, sent("c", 16 * MIN, sam)];
+    expect(queuedBehind(turns(late), mine("c", 16 * MIN), sam, 17 * MIN)?.id).toBe("b");
+    expect(queuedBehind(turns(late), mine("c", 16 * MIN), sam, 26 * MIN)).toBeNull();
   });
 
   it("doesn't blame a stale message: one past the 10 minutes the thread calls slow, or one the agent has moved past", () => {
