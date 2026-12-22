@@ -115,7 +115,7 @@ export function reloadPreview(p: Project) {
     if (state && !state.busy && !state.accessBusy && !state.loading) void load(id, state);
   }
   const draft = drafts.get(p.id);
-  if (draft?.folder && !draft.busy) void readSends(p, draft, draft.folder);
+  if (draft?.folder && !draft.busy) void readSends(p, draft, draft.folder, true);
 }
 
 /** Shipped just changed who can open preview `id`: this tab's copy says the same, or, when
@@ -149,12 +149,12 @@ type Draft = { name: string; folder: string; busy?: boolean; choosing?: boolean;
 const drafts = new Map<string, Draft>();
 
 /** Read what `folder` would deploy as a product of `p`, for the form to say before a name is given.
- * Each pick reads again, the same folder too; only the last read's answer is shown, and none once
- * the form is closed. */
-async function readSends(p: Project, draft: Draft, folder: string) {
+ * Each pick reads again, the same folder too, and so does Refresh, which keeps the line until the
+ * answer comes; only the last read's answer is shown, and none once the form is closed. */
+async function readSends(p: Project, draft: Draft, folder: string, keep = false) {
   const asked = (draft.asked ?? 0) + 1;
   draft.asked = asked;
-  draft.sends = undefined;
+  if (!keep) draft.sends = undefined;
   let line: string;
   try { line = sendsLine(await call<Sends>("site_product_plan", { id: p.id, folder })); }
   catch (e) {

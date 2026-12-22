@@ -10567,6 +10567,16 @@ mod tests {
     }
 
     #[test]
+    fn while_stopped_a_picked_product_folder_asks_the_relay_nothing() {
+        let e = super::stopped_refusal(true, "site_product_plan").unwrap();
+        assert_eq!(e.kind, "stopped");
+        assert_eq!(
+            e.message,
+            "Everything is stopped. Resume to check what a folder deploys."
+        );
+    }
+
+    #[test]
     fn while_stopped_no_screenshot_is_taken_but_screen_recording_can_still_be_set_up() {
         let e = super::stopped_refusal(true, "screenshot_take").unwrap();
         // The window shows a refusal of this kind as its message alone.

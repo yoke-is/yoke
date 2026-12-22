@@ -499,8 +499,12 @@ it("says what a picked product folder deploys, a Worker's build included, and on
   plan(() => Promise.reject({ kind: "stopped", message: "Everything is stopped. Resume to check what a folder deploys." }));
   reloadPreview(p);
   await vi.waitFor(() => expect(form()!.textContent).toContain("Everything is stopped. Resume to check what a folder deploys."));
-  plan(() => Promise.resolve({ site: "apps/api/public", worker: "wrangler.toml", refused: null, without_worker: null }));
+  let answer: (v: unknown) => void = () => {};
+  plan(() => new Promise(resolve => { answer = resolve; }));
   reloadPreview(p);
+  // Until the answer comes, the line read before stays.
+  expect(form()!.textContent).toContain("Everything is stopped. Resume to check what a folder deploys.");
+  answer({ site: "apps/api/public", worker: "wrangler.toml", refused: null, without_worker: null });
   await vi.waitFor(() => expect(form()!.textContent).toContain("Builds the Worker in wrangler.toml"));
   // Two reads of one folder: the earlier answer, arriving last, doesn't replace the later one.
   const held: ((v: unknown) => void)[] = [];
