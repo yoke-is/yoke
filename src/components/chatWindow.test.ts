@@ -59,7 +59,7 @@ it("draws a bounded window of a long thread, so a redraw costs the same at 1,000
   const ids = turnIds(view);
   expect(ids).toHaveLength(30);
   expect(ids.at(-1)).toBe("t999");
-  expect(view.querySelector(".thread")!.getElementsByTagName("*").length).toBeLessThan(30 * 46); // Each reply has both Reply and Keep controls.
+  expect(view.querySelector(".thread")!.getElementsByTagName("*").length).toBeLessThan(30 * 49); // Each reply has Reply and Keep controls, and a footer with its two thumbs.
   expect(view.querySelector(".chat-earlier")?.textContent).toBe("Show 100 earlier (970 more)");
 });
 

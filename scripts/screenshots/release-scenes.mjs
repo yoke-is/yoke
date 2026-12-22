@@ -283,8 +283,8 @@ export const SCENES = {
     alt: 'Reactions under a reply, with the reaction picker open',
     query: 'reactions',
     steps: [
-      { text: 'A chip shows a reaction and who gave it. Press it to add or take back yours.', at: '[data-msg="01REACT#0"] .reaction-chip' },
-      { text: 'Choose Add reaction to pick one.', at: '[data-msg="01REACT#0"] .reaction-add > summary' },
+      { text: 'Approve or Reject marks a response, and shows how many people did. Press again to take yours back.', at: '[data-msg="01REACT#0"] .response-thumb.up' },
+      { text: 'Choose Add reaction to pick another.', at: '[data-msg="01REACT#0"] .reaction-add > summary' },
     ],
     run: async ({ page }) => {
       const reply = page.locator('[data-msg="01REACT#0"]');
@@ -293,7 +293,7 @@ export const SCENES = {
       // Open the picker until it stays open, and start again when a redraw takes the node mid-action.
       for (let tries = 0; tries <= 10 && !(await picked.isVisible()); tries++) {
         try {
-          await reply.locator('.reaction-chip').first().waitFor();
+          await reply.locator('.response-thumb').first().waitFor();
           await bring(reply);
           await reply.hover();
           await reply.locator('.reaction-add > summary').click();

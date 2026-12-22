@@ -22,23 +22,34 @@ async function view(events: unknown[] = base) {
   return chatView(p as never);
 }
 
+const thumbs = (el: Element) => [...el.querySelectorAll('[data-msg="m1#0"] .response-thumb')].map((c) => `${c.textContent} ${c.getAttribute("aria-pressed")} ${c.getAttribute("aria-label")}`);
+const press = (el: Element, kind: "up" | "down") => el.querySelector<HTMLButtonElement>(`[data-msg="m1#0"] .response-thumb.${kind}`)!.click();
+const reacted = () => app.call.mock.calls.filter(([cmd]) => cmd === "chat_react").map(([, a]) => { const { emoji, on } = a as { emoji: string; on: boolean }; return `${emoji} ${on}`; });
+/** The project joined as Sam, at `access`, on a Mac that hosts others. */
+const asGuest = (access: string, more: object = {}) => Object.assign(app.state, { joined: { room: "p", member: "m1", name: "Sam", access, admitted: true, removed: false, outbox: [], ...more } });
 const chips = (el: Element | null | undefined) => [...(el?.querySelectorAll(".reaction-chip") ?? [])].map((c) => `${c.textContent} ${c.getAttribute("aria-pressed")} ${c.getAttribute("title")}`);
 
 describe("reactions in the chat", () => {
-  beforeEach(() => app.call.mockClear());
+  beforeEach(() => {
+    app.call.mockClear();
+    Object.assign(app.state, { role: "host", joined: null });
+    document.querySelectorAll(".toast").forEach((t) => t.remove());
+  });
 
   it("shows an agent's reaction on the person's message and on its reply, without a turn of their own", async () => {
     const el = await view();
     expect(chips(el.querySelector('[data-msg="m1"]'))).toEqual(["✅1 false ✅ from atlas"]);
-    expect(chips(el.querySelector('[data-msg="m1#0"]'))).toEqual(["👍2 true 👍 from atlas and You"]);
+    expect(thumbs(el)).toEqual(["2 true Approve. 👍 from atlas and You", " false Reject"]);
+    // Counted once: the thumb carries it, so no chip repeats it.
+    expect(chips(el.querySelector('[data-msg="m1#0"]'))).toEqual([]);
     // No reaction became a message or reply of its own.
     expect(el.querySelectorAll(".msg[data-msg]")).toHaveLength(2);
   });
 
-  it("takes back the viewer's reaction from its chip, and adds one from the picker", async () => {
+  it("takes back the viewer's reaction from its thumb, and adds one from the picker", async () => {
     app.call.mockImplementation(async (cmd: unknown) => (cmd === "chat_react" ? { type: "reaction", id: "x9", at: 9, target: "reply|m1|m1.md", emoji: "👍", on: false } : []));
     const el = await view();
-    el.querySelector<HTMLButtonElement>('[data-msg="m1#0"] .reaction-chip')!.click();
+    el.querySelector<HTMLButtonElement>('[data-msg="m1#0"] .response-thumb.up')!.click();
     expect(app.call).toHaveBeenCalledWith("chat_react", { id: "p", target: "reply|m1|m1.md", emoji: "👍", on: false });
     const picker = el.querySelector<HTMLDetailsElement>('[data-msg="m1#0"] .reaction-add')!;
     expect(picker.querySelector("summary")?.getAttribute("aria-label")).toBe("Add reaction");
@@ -53,9 +64,70 @@ describe("reactions in the chat", () => {
     const { chat } = await import("../chat");
     const el = await view();
     chat.sendError.set("p", "couldn't send: offline");
-    el.querySelector<HTMLButtonElement>('[data-msg="m1#0"] .reaction-chip')!.click();
+    el.querySelector<HTMLButtonElement>('[data-msg="m1#0"] .response-thumb.up')!.click();
     await vi.waitFor(() => expect(document.querySelector(".toast")?.textContent).toBe("Couldn't save your reaction: something went wrong. Try again, and use Report a problem if it keeps happening."));
     expect(chat.sendError.get("p")).toBe("couldn't send: offline");
+  });
+
+  it("swaps Approve for Reject, so one person's marks never say both", async () => {
+    app.call.mockImplementation(async (cmd: unknown, a: unknown) => (cmd === "chat_react" ? { type: "reaction", id: `n${Math.random()}`, at: 9, ...(a as object) } : []));
+    const el = await view();
+    press(el, "down");
+    await vi.waitFor(() => expect(reacted()).toEqual(["👎 true", "👍 false"]));
+    const { chat } = await import("../chat");
+    await vi.waitFor(() => expect(chat.threads.get("p")).toHaveLength(base.length + 2));
+    expect(thumbs(await view(chat.threads.get("p")))).toEqual(["1 false Approve. 👍 from atlas", "1 true Reject. 👎 from You"]);
+  });
+
+  it("keeps the first mark when the new one can't be saved", async () => {
+    app.call.mockImplementation(async (cmd: unknown) => { if (cmd === "chat_react") throw { kind: "store", message: "no" }; return []; });
+    press(await view(), "down");
+    await vi.waitFor(() => expect(document.querySelector(".toast")?.textContent).toContain("Couldn't save your reaction"));
+    await new Promise((r) => setTimeout(r));
+    expect(reacted()).toEqual(["👎 true"]);
+  });
+
+  it("ignores another press on a response while one is being saved, and takes one after", async () => {
+    let done!: (e: unknown) => void;
+    app.call.mockImplementation((cmd: unknown) => (cmd === "chat_react" ? new Promise((r) => { done = r; }) : Promise.resolve([])));
+    const el = await view();
+    press(el, "up");
+    press(el, "up");
+    press(el, "down");
+    expect(reacted()).toEqual(["👍 false"]);
+    done({ type: "reaction", id: "x9", at: 9, target: "reply|m1|m1.md", emoji: "👍", on: false });
+    await new Promise((r) => setTimeout(r));
+    press(await view(), "up");
+    expect(reacted()).toHaveLength(2);
+    done({ type: "reaction", id: "x10", at: 10, target: "reply|m1|m1.md", emoji: "👍", on: false });
+    await new Promise((r) => setTimeout(r));
+  });
+
+  it("says on a response that asks something that a thumb doesn't answer it, and sends nothing but the mark", async () => {
+    app.call.mockImplementation(async (cmd: unknown, a: unknown) => (cmd === "chat_react" ? { type: "reaction", id: "x9", at: 9, ...(a as object) } : []));
+    const asks = [base[0], { ...base[1], text: "<!-- yoke:needs-answer -->\nMerge it to production?" }];
+    const el = await view(asks);
+    expect(thumbs(el)).toEqual([" false Approve (marks this response only, doesn't answer it)", " false Reject (marks this response only, doesn't answer it)"]);
+    app.call.mockClear();
+    press(el, "up");
+    await new Promise((r) => setTimeout(r));
+    expect(app.call.mock.calls.map(([cmd]) => cmd)).toEqual(["chat_react"]);
+  });
+
+  it("lets an invited Owner, Team lead or Collaborator react, and shows a Viewer the marks alone", async () => {
+    for (const access of ["owner", "lead", "collaborator"]) {
+      asGuest(access);
+      const el = await view();
+      expect(thumbs(el), access).toEqual(["2 false Approve. 👍 from atlas and Owner", " false Reject"]);
+      expect(el.querySelector('[data-msg="m1#0"] .reaction-add'), access).not.toBeNull();
+    }
+    for (const [access, more] of [["viewer", {}], ["collaborator", { admitted: false }], ["collaborator", { server: { people: [] } }]] as const) {
+      asGuest(access, more);
+      const el = await view();
+      expect(thumbs(el), access).toEqual([]);
+      expect(el.querySelector(".reaction-add"), access).toBeNull();
+      expect(chips(el.querySelector('[data-msg="m1#0"]')), access).toEqual(["👍2 false 👍 from atlas and Owner"]);
+    }
   });
 
   it("offers no picker on the viewer's own message", async () => {

@@ -32,6 +32,16 @@ fn targets(events: &[Event]) -> HashSet<String> {
         .collect()
 }
 
+/// Whether `a` and `b` are the same person or agent, as the window counts them (`whoKey` in
+/// `src/reactionLogic.ts`).
+fn same(a: &Author, b: &Author) -> bool {
+    let key = |a: &Author| match a.id.is_empty() {
+        true => a.name.clone(),
+        false => a.id.clone(),
+    };
+    a.role == b.role && (a.role == Role::Host || key(a) == key(b))
+}
+
 /// The message an agent names as `msg-<id>`: a post by that id, else a person's message.
 fn named(events: &[Event], msg: &str) -> Option<String> {
     let id = msg.trim().strip_prefix("msg-")?;
@@ -49,7 +59,8 @@ fn named(events: &[Event], msg: &str) -> Option<String> {
 
 impl Threads {
     /// Record `author`'s `emoji` on message `target` in `thread`, or take it back (`on` false).
-    /// Refused when the emoji isn't one of `EMOJI` or the thread has no such message.
+    /// Refused when the emoji isn't one of `EMOJI` or the thread has no such message. Asked for
+    /// what already stands, it records nothing and returns the line that says so.
     pub fn react(
         &self,
         thread: &str,
@@ -65,11 +76,21 @@ impl Threads {
             ));
         }
         let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
-        if !targets(&self.load(thread)?).contains(target) {
+        let events = self.load(thread)?;
+        if !targets(&events).contains(target) {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 "that message isn't in this thread",
             ));
+        }
+        let stands = events.iter().rev().find(|e| {
+            matches!(e, Event::Reaction { target: t, emoji: j, author: a, .. }
+                if t == target && j == emoji && same(a, &author))
+        });
+        if let Some(e @ Event::Reaction { on: was, .. }) = stands {
+            if *was == on {
+                return Ok(e.clone());
+            }
         }
         let event = Event::Reaction {
             id: ulid::Ulid::new().to_string(),
@@ -200,6 +221,25 @@ mod tests {
         assert_eq!(r.len(), 2);
         assert!(r[0].2 && !r[1].2);
         assert_eq!(r[0].0, "reply|m1|m1.md");
+    }
+
+    #[test]
+    fn the_same_reaction_twice_is_recorded_once_for_each_person() {
+        let (_d, t) = thread();
+        let react = |on, author: Author| t.react("P", "message|m1", "👍", on, author).unwrap();
+        let sam = || Author::guest("m1", "Sam");
+        let first = react(true, sam());
+        assert_eq!(react(true, sam()), first);
+        // Renamed since: still the same person.
+        assert_eq!(react(true, Author::guest("m1", "Samuel")), first);
+        // Someone else with their name, and the host, are not them.
+        react(true, Author::guest("m2", "Sam"));
+        react(true, Author::default());
+        assert_eq!(reactions(&t).len(), 3);
+        react(false, sam());
+        react(false, sam());
+        react(true, sam());
+        assert_eq!(reactions(&t).len(), 5);
     }
 
     #[test]

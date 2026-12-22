@@ -57,7 +57,7 @@ import { kindIcon } from "./kindIcon";
 import { foldLabel, foldReplies } from "../chatFoldLogic";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
 import { imageTools } from "./imageFeedback";
-import { reactionAdd, reactionRow } from "./reactions";
+import { canReact, reactionAdd, reactionRow, responseFoot } from "./reactions";
 import { isReaction } from "../imageFeedbackLogic";
 import type { ImageTools } from "./messageImage";
 import { sentAttachments } from "../attachLogic";
@@ -582,6 +582,8 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
   return JSON.stringify([
     viewerIn(p.id),
     roleIn(p.id),
+    // An invited person's role can change while the chat is open.
+    canReact(p),
     state.projects,
     Object.keys(chat.bots.aliases),
     known.map((m) => m.handle),
@@ -1214,7 +1216,6 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
         h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`),
         reviewBadge(r.text, r.review),
         r.isFinal ? listenButton(`${p.id}:${replyKey}`, (): Element | null => msg.querySelector(":scope > .reply-body"), readAloudVoice) : null,
-        reactionAdd(p, replyKey),
         copyButton(copyReply, "Copy message"),
         ...replyActions(replyKey, copyReply, replies, {
           share: messageSecretLink(p, replyKey, who, () => display),
@@ -1223,7 +1224,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
       reading ? readingCardView(target ?? p, reading, who, (id) => showInChat(p.id, id)) : null,
       h("div", { class: "reply-body" }, ...paragraphs(p, display, `${p.id}:${replyKey}`, imageTools(p, replyKey))),
       who === HELP && isGreeting(r.text) ? helpOffers(p) : null,
-      reactionRow(p, replyKey),
+      r.isFinal ? responseFoot(p, replyKey, needsAnswer(r.text)) : reactionRow(p, replyKey),
       roleIn(p.id) === "host" && !t.bot && r.isFinal ? unblockDecision(r.text, summary => writeDecisionChange(p, replyKey, summary)) : null,
     );
     if (reading && roleIn(p.id) === "host") msg.querySelector(":scope > .reply-body")!.after(...[readingAnswers(target ?? p, reading, display, msg)].filter((n) => n !== null));

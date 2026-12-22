@@ -808,10 +808,21 @@ pub fn message_of(e: &crate::chat::Event) -> Option<&str> {
         | Event::Steered { id, .. }
         | Event::Interrupted { id, .. }
         | Event::Cancelled { id, .. }
-        | Event::Reaction { id, .. }
         | Event::AskedAgain { id, .. }
         | Event::AgentChat { id, .. } => Some(id),
+        // A reaction is in its message's channel; its own id is placed nowhere.
+        Event::Reaction { target, .. } => message_in(target),
         Event::Posted { .. } => None,
+    }
+}
+
+/// The message a reply source belongs to (`message|id` or `reply|id|file`); none for a post.
+pub fn message_in(source: &str) -> Option<&str> {
+    let (kind, rest) = source.split_once('|')?;
+    match kind {
+        "message" => Some(rest),
+        "reply" => rest.split('|').next(),
+        _ => None,
     }
 }
 
@@ -1151,6 +1162,25 @@ mod tests {
             Some(&private.id)
         );
         assert_eq!(private_of(&v, &cancel).map(|c| &c.id), Some(&private.id));
+        // A reaction is wherever the message it is on is, whatever its own id.
+        let react = |target: &str| Event::Reaction {
+            id: "x1".into(),
+            at: 0,
+            target: target.into(),
+            emoji: "👍".into(),
+            on: true,
+            author: Default::default(),
+        };
+        for on in ["message|m1", "reply|m1|m1.md"] {
+            assert_eq!(
+                private_of(&v, &react(on)).map(|c| &c.id),
+                Some(&private.id),
+                "{on}"
+            );
+        }
+        for on in ["message|m2", "reply|m3|m3.md", "posted|f"] {
+            assert_eq!(private_of(&v, &react(on)), None, "{on}");
+        }
         assert_eq!(private_of(&v, &post), None, "posted unasked: General");
         assert_eq!(private_of(&v, &reply("m2")), None, "a channel for everyone");
         assert_eq!(private_of(&v, &reply("m3")), None, "not placed: General");

@@ -1007,7 +1007,9 @@ impl Control {
         };
         let mut out = Vec::new();
         for e in &events[from..] {
-            if crate::chat::stays_on_this_mac(e) {
+            // The phone app doesn't show reactions, and older ones can't decode them.
+            if crate::chat::stays_on_this_mac(e) || matches!(e, crate::chat::Event::Reaction { .. })
+            {
                 continue;
             }
             out.push(self.out(
