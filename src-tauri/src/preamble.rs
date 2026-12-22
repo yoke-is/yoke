@@ -1331,6 +1331,16 @@ mod tests {
     }
 
     #[test]
+    fn a_card_discussion_post_keeps_its_waiting_note() {
+        let mut project = scope("P");
+        project.waiting = Some("- WAITING NOTE\n".into());
+        let t = render_with("01J", &project, &host("Pat"), "", "re: epic-x1 grill it", 0);
+        let waiting = t.find("- WAITING NOTE").expect("waiting note");
+        let card = t.find("posted in a card's Discussion").expect("card brief");
+        assert!(waiting < card, "{t}");
+    }
+
+    #[test]
     fn a_card_discussion_brief_does_not_need_beads() {
         let mut project = scope("P");
         project.storage.tasks = Some("Use Linear.".into());
