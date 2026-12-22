@@ -10,14 +10,14 @@ on:
     paths:
       - relay/**
       - src/invitePath.ts
-      # The relay's pages import these from the app (relay/src/sharedItemPage.ts, sign-in.ts).
-      - src/redactedText.ts
-      - src/assets/kinds/*.svg
-      - src/assets/yoke-logo.svg
       # The relay's redactor is built from these (relay/redact-wasm).
       - src-tauri/src/redact.rs
       - src-tauri/src/secrets.rs
       - src-tauri/src/mention.rs
+      # The relay's pages import these from the app (relay/src/sharedItemPage.ts, sign-in.ts).
+      - src/redactedText.ts
+      - src/assets/kinds/*.svg
+      - src/assets/yoke-logo.svg
   workflow_dispatch:
 
 permissions:
