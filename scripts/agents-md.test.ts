@@ -45,3 +45,12 @@ it("merges below the configured threshold and waits for approval above it", () =
     "wait for the host's approval before queueing or merging",
   ]) expect(text).toContain(rule);
 });
+
+it("asks about a deletion only when it can't be undone, and leaves migrations to the Autonomy policy", () => {
+  for (const rule of [
+    "Other irreversible actions still ask: direct pushes to main, force-pushing, deleting data or branches that can't be recovered,",
+    "A database migration, or a deletion that can be undone or rebuilt (a merged branch, a cache, build output), follows the Autonomy policy",
+    "sending anything off this machine other than authorized PR work, spending money, changing the license",
+  ]) expect(prose).toContain(rule);
+  expect(prose).not.toContain("deleting data or branches, running migrations");
+});
