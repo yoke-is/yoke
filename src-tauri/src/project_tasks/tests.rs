@@ -1331,7 +1331,13 @@ fn a_write_the_server_may_have_taken_says_so() {
         "HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
     assert!(asked_over_http(&[GARBLED], 1).maybe_done());
     assert!(asked_over_http(&[""], 1).maybe_done());
-    assert!(asked_over_http(&["", REFUSED], 2).maybe_done());
+    assert!(asked_over_http(&["", "", ""], 3).maybe_done());
+    let signed_out = asked_over_http(&["", REFUSED], 2);
+    assert!(signed_out.maybe_done());
+    assert_eq!(
+        signed_out.why,
+        "The project server may have done that already. The project server didn't accept your sign-in. Sign out, log in again, then try again."
+    );
     // Nothing was sent, or it was turned away at the first try.
     assert!(!asked_over_http(&[], 0).maybe_done());
     assert!(!asked_over_http(&[REFUSED], 1).maybe_done());

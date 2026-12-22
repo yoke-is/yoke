@@ -81,7 +81,7 @@ impl Refusal {
     /// Whether the server may have done what was asked all the same: no answer came, or none Yoke
     /// could read.
     pub(crate) fn maybe_done(&self) -> bool {
-        self.code.is_none() && self.why.starts_with(NO_ANSWER)
+        self.code.is_none() && [NO_ANSWER, UNSURE].iter().any(|s| self.why.starts_with(s))
     }
 }
 
@@ -97,6 +97,9 @@ pub(crate) const SIGN_IN_AGAIN: &str =
 
 /// How a refusal starts when no answer came: the server may still have done what was asked.
 const NO_ANSWER: &str = "Yoke can't reach the project server";
+
+/// How a refusal starts when an answer came that doesn't say whether an earlier send was taken.
+const UNSURE: &str = "The project server may have done that already";
 
 /// One project on the relay at `relay`, asked with the signed-in person's token.
 pub struct Project {
@@ -131,13 +134,13 @@ impl Server for Project {
             b
         });
         let mut tries = 0;
-        let no_answer = |why: &str| unasked(format!("{NO_ANSWER}: {}.", why.trim_end_matches('.')));
+        let unsure = |why: &str| unasked(format!("{UNSURE}. {why}"));
         loop {
             tries += 1;
             // A write sent on an earlier try may have been taken, whatever stops the next one.
             let sent = tries > 1 && body.is_some();
             let token =
-                (self.token)().map_err(|why| if sent { no_answer(&why) } else { unasked(why) })?;
+                (self.token)().map_err(|why| if sent { unsure(&why) } else { unasked(why) })?;
             let request = agent
                 .request(method, &format!("{}{path}", self.url))
                 .set("Authorization", &format!("Bearer {token}"));
@@ -146,9 +149,13 @@ impl Server for Project {
                 None => request.call(),
             };
             let failed = match answer {
-                Ok(r) => return r.into_json().map_err(|e| no_answer(&e.to_string())),
+                Ok(r) => {
+                    return r
+                        .into_json()
+                        .map_err(|e| unsure(&format!("Yoke couldn't read its answer: {e}")))
+                }
                 Err(ureq::Error::Status(401, _)) if sent => {
-                    return Err(no_answer(SIGN_IN_AGAIN));
+                    return Err(unsure(SIGN_IN_AGAIN));
                 }
                 // The sign-in wasn't taken: like being signed out, the server wasn't asked.
                 Err(ureq::Error::Status(401, _)) => {
@@ -173,7 +180,7 @@ impl Server for Project {
                 Err(ureq::Error::Transport(t)) => t.kind().to_string(),
             };
             if tries == 3 {
-                return Err(no_answer(&failed));
+                return Err(unasked(format!("{NO_ANSWER}: {failed}.")));
             }
             std::thread::sleep(Duration::from_secs(tries));
         }
