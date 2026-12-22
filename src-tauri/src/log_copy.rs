@@ -481,12 +481,25 @@ fn projects_numbered(text: &str, known: &Known) -> String {
         .collect();
     // Longest first, so a project named inside another's name doesn't split it.
     spelled.sort_by_key(|(_, p)| std::cmp::Reverse(p.chars().count()));
-    let mut text = text.to_string();
-    for (i, name) in spelled {
-        text = project_marked(&text, &name, i + 1);
+    // What a redactor wrote stays as it is, so a folder called `user` doesn't rewrite `[user]`.
+    static MARK: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\[(?:email|user|phone|address|ip|link|hidden|member|chat|quoted)\]").unwrap()
+    });
+    let marked = |part: &str| {
+        spelled.iter().fold(part.to_string(), |t, (i, name)| {
+            project_marked(&t, name, i + 1)
+        })
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for m in MARK.find_iter(text) {
+        out.push_str(&marked(&text[at..m.start()]));
+        out.push_str(m.as_str());
+        at = m.end();
     }
+    out.push_str(&marked(&text[at..]));
     let last = PROJECT_MARK + known.projects.len() as u32;
-    text.chars().fold(String::new(), |mut out, c| {
+    out.chars().fold(String::new(), |mut out, c| {
         match c as u32 {
             m if m > PROJECT_MARK && m <= last => {
                 out.push_str(&format!("project-{}", m - PROJECT_MARK))
@@ -570,28 +583,16 @@ pub fn clean(
     // Quoted phrases go before the redactors, while the line's closing quote mark still stands (a
     // redactor whose value runs to the end of the line takes it). The chat match and a quoted
     // phrase can each take the name away from the secret after it (`password: …`), so the log is
-    // also redacted as it was written, and any word that pass hid is hidden in the copy too. An
-    // escaped quote mark is read as a plain one: the redactors don't know `\"password\": …`.
-    let quoted = redacted(&quotes_hidden(&matcher.hide(&text)), known, home);
-    let text = text.replace("\\\"", "\"");
-    let unquoted = redacted(&text, known, home);
-    let (ts, qs, us): (Vec<&str>, Vec<&str>, Vec<&str>) = (
-        text.split('\n').collect(),
-        quoted.split('\n').collect(),
-        unquoted.split('\n').collect(),
-    );
-    // Line by line, so a word one line's redactor took stays readable on the others; whole, if
-    // a redactor changed how many lines there are.
-    let both = if ts.len() == qs.len() && ts.len() == us.len() {
-        (0..ts.len())
-            .map(|i| hidden_by_either(ts[i], qs[i], us[i]))
-            .collect::<Vec<_>>()
-            .join("\n")
-    } else {
-        hidden_by_either(&text, &quoted, &unquoted)
-    };
-    // Names last: a full name's words (`will may`) hide only there, not wherever the line has them.
-    let both = names_hidden(&both, known);
+    // also redacted as it was written, and any word that pass hid is hidden in the copy too. Then
+    // once more with its escaped quote marks plain: the redactors don't know `\"password\": …`.
+    let mut kept = redacted(&quotes_hidden(&matcher.hide(&text)), home);
+    for text in [text.replace("\\\"", "\""), text] {
+        kept = hidden_by_either(&text, &kept, &redacted(&text, home));
+    }
+    // Projects are numbered once ids, secrets, paths and links are hidden: a folder called `org`
+    // or `user` would break up `org_…` or `/Users/…` before it was found. Names go last. The words
+    // of either (`will may`) hide only there, not wherever the line has them.
+    let both = names_hidden(&projects_numbered(&kept, known), known);
     // The report redactor's own mark, also as `quote_marks` spells one the log already held.
     both.replace("«redacted»", "[hidden]")
         .replace("\"redacted\"", "[hidden]")
@@ -604,9 +605,25 @@ pub fn clean(
         .join("\n")
 }
 
-/// `kept` with each word hidden that `cleaned` hid anywhere in `text`: one it holds fewer times
-/// than `text` does. Which of a word's places a pass hid isn't known, so every place goes.
+/// `kept` with each word hidden that `cleaned` hid anywhere in `text`, line by line, so a word one
+/// line's redactor took stays readable on the others; whole, if a redactor changed how many lines
+/// there are.
 fn hidden_by_either(text: &str, kept: &str, cleaned: &str) -> String {
+    let lines = |t: &str| t.split('\n').count();
+    if lines(text) != lines(kept) || lines(text) != lines(cleaned) {
+        return line_hidden_by_either(text, kept, cleaned);
+    }
+    text.split('\n')
+        .zip(kept.split('\n'))
+        .zip(cleaned.split('\n'))
+        .map(|((t, k), c)| line_hidden_by_either(t, k, c))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A word is hidden when `cleaned` holds it fewer times than `text` does. Which of its places the
+/// redactor hid isn't known, so every place goes.
+fn line_hidden_by_either(text: &str, kept: &str, cleaned: &str) -> String {
     static WORD: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r#"[^\s"'`,;:=&{}()\[\]<>«»]+"#).unwrap());
     fn count(t: &str) -> HashMap<&str, usize> {
@@ -616,23 +633,29 @@ fn hidden_by_either(text: &str, kept: &str, cleaned: &str) -> String {
         }
         n
     }
+    fn bare(w: &str) -> &str {
+        w.trim_matches(|c: char| !c.is_alphanumeric())
+    }
     let (before, after) = (count(text), count(cleaned));
     let taken: HashSet<&str> = before
         .iter()
         .filter(|(w, n)| after.get(*w).copied().unwrap_or(0) < **n)
-        .map(|(w, _)| *w)
+        .map(|(w, _)| bare(w))
+        .filter(|w| !w.is_empty())
         .collect();
-    // The start of a hidden word that one pass left standing goes too, when it holds more than
-    // letters, as the first part of a secret does (`Winter77!` before a redacted run); a piece of a
-    // redacted path (`Support/`) stays.
-    let piece = |w: &str| {
-        w.chars().count() >= 4
-            && !w.chars().all(char::is_alphabetic)
-            && !w.contains('/')
-            && taken.iter().any(|g| g.len() > w.len() && g.starts_with(w))
+    // A word that may be part of a secret: it holds more than letters. A piece of a redacted path
+    // (`Support/`) isn't one.
+    let mixed =
+        |w: &str| w.chars().count() >= 4 && !w.chars().all(char::is_alphabetic) && !w.contains('/');
+    // The start of a hidden word that one pass left standing goes too (`Winter77!` before a
+    // redacted run), and so does a word with a hidden one inside it (`hunter2\nthen`).
+    let part = |w: &str| {
+        taken
+            .iter()
+            .any(|g| (mixed(w) && g.starts_with(w)) || (mixed(g) && w.contains(g)))
     };
     WORD.replace_all(kept, |c: &regex::Captures| {
-        if taken.contains(&c[0]) || piece(&c[0]) {
+        if taken.contains(bare(&c[0])) || part(&c[0]) {
             "[hidden]".to_string()
         } else {
             c[0].to_string()
@@ -641,22 +664,19 @@ fn hidden_by_either(text: &str, kept: &str, cleaned: &str) -> String {
     .into_owned()
 }
 
-/// Every redactor but the chat match and names: Yoke's report redactor, member ids, everything
-/// else `Level::Full` hides, and projects as project-N.
-fn redacted(text: &str, known: &Known, home: Option<&str>) -> String {
+/// Every redactor but the chat match, projects and names: Yoke's report redactor, member ids and
+/// everything else `Level::Full` hides.
+fn redacted(text: &str, home: Option<&str>) -> String {
     static MEMBER: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(^|[^A-Za-z0-9])(?:user|org|sess|client)_[A-Za-z0-9]{8,}").unwrap()
     });
-    let mut text = text
+    let text = text
         .split('\n')
         .map(|l| crate::report::redact(l, home))
         .collect::<Vec<_>>()
         .join("\n");
-    // Projects are numbered after ids, secrets, paths and links are hidden and before names are: a
-    // folder called `org` or `user` would break up `org_…` or `/Users/…` before it was found.
-    text = MEMBER.replace_all(&text, "${1}[member]").into_owned();
-    text = readable(&redact::redact(&text, Level::Full, &People::default()));
-    projects_numbered(&text, known)
+    let text = MEMBER.replace_all(&text, "${1}[member]");
+    readable(&redact::redact(&text, Level::Full, &People::default()))
 }
 
 /// `text` with the names of the people this Mac knows as `[name]`.
@@ -671,9 +691,15 @@ fn names_hidden(text: &str, known: &Known) -> String {
     // The redactor would hide a full name's first name however it is written (`may`, `will`), but
     // leaves an agent's name, so first names go to it as agents' and follow the capitals rule;
     // not those of a name recorded in lower case, which a log writes that way too.
+    let first = |n: &str| n.split_whitespace().next().unwrap_or("").to_lowercase();
+    let lower: HashSet<String> = full
+        .iter()
+        .filter(|n| n.starts_with(char::is_lowercase))
+        .map(|n| first(n))
+        .collect();
     let firsts: Vec<String> = full
         .iter()
-        .filter(|n| !n.starts_with(char::is_lowercase))
+        .filter(|n| !lower.contains(&first(n)))
         .flat_map(|n| {
             let first = n.split_whitespace().next().map(str::to_string);
             first.into_iter().chain(crate::mention::handles(n))
@@ -1523,6 +1549,9 @@ mod tests {
             cleaned("yoke: rafe joined; Rafe left", &known),
             "yoke: [name] joined; [name] left"
         );
+        // Another record has the same person with a capital.
+        let known = from_records("Moonbase", "/tmp/moonbase", &["Rafe Odum", "rafe odum"]);
+        assert_eq!(cleaned("yoke: rafe joined", &known), "yoke: [name] joined");
     }
 
     #[test]
@@ -1533,8 +1562,10 @@ mod tests {
             "yoke: [member] left"
         );
         let known = from_records("Moonbase", "/tmp/user", &[]);
-        let out = cleaned("yoke: reading /Users/rafe/x failed", &known);
-        assert!(!out.contains("rafe"), "{out}");
+        assert_eq!(
+            cleaned("yoke: reading /Users/rafe/x of user failed", &known),
+            "yoke: reading /project-1s/[user]/x of project-1 failed"
+        );
         let known = from_records("Moonbase", "/tmp/word", &[]);
         let pw = ["hunter", "2xq"].concat();
         let out = cleaned(&format!("yoke: password: {pw}"), &known);
@@ -1551,6 +1582,11 @@ mod tests {
             format!(r#"yoke: got "two words" body={{\"password\": {pw}}}"#),
             // The chat match takes the name.
             format!("yoke: said please tell me the password: {pw}"),
+            // A mark touches the other copy.
+            format!("yoke: tried {pw}. password: {pw}"),
+            format!("yoke: tried {pw}\\nthen; password: {pw}"),
+            // An escaped quote mark is part of the value.
+            format!(r#"yoke: body={{"password":"ab\"{pw}"}}"#),
         ];
         for line in lines {
             let out = clean(
@@ -1561,5 +1597,14 @@ mod tests {
             );
             assert!(!out.contains(&pw), "{out}");
         }
+    }
+
+    #[test]
+    fn a_word_of_a_projects_name_stays_readable_elsewhere_on_the_line() {
+        let known = from_records("Moonbase Ops", "/tmp/moonbase-ops", &[]);
+        assert_eq!(
+            cleaned("yoke: Moonbase Ops: Ops agent idle", &known),
+            "yoke: project-1: Ops agent idle"
+        );
     }
 }
