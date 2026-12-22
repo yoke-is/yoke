@@ -90,6 +90,7 @@ it("stops from the status, which says Stopping… while the relay hasn't confirm
   disposers.push(dispose);
   document.body.append(status);
   await vi.waitFor(() => expect(buttonIn(status, "Stop")).toBeDefined());
+  expect(buttonIn(status, "Stop").classList.contains("danger")).toBe(true);
   buttonIn(status, "Stop").click();
   await vi.waitFor(() => expect(status.textContent).toBe("Stopping…"));
   expect(calls.filter((c) => c.cmd === "stream_stop").map((c) => c.args)).toEqual([{ id: "p", stream: "s1" }]);

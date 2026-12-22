@@ -25,8 +25,9 @@ export type Mode =
   | { kind: "rename"; id: string }
   | { kind: "settings" }
   | { kind: "inbox" }
-  /** People, or one person's page there when `person` names their key (`personKey`). */
-  | { kind: "people"; person?: string };
+  /** People, or one person's page there when `person` names their key (`personKey`), or that
+   *  person's inbox when `inbox` is set too. */
+  | { kind: "people"; person?: string; inbox?: true };
 
 /** A guest's joined room, as the backend reports it. */
 export interface Pending {
@@ -61,8 +62,9 @@ export interface GuestView {
   not_let_in?: boolean;
   problem: string | null;
   /** The project is on the server, so nothing waits on a host's Mac: where each request to an agent
-   *  is, who is in it, and whether this person made the project. Only the web app opens one so far. */
-  server?: { requests: Record<string, { state: string; reason?: string }>; mine: boolean; people: import("./serverProjectLogic").ServerPerson[] };
+   *  is, who is in it, whether this person made the project, and the server's address (`at`). Only
+   *  the web app opens one so far. */
+  server?: { requests: Record<string, { state: string; reason?: string }>; mine: boolean; people: import("./serverProjectLogic").ServerPerson[]; at?: string };
   /** Beads the host's snapshot left out to fit. */
   omitted_beads: number;
   /** How many of those were open; an older Yoke doesn't say. */
@@ -173,6 +175,13 @@ export async function call<T>(cmd: string, args: Record<string, unknown> = {}): 
   } catch (e) {
     throw toUiError(e);
   }
+}
+
+/** Whether the Inbox is on screen: its own page, or your inbox under People (Yoke › People › you › Inbox).
+ *  Someone else's inbox there is their side panel's sections, not the Inbox. */
+export function inboxShown(): boolean {
+  if (state.mode.kind === "inbox") return true;
+  return state.mode.kind === "people" && !!state.mode.inbox && state.mode.person === "you" && state.role !== "guest" && !isGuestIn(state.selected);
 }
 
 export function setMode(mode: Mode) {

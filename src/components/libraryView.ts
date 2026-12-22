@@ -631,7 +631,7 @@ function adderBar(p: Project, s: Shelf): HTMLElement {
   return h(
     "div",
     { class: "lib-adders", role: "group", "aria-label": "Add to the Library" },
-    button([icon(Upload), "Upload files"], () => f.file.click(), "lib-add primary"),
+    button([icon(Upload), "Upload files"], () => f.file.click(), "lib-add"),
     tab("paste", ClipboardPaste, "Paste content"),
     tab("url", Globe, "Add a URL"),
     tab("record", Mic, "Record audio"),
@@ -680,7 +680,7 @@ function adderPanel(p: Project, s: Shelf): HTMLElement | null {
         h("audio", { controls: "", src: done.url, class: "lib-take" }),
         h("span", { class: "lib-muted" }, clock(done.length)),
         button("Save to Library", () => void saveTake(p), "lib-btn primary"),
-        button("Discard", () => (discardTake(), render()), "lib-btn"),
+        button("Discard", () => (discardTake(), render()), "lib-btn danger"),
       );
     }
     if (asking) return h("div", { class: "lib-panel lib-panel-row" }, h("span", { class: "lib-muted", role: "status" }, "Waiting for the microphone…"), close);

@@ -65,6 +65,8 @@ it("doesn't keep saying Running once the node stops answering", async () => {
   expect(document.querySelector(".node-life.green")).toBeNull();
   // The agent may still run, so its Stop stays.
   expect(document.querySelector(".node-agent-row-stop")).not.toBeNull();
+  // One press stops it, so it is drawn red.
+  expect(document.querySelector(".node-agent-row-stop")!.classList.contains("danger")).toBe(true);
 
   await vi.advanceTimersByTimeAsync(5_000);
   document.body.replaceChildren(nodeAgents(p)!);
