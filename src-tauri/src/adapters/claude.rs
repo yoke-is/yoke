@@ -144,6 +144,8 @@ impl Adapter for Claude {
 
 /// The request id of the `initialize` that opens the conversation.
 const OPEN: &str = "open";
+/// The request id of a `set_permission_mode` that brings a running agent down.
+const LOWER: &str = "lower";
 
 /// The MCP server that carries the caller's tools. Claude Code hosts it in its stream-json
 /// protocol: it asks the server over stdout (`mcp_message`) and takes the answer on stdin, as the
@@ -311,6 +313,19 @@ impl Protocol for Talk {
         vec![control("interrupt", "interrupt")]
     }
 
+    /// Claude Code switches a running session's permission mode on a control request, for the
+    /// tool calls that follow, the running turn's too.
+    fn lower(&mut self, to: Access) -> Option<Vec<String>> {
+        let mode = match to {
+            Access::Ask => "default",
+            Access::Edit => "acceptEdits",
+            Access::Bypass => "bypassPermissions",
+        };
+        let request = json!({"type": "control_request", "request_id": LOWER,
+            "request": {"subtype": "set_permission_mode", "mode": mode}});
+        Some(vec![request.to_string()])
+    }
+
     fn read(&mut self, line: &str) -> Step {
         let v: Value = serde_json::from_str(line).unwrap_or_default();
         if v["type"] == "control_request" && v["request"]["subtype"] == "mcp_message" {
@@ -318,6 +333,20 @@ impl Protocol for Talk {
             return Step { events, write };
         }
         let events = match v["type"].as_str() {
+            // A refused lower leaves it with more than its level allows: the node stops it.
+            Some("control_response") if v["response"]["request_id"] == LOWER => {
+                match (
+                    v["response"]["subtype"].as_str(),
+                    v["response"]["error"].as_str(),
+                ) {
+                    (Some("success"), None) => Vec::new(),
+                    (_, why) => vec![Event::Broken(format!(
+                        "{}: {}",
+                        super::LOWER_REFUSED,
+                        why.unwrap_or("no answer it understood")
+                    ))],
+                }
+            }
             Some("control_response") if v["response"]["request_id"] == OPEN => {
                 match v["response"]["error"].as_str() {
                     Some(e) => vec![Event::Broken(e.into())],

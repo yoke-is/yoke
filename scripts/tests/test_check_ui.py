@@ -407,11 +407,14 @@ server.serve_forever()
         code = ('import os,urllib.request; from pathlib import Path; tag=os.environ["SHOT_TAG"]; '
                 'Path(tag).write_bytes(urllib.request.urlopen(os.environ["YOKE_MOCK_URL"].replace("/dev/mock.html","/page.txt"),timeout=2).read()); '
                 'raise SystemExit(3 if tag == "before" else 0)')
-        with patch.object(ui.tempfile, "tempdir", scratch.name):
+        out = io.StringIO()
+        with patch.object(ui.tempfile, "tempdir", scratch.name), contextlib.redirect_stdout(out):
             result = ui.compare(self.repo, [sys.executable, "-c", code], "HEAD", port=self.port,
                                 server_command=self.command, startup_timeout=5)
         # The after run's status is the result: a before run may fail where the change is missing.
         self.assertEqual(result, 0)
+        self.assertIn("Check exited 0 on this checkout and 3 on HEAD\n", out.getvalue())
+        self.assertNotIn("skips its asserts", out.getvalue())
         self.assertEqual((self.repo / "after").read_text(), "new")
         self.assertEqual((self.repo / "before").read_text(), "old")
         self.assertEqual(list(Path(scratch.name).glob("check-ui-base-*")), [])
@@ -471,6 +474,32 @@ server.serve_forever()
         self.assertEqual((logs / "after.log").read_text(), "ran as after\n")
         self.assertEqual((logs / "before.log").read_text(), "ran as before\n")
         self.assertEqual(sorted(p.name for p in logs.iterdir()), ["after-vite.log", "after.log", "before-vite.log", "before.log"])
+        self.assert_server_gone()
+
+    def test_base_summary_doesnt_pass_off_a_zero_on_the_base_as_a_pass_and_ignores_a_callers_tag(self):
+        git = lambda *a: subprocess.run(["git", "-C", str(self.repo), *a], check=True, capture_output=True)
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        hooks = Path(scratch.name) / "hooks"
+        hooks.mkdir()
+        git("-c", f"core.hooksPath={hooks}", "init", "-q")
+        git("config", "--local", "core.hooksPath", str(hooks))
+        git("add", "server.py")
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base")
+        # A check that writes the tag it was given and skips its asserts on the before run.
+        code = 'import os; from pathlib import Path; Path(os.environ["SHOT_TAG"]).touch()'
+        out, err = io.StringIO(), io.StringIO()
+        with patch.dict(os.environ, {"SHOT_TAG": "mine"}), patch.object(ui.tempfile, "tempdir", scratch.name), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            result = ui.compare(self.repo, [sys.executable, "-c", code], "HEAD", port=self.port,
+                                server_command=self.command, startup_timeout=5)
+        self.assertEqual(result, 0)
+        self.assertEqual(sorted(p.name for p in self.repo.iterdir() if p.name in ("after", "before", "mine")),
+                         ["after", "before"], "each run gets its own tag, never the caller's")
+        self.assertIn("SHOT_TAG=mine from your shell is ignored: --base names the runs after and before.", err.getvalue())
+        self.assertIn("Check exited 0 on this checkout and 0 on HEAD\nA check that skips its asserts when "
+                      "SHOT_TAG=before also exits 0 there, so read its before shots rather than that status.\n",
+                      out.getvalue())
         self.assert_server_gone()
 
     def test_an_unknown_base_runs_nothing(self):

@@ -10,6 +10,9 @@ export interface ClerkEnv {
   /** The Mac app's own OAuth client, accepted alongside CLERK_AUDIENCE (the client the iPhone and
    *  web app share). A separate client lets the Mac skip Clerk's consent screen without the others. */
   CLERK_MAC_AUDIENCE?: string;
+  /** The web app's own OAuth client, accepted the same way, so the web app can skip the consent
+   *  screen too. Its sign-ins return only to the web app's callbacks (sign-in-client.js). */
+  CLERK_WEB_AUDIENCE?: string;
   CLERK_JWT_KEY?: string;
   CLERK_SECRET_KEY?: string;
   CLERK_API_URL?: string;
@@ -21,6 +24,7 @@ export interface ClerkEnv {
   CLERK_ALT_ISSUER?: string;
   CLERK_ALT_AUDIENCE?: string;
   CLERK_ALT_MAC_AUDIENCE?: string;
+  CLERK_ALT_WEB_AUDIENCE?: string;
   CLERK_ALT_JWT_KEY?: string;
   CLERK_ALT_SECRET_KEY?: string;
   /** The issuers, separated by spaces or commas, whose verified addresses count for an email domain
@@ -29,12 +33,12 @@ export interface ClerkEnv {
 }
 
 /** One Clerk instance's settings, in the shape every check and lookup below reads. */
-type Instance = Pick<ClerkEnv, "CLERK_ISSUER" | "CLERK_AUDIENCE" | "CLERK_MAC_AUDIENCE" | "CLERK_JWT_KEY" | "CLERK_SECRET_KEY" | "CLERK_API_URL">;
+type Instance = Pick<ClerkEnv, "CLERK_ISSUER" | "CLERK_AUDIENCE" | "CLERK_MAC_AUDIENCE" | "CLERK_WEB_AUDIENCE" | "CLERK_JWT_KEY" | "CLERK_SECRET_KEY" | "CLERK_API_URL">;
 
 function instances(env: ClerkEnv): Instance[] {
   const main: Instance = env;
   if (!env.CLERK_ALT_ISSUER || !env.CLERK_ALT_AUDIENCE) return [main];
-  return [main, { CLERK_ISSUER: env.CLERK_ALT_ISSUER, CLERK_AUDIENCE: env.CLERK_ALT_AUDIENCE, CLERK_MAC_AUDIENCE: env.CLERK_ALT_MAC_AUDIENCE, CLERK_JWT_KEY: env.CLERK_ALT_JWT_KEY, CLERK_SECRET_KEY: env.CLERK_ALT_SECRET_KEY, CLERK_API_URL: env.CLERK_API_URL }];
+  return [main, { CLERK_ISSUER: env.CLERK_ALT_ISSUER, CLERK_AUDIENCE: env.CLERK_ALT_AUDIENCE, CLERK_MAC_AUDIENCE: env.CLERK_ALT_MAC_AUDIENCE, CLERK_WEB_AUDIENCE: env.CLERK_ALT_WEB_AUDIENCE, CLERK_JWT_KEY: env.CLERK_ALT_JWT_KEY, CLERK_SECRET_KEY: env.CLERK_ALT_SECRET_KEY, CLERK_API_URL: env.CLERK_API_URL }];
 }
 
 const trimmed = (issuer: string | undefined) => issuer?.replace(/\/+$/, "");
@@ -181,7 +185,7 @@ export async function verifyToken(token: unknown, settings: ClerkEnv): Promise<V
     if (payload.client_id === undefined && payload.azp === undefined) return refused(token, "no client_id or azp");
     // The client is the one named in client_id, else azp; it must be one of this instance's apps,
     // and every other place that names a client must name that same one.
-    const apps = [env.CLERK_AUDIENCE, env.CLERK_MAC_AUDIENCE].filter((a): a is string => !!a);
+    const apps = [env.CLERK_AUDIENCE, env.CLERK_MAC_AUDIENCE, env.CLERK_WEB_AUDIENCE].filter((a): a is string => !!a);
     const app = (payload.client_id ?? payload.azp) as unknown;
     if (typeof app !== "string" || !apps.includes(app)) return refused(token, `${payload.client_id !== undefined ? "client_id" : "azp"} isn't this app`);
     if (payload.azp !== undefined && payload.azp !== app) return refused(token, "azp isn't this app");
