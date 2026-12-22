@@ -112,15 +112,37 @@ describe("Ask again", () => {
     vi.useRealTimers();
   });
 
-  it("isn't offered to an invited person, whose Yoke can't have the agent reminded instead of sent a second copy", async () => {
+  /** Sam, let into the project as `access`, with their own message and Kim's both unanswered. */
+  const asSam = async (room: object) => {
     app.state.role = "guest";
-    Object.assign(app.state, { joined: { member: "g", room: "p", name: "Sam", outbox: [], admitted: true, access: "collaborator" } });
+    Object.assign(app.state, { joined: { member: "g", room: "p", name: "Sam", outbox: [], admitted: true, removed: false, access: "collaborator", ...room } });
     const m = await load();
     m.chat.viewer = { id: "g", name: "Sam", role: "guest" } as never;
-    m.chat.threads.set("p", [{ type: "sent", id: "m1", at: Date.now() - 12 * MINUTE, text: "Ship the fix", to: "p", label: "Dragon", author: { id: "g", name: "Sam", role: "guest" } }] as never);
+    const sent = (id: string, by: string, name: string) => ({ type: "sent", id, at: Date.now() - 12 * MINUTE, text: `Ship the fix ![shot](/tmp/${id}.png)`, to: "p", label: "Dragon", author: { id: by, name, role: "guest" } });
+    m.chat.threads.set("p", [sent("m1", "g", "Sam"), sent("m2", "k", "Kim")] as never);
+    return m;
+  };
+  const buttons = (el: HTMLElement) => [...el.querySelectorAll<HTMLButtonElement>("button")].filter((b) => b.textContent === "Ask again");
+
+  it.each(["owner", "lead", "collaborator"])("is an invited %s's to press on their own message, and only its id goes", async (access) => {
+    const m = await asSam({ access });
     const el = m.draw();
-    expect(lines(el, "m1")).toEqual(["No answer from Dragon after 10 minutes."]);
-    expect([...el.querySelectorAll("button")].some((b) => b.textContent === "Ask again")).toBe(false);
+    expect(lines(el, "m1")).toEqual(["No answer from Dragon after 10 minutes.Ask again"]);
+    expect(lines(el, "m2")).toEqual(["No answer from Dragon after 10 minutes."]);
+    expect(buttons(el)).toHaveLength(1);
+    buttons(el)[0].click();
+    await vi.waitFor(() => expect(answer).not.toBeNull());
+    expect(lines(m.draw(), "m1")[0]).toBe("Asking again…");
+    // The host's app has the words: none are read here, or sent.
+    expect(call.mock.calls.filter(([cmd]) => cmd === "chat_ask_again")).toEqual([["chat_ask_again", { id: "p", message: "m1", text: "" }]]);
+    expect(JSON.stringify(call.mock.calls)).not.toContain("m1.png");
+    answer!.resolve({ type: "asked_again", id: "m1", at: Date.now(), resent: false, author: { id: "g", name: "Sam", role: "guest" } });
+    await vi.waitFor(() => expect(lines(m.draw(), "m1")[0]).toMatch(/^Asked again at /));
+  });
+
+  it.each([["a Viewer", { access: "viewer" }], ["someone not let in yet", { admitted: false }], ["someone removed", { removed: true }]])("isn't offered to %s", async (_, room) => {
+    const el = (await asSam(room)).draw();
+    expect(buttons(el)).toHaveLength(0);
   });
 
   it("puts its failure where sends fail, and offers the press again", async () => {

@@ -678,6 +678,11 @@ const ACCOUNTABLE_UNDO_OLD_HOST: &str =
     "The host's Yoke needs an update before this can be undone. Pick the person again instead.";
 /// Why a guest's change of who is Accountable isn't sent while everything is stopped.
 const ACCOUNTABLE_STOPPED: &str = "Everything is stopped. Resume to change who is Accountable.";
+const ASK_AGAIN_STOPPED: &str = "Everything is stopped. Resume to ask an agent again.";
+/// Asking again of a host whose Yoke predates it: a Collaborator's to ask too, so not
+/// [`HOST_TOO_OLD`], which is about Owners.
+const ASK_AGAIN_TOO_OLD: &str =
+    "The host's Yoke needs an update before you can ask an agent again. Send a new message instead.";
 const CANCEL_STOPPED: &str = "Everything is stopped. Resume to cancel it.";
 const JOBS_STOPPED: &str = "Everything is stopped. Resume to change the project's jobs.";
 
@@ -959,7 +964,7 @@ impl GuestRoom {
         }
         use crate::room::RoomRole::{Collaborator, Lead, Owner};
         let may = match ask {
-            OwnerAsk::Accountable { .. } | OwnerAsk::Cancel { .. } => {
+            OwnerAsk::Accountable { .. } | OwnerAsk::Cancel { .. } | OwnerAsk::AskAgain { .. } => {
                 matches!(self.j.access, Owner | Lead | Collaborator)
             }
             // The host's app checks what a Team lead may invite, remove or revoke.
@@ -981,6 +986,9 @@ impl GuestRoom {
                     "Only an Owner or Collaborator can change who is Accountable."
                 }
                 OwnerAsk::Cancel { .. } => "Only an Owner or Collaborator can cancel a message.",
+                OwnerAsk::AskAgain { .. } => {
+                    "Only an Owner or Collaborator can ask an agent again."
+                }
                 OwnerAsk::Jobs { .. } => "Only an Owner can change the project's jobs.",
                 OwnerAsk::Hire { .. } => "Only an Owner can add agents.",
                 OwnerAsk::OfferAgent { .. } | OwnerAsk::WithdrawAgent { .. } => {
@@ -3135,6 +3143,24 @@ impl Guest {
         match answer {
             Answer::Steered(e) => Ok(*e),
             _ => Err(OTHER_ANSWER.into()),
+        }
+    }
+
+    /// Ask again for an answer to `message`, which this Owner or Collaborator sent and no agent has
+    /// answered. Done by the host's app, which takes one ask per message in ten minutes, so an
+    /// unanswered ask can be sent again. The thread line that says how it went.
+    pub fn ask_again(&self, room: &str, message: &str) -> Result<crate::chat::Event, String> {
+        if self.halted.load(Ordering::SeqCst) {
+            return Err(ASK_AGAIN_STOPPED.into());
+        }
+        let ask = OwnerAsk::AskAgain {
+            message: message.into(),
+        };
+        match self.ask_host(room, ask, ASK_WAIT) {
+            Ok(Answer::AskedAgain(e)) => Ok(*e),
+            Ok(_) => Err(OTHER_ANSWER.into()),
+            Err(e) if e == HOST_TOO_OLD => Err(ASK_AGAIN_TOO_OLD.into()),
+            Err(e) => Err(e),
         }
     }
 
@@ -8811,6 +8837,51 @@ pub(crate) mod tests {
         };
         g.j.events.insert(99, line);
         assert_eq!(cancels(&g), 1);
+    }
+
+    #[test]
+    fn an_owner_or_collaborator_asks_again_through_the_hosts_app_and_a_viewer_cannot() {
+        use crate::room::RoomRole::{Collaborator, Lead, Owner, Viewer};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let sous = FakeSous::default();
+        *sous.may_ask.borrow_mut() = Some((None, "Fix the login page".into()));
+        let mut seq = 0;
+        let again = || OwnerAsk::AskAgain {
+            message: "01MSG".into(),
+        };
+        for role in [Owner, Lead, Collaborator] {
+            let relay = people(role, Collaborator);
+            h.refresh(&relay).unwrap();
+            h.admit("m1", &sous, &relay).1.unwrap();
+            h.room.auto_approve = true;
+            g.hello(true, None, Some(role));
+            let (id, _) = ask_with(&mut h, &mut g, &relay, again(), &mut seq, &sous);
+            let Some(Ok(Answer::AskedAgain(e))) = g.answer(&id) else {
+                panic!("{role:?} is answered with the thread's line");
+            };
+            assert!(matches!(*e, Event::AskedAgain { ref id, .. } if id == "01MSG"));
+        }
+        // The host's app is told who asked from its own member list.
+        assert_eq!(
+            *sous.asked_again.borrow(),
+            vec![("01MSG".to_string(), "m1".to_string()); 3]
+        );
+        // A Viewer's window doesn't ask, and the host refuses one whatever their window thinks.
+        g.hello(true, None, Some(Viewer));
+        assert_eq!(
+            g.ask(again()),
+            Err("Only an Owner or Collaborator can ask an agent again.".into())
+        );
+        g.hello(true, None, Some(Collaborator));
+        let relay = people(Viewer, Collaborator);
+        h.refresh(&relay).unwrap();
+        let (id, _) = ask_with(&mut h, &mut g, &relay, again(), &mut seq, &sous);
+        assert_eq!(
+            g.answer(&id),
+            Some(Err(format!("{}.", crate::room::ASK_AGAIN_ROLE)))
+        );
+        assert_eq!(sous.asked_again.borrow().len(), 3);
     }
 
     /// A host whose room has Sam (a Collaborator) and Kim (a Viewer), and Sam's Yoke. Sam is

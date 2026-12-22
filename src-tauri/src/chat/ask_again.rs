@@ -49,6 +49,11 @@ fn reminder(id: &str, sent_at: u64, now: u64, text: &str) -> String {
     )
 }
 
+/// An invited person's message waits this long, from when it went or was last asked again for,
+/// before they can ask again: as long as the window waits to offer it (`SLOW_MS` in src/thread.ts),
+/// so asking twice, or once more after an answer that got lost, never sends it twice.
+const MEMBER_WAIT_MS: u64 = 10 * 60 * 1000;
+
 /// Yoke's own word: a reminder, and the line for a retry Yoke made without being asked.
 fn yoke() -> Author {
     Author {
@@ -89,9 +94,56 @@ impl Threads {
             text,
             context,
             None,
+            None,
             now_ms(),
         )?
         .ok_or_else(|| BridgeError::Invalid("that message wasn't asked again".into()))
+    }
+
+    /// The agent room member `member`'s message `message` went to (none: the Concierge) and its
+    /// words, if they may ask again for its answer now; otherwise why not, in words for them.
+    pub fn may_ask_again(
+        &self,
+        thread: &str,
+        message: &str,
+        member: &str,
+    ) -> Result<(Option<String>, String)> {
+        let events = self.load(thread)?;
+        let cook = member_may(&events, message, member, now_ms())?;
+        let text = words_of(&events, message).map_or("", |(text, _)| text);
+        Ok((cook, text.to_string()))
+    }
+
+    /// `ask_again` for room member `member`, about their own open message. What goes is what this
+    /// Mac's thread holds of it, and words that go again are theirs, never the host's.
+    pub fn ask_again_by(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        message: &str,
+        member: &str,
+    ) -> Result<Event> {
+        let _active = self.agent_enter(thread, message).map_err(|_| {
+            BridgeError::Invalid("That message is being asked again or cancelled.".into())
+        })?;
+        let events = self.load(thread)?;
+        let now = now_ms();
+        member_may(&events, message, member, now)?;
+        let Some((text, context)) = words_of(&events, message) else {
+            return Err(BridgeError::Invalid(NOT_THEIRS.into()));
+        };
+        self.ask(
+            bridge,
+            thread,
+            &events,
+            message,
+            text,
+            context,
+            None,
+            Some(member),
+            now,
+        )?
+        .ok_or_else(|| BridgeError::Invalid("That message wasn't asked again.".into()))
     }
 
     /// Yoke's own retries: asks again for each of the host's messages in `thread` whose next
@@ -162,12 +214,7 @@ impl Threads {
             return Ok(false);
         }
         let events = self.load(thread)?;
-        let Some((text, context)) = events.iter().find_map(|e| match e {
-            Event::Sent {
-                id, text, context, ..
-            } if id == message => Some((text.as_str(), context.as_deref())),
-            _ => None,
-        }) else {
+        let Some((text, context)) = words_of(&events, message) else {
             return Ok(false);
         };
         let e = self.ask(
@@ -178,6 +225,7 @@ impl Threads {
             text,
             context,
             Some(retry),
+            None,
             now,
         )?;
         Ok(e.is_some())
@@ -185,7 +233,8 @@ impl Threads {
 
     /// Reminds `message`'s agent of it, or sends its words again, and records which. A retry of
     /// Yoke's own (`retry`) is held back, returning `None`, while an earlier reminder of it still
-    /// waits in the agent's queue, so at most one ever waits there.
+    /// waits in the agent's queue, so at most one ever waits there. `member`: the room member who
+    /// asks, about their own message; otherwise it must be the host's.
     #[allow(clippy::too_many_arguments)]
     fn ask(
         &self,
@@ -196,6 +245,7 @@ impl Threads {
         text: &str,
         context: Option<&str>,
         retry: Option<u8>,
+        member: Option<&str>,
         now: u64,
     ) -> Result<Option<Event>> {
         let Some((to, at, author, cook, ticket)) = events.iter().find_map(|e| match e {
@@ -214,7 +264,8 @@ impl Threads {
                 "no such message in this thread".into(),
             ));
         };
-        if author.role != Role::Host {
+        let theirs = member.is_some_and(|m| author.role == Role::Guest && author.id == m);
+        if !theirs && (member.is_some() || author.role != Role::Host) {
             return Err(BridgeError::Invalid(
                 "only the host's own messages can be asked again".into(),
             ));
@@ -266,7 +317,11 @@ impl Threads {
         } else {
             (true, text.to_string())
         };
-        let me = bridge.host_author();
+        let me = if theirs {
+            author.clone()
+        } else {
+            bridge.host_author()
+        };
         let notice = yoke();
         // The reminder is Yoke's word about the person's message, not a message from them: sent as
         // theirs, it would count as their new ask wherever their messages are kept apart (a
@@ -302,6 +357,53 @@ impl Threads {
         self.append(thread, std::slice::from_ref(&e))?;
         Ok(Some(e))
     }
+}
+
+const NOT_THEIRS: &str = "You can ask again only about your own messages.";
+
+/// The words of `message` as this Mac's thread holds them, and what they came with.
+fn words_of<'a>(events: &'a [Event], message: &str) -> Option<(&'a str, Option<&'a str>)> {
+    events.iter().find_map(|e| match e {
+        Event::Sent {
+            id, text, context, ..
+        } if id == message => Some((text.as_str(), context.as_deref())),
+        _ => None,
+    })
+}
+
+/// The agent `member`'s own message `message` went to, if they may ask again for its answer at
+/// `now`. The refusals name no other person's message: one that isn't theirs reads as one that
+/// isn't there.
+fn member_may(events: &[Event], message: &str, member: &str, now: u64) -> Result<Option<String>> {
+    let invalid = |why: &str| Err(BridgeError::Invalid(why.into()));
+    let Some((sent_at, cook)) = events.iter().find_map(|e| match e {
+        Event::Sent {
+            id,
+            at,
+            author,
+            cook,
+            ..
+        } if id == message && author.role == Role::Guest && author.id == member => {
+            Some((*at, cook.clone()))
+        }
+        _ => None,
+    }) else {
+        return invalid(NOT_THEIRS);
+    };
+    if !open_messages(events, now)
+        .iter()
+        .any(|(id, _)| id == message)
+    {
+        return invalid("That message is already answered, cancelled or more than a day old.");
+    }
+    let asked = events.iter().filter_map(|e| match e {
+        Event::AskedAgain { id, at, .. } if id == message => Some(*at),
+        _ => None,
+    });
+    if now.saturating_sub(asked.fold(sent_at, u64::max)) < MEMBER_WAIT_MS {
+        return invalid("That message went, or was asked again, less than 10 minutes ago. Give its agent a little longer.");
+    }
+    Ok(cook)
 }
 
 /// Whether the latest reminder of `message` still waits in its agent's queue, queued or being
@@ -690,6 +792,116 @@ mod tests {
         });
         assert_eq!(retries(&s, 2, 5), vec![4.0]);
         assert_eq!(retry_lines(&s), vec![1, 2]);
+    }
+
+    /// Sam's message `m1` to the Concierge, sent `ago` minutes ago with ticket `t0`.
+    fn from_sam(s: &Swarm, ago: u64) {
+        s.add(Event::Sent {
+            id: "m1".into(),
+            at: now_ms() - ago * 60_000,
+            text: "Fix the login page".into(),
+            to: s.project.id.clone(),
+            label: "AP".into(),
+            cook: None,
+            context: None,
+            author: Author::guest("g1", "Sam"),
+            ticket: Some("t0".into()),
+            group_id: None,
+            unwatched: false,
+        });
+    }
+    fn sam_asks(s: &Swarm) -> Result<Event> {
+        s.threads
+            .ask_again_by(&s.rig.bridge, &s.project.id, "m1", "g1")
+    }
+
+    #[test]
+    fn a_members_message_its_agent_still_has_gets_yokes_reminder() {
+        let s = Swarm::on(LOCAL);
+        from_sam(&s, 11);
+        s.says(&[("sous", idle())], &[("t0", "sous", "queued")]);
+        let e = sam_asks(&s).unwrap();
+        assert!(!resent(&e));
+        assert!(matches!(&e, Event::AskedAgain { author, retry: None, .. } if author.id == "g1"));
+        let sent = tickets(&s);
+        assert_eq!(sent.len(), 1);
+        assert!(
+            sent[0].contains("This message is from Yoke,"),
+            "{}",
+            sent[0]
+        );
+        assert!(sent[0].contains("Reminder: msg-m1"), "{}", sent[0]);
+    }
+
+    #[test]
+    fn a_members_words_that_go_again_are_theirs_never_the_hosts() {
+        let s = Swarm::on(LOCAL);
+        from_sam(&s, 11);
+        s.says(&[("sous", idle())], &[]);
+        assert!(resent(&sam_asks(&s).unwrap()));
+        let sent = tickets(&s);
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].contains("Fix the login page"), "{}", sent[0]);
+        // Framed as an invited person's request, just as the same words were the first time.
+        let first = Swarm::on(LOCAL);
+        first.says(&[("sous", idle())], &[]);
+        (first.threads)
+            .send_from_room(
+                &first.rig.bridge,
+                &first.project.id,
+                &first.project,
+                None,
+                "Fix the login page",
+                None,
+                &Author::guest("g1", "Sam"),
+                false,
+                Some("m1".into()),
+            )
+            .unwrap();
+        let framing = |t: &str| t.contains("Sam") && !t.contains("This message is from Yoke,");
+        assert!(framing(&tickets(&first)[0]), "{}", tickets(&first)[0]);
+        assert!(framing(&sent[0]), "{}", sent[0]);
+    }
+
+    #[test]
+    fn a_member_asks_again_only_about_their_own_open_message_and_once_in_ten_minutes() {
+        let why = |r: Result<Event>| match r {
+            Err(BridgeError::Invalid(why)) => why,
+            other => panic!("{other:?}"),
+        };
+        let s = Swarm::on(LOCAL);
+        s.says(&[("sous", idle())], &[("t0", "sous", "queued")]);
+        from_sam(&s, 9);
+        assert!(why(sam_asks(&s)).contains("less than 10 minutes ago"));
+
+        let s = Swarm::on(LOCAL);
+        s.says(&[("sous", idle())], &[("t0", "sous", "queued")]);
+        from_sam(&s, 11);
+        // Someone else's, the host's, or none at all: the same words for each.
+        let ask = |message: &str, member: &str| {
+            why(s
+                .threads
+                .ask_again_by(&s.rig.bridge, &s.project.id, message, member))
+        };
+        s.message("h1", "t9");
+        assert_eq!(ask("m1", "g2"), NOT_THEIRS);
+        assert_eq!(ask("h1", "g1"), NOT_THEIRS);
+        assert_eq!(ask("nope", "g1"), NOT_THEIRS);
+        assert!(tickets(&s).is_empty());
+        // Pressed again at once, or after an answer that got lost: it went once.
+        sam_asks(&s).unwrap();
+        assert!(why(sam_asks(&s)).contains("less than 10 minutes ago"));
+        assert_eq!(tickets(&s).len(), 1);
+
+        let s = Swarm::on(LOCAL);
+        from_sam(&s, 11);
+        s.add(Event::Cancelled {
+            id: "m1".into(),
+            at: now_ms(),
+            deleted: false,
+        });
+        assert!(why(sam_asks(&s)).contains("already answered"));
+        assert!(tickets(&s).is_empty());
     }
 
     #[test]
