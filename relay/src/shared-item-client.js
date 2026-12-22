@@ -70,6 +70,58 @@ function showUnavailable(message = unavailable) {
 }
 
 let currentKey = null;
+/** The link's key as the fragment gave it, for the key of a member's full copy. */
+let linkBytes = null;
+
+/** Opens a sealed item and checks it is one; `bound` is what it was sealed beside, if anything. */
+async function openItem(key, sealed, bound) {
+  const bytes = decodeBase64Url(sealed);
+  if (bytes.length <= 28) throw new Error(); // An AES-GCM nonce and tag surround the item.
+  const cipher = { name: 'AES-GCM', iv: bytes.subarray(0, 12), ...(bound && { additionalData: bound }) };
+  const plain = await crypto.subtle.decrypt(cipher, key, bytes.subarray(12));
+  const item = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plain));
+  if (!item || !['message', 'task', 'epic'].includes(item.kind) || typeof item.title !== 'string' ||
+      typeof item.text !== 'string') throw new Error();
+  return item;
+}
+
+/**
+ * A member's full copy of a link that hides sensitive data, or null, and then the page shows the
+ * hidden one. Its key needs the link's key and a half the relay gives only to members; it opens
+ * only for this link, beside the hidden copy `hidden` it was sealed with.
+ */
+async function readFull(token, hidden) {
+  try {
+    const response = await fetch(main.dataset.item + '/full', {
+      cache: 'no-store',
+      credentials: 'omit',
+      redirect: 'error',
+      referrerPolicy: 'no-referrer',
+      headers: { authorization: 'Bearer ' + token },
+    });
+    if (!response.ok) return null;
+    const { sealed, half } = await response.json();
+    const halfBytes = decodeBase64Url(half);
+    if (!linkBytes || halfBytes.length !== 32) return null;
+    const words = new TextEncoder();
+    const both = new Uint8Array(64);
+    both.set(linkBytes);
+    both.set(halfBytes, 32);
+    const base = await crypto.subtle.importKey('raw', both, 'HKDF', false, ['deriveKey']);
+    const key = await crypto.subtle.deriveKey(
+      { name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(), info: words.encode('yoke item full copy v1') },
+      base, { name: 'AES-GCM', length: 256 }, false, ['decrypt'],
+    );
+    const id = words.encode(main.dataset.item.split('/').pop());
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', words.encode(hidden)));
+    const bound = new Uint8Array(id.length + digest.length);
+    bound.set(id);
+    bound.set(digest, id.length);
+    return await openItem(key, sealed, bound);
+  } catch {
+    return null;
+  }
+}
 
 async function readItem(key, token) {
   currentKey = key;
@@ -88,12 +140,12 @@ async function readItem(key, token) {
   if (!response.ok) throw new Error();
 
   const { sealed, member } = await response.json();
-  const bytes = decodeBase64Url(sealed);
-  if (bytes.length <= 28) throw new Error(); // An AES-GCM nonce and tag surround the item.
-  const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes.subarray(0, 12) }, key, bytes.subarray(12));
-  const item = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plain));
-  if (!item || !['message', 'task', 'epic'].includes(item.kind) || typeof item.title !== 'string' ||
-      typeof item.text !== 'string') throw new Error();
+  let item = await openItem(key, sealed);
+  if (member === true && token && item.level === 'full') {
+    // The full copy is the item as members see it, so its own level, with nothing hidden, draws it.
+    const full = await readFull(token, sealed);
+    if (full?.kind === item.kind) item = full;
+  }
 
   blurred = item.level === 'floor' || item.level === 'full';
   hiddenIds = item.level === 'full';
@@ -1051,6 +1103,7 @@ async function openSharedItem() {
   try {
     const bytes = decodeBase64Url(encoded);
     if (bytes.length !== 32) throw new Error();
+    linkBytes = bytes;
     // Decrypts the item, and encrypts a member's reply for the host's Yoke.
     const key = await crypto.subtle.importKey('raw', bytes, { name: 'AES-GCM' }, false, ['decrypt', 'encrypt']);
     await readItem(key);
