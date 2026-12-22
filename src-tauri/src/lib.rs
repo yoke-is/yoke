@@ -5850,6 +5850,7 @@ async fn room_memory(
                 key: None,
                 ask_agents: false,
                 ask_transcripts: false,
+                sessions_unkept: false,
             }),
             Ok(_) => Err(library_room::OTHER_REPLY.into()),
             Err(e) => Err(library_room::memory_refusal(e)),
@@ -5911,13 +5912,13 @@ async fn memory_read(
         };
         let swarm: Vec<String> = read.iter().map(|(swarm, _)| swarm.clone()).collect();
         let allowed = || b.config().sparkle_transcripts_allowed(&id, &swarm);
-        let events = match &read {
+        let (events, unkept) = match &read {
             Some((swarm, pinned)) => {
                 memory_events(&id, events, &dir, now, &hold, &|| b.config(), swarm, || {
                     screens_of(b, pinned, now, &|| stop.is_stopped())
                 })
             }
-            None => events,
+            None => (events, false),
         };
         let ask_transcripts = b.sparkle_transcripts_pending(&id);
         let host = b.host_author().name;
@@ -5925,11 +5926,13 @@ async fn memory_read(
             if let sparkle::MemoryState::Ready {
                 ask_agents: a,
                 ask_transcripts: tr,
+                sessions_unkept,
                 ..
             } = &mut state
             {
                 *a = ask_agents;
                 *tr = ask_transcripts;
+                *sessions_unkept = unkept;
             }
             state
         };
@@ -5981,7 +5984,8 @@ async fn memory_read(
 /// from that swarm)
 /// and taken into the transcript log, while `hold` keeps the signed-in person steady and only if
 /// the config still allows them then; the log's chunks from that swarm are added in time order,
-/// only if it still allows them after that.
+/// only if it still allows them after that. True beside them when the host
+/// allowed the sessions but their log can't be read, so none are kept.
 #[allow(clippy::too_many_arguments)]
 fn memory_events(
     id: &str,
@@ -5992,13 +5996,14 @@ fn memory_events(
     config: &dyn Fn() -> store::Config,
     swarm: &str,
     screens: impl FnOnce() -> Result<Vec<(String, Vec<String>)>, String>,
-) -> Vec<chat::Event> {
+) -> (Vec<chat::Event>, bool) {
     let swarm_ids = [swarm.to_string()];
     let allowed = || config().sparkle_transcripts_allowed(id, &swarm_ids);
     if !allowed() {
-        return events;
+        return (events, false);
     }
-    if transcripts::due(dir, id, now) {
+    let due = transcripts::due(dir, id, now);
+    if due == Ok(true) {
         // A read that fails counts too, so an unreachable swarm isn't asked on every open.
         let (read, failed) = match screens() {
             Ok(screens) => (screens, None),
@@ -6022,11 +6027,11 @@ fn memory_events(
     }
     // A mark that landed during the read keeps the log, but none of it goes.
     if !allowed() {
-        return events;
+        return (events, false);
     }
     events.extend(transcripts::events(dir, id, swarm));
     events.sort_by_key(chat::Event::at);
-    events
+    (events, due.is_err())
 }
 
 /// After this long, one Memory read starts no more screen reads; the rest wait for the next.
@@ -6118,6 +6123,7 @@ fn memory_read_in(
                 key,
                 ask_agents: false,
                 ask_transcripts: false,
+                sessions_unkept: false,
             }
         }
         Err(message) => sparkle::paused(dir, id, &message),
@@ -6389,13 +6395,14 @@ async fn session_members(b: State<'_, Bridge>, id: String) -> R<Vec<session_memb
 
 /// The command that starts session `name` of `project` as a stdio MCP server on this Mac. The
 /// helper ships beside the running executable, including in a moved app bundle; for a project on
-/// another Mac it runs there, over ssh.
+/// another Mac it runs there, over ssh, or straight from a session `there`, on that Mac.
 #[tauri::command]
 async fn session_launch(
     b: State<'_, Bridge>,
     s: State<'_, Arc<stop::Stop>>,
     project: String,
     name: String,
+    there: Option<bool>,
 ) -> R<String> {
     let s = Arc::clone(s.inner());
     blocking(&b, move |b| {
@@ -6416,6 +6423,7 @@ async fn session_launch(
             &name,
             &helper,
             s.is_stopped(),
+            there.unwrap_or(false),
         )?)
     })
     .await
@@ -10193,7 +10201,7 @@ mod tests {
         config.set_sparkle("p1", true);
         let screen = |line: &str| -> Vec<String> { vec![line.into()] };
         // Read in swarm i1 within a minute's gap, so its chunk is kept but the next read is due.
-        let kept = super::memory_events(
+        let (kept, _) = super::memory_events(
             "p1",
             Vec::new(),
             d.path(),
@@ -10206,7 +10214,7 @@ mod tests {
         assert_eq!(kept.len(), 1);
         // i1's lead is then handed the host's iMessage, and the project moves to swarm i2.
         config.hold_imessage_swarm(&swarm());
-        let after = super::memory_events(
+        let (after, _) = super::memory_events(
             "p1",
             Vec::new(),
             d.path(),
@@ -10236,7 +10244,7 @@ mod tests {
         let screen: Vec<String> = ["o1", "o2", "o3", "> input", "? for shortcuts"]
             .map(String::from)
             .to_vec();
-        let first = super::memory_events(
+        let (first, _) = super::memory_events(
             "p1",
             Vec::new(),
             d.path(),
@@ -10248,7 +10256,7 @@ mod tests {
         );
         assert_eq!(first.len(), 1, "a chunk is kept and sent: {first:?}");
         // The next read: the swarm's lead is handed the host's iMessage while screens are read.
-        let later = super::memory_events(
+        let (later, _) = super::memory_events(
             "p1",
             Vec::new(),
             d.path(),
@@ -10293,7 +10301,7 @@ mod tests {
             unwatched: false,
         }];
         let read = std::cell::Cell::new(false);
-        let events = super::memory_events(
+        let (events, _) = super::memory_events(
             "p1",
             chat,
             dir,
@@ -10369,7 +10377,7 @@ mod tests {
         config.set_sparkle("p1", true);
         let config = std::cell::RefCell::new(config);
         let live = || config.borrow().clone();
-        let events = super::memory_events(
+        let (events, _) = super::memory_events(
             "p1",
             Vec::new(),
             d.path(),
@@ -10398,23 +10406,32 @@ mod tests {
         config.set_sparkle("p1", true);
         std::fs::create_dir_all(d.path().join("memory/transcripts-p1.json")).unwrap();
         let read = std::cell::Cell::new(false);
-        super::memory_events(
-            "p1",
-            Vec::new(),
-            d.path(),
-            1_000,
-            &|c| c(),
-            &|| config.clone(),
-            "i1",
-            || {
-                read.set(true);
-                Ok(Vec::new())
-            },
-        );
+        let look = |config: &crate::store::Config| {
+            let events = super::memory_events(
+                "p1",
+                Vec::new(),
+                d.path(),
+                1_000,
+                &|c| c(),
+                &|| config.clone(),
+                "i1",
+                || {
+                    read.set(true);
+                    Ok(Vec::new())
+                },
+            );
+            events.1
+        };
+        assert!(look(&config), "Memory says they can't be kept");
         assert!(
             !read.get(),
             "no kitchen status or peek while the log can't be kept"
         );
+        // Said only to a host who allowed them, and not once the log can be read again.
+        assert!(!look(&crate::store::Config::default()));
+        std::fs::remove_dir(d.path().join("memory/transcripts-p1.json")).unwrap();
+        assert!(!look(&config));
+        assert!(read.get());
     }
 
     #[test]

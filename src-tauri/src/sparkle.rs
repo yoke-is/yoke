@@ -246,6 +246,10 @@ pub enum MemoryState {
         /// wait for the host's yes in Memory.
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         ask_transcripts: bool,
+        /// The host allowed agents' terminal sessions, but this Mac can't keep them: their log
+        /// can't be read, so no screen is.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        sessions_unkept: bool,
     },
 }
 
@@ -1335,6 +1339,7 @@ pub fn cached(dir: &Path, project: &str) -> MemoryState {
         key: None,
         ask_agents: false,
         ask_transcripts: false,
+        sessions_unkept: false,
     }
 }
 
