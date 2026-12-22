@@ -497,7 +497,7 @@ describe('continuing a sign-in made on this page', () => {
 
   it("asks first for a session this page didn't just start, and names it by email when there is no name", async () => {
     const clerk = signedIn();
-    sessionStorage.setItem('yoke-sign-in-continue', JSON.stringify({ session: 'sess_other', at: Date.now() }));
+    sessionStorage.setItem('yoke-sign-in-continue', JSON.stringify({ session: 'sess_other', client: 'home:https://yoke.is/', at: Date.now() }));
     mountExistingSession(clerk, config);
     await new Promise((r) => setTimeout(r, 0));
     expect(clerk.redirectWithAuth).not.toHaveBeenCalled();
