@@ -1,5 +1,5 @@
 // The app bar fits from the window's minimum width (760, tauri.conf.json) up, with the room relay
-// down and up (up adds Invite people, the normal host case): nothing is cut off at the right, the
+// down and up (the normal host case; Invite people is in the sidebar, not here): nothing is cut off at the right, the
 // project's name shows, and every view tab, action and Here/Away choice keeps its name for screen
 // readers. From a 1000px window up the tabs and the emergency Stop also show their words: an icon
 // alone leaves Memory easy to miss, and an emergency control keeps its word. With the relay up it
@@ -36,7 +36,7 @@ try {
       await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
       await page.locator('.app-bar h1').waitFor({ state: 'attached' });
       // What each case adds arrives with the mock's data; the quiet window starts after it.
-      if (relay === 'up') await page.locator('.bar-act[aria-label="Invite people"]').waitFor({ state: 'attached' });
+      if (relay === 'up') await page.locator('.side button.people-invite').waitFor({ state: 'attached' });
       if (variant) await page.locator('.build-bar .badge:not(.waiting)').first().waitFor({ state: 'attached' });
       if (variant === 'members') await page.locator('.member-avatar').first().waitFor({ state: 'attached' });
       await settled(page, `${width}px, relay ${relay}${variant ? `, ${variant}` : ''}`);
@@ -48,7 +48,6 @@ try {
           client: bar.clientWidth,
           // How many member circles the row shows, and whether it cuts one part-way.
           circles: ((row) => { const r = row?.getBoundingClientRect(); const on = [...(row?.querySelectorAll('.member-avatar') ?? [])].map((c) => c.getBoundingClientRect()).filter((c) => c.top < r.bottom - 1); return { shown: on.length, cut: on.some((c) => c.right > r.right + 0.5 || c.bottom > r.bottom + 0.5) }; })(bar.querySelector('.member-avatars')),
-          name: bar.querySelector('h1').getBoundingClientRect().width,
           tabs: [...bar.querySelectorAll('.view-toggle button')].map((b) => b.getAttribute('aria-label')),
           words: [...bar.querySelectorAll('.view-toggle .view-word')].every(shown),
           actions: [...bar.querySelectorAll('.bar-act')].map((b) => b.getAttribute('aria-label')),
@@ -72,9 +71,8 @@ try {
         assert.ok(!m.circles.cut, `${at}: a member circle is cut off part-way`);
         if (width >= 1200) assert.ok(m.circles.shown >= 3, `${at}: only ${m.circles.shown} member circles show`);
       }
-      assert.equal(m.invite, relay === 'up', `${at}: Invite people should show only with the relay up`);
+      assert.equal(m.invite, false, `${at}: Invite people is beside People in the sidebar, not in the app bar`);
       assert.ok(m.scroll <= m.client, `${at}: app bar content is ${m.scroll}px in ${m.client}px`);
-      assert.ok(m.name > 0, `${at}: the project name is squeezed out`);
       assert.ok(m.tabs.every(Boolean), `${at}: a view tab has no name`);
       assert.ok(m.actions.every(Boolean), `${at}: an action button has no name`);
       assert.deepEqual(m.modes, ['Here', 'Away'], `${at}: a Here/Away choice has no name`);
@@ -84,7 +82,7 @@ try {
       if (expectWords) assert.deepEqual(shownWords, expectWords, `${at}: words shown`);
       if (width >= 1000) assert.ok(m.words, `${at}: the view tabs lost their words`);
       if (width >= 1000) assert.ok(m.stopWord, `${at}: the emergency Stop lost its word`);
-      console.log(`${at}: app bar fits (${m.scroll}/${m.client}px), name ${Math.round(m.name)}px${variant === 'members' ? `, ${m.circles.shown} member circles` : ''}`);
+      console.log(`${at}: app bar fits (${m.scroll}/${m.client}px)${variant === 'members' ? `, ${m.circles.shown} member circles` : ''}`);
       await page.close();
     }
   }

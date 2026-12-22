@@ -137,6 +137,11 @@ pub struct Config {
     /// this list until the host allows it in Memory.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sparkle_agent_projects: Vec<String>,
+    /// Of those, the projects whose agents' terminal-session transcripts may go too. Ticking a
+    /// project in Settings allows them; one ticked before they were named stays out of this
+    /// list until the host allows it in Memory.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sparkle_transcript_projects: Vec<String>,
     /// The 1Password account and vault `.env` backups go to; none until the person picks one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub onepassword: Option<crate::onepassword::Choice>,
@@ -148,6 +153,22 @@ pub struct Config {
     /// Off by default: a move can start their queued tickets again, which may be stale.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub move_paused: bool,
+    /// Whether this Mac's Claude Code and Codex token use goes to the Builder Index. Off unless
+    /// the person turns it on in Settings → Integrations.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub builder_index: bool,
+    /// The Builder Index username reports are filed under; its API key is in the Keychain
+    /// ([`crate::builder_index`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builder_index_username: Option<String>,
+    /// When the person consented to reporting: the moment the switch was on with both the
+    /// username and the key set by their own action. Cleared when the switch is turned off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builder_index_consented_at: Option<i64>,
+    /// This Mac's id at the Builder Index for the saved username, pinned once derived so the
+    /// days it already reported keep merging; cleared with the username.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builder_index_client_id: Option<String>,
 }
 
 impl Config {
@@ -162,14 +183,37 @@ impl Config {
         }
     }
 
-    /// Tick or untick a project's Memory: ticking sends its chat and its agents' conversations.
+    /// Tick or untick a project's Memory: ticking sends its chat, its agents' conversations and
+    /// their terminal-session transcripts.
     pub fn set_sparkle(&mut self, project: &str, on: bool) {
         self.sparkle_projects.retain(|p| p != project);
         self.sparkle_agent_projects.retain(|p| p != project);
+        self.sparkle_transcript_projects.retain(|p| p != project);
         if on {
             self.sparkle_projects.push(project.to_string());
             self.sparkle_agent_projects.push(project.to_string());
+            self.sparkle_transcript_projects.push(project.to_string());
         }
+    }
+
+    /// Whether a ticked project still waits for the host to allow its agents' terminal-session
+    /// transcripts.
+    pub fn sparkle_transcripts_pending(&self, project: &str) -> bool {
+        self.sparkle_projects.iter().any(|p| p == project)
+            && !self
+                .sparkle_transcript_projects
+                .iter()
+                .any(|p| p == project)
+    }
+
+    /// Whether a project's agents' terminal-session transcripts may go to Sparkle: ticked, and
+    /// allowed by ticking or by the host's yes in Memory.
+    pub fn sparkle_transcripts_allowed(&self, project: &str) -> bool {
+        self.sparkle_projects.iter().any(|p| p == project)
+            && self
+                .sparkle_transcript_projects
+                .iter()
+                .any(|p| p == project)
     }
 
     /// Whether a ticked project still waits for the host to allow its agents' conversations.
@@ -192,14 +236,20 @@ impl Config {
         }
     }
 
-    /// Let a ticked project's agents' conversations go to Sparkle too. False when the project
-    /// isn't ticked, so an unticked one can't be allowed through this.
+    /// Let a ticked project's agents' conversations and terminal-session transcripts go to
+    /// Sparkle too: Memory's one question names both. False when the project isn't ticked, so
+    /// an unticked one can't be allowed through this.
     pub fn allow_sparkle_agents(&mut self, project: &str) -> bool {
         if !self.sparkle_projects.iter().any(|p| p == project) {
             return false;
         }
-        if !self.sparkle_agent_projects.iter().any(|p| p == project) {
-            self.sparkle_agent_projects.push(project.to_string());
+        for list in [
+            &mut self.sparkle_agent_projects,
+            &mut self.sparkle_transcript_projects,
+        ] {
+            if !list.iter().any(|p| p == project) {
+                list.push(project.to_string());
+            }
         }
         true
     }
@@ -1314,6 +1364,33 @@ mod tests {
         c.set_sparkle("old", false);
         assert!(c.sparkle_agent_projects.iter().all(|p| p != "old"));
         assert!(!c.sparkle_agents_pending("old"));
+    }
+
+    #[test]
+    fn a_project_ticked_before_transcripts_were_named_waits_for_the_host() {
+        // Ticked, and agents' conversations already allowed in Memory, before transcripts.
+        let mut c: Config = serde_json::from_str(
+            r#"{"sparkle_projects":["old"],"sparkle_agent_projects":["old"]}"#,
+        )
+        .unwrap();
+        assert!(!c.sparkle_agents_pending("old"));
+        assert!(c.sparkle_transcripts_pending("old"));
+        assert!(!c.sparkle_transcripts_allowed("old"));
+        assert!(!c.sparkle_transcripts_pending("never"));
+        assert!(!c.sparkle_transcripts_allowed("never"));
+        // Ticking in Settings names transcripts, so it allows them at once.
+        c.set_sparkle("new", true);
+        assert!(c.sparkle_transcripts_allowed("new"));
+        assert!(!c.sparkle_transcripts_pending("new"));
+        // Memory's yes allows them, and is kept.
+        assert!(c.allow_sparkle_agents("old"));
+        assert!(c.sparkle_transcripts_allowed("old"));
+        let back: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert!(back.sparkle_transcripts_allowed("old"));
+        // Unticking forgets it.
+        c.set_sparkle("old", false);
+        assert!(!c.sparkle_transcripts_allowed("old"));
+        assert!(c.sparkle_transcript_projects.iter().all(|p| p != "old"));
     }
 
     #[test]

@@ -8,6 +8,7 @@ use super::key::NodeKey;
 use super::kitchen::Kitchen;
 use super::log::{now_secs, Log};
 use super::watch;
+use crate::risk::Autonomy;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -23,6 +24,7 @@ const EFFECTS: &[&str] = &[
     "resume",
     "agent.start",
     "agent.stop",
+    "agent.autonomy",
     "node.pair",
     "node.paired",
     "node.unpaired",
@@ -33,6 +35,7 @@ const OTHERS: &[&str] = &[
     "attach",
     "ack",
     "node.status",
+    "node.replace",
     "agent.list",
     "node.follow",
 ];
@@ -44,6 +47,7 @@ const WHILE_STOPPED: &[&str] = &[
     "attach",
     "ack",
     "node.status",
+    "node.replace",
     "agent.stop",
     "agent.list",
     "node.unpaired",
@@ -73,6 +77,8 @@ impl KeyState {
 }
 
 pub const STOPPED: &str = "Everything is stopped on this Mac. Resume to send again.";
+pub const REPLACING: &str =
+    "Yoke is being updated on this Mac, so the agent wasn't started. Try again in a minute.";
 
 pub struct Server {
     yoke: PathBuf,
@@ -102,6 +108,8 @@ pub struct Server {
     pub pending_pair: Option<super::pairing::Pending>,
     /// Connections that sent a request id again while it ran: each gets its final response.
     waiting: HashMap<String, Vec<Sender<Message>>>,
+    /// While a newer node is being installed in this one's place: until when starts are refused.
+    pub(super) replacing: Option<Instant>,
     /// The agents this node started.
     pub agents: Agents,
 }
@@ -190,6 +198,7 @@ impl Server {
             follow,
             pending_pair: None,
             waiting: HashMap::new(),
+            replacing: None,
             agents,
         };
         let present: HashSet<String> = watch::scan(yoke)?.iter().map(|f| f.key()).collect();
@@ -450,6 +459,13 @@ impl Server {
         if self.stopped && !WHILE_STOPPED.contains(&method) {
             return reply(Message::error(id, STOPPED));
         }
+        if method == "agent.start" && self.replacing.is_some_and(|until| Instant::now() < until) {
+            let mut m = Message::error(id, REPLACING);
+            if let Message::Response { body, .. } = &mut m {
+                body.insert("retry".into(), true.into());
+            }
+            return reply(m);
+        }
         match method {
             "attach" => match serde_json::from_value(Value::Object(params.clone())) {
                 Ok(a) => self.attach(id, a),
@@ -465,6 +481,15 @@ impl Server {
                 b["kitchen"] = json!(self.kitchen_version);
                 b["uptime"] = self.started.elapsed().as_secs().into();
                 reply(Message::ok(id, b))
+            }
+            // Decided with the server held, so no start can come between this and the refusals.
+            "node.replace" => {
+                let idle = !self.done.any_running() && {
+                    let procs = super::tree::snapshot();
+                    !self.agents.list().iter().any(|a| a.may_run(&procs))
+                };
+                self.replacing = idle.then(|| Instant::now() + contract::REPLACING_FOR);
+                reply(Message::ok(id, json!({"replacing": idle})))
             }
             "agent.list" => reply(Message::ok(id, json!({"agents": self.agents.list()}))),
             "node.follow" => {
@@ -482,8 +507,8 @@ impl Server {
                     Err(e) => reply(Message::error(id, &e)),
                 }
             }
-            "stop" | "resume" | "agent.start" | "agent.stop" | "node.pair" | "node.paired"
-            | "node.unpaired" => {
+            "stop" | "resume" | "agent.start" | "agent.stop" | "agent.autonomy" | "node.pair"
+            | "node.paired" | "node.unpaired" => {
                 if method == "agent.start" {
                     let start = serde_json::from_value::<super::agents::Start>(Value::Object(
                         params.clone(),
@@ -496,6 +521,18 @@ impl Server {
                 }
                 if method == "agent.stop" && !params.get("agent").is_some_and(Value::is_string) {
                     return reply(Message::error(id, "agent.stop names the agent"));
+                }
+                if method == "agent.autonomy"
+                    && (!params.get("agent").is_some_and(Value::is_string)
+                        || params
+                            .get("autonomy")
+                            .and_then(|a| serde_json::from_value::<Autonomy>(a.clone()).ok())
+                            .is_none())
+                {
+                    return reply(Message::error(
+                        id,
+                        "agent.autonomy names the agent and its autonomy level",
+                    ));
                 }
                 if let Some(e) = self.done.begin(id)? {
                     return reply(response(&e));

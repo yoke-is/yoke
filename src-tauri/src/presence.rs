@@ -4,6 +4,7 @@ use crate::bridge::{BridgeError, KitchenBridge, Result};
 use crate::chat::{Event, Role, Threads};
 use crate::presence_media::Media;
 use crate::store;
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
@@ -11,7 +12,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -627,9 +628,21 @@ impl Presence {
                 }
                 let plow = bots::owner_line(b, &dest.id)?;
                 let events = threads.load(&job.project)?;
-                let item = job.feedback(&events).ok_or_else(|| {
-                    BridgeError::Invalid("This update is no longer in the saved chat.".into())
-                })?;
+                let Some(item) = job.feedback(&events) else {
+                    // A routine post queued by a version of Yoke that copied every post.
+                    if matches!(events.get(job.index), Some(Event::Posted { id, .. }) if job.key == format!("post:{id}"))
+                    {
+                        return self.edit(now, |s| {
+                            for j in s.jobs.iter_mut().filter(|j| j.id == job.id) {
+                                j.dismissed = true;
+                            }
+                            Ok(())
+                        });
+                    }
+                    return Err(BridgeError::Invalid(
+                        "This update is no longer in the saved chat.".into(),
+                    ));
+                };
                 let media = Media::from_markdown(&self.dir, &copy_text(&item.text))?;
                 let parts = media.files.len().div_ceil(4).max(1);
                 self.edit(now, |s| {
@@ -765,6 +778,29 @@ const ROOM_MARKER: &str = "<!-- yoke:room-conversation -->";
 /// A message holding this asks the person something, wherever it stands, as `needsAnswer` in
 /// src/thread.ts decides.
 const NEEDS_ANSWER_MARKER: &str = "<!-- yoke:needs-answer -->";
+/// Whether a message holds two people's asks that need one reading, as `readingMarker` in
+/// src/readingLogic.ts decides.
+fn needs_one_reading(text: &str) -> bool {
+    prose(text).lines().any(|line| {
+        line.trim()
+            .strip_prefix("<!--")
+            .and_then(|l| l.trim_start().strip_prefix("yoke:one-reading"))
+            .is_some_and(|l| !l.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
+    })
+}
+/// Whether a message asks a question outside code and quotes, for an ask its agent didn't mark, as
+/// `asksUnmarked` in src/attention.ts decides (test-fixtures/unasked-posts.json).
+fn asks_unmarked(text: &str) -> bool {
+    static RE: OnceLock<[Regex; 2]> = OnceLock::new();
+    let [quotation, question] = RE.get_or_init(|| {
+        [r#""[^"]*"|“[^“”]*”"#, r"[？؟]|\?(?:$|[^\p{L}\p{N}])"]
+            .map(|p| Regex::new(p).expect("valid"))
+    });
+    prose(text)
+        .lines()
+        .map(str::trim)
+        .any(|line| !line.starts_with('>') && question.is_match(&quotation.replace_all(line, "")))
+}
 /// What an Away copy says: without the markers for Yoke, which agents write at its start or on
 /// lines of their own (after a review notice, say). A marker quoted in a code block stays.
 fn copy_text(text: &str) -> Cow<'_, str> {
@@ -803,6 +839,11 @@ fn copy_text(text: &str) -> Cow<'_, str> {
 /// Whether `marker` stands on a line of its own outside code, as `hasMarker` in src/thread.ts
 /// decides: a review notice may come before it, and a marker quoted in code is only an example.
 fn has_marker(text: &str, marker: &str) -> bool {
+    prose(text).lines().any(|line| line.trim() == marker)
+}
+
+/// `text` with each code block and span replaced by the word "code".
+fn prose(text: &str) -> String {
     let mut prose = String::with_capacity(text.len());
     let mut i = 0;
     while i < text.len() {
@@ -827,7 +868,7 @@ fn has_marker(text: &str, marker: &str) -> bool {
         prose.push(c);
         i += c.len_utf8().max(1);
     }
-    prose.lines().any(|line| line.trim() == marker)
+    prose
 }
 
 fn feedback<'a>(project: &str, events: &[Event], e: &'a Event) -> Option<Feedback<'a>> {
@@ -842,7 +883,9 @@ fn feedback<'a>(project: &str, events: &[Event], e: &'a Event) -> Option<Feedbac
         events.iter().any(|x| matches!(x, Event::Sent { id: request, author, .. } if request == id && author.role == Role::Host))
     };
     match e {
-        Event::Posted { id, at, text, .. } => Some(Feedback { key: format!("post:{id}"), at: *at, text: text.into() }),
+        // What an agent posts unasked is copied only when it needs the person, as `itemsIn` in
+        // src/attention.ts decides for this Mac's banners.
+        Event::Posted { id, at, text, .. } if urgent || has_marker(text, NEEDS_ANSWER_MARKER) || needs_one_reading(text) || asks_unmarked(text) => Some(Feedback { key: format!("post:{id}"), at: *at, text: text.into() }),
         Event::AgentChat { id, at, .. } => {
             let text = crate::chat::phone_text(project, events, e)?;
             Some(Feedback { key: format!("{NOTE_KEY}{id}"), at: *at, text: text.into() })
@@ -1457,7 +1500,12 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         writeln!(f, "{}", serde_json::to_string(e).unwrap()).unwrap();
     }
 
+    /// A post that needs the person, so Away copies it.
     fn post(s: &Setup, id: &str, at: u64, text: &str) {
+        post_as_written(s, id, at, &format!("{NEEDS_ANSWER_MARKER}\n{text}"));
+    }
+
+    fn post_as_written(s: &Setup, id: &str, at: u64, text: &str) {
         let e = Event::Posted {
             id: id.into(),
             at,
@@ -1604,6 +1652,77 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
             "{}",
             sent[1].1
         );
+    }
+
+    #[test]
+    fn away_texts_a_post_only_when_it_needs_the_person() {
+        const MINUTE: u64 = 60_000;
+        let s = setup();
+        post_as_written(&s, "r1", MINUTE, "Merged the login fix.");
+        // Routine posts wait on no one, so they don't turn Away on either.
+        let snap = tick(&s, 20 * MINUTE, true);
+        assert_eq!((snap.mode, snap.pending), (Mode::Here, 0));
+        s.presence.set(Mode::Away, 21 * MINUTE, false).unwrap();
+        tick(&s, 22 * MINUTE, true);
+        assert!(sends(&s.plow).is_empty());
+
+        for (i, (text, said)) in [
+            ("<!-- yoke:needs-answer -->\nMerge it?", "Merge it?"),
+            ("Should I publish it?", "Should I publish it?"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let at = (23 + i as u64) * MINUTE;
+            post_as_written(&s, &format!("n{i}"), at, text);
+            tick(&s, at + 1, true);
+            let sent = sends(&s.plow);
+            assert_eq!(sent.len(), i + 1, "{sent:?}");
+            assert_eq!(sent[i].1, format!("Yoke · Yoke\n{said}"));
+        }
+    }
+
+    #[test]
+    fn away_texts_the_same_posts_the_mac_announces() {
+        // src/attention.test.ts reads the same cases through the banner's own rule.
+        #[derive(Deserialize)]
+        struct Case {
+            name: String,
+            text: String,
+            notifies: bool,
+        }
+        let cases: Vec<Case> =
+            serde_json::from_str(include_str!("../../test-fixtures/unasked-posts.json")).unwrap();
+        assert!(!cases.is_empty());
+        for case in cases {
+            let post = Event::Posted {
+                id: "p1".into(),
+                at: 1,
+                file: "p1.md".into(),
+                text: case.text,
+            };
+            let copied = feedback("p", &[], &post).is_some();
+            assert_eq!(copied, case.notifies, "{}", case.name);
+        }
+    }
+
+    #[test]
+    fn a_routine_post_queued_before_the_update_is_dropped_without_an_error() {
+        let s = setup();
+        post(&s, "o1", 2_000, "Merged the login fix.");
+        assert_eq!(tick(&s, 3_000, true).pending, 1);
+        // The same length, so the thread file reads as unchanged.
+        let thread =
+            (s.rig.bridge.store().dir().join("threads")).join(format!("{}.jsonl", s.project));
+        let was = fs::read_to_string(&thread).unwrap();
+        let now = was.replace(NEEDS_ANSWER_MARKER, &"x".repeat(NEEDS_ANSWER_MARKER.len()));
+        assert_ne!(was, now);
+        fs::write(&thread, now).unwrap();
+        s.presence.set(Mode::Away, 4_000, false).unwrap();
+        let snap = tick(&s, 5_000, true);
+        assert!(sends(&s.plow).is_empty());
+        assert_eq!((snap.pending, snap.can_retry), (0, false), "{snap:?}");
+        assert!(snap.problem.is_none(), "{snap:?}");
     }
 
     /// A line of Yoke's own about message `about`, as the thread file has it.

@@ -29,6 +29,7 @@ npm ci
 npm test               # vitest inside the Workers runtime (Miniflare)
 npm run typecheck
 npm run test:workerd   # the project server on plain workerd, with its data in a folder
+npm run test:node      # the Mac's real node against that server (a Mac with Rust; not run in CI)
 npm run deploy:staging # https://relay-staging.yoke.is; never yoke.is itself
 npm run deploy:production              # yoke.is/api/rooms*, /api/projects*, /api/nodes*, /api/orgs/*, /api/memory/*, /api/speech/*, /api/account,
                                        # /api/account/photo, /api/account/projects, /api/credits*, /api/health, /s/*, /sign-in*, /sign-up*,
@@ -47,6 +48,7 @@ A merge to main that changes `relay/` deploys staging by itself (`.github/workfl
 once the `relay-staging` environment holds a `CLOUDFLARE_API_TOKEN` that can deploy only the
 staging Worker. Until then that run skips with a notice and staging is deployed by hand as above.
 Production is never deployed from CI.
+A route added to or removed from `wrangler.toml` reaches yoke.is only with the next production deploy. `.github/workflows/relay-routes-health.yml` compares the routes listed at the commit `/api/health` names with main's, when a merge changes the file and daily, and opens an issue while they differ (`node scripts/ci/relay-routes-live.mjs` runs the same check here).
 
 Before asking anyone to approve a production deploy, run `npm run check:production-access` on the Mac
 and in the folder the deploy will run from. It reads production's deployment list and fails when a
@@ -222,6 +224,19 @@ the Mac's word with the link and refuses what would let unredacted text reach an
 any other value is 400 `bad_share`. The sealed snapshot carries the same level, and the item's page
 draws placeholders as blurs only when it says `floor` or `full`.
 
+The item's page opens no socket, and it holds no Clerk sign-in of its own. Sign in opens a
+separate tab on this relay (`sharedItemSignIn` in `relay/src/sharedItemPage.ts`), which loads Clerk and
+hands the item's tab a Clerk session token over a `BroadcastChannel` named
+`yoke-item-share:<random id>`, with the account's name. A token lasts about a minute, so while
+that tab stays open it answers each `ask` with a fresh one, and the page asks before posting a reply
+with a token that has under 30 s left, keeping the fresh one only for the same account
+(`freshSession` in `relay/src/shared-item-client.js`). Once that tab closes and the
+token runs out, the reader signs in again. The page sends the token as a bearer only on this
+section's routes that take a browser session: the member read (GET), Request to join and the reply post.
+Every route that changes the room still needs the desktop app's OAuth token. The link's key never
+reaches the relay: the host's Mac keeps each link's key in `item-shares.json`, and the page reads
+it from the fragment.
+
 A message's link is created with a card preview: POST `{visibility, sealed, preview: {name, text}}`.
 Unlike the snapshot it is plain text, so the item page's `og:title` ("Message from <name>") and
 `og:description` show it to any chat app that unfurls the link. The host's Mac redacts and cuts it
@@ -242,14 +257,18 @@ no item. The host answers by inviting them, so a share link never works as an in
 | `GET /api/rooms/<room>/join-requests` | host | `{requests: [{member, name, email, photo, share, status, created, returning}]}`, oldest first. `status` is `open`, `dismissed` or `invited`. A request goes when its person redeems an invite, or 30 days after it was first made, a dismissed one too: asking again after that starts a new, open request |
 | `PATCH /api/rooms/<room>/join-requests/<user>` `{status}` | host | 204; 400 `bad_status`, 404 `no_request`, 429 `requests_full` when reopening one while 50 are open. Any status to any other, so a dismissal or an invite can be undone |
 
-For the browser check, run `relay/scripts/fake-clerk.mjs <fixture-dir> <port> <relay-origin>`
-and run this relay on loopback with its `relay.env`. Omit the staging custom-domain
-route from the local Wrangler config so the loopback request keeps its own origin.
-From the repo root run
-`node dev/sharedItem.check.mjs <relay-origin> <fixture-dir>`. It creates a synthetic
-room, checks both visibilities, what the sign-in tab offers once signed in, the join prompt that Post opens for a reader who
+For the browser check, run `npm run test:shared-item` here, after `npm ci` in the repo root and in
+this folder. It runs `dev/sharedItem.check.mjs` against this relay on loopback with
+`relay/scripts/fake-clerk.mjs`, on free ports and with a copy of `wrangler.toml` that leaves out the
+staging custom domain, so the loopback request keeps its own origin. It stops what it started and
+deletes its files when it ends, and keeps the screenshots (`YOKE_SCREENSHOTS` names their folder).
+The check creates a synthetic room, checks both visibilities, what the sign-in tab offers once signed in, the join prompt that Post opens for a reader who
 isn't a member, Request to join from that prompt and from a members-only item (recorded once for
 the host, then shown as already asked), and revocation in Chromium, and deletes the room.
+
+To see the page after changing it, run `scripts/slot.sh -- node dev/sharedItemShots.mjs <out-dir>` from the
+repo root. It needs no relay and no Clerk: it writes screenshots of a made-up task, epic and message, and of the
+sign-in tab, at desktop and phone widths, light and dark. Add a snapshot's JSON file to shoot that item alone.
 
 A project room advertises `registry: true` in the host hello. Only the host can send a sealed `registry` frame. The Durable Object replaces its single registry value and forwards it to admitted guests. On connection or admission it replays that value independently of `since` and backlog limits. This frame has no sequence number and says nothing about current host presence. Room deletion removes the value with the room. The [project registry](../docs/project-sharing.md#project-registry) describes the contents.
 
@@ -501,10 +520,13 @@ or null when they are no longer let in. What the server does by itself has `by` 
 
 ### Your projects, and invites to an address
 
-`GET /api/projects` (no room id) is the caller's own list, `{projects, invites}`. `projects`: each server project they made or
+`GET /api/projects` (no room id) is the caller's own list, `{projects, invites}`. `projects`: each project they made or
 are in, `{project, name, role, admitted, host}`, `name` null until an Owner names it and `host` the creator's name.
-`invites`: each project an address of theirs is invited to and they haven't joined, the same without `admitted`.
-A project that hasn't moved here isn't in it. `incomplete: true` means a room couldn't answer just now, so one may be missing.
+A project that hasn't moved here is in it too, with `onServer: false`, once its creator's app has connected to its room
+or someone is in it (a room kept only for a project's shared links is not). Its `name` is the one the creator's app sets with
+`PATCH /api/projects/<room>/name` once its room is connected, and again after a rename; null until then.
+`invites`: each server project an address of theirs is invited to and they haven't joined, the same without `admitted`.
+`incomplete: true` means a room couldn't answer just now, so one may be missing.
 
 An invite is to an address, not to whoever holds a link: only someone Clerk says has **verified** that address can see
 or take it, primary or not. Taking it ends every invite to any address of theirs, and so does leaving or being removed. They are let in at once, with no Admit, unless the creator removed them
@@ -764,6 +786,20 @@ does not enable deploys. See [hosting setup](../hosting/README.md) for the envir
   HTML page ends with a small "Hosted with Yoke · Report abuse" line linking to Yoke's support
   form (each style `!important`, so the site's CSS doesn't restyle or hide it by accident; the header
   is the part a site can't remove). Answers 200 `{ url }`.
+  A Worker project adds `"worker": { "main": "worker.js", "modules": [{ "name": "worker.js", "data": "<base64>" }], "compatibility_date": "YYYY-MM-DD", "compatibility_flags": [], "assets": { "binding", "html_handling", "not_found_handling", "run_worker_first" }, "vars": { "NAME": "text" } }`,
+  its code as `wrangler deploy --dry-run` built it, and its `files` are then its static assets (none
+  is allowed, and `/index.html` isn't required). Modules are ES modules (`.js`, `.mjs`) or
+  `.wasm`, `.txt`, `.html` and `.bin` data, at most 100, with relative names of plain segments, and
+  they count toward the 10 MiB; `main` is one of the JavaScript modules. `compatibility_date` is a real
+  day no later than today, and the only `compatibility_flags` taken are `nodejs_compat`,
+  `nodejs_compat_v2`, `no_nodejs_compat_v2` and `nodejs_als`. The only bindings it gets
+  are its assets binding and up to 50 plain-text `vars` (1,024 characters each): never a KV,
+  service or other binding, which would reach past the outbound policy. Its code is uploaded only
+  into the dispatch namespace (`DEPLOY_DISPATCH_NAMESPACE`), where the dispatcher checks access,
+  sets the CPU and subrequest limits and sends its fetches through the outbound Worker; without a
+  namespace a Worker project answers 409 `workers_not_hosted` before anything is charged. A bad
+  Worker answers 400 `invalid_worker`, or `invalid_module` with the module's name as `path`, and
+  413 `too_many_modules` or `too_many_vars`.
 - `POST /api/deploys/<project>/rollback` points that Worker back at the upload before the one it
   serves: the newest earlier deployment of a different version (by `created_on`), so rolling back
   again returns to the newer upload. A version carries its own static assets. Answers 200
@@ -795,8 +831,9 @@ does not enable deploys. See [hosting setup](../hosting/README.md) for the envir
   `deploy-access.jsonl`.
 - `GET /api/deploys/<project>` answers the state of the caller's preview, for anyone signed
   in (before the allowlist, so the price shows before a first deploy and a paused site's owner can
-  read why): 200 `{ state, paid_until, price_credits }`, where `state` is `none`, `live`, `paused`
-  or `down` and `paid_until` is epoch milliseconds (null before the first deploy).
+  read why): 200 `{ state, paid_until, price_credits, workers }`, where `state` is `none`, `live`, `paused`
+  or `down`, `paid_until` is epoch milliseconds (null before the first deploy), and `workers` is
+  true when this relay takes a Worker project's code (namespace hosting is configured).
 - Deploy pack: a live preview costs 5 credits for each 30 days it is up, debited from the person's
   `CreditAccount` as `deploy:<ydp-name>:<period>` (feature `deploy_pack`), so a retried charge
   never debits twice. A deploy outside a paid period charges before anything reaches Cloudflare;
@@ -961,7 +998,19 @@ To keep a copy, its creator reads the project through `/events`, `/tasks`, `/cha
    still-valid token publishes nothing. If a takedown
    fails, or previews are live while the Cloudflare secrets are unset, the answer is 502
    `previews_takedown_failed` and Clerk is not touched; a retry finishes the rest.
-3. Next, the person's directory is marked deleted, and the item links shared from every
+3. Next, the person leaves each project others made that they joined. Each room adds itself to
+   the joiner's directory when they redeem an invite and whenever they connect; for each room
+   listed there, the room takes them out as a removal does (their membership, their name, email,
+   photo and addresses, invites waiting for those addresses, their member keys, the frames from or
+   to them, and their sockets), drops their own request to join, tells the room they left (a
+   `member` frame with `left: true` and their id, as a leave sends) and deletes the name from their
+   member events in the [project log](#project-server). What they wrote stays, under their user id.
+   A room never takes out its own creator this way. Each room leaves the list once done; if one
+   fails the answer is 502 `joined_projects_failed`, nothing else goes, and a retry goes on from
+   that room. Known limits: a room someone joined before rooms listed themselves (2026-12-19), and
+   hasn't connected to since, isn't listed, so it keeps them; and deletion reaches only the relay
+   the app deletes through, so rooms on another relay (`relay-staging.yoke.is`) keep them.
+4. Next, the person's directory is marked deleted, and the item links shared from every
    room it lists are revoked. A room it doesn't list (made before quotas, or one whose
    deletion stopped after freeing its slot) checks the mark before it serves or takes a
    shared item, a reply to one or a request to join from one, and closes its items the first time it finds it. From then on no room of
@@ -972,7 +1021,7 @@ To keep a copy, its creator reads the project through `/events`, `/tasks`, `/cha
    again. What the person wrote in projects others created stays in those projects' logs, under their user id.
    If that fails the answer is 502 `item_shares_revoke_failed` and Clerk is not
    touched; a retry finishes the rest.
-4. Only then is the Clerk user deleted (`DELETE {CLERK_API_URL}/v1/users/<user>`,
+5. Only then is the Clerk user deleted (`DELETE {CLERK_API_URL}/v1/users/<user>`,
    default `https://api.clerk.com`), which ends their sessions and memberships. A 404
    counts as already deleted, so a retry after a lost answer succeeds. Any other
    failure is 502 `account_deletion_failed`; retrying purges again (a no-op) and

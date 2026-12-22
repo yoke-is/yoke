@@ -1,11 +1,11 @@
-// The sidebar's bottom row: who is signed in (or Sign up / Sign in), and a menu above it with
+// The sidebar's bottom row: who is signed in (or Sign up or log in), and a menu above it with
 // Settings, Help, Sign out and Yoke's version and updates.
-import { ChevronDown, ChevronRight, LogIn } from "lucide";
+import { ChevronDown, ChevronRight, CloudOff, LogIn } from "lucide";
 import { call, render, setMode, state } from "../app";
 import { button, h } from "../dom";
 import { avatar } from "../photos";
 import { openProfile, ownPhoto } from "../profile";
-import { clearWelcome, openAccount, shownName, signedInPerson, signOut, startSignIn, welcomeLine, type Person } from "../signin";
+import { clearWelcome, openAccount, recheckSignIn, shownName, signedInPerson, signInUnchecked, signOut, startSignIn, welcomeLine, type Person } from "../signin";
 import { openHelp } from "./helpCard";
 import { icon, iconButton } from "./icons";
 import { updateMenuItems, updateReady } from "./versionLabel";
@@ -27,11 +27,28 @@ function setOpen(on: boolean, byPointer = false) {
   outside?.abort();
   outside = null;
   if (on) {
-    // A press anywhere outside the menu and its row closes it.
-    outside = new AbortController();
+    // A press anywhere outside the menu and its row closes it, once its click is done: closing
+    // sooner draws the page again and the click misses the control it landed on.
+    const ctl = new AbortController();
+    outside = ctl;
+    const listen = { capture: true, signal: ctl.signal };
+    let pressedOutside = false;
+    const closeAfter = () => setTimeout(() => {
+      if (open && outside === ctl) setOpen(false, true);
+    });
     document.addEventListener("pointerdown", (e) => {
-      if (!(e.target instanceof Element && e.target.closest(".account"))) setOpen(false, true);
-    }, { capture: true, signal: outside.signal });
+      pressedOutside = !(e.target instanceof Element && e.target.closest(".account"));
+    }, listen);
+    document.addEventListener("pointercancel", () => (pressedOutside = false), listen);
+    // A press ends in a click (the main button), an auxclick (another) or a context menu
+    // (a right-click, or Ctrl-click on the Mac); each closes it once its own handlers have run.
+    const ended = (e: MouseEvent) => {
+      const pressed = pressedOutside;
+      pressedOutside = false;
+      // A click with detail 0 (Enter or Space, a script's or assistive technology's) isn't that press.
+      if (pressed && (e.type === "contextmenu" || e.detail !== 0)) closeAfter();
+    };
+    for (const type of ["click", "auxclick", "contextmenu"] as const) document.addEventListener(type, ended, listen);
   }
   render();
   // Keyboard focus goes into the menu when it opens and back to the row when it closes.
@@ -131,9 +148,18 @@ export function accountMenu(): HTMLElement {
     const more = iconButton(ChevronDown, "Settings and updates", () => setOpen(!open), "account-more");
     more.setAttribute("aria-haspopup", "menu");
     more.setAttribute("aria-expanded", String(open));
-    row = h("div", { class: "account-row signed-out" }, button([icon(LogIn), h("span", { class: "label" }, "Sign up / Sign in")], () => { close(); startSignIn(); }, "btn sign-in"), more);
+    // The saved sign-in couldn't be checked: it may well still work, so this doesn't offer a new one.
+    const main = signInUnchecked()
+      ? withTitle(button([icon(CloudOff), h("span", { class: "label" }, "Couldn't reach sign-in")], () => { close(); void recheckSignIn(); }, "btn sign-in-unchecked"), "Try again")
+      : button([icon(LogIn), h("span", { class: "label" }, "Sign up or log in")], () => { close(); startSignIn(); }, "btn sign-in");
+    row = h("div", { class: "account-row signed-out" }, main, more);
   }
   // A ready update marks the row, so it is seen without opening the menu.
   if (updateReady()) row.append(h("span", { class: "update-dot", role: "img", "aria-label": "Update ready" }));
   return h("div", { class: "account" }, welcomeLine(), open ? menu(p) : null, row);
+}
+
+function withTitle(el: HTMLElement, title: string): HTMLElement {
+  el.title = title;
+  return el;
 }

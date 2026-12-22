@@ -8,15 +8,16 @@ import { openInlineSketch, discardSketch, draftInProgress, dropSketches, sketchI
 import { connectionsRunning } from "../stopSignal";
 import { closeX } from "./closeX";
 import { call, render, state } from "../app";
-import { adding, withAttachments, type Attachment, type DraftAttachment } from "../attachLogic";
+import { adding, withAttachments, type Attachment, type DraftAttachment, type RoomPicture } from "../attachLogic";
 import { blobToBase64, PNG_URL, toBase64 } from "../base64";
 import { button, h } from "../dom";
 import type { Project } from "../logic";
 import type { UiError } from "../logic";
 import { CanvasIcon, iconButton } from "./icons";
 import { attachmentTile } from "./attachmentTile";
+import { keepSketchSnapshot } from "./keepInLibrary";
 import { isGuestIn, roleIn } from "../role";
-import { fitRoomImage, ROOM_IMAGE_LIMIT } from "../roomImage";
+import { fitRoomImages, ROOM_PICTURES, TOO_MANY_PICTURES } from "../roomImage";
 
 const files = new Map<string, DraftAttachment[]>();
 /** What the strip says besides the files: why something failed, or the Screen Recording card. */
@@ -28,6 +29,10 @@ const notes = new Map<string, Note>();
 const DENIED = "Turn on Screen Recording for Yoke, then reopen Yoke.";
 
 const attached = (id: string) => files.get(id) ?? [];
+/** An invited member's picture fitted again on a later paste, and the one it was first attached
+ *  as, so a message sent before that paste still clears it. */
+const firstAttached = new WeakMap<DraftAttachment, DraftAttachment>();
+const first = (f: DraftAttachment) => firstAttached.get(f) ?? f;
 
 /** What `id`'s next message carries: the words, then what's attached, and the attachments it took. */
 export function messageFor(id: string, text: string): Outgoing {
@@ -45,7 +50,8 @@ export interface Outgoing {
 /** The message went: what it carried is no longer pending; anything attached since stays. */
 export function sentWith(id: string, { sent, note }: Outgoing) {
   if (note && notes.get(id) === note) notes.delete(id);
-  const left = attached(id).filter((f) => !sent.includes(f));
+  const gone = new Set(sent.map(first));
+  const left = attached(id).filter((f) => !gone.has(first(f)));
   if (left.length) files.set(id, left);
   else files.delete(id);
 }
@@ -84,11 +90,19 @@ async function add(p: Project, path: string) {
 
 const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
 
-/** A host gives their agents a readable path. An invited member sends the image in the room. */
-export async function attachPngFiles(p: Project, picked: File[]) {
+/** A host gives their agents a readable path. An invited member sends the image in the room.
+ *  One paste at a time: an invited member's pictures are fitted again together on each. */
+let pasting = Promise.resolve();
+export function attachPngFiles(p: Project, picked: File[]): Promise<void> {
+  pasting = pasting.catch(() => {}).then(() => attachPngFilesNow(p, picked));
+  return pasting;
+}
+
+async function attachPngFilesNow(p: Project, picked: File[]) {
   const guest = isGuestIn(p.id);
   const stillInProject = () => state.projects.some(({ id }) => id === p.id) && isGuestIn(p.id) === guest;
   let failed: { error: unknown } | undefined;
+  const added: RoomPicture[] = [];
   for (const file of picked) {
     if (!stillInProject()) return;
     try {
@@ -99,13 +113,8 @@ export async function attachPngFiles(p: Project, picked: File[]) {
       if (!stillInProject()) return;
       const png = toBase64(bytes);
       const name = file.name || "Screenshot.png";
-      if (guest) {
-        const image = await fitRoomImage(PNG_URL + png);
-        if (!stillInProject()) return;
-        const used = attached(p.id).reduce((size, f) => size + (f.path === undefined ? f.image.length : 0), 0);
-        if (used + image.length > ROOM_IMAGE_LIMIT) throw new Error("The images are too large for one room message. Send them separately.");
-        keepAttachment(p, { name, thumb: image, image });
-      } else {
+      if (guest) added.push({ name, thumb: "", image: "", source: PNG_URL + png });
+      else {
         const path = await call<string>("drawing_save", { png });
         if (!stillInProject()) return;
         await attach(p, path, name);
@@ -114,7 +123,37 @@ export async function attachPngFiles(p: Project, picked: File[]) {
       failed = { error: e };
     }
   }
+  if (added.length && stillInProject()) {
+    try {
+      await keepRoomPictures(p, added, stillInProject);
+    } catch (e) {
+      // One note at a time: a file that couldn't be read is named over the five-picture limit.
+      failed ??= { error: e };
+    }
+  }
   if (failed && stillInProject()) attachError(p, failed.error);
+}
+
+/** Every picture goes in the one room message, so all of an invited member's, kept and `added`,
+ *  are fitted again to their share of it, once per paste. Past ROOM_PICTURES the rest are refused. */
+async function keepRoomPictures(p: Project, added: RoomPicture[], stillInProject: () => boolean) {
+  const kept = attached(p.id).filter((f): f is RoomPicture => f.path === undefined);
+  const taken = added.slice(0, Math.max(0, ROOM_PICTURES - kept.length));
+  const pictures = [...kept, ...taken];
+  if (taken.length) {
+    const fitted = await fitRoomImages(pictures.map((f) => f.source ?? f.image));
+    if (!stillInProject()) return;
+    const refit = new Map(pictures.map((f, i) => {
+      const again = { ...f, thumb: fitted[i], image: fitted[i] };
+      firstAttached.set(again, first(f));
+      return [f, again];
+    }));
+    // One removed while fitting stays removed.
+    files.set(p.id, [...attached(p.id).map((f) => (f.path === undefined && refit.get(f)) || f), ...taken.map((f) => refit.get(f)!)]);
+    notes.delete(p.id);
+    render();
+  }
+  if (taken.length < added.length) throw new Error(TOO_MANY_PICTURES);
 }
 
 export async function attachFile(p: Project) {
@@ -163,6 +202,9 @@ async function capture(p: Project) {
   }
 }
 
+/** What a sketch is called, attached or kept in the Library. */
+const sketchName = (draft: SketchDraft) => draft.note.trim() || "Sketch feedback";
+
 let canvasAdapter: () => Promise<CanvasAdapter> = loadAdapter;
 /** Test hook: the canvas editor the Canvas dialog draws with. */
 export function useCanvasAdapter(a: () => Promise<CanvasAdapter>) {
@@ -194,6 +236,7 @@ export async function draw(p: Project, start?: string): Promise<boolean> {
       load: () => (seed ? Promise.resolve(seed) : load()),
       seeded: !!seed,
       save: draft => call("sketch_draft", { id: p.id, draft, clear: draft === null }),
+      snapshot: (draft, png) => keepSketchSnapshot(p.id, sketchName(draft), png),
       adapter: () => canvasAdapter(),
       changed: render,
       running: () => connectionsRunning(),
@@ -205,7 +248,7 @@ export async function draw(p: Project, start?: string): Promise<boolean> {
         const image = frozen.image ??= await call<Attachment>("chat_attach", { id: p.id, path: frozen.path });
         if (!connectionsRunning()) throw new Error("stopped");
         const editable = await call<Attachment>("chat_attach", { id: p.id, path: frozen.path.replace(/\.png$/, ".excalidraw") });
-        image.name = draft.note.trim() || "Sketch feedback";
+        image.name = sketchName(draft);
         image.sketch = /Sketch-([^/]+)\.png$/.exec(frozen.path)?.[1];
         files.set(p.id, adding(adding(attached(p.id), image), editable));
         notes.delete(p.id);

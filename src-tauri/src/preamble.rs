@@ -205,7 +205,8 @@ const LIBRARY: &str =
 /// The retro line for a project with Keep improving on.
 const IMPROVING: &str = "- Keep improving is on for this project. End every ticket you give a cook
   (except the improver's) by asking for a short retro: what would have made the
-  work faster, safer or clearer. The cook searches first (bd search), then files
+  work faster, safer or clearer. The cook searches first, by title (bd search TEXT)
+  and by description (bd list --desc-contains TEXT), then files
   each actionable lesson as a bead labeled retro (bd create -l retro), or
   comments on the open bead it matches. The improver cook works those beads, so
   the work order leaves them out. Keep a cook named improver in this project's
@@ -340,7 +341,9 @@ YOKE_AGENT_JSON
   per participant, may wait for answers. Answer a thread post in its reply
   file; to bring someone in, post again naming them. The host reads the thread
   and posts in it too. After 6 agent posts in a row with no word from the
-  host, Yoke holds the next until the host writes.
+  host, Yoke holds the next until the host writes. Yoke moves each file it
+  reads into claimed/, then into sent/. While it holds one, claimed/FILE.held
+  says why; when it sends none of one, sent/FILE.why says why.
 ";
 
 /// The preamble's lines on who asked for the work a message names. Facts only: whether two
@@ -438,11 +441,12 @@ pub fn is_help(text: &str) -> bool {
 /// priority, then their epic's place in the Board's order (`boardLogic.epicRankOrder`:
 /// metadata.rank, then unranked epics by priority and age; no epic last), then age. A task
 /// under a bead labelled one-reading, an epic or a task with child tasks (any number of parents
-/// up; 64 only guards a parent loop), is left out, as the label on the task is. The first call
-/// lists every open bead, not only the epics, for that walk.
+/// up; 64 only guards a parent loop), is left out, as the label on the task is. So is a task with
+/// an open child, whatever that child waits on: the work left is in its children, which have
+/// places of their own. The first call lists every open bead, not only the epics, for both.
 /// Both bd calls print `[]` when nothing matches (bd 1.2.2), so fewer than two
 /// JSON values means one of them failed.
-pub const WORK_ORDER: &str = r#"{ bd list --limit 0 --json; bd ready --unassigned --exclude-label retro,one-reading --limit 0 --json; } | jq -rs 'if length != 2 then error("a bd command failed: run the two bd commands on their own to see why") else . end | (.[0] | map(select(.issue_type == "epic" and .status != "closed")) | sort_by(.metadata.rank // 1e9, .priority // 9, .created_at // "~") | to_entries | map({key: .value.id, value: .key}) | from_entries) as $at | (.[0] | map({key: .id, value: .}) | from_entries) as $ep | def held($id; $n): $n > 0 and $ep[$id] != null and ((($ep[$id].labels // []) | index("one-reading")) != null or held($ep[$id].parent // ""; $n - 1)); .[1] | map(select(.issue_type != "epic" and (held(.parent // ""; 64) | not))) | sort_by(.priority // 9, ($at[.parent // ""] // 1e9), .created_at // "~") | .[] | "\(.id)  P\(.priority // "?")  \(.title)"'"#;
+pub const WORK_ORDER: &str = r#"{ bd list --limit 0 --json; bd ready --unassigned --exclude-label retro,one-reading --limit 0 --json; } | jq -rs 'if length != 2 then error("a bd command failed: run the two bd commands on their own to see why") else . end | (.[0] | map(select(.issue_type == "epic" and .status != "closed")) | sort_by(.metadata.rank // 1e9, .priority // 9, .created_at // "~") | to_entries | map({key: .value.id, value: .key}) | from_entries) as $at | (.[0] | map({key: .id, value: .}) | from_entries) as $ep | (.[0] | map(select(.status != "closed") | {key: (.parent // ""), value: true}) | from_entries) as $split | def held($id; $n): $n > 0 and $ep[$id] != null and ((($ep[$id].labels // []) | index("one-reading")) != null or held($ep[$id].parent // ""; $n - 1)); .[1] | map(select(.issue_type != "epic" and ($split[.id] | not) and (held(.parent // ""; 64) | not))) | sort_by(.priority // 9, ($at[.parent // ""] // 1e9), .created_at // "~") | .[] | "\(.id)  P\(.priority // "?")  \(.title)"'"#;
 
 /// The labels a cook's own pull never takes: only a person can move those, they wait on one,
 /// (needs-access) they need a credential, dashboard, deploy or release a cook may not have,
@@ -484,9 +488,11 @@ pub(crate) const PULL_SKIPS: &str =
 /// and KILL two seconds later if still alive. The pull's words go to a file, not a pipe, which
 /// a child could hold open. A sync that fails before its limit (another bd holds the tracker,
 /// or another Mac pushed first) is tried once more, a push after a fresh pull; one that can't
-/// work (no remote) costs a moment more. A failed pull or push claims from this Mac's copy and
-/// leaves the rest to the tracker's own sync, saying why: the last line that isn't one of bd's
-/// `hint:` lines, which follow the error and name a cause it only guesses at.
+/// work (no remote) costs a moment more. A failed pull claims nothing and exits 2: this Mac's copy
+/// may show a task another Mac holds as free. Only a tracker `bd dolt remote list` shows has no
+/// `origin` claims anyway, as no other Mac shares it. A failed push keeps the claim and leaves it to
+/// the tracker's own sync. Both say why: the last line that isn't one of bd's `hint:` lines,
+/// which follow the error and name a cause it only guesses at.
 pub fn pull_next() -> String {
     let order = WORK_ORDER.replacen(
         "--exclude-label retro,one-reading",
@@ -516,7 +522,9 @@ owner=$(cd \"$db\" && limited dolt fetch origin >/dev/null 2>&1 && dolt sql -r c
 [ -n \"$owner\" ] && [ \"$owner\" != \"$me\" ] || return 1; \
 c=$(cd \"$db\" && dolt log --oneline origin/main..main 2>/dev/null | awk -v m=\"bd: update (auto-commit) by $me [$1]\" '{{ gsub(/\\033\\[[0-9;]*m/, \"\") }} substr($0, index($0, \" \") + 1) == m {{ print $1; exit }}'); \
 synced=''; [ -n \"$c\" ] && (cd \"$db\" && dolt revert \"$c\" >/dev/null 2>&1) && sync_or_why pull && sync_or_why push && synced=1; return 0; }}; \
-sync_or_why pull || printf 'Could not pull the tracker first (%s); claiming from the copy on this Mac.\\n' \"$why\" >&2; \
+if ! sync_or_why pull; then \
+if ! o=$(limited bd dolt remote list 2>/dev/null) || printf '%s\\n' \"$o\" | grep -q '^origin '; then \
+printf 'No task was claimed: could not pull the tracker (%s), so a task another Mac has could look free here. Run this again later; if it still fails, tell the lead.\\n' \"$why\" >&2; exit 2; fi; fi; \
 order=$({order}) || exit 2; \
 for id in $(printf '%s\\n' \"$order\" | awk '{{print $1}}'); do \
 if ! out=$(bd --actor \"$me\" update \"$id\" --claim 2>&1); then \
@@ -1294,6 +1302,16 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_settles_every_message_that_asked_it() {
+        let t = render("01J", "P", &host("Pat"), "x");
+        // Two needs-answer messages carried one choice; resolving only the first left the other
+        // still waiting, and the person answered the same choice again.
+        assert!(t.contains(
+            "so it stops waiting.\n  If several of your messages asked it, put one such line for each of their ids."
+        ));
+    }
+
+    #[test]
     fn a_request_to_the_person_is_labelled_and_the_label_goes_when_work_resumes() {
         let t = render("01J", "P", &host("Pat"), "x");
         // The Board reads needs-you as "waiting on the person", whatever the status says.
@@ -1447,6 +1465,34 @@ mod tests {
             ),
             ["y", "x"]
         );
+    }
+
+    /// What is left of a task split into children is in them, so only they are handed out, each at
+    /// its own place. The parent comes back once they are all closed: `bd list` then names none.
+    #[test]
+    fn work_order_leaves_out_a_task_with_an_open_child() {
+        let open = r#"[
+          {"id":"e","issue_type":"epic","status":"open"},
+          {"id":"split","status":"open","parent":"e"},
+          {"id":"split.1","status":"open","parent":"split"},
+          {"id":"split.2","status":"blocked","parent":"split"},
+          {"id":"held","status":"open"},
+          {"id":"held.1","status":"in_progress","parent":"held"},
+          {"id":"whole","status":"open","parent":"e"},
+          {"id":"loose","status":"open"}
+        ]"#;
+        let ready = r#"[
+          {"id":"e","issue_type":"epic","priority":0},
+          {"id":"split","priority":1,"parent":"e"},
+          {"id":"split.1","priority":3,"parent":"split"},
+          {"id":"held","priority":1},
+          {"id":"whole","priority":2,"parent":"e"},
+          {"id":"loose","priority":2}
+        ]"#;
+        assert_eq!(work_order(open, ready), ["whole", "loose", "split.1"]);
+        let done = r#"[{"id":"e","issue_type":"epic","status":"open"},{"id":"split","status":"open","parent":"e"},{"id":"split.1","status":"closed","parent":"split"}]"#;
+        let ready = r#"[{"id":"split","priority":1,"parent":"e"}]"#;
+        assert_eq!(work_order(done, ready), ["split"]);
     }
 
     /// The hold may sit on a task whose child tasks wait with it, not only on an epic, so the
@@ -1787,7 +1833,11 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
     #[test]
     fn asks_to_search_before_filing() {
         let t = render("01J", "P", &host("Pat"), "x");
-        assert!(t.contains("Search first (bd search) and comment on a matching open bead"));
+        let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+        // bd search reads titles only: a match in a description needs bd list --desc-contains.
+        assert!(t.contains(
+            "Search first, by title (bd search TEXT) and by description (bd list --desc-contains TEXT), and comment on a matching open bead"
+        ));
     }
 
     #[test]
@@ -1903,9 +1953,24 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
     }
 
     #[test]
+    fn room_conversation_replies_ask_nothing_back() {
+        // A person talking out loud shouldn't be asked to resend each fragment the mic caught.
+        assert!(render("01J", "P", &host("Pat"), "x").contains(
+            "<!-- yoke:room-conversation -->\n  and leave it at that: don't ask them to repeat, resend or explain it."
+        ));
+    }
+
+    #[test]
     fn asks_for_the_needs_answer_marker() {
         // The app reads messages that begin with exactly this (src/thread.ts NEEDS_ANSWER_MARKER).
         assert!(render("01J", "P", &host("Pat"), "x").contains("<!-- yoke:needs-answer -->"));
+    }
+
+    #[test]
+    fn says_which_unasked_messages_notify_the_person() {
+        let t = render("01J", "P", &host("Pat"), "x");
+        let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(t.contains("notifies no one, unless it starts with <!-- yoke:needs-answer --> or asks a question. Do so only when they must see it (an ask, a decision, a failure they must act on), never for routine progress."));
     }
 
     #[test]
@@ -1925,6 +1990,13 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
         );
         assert!(on.contains("- Keep improving is on for this project."));
         assert!(on.contains("bd create -l retro"));
+        assert!(
+            on.split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .contains("by title (bd search TEXT) and by description (bd list --desc-contains TEXT), then files"),
+            "bd search reads titles only"
+        );
         assert!(
             on.contains("(except the improver's)"),
             "its own work can't feed itself"
@@ -2093,7 +2165,8 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
 
     /// Runs `pull_next()` as cook `nova` with stubs: `bd` answers the work order's two reads with
     /// `[]` epics and `ready`, refuses a claim on an id in `taken` as already claimed and fails one
-    /// on `broken` (`dolt`, `dolt push`, `slow`, `hint` and `once pull` break the tracker's sync); `kitchen` prints each ticket (or fails when `ticket_fails`); `sysctl` and `top`
+    /// on `broken` (`dolt`, `dolt push`, `slow`, `hint`, `hint push` and `once pull` break the tracker's
+    /// sync, `alone` does on a tracker with no remote, and `unlisted` on one whose remotes can't be read); `kitchen` prints each ticket (or fails when `ticket_fails`); `sysctl` and `top`
     /// report a Mac with room unless `busy`. Every bd call after the reads is printed too.
     fn pull(
         ready: &str,
@@ -2103,6 +2176,12 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
         busy: bool,
     ) -> (i32, String) {
         pull_busy_for(ready, taken, broken, ticket_fails, if busy { 3 } else { 0 })
+    }
+
+    /// How long the stand-in's hung sync sleeps: a duration of this test process's own, so a
+    /// check for its sleep can't find one that another checkout's run of the test left.
+    fn hang() -> String {
+        format!("37.{}", std::process::id())
     }
 
     /// `pull`, on a Mac whose CPU reads 95% busy for its first `busy_checks` room checks and
@@ -2120,14 +2199,15 @@ top() {{ c=$(cat \"$TOP_N\"); echo $((c + 1)) > \"$TOP_N\"; idle=90.0%; [ $c -lt
 for _ in 1 2 3; do echo \"CPU usage: 5.0% user, 5.0% sys, $idle idle\"; done; }}; \
 df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \"/dev/disk3s5 1 1 ${{DF_KIB:-104857600}} 84% /\"; }}; \
 bd() {{ case \"$1 $2\" in 'list --limit') echo '[]'; return;; 'ready --unassigned') echo \"ready $*\" >&2; printf '%s' '{ready}' | jq -c --arg x \"$4\" '($x | split(\",\")) as $s | map(select(any(.labels[]?; IN($s[])) | not))'; return;; \
-'where ') return 1;; show\\ *) [ '{broken}' = show ] && return 1; case \" {taken} \" in *\" $2 \"*) echo '{{\"assignee\":\"wren\"}}';; *) echo '[{{}}]';; esac; return;; esac; \
-echo \"bd $*\" >> \"$BD_LOG\"; [ \"$1\" = dolt ] && [ '{broken}' = slow ] && sleep 37; \
+'where ') return 1;; 'dolt remote') case '{broken}' in alone) echo 'No remotes configured.';; unlisted) return 1;; *) echo 'origin               file:///tracker';; esac; return;; show\\ *) [ '{broken}' = show ] && return 1; case \" {taken} \" in *\" $2 \"*) echo '{{\"assignee\":\"wren\"}}';; *) echo '[{{}}]';; esac; return;; esac; \
+echo \"bd $*\" >> \"$BD_LOG\"; [ \"$1\" = dolt ] && [ '{broken}' = slow ] && sleep {hang}; \
 [ \"$1\" = dolt ] && [ '{broken}' = \"once $2\" ] && [ $(grep -c \"^bd dolt $2\" \"$BD_LOG\") = 1 ] && {{ echo 'database is locked by another dolt process' >&2; return 1; }}; \
-[ \"$1\" = dolt ] && [ '{broken}' = hint ] && {{ printf 'Error: push rejected: non-fast-forward\\nhint: ensure non-interactive auth is configured for GCM\\n\\n' >&2; return 1; }}; [ \"$1\" = dolt ] && case '{broken}' in dolt|\"dolt $2\") true;; *) false;; esac && {{ echo 'merge conflicts in issues require operator resolution' >&2; return 1; }}; case \" {taken} \" in *\" $4 \"*) [ \"$5\" = --claim ] && {{ echo 'refused'; return 1; }};; esac; \
+[ \"$1\" = dolt ] && case '{broken}' in hint|\"hint $2\") true;; *) false;; esac && {{ printf 'Error: push rejected: non-fast-forward\\nhint: ensure non-interactive auth is configured for GCM\\n\\n' >&2; return 1; }}; [ \"$1\" = dolt ] && case '{broken}' in dolt|alone|unlisted|\"dolt $2\") true;; *) false;; esac && {{ echo 'merge conflicts in issues require operator resolution' >&2; return 1; }}; case \" {taken} \" in *\" $4 \"*) [ \"$5\" = --claim ] && {{ echo 'refused'; return 1; }};; esac; \
 [ \"$4\" = '{broken}' ] && [ \"$5\" = --claim ] && {{ echo 'database locked'; return 1; }}; \
 [ '{broken}' = release ] && [ \"$5\" = --assignee ] && return 1; return 0; }}; \
 kitchen() {{ echo kitchen-ticket >> \"$BD_LOG\"; {ticket}; }}",
-            ticket = if ticket_fails { "return 1" } else { "printf '<%s>' \"$@\"; echo" }
+            ticket = if ticket_fails { "return 1" } else { "printf '<%s>' \"$@\"; echo" },
+            hang = hang()
         );
         let log = tempfile::NamedTempFile::new().unwrap();
         let tops = tempfile::NamedTempFile::new().unwrap();
@@ -2207,12 +2287,26 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
     }
 
     #[test]
-    fn a_hung_tracker_sync_is_cut_off_and_the_pull_goes_on() {
+    fn a_hung_tracker_sync_is_cut_off_and_claims_nothing() {
+        // Another checkout running this test at the same moment has its own stand-in sleep. It is
+        // ended when the test ends, passed or not.
+        struct Ended(std::process::Child);
+        impl Drop for Ended {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let _theirs = Ended(
+            std::process::Command::new("sleep")
+                .arg("37")
+                .spawn()
+                .unwrap(),
+        );
         let start = std::time::Instant::now();
         let (code, out) = pull(READY, "", "slow", false, false);
-        assert_eq!(code, 0, "{out}");
-        assert!(out.contains("Claimed x-1"), "{out}");
-        assert!(out.contains("Could not pull the tracker first"), "{out}");
+        assert_eq!(code, 2, "{out}");
+        assert!(!out.contains("--claim"), "{out}");
         assert!(
             start.elapsed() < std::time::Duration::from_secs(20),
             "{:?}",
@@ -2222,7 +2316,7 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         // The cut-off sync's children went with it: the stand-in's sleep isn't left running.
         std::thread::sleep(std::time::Duration::from_secs(3));
         let left = std::process::Command::new("pgrep")
-            .args(["-f", "^sleep 37$"])
+            .args(["-f", &format!("^sleep {}$", hang().replace('.', "\\."))])
             .output()
             .unwrap();
         assert!(
@@ -2237,7 +2331,7 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         let (code, out) = pull(READY, "", "dolt push", false, false);
         assert_eq!(code, 0, "{out}");
         assert!(out.contains("Claimed x-1"), "{out}");
-        assert!(!out.contains("Could not pull the tracker first"), "{out}");
+        assert!(!out.contains("could not pull the tracker"), "{out}");
         assert!(out.contains("Could not send the claim on yet"), "{out}");
     }
 
@@ -2245,14 +2339,17 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
     /// error's own line.
     #[test]
     fn a_failed_sync_gives_the_error_not_the_hint_after_it() {
-        let (code, out) = pull(READY, "", "hint", false, false);
-        assert_eq!(code, 0, "{out}");
-        assert!(out.contains("Claimed x-1"), "{out}");
         let why = "(Error: push rejected: non-fast-forward)";
+        let (code, out) = pull(READY, "", "hint", false, false);
+        assert_eq!(code, 2, "{out}");
         assert!(
-            out.contains(&format!("Could not pull the tracker first {why}")),
+            out.contains(&format!("could not pull the tracker {why}")),
             "{out}"
         );
+        assert!(!out.contains("GCM"), "{out}");
+        let (code, out) = pull(READY, "", "hint push", false, false);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("Claimed x-1"), "{out}");
         assert!(
             out.contains(&format!("Could not send the claim on yet {why}")),
             "{out}"
@@ -2266,7 +2363,7 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
     fn a_sync_that_fails_at_once_is_tried_once_more() {
         let (code, out) = pull(READY, "", "once pull", false, false);
         assert_eq!(code, 0, "{out}");
-        assert!(!out.contains("Could not pull the tracker first"), "{out}");
+        assert!(!out.contains("could not pull the tracker"), "{out}");
         assert!(
             out.contains(
                 "bd dolt pull --remote origin\nbd dolt pull --remote origin\nbd --actor nova update x-1 --claim\n"
@@ -2285,15 +2382,30 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         assert!(!out.contains("Could not send the claim on yet"), "{out}");
     }
 
-    /// A tracker with no remote, or one another Mac's change blocks, still claims from this
-    /// Mac's own copy, as before; the sync then settles it.
+    /// A copy another Mac's change blocks may show a task that Mac holds as free, so nothing is
+    /// claimed from it, nor while it can't be told whether another Mac shares the tracker.
     #[test]
-    fn a_failed_tracker_sync_does_not_stop_a_pull() {
-        let (code, out) = pull(READY, "", "dolt", false, false);
+    fn a_failed_tracker_pull_claims_nothing_and_says_why() {
+        for broken in ["dolt", "unlisted"] {
+            let (code, out) = pull(READY, "", broken, false, false);
+            assert_eq!(code, 2, "{broken}: {out}");
+            assert!(
+                out.contains("No task was claimed: could not pull the tracker (merge conflicts in issues require operator resolution)"),
+                "{broken}: {out}"
+            );
+            for not in ["--claim", "kitchen-ticket", "dolt push"] {
+                assert!(!out.contains(not), "{broken}: {out}");
+            }
+        }
+    }
+
+    /// A tracker with no remote has no other Mac to wait for.
+    #[test]
+    fn a_tracker_with_no_remote_still_claims() {
+        let (code, out) = pull(READY, "", "alone", false, false);
         assert_eq!(code, 0, "{out}");
         assert!(out.contains("Claimed x-1"), "{out}");
-        assert!(out.contains("Could not pull the tracker first"), "{out}");
-        assert!(out.contains("Could not send the claim on yet"), "{out}");
+        assert!(!out.contains("No task was claimed"), "{out}");
     }
 
     /// The Board puts a task labelled blocked or stalled in Blocked, so the pull leaves it
@@ -2780,6 +2892,57 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
             let (head, _) = t.split_once("[End of Yoke preamble").unwrap();
             assert_eq!(kitchen_words(head), Vec::<String>::new(), "{head}");
         }
+    }
+
+    /// Every ticket carries the preamble and the model reads all of it, so its size is a
+    /// budget: a long command or list belongs in a file Yoke writes, named in one short line.
+    /// A first draft of #1889 put a 50 KB command here. Raise a budget only after measuring
+    /// what the new text adds (`wc -c`) and finding it can't be a file. The person's own
+    /// guidelines and Library items are their data, sized as they choose, so the loaded case
+    /// carries one of each: enough to put every section's own text in.
+    #[test]
+    fn the_preamble_stays_within_its_size_budget() {
+        const PLAIN: usize = 32 * 1024;
+        const LOADED: usize = 38 * 1024;
+        let head = |t: String| t.split_once("[End of Yoke preamble").unwrap().0.len();
+        let mut s = scope("P");
+        let plain = head(render_with("01J", &s, &host("Pat"), "", "hi", 0));
+        s.improving = true;
+        s.peers = vec![
+            Peer {
+                name: "Site".into(),
+                kitchen: "site".into(),
+                folder: "/p/site".into(),
+            },
+            Peer {
+                name: "Docs".into(),
+                kitchen: "docs".into(),
+                folder: "/p/docs".into(),
+            },
+        ];
+        s.plow = Some(PlowAgents {
+            command: "plow".into(),
+            agents: vec![("ap".into(), "u1".into()), ("dragon".into(), "u2".into())],
+        });
+        s.share = Some(Share {
+            percent: 40,
+            total: 10,
+            lent: 10,
+        });
+        s.jobs = jobs_brief(&marketing(true), "ash");
+        assert!(s.jobs.is_some(), "the lead's jobs section is on");
+        s.library = Some("\n  - lib-01A: pasted text \"Brief\", file \"01A.txt\"".into());
+        s.asked = vec!["- Pat asked for yoke-1; Sam is Accountable.".into()];
+        let loaded = head(render_with("01J", &s, &host("Pat"), "Be brief.", "hi", 0));
+        let fix = "Put long text in a file Yoke writes and name the file instead.";
+        assert!(
+            plain <= PLAIN,
+            "the host preamble is {plain} bytes, over {PLAIN}. {fix}"
+        );
+        assert!(
+            loaded <= LOADED,
+            "with every section on the preamble is {loaded} bytes, over {LOADED}. {fix}"
+        );
     }
 
     fn marketing(on: bool) -> BTreeMap<String, crate::jobs::Job> {

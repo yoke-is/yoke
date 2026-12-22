@@ -3,7 +3,7 @@ use std::cell::{Cell, RefCell};
 
 /// The project server's rules for an import, its log and its tasks, in memory.
 #[derive(Default)]
-struct Fake {
+pub(crate) struct Fake {
     staged: RefCell<Vec<Value>>,
     staged_memories: RefCell<Vec<Value>>,
     /// The id of the import the batches started, which its finish must name.
@@ -22,7 +22,7 @@ struct Fake {
 }
 
 impl Fake {
-    fn change(&self, id: &str, fields: Value) {
+    pub(crate) fn change(&self, id: &str, fields: Value) {
         let mut tasks = self.tasks.borrow_mut();
         let seq = self.events.borrow().len() as u64 + 1;
         let at = match tasks.iter().position(|t| t["id"] == id) {
@@ -206,7 +206,21 @@ impl Server for Fake {
     }
 }
 
+impl Server for std::rc::Rc<Fake> {
+    fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+        self.as_ref().ask(method, path, body)
+    }
+}
+
 impl Bd {
+    /// The title bd holds for task `id`.
+    pub(crate) fn title(&self, id: &str) -> String {
+        self.tasks().unwrap()[id].fields["title"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    }
+
     fn tasks(&self) -> Result<BTreeMap<String, Task>, String> {
         Ok(self.export()?.0)
     }
@@ -337,7 +351,7 @@ fn a_time_reads_as_bd_writes_it() {
 
 /// A tracker of its own in a temporary folder, or none on a machine without bd. CI installs bd
 /// and sets `CI`, so there a missing bd fails the test rather than skipping what it checks.
-fn tracker() -> Option<(tempfile::TempDir, Bd)> {
+pub(crate) fn tracker() -> Option<(tempfile::TempDir, Bd)> {
     tracker_with(&[
         &["create", "Epic", "--id", "tt-1", "-t", "epic"],
         &[
@@ -854,6 +868,87 @@ fn a_whole_tracker_moves_to_a_live_server() {
     assert!(refused.contains("read-only"), "{refused}");
 }
 
+/// A server on loopback that answers each request with `status` and `body`, counting them.
+fn answering(
+    status: &str,
+    body: &'static str,
+) -> (Project, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = asked.clone();
+    let status = status.to_string();
+    // one-shot: a test's stand-in server, which ends with the test.
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            // Read the whole request, so closing doesn't reset it before the answer is read.
+            let mut seen = Vec::new();
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = stream.read(&mut buf) {
+                seen.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&seen).to_string();
+                if let Some(end) = text.find("\r\n\r\n") {
+                    let length = text[..end]
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                        })
+                        .unwrap_or(0);
+                    if seen.len() >= end + 4 + length {
+                        break;
+                    }
+                }
+                if n == 0 {
+                    break;
+                }
+            }
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let reply = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(reply.as_bytes());
+        }
+    });
+    let token: crate::relay::Token = std::sync::Arc::new(|| Ok("t".to_string()));
+    (Project::new(&url, "r1", token), asked)
+}
+
+#[test]
+fn a_status_with_no_code_is_still_an_answer_but_a_busy_server_or_a_refused_sign_in_is_not() {
+    let (server, asked) = answering("403 Forbidden", "");
+    let r = server
+        .ask("POST", "/memories", Some(json!({})))
+        .unwrap_err();
+    assert_eq!(r.code.as_deref(), Some("http_403"));
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    // A sign-in it didn't take is like being signed out: not asked, so worth asking again.
+    let (server, asked) = answering("401 Unauthorized", "");
+    let r = server
+        .ask("POST", "/memories", Some(json!({})))
+        .unwrap_err();
+    assert_eq!(r.code, None, "{r:?}");
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    let (server, _) = answering("404 Not Found", r#"{"error":"no_memory"}"#);
+    let r = server
+        .ask("POST", "/memories", Some(json!({})))
+        .unwrap_err();
+    assert_eq!(r.code.as_deref(), Some("no_memory"));
+
+    let (server, asked) = answering("429 Too Many Requests", r#"{"error":"slow_down"}"#);
+    let r = server
+        .ask("POST", "/memories", Some(json!({})))
+        .unwrap_err();
+    assert_eq!(r.code, None, "{r:?}");
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 3);
+}
+
 /// Records each write and answers it as `answer` says.
 struct Records {
     sent: RefCell<Vec<(String, String, Value)>>,
@@ -904,7 +999,8 @@ fn remember_forgets_with_a_null_text_and_names_a_missing_memory() {
         why: "The project server refused (404 no_memory).".into(),
     }));
     let why = remember(&server, "memory-0123456789abcdef", "atlas", "gone", None).unwrap_err();
-    assert_eq!(why, "No memory is saved under mem-gone.");
+    assert_eq!(why.why, "No memory is saved under mem-gone.");
+    assert_eq!(why.code.as_deref(), Some("no_memory"));
     assert_eq!(server.sent.take()[0].2["text"], Value::Null);
 }
 
@@ -1037,4 +1133,70 @@ fn a_comment_held_by_another_task_gets_an_id_of_its_own() {
         task("tt-23", vec![c("moved")]),
     ]);
     assert!(twice[0].is_some() && twice[0] != once[0]);
+}
+
+#[test]
+fn a_mirror_told_to_stop_writes_nothing_to_bd() {
+    let Some((_dir, bd)) = tracker() else { return };
+    let server = Fake::default();
+    let moved = import(&bd, &server).unwrap();
+    server.change(
+        "tt-3",
+        json!({ "title": "Renamed", "updated_at": "2026-12-04T00:00:00Z" }),
+    );
+    let before = bd.tasks().unwrap();
+    let stopped = mirror_while(&bd, &server, moved.seq, &|| false).unwrap_err();
+    assert_eq!(stopped, NotMirrored::Stopped);
+    assert_eq!(bd.tasks().unwrap(), before);
+    // Going on, the change reaches bd.
+    mirror_while(&bd, &server, moved.seq, &|| true).unwrap();
+    assert_eq!(bd.title("tt-3"), "Renamed");
+}
+
+#[test]
+fn a_mirror_stopped_after_reading_its_tasks_writes_nothing_to_bd() {
+    let Some((_dir, bd)) = tracker() else { return };
+    let server = Fake::default();
+    let moved = import(&bd, &server).unwrap();
+    // A label taken off on the server: bd's copy has its own label to remove before the import.
+    server.change(
+        "tt-2",
+        json!({ "title": "Renamed", "labels": ["b"], "updated_at": "2026-12-04T00:00:00Z" }),
+    );
+    let before = bd.tasks().unwrap();
+    // Going on through all three tasks and the memories, then told to stop before any write.
+    let asked = Cell::new(0);
+    let go_on = || {
+        asked.set(asked.get() + 1);
+        asked.get() <= 4
+    };
+    let stopped = mirror_while(&bd, &server, moved.seq, &go_on).unwrap_err();
+    assert_eq!((stopped, asked.get()), (NotMirrored::Stopped, 5));
+    assert_eq!(
+        bd.tasks().unwrap()["tt-2"].labels(),
+        before["tt-2"].labels()
+    );
+    assert_eq!(bd.tasks().unwrap(), before);
+    // The next pass finds nothing anyone changed in bd.
+    let done = mirror(&bd, &server, moved.seq).unwrap();
+    assert!(done.put_back.is_empty(), "{done:?}");
+    assert_eq!(bd.title("tt-2"), "Renamed");
+}
+
+#[test]
+fn what_a_mirror_found_is_kept_when_bd_wont_take_a_memory() {
+    let Some((_dir, bd)) = tracker() else { return };
+    let server = Fake::default();
+    let moved = import(&bd, &server).unwrap();
+    bd.write(&["update", "tt-3", "--title", "Forced"], None)
+        .unwrap();
+    // bd keeps no empty memory.
+    server.remember("empty", Some(""));
+    let done = mirror(&bd, &server, moved.seq).unwrap();
+    assert_eq!(done.put_back, ["tt-3"]);
+    assert_eq!(bd.title("tt-3"), "Other");
+    assert_eq!(
+        done.error.as_deref(),
+        Some("bd didn't take the project server's version of empty.")
+    );
 }

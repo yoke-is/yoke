@@ -9,13 +9,13 @@ import { andList } from "../addAgent";
 import { chat, composerAgent, draftRecipients, notedBeads, projectCooks, sendMessage, steerMessage } from "../chat";
 import { controlContext, withContext } from "../context";
 import { h } from "../dom";
-import { codeRanges } from "../markdown";
+import { afterPrefix, codeRanges, quoteRanges } from "../markdown";
 import { conciergeName } from "../agentLogic";
 import { isRemoteAgent, type Project } from "../logic";
 import { completions, cookMentionables, leadingMention, mentionables, mentionAt, mentionKey, recipientMentions, splitMentions } from "../thread";
 import { SEND_FAILED, toVoiceError } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
-import type { TextBox } from "../voice/textBox";
+import type { Run, TextBox } from "../voice/textBox";
 import { handover } from "../drag/handover";
 import { inlineSketch, hasSketchDrafts } from "./inlineSketch";
 import { attachIcons, attachPngFiles, attachmentChips, attachmentNote, dropAttachments, messageFor, sentWith, syncAttachIcons } from "./attachments";
@@ -32,7 +32,6 @@ import { knownMentions, mentionWorld, showInChat } from "./chatView";
 import { mentionedAgent } from "../agentMentionLogic";
 import { kindOf } from "../agentLogic";
 import { kindIcon } from "./kindIcon";
-import type { Run } from "../voice/textBox";
 import { isPersonMention } from "../peopleMentionLogic";
 import { isGroupMention, offeredGroups } from "../groupMentionLogic";
 import { isLongPaste, withPastes } from "../pasteLogic";
@@ -142,7 +141,7 @@ function choicesFor(query: string, leading: boolean, data: MenuData): Partial<Re
   const memories: Choice[] = data.memories.flatMap((m) => {
     const id = memoryId({ project: pid, source: "saved", storageId: m.key });
     if (!matchesWords(query, m.text, id)) return [];
-    return [{ kind: "memories" as const, insert: `${id} `, name: memoryName(m.text), detail: m.said ? `Memory · ${shortDate(m.said.at, now)}` : "Memory" }];
+    return [{ kind: "memories" as const, insert: `${id} `, name: memoryName(m.text), detail: m.said ? shortDate(m.said.at, now) : "" }];
   });
   const guest = isGuestIn(current?.id);
   const knownCooks = !current ? [] : guest
@@ -169,7 +168,9 @@ function choicesFor(query: string, leading: boolean, data: MenuData): Partial<Re
   // The host's other projects on this Mac, each by its Concierge, which a mention sends to.
   const others = ownProjects().filter((x) => x.id !== current?.id && !isRemoteAgent(x));
   const projects: Choice[] = completions(query, others.flatMap((x) => mentionables([x]).slice(0, 1)))
-    .map((c) => ({ kind: "projects", insert: `@${c.handle} `, name: state.projects.find((x) => x.id === c.project)?.name ?? `@${c.handle}`, detail: `Project · @${c.handle}` }));
+    .map((c) => ({ kind: "projects", insert: `@${c.handle} `, name: state.projects.find((x) => x.id === c.project)?.name ?? `@${c.handle}`, detail: "" }));
+  // Two projects of one name are told apart by the handle each inserts.
+  for (const c of projects) if (projects.some((o) => o !== c && o.name === c.name)) c.detail = c.insert!.trim();
   return { people, agents: [...kitchens, ...cooks, ...bots], chats, epics, tasks, library, memories, projects };
 }
 
@@ -181,8 +182,8 @@ function groupChoices(p: Project, query: string, agents: boolean): Choice[] {
     .map((m) => ({ kind: "people", insert: `@${m.handle} `, name: `@${m.handle}`, detail: m.label }));
 }
 
-/** The project's people whose handle starts with `query`, each once, by the handle the chat shows
- *  as theirs; the writer last, to leave themself a reminder. */
+/** The project's people whose handle starts with `query`, each once, shown by full name and
+ *  inserted as the handle the chat shows as theirs; the writer last, to leave themself a reminder. */
 function personChoices(p: Project, query: string): Choice[] {
   const q = mentionKey(query);
   const seen = new Set<string>();
@@ -190,8 +191,7 @@ function personChoices(p: Project, query: string): Choice[] {
   return [...people.filter((m) => !m.person.self), ...people.filter((m) => m.person.self)].flatMap((m) => {
     if (!mentionKey(m.handle).startsWith(q) || seen.has(m.label.toLowerCase())) return [];
     seen.add(m.label.toLowerCase());
-    const detail = m.person.self ? "You" : m.handle === m.label ? "Person here" : `${m.label}, person here`;
-    return [{ kind: "people" as const, insert: `@${m.handle} `, name: `@${m.handle}`, detail }];
+    return [{ kind: "people" as const, insert: `@${m.handle} `, name: m.label, detail: m.person.self ? "You" : "" }];
   });
 }
 
@@ -260,7 +260,10 @@ export function composer(p: Project): HTMLElement {
   built.strip.replaceChildren(...[attachmentChips(p)].filter((x) => x !== null));
   showRef(built);
   built.attachNote.replaceChildren(...[attachmentNote(p)].filter((x) => x !== null));
-  built.sketch.replaceChildren(...[roleIn(p.id) === "host" ? inlineSketch(p.id) : null].filter((node): node is HTMLElement => node !== null));
+  const sketch = roleIn(p.id) === "host" ? inlineSketch(p.id) : null;
+  built.sketch.replaceChildren(...(sketch ? [sketch] : []));
+  // An open sketch changes how the composer fits a short window (styles.css).
+  built.wrap.classList.toggle("sketching", !!sketch);
   built.vc.refresh();
   if (!current) take(built, p);
   else if (current.id !== p.id && !switching) void switchTo(built);
@@ -385,7 +388,7 @@ function showTo(b: Built) {
 
 /** The message as sent: the task it's about, if any, ahead of the words. */
 function withRef(id: string | undefined, text: string): string {
-  return id ? [`re: ${id}`, text].filter(Boolean).join(" ") : text;
+  return id ? afterPrefix(`re: ${id}`, text) : text;
 }
 
 /** Who the box writes to: the Concierge, by its name as it is now, or the agent a channel has instead. */
@@ -554,9 +557,9 @@ function setDraft(b: Built, text: string) {
   b.text.dispatchEvent(new Event("input"));
 }
 
-/** The draft's runs: its code (from {@link codeRanges}) and, outside it, the mentions in `mentions`.
- *  `agentKind` says what runs the agent a mention names ("" when not known), or undefined when it
- *  names no agent. */
+/** The draft's runs: its code (from {@link codeRanges}), outside it the mentions in `mentions`, and
+ *  its quotes. `agentKind` says what runs the agent a mention names ("" when not known), or
+ *  undefined when it names no agent. */
 export function draftMarks(draft: string, mentions: { text: string; mention: boolean }[], agentKind: (written: string) => string | undefined = () => undefined): Run[] {
   const ranges: { start: number; end: number; mark: "pill" | "code" | "tick"; agent?: string }[] = codeRanges(draft).map((r) => ({ start: r.start, end: r.end, mark: r.kind }));
   let at = 0;
@@ -577,6 +580,31 @@ export function draftMarks(draft: string, mentions: { text: string; mention: boo
     last = r.end;
   }
   if (last < draft.length) out.push({ text: draft.slice(last) });
+  return quoted(out, quoteRanges(draft));
+}
+
+/** `runs` cut where a quote or its `>` marker starts or ends: those in a quote say so, and a marker
+ *  nothing else marks is marked as one. */
+export function quoted(runs: Run[], quotes: { start: number; end: number; kind: "quote" | "marker" }[]): Run[] {
+  if (!quotes.length) return runs;
+  const cuts = [...new Set(quotes.flatMap((q) => [q.start, q.end]))].sort((a, b) => a - b);
+  const out: Run[] = [];
+  let at = 0;
+  for (const r of runs) {
+    const end = at + r.text.length;
+    let from = at;
+    for (const cut of [...cuts.filter((c) => c > at && c < end), end]) {
+      const inside = (kind: "quote" | "marker") => quotes.some((q) => q.kind === kind && q.start <= from && cut <= q.end);
+      const piece: Run = { text: r.text.slice(from - at, cut - at) };
+      const mark = r.mark ?? (inside("marker") ? "quote" : undefined);
+      if (mark) piece.mark = mark;
+      if (r.agent !== undefined) piece.agent = r.agent;
+      if (inside("quote")) piece.quote = true;
+      out.push(piece);
+      from = cut;
+    }
+    at = end;
+  }
   return out;
 }
 
@@ -734,7 +762,7 @@ function build(): Built {
         const items = g.items.map((c) => {
           const index = n++;
           const li = h("li", { role: "option", class: "mention-row", "data-kind": c.kind },
-            icon(KIND_ICONS[c.kind], 15), h("div", { class: "mention-text" }, h("b", {}, c.name), " ", h("span", {}, c.detail)));
+            icon(KIND_ICONS[c.kind], 15), h("div", { class: "mention-text" }, h("b", {}, c.name), ...(c.detail ? [" ", h("span", {}, c.detail)] : [])));
           li.addEventListener("mousedown", (e) => {
             e.preventDefault();
             pick(index);

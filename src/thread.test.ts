@@ -1,7 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, expectTypeOf, it } from "vitest";
 import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
-import { leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, settledAsks, waitingAsks, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, splitMentions, SLOW_MS, turns, waitState, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION } from "./thread";
+import { leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, settledAsks, waitingAsks, waitingAsksAt, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, routeOf, isBotRoute, type BotTarget, type Routes, type SwarmTarget, splitMentions, SLOW_MS, turns, waitState, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION, eventKey } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
@@ -187,6 +187,24 @@ describe("routes", () => {
     expect(routes(text, yoke, all, bots, cooks)).toEqual([
       { kind: "cook", project: "Y", cook: "dragon", label: "Dragon", body: text },
     ]);
+  });
+
+  it("types a Plow bot as the only target, so no send mixes it with an agent", () => {
+    const bots = { aliases: { grok: "cht_x" }, plow_home: null };
+    const bot = routes("@grok ask @dragon", yoke, all, bots, cooks);
+    expect(isBotRoute(bot)).toBe(true);
+    expect(isBotRoute(routes("@grokky hi", yoke, all, bots, cooks))).toBe(true);
+    const swarm = routes("@dragon and @AD, look", yoke, all, bots, cooks);
+    expect(isBotRoute(swarm)).toBe(false);
+    if (isBotRoute(swarm)) expectTypeOf(swarm).toEqualTypeOf<[BotTarget]>();
+    else expectTypeOf(swarm).toEqualTypeOf<SwarmTarget[]>();
+    const lone: Routes = [{ kind: "bot", alias: "grok", body: "hi" }];
+    const pair: Routes = [{ kind: "kitchen", project: "Y", label: "AD" }, { kind: "cook", project: "Y", cook: "dragon", label: "Dragon", body: "hi" }];
+    // @ts-expect-error each of these is a route alone, but a bot alongside a Concierge is not
+    const mixed: Routes = [{ kind: "bot", alias: "grok", body: "hi" }, { kind: "kitchen", project: "Y", label: "AD" }];
+    expect([lone, pair, mixed].map((r) => r.length)).toEqual([1, 2, 2]);
+    expect(isBotRoute(routeOf({ kind: "setup", alias: "grokky" }))).toBe(true);
+    expect(isBotRoute(routeOf({ kind: "kitchen", project: "Y", label: "AD" }))).toBe(false);
   });
 });
 
@@ -877,6 +895,39 @@ describe("messages that wait on the person's answer", () => {
     const edited = [post("t", 1, "_Shown before review._\n\nDeploying now."), post("e", 2, `${NEEDS_ANSWER_MARKER}\n_Reviewer edit: asks first_\n\nProd or staging?\n\nReply check for msg-t.`), post("r", 3, "<!-- yoke:resolved msg-t -->\nWent with staging.")];
     expect(settledAsks(edited)).toEqual(new Map([["posted|t", "r"]]));
     expect(waitingAsks(edited, HOST, new Set())).toEqual([]);
+  });
+
+  it("counts a reviewer's edit as the one message the chat draws, asking as the edit reads", () => {
+    const post = (id: string, at: number, text: string): ChatEvent => ({ type: "posted", id, at, file: `${id}.md`, text });
+    const followUp = (text: string): ChatEvent => ({ type: "reply", id: "m", at: 3, file: "m.2.md", seq: null, is_final: true, text });
+    const shownAsk = reply("m", 2, `${NEEDS_ANSWER_MARKER}\n_Shown before review._\n\nWhich account should I bill?`);
+    const waiting = (events: ChatEvent[]) => waitingAsks(events, HOST, new Set()).map((e) => [eventKey(e), "text" in e ? e.text : ""]);
+    // A question whose follow-up still asks is one question, read as reworded.
+    const stillAsks = followUp(`${NEEDS_ANSWER_MARKER}\n_Reviewer edit: names the plan_\n\nWhich plan should I bill?\n\n<!-- yoke:reviews m.md -->`);
+    expect(waiting([sent("m", 1), shownAsk, stillAsks])).toEqual([["reply|m|m.md", `${NEEDS_ANSWER_MARKER}\nWhich plan should I bill?`]]);
+    // A follow-up that takes the question out leaves nothing waiting.
+    const answered = followUp("_Reviewer edit: no question_\n\nBilled the team.\n\n<!-- yoke:reviews m.md -->");
+    expect(waiting([sent("m", 1), shownAsk, answered])).toEqual([]);
+    // A posted correction that asks waits as the post it corrects, the row the chat draws.
+    const deploying = post("t", 1, "_Shown before review._\n\nDeploying now.");
+    const correction = post("e", 2, `${NEEDS_ANSWER_MARKER}\n_Reviewer edit: asks first_\n\nProd or staging?\n\nReply check for msg-t.`);
+    expect(waiting([deploying, correction])).toEqual([["posted|t", `${NEEDS_ANSWER_MARKER}\nProd or staging?`]]);
+    // Its agent's resolve mark may name the correction's own id.
+    expect(waiting([deploying, correction, post("r", 3, "<!-- yoke:resolved msg-e -->\nWent with staging.")])).toEqual([]);
+    // A resolve mark before the correction that made it a question settles it, as settledAsks reads it.
+    const early = [deploying, post("r", 2, "<!-- yoke:resolved msg-t -->\nWent with staging."), { ...correction, at: 3 }];
+    expect(settledAsks(early)).toEqual(new Map([["posted|t", "r"]]));
+    expect(waiting(early)).toEqual([]);
+    // A correction that asks after the person wrote still waits: they haven't answered it.
+    expect(waiting([deploying, { type: "sent", id: "x", at: 2, text: "thanks", to: "p", label: "Concierge" }, { ...correction, at: 3 }])).toEqual([["posted|t", `${NEEDS_ANSWER_MARKER}\nProd or staging?`]]);
+    // So does a follow-up that asks after the person wrote, until they write again.
+    const wrote = { type: "sent", id: "x", at: 2.5, text: "ok", to: "p", label: "Concierge" } as ChatEvent;
+    expect(waiting([sent("m", 1), shownAsk, wrote, stillAsks])).toEqual([["reply|m|m.md", `${NEEDS_ANSWER_MARKER}\nWhich plan should I bill?`]]);
+    expect(waiting([sent("m", 1), shownAsk, wrote, stillAsks, { ...wrote, id: "y", at: 4 }])).toEqual([]);
+    // A follow-up recorded ahead of the reply it corrects still waits as that reply.
+    expect(waiting([sent("m", 1), { ...stillAsks, at: 2 }, { ...shownAsk, at: 3 }])).toEqual([["reply|m|m.md", `${NEEDS_ANSWER_MARKER}\nWhich plan should I bill?`]]);
+    // A second copy of that follow-up doesn't take the reply's place.
+    expect(waitingAsksAt([sent("m", 1), { ...stillAsks, at: 2 }, { ...stillAsks, at: 2.5 }, { ...shownAsk, at: 3 }], HOST, new Set()).map((w) => w.at)).toEqual([3]);
   });
 
   it("marks a question in the second of two bot lines sent the same moment", () => {

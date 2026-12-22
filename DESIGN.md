@@ -40,6 +40,8 @@ Everything on screen must be true. Do not claim a capability the code does not h
 
 Use 4–6px corner radii for standard buttons, inputs, chips, badges and switches. No capsule-shaped buttons or fully rounded pills. Tiny task-status squares use 2px corners; true circles such as avatars and a switch knob may remain circular. `src/radius.test.ts` rejects capsule shapes and any control corner outside 4–6px.
 
+A regular button is ink with white text, never a white background. Amber with ink text is for the one button a view calls out, such as Approve, and solid red for the press that actually deletes or stops something. Tabs, menu items, icon buttons, filter chips and links are not regular buttons. `dev/buttonColours.check.mjs` checks a sample.
+
 Use ink `#15140F`, light surfaces and amber `#FFB200` as the primary accent. Amber is for marks and fills, never text. Text meets WCAG 4.5:1; see `src/contrast.test.ts`. Do not use emoji as interface decoration. Keep labels, focus and controls readable at compact widths.
 
 Voice in, text out: voice runs on-device (Silero VAD + Parakeet via sherpa-onnx) behind the `voice` feature. Do not add spoken replies or a wake word. When a feature is cut, delete it, including dead flags and default-off code.
@@ -49,6 +51,8 @@ Voice in, text out: voice runs on-device (Silero VAD + Parakeet via sherpa-onnx)
 Never add a decorative colored bar or shading along the left edge of a navigation item, card, callout, quote, editor, or selected row. This includes left or inline-start accent borders, directional inset shadows, gradients, and pseudo-elements used as stripes. Neutral decorative stripes are also excluded.
 
 Show active or selected states with a plain background highlight, text weight, or a complete outline. Keep status in its dot, icon, or badge.
+
+Quotes are the one exception, at the host's request: words a message quotes (its `>` lines, and the words of a message it replies to) show with a 3px amber bar down their left side, in the chat and in the composer, so they read apart from the person's own words. Nothing else takes a bar.
 
 Neutral one-pixel structural boundaries between panes, segmented controls, and tree branches remain valid. A timeline spine and a functional progress meter convey structure or measured progress rather than selection decoration.
 
