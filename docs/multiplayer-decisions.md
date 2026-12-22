@@ -27,7 +27,10 @@ In a project not moved, a Mac that only joins runs no tools. A joined project is
 host's frames, and its messages go out as sealed `send` frames for the host to act on. A Mac that
 only joins never runs or looks for kitchen, `bd` or other tools (the top of
 `src-tauri/src/guest.rs`, the `guest` flag in `src-tauri/src/bridge.rs`); one that hosts projects of
-its own goes on hosting them.
+its own goes on hosting them. An admitted Owner's own agents, which run in those projects of theirs,
+also show in the joined project under their name. They join without the host's approval, since they
+use nothing of the host's; one the host removed needs it to come back. A new agent on the host's Mac
+still waits for the host (`OwnerAsk` in `src-tauri/src/room.rs`).
 
 ## D3. The server is the one writer
 

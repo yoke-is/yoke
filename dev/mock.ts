@@ -71,7 +71,7 @@
 //   heldhire            with members: an admitted Owner's new Codex agent Finch waits for the host's Approve
 //   heldoffer           with members: an admitted Owner's own Gemini agent Scout, on their Mac, waits for the host's Approve
 //   owneragent          with members: the host approved an admitted Owner's own Codex agent finch, listed under them
-//   myagents            mode=guest&access=owner: this Mac's own agents offered to the project, scout waiting, probe approved and ranger removed by the host; the host's Yoke takes a Withdraw out after 1.5 s
+//   myagents            mode=guest&access=owner: this Mac's own agents offered to the project, scout (once removed) waiting, probe in it and ranger removed by the host; the host's Yoke takes a Withdraw out after 1.5 s
 //   myagents=away       as myagents, but the host's Yoke is away, so a Withdraw keeps waiting for it
 //   hire=signedout|missing|error  Add agents → Claude and Codex tiles; default: the agent is hired
 //   hooli               Hooli's tasks and moments replace the sample tasks
@@ -2780,13 +2780,13 @@ mockIPC(async (cmd, args) => {
       return { state: "added", name: a.name };
     }
     // As GuestRoom::withdraw_offer and offer_again: Withdraw waits for the host's Yoke to take the
-    // agent out (never with myagents=away), Offer again asks the host again, which the mock host
-    // holds for its Approve.
+    // agent out (never with myagents=away). Offer again puts it back at once, except one the host
+    // removed, which the mock host holds for its Approve.
     case "guest_withdraw_agent":
     case "guest_offer_agent": {
       const o = guestOffers.find((x) => x.name.toLowerCase() === String(a.name).toLowerCase());
       if (!o) throw { kind: "invalid", message: "That agent isn't one you offered to this project." };
-      if (cmd === "guest_offer_agent") o.state = "waiting";
+      if (cmd === "guest_offer_agent") o.state = o.state === "removed" ? "waiting" : "approved";
       else if (o.state === "declined" || o.state === "removed") o.state = "withdrawn";
       else if (o.state !== "withdrawn") {
         o.state = "withdrawing";
@@ -3363,6 +3363,13 @@ mockIPC(async (cmd, args) => {
     case "node_agent_start": {
       await new Promise((r) => setTimeout(r, 400));
       mockNodeAgents.unshift({ id: `mock-${a.name}`, name: a.name, project: a.id, life: "running", runtime: "claude", at: Date.now() });
+      // As the guest's 30 s look at its own agents, sooner: an Owner guest's new agent joins unasked.
+      if ((params.get("mode") === "guest" || joined) && params.get("access") === "owner") {
+        setTimeout(() => {
+          guestOffers.push({ name: a.name, runtime: "claude", state: "approved" });
+          void emit("guest-changed", null);
+        }, 1000);
+      }
       return `mock-${a.name}`;
     }
     case "node_agent_stop": {

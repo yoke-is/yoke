@@ -15,7 +15,7 @@ import { admittedOwner, isGuestIn, ownProjects } from "../role";
 import { ownerLinks, ownerPeople } from "../guestOwner";
 import { browserGuest } from "../platform";
 import { prepareInvite, roomFacts } from "../room";
-import { AGENT_TYPES, guestHireText, heldHireText, type GuestHire, accountChoices, aliasFor, busyByAccount, andList, listCommand, listProblem, modelLabel, effortLabel, modelText, nextCookName, slugAlias, preselect, reachesPeople, setupFixText, type AgentType, type ChatList, type Hire, type HireBackend, type ModelOffer, type PickableAccount, type PlowChat, type SetupFix } from "../addAgent";
+import { AGENT_TYPES, guestHireText, heldHireText, ownAgentHelp, ownAgentStarted, type GuestHire, accountChoices, aliasFor, busyByAccount, andList, listCommand, listProblem, modelLabel, effortLabel, modelText, nextCookName, slugAlias, preselect, reachesPeople, setupFixText, type AgentType, type ChatList, type Hire, type HireBackend, type ModelOffer, type PickableAccount, type PlowChat, type SetupFix } from "../addAgent";
 import { instructionsCopy, type AgentInstructions } from "../instructionsLogic";
 import { stopOutcome } from "../nodeAgentsLogic";
 import { closeX } from "./closeX";
@@ -218,10 +218,80 @@ export function dialogOverlay(): HTMLElement | null {
   return (botsEl ??= modal("Add agents to Yoke", guest ? ownerAddAgentForm(p) : addAgentForm(p)));
 }
 
-/** An admitted Owner's Add agents: a Claude or Codex agent the host's app starts on the host's Mac,
- *  under the host's agent login, in the project's folder. Accounts, folders, models, sessions and
- *  Plow chats are the host's own, so they stay in the host's Add agents. */
+/** Stop it, for the agent `agent` just started on this Mac's node for its project `id`. */
+function stopNodeAgent(id: string, agent: string, name: string, say: (text: string) => void): HTMLButtonElement {
+  const end = button("Stop it", async () => {
+    end.disabled = true;
+    try {
+      say(stopOutcome(name, await call<string>("node_agent_stop", { id, agent })));
+    } catch (e) {
+      say(`${name} didn't stop: ${(e as UiError).message}`);
+    }
+  }, "btn danger node-agent-stop");
+  return end;
+}
+
+/** The person's own agent, for joined project `p`: started on this Mac's node, on their own Claude
+ *  login, in a project of their own. Their Yoke then offers it to `p`, where it joins unasked. */
+function ownAgentForm(p: Project): HTMLElement {
+  const places = ownProjects().filter((x) => x.kitchen.host === "local");
+  if (!places.length) {
+    return h(
+      "div",
+      { class: "own-agent" },
+      h("p", { class: "help" }, ownAgentHelp(p.name)),
+      h("p", { class: "notice" }, "Your agent works in a project of your own on this Mac, and you have none yet."),
+      h("div", { class: "actions" }, button("Add a project on this Mac", () => {
+        closeDialog();
+        setMode({ kind: "add" });
+      }, "btn primary")),
+    );
+  }
+  // A name offered before keeps how it stood (withdrawn, say), so a new agent takes another.
+  const taken = new Set<string>(["sous", "Concierge", ...(state.joined?.room === p.id ? state.joined.offers ?? [] : []).map((o) => o.name)]);
+  const name = h("input", { name: "own-agent", value: nextCookName(taken), "aria-label": "Your agent's name", autocomplete: "off", spellcheck: "false" });
+  const place = h("select", { name: "own-project", "aria-label": "Works in" }, ...places.map((x) => h("option", { value: x.id }, x.name)));
+  const start = h("button", { type: "submit", class: "btn primary" }, "Start on this Mac");
+  const out = h("div", { class: "hire-status", role: "status" });
+  const say = (text: string, ...more: HTMLElement[]) => out.replaceChildren(h("p", { class: "notice" }, text, ...more));
+  const form = h("form", { class: "hire own-agent", "aria-label": "Your own agent" }, h("p", { class: "help" }, ownAgentHelp(p.name)), h("label", {}, h("span", {}, "Name"), name), h("label", {}, h("span", {}, "Works in"), place), h("div", { class: "actions" }, start), out);
+  let busy = false;
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (busy) return;
+    const n = name.value.trim();
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(n)) return say("A name is letters, digits, - or _, with no spaces.");
+    if ([...taken].some((x) => x.toLowerCase() === n.toLowerCase())) return say(`${n} is already used or reserved here: choose another name.`);
+    const at = places.find((x) => x.id === place.value) ?? places[0];
+    busy = start.disabled = true;
+    out.replaceChildren(h("p", { class: "muted" }, `Starting ${n}…`));
+    try {
+      const agent = await call<string>("node_agent_start", { id: at.id, name: n, folder: at.folder });
+      taken.add(n);
+      name.value = nextCookName(taken);
+      say(ownAgentStarted(n, at.name, p.name), stopNodeAgent(at.id, agent, n, say));
+    } catch (e) {
+      say(message(e));
+    } finally {
+      busy = start.disabled = false;
+    }
+  });
+  return form;
+}
+
+/** An admitted Owner's Add agents: their own agent on this Mac first, which nobody approves; and
+ *  apart from it, one on the Mac that runs the project, which its person may have to approve. */
 function ownerAddAgentForm(p: Project): HTMLElement {
+  const there = h("details", { class: "agent-there" }, h("summary", {}, `Add one on the Mac that runs ${p.name} instead`), askForAgentForm(p));
+  // One already asked for shows with how it stands.
+  if (state.joined?.room === p.id && state.joined.hires?.length) there.open = true;
+  return h("div", { class: "add-agent" }, ownAgentForm(p), there);
+}
+
+/** Asks the host's app for a Claude or Codex agent on the host's Mac, under the host's agent login,
+ *  in the project's folder. Accounts, folders, models, sessions and Plow chats are the host's own,
+ *  so they stay in the host's Add agents. */
+function askForAgentForm(p: Project): HTMLElement {
   const st = state.status.get(p.id);
   const roster = st && typeof st === "object" && "agents" in st ? st.agents : [];
   const taken = new Set<string>(["sous", "Concierge", p.chief ?? "", ...roster.map((a) => a.name)]);
@@ -293,7 +363,7 @@ function ownerAddAgentForm(p: Project): HTMLElement {
   return h(
     "div",
     { class: "add-agent" },
-    h("p", { class: "help" }, `For ${p.name}. The host's Yoke starts it on their Mac and their agent login, and notes that you asked. While the host approves requests to their agents first, it waits for their approval.`),
+    h("p", { class: "help" }, `The host's Yoke starts it on their Mac and their agent login, and notes that you asked. While the host approves requests to their agents first, it waits for their approval.`),
     h("ul", { class: "agent-types", "aria-label": "Kinds of agent" }, ...tiles.map((t) => h("li", {}, t))),
     form,
     held,
@@ -552,15 +622,7 @@ function hireForm(p: Project, label: string, backend: HireBackend, reserved: Set
         const agent = await call<string>("node_agent_start", { id: p.id, name: n, folder: folder.value.trim(), ...chosen });
         taken.add(n);
         name.value = nextCookName(taken);
-        const end = button("Stop it", async () => {
-          end.disabled = true;
-          try {
-            const outcome = await call<string>("node_agent_stop", { id: p.id, agent });
-            say(stopOutcome(n, outcome));
-          } catch (e) {
-            say(`${n} didn't stop: ${(e as UiError).message}`);
-          }
-        }, "btn danger node-agent-stop");
+        const end = stopNodeAgent(p.id, agent, n, say);
         say(`Started ${n} on this Mac's node with the default instructions, on this Mac's own Claude login. It shows under Agents, on this Mac's node. `, end);
         return;
       }

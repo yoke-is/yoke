@@ -291,8 +291,8 @@ pub struct Held {
     /// An Owner's ask to add an agent, held for the host's Approve in place of a message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hire: Option<HeldHire>,
-    /// An Owner's own agent, offered to the project and held for the host's Approve of its
-    /// first join, in place of a message.
+    /// An Owner's own agent the host removed, offered again and held for the host's Approve of its
+    /// return, in place of a message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offer: Option<HeldOffer>,
     /// When the host's app took it in and held it, in ms since the epoch. None for a message
@@ -332,16 +332,25 @@ pub struct HeldOffer {
     pub reply: String,
 }
 
-/// An Owner's own agent the host approved to join the project. It isn't asked about again
-/// while its person stays an Owner here.
+/// An Owner's own agent in the project. It joins without the host's Approve, since it runs on
+/// its person's Mac and login; one the host removed waits for it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OwnerAgent {
     /// Its person's member id.
     pub member: String,
     pub name: String,
     pub runtime: String,
-    /// When the host approved it, in ms since the epoch.
+    /// When it joined, in ms since the epoch: when the host approved it, if it waited for that.
     pub approved_at: u64,
+}
+
+/// An Owner's own agent the host removed: offered again, it waits for the host's Approve, so
+/// its person can't put it straight back.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RemovedAgent {
+    /// Its person's member id.
+    pub member: String,
+    pub name: String,
 }
 
 /// An Owner's own agent as the agents panel lists it, under its person. Yoke has no word yet of
@@ -355,8 +364,8 @@ pub struct SharedOwnerAgent {
     pub name: String,
     /// Which kind of agent it is (`OWNER_RUNTIMES`).
     pub runtime: String,
-    /// Offered, and waiting for the host's Approve of its first join. Only the host's window
-    /// lists these: the agents snapshot carries approved agents alone.
+    /// Offered again after the host removed it, and waiting for their Approve. Only the host's
+    /// window lists these: the agents snapshot carries joined agents alone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub waiting: bool,
 }
@@ -472,9 +481,12 @@ pub struct Room {
     pub member_names: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub held: Vec<Held>,
-    /// Owners' own agents the host approved to join, each under its person's member id.
+    /// Owners' own agents in the project, each under its person's member id.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub owner_agents: Vec<OwnerAgent>,
+    /// Owners' own agents the host removed, until the host approves them again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed_agents: Vec<RemovedAgent>,
     /// The host's own replies from a shared item page that couldn't be posted in the chat yet,
     /// oldest first, at most `HOST_REPLIES_KEPT`: tried again on each tick until one goes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1192,7 +1204,7 @@ pub enum OwnerAsk {
         backend: String,
     },
     /// Offer the asker's own agent `name`, a `runtime` agent on their Mac, to the project. The
-    /// host approves its first join; offered again once approved, it is answered at once.
+    /// host is asked only about one they removed; one already in is answered at once.
     OfferAgent {
         name: String,
         runtime: String,
@@ -1406,6 +1418,11 @@ const OFFERS_WAITING_MAX: usize = 20;
 /// Why the host turns down an offer past `OFFERS_WAITING_MAX`.
 pub const OFFERS_WAITING_FULL: &str =
     "Too many of your agents wait for the host's Approve; offer more once the host answers";
+/// How many of one Owner's agents may be in the project at once, since each joins unasked.
+const OWNER_AGENTS_MAX: usize = 50;
+/// Why the host turns down an agent past `OWNER_AGENTS_MAX`.
+pub const OWNER_AGENTS_FULL: &str =
+    "You already have 50 agents in this project; withdraw one to bring another";
 /// How a waiting offer the Owner took back is answered.
 pub const OFFER_WITHDRAWN: &str = "You took that agent back";
 /// Why the host turns down a new agent on any other runtime.
@@ -2810,8 +2827,8 @@ impl HostRoom {
                 OwnerAsk::Hire { name, backend } => {
                     return self.start_hire(member, id, reply, name, backend, sous);
                 }
-                // An Owner's own agent runs on their Mac under their login; the host approves its
-                // first join only, and an approved one is answered at once from then on.
+                // An Owner's own agent runs on their Mac under their login, so it joins without the
+                // host's Approve; only one the host removed waits for it.
                 OwnerAsk::OfferAgent { name, .. } if crate::agents::check_cook(name).is_err() => {
                     (Vec::new(), Err(AGENT_NAME.into()))
                 }
@@ -2829,7 +2846,7 @@ impl HostRoom {
                 OwnerAsk::OfferAgent { .. } if !self.running() => {
                     (Vec::new(), Err(OFFER_STOPPED.into()))
                 }
-                // The host approved this name and kind; the same name as another kind asks again.
+                // Already in, as this kind: answered from the record.
                 OwnerAsk::OfferAgent { name, runtime }
                     if self
                         .owner_agent(member, name)
@@ -2843,6 +2860,18 @@ impl HostRoom {
                 }
                 OwnerAsk::OfferAgent { name, .. } if self.offer_waiting(member, name).is_some() => {
                     (Vec::new(), Err(OFFER_WAITING.into()))
+                }
+                OwnerAsk::OfferAgent { name, .. }
+                    if self.owner_agent(member, name).is_none()
+                        && (self.room.owner_agents.iter())
+                            .filter(|a| a.member == member)
+                            .count()
+                            >= OWNER_AGENTS_MAX =>
+                {
+                    (Vec::new(), Err(OWNER_AGENTS_FULL.into()))
+                }
+                OwnerAsk::OfferAgent { name, runtime } if !self.host_removed(member, name) => {
+                    (Vec::new(), self.join_unasked(member, name, runtime))
                 }
                 OwnerAsk::OfferAgent { .. }
                     if (self.room.held.iter())
@@ -2979,6 +3008,41 @@ impl HostRoom {
         self.start_hire(&m.id, &h.id, reply, &x.name, &x.backend, sous)
     }
 
+    /// Whether the host removed `member`'s agent `name` (any case) and hasn't approved it since.
+    fn host_removed(&self, member: &str, name: &str) -> bool {
+        (self.room.removed_agents.iter())
+            .any(|a| a.member == member && a.name.eq_ignore_ascii_case(name))
+    }
+
+    /// `member`'s own agent joins without the host's Approve, once the project's audit log has it.
+    fn join_unasked(&mut self, member: &str, name: &str, runtime: &str) -> Result<Answer, String> {
+        let who = self.name_of(member);
+        let mut f = crate::audit::Fact::new(
+            crate::yoked::log::now_secs(),
+            "join",
+            format!("{who} brought their own agent {name}, which runs on their Mac"),
+            crate::audit::Actor::person(&Author::guest(member, &who)),
+        );
+        f.agent = Some(name.into());
+        self.log_gate(&[f]).map_err(|()| NOT_LOGGED.to_string())?;
+        let joined = self.record_agent(member, name, runtime);
+        self.persist();
+        Ok(joined)
+    }
+
+    /// Put `member`'s agent `name` on the project's list, in place of one by that name.
+    fn record_agent(&mut self, member: &str, name: &str, runtime: &str) -> Answer {
+        (self.room.owner_agents)
+            .retain(|a| !(a.member == member && a.name.eq_ignore_ascii_case(name)));
+        self.room.owner_agents.push(OwnerAgent {
+            member: member.into(),
+            name: name.into(),
+            runtime: runtime.into(),
+            approved_at: crate::chat::now_ms(),
+        });
+        Answer::AgentJoined(name.into())
+    }
+
     /// Keep an Owner's offered agent for the host's Approve or Deny, entered in the project's
     /// audit log as waiting first, as a new agent is.
     fn hold_offer(
@@ -2993,7 +3057,7 @@ impl HostRoom {
             member: member.into(),
             id: id.into(),
             text: format!(
-                "Let {name}, a {} agent on their Mac, join",
+                "Let {name}, a {} agent on their Mac, join again",
                 kind_name(runtime)
             ),
             context: None,
@@ -3018,8 +3082,8 @@ impl HostRoom {
         Ok(vec![self.ack(id, &Ack::Held { error: None })])
     }
 
-    /// A held offer the host approved: the agent is recorded as approved for its Owner, who may
-    /// no longer be one.
+    /// A held offer the host approved: the agent joins again, unless its person is no longer an
+    /// Owner.
     fn release_offer(&mut self, m: &Member, h: &Held, x: &HeldOffer) -> Vec<Frame> {
         let Some(reply) = RoomKey::decode(&x.reply) else {
             let error = "the ask's reply key isn't one".to_string();
@@ -3032,22 +3096,15 @@ impl HostRoom {
         let done = if m.role != RoomRole::Owner {
             Err(OWNERS_OFFER.to_string())
         } else {
-            // Approved again as another kind: the record takes the kind the host saw last.
-            (self.room.owner_agents)
+            (self.room.removed_agents)
                 .retain(|a| !(a.member == m.id && a.name.eq_ignore_ascii_case(&x.name)));
-            self.room.owner_agents.push(OwnerAgent {
-                member: m.id.clone(),
-                name: x.name.clone(),
-                runtime: x.runtime.clone(),
-                approved_at: crate::chat::now_ms(),
-            });
-            Ok(Answer::AgentJoined(x.name.clone()))
+            Ok(self.record_agent(&m.id, &x.name, &x.runtime))
         };
         self.log_ask(&m.id, &ask, &done);
         vec![self.answer(&m.id, &h.id, &reply, done)]
     }
 
-    /// `member`'s approved agent called `name` (any case).
+    /// `member`'s agent in the project called `name` (any case).
     fn owner_agent(&self, member: &str, name: &str) -> Option<&OwnerAgent> {
         (self.room.owner_agents.iter())
             .find(|a| a.member == member && a.name.eq_ignore_ascii_case(name))
@@ -3063,12 +3120,12 @@ impl HostRoom {
         })
     }
 
-    /// Owners' own agents the host approved to join.
+    /// Owners' own agents in the project.
     pub fn owner_agents(&self) -> &[OwnerAgent] {
         &self.room.owner_agents
     }
 
-    /// Owners' agents as the agents panel lists them: those approved, and with `waiting` also
+    /// Owners' agents as the agents panel lists them: those in the project, and with `waiting` also
     /// those offered and waiting for Approve.
     pub fn shared_owner_agents(&self, waiting: bool) -> Vec<SharedOwnerAgent> {
         let owner = |member: &str| {
@@ -3095,7 +3152,7 @@ impl HostRoom {
         approved.chain(offered).collect()
     }
 
-    /// The host's Remove of `member`'s approved agent `name`, the undo of its Approve: it leaves
+    /// The host's Remove of `member`'s agent `name`, the undo of its joining: it leaves
     /// the project's agents for everyone, and a line in `room-owner-actions.jsonl` says so. The
     /// Owner can offer it again, which asks the host again.
     pub fn remove_agent(&mut self, member: &str, name: &str) -> Result<(), String> {
@@ -3165,20 +3222,24 @@ impl HostRoom {
         (frames, Ok(Answer::AgentWithdrawn(name.into())))
     }
 
-    /// Remove `member`'s approved agent `name`: the undo of the host's Approve. False when it
-    /// isn't one.
+    /// Remove `member`'s agent `name`, which then comes back only on the host's Approve. False
+    /// when it isn't in the project.
     pub fn remove_owner_agent(&mut self, member: &str, name: &str) -> bool {
         let before = self.room.owner_agents.len();
         (self.room.owner_agents)
             .retain(|a| !(a.member == member && a.name.eq_ignore_ascii_case(name)));
         let removed = before != self.room.owner_agents.len();
         if removed {
+            self.room.removed_agents.push(RemovedAgent {
+                member: member.into(),
+                name: name.into(),
+            });
             self.persist();
         }
         removed
     }
 
-    /// Drop the approved agents of anyone no longer an Owner here: removed, gone, or given
+    /// Drop the agents of anyone no longer an Owner here: removed, gone, or given
     /// another role.
     fn drop_unowned_agents(&mut self) {
         let members = &self.room.members;
@@ -6781,6 +6842,7 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         member_names: BTreeMap::new(),
         held: Vec::new(),
         owner_agents: Vec::new(),
+        removed_agents: Vec::new(),
         host_replies: Vec::new(),
         left_domain: Vec::new(),
         revoked: Vec::new(),

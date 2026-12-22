@@ -586,7 +586,7 @@ struct OfferAsk {
 pub enum OfferState {
     /// Sent, and not answered yet.
     Asking,
-    /// The host keeps it for their Approve of its first join.
+    /// The host removed it before, and keeps it for their Approve of its return.
     Waiting,
     /// The host approved it: it is one of the project's agents.
     Approved,
@@ -1161,8 +1161,8 @@ impl GuestRoom {
     }
 
     /// Offer each of `mine`, this Mac's own agents (name and kind), that hasn't been offered
-    /// yet: an admitted Owner's agents come into the project without a press, and the host
-    /// approves each one's first join. One withdrawn or declined isn't offered again here.
+    /// yet: an admitted Owner's agents come into the project without a press or the host's
+    /// Approve. One withdrawn, declined or removed isn't offered again here.
     pub fn offer_mine(&mut self, mine: &[(String, String)]) -> bool {
         if !self.may_offer() {
             return false;
@@ -1244,7 +1244,7 @@ impl GuestRoom {
     }
 
     /// The person's Offer again of their agent `name`, which Withdraw's undo is: it is offered
-    /// as at first, and the host approves it again unless it still has it.
+    /// as at first, and the host approves it first only if they had removed it.
     pub fn offer_again(&mut self, name: &str) -> Result<Vec<OfferView>, String> {
         let at = self.offer_at(name)?;
         // Not while it is in the project or on its way, nor while a Withdraw waits for the host.
@@ -8777,16 +8777,12 @@ pub(crate) mod tests {
                 }
             }
         };
-        let (scout, _) = ask_with(&mut h, &mut g, &relay, offer("scout"), &mut seq, &sous);
-        let (out, done) = h.approve("m1", &scout, &sous);
-        done.unwrap();
-        for f in relayed(out, HOST, &mut seq) {
-            g.on_frame(f, Instant::now());
-        }
+        removed_before(&mut h, &["probe"]);
+        ask_with(&mut h, &mut g, &relay, offer("scout"), &mut seq, &sous);
         let (probe, _) = ask_with(&mut h, &mut g, &relay, offer("probe"), &mut seq, &sous);
         assert!(g.is_held(&probe));
         send(&mut h, &mut g, &mut seq);
-        // Members get the approved agent under Sam's name, beside the host's own; never the one
+        // Members get the joined agent under Sam's name, beside the host's own; never the one
         // still waiting for Approve.
         let agents = g.agents().unwrap();
         assert_eq!(agents["agents"][0]["name"], "sous");
@@ -8827,6 +8823,16 @@ pub(crate) mod tests {
             h.remove_agent("m1", "scout"),
             Err(crate::room::NOT_OWNER_AGENT.to_string())
         );
+    }
+
+    /// As if the host had removed Sam's agents `names` before: an offer of one waits for them.
+    fn removed_before(h: &mut HostRoom, names: &[&str]) {
+        h.room.removed_agents = (names.iter())
+            .map(|n| crate::room::RemovedAgent {
+                member: "m1".into(),
+                name: n.to_string(),
+            })
+            .collect();
     }
 
     /// What the guest has on its way, through the relay to the host, and the host's frames back.
@@ -8875,7 +8881,9 @@ pub(crate) mod tests {
                 .map(|x| x.id.clone())
                 .unwrap()
         };
-        // Both of Sam's agents are offered without a press, and wait for the host's Approve.
+        // Both of Sam's agents are offered without a press; the host removed both before, so they
+        // wait for their Approve.
+        removed_before(&mut h, &["scout", "probe"]);
         assert!(g.offer_mine(&mine));
         trade(&mut h, &mut g, &relay, &mut seq, &sous);
         assert_eq!(
@@ -8922,7 +8930,18 @@ pub(crate) mod tests {
         g.hello(true, None, Some(Owner));
         assert!(!g.offer_mine(&mine));
         assert_eq!(states(&g)[0], ("scout".to_string(), OfferState::Withdrawn));
-        // Offer again, Withdraw's undo, asks the host again.
+        // Offer again, Withdraw's undo, puts it back without asking the host.
+        g.offer_again("scout").unwrap();
+        trade(&mut h, &mut g, &relay, &mut seq, &sous);
+        assert_eq!(states(&g)[0], ("scout".to_string(), OfferState::Approved));
+        // One the host removed since asks them again.
+        h.remove_agent("m1", "scout").unwrap();
+        let snap = serde_json::json!({"kitchen_id": "k", "agents": []});
+        let f = h.snapshot("agents", &snap).unwrap();
+        for f in relayed(vec![f], HOST, &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        assert_eq!(states(&g)[0], ("scout".to_string(), OfferState::Removed));
         g.offer_again("scout").unwrap();
         trade(&mut h, &mut g, &relay, &mut seq, &sous);
         assert_eq!(states(&g)[0], ("scout".to_string(), OfferState::Waiting));
@@ -8957,6 +8976,7 @@ pub(crate) mod tests {
                 line("offer", "scout", true, "Withdraw"),
                 line("offer", "probe", true, "Withdraw"),
                 line("withdraw", "scout", false, "Offer again"),
+                line("offer_again", "scout", false, "Withdraw"),
                 line("offer_again", "scout", false, "Withdraw"),
             ]
         );
@@ -8994,7 +9014,6 @@ pub(crate) mod tests {
         };
         assert!(g.offer_mine(&[("scout".to_string(), "claude".to_string())]));
         trade(&mut h, &mut g, &relay, &mut seq, &sous);
-        approve(&mut h, &mut g, &mut seq);
         assert_eq!(state(&g), OfferState::Approved);
         send(&mut h, &mut g, &mut seq);
         assert_eq!(state(&g), OfferState::Approved);
@@ -9049,11 +9068,10 @@ pub(crate) mod tests {
         send(&mut h, &mut g, &mut seq);
         assert_eq!(state(&g), OfferState::Withdrawn);
 
-        // Offered again and approved, then the host's Remove: Sam's window says so, and Offer
-        // again is open to them.
+        // Offered again, then the host's Remove: Sam's window says so, and Offer again is open to
+        // them, which the host approves first.
         g.offer_again("scout").unwrap();
         trade(&mut h, &mut g, &relay, &mut seq, &sous);
-        approve(&mut h, &mut g, &mut seq);
         send(&mut h, &mut g, &mut seq);
         assert_eq!(state(&g), OfferState::Approved);
         h.remove_agent("m1", "scout").unwrap();
@@ -9070,7 +9088,114 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_owners_own_agent_waits_for_the_hosts_approve_once_and_deny_declines_it() {
+    fn an_admitted_owners_own_agent_joins_unasked_and_one_on_the_hosts_mac_still_waits() {
+        use crate::room::RoomRole::{Collaborator, Lead, Owner, Viewer};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let relay = people(Owner, Collaborator);
+        let sous = FakeSous::default();
+        let mut seq = 0;
+        let offer = |name: &str, runtime: &str| OwnerAsk::OfferAgent {
+            name: name.into(),
+            runtime: runtime.into(),
+        };
+        h.refresh(&relay).unwrap();
+        h.room.auto_approve = false;
+        h.admit("m1", &sous, &relay).1.unwrap();
+        g.hello(true, None, Some(Owner));
+        // The agent Sam's Mac runs is offered without a press and joins at once: nothing waits for
+        // the host, and nothing starts on their Mac.
+        assert!(g.offer_mine(&[("builder".to_string(), "claude".to_string())]));
+        trade(&mut h, &mut g, &relay, &mut seq, &sous);
+        assert_eq!(g.view(Instant::now()).offers[0].state, OfferState::Approved);
+        assert!(h.room.held.is_empty() && sous.hired.borrow().is_empty());
+        // Everyone in the project sees it under Sam.
+        let snap = serde_json::json!({"kitchen_id": "k", "agents": []});
+        let f = h.snapshot("agents", &snap).unwrap();
+        for f in relayed(vec![f], HOST, &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        let seen = g.j.agents.clone().unwrap()["owner_agents"].clone();
+        assert_eq!(
+            seen,
+            serde_json::json!([{"member": "m1", "owner": "Sam", "name": "builder", "runtime": "claude"}])
+        );
+        // The host can read who brought it, in both logs, with its undo.
+        let project = h.room.project.clone();
+        let audit = crate::audit::read(&d.path().join("host"), &project).unwrap();
+        let said: Vec<_> = audit.entries.iter().map(|e| e.action.as_str()).collect();
+        assert_eq!(
+            said,
+            ["Sam brought their own agent builder, which runs on their Mac"]
+        );
+        let log = std::fs::read_to_string(d.path().join("host/room-owner-actions.jsonl")).unwrap();
+        assert!(
+            log.contains(r#""undo":"remove the agent builder""#),
+            "{log}"
+        );
+        // A new agent on the host's Mac and login still waits for their Approve.
+        let hire = OwnerAsk::Hire {
+            name: "helper".into(),
+            backend: "claude".into(),
+        };
+        let (id, _) = ask_with(&mut h, &mut g, &relay, hire, &mut seq, &sous);
+        assert!(g.is_held(&id) && sous.hired.borrow().is_empty());
+        h.room.held.clear();
+        // Once the host removes it, Sam can't put it back without them, by another case or
+        // after a restart of the host's Yoke either.
+        h.remove_agent("m1", "Builder").unwrap();
+        let mut h = HostRoom::load(&d.path().join("host"), &project)
+            .unwrap()
+            .unwrap();
+        h.on_frame(host_hello(Some(seq)), &sous, &relay);
+        let (id, _) = ask_with(
+            &mut h,
+            &mut g,
+            &relay,
+            offer("BUILDER", "codex"),
+            &mut seq,
+            &sous,
+        );
+        assert!(g.is_held(&id) && h.owner_agents().is_empty());
+        h.room.held.clear();
+        // At most 50 of one person's agents are in at once.
+        for i in 0..50 {
+            let ask = offer(&format!("a{i}"), "claude");
+            ask_with(&mut h, &mut g, &relay, ask, &mut seq, &sous);
+        }
+        assert_eq!(h.owner_agents().len(), 50);
+        let (id, _) = ask_with(
+            &mut h,
+            &mut g,
+            &relay,
+            offer("a50", "claude"),
+            &mut seq,
+            &sous,
+        );
+        let full = crate::room::OWNER_AGENTS_FULL;
+        assert_eq!(g.answer(&id), Some(Err(format!("{full}."))));
+        // Anyone in another role is refused by the host's app, whatever their window sends.
+        for role in [Lead, Collaborator, Viewer] {
+            let relay = people(role, Collaborator);
+            h.refresh(&relay).unwrap();
+            let (id, _) = ask_with(
+                &mut h,
+                &mut g,
+                &relay,
+                offer("spy", "claude"),
+                &mut seq,
+                &sous,
+            );
+            assert_eq!(
+                g.answer(&id),
+                Some(Err(format!("{}.", crate::room::OWNERS_OFFER)))
+            );
+            assert!(h.owner_agents().is_empty() && h.room.held.is_empty());
+        }
+    }
+
+    #[test]
+    fn an_owners_agent_the_host_removed_waits_for_their_approve_and_deny_declines_it() {
         use crate::room::RoomRole::{Collaborator, Owner};
         let d = tempfile::tempdir().unwrap();
         let (mut h, mut g) = pair(d.path());
@@ -9084,6 +9209,7 @@ pub(crate) mod tests {
             name: name.into(),
             runtime: "gemini".into(),
         };
+        removed_before(&mut h, &["Scout", "probe"]);
         // Held for the host, with or without a rule that lets messages through.
         h.room.auto_approve = true;
         let (id, _) = ask_with(&mut h, &mut g, &relay, offer("scout"), &mut seq, &sous);
@@ -9093,7 +9219,10 @@ pub(crate) mod tests {
             "only the host's Approve"
         );
         let held = &h.room.held[0];
-        assert_eq!(held.text, "Let scout, a Gemini agent on their Mac, join");
+        assert_eq!(
+            held.text,
+            "Let scout, a Gemini agent on their Mac, join again"
+        );
         assert_eq!(held.for_window().offer.unwrap().reply, "");
         // A second offer of the same agent while it waits is turned down.
         let (twin, _) = ask_with(&mut h, &mut g, &relay, offer("SCOUT"), &mut seq, &sous);
@@ -9166,19 +9295,13 @@ pub(crate) mod tests {
         ] {
             assert!(said.iter().any(|a| a.contains(want)), "{want}: {said:?}");
         }
-        // The same name as another kind isn't what the host approved: it asks again, and its
-        // Approve keeps the kind the host saw last.
+        // Approved again, it is an agent like any other: the same name as another kind takes its place.
         let grok = OwnerAsk::OfferAgent {
             name: "scout".into(),
             runtime: "grok".into(),
         };
         let (id, _) = ask_with(&mut h, &mut g, &relay, grok, &mut seq, &sous);
-        assert!(g.is_held(&id));
-        let (out, done) = h.approve("m1", &id, &sous);
-        done.unwrap();
-        for f in relayed(out, HOST, &mut seq) {
-            g.on_frame(f, Instant::now());
-        }
+        assert_eq!(g.answer(&id), Some(Ok(Answer::AgentJoined("scout".into()))));
         let kinds: Vec<_> = h.owner_agents().iter().map(|a| a.runtime.clone()).collect();
         assert_eq!(kinds, ["grok"]);
         // The host's undo removes it; the next offer asks again.
@@ -9233,6 +9356,11 @@ pub(crate) mod tests {
         std::fs::remove_file(&stopped).unwrap();
         assert!(h.room.held.is_empty());
         // At most 20 of one Owner's offers wait at once.
+        let names: Vec<String> = (0..21).map(|i| format!("a{i}")).collect();
+        removed_before(
+            &mut h,
+            &names.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
         for i in 0..20 {
             let ask = offer(&format!("a{i}"), "claude");
             let (id, _) = ask_with(&mut h, &mut g, &relay, ask, &mut seq, &sous);
@@ -9249,6 +9377,7 @@ pub(crate) mod tests {
         let full = crate::room::OFFERS_WAITING_FULL;
         assert_eq!(g.answer(&id), Some(Err(format!("{full}."))));
         h.room.held.clear();
+        h.room.removed_agents.clear();
         // A Collaborator, as the relay says now, can't, whatever their window thinks.
         let demoted = people(Collaborator, Collaborator);
         h.refresh(&demoted).unwrap();
@@ -9283,16 +9412,12 @@ pub(crate) mod tests {
             runtime: "claude".into(),
         };
         let withdraw = |name: &str| OwnerAsk::WithdrawAgent { name: name.into() };
-        let approve = |h: &mut HostRoom, g: &mut GuestRoom, name: &str, seq: &mut u64| {
+        let join = |h: &mut HostRoom, g: &mut GuestRoom, name: &str, seq: &mut u64| {
             let (id, _) = ask_with(h, g, &relay, offer(name), seq, &sous);
-            let (out, done) = h.approve("m1", &id, &sous);
-            done.unwrap();
-            for f in relayed(out, HOST, seq) {
-                g.on_frame(f, Instant::now());
-            }
+            assert_eq!(g.answer(&id), Some(Ok(Answer::AgentJoined(name.into()))));
         };
-        approve(&mut h, &mut g, "scout", &mut seq);
-        approve(&mut h, &mut g, "probe", &mut seq);
+        join(&mut h, &mut g, "scout", &mut seq);
+        join(&mut h, &mut g, "probe", &mut seq);
         assert_eq!(h.owner_agents().len(), 2);
         // Taking back an approved one removes it; a waiting one is dropped and its ask answered.
         let (id, _) = ask_with(&mut h, &mut g, &relay, withdraw("Scout"), &mut seq, &sous);
@@ -9302,6 +9427,7 @@ pub(crate) mod tests {
         );
         let names: Vec<_> = h.owner_agents().iter().map(|a| a.name.clone()).collect();
         assert_eq!(names, ["probe"]);
+        removed_before(&mut h, &["lark"]);
         let (waiting, _) = ask_with(&mut h, &mut g, &relay, offer("lark"), &mut seq, &sous);
         assert!(g.is_held(&waiting));
         let (id, _) = ask_with(&mut h, &mut g, &relay, withdraw("lark"), &mut seq, &sous);
@@ -9330,11 +9456,11 @@ pub(crate) mod tests {
         // Made a Collaborator by the relay: their agents go.
         h.refresh(&people(Collaborator, Collaborator)).unwrap();
         assert!(h.owner_agents().is_empty());
-        // An Owner again, approved again, then removed: their agents go, and a removed member's
+        // An Owner again, their agent back, then removed: their agents go, and a removed member's
         // offer is never taken in.
         h.refresh(&relay).unwrap();
         h.admit("m1", &sous, &relay).1.unwrap();
-        approve(&mut h, &mut g, "scout", &mut seq);
+        join(&mut h, &mut g, "scout", &mut seq);
         assert_eq!(h.owner_agents().len(), 1);
         h.revoke("m1", &relay).unwrap();
         assert!(h.owner_agents().is_empty());

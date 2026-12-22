@@ -1501,7 +1501,7 @@ describe("toolbar", () => {
     const dialog = (await import("./dialogs")).dialogOverlay()!;
     expect(dialog.querySelector(".dialog")?.textContent).toContain("Copy invite link");
     expect(call).not.toHaveBeenCalledWith("room_view", expect.anything());
-    // Add agents asks the host's app, which starts the agent on the host's Mac.
+    // Add agents can also ask the host's app, which starts the agent on the host's Mac.
     byLabel(bar, "Add agents").click();
     const adding = (await import("./dialogs")).dialogOverlay()!;
     const form = adding.querySelector<HTMLFormElement>('form[aria-label="New agent"]')!;
@@ -1520,6 +1520,47 @@ describe("toolbar", () => {
     expect(call).toHaveBeenCalledWith("guest_dismiss", { id: p.id, msg: "a1" });
     app.state.joined.access = "collaborator";
     expect((await import("./dialogs")).dialogOverlay()).toBeNull();
+  });
+
+  it("starts an admitted Owner's own agent on their Mac, in their own project, and asks the host for nothing", async () => {
+    const own = { id: "mine", name: "Garden", folder: "/garden", kitchen: { host: "local", name: "garden" }, subtitle: "" };
+    const far = { id: "far", name: "Attic", folder: "/attic", kitchen: { host: "mini", name: "attic" }, subtitle: "" };
+    app.state.role = "host";
+    app.state.projects = [p, far, own];
+    app.state.joined = { room: p.id, member: "m", name: "Mary", access: "owner", admitted: true, removed: false, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [], offers: [{ name: "builder-mary", runtime: "claude", state: "withdrawn" }] };
+    try {
+      call.mockClear();
+      const { openDialog, dialogOverlay } = await import("./dialogs");
+      openDialog("bots", p.id);
+      const adding = dialogOverlay()!;
+      // The agent on the host's Mac is a choice apart, closed until they open it.
+      expect(adding.querySelector<HTMLDetailsElement>("details.agent-there")!.open).toBe(false);
+      const form = adding.querySelector<HTMLFormElement>('form[aria-label="Your own agent"]')!;
+      expect(form.querySelector(".help")!.textContent).toContain("with nobody to ask");
+      // Only their own projects on this Mac: never the joined one, nor one on another Mac.
+      expect([...form.querySelectorAll("option")].map((o) => o.value)).toEqual(["mine"]);
+      const name = form.querySelector<HTMLInputElement>('[name="own-agent"]')!;
+      const submit = () => form.dispatchEvent(new Event("submit", { cancelable: true }));
+      name.value = "Builder-Mary";
+      submit();
+      expect(form.querySelector(".hire-status")!.textContent).toContain("already used");
+      name.value = "builder-2";
+      submit();
+      await vi.waitFor(() => expect(form.querySelector(".hire-status")!.textContent).toContain("Started builder-2 on this Mac, in Garden."));
+      expect(call).toHaveBeenCalledWith("node_agent_start", { id: "mine", name: "builder-2", folder: "/garden" });
+      expect(call).not.toHaveBeenCalledWith("guest_hire", expect.anything());
+      form.querySelector<HTMLButtonElement>(".node-agent-stop")!.click();
+      await vi.waitFor(() => expect(call).toHaveBeenCalledWith("node_agent_stop", { id: "mine", agent: "a-1" }));
+      // With no project of their own here, it says why and offers to add one.
+      app.state.projects = [p, far];
+      openDialog("bots", p.id);
+      const none = dialogOverlay()!;
+      expect(none.querySelector('form[aria-label="Your own agent"]')).toBeNull();
+      withText(none, "Add a project on this Mac")!.click();
+      expect(app.setMode).toHaveBeenLastCalledWith({ kind: "add" });
+    } finally {
+      app.state.projects = [p];
+    }
   });
 
   it.each([["collaborator", false], ["viewer", false], ["owner", false], ["collaborator", true], ["owner", true]] as const)("gives a Mac that only joined, as %s (removed %s), Add project for a project of its own", async (access, removed) => {
