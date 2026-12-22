@@ -725,18 +725,16 @@ pub fn prepare(
     let hosts = || hosts_workers_at(base, token, id);
     let planned = plan(id, folder, &hosts);
     // Signed out, the relay can't be asked: say what to do about that.
-    if planned == Plan::WorkerRefused(UNCHECKED.into()) && token().is_err() {
-        return Err("Sign up or log in to Yoke to deploy.".into());
+    if planned == Plan::WorkerRefused(UNCHECKED.into()) {
+        token().map_err(no_token)?;
     }
     match planned {
         Plan::Refused(why) | Plan::WorkerRefused(why) => Err(why),
-        // The build takes a while, so a signed-out person hears it first.
-        Plan::Worker { .. } if token().is_err() => {
-            Err("Sign up or log in to Yoke to deploy.".into())
-        }
         Plan::Worker {
             config, settings, ..
         } => {
+            // The build takes a while, so a signed-out person hears it first.
+            token().map_err(no_token)?;
             let built = crate::worker_deploy::prepare(folder, &config, &settings, stopped)?;
             Ok(Ready {
                 files: built.assets,
@@ -766,8 +764,9 @@ pub fn send(
     let Ok(url) = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}")) else {
         return refused("Yoke's server address isn't one it can deploy through.");
     };
-    let Ok(token) = token() else {
-        return refused("Sign up or log in to Yoke to deploy.");
+    let token = match token() {
+        Ok(token) => token,
+        Err(e) => return refused(no_token(e)),
     };
     if stopped() {
         return refused("Everything is stopped. Resume to deploy a preview.");
@@ -1213,32 +1212,87 @@ pub struct Who {
     pub product: Option<Named>,
 }
 
-/// The same credential that is sent to the relay identifies who published the preview.
-#[derive(Default)]
-pub(crate) struct DeployAccount(Arc<OnceLock<Result<String, String>>>);
+const OTHER_ACCOUNT: &str = "Someone else signed in to Yoke after you pressed Deploy, so nothing was deployed. Deploy again to publish it from the account signed in now.";
+
+/// Why a deploy without a token to send isn't sent. Only someone signed out is told to log in.
+fn no_token(e: String) -> String {
+    if e == OTHER_ACCOUNT {
+        e
+    } else if e == crate::auth::SIGNED_OUT {
+        "Sign up or log in to Yoke to deploy.".into()
+    } else {
+        "Yoke couldn't check your sign-in, so nothing was deployed. Check the connection and deploy again.".into()
+    }
+}
+
+/// The account one change to a preview is made with. Every request takes a current token, since a
+/// build can outlast the one before it, and only a token of the account that began the change: the
+/// log names that account as who published the preview.
+pub(crate) struct DeployAccount {
+    /// Who began the change; `None` inside when their token doesn't say.
+    began: Arc<OnceLock<Option<String>>>,
+    source: Token,
+    /// Who this Mac knows is signed in, without asking anyone.
+    known: fn() -> Option<String>,
+}
+
+impl Default for DeployAccount {
+    fn default() -> Self {
+        let source = Arc::new(|| crate::auth::access_token().map_err(|e| e.to_string()));
+        Self::asking(source, || match crate::auth::local_user() {
+            crate::auth::LocalUser::Known(user) => Some(user),
+            _ => None,
+        })
+    }
+}
 
 impl DeployAccount {
+    pub(crate) fn asking(source: Token, known: fn() -> Option<String>) -> Self {
+        Self {
+            began: Arc::default(),
+            source,
+            known,
+        }
+    }
+
+    /// Settle now whose change this is, or say why nobody can be named: left open, it would be
+    /// whoever is signed in by the first request.
+    pub(crate) fn settle(&self) -> Result<(), String> {
+        match (self.known)() {
+            Some(user) => {
+                self.began.get_or_init(|| Some(user));
+                Ok(())
+            }
+            None => self.token()().map(drop).map_err(no_token),
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn holding(token: &str) -> Self {
-        Self(Arc::new(OnceLock::from(Ok(token.to_string()))))
+        let token = token.to_string();
+        Self::asking(Arc::new(move || Ok(token.clone())), || None)
     }
 
     pub(crate) fn token(&self) -> Token {
-        let cached = Arc::clone(&self.0);
-        Arc::new(move || {
-            cached
-                .get_or_init(|| crate::auth::access_token().map_err(|e| e.to_string()))
-                .clone()
+        let began = Arc::clone(&self.began);
+        let source = Arc::clone(&self.source);
+        Arc::new(move || match source() {
+            Ok(token) => {
+                let account = crate::auth::sub_claim(&token);
+                if *began.get_or_init(|| account.clone()) == account {
+                    Ok(token)
+                } else {
+                    Err(OTHER_ACCOUNT.into())
+                }
+            }
+            Err(e) => Err(e),
         })
     }
 
     pub(crate) fn origin<'a>(&self, relay: &'a str) -> Origin<'a> {
         Origin {
             relay,
-            account: self
-                .0
-                .get()
-                .and_then(|t| crate::auth::sub_claim(t.as_ref().ok()?)),
+            account: self.began.get().cloned().flatten(),
         }
     }
 }
@@ -1735,6 +1789,44 @@ pub(crate) mod tests {
 
     pub(crate) fn token() -> Token {
         Arc::new(|| Ok("test-token".into()))
+    }
+
+    /// The `n`th access token of `user`, one the stand-in relay takes.
+    pub(crate) fn token_for(user: &str, n: u32) -> String {
+        let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        let claims = serde_json::json!({ "sub": user, "n": n }).to_string();
+        format!("test-token.{}.signed", b64.encode(claims))
+    }
+
+    #[test]
+    fn a_sign_in_that_cant_be_checked_is_not_called_signed_out() {
+        let unchecked: Token =
+            Arc::new(|| Err("sign-in failed: couldn't reach Clerk (Dns)".into()));
+        let words = refused("Yoke couldn't check your sign-in, so nothing was deployed. Check the connection and deploy again.");
+        let site = site(&[("index.html", "hi")]);
+        let worker = worker_project(WORKER_CONFIG, BUILDS);
+        for folder in [site.path(), worker.path()] {
+            let said = deploy_at("http://127.0.0.1:9", &unchecked, "01P", folder, &|| false);
+            assert_eq!(said, words, "{folder:?}");
+        }
+    }
+
+    #[test]
+    fn each_request_of_a_deploy_carries_the_newest_token_of_the_same_account() {
+        let asked = Arc::new(Mutex::new(0));
+        let count = Arc::clone(&asked);
+        let account = DeployAccount::asking(
+            Arc::new(move || {
+                let mut n = count.lock().unwrap();
+                *n += 1;
+                Ok(token_for("user_a", *n))
+            }),
+            || None,
+        );
+        let token = account.token();
+        assert_eq!(token(), Ok(token_for("user_a", 1)));
+        assert_eq!(token(), Ok(token_for("user_a", 2)));
+        assert_eq!(account.token()(), Ok(token_for("user_a", 3)));
     }
 
     fn site(files: &[(&str, &str)]) -> tempfile::TempDir {
@@ -2584,7 +2676,7 @@ pub(crate) mod tests {
 
     #[test]
     fn asks_a_signed_out_person_to_log_in_before_building_the_worker() {
-        let signed_out: Token = Arc::new(|| Err("signed out".into()));
+        let signed_out: Token = Arc::new(|| Err(crate::auth::SIGNED_OUT.into()));
         let words = refused("Sign up or log in to Yoke to deploy.");
         let d = worker_project(WORKER_CONFIG, &format!("touch built\n{BUILDS}"));
         assert_eq!(
