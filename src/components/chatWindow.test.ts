@@ -63,6 +63,29 @@ it("draws a bounded window of a long thread, so a redraw costs the same at 1,000
   expect(view.querySelector(".chat-earlier")?.textContent).toBe(`Show ${CHAT_PAGE} earlier (${1000 - CHAT_PAGE} more)`);
 });
 
+it("keeps a narrow chat's mark on all through a redraw, and drops what else was set on it", async () => {
+  const { chat } = await import("../chat");
+  const { chatView, dropScrollers } = await import("./chatView");
+  dropScrollers(new Set());
+  chat.threads.set("w", thread(3));
+  const main = chatView(p as never);
+  document.body.replaceChildren(main);
+  main.classList.add("narrow", "other");
+  main.dataset.askProject = "w";
+  const seen = new MutationObserver(() => {});
+  seen.observe(main, { attributes: true, attributeOldValue: true, attributeFilter: ["class"] });
+  expect(chatView(p as never)).toBe(main);
+  // Each change's old value is a class the page could have been measured with partway through.
+  const during = seen.takeRecords().map((r) => r.oldValue ?? "");
+  seen.disconnect();
+  expect(during.filter((c) => !c.split(" ").includes("narrow"))).toEqual([]);
+  expect(main.className).toBe("chat narrow");
+  expect(main.dataset.askProject).toBeUndefined();
+  main.className = "chat";
+  chatView(p as never);
+  expect(main.className).toBe("chat");
+});
+
 it("draws earlier turns on request, keeping the same button for keyboard focus", async () => {
   const { chat } = await import("../chat");
   const { chatView, CHAT_PAGE, dropScrollers } = await import("./chatView");
@@ -217,22 +240,22 @@ it("stays at the end when the thread grows between a jump there and that jump's 
       await Promise.resolve();
       return box.scrollTop;
     };
-    expect(await end()).toBe(1000);
+    expect(await end()).toBe(900);
     // An image's size arrives, and only then does the jump's own scroll event.
     height = 1400;
     box.dispatchEvent(new Event("scroll"));
-    expect(await end()).toBe(1400);
+    expect(await end()).toBe(1300);
     // Growing while the reader is at the end: the view follows before the next redraw.
     height = 1800;
     grow();
-    expect(box.scrollTop).toBe(1800);
+    expect(box.scrollTop).toBe(1700);
     // It shrinks while the reader is at the end: the browser pulls the view up, which still follows.
     height = 1600;
     box.scrollTop = 1500;
     box.dispatchEvent(new Event("scroll"));
     height = 1900;
     grow();
-    expect(box.scrollTop).toBe(1900);
+    expect(box.scrollTop).toBe(1800);
     // The reader scrolls up: growth and redraws leave them there.
     box.scrollTop = 500;
     box.dispatchEvent(new Event("scroll"));
@@ -287,9 +310,9 @@ describe("following the end", () => {
       await Promise.resolve();
     };
 
-    expect(box.scrollTop).toBe(1000);
+    expect(box.scrollTop).toBe(900);
     await reopen();
-    expect(box.scrollTop).toBe(1000);
+    expect(box.scrollTop).toBe(900);
 
     box.scrollTop = 400;
     box.dispatchEvent(new Event("scroll"));
@@ -318,7 +341,7 @@ describe("following the end", () => {
 
   it("stops following once the reader scrolls up, even a little", async () => {
     const { box, size } = await setup();
-    expect(box.scrollTop).toBe(1000);
+    expect(box.scrollTop).toBe(900);
     // 20px from the end: close, but the reader moved.
     box.scrollTop = 880;
     box.dispatchEvent(new Event("scroll"));
@@ -361,7 +384,7 @@ describe("following the end", () => {
     chat.threads.set("w", [...thread(5), post(1), post(2)]);
     size.height = 1700;
     await redraw();
-    expect(box.scrollTop).toBe(1700);
+    expect(box.scrollTop).toBe(1600);
   });
 
   it("keeps a reader further up where they are when anything arrives, their own message too, and offers New messages", async () => {
@@ -411,7 +434,7 @@ describe("following the end", () => {
     app.render.mockImplementationOnce(() => document.body.replaceChildren(chatView(p as never)));
     box.parentElement!.querySelector<HTMLButtonElement>(".chat-new-messages")!.click();
     await Promise.resolve();
-    expect(box.scrollTop).toBe(1300);
+    expect(box.scrollTop).toBe(1200);
     expect(box.parentElement!.querySelector<HTMLButtonElement>(".chat-new-messages")!.hidden).toBe(true);
     expect(box.parentElement!.querySelector(".rail-back")).not.toBeNull();
   });
@@ -500,19 +523,273 @@ describe("following the end", () => {
     box.querySelector<HTMLElement>(".project-facts summary")!.click();
     size.height = 1400;
     grow();
-    expect(box.scrollTop).toBe(1000);
+    expect(box.scrollTop).toBe(900);
     // Nor does the next redraw take it away.
     await redraw();
-    expect(box.scrollTop).toBe(1000);
+    expect(box.scrollTop).toBe(900);
     // Back at the end, the view follows again.
     box.scrollTop = 1300;
     box.dispatchEvent(new Event("scroll"));
     size.height = 1800;
     grow();
-    expect(box.scrollTop).toBe(1800);
+    expect(box.scrollTop).toBe(1700);
     size.height = 2200;
     await redraw();
-    expect(box.scrollTop).toBe(2200);
+    expect(box.scrollTop).toBe(2100);
+  });
+});
+
+describe("while the reader scrolls", () => {
+  // The app counts the time since the last scroll step: a slow draw on a loaded Mac isn't that.
+  let now = 0;
+  beforeEach(() => {
+    now = 10_000;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+  });
+  afterEach(() => void vi.restoreAllMocks());
+
+  const shown = async (n: number) => {
+    const { chat } = await import("../chat");
+    const { chatView, dropScrollers } = await import("./chatView");
+    dropScrollers(new Set());
+    chat.threads.set("w", thread(n));
+    document.body.replaceChildren(chatView(p as never));
+    await Promise.resolve();
+    const box = document.querySelector<HTMLElement>(".thread")!;
+    const size = { height: 1000 };
+    Object.defineProperty(box, "scrollHeight", { get: () => size.height });
+    Object.defineProperty(box, "clientHeight", { get: () => 100 });
+    box.scrollTop = 400;
+    box.dispatchEvent(new Event("scroll"));
+    /** A message lands and the thread is redrawn: whether it is on the page now. */
+    const landed = async () => {
+      const id = `n${chat.threads.get("w")!.length}`;
+      chat.threads.set("w", [...chat.threads.get("w")!, { type: "sent" as const, id, at: 90_000 + chat.threads.get("w")!.length, to: "w", label: "AD", text: "New" }]);
+      chatView(p as never);
+      await Promise.resolve();
+      return box.querySelector(`[data-msg="${id}"]`) !== null;
+    };
+    const press = (el: Element, key: string) => el.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+    return { box, size, landed, press, draw: () => chatView(p as never) };
+  };
+
+  it("waits to draw what arrives, and leaves the rail's marks as they are until then", async () => {
+    const { box, landed } = await shown(5);
+    const marks = () => box.parentElement!.querySelector<HTMLElement>(".rail-line i")!.title;
+    expect(marks()).toBe("5 prompts");
+    box.dispatchEvent(new Event("wheel"));
+    expect(await landed()).toBe(false);
+    expect(marks()).toBe("5 prompts");
+    now += 300;
+    expect(await landed()).toBe(true);
+    expect(marks()).toBe("7 prompts");
+  });
+
+  it("draws Show earlier at once, pressed right after a wheel step or with Space", async () => {
+    const { CHAT_PAGE } = await import("./chatView");
+    for (const how of ["wheel", "Space"]) {
+      const { box, size, draw, press } = await shown(250);
+      const button = box.querySelector<HTMLButtonElement>(".chat-earlier")!;
+      if (how === "wheel") box.dispatchEvent(new Event("wheel"));
+      else press(button, " ");
+      app.render.mockImplementationOnce(() => { size.height = 2000; draw(); });
+      button.click();
+      await Promise.resolve();
+      expect(turnIds(box), how).toHaveLength(2 * CHAT_PAGE);
+      // The 1000 px drawn above moves the view down as far, so the reader sees the same messages.
+      expect(box.scrollTop, how).toBe(1400);
+    }
+  });
+
+  it("draws what New messages leads to at once, pressed right after a wheel step", async () => {
+    const { box, landed, draw } = await shown(5);
+    box.dispatchEvent(new Event("wheel"));
+    expect(await landed()).toBe(false);
+    const pill = document.querySelector<HTMLButtonElement>(".chat-new-messages")!;
+    expect(pill.hidden).toBe(false);
+    app.render.mockImplementationOnce(() => { draw(); });
+    pill.click();
+    await Promise.resolve();
+    expect(turnIds(box).at(-1)).toBe("n10");
+  });
+
+  it("counts only keys that scroll the thread", async () => {
+    const { box, landed, press } = await shown(250);
+    const field = box.appendChild(document.createElement("textarea"));
+    press(field, "ArrowDown");
+    press(field, " ");
+    press(box.querySelector(".chat-earlier")!, " ");
+    press(box.querySelector(".project-facts summary")!, " ");
+    expect(await landed()).toBe(true);
+    press(box, "PageDown");
+    expect(await landed()).toBe(false);
+  });
+
+  it("draws another channel at once", async () => {
+    const { box, draw } = await shown(5);
+    const { choose } = await import("./channelsPanel");
+    box.dispatchEvent(new Event("wheel"));
+    app.render.mockImplementationOnce(() => { draw(); });
+    choose(p.id, "c-launch");
+    await Promise.resolve();
+    expect(turnIds(box)).toEqual([]);
+    choose(p.id, "general");
+  });
+});
+
+describe("after a slow redraw", () => {
+  let now = 0;
+  let still = 0;
+  beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    now = 10_000;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    // A frame is drawn as soon as one is asked for.
+    vi.stubGlobal("requestAnimationFrame", (f: FrameRequestCallback) => (f(now), 0));
+    const { STILL } = await import("../scrollStill");
+    still = STILL.ms;
+    STILL.ms = 50;
+  });
+  afterEach(async () => {
+    (await import("../scrollStill")).STILL.ms = still;
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+  const pass = (ms: number) => { now += ms; vi.advanceTimersByTime(ms); };
+
+  /** A thread of 5 turns, the reader at the end; `freeze` redraws it with a new message, taking
+   *  `ms`, while the reader scrolls to `to`, which the page hears only `after` it. */
+  const shown = async () => {
+    const { chat } = await import("../chat");
+    const { chatView, dropScrollers } = await import("./chatView");
+    dropScrollers(new Set());
+    chat.threads.set("w", thread(5));
+    document.body.replaceChildren(chatView(p as never));
+    const box = document.querySelector<HTMLElement>(".thread")!;
+    const size = { height: 1000 };
+    let top = 0;
+    const writes: number[] = [];
+    Object.defineProperty(box, "scrollHeight", { get: () => size.height });
+    Object.defineProperty(box, "clientHeight", { get: () => 100 });
+    Object.defineProperty(box, "scrollTop", { get: () => top, set: (v: number) => { top = Math.min(v, size.height - 100); writes.push(top); } });
+    await Promise.resolve();
+    writes.length = 0;
+    const lands = () => box.querySelector('[data-msg="new"]') !== null;
+    const redraw = async (ms: number) => {
+      chat.threads.set("w", [...thread(5), { type: "sent" as const, id: "new", at: 90_000, to: "w", label: "AD", text: "New" }]);
+      chatView(p as never);
+      now += ms;
+      await Promise.resolve();
+    };
+    return { box, size, writes, lands, redraw, reader: (to: number) => { top = to; } };
+  };
+
+  it("leaves a reader who scrolled up during it where they went", async () => {
+    const { box, writes, lands, redraw, reader } = await shown();
+    await redraw(1500);
+    expect(lands()).toBe(false);
+    expect(writes).toEqual([]);
+    reader(300);
+    pass(50); // The page hears of it: it is still moving.
+    expect(lands()).toBe(false);
+    pass(50);
+    expect(lands()).toBe(true);
+    expect(box.scrollTop).toBe(300);
+    expect(writes).toEqual([]);
+    expect(document.querySelector<HTMLElement>(".chat-new-messages")!.hidden).toBe(false);
+  });
+
+  it("follows the end for a reader who stayed there", async () => {
+    const { box, size, lands, redraw } = await shown();
+    await redraw(1500);
+    size.height = 1200;
+    pass(50);
+    expect(lands()).toBe(true);
+    expect(box.scrollTop).toBe(1100);
+  });
+
+  it("pauses again when the page froze during the pause, but not for good", async () => {
+    const { lands, redraw } = await shown();
+    await redraw(0);
+    now += 1500;
+    pass(50);
+    expect(lands()).toBe(false);
+    pass(50);
+    expect(lands()).toBe(true);
+    const busy = await shown();
+    await busy.redraw(0);
+    for (let i = 0; i < 6; i++) {
+      expect(busy.lands()).toBe(false);
+      now += 1500;
+      pass(50);
+    }
+    expect(busy.lands()).toBe(true);
+  });
+
+  it("puts what a press in the thread changed on the page right away, unless the redraw was slow", async () => {
+    for (const [ms, atOnce] of [[10, true], [1500, false]] as const) {
+      const { box, lands, redraw } = await shown();
+      box.click();
+      await redraw(ms);
+      expect(lands(), `${ms}ms`).toBe(atOnce);
+      pass(50);
+      expect(lands(), `${ms}ms`).toBe(true);
+    }
+  });
+
+  it("counts only held-up pauses in a row towards giving up", async () => {
+    const { box, lands, redraw, reader } = await shown();
+    await redraw(0);
+    for (let i = 0; i < 8; i++) {
+      now += 1500;
+      pass(50);
+      expect(lands(), `freeze ${i}`).toBe(false);
+      // An undisturbed pause, in which they scroll on.
+      reader(box.scrollTop - 20);
+      pass(50);
+      expect(lands(), `scroll ${i}`).toBe(false);
+    }
+    pass(50);
+    expect(lands()).toBe(true);
+  });
+
+  it("leaves the email someone is typing for a Help ticket in place, with its focus", async () => {
+    const { chat } = await import("../chat");
+    const { keepingFocus } = await import("../dom");
+    const { chatView } = await import("./chatView");
+    const { lands } = await shown();
+    const help = [
+      { type: "sent" as const, id: "help", at: 80_000, text: "@help it says offline", to: "w", label: "Concierge" },
+      { type: "reply" as const, id: "help", at: 80_001, file: "help.md", seq: null, is_final: true, text: "A bug.\n\n<!-- yoke:ticket\nsubject: Offline\nsummary: It says offline.\n-->" },
+    ];
+    const draw = (events: ChatEvent[]) => {
+      chat.threads.set("w", events);
+      keepingFocus(() => void chatView(p as never));
+    };
+    draw([...thread(5), ...help]);
+    await Promise.resolve();
+    pass(50);
+    const email = document.querySelector<HTMLInputElement>(".help-card input[name=email]")!;
+    email.focus();
+    draw([...thread(5), ...help, { type: "sent", id: "new", at: 90_000, to: "w", label: "AD", text: "New" }]);
+    await Promise.resolve();
+    expect(lands()).toBe(false);
+    expect(document.activeElement).toBe(email);
+    pass(50);
+    expect(lands()).toBe(true);
+    expect(document.querySelector(".help-card input[name=email]")).toBe(email);
+    expect(document.activeElement).toBe(email);
+  });
+
+  it("keeps the project's details whole until the new ones are on the page", async () => {
+    const { box, redraw } = await shown();
+    const fields = () => box.querySelector(".project-facts")!.querySelectorAll("*").length;
+    const was = fields();
+    await redraw(10);
+    expect(fields()).toBe(was);
+    pass(50);
+    expect(fields()).toBe(was);
   });
 });
 

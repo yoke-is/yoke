@@ -25,7 +25,9 @@ import { inCardOnly } from "../cardChatLogic";
 import { isSelectionBlock } from "../drag/selection";
 import { channelTurns, channelsOf, channelsPanel, currentChannel, hasChannels, revealChannel, showChannel } from "./channelsPanel";
 import { splitChannelTags } from "../channelsLogic";
-import { button, focusKeyed, h, mount, type Child } from "../dom";
+import { button, focusKeyed, h, keepingFocus, mount, type Child } from "../dom";
+import { pressInProgress } from "../pressHold";
+import { STILL, whenStill } from "../scrollStill";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
 import { conciergeName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
@@ -42,7 +44,7 @@ import { memberAvatar, photoAt } from "../photos";
 import { composer, replyTo, writeDecisionChange } from "./composer";
 import { unblockDecision } from "./unblockDecision";
 import { runAction, terminalDrawer } from "./terminalDrawer";
-import { helpCard, helpName, helpOffers, isGreeting } from "./helpCard";
+import { helpCard, helpName, helpOffers, isGreeting, placeHelpEmails } from "./helpCard";
 import { HELP, isHelpTurn, pendingTicket, readyHelpOffers, withoutTicket } from "../help";
 import { markdown } from "./markdownView";
 import { prText } from "./prPill";
@@ -105,11 +107,18 @@ const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: 
  *  `seen`: the messages (turns and replies, by id) of the channel on screen at the last draw, drawn
  *  or beyond the window. `unseen`: one not among them came while the reader wasn't at the end,
  *  which the `pill` offers to go to. `main` and `box` hold the thread on the page across redraws
- *  (see `mount`). */
-interface Scroller { el: HTMLElement; rail: Rail; top: number; win: ListWindow; fromBottom: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; unseen: boolean; seen?: { channel: string; ids: Set<string> }; pill?: HTMLButtonElement; main?: HTMLElement; box?: HTMLElement; col?: HTMLElement; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
+ *  (see `mount`). `below`: how far the reader is from the end, held as `anchor` is where no message
+ *  could be read for one.
+ *  `next` puts the latest redraw's messages on the page, once the reader's position can be trusted
+ *  (see `step`); `callOff` stops waiting for that. `pressed`: something in the thread is being
+ *  pressed, whose redraw doesn't wait for a scroll to end. `slowAt`: when the last slow redraw ended. */
+interface Scroller { el: HTMLElement; rail: Rail; top: number; win: ListWindow; fromBottom: number | null; reading?: Anchor | null; below: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; unseen: boolean; seen?: { channel: string; ids: Set<string> }; pill?: HTMLButtonElement; main?: HTMLElement; box?: HTMLElement; col?: HTMLElement; inputAt?: number; pressed?: boolean; next?: Next; callOff?: () => void; slowAt?: number; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
 /** `kept`: the thread was on the page when the redraw began, so a redraw leaves it mounted, and
  *  `at` its scroll when `anchor` was read: a scroll under way (a trackpad's glide) moves it on. */
 interface ScrollRestore { anchor: Anchor | null; target: string | null; refocus: boolean; kept: boolean; at: number }
+/** What a redraw made, to go on the page in one step: `show` puts it there and answers with the
+ *  message to go to, if one was asked for. */
+interface Next { show: () => string | null; refocus: boolean }
 /** Where the reader was reading when New messages took the view to the end: its place
  *  (`anchor`, or `top` when that message is gone) and when it was left. */
 interface Back { anchor: Anchor; top: number; at: number }
@@ -123,6 +132,13 @@ const scrollers = new Map<string, Scroller>();
 const AT_END_PX = 1;
 /** How long the thread is still before the reader's place is read again after a scroll. */
 const SETTLED_MS = 150;
+/** How long after the reader's last wheel step, touch or scroll key the thread counts as theirs:
+ *  a trackpad glide keeps sending wheel steps, and a scroll key's animation runs about this long. */
+const READER_MS = 250;
+/** Whether the reader is scrolling the thread now. Nothing here writes the scroll position then: a
+ *  write would stop a glide. The browser's own scroll anchoring stays off (`overflow-anchor: none` in styles.css):
+ *  WebKit's moves the reader by the height of what is added below them. */
+const readerScrolling = (s: Scroller) => s.inputAt !== undefined && performance.now() - s.inputAt < READER_MS;
 
 /** How long the rail marks the place a reader left by pressing New messages, and how long that mark then takes to fade. */
 export const BACK_MS = 30_000;
@@ -280,18 +296,18 @@ export function chatView(p: Project): HTMLElement {
   const problem = unreachableProblem(p);
   const held = reviewLine();
   const s = scroller(p.id);
+  const began = performance.now();
   const pendingRestore = s.restore;
   // A reply can redraw the thread before the browser dispatches the user's scroll event.
   rememberScroll(s, true);
-  // Turns above the reader can grow in a redraw (a late note, a re-rendered pill), so the place
-  // is kept by the message at the top of the view rather than by a distance from the top. A
-  // reader at the very top stays there, to see the notice and project details above the turns.
-  const anchor = s.win.atBottom || s.top <= AT_END_PX ? null : pendingRestore ? pendingRestore.anchor : steadyAnchor(s);
-  const kept = pendingRestore ? pendingRestore.kept : s.el.isConnected;
-  const anchoredAt = pendingRestore ? pendingRestore.at : s.el.scrollTop;
+  const place = pendingRestore ?? placeNow(s);
   const known = knownMentions(p, "host");
   // A message asked for from elsewhere opens the channel it is in.
   const channelsRead = jump?.project !== p.id || revealChannel(p.id, jump.key, jump);
+  // What the reader asked for doesn't wait for a scroll before it to end: another channel, a
+  // message to go to, what a press in the thread changed.
+  const asked = !!s.pressed || s.fromBottom !== null || jump?.project === p.id || (!!s.seen && s.seen.channel !== currentChannel(p.id));
+  if (asked) s.inputAt = undefined;
   const turns = mainTurns(p);
   const { groups, firstId } = groupTurns(turns);
   const viewer = viewerIn(p.id);
@@ -328,117 +344,93 @@ export function chatView(p: Project): HTMLElement {
   const prompts: RailPrompt[] = [];
   // The column stays and only what changed in it is swapped, so the browser keeps the reader's place.
   const col = (s.col ??= h("div", { class: "col" }));
-  mount(col, [noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier] : []), ...windowed(p, groups, start, end, wanted, s.later, known, prompts, answerIds), startHere(p), ...pendingTurns(p), ...promptCards(p), ...waitingCards(p), activityProblem(p), sendProblem(p)]);
-  if (s.el.firstChild !== col || s.el.childNodes.length !== 1) s.el.replaceChildren(col);
-  s.grown?.disconnect();
-  s.grown?.observe(s.el.firstElementChild!);
-  // Whatever arrives, the person's own message too, leaves a reader further up where they are.
-  const seen = { channel: currentChannel(p.id), ids: new Set(turns.flatMap((t) => [t.id, ...t.replies.map((r) => r.key)])) };
-  // Another channel's messages aren't new to the reader.
-  if (s.seen && s.seen.channel !== seen.channel) s.unseen = false;
-  else if (s.seen && !s.win.atBottom && [...seen.ids].some((id) => !s.seen!.ids.has(id))) s.unseen = true;
-  s.seen = seen;
+  // The messages are the slow part, made ahead of the change to the page. The rest is made with it:
+  // some of it holds fields kept across redraws, which making it takes off the page.
+  const messages = windowed(p, groups, start, end, wanted, s.later, known, prompts, answerIds);
   s.pill ??= newMessagesPill(p.id, s);
-  s.pill.hidden = !s.unseen || s.win.atBottom;
-  const rail = s.rail;
-  const msg = (key: string) => s.el.querySelector<HTMLElement>(`[data-msg="${CSS.escape(key)}"]`);
-  const ticks = answers.flatMap((item): RailAnswer[] => {
-    const key = answerKey(item, turns.find((t) => t.id === item.key));
-    const el = msg(key);
-    return el ? [{ el, label: `Needs you: ${firstLine(item.text, 160)}`, open: () => showInChat(p.id, key) }] : [];
-  });
-  for (const t of mentioned) {
-    const el = msg(t.id);
-    if (el) ticks.push({ el, mention: true, label: `Mentions you: ${firstLine(t.text, 160)}`, open: () => {
-      markOpened(browserStore(), p.id, mentionKey(t));
-      showInChat(p.id, t.id);
-    } });
-  }
-  ticks.sort((a, b) => a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
-  rail.update(prompts, ticks);
-  // Reading a mention clears it, as opening its mark does.
-  watchMentionsRead(s.el, mentioned.flatMap((t) => {
-    const el = msg(t.id);
-    return el ? [{ key: `${p.id}|${mentionKey(t)}`, el, open: () => {
-      markOpened(browserStore(), p.id, mentionKey(t));
-      render();
-    } }] : [];
-  }), () => s.el.isConnected && !s.el.closest<HTMLElement>("main")?.inert && (guest || state.selected === p.id) && state.mode.kind === "view" && state.view === "chat" && document.visibilityState === "visible" && document.hasFocus());
-  const left = s.back && anchorIn(s.el, s.back.anchor);
-  rail.back(s.back && left ? { el: left, at: s.back.at, stay: BACK_MS, fade: BACK_FADE_MS, open: () => goBack(s) } : null);
-  // A recipient's bare id opens the shared bubble. A posted message is drawn as its first reply.
-  const target = jump?.project === p.id && channelsRead
-    ? msg(jump.key) ?? (jump.key.includes("#") ? null : msg(firstId.get(jump.key) ?? `${jump.key}#0`))
-    : null;
-  if (target) {
-    unfold(target);
-    shown = { project: p.id, key: target.dataset.msg!, until: Date.now() + SHOWN_MS };
-    jump = null;
-    const was = shown;
-    setTimeout(() => {
-      if (shown !== was) return;
-      shown = null;
-      scrollers.get(was.project)?.el.querySelector(`[data-msg="${CSS.escape(was.key)}"]`)?.classList.remove("shown");
-    }, SHOWN_MS);
-  }
-  if (shown?.project === p.id && Date.now() < shown.until) msg(shown.key)?.classList.add("shown");
-  // Selection can redraw a reattached thread before its scroll is restored. Use the
-  // final draw's elements and keep the reader's place from before the first redraw.
-  s.restore = {
-    anchor,
-    target: target?.dataset.msg ?? pendingRestore?.target ?? null,
-    refocus: refocus || !!pendingRestore?.refocus,
-    kept,
-    at: anchoredAt,
+  const seen = { channel: currentChannel(p.id), ids: new Set(turns.flatMap((t) => [t.id, ...t.replies.map((r) => r.key)])) };
+  const show = (): string | null => {
+    mount(col, sameAsBefore(col, [noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier!] : []), ...messages, startHere(p), ...pendingTurns(p), ...promptCards(p), ...waitingCards(p), activityProblem(p), sendProblem(p)]));
+    placeHelpEmails(col);
+    if (s.el.firstChild !== col || s.el.childNodes.length !== 1) s.el.replaceChildren(col);
+    s.grown?.disconnect();
+    s.grown?.observe(col);
+    noteUnseen(s, seen);
+    s.seen = seen;
+    const rail = s.rail;
+    const msg = (key: string) => s.el.querySelector<HTMLElement>(`[data-msg="${CSS.escape(key)}"]`);
+    const ticks = answers.flatMap((item): RailAnswer[] => {
+      const key = answerKey(item, turns.find((t) => t.id === item.key));
+      const el = msg(key);
+      return el ? [{ el, label: `Needs you: ${firstLine(item.text, 160)}`, open: () => showInChat(p.id, key) }] : [];
+    });
+    for (const t of mentioned) {
+      const el = msg(t.id);
+      if (el) ticks.push({ el, mention: true, label: `Mentions you: ${firstLine(t.text, 160)}`, open: () => {
+        markOpened(browserStore(), p.id, mentionKey(t));
+        showInChat(p.id, t.id);
+      } });
+    }
+    ticks.sort((a, b) => a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
+    rail.update(prompts, ticks);
+    // Reading a mention clears it, as opening its mark does.
+    watchMentionsRead(s.el, mentioned.flatMap((t) => {
+      const el = msg(t.id);
+      return el ? [{ key: `${p.id}|${mentionKey(t)}`, el, open: () => {
+        markOpened(browserStore(), p.id, mentionKey(t));
+        render();
+      } }] : [];
+    }), () => s.el.isConnected && !s.el.closest<HTMLElement>("main")?.inert && (guest || state.selected === p.id) && state.mode.kind === "view" && state.view === "chat" && document.visibilityState === "visible" && document.hasFocus());
+    const left = s.back && anchorIn(s.el, s.back.anchor);
+    rail.back(s.back && left ? { el: left, at: s.back.at, stay: BACK_MS, fade: BACK_FADE_MS, open: () => goBack(s) } : null);
+    // A recipient's bare id opens the shared bubble. A posted message is drawn as its first reply.
+    const target = jump?.project === p.id && channelsRead
+      ? msg(jump.key) ?? (jump.key.includes("#") ? null : msg(firstId.get(jump.key) ?? `${jump.key}#0`))
+      : null;
+    if (target) {
+      unfold(target);
+      shown = { project: p.id, key: target.dataset.msg!, until: Date.now() + SHOWN_MS };
+      jump = null;
+      const was = shown;
+      setTimeout(() => {
+        if (shown !== was) return;
+        shown = null;
+        scrollers.get(was.project)?.el.querySelector(`[data-msg="${CSS.escape(was.key)}"]`)?.classList.remove("shown");
+      }, SHOWN_MS);
+    }
+    if (shown?.project === p.id && Date.now() < shown.until) msg(shown.key)?.classList.add("shown");
+    return target?.dataset.msg ?? null;
   };
-  if (!pendingRestore) queueMicrotask(() => {
-    const restore = s.restore;
-    const fromBottom = s.fromBottom;
-    s.restore = null;
-    s.fromBottom = null;
-    s.anchor = null;
-    if (!restore || !s.el.isConnected) return;
-    const destination = restore.target === null ? null : msg(restore.target);
-    if (destination) {
-      destination.scrollIntoView({ block: "center" });
-      s.top = s.el.scrollTop;
-      s.win.atBottom = false;
-      s.pinned = null;
-    } else if (fromBottom !== null) {
-      s.el.scrollTop = s.el.scrollHeight - fromBottom;
-      s.pinned = null;
-      keepFromBottom(s.el, fromBottom);
-    } else if (s.win.atBottom) pin(s);
-    else {
-      // A thread kept on the page is still where the reader has it, and writing its scroll would
-      // stop a scroll under way: what moved since the anchor was read is theirs, and only growth
-      // above it is put right. One taken off the page lost its scroll, so it is put back.
-      const moved = restore.kept ? s.el.scrollTop - restore.at : 0;
-      if (!restore.kept) s.el.scrollTop = s.top;
-      const place = restore.anchor && { ...restore.anchor, offset: restore.anchor.offset - moved };
-      if (place) holdAnchor(s.el, place);
-      s.top = s.el.scrollTop;
-      s.anchor = place;
-      s.pinned = null;
-    }
-    // The button that had focus is gone: put the keyboard on the oldest message instead.
-    const first = restore.refocus ? s.el.querySelector<HTMLElement>(".msg[data-msg]") : null;
-    if (first) {
-      first.tabIndex = -1;
-      first.focus({ preventScroll: true });
-    }
-    rail.layout();
-  });
+  if (!place.kept || (!STILL.ms && !readerScrolling(s))) {
+    // Nobody is scrolling a thread that is only now coming onto the page.
+    s.next = undefined;
+    const target = show();
+    // Selection can redraw a reattached thread before its scroll is restored. Use the
+    // final draw's elements and keep the reader's place from before the first redraw.
+    s.restore = { ...place, target: target ?? place.target, refocus: refocus || place.refocus };
+    if (!pendingRestore) queueMicrotask(() => putBack(s));
+  } else {
+    noteUnseen(s, seen);
+    s.next = { show, refocus: refocus || !!s.next?.refocus };
+    // After the rest of the window is drawn, so the time that takes counts as this redraw's.
+    queueMicrotask(() => {
+      if (tookLong(s, began) || !asked) waitToStep(s);
+      else step(s);
+    });
+  }
   // What waits on the person, by message id, so a channel not on screen still says it has some.
   const unsent = guest ? state.joined?.outbox ?? [] : [];
   // A message that @-mentions them is counted apart, in blue: it asks for their attention, not their answer.
   const waitingIds = new Set([...unsent.filter(notSent).map((m) => m.id), ...answerIds, ...waitingAsks(chat.threads.get(p.id) ?? [], viewer, writableAgents(p)).map((e) => e.id)]);
   const mentionIds = new Set(mentionMarks(chatTurns(p), viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p)).map((t) => t.id));
   const body = (s.box ??= h("div", { class: "thread-box" }));
-  mount(body, [hasChannels(p.id) ? channelsPanel(p, [...chatTurns(p), ...unsent], waitingIds, projectCooks(p), admittedMembers(p).map((m) => ({ id: m.id, label: m.name, old: needsYokeUpdate(p, m.id) })), mentionIds) : null, s.el, rail.el, s.pill]);
+  mount(body, [hasChannels(p.id) ? channelsPanel(p, [...chatTurns(p), ...unsent], waitingIds, projectCooks(p), admittedMembers(p).map((m) => ({ id: m.id, label: m.name, old: needsYokeUpdate(p, m.id) })), mentionIds) : null, s.el, s.rail.el, s.pill]);
   const main = (s.main ??= h("main", {}));
-  for (const name of main.getAttributeNames()) main.removeAttribute(name);
-  main.className = "chat";
+  // `narrow` (chatNarrow.ts) stays on: drawing the message box below can set its contenteditable, for
+  // which Chromium lays the page out at once. Without the mark the thread would get another width
+  // there, and Chromium drops a smooth scroll under way when it does.
+  for (const name of main.getAttributeNames()) if (name !== "class") main.removeAttribute(name);
+  main.className = main.classList.contains("narrow") ? "chat narrow" : "chat";
   mount(main, [problem ? unreachableBanner(p, problem) : guestBanner(p), teamLine(p), body, held, composer(p), terminalDrawer(p)]);
   return main;
 }
@@ -453,6 +445,7 @@ function newMessagesPill(project: string, s: Scroller): HTMLButtonElement {
     s.anchor = null;
     s.top = s.el.scrollTop;
     s.win.atBottom = true;
+    pressing(s);
     render();
   }, "chat-new-messages");
   pill.hidden = true;
@@ -529,6 +522,22 @@ interface Kept { key: string | null; nodes: Node[]; after: Replay[] }
  *  whether a person pill's panel is open are repainted); any other turn is drawn, and keeps its old
  *  nodes when it comes out the same. */
 const kept = new Map<string, { world: string; turns: Map<string, Kept> }>();
+
+/** `nodes` with each new element that the column already shows drawn the same (the project's
+ *  details, a card) swapped for the one on the page, so a redraw replaces nothing it didn't change.
+ *  Messages are left to `chatMessages`, which keeps a turn's nodes together with its replays. */
+function sameAsBefore(col: HTMLElement, nodes: Child[]): Child[] {
+  const message = (e: Element) => e.hasAttribute("data-msg") || e.querySelector("[data-msg]") !== null;
+  const slot = (e: Element) => e.className;
+  const shown = new Map<string, Element[]>();
+  for (const c of col.children) if (!message(c)) shown.set(slot(c), [...(shown.get(slot(c)) ?? []), c]);
+  return nodes.map((n) => {
+    if (!(n instanceof Element) || n.parentNode === col || message(n)) return n;
+    const like = shown.get(slot(n));
+    const i = like?.findIndex((c) => c.isEqualNode(n)) ?? -1;
+    return i < 0 ? n : like!.splice(i, 1)[0];
+  });
+}
 
 /** Whether two draws of a turn made the same nodes. */
 function sameNodes(was: Node[], now: Node[]): boolean {
@@ -702,22 +711,6 @@ function settledNote(p: Project, by: string, tag: "div" | "span" = "div", cls = 
   return h(tag, { class: cls }, "Settled in ", messagePill(by, show));
 }
 
-/** A picture's stand-in takes its height only once decoded, and WebKit decodes even a data-URL
- *  SVG after the render, so the turns can still grow (the whole window is drawn anew, so below the
- *  reader too). As each one does, put the reader back the same distance from the bottom, unless
- *  they have scrolled since. */
-function keepFromBottom(el: HTMLElement, fromBottom: number) {
-  let placed = el.scrollTop;
-  const again = () => {
-    if (!el.isConnected || Math.abs(el.scrollTop - placed) >= 1) return;
-    el.scrollTop = el.scrollHeight - fromBottom;
-    placed = el.scrollTop;
-  };
-  for (const img of el.querySelectorAll<HTMLImageElement>(".message-image.sized img")) {
-    if (typeof img.decode === "function") img.decode().then(again, again);
-  }
-}
-
 /** What the reader is reading, while the thread is laid out: the first message that starts in the
  *  upper half of the view, else the one the view starts inside. A message cut off at the top can
  *  still change height (a picture there loads only once it shows), which would move the one being
@@ -766,14 +759,161 @@ function holdAnchor(el: HTMLElement, anchor: Anchor) {
   const m = found?.closest<HTMLElement>(".chat-fold:not([open])") ?? found;
   if (!m) return;
   const shift = m.getBoundingClientRect().top - el.getBoundingClientRect().top - anchor.offset;
-  if (Math.abs(shift) >= 0.5) el.scrollTop = Math.round(el.scrollTop + shift);
+  // By a distance, not to a position: WebKit can have taken scroll steps this page hasn't heard of
+  // yet, which a written position would undo.
+  if (Math.abs(shift) >= 0.5) el.scrollBy({ top: Math.round(el.scrollTop + shift) - el.scrollTop, behavior: "instant" });
 }
 
-/** Keep the anchor in place through growth after a redraw, unless the reader has scrolled since. */
-function rehold(s: Scroller) {
-  if (!s.anchor || !s.el.isConnected || Math.abs(s.el.scrollTop - s.top) >= 1) return;
-  holdAnchor(s.el, s.anchor);
+/** Where the reader is, read before a redraw changes the thread.
+ *  Turns above the reader can grow in a redraw (a late note, a re-rendered pill), so the place
+ *  is kept by the message at the top of the view rather than by a distance from the top. A
+ *  reader at the very top stays there, to see the notice and project details above the turns. */
+function placeNow(s: Scroller): ScrollRestore {
+  return { anchor: s.win.atBottom || s.top <= AT_END_PX ? null : steadyAnchor(s), target: null, refocus: false, kept: s.el.isConnected, at: s.el.scrollTop };
+}
+
+// The chat moves by itself in one step only (`step`): it puts what a redraw made on the page and
+// corrects the view for it (`putBack`), or for what grew without one (`regrow`), in one short piece
+// of work, and only when the position it reads is the reader's own. A redraw can hold the page for
+// seconds while macOS goes on scrolling it, so after one the step waits (`waitToStep`). Everything
+// else that moves the chat is something the reader pressed, or the reading aloud they follow.
+
+/** Take the step once the reader's position has arrived, they aren't scrolling, and no press is
+ *  under way that the step would take the element of. */
+function waitToStep(s: Scroller) {
+  s.callOff ??= whenStill(s.el, () => readerScrolling(s) || pressInProgress(), () => {
+    s.callOff = undefined;
+    step(s);
+  });
+}
+
+function step(s: Scroller) {
+  const { next } = s;
+  s.next = undefined;
+  // One off the page is drawn anew when it comes back.
+  if (!s.el.isConnected) return;
+  regrow(s);
+  if (!next) return;
+  rememberScroll(s, true);
+  if (s.fromBottom !== null) readEarlier(s);
+  const place = placeNow(s);
+  let target: string | null = null;
+  const room = s.win.atBottom && s.fromBottom === null ? makeRoom(s) : 0;
+  keepingFocus(() => { target = next.show(); });
+  s.restore = { ...place, target, refocus: next.refocus };
+  if (target !== null) dropRoom(s);
+  putBack(s, target === null ? room : 0);
+}
+
+/** Room below the thread for a step taken at the end, and how much; `pin` drops it. A thread that gets shorter
+ *  (older turns leave the window as new ones come in) would otherwise be moved up by the browser,
+ *  to a position: that undoes a scroll the page hasn't heard of, as a written one does. */
+function makeRoom({ el, col }: Scroller): number {
+  if (!col) return 0;
+  const before = el.scrollHeight;
+  col.style.paddingBottom = `${before}px`;
+  return el.scrollHeight - before;
+}
+
+function dropRoom({ col }: Scroller) {
+  if (col) col.style.paddingBottom = "";
+}
+
+/** Whether the work begun at `began` was long enough to miss the reader scrolling, noted for what
+ *  grows right after it. */
+function tookLong(s: Scroller, began: number): boolean {
+  const now = performance.now();
+  const long = STILL.ms > 0 && now - began > STILL.ms;
+  if (long) s.slowAt = now;
+  return long;
+}
+
+function putBack(s: Scroller, room = 0) {
+  const { restore, reading } = s;
+  const fromBottom = s.fromBottom;
+  s.restore = null;
+  s.fromBottom = s.reading = null;
+  s.anchor = null;
+  s.below = null;
+  if (!restore || !s.el.isConnected) return;
+  const destination = restore.target === null ? null : s.el.querySelector(`[data-msg="${CSS.escape(restore.target)}"]`);
+  if (destination) {
+    destination.scrollIntoView({ block: "center" });
+    s.top = s.el.scrollTop;
+    s.win.atBottom = false;
+    s.pinned = null;
+  } else if (fromBottom !== null) {
+    // Earlier messages were drawn above. What came in below is drawn too, and moves the end: go by
+    // the message they read.
+    if (reading) s.anchor = reading;
+    else s.below = fromBottom;
+    s.pinned = null;
+    hold(s);
+    // WebKit decodes even a data-URL picture after the redraw, and its stand-in takes its height
+    // only then.
+    for (const img of s.el.querySelectorAll<HTMLImageElement>(".message-image.sized img")) {
+      if (typeof img.decode === "function") img.decode().then(() => grew(s), () => grew(s));
+    }
+  } else if (s.win.atBottom) pin(s, room);
+  else {
+    // A thread kept on the page is still where the reader has it: what moved since the anchor was
+    // read is theirs, and only growth above it is put right. One taken off the page lost its
+    // scroll, so it is put back.
+    const moved = restore.kept ? s.el.scrollTop - restore.at : 0;
+    if (!restore.kept) s.el.scrollTop = s.top;
+    s.anchor = restore.anchor && { ...restore.anchor, offset: restore.anchor.offset - moved };
+    s.pinned = null;
+    hold(s);
+  }
+  // The button that had focus is gone: put the keyboard on the oldest message instead.
+  const first = restore.refocus ? s.el.querySelector<HTMLElement>(".msg[data-msg]") : null;
+  if (first) {
+    first.tabIndex = -1;
+    first.focus({ preventScroll: true });
+  }
+  s.rail.layout();
+}
+
+/** Put the kept place where the reader had it. */
+function hold(s: Scroller) {
+  if (s.anchor) holdAnchor(s.el, s.anchor);
+  else if (s.below !== null) s.el.scrollTop = s.el.scrollHeight - s.below;
   s.top = s.el.scrollTop;
+}
+
+/** The thread grew without a redraw (a picture's size arriving). Corrected before the next frame
+ *  shows it, unless the reader's position can't be trusted yet or a step is on its way anyway. */
+function grew(s: Scroller) {
+  if (!s.el.isConnected || s.restore) return;
+  if (readerScrolling(s) || (s.slowAt !== undefined && performance.now() - s.slowAt < 2 * STILL.ms)) return waitToStep(s);
+  regrow(s);
+}
+
+/** Keep the end, or the reader's place, through growth, unless they have scrolled since. */
+function regrow(s: Scroller) {
+  if (s.pinned === null) {
+    if (Math.abs(s.el.scrollTop - s.top) < 1) hold(s);
+    return;
+  }
+  rememberScroll(s, true);
+  if (s.pinned !== null) pin(s);
+}
+
+/** Offer New messages when `seen` holds one that wasn't there before, to a reader further up:
+ *  whatever arrives, their own message too, leaves them where they are. */
+function noteUnseen(s: Scroller, seen: NonNullable<Scroller["seen"]>) {
+  // Another channel's messages aren't new to the reader.
+  if (s.seen && s.seen.channel !== seen.channel) s.unseen = false;
+  else if (s.seen && !s.win.atBottom && [...seen.ids].some((id) => !s.seen!.ids.has(id))) s.unseen = true;
+  if (s.pill) s.pill.hidden = !s.unseen || s.win.atBottom;
+}
+
+/** The reader is pressing something in the thread: what that redraws is drawn at once, with the
+ *  glide before it still running or not. */
+function pressing(s: Scroller) {
+  s.inputAt = undefined;
+  s.pressed = true;
+  setTimeout(() => { s.pressed = false; }, 0);
 }
 
 /** Mark `back` as the place the reader left, replacing any earlier mark, until it has faded. */
@@ -801,9 +941,15 @@ function goBack(s: Scroller) {
   s.top = s.el.scrollTop;
 }
 
+/** Where the reader is as older turns are drawn above them, at the very top too. */
+function readEarlier(s: Scroller) {
+  s.fromBottom = s.el.scrollHeight - s.el.scrollTop;
+  s.reading = topVisible(s.el);
+}
+
 /** Draw a page of older turns above, keeping the reader's place. */
 function earlier(s: Scroller) {
-  s.fromBottom = s.el.scrollHeight - s.el.scrollTop;
+  readEarlier(s);
   showEarlier(s.win);
   render();
 }
@@ -832,12 +978,22 @@ function scroller(id: string): Scroller {
   if (!s) {
     // Its scroll is this file's to keep (see `ScrollRestore`), not the window redraw's.
     const el = h("div", { class: "thread", "data-scroll-managed": "true" });
-    const made: Scroller = { el, rail: promptRail(el, []), top: 0, win: listWindow(CHAT_PAGE), fromBottom: null, factsOpen: false, pinned: null, anchor: null, restore: null, back: null, unseen: false };
+    const made: Scroller = { el, rail: promptRail(el, []), top: 0, win: listWindow(CHAT_PAGE), fromBottom: null, factsOpen: false, pinned: null, anchor: null, below: null, restore: null, back: null, unseen: false };
     let still: ReturnType<typeof setTimeout> | undefined;
+    const reading = () => { made.inputAt = performance.now(); };
+    el.addEventListener("wheel", reading, { passive: true });
+    el.addEventListener("touchmove", reading, { passive: true });
+    el.addEventListener("keydown", (e) => {
+      // In a field these keys type or move the caret, and Space presses a button.
+      const on = e.target as Element | null;
+      if (on?.closest?.("input, textarea, select, [contenteditable]") || (e.key === " " && on?.closest?.("button, summary"))) return;
+      if (/^(Arrow(Up|Down)|Page(Up|Down)|Home|End| )$/.test(e.key)) reading();
+    });
+    el.addEventListener("click", () => pressing(made), true);
     el.addEventListener("scroll", () => {
       if (made.restore) return;
       // The reader moved, so the place kept for them is gone; a redraw reads a new one.
-      if (Math.abs(el.scrollTop - made.top) >= 1) made.anchor = null;
+      if (Math.abs(el.scrollTop - made.top) >= 1) made.anchor = made.below = null;
       rememberScroll(made);
       // Once they stop, their new place is kept too, so what grows above it without a redraw (a
       // pull request's state, a picture) leaves it where it is. Not during the scroll: putting the
@@ -852,27 +1008,27 @@ function scroller(id: string): Scroller {
     el.addEventListener("click", (e) => {
       if (!(e.target as Element | null)?.closest?.("summary")) return;
       made.pinned = null;
-      made.anchor = null;
+      made.anchor = made.below = null;
       made.win.atBottom = false;
       made.top = el.scrollTop;
     });
     // WebKit can give a picture above the reader its height after the redraw put them back: put
     // them back again as it loads, before the next frame, and on any other growth.
-    el.addEventListener("load", () => rehold(made), true);
-    if (typeof ResizeObserver !== "undefined") made.grown = new ResizeObserver(() => {
-      if (!el.isConnected || !el.clientHeight) return;
-      if (made.pinned === null) return rehold(made);
-      rememberScroll(made, true);
-      if (made.pinned !== null) pin(made);
-    });
+    el.addEventListener("load", () => { if (made.pinned === null) grew(made); }, true);
+    if (typeof ResizeObserver !== "undefined") made.grown = new ResizeObserver(() => { if (el.clientHeight) grew(made); });
     scrollers.set(id, (s = made));
   }
   return s;
 }
 
-function pin(s: Scroller) {
-  s.el.scrollTop = s.el.scrollHeight;
-  s.pinned = s.el.scrollTop;
+/** Go to the end, above any `room` made below it. By the distance left, and not at all when there:
+ *  see `holdAnchor`. */
+function pin(s: Scroller, room = 0) {
+  const { el } = s;
+  const short = el.scrollHeight - room - el.clientHeight - el.scrollTop;
+  if (Math.abs(short) >= 1) el.scrollBy({ top: short, behavior: "instant" });
+  if (room) dropRoom(s);
+  s.pinned = el.scrollTop;
 }
 
 /** Forget thread views of projects that are gone. */
