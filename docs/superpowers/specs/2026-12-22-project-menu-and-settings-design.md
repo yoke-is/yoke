@@ -98,7 +98,7 @@ Keep improving, Memory sending and Knightwatch are already stored per project; o
 | Idle agents | `yoke.autoRetire` in local storage | On and delay for each project |
 | Review blocked tasks | `backlog_sweep` in the config | On or off for each project |
 
-The new values go in places no older version writes: `project-settings.json` in Yoke's data folder, and `yoke.autoRetire.projects` in local storage. An older version rewrites `autoscaler.json`, the config and `yoke.autoRetire` without fields it doesn't know, so a map kept inside them would be lost by a downgrade, and a project turned off could turn back on.
+The new values go in places no older version writes: `project-settings.json` in Yoke's data folder, and `yoke.autoRetire.projects` in local storage. An older version rewrites `autoscaler.json`, the config and `yoke.autoRetire` without fields it doesn't know, so a map kept inside them would be lost by a downgrade, and a project turned off could turn back on. While an older version runs it knows only the old values, so a project turned off after the update follows the old value again until Yoke is updated.
 
 One rule for all of them: **a project that existed at the update and has no value of its own uses the old value.** The first start after the update saves the ids of those projects. If that save fails, every project counts as existing, and Yoke tries again before it adds or joins a project; the project is not added until the ids are saved, so a newer one can't be mistaken for an old one. Their values are not copied or deleted, so every project behaves the day after the update as it did the day before, and an older version still finds its value. Saving on a project's page writes that project only. No screen writes the old values any more, so they cannot shift under a project later.
 
@@ -108,8 +108,11 @@ One rule for all of them: **a project that existed at the update and has no valu
   - A project shows the decisions of the text it uses, its own or the one it falls back to. When a text is copied, its decisions are copied with it. So a suggestion already in a text never shows as open for it. Until New projects has a text of its own it is the old shared text, read with that text's decisions from `instruction-updates.json`; both are copied only when it gets its own.
   - Accept, Skip and Undo, on a project's page or in New projects, first give that place its own copy of the text it uses, then change that copy only. The old text and `instruction-updates.json` stay as they were.
   - Undoing an accepted suggestion writes the full earlier text as the project's own. It is offered only while the current text is still the one the suggestion produced. Undoing a skip only reopens the suggestion, whatever the text is now.
-- An unreadable file, or an unreadable `yoke.autoRetire.projects`, is an error the page shows. It never falls back to a value that acts more: staffing, retiring and the backlog review stay off until it reads.
+- An unreadable file, or an unreadable `yoke.autoRetire.projects`, is an error the page shows. It never falls back to a value that acts more: staffing, retiring and the backlog review stay off until it reads. Adding an agent reports the error and adds nothing, rather than starting it with the shared text, which could lack a limit the project's own text sets.
 - Removing a project removes its entries from the new places.
+- **Undo last staffing change** shows only on the page of the project the change was made in. It turns staffing off for that project by saving its own value, and never touches the old value or another project, so Yoke doesn't add the agent again and nobody else's staffing stops.
+- **A change with an unknown outcome** is cleared the same way: by turning staffing off in the project it was made in. Until then staffing waits in every project, as today; the other projects' pages say which project to open. Removing that project also clears it.
+- **Who retires an agent** is decided by its own project: staffing keeps the clock of an agent it added while staffing is on in that project, and idle retiring does otherwise. Researchers stay with staffing either way, as today.
 - Turning staffing off in one project leaves the others staffed. The number of agents a Mac can run stays one limit for the Mac.
 - Until the per-project policy ships, Autonomy on this page says "Applies to all your projects", because it does.
 
@@ -118,7 +121,7 @@ One rule for all of them: **a project that existed at the update and has no valu
 Each step ships alone and leaves nothing half moved.
 
 1. **Menu and Browse window.** Project settings is not in the menu yet. Hosting stays in the row's tooltip until step 2.
-2. **Two pages**, with the table, links, search, header, profile and Help move. A section whose value is still shared says "Applies to all your projects".
+2. **Two pages**, with the table, links, search, header, profile and Help move. The Moment noise warning, which today says to turn Memory off and on "for that project above", says to do it in that project's settings. A section whose value is still shared says "Applies to all your projects".
 3. **Per-project values** for staffing, instructions, idle agents and backlog review, removing that line from each.
 
 The host and owner rename changes words in these same sections, so step 2 starts after it merges. Moving Project details and the audit log into Project settings follows step 2.
@@ -133,7 +136,11 @@ The host and owner rename changes words in these same sections, so step 2 starts
 - Inventory: every title rendered on either page is in the table once, every title in the table is rendered on its page once, and every section title that exists before the change is in the table or its aliases.
 - Every existing "Settings → X" link lands on its section; search on each page finds a section on the other.
 - For each value in section 5: with only the old value saved, two projects both read it; saving in one leaves the other and the old value unchanged; an unreadable file turns nothing on; a project added after the update starts with the New projects values, including idle retiring turned off before the update; a project with no value and no saved id has all three off; an older version saving its own files leaves the new values as they were.
-- The same suggested instruction update can be accepted in one project, skipped in a second and undone in the first, each without touching the other. One accepted before the update stays accepted in a project added later, and undoing it in one project changes that project's text and no other's. The same holds for one accepted on the New projects text, in a project created from it and in one that falls back to it. Accepting or undoing in an older version, then updating again, shows the right decision in a project, in New projects and in a project that falls back to it. A skip can be undone after the text has changed.
+- The same suggested instruction update can be accepted in one project, skipped in a second and undone in the first, each without touching the other. One accepted before the update stays accepted in a project added later, and undoing it in one project changes that project's text and no other's. The same holds for one accepted on the New projects text, in a project created from it and in one that falls back to it. Accepting or undoing a suggestion in an older version, then updating again, shows the right decision in a project, in New projects and in a project that falls back to it. A skip can be undone after the text has changed.
+- Projects A and B existed at the update, A with its own staffing value and B on the old one, both on. Undo after a change in A turns A off; B stays on and the old value doesn't change. B's page offers no Undo.
+- A change in A with an unknown outcome: turning staffing off in B leaves it waiting, turning it off in A clears it, and so does removing A.
+- With staffing on in A and off in B, an idle agent staffing added is on staffing's clock in A and on idle retiring's in B.
+- With `project-settings.json` unreadable, adding an agent fails with the error.
 - With the first save of existing ids failing, projects behave as before the update, and adding a project saves the ids first or fails.
 - Both pages at 760 px wide have no sideways scroll.
 
