@@ -166,10 +166,11 @@ impl Agent {
 }
 
 /// Whether none of `agents` may run, by this Mac's processes as `listed` reads them. With one
-/// saved as running, a listing that fails, or is empty, which a real one can't be (it would hold
-/// the reader), can't tell it ended, so it counts as running.
+/// saved as running, or whose spawn wasn't confirmed, a listing that fails, or is empty, which a
+/// real one can't be (it would hold the reader), can't tell nothing of it runs, so it may.
 pub fn none_may_run(agents: &[Agent], listed: impl FnOnce() -> Option<Vec<tree::Proc>>) -> bool {
-    let procs = if agents.iter().any(|a| a.life == Life::Running) {
+    let read = |a: &Agent| matches!(a.life, Life::Running | Life::Unconfirmed);
+    let procs = if agents.iter().any(read) {
         match listed().filter(|p| !p.is_empty()) {
             Some(procs) => procs,
             None => return false,
