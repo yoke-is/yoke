@@ -51,7 +51,8 @@ cd "$(git rev-parse --show-toplevel)"
 # Changed lines only: blob ids and line numbers differ between the two diffs even when the work is the same.
 keep="grep -v -e '^index ' -e '^@@'"
 changes() { git diff -U0 "$1" "$2" | eval "$keep"; }
-compare() { echo "diff <(git diff -U0 $main_sha HEAD | $keep) <(git diff -U0 ${2:-$base} $1 | $keep)"; }
+# MINE [FROM [MAIN TIP]]: the merged tip against MAIN beside MINE against FROM, the base PR's head by default.
+compare() { echo "diff <(git diff -U0 ${3:-$main_sha} ${4:-HEAD} | $keep) <(git diff -U0 ${2:-$base} $1 | $keep)"; }
 # Git merges text, not code: a hunk that merged cleanly can still call what the other side changed.
 build="before you push, build and test the merged tree (npm run test:affected, and scripts/cargo-slot.sh clippy --all-targets for Rust): a hunk that merged with no conflict can still call code that main or the base PR changed"
 
@@ -191,20 +192,35 @@ if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
 fi
 
 # Your work is what you changed on top of the base PR; after the merge, main plus that same work.
-# A branch that already held main (a run after a clean merge) holds main's other PRs too, so its
-# work is measured from the base PR's head merged with that main. Where those two clash (another
-# PR changed one of the base PR's lines), it is measured from the base PR's head, so a line
-# resolved by hand there shows.
-from=$base
-if git merge-base --is-ancestor "$main_sha" "$mine" && both=$(git merge-tree --write-tree "$base" "$main_sha" 2>/dev/null); then
-  from=$(printf '%s\n' "$both" | head -n 1)
+# A branch that already held main merged nothing this run, and its work now holds main's other PRs,
+# so the check goes back to the merge that brought this main in: that merge against its main, beside
+# its first parent against the base PR's head (or, for a later merge of main, against the main it
+# held before).
+from=$base; before=$mine; old=$main_sha; tip=HEAD; label="the base PR's head"
+if [ "$mine" = "$(git rev-parse HEAD)" ] && git merge-base --is-ancestor "$main_sha" "$mine"; then
+  merged=
+  for m in $(git rev-list --first-parent --merges "$mine"); do
+    if git merge-base --is-ancestor "$main_sha" "$m" && ! git merge-base --is-ancestor "$main_sha" "$m^1"; then merged=$m; break; fi
+  done
+  if [ -z "$merged" ]; then
+    echo "stack-merge: $main is already in your branch with no merge commit of it on your branch's own line, so there is nothing to check"
+    echo "$build"
+    exit 0
+  fi
+  before=$(git rev-parse "$merged^1"); old=$(git rev-parse "$merged^2"); tip=$merged
+  held=$(git merge-base "$before" "$old")
+  # A main held before this merge already has the base PR in it: measure from there.
+  if ! git merge-base --is-ancestor "$held" "$base"; then from=$held; label="the main your branch held before"; fi
+  echo "stack-merge: $main is already in your branch, so this checks the merge that brought it in (${merged:0:9})"
+  later=$(git rev-list --count "$merged..HEAD")
+  [ "$later" -eq 0 ] || echo "stack-merge: the $later commit(s) on your branch since that merge aren't part of this check"
 fi
-if [ "$(changes "$main_sha" HEAD)" = "$(changes "$from" "$mine")" ]; then
-  echo "stack-merge: checked, the diff against $main equals the diff against the base PR's head"
+if [ "$(changes "$old" "$tip")" = "$(changes "$from" "$before")" ]; then
+  echo "stack-merge: checked, the diff against $main equals the diff against $label"
   echo "$build"
 else
-  echo "stack-merge: the diff against $main differs from the diff against the base PR's head; compare:"
-  echo "  $(compare "$mine" "$from")"
+  echo "stack-merge: the diff against $main differs from the diff against $label; compare:"
+  echo "  $(compare "$before" "$from" "$old" "$tip")"
   echo "a line that differs can be one the merge needed, such as a field main's code now requires: read each one"
   echo "$build"
   exit 1
