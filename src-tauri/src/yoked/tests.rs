@@ -5743,6 +5743,18 @@ fn key_loop_quits_promptly_while_it_waits() {
 }
 
 #[test]
+fn an_agent_the_node_may_have_started_before_it_stopped_may_run_while_its_process_does() {
+    let agent: super::agents::Agent = serde_json::from_value(json!({
+        "id": "a-unsure", "name": "n", "project": "p", "folder": "/f", "runtime": "claude",
+        "life": "unconfirmed", "tag": "a-unsure-t1", "at": 0,
+    }))
+    .unwrap();
+    let spawned = super::tree::Proc::tagged(999_993, 1, 999_993, 0, Some("a-unsure-t1"));
+    assert!(agent.may_run(std::slice::from_ref(&spawned)));
+    assert!(!agent.may_run(&[]));
+}
+
+#[test]
 fn an_agent_whose_escaped_process_still_runs_may_still_run() {
     let agent: super::agents::Agent = serde_json::from_value(json!({
         "id": "a-escaped", "name": "n", "project": "p", "folder": "/f", "runtime": "claude",
