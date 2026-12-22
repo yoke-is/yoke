@@ -425,9 +425,12 @@ mod tests {
             ..Default::default()
         };
         let Some(Unsaved::NoAnswer(why)) = server_of(dir.path(), "P", &moved).err() else {
-            panic!("a missing room file is no answer");
+            panic!("a missing sharing file is no answer");
         };
-        assert!(why.contains("doesn't keep the project's room"), "{why}");
+        assert!(
+            why.contains("doesn't keep this project's sharing details"),
+            "{why}"
+        );
         let room = crate::room::path(dir.path(), "P");
         fs::create_dir_all(room.parent().unwrap()).unwrap();
         fs::write(
