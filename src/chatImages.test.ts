@@ -141,12 +141,9 @@ describe("a message's referenced image", () => {
       `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480"/>')}`,
     ]);
     expect(decoded.querySelector(".message-image")!.getAttribute("aria-label")).toBe("tall (couldn't load)");
-    // Drawn again from the bytes already fetched, it falls back the same way.
+    // Drawn again, it can't be shown from the start: no try of the bytes that failed, so nothing moves.
     const again = messageImage(`yoke-image:01T.122.0.${PNG.length}.640.480`, "tall", "01T");
-    const redrawn = again.querySelector("img")!;
-    expect(redrawn.getAttribute("src")).toBe(PNG);
-    redrawn.dispatchEvent(new Event("error"));
-    expect([[...again.querySelector(".message-image")!.classList], redrawn.getAttribute("src")?.startsWith("data:image/svg+xml,")]).toEqual([["message-image", "sized", "missing"], true]);
+    expect([[...again.querySelector(".message-image")!.classList], again.querySelector("img")!.getAttribute("src")?.startsWith("data:image/svg+xml,"), again.querySelector(".media-missing")?.textContent]).toEqual([["message-image", "sized", "missing"], true, "This image can't be shown."]);
   });
 
   it("says it can't be shown when the bytes it got aren't a picture, and offers nothing to enlarge", async () => {
@@ -173,6 +170,27 @@ describe("a message's referenced image", () => {
     } finally {
       opened.mockRestore();
     }
+  });
+
+  it("offers no reactions or Annotate on an image it can't show, and draws a known one that way at once", async () => {
+    const BAD = "data:image/png;base64,aGVsbG8=";
+    const tools = () => Object.assign(document.createElement("div"), { className: "image-feedback" });
+    const first = messageImage(BAD, "Option B", "01T", tools);
+    expect(first.querySelector(".image-feedback")).not.toBeNull();
+    first.querySelector("img")!.dispatchEvent(new Event("error"));
+    expect([first.querySelector(".image-feedback"), first.querySelector(".media-missing")?.textContent]).toEqual([null, "This image can't be shown."]);
+    // Drawn again: missing before any event, with no toolbar and the bytes not tried again.
+    const missing = vi.fn();
+    const again = messageImage(BAD, "Option B", "01T", tools, 1, missing);
+    expect([again.querySelector(".message-image")!.className, again.querySelector("img")!.getAttribute("src"), again.querySelector(".image-feedback"), again.querySelector(".media-missing")?.textContent]).toEqual(["message-image missing", null, null, "This image can't be shown."]);
+    await tick();
+    expect(missing).toHaveBeenCalledOnce();
+    // Another thread's image: missing at once, at its own size, and never asked for.
+    const other = messageImage("yoke-image:01OTHER.0.0.100.640.480", "Option C", "01T", tools);
+    expect([other.querySelector(".message-image")!.className, other.querySelector(".image-feedback"), other.querySelector(".media-missing")?.textContent]).toEqual(["message-image sized missing", null, "This image can't be shown."]);
+    near();
+    await tick();
+    expect(call).not.toHaveBeenCalled();
   });
 
   it("an inline image still shows straight away", () => {

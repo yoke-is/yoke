@@ -38,11 +38,11 @@ try {
     const m = media(caption);
     await m.waitFor();
     // Each image settles: loaded, or marked as one that can't be shown.
-    await page.waitForFunction((el) => {
+    const settled = await page.waitForFunction((el) => {
       const img = el.querySelector("img");
       return el.querySelector(".message-image:not(.loading)") && img && (img.complete || el.querySelector(".missing"));
-    }, await m.elementHandle(), { timeout: 10_000 }).catch(() => {});
-    return m.evaluate((el) => {
+    }, await m.elementHandle(), { timeout: 10_000 }).then(() => true, () => false);
+    return m.evaluate((el, settled) => ({ settled, ...(() => {
       const img = el.querySelector("img");
       const button = el.querySelector("button.message-image");
       return {
@@ -56,7 +56,7 @@ try {
         // What a person reads in the box, besides its caption.
         says: [...el.querySelectorAll(".media-missing")].filter((n) => n.checkVisibility()).map((n) => n.textContent).join(" "),
       };
-    });
+    })() }), settled);
   };
   const read = async () => ({
     a: await state("Option A: tighter header"),
@@ -68,13 +68,32 @@ try {
   await page.locator("html[data-mock-ready]").waitFor({ state: "attached" });
   const first = await read();
   console.log(JSON.stringify(first));
+  // The chat draws its messages again as it runs: a box that can't be shown is drawn that way
+  // each time, never first as a broken or loading picture.
+  const flashes = await page.evaluate(() => new Promise((done) => {
+    const seen = [];
+    const watch = new MutationObserver((records) => {
+      for (const r of records) for (const n of r.addedNodes) {
+        if (!(n instanceof HTMLElement)) continue;
+        for (const m of [n, ...n.querySelectorAll(".message-media")].filter((e) => e.matches(".message-media"))) {
+          const caption = m.querySelector(".media-caption")?.textContent ?? "";
+          if (/Option [BC]/.test(caption) && !m.querySelector(".message-image.missing")) seen.push(caption);
+        }
+      }
+    });
+    watch.observe(document.body, { childList: true, subtree: true });
+    setTimeout(() => { watch.disconnect(); done(seen); }, 1500);
+  }));
+  console.log(`redrawn not as missing: ${JSON.stringify(flashes)}`);
   await page.locator(".thread .msg").filter({ hasText: "Option A keeps the title." }).last().screenshot({ path: `${out}/reply-images-${tag}.png` });
   await page.reload();
   await page.locator("html[data-mock-ready]").waitFor({ state: "attached" });
   const again = await read();
   console.log(JSON.stringify(again));
 
+  assert.deepEqual(flashes, []);
   for (const r of [first, again]) {
+    assert.deepEqual([r.a.settled, r.b.settled, r.c.settled], [true, true, true]);
     // The agent's own bytes, drawn, under its caption, and enlarged on a press.
     assert.deepEqual([r.a.src, r.a.drawn, r.a.enlarge, r.a.missing, r.a.says, r.a.after], [PNG, true, true, false, "", ["media-caption"]]);
     // Neither empty box is offered for enlarging, and each says why it is empty.
