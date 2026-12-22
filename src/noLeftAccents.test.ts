@@ -42,11 +42,13 @@ function problems(body: string, divider = false): string[] {
 }
 describe("no decorative left-edge accents", () => {
   it("rejects left borders and directional inset shadows, while allowing flat fills and symmetric rings", () => {
-    for (const css of ["border-left: 3px solid var(--amber);", "border-width: 0 0 0 3px;", "border-inline-start: 2px solid red;", "border-left-color: orange;", "box-shadow: inset 3px 0 var(--amber);", "box-shadow: inset 3px 0 0 var(--amber);"]) {
+    for (const css of ["border-left: 3px solid var(--amber);", "border-width: 0 0 0 3px;", "border-inline-start: 2px solid red;", "border-left-color: orange;", "box-shadow: inset 3px 0 var(--amber);", "box-shadow: inset 3px 0 0 var(--amber);",
+      "border-left: solid 3px var(--amber);", "border-left-width: 2px;", "border-inline-start: 4px solid rgba(255, 178, 0, 0.5);", "border-left: 2px solid var(--rule);",
+      "box-shadow: inset 0 0 0 1px var(--rule), inset 3px 0 var(--amber);", "background: url(data:image/png;base64,AAAA); box-shadow: inset 3px 0 #f00;"]) {
       expect(problems(css), css).not.toEqual([]);
     }
     expect(problems("background: var(--side); box-shadow: inset 0 0 0 1px var(--rule);")).toEqual([]);
-    expect(problems("border-left: 1px solid var(--rule);", true)).toEqual([]);
+    expect(problems("border-left: 1px solid var(--rule); box-shadow: inset 0 0 0 1px var(--rule);", true)).toEqual([]);
     expect(problems("border-left: 3px solid var(--amber);", true)).not.toEqual([]);
   });
   it("has no left accent borders or inset stripes in application styles", () => {
@@ -72,7 +74,7 @@ describe("no decorative left-edge accents", () => {
   });
   it("keeps left borders and directional shadows out of inline application styles", () => {
     const bad: string[] = [];
-    // quoteBars.ts lists the quote bars the stylesheet guards allow; it styles nothing.
+    // quoteBars.ts lists the quote bars the stylesheet guard allows; it styles nothing.
     for (const file of [...files(SRC), ...files(join(SRC, "../dev"))].filter((f) => /\.(ts|js|html)$/.test(f) && !/\.(test|spec)\.[tj]s$/.test(f) && relative(SRC, f) !== "quoteBars.ts")) {
       const text = readFileSync(file, "utf8");
       if (/border(?:Left|InlineStart|-(?:left|inline-start))(?:Width|Color|Style|-width|-color|-style)?["']?\s*[:=]/.test(text)) bad.push(relative(SRC, file));
