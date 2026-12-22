@@ -122,7 +122,10 @@ try {
       render();
       await Promise.resolve();
     }
-    return { before, after: t.scrollTop, text: t.textContent.includes('Streaming progress 3') };
+    // Drawn once the page has heard where the reader is.
+    const drawn = () => t.textContent.includes('Streaming progress 3');
+    for (const from = performance.now(); !drawn() && performance.now() - from < 2000;) await new Promise(requestAnimationFrame);
+    return { before, after: t.scrollTop, text: drawn() };
   }, ID);
   console.log(`scrolled up during streaming: ${JSON.stringify(duringReply)}`);
   assert.equal(duringReply.text, true);

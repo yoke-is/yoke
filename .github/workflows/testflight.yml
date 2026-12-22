@@ -51,6 +51,10 @@ jobs:
           done
           [ -z "$missing" ] || { echo "the ios-release environment lacks:$missing"; exit 1; }
       - uses: actions/checkout@v4
+      # App Store Connect takes only apps built with the iOS 26 SDK or later, which the image's
+      # default Xcode is too old for: every later step builds with the Xcode named here.
+      - name: Xcode 26.3
+        run: scripts/ios-xcode.sh 26.3
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -69,7 +73,7 @@ jobs:
         run: |
           command -v xcodegen >/dev/null || brew install xcodegen
           npx tauri ios init --ci --skip-targets-install
-          scripts/ios-project.sh
+          scripts/ios-project.sh --app-store
       # Xcode keeps the signing certificate it makes in the default keychain: use a fresh one,
       # unlocked for this run only, so nothing is left on the runner's login keychain.
       - name: Signing key and keychain
@@ -111,9 +115,14 @@ jobs:
           app=$(ls -d "$RUNNER_TEMP"/ipa/Payload/*.app)
           [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")" = "$build" ] ||
             { echo "CFBundleVersion isn't $build"; exit 1; }
-          scripts/ios-check-signing.sh "$app" production "$build"
-          codesign -d --entitlements :- "$app" | grep -A1 'aps-environment' | grep -q production ||
-            { echo "the signed app's aps-environment isn't production"; exit 1; }
+          # It checks the signed app's aps-environment and prints its entitlements when that fails.
+          # The archived app, as the Tauri CLI signed it before the export, tells whether the
+          # entitlement was lost there or at the export.
+          scripts/ios-check-signing.sh "$app" production "$build" || {
+            echo "the entitlements in the archived app, before the export:"
+            codesign -d --entitlements - --xml src-tauri-ios/gen/apple/build/*.xcarchive/Products/Applications/*.app 2>/dev/null | plutil -p - || echo "  none"
+            exit 1
+          }
       # altool exits non-zero when App Store Connect refuses the upload. A build it takes can still
       # fail Apple's processing later; that shows in App Store Connect and in an email to the team.
       - name: Upload to App Store Connect

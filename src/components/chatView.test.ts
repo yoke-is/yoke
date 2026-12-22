@@ -1,10 +1,16 @@
 // @vitest-environment happy-dom
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 
 const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
 vi.mock("../app", () => app);
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
+
+// The first import of chatView (and the app it draws from) takes seconds on a loaded Mac. Paid here,
+// under the hook's own timeout, it isn't charged to whichever test happens to run first.
+beforeAll(async () => {
+  await import("./chatView");
+}, 30_000);
 
 describe("the thread's prompt rail", () => {
   it("is the same rail from one render to the next, so a scrub on it survives", async () => {
@@ -156,7 +162,7 @@ describe("a message sent to several agents", () => {
     app.state.projects = [p];
     chat.threads.set("p", [build, ops, { type: "reply", id: ops.id, at: Date.now(), file: "ops.md", seq: null, is_final: true, text: "The relay is healthy." }]);
     app.call.mockClear();
-    app.call.mockImplementation((async () => ({ ...build, id: "second-check" })) as never);
+    app.call.mockImplementation((async () => ({ type: "asked_again", id: build.id, at: Date.now(), resent: false })) as never);
 
     const view = chatView(p as never);
     expect(view.querySelector('[data-msg="to-ops#0"] .who b')?.textContent).toBe("Operations");
@@ -165,7 +171,7 @@ describe("a message sent to several agents", () => {
     again[0].click();
     await new Promise((r) => setTimeout(r, 0));
     expect(app.call).toHaveBeenCalledOnce();
-    expect(app.call.mock.calls[0]).toEqual(["chat_send", expect.objectContaining({ to: "p", cook: "build", text: "Check the relay" })]);
+    expect(app.call.mock.calls[0]).toEqual(["chat_ask_again", { id: "p", message: build.id, text: "Check the relay" }]);
   });
 });
 
@@ -390,6 +396,12 @@ describe("a sent message's attachments", () => {
     await redraw();
     const first = root.querySelector<HTMLButtonElement>("button.attach-caption")!;
     first.focus();
+    // A redraw that draws the message the same leaves its name, and the focus, where they are.
+    await redraw();
+    expect(root.querySelector("button.attach-caption")).toBe(first);
+    expect(document.activeElement).toBe(first);
+    // One that changes the message draws it anew: focus goes to the new name.
+    chat.threads.set("p", [{ type: "sent", id: "m1", at: 1, text: text.replace("Look", "Look here"), to: "p", label: "Concierge" }]);
     await redraw();
     expect(root.querySelector("button.attach-caption")).not.toBe(first);
     expect(document.activeElement?.classList.contains("attach-caption")).toBe(true);
