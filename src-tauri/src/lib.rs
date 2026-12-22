@@ -1736,9 +1736,7 @@ async fn remove_project(
         if let Err(e) = channels::forget(b.store().dir(), &id) {
             eprintln!("yoke: couldn't forget the removed project's channels: {e}");
         }
-        if let Err(e) = chat::forget_lead_tickets(b.store().dir(), &id) {
-            eprintln!("yoke: couldn't delete the removed project's held tickets: {e}");
-        }
+        project_forget::forget_lead_tickets(b, &id);
         if let Err(e) = session_members::forget_project(b.store(), &id, &b.host_author().name) {
             eprintln!("yoke: couldn't disconnect the removed project's sessions: {e}");
         }

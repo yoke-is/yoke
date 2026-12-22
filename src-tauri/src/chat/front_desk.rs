@@ -1638,6 +1638,8 @@ mod tests {
         fs::remove_file(&stop).unwrap();
         let t = Threads::new(r.bridge.store().dir());
         assert!(t.open_messages(&p.id).unwrap().is_empty());
+        t.outbox_with_delivery(&r.bridge, &p.id, false).unwrap();
+        assert!(tickets_to(&r, "sous").is_empty());
         t.outbox(&r.bridge, &p.id).unwrap();
         t.outbox(&r.bridge, &p.id).unwrap();
         let lead = tickets_to(&r, "sous");

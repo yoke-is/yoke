@@ -13,17 +13,26 @@ pub fn forget_memory(b: &KitchenBridge, id: &str) {
     crate::memory_store::forget_everywhere(b.store().dir(), id);
 }
 
+/// Deletes the tickets kept for project `id`'s lead while everything was stopped.
+pub fn forget_lead_tickets(b: &KitchenBridge, id: &str) {
+    if let Err(e) = crate::chat::forget_lead_tickets(b.store().dir(), id) {
+        eprintln!("yoke: couldn't delete a forgotten project's held tickets: {e}");
+    }
+}
+
 /// Whether project `id`'s Library holds anything, which only Remove, after asking, deletes.
 pub fn library_held(b: &KitchenBridge, id: &str) -> std::io::Result<bool> {
     crate::library::held(b.store().dir(), id)
 }
 
-/// Forgets project `id` without asking: its record, its Memory as [`forget_memory`] does, and its
+/// Forgets project `id` without asking: its record, its Memory as [`forget_memory`] does, the
+/// tickets held for its lead, and its
 /// Library only while that holds nothing, so the only copy of something is never lost. A caller
 /// that could find something there checks [`library_held`] first.
 pub fn remove_unasked(b: &KitchenBridge, id: &str) -> std::io::Result<()> {
     b.store().remove_project(id)?;
     forget_memory(b, id);
+    forget_lead_tickets(b, id);
     match crate::library::forget_if_empty(b.store().dir(), id) {
         Ok(true) => {}
         Ok(false) => eprintln!("yoke: kept a forgotten project's Library, which holds items"),
@@ -47,6 +56,11 @@ pub(crate) mod tests {
             dir.join("memory-accounts/user_1/memory")
                 .join(format!("{id}.json")),
         ]
+    }
+
+    /// A ticket held for project `id`'s lead.
+    fn lead_ticket(b: &KitchenBridge, id: &str) -> PathBuf {
+        b.store().dir().join("lead-tickets").join(id).join("m.json")
     }
 
     fn library(b: &KitchenBridge, id: &str) -> PathBuf {
@@ -112,10 +126,17 @@ pub(crate) mod tests {
         seed(b, &empty.id, false);
         seed(b, &held.id, true);
         seed(b, &other.id, true);
+        for p in [&empty, &other] {
+            let ticket = lead_ticket(b, &p.id);
+            std::fs::create_dir_all(ticket.parent().unwrap()).unwrap();
+            std::fs::write(ticket, "{}").unwrap();
+        }
 
         super::remove_unasked(b, &empty.id).unwrap();
         assert!(b.store().get_project(&empty.id).is_err());
         assert_forgotten(b, &empty.id);
+        assert!(!lead_ticket(b, &empty.id).exists());
+        assert!(lead_ticket(b, &other.id).exists());
 
         super::remove_unasked(b, &held.id).unwrap();
         assert!(b.store().get_project(&held.id).is_err());
