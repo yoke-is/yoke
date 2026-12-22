@@ -1104,7 +1104,8 @@ mod polling_tests {
         let local = rig.project(LOCAL, "local", "/");
         asked.set(0);
         t.poll_every_activity(&rig.bridge, &local.id, &stopped);
-        assert!(asked.get() > 1, "the read began");
+        // Once before the read, again inside it, and once more after it fails.
+        assert!(asked.get() > 2, "the read began");
         assert!(!t.local_activity.lock().unwrap().contains_key(&local.id));
     }
 
