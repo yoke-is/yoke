@@ -8,7 +8,8 @@ import { toast } from "./components/toast";
 import { mentionsAny } from "./peopleMentionLogic";
 import type { Project } from "./logic";
 import { readingMarker } from "./readingLogic";
-import { authorName, eventKey, isMine, isRoomConversation, needsAnswer, isQuiet, isUrgent, markerLines, stripMarkers, turns, type Author, type ChatEvent } from "./thread";
+import { readOnce } from "./readOnce";
+import { authorName, eventAsks, eventKey, isMine, isRoomConversation, needsAnswer, isQuiet, isUrgent, markerLines, readPart, stripMarkers, turns, type Author, type ChatEvent } from "./thread";
 
 export interface Item {
   key: string;
@@ -48,17 +49,20 @@ export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concie
   const all = turns(events);
   const mine = new Map(all.filter((t) => isMine(t, viewer)).map((t) => [t.id, t]));
   const byId = new Map(all.map((t) => [t.id, t]));
-  const mention = (text: string, message: string) => (mentionsAny(text, me) ? { mentionsYou: true, message } : {});
+  // Kept per message, for these handles.
+  const names = `names ${JSON.stringify(me)}`;
+  const namesMe = (text: string) => mentionsAny(text, me);
+  const mention = (named: boolean, message: string) => (named ? { mentionsYou: true, message } : {});
   /** Where an agent's answer sits in its turn, as `showInChat` names it. */
   const replyAt = (t: (typeof all)[number], e: ChatEvent) => {
     const n = t.replies.findIndex((r) => r.key === eventKey(e));
     return n < 0 ? t.id : `${t.id}#${n}`;
   };
   const out: Item[] = all
-    .filter((t) => !isMine(t, viewer) && (!t.posted || needsPerson(t.replies[0]?.text ?? "") || asksUnmarked(t.replies[0]?.text ?? "") || mentionsAny(t.replies[0]?.text ?? "", me)))
-    .map((t) => (t.posted ? { key: `posted|${t.id}`, who: concierge, text: t.replies[0]?.text ?? "", ...mention(t.replies[0]?.text ?? "", `${t.id}#0`) } : { key: `sent|${t.id}`, who: authorName(t.author), text: t.text, ...mention(t.text, t.id) }));
+    .filter((t) => !isMine(t, viewer) && (!t.posted || (t.replies[0] && (readPart(t.replies[0], "forPerson", (s) => needsPerson(s) || asksUnmarked(s)) || readPart(t.replies[0], names, namesMe)))))
+    .map((t) => (t.posted ? { key: `posted|${t.id}`, who: concierge, text: t.replies[0]?.text ?? "", ...mention(!!t.replies[0] && readPart(t.replies[0], names, namesMe), `${t.id}#0`) } : { key: `sent|${t.id}`, who: authorName(t.author), text: t.text, ...mention(readPart(t, names, namesMe), t.id) }));
   for (const e of events) {
-    if (e.type === "agent_chat" && (needsAnswer(e.text) || isUrgent(e.text))) out.push({ key: `agent_chat|${e.id}`, who: e.from.name, text: e.text });
+    if (e.type === "agent_chat" && (eventAsks(e, e.text) || isUrgent(e.text))) out.push({ key: `agent_chat|${e.id}`, who: e.from.name, text: e.text });
     const t = byId.get(e.id);
     if (!t || t.posted) continue;
     // An agent's answer counts when it answers the viewer, or when it @-mentions them whoever it
@@ -66,11 +70,11 @@ export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concie
     const ours = mine.has(e.id);
     if (e.type === "reply" && e.is_final) {
       const at = replyAt(t, e);
-      const named = mention(e.text, at);
-      if (named.mentionsYou || (ours && (isUrgent(e.text) || needsAnswer(e.text) || !isRoomConversation(e.text)))) out.push({ key: `reply|${e.id}|${e.file}`, who: ours && !named.mentionsYou ? t.label : e.from || t.label, text: e.text, ...named });
+      const named = mention(readOnce(e, e.text, names, namesMe), at);
+      if (named.mentionsYou || (ours && (isUrgent(e.text) || eventAsks(e, e.text) || !readOnce(e, e.text, "room", isRoomConversation)))) out.push({ key: `reply|${e.id}|${e.file}`, who: ours && !named.mentionsYou ? t.label : e.from || t.label, text: e.text, ...named });
     }
     if (e.type === "bot" && e.role === "bot") {
-      const named = mention(e.text, replyAt(t, e));
+      const named = mention(readOnce(e, e.text, names, namesMe), replyAt(t, e));
       if (ours || named.mentionsYou) out.push({ key: `bot|${e.id}|${e.at}`, who: e.from || t.label, text: e.text, ...named });
     }
   }

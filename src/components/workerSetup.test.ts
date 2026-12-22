@@ -527,6 +527,19 @@ describe('a Mac Yoke has never reached', () => {
   expect(view.textContent).toContain('still asks for a password');
   expect(buttons(view)).toContain("Remove this Mac's key there");
  });
+ it("keeps to 'I'll set up the key myself' when the folder is left empty", async () => {
+  const view=await form();
+  view.querySelector<HTMLInputElement>('input[placeholder="~/Projects"]')!.value='';
+  app.contact.mockResolvedValueOnce({...ready,step:'login'});
+  click(view,'Check this Mac');await flush();
+  expect(app.call).not.toHaveBeenCalled();
+  app.call.mockResolvedValueOnce({path:'/Users/fake/Projects',made:false});
+  app.call.mockResolvedValueOnce({phase:'ready',free_gb:40,tools:[],detail:'Ready'});
+  click(view,"I'll set up the key myself");await flush();
+  expect(app.call.mock.calls.map(c=>c[0])).toEqual(['worker_default_folder','worker_setup']);
+  expect(app.contact.mock.calls.filter(c=>c[0]==='worker_contact').length,'the password step isn\'t asked again').toBe(1);
+  expect(view.querySelector('.worker-password')).toBeNull();
+ });
  it('lets a Mac that takes no password go on to setup\'s own check', async () => {
   const view=await form();
   app.contact.mockResolvedValueOnce({...ready,step:'login'});

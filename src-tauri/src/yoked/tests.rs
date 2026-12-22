@@ -4463,6 +4463,38 @@ fn an_agent_a_stop_left_running_keeps_its_stop_until_nothing_is_left() {
 }
 
 #[test]
+fn an_agent_whose_exit_was_saved_before_its_stop_read_it_keeps_its_stop_while_something_runs() {
+    use super::agents::{Life, Outcome};
+    // Global Stop listed it running; its own process's end was saved before its Stop read the
+    // row, so that Stop saw it exited, found what it left and couldn't end it.
+    let home = tempfile::tempdir().unwrap();
+    let pid = survivor(home.path(), "sleep 60 & echo $! > child.pid; wait\n");
+    pid_in(&home.path().join("child.pid"));
+    let _guard = Kill(-pid);
+    let n = node(home.path(), Arc::default(), Timing::default());
+    let mut c = Client::connected(&n);
+    n.shared
+        .lock()
+        .agents
+        .set("a1", Life::Exited, None, Some(0))
+        .unwrap();
+    let a = n.shared.lock().agents.get("a1").cloned().unwrap();
+    super::record_stop(&n.shared, &a, Outcome::AlreadyFinished, false);
+    assert_eq!(
+        life_of(&mut c, "a1"),
+        "running",
+        "its row must keep its Stop"
+    );
+    let listed = n.shared.lock().agents.running_listed().unwrap();
+    assert_eq!(
+        listed.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+        ["a1"],
+        "the next global Stop must find it"
+    );
+    assert_eq!(n.shared.lock().agents.get("a1").unwrap().code, Some(0));
+}
+
+#[test]
 fn an_agent_found_to_have_started_is_known_by_its_session_from_then_on() {
     use std::os::unix::process::CommandExt;
     let home = tempfile::tempdir().unwrap();
@@ -5542,6 +5574,29 @@ fn global_stop_ends_no_agent_that_may_not_have_started_when_the_processes_cant_b
 }
 
 #[test]
+fn global_stop_says_the_listing_failed_when_only_an_agent_that_may_not_have_started_is_saved() {
+    let home = tempfile::tempdir().unwrap();
+    let id = "t-unlisted-only-unconfirmed";
+    let tag = &format!("{id}.{}", std::process::id());
+    unconfirmed(home.path(), id, Some(tag));
+    let mut spawned = tagged_sleep(home.path(), tag);
+    let n = node(home.path(), Arc::default(), Timing::default());
+    n.shared.lock().agents.set_listing(unlisted);
+    let mut c = Client::connected(&n);
+    let r = body(&c.ask("s1", "stop", json!({"agents_only": true})));
+    let survived = spawned.try_wait().unwrap().is_none();
+    let _ = spawned.kill();
+    let _ = spawned.wait();
+    assert_eq!(
+        r["error"],
+        "Stop ended no agent: this Mac's processes couldn't be listed, so the node can't tell which agents run. Try Stop again.",
+        "{r:?}"
+    );
+    assert!(survived, "an agent was ended on a failed listing");
+    assert_eq!(life_of(&mut c, id), "unconfirmed");
+}
+
+#[test]
 fn the_node_records_stopped_an_agent_that_may_not_have_started_once_nothing_of_it_is_left() {
     let home = tempfile::tempdir().unwrap();
     // Nothing carries either one's tag; only the first was saved with a tag of its own.
@@ -5685,6 +5740,18 @@ fn key_loop_quits_promptly_while_it_waits() {
         "quit after {:?}, not after the 4-minute wait",
         started.elapsed()
     );
+}
+
+#[test]
+fn an_agent_the_node_may_have_started_before_it_stopped_may_run_while_its_process_does() {
+    let agent: super::agents::Agent = serde_json::from_value(json!({
+        "id": "a-unsure", "name": "n", "project": "p", "folder": "/f", "runtime": "claude",
+        "life": "unconfirmed", "tag": "a-unsure-t1", "at": 0,
+    }))
+    .unwrap();
+    let spawned = super::tree::Proc::tagged(999_993, 1, 999_993, 0, Some("a-unsure-t1"));
+    assert!(agent.may_run(std::slice::from_ref(&spawned)));
+    assert!(!agent.may_run(&[]));
 }
 
 #[test]

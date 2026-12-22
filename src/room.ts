@@ -788,7 +788,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
         ? h(
             "span",
             {},
-            "Forget it? Links to items shared from this project stop working, and people who joined can't be removed from the relay without it. ",
+            "Forget it? Links to items shared from this project stop working, and people who joined can't be removed from Yoke's server without it. ",
             button("Forget", () => {
               closing.delete(p.id);
               unreadable.delete(p.id);
