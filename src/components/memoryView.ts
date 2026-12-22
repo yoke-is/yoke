@@ -675,9 +675,9 @@ function savedRow(p: Project, it: Item): HTMLElement {
   );
   edit_.title = "Edit this memory";
   focusKeyed(edit_, `mem-row-${it.id}`);
-  const remove = iconButton(Trash2, `Delete mem:${it.key}`, () => void forget(p, it.key!), "mem-action mem-delete");
+  const remove = focusKeyed(iconButton(Trash2, `Delete mem:${it.key}`, () => void forget(p, it.key!), "mem-action mem-delete"), `mem-delete-${it.id}`);
   remove.disabled = deleting.has(draftKey(p.id, it.key!));
-  const actions = h("span", { class: "mem-actions" }, iconButton(Pencil, `Edit mem:${it.key}`, open, "mem-action mem-edit-open"), remove);
+  const actions = h("span", { class: "mem-actions" }, focusKeyed(iconButton(Pencil, `Edit mem:${it.key}`, open, "mem-action mem-edit-open"), `mem-edit-${it.id}`), remove);
   const items = libraryRefsIn(it.text);
   const libs = items.length ? h("div", { class: "mem-libs" }, ...items.map((id) => libraryPill(p.id, id))) : null;
   return h("li", { class: "mem-row saved", "data-id": it.id }, h("div", { class: "mem-saved-line" }, edit_, actions), libs, memoryPill(it.key!, open, { project: p.id, text: it.text }), credit(it, true));
@@ -765,7 +765,7 @@ function head(kinds: { key: string; label: string }[], creators: CreatorGroup[],
 function kindPicker(kinds: { key: string; label: string }[]): HTMLElement | null {
   if (kinds.length < 2) return null;
   const all = h("option", { value: "" }, "All kinds");
-  const select = h("select", { class: "mem-kind-filter", "aria-label": "Kind" }, all, ...kinds.map((k) => h("option", { value: k.key }, k.label))) as HTMLSelectElement;
+  const select = focusKeyed(h("select", { class: "mem-kind-filter", "aria-label": "Kind" }, all, ...kinds.map((k) => h("option", { value: k.key }, k.label))), "mem-kind-filter");
   select.value = kindFilter ?? "";
   select.addEventListener("change", () => {
     kindFilter = select.value || null;
@@ -856,7 +856,7 @@ function timeline(p: Project, items: Item[], selected: string | null, guest: boo
       list.append(row); continue;
     }
     const k = { icon: KIND_ICON[it.kind] ?? KIND[it.category].icon, word: kindLabel(it.kind) };
-    const dismiss = guest ? null : button("Dismiss find", () => void giveFeedback(p, it.id, true), "mem-dismiss");
+    const dismiss = guest ? null : focusKeyed(button("Dismiss find", () => void giveFeedback(p, it.id, true), "mem-dismiss"), `mem-dismiss-${it.id}`, `mem-row-${it.id}`);
     if (dismiss) {
       dismiss.disabled = feedbackPending.has(p.id) || !!loaded.get(p.id)?.finding;
       dismiss.title = "Hide this find locally. You can undo it in Dismissed finds.";

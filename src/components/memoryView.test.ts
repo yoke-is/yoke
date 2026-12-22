@@ -509,16 +509,33 @@ describe("the Memory view", () => {
   });
 
   it("offers Dismiss find only once Sparkle's read is over, as the core takes none during it", async () => {
-    memory = { state: "ready", moments: [moment("a", "memory", "A find", "person:Pat", 1_000, "Pat")] };
+    memory = { state: "ready", moments: [moment("a", "memory", "A find", "person:Pat", 1_000, "Pat"), moment("b", "memory", "Gone", "person:Pat", 900, "Pat")], feedback: [{ action: 1, moment: "b", dismissed: true, actor: "Ada", at: 1_000 }] };
     await drawn();
     leaveMemory();
     let answer = () => {};
     holdRead = new Promise<void>((done) => { answer = done; });
     const dismiss = (el: HTMLElement) => el.querySelector<HTMLButtonElement>(".mem-dismiss")!;
-    expect(dismiss(await drawn()).disabled).toBe(true);
+    const undo = (el: HTMLElement) => [...el.querySelectorAll("button")].find((b) => b.textContent === "Undo dismissal")!;
+    const el = await drawn();
+    expect([dismiss(el).disabled, undo(el).disabled]).toEqual([true, true]);
     answer();
     await flush();
-    expect(dismiss(memoryView(p)).disabled).toBe(false);
+    const after = memoryView(p);
+    expect([dismiss(after).disabled, undo(after).disabled]).toEqual([false, false]);
+  });
+
+  it("keeps keyboard focus on every control while the page redraws", async () => {
+    const { keepingFocus } = await import("../dom");
+    memory = { state: "ready", moments: [moment("a", "decision", "A find", "person:Pat", 1_000, "Pat")] };
+    focusMemory("crawl-cap");
+    await drawn();
+    for (const control of ["select.mem-who-filter", "select.mem-kind-filter", ".mem-edit textarea", '.mem-edit select[aria-label="Priority"]', '[data-id="a"] .mem-history-select', '[data-id="a"] .mem-dismiss', '[data-id="mem:never-idle"] .mem-open', '[data-id="mem:never-idle"] .mem-edit-open', '[data-id="mem:never-idle"] .mem-delete']) {
+      const was = document.querySelector<HTMLElement>(control)!;
+      was.focus();
+      keepingFocus(() => document.body.replaceChildren(memoryView(p)));
+      expect(was.isConnected, control).toBe(false);
+      expect(document.activeElement, control).toBe(document.querySelector(control));
+    }
   });
 
   it("keeps an open person on the graph when a filter hides their memories", async () => {
