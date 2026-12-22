@@ -149,6 +149,7 @@ describe("access routes", () => {
     expect(await (await call("GET", "legacy/access")).json()).toEqual({ access: null });
     settings.DEPLOY_ACCESS_SERVICE = undefined;
     const account = settings.CREDITS.get(settings.CREDITS.idFromName(subject));
+    await account.open(true);
     const before = (await account.account()).balance_units;
     expect((await call("POST", "missing-config", site())).status).toBe(503);
     expect((await account.account()).balance_units).toBe(before);
@@ -330,6 +331,7 @@ describe("namespace hosting", () => {
     }
     expect(await meter.namespaceScripts()).toHaveLength(MAX_RETAINED_UPLOADS + 1);
     const account = settings.CREDITS.get(settings.CREDITS.idFromName(subject));
+    await account.open(true);
     const before = (await account.account()).balance_units;
     calls = [];
     const refused = await call("POST", "outage", site());
@@ -423,6 +425,7 @@ describe("namespace hosting", () => {
     settings.DEPLOY_CONTENT_DOMAIN = "users.example.test";
     settings.DEPLOY_HOSTING_CHECK_KEY = undefined;
     const account = settings.CREDITS.get(settings.CREDITS.idFromName(subject));
+    await account.open(true);
     const before = (await account.account()).balance_units;
     expect((await call("POST", "no-key", site())).status).toBe(503);
     expect((await account.account()).balance_units).toBe(before);
@@ -544,6 +547,7 @@ describe("namespace hosting", () => {
 
   it("refuses a Worker project where previews aren't isolated in a namespace, before charging", async () => {
     const account = settings.CREDITS.get(settings.CREDITS.idFromName(subject));
+    await account.open(true);
     const before = (await account.account()).balance_units;
     const response = await call("POST", "legacy-worker", { files: [], worker: workerCode({ assets: {} }) });
     expect(response.status).toBe(409);
@@ -556,6 +560,7 @@ describe("namespace hosting", () => {
     settings.DEPLOY_DISPATCH_NAMESPACE = "projects";
     settings.DEPLOY_CONTENT_DOMAIN = "users.yoke.is";
     const account = settings.CREDITS.get(settings.CREDITS.idFromName(subject));
+    await account.open(true);
     const before = (await account.account()).balance_units;
     expect((await call("POST", "bad-domain", site())).status).toBe(503);
     expect(calls).toHaveLength(0);
