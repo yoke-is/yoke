@@ -334,7 +334,7 @@ mod tests {
         links.copy(|| Ok(copy.into())).unwrap();
         let link = links.make().unwrap();
         assert_eq!(link.url, format!("{base}/logs/{}", "a".repeat(48)));
-        assert_eq!(links.list(), [link.clone()]);
+        assert_eq!(links.list(), std::slice::from_ref(&link));
         let saved = std::fs::read_to_string(d.path().join(FILE)).unwrap();
         assert!(saved.contains(&"b".repeat(48)), "the delete token is kept");
         use std::os::unix::fs::PermissionsExt;
