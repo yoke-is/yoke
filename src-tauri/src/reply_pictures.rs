@@ -27,21 +27,27 @@ fn picture_line(line: &str) -> Option<(&str, &str)> {
     line.strip_prefix("![")?.strip_suffix(')')?.split_once("](")
 }
 
-/// The label of an embedded picture that isn't whole on one line of its own, which the window
-/// shows as its letters. Code, and the quotes and tables it draws its own way, are left out.
-fn not_alone(line: &str) -> Option<String> {
+/// The label of an embedded picture on a line the window doesn't read as one (`src/markdown.ts`):
+/// it shares the line, a table row included, or goes on over the next, or its label holds a `]`.
+/// A quote may hold one alone, and code is only an example.
+fn unread(line: &str) -> Option<String> {
     static CODE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     const DATA: &str = "](data:image";
-    if !line.contains(DATA) || line.starts_with(['>', '|']) {
+    if !line.contains(DATA) {
         return None;
     }
-    if picture_line(line).is_some_and(|(_, target)| !target.contains(')')) {
+    if picture_line(line.strip_prefix("> ").unwrap_or(line))
+        .is_some_and(|(label, target)| !label.contains(']') && !target.contains(')'))
+    {
         return None;
     }
     let code = CODE.get_or_init(|| regex::Regex::new("`[^`]*`").unwrap());
     let plain = code.replace_all(line, "");
     let (before, _) = plain.split_once(DATA)?;
-    Some(before.rsplit_once("![")?.1.to_string())
+    let (_, label) = before
+        .rsplit_once("![")
+        .or_else(|| before.rsplit_once('['))?;
+    Some(label.to_string())
 }
 
 /// A picture's label as a note quotes it.
@@ -87,14 +93,24 @@ fn flaw(line: &str, target: &str) -> Option<Flaw> {
     (!whole).then_some(Flaw::CutShort)
 }
 
+/// Adds the notes `waiting` for a block of lines after it, so one never splits a table.
+fn place(out: &mut String, waiting: &mut Vec<String>) {
+    for note in waiting.drain(..) {
+        let end = out.trim_end().len();
+        out.truncate(end);
+        out.push_str(&format!("\n\n{note}\n"));
+    }
+}
+
 /// `text` as the person reads it, with a note where a picture can't be shown. A damaged one's
 /// bytes go, since they would show as a wall of letters; the agent's own file keeps them.
 pub(crate) fn with_notes(text: &str) -> String {
-    if !text.contains("![") {
+    if !text.contains("](") {
         return text.to_string();
     }
     let mut out = String::with_capacity(text.len());
     let mut open: Option<String> = None;
+    let mut waiting = Vec::new();
     for raw in text.split_inclusive('\n') {
         let line = raw.trim();
         if let Some(marker) = &open {
@@ -105,10 +121,13 @@ pub(crate) fn with_notes(text: &str) -> String {
             continue;
         }
         open = chat::fence_opening(raw).map(str::to_string);
-        if let Some(label) = not_alone(line) {
+        if line.is_empty() {
+            place(&mut out, &mut waiting);
+        }
+        if let Some(label) = unread(line) {
             let name = quoted(&label);
-            out.push_str(&format!(
-                "_Picture not shown: {name} isn't whole on one line of its own. Ask for it again._\n\n"
+            waiting.push(format!(
+                "_Picture not shown: {name} wasn't written in a way Yoke can read. Ask for it again._"
             ));
             out.push_str(raw);
             continue;
@@ -137,6 +156,7 @@ pub(crate) fn with_notes(text: &str) -> String {
             out.push('\n');
         }
     }
+    place(&mut out, &mut waiting);
     out
 }
 
@@ -281,35 +301,53 @@ mod tests {
     }
 
     #[test]
-    fn a_picture_not_whole_on_a_line_of_its_own_is_noted_and_no_word_is_removed() {
+    fn a_picture_the_window_cannot_read_is_noted_after_its_block_and_no_word_is_removed() {
         let data = url("png", &png());
         let picture = format!("![Board (actual)]({data})");
         let (a, b) = data.split_at(50);
-        for text in [
+        let note = |label: &str| {
+            format!("_Picture not shown: “{label}” wasn't written in a way Yoke can read. Ask for it again._")
+        };
+        for block in [
             format!("{picture} ![After (actual)]({data})"),
             format!("{picture} the new layout (dark)"),
             format!("{picture} uses `amber`\nShip"),
             format!("Here: {picture}"),
+            format!("> Here: {picture}"),
+            format!("[Board (actual)]({data})"),
             format!("![Board (actual)]({a}\n{b})\nShip\nThanks"),
+            format!("| Now | Then |\n| --- | --- |\n| {picture} | none |\n| a | b |"),
+            format!("Now | Then\n--- | ---\n{picture} | none\na | b"),
         ] {
+            let text = format!("{block}\n\nI'd ship it.");
             assert_eq!(
                 with_notes(&text),
-                format!("_Picture not shown: “Board (actual)” isn't whole on one line of its own. Ask for it again._\n\n{text}")
+                format!("{block}\n\n{}\n\nI'd ship it.", note("Board (actual)"))
             );
-            let (ok, said) = check(&text);
+            assert_eq!(
+                with_notes(&block),
+                format!("{block}\n\n{}\n", note("Board (actual)"))
+            );
+            let (ok, said) = check(&format!("{picture}\n{block}"));
             assert!(
-                !ok && said.starts_with("Line 1 (Board (actual)): it isn't whole on one line"),
+                !ok && said.contains("(Board (actual)): Yoke can't read it as a picture"),
                 "{said}"
             );
         }
+        let bracket = format!("![Board [v2] (concept)]({data})");
+        assert_eq!(
+            with_notes(&bracket),
+            format!("{bracket}\n\n{}\n", note("Board v2 (concept)"))
+        );
+        let (ok, said) = check(&bracket);
+        assert!(!ok && said.contains("with no ] in the label"), "{said}");
     }
 
     #[test]
-    fn pictures_in_quotes_tables_and_code_get_no_note() {
+    fn a_picture_alone_in_a_quote_or_in_code_gets_no_note() {
         let picture = format!("![Board (actual)]({})", url("png", &png()));
         for text in [
             format!("> {picture}"),
-            format!("| {picture} | dark |"),
             format!("Write `{picture}` for one."),
         ] {
             assert_eq!(with_notes(&text), text);
@@ -333,6 +371,11 @@ mod tests {
             fence("preview", ""),
             fence("preview", r#"{"id":"menu"}"#),
             fence("preview", "http://localhost:3000/"),
+            fence(
+                "preview",
+                r#"{"id":"menu","url":"http://localhost:3000/",}"#,
+            ),
+            fence("preview", r#"{"page":{"url":"http://localhost:3000/"}}"#),
             fence("preview-old", page),
         ] {
             let (ok, said) = check(&text);
