@@ -20,12 +20,31 @@ export interface TicketUpdate {
 }
 
 let tickets: TicketUpdate[] = [];
+/** Where all of them are, when the site had more than it lists at once: the queue for a member, this
+ *  person's own list for anyone else. */
+let rest: string | null = null;
 /** The account `tickets` were read for. */
 let owner: string | null = null;
 let accountOf: () => string | null = () => null;
 
-/** What the last read brought, while the account it was read for is still the one signed in. */
-const mine = (): TicketUpdate[] => (owner !== null && accountOf() === owner ? tickets : []);
+/** A read now, when polling runs. */
+let kick: () => void = () => {};
+/** The account last seen signed in. */
+let seen: string | null = null;
+
+/** What the last read brought, while the account it was read for is still the one signed in. An
+ *  account seen for the first time (launch, a new sign-in) is read at once, not at the next tick. */
+function mine(): TicketUpdate[] {
+  const who = accountOf();
+  if (who !== seen) {
+    seen = who;
+    if (who && who !== owner) queueMicrotask(kick);
+  }
+  return owner !== null && who === owner ? tickets : [];
+}
+
+/** The page with the tickets the list leaves out, if it leaves any out. */
+export const moreTickets = (): string | null => (mine().length ? rest : null);
 
 /** The last message shown per ticket. Each account keeps its own. */
 const reads = (): Record<string, number> => {
@@ -58,9 +77,10 @@ export async function refreshTickets(): Promise<void> {
   if (!me) return;
   try {
     // The core reads only with `me`'s own token, and answers null when someone else is signed in then.
-    const page = await call<{ tickets: TicketUpdate[] } | null>("support_ticket_updates", { expectedUser: me });
+    const page = await call<{ member: boolean; tickets: TicketUpdate[]; more: boolean } | null>("support_ticket_updates", { expectedUser: me });
     if (!page || accountOf() !== me) return;
     tickets = page.tickets;
+    rest = page.more ? `https://yoke.is/${page.member ? "admin" : "support/mine"}` : null;
     owner = me;
   } catch {
     // Offline, stopped, or the site is down.
@@ -72,15 +92,26 @@ export function setTicketAccount(account: () => string | null): void {
   accountOf = account;
 }
 
-/** Read every half minute, never two at once. Signed out, nothing leaves the Mac. */
+/** Read every half minute, never two at once; one asked for meanwhile runs after. Signed out, nothing leaves the Mac. */
 export function startTicketPolling(account: () => string | null): void {
   setTicketAccount(account);
   let reading = false;
+  let again = false;
   const tick = () => {
-    if (reading) return;
+    if (reading) {
+      again = true;
+      return;
+    }
     reading = true;
-    void refreshTickets().then(() => render()).finally(() => { reading = false; });
+    void refreshTickets().then(() => render()).finally(() => {
+      reading = false;
+      if (again) {
+        again = false;
+        tick();
+      }
+    });
   };
+  kick = tick;
   tick();
   setInterval(tick, POLL_MS);
 }

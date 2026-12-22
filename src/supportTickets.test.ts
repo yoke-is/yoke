@@ -87,4 +87,43 @@ describe("support tickets in the Inbox", () => {
     expect(numbers(s)).toEqual([2, 1]);
     expect(app.render).toHaveBeenCalledTimes(3);
   });
+
+  it("reads at once for an account that is known only after the first tick, also while another read is out", async () => {
+    vi.useFakeTimers();
+    const s = await load();
+    who = null;
+    s.startTicketPolling(() => who);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(app.call).not.toHaveBeenCalled();
+    let answer!: (v: unknown) => void;
+    app.call.mockReturnValueOnce(new Promise((r) => { answer = r; })).mockResolvedValueOnce(page(t(2, 6)));
+    who = "user_ada";
+    s.unreadTickets();
+    s.unreadTickets();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(app.call).toHaveBeenCalledTimes(1);
+    who = "user_bob";
+    s.unreadTickets();
+    await vi.advanceTimersByTimeAsync(0);
+    answer(page(t(1, 5)));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(app.call).toHaveBeenCalledTimes(2);
+    expect(app.call).toHaveBeenLastCalledWith("support_ticket_updates", { expectedUser: "user_bob" });
+    expect(numbers(s)).toEqual([2]);
+  });
+
+  it("says where the rest are when the site cut the list, for this account only", async () => {
+    const s = await load();
+    app.call.mockResolvedValueOnce({ ...page(t(1, 5)), more: true });
+    await s.refreshTickets();
+    expect(s.moreTickets()).toBe("https://yoke.is/admin");
+    who = "user_bob";
+    expect(s.moreTickets()).toBeNull();
+    app.call.mockResolvedValueOnce({ ...page(t(1, 5, "reply")), member: false, more: true });
+    await s.refreshTickets();
+    expect(s.moreTickets()).toBe("https://yoke.is/support/mine");
+    app.call.mockResolvedValueOnce(page(t(1, 5)));
+    await s.refreshTickets();
+    expect(s.moreTickets()).toBeNull();
+  });
 });

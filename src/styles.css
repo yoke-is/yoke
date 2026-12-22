@@ -1566,6 +1566,9 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 /* A review pill has its own column, so the times line up on rows with and without one. */
 .inbox .inbox-item > .review-badge { grid-column: 6; }
 .inbox .inbox-item > .inbox-ago { grid-column: 7; }
+/* Rows in no project have no priority or project before the person, so their text starts sooner. */
+@media (min-width: 701px) { .inbox .support-inbox-item .inbox-text, .inbox .ticket-inbox-item .inbox-text { grid-column: 3 / 6; } }
+.inbox .ticket-more { margin: 6px 8px; }
 /* What an item is (a chat message, an epic or a task), as a small icon leading its row. */
 .inbox .inbox-kind { display: inline-flex; align-self: center; color: var(--muted); }
 .hands-list h3 .inbox-kind, .hands-live h3 .inbox-kind { margin-right: 6px; vertical-align: -2px; }

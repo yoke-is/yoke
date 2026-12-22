@@ -28,10 +28,17 @@ try {
   assert.match(texts[1], /#139 · Reply/);
   assert.match(texts[2], /#131 · Answer/);
   await page.screenshot({ path: `${out}/support-tickets-inbox.png` });
-  for (const width of [700, 390]) {
+  for (const width of [1280, 701, 700, 390]) {
     await page.setViewportSize({ width, height: 860 });
-    const wide = await section.evaluate((el) => el.scrollWidth - el.clientWidth);
-    assert.ok(wide <= 0, `the section fits ${width}px`);
+    // Once the resize has settled, nothing sticks out: long words end in an ellipsis inside the row,
+    // and the time stays at its end.
+    await page.waitForFunction(() => {
+      const s = document.querySelector('section[aria-label="Support tickets"]');
+      return s && s.scrollWidth <= s.clientWidth && [...s.querySelectorAll('.ticket-inbox-item')].every((row) => {
+        const end = row.getBoundingClientRect().right + 1;
+        return ['.inbox-text', '.inbox-ago'].every((c) => row.querySelector(c).getBoundingClientRect().right <= end);
+      });
+    }, null, { timeout: 10_000 }).catch(() => assert.fail(`the section fits ${width}px`));
     await page.screenshot({ path: `${out}/support-tickets-inbox-${width}.png` });
   }
   await page.setViewportSize({ width: 1280, height: 860 });

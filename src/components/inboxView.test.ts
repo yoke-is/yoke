@@ -831,7 +831,7 @@ it("lists support tickets with news, opens one's page in the browser and lets it
   let browser = false;
   calls.mockImplementation(async (cmd: string) => {
     if (cmd === "open_url" && !browser) throw { kind: "failed", message: "no browser" };
-    return cmd === "support_ticket_updates" ? { tickets: [
+    return cmd === "support_ticket_updates" ? { member: true, more: true, tickets: [
       { number: 143, kind: "new", subject: "Board is empty", message: 9, body: "It worked yesterday.", created_at: at, url: "https://yoke.is/admin#t143" },
       { number: 131, kind: "reply", subject: "Invite", message: 4, body: "Make a new one.", created_at: at, url: "https://yoke.is/support/t/#x" },
     ] } : "DROdio";
@@ -855,7 +855,10 @@ it("lists support tickets with news, opens one's page in the browser and lets it
     expect(calls).toHaveBeenLastCalledWith("open_url", { url: "https://yoke.is/admin#t143" });
     expect(s.unreadTickets().map((t) => t.number)).toEqual([131]);
     [...inboxView().querySelectorAll("button")].find((b) => b.textContent === "Mark all read")!.click();
-    expect(sections(inboxView())["Support tickets"]).toBeUndefined();
+    // The site has more than it listed: the section stays to say where they are.
+    expect(sections(inboxView())["Support tickets"]).toEqual([]);
+    inboxView().querySelector<HTMLButtonElement>(".ticket-more button")!.click();
+    expect(calls).toHaveBeenLastCalledWith("open_url", { url: "https://yoke.is/admin" });
     expect([inboxBadge(), inboxUnreadCount()]).toEqual(before);
   } finally {
     s.setTicketAccount(() => null);

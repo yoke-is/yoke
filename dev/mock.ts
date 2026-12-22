@@ -2643,7 +2643,7 @@ mockIPC(async (cmd, args) => {
       supportAsked(a);
       const at = (min: number) => new Date(Date.now() - min * 60e3).toISOString();
       return { ok: true, member: params.has("supporttickets"), more: false, tickets: !params.has("supporttickets") ? [] : [
-        { number: 143, kind: "new", subject: "The Board stays empty after a restart", message: 31, body: "It worked yesterday. Now every column says there are no tasks.", created_at: at(4), url: "https://yoke.is/admin#t143" },
+        { number: 143, kind: "new", subject: "The Board stays empty after a restart", message: 31, body: "It worked yesterday. Now every column says there are no tasks, and reloading the window or signing out and in again changes nothing at all.", created_at: at(4), url: "https://yoke.is/admin#t143" },
         { number: 139, kind: "message", subject: "Can't hear Speak", message: 29, body: "Still quiet after I picked another output.", created_at: at(50), url: "https://yoke.is/admin#t139" },
         { number: 131, kind: "reply", subject: "Invite link expired", message: 24, body: "Invite links last a week. Make a new one in People.", created_at: at(300), url: "https://yoke.is/support/t/#mock" },
       ] };

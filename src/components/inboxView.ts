@@ -19,7 +19,7 @@ import { unreadDms, type DmInboxItem } from "../dmLogic";
 import { markSupportRead, openSupportConversation, unreadSupportMessages } from "../supportDm";
 import { clearForSupport } from "./supportDmPanel";
 import type { SupportInboxItem } from "../supportDmLogic";
-import { markTicketsRead, unreadTickets, type TicketUpdate } from "../supportTickets";
+import { markTicketsRead, moreTickets, unreadTickets, type TicketUpdate } from "../supportTickets";
 import { handsCount, handsSection, handsTaskIds, markTaskHandled } from "./hands";
 import { mergeAsks, mergeSection, orphanCount, orphanMergeAsks, readMergeAsks, rememberMergeAsks, rereadMergeAsks, type MergeAsk, type Waiting } from "./mergeApprovals";
 import { needsYouTasks } from "./needsYouTasks";
@@ -436,19 +436,21 @@ const tickets = (f: InboxFilter = NO_FILTER): TicketUpdate[] => (f.project === n
 
 const TICKET_NEWS = { new: "New", message: "Reply", reply: "Answer" };
 
+/** Opens a page of yoke.is in the browser; whether it opened. */
+const openPage = (url: string, what: string) => call("open_url", { url }).then(() => true, () => {
+  showNotice(`Couldn't open ${what} in your browser. Try again.`);
+  return false;
+});
+
 /** Its page opens in the browser, and it leaves the Inbox once it has. */
 async function openTicketPage(t: TicketUpdate) {
-  try {
-    await call("open_url", { url: t.url });
-  } catch {
-    return showNotice(`Couldn't open ticket #${t.number} in your browser. Try again.`);
-  }
+  if (!(await openPage(t.url, `ticket #${t.number}`))) return;
   markTicketsRead([t]);
   render();
 }
 
-function ticketSection(items: TicketUpdate[], now: number): HTMLElement | null {
-  if (!items.length) return null;
+function ticketSection(items: TicketUpdate[], now: number, more: string | null): HTMLElement | null {
+  if (!items.length && !more) return null;
   const title = "Support tickets";
   return h(
     "section",
@@ -464,6 +466,7 @@ function ticketSection(items: TicketUpdate[], now: number): HTMLElement | null {
       row.setAttribute("title", `Open ticket #${t.number} on yoke.is`);
       return h("li", {}, row);
     })),
+    more ? h("p", { class: "muted ticket-more" }, "Only the newest tickets are listed here. ", button("See them all on yoke.is", () => void openPage(more, "your tickets"), "link")) : null,
   );
 }
 
@@ -758,7 +761,7 @@ export function inboxView(): HTMLElement {
     requestsSection(held, f),
     dmSection(dms, now, f),
     supportSection(supportMessages(f), now),
-    ticketSection(tickets(f), now),
+    ticketSection(tickets(f), now, f.project === null ? moreTickets() : null),
     section("Mentions", inbox.mentions, now, f),
     section("New in your threads", inbox.replies, now, f),
   ].filter((s): s is HTMLElement => s !== null);
