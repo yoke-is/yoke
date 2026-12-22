@@ -1,6 +1,6 @@
 // Headless check, in Chromium and WebKit, that an open sketch and a channel list above a narrow
 // thread share a short window: every channel's waiting mark stays in view, and the sketch keeps
-// room enough for Keep draft to take a click, with four channels and a reply quote open too.
+// room enough for Save as draft to take a click, with four channels and a reply quote open too.
 //   python3 scripts/check-ui.py --timeout 600 -- node dev/sketchChannels.check.mjs OUT_DIR
 import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -50,7 +50,7 @@ for (const [name, type] of [['chromium', chromium], ['webkit', webkit]]) {
       const label = `${name} 760x${height}`;
       const { page, errors } = await sketching(browser, 760, height, 'canvas');
       assert.ok(await reachable(page, '.thread-box > .channels .channel-waiting', '.channels'), `${label}: General's waiting mark is in view`);
-      assert.ok(await reachable(page, '.inline-sketch button:has-text("draft")'), `${label}: Keep draft takes a click`);
+      assert.ok(await reachable(page, '.inline-sketch button:has-text("draft")'), `${label}: Save as draft takes a click`);
       if (height === 520) await page.screenshot({ path: `${out}/${name}-sketch-channels-waiting${tag}.png` });
       assert.deepEqual(errors, []);
       await page.close();
@@ -63,7 +63,7 @@ for (const [name, type] of [['chromium', chromium], ['webkit', webkit]]) {
       const slot = await page.locator('.sketch-slot').evaluate((el) => el.getBoundingClientRect().height);
       assert.ok(slot >= 60, `${label}: the sketch's slot keeps room to draw, got ${slot}px`);
       await page.locator('.sketch-slot').evaluate((el) => { el.scrollTop = 0; });
-      assert.ok(await reachable(page, '.inline-sketch button:has-text("draft")'), `${label}: Keep draft takes a click`);
+      assert.ok(await reachable(page, '.inline-sketch button:has-text("draft")'), `${label}: Save as draft takes a click`);
       assert.ok(await reachable(page, '.thread-box > .channels .channel-row', '.channels'), `${label}: the channel list is shown`);
       if (height === 640) await page.screenshot({ path: `${out}/${name}-sketch-channels-640${tag}.png` });
       assert.deepEqual(errors, []);
