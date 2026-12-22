@@ -157,7 +157,8 @@ export function readEpochs(sql: SqlStorage): { epoch: number; announcement: stri
 }
 
 /** A removed member's rows go with them, their device chain's too (§6). */
-export function forgetMemberKeys(sql: SqlStorage, member: string, chain: "keep" | "forget") {
+/** Forgets a member's key rows, and with `chain` "forget" their device chain too. */
+export function forgetMemberKeys(sql: SqlStorage, member: string, chain: "keep" | "forget" = "keep") {
   sql.exec("DELETE FROM room_keys WHERE member = ?", member);
   // Only a removal ends a member's chain, with the revocations waiting on it (K7, §6): one who
   // left and comes back keeps theirs.

@@ -1133,7 +1133,8 @@ export class Room extends DurableObject<RoomEnv> {
    *  they had no membership. */
   private takeOut(member: string, code: number, reason: string, chain: "keep" | "forget" = "forget"): string[] | null {
     const had = this.access(member);
-    // A chain kept from a leave still ends at a removal that comes after it.
+    // The chain here, before the membership check: one kept from a leave still ends at a removal
+    // that comes after it.
     if (chain === "forget") forgetMemberKeys(this.sql, member, "forget");
     if (!this.sql.exec("DELETE FROM members WHERE id = ?", member).rowsWritten) return null;
     // An invite still waiting for an address of theirs would let them straight back in from another account.
@@ -1142,7 +1143,7 @@ export class Room extends DurableObject<RoomEnv> {
       member,
     ).toArray();
     this.sql.exec("DELETE FROM people WHERE id = ?", member);
-    forgetMemberKeys(this.sql, member, chain);
+    forgetMemberKeys(this.sql, member);
     this.sql.exec(
       "DELETE FROM frames WHERE json_extract(frame, '$.from') = ?1 OR json_extract(frame, '$.member') = ?1 OR json_extract(frame, '$.to') = ?1",
       member,
