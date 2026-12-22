@@ -62,7 +62,6 @@ async function run(engine, view, width, height) {
     await page.waitForTimeout(800);
     const thread = page.locator('.thread');
     if (out) await page.locator('.thread-box').screenshot({ path: `${out}/grouped-${name}${tag}.png` });
-    if (tag === '-before') return;
 
     const folds = await page.evaluate(() => [...document.querySelectorAll('.thread details.chat-fold')].map((d) => ({ line: d.querySelector('summary').textContent, keys: [...d.querySelectorAll('[data-msg]')].map((m) => m.dataset.msg), open: d.open })));
     console.log(`${name}: ${JSON.stringify(folds.map((f) => [f.line, f.keys.join(' ')]))}`);

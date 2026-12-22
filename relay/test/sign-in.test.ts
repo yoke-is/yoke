@@ -76,6 +76,12 @@ describe("the sign-in page and the Mac app's own client", () => {
     const alt = { ...config, CLERK_MAC_AUDIENCE: 'mac-test', CLERK_ALT_ISSUER: 'https://clerk.next.test', CLERK_ALT_AUDIENCE: 'desktop-next', CLERK_ALT_MAC_AUDIENCE: 'mac-next', CLERK_ALT_PUBLISHABLE_KEY: 'pk_live_' + btoa('clerk.next.test$').replace(/=+$/, '') };
     expect(await config_of(alt, '?resume=' + encodeURIComponent('https://clerk.next.test/oauth/authorize'))).toMatchObject({ client: 'desktop-next', mac: 'mac-next' });
   });
+  it("gives the page each instance's own web client, and none when it is not set", async () => {
+    expect(await config_of(config)).not.toHaveProperty('web');
+    expect(await config_of({ ...config, CLERK_WEB_AUDIENCE: 'web-test' })).toMatchObject({ client: 'desktop-test', web: 'web-test' });
+    const alt = { ...config, CLERK_WEB_AUDIENCE: 'web-test', CLERK_ALT_ISSUER: 'https://clerk.next.test', CLERK_ALT_AUDIENCE: 'desktop-next', CLERK_ALT_WEB_AUDIENCE: 'web-next', CLERK_ALT_PUBLISHABLE_KEY: 'pk_live_' + btoa('clerk.next.test$').replace(/=+$/, '') };
+    expect(await config_of(alt, '?redirect_url=' + encodeURIComponent('https://clerk.next.test/oauth/authorize/continue'))).toMatchObject({ client: 'desktop-next', web: 'web-next' });
+  });
 });
 
 describe('the sign-in page with a second Clerk instance', () => {

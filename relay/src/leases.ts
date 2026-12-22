@@ -40,8 +40,12 @@ export type Outcome = (typeof OUTCOMES)[number];
 /** A Stop as a person sees it. With no outcome, the Mac hasn't said yet: the work is not stopped. */
 export interface Stopped { task: string; outcome: Outcome | null }
 
+/** Every kind of event the leases write to the project's log. */
+export const LEASE_KINDS = ["lease.taken", "lease.takeover", "lease.done", "lease.ended", "stop", "stop.lifted"] as const;
+export type LeaseKind = (typeof LEASE_KINDS)[number];
+
 /** Records what happened in the project's log, stored with the change it is about. */
-export type Recorder = (by: string, kind: string, task: string, data: Record<string, unknown>) => void;
+export type Recorder = (by: string, kind: LeaseKind, task: string, data: Record<string, unknown>) => void;
 
 type State = "leased" | "board" | "stopping" | "stopped" | "done";
 type Row = {
