@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project } from "./logic";
+import { linkExpiry } from "./shareLogic";
 
 const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), state: { relayUp: true } }));
 vi.mock("./app", () => app);
@@ -852,7 +853,7 @@ it("makes a link that lasts the length picked, shows when it stops, and changes 
   pick.value = String(hour);
   pick.dispatchEvent(new Event("change"));
   inCard("Viewer", "Create secret link")!.click();
-  await vi.waitFor(() => expect(card("Viewer").querySelector(".share-expiry")?.textContent).toMatch(/^Expires \d/));
+  await vi.waitFor(() => expect(card("Viewer").querySelector(".share-expiry")?.textContent).toBe(linkExpiry({ expires: soon })));
   expect(app.call).toHaveBeenCalledWith("room_link", { id: p.id, role: "viewer", name: p.name, lasts: hour });
   // The choice stays for the next link, across the redraw.
   expect(document.querySelector<HTMLSelectElement>('select[aria-label="New links last"]')!.value).toBe(String(hour));
