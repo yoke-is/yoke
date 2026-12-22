@@ -52,6 +52,8 @@ const THUMBS = [
   { emoji: "👎", other: "👍", label: "Reject", kind: "down" },
 ] as const;
 
+const onThumbs = THUMBS.map((t) => t.emoji);
+
 /** What stands under an agent's response: its chips, then, at the right, Add reaction and the
  *  Approve and Reject thumbs, which carry the counts of 👍 and 👎. `asks`: the response waits on
  *  an answer, which a thumb doesn't give. Just the chips for someone who can't react. */
@@ -62,8 +64,8 @@ export function responseFoot(p: Project, anchor: string, asks: boolean): HTMLEle
   const standing = (emoji: string) => counts.find((r) => r.emoji === emoji);
   // The buttons are the footer's own children: a long thread draws this for every response.
   return h("div", { class: "response-foot", role: "group", "aria-label": "Reactions to this response" },
-    reactionRow(p, anchor, THUMBS.map((t) => t.emoji)),
-    reactionAdd(p, anchor), ...THUMBS.map(({ emoji, other, label, kind }) => {
+    reactionRow(p, anchor, onThumbs),
+    reactionAdd(p, anchor, onThumbs), ...THUMBS.map(({ emoji, other, label, kind }) => {
       const now = standing(emoji);
       const thumb = button(now ? [h("span", { class: "reaction-count" }, String(now.names.length))] : [], () => void reactOrSay(p, source, [emoji, !now?.mine],
         // One person's marks don't say both.
@@ -94,8 +96,8 @@ export function reactionRow(p: Project, anchor: string, elsewhere: readonly stri
   }));
 }
 
-/** The toolbar's Add reaction picker for the message at `anchor`; null where the viewer can't react to it. */
-export function reactionAdd(p: Project, anchor: string): HTMLElement | null {
+/** The Add reaction picker for the message at `anchor`, but for the emoji in `elsewhere`; null where the viewer can't react to it. */
+export function reactionAdd(p: Project, anchor: string, elsewhere: readonly string[] = []): HTMLElement | null {
   if (!canReact(p)) return null;
   const source = target(p, anchor);
   if (!source) return null;
@@ -105,7 +107,7 @@ export function reactionAdd(p: Project, anchor: string): HTMLElement | null {
   // A long thread has a picker per message: its buttons are made on first opening.
   menu.addEventListener("toggle", () => {
     if (!menu.open || menu.querySelector(".reaction-picker")) return;
-    menu.append(h("div", { class: "reaction-picker", role: "group", "aria-label": "Reactions" }, ...REACTIONS.map((emoji) => {
+    menu.append(h("div", { class: "reaction-picker", role: "group", "aria-label": "Reactions" }, ...REACTIONS.filter((emoji) => !elsewhere.includes(emoji)).map((emoji) => {
       const pick = button(emoji, () => {
         menu.open = false;
         void reactOrSay(p, source, [emoji, !mine.has(emoji)]);

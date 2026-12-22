@@ -1216,6 +1216,8 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
         h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`),
         reviewBadge(r.text, r.review),
         r.isFinal ? listenButton(`${p.id}:${replyKey}`, (): Element | null => msg.querySelector(":scope > .reply-body"), readAloudVoice) : null,
+        // A response has it in its footer.
+        r.isFinal ? null : reactionAdd(p, replyKey),
         copyButton(copyReply, "Copy message"),
         ...replyActions(replyKey, copyReply, replies, {
           share: messageSecretLink(p, replyKey, who, () => display),

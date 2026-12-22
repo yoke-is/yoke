@@ -130,6 +130,19 @@ describe("reactions in the chat", () => {
     }
   });
 
+  it("leaves 👍 and 👎 to the thumbs on a response, and keeps the whole picker on a progress update", async () => {
+    const offered = (el: Element) => {
+      const menu = el.querySelector<HTMLDetailsElement>('[data-msg="m1#0"] .reaction-add')!;
+      menu.open = true;
+      menu.dispatchEvent(new Event("toggle"));
+      return [...menu.querySelectorAll(".reaction-pick")].map((b) => b.textContent);
+    };
+    expect(offered(await view())).toEqual(["✅", "👀", "❤️", "🎉"]);
+    const el = await view([base[0], { ...base[1], file: "m1.1.md", seq: 1, is_final: false }]);
+    expect(thumbs(el)).toEqual([]);
+    expect(offered(el)).toEqual(["👍", "👎", "✅", "👀", "❤️", "🎉"]);
+  });
+
   it("offers no picker on the viewer's own message", async () => {
     const el = await view();
     expect(el.querySelector('[data-msg="m1"] .reaction-add')).toBeNull();
