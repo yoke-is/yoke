@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project } from "./logic";
 
-const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), state: { relayUp: true } }));
+const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), state: { relayUp: true, projects: [] } }));
 vi.mock("./app", () => app);
 const events = vi.hoisted(() => ({ listen: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => events);

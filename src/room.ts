@@ -144,6 +144,9 @@ function dropReread(id: string) {
   rereads.delete(id);
 }
 
+/** Per project, bumped when a sharing action settles the room: a read started before then that
+ *  fails after sets no retry. */
+const settled = new Map<string, number>();
 /** The longest wait between two reads of a room that keeps failing. */
 const REREAD_MAX_MS = 15 * 60 * 1000;
 /** Per project whose last read failed, the one read waiting to try again, how long it waits, and
@@ -203,6 +206,7 @@ async function run(p: Project, f: RoomAction, retry?: () => void) {
   // Only now that the room is known: earlier, a redraw would start a fresh read mid-action.
   failedReads.delete(p.id);
   dropReread(p.id);
+  settled.set(p.id, (settled.get(p.id) ?? 0) + 1);
   render();
 }
 
@@ -214,6 +218,7 @@ async function load(id: string, ifNew = false) {
   if (loading.has(id)) return void changedSince.add(id);
   loading.add(id);
   const readBy = signedInPerson()?.user_id ?? null;
+  const since = settled.get(id);
   const before = [JSON.stringify(rooms.get(id)), notes.get(id)];
   // A redraw between two reads may have shown the first one's error.
   let failed = false;
@@ -235,7 +240,7 @@ async function load(id: string, ifNew = false) {
   } finally {
     loading.delete(id);
   }
-  if (failedReads.has(id)) rereadLater(id, readBy);
+  if (failedReads.has(id) && settled.get(id) === since) rereadLater(id, readBy);
   if (!ifNew || failed || before[0] !== JSON.stringify(rooms.get(id)) || before[1] !== notes.get(id)) render();
 }
 

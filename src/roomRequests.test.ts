@@ -250,6 +250,35 @@ it("stops reading a failing room again once its project is removed or its person
   }
 });
 
+it("stops reading a room again once its saved sharing is forgotten, though a read out then fails after", async () => {
+  vi.useFakeTimers();
+  try {
+    const p = project();
+    const unreadable = { kind: "unreadable_room", message: "This project's saved sharing can't be read." };
+    answers((cmd) => {
+      if (cmd === "room_view") throw unreadable;
+      return cmd === "chat_history" ? [] : null;
+    });
+    await changed(p.id);
+    let fail!: (e: unknown) => void;
+    answers((cmd) => (cmd === "room_view" ? new Promise((_, no) => (fail = no)) : cmd === "chat_history" ? [] : null));
+    const out = changed(p.id);
+    await vi.waitFor(() => expect(fail).toBeDefined());
+    const press = (words: string) => [...roomFacts(p as never).querySelectorAll("button")].find((b) => b.textContent === words)!.click();
+    press("Forget saved sharing…");
+    press("Forget");
+    await vi.waitFor(() => expect(app.call.mock.calls.some(([cmd, args]) => cmd === "room_act" && (args as { act: string }).act === "close")).toBe(true));
+    await vi.advanceTimersByTimeAsync(0);
+    fail(unreadable);
+    await out;
+    app.call.mockClear();
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(app.call.mock.calls.filter(([cmd]) => cmd === "room_view").length).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("lists a request kept from before Yoke opened, once a swarm that was being prepared is ready", async () => {
   const p = project();
   let ready = false;
