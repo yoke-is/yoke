@@ -553,6 +553,10 @@ describe("queuedBehind", () => {
   it("doesn't blame a request the lead already handed off", () => {
     const receipt: ChatEvent = { type: "reply", id: "b", at: 2, file: "b.1.md", seq: 1, is_final: false, text: "<!-- yoke:front-desk-receipt -->\nHanded to Build" };
     expect(queuedBehind(turns([sent("b", 2), receipt, sent("c", 3, sam)]), mine("c", 3), sam, 10)).toBeNull();
+    // Back with the lead only after Sam's was sent, it is behind Sam's.
+    const found: ChatEvent = { type: "reply", id: "b", at: 4, file: "found.md", seq: null, is_final: false, text: "Found it", from: "researcher-1" };
+    expect(queuedBehind(turns([sent("b", 2), receipt, sent("c", 3, sam), found]), mine("c", 3), sam, 10)).toBeNull();
+    expect(queuedBehind(turns([sent("b", 2), receipt, found, sent("c", 5, sam)]), mine("c", 5), sam, 10)?.id).toBe("b");
   });
 
   it("doesn't blame a stale message: one past the 10 minutes the thread calls slow, or one the agent has moved past", () => {
@@ -1062,7 +1066,10 @@ describe("oldestWaiting", () => {
     expect(oldestWaiting(turns(passed), "Y", now)).toBeNull();
     const found = [...passed, note("found.md", { text: "A test timed out.", from: "researcher-1" })];
     expect(oldestWaiting(turns(found), "Y", now)).toBe(now);
-    expect(waitState(turns(found)[0]!, now)).toBe("slow");
+    // The lead's own ten minutes start with the findings.
+    const late = [...passed, note("found.md", { text: "A test timed out.", from: "researcher-1", at: now - 1 })];
+    expect(waitState(turns(late)[0]!, now)).toBe("working");
+    expect(waitState(turns(late)[0]!, now + 10 * 60_000)).toBe("slow");
   });
   it("is null when nothing waits, and leaves out a message left a day ago", () => {
     expect(oldestWaiting([], "Y", now)).toBeNull();
