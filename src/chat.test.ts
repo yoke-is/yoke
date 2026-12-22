@@ -483,6 +483,23 @@ describe("sendMessage", () => {
     } finally { app.call.mockReset(); chat.sendError.delete(fanHome.id); }
   });
 
+  it.each([["one agent", "Look at this"], ["several agents", "@Dragon and @AP, look at this"]])("shows the whole message on its way to %s, with what is attached", async (_, typed) => {
+    const { chat, sendMessage, stillSending } = await import("./chat");
+    setupFanout();
+    chat.threads.delete(fanHome.id);
+    const whole = `${typed}\n\nAttached:\n- /tmp/yoke/shot.png`;
+    const during: string[][] = [];
+    app.call.mockImplementation(async (cmd: string, a) => {
+      if (cmd !== "chat_send") return null;
+      during.push(stillSending(fanHome as never).map((m) => m.text));
+      return { type: "sent", id: a.message ?? `whole-${during.length}`, at: 1, text: a.text, to: a.to, label: "AP", group_id: a.groupId };
+    });
+    try {
+      expect(await sendMessage(fanHome as never, whole, undefined, true, typed, [], false, "01MSGWHOLE")).toBe(true);
+      expect(during[0]).toEqual([whole]);
+    } finally { app.call.mockReset(); }
+  });
+
   it("shows a message to several agents once while it goes to each", async () => {
     const { chat, sendMessage, stillSending } = await import("./chat");
     setupFanout();

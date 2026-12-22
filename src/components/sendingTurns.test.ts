@@ -32,4 +32,11 @@ it("draws what is attached as the thread does, never as raw paths or picture dat
   expect(message.textContent).not.toContain("base64");
   expect(message.textContent).not.toContain("**");
   expect(message.textContent).not.toContain("Attached:");
+  const drawn = (el: HTMLElement) => el.querySelector<HTMLImageElement>(".attach-strip.sent img")?.getAttribute("src");
+  expect(drawn(message)).toBe("data:image/png;base64,iVBORw0KGgo=");
+  // With no words typed, the picture is the whole message.
+  chat.sending.set("p", [{ id: "01D", at: 1, text: `Attached:\n- /tmp/yoke/shot.png\n\n${picture}`, channel: "general" }]);
+  const [alone] = sendingTurns(p as never);
+  expect(drawn(alone)).toBe("data:image/png;base64,iVBORw0KGgo=");
+  expect(alone.querySelector(".bubble")?.textContent).not.toMatch(/base64|Attached:/);
 });
