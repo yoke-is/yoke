@@ -1303,9 +1303,9 @@ async fn support_ticket_read(number: u64) -> R<support_api::Ticket> {
     on_support(move |dir| support_api::read(support_api::SITE, dir, number)).await
 }
 
-/// The person's reply on a ticket this Mac made.
+/// The person's reply on a ticket this Mac made; None when it went but couldn't be read back.
 #[tauri::command]
-async fn support_ticket_send(number: u64, message: String) -> R<support_api::Ticket> {
+async fn support_ticket_send(number: u64, message: String) -> R<Option<support_api::Ticket>> {
     on_support(move |dir| support_api::send(support_api::SITE, dir, number, &message)).await
 }
 

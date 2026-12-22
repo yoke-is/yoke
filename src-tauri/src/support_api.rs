@@ -27,6 +27,8 @@ const TOO_LONG: &str = "That message is too long. Shorten it and try again.";
 const EMPTY: &str = "Write a message first.";
 const NOT_FOUND: &str = "That ticket isn't on yoke.is any more.";
 const FAILED: &str = "Yoke couldn't send that. Try again.";
+const READ_FAILED: &str = "Yoke couldn't check for support's answer.";
+const UNREADABLE: &str = "Yoke couldn't read the tickets saved on this Mac. Nothing was sent.";
 const NOT_KEPT: &str = "Yoke made the ticket but couldn't save its link on this Mac.";
 
 /// One member of the customer success group, as yoke.is names them: never an account id.
@@ -132,17 +134,20 @@ fn path(dir: &Path) -> PathBuf {
     dir.join(FILE)
 }
 
-pub fn kept(dir: &Path) -> Vec<Kept> {
-    std::fs::read(path(dir))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Vec<Kept>>(&b).ok())
-        .unwrap_or_default()
+/// The tickets this Mac made: none before the first one, and an error when their file is there but
+/// can't be read, so nothing takes it for empty and writes over the links in it.
+pub fn kept(dir: &Path) -> std::io::Result<Vec<Kept>> {
+    match std::fs::read(path(dir)) {
+        Ok(b) => serde_json::from_slice(&b).map_err(std::io::Error::other),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
 }
 
 fn keep(dir: &Path, t: Kept) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
-    let mut all = kept(dir);
+    let mut all = kept(dir)?;
     all.retain(|k| k.number != t.number);
     all.push(t);
     std::fs::create_dir_all(dir)?;
@@ -170,6 +175,8 @@ pub fn create(
 ) -> Result<Ticket, String> {
     let token = token.ok_or(SIGN_IN)?;
     let message = checked(message)?;
+    // Before anything is sent: a ticket whose link can't be kept could never be read here.
+    kept(dir).map_err(|_| UNREADABLE.to_string())?;
     let subject = subject_of(message);
     let body = serde_json::json!({
         "subject": subject, "message": message, "source": "app", "app_version": version,
@@ -193,11 +200,24 @@ pub fn create(
         at: now,
     };
     keep(dir, t.clone()).map_err(|_| NOT_KEPT.to_string())?;
-    read_kept(base, &t)
+    // The ticket is made whether or not it reads back: an error here would have the person make it
+    // twice. The panel's next read has the rest.
+    Ok(read_kept(base, &t).unwrap_or_else(|_| Ticket {
+        number: t.number,
+        subject: t.subject,
+        url: t.url,
+        status: "awaiting_support".into(),
+        messages: vec![Message {
+            role: "user".into(),
+            body: message.into(),
+            created_at: String::new(),
+        }],
+    }))
 }
 
 fn find(dir: &Path, number: u64) -> Result<Kept, String> {
     kept(dir)
+        .map_err(|_| UNREADABLE.to_string())?
         .into_iter()
         .find(|k| k.number == number)
         .ok_or_else(|| NOT_FOUND.to_string())
@@ -223,11 +243,15 @@ fn read_kept(base: &str, k: &Kept) -> Result<Ticket, String> {
 
 /// The ticket numbered `number` that this Mac made, read from yoke.is with its secret link.
 pub fn read(base: &str, dir: &Path, number: u64) -> Result<Ticket, String> {
-    read_kept(base, &find(dir, number)?)
+    read_kept(base, &find(dir, number)?).map_err(|e| match e.as_str() {
+        FAILED => READ_FAILED.into(),
+        _ => e,
+    })
 }
 
-/// Add the person's `message` to ticket `number`, then read it back.
-pub fn send(base: &str, dir: &Path, number: u64, message: &str) -> Result<Ticket, String> {
+/// Add the person's `message` to ticket `number`, then read it back: None when it went but the
+/// ticket couldn't be read, since an error would have the person send it twice.
+pub fn send(base: &str, dir: &Path, number: u64, message: &str) -> Result<Option<Ticket>, String> {
     let k = find(dir, number)?;
     let message = checked(message)?;
     answer(
@@ -235,7 +259,7 @@ pub fn send(base: &str, dir: &Path, number: u64, message: &str) -> Result<Ticket
             .set("x-ticket-token", &k.token)
             .send_json(serde_json::json!({ "message": message })),
     )?;
-    read_kept(base, &k)
+    Ok(read_kept(base, &k).ok())
 }
 
 /// The customer success group, for @mention and direct messages. Needs a sign-in.
@@ -363,7 +387,7 @@ mod tests {
             0o600
         );
         assert_eq!(
-            kept(dir.path()),
+            kept(dir.path()).unwrap(),
             vec![Kept {
                 number: 7,
                 token: SECRET.into(),
@@ -395,7 +419,7 @@ mod tests {
             team(base, None).unwrap_err(),
             "Sign in to Yoke to make a ticket."
         );
-        assert!(kept(dir.path()).is_empty());
+        assert!(kept(dir.path()).unwrap().is_empty());
     }
 
     #[test]
@@ -409,7 +433,7 @@ mod tests {
             create(&base, dir.path(), Some("t"), "help", "0.1.30", 1).unwrap_err(),
             "Yoke couldn't send that. Try again."
         );
-        assert!(kept(dir.path()).is_empty());
+        assert!(kept(dir.path()).unwrap().is_empty());
     }
 
     #[test]
@@ -422,7 +446,7 @@ mod tests {
             (200, REPLIED),
         ]);
         create(&base, dir.path(), Some("tok-1"), "hi", "0.1.30", 1).unwrap();
-        let t = send(&base, dir.path(), 7, " Thanks ").unwrap();
+        let t = send(&base, dir.path(), 7, " Thanks ").unwrap().unwrap();
         assert_eq!(
             t.messages
                 .iter()
@@ -446,6 +470,57 @@ mod tests {
             send(&base, dir.path(), 8, "x").unwrap_err(),
             "That ticket isn't on yoke.is any more."
         );
+    }
+
+    #[test]
+    fn what_went_is_a_success_even_when_the_ticket_cant_be_read_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let (base, asked) = site(vec![
+            (200, MADE),
+            (503, "{}"),
+            (200, r#"{"ok":true,"status":"awaiting_support"}"#),
+            (429, "{}"),
+            (500, "{}"),
+        ]);
+        let t = create(&base, dir.path(), Some("t"), " help ", "0.1.30", 1).unwrap();
+        assert_eq!(
+            t,
+            Ticket {
+                number: 7,
+                subject: "help".into(),
+                url: format!("{base}/support/t/#{SECRET}"),
+                status: "awaiting_support".into(),
+                messages: vec![Message {
+                    role: "user".into(),
+                    body: "help".into(),
+                    created_at: "".into()
+                }],
+            }
+        );
+        assert_eq!(kept(dir.path()).unwrap().len(), 1);
+        assert_eq!(send(&base, dir.path(), 7, "Thanks").unwrap(), None);
+        // A read that fails says so in a read's words, not a send's.
+        assert_eq!(
+            read(&base, dir.path(), 7).unwrap_err(),
+            "Yoke couldn't check for support's answer."
+        );
+        assert_eq!(asked.iter().count(), 5);
+    }
+
+    #[test]
+    fn a_ticket_file_that_cant_be_read_is_left_as_it_is_and_nothing_is_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("support-tickets.json");
+        std::fs::write(&file, "[{\"number\":7,").unwrap();
+        // Nothing listens here: a request would fail as unreachable, not with these words.
+        let base = "http://127.0.0.1:9";
+        let want = "Yoke couldn't read the tickets saved on this Mac. Nothing was sent.";
+        assert_eq!(
+            create(base, dir.path(), Some("t"), "help", "0.1.30", 1).unwrap_err(),
+            want
+        );
+        assert_eq!(send(base, dir.path(), 7, "x").unwrap_err(), want);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "[{\"number\":7,");
     }
 
     #[test]

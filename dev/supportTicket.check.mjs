@@ -94,6 +94,62 @@ try {
   assert.ok(!(await composer.evaluate((el) => el.value ?? el.textContent)).includes('@ada'), 'the mention left the draft');
   await page.screenshot({ path: `${out}/ticket-6-from-mention${tag}.png` });
 
+  // Another member picked while that box is untouched: it is addressed to them instead.
+  const pick = async (typed, name) => {
+    await composer.click();
+    await composer.pressSequentially(typed);
+    await page.locator('.mentions .mention-row').filter({ hasText: name }).first().click();
+  };
+  const asked = panel.locator('.ticket-asked');
+  await pick('@sam', 'Sam Ortiz');
+  await page.waitForFunction(() => document.querySelector('textarea.ticket-box').value === 'Hi Sam Ortiz, I need support for...');
+  assert.equal(await asked.isVisible(), false);
+  // The person's own words stay, and the panel says so.
+  await box.fill('My agents stopped');
+  await pick('@ada', 'Ada Park');
+  await asked.waitFor();
+  assert.equal(await asked.innerText(), 'Your draft is still here. To start another ticket, send it or close this panel.');
+  assert.equal(await box.inputValue(), 'My agents stopped');
+  await panel.getByRole('button', { name: 'Create ticket' }).click();
+  await pill.waitFor();
+  assert.equal(await asked.isVisible(), false, 'the note goes with the Send');
+  await pick('@ada', 'Ada Park');
+  await asked.waitFor();
+  assert.equal(await asked.innerText(), 'Ticket #42 is open here. To start another, copy its link, then close this panel.');
+  await page.screenshot({ path: `${out}/ticket-8-asked-again${tag}.png` });
+
+  // Each other panel opened over the ticket shows, and gives the ticket back when it closes; a
+  // ticket asked for while one of them is open takes its place.
+  const shown = () => page.evaluate(() => [...document.querySelectorAll('aside.side-panel')].filter((e) => e.offsetParent).map((e) => e.classList.contains('ticket-panel') ? 'ticket' : 'other').join());
+  const settle = () => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 100))));
+  const others = {
+    dm: async () => { const app = await import('/src/app.ts'); (await import('/src/dm.ts')).openDm(app.selectedProject().id, 'someone'); },
+    log: async () => { const app = await import('/src/app.ts'); (await import('/src/components/agentChatLogPanel.ts')).openAgentChatLog(app.selectedProject().id); },
+    person: async () => { const app = await import('/src/app.ts'); (await import('/src/components/personPanel.ts')).togglePersonPanel(app.selectedProject(), { id: 'm1', name: 'Mark', role: 'guest' }); },
+    agent: async () => { const app = await import('/src/app.ts'); (await import('/src/components/agentPanel.ts')).openAgentPanel(app.selectedProject(), 'reviewer'); },
+  };
+  for (const [name, open] of Object.entries(others)) {
+    await page.evaluate(open);
+    await settle();
+    assert.equal(await shown(), 'other', `${name} opened later shows`);
+    await pick('@ada', 'Ada Park');
+    await settle();
+    assert.equal(await shown(), 'ticket', `a ticket asked for takes ${name}'s place`);
+    await page.evaluate(open);
+    await settle();
+    await page.locator('aside.side-panel .side-panel-close').click();
+    await settle();
+    assert.equal(await shown(), 'ticket', `the ticket is back once ${name} closes`);
+  }
+
+  // So does a task opened over it.
+  await page.evaluate(async () => { const app = await import('/src/app.ts'); (await import('/src/components/chatTaskPanel.ts')).openChatTask(app.selectedProject().id, 'task-7k2.4'); });
+  await settle();
+  assert.equal(await panel.count(), 0, 'a task opened later covers the ticket');
+  await page.evaluate(async () => { (await import('/src/components/chatTaskPanel.ts')).clearChatTask(); (await import('/src/app.ts')).render(); });
+  await settle();
+  assert.equal(await shown(), 'ticket', 'the ticket is back once the task closes');
+
   // A failure says why in the panel and keeps the draft.
   await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&update=none&support=fail`);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached', timeout: 90_000 });

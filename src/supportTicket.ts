@@ -29,8 +29,13 @@ export interface OpenTicket {
   /** What the box starts with before the first Send. */
   prefill: string;
   ticket: Ticket | null;
+  /** Why the last Send didn't go, until the next one. */
   error: string | null;
+  /** Why the last read for support's answers failed, until one works. */
+  readError: string | null;
   sending: boolean;
+  /** Counts the times a ticket was asked for here, so the panel notices one asked for while open. */
+  asked: number;
 }
 
 /** How often an open ticket is read again for support's answers. */
@@ -43,15 +48,19 @@ let sends = 0;
 
 export const openTicket = () => open;
 
-const words = (e: unknown) => (e as UiError)?.kind === "support" ? (e as UiError).message : "Yoke couldn't send that. Try again.";
+const words = (e: unknown, other: string) => (e as UiError)?.kind === "support" ? (e as UiError).message : other;
 
 /** Opens the panel in project `p` for a new ticket, its box starting with `prefill`. */
 export function startTicket(p: Project, prefill: string) {
-  // A ticket already open in this project, or being made there, stays: its box is where the next
-  // words go.
-  if (open?.project === p.id && (open.ticket || open.sending)) return render();
+  // One already open in this project stays, made or not: a Send may be waiting on a sign-in, and
+  // the panel says what became of this press.
+  if (open?.project === p.id) {
+    open.prefill = prefill;
+    open.asked += 1;
+    return render();
+  }
   stopPolling();
-  open = { project: p.id, prefill, ticket: null, error: null, sending: false };
+  open = { project: p.id, prefill, ticket: null, error: null, readError: null, sending: false, asked: 1 };
   render();
 }
 
@@ -81,14 +90,22 @@ export async function refreshTicket() {
     const t = await call<Ticket>("support_ticket_read", { number: o.ticket.number });
     if (open === o && sends === before) {
       o.ticket = t;
-      o.error = null;
+      o.readError = null;
     }
   } catch (e) {
-    if (open === o && sends === before) o.error = words(e);
+    if (open === o && sends === before) o.readError = words(e, "Yoke couldn't check for support's answer.");
   } finally {
     reading = false;
   }
   if (open === o) render();
+}
+
+/** Whether everything is stopped, said in `o`'s panel. */
+function stopped(o: OpenTicket): boolean {
+  if (connectionsRunning()) return false;
+  o.error = "Everything is stopped. Resume to send.";
+  render();
+  return true;
 }
 
 /** Sends `text`: the first Send makes the ticket, each later one answers in it. Resolves to whether
@@ -96,28 +113,29 @@ export async function refreshTicket() {
 export function sendTicket(text: string): Promise<boolean> {
   const o = open;
   if (!o || o.sending || !text.trim()) return Promise.resolve(false);
-  if (!connectionsRunning()) {
-    o.error = "Everything is stopped. Resume to send.";
-    render();
-    return Promise.resolve(false);
-  }
+  if (stopped(o)) return Promise.resolve(false);
   const go = async () => {
-    // A second press made while the sign-in was read waits here too: one ticket, not two.
-    if (o.sending) return false;
+    // The sign-in can take a while. A second press made meanwhile waits here too (one ticket, not
+    // two), and a panel closed or a Stop pressed meanwhile sends nothing.
+    if (open !== o || o.sending || stopped(o)) return false;
     o.sending = true;
     o.error = null;
     sends += 1;
     render();
     try {
-      const t = o.ticket
-        ? await call<Ticket>("support_ticket_send", { number: o.ticket.number, message: text })
-        : await call<Ticket>("support_ticket_create", { message: text });
-      const made = !o.ticket;
-      o.ticket = t;
-      if (made && open === o) startPolling();
+      if (o.ticket) {
+        const was = o.ticket;
+        // Null when the answer went but the ticket couldn't be read back: the next read has the rest.
+        o.ticket = await call<Ticket | null>("support_ticket_send", { number: was.number, message: text })
+          ?? { ...was, status: "awaiting_support", messages: [...was.messages, { role: "user", body: text.trim(), created_at: new Date().toISOString() }] };
+      } else {
+        o.ticket = await call<Ticket>("support_ticket_create", { message: text });
+        if (open === o) startPolling();
+      }
+      o.readError = null;
       return true;
     } catch (e) {
-      o.error = words(e);
+      o.error = words(e, "Yoke couldn't send that. Try again.");
       return false;
     } finally {
       o.sending = false;
@@ -131,11 +149,16 @@ export function sendTicket(text: string): Promise<boolean> {
 
 /** Help's Create ticket and, until a piece that writes to a member directly is ready, @mentioning
  *  someone in Yoke's support group, which starts a ticket addressed to them. Yoke for Mac only: the
- *  web app has no way to keep a ticket's link. */
-export function provideTicket() {
+ *  web app has no way to keep a ticket's link. `makeRoom` closes the panels that would cover the
+ *  ticket beside a project. */
+export function provideTicket(makeRoom: (project: string) => void) {
   if (browserGuest) return;
-  provideHelpOffer("ticket", (p, prefill) => startTicket(p, prefill));
-  provideSupportMention((p: Project, m: SupportMember) => startTicket(p, `Hi ${m.name}, I need support for...`), { fallback: true });
+  const begin = (p: Project, prefill: string) => {
+    makeRoom(p.id);
+    startTicket(p, prefill);
+  };
+  provideHelpOffer("ticket", begin);
+  provideSupportMention((p: Project, m: SupportMember) => begin(p, `Hi ${m.name}, I need support for...`), { fallback: true });
 }
 
 /** For tests. */

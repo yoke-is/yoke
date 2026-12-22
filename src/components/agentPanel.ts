@@ -36,13 +36,21 @@ export function openAgentPanel(p: Project, cook: string): void {
   const view = state.selected ?? p.id;
   const shown = agentPanelFor(view);
   const same = shown?.project === p.id && shown.cook === cook;
-  openFor = same ? null : { view, project: p.id, cook, over: chatTaskRequest(view) };
-  if (openFor) {
-    hideAgentChatLog();
-    if (dmOpen(view)) closeDm();
-    if (personPanelShown(view)) closePersonPanel();
+  if (same) openFor = null;
+  else {
+    closeSidePanels(view);
+    openFor = { view, project: p.id, cook, over: chatTaskRequest(view) };
   }
   render();
+}
+
+/** Closes the agents' log, a conversation, and an agent's or a person's panel beside `view`, for a
+ *  panel that takes the column in their place. */
+export function closeSidePanels(view: string): void {
+  openFor = null;
+  hideAgentChatLog();
+  if (dmOpen(view)) closeDm();
+  if (personPanelShown(view)) closePersonPanel();
 }
 
 /** Closes the panel when `selected` isn't the project it opened beside, so coming back to that

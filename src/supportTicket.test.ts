@@ -97,6 +97,71 @@ describe("support ticket", () => {
     t.resetTicket();
   });
 
+  it("sends nothing when the panel is closed, or everything is stopped, while the sign-in is still being read", async () => {
+    const t = await import("./supportTicket");
+    const waiting: (() => void)[] = [];
+    signin.signedIn.mockImplementation((_what: string, then: () => void) => void waiting.push(then));
+    t.startTicket(P, "");
+    const closed = t.sendTicket("help");
+    t.closeTicket();
+    waiting.pop()!();
+    expect(await closed).toBe(false);
+    t.startTicket(P, "");
+    const replaced = t.sendTicket("help");
+    t.startTicket(Q, "");
+    waiting.pop()!();
+    expect(await replaced).toBe(false);
+    const stopped = t.sendTicket("help");
+    stop.running = false;
+    waiting.pop()!();
+    expect(await stopped).toBe(false);
+    expect(t.openTicket()?.error).toBe("Everything is stopped. Resume to send.");
+    expect(app.call).not.toHaveBeenCalled();
+    t.resetTicket();
+  });
+
+  it("shows the ticket a waiting Send makes when Create ticket is pressed again during the sign-in", async () => {
+    const t = await import("./supportTicket");
+    const waiting: (() => void)[] = [];
+    signin.signedIn.mockImplementation((_what: string, then: () => void) => void waiting.push(then));
+    app.call.mockResolvedValueOnce(ticket([["user", "help"]]));
+    t.startTicket(P, "I need support for...");
+    const sent = t.sendTicket("help");
+    t.startTicket(P, "I need support for...");
+    waiting.pop()!();
+    expect(await sent).toBe(true);
+    expect(t.openTicket()?.ticket?.number).toBe(42);
+    t.resetTicket();
+  });
+
+  it("shows an answer that went but couldn't be read back, as waiting for support", async () => {
+    const t = await import("./supportTicket");
+    t.startTicket(P, "");
+    app.call.mockResolvedValueOnce(ticket([["user", "help"], ["admin", "Which version?"]], "awaiting_user"));
+    await t.sendTicket("help");
+    app.call.mockResolvedValueOnce(null);
+    expect(await t.sendTicket(" 0.1.30 ")).toBe(true);
+    expect(t.openTicket()).toMatchObject({ error: null, ticket: { number: 42, status: "awaiting_support" } });
+    expect(t.openTicket()?.ticket?.messages.map((m) => [m.role, m.body])).toEqual([["user", "help"], ["admin", "Which version?"], ["user", "0.1.30"]]);
+    t.resetTicket();
+  });
+
+  it("keeps why a Send failed through later reads, and a read's own failure only until one works", async () => {
+    const t = await import("./supportTicket");
+    t.startTicket(P, "");
+    app.call.mockResolvedValueOnce(ticket([["user", "help"]]));
+    await t.sendTicket("help");
+    app.call.mockRejectedValueOnce({ kind: "support", message: "Too many messages. Wait a minute, then try again." });
+    await t.sendTicket("Thanks");
+    app.call.mockRejectedValueOnce({ kind: "failed", message: "JoinError" });
+    await t.refreshTicket();
+    expect(t.openTicket()).toMatchObject({ error: "Too many messages. Wait a minute, then try again.", readError: "Yoke couldn't check for support's answer." });
+    app.call.mockResolvedValueOnce(ticket([["user", "help"]]));
+    await t.refreshTicket();
+    expect(t.openTicket()).toMatchObject({ error: "Too many messages. Wait a minute, then try again.", readError: null });
+    t.resetTicket();
+  });
+
   it("keeps a ticket being made when Create ticket is pressed again in its project, and replaces it in another", async () => {
     const t = await import("./supportTicket");
     t.startTicket(P, "I need support for...");
@@ -170,12 +235,15 @@ describe("support ticket", () => {
     const team = await import("./supportTeam");
     const t = await import("./supportTicket");
     expect(help.readyHelpOffers().map((o) => o.key)).not.toContain("ticket");
-    t.provideTicket();
+    const makeRoom = vi.fn();
+    t.provideTicket(makeRoom);
     const offer = help.readyHelpOffers().find((o) => o.key === "ticket")!;
     offer.open(P, offer.prefill);
     expect(t.openTicket()).toMatchObject({ project: "p1", prefill: "I need support for..." });
     team.supportMentionAction()!(Q, { handle: "cs_0011223344556677", name: "Ada Park" });
     expect(t.openTicket()).toMatchObject({ project: "p2", prefill: "Hi Ada Park, I need support for..." });
+    // Each closes the panels that would cover the ticket.
+    expect(makeRoom.mock.calls).toEqual([["p1"], ["p2"]]);
     // A piece that writes to the member themself takes the mention over.
     const dm = vi.fn();
     team.provideSupportMention(dm);
@@ -193,7 +261,7 @@ describe("support ticket in the web app", () => {
       const help = await import("./help");
       const team = await import("./supportTeam");
       const t = await import("./supportTicket");
-      t.provideTicket();
+      t.provideTicket(() => {});
       expect(help.readyHelpOffers().map((o) => o.key)).not.toContain("ticket");
       expect(team.supportMentionAction()).toBeNull();
     } finally {
