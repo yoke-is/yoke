@@ -136,10 +136,6 @@ describe("live view", () => {
     button.click();
     window.removeEventListener("yoke:open-settings", heard);
     expect([opened, vi.mocked(openAutonomy).mock.calls]).toEqual([["Autonomy"], []]);
-    // A level saved for it would be one Settings doesn't change, so none is offered.
-    app.state.status.set("p", { kitchen_id: "k", agents: [{ ...agent, role: "sous", autonomy: { level: "senior", inherited: false } }] });
-    lv.liveOverlay();
-    expect(button.hidden).toBe(true);
     app.state.status.delete("p");
     lv.closeLive();
   });

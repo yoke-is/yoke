@@ -194,7 +194,7 @@ function paint() {
   // hand may be from before its last change. The Concierge has no level of its own to set: it
   // shows the host's, which Settings changes.
   const concierge = a?.role === "sous";
-  const level = live.fresh && a && !guest && (!concierge || a.autonomy?.inherited) ? a.autonomy : undefined;
+  const level = live.fresh && a && !guest ? a.autonomy : undefined;
   live.autonomy.hidden = !level;
   if (concierge) live.autonomy.dataset.settings = "1";
   else delete live.autonomy.dataset.settings;

@@ -1233,31 +1233,49 @@ describe("remote agents", () => {
     expect(app.render).toHaveBeenCalledTimes(1);
   });
 
-  it("reads each Mac's tickets for the folded panel's count, since a row is red for its ticket's task", async () => {
+  it("reads each Mac's tickets for the folded panel's count, and this project's bead ids again as they change, since a row is red for its ticket's task", async () => {
     app.state.status.set("p", { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "busy", active: null }] } as never);
     app.state.status.set("ph", { kitchen_id: "k2", agents: [{ name: "ph-1", role: "eng", state: "busy", active: null }] } as never);
     const agentsMod = await import("../agents");
     const chatMod = await import("../chat");
     const brief = vi.spyOn(agentsMod, "ensureBrief").mockImplementation(() => {});
     const beads = vi.spyOn(chatMod, "ensureBeadIds").mockImplementation(() => {});
+    const reread = vi.spyOn(chatMod, "loadBeadIds").mockImplementation(async () => {});
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
     try {
       const { agentsPanelOpener } = await import("./agentsPanel");
       agentsPanelOpener(p as never);
       expect([brief.mock.calls.map((c) => c[0]), beads.mock.calls.map((c) => c[0])]).toEqual([["p", "ph"], ["p", "ph"]]);
-      // A guest's window reads neither: the host's tickets stay the host's.
+      // Folded as open, a ticket that names a bead filed since the last read reads the ids again,
+      // as the panel would: the same tickets don't.
+      agentsMod.agents.briefs.set("p", { tickets: { sous: "Fix yoke-ab1" } } as never);
+      agentsPanelOpener(p as never);
+      agentsPanelOpener(p as never);
+      expect(reread.mock.calls.map((c) => c[0])).toEqual(["p"]);
+      agentsMod.agents.briefs.set("p", { tickets: { sous: "Fix yoke-ab2" } } as never);
+      agentsPanelOpener(p as never);
+      expect(reread.mock.calls.map((c) => c[0])).toEqual(["p", "p"]);
+      // A guest's window reads neither: the host's tickets stay the host's. It reads the room's
+      // bead ids once a minute instead.
       brief.mockClear();
       beads.mockClear();
+      reread.mockClear();
+      now.mockReturnValue(1_000_000 + 60_000);
       const { joined } = app.state as { joined?: unknown };
       Object.assign(app.state, { joined: { room: "p" } });
       try {
         agentsPanelOpener(p as never);
+        agentsPanelOpener(p as never);
       } finally {
         Object.assign(app.state, { joined });
       }
-      expect([brief.mock.calls.length, beads.mock.calls.length]).toEqual([0, 0]);
+      expect([brief.mock.calls.length, beads.mock.calls.length, reread.mock.calls.map((c) => c[0])]).toEqual([0, 0, ["p"]]);
     } finally {
+      agentsMod.agents.briefs.delete("p");
       brief.mockRestore();
       beads.mockRestore();
+      reread.mockRestore();
+      now.mockRestore();
     }
   });
 

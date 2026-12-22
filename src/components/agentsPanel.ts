@@ -72,27 +72,7 @@ export function agentsPanel(p: Project): HTMLElement {
   else if (restartOf(st)) body = restartNote(p, restartOf(st)!);
   else if ("kind" in st) body = h("p", { class: "note" }, isUnreachable(st) ? `Can't reach ${p.kitchen.host}.` : st.message);
   else {
-    if (isGuestIn(p.id)) {
-      // The host's tickets stay the host's: the room's agents name each task by its bead,
-      // and the Board the room shares has the bead's title.
-      const last = beadsReadFor.get(p.id);
-      if (!last || Date.now() - last.at >= BEADS_MS) {
-        beadsReadFor.set(p.id, { key: "", at: Date.now() });
-        void loadBeadIds(p.id);
-      }
-    } else {
-      ensureBrief(p.id, st.agents);
-      ensureBeadIds(p.id);
-      // New tickets may name a bead filed since the ids were read, and claims change: read
-      // again when the tickets change or the last read is a minute old (a failed one too).
-      const tickets = agents.briefs.get(p.id)?.tickets;
-      const key = tickets ? JSON.stringify(tickets) : "";
-      const last = beadsReadFor.get(p.id);
-      if (tickets && (last?.key !== key || Date.now() - last.at >= BEADS_MS)) {
-        beadsReadFor.set(p.id, { key, at: Date.now() });
-        void loadBeadIds(p.id);
-      }
-    }
+    readRowInputs(p, st.agents);
     const ordered = orderAgents(only ? st.agents.filter((a) => only.agents.includes(a.name)) : st.agents);
     const everyone = () => {
       const ul = h("ul", { class: "agents" });
@@ -195,6 +175,32 @@ export function agentsTotal(p: Project): MarkCounts | null {
   return macs.length ? macs.reduce(addCounts) : null;
 }
 
+/** Read what this project's rows are drawn from: the tickets' brief and the bead ids they name,
+ *  again as those change. The panel and its folded button both count from them. */
+function readRowInputs(p: Project, list: AgentState[]) {
+  if (isGuestIn(p.id)) {
+    // The host's tickets stay the host's: the room's agents name each task by its bead,
+    // and the Board the room shares has the bead's title.
+    const last = beadsReadFor.get(p.id);
+    if (!last || Date.now() - last.at >= BEADS_MS) {
+      beadsReadFor.set(p.id, { key: "", at: Date.now() });
+      void loadBeadIds(p.id);
+    }
+    return;
+  }
+  ensureBrief(p.id, list);
+  ensureBeadIds(p.id);
+  // New tickets may name a bead filed since the ids were read, and claims change: read
+  // again when the tickets change or the last read is a minute old (a failed one too).
+  const tickets = agents.briefs.get(p.id)?.tickets;
+  const key = tickets ? JSON.stringify(tickets) : "";
+  const last = beadsReadFor.get(p.id);
+  if (tickets && (last?.key !== key || Date.now() - last.at >= BEADS_MS)) {
+    beadsReadFor.set(p.id, { key, at: Date.now() });
+    void loadBeadIds(p.id);
+  }
+}
+
 /** The app bar's button that opens the agents panel again, while it is folded away. It carries the
  *  panel's total, so an agent that needs the person still shows red, and says why the agents of
  *  this project or another of the person's Macs aren't listed. */
@@ -202,8 +208,10 @@ export function agentsPanelOpener(p: Project): HTMLElement {
   const macs = [p, ...(limitedChannel(p.id) ? [] : otherMacs(p))];
   // A row is red for its ticket's task only once the brief and the bead ids are read, which the
   // panel does as it draws its rows: folded, the button reads them for its count.
+  const shown = state.status.get(p.id);
+  if (shown && typeof shown === "object" && "agents" in shown) readRowInputs(p, shown.agents);
   if (!isGuestIn(p.id)) {
-    for (const r of macs) {
+    for (const r of macs.slice(1)) {
       const st = state.status.get(r.id);
       if (st && typeof st === "object" && "agents" in st) {
         ensureBrief(r.id, st.agents);
