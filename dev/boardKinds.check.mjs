@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 // Run: python3 scripts/check-ui.py -- node dev/boardKinds.check.mjs
-// Show: Epics and Tasks narrow the lanes to one kind of card; an epic in a lane is a lavender stack of cards with its mini board.
+// Show: Epics and Tasks narrow the lanes to one kind of card; an epic in a lane is a mist blue stack of cards with its mini board.
 import { mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -23,7 +23,7 @@ try {
   const both = await kinds();
   assert(both.includes('epic') && both.includes('task'), 'The mock board shows both kinds at first');
   for (const c of colours) {
-    assert.equal(c.bg, c.epic ? 'rgb(235, 230, 249)' : 'rgb(255, 255, 255)', c.epic ? 'An epic card is lavender' : 'A task card is white');
+    assert.equal(c.bg, c.epic ? 'rgb(229, 239, 250)' : 'rgb(255, 255, 255)', c.epic ? 'An epic card is mist blue' : 'A task card is white');
     if (c.epic) assert(c.shadow.includes('3px 3px 0px 0px'), 'An epic card shows a second card edge peeking out');
     if (c.epic) assert(c.board, 'An epic card draws its mini board');
   }

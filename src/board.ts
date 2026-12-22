@@ -88,6 +88,7 @@ import {
   type EpicSummary,
   type RankWrite,
   beadMark,
+  pillDot,
   statusColumn,
   unblockPlan,
   APPROVED,
@@ -2065,12 +2066,15 @@ class Board {
         [CONTEXT_ATTR]: JSON.stringify(epicContext(b, s.done, s.total, s.blocked)),
       },
       rank >= 0 ? this.rankBadge(b, rank + 1) : null,
+      h("p", { class: "epic-kind" }, "EPIC"),
       h("div", { class: "s" }, this.identityPill(b, byId, { priorityControl: this.pill(b) }), this.riskPill(b)),
       // Its line counts held tasks; a hold on the epic itself is said as a task card says it.
       columnOf(b, byId) === "blocked" ? this.why(b, byId) : null,
       h("button", { type: "button", class: "t" }, b.title || b.id),
       epicBoard(s.strip, (id) => void this.open(id)),
-      h("p", { class: "line" }, s.line, h("span", { class: "n" }, ` · ${s.done}/${s.total}`)),
+      h("div", { class: "epic-foot" },
+        h("p", { class: "line" }, s.line, h("span", { class: "n" }, ` · ${s.done}/${s.total}`)),
+        h("span", { class: "epic-status", style: `--dot: ${pillDot(column, needsYou(b) || s.needsYou > 0)}` }, h("i", { "aria-hidden": "true" }), columnTitle(column))),
     );
     el.addEventListener("click", () => this.open(b.id));
     el.addEventListener("pointerdown", (e) => this.press(e, b, el));

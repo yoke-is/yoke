@@ -86,9 +86,11 @@ describe("the board's layout", () => {
     const el = boardView(room, vi.fn(async () => [epic, ...kids]) as never, true);
     await vi.waitFor(() => expect(el.querySelector(".epic-card")).not.toBeNull());
     const card = el.querySelector(".epic-card")!;
-    // No 'Epic' header line: its #N, its pill row, its title, its tasks' mini board, then the line.
-    expect(card.querySelector(".kind")).toBeNull();
-    expect([...card.children].map((c) => c.className)).toEqual(["rank", "s", "t", "epic-board", "line"]);
+    // Its #N, that it's an epic, its pill row, its title, its tasks' mini board, then the line and its status.
+    expect([...card.children].map((c) => c.className)).toEqual(["rank", "epic-kind", "s", "t", "epic-board", "epic-foot"]);
+    expect(card.querySelector(".epic-kind")!.textContent).toBe("EPIC");
+    const status = card.querySelector<HTMLElement>(".epic-status")!;
+    expect([status.textContent, status.style.getPropertyValue("--dot")]).toEqual(["In progress", "var(--ok, #2a8f52)"]);
     const pill = card.querySelector<HTMLElement>(".s .task-id-pill")!;
     expect(pill.querySelector(".pill-id")!.textContent).toBe("epic-1");
     // Its layered icon in its status colour: a task under way, so on track.
