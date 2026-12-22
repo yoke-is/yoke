@@ -1100,6 +1100,12 @@ mod polling_tests {
         assert!(rig.calls().is_empty());
         assert_eq!(t.activity_errors.lock().unwrap()[&p.id], "kept");
         assert!(!t.remote_activity.lock().unwrap().contains_key(&p.id));
+        // The same for a swarm on this Mac, which has its own turn.
+        let local = rig.project(LOCAL, "local", "/");
+        asked.set(0);
+        t.poll_every_activity(&rig.bridge, &local.id, &stopped);
+        assert!(asked.get() > 1, "the read began");
+        assert!(!t.local_activity.lock().unwrap().contains_key(&local.id));
     }
 
     #[test]
@@ -1274,7 +1280,8 @@ mod polling_tests {
             1,
             "asked once, not again without the cursor"
         );
-        // Neither poll asks again for five minutes.
+        // Neither poll asks again for five minutes, though this Mac's swarm is due.
+        t.local_activity.lock().unwrap().clear();
         t.poll_with_activity(&rig.bridge, &p.id, None, &|| false)
             .unwrap();
         t.poll_every_activity(&rig.bridge, &p.id, &|| false);

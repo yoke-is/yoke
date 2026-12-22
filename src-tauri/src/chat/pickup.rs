@@ -579,7 +579,7 @@ impl Threads {
                     }
                     let ticket = match bridge.resend_waiting(&project, e) {
                         Ok(ticket) => ticket,
-                        // Not queued: kept as it was, to go again at the next poll.
+                        // Not queued: kept as it was, to go again at the next look at its ticket.
                         Err(BridgeError::NotDelivered(err)) => {
                             note(e, &format!("not sent again yet: {err}"));
                             continue;
