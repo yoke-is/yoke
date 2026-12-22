@@ -69,7 +69,27 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
     await open('launch');
     assert.deepEqual(await place(), launch, `${name}: launch keeps where it was read`);
 
+    // A jump to a message in another channel keeps where General was read.
+    await open('General');
+    await wheelUp(400);
+    const before = await place();
+    assert.notDeepEqual(before, general, `${name}: General is read somewhere new before the jump`);
+    await page.evaluate(async (p) => (await import('/src/components/chatView.ts')).showInChat(p, '01LCH030'), project);
+    await page.locator('.thread .msg[data-msg^="01LCH030"]').first().waitFor();
+    await settled();
+    await open('General');
+    assert.deepEqual(await place(), before, `${name}: General keeps where it was read through a jump to launch`);
+
+    // Left at its very top, above its first message, a channel is found at its top again.
+    await page.locator('.thread').evaluate((t) => t.scrollBy({ top: -t.scrollHeight }));
+    await settled();
+    const top = await place();
+    await open('launch');
+    await open('General');
+    assert.deepEqual({ ...(await place()), atTop: await page.locator('.thread').evaluate((t) => t.scrollTop < 2) }, { ...top, atTop: true }, `${name}: General, left at its top, opens at its top`);
+
     // Back at its end, a channel is found at its end again.
+    await open('launch');
     await page.locator('.thread').evaluate((t) => t.scrollBy({ top: t.scrollHeight }));
     await settled();
     await open('General');

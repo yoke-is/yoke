@@ -312,10 +312,11 @@ export function chatView(p: Project): HTMLElement {
   const pendingRestore = s.restore;
   // A reply can redraw the thread before the browser dispatches the user's scroll event.
   rememberScroll(s, true);
-  const place = switchChannel(p, s) ?? pendingRestore ?? placeNow(s);
   const known = knownMentions(p, "host");
   // A message asked for from elsewhere opens the channel it is in.
   const channelsRead = jump?.project !== p.id || revealChannel(p.id, jump.key, jump);
+  // After the jump above, which can change the channel too.
+  const place = switchChannel(p, s) ?? pendingRestore ?? placeNow(s);
   // What the reader asked for doesn't wait for a scroll before it to end: another channel, a
   // message to go to, what a press in the thread changed. Older messages already waiting for it
   // (`next`) go on waiting.
@@ -792,8 +793,11 @@ function switchChannel(p: Project, s: Scroller): ScrollRestore | null {
   const kept = places.get(now);
   const ids = new Set(mainTurns(p).map((t) => t.id));
   const anchor = kept?.anchor && ids.has(kept.anchor.key.split("#")[0]) ? kept.anchor : null;
-  s.win = kept && (anchor || kept.win.atBottom) ? kept.win : listWindow(CHAT_PAGE, CHAT_OPENING);
-  s.win.atBottom = !anchor;
+  // No anchor away from the end: the reader was at the very top, above the first message.
+  const top = !!kept && !kept.anchor && !kept.win.atBottom;
+  s.win = kept && (anchor || top || kept.win.atBottom) ? kept.win : listWindow(CHAT_PAGE, CHAT_OPENING);
+  s.win.atBottom = !anchor && !top;
+  if (top) s.top = 0;
   s.fromBottom = s.reading = null;
   s.anchor = s.below = null;
   s.back = null;
