@@ -1,6 +1,7 @@
 import type { StreamEnded, StreamView } from "../src/liveStreamLogic";
 
 const streams = new Map<string, StreamView[]>();
+const asked = new Set<string>();
 const ended = new Map<string, StreamEnded>();
 /** The server ends a project's streams by itself, as after 7 days (`reachedEnd`) or when its room
  *  is deleted: the Mac drops them, and its top bar says the stream ended. For dev checks. */
@@ -9,8 +10,9 @@ export function endStreamsByServer(project: string, reachedEnd: boolean): void {
   ended.set(project, { project, reached_end: reachedEnd });
 }
 const randomHex = () => crypto.randomUUID().replaceAll("-", "");
-/** With `hang`, the relay never confirms a stop, as when it can't be reached. */
-export function streamMock(command: string, raw: unknown, hang = false): StreamView | StreamView[] | StreamEnded | null {
+/** With `hang`, the relay never confirms a stop, as when it can't be reached; with `lost`, the answer
+ *  to each stream's first change of who can watch never arrives. */
+export function streamMock(command: string, raw: unknown, hang = false, lost = false): StreamView | StreamView[] | StreamEnded | null {
   const args = raw as { id: string; stream?: string; visibility?: unknown; hide?: unknown };
   if (!args.id) throw new Error("mock: no project");
   const list = streams.get(args.id) ?? [];
@@ -34,7 +36,7 @@ export function streamMock(command: string, raw: unknown, hang = false): StreamV
       const id = randomHex();
       const s: StreamView = {
         id, project: args.id, url: `https://app.yoke.is/live/${randomHex()}/${id}#t=${randomHex()}${randomHex()}`,
-        visibility, hide: visibility === "anyone", state: "live", ends_at: Date.now() + 7 * 24 * 3600_000, viewers: 0,
+        visibility, visibility_unconfirmed: false, hide: visibility === "anyone", state: "live", ends_at: Date.now() + 7 * 24 * 3600_000, viewers: 0,
       };
       streams.set(args.id, [...list, s]);
       ended.delete(args.id);
@@ -44,7 +46,13 @@ export function streamMock(command: string, raw: unknown, hang = false): StreamV
       const s = find();
       const visibility = args.visibility === "members" ? "members" : "anyone";
       if (visibility === "anyone" && !s.hide) throw new Error("This live stream was made for project members. To open it to anyone, start a new one.");
+      if (lost && !asked.has(s.id)) {
+        asked.add(s.id);
+        s.visibility_unconfirmed = true;
+        throw new Error("Sharing didn't go through. Try again.");
+      }
       s.visibility = visibility;
+      s.visibility_unconfirmed = false;
       return { ...s };
     }
     case "stream_stop": {
