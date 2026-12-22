@@ -696,9 +696,7 @@ fn closed_words(why: Option<project_access::Why>) -> &'static str {
 #[tauri::command]
 fn drafts_keep(b: State<'_, Arc<KitchenBridge>>, drafts: Vec<held_drafts::Draft>) {
     let dir = b.store().dir();
-    let writer = held_drafts::SHOWN.writer(project_access::writer(dir));
-    held_drafts::with(|h| h.keep(dir, writer.as_ref(), drafts, &held_drafts::InMemory));
-    held_drafts::SHOWN.handed_over();
+    held_drafts::with(|h| h.hand_over(dir, &held_drafts::SHOWN, drafts));
     RELOADS.answered();
 }
 
@@ -715,12 +713,8 @@ fn drafts_return(b: State<'_, Arc<KitchenBridge>>, drafts: Vec<held_drafts::Draf
 #[tauri::command]
 fn drafts_take(b: State<'_, Arc<KitchenBridge>>) -> Taken {
     let dir = b.store().dir();
-    let now = project_access::account(dir);
     Taken {
-        drafts: match held_drafts::SHOWN.load(dir) {
-            true => held_drafts::with(|h| h.take(dir, now.as_ref(), &held_drafts::InMemory)),
-            false => Vec::new(),
-        },
+        drafts: held_drafts::with(|h| h.take_back(dir, &held_drafts::SHOWN)),
         lost: UNANSWERED.swap(false, std::sync::atomic::Ordering::SeqCst),
     }
 }
@@ -1347,49 +1341,73 @@ fn stopped_refusal(stopped: bool, cmd: &str) -> Option<UiError> {
 
 /// The global stop's state, for the window's bar.
 #[tauri::command]
-fn stop_state(s: State<'_, Arc<stop::Stop>>) -> stop::StopState {
-    s.state()
+fn stop_state(b: State<'_, Bridge>, s: State<'_, Arc<stop::Stop>>) -> stop::StopState {
+    s.state_naming(&named_swarms(&b))
+}
+
+/// The swarms Stop's rows and Resume's list may name to whoever is signed in here.
+pub(crate) fn named_swarms(b: &KitchenBridge) -> stop::Named {
+    let closed = project_access::closed(b.store().dir());
+    if closed.is_empty() {
+        return stop::Named::All;
+    }
+    // What can't be read names nothing.
+    let open: Vec<Project> = b.store().open_projects().ok().flatten().unwrap_or_default();
+    let before = (b.store().actions().unwrap_or_default().into_iter())
+        .filter(|a| open.iter().any(|p| p.id == a.project))
+        .filter_map(|a| a.before);
+    let used = open.iter().map(|p| p.kitchen.clone()).chain(before);
+    stop::Named::Only(used.collect())
 }
 
 /// Stop everything, from the window's key, Stop button or a kitchen's Retry: kitchens not yet
 /// suspended are asked again.
 #[tauri::command]
-fn stop_all(s: State<'_, Arc<stop::Stop>>, by: String) -> stop::StopState {
-    s.inner().stop(stop::by_from_window(&by))
+fn stop_all(b: State<'_, Bridge>, s: State<'_, Arc<stop::Stop>>, by: String) -> stop::StopState {
+    s.inner().stop(stop::by_from_window(&by));
+    s.state_naming(&named_swarms(&b))
 }
 
 /// Resume. `reopen`: kitchens the person ticked after Yoke couldn't read its saved stop.
 #[tauri::command]
 fn resume_all(
+    b: State<'_, Bridge>,
     s: State<'_, Arc<stop::Stop>>,
     reopen: Option<Vec<store::KitchenRef>>,
 ) -> R<stop::StopState> {
     s.inner()
-        .resume(&reopen.unwrap_or_default())
+        .resume(&s.named(reopen.unwrap_or_default()))
         .map_err(|message| UiError {
             kind: "failed".into(),
             message,
-        })
+        })?;
+    Ok(s.state_naming(&named_swarms(&b)))
 }
 
 /// Reopen again the kitchens the last Resume couldn't reopen.
 #[tauri::command]
-fn stop_retry_reopen(s: State<'_, Arc<stop::Stop>>) -> R<stop::StopState> {
+fn stop_retry_reopen(b: State<'_, Bridge>, s: State<'_, Arc<stop::Stop>>) -> R<stop::StopState> {
     s.inner().retry_reopen().map_err(|message| UiError {
         kind: "failed".into(),
         message,
-    })
+    })?;
+    Ok(s.state_naming(&named_swarms(&b)))
 }
 
 /// The project kitchens not running now, for the person to tick when Yoke couldn't read
 /// which ones its stop suspended.
 #[tauri::command]
-async fn stop_suspended_kitchens(b: State<'_, Bridge>) -> R<Vec<store::KitchenRef>> {
+async fn stop_suspended_kitchens(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+) -> R<Vec<store::KitchenRef>> {
+    let s = Arc::clone(s.inner());
     blocking(&b, move |b| {
-        stop::suspended_now(b).map_err(|message| UiError {
+        let list = stop::suspended_now(b).map_err(|message| UiError {
             kind: "failed".into(),
             message,
-        })
+        })?;
+        Ok(s.list_naming(list, &named_swarms(b)))
     })
     .await
 }
@@ -11428,6 +11446,40 @@ mod tests {
                 "{cmd} is in project_gate::FILTERS or FINDS, but its body leaves no closed project out"
             );
         }
+    }
+
+    #[test]
+    fn stop_and_resume_never_name_a_closed_projects_swarm() {
+        use crate::stop::Named;
+        for cmd in [
+            "stop_state",
+            "stop_all",
+            "resume_all",
+            "stop_retry_reopen",
+            "stop_suspended_kitchens",
+        ] {
+            assert!(body(cmd).contains("named_swarms("), "{cmd} names them");
+        }
+        let rig = crate::bridge::tests::Rig::new();
+        let store = rig.bridge.store();
+        let at = |name: &str| crate::store::KitchenRef {
+            host: crate::store::LOCAL.into(),
+            name: name.into(),
+        };
+        let atlas = store
+            .add_project("Atlas", "/work/atlas", at("atlas"))
+            .unwrap();
+        store
+            .add_project("Birch", "/work/birch", at("birch"))
+            .unwrap();
+        assert_eq!(crate::named_swarms(&rig.bridge), Named::All);
+        crate::project_access::close_for_test(store.dir(), &atlas.id);
+        assert_eq!(
+            crate::named_swarms(&rig.bridge),
+            Named::Only(vec![at("birch")])
+        );
+        std::fs::write(store.dir().join("projects.json"), "not json").unwrap();
+        assert_eq!(crate::named_swarms(&rig.bridge), Named::Only(vec![]));
     }
 
     #[test]

@@ -70,6 +70,9 @@ pub struct Managed {
 pub struct State {
     pub enabled: bool,
     pub note: String,
+    /// The project whose agent `note` names, none for a note that names nobody.
+    #[serde(default)]
+    note_of: Option<String>,
     pub last: Option<Change>,
     pub pending: Option<Change>,
     #[serde(default)]
@@ -491,7 +494,10 @@ impl State {
     pub fn without(mut self, closed: &dyn Fn(&str) -> bool) -> State {
         let of = |k: &str, sep: char| k.split_once(sep).is_some_and(|(p, _)| closed(p));
         let hides = |c: &Option<Change>| c.as_ref().is_some_and(|c| closed(&c.project));
-        if hides(&self.last) || hides(&self.pending) {
+        // One saved before notes said whose they are is known by the agent it names.
+        let older = (self.last.iter().chain(&self.pending))
+            .any(|c| closed(&c.project) && self.note.contains(&c.name));
+        if self.note_of.take().is_some_and(|p| closed(&p)) || older {
             self.note.clear();
         }
         if hides(&self.last) {
@@ -940,6 +946,7 @@ impl Runner {
             self.save(&current)?;
             if let Err(error) = self.audit(&c, "attempted") {
                 current.pending = None;
+                current.note_of = None;
                 current.note =
                     "Staffing did not start because its audit log needs checking.".into();
                 self.save(&current)?;
@@ -958,6 +965,7 @@ impl Runner {
         let _lock = self.lock.lock().map_err(|e| e.to_string())?;
         let mut current = self.state()?;
         if current.pending.as_ref() != Some(&c) {
+            current.note_of = None;
             current.note="The staffing record changed during a command. Check that agent's swarm before continuing.".into();
             let _ = self.record_outcome(&mut current, &c, "unconfirmed_metadata_changed");
             *state = current;
@@ -979,6 +987,7 @@ impl Runner {
                         });
                     }
                 }
+                current.note_of = Some(c.project.clone());
                 current.note = format!(
                     "{} {} ({})",
                     if c.work {
@@ -1017,12 +1026,14 @@ impl Runner {
             Err(ApplyError::Refused(reason)) => {
                 current.pending = None;
                 if !current.note.contains("needs checking") {
+                    current.note_of = None;
                     current.note =
                         "Staffing skipped because conditions changed; it will check again.".into();
                 }
                 (false, format!("refused: {reason}"))
             }
             Err(ApplyError::Unknown(error)) => {
+                current.note_of = None;
                 current.note="Staffing stopped. Check this Mac's runtime sign-in and agent list before switching it off and on.".into();
                 self.record_outcome(&mut current, &c, "unconfirmed")?;
                 *state = current;
@@ -1938,6 +1949,34 @@ mod tests {
             (open.note.as_str(), open.kept.len()),
             ("Added Atlas (codex)", 2)
         );
+    }
+
+    #[test]
+    fn a_staffing_note_goes_with_the_closed_project_it_names_and_no_other() {
+        let d = tempfile::tempdir().unwrap();
+        let r = Runner::new(d.path());
+        let mut s = r.set(true).unwrap();
+        let w = Fake {
+            paused: std::cell::Cell::new(false),
+            fail: false,
+            calls: Default::default(),
+        };
+        let mut c = pick(&mut State::default(), &[host()], 0).unwrap();
+        // Queued work names an agent and leaves no change to undo.
+        c.work = true;
+        r.apply(&w, &mut s, c.clone()).unwrap();
+        assert!(s.note.contains(&c.name) && s.last.is_none(), "{}", s.note);
+        let closed = |p: &str| p == c.project;
+        assert_eq!(s.clone().without(&closed).note, "");
+        assert_eq!(s.clone().without(&|p| p == "other").note, s.note);
+        // A pause, which names nobody, is still shown beside a closed project's change.
+        let on = State {
+            enabled: true,
+            last: Some(c.clone()),
+            ..State::default()
+        };
+        let paused = shown(on, Some(Pause::Stopped));
+        assert_eq!(paused.clone().without(&closed).note, paused.note);
     }
 
     #[test]

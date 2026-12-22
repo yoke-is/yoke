@@ -91,6 +91,21 @@ impl<'a> Waits<'a> {
 }
 
 impl Held {
+    /// `drafts_keep`: what the window `shown` tells of hands over before it reloads.
+    pub fn hand_over(&mut self, dir: &Path, shown: &Shown, drafts: Vec<Draft>) {
+        let writer = shown.writer(project_access::writer(dir));
+        self.keep(dir, writer.as_ref(), drafts, &InMemory);
+        shown.handed_over();
+    }
+
+    /// `drafts_take`: what that window may show now.
+    pub fn take_back(&mut self, dir: &Path, shown: &Shown) -> Vec<Draft> {
+        if !shown.load(dir) {
+            return Vec::new();
+        }
+        self.take(dir, project_access::account(dir).as_ref(), &InMemory)
+    }
+
     /// Keeps every draft the window holds, beside any no window has taken yet: a window can hand
     /// over before it took back what the last one did. `writer` is the account signed in when they
     /// were written; a project closed now seals its drafts to it.
@@ -735,6 +750,55 @@ mod tests {
         assert!(!shown.signed_in(&ada()));
         assert!(shown.load(d.path()));
         assert_eq!(shown.writer(None), Some(ada()));
+    }
+
+    #[test]
+    fn two_people_signing_in_and_out_in_turn_each_get_only_their_own_words() {
+        let d = tempfile::tempdir().unwrap();
+        let (dir, shown, mut held) = (d.path(), Shown::default(), Held::default());
+        moved(dir, "p");
+        member_here(dir, "p", &ada());
+        held.take_back(dir, &shown);
+        // Ada signs out: p closes and the window reloads with nobody signed in.
+        sign_out(dir);
+        held.hand_over(dir, &shown, vec![draft(Some("p"), "ada's")]);
+        assert!(held.take_back(dir, &shown).is_empty());
+        // Bea signs in, which opens p without a reload, types, and signs out.
+        member_here(dir, "p", &bea());
+        assert!(held.take_back(dir, &shown).is_empty());
+        sign_out(dir);
+        held.hand_over(dir, &shown, vec![draft(Some("p"), "bea's")]);
+        assert!(held.take_back(dir, &shown).is_empty());
+        member_here(dir, "p", &ada());
+        assert_eq!(
+            held.take_back(dir, &shown),
+            [draft(Some("p"), "ada's")],
+            "ada gets hers alone"
+        );
+        sign_out(dir);
+        held.hand_over(dir, &shown, vec![]);
+        held.take_back(dir, &shown);
+        member_here(dir, "p", &bea());
+        assert_eq!(held.take_back(dir, &shown), [draft(Some("p"), "bea's")]);
+    }
+
+    #[test]
+    fn words_in_an_open_project_come_back_when_another_project_closes() {
+        let d = tempfile::tempdir().unwrap();
+        let (dir, shown, mut held) = (d.path(), Shown::default(), Held::default());
+        moved(dir, "p");
+        moved(dir, "q");
+        member_here(dir, "p", &ada());
+        // Yoke starts signed out, and Ada was the last person here.
+        sign_out(dir);
+        held.take_back(dir, &shown);
+        member_here(dir, "q", &bea());
+        member_here(dir, "p", &bea());
+        held.take_back(dir, &shown);
+        // Bea is taken out of q, and stays signed in.
+        project_access::heard(dir, "https://relay.example", "room-q", &bea(), false);
+        held.hand_over(dir, &shown, vec![draft(Some("p"), "bea's")]);
+        assert_eq!(held.take_back(dir, &shown), [draft(Some("p"), "bea's")]);
     }
 
     #[test]

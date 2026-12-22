@@ -1268,7 +1268,8 @@ impl AppHost {
 
 impl Host for AppHost {
     fn stop_all(&self) -> crate::stop::StopState {
-        self.stop.stop_and_wait("phone", STOP_REPORT_WAIT)
+        self.stop.stop_and_wait("phone", STOP_REPORT_WAIT);
+        self.stop.state_naming(&crate::named_swarms(&self.bridge))
     }
     fn projects(&self) -> Result<Vec<(String, String)>, String> {
         Ok(self
