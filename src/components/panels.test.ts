@@ -1459,20 +1459,21 @@ describe("sidebar", () => {
     setProjectMenu(true);
     return sidebar();
   }
+  /** The Browse all window, opened from the menu. */
+  async function browser() {
+    document.querySelector("dialog.project-browser")?.remove();
+    click((await side()).querySelector(".browse"));
+    return document.querySelector<HTMLElement>("dialog.project-browser")!;
+  }
 
-  it("has no Rename/Remove menu; a double-click edits name and subtitle in place", async () => {
+  it("has no Rename/Remove menu; F2 on a project edits its name and subtitle in Browse all", async () => {
     const { toolbar } = await import("./toolbar");
     app.state.projects = [p];
     expect(toolbar().textContent).not.toMatch(/Rename|Remove/);
     const el = await side();
-    expect(el.querySelector(".proj .sub")!.textContent).toBe("Hosted on this Mac · the app");
-    el.querySelector(".proj")!.dispatchEvent(new MouseEvent("dblclick"));
-    expect(app.setMode).toHaveBeenCalledWith({ kind: "rename", id: "p" });
-    app.setMode.mockClear();
+    expect(el.querySelector(".proj .sub")!.textContent).toBe("the app");
     el.querySelector(".proj")!.dispatchEvent(new KeyboardEvent("keydown", { key: "F2" }));
-    expect(app.setMode).toHaveBeenCalledWith({ kind: "rename", id: "p" });
-    app.state.mode = { kind: "rename", id: "p" };
-    const form = (await side()).querySelector<HTMLFormElement>("form.rename")!;
+    const form = document.querySelector<HTMLFormElement>("dialog.project-browser form.rename")!;
     const [name, sub] = form.querySelectorAll("input");
     name.value = "Yoke app";
     sub.value = "Mac client";
@@ -1485,9 +1486,9 @@ describe("sidebar", () => {
     app.state.status = new Map([["p", { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "idle", active: null }, { name: "rev", role: "reviewer", state: "idle", active: null }] }]]);
     const el = await side();
     expect(el.querySelector(".trash")).toBeNull();
-    el.querySelector(".proj")!.dispatchEvent(new MouseEvent("dblclick"));
+    document.querySelector("dialog.project-browser")?.remove();
     el.querySelector(".proj")!.dispatchEvent(new KeyboardEvent("keydown", { key: "F2" }));
-    expect(app.setMode).not.toHaveBeenCalled();
+    expect(document.querySelector("dialog.project-browser")).toBeNull();
     const { agentsPanel } = await import("./agentsPanel");
     const panel = agentsPanel(p as never);
     expect(panel.querySelectorAll(".agent")).toHaveLength(2);
@@ -1495,12 +1496,13 @@ describe("sidebar", () => {
   });
 
   it("removes a project from the trash can only after a confirmation in a centered dialog", async () => {
-    const el = await side();
-    const row = el.querySelector(".trash")!.parentElement!.innerHTML;
-    click(el.querySelector(".trash"));
+    const el = await browser();
+    const trash = ".trash:not(.edit)";
+    const row = el.querySelector(trash)!.parentElement!.innerHTML;
+    click(el.querySelector(trash));
     expect(app.removeProject).not.toHaveBeenCalled();
     expect(el.querySelector(".ask-del")).toBeNull();
-    expect(el.querySelector(".trash")!.parentElement!.innerHTML).toBe(row);
+    expect(el.querySelector(trash)!.parentElement!.innerHTML).toBe(row);
     const ask = document.querySelector("dialog.confirm-dialog")!;
     expect(ask.textContent).toContain("Forget Yoke?");
     expect(ask.textContent).toContain("Links you shared from it stop working.");
@@ -1514,7 +1516,7 @@ describe("sidebar", () => {
   it("doesn't show the preview warning for a project on another Mac", async () => {
     const project = { ...p, kitchen: { ...p.kitchen, host: "other-mac" } };
     app.state.projects = [project];
-    click((await side()).querySelector(".trash"));
+    click((await browser()).querySelector(".trash:not(.edit)"));
     const ask = document.querySelector("dialog.confirm-dialog")!;
     expect(ask.textContent).not.toContain("takes down");
     expect(app.removeProject).not.toHaveBeenCalled();
