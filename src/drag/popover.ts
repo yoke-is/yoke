@@ -96,7 +96,10 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
       thread.scrollTop = thread.scrollHeight;
     }
     showWhere();
-    for (const c of thread.querySelectorAll<HTMLElement>("[data-since]")) c.textContent = elapsed(Date.now() - Number(c.dataset.since));
+    for (const c of thread.querySelectorAll<HTMLElement>("[data-since]")) {
+      const since = elapsed(Date.now() - Number(c.dataset.since));
+      if (c.textContent !== since) c.textContent = since;
+    }
   }
   /** Its channel is gone: Send waits until the person chooses another. */
   function showWhere() {
@@ -243,15 +246,24 @@ function turnEl(p: Project, t: Turn): HTMLElement {
   return h("div", { class: "yk-pop-turn", "data-message": t.id }, ...parts);
 }
 
-/** Next to the rectangle, as tall as it is now plus `extra`, kept wholly on screen: [`placePopover`]. */
+/** Next to the rectangle, as tall as it would be uncapped plus `extra`, kept wholly on screen:
+ *  [`placePopover`]. Only a placement that changed is written. */
 function place(el: HTMLElement, sel: Rect, extra: number) {
-  // Measured at the width it will have, with nothing capping it.
-  el.style.width = `${Math.max(0, Math.min(WIDTH, window.innerWidth - 2 * GAP))}px`;
-  el.style.maxHeight = "none";
-  const p = placePopover(sel, window.innerWidth, window.innerHeight, el.scrollHeight + extra, WIDTH, GAP);
-  el.style.width = `${p.width}px`;
-  el.style.left = `${p.left}px`;
-  el.style.top = p.top === undefined ? "" : `${p.top}px`;
-  el.style.bottom = p.bottom === undefined ? "" : `${p.bottom}px`;
-  el.style.maxHeight = `${p.maxHeight}px`;
+  const width = `${Math.max(0, Math.min(WIDTH, window.innerWidth - 2 * GAP))}px`;
+  if (el.style.width !== width) el.style.width = width;
+  // Its height uncapped, read without lifting the cap: lifting it would let the thread grow, and
+  // WebKit then moves the thread's scroll, so a person reading the newest answer loses it.
+  const thread = el.querySelector<HTMLElement>(".yk-pop-thread");
+  const threadCap = thread ? parseFloat(getComputedStyle(thread).maxHeight) : NaN;
+  const threadWhole = thread ? Math.min(thread.scrollHeight, Number.isNaN(threadCap) ? Infinity : threadCap) : 0;
+  const need = el.scrollHeight - (thread?.clientHeight ?? 0) + threadWhole + extra;
+  const p = placePopover(sel, window.innerWidth, window.innerHeight, need, WIDTH, GAP);
+  const placed: [string, string][] = [
+    ["width", `${p.width}px`],
+    ["left", `${p.left}px`],
+    ["top", p.top === undefined ? "" : `${p.top}px`],
+    ["bottom", p.bottom === undefined ? "" : `${p.bottom}px`],
+    ["max-height", `${p.maxHeight}px`],
+  ];
+  for (const [name, value] of placed) if (el.style.getPropertyValue(name) !== value) el.style.setProperty(name, value);
 }

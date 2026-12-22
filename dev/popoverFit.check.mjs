@@ -1,24 +1,28 @@
-// Headless check that the chat popover a drag opens keeps its composer on screen: a selection near
-// the foot of a desktop window, one that fills it, and the same on a phone-sized one. It says nothing
-// about screening secrets.
+// Headless check, in Chromium and WebKit, that the chat popover a drag opens keeps its composer on
+// screen: a selection near the foot of a desktop window, one that fills it, tight fits and a phone,
+// as it opens and once answers arrive. A squeezed thread keeps where the person scrolled it. It says
+// nothing about screening secrets.
 //   python3 scripts/check-ui.py -- node dev/popoverFit.check.mjs OUT_DIR
-import { chromium } from 'playwright-core';
+import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
 
 const out = process.argv[2] ?? '.';
-const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
 const cases = [
   ['desktop, near the foot', { width: 1280, height: 800 }, { left: 200, top: 640, right: 700, bottom: 780 }],
   ['desktop, the whole window', { width: 1280, height: 800 }, { left: 0, top: 0, right: 1280, bottom: 800 }],
   ['desktop, short window', { width: 1280, height: 420 }, { left: 200, top: 150, right: 700, bottom: 300 }],
   // Just enough room on one side for the popover as it opens, not for what comes later.
-  ['desktop, just room below', { width: 1280, height: 800 }, { left: 200, top: 0, right: 700, bottom: 588 }],
-  ['desktop, just room above', { width: 1280, height: 800 }, { left: 200, top: 212, right: 700, bottom: 790 }],
+  ['desktop, just room below', { width: 1280, height: 800 }, { left: 200, top: 0, right: 700, bottom: 588 }, 'below'],
+  ['desktop, just room above', { width: 1280, height: 800 }, { left: 200, top: 212, right: 700, bottom: 790 }, 'above'],
   ['phone, near the foot', { width: 390, height: 844 }, { left: 20, top: 700, right: 370, bottom: 830 }],
   ['phone, the whole window', { width: 390, height: 844 }, { left: 0, top: 0, right: 390, bottom: 844 }],
 ];
-try {
-  for (const [name, viewport, sel] of cases) {
+for (const [engine, browser] of [
+  ['chromium', await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) })],
+  ['webkit', await webkit.launch({ headless: true })],
+]) try {
+  for (const [place, viewport, sel, beside] of cases) {
+    const name = `${engine}, ${place}`;
     const page = await browser.newPage({ viewport });
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
@@ -51,6 +55,12 @@ try {
       }
     };
     await reachable('as it opens');
+    if (beside) {
+      // It opens next to the selection, so what follows tests a tight fit there.
+      const box = await pop.boundingBox();
+      const at = beside === 'below' ? box.y - sel.bottom : sel.top - (box.y + box.height);
+      assert.ok(Math.abs(at - 8) < 1, `${name}: opens ${beside} the selection (${at}px away)`);
+    }
     await page.screenshot({ path: `${out}/${name.replace(/[^a-z]+/g, '-')}.png` });
     // Replies and a failed send arrive later: the thread gets room to show them, and the composer
     // stays where it can be pressed, with no scrolling.
@@ -70,6 +80,44 @@ try {
     assert.deepEqual(errors, [], `${name}: no page errors`);
     await page.close();
     console.log(`${name}: composer on screen and reachable`);
+  }
+  {
+    // A thread squeezed below its full height, scrolled to its newest answer, stays there while
+    // the popover updates around it (the waiting time ticks, a line changes).
+    const name = `${engine}, a squeezed thread`;
+    // The app's smallest window, with a draft of several lines: the thread gets less than its 320px.
+    const page = await browser.newPage({ viewport: { width: 1280, height: 520 } });
+    await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&silent=1&update=none`);
+    await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+    await page.evaluate(async () => {
+      const { state } = await import('/src/app.ts');
+      const { openPopover } = await import('/src/drag/popover.ts');
+      openPopover(state.projects[0], { left: 200, top: 100, right: 700, bottom: 150 }, '[Selected in Yoke]\nwords', () => {});
+    });
+    const pop = page.locator('.yk-pop');
+    await pop.locator('.vc-send').waitFor();
+    await pop.evaluate((el) => {
+      const thread = el.querySelector('.yk-pop-thread');
+      thread.hidden = false;
+      thread.replaceChildren(...Array.from({ length: 30 }, (_, i) => Object.assign(document.createElement('p'), { textContent: `Answer line ${i + 1}` })));
+    });
+    await pop.locator('.vc-text').first().click();
+    await page.keyboard.type('A draft\nof several\nlines\nstill\nbeing\nwritten');
+    await page.waitForTimeout(200);
+    const before = await pop.evaluate((el) => {
+      const thread = el.querySelector('.yk-pop-thread');
+      thread.scrollTop = thread.scrollHeight;
+      return { top: thread.scrollTop, shown: thread.clientHeight, whole: thread.scrollHeight };
+    });
+    assert.ok(before.shown < 320 && before.shown < before.whole && before.top > 0, `${name}: the thread is squeezed and scrolled (${JSON.stringify(before)})`);
+    for (let i = 0; i < 3; i++) {
+      await pop.evaluate((el, i) => { el.querySelector('.yk-pop-head b').textContent = `Ask about ${i}`; }, i);
+      await page.waitForTimeout(150);
+    }
+    const after = await pop.evaluate((el) => el.querySelector('.yk-pop-thread').scrollTop);
+    assert.equal(after, before.top, `${name}: the thread keeps its scroll`);
+    await page.close();
+    console.log(`${name}: keeps its scroll`);
   }
 } finally {
   await browser.close();
