@@ -438,7 +438,7 @@ fn the_new_mac_checks_what_the_old_one_signed_too() {
 }
 
 #[test]
-fn the_new_mac_takes_nothing_until_the_person_confirms_there_too() {
+fn a_mismatch_on_the_new_mac_counts_toward_the_persons_lock() {
     // A relay in the middle answers the new Mac with its own keys, and plays the new Mac to the
     // old one: the two screens show different codes.
     let new = DeviceKey::random();
@@ -453,7 +453,7 @@ fn the_new_mac_takes_nothing_until_the_person_confirms_there_too() {
     let (fake_reveal, _) = fake_n.answered(&to_relay, ANN).unwrap();
     let theirs = a.revealed(&fake_reveal).unwrap();
     assert_ne!(mine.code(), theirs.code());
-    // The person says no on the new Mac: it counts, and the relay's keys never come out.
+    // The person says no on the new Mac, and it counts: the keys come only from confirmed().
     let mut count = Mismatches::default();
     mine.mismatched(&mut count, NOW).unwrap();
     for _ in 0..2 {
@@ -555,7 +555,10 @@ fn a_hand_over_from_an_earlier_exchange_of_the_same_two_macs_is_refused() {
     let new = DeviceKey::random();
     let (_, first) = paired(&new, &w.old);
     let stale = HandOver::make(&w.old, &first, w.held(), "Ann's iMac", NOW).unwrap();
-    let (mine, _) = paired(&new, &w.old);
+    // Two exchanges show the same code once in a million: take one whose code differs.
+    let mine = std::iter::repeat_with(|| paired(&new, &w.old).0)
+        .find(|m| m.code != first.code)
+        .unwrap();
     assert_eq!(
         stale.open(&new, &mine).err(),
         Some(LinkRefusal::NotCompared)
