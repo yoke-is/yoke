@@ -574,6 +574,54 @@ describe("Stop sharing that gets no clear answer", () => {
     expect(el.textContent).not.toContain("no longer shared");
   });
 
+  it("names the old sharing, not the project, when ending it was refused or got no clear answer", async () => {
+    const old: OwnedRoom = { ...TEST, project: "p1", name: "Launch plan", old_room: true };
+    const h = byHand();
+    const el = await mount(h.call);
+    await h.answer(h.reads[0], listed([old]));
+    const end = () => {
+      buttons(el, "End old sharing…")[0].click();
+      buttons(el, "End old sharing")[0].click();
+    };
+    end();
+    await h.fail(h.deletes[0], UNREACHABLE);
+    expect(el.textContent).toContain("Yoke couldn't confirm whether the old sharing for Launch plan ended.");
+    await h.answer(h.reads[1], listed([old]));
+    expect(el.textContent).toContain("The old sharing for Launch plan is still listed, so ending it hasn't gone through.");
+    end();
+    await h.fail(h.deletes[1], "Sharing is busy right now");
+    expect(el.textContent).toContain("Ending the old sharing didn't go through for Launch plan this time: Sharing is busy right now");
+    expect(el.querySelector(".room-notes")!.textContent).not.toContain("Stop sharing");
+  });
+
+  it.each(["test", "live"] as const)("keeps both rows of a project that moved while its %s server can't be read", async (down) => {
+    const kept: OwnedRoom = { ...HERE, on_server: true };
+    const old: OwnedRoom = { ...TEST, project: "p1", name: "Website", old_room: true };
+    const h = byHand();
+    const el = await mount(h.call);
+    await h.answer(h.reads[0], listed([kept, old]));
+    // Another press makes it read the list again.
+    buttons(el, "End old sharing…")[0].click();
+    buttons(el, "End old sharing")[0].click();
+    await h.fail(h.deletes[0], "Sharing is busy right now");
+    await h.answer(h.reads[1], down === "test" ? listed([kept], [unread(UNREACHABLE, "Yoke's test server")]) : listed([old], [unread(UNREACHABLE)]));
+    expect(el.querySelectorAll("li")).toHaveLength(2);
+    expect(buttons(el, "End old sharing…")).toHaveLength(1);
+    expect(el.textContent).toContain("This list may be out of date.");
+  });
+
+  it("doesn't ask for another press once the project is kept on the server, where there is none", async () => {
+    const h = byHand();
+    const el = await mount(h.call);
+    await h.answer(h.reads[0], listed([HERE]));
+    await stopSharing(el);
+    await h.fail(h.deletes[0], UNREACHABLE);
+    await h.answer(h.reads[1], listed([{ ...HERE, on_server: true }]));
+    expect(el.textContent).toContain("kept on Yoke's server");
+    expect(el.textContent).not.toContain("Press it again");
+    expect(el.textContent).not.toContain("couldn't confirm");
+  });
+
   const LIVE: OwnedRoom = { ...HERE, project: "p2", name: "Arcanist" };
   const UNSURE = "Yoke couldn't confirm whether Arcanist stopped being shared.";
   it("doesn't settle a moved project's stop while either of its servers can't be read", async () => {
