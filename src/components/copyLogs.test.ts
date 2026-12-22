@@ -28,7 +28,7 @@ Object.defineProperty(navigator, "clipboard", {
   },
 });
 
-const LOG = "Yoke 1.0\nmacos\n\nyoke: [name] left project-1";
+const LOG = "Yoke 1.0\nmacos\n\nyoke: kitchen [hidden] on [hidden] is not open";
 type Mod = typeof import("./copyLogs");
 
 /** The dialog as the app draws it: mounted, and redrawn on each render(). */

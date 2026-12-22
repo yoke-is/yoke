@@ -2570,16 +2570,17 @@ mockIPC(async (cmd, args) => {
         ].join("\n"),
       };
     case "log_copy_text":
-      // What src-tauri/src/log_copy.rs builds: already cleaned on the Mac.
+      // What src-tauri/src/log_copy.rs builds: only what is known to be safe.
       await new Promise((r) => setTimeout(r, 300));
       return [
         `Yoke ${version}`, "macos 15.1 aarch64", "",
-        "Yoke's recent log (4 lines), cleaned on this Mac before copying: keys and tokens, email addresses, phone numbers, street and IP addresses, links, home folder names, the names of people in your projects, member ids, quoted phrases, and runs of five or more words that match this Mac's chats are hidden; projects are shown as project-1, project-2 and so on, and the Macs they run on as mac-1, mac-2.",
+        "Yoke's recent log (5 lines). It keeps only what Yoke knows to be safe: the fixed words of its own log lines, times, counts, durations, its own ids and the kinds of errors. Everything else reads [hidden]: chat, names, projects, file contents, paths, links, keys and tokens, email addresses, phone numbers, street and IP addresses, the rest of an error, and any line Yoke doesn't recognize.",
         "",
-        "2026-12-21 10:02:11 -0800 yoke: kitchen status for project-1: ok",
-        "2026-12-21 10:02:14 -0800 yoke: relay connect failed: Authorization: [hidden]",
-        "2026-12-21 10:03:40 -0800 yoke: message to AP was unconfirmed: ticket \"[chat]\" not acknowledged",
-        "2026-12-21 10:05:02 -0800 yoke: [name] left project-2",
+        "2026-12-21 10:02:11 -0800 yoke: kitchen [hidden] on [hidden] is not open; starting it again",
+        "2026-12-21 10:02:14 -0800 stop: couldn't reach [hidden] to reopen kitchen [hidden], trying again in 30s: [hidden] (connection refused)",
+        "2026-12-21 10:03:40 -0800 yoke: joined room: no word from the relay; reconnecting",
+        "2026-12-21 10:04:12 -0800 yoke ui: slow redraw: 412 ms, 2210 events in the thread on screen",
+        "2026-12-21 10:05:02 -0800 [hidden]",
       ].join("\n");
     case "log_links":
       return mockLogLinks;

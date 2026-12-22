@@ -262,7 +262,7 @@ export function copyLogsModal(): HTMLElement | null {
     h(
       "p",
       { class: "help" },
-      "Puts Yoke's recent log on your clipboard, to paste to a coding agent such as Claude Code or Codex. First this Mac takes out keys, email addresses, the names of people in your projects, quoted phrases and any five words in a row that match your chats, and shows projects as project-1, project-2. Copying sends nothing anywhere.",
+      "Puts Yoke's recent log on your clipboard, to paste to a coding agent such as Claude Code or Codex. It keeps only what Yoke knows is safe: its own fixed words, times, counts, ids and kinds of errors. Everything else, such as chat, names, paths and links, reads [hidden]. Copying sends nothing anywhere.",
     ),
     status ? h("p", { class: "status", role: "status" }, status) : null,
     s.error ? h("p", { class: "status error", role: "alert" }, s.error) : null,

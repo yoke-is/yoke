@@ -339,9 +339,6 @@ pub struct Store {
     lock: Mutex<()>,
     /// Only memory mutations for the same project wait for a slow provider.
     memory_writes: Mutex<BTreeMap<String, std::sync::Arc<Mutex<()>>>>,
-    /// Each project renamed, moved or removed since Yoke started, as it was, for Copy logs: the
-    /// log still names it.
-    retired: Mutex<Vec<Project>>,
 }
 
 impl Store {
@@ -350,19 +347,7 @@ impl Store {
             dir,
             lock: Mutex::new(()),
             memory_writes: Default::default(),
-            retired: Default::default(),
         }
-    }
-
-    fn retire(&self, p: &Project) {
-        let mut retired = self.retired.lock().unwrap_or_else(|e| e.into_inner());
-        retired.push(p.clone());
-    }
-
-    /// Each project renamed, moved or removed since Yoke started, as it was.
-    pub fn retired_projects(&self) -> Vec<Project> {
-        let retired = self.retired.lock().unwrap_or_else(|e| e.into_inner());
-        retired.clone()
     }
 
     /// Hold this across a load-change-save of `projects.json`.
@@ -723,11 +708,8 @@ impl Store {
         let mut p = slot.clone();
         change(&mut p);
         validate(&p)?;
-        let before = std::mem::replace(slot, p.clone());
+        *slot = p.clone();
         self.save_projects_file(&file)?;
-        if (&before.name, &before.folder, &before.kitchen) != (&p.name, &p.folder, &p.kitchen) {
-            self.retire(&before);
-        }
         Ok(p)
     }
 
@@ -789,8 +771,7 @@ impl Store {
             .projects
             .iter()
             .find(|p| p.id == id)
-            .ok_or_else(|| not_found(id))?
-            .clone();
+            .ok_or_else(|| not_found(id))?;
         if let Some(relay) = relay.filter(|_| project.is_local()) {
             file.preview_cleanup.insert(id.into(), relay.into());
         }
@@ -799,7 +780,6 @@ impl Store {
         file.repo_history.remove(id);
         let plan = file.storage.remove(id);
         self.save_projects_file(&file)?;
-        self.retire(&project);
         drop(_g);
         if plan.is_some_and(|p| p.remote()) {
             crate::storage::disconnect(id);
