@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { stopped } from "../stopSignal";
 import { afterEach, expect, it, vi } from "vitest";
-import { openInlineSketch, inlineSketch, dropSketches, hasSketchDrafts, type SketchDraft, type SketchIO } from "./inlineSketch";
+import { openInlineSketch, inlineSketch, dropSketches, discardSketch, hasSketchDrafts, type SketchDraft, type SketchIO } from "./inlineSketch";
 import type { CanvasScene } from "../canvas/adapter";
 const scene=(id:string)=>JSON.stringify({type:"excalidraw",elements:[{id}],files:{}});
 const flush=async()=>{for(let i=0;i<15;i++)await Promise.resolve();};
@@ -60,11 +60,14 @@ it("acknowledges a staged sketch when Stop wins before draft cleanup",async()=>{
  expect(r.io.attach).toHaveBeenCalledTimes(1);expect(root.textContent).toContain("Sketch attached");expect(root.textContent).toContain("Stopped");
  running=true;root.querySelector<HTMLButtonElement>(".primary")!.click();await flush();expect(r.io.attach).toHaveBeenCalledTimes(1);
 });
-it("keeps a sketch a reload carried while that project's sketch is already open, for its next opening",async()=>{
+it("keeps a sketch a reload carried while that project's sketch is already open, apart, and opens it next",async()=>{
  const {gather,restore}=await import("../carry");
  const r=rig();await r.open();r.edit("typed since");
  const carried={scene:scene("from before the reload"),note:"Carried note"};
  restore([{project:"p1",place:"sketch",key:"p1",text:JSON.stringify(carried)}]);
- const kept=(await gather()).filter(c=>c.place==="sketch").map(c=>JSON.parse(c.text));
- expect(kept).toContainEqual(carried);expect(kept).toContainEqual({scene:scene("typed since"),note:""});
+ const kept=(await gather()).filter(c=>c.place==="sketch").map(c=>[c.key,JSON.parse(c.text)]);
+ expect(kept).toContainEqual(["p1#held",carried]);expect(kept).toContainEqual(["p1",{scene:scene("typed since"),note:""}]);
+ discardSketch("p1");
+ const next=rig();await next.open();
+ expect(next.mount.mock.calls[0][1]).toBe(scene("from before the reload"));
 });

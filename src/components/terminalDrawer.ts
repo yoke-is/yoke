@@ -79,6 +79,8 @@ function deliver(e: TermEvent) {
     tab.lastOutput = Date.now();
     if (!tab.ended) tab.term.write(e.data);
   } else {
+    // Told once: the answer after a reload can say so before the event does.
+    if (tab.ended) return;
     tab.ended = true;
     tab.term.write("\r\n\x1b[2mThis shell has ended. Close the tab, or open a new one with +.\x1b[0m\r\n");
     render();
@@ -207,8 +209,13 @@ async function takeUp(items: Carried[]) {
   } catch {
     return;
   }
-  // What each printed before this answer is in its `seen`, so what arrived early is never replayed.
-  for (const o of open) early.delete(o.id);
+  // What each printed before this answer is in its `seen`, so its early output is never replayed;
+  // an early word that it ended is kept, since the answer may predate it.
+  const exited = new Set<number>();
+  for (const o of open) {
+    if (early.get(o.id)?.some((e) => e.kind === "exit")) exited.add(o.id);
+    early.delete(o.id);
+  }
   for (const c of items) {
     const o = open.find((x) => String(x.id) === c.key);
     if (!o || !c.project || drawer.tabs.some((t) => t.id === o.id)) continue;
@@ -219,7 +226,7 @@ async function takeUp(items: Carried[]) {
     // Written now, before anything it prints next, which goes straight to the tab.
     tab.term.write(o.seen);
     drawer.tabs.push(tab);
-    if (o.ended) deliver({ kind: "exit", id: o.id, code: null });
+    if (o.ended || exited.has(o.id)) deliver({ kind: "exit", id: o.id, code: null });
     if (drawer.active < 0) drawer.active = drawer.tabs.length - 1;
   }
   render();

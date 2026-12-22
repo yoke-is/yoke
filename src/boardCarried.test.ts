@@ -26,4 +26,12 @@ describe("a task comment a reload carried", () => {
     await openBead("yoke-5si.6");
     await vi.waitFor(() => expect(hostDrawer(el)?.querySelector<HTMLTextAreaElement>('textarea[aria-label="Comment"]')?.value).toBe("Not sent yet"));
   });
+
+  it("keeps an epic post it carried through another view too", async () => {
+    const carried = { project: hostProject.id, place: "board", key: "discussion:epic-1", text: "About the epic" };
+    restore([carried]);
+    hostBoard();
+    stopBoard();
+    expect((await gather()).filter((c) => c.place === "board")).toEqual([carried]);
+  });
 });

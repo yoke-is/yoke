@@ -152,6 +152,17 @@ describe("the Jobs dialog across a reload", () => {
     expect(args).toMatchObject({ job: "marketing", expect: 1 });
   });
 
+  it("carries an edit with the change count it was made from, not one read since", async () => {
+    const el = jobsForm(project);
+    await settle();
+    editWords(el, "Only the Copywriter writes copy.");
+    // A read after the edit brings someone else's change to Marketing.
+    call.mockImplementation(async (cmd: string) => (cmd === "jobs_list" ? { ...structuredClone(saved), changes: { marketing: 2 } } : null));
+    el.querySelector<HTMLButtonElement>("[data-job=engineering] button")?.click();
+    await settle();
+    expect((await jobsCarried()).map((c) => JSON.parse(c.text).base)).toEqual([1]);
+  });
+
   it("keeps nothing of a form once the dialog closes", async () => {
     const el = jobsForm(project);
     await settle();

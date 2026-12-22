@@ -174,16 +174,26 @@ const sketches = new Map<string, Sketch>();
 /** Sketches a reload carried, by project, opened in place of the saved draft: a project closed when
  *  it was drawn couldn't save its latest strokes. */
 const carriedSketches = new Map<string, SketchDraft>();
+/** Sketches a reload carried while that project's sketch was open: each waits behind it, and is the
+ *  draft its next sketch opens with. */
+const heldSketches = new Map<string, SketchDraft>();
 carry("sketch", () => {
   const out = [...carriedSketches].map(([id, d]) => ({ project: id, place: "sketch", key: id, text: JSON.stringify(d) }));
+  for (const [id, d] of heldSketches) out.push({ project: id, place: "sketch", key: `${id}#held`, text: JSON.stringify(d) });
   for (const [id, sketch] of sketches) {
     const d = sketch.unsent();
     if (d && draftInProgress(d)) out.push({ project: id, place: "sketch", key: id, text: JSON.stringify(d) });
   }
   return out;
 }, (items) => {
-  // A sketch already open keeps its strokes; the carried one waits for the next time it opens.
-  for (const c of items) if (c.project && !carriedSketches.has(c.project)) carriedSketches.set(c.project, JSON.parse(c.text) as SketchDraft);
+  // A sketch already open keeps its strokes, and so does one carried first; any other waits behind.
+  for (const c of [...items].sort((a, b) => Number(a.key.endsWith("#held")) - Number(b.key.endsWith("#held")))) {
+    if (!c.project) continue;
+    const d = JSON.parse(c.text) as SketchDraft;
+    if (sketches.has(c.project) || carriedSketches.has(c.project)) {
+      if (!heldSketches.has(c.project)) heldSketches.set(c.project, d);
+    } else carriedSketches.set(c.project, d);
+  }
 });
 /** Whether a saved draft holds work to keep: strokes or a note. */
 export function draftInProgress(draft: SketchDraft | null): boolean {
@@ -204,7 +214,15 @@ export function discardSketch(id: string) {
 }
 export function openInlineSketch(id: string, io: SketchIO) {
   let sketch = sketches.get(id);
-  if (!sketch) { sketch = new Sketch(id, io); sketches.set(id, sketch); }
+  if (!sketch) {
+    const held = heldSketches.get(id);
+    if (held && !carriedSketches.has(id)) {
+      carriedSketches.set(id, held);
+      heldSketches.delete(id);
+    }
+    sketch = new Sketch(id, io);
+    sketches.set(id, sketch);
+  }
   sketch.open = true;
   io.changed();
 }

@@ -319,6 +319,8 @@ impl Auth {
         }
         let Some(refresh) = self.vault.get().map_err(AuthError::Failed)? else {
             // The Keychain holds no sign-in, as after one removed outside Yoke: signed out.
+            self.access = None;
+            self.person = None;
             (self.publish)(None);
             return Err(AuthError::SignedOut);
         };
@@ -1802,6 +1804,21 @@ pub(crate) mod tests {
         let told = told(&mut auth);
         assert_eq!(auth.access_token(), Err(AuthError::SignedOut));
         assert_eq!(*told.lock().unwrap(), [None]);
+    }
+
+    #[test]
+    fn a_sign_in_removed_from_the_keychain_signs_out_the_person_it_kept() {
+        let (cfg, _) = clerk_ok();
+        let vault = Mem::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault.clone()));
+        assert!(auth.person().unwrap().is_some());
+        vault.clear().unwrap();
+        auth.clock = || SystemTime::now() + Duration::from_secs(86400);
+        let told = told(&mut auth);
+        assert_eq!(auth.access_token(), Err(AuthError::SignedOut));
+        assert_eq!(*told.lock().unwrap(), [None]);
+        assert_eq!(auth.person(), Ok(None), "nobody is shown signed in");
     }
 
     #[test]

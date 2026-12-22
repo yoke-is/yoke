@@ -3096,10 +3096,19 @@ class Board {
     return out;
   }
 
-  /** The comments a reload carried that no task's comment box has taken yet. */
+  /** The epics whose posts a reload carried. */
+  private carriedDiscussions = new Set<string>();
+
+  /** What a reload carried that this Board hasn't let go of: comments no task's box has taken
+   *  yet, and epic posts still unsent. */
   untaken(): Carried[] {
     const project = this.project.id;
-    return [...this.carriedComments].map(([id, text]) => ({ project, place: "board", key: `comment:${id}`, text }));
+    const out: Carried[] = [...this.carriedComments].map(([id, text]) => ({ project, place: "board", key: `comment:${id}`, text }));
+    for (const id of this.carriedDiscussions) {
+      const text = this.discussionDrafts.get(id);
+      if (text?.trim()) out.push({ project, place: "board", key: `discussion:${id}`, text });
+    }
+    return out;
   }
 
   /** Puts back the unsent words a reload carried for this Board's project. */
@@ -3107,6 +3116,7 @@ class Board {
     for (const c of items) {
       const [kind, id] = [c.key.slice(0, c.key.indexOf(":")), c.key.slice(c.key.indexOf(":") + 1)];
       const into = kind === "discussion" ? this.discussionDrafts : this.carriedComments;
+      if (kind === "discussion") this.carriedDiscussions.add(id);
       const before = into.get(id);
       into.set(id, before?.trim() && before !== c.text ? `${before}\n${c.text}` : c.text);
     }

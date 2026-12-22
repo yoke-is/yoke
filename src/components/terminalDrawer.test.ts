@@ -95,11 +95,12 @@ describe("terminal drawer", () => {
   });
 
   describe("a shell taken up after a reload", () => {
-    const takeUpOne = async (still: { id: number; folder: string; seen: string; ended?: boolean }) => {
+    const takeUpOne = async (still: { id: number; folder: string; seen: string; ended?: boolean }, exitEarly = false) => {
       call.mockImplementation(async (cmd: string) => {
         if (cmd === "terminal_still_open") {
           // It printed this while the answer was on its way: the answer's `seen` already has it.
           emitTerm?.({ payload: { kind: "output", id: still.id, data: "old\r\n" } });
+          if (exitEarly) emitTerm?.({ payload: { kind: "exit", id: still.id, code: 0 } });
           return [still];
         }
         return null;
@@ -117,6 +118,19 @@ describe("terminal drawer", () => {
       td.toggleTerminal(here as never);
       await flush();
       expect(term.written).toBe("old\r\nnew");
+    });
+
+    const ENDED = "\r\n\x1b[2mThis shell has ended. Close the tab, or open a new one with +.\x1b[0m\r\n";
+
+    it("says it ended when that word came before an answer that still had it running", async () => {
+      const term = await takeUpOne({ id: 5, folder: "/Users/me/yoke", seen: "old\r\n" }, true);
+      expect(term.written).toBe("old\r\n" + ENDED);
+    });
+
+    it("says it ended once, when the answer and the event both say so", async () => {
+      const term = await takeUpOne({ id: 6, folder: "/Users/me/yoke", seen: "bye\r\n", ended: true });
+      emitTerm?.({ payload: { kind: "exit", id: 6, code: 0 } });
+      expect(term.written).toBe("bye\r\n" + ENDED);
     });
 
     it("says so when it ended during the reload", async () => {

@@ -16,7 +16,7 @@ const message = (e: unknown) => (e && typeof e === "object" && "message" in e ? 
 interface Unsaved { job: Job; base: number }
 /** The open form's jobs, by project, with what it read; and those a reload carried for a form not
  *  open yet. */
-const open = new Map<string, { drafts: Map<JobKey, Job>; bases: Map<JobKey, number>; view: () => JobsView }>();
+const open = new Map<string, { drafts: Map<JobKey, Job>; bases: Map<JobKey, number>; origins: Map<JobKey, Job> }>();
 const carried = new Map<string, Map<JobKey, Unsaved>>();
 /** A job as the form edits it, so one opened and left as it was compares equal to the saved one. */
 const asEdited = (job: Job | undefined): Job => {
@@ -28,14 +28,16 @@ const asEdited = (job: Job | undefined): Job => {
 carry("jobs", () => {
   const out = [];
   for (const [project, f] of open) {
-    const v = f.view();
     for (const [k, job] of f.drafts) {
-      if (JSON.stringify(job) === JSON.stringify(asEdited(v.jobs[k]))) continue;
-      const kept: Unsaved = { job, base: f.bases.get(k) ?? v.changes[k] ?? 0 };
+      // Left as it began: a change someone else saved since doesn't make it this person's edit.
+      const origin = f.origins.get(k);
+      if (origin && JSON.stringify(job) === JSON.stringify(origin)) continue;
+      const kept: Unsaved = { job, base: f.bases.get(k) ?? 0 };
       out.push({ project, place: "jobs", key: k, text: JSON.stringify(kept) });
     }
   }
-  for (const [project, jobs] of carried) for (const [k, kept] of jobs) out.push({ project, place: "jobs", key: k, text: JSON.stringify(kept) });
+  // A job the open form has a newer draft of goes as that draft.
+  for (const [project, jobs] of carried) for (const [k, kept] of jobs) if (!open.get(project)?.drafts.has(k)) out.push({ project, place: "jobs", key: k, text: JSON.stringify(kept) });
   return out;
 }, (items) => {
   for (const c of items) {
@@ -60,7 +62,9 @@ export function jobsForm(p: Project): HTMLElement {
   // The change count a carried job began from: its save expects it, so a change made since is
   // refused rather than overwritten.
   const bases = new Map<JobKey, number>();
-  open.set(p.id, { drafts, bases, view: () => view });
+  /** Each draft's job as it began, to tell a person's edit from one left as it was. */
+  const origins = new Map<JobKey, Job>();
+  open.set(p.id, { drafts, bases, origins });
   const notes = new Map<JobKey, string>();
   const undoable = new Set<JobKey>();
 
@@ -74,6 +78,7 @@ export function jobsForm(p: Project): HTMLElement {
       view = readJobs(await call("jobs_list", { id: p.id }));
       drafts.clear();
       bases.clear();
+      origins.clear();
       for (const [k, kept] of carried.get(p.id) ?? []) {
         drafts.set(k, kept.job);
         bases.set(k, kept.base);
@@ -101,6 +106,9 @@ export function jobsForm(p: Project): HTMLElement {
     if (!d) {
       d = asEdited(view.jobs[k]);
       drafts.set(k, d);
+      // Saved against the job as it was when editing began, so a change made since is refused.
+      origins.set(k, asEdited(view.jobs[k]));
+      if (!bases.has(k)) bases.set(k, view.changes[k] ?? 0);
     }
     return d;
   };
@@ -114,6 +122,7 @@ export function jobsForm(p: Project): HTMLElement {
       view = readJobs(await call("jobs_set", { id: p.id, job: k, after, expect }));
       drafts.delete(k);
       bases.delete(k);
+      origins.delete(k);
       // A save that changed nothing isn't logged, so Undo would take back an earlier change.
       const changed = (view.changes[k] ?? 0) > expect;
       notes.set(k, undo ? "Put back as it was." : changed ? "Saved." : "Nothing changed.");
@@ -127,6 +136,7 @@ export function jobsForm(p: Project): HTMLElement {
         view = readJobs(await call("jobs_list", { id: p.id }).catch(() => view));
         drafts.delete(k);
         bases.delete(k);
+        origins.delete(k);
       }
     }
     draw();
