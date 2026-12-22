@@ -1,3 +1,4 @@
+import { markNarrowChat } from "./chatNarrow";
 import { installPressHold } from "./pressHold";
 import { startHandsPolling } from "./components/hands";
 import { allocationOverlay } from "./components/allocation";
@@ -23,21 +24,27 @@ import { boardView } from "./components/boardView";
 import { leaveMemory, memoryView } from "./components/memoryView";
 import { leaveLibrary, libraryView } from "./components/libraryView";
 import { chatView, dropScrollers, tickClocks } from "./components/chatView";
+import { watchChannels } from "./components/channelsPanel";
 import { chatHidden } from "./components/readAloudSwitch";
 import { watchMentionsRead } from "./components/mentionReading";
 import { composerShown, dropComposers } from "./components/composer";
 import { startAvailability } from "./availability";
-import { chat, dropReviewStatus, loadBots, startPolling } from "./chat";
-import { noteSeen, watchBanners } from "./attention";
+import { readsSame, shows } from "./arrivalRedraw";
+import { chat, dropReviewStatus, loadBots, noteDraw, startPolling, threadTurns } from "./chat";
+import { noteSeen, openTaskChatWith, watchBanners } from "./attention";
+import { chatAboutTask } from "./components/taskAsks";
 import { chatTaskPanel, chatTaskRequest, clearChatTask } from "./components/chatTaskPanel";
 import { onBoardTask, stopBoard } from "./board";
 import { inboxView, noteInboxSeen } from "./components/inboxView";
 import { inboxCardOverlay } from "./components/inboxCard";
 import { dmPanel } from "./components/dmPanel";
+import { agentPanel, keepAgentPanelFor } from "./components/agentPanel";
+import { channelSettingsPanel, dropChannelSettings } from "./components/channelsPanel";
 import { personPanel } from "./components/personPanel";
 import { startDmPolling } from "./dm";
 import { directoryView, leaveDirectory } from "./components/directoryView";
-import { closeSettings, settingsView } from "./settings";
+import { closeSettings, focusSettingsSection, settingsView } from "./settings";
+import { OPEN_SETTINGS_EVENT } from "./settingsLink";
 import { cachedForm, dropForms } from "./components/forms";
 import { sidebar } from "./components/sidebar";
 import { madeBeforeBar } from "./components/madeBeforeHide";
@@ -51,6 +58,7 @@ import { updateSafety } from "./updateSafety";
 import { startUpdates, updatePrompt, upgradeNoticeOpen, whatsNewModal } from "./components/versionLabel";
 import { autonomyReviewCard } from "./components/autonomyReview";
 import { reportModal } from "./components/reportProblem";
+import { shortClipModal } from "./components/shortClip";
 import { dialogOverlay } from "./components/dialogs";
 import { loadPanes, paneHandle, showPanel, sideCollapsed } from "./components/panes";
 import { profileOverlay } from "./profile";
@@ -106,9 +114,34 @@ function guestPaneButton(pane: GuestPane, target: HTMLElement) {
   return toggle;
 }
 
-function render() {
+/** The parts of the window from its last draw, and what it was showing then. */
+let drawn: { showing: string; main: HTMLElement; parts: Map<string, HTMLElement> } | null = null;
+const showing = () => JSON.stringify([state.role, state.mode, state.view, state.selected]);
+
+/** Whether the main view stays as it is for a draw whose only news `came` to threads it shows
+ *  nothing of. */
+function mainStays(came: ReadonlySet<string> | undefined): boolean {
+  const p = state.selected;
+  return !!came && !!p && state.mode.kind === "view" && drawn?.showing === showing() && drawn.main.isConnected
+    && !shows(p, threadTurns(p), came);
+}
+
+/** `now`, or the same part from the last draw when only messages `came` since and it reads the
+ *  same: nothing its controls act on changed, so it stays on the page. */
+function settled<T extends HTMLElement | null>(parts: Map<string, HTMLElement>, name: string, came: ReadonlySet<string> | undefined, now: T): T {
+  if (!now) return now;
+  const was = drawn?.parts.get(name);
+  // Named after a draw (`render`), so a new part has none yet.
+  if (was?.dataset.scrollScope) now.dataset.scrollScope = was.dataset.scrollScope;
+  const part = came && was && readsSame(was, now) ? was : now;
+  parts.set(name, part);
+  return part as T;
+}
+
+function render(came?: ReadonlySet<string>) {
+  const began = performance.now();
   keepingScroll(root, () => {
-    renderWindow();
+    renderWindow(came);
     const p = state.selected ?? "none";
     const screen = state.mode.kind === "settings" ? "settings" : state.role === "fresh" ? "welcome" : inSetup() ? "setup" : ["settings", "add", "inbox", "people"].includes(state.mode.kind) ? state.mode.kind : `${state.view}:${p}`;
     const main = root.querySelector<HTMLElement>("main");
@@ -122,12 +155,13 @@ function render() {
       dialog.dataset.scrollScope = `dialog:${project}:${dialog.getAttribute("aria-label") ?? dialog.className}`;
     }
   });
+  noteDraw(performance.now() - began, chat.threads.get(state.selected ?? "")?.length ?? 0);
 }
 
 /** The setup checklist fills the window, but for Settings and Add project: an invite link opens the second. */
 const inSetup = () => state.setup && state.mode.kind !== "settings" && state.mode.kind !== "add";
 
-function renderWindow() {
+function renderWindow(came?: ReadonlySet<string>) {
   // On every screen: whatever the window shows, a stop and its Resume are on it.
   const bar = stopBar();
   root.classList.toggle("is-stopped", bar !== null);
@@ -156,12 +190,12 @@ function renderWindow() {
   // each time), which blurs it, so focus is read before anything is built.
   // What is on screen is seen before the sidebar counts it, so the row being read shows no count.
   noteInboxSeen();
-  keepingFocus(() => draw(top));
+  keepingFocus(() => draw(top, came));
   noteSeen(chat.threads.keys());
   composerShown();
 }
 
-function draw(top: HTMLElement[]) {
+function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   if (state.mode.kind !== "people") leaveDirectory();
   if (state.mode.kind === "view") dropForms();
   const p = selectedProject();
@@ -169,7 +203,9 @@ function draw(top: HTMLElement[]) {
   const taskRequest = p && state.mode.kind === "view" && state.view !== "board" ? chatTaskRequest(p.id) : null;
   if (!taskRequest) clearChatTask();
   let main: HTMLElement;
-  if (state.mode.kind === "settings") {
+  const stays = mainStays(came);
+  if (stays) main = drawn!.main;
+  else if (state.mode.kind === "settings") {
     main = settingsMain ??= h("main", { class: "form-view" }, settingsView(call, setLimitSwitchAt, setLimitAccountsFromSettings, setLimitMovePaused));
   } else if (state.mode.kind === "add") main = state.role === "guest"
     ? h("main", { class: "form-view" }, guestAddProject(() => startHosting(loadProjects())))
@@ -196,10 +232,10 @@ function draw(top: HTMLElement[]) {
   else if (state.view === "board") main = boardView(p);
   else if (state.view === "library") main = libraryView(p);
   else if (state.view === "memory" && featuresIn(p.id).memory) main = memoryView(p);
-  else main = chatView(p);
-  withBuildBar(main, p);
+  else markNarrowChat(main = chatView(p));
+  if (!stays) withBuildBar(main, p);
   // Chat has the guest's notice above its thread. Once the guest is shut out, every other view shows it too, for its Leave.
-  if (p && guestShutOut(p.id) && state.mode.kind === "view" && !main.classList.contains("chat")) {
+  if (!stays && p && guestShutOut(p.id) && state.mode.kind === "view" && !main.classList.contains("chat")) {
     const notice = guestBanner(p);
     // Below Build's bar, where Chat has it.
     const bar = main.querySelector(":scope > .build-bar");
@@ -209,12 +245,16 @@ function draw(top: HTMLElement[]) {
   // Replies queued for reading aloud belong to the chat on screen; any other view drops them.
   if (!main.classList.contains("chat")) {
     chatHidden();
+    dropChannelSettings();
     // So are the mentions being read there.
     watchMentionsRead(null, [], () => false);
   }
   // The log and the task take turns when both are requested. The task is laid over the normal view.
-  const side = p && state.mode.kind === "view" ? agentChatLogPanel(p) ?? personPanel(p) ?? dmPanel(p) : null;
-  const panel = side ?? (p && main.classList.contains("chat") ? agentsPanel(p) : null);
+  // Settings and other modes leave it as it was: it shows again on the way back.
+  if (p) keepAgentPanelFor(p.id);
+  const side = p && state.mode.kind === "view" ? agentChatLogPanel(p) ?? personPanel(p) ?? agentPanel(p) ?? dmPanel(p) ?? (main.classList.contains("chat") ? channelSettingsPanel(p) : null) : null;
+  const parts = new Map<string, HTMLElement>();
+  const panel = settled(parts, "side", came, side) ?? settled(parts, "agents", came, p && main.classList.contains("chat") ? agentsPanel(p) : null);
   const taskPanel = p && taskRequest && !side ? chatTaskPanel(p) : null;
   if (p && guest && state.mode.kind === "view") {
     main.dataset.askProject = p.id;
@@ -241,8 +281,8 @@ function draw(top: HTMLElement[]) {
     // Project and Library navigation render synchronously before focus returns to the header.
     go();
     focusGuestPane("projects");
-  }, dismissGuestProjects, true) : sidebar();
-  const bar = toolbar();
+  }, dismissGuestProjects, true) : settled(parts, "sidebar", came, sidebar());
+  const bar = compact ? toolbar() : settled(parts, "toolbar", came, toolbar());
   if (compact) {
     const agents = side ? null : panel;
     // The log opens from the Agents pane, which comes back when it closes.
@@ -268,13 +308,13 @@ function draw(top: HTMLElement[]) {
   const className = `window${panel ? "" : " no-panel"}${side ? " side-open" : ""}${taskPanel ? " with-task-panel" : ""}${compact ? " compact-guest" : ""}`;
   const beforeDialog = [
     compact ? bar : nav, compact ? nav : bar, main, panel, taskPanel,
-    compact || sideCollapsed() ? null : paneHandle("side"), !compact && panel && !side ? paneHandle("panel") : null, liveOverlay(),
+    settled(parts, "side handle", came, compact || sideCollapsed() ? null : paneHandle("side")), settled(parts, "panel handle", came, !compact && panel && !side ? paneHandle("panel") : null), liveOverlay(),
   ];
   // Pause toolbar dialogs during Settings without discarding their drafts; its own modals remain available.
   const dialog = state.mode.kind === "settings" ? null : dialogOverlay();
   const afterDialog = [
     allocationOverlay(), inboxCardOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()),
-    reportModal(), shortcutSheet(), profileOverlay(), signInOverlay(),
+    reportModal(), shortClipModal(), shortcutSheet(), profileOverlay(), signInOverlay(),
   ];
   // What a redraw keeps stays mounted: detaching a native select closes its menu even if focus is
   // restored afterward, and detaching the chat's thread resets its scroll and stops the reader's.
@@ -282,6 +322,7 @@ function draw(top: HTMLElement[]) {
   frame.className = className;
   mount(frame, [...beforeDialog, dialog, ...afterDialog]);
   mount(root, [...top, frame]);
+  drawn = { showing: showing(), main, parts };
   notePlace();
 }
 
@@ -289,6 +330,11 @@ if (!browserGuest) installCommandPalette(dismissGuestProjects);
 logUiErrors();
 onRender(render);
 installPressHold(document);
+// A "Settings → …" link in one of Yoke's own messages opens that section.
+window.addEventListener(OPEN_SETTINGS_EVENT, (event) => {
+  setMode({ kind: "settings" });
+  focusSettingsSection(String((event as CustomEvent).detail));
+});
 // File drops belong to the controls that accept them. Elsewhere they must not navigate the window.
 function preventFileNavigation(event: DragEvent) {
   if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
@@ -325,6 +371,7 @@ function start() {
   if (state.joined) watchGuest(browserGuest ? openReadySharedItem : undefined);
   if (state.role !== "guest") startHosting(loaded);
   if (!browserGuest) installDragToChat();
+  openTaskChatWith(chatAboutTask);
   watchBanners(() => chat.threads.keys());
   return loaded;
 }
@@ -391,6 +438,7 @@ async function boot() {
   if (state.role === "host") void resumeSetup();
   void startUpdates(updateSafety);
   watchStop();
+  watchChannels();
   const person = loadPerson();
   void watchSharedItemLinks(Promise.allSettled([projects, person]));
   watchRelay();

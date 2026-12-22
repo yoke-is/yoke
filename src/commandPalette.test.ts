@@ -15,7 +15,7 @@ vi.mock("./settings", () => ({ focusSettingsSection: routes.focusSettingsSection
 const chat = vi.hoisted(() => ({ threads: new Map<string, any[]>() }));
 vi.mock("./chat", () => ({ chat }));
 const channels = vi.hoisted(() => ({ choose: vi.fn(), list: [{ id: "general", name: "General", at: 0 }, { id: "c2", name: "Design review", at: 0 }] }));
-vi.mock("./components/channelsPanel", () => ({ hasChannels: () => true, channelsOf: () => ({ channels: channels.list, placed: {} }), choose: channels.choose }));
+vi.mock("./components/channelsPanel", () => ({ hasChannels: () => true, channelsOf: () => ({ channels: channels.list, placed: {} }), showChannel: channels.choose, onLeaving: () => {} }));
 const people = vi.hoisted(() => ({ known: [] as any[] }));
 vi.mock("./components/chatView", () => ({ showInChat: routes.showInChat, knownMentions: () => people.known }));
 const talk = vi.hoisted(() => ({ projects: new Set<string>(), unread: 0, open: vi.fn() }));
@@ -214,9 +214,9 @@ it("draws each result as the @ menu does: an icon, the name, and its detail on a
   const row = document.querySelector<HTMLElement>('[aria-label="Projects"] .command-option')!;
   expect(row.firstElementChild!.matches("svg.icon")).toBe(true);
   const text = row.querySelector(".command-option-text")!;
-  expect([text.querySelector(".command-option-label")!.textContent, text.querySelector(".command-option-detail")!.textContent]).toEqual(["Pool House iMac", "Project · imac"]);
+  expect([text.querySelector(".command-option-label")!.textContent, text.querySelector(".command-option-detail")!.textContent]).toEqual(["Pool House iMac", "imac"]);
   expect(document.querySelector('[aria-label="Projects"]')!.classList.contains("command-group")).toBe(true);
-  expect(row.title).toBe("Pool House iMac\nProject · imac");
+  expect(row.title).toBe("Pool House iMac\nimac");
 });
 it("offers the open project's people and chats, and opens a person's page or the chat", async () => {
   people.known = [
@@ -238,4 +238,9 @@ it("leaves people out of a project this Mac joined", () => {
   people.known = [{ handle: "Mark", label: "Mark Ku", project: "remote", person: { id: "u1", name: "Mark Ku" } }];
   openCommandPalette(); search("mark");
   expect(document.querySelector('[aria-label="People"]')).toBeNull();
+});
+it("names a project's Mac only when it is another Mac, with no word Project", () => {
+  openCommandPalette();
+  const projects = [...document.querySelectorAll('[aria-label="Projects"] .command-option')];
+  expect(projects.map((r) => [r.querySelector(".command-option-label")!.textContent, r.querySelector(".command-option-detail")!.textContent])).toEqual([["Yoke", ""], ["Pool House iMac", "imac"]]);
 });

@@ -9,7 +9,7 @@ vi.mock("./app", () => app);
 const room = vi.hoisted(() => ({ waitingToJoin: vi.fn((): { name: string }[] => []), askingToJoin: vi.fn((): string[] => []) }));
 vi.mock("./room", () => room);
 
-const { BEADS_EVERY, LIGHT_MS, lightOf, startLights } = await import("./statusLights");
+const { BEADS_EVERY, LIGHT_MS, lightBesidesInbox, lightOf, startLights } = await import("./statusLights");
 const { prompts, waitingAgents } = await import("./agentPrompts");
 const { chat, loadBeadIds, noteBeads } = await import("./chat");
 
@@ -29,6 +29,8 @@ afterEach(() => {
   chat.inProgress.clear();
   chat.beadClaims.clear();
   prompts.open.clear();
+  prompts.note.clear();
+  prompts.missed.clear();
 });
 
 describe("status lights", () => {
@@ -136,7 +138,7 @@ describe("status lights", () => {
         if (++reads === 1) throw { kind: "parse", message: "unexpected status" };
         return recovered;
       }
-      return cmd === "agent_prompts" ? [ask] : [];
+      return cmd === "agent_prompts" ? { prompts: [ask], unread: [] } : [];
     });
     startLights();
     await vi.advanceTimersByTimeAsync(LIGHT_MS);
@@ -148,6 +150,55 @@ describe("status lights", () => {
     await vi.advanceTimersByTimeAsync(LIGHT_MS);
     expect(waitingAgents(p)).toEqual(["a"]);
     expect(app.state.status.get("p")).toEqual(recovered);
+    // The Inbox lists the prompt itself, so it isn't a second reason there.
+    expect([lightOf(p)?.color, lightBesidesInbox(p)?.color]).toEqual(["red", "gray"]);
+  });
+
+  it.each([
+    // Every peek failed (ssh down or timed out): the call still answers, and names each agent as unread.
+    ["every screen is unread", async () => ({ prompts: [], unread: ["a", "b"] })],
+    ["the whole call fails", () => Promise.reject({ kind: "failed", message: "no answer" })],
+  ])("stops calling a held agent's prompt an optional tip, and keeps a real one, when %s", async (_, unreadable) => {
+    vi.useFakeTimers();
+    const p = app.state.projects[0] as never;
+    const held = (name: string) => ({ name, role: "eng", state: "busy", active: "t1", blocked: { reason: "Claude blocked, needs approval: Bash" } });
+    const tip = { id: "tip", project: "p", agent: "a", question: "Teach auto mode?", options: ["Yes", "Not now"], optional: true };
+    const real = { id: "real", project: "p", agent: "b", question: "Proceed?", options: ["Yes", "No"] };
+    let agents = [held("a")];
+    let screens: unknown[] | null = [tip];
+    app.call.mockImplementation((async (cmd: string) => {
+      if (cmd === "kitchen_status") return { kitchen_id: "k", agents };
+      // No board here: only the agents decide the light.
+      if (cmd !== "agent_prompts") throw { kind: "failed", message: "no board" };
+      return screens ? { prompts: screens, unread: [] } : unreadable();
+    }) as never);
+    const shown = () => prompts.open.get("p")?.map((x) => x.id);
+    const atTip = { color: "amber", why: "No agent is working; 1 agent is at an optional tip" };
+    startLights();
+    await vi.advanceTimersByTimeAsync(LIGHT_MS);
+    expect(lightOf(p)).toEqual(atTip);
+    // It may be at a real approval by now: one failed read is enough, and the window redraws.
+    screens = null;
+    app.render.mockClear();
+    await vi.advanceTimersByTimeAsync(LIGHT_MS);
+    expect(lightOf(p)).toEqual({ color: "red", why: "1 agent is blocked" });
+    expect(app.render).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(LIGHT_MS);
+    expect(lightOf(p)).toEqual({ color: "red", why: "1 agent is blocked" });
+    expect(app.render).toHaveBeenCalledTimes(1);
+    screens = [tip];
+    await vi.advanceTimersByTimeAsync(LIGHT_MS);
+    expect(lightOf(p)).toEqual(atTip);
+    // A real prompt beside the tip outlasts any number of failed reads.
+    agents = [held("a"), held("b")];
+    screens = [tip, real];
+    await vi.advanceTimersByTimeAsync(LIGHT_MS);
+    expect(shown()).toEqual(["tip", "real"]);
+    screens = null;
+    await vi.advanceTimersByTimeAsync(LIGHT_MS * 3);
+    expect(shown()).toEqual(["real"]);
+    expect(prompts.note.has("p")).toBe(false);
+    expect(lightOf(p)).toEqual({ color: "red", why: "1 agent is blocked; b is waiting on you" });
   });
 
   it("turns amber when the project's board has a task blocked on something else, read every few rounds", async () => {
@@ -233,6 +284,10 @@ describe("status lights", () => {
     const ask = "<!-- yoke:needs-answer -->\nWhich account should I bill?";
     chat.threads.set("p", [{ type: "posted", id: "o1", at: 2, file: "o1.md", text: ask }]);
     expect(lightOf(p)).toEqual({ color: "red", why: "1 question waits on your answer; 1 agent is working" });
+    // The Inbox lists the question itself; what it has no row for still turns this one red.
+    expect(lightBesidesInbox(p)?.color).toBe("green");
+    room.waitingToJoin.mockReturnValueOnce([{ name: "Mary" }]);
+    expect(lightBesidesInbox(p)?.color).toBe("red");
     chat.threads.set("p", [{ type: "posted", id: "o1", at: 2, file: "o1.md", text: ask }, { type: "sent", id: "m", at: 3, text: "The team one", to: "p", label: "Concierge" }]);
     expect(lightOf(p)?.color).toBe("green");
     chat.threads.delete("p");

@@ -6311,7 +6311,7 @@ dependencies = [
 
 [[package]]
 name = "yoke"
-version = "0.1.29"
+version = "0.1.33"
 dependencies = [
  "base64 0.22.1",
  "block2",
@@ -6356,12 +6356,14 @@ dependencies = [
  "tauri-plugin-updater",
  "tempfile",
  "tiny_http",
+ "toml",
  "tungstenite",
  "ulid",
  "unicode-normalization",
  "ureq",
  "wait-timeout",
  "x25519-dalek",
+ "zeroize",
 ]
 
 [[package]]

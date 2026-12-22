@@ -340,10 +340,10 @@ impl Threads {
                 }
                 let quoted = format!("Agent request from {}: {}", from.name, text);
                 let told = if to.session {
-                    let notice = crate::bridge::cancel_notice(message, &quoted, None);
+                    let notice = crate::bridge::cancel_notice(message, &quoted, None, None);
                     crate::session_inbox::cancel(bridge, &target, &to.name, message, &notice)
                 } else {
-                    bridge.cancel_to_sous(&target, message, &quoted, cook)
+                    bridge.cancel_to_sous(&target, message, &quoted, cook, None)
                 };
                 let confirmed = told.is_ok();
                 crate::store::write_json(&self.cancellation_path(message), &confirmed)?;
@@ -422,6 +422,7 @@ mod tests {
                 at: 1,
                 file: "shot.md".into(),
                 text: image,
+                by_concierge: false,
             }],
         )
         .unwrap();
@@ -687,12 +688,11 @@ mod tests {
     fn cancellation_is_durable_before_the_notice_leaves() {
         let (rig, p, t, id) = setup();
         let marker = rig.dir.path().join("reserved-before-notice");
-        let hook = format!(
-            r#"case " $* " in *" --notice "*) grep -q '"type":"cancelled"' {} && touch {} ;; esac"#,
+        rig.kitchen_cases(&format!(
+            r#"  ticket) case " $* " in *" --notice "*) grep -q '"type":"cancelled"' {} && touch {} ;; esac; exit 99 ;;"#,
             quote(&t.path(&p.id)),
             quote(&marker)
-        );
-        fs::write(rig.dir.path().join("ticket-hook"), hook).unwrap();
+        ));
         t.agent_action(
             &rig.bridge,
             &p.id,

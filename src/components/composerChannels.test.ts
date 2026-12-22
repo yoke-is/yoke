@@ -1,0 +1,971 @@
+// @vitest-environment happy-dom
+// Words written for one channel never go to another unless the person chooses it: the real composer,
+// chat and channels, against a stand-in backend that records each chat_send.
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { TextBox } from "../voice/textBox";
+import type { VoiceEvent } from "../voice/backend";
+
+const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
+const general = { id: "general", name: "General", at: 0 };
+const secret = { id: "c1", name: "secret", at: 1, people: ["sam"] };
+const other = { id: "c2", name: "plans", at: 2 };
+type Send = { text: string; channel?: string; message?: string };
+let sends: Send[] = [];
+/** What the backend does with a send: takes it, or holds or refuses it. */
+let answer: (a: Send) => Promise<unknown> = async () => null;
+let hostChannels: object[] = [];
+const call = vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> => {
+  if (cmd === "chat_send") {
+    sends.push(a as unknown as Send);
+    return answer(a as unknown as Send);
+  }
+  if (cmd === "guest_view") return app.state.joined;
+  if (cmd === "channels_list") return { channels: hostChannels, placed: {} };
+  if (cmd === "channel_add") return { channel: secret, view: { channels: [general, secret], placed: {} } };
+  if (cmd === "channel_remove") return { channels: [general], placed: {} };
+  if (cmd === "drawing_save") return "/tmp/shot.png";
+  if (cmd === "chat_attach") return { path: a!.path, name: "shot.png", thumb: "data:image/png;base64,AAAA", image: "data:image/png;base64,BBBB" };
+  return null;
+});
+const app = {
+  call, render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), setMode: vi.fn(), initBeads: vi.fn(), showNotice: vi.fn(), statusWriter: vi.fn(),
+  selectedProject: () => p,
+  state: { role: "guest", joined: null as unknown, projects: [p], selected: "p", view: "chat", status: new Map<string, unknown>(), beads: new Map(), mode: { kind: "view" } },
+};
+vi.mock("../app", () => app);
+const openFiles = vi.fn();
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: openFiles }));
+let hear: ((e: VoiceEvent) => void) | null = null;
+vi.mock("../voice/backend", async (real) => ({
+  ...(await real<typeof import("../voice/backend")>()),
+  tauriVoiceBackend: () => ({
+    status: async () => ({ available: true, mic: "authorized", settings_link: false, model_ready: true, model_loaded: true, listening: false }),
+    prepare: async () => {}, start: async () => "Mic", stop: async () => "", openSettings: async () => {},
+    onEvent: async (cb: (e: VoiceEvent) => void) => ((hear = cb), () => {}),
+  }),
+}));
+const store = new Map<string, string>();
+vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k), clear: () => store.clear() });
+const flush = async () => {
+  for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0));
+};
+
+const view = (channels: object[] | null, more: object = {}) => ({ room: "p", member: "sam", name: "Sam", access: "collaborator", admitted: true, connected: true, host_online: true, outbox: [], host: { name: "Dan" }, channels: channels && { channels, placed: { m9: "general" }, names: { sam: "Sam" } }, ...more });
+const box = () => document.querySelector<TextBox>(".vc-text")!;
+const type = (text: string) => {
+  box().value = text;
+  box().dispatchEvent(new Event("input", { bubbles: true }));
+};
+const enter = async () => {
+  box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+  await flush();
+};
+const asks = () => document.querySelector(".words-for-said")?.textContent ?? "";
+const pick = (id: string) => document.querySelector<HTMLButtonElement>(`.words-for [data-to="${id}"]`)!.click();
+const went = () => sends.map((s) => [s.text, s.channel ?? "general"]);
+
+let panel: typeof import("./channelsPanel");
+let composer: typeof import("./composer");
+const draw = () => document.body.replaceChildren(composer.composer(p as never));
+
+beforeEach(async () => {
+  vi.resetModules();
+  sends = [];
+  answer = async () => null;
+  hear = null;
+  store.clear();
+  hostChannels = [general, secret];
+  app.state.role = "guest";
+  app.state.joined = view([general, secret, other]);
+  composer = await import("./composer");
+  panel = await import("./channelsPanel");
+  app.render.mockImplementation(draw);
+  document.body.replaceChildren();
+  draw();
+  await flush();
+  panel.choose("p", "c1");
+});
+afterEach(() => void vi.useRealTimers());
+
+/** Each way a channel stops being one this person can write in. The backend hands the window the
+ *  same view for them on a Mac and in the browser. */
+const LOSSES: [string, () => void][] = [
+  ["they are taken out of it", () => (app.state.joined = view([general, other]))],
+  ["it is removed, and no other is left", () => (app.state.joined = view([general]))],
+  ["the host stops sharing channels", () => (app.state.joined = view(null))],
+];
+
+describe("an invited person's words, when their channel goes", () => {
+  for (const [how, lose] of LOSSES) {
+    it(`typed but not sent: wait for a choice when ${how}`, async () => {
+      type("Our secret");
+      lose();
+      draw();
+      await enter();
+      await enter();
+      expect(went()).toEqual([]);
+      expect(box().value).toBe("Our secret");
+      expect(asks()).toContain("secret is gone, or you’re not in it any more.");
+      expect(document.querySelector<HTMLButtonElement>(".vc-send")!.disabled).toBe(true);
+      // Choosing doesn't send: the person still presses Send.
+      pick("general");
+      await flush();
+      expect(went()).toEqual([]);
+      expect(asks()).toBe("");
+      await enter();
+      expect(went()).toEqual([["Our secret", "general"]]);
+    });
+
+    it(`typed after it went, before the person chose: wait too when ${how}`, async () => {
+      lose();
+      draw();
+      expect(asks()).toContain("Choose another channel:");
+      type("Our secret");
+      await enter();
+      expect(went()).toEqual([]);
+      expect(asks()).toContain("hasn’t been sent");
+    });
+
+    it(`being sent: handed back and not sent on elsewhere when ${how}`, async () => {
+      let refuse!: (e: unknown) => void;
+      answer = () => new Promise((_, no) => (refuse = no));
+      type("Our secret");
+      await enter();
+      lose();
+      draw();
+      refuse({ kind: "invalid", message: "That channel is gone. Choose another one." });
+      await flush();
+      expect(box().value).toBe("Our secret");
+      answer = async () => null;
+      await enter();
+      expect(went()).toEqual([["Our secret", "c1"]]);
+      expect(asks()).toContain("secret is gone");
+    });
+  }
+
+  it("made private without them: words typed while it was open wait", async () => {
+    app.state.joined = view([general, other]);
+    panel.choose("p", "c2");
+    type("The plan");
+    app.state.joined = view([general]);
+    draw();
+    await enter();
+    expect(went()).toEqual([]);
+    expect(asks()).toContain("plans is gone, or you’re not in it any more.");
+  });
+
+  it("renamed: they go to the same channel, and it is asked about by its new name once gone", async () => {
+    type("Our secret");
+    app.state.joined = view([general, { ...secret, name: "hiring" }]);
+    draw();
+    await enter();
+    expect(went()).toEqual([["Our secret", "c1"]]);
+    type("More");
+    app.state.joined = view([general]);
+    draw();
+    expect(asks()).toContain("hiring is gone");
+  });
+
+  it("removed from the project, then let back in without the channel: they still wait", async () => {
+    type("Our secret");
+    app.state.joined = view([general], { removed: true });
+    draw();
+    expect(document.querySelector(".vc-send")).toBeNull();
+    app.state.joined = view([general]);
+    draw();
+    await enter();
+    expect(went()).toEqual([]);
+    expect(box().value).toBe("Our secret");
+  });
+
+  it("back in the channel: they go there with nothing to choose", async () => {
+    type("Our secret");
+    app.state.joined = view([general]);
+    draw();
+    app.state.joined = view([general, secret]);
+    draw();
+    expect(asks()).toBe("");
+    await enter();
+    expect(went()).toEqual([["Our secret", "c1"]]);
+  });
+
+  it("being sent when the person has already gone to General: handed back for their own channel", async () => {
+    let refuse!: (e: unknown) => void;
+    answer = () => new Promise((_, no) => (refuse = no));
+    type("Our secret");
+    await enter();
+    panel.choose("p", "general");
+    app.state.joined = view([general]);
+    draw();
+    refuse({ kind: "invalid", message: "That channel is gone. Choose another one." });
+    await flush();
+    answer = async () => null;
+    await enter();
+    expect(went()).toEqual([["Our secret", "c1"]]);
+    expect(asks()).toContain("secret is gone");
+  });
+
+  it("a second message queued behind one being sent: waits", async () => {
+    let take!: (e: unknown) => void;
+    answer = () => new Promise((yes) => (take = yes));
+    type("First");
+    await enter();
+    type("Second");
+    await enter();
+    app.state.joined = view([general]);
+    take(null);
+    await flush();
+    expect(went()).toEqual([["First", "c1"]]);
+    expect(box().value).toBe("Second");
+  });
+
+  it("a long paste with no words waits as words do", async () => {
+    const paste = new Event("paste", { bubbles: true, cancelable: true });
+    Object.assign(paste, { clipboardData: { files: [], getData: () => "secret line\n".repeat(80) } });
+    box().dispatchEvent(paste);
+    expect(document.querySelector(".paste-strip")).not.toBeNull();
+    app.state.joined = view([general]);
+    draw();
+    await enter();
+    expect(went()).toEqual([]);
+    expect(document.querySelector(".paste-strip")).not.toBeNull();
+  });
+});
+
+describe("spoken words, when their channel goes", () => {
+  const say = (text: string) => {
+    hear!({ type: "speaking", speaking: true } as VoiceEvent);
+    hear!({ type: "partial", text } as VoiceEvent);
+    hear!({ type: "speaking", speaking: false } as VoiceEvent);
+    hear!({ type: "speech-end" } as VoiceEvent);
+  };
+  const words = "Please file the countdown tuning as its own task.";
+  // Built again under fake timers, so the countdown runs on them.
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    vi.resetModules();
+    document.hasFocus = () => true;
+    composer = await import("./composer");
+    panel = await import("./channelsPanel");
+    draw();
+    composer.composerShown();
+    await vi.advanceTimersByTimeAsync(10);
+    panel.choose("p", "c1");
+    document.querySelector<HTMLButtonElement>('[data-mode="speak"]')!.click();
+    await vi.advanceTimersByTimeAsync(10);
+  });
+  it("Auto-send sends them in the channel while it is there", async () => {
+    say(words);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(went()).toEqual([[words, "c1"]]);
+  });
+  it("Auto-send's countdown sends nothing once it is gone", async () => {
+    say(words);
+    await vi.advanceTimersByTimeAsync(200);
+    app.state.joined = view([general]);
+    draw();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(went()).toEqual([]);
+    expect(box().value).toBe(words);
+    expect(asks()).toContain("secret is gone");
+  });
+  it("choosing a channel stops the countdown: only a press sends them", async () => {
+    say(words);
+    await vi.advanceTimersByTimeAsync(200);
+    app.state.joined = view([general]);
+    draw();
+    pick("general");
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(went()).toEqual([]);
+    expect(box().value).toBe(words);
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(went()).toEqual([[words, "general"]]);
+  });
+  it("a spoken “send it” sends nothing once the channel is gone", async () => {
+    app.state.joined = view([general]);
+    say("Look at the icon. Send it.");
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(went()).toEqual([]);
+  });
+  it("said just before a jump and heard after it, they are for where they were said", async () => {
+    hear!({ type: "speaking", speaking: true } as VoiceEvent);
+    hear!({ type: "speaking", speaking: false } as VoiceEvent);
+    panel.revealChannel("p", "m9", {});
+    draw();
+    hear!({ type: "partial", text: words } as VoiceEvent);
+    hear!({ type: "speech-end" } as VoiceEvent);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(went()).toEqual([]);
+    expect(asks()).toContain("for secret");
+  });
+  it("said after Stop cut an earlier sentence off, they are for where they were said", async () => {
+    panel.choose("p", "general");
+    hear!({ type: "speaking", speaking: true } as VoiceEvent);
+    document.querySelector<HTMLButtonElement>('[data-mode="send"]')!.click();
+    await vi.advanceTimersByTimeAsync(20_000);
+    panel.choose("p", "c1");
+    draw();
+    document.querySelector<HTMLButtonElement>('[data-mode="speak"]')!.click();
+    await vi.advanceTimersByTimeAsync(10);
+    say(words);
+    expect(asks()).toBe("");
+    panel.revealChannel("p", "m9", {});
+    draw();
+    expect(asks()).toContain("for secret");
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(went()).toEqual([]);
+  });
+  it("said partly in another channel, with the chat back before they are heard, they wait", async () => {
+    const v = view([general, secret, other]);
+    v.channels!.placed = { m1: "c1", m9: "general" } as never;
+    app.state.joined = v;
+    draw();
+    panel.choose("p", "general");
+    hear!({ type: "speaking", speaking: true } as VoiceEvent);
+    panel.revealChannel("p", "m1", {});
+    panel.revealChannel("p", "m9", {});
+    draw();
+    hear!({ type: "partial", text: words } as VoiceEvent);
+    hear!({ type: "speaking", speaking: false } as VoiceEvent);
+    hear!({ type: "speech-end" } as VoiceEvent);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(went()).toEqual([]);
+    expect(asks()).toContain("for secret");
+  });
+  it("refused while the mic closes for another box, they are kept with what was typed since", async () => {
+    let refuse!: (e: unknown) => void;
+    answer = () => new Promise((_, no) => (refuse = no));
+    type("Our secret");
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await vi.advanceTimersByTimeAsync(10);
+    type("later");
+    const by = {};
+    const parked = composer.parkComposer(by);
+    await vi.advanceTimersByTimeAsync(10);
+    refuse({ kind: "failed", message: "no" });
+    await vi.advanceTimersByTimeAsync(20_000);
+    await parked;
+    await composer.unparkComposer(by, async () => {});
+    draw();
+    expect(box().value).toBe("Our secret later");
+  });
+  it("held as someone else's and claimed after a jump, they are for where they were said", async () => {
+    hear!({ type: "speaking", speaking: true } as VoiceEvent);
+    hear!({ type: "partial", text: words, voice: { matched: false, score: 0.1 } } as VoiceEvent);
+    hear!({ type: "speaking", speaking: false } as VoiceEvent);
+    hear!({ type: "speech-end" } as VoiceEvent);
+    panel.revealChannel("p", "m9", {});
+    draw();
+    [...document.querySelectorAll("button")].find((b) => b.textContent === "It was me")!.click();
+    draw();
+    expect(box().value).toBe(words);
+    expect(asks()).toContain("for secret");
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(went()).toEqual([]);
+  });
+  it("the mic closing leaves nothing that asks about words typed later", async () => {
+    document.querySelector<HTMLButtonElement>('[data-mode="send"]')!.click();
+    await vi.advanceTimersByTimeAsync(5_000);
+    panel.revealChannel("p", "m9", {});
+    draw();
+    type("Hello all");
+    expect(asks()).toBe("");
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(went()).toEqual([["Hello all", "general"]]);
+  });
+  it.each([[false, [[words, "c1"]]], [true, []]])("a push to talk's last words, with a jump before they come (%s)", async (jumps, expected) => {
+    document.querySelector<HTMLButtonElement>('[data-mode="ptt"]')!.click();
+    await vi.advanceTimersByTimeAsync(10);
+    const key = (kind: string) => window.dispatchEvent(new KeyboardEvent(kind, { key: "Fn", code: "Fn", bubbles: true }));
+    key("keydown");
+    await vi.advanceTimersByTimeAsync(1_000);
+    hear!({ type: "speaking", speaking: true } as VoiceEvent);
+    key("keyup");
+    await vi.advanceTimersByTimeAsync(10);
+    if (jumps) {
+      panel.revealChannel("p", "m9", {});
+      draw();
+    }
+    hear!({ type: "partial", text: words } as VoiceEvent);
+    hear!({ type: "final", text: words } as VoiceEvent);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(went()).toEqual(expected);
+    if (jumps) expect(asks()).toContain("for secret");
+  });
+  it("said while the chat jumps elsewhere, they wait for a choice", async () => {
+    hear!({ type: "speaking", speaking: true } as VoiceEvent);
+    hear!({ type: "interim", text: "Please file" } as VoiceEvent);
+    panel.revealChannel("p", "m9", {});
+    draw();
+    say(words);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(went()).toEqual([]);
+    expect(box().value).toBe(words);
+    expect(asks()).toBe("You wrote this message for secret. Choose where it goes:");
+  });
+});
+
+describe("words when the chat moves to another channel by itself", () => {
+  it("a jump to a message in General leaves them for their channel until the person chooses", async () => {
+    type("Our secret");
+    panel.revealChannel("p", "m9", {});
+    draw();
+    expect(panel.currentChannel("p")).toBe("general");
+    await enter();
+    expect(went()).toEqual([]);
+    expect(asks()).toBe("You wrote this message for secret. Choose where it goes:");
+    pick("c1");
+    await enter();
+    expect(went()).toEqual([["Our secret", "c1"]]);
+  });
+
+  it("a jump with nothing written asks nothing, nor do words written after the old ones are cleared", async () => {
+    panel.revealChannel("p", "m9", {});
+    draw();
+    expect(asks()).toBe("");
+    panel.choose("p", "c1");
+    type("Our secret");
+    panel.revealChannel("p", "m9", {});
+    draw();
+    type("");
+    type("Hello all");
+    expect(asks()).toBe("");
+    await enter();
+    expect(went()).toEqual([["Hello all", "general"]]);
+  });
+
+  it("a channel the person chooses takes them, as before", async () => {
+    type("Hello");
+    panel.choose("p", "c2");
+    await enter();
+    expect(went()).toEqual([["Hello", "c2"]]);
+  });
+});
+
+describe("content written in more than one channel, or after the chat moved", () => {
+  const jump = (key: string) => {
+    panel.revealChannel("p", key, {});
+    draw();
+  };
+  const paste = (text: string) => {
+    const e = new Event("paste", { bubbles: true, cancelable: true });
+    Object.assign(e, { clipboardData: { files: [], getData: () => text } });
+    box().dispatchEvent(e);
+  };
+  const long = "a line\n".repeat(80);
+  beforeEach(() => {
+    const v = view([general, secret, other]);
+    v.channels!.placed = { m1: "c1", m9: "general" } as never;
+    app.state.joined = v;
+  });
+
+  it("an earlier message's channel isn't remembered for the next one", async () => {
+    panel.choose("p", "general");
+    type("hi all");
+    jump("m1");
+    jump("m9");
+    await enter();
+    jump("m1");
+    type("Our secret");
+    expect(asks()).toBe("");
+    jump("m9");
+    expect(asks()).toContain("for secret");
+    await enter();
+    expect(went()).toEqual([["hi all", "general"]]);
+  });
+
+  it("nor is a removed paste's", async () => {
+    panel.choose("p", "general");
+    paste(long);
+    jump("m1");
+    document.querySelector<HTMLButtonElement>('.paste-strip button[aria-label^="Remove"]')!.click();
+    draw();
+    type("Our secret");
+    expect(asks()).toBe("");
+    jump("m9");
+    await enter();
+    expect(went()).toEqual([]);
+  });
+
+  it("words handed back among words for another channel wait wherever the chat is", async () => {
+    let refuse!: (e: unknown) => void;
+    answer = () => new Promise((_, no) => (refuse = no));
+    type("Our secret");
+    await enter();
+    panel.choose("p", "general");
+    type("Hi all");
+    jump("m1");
+    refuse({ kind: "failed", message: "no" });
+    await flush();
+    answer = async () => null;
+    expect(box().value).toContain("Our secret");
+    for (const key of ["m9", "m1"]) {
+      jump(key);
+      await enter();
+    }
+    expect(went()).toEqual([["Our secret", "c1"]]);
+  });
+
+  it("a paste on its way with its message asks nothing about the next one", async () => {
+    let take!: (e: unknown) => void;
+    answer = () => new Promise((yes) => (take = yes));
+    paste(long);
+    await enter();
+    jump("m9");
+    expect(asks()).toBe("");
+    type("Hello all");
+    take(null);
+    await flush();
+    expect(asks()).toBe("");
+    answer = async () => null;
+    await enter();
+    expect(went().map(([, c]) => c)).toEqual(["c1", "general"]);
+  });
+
+  it("choosing a channel cancels a send queued before, whether asked or by its row", async () => {
+    let take!: (e: unknown) => void;
+    answer = () => new Promise((yes) => (take = yes));
+    type("First");
+    await enter();
+    type("Second secret");
+    await enter();
+    panel.choose("p", "general");
+    draw();
+    take(null);
+    await flush();
+    expect(went()).toEqual([["First", "c1"]]);
+    expect(box().value).toBe("Second secret");
+    // Theirs to send now: they chose General with the words in the box.
+    answer = async () => null;
+    await enter();
+    expect(went().at(-1)).toEqual(["Second secret", "general"]);
+  });
+
+  it("refused after switching project and back, the words are in the box again", async () => {
+    const q = { ...p, id: "q", name: "Other" };
+    app.state.projects = [p, q];
+    app.state.role = "host";
+    app.state.joined = null;
+    panel.channelsOf("p");
+    await flush();
+    let refuse!: (e: unknown) => void;
+    answer = () => new Promise((_, no) => (refuse = no));
+    type("Our secret");
+    await enter();
+    for (const to of [q, p]) {
+      document.body.replaceChildren(composer.composer(to as never));
+      await flush();
+    }
+    refuse({ kind: "failed", message: "no" });
+    await flush();
+    expect(box().value).toBe("Our secret");
+    app.state.projects = [p];
+  });
+
+  it("a paste turned into regular text is still for where it was pasted", async () => {
+    paste(long);
+    jump("m9");
+    document.querySelector<HTMLButtonElement>(".paste-strip button")!.click();
+    [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => b.textContent === "Show as regular text")!.click();
+    draw();
+    expect(box().value).toContain("a line");
+    expect(asks()).toContain("for secret");
+    await enter();
+    expect(went()).toEqual([]);
+  });
+
+  /** An edit the way the browser makes it: all the words replaced with `text`. */
+  const replaceAll = (text: string) => {
+    box().focus();
+    box().setSelectionRange(0, box().value.length);
+    const e = new InputEvent("beforeinput", { inputType: "insertFromPaste", data: text, bubbles: true, cancelable: true });
+    box().dispatchEvent(e);
+  };
+
+  it("words that replace longer ones are for where they were written, and the old ones are forgotten", async () => {
+    panel.choose("p", "general");
+    type("Hello everyone, a long note");
+    jump("m1");
+    replaceAll("Our secret");
+    expect(box().value).toBe("Our secret");
+    expect(asks()).toBe("");
+    jump("m9");
+    expect(asks()).toContain("for secret");
+    await enter();
+    expect(went()).toEqual([]);
+  });
+
+  it("words Undo brings back are for where they were written", async () => {
+    type("Our secret");
+    jump("m9");
+    box().setSelectionRange(0, box().value.length);
+    box().dispatchEvent(Object.assign(new Event("cut", { bubbles: true, cancelable: true }), { clipboardData: { setData: () => {} } }));
+    draw();
+    expect(box().value).toBe("");
+    expect(asks()).toBe("");
+    box().dispatchEvent(new InputEvent("beforeinput", { inputType: "historyUndo", bubbles: true, cancelable: true }));
+    expect(box().value).toBe("Our secret");
+    expect(asks()).toContain("for secret");
+    await enter();
+    expect(went()).toEqual([]);
+  });
+
+  it("taking words out in another channel asks nothing about it afterwards", () => {
+    type("Our secret plan");
+    jump("m9");
+    type("Our secret");
+    jump("m1");
+    expect(asks()).toBe("");
+  });
+
+  it("a letter typed and erased while a message goes leaves nothing to ask about", async () => {
+    let take!: (e: unknown) => void;
+    answer = () => new Promise((yes) => (take = yes));
+    type("Our secret");
+    await enter();
+    type("x");
+    type("");
+    jump("m9");
+    type("Hi all");
+    expect(asks()).toBe("");
+    take(null);
+    await flush();
+    expect(asks()).toBe("");
+  });
+
+  it.each([["goes", [["the paste", "c1"], ["Hi all", "general"]]], ["comes back", [["the paste", "c1"]]]])(
+    "a paste still being sent when the box is lent out isn't sent again with the next message, when it %s", async (how, expected) => {
+      let settle!: () => void;
+      answer = () => new Promise((yes, no) => (settle = () => (how === "goes" ? yes(null) : no({ kind: "failed", message: "no" }))));
+      paste(long);
+      await enter();
+      const by = {};
+      await composer.parkComposer(by);
+      await composer.unparkComposer(by, async () => {});
+      draw();
+      await flush();
+      jump("m9");
+      type("Hi all");
+      await enter();
+      expect(went()).toHaveLength(1);
+      answer = async () => null;
+      settle();
+      await flush();
+      await flush();
+      expect(went().map(([t, c]) => [t.includes("a line") ? "the paste" : t, c])).toEqual(expected);
+      if (how !== "goes") {
+        expect(box().value).toBe("Hi all");
+        expect(asks()).toContain("for secret");
+      }
+    });
+
+  const lendOut = async () => {
+    const by = {};
+    await composer.parkComposer(by);
+    await composer.unparkComposer(by, async () => {});
+    draw();
+    await flush();
+  };
+
+  it.each(["goes", "comes back"])("a message waiting for one sent before keeps its words when the box is lent out again, and the first %s", async (how) => {
+    let settle!: () => void;
+    answer = () => new Promise((yes, no) => (settle = () => (how === "goes" ? yes(null) : no({ kind: "failed", message: "no" }))));
+    type("First");
+    await enter();
+    await lendOut();
+    type("Second");
+    await enter();
+    await lendOut();
+    jump("m9");
+    settle();
+    await flush();
+    await flush();
+    expect(went()).toEqual([["First", "c1"]]);
+    expect(box().value).toContain("Second");
+    if (how !== "goes") expect(box().value).toContain("First");
+    expect(asks()).toContain("for secret");
+  });
+
+  it("a paste alone, sent twice around the box being lent out, goes once and sends nothing empty", async () => {
+    let take!: (e: unknown) => void;
+    answer = () => new Promise((yes) => (take = yes));
+    paste(long);
+    await enter();
+    await lendOut();
+    await enter();
+    take(null);
+    await flush();
+    await flush();
+    expect(went()).toHaveLength(1);
+  });
+
+  it("a message waiting for an earlier one asks where it goes as soon as it is handed back", async () => {
+    let take!: (e: unknown) => void;
+    answer = () => new Promise((yes) => (take = yes));
+    type("First");
+    await enter();
+    await lendOut();
+    type("Second");
+    await enter();
+    jump("m9");
+    take(null);
+    await flush();
+    expect(box().value).toBe("Second");
+    expect(asks()).toBe("You wrote this message for secret. Choose where it goes:");
+  });
+
+  it("handed back after the box was lent out, words ask about no channel they weren't written in", async () => {
+    let refuse!: (e: unknown) => void;
+    answer = () => new Promise((_, no) => (refuse = no));
+    type("Our secret");
+    await enter();
+    await lendOut();
+    jump("m9");
+    refuse({ kind: "failed", message: "no" });
+    await flush();
+    await flush();
+    expect(box().value).toBe("Our secret");
+    jump("m1");
+    expect(asks()).toBe("");
+  });
+
+  it("a press of Send queued behind a message waiting for an earlier one doesn't send the earlier one again when it comes back", async () => {
+    let refuse!: (e: unknown) => void;
+    answer = () => new Promise((_, no) => (refuse = no));
+    type("First");
+    await enter();
+    await lendOut();
+    answer = async () => null;
+    type("Second");
+    await enter();
+    type("Third");
+    await enter();
+    refuse({ kind: "failed", message: "no" });
+    await flush();
+    await flush();
+    expect(went()).toEqual([["First", "c1"], ["Second", "c1"]]);
+    expect(box().value).toContain("First");
+  });
+
+  it("refused while a later message waits for it, words changed with no key pressed first still ask where they go", async () => {
+    let refuse!: (e: unknown) => void;
+    answer = () => new Promise((_, no) => (refuse = no));
+    type("First");
+    await enter();
+    await lendOut();
+    type("Second");
+    await enter();
+    answer = async () => null;
+    refuse({ kind: "failed", message: "no" });
+    await flush();
+    await flush();
+    expect(went()).toEqual([["First", "c1"], ["Second", "c1"]]);
+    expect(box().value).toBe("First");
+    jump("m9");
+    type("First!");
+    await enter();
+    expect(went()).toHaveLength(2);
+    expect(asks()).toBe("You wrote this message for secret. Choose where it goes:");
+  });
+
+  it("words waiting for an earlier message hold up an update", async () => {
+    let take!: (e: unknown) => void;
+    answer = () => new Promise((yes) => (take = yes));
+    type("First");
+    await enter();
+    await lendOut();
+    type("Second");
+    await enter();
+    expect(box().value).toBe("");
+    expect(composer.hasComposerDrafts()).toBe(true);
+    take(null);
+    await flush();
+  });
+
+  it("words in the box hold up an update while it lets them go", async () => {
+    type("Kept");
+    const by = {};
+    let done = false;
+    const parked = composer.parkComposer(by).then(() => (done = true));
+    const seen: boolean[] = [];
+    while (!done) {
+      seen.push(composer.hasComposerDrafts());
+      await Promise.resolve();
+    }
+    await parked;
+    seen.push(composer.hasComposerDrafts());
+    expect(seen).not.toContain(false);
+    await composer.unparkComposer(by, async () => {});
+  });
+
+  it("handed back while the chat shows another channel, words changed with no key pressed first still wait", async () => {
+    let refuse!: (e: unknown) => void;
+    answer = () => new Promise((_, no) => (refuse = no));
+    type("Our secret");
+    await enter();
+    jump("m9");
+    refuse({ kind: "failed", message: "no" });
+    await flush();
+    expect(box().value).toBe("Our secret");
+    type("Our secret!");
+    answer = async () => null;
+    await enter();
+    expect(went()).toEqual([["Our secret", "c1"]]);
+    expect(asks()).toBe("You wrote this message for secret. Choose where it goes:");
+  });
+
+  it("a task the message is about, added in another channel, counts as written there", () => {
+    type("Our secret");
+    jump("m9");
+    panel.choose("p", "c1");
+    draw();
+    jump("m9");
+    composer.referTo(p as never, "yoke-1");
+    draw();
+    jump("m1");
+    expect(asks()).toContain("for General");
+  });
+
+  it("a Viewer isn't asked where words they can't send go", () => {
+    type("Our secret");
+    app.state.joined = { ...(app.state.joined as object), access: "viewer" };
+    panel.revealChannel("p", "m9", {});
+    draw();
+    expect(asks()).toBe("");
+  });
+
+  it("a retry in the same channel keeps its message id; the same words chosen for another are a new message", async () => {
+    answer = async () => {
+      throw { kind: "failed", message: "no" };
+    };
+    type("Our secret");
+    await enter();
+    await enter();
+    panel.choose("p", "general");
+    draw();
+    await enter();
+    expect(went().map(([, channel]) => channel)).toEqual(["c1", "c1", "general"]);
+    const [first, retry, elsewhere] = sends.map((s) => s.message);
+    expect(first).toBeTruthy();
+    expect(retry).toBe(first);
+    expect(elsewhere).not.toBe(first);
+  });
+
+  it("an invited person's picked picture is for the channel they picked it in", async () => {
+    let picked!: (paths: string[]) => void;
+    openFiles.mockReturnValue(new Promise((yes) => (picked = yes)));
+    document.querySelector<HTMLButtonElement>('[aria-label="Attach a file"]')!.click();
+    await flush();
+    jump("m9");
+    picked(["/Users/sam/shot.png"]);
+    await vi.waitFor(() => expect(document.querySelector(".attach-strip")).not.toBeNull());
+    expect(asks()).toContain("for secret");
+    await enter();
+    expect(went()).toEqual([]);
+  });
+
+  it("an invited person's sketch is for the channel they started it in", async () => {
+    const { useCanvasAdapter } = await import("./attachments");
+    const { observeStop } = await import("../stopSignal");
+    observeStop(false);
+    const scene = JSON.stringify({ type: "excalidraw", elements: [{ id: "stroke" }], files: {} });
+    let change: (value: { text: string; empty: boolean }) => void = () => {};
+    useCanvasAdapter(async () => ({
+      mount: (_host, _initial, onChange) => ((change = onChange), { destroy: vi.fn(), toScene: () => scene, toPng: async () => new Blob(["picture"]) }),
+      preview: async () => new Blob(["picture"]),
+    }));
+    document.querySelector<HTMLButtonElement>('[aria-label="Draw on a canvas"]')!.click();
+    await flush();
+    change({ text: scene, empty: false });
+    jump("m9");
+    document.querySelector<HTMLButtonElement>(".inline-sketch .primary")!.click();
+    await vi.waitFor(() => expect(document.querySelector(".attach-strip")).not.toBeNull());
+    expect(asks()).toContain("for secret");
+    await enter();
+    expect(went()).toEqual([]);
+  });
+
+  it("⌥Enter steers nobody once the channel is gone", async () => {
+    type("@dragon our secret");
+    app.state.joined = view([general]);
+    draw();
+    box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", altKey: true, bubbles: true, cancelable: true }));
+    await flush();
+    expect(went()).toEqual([]);
+  });
+});
+
+describe("the host's words", () => {
+  beforeEach(async () => {
+    app.state.role = "host";
+    app.state.joined = null;
+    panel.channelsOf("p");
+    await flush();
+  });
+  const add = async () => {
+    document.body.append(panel.channelsPanel(p as never, [], new Set()));
+    document.querySelector<HTMLButtonElement>(".channel-add")!.click();
+    document.body.append(panel.channelsPanel(p as never, [], new Set()));
+    const name = document.querySelector<HTMLInputElement>(".channel-input")!;
+    name.value = "secret";
+    name.dispatchEvent(new Event("input"));
+    document.querySelector<HTMLFormElement>(".channel-form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await flush();
+  };
+
+  it("written in a new channel wait when Undo removes it", async () => {
+    panel.choose("p", "general");
+    await add();
+    type("Our secret");
+    document.body.append(panel.channelsPanel(p as never, [], new Set()));
+    document.querySelector<HTMLButtonElement>(".channel-undo")!.click();
+    await flush();
+    await enter();
+    expect(went()).toEqual([]);
+    expect(asks()).toContain("secret is gone");
+    pick("general");
+    await enter();
+    expect(went()).toEqual([["Our secret", "general"]]);
+  });
+
+  it("still wait after the settings of the channel on screen are opened", async () => {
+    panel.choose("p", "general");
+    type("Hello all");
+    panel.showChannel("p", "c1");
+    expect(asks()).toContain("for General");
+    panel.openChannelSettings("p", "c1");
+    expect(panel.channelSettingsPanel(p as never)).not.toBeNull();
+    expect(asks()).toContain("for General");
+    await enter();
+    expect(went()).toEqual([]);
+  });
+
+  it("with a picture still being attached when the chat jumps, are for where it was attached", async () => {
+    const png = new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], "a.png", { type: "image/png" });
+    const e = new Event("paste", { bubbles: true, cancelable: true });
+    Object.assign(e, { clipboardData: { files: [png], getData: () => "" } });
+    box().dispatchEvent(e);
+    panel.revealChannel("p", "m9", {});
+    draw();
+    await vi.waitFor(() => expect(document.querySelector(".attach-strip")).not.toBeNull());
+    expect(asks()).toContain("for secret");
+    type("Look at this");
+    await enter();
+    expect(went()).toEqual([]);
+  });
+
+  it("to a Plow chat aren't put in General from another channel", async () => {
+    const { chat } = await import("../chat");
+    chat.bots = { aliases: { grok: "cht_x" }, plow_home: null } as never;
+    call.mockClear();
+    type("@grok our secret");
+    await enter();
+    expect(call.mock.calls.filter(([cmd]) => /chat_record|bot_|plow/.test(cmd))).toEqual([]);
+    expect(box().value).toBe("@grok our secret");
+    expect(document.querySelector(".vc-banner")?.textContent).toContain("this was written for secret");
+  });
+});
