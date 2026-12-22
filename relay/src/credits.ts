@@ -286,6 +286,12 @@ export class CreditAccount extends DurableObject {
     });
   }
 
+  /** Whether Yoke ever opened a Sparkle allowance for this person. The hold is entered before the first
+   * request to Sparkle and receipts are never removed, so without one Yoke made no member there. */
+  async memoryEverFunded(): Promise<boolean> {
+    return this.ctx.storage.sql.exec("SELECT 1 FROM entries WHERE feature = 'memory_reserve' LIMIT 1").toArray().length > 0;
+  }
+
   async purgeMemory(user: string) {
     return this.exclusive(async () => {
       const lease = await this.ctx.storage.get<Lease>("memory_lease");
