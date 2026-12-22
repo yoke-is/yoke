@@ -803,7 +803,14 @@ fn follow(
                     w = m.lock().unwrap_or_else(|e| e.into_inner());
                     // A node an update installed starts unstopped, so a Stop the old one took goes
                     // again. Each node binds a socket of its own, so a new one means a new node.
-                    if last && w.is_none() && socket_of(dir).is_some_and(|s| Some(s) != before) {
+                    // Not when a Resume waits for a start from before the Stop: the update ran only
+                    // once that start had answered, so the Resume is the state to keep.
+                    let resume_waits = matches!(again, Some((false, ..)));
+                    if last
+                        && w.is_none()
+                        && !resume_waits
+                        && socket_of(dir).is_some_and(|s| Some(s) != before)
+                    {
                         *w = Some(true);
                     }
                     continue;
@@ -1629,14 +1636,7 @@ mod tests {
         gate: Option<std::sync::mpsc::Receiver<()>>,
     ) -> Seen {
         let seen: Seen = Default::default();
-        let sock = dir.join(contract::CALL_SOCKET);
-        // Bound beside the socket and renamed over it, so a socket left by a node that ran here
-        // never goes missing: a follower that found no socket in between would take it that no
-        // node ever ran here, and drop the Stop it is retrying.
-        let fresh = dir.join(format!("{}.new", contract::CALL_SOCKET));
-        let _ = std::fs::remove_file(&fresh);
-        let l = UnixListener::bind(&fresh).unwrap();
-        std::fs::rename(&fresh, &sock).unwrap();
+        let l = crate::yoked::call::listen(dir).unwrap();
         let s = seen.clone();
         // one-shot: a test's stand-in node, which ends with the test process.
         std::thread::spawn(move || {
@@ -1796,6 +1796,79 @@ mod tests {
         );
         until(|| seen.lock().unwrap().len() == 4);
         assert_eq!(seen.lock().unwrap()[1..], ["stop", "stop", "resume"]);
+    }
+
+    #[test]
+    fn a_resume_held_for_a_start_from_before_the_stop_reaches_the_node_an_update_installs() {
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        use std::sync::Arc;
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path().to_path_buf();
+        let dir = contract::dir(&h);
+        let (open, gate) = std::sync::mpsc::channel();
+        let (old, _) = node_without_count(&h, gate, "not_found");
+        // As the app's own Stop says: no once anything has been stopped since the start was asked.
+        let stopped = Arc::new(AtomicBool::new(false));
+        let since = stopped.clone();
+        let go_on = move || !since.load(SeqCst);
+        let at_home = h.clone();
+        // one-shot: a test's start, joined by the update below.
+        let start = std::thread::spawn(move || start_on(&at_home, &go_on));
+        until(|| old.lock().unwrap().len() == 1);
+        let replace = Arc::new(AtomicBool::new(false));
+        let new: Arc<Mutex<Option<Seen>>> = Default::default();
+        let (go, slot, at) = (replace.clone(), new.clone(), dir.clone());
+        let mut start = Some(start);
+        let f = Follower::retrying(
+            dir.clone(),
+            // On the follower's own thread: the held start is answered, and then the older node
+            // is replaced before the follower looks at its held Resume again.
+            move || {
+                if !go.load(SeqCst) {
+                    return false;
+                }
+                open.send(()).unwrap();
+                let said = start.take().unwrap().join().unwrap();
+                assert!(said.is_err(), "{said:?}");
+                assert!(!start_before_stop(&at));
+                *slot.lock().unwrap() = Some(node(&at, |_, _| false, None));
+                true
+            },
+            |_| {},
+            |_| {},
+            (Duration::from_secs(30), Duration::from_secs(60)),
+            Duration::from_millis(20),
+        );
+        stopped.store(true, SeqCst);
+        f.set(true);
+        until(|| old.lock().unwrap().len() == 2);
+        assert_eq!(old.lock().unwrap()[1..], ["stop"]);
+        f.set(false);
+        // Once the follower has taken the Resume, it holds it for the start.
+        until(|| f.want.0.lock().unwrap().is_none());
+        assert!(
+            f.want.0.lock().unwrap().is_none(),
+            "the Resume wasn't taken"
+        );
+        assert!(start_before_stop(&dir));
+        replace.store(true, SeqCst);
+        until(|| {
+            new.lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|s| !s.lock().unwrap().is_empty())
+        });
+        let new = new
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("no update replaced the node");
+        assert_eq!(
+            *new.lock().unwrap(),
+            ["resume"],
+            "the new node was stopped though the person resumed"
+        );
+        assert_eq!(old.lock().unwrap()[1..], ["stop"]);
     }
 
     #[test]

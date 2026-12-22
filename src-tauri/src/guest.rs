@@ -239,7 +239,7 @@ const KEY_ASK_ID: &str = "keyask";
 
 /// The relay refused the access token on redeem; the window asks the person to sign in again.
 pub const REDEEM_SIGN_IN_REFUSED: &str =
-    "Yoke's relay didn't accept your sign-in. Sign out and log in again.";
+    "Yoke's server didn't accept your sign-in. Sign out and log in again.";
 
 /// The relay refused this guest's account for this room.
 pub const NOT_LET_IN: &str =
@@ -718,7 +718,7 @@ impl GuestRoom {
         // The redeem and every socket carry the person's Clerk token: only to a relay Yoke trusts.
         if !crate::relay::trusted(&i.relay, default_relay) {
             return Err(format!(
-                "This invite points at a relay Yoke doesn't know ({}), so Yoke won't send your sign-in there. Ask the host for a link from Yoke.",
+                "This invite points at a server Yoke doesn't know ({}), so Yoke won't send your sign-in there. Ask the host for a link from Yoke.",
                 i.relay
             ));
         }
@@ -1841,6 +1841,25 @@ impl GuestRoom {
         }
     }
 
+    /// A sealed word to the host's app that this guest's socket just came up, so it says it is
+    /// here at once (`crate::room::GUEST_HERE`). None before the host lets us in: nothing of the
+    /// host's reaches us then.
+    pub fn here(&self) -> Option<Frame> {
+        self.may_send().ok()?;
+        Some(Frame {
+            v: 1,
+            kind: "presence".into(),
+            body: Some(self.key.seal(
+                Sender::Guest,
+                "presence",
+                &self.j.room,
+                crate::room::GUEST_HERE,
+                b"{}",
+            )),
+            ..Default::default()
+        })
+    }
+
     /// Seal this window's cursor for the socket. Only the newest is kept, and
     /// none while disconnected or before the host admits us (the relay would refuse it).
     pub fn queue_cursor(&mut self, c: &Cursor) -> Result<(), String> {
@@ -2529,6 +2548,13 @@ fn session(
                                 sent.clear();
                             }
                             lock().set_dm_relay(v["dm"].as_bool() == Some(true));
+                            let here = lock().here();
+                            if let Some(f) = here {
+                                let f = serde_json::to_string(&f).expect("serializable");
+                                if ws.send(Message::text(f)).is_err() {
+                                    return greeted;
+                                }
+                            }
                             changed();
                         } else {
                             // Presence changes nothing shown; a canvas part wakes only the canvas.
@@ -3866,6 +3892,43 @@ pub(crate) mod tests {
                 cursors: vec![]
             }
         );
+    }
+
+    #[test]
+    fn a_guest_let_in_tells_the_host_it_came_and_the_host_alone_reads_it() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        g.hello(false, None, None);
+        assert!(
+            g.here().is_none(),
+            "nothing of the host's reaches us before Admit"
+        );
+        g.hello(true, None, None);
+        let mut f = g.here().expect("a word once let in");
+        assert_eq!(f.kind, "presence", "never stored");
+        // The relay passes a guest's presence starting `lib-` to the host alone.
+        assert!(f.body.as_deref().unwrap().starts_with("lib-"));
+        f.from = Some("m1".into());
+        assert!(h.guest_here(&f));
+        // Only a guest's, sealed with the room key.
+        let mut host_said = f.clone();
+        host_said.from = Some(HOST.into());
+        assert!(!h.guest_here(&host_said));
+        let mut forged = f.clone();
+        forged.body = Some("lib-here.v2.AAAA".into());
+        assert!(!h.guest_here(&forged));
+        let cursor = crate::canvas_room::seal_cursor(
+            &crate::seal::RoomKey::decode(&h.room.key).unwrap(),
+            Sender::Guest,
+            &h.room.room,
+            &serde_json::json!({"x": 1}),
+        );
+        assert!(!h.guest_here(&Frame {
+            from: Some("m1".into()),
+            ..cursor
+        }));
+        // Taken as a Library part, it asks for nothing.
+        assert!(h.on_frame(f, &FakeSous::default(), &sam()).is_empty());
     }
 
     #[test]
@@ -6559,12 +6622,25 @@ pub(crate) mod tests {
                 let _ = stand_in(&l, |ws| close(ws, "auth timeout"));
                 let mut ids = Vec::new();
                 let _ = stand_in(&l, |ws| {
-                    let id = |m: Message| m.to_text().unwrap().contains("\"send\"");
+                    // The next frame that isn't presence, and whether presence came before it.
+                    let next = |ws: &mut tungstenite::WebSocket<std::net::TcpStream>| {
+                        let mut presence = false;
+                        loop {
+                            let m = ws.read().unwrap();
+                            let t = m.to_text().unwrap();
+                            if t.contains("\"presence\"") {
+                                presence = true;
+                            } else {
+                                return (t.contains("\"send\""), presence);
+                            }
+                        }
+                    };
                     ws.send(hello(false)).unwrap();
-                    ids.push(id(ws.read().unwrap()));
-                    // Admitted: what the relay may have refused goes again on this socket.
+                    ids.push(next(ws));
+                    // Admitted: what the relay may have refused goes again on this socket,
+                    // after the word that this guest came.
                     ws.send(hello(true)).unwrap();
-                    ids.push(id(ws.read().unwrap()));
+                    ids.push(next(ws));
                     close_with(ws, 4003, "revoked");
                 });
                 ids
@@ -6572,7 +6648,7 @@ pub(crate) mod tests {
             run(&room, &tokens(), &url, &stop, &|| {});
             relay.join().unwrap()
         });
-        assert_eq!(sends, [true, true]);
+        assert_eq!(sends, [(true, false), (true, true)]);
         let g = room.lock().unwrap();
         assert!(
             g.j.removed && g.j.admitted,
