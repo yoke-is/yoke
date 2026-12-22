@@ -30,6 +30,7 @@ import { ownPhoto } from "../profile";
 import { sessionGroup } from "./sessionMembers";
 import { plowChatsGroup } from "./plowChats";
 import { nodeAgents } from "./nodeAgents";
+import { ownerAgentsGroup } from "./ownerAgents";
 import { liveCook, openLive } from "./liveView";
 import { trashButton } from "./trash";
 import { markColor } from "./agentColor";
@@ -144,7 +145,7 @@ export function agentsPanel(p: Project): HTMLElement {
   const total = agentsTotal(p);
   const counts = total ? countsBadge(total) : null;
   if (counts) head.append(counts);
-  return withHelpAsk(h("aside", { class: "panel" }, head, makeRemoteAgent(p), only ? null : savedFrontDesk(p, st), body, only ? null : nodeAgents(p), only ? null : sessionGroup(p, (name) => openSessionSetup(p.id, name)), only ? null : plowChatsGroup(p)), heading, "the agents list");
+  return withHelpAsk(h("aside", { class: "panel" }, head, makeRemoteAgent(p), only ? null : savedFrontDesk(p, st), body, only ? null : ownerAgentsGroup(p), only ? null : nodeAgents(p), only ? null : sessionGroup(p, (name) => openSessionSetup(p.id, name)), only ? null : plowChatsGroup(p)), heading, "the agents list");
 }
 
 /** The agents panel's band: its fold button and heading on one line, which the panel's own buttons

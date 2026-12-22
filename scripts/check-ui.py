@@ -223,6 +223,9 @@ def compare(repo, command, base, **options):
     if found.returncode != 0:
         print(f"--base {base}: not a commit in {repo}", file=sys.stderr)
         return 1
+    if "SHOT_TAG" in os.environ:
+        print(f"SHOT_TAG={os.environ['SHOT_TAG']} from your shell is ignored: --base names the runs after and before.",
+              file=sys.stderr, flush=True)
     git = lambda *a: subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True).stdout.split()
     mock = sorted(set(git("diff", "--name-only", found.stdout.strip(), "--", "dev/mock*")
                       + git("ls-files", "--others", "--exclude-standard", "--", "dev/mock*")))
@@ -245,6 +248,10 @@ def compare(repo, command, base, **options):
         print(f"Before ({base}):", flush=True)
         before = check(repo, command, site=Path(folder), env={"SHOT_TAG": "before"}, name="before", **options)
     print(f"Check exited {after} on this checkout and {before} on {base}", flush=True)
+    if before == 0:
+        # One that skips its asserts under SHOT_TAG=before exits 0 whatever the base does.
+        print("A check that skips its asserts when SHOT_TAG=before also exits 0 there, "
+              "so read its before shots rather than that status.", flush=True)
     return after
 
 

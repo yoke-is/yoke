@@ -1,0 +1,49 @@
+// Run with: python3 scripts/check-ui.py [--base origin/main] -- node dev/ownerAgents.check.mjs OUT_DIR
+// The host's agents panel lists an admitted Owner's own agents under that person: the approved
+// one with Remove, the one waiting for Approve marked so, neither said to be working or idle.
+// Remove takes the approved one out.
+import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { chromium } from 'playwright-core';
+
+const output = process.argv[2];
+assert.ok(output && process.env.YOKE_MOCK_URL, 'Start this check with check-ui.py and pass a screenshot directory.');
+await mkdir(output, { recursive: true });
+const tag = process.env.SHOT_TAG ?? 'after';
+
+const mockUrl = new URL(process.env.YOKE_MOCK_URL);
+mockUrl.search = new URLSearchParams({ members: '3', owneragent: '1', heldoffer: '1', relay: 'up', silent: '1', update: 'none' });
+const browser = await chromium.launch({ headless: true });
+try {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 820 }, deviceScaleFactor: 2, colorScheme: 'light' });
+  page.setDefaultTimeout(10_000);
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.goto(mockUrl.href);
+  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+
+  const group = page.locator('.owner-agents-group');
+  await group.waitFor();
+  const owner = (await group.locator('.owner-agents-head .owner-name').innerText()).trim();
+  console.log(`Owner: ${JSON.stringify(owner)}`);
+  assert.equal(owner, 'Sam Ortiz');
+  assert.equal(await group.locator('.owner-agents-head').count(), 1, "one Owner's group");
+  const rows = await group.locator('.owner-agent').allInnerTexts();
+  console.log(`Rows: ${JSON.stringify(rows)}`);
+  assert.equal(rows.length, 2);
+  const [finch, scout] = rows.map((r) => r.replace(/\s+/g, ' ').trim());
+  assert.equal(finch, "finch Remove On Sam Ortiz's Mac. Yoke can't see what it's doing yet.");
+  assert.equal(scout, 'scout Waiting for your Approve in Share');
+  assert.equal(await group.locator('.owner-agent.waiting .owner-agent-remove').count(), 0, 'a waiting agent has no Remove');
+  await group.screenshot({ path: join(output, `owner-agents-${tag}.png`), animations: 'disabled' });
+  await page.locator('aside.panel').first().screenshot({ path: join(output, `owner-agents-panel-${tag}.png`), animations: 'disabled' });
+
+  await group.locator('.owner-agent-remove').click();
+  await group.locator('.owner-agent', { hasText: 'finch' }).waitFor({ state: 'detached' });
+  assert.deepEqual((await group.locator('.owner-agent .name').allInnerTexts()), ['scout']);
+  assert.deepEqual(errors, []);
+  console.log('ok');
+} finally {
+  await browser.close();
+}
