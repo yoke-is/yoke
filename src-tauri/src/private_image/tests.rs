@@ -43,8 +43,14 @@ struct FakeDisk {
     reopens: Cell<bool>,
     /// Whether that line could be written.
     wrote: Cell<Option<bool>>,
+    /// Set: such a program writes a line just before the image covers the folder.
+    early: Cell<bool>,
     /// What closing an image does instead of closing it and saying so.
     closing: Cell<FakeClosing>,
+    /// The images unlocked on the Mac, open in a folder or not.
+    attached: RefCell<std::collections::HashSet<PathBuf>>,
+    /// Set: an image left unlocked can't be ejected.
+    stays: Cell<bool>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -53,6 +59,8 @@ enum FakeClosing {
     Honest,
     /// It closes, and says it timed out.
     LateButClosed,
+    /// It says it timed out: nothing is open in the folder, but the image is still unlocked.
+    LeftUnlocked,
     /// It says it timed out, and it is still open.
     Stuck,
     /// It says it closed, and it is still open.
@@ -73,6 +81,10 @@ impl Disk for FakeDisk {
         if std::fs::read(bundle.join("key")).unwrap() != key {
             return Err("Authentication error".into());
         }
+        if self.early.get() {
+            append(at).unwrap();
+        }
+        self.attached.borrow_mut().insert(bundle.into());
         std::fs::rename(at, covered(at)).unwrap();
         std::fs::rename(bundle.join("data"), at).unwrap();
         self.open.borrow_mut().insert(at.into(), bundle.into());
@@ -98,9 +110,20 @@ impl Disk for FakeDisk {
             self.wrote.set(Some(append(at).is_ok()));
         }
         match self.closing.get() {
+            FakeClosing::LeftUnlocked => return timed_out,
+            _ => self.attached.borrow_mut().remove(&bundle),
+        };
+        match self.closing.get() {
             FakeClosing::LateButClosed => timed_out,
             _ => Ok(()),
         }
+    }
+    fn eject(&self, bundle: &Path) -> Result<(), String> {
+        if self.stays.get() && self.attached.borrow().contains(bundle) {
+            return Err("couldn't eject".into());
+        }
+        self.attached.borrow_mut().remove(bundle);
+        Ok(())
     }
     fn mounted(&self, at: &Path) -> bool {
         self.open.borrow().contains_key(at)
@@ -540,6 +563,9 @@ fn nothing_can_be_written_where_a_closed_image_opens() {
     };
     make(&p, &keys, &disk).unwrap();
     refused();
+    open_at(&p.at).unwrap();
+    close(&p, &disk, false).unwrap();
+    refused();
     // The Mac died between unlocking the folder and opening the image: the next look locks it,
     // with the key there or gone.
     open_at(&p.at).unwrap();
@@ -591,6 +617,22 @@ fn closing_goes_by_what_happened_not_by_what_hdiutil_says() {
     assert_eq!(close(&p, &disk, true), Ok(()));
     assert!(append(&p.at).is_err());
     assert_eq!(settle(&p, &keys, &disk), Ok(State::Closed));
+    // Out of its folder but still unlocked, so it could be opened without its key: it is ejected.
+    let (_d, _keys, disk, p) = opened();
+    disk.closing.set(FakeClosing::LeftUnlocked);
+    assert_eq!(close(&p, &disk, true), Ok(()));
+    assert!(disk.attached.borrow().is_empty());
+    // And isn't said to be closed while it can't be, however often it is asked for.
+    let (_d, _keys, disk, p) = opened();
+    disk.closing.set(FakeClosing::LeftUnlocked);
+    disk.stays.set(true);
+    for _ in 0..2 {
+        let closed = close(&p, &disk, true);
+        assert_eq!(closed, Err(Closing::Failed("couldn't eject".into())));
+        assert!(append(&p.at).is_err());
+    }
+    disk.stays.set(false);
+    assert_eq!(close(&p, &disk, true), Ok(()));
     // Still open: that is an error, whatever it said.
     let (_d, _keys, disk, p) = opened();
     disk.closing.set(FakeClosing::SaysSo);
@@ -618,6 +660,61 @@ fn an_image_that_opens_after_its_opening_was_given_up_on_still_covers_a_locked_f
     disk.closing.set(FakeClosing::Honest);
     disk.detach(&p.at, true).unwrap();
     assert!(append(&p.at).is_err());
+}
+
+#[test]
+fn a_line_written_as_an_image_opens_is_never_hidden_under_it() {
+    let (_d, keys, disk, p) = stand_ins();
+    make(&p, &keys, &disk).unwrap();
+    disk.early.set(true);
+    let why = open(&p, &keys, &disk).unwrap_err();
+    assert!(why.contains("thread.jsonl"), "{why}");
+    assert!(!disk.mounted(&p.at) && disk.attached.borrow().is_empty());
+    // It may be the only copy: it is left there, and nothing opens over it until it is moved.
+    let words = std::fs::read_to_string(p.at.join("thread.jsonl")).unwrap();
+    assert_eq!(words, "private words\n");
+    disk.early.set(false);
+    open(&p, &keys, &disk).unwrap_err();
+    open_at(&p.at).unwrap();
+    std::fs::remove_file(p.at.join("thread.jsonl")).unwrap();
+    open(&p, &keys, &disk).unwrap();
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn an_unlocked_image_is_found_in_what_hdiutil_lists() {
+    let d = tempfile::tempdir().unwrap();
+    let (ours, other) = (
+        d.path().join("a.sparsebundle"),
+        d.path().join("b.sparsebundle"),
+    );
+    std::fs::create_dir(&ours).unwrap();
+    // As `hdiutil info -plist` writes it, with the real path of a folder reached through a link.
+    let real = ours.canonicalize().unwrap();
+    let list = |images: &str| {
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>\
+             <key>framework</key><string>1</string><key>images</key><array>{images}</array>\
+             </dict></plist>"
+        )
+    };
+    let image = |path: &Path, dev: &str| {
+        format!(
+            "<dict><key>image-path</key><string>{}</string><key>image-encrypted</key><true/>\
+             <key>system-entities</key><array><dict><key>dev-entry</key><string>{dev}</string>\
+             </dict><dict><key>dev-entry</key><string>{dev}s1</string></dict></array></dict>",
+            path.display()
+        )
+    };
+    let both = list(&(image(&other, "/dev/disk7") + &image(&real, "/dev/disk9")));
+    let found = |text: &str, of: &Path| device_of(text, of);
+    assert_eq!(found(&both, &ours), Ok(Some("/dev/disk9".into())));
+    assert_eq!(found(&both, &other), Ok(Some("/dev/disk7".into())));
+    assert_eq!(found(&both, &d.path().join("c.sparsebundle")), Ok(None));
+    assert_eq!(found(&list(""), &ours), Ok(None));
+    // Not being able to tell isn't "no".
+    assert!(found("", &ours).is_err());
+    assert!(found("<plist version=\"1.0\"><dict/></plist>", &ours).is_err());
 }
 
 #[test]
@@ -763,7 +860,18 @@ mod real {
         assert!(!Hdiutil.mounted(&p.at));
         open(&p, &keys, &Hdiutil).unwrap();
         assert_eq!(std::fs::read(p.at.join("thread.jsonl")).unwrap(), marker);
+        // Out of its folder, but still unlocked: closing ejects it.
+        assert!(Hdiutil::attached(&p.bundle).unwrap().is_some());
+        let out = std::process::Command::new("/usr/sbin/diskutil")
+            .args(["unmount", "force"])
+            .arg(&p.at)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert!(!Hdiutil.mounted(&p.at));
+        assert!(Hdiutil::attached(&p.bundle).unwrap().is_some());
         close(&p, &Hdiutil, false).unwrap();
+        assert_eq!(Hdiutil::attached(&p.bundle), Ok(None));
     }
 
     #[test]

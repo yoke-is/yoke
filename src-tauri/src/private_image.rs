@@ -66,6 +66,9 @@ pub trait Disk {
     fn detach(&self, at: &Path, force: bool) -> Result<(), Closing>;
     /// Whether an image is open at `at`.
     fn mounted(&self, at: &Path) -> bool;
+    /// Lock `bundle` again where closing it left it unlocked: out of its folder, but still attached
+    /// to the Mac, where it opens without its key. Not being able to tell is an error.
+    fn eject(&self, bundle: &Path) -> Result<(), String>;
 }
 
 /// Why closing didn't happen.
@@ -113,6 +116,58 @@ impl Hdiutil {
     }
 }
 
+impl Hdiutil {
+    /// The device `bundle` is attached as, if it is.
+    fn attached(bundle: &Path) -> Result<Option<String>, String> {
+        let list = crate::exec::run(crate::exec::Spec {
+            program: "/usr/bin/hdiutil",
+            args: &["info".into(), "-plist".into()],
+            cwd: Path::new("/"),
+            path: "/usr/bin:/bin:/usr/sbin:/sbin",
+            stdin: None,
+            timeout: HDIUTIL_LIMIT,
+        })
+        .map_err(|e| format!("hdiutil {e}"))?;
+        if !list.success() {
+            return Err(format!("hdiutil couldn't list images: {}", list.stderr));
+        }
+        device_of(&list.stdout, bundle)
+    }
+}
+
+/// The device `bundle` is attached as in `list`, which `hdiutil info -plist` wrote.
+fn device_of(list: &str, bundle: &Path) -> Result<Option<String>, String> {
+    let cant = |why: &str| format!("couldn't read hdiutil's list of images: {why}");
+    let json = crate::exec::run(crate::exec::Spec {
+        program: "/usr/bin/plutil",
+        args: &["-convert", "json", "-o", "-", "-"].map(String::from),
+        cwd: Path::new("/"),
+        path: "/usr/bin:/bin",
+        stdin: Some(list),
+        timeout: HDIUTIL_LIMIT,
+    })
+    .map_err(|e| cant(&e.to_string()))?;
+    if !json.success() {
+        return Err(cant(&json.stdout));
+    }
+    let all: serde_json::Value =
+        serde_json::from_str(&json.stdout).map_err(|e| cant(&e.to_string()))?;
+    let images = all["images"].as_array().ok_or_else(|| cant("no images"))?;
+    // The list has the real path of an image reached through a link.
+    let real = bundle.canonicalize().unwrap_or_else(|_| bundle.into());
+    let is_it = |i: &&serde_json::Value| {
+        (i["image-path"].as_str()).is_some_and(|p| Path::new(p) == real || Path::new(p) == bundle)
+    };
+    let Some(image) = images.iter().find(is_it) else {
+        return Ok(None);
+    };
+    let devices = image["system-entities"].as_array();
+    let first = devices.and_then(|d| d.iter().find_map(|e| e["dev-entry"].as_str()));
+    first
+        .map(|d| Some(d.into()))
+        .ok_or_else(|| cant("no device"))
+}
+
 impl Disk for Hdiutil {
     fn create(&self, bundle: &Path, key: &[u8]) -> Result<(), String> {
         let args = [
@@ -152,6 +207,25 @@ impl Disk for Hdiutil {
             // EBUSY: a program holds a file open there.
             Err((Some(16), _)) if !force => Err(Closing::Busy),
             Err((_, e)) => Err(Closing::Failed(e)),
+        }
+    }
+
+    fn eject(&self, bundle: &Path) -> Result<(), String> {
+        let Some(device) = Self::attached(bundle)? else {
+            return Ok(());
+        };
+        let said = Self::run(
+            &["detach", "-quiet"],
+            &[Path::new(&device)],
+            &["-force"],
+            None,
+        );
+        match Self::attached(bundle)? {
+            None => Ok(()),
+            Some(_) => Err(match said {
+                Err((_, e)) => e,
+                Ok(()) => "the image is still unlocked".into(),
+            }),
         }
     }
 
@@ -394,7 +468,7 @@ fn settled(place: &Place, keys: &dyn Keys, disk: &dyn Disk) -> Result<State, Str
         // Only a making that never finished uses this name, so nothing in it is anyone's data. Its
         // key goes first where it was already kept as the image's own: once the unfinished image is
         // gone, nothing would tell that key from a made image's.
-        unmount(place, disk, true).map_err(|e| format!("{e:?}"))?;
+        unmount(place, disk, &making, true).map_err(|e| format!("{e:?}"))?;
         let its = keys.get(&making_id)?;
         if its.is_some() && keys.get(&id)? == its {
             keys.delete(&id)?;
@@ -471,7 +545,7 @@ fn steps(
     stop(Step::Opened)?;
     std::fs::write(place.at.join(MARK), place.mark())
         .map_err(|e| format!("couldn't mark the image: {e}"))?;
-    unmount(place, disk, true).map_err(|e| format!("{e:?}"))?;
+    unmount(place, disk, &making, true).map_err(|e| format!("{e:?}"))?;
     stop(Step::Marked)?;
 
     let again = keys
@@ -480,7 +554,7 @@ fn steps(
     mount(place, disk, &making, &again)?;
     stop(Step::Reopened)?;
     check_mark(place).map_err(Mark::words)?;
-    unmount(place, disk, true).map_err(|e| format!("{e:?}"))?;
+    unmount(place, disk, &making, true).map_err(|e| format!("{e:?}"))?;
     flush(&making).map_err(|e| format!("couldn't flush the image to the disk: {e}"))?;
     stop(Step::Checked)?;
 
@@ -524,7 +598,7 @@ pub fn open(place: &Place, keys: &dyn Keys, disk: &dyn Disk) -> Result<(), Strin
         // What is open may be in use: only one known to be another's is closed.
         State::Open => {
             return match check_mark(place) {
-                Err(Mark::Wrong(e)) => Err(shut(place, disk, e)),
+                Err(Mark::Wrong(e)) => Err(shut(place, disk, &place.bundle, e)),
                 checked => checked.map_err(Mark::words),
             }
         }
@@ -537,13 +611,16 @@ pub fn open(place: &Place, keys: &dyn Keys, disk: &dyn Disk) -> Result<(), Strin
         .get(&place.id()?)?
         .ok_or("the image's key isn't in the Keychain")?;
     mount(place, disk, &place.bundle, &key)?;
-    check_mark(place).map_err(|e| shut(place, disk, e.words()))
+    check_mark(place).map_err(|e| shut(place, disk, &place.bundle, e.words()))
 }
 
 /// Opens `bundle` at `place`, and locks the folder it covers: that one shows again the moment the
 /// image closes, before `hdiutil` is done, and a program that opens its file afresh for each line
 /// would make a readable one there. It is held from before it is covered, since its path then leads
 /// into the image. It is locked whatever `hdiutil` says: one that was given up on may open later.
+///
+/// Such a program can also write while the image is opening. What it left is never covered up, nor
+/// deleted, since it may be the only copy: the image is closed again and the file is named.
 fn mount(place: &Place, disk: &dyn Disk, bundle: &Path, key: &[u8]) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     open_at(&place.at)?;
@@ -552,13 +629,71 @@ fn mount(place: &Place, disk: &dyn Disk, bundle: &Path, key: &[u8]) -> Result<()
     let locked = covered
         .set_permissions(std::fs::Permissions::from_mode(0o500))
         .map_err(|e| format!("couldn't lock the folder the image opens at: {e}"));
-    opened.and(locked).map_err(|e| shut(place, disk, e))
+    let empty = || match first_in(&covered) {
+        Ok(None) => Ok(()),
+        Ok(Some(name)) => Err(format!(
+            "{} is where the image opens, and holds a file outside it: {name}. Move it away first",
+            place.at.display()
+        )),
+        Err(e) => Err(format!(
+            "couldn't look in the folder the image opens at: {e}"
+        )),
+    };
+    (opened.and(locked).and_then(|()| empty())).map_err(|e| shut(place, disk, bundle, e))
 }
 
-/// Closes the image open at `place`, if one is, and locks its folder. What `hdiutil` says doesn't
-/// settle it, since it can be given up on and close the image all the same: closed is when nothing
-/// is open there and the folder is locked.
-fn unmount(place: &Place, disk: &dyn Disk, force: bool) -> Result<(), Closing> {
+/// The name of something in the folder `dir` is, if anything is there. Read through the handle: its
+/// path may lead into an image that covers it.
+fn first_in(dir: &std::fs::File) -> std::io::Result<Option<String>> {
+    use std::io::Error;
+    use std::os::fd::IntoRawFd;
+    let fd = dir.try_clone()?.into_raw_fd();
+    // SAFETY: `fdopendir` takes over the descriptor, which nothing else owns, and `closedir` closes
+    // it. An entry is read before the next call that could replace it.
+    unsafe {
+        let all = libc::fdopendir(fd);
+        if all.is_null() {
+            let e = Error::last_os_error();
+            libc::close(fd);
+            return Err(e);
+        }
+        let found = loop {
+            *errno() = 0;
+            let entry = libc::readdir(all);
+            if entry.is_null() {
+                break match Error::last_os_error() {
+                    e if e.raw_os_error() == Some(0) => Ok(None),
+                    e => Err(e),
+                };
+            }
+            let name = std::ffi::CStr::from_ptr((*entry).d_name.as_ptr()).to_string_lossy();
+            // Finder leaves the last where someone looks: how its window was, never a file's words.
+            if ![".", "..", ".DS_Store"].contains(&name.as_ref()) {
+                break Ok(Some(name.into_owned()));
+            }
+        };
+        libc::closedir(all);
+        found
+    }
+}
+
+/// Where this thread's last error number is kept.
+fn errno() -> *mut libc::c_int {
+    // SAFETY: the address is this thread's own and always valid.
+    #[cfg(target_os = "macos")]
+    unsafe {
+        libc::__error()
+    }
+    #[cfg(not(target_os = "macos"))]
+    unsafe {
+        libc::__errno_location()
+    }
+}
+
+/// Closes `bundle`, open at `place` or not, and locks its folder. What `hdiutil` says doesn't settle
+/// it, since it can be given up on partway or after closing the image all the same: closed is when
+/// nothing is open there, the folder is locked, and the image isn't left unlocked on the Mac.
+fn unmount(place: &Place, disk: &dyn Disk, bundle: &Path, force: bool) -> Result<(), Closing> {
     let said = match disk.mounted(&place.at) {
         true => disk.detach(&place.at, force),
         false => Ok(()),
@@ -569,13 +704,14 @@ fn unmount(place: &Place, disk: &dyn Disk, force: bool) -> Result<(), Closing> {
             Ok(()) => Closing::Failed("the image is still open".into()),
         });
     }
-    lock_folder(&place.at).map_err(Closing::Failed)
+    lock_folder(&place.at).map_err(Closing::Failed)?;
+    disk.eject(bundle).map_err(Closing::Failed)
 }
 
-/// Closes the image open at `place`, if one is, because of `why`, which it gives back, with why
-/// that failed if it did.
-fn shut(place: &Place, disk: &dyn Disk, why: String) -> String {
-    match unmount(place, disk, true) {
+/// Closes `bundle`, if it is open, because of `why`, which it gives back, with why that failed if it
+/// did.
+fn shut(place: &Place, disk: &dyn Disk, bundle: &Path, why: String) -> String {
+    match unmount(place, disk, bundle, true) {
         Ok(()) => why,
         Err(e) => format!("{why}, and it couldn't be closed: {e:?}"),
     }
@@ -623,7 +759,7 @@ pub fn close(place: &Place, disk: &dyn Disk, force: bool) -> Result<(), Closing>
         true => Closing::InUse,
         false => Closing::Failed(e),
     })?;
-    unmount(place, disk, force)
+    unmount(place, disk, &place.bundle, force)
 }
 
 /// While closed, the folder the image opens at is an ordinary one: make it unwritable, so nothing
