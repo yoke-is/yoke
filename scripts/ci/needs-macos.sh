@@ -1,28 +1,33 @@
 #!/bin/bash
-# Read changed paths (one per line) on stdin and print "true" if any of them can change the
-# result of CI's macOS legs (Rust build, tests and clippy, the release-script tests, the bundled
-# tmux), else "false". A UI-only change is checked by the Linux web job alone.
+# Read changed paths (one per line) on stdin and print which of CI's macOS legs they need:
+#   full     the Rust legs (build, tests and clippy, the bundled tmux) and the script tests
+#   scripts  only the script tests, under Apple's bash 3.2: nothing the Rust legs read changed
+#   none     neither; a UI-only change is checked by the Linux web job alone
 # Usage: git diff --name-only --no-renames BASE HEAD | scripts/ci/needs-macos.sh
 set -euo pipefail
 
-macos='^(src-tauri/|scripts/|\.github/|\.cargo/)'
+full='^(src-tauri/|\.cargo/)'
 # Cargo manifests anywhere, and the toolchain pin.
-macos+='|(^|/)Cargo\.(toml|lock)$|(^|/)rust-toolchain(\.toml)?$'
+full+='|(^|/)Cargo\.(toml|lock)$|(^|/)rust-toolchain(\.toml)?$'
 # Read by the Rust build and tests through include_str! (needs-macos.test.sh finds every such file).
-macos+='|^src/assets/yoke-lockup-line\.svg$|^src/voice/voiceLog\.json$|^src/limitPauseCases\.json$|^src/shortcuts\.json$|^test-fixtures/|^relay/test/fixtures/import-contract\.json$'
+full+='|^src/assets/yoke-lockup-line\.svg$|^src/voice/voiceLog\.json$|^src/limitPauseCases\.json$|^src/shortcuts\.json$|^test-fixtures/|^relay/test/fixtures/import-contract\.json$'
 # Bundled into the app by src-tauri/tauri*.json; the build fails if one is missing.
-macos+='|^NOTICE-(sparkle|kitchen)$|^LICENSES/'
-# The Tauri CLI comes from here; the release-script tests run it, and it must match the Rust crate.
-macos+='|^package(-lock)?\.json$'
+full+='|^NOTICE-(sparkle|kitchen)$|^LICENSES/'
+# CI's own workflow defines the legs, and a Rust test reads it; the other script builds the bundled tmux.
+full+='|^\.github/workflows/ci\.yml$|^scripts/build-tmux\.sh$'
+# The script tests, and the Tauri CLI the release-script tests run.
+scripts='^(scripts/|\.github/)|^package(-lock)?\.json$'
 # The changelog scripts' tests (*.test.mjs) run in the web job's npm test, through vitest's default include.
 ui_only='^scripts/changelog/'
 
+need=none
 while IFS= read -r path; do
   [ -n "$path" ] || continue
   [[ $path =~ $ui_only ]] && continue
-  if [[ $path =~ $macos ]]; then
-    echo true
+  if [[ $path =~ $full ]]; then
+    echo full
     exit 0
   fi
+  if [[ $path =~ $scripts ]]; then need=scripts; fi
 done
-echo false
+echo "$need"

@@ -25,7 +25,7 @@ import { cooksOf } from "./agentLogic";
 import { steerRefusal } from "./steerLogic";
 import { isGuestIn, ownProjects, roleIn, viewerIn } from "./role";
 import { ALL_AGENTS } from "./groupMentionLogic";
-import { HOST, answeredCook, authoredMentions, mentionKey, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, routeOf, isBotRoute, turns, type Author, type ChatEvent, type Routes, type SwarmTarget, type Target, type Turn } from "./thread";
+import { HOST, answeredCook, authoredMentions, mentionKey, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, routeOf, isBotRoute, turns, waitingSince, type Author, type ChatEvent, type Routes, type SwarmTarget, type Target, type Turn } from "./thread";
 import { forgetList, keepList } from "./beadLists";
 import { decodeReply } from "./replyLogic";
 import { channelName, currentChannel, limitedChannel, placeSent, sendingIn } from "./components/channelsPanel";
@@ -743,15 +743,27 @@ export async function agentThreadPost(project: string, text: string): Promise<{ 
   }
 }
 
-/** Send the same text again to whoever got it: the same chief of staff, or the same cook. */
+/** Messages being asked again now, by id. */
+const askingAgain = new Set<string>();
+export const isAskingAgain = (id: string) => askingAgain.has(id);
+
+/** Ask again for an answer to the host's message `t`. The core reminds its agent while it still has
+ *  the message, and sends the words again only when it doesn't, so no second copy waits; either
+ *  way the message's own line says it was asked again, and its wait starts over. */
 export async function askAgain(p: Project, t: Turn) {
-  // The channel it is shown in when pressed, not the one on screen once its pictures are read.
-  const channel = currentChannel(p.id);
+  if (askingAgain.has(t.id)) return;
+  askingAgain.add(t.id);
+  chat.sendError.delete(p.id);
+  render();
   try {
     const [text, context] = await Promise.all([inlineImages(p.id, t.text), t.context === undefined ? undefined : inlineImages(p.id, t.context)]);
-    await sendTo(p, t.to, text, context, t.cook, false, [], false, channel, undefined, "ask-again");
+    const e = await call<ChatEvent>("chat_ask_again", { id: p.id, message: t.id, text, ...(context ? { context } : {}) });
+    const current = chat.threads.get(p.id) ?? [];
+    if (!current.some((item) => eventKey(item) === eventKey(e))) chat.threads.set(p.id, [...current, e]);
   } catch (e) {
-    chat.sendError.set(p.id, `couldn't send again: ${(e as UiError).message}`);
+    chat.sendError.set(p.id, `couldn't ask again: ${(e as UiError).message}`);
+  } finally {
+    askingAgain.delete(t.id);
     render();
   }
 }
@@ -814,7 +826,7 @@ async function sendGroup(p: Project, recipients: SwarmTarget[], text: string, co
 export type SendSource =
   | "composer" | "composer-enter" | "composer-return" | "composer-send-button" | "voice-command" | "voice-countdown" | "push-to-talk"
   | "drag-popover" | "inbox-card-approval" | "inbox-card-approved" | "inbox-card-reply" | "inbox-card-moved"
-  | "board" | "board-concierge" | "deploy" | "image-reaction" | "keep-improving" | "ask-again";
+  | "board" | "board-concierge" | "deploy" | "image-reaction" | "keep-improving";
 
 /** Where a send was said: `true` in the channel on screen, a channel's id in that channel, `false`
  *  outside the chat (a Deploy or Board button), which is General. */
@@ -1004,7 +1016,7 @@ function open(id: string): Turn[] {
 }
 
 export function inWindow(t: Turn): boolean {
-  return Date.now() - t.at < POLL_FOR_MS;
+  return Date.now() - waitingSince(t) < POLL_FOR_MS;
 }
 
 /** Poll every thread with an open message, and every project's thread now and then for what

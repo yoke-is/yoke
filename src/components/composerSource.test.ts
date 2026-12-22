@@ -56,10 +56,4 @@ describe("each send names the window path that sent it", () => {
       ["Pressed", "composer-send-button"],
     ]);
   });
-
-  it("names Ask again as its own", async () => {
-    const { askAgain } = await import("../chat");
-    await askAgain(p as never, { id: "m0", at: 1, text: "Is the build out?", to: "p", label: "AD", replies: [], answered: false, author: { name: "Pat", role: "host" } } as never);
-    expect(sources()).toEqual([["Is the build out?", "ask-again"]]);
-  });
 });
