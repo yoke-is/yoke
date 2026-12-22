@@ -133,12 +133,13 @@ impl Server for Project {
             }
             b
         });
+        let writes = method != "GET";
         let mut tries = 0;
         let unsure = |why: &str| unasked(format!("{UNSURE}. {why}"));
         loop {
             tries += 1;
             // A write sent on an earlier try may have been taken, whatever stops the next one.
-            let sent = tries > 1 && body.is_some();
+            let sent = tries > 1 && writes;
             let token =
                 (self.token)().map_err(|why| if sent { unsure(&why) } else { unasked(why) })?;
             let request = agent
@@ -150,9 +151,15 @@ impl Server for Project {
             };
             let failed = match answer {
                 Ok(r) => {
-                    return r
-                        .into_json()
-                        .map_err(|e| unsure(&format!("Yoke couldn't read its answer: {e}")))
+                    return r.into_json().map_err(|e| {
+                        if writes {
+                            unsure(&format!("Yoke couldn't read its answer: {e}"))
+                        } else {
+                            unasked(format!(
+                                "Yoke couldn't read the project server's answer: {e}"
+                            ))
+                        }
+                    })
                 }
                 Err(ureq::Error::Status(401, _)) if sent => {
                     return Err(unsure(SIGN_IN_AGAIN));

@@ -1291,17 +1291,28 @@ fn what_a_mirror_found_is_kept_when_bd_wont_take_a_memory() {
 /// A real `Project` asked to add a task, over a server that gives each connection the next of
 /// `answers` (an empty one hangs up); its sign-in works `tokens` times.
 fn asked_over_http(answers: &'static [&'static str], tokens: usize) -> Refusal {
+    let add = Some(json!({ "title": "Water" }));
+    over_http("POST", add, answers, tokens)
+}
+
+fn over_http(
+    method: &str,
+    body: Option<Value>,
+    answers: &'static [&'static str],
+    tokens: usize,
+) -> Refusal {
     use std::io::{Read, Write};
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let at = format!("http://{}", listener.local_addr().unwrap());
+    let end = if body.is_some() { "Water" } else { "\r\n\r\n" };
     // one-shot: a local stand-in with one response per expected request
     std::thread::spawn(move || {
         for answer in answers {
             let (mut c, _) = listener.accept().unwrap();
             let mut got = Vec::new();
             let mut part = [0; 1024];
-            while !String::from_utf8_lossy(&got).contains("Water") {
+            while !String::from_utf8_lossy(&got).contains(end) {
                 match c.read(&mut part) {
                     Ok(n) if n > 0 => got.extend(&part[..n]),
                     _ => break,
@@ -1319,7 +1330,7 @@ fn asked_over_http(answers: &'static [&'static str], tokens: usize) -> Refusal {
         Ok("token".to_string())
     });
     super::Project::new(&at, "room", token)
-        .ask("POST", "/tasks", Some(json!({ "title": "Water" })))
+        .ask(method, "/tasks", body)
         .unwrap_err()
 }
 
@@ -1338,6 +1349,12 @@ fn a_write_the_server_may_have_taken_says_so() {
         signed_out.why,
         "The project server may have done that already. The project server didn't accept your sign-in. Sign out, log in again, then try again."
     );
+    assert!(over_http("DELETE", None, &["", REFUSED], 2).maybe_done());
+    let read = over_http("GET", None, &[GARBLED], 1);
+    assert!(!read.maybe_done());
+    assert!(read
+        .why
+        .starts_with("Yoke couldn't read the project server's answer"));
     // Nothing was sent, or it was turned away at the first try.
     assert!(!asked_over_http(&[], 0).maybe_done());
     assert!(!asked_over_http(&[REFUSED], 1).maybe_done());
