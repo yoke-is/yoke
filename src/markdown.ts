@@ -53,6 +53,8 @@ export function docPath(dest: string): string | null {
   DOMAIN.lastIndex = file.lastIndexOf("@") + 1;
   const site = DOMAIN.exec(file);
   if (site && /^(?:\/|$)/.test(file.slice(DOMAIN.lastIndex))) return null;
+  // Endings chat doesn't link as sites, but which no text file has either.
+  if (/^[^/]*\.(?:app|info|jp)(?:\/|$)/i.test(file)) return null;
   let path: string;
   try {
     path = decodeURIComponent(file).replace(/^\.\//, "");

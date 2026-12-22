@@ -73,14 +73,18 @@ fn from_root(root: &Path, real: &Path, link: &str) -> Result<PathBuf, BridgeErro
     Ok(rel.to_path_buf())
 }
 
-/// As for a published site, except that Markdown about secrets (`secret-links.md`) isn't one.
+/// As for a published site, and settings files that hold keys (`prod.env`, `prod.tfvars`,
+/// `terraform.tfstate.backup`); but Markdown about secrets (`secret-links.md`) isn't one.
 fn holds_secrets(rel: &Path) -> bool {
     let name = rel.file_name().unwrap_or_default().to_string_lossy();
     let ending = rel.extension().unwrap_or_default();
     let markdown = ["md", "markdown"]
         .iter()
         .any(|e| ending.eq_ignore_ascii_case(e));
-    (secret(&name) && !markdown) || rel.iter().any(|part| is_private(&part.to_string_lossy()))
+    let settings = (name.to_ascii_lowercase().split('.').skip(1))
+        .any(|part| ["env", "tfvars", "tfstate"].contains(&part));
+    ((secret(&name) || settings) && !markdown)
+        || rel.iter().any(|part| is_private(&part.to_string_lossy()))
 }
 
 /// The document `link` names in the project folder `root`.
@@ -191,6 +195,10 @@ mod tests {
             "server.pem",
             "client_secret.json",
             "credentials.txt",
+            "prod.env",
+            "Local.ENV",
+            "prod.tfvars",
+            "terraform.tfstate.backup",
             "Secrets/a.md",
         ] {
             fs::write(root.join(name), "k").unwrap();
