@@ -2,7 +2,7 @@
 // numbered event, stored in the same transaction as what it changed, so a client that says the last
 // number it saw is sent exactly what it missed.
 
-import { Leases, type LeaseEnv, type Lease, type Node, type Outcome } from "./leases";
+import { Leases, type LeaseEnv, type LeaseKind, type Lease, type Node, type Outcome } from "./leases";
 
 /** A refusal a client is told: its code and HTTP status. */
 export class Refused extends Error {
@@ -446,6 +446,19 @@ export class ProjectLog {
     return { status: 200, body: { seq: this.append(author, "project", "name", { name }) } };
   }
 
+  /** Removes a channel nothing was said in, which undoes adding it. A deleted message was said: an
+   *  agent that took it can still finish. */
+  deleteChannel(author: Author, id: string, body: Fields, members: string[]): Answer {
+    checked(body, {});
+    if (id === GENERAL) throw new Refused("general", 409);
+    const was = this.channel(author.user, id);
+    if (this.sql.exec("SELECT 1 FROM events WHERE kind IN ('message', 'message_deleted') AND ref = ? LIMIT 1", id).toArray().length) throw new Refused("channel_used", 409);
+    this.sql.exec("DELETE FROM channels WHERE id = ?", id);
+    let seq = 0;
+    for (const member of new Set([this.host, ...(was.people ?? members)])) seq = this.append(author, "channel_left", id, { member });
+    return { status: 200, body: { id, seq } };
+  }
+
   /** Records that someone's role in the project is now `role`, or that they are no longer let in. */
   member(id: string, role: string | null, name: string | undefined) {
     const last = this.sql.exec<{ data: string }>("SELECT data FROM events WHERE kind = 'member' AND ref = ? ORDER BY seq DESC LIMIT 1", id).toArray()[0];
@@ -562,7 +575,7 @@ export class ProjectLog {
 
   /** Records a change to who is doing `task`, and shows it on the task. Work that goes back
    *  to the board leaves a task someone has since given to someone else, or moved on, as they put it. */
-  private leased(by: string, kind: string, task: string, data: Fields) {
+  private leased(by: string, kind: LeaseKind, task: string, data: Fields) {
     const agent = data.agent as string;
     const mine = kind === "lease.taken" || kind === "lease.takeover" || kind === "lease.done";
     const author: Author = { user: by, ...(mine && { agent }) };

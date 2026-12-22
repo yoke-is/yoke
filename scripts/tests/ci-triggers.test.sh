@@ -132,6 +132,53 @@ classify_case merge_group docs/ci.md false false
 classify_case merge_group AGENTS.md false false
 classify_case merge_group "AGENTS.md src-tauri/src/lib.rs" true false
 classify_case merge_group relay/src/worker.ts false false
+# The legs build-and-test runs then: both Rust feature sets with the script tests on one of them, or
+# one leg of script tests with no Rust when only scripts, other workflows or package files changed.
+rust_legs='[{"name":"default features","ui":true,"rust":true,"features":"--features dev-tools,update-e2e"},{"name":"voice","rust":true,"features":"--features voice,dev-tools"}]'
+script_legs='[{"name":"scripts","ui":true}]'
+legs_case() { # event, changed paths, want macos, want macos_legs
+  : > "$output"
+  if BASE=base123 CHANGED="$2" RUNS= GITHUB_REPOSITORY=yoke-is/yoke GITHUB_EVENT_NAME="$1" GITHUB_OUTPUT="$output" \
+      bash -eu -c "$classify" > /dev/null && grep -qx "macos=$3" "$output" && grep -qxF "macos_legs=$4" "$output"; then
+    echo "ok   $1 [$2] macos_legs=$4"
+  else
+    echo "FAIL $1 [$2] must set macos=$3 macos_legs=$4, set [$(grep macos "$output")]"
+    fail=1
+  fi
+}
+legs_case merge_group src-tauri/src/lib.rs true "$rust_legs"
+legs_case merge_group "scripts/notary.sh src-tauri/src/lib.rs" true "$rust_legs"
+legs_case merge_group .github/workflows/ci.yml true "$rust_legs"
+legs_case merge_group scripts/build-tmux.sh true "$rust_legs"
+legs_case merge_group scripts/notary.sh true "$script_legs"
+legs_case merge_group ".github/workflows/cache-warm.yml scripts/ci/cache-warm-plan.sh docs/ci.md" true "$script_legs"
+legs_case merge_group package-lock.json true "$script_legs"
+legs_case merge_group docs/ci.md false '[]'
+legs_case workflow_dispatch "" true "$rust_legs"
+legs_case schedule "" true "$rust_legs"
+# The classify step's legs reach the job's matrix.
+for line in '      macos_legs: ${{ steps.classify.outputs.macos_legs }}' '        include: ${{ fromJSON(needs.changes.outputs.macos_legs) }}'; do
+  if grep -qxF "$line" .github/workflows/ci.yml; then echo "ok   ci.yml has: $line"; else echo "FAIL ci.yml must have: $line"; fail=1; fi
+done
+# In the script-test leg every step that is Rust's alone is skipped, and no script test is. The voice
+# clean-up step reads matrix.features, which that leg doesn't have.
+steps=$(awk '
+  /^  build-and-test:/ { job = 1; next }
+  job && /^  [^ ]/ { exit }
+  job && /^      - / { name = $0; sub(/^      - (name: |uses: )?/, "", name); cond[name] = ""; order[++n] = name }
+  job && /^        if: / && name { c = $0; sub(/^        if: /, "", c); cond[name] = c }
+  END { for (i = 1; i <= n; i++) print order[i] "|" cond[order[i]] }
+' .github/workflows/ci.yml)
+step_case() { # step, want condition
+  if grep -qxF "$1|$2" <<<"$steps"; then
+    echo "ok   build-and-test step '$1' runs if: ${2:-always}"
+  else
+    echo "FAIL build-and-test step '$1' must have if: ${2:-nothing}, has [$(grep -F "$1|" <<<"$steps")]"
+    fail=1
+  fi
+}
+for step in Swatinem/rust-cache@v2 "Rust build" "Install bd" "Rust tests" Clippy; do step_case "$step" matrix.rust; done
+for step in "Release script tests" "Script tests under bash 3.2"; do step_case "$step" matrix.ui; done
 # A PR skips the macOS legs, so a Linux job checks Rust formatting on every run, and ci-gate
 # requires it: a fmt slip shows on the PR instead of dropping it from the merge queue.
 fmt_job=$(awk '

@@ -229,3 +229,14 @@ it("never runs a request whose message was deleted before it was taken, and lets
   expect(events.filter((e: Msg) => e.kind === "request").map((e: Msg) => e.data)).toEqual([{ id: taken, state: "taken" }, { id: waiting, state: "cancelled" }, { id: taken, state: "done" }]);
   expect(JSON.stringify(events)).not.toContain("Fix the build");
 });
+
+it("keeps a channel whose messages were all deleted, so an agent that took a request there can finish", async () => {
+  const p = await project();
+  const [ada, bo] = [await p.member("ada"), await p.member("bo")];
+  const { id: channel } = (await p.api(p.host, "POST", "/channels", { name: "Builds" })).body;
+  const id = await ask(p, ada, bo, { channel });
+  await set(p, bo, id, "taken");
+  expect((await p.api(ada, "DELETE", `/messages/${id}`, {})).status).toBe(200);
+  expect((await p.api(p.host, "DELETE", `/channels/${channel}`, {})).body).toEqual({ error: "channel_used" });
+  expect((await set(p, bo, id, "done")).status).toBe(200);
+});

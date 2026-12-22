@@ -14,8 +14,14 @@ export const WITHHELD = "Not shown in the live stream";
 /** The longest field the redactor is given, in UTF-16 units. The redactor's memory grows to about 12
  *  times its input and never shrinks, so a longer field is withheld whole instead. */
 export const FIELD_MAX = TEXT_MAX;
-/** Projected events kept per stream; the one used longest ago goes first. */
+/** Projected events kept per stream, and about how many characters of them; the one used longest
+ *  ago goes first. A field may hold 64 KB, so the count alone would let a stream keep 64 MB. */
 export const CACHE_EVENTS = 1000;
+export const CACHE_CHARS = 4 * PAGE_CHARS;
+/** How far back a viewer may read, in the log's events: as many as the cache keeps, so paging back
+ *  and forth over them redacts each once while they fit its characters too (events of ordinary size
+ *  do; long ones are redacted again). Older messages, events and task changes aren't sent. */
+export const BACK_EVENTS = CACHE_EVENTS;
 /** The board a viewer is sent: at most this many tasks, and about this many characters of them. */
 export const FIT_TASKS = 1000;
 export const FIT_CHARS = PAGE_CHARS;
@@ -282,6 +288,15 @@ export const EVENT_RULES: Record<string, ((p: Projection, e: Event) => Fields) |
   domain: null,
   memory: null,
   channel_left: null,
+  // Who took, finished or lost a task names their node and account; any change it makes to the
+  // task is sent as a task event.
+  "lease.taken": null,
+  "lease.takeover": null,
+  "lease.done": null,
+  "lease.ended": null,
+  // That someone pressed Stop on the task's work, and how it ended, which no task event says.
+  stop: (p, { data }) => ({ outcome: data.outcome == null ? null : known(WORD)(p, data.outcome) }),
+  "stop.lifted": () => ({}),
 };
 
 /** An event as a viewer sees it, or null for a kind no viewer is sent. A kind not ruled on, and one
@@ -318,7 +333,8 @@ export class StreamView {
   private named = { seq: 0, people: new Set<string>(), imported: new Set<string>(), agents: new Set<string>() };
   private key = "";
   private projection: Projection | null = null;
-  private events = new Map<number, StreamEvent | null>();
+  private events = new Map<number, { event: StreamEvent | null; chars: number }>();
+  private eventChars = 0;
   private tasksSeen = new Map<string, { seq: number; task: Fields }>();
 
   constructor(private log: ProjectLog, readonly stream: string) {
@@ -347,6 +363,7 @@ export class StreamView {
       this.key = key;
       this.projection = new Projection(ctx.level, ctx.host.id, people);
       this.events.clear();
+      this.eventChars = 0;
       this.tasksSeen.clear();
     }
     return this.projection;
@@ -355,13 +372,27 @@ export class StreamView {
   private event(p: Projection, e: Event): StreamEvent | null {
     // Another stream's change would read as this one's.
     if (e.kind === "stream" && e.ref !== this.stream) return null;
-    const seen = this.events.get(e.seq);
-    const out = seen !== undefined ? seen : projectEvent(p, e);
+    let seen = this.events.get(e.seq);
+    if (seen) this.events.delete(e.seq);
+    else {
+      const event = projectEvent(p, e);
+      // UTF-16 units of the event as it is sent: about what it holds, not its exact memory.
+      seen = { event, chars: event ? JSON.stringify(event).length : 0 };
+      this.eventChars += seen.chars;
+    }
     // The map keeps the order of use: the one used longest ago goes first.
-    this.events.delete(e.seq);
-    this.events.set(e.seq, out);
-    if (this.events.size > CACHE_EVENTS) this.events.delete(this.events.keys().next().value!);
-    return out;
+    this.events.set(e.seq, seen);
+    while (this.events.size > CACHE_EVENTS || this.eventChars > CACHE_CHARS) {
+      const [oldest, { chars }] = this.events.entries().next().value!;
+      this.events.delete(oldest);
+      this.eventChars -= chars;
+    }
+    return seen.event;
+  }
+
+  /** The newest event a viewer may no longer read. */
+  private floor(): number {
+    return Math.max(0, this.log.head() - BACK_EVENTS);
   }
 
   private task(p: Projection, task: Fields & { id?: unknown; seq?: unknown }): Fields {
@@ -410,11 +441,19 @@ export class StreamView {
     return { tasks, comments, omitted: all.length - kept.size, seq: this.log.head() };
   }
 
-  /** One task with its changes, without its comments, which only their count stands for. */
-  taskWithChanges(ctx: Context, id: string): { task: Fields; changes: StreamEvent[]; comments: number } {
+  /** One task with its changes, without its comments, which only their count stands for. Changes
+   *  older than a viewer may read are left out, and `earlier` says how many. */
+  taskWithChanges(ctx: Context, id: string): { task: Fields; changes: StreamEvent[]; earlier: number; comments: number } {
     const p = this.at(ctx);
     const { task, changes, comments } = this.log.task(id);
-    return { task: this.task(p, task), changes: changes.map((e) => this.event(p, e)).filter((e): e is StreamEvent => e !== null), comments: comments.length };
+    const floor = this.floor();
+    const recent = changes.filter((e) => e.seq > floor);
+    return {
+      task: this.task(p, task),
+      changes: recent.map((e) => this.event(p, e)).filter((e): e is StreamEvent => e !== null),
+      earlier: changes.length - recent.length,
+      comments: comments.length,
+    };
   }
 
   /** The channels anyone let in can read. */
@@ -423,11 +462,14 @@ export class StreamView {
     return { channels: this.log.channels(this.user).map((c) => projectChannel(p, c)), seq: this.log.head() };
   }
 
-  /** A channel's messages before `before`, as `ProjectLog.messages` pages them. A private channel is
-   *  refused as one that doesn't exist. */
+  /** A channel's messages before `before`, as `ProjectLog.messages` pages them, back to the oldest a
+   *  viewer may read. A private channel is refused as one that doesn't exist. */
   messages(ctx: Context, channel: string, before: number): { messages: StreamEvent[]; more: boolean } {
     const p = this.at(ctx);
-    const { messages, more } = this.log.messages(this.user, channel, before);
+    const floor = this.floor();
+    const page = this.log.messages(this.user, channel, before);
+    const messages = page.messages.filter((e) => e.seq > floor);
+    const more = page.more && messages.length === page.messages.length && (messages[0]?.seq ?? 0) > floor + 1;
     return { messages: messages.map((e) => this.event(p, e)).filter((e): e is StreamEvent => e !== null), more };
   }
 
@@ -439,11 +481,15 @@ export class StreamView {
     return { host: ctx.host.id, members: [host, ...rest].map((m) => projectMember(p, m)), seq: this.log.head() };
   }
 
-  /** What happened after `since` that the stream may see, projected, in the log's pages. */
-  since(ctx: Context, since: number): Omit<Page, "events"> & { events: StreamEvent[] } {
+  /** What happened after `since` that the stream may see, projected, in the log's pages, from no
+   *  further back than a viewer may read. `truncated` says events after `since` were left out, so a
+   *  viewer that kept state from then reads the board, channels and people again. */
+  since(ctx: Context, since: number): Omit<Page, "events"> & { events: StreamEvent[]; truncated?: true } {
     const p = this.at(ctx);
-    const page = this.log.since(this.user, since);
-    return { ...page, events: page.events.map((e) => this.event(p, e)).filter((e): e is StreamEvent => e !== null) };
+    const floor = this.floor();
+    const page = this.log.since(this.user, Math.max(since, floor));
+    const events = page.events.map((e) => this.event(p, e)).filter((e): e is StreamEvent => e !== null);
+    return { ...page, events, ...(since < floor && { truncated: true as const }) };
   }
 
   /** An event as it happens, projected for this stream, or null when the stream isn't sent it. */

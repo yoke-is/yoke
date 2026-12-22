@@ -24,6 +24,20 @@ impl<W: Write> Live<W> {
         self.with(true, |s| s.send(text))
     }
 
+    /// Bring the running agent down to `to` now: true once the lines that do it went, false when
+    /// its runtime can't lower it in place.
+    pub fn lower(&self, to: super::Access) -> io::Result<bool> {
+        let mut in_place = true;
+        self.with(false, |s| match s.lower(to) {
+            Some(lines) => lines,
+            None => {
+                in_place = false;
+                Vec::new()
+            }
+        })?;
+        Ok(in_place)
+    }
+
     /// Answer the tool call [`super::Event::Call`] `id`. A call may be answered from another
     /// thread while [`Live::pump`] reads on.
     pub fn answer(&self, id: &str, reply: Result<String, String>) -> io::Result<()> {
