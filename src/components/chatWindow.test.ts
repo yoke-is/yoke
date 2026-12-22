@@ -847,6 +847,26 @@ describe("after a slow redraw", () => {
     expect(box.scrollTop).toBe(600);
   });
 
+  it("goes by the distance from the end when Show earlier's redraw takes away the message being read", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const { box, size, reader } = await shown(40);
+    layOut(box);
+    // The older turns make it 2000 px taller as they are drawn.
+    Object.defineProperty(size, "height", { get: () => (turnIds(box).length > 30 ? 8000 : 6000) });
+    reader(400);
+    box.dispatchEvent(new Event("scroll"));
+    const kept = box.querySelectorAll<HTMLElement>("[data-msg]")[4].dataset.msg!.split("#")[0];
+    box.querySelector<HTMLButtonElement>(".chat-earlier")!.click();
+    chat.threads.set("w", chat.threads.get("w")!.filter((e) => e.id !== kept));
+    chatView(p as never);
+    await Promise.resolve();
+    pass(100);
+    expect(box.querySelector(`[data-msg^="${kept}#"]`)).toBeNull();
+    expect(box.querySelector('[data-msg^="t0#"]')).not.toBeNull();
+    expect(box.scrollTop).toBe(2400);
+  });
+
   it("follows the end for a reader who stayed there", async () => {
     const { box, size, lands, redraw } = await shown();
     await redraw(1500);

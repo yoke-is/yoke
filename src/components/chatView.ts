@@ -860,7 +860,7 @@ function putBack(s: Scroller, room = 0) {
   } else if (fromBottom !== null) {
     // Earlier messages were drawn above. What came in below is drawn too, and moves the end: go by
     // the message they read.
-    if (reading) s.anchor = reading;
+    if (reading && anchorIn(s.el, reading)) s.anchor = reading;
     else s.below = fromBottom;
     s.pinned = null;
     hold(s);
