@@ -573,6 +573,10 @@ describe("while the reader scrolls", () => {
     return { box, size, landed, press, draw: () => chatView(p as never) };
   };
 
+  /** The thread grows by 1000 px as the rest of a page goes on it. */
+  const tallerWithMore = (box: HTMLElement, size: { height: number }) =>
+    Object.defineProperty(size, "height", { get: () => (turnIds(box).length > 30 ? 2000 : 1000) });
+
   it("waits to draw what arrives, and leaves the rail's marks as they are until then", async () => {
     const { box, landed } = await shown(5);
     const marks = () => box.parentElement!.querySelector<HTMLElement>(".rail-line i")!.title;
@@ -600,13 +604,13 @@ describe("while the reader scrolls", () => {
     }
   });
 
-  it("draws the rest of a page above a reader who scrolled up, once they stop, and leaves them where they were", async () => {
+  it("draws the rest of a page above a reader who scrolled up, once they stop, and nothing older until asked", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      const { box, size, draw } = await shown(250);
+      const { box, draw } = await shown(250);
       expect(turnIds(box)).toHaveLength(30);
       app.render.mockClear();
-      app.render.mockImplementationOnce(() => { size.height = 2000; draw(); });
+      app.render.mockImplementationOnce(() => { draw(); });
       vi.advanceTimersByTime(149);
       box.dispatchEvent(new Event("scroll"));
       vi.advanceTimersByTime(149);
@@ -615,7 +619,6 @@ describe("while the reader scrolls", () => {
       await Promise.resolve();
       expect(turnIds(box)).toHaveLength(100);
       expect(turnIds(box)[0]).toBe("t150");
-      expect(box.scrollTop).toBe(1400);
       expect(document.activeElement).toBe(document.body);
       // Older ones than that wait for Show earlier, so the project's details above stay in reach.
       box.scrollTop = 50;
@@ -625,6 +628,24 @@ describe("while the reader scrolls", () => {
       expect(box.querySelector(".chat-earlier")?.textContent).toBe("Show 100 earlier (150 more)");
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it("holds the rest of a page back while the wheel still turns, then leaves the reader where they were, and goes on following the end for a reader back there", async () => {
+    for (const back of [false, true]) {
+      const { box, size, draw } = await shown(250);
+      tallerWithMore(box, size);
+      app.render.mockClear();
+      app.render.mockImplementationOnce(() => { draw(); });
+      // Steps at the top of what is drawn move nothing, so no scroll event says they go on.
+      box.dispatchEvent(new Event("wheel"));
+      await vi.waitFor(() => expect(app.render).toHaveBeenCalled());
+      await new Promise((done) => setTimeout(done, 100));
+      expect(turnIds(box)).toHaveLength(30);
+      if (back) box.scrollTop = 900;
+      now += 300;
+      await vi.waitFor(() => expect(turnIds(box)).toHaveLength(100));
+      expect(box.scrollTop).toBe(back ? 2000 : 1400);
     }
   });
 

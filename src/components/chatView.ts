@@ -116,8 +116,9 @@ const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: 
  *  could be read for one.
  *  `next` puts the latest redraw's messages on the page, once the reader's position can be trusted
  *  (see `step`); `callOff` stops waiting for that. `pressed`: something in the thread is being
- *  pressed, whose redraw doesn't wait for a scroll to end. `slowAt`: when the last slow redraw ended. */
-interface Scroller { el: HTMLElement; rail: Rail; top: number; win: ListWindow; fromBottom: number | null; reading?: Anchor | null; below: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; unseen: boolean; seen?: { channel: string; ids: Set<string> }; pill?: HTMLButtonElement; main?: HTMLElement; box?: HTMLElement; col?: HTMLElement; inputAt?: number; pressed?: boolean; next?: Next; callOff?: () => void; slowAt?: number; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
+ *  pressed, whose redraw doesn't wait for a scroll to end. `filled`: the coming step puts older
+ *  turns above a reader who didn't ask for them (see `fillAbove`). `slowAt`: when the last slow redraw ended. */
+interface Scroller { el: HTMLElement; rail: Rail; top: number; win: ListWindow; fromBottom: number | null; filled?: boolean; reading?: Anchor | null; below: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; unseen: boolean; seen?: { channel: string; ids: Set<string> }; pill?: HTMLButtonElement; main?: HTMLElement; box?: HTMLElement; col?: HTMLElement; inputAt?: number; pressed?: boolean; next?: Next; callOff?: () => void; slowAt?: number; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
 /** `kept`: the thread was on the page when the redraw began, so a redraw leaves it mounted, and
  *  `at` its scroll when `anchor` was read: a scroll under way (a trackpad's glide) moves it on. */
 interface ScrollRestore { anchor: Anchor | null; target: string | null; refocus: boolean; kept: boolean; at: number }
@@ -805,7 +806,8 @@ function step(s: Scroller) {
   regrow(s);
   if (!next) return;
   rememberScroll(s, true);
-  if (s.fromBottom !== null) readEarlier(s);
+  // Gone back to the end while the step waited, they follow it instead.
+  if (s.fromBottom !== null || (s.filled && !s.win.atBottom)) readEarlier(s);
   const place = placeNow(s);
   let target: string | null = null;
   keepingFocus(() => { target = next.show(); });
@@ -827,6 +829,7 @@ function putBack(s: Scroller) {
   const fromBottom = s.fromBottom;
   s.restore = null;
   s.fromBottom = s.reading = null;
+  s.filled = false;
   s.anchor = null;
   s.below = null;
   if (!restore || !s.el.isConnected) return;
@@ -948,10 +951,11 @@ function earlier(s: Scroller) {
   render();
 }
 
-/** The reader left the end: draw the rest of a page above them, keeping their place. */
+/** The reader left the end: draw the rest of a page above them, keeping their place. They pressed
+ *  nothing, so it goes on the page only once they have stopped (see `waitToStep`). */
 function fillAbove(s: Scroller) {
   if (s.restore || !s.el.isConnected || !s.earlier?.isConnected || !fillPage(s.win)) return;
-  readEarlier(s);
+  s.filled = true;
   render();
 }
 
