@@ -145,6 +145,11 @@ export function relayRoutes(toml) {
   return routes;
 }
 
+// The path to ask for a route: its own, with a made-up id for the `*`. A message link gets two ids of
+// the shape Yoke makes: with any other the relay answers a bare 404, just as the site does.
+const PROBE_ULID = "0".repeat(26);
+const probe = (route) => route === "/m/*" ? `/m/${PROBE_ULID}/${PROBE_ULID}` : route.replace("*", "release-gate");
+
 // The ROUTES production doesn't send to the relay. yoke.is's site answers any path the relay has no
 // route for, so a route is missing when it gets the same answer as a path no route covers. The
 // status alone can't tell: the relay answers 404 too, for an id it doesn't know. GET answers
@@ -163,7 +168,7 @@ export async function missingRelayRoutes(routes, get) {
     return answer;
   };
   const [api, page] = await Promise.all([control("/api/release-gate"), control("/release-gate")]);
-  const answers = await Promise.all(routes.map((r) => ask(r.replace("*", "release-gate"))));
+  const answers = await Promise.all(routes.map((r) => ask(probe(r))));
   return routes.filter((r, i) => answers[i] === (r.startsWith("/api/") ? api : page));
 }
 

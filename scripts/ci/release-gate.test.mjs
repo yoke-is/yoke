@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { messageLinkPage } from "../../relay/src/messageLinkPage";
 import { describe, expect, it } from "vitest";
 import { checkChangelogPage, compiledRelay, readChangelog, docsRelease, evaluate, missingRelayRoutes, parseWaivers, readHandled, readRange, readRelease, readSiteCommits, readSwitchCommits, relayRoutes } from "./release-gate.mjs";
 
@@ -262,6 +263,18 @@ describe("relay routes", () => {
   it("names the routes the site answers, and not the relay's own 404s", async () => {
     expect(await missingRelayRoutes(["/api/account", "/s/*", "/api/orgs/*"], get)).toEqual([]);
     expect(await missingRelayRoutes(["/api/account", "/api/account/projects", "/s/*", "/preview/*"], get)).toEqual(["/api/account/projects", "/preview/*"]);
+  });
+
+  // The relay gives a message link without two real ids a bare 404, as the site does for any path.
+  it("knows a live message link route from one production lacks", async () => {
+    const relay = async (path) => {
+      if (!path.startsWith("/m/")) return get(path);
+      const page = messageLinkPage(path.slice(3), null);
+      return { status: page.status, body: await page.text() };
+    };
+    expect(await relay("/m/release-gate")).toEqual(site("/m/release-gate"));
+    expect(await missingRelayRoutes(["/m/*", "/s/*"], relay)).toEqual([]);
+    expect(await missingRelayRoutes(["/m/*", "/s/*"], get)).toEqual(["/m/*"]);
   });
 
   it("refuses an answer that settles nothing", async () => {
