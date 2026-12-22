@@ -56,17 +56,26 @@ export function requestLimits(call: Call, projects: () => Project[]): { element:
     draw(view);
     note.textContent = said;
   };
-  const save = (command: string, args: (now: RequestCapView) => Record<string, unknown>, done: string) => {
+  const save = (command: string, args: (now: RequestCapView) => Record<string, unknown>, done: string, input?: HTMLInputElement) => {
     const id = project;
+    const sent = input?.value;
+    // Return saves with the box still focused: what was sent isn't being typed any more.
+    const settle = () => {
+      const box = boxes.find((b) => b.input === input);
+      if (box && box.input.value === sent) box.input.value = box.drawn;
+    };
     queue = queue.then(async () => {
       // Another project was picked while this waited: `shown` isn't this one's any more.
       if (!shown || id !== project) return;
       try {
         const view = await call<RequestCapView>(command, { project: id, ...args(shown) });
         if (id !== project) return;
+        settle();
         draw(view);
         note.textContent = done;
       } catch (e) {
+        if (id !== project) return;
+        settle();
         // What is saved may not be what is shown.
         await read(id, reason(e));
       }
@@ -78,7 +87,7 @@ export function requestLimits(call: Call, projects: () => Project[]): { element:
       note.textContent = to.error;
       return;
     }
-    save("request_cap_set", (now) => ({ limit: { ...now.limit, [key]: to.value }, expect: now.changes }), savedLine(who, to.value));
+    save("request_cap_set", (now) => ({ limit: { ...now.limit, [key]: to.value }, expect: now.changes }), savedLine(who, to.value), input);
   };
   undo.addEventListener("click", () => save("request_cap_undo", (now) => ({ expect: now.changes }), "Undone."));
   const open = (id: string) => {

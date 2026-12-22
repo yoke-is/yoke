@@ -60,6 +60,8 @@ it("keeps each project's limits apart, and a refused save shows what is saved", 
   expect(f.box("admins").disabled).toBe(true);
   await vi.waitFor(() => expect(f.box("admins").value).toBe("7"));
   f.log.Q.push({ admins: 8 });
+  // Return leaves the box focused.
+  f.box("admins").focus();
   f.type("admins", "3");
   await vi.waitFor(() => expect(f.says()).toBe("The limits changed."));
   expect(f.box("admins").value).toBe("8");
@@ -79,4 +81,32 @@ it("offers nothing while the limits can't be read, and reads them again at the n
   f.refresh();
   await vi.waitFor(() => expect(f.box("leads").value).toBe("4"));
   expect([f.box("leads").disabled, f.says()]).toEqual([false, ""]);
+});
+
+it("keeps a number still being typed while another box saves", async () => {
+  const f = fixture({ P: {} });
+  await vi.waitFor(() => expect(f.box("admins").disabled).toBe(false));
+  f.type("admins", "3");
+  f.box("leads").focus();
+  f.box("leads").value = "1";
+  await vi.waitFor(() => expect(f.says()).toBe("Saved: 3 a day for Admins."));
+  expect(f.box("leads").value).toBe("1");
+});
+
+it("still reads a project's limits again after a save for the one before it failed", async () => {
+  const f = fixture({ P: {}, Q: { leads: 6 } });
+  await vi.waitFor(() => expect(f.box("admins").disabled).toBe(false));
+  let fail = (_: unknown) => {};
+  f.call.mockImplementationOnce(() => new Promise((_, no) => { fail = no; }));
+  f.type("admins", "3");
+  await vi.waitFor(() => expect(f.call).toHaveBeenCalledTimes(2));
+  f.call.mockRejectedValueOnce({ message: "bad file" });
+  const pick = f.element.querySelector("select")!;
+  pick.value = "Q";
+  pick.dispatchEvent(new Event("change"));
+  await vi.waitFor(() => expect(f.says()).toContain("bad file"));
+  fail({ message: "disk full" });
+  await new Promise((r) => setTimeout(r, 0));
+  f.refresh();
+  await vi.waitFor(() => expect(f.box("leads").value).toBe("6"));
 });
