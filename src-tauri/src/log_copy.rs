@@ -480,8 +480,10 @@ pub fn clean(
         Regex::new(r"(^|[^A-Za-z0-9])(?:user|org|sess|client)_[A-Za-z0-9]{8,}").unwrap()
     });
     // Chat first, on the log as written: a redactor that takes a word for a token (`token
-    // tomorrow`) would otherwise break a run the records hold.
-    let mut text = quotes_hidden(&plain(&lines.join("\n")));
+    // tomorrow`) would otherwise break a run the records hold. Then the redactors, while a
+    // secret's key name still stands before it. Quoted phrases last, so a quoted key name can't
+    // take the name away from its value first.
+    let mut text = plain(&lines.join("\n"));
     let mut matcher = ChatMatch::new(&text);
     chat(&mut matcher);
     text = matcher.hide(&text);
@@ -510,7 +512,7 @@ pub fn clean(
         names: known.people.clone(),
         agents: known.agents.clone(),
     };
-    readable(&redact::redact(&text, Level::Full, &people))
+    quotes_hidden(&readable(&redact::redact(&text, Level::Full, &people)))
         .lines()
         .map(|l| match l.char_indices().nth(LINE_CHARS) {
             Some((at, _)) => format!("{}…", &l[..at]),
@@ -906,6 +908,20 @@ mod tests {
     }
 
     #[test]
+    fn a_quoted_key_name_doesnt_free_the_secret_after_it() {
+        let pw = ["hunter", "2xq"].concat();
+        let lines: Vec<String> = [
+            format!(r#"yoke: cfg {{"label": "two words", "password": {pw}}}"#),
+            format!(r#"yoke: error "a b" for "DATABASE_PASSWORD": {pw}"#),
+            format!("yoke: opts 'x y' 'pwd': {pw} done"),
+        ]
+        .into();
+        let out = clean(&lines, &Known::default(), None, &mut |_| {});
+        assert!(!out.contains(&pw), "{out}");
+        assert_eq!(out.matches("[hidden]").count(), 3, "{out}");
+    }
+
+    #[test]
     fn a_message_with_a_link_or_in_a_script_without_spaces_is_compared_too() {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(
@@ -1035,7 +1051,7 @@ mod tests {
             assert!(!out.contains(gone), "{gone} in:\n{out}");
         }
         assert!(
-            out.contains("yoke: project-1: ticket \"[quoted]\" unconfirmed"),
+            out.contains("yoke: project-1: ticket \"[chat]\" unconfirmed"),
             "{out}"
         );
         assert!(
