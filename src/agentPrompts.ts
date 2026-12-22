@@ -132,6 +132,12 @@ export function realPrompts(id: string): AgentPrompt[] {
   return (prompts.open.get(id) ?? []).filter((x) => !x.optional);
 }
 
+/** Whether the Inbox and a person's panel list the project's prompts: one waits on the person, or
+ *  just closed and still holds its place. */
+export function listsPrompts(id: string): boolean {
+  return realPrompts(id).length > 0 || prompts.closed.has(id);
+}
+
 /** The kitchen names of the project's agents waiting at a prompt. */
 export function waitingAgents(p: Project): string[] {
   return realPrompts(p.id).map((x) => x.agent);

@@ -119,8 +119,9 @@ describe("an agent waiting at a prompt", () => {
   });
 
   it("stays up through every read that still shows it, then stays in place with its question, no buttons and no claim that it was answered", async () => {
-    const { prompts, readPrompts } = await import("../agentPrompts");
+    const { prompts, readPrompts, listsPrompts } = await import("../agentPrompts");
     const { promptCards } = await import("./promptCard");
+    expect(listsPrompts("p")).toBe(false);
     app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? [ask] : null));
     for (let i = 0; i < 3; i++) await readPrompts(p as never, busySous as never);
     expect(promptCards(p as never).map((c) => c.querySelector("h3")?.textContent)).toEqual(["Concierge is waiting on you"]);
@@ -131,6 +132,7 @@ describe("an agent waiting at a prompt", () => {
     expect(prompts.note.has("p")).toBe(false);
     await readPrompts(p as never, busySous as never);
     expect(prompts.open.has("p")).toBe(false);
+    expect(listsPrompts("p")).toBe(true);
     for (let draw = 0; draw < 2; draw++) {
       const cards = promptCards(p as never);
       expect(cards).toHaveLength(1);
