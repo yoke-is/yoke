@@ -195,9 +195,11 @@ export function roomListSection(call: Call): { el: HTMLElement; stop: () => void
   };
 
   function show(r: OwnedRooms | null) {
-    const now = Array.isArray(r?.rooms) ? r.rooms : [];
-    quota = typeof r?.quota === "number" ? r.quota : null;
     problems = Array.isArray(r?.unlisted) ? r.unlisted : [];
+    // Which room is a moved project's old one is known only from a read of both its servers.
+    const wasOld = new Set(rooms.filter((x) => x.old_room).map((x) => x.room));
+    const now = (Array.isArray(r?.rooms) ? r.rooms : []).map((x) => (problems.length && wasOld.has(x.room) ? { ...x, old_room: true } : x));
+    quota = typeof r?.quota === "number" ? r.quota : null;
     // The rows of a server that wasn't read this time stay.
     // The test server is asked only while a project on this Mac is shared there, so a read with no
     // room from it doesn't tell of one shared from another Mac: that row stays, to press again.
@@ -236,7 +238,10 @@ export function roomListSection(call: Call): { el: HTMLElement; stop: () => void
     try {
       // Whether only the old room ended, which the list may not have known when it was pressed.
       const stillShared = await call<boolean>("room_delete", { room: r.room, relay: r.relay });
-      rooms = rooms.filter((x) => x.room !== r.room);
+      // Still shared after a press on the room the server keeps: the one it moved from ended.
+      rooms = stillShared && !r.old_room && !r.test_server
+        ? rooms.filter((x) => !(x.old_room && sameProject(x, r))).map((x) => (x.room === r.room ? { ...x, on_server: true } : x))
+        : rooms.filter((x) => x.room !== r.room);
       unsure.delete(r.room);
       status = stillShared
         ? oldEnded(nameOf(r))

@@ -600,14 +600,27 @@ describe("Stop sharing that gets no clear answer", () => {
     const h = byHand();
     const el = await mount(h.call);
     await h.answer(h.reads[0], listed([kept, old]));
-    // Another press makes it read the list again.
+    // Another press makes it read the list again. The Mac app can only tell that a room is the old
+    // one while the live server says it keeps the project.
     buttons(el, "End old sharing…")[0].click();
     buttons(el, "End old sharing")[0].click();
     await h.fail(h.deletes[0], "Sharing is busy right now");
-    await h.answer(h.reads[1], down === "test" ? listed([kept], [unread(UNREACHABLE, "Yoke's test server")]) : listed([old], [unread(UNREACHABLE)]));
+    await h.answer(h.reads[1], down === "test" ? listed([kept], [unread(UNREACHABLE, "Yoke's test server")]) : listed([{ ...old, old_room: false }], [unread(UNREACHABLE)]));
     expect(el.querySelectorAll("li")).toHaveLength(2);
     expect(buttons(el, "End old sharing…")).toHaveLength(1);
     expect(el.textContent).toContain("This list may be out of date.");
+  });
+
+  it("keeps the project's row when the server keeps it and only its old room ended", async () => {
+    const h = byHand();
+    const el = await mount(h.call);
+    await h.answer(h.reads[0], listed([HERE, ELSEWHERE]));
+    await stopSharing(el);
+    await h.answer(h.deletes[0], true);
+    await h.answer(h.reads[1], listed([], [unread(UNREACHABLE)]));
+    expect(el.textContent).toContain("Ended the old sharing for Website.");
+    expect(el.querySelectorAll("li")).toHaveLength(2);
+    expect(el.querySelectorAll("li")[0].textContent).toContain("kept on Yoke's server");
   });
 
   it("doesn't ask for another press once the project is kept on the server, where there is none", async () => {

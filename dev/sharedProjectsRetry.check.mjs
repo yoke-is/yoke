@@ -39,6 +39,7 @@ try {
   await open('sharedlist=once');
   await section.locator('li').first().waitFor();
   const listed = await section.locator('li').count();
+  assert.equal(listed, 5);
   await stopSharing();
   await section.getByText('This list may be out of date.').waitFor();
   assert.equal(await section.locator('li').count(), listed - 1);
