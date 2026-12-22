@@ -24,6 +24,11 @@ pub struct Contact {
     /// The key the Mac offers, as `SHA256:…`, while it waits to be trusted.
     pub fingerprint: Option<String>,
     pub key_type: Option<String>,
+    /// For `trust`: the shown key is already trusted here for this Mac under another name, so
+    /// Trust adds only the name Yoke now reaches it by.
+    pub known_key: bool,
+    /// That other name, when its entry names it (a hashed entry doesn't).
+    pub known_as: Option<String>,
     /// Steps Yoke took for this Mac that can still be undone.
     pub undo: Vec<&'static str>,
 }
@@ -231,14 +236,6 @@ fn offers(link: &dyn Link, reach: &WorkerReach) -> Result<Offers> {
     Ok((target, name, lines))
 }
 
-/// The key to show: the preferred one the Mac offers, its kind and fingerprint.
-fn offered(link: &dyn Link, reach: &WorkerReach) -> Result<(String, String, String)> {
-    let (_, _, lines) = offers(link, reach)?;
-    let (line, kind) = lines.into_iter().next().unwrap_or_default();
-    let fingerprint = link.fingerprint(&line)?;
-    Ok((line, kind, fingerprint))
-}
-
 fn valid_key(kind: &str, key: &str) -> bool {
     KINDS.contains(&kind)
         && !key.is_empty()
@@ -256,6 +253,8 @@ pub fn look(link: &dyn Link, host: &str) -> Result<Contact> {
         address: reach.address.clone(),
         fingerprint: None,
         key_type: None,
+        known_key: false,
+        known_as: None,
         undo: undoable(link, host),
     };
     match reach.step {
@@ -269,14 +268,64 @@ pub fn look(link: &dyn Link, host: &str) -> Result<Contact> {
             } else if target.proxied {
                 contact.step = "proxied";
             } else {
-                let (_, kind, fingerprint) = offered(link, &reach)?;
+                let (_, _, lines) = offers(link, &reach)?;
+                let files = target.files();
+                // A key already trusted under another name is shown first, whatever its type, so
+                // Trust saves that same key under the new name.
+                let known = lines
+                    .iter()
+                    .find_map(|(line, kind)| trusted_as(&files, line).map(|n| (line, kind, n)));
+                let (line, kind) = match &known {
+                    Some((line, kind, _)) => (*line, *kind),
+                    // offers() refuses a Mac that offers none.
+                    None => (&lines[0].0, &lines[0].1),
+                };
                 contact.step = "trust";
-                contact.fingerprint = Some(fingerprint);
-                contact.key_type = Some(kind);
+                contact.fingerprint = Some(link.fingerprint(line)?);
+                contact.key_type = Some(kind.clone());
+                contact.known_key = known.is_some();
+                contact.known_as = known.and_then(|(_, _, name)| name);
             }
         }
     }
     Ok(contact)
+}
+
+/// Whether the key in `line` (`name kind key`) is trusted in any of `files` under some name:
+/// `Some` with that entry's first plain name, or `Some(None)` for a hashed entry. A `@revoked`
+/// line for the key means it isn't trusted anywhere, as ssh treats it; a `@cert-authority` line
+/// trusts keys signed by it, not the key itself.
+fn trusted_as(files: &[PathBuf], line: &str) -> Option<Option<String>> {
+    let mut words = line.split_whitespace().skip(1);
+    let (kind, key) = (words.next()?, words.next()?);
+    let mut found = None;
+    for file in files {
+        for entry in std::fs::read_to_string(file).unwrap_or_default().lines() {
+            let fields: Vec<&str> = entry.split_whitespace().collect();
+            let (marker, rest) = match fields.first() {
+                Some(m) if m.starts_with('@') => (Some(*m), &fields[1..]),
+                Some(f) if !f.starts_with('#') => (None, &fields[..]),
+                _ => continue,
+            };
+            if rest.len() < 3 || rest[1] != kind || rest[2] != key {
+                continue;
+            }
+            match marker {
+                Some("@revoked") => return None,
+                Some(_) => {}
+                None if found.is_none() => {
+                    found = Some(
+                        rest[0]
+                            .split(',')
+                            .find(|n| !n.starts_with('|') && !n.starts_with('!'))
+                            .map(str::to_string),
+                    );
+                }
+                None => {}
+            }
+        }
+    }
+    found
 }
 
 /// The Mac an address reaches, as the log's entries are compared for it: without the account

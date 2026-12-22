@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const app = vi.hoisted(() => ({call:vi.fn(), contact:vi.fn()}));
-const ready = {step:'ready',address:'fake-worker.local',fingerprint:null,key_type:null,undo:[]};
+const ready = {step:'ready',address:'fake-worker.local',fingerprint:null,key_type:null,known_key:false,known_as:null,undo:[]};
 // First contact answers apart from the setup steps, so each test's queue of setup answers holds.
 vi.mock("../app",()=>({call:(cmd:string,args:unknown)=>/^worker_(contact|trust|authorize)/.test(cmd)?app.contact(cmd,args):app.call(cmd,args)}));
 beforeEach(()=>{vi.resetModules(); app.call.mockReset(); app.contact.mockReset(); app.contact.mockResolvedValue(ready); document.body.replaceChildren();});
@@ -446,6 +446,12 @@ it('offers the key line for a turned-down sign-in, and no fix for a Mac that is 
 
 describe('a Mac Yoke has never reached', () => {
  const fp='SHA256:q2B8m3cT7yVx1LkPz0FhR9wJdA6sNeUoGi4XbM5tKc';
+ it('shows a key already trusted under another name with its fingerprint, no command to check it, and Trust', async () => {
+  const view=await form();
+  app.contact.mockResolvedValueOnce({...ready,step:'trust',fingerprint:fp,key_type:'ssh-ed25519',known_key:true,known_as:'100.64.0.7'});
+  click(view,'Check this Mac');await flush();
+  expect([view.querySelector('.worker-contact h4')!.textContent, view.querySelector('.worker-fingerprint')!.textContent, view.querySelector('.worker-key-command'), buttons(view).includes('Trust this Mac')]).toEqual(['fake-worker.local is a Mac you already trust', fp, null, true]);
+ });
  it('shows the key it offers, trusts it only at the press, then asks for the password once and goes on to the check', async () => {
   const view=await form();
   app.contact.mockResolvedValueOnce({...ready,step:'trust',fingerprint:fp,key_type:'ssh-ed25519'});

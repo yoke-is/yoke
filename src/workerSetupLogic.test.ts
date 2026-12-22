@@ -54,13 +54,21 @@ it("puts this Mac's key on a plain address in one line, and offers none for any 
 });
 
 import { contactStep, firstSshCommand, hostKeyCommand, type WorkerContact } from "./workerSetupLogic";
-const contact = (step: WorkerContact["step"]): WorkerContact => ({ step, address: "Mini.local", fingerprint: "SHA256:abc", key_type: "ssh-ed25519", undo: [] });
+const contact = (step: WorkerContact["step"]): WorkerContact => ({ step, address: "Mini.local", fingerprint: "SHA256:abc", key_type: "ssh-ed25519", known_key: false, known_as: null, undo: [] });
 it("names the one-time step a new worker Mac needs, by the name it was picked by", () => {
   expect(contactStep(contact("trust"), "Studio Mac mini")?.title).toBe("Is this your Studio Mac mini?");
   expect(contactStep(contact("trust"), "Studio Mac mini")?.say).toContain("(Mini.local)");
   expect(contactStep(contact("changed"), "Studio Mac mini")?.say).toContain("won't connect");
   expect(contactStep(contact("login"), "Studio Mac mini")?.say).toContain("isn't saved");
   expect([contactStep(contact("ready"), "x"), contactStep(contact("unreachable"), "x")]).toEqual([null, null]);
+});
+
+it("says a Mac whose key is already trusted under another name is that Mac, naming the name when it can", () => {
+  expect(contactStep({ ...contact("trust"), known_key: true, known_as: "100.64.0.7" }, "Studio Mac mini")).toEqual({
+    title: "Studio Mac mini is a Mac you already trust",
+    say: "This Mac already trusts the key Studio Mac mini (Mini.local) offers: it's saved here as 100.64.0.7. Yoke now reaches it by this name, which ssh checks on its own. Trust it under this name too, once.",
+  });
+  expect(contactStep({ ...contact("trust"), known_key: true, known_as: null }, "Studio Mac mini")?.say).toContain("saved here as another name.");
 });
 
 it("shows the command that prints the offered key's fingerprint on the worker Mac", () => {

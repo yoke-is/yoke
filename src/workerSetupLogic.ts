@@ -77,10 +77,17 @@ export interface WorkerContact {
   address: string;
   fingerprint: string | null;
   key_type: string | null;
+  /** The shown key is already trusted on this Mac under another name (`known_as`, null when hashed). */
+  known_key: boolean;
+  known_as: string | null;
   undo: ("trust" | "authorize")[];
 }
 /** The one-time step a Mac needs before setup goes on, worded for the person; null when none. */
 export function contactStep(c: WorkerContact, mac: string): { title: string; say: string } | null {
+  if (c.step === "trust" && c.known_key) return {
+    title: `${mac} is a Mac you already trust`,
+    say: `This Mac already trusts the key ${mac} (${c.address}) offers: it's saved here as ${c.known_as ?? "another name"}. Yoke now reaches it by this name, which ssh checks on its own. Trust it under this name too, once.`,
+  };
   if (c.step === "trust") return {
     title: `Is this your ${mac}?`,
     say: `Yoke hasn't connected to ${mac} (${c.address}) before. It offers the key below. To be sure it's your Mac and not another one answering in its name, open Terminal on ${mac} and run the command below: it shows the same key. Then trust it, once.`,

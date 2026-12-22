@@ -208,7 +208,7 @@ export function workerSetup(): HTMLElement {
         h("h4", {}, step.title),
         h("p", {}, step.say),
         reach!.step === "trust" ? h("p", { class: "worker-fingerprint" }, h("code", { "aria-label": "Key the Mac offers" }, reach!.fingerprint ?? "")) : null,
-        reach!.step === "trust" ? h("p", { class: "worker-key-command" }, h("code", {}, hostKeyCommand(reach!.key_type)), copyButton(() => hostKeyCommand(reach!.key_type), "Copy command")) : null,
+        reach!.step === "trust" && !reach!.known_key ? h("p", { class: "worker-key-command" }, h("code", {}, hostKeyCommand(reach!.key_type)), copyButton(() => hostKeyCommand(reach!.key_type), "Copy command")) : null,
         reach!.step === "trust" ? button("Trust this Mac", () => void contactAction("worker_trust", { fingerprint: reach!.fingerprint }), "btn primary worker-trust") : null,
         reach!.step === "proxied" ? h("p", { class: "worker-first-ssh" }, h("code", {}, firstSshCommand(reach!.address)), copyButton(() => firstSshCommand(reach!.address), "Copy command")) : null,
         reach!.step === "proxied" ? button("Check again", () => { reach = null; void run("worker_check"); }, "btn worker-contact-again") : null,
