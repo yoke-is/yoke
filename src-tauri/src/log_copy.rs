@@ -592,6 +592,15 @@ fn redactions(text: &str, views: &[View]) -> (Vec<Hit>, Vec<Hit>) {
             .captures_iter(&view.text)
             .filter_map(|c| (1..=4).find_map(|i| c.get(i)));
         secrets.extend(named.map(|m| view.log(&m.range())));
+        // On the line after its name, all of that line, as when both are on one.
+        static BELOW: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(
+                r#"(?i)(?:password|passwd|secret|token|credential|api[_-]?key|private[_-]?key)[\w-]*["']?[ \t]*[:=][ \t]*\n([^\n]+)"#,
+            )
+            .unwrap()
+        });
+        let below = BELOW.captures_iter(&view.text).filter_map(|c| c.get(1));
+        secrets.extend(below.map(|m| view.log(&m.range())));
         let shaped = crate::report::secrets(&view.text).into_iter();
         secrets.extend(shaped.map(|r| view.log(&r)));
     }
@@ -782,9 +791,14 @@ fn name_hits(text: &str, known: &Known) -> Vec<Hit> {
                 continue;
             };
             if words.len() > 1 && !agent(&name) {
-                let pairs = words[1..]
+                // With its last word, and each other but an initial (`mark a` is ordinary words).
+                let last = words.len() - 1;
+                let pairs = words
                     .iter()
-                    .flat_map(|w| [vec![*first, *w], vec![*w, *first]]);
+                    .enumerate()
+                    .skip(1)
+                    .filter(|(i, w)| *i == last || w.chars().count() >= 3 || runs_on(w));
+                let pairs = pairs.flat_map(|(_, w)| [vec![*first, *w], vec![*w, *first]]);
                 for form in pairs.chain([words.clone()]) {
                     forms.insert(form.iter().map(|w| w.to_lowercase()).collect());
                 }
@@ -817,7 +831,8 @@ fn name_hits(text: &str, known: &Known) -> Vec<Hit> {
                 || text[..r.start].ends_with('@')
         }));
         static MAC: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"(?i)^'?s[- _](?:macbook|imac|mac|mini|mbp|air|iphone|ipad)").unwrap()
+            Regex::new(r"(?i)^'?s[- _](?:macbook|imac|mac|mini|mbp|air|iphone|ipad)(?:[^a-z]|$)")
+                .unwrap()
         });
         hits.extend(re.find_iter(text).filter_map(|m| {
             let start = !text[..m.start()].ends_with(char::is_alphabetic);
@@ -877,7 +892,8 @@ pub fn clean(
     static MEMBER: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?:^|[^A-Za-z0-9])((?:user|org|sess|client)_[A-Za-z0-9]{8,})").unwrap()
     });
-    static COLOUR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\x1b\[[0-9;]*m").unwrap());
+    static COLOUR: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\x1b\[[0-?]*[ -/]*[@-~]").unwrap());
     let text = plain(&lines.join("\n"));
     let mut text = COLOUR.replace_all(&text, "").into_owned();
     if let Some(home) = home.filter(|h| h.len() > 1) {
@@ -903,7 +919,7 @@ pub fn clean(
     // An account on another Mac (`dwhitfield@mac-mini`; a package's version isn't one), and this
     // Mac's own.
     static ACCOUNT: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"([\p{L}\p{N}._%+-]+)@(?:v?[A-Za-uw-z_-]|v[A-Za-z_-])").unwrap()
+        Regex::new(r"([\p{L}\p{N}._%+-]+)@(?:[A-Za-uw-z_-]|v[A-Za-z_-]|\d{1,3}(?:\.\d{1,3}){3}|\[?[0-9A-Fa-f]{0,4}:[0-9A-Fa-f:]+)").unwrap()
     });
     let own = home.and_then(folder_name).filter(|n| n.len() >= 3);
     let own = own.map(|n| Regex::new(&format!("(?i){}", regex::escape(&n))).expect("escaped"));
@@ -1891,6 +1907,9 @@ mod tests {
                 pw.as_str(),
             ),
             (format!("yoke: op said password:\n  {pw}"), pw.as_str()),
+            ("yoke: op said password:\n  hunter&2xq9z".to_string(), "2xq9z"),
+            ("yoke: op said password:\n  correct horse battery".to_string(), "battery"),
+            (format!("yoke: \u{1b}[31mpassword\u{1b}[m\u{1b}[K: {pw}"), pw.as_str()),
             (
                 format!("yoke: \u{1b}[31mpassword\u{1b}[0m: {pw}"),
                 pw.as_str(),
@@ -2142,15 +2161,23 @@ mod tests {
     }
 
     #[test]
+    fn an_initial_or_a_longer_word_doesnt_make_ordinary_words_a_name() {
+        let known = from_records("Moonbase", "/tmp/x9", &["Mark A. Jones", "Grant Lowe"]);
+        let line = "yoke: mark a task done; grants minimum access";
+        assert_eq!(cleaned(line, &known), line);
+    }
+
+    #[test]
     fn an_account_on_another_mac_and_this_macs_own_are_hidden() {
         let lines = [
             "stop: reopened kitchen moonbase on dwhitfield@mac-mini",
+            "yoke: dwhitfield@100.64.0.3: denied; pat@[fd7a:115c::1]",
             "yoke: dwhit is denied; actions/checkout@v4 and vite@5.1 ok; asked @otter",
         ]
         .map(String::from);
         assert_eq!(
             clean(&lines, &Known::default(), Some("/Users/dwhit"), &mut |_| {}),
-            "stop: reopened kitchen moonbase on [user]@mac-mini\nyoke: [user] is denied; actions/checkout@v4 and vite@5.1 ok; asked @otter"
+            "stop: reopened kitchen moonbase on [user]@mac-mini\nyoke: [user]@[ip]: denied; [user]@[[ip]]\nyoke: [user] is denied; actions/checkout@v4 and vite@5.1 ok; asked @otter"
         );
     }
 }
