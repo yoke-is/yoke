@@ -17,6 +17,15 @@ pub struct Ids {
     pattern: Regex,
 }
 
+/// A head any id could have: it may run over hyphens, so `non-blocking-yoke-zo7py` and a
+/// hyphenated prefix are one id-shaped word.
+const ANY_HEAD: &str = r"[a-z][a-z0-9]*(?:-[a-z][a-z0-9]*)*";
+
+/// Words shaped like an id with one of `heads`.
+fn shaped(heads: &str) -> Regex {
+    Regex::new(&format!(r"(?i)(?:{heads})-[a-z0-9]{{3,}}(?:\.[0-9]+)*")).expect("valid pattern")
+}
+
 /// The distinct prefixes of `ids` (`yoke` for `yoke-7k2.5`).
 pub fn prefixes<'a>(ids: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     let mut out: Vec<String> = ids.into_iter().filter_map(prefix).collect();
@@ -52,23 +61,31 @@ impl Ids {
         );
         known.sort();
         known.dedup();
-        // With no prefix known, a head may run over hyphens, so `non-blocking-yoke-zo7py` and a
-        // hyphenated prefix are one id-shaped word.
         let heads = if known.is_empty() {
-            r"[a-z][a-z0-9]*(?:-[a-z][a-z0-9]*)*".to_string()
+            ANY_HEAD.to_string()
         } else {
             let mut words = vec!["task".to_string(), "epic".to_string()];
             words.extend(known.iter().map(|p| regex::escape(p)));
             words.join("|")
         };
-        let pattern = Regex::new(&format!(r"(?i)(?:{heads})-[a-z0-9]{{3,}}(?:\.[0-9]+)*"))
-            .expect("valid pattern");
+        let pattern = shaped(&heads);
         Ids {
             aliases,
             prefixes: known,
             epics: Vec::new(),
             pattern,
         }
+    }
+
+    /// The same, masking any word shaped like an id as with no prefix known, when the project may
+    /// have ids of a prefix not given (`incomplete`). Those with a pill keep their alias.
+    pub fn or_any(mut self, incomplete: bool) -> Ids {
+        if incomplete && !self.prefixes.is_empty() {
+            let known: Vec<String> = self.prefixes.iter().map(|p| regex::escape(p)).collect();
+            // The longest head first: a known `yoke` must not end the match inside `yoke-app-1ab`.
+            self.pattern = shaped(&format!("{ANY_HEAD}|{}", known.join("|")));
+        }
+        self
     }
 
     /// The same, knowing which of the ids are epics, for `masked`.
@@ -214,6 +231,16 @@ mod tests {
             ids().text("epic-abcd stays an epic"),
             "epic-••• stays an epic"
         );
+    }
+
+    #[test]
+    fn an_id_of_a_prefix_not_given_is_masked_when_there_may_be_one() {
+        let text = "yoke-0cajl.5, task-0cajl.1, newapp-zo7py, yoke-app-1ab.2 and yoke-squ";
+        assert_eq!(
+            ids().or_any(true).text(text),
+            "hidden-1, hidden-3, task-•••, task-••• and task-•••"
+        );
+        assert!(ids().or_any(false).text(text).contains("newapp-zo7py"));
     }
 
     #[test]

@@ -164,14 +164,16 @@ pub fn recent(b: &KitchenBridge, project: &Project, timeout: Duration) -> Result
 
 /// The last list Yoke read of `project`, however old, without waiting for `bd`: the Board keeps it
 /// near current while the project is open. None until one is read, and for a project whose tasks
-/// aren't in a bd store.
-pub(crate) fn held(b: &KitchenBridge, project: &Project) -> Option<Vec<Bead>> {
+/// aren't in a bd store. With whether the store is known to be as it was when the list was read.
+pub(crate) fn held(b: &KitchenBridge, project: &Project) -> Option<(Vec<Bead>, bool)> {
     // A project moved to another task store leaves its last bd list behind.
     if !matches!(TaskStore::for_project(b.store(), &project.id), Ok(None)) {
         return None;
     }
+    let folder = std::path::Path::new(&project.folder);
+    let key = project.is_local().then(|| store_key(folder)).flatten();
     let lists = b.bead_lists.lock().unwrap_or_else(|e| e.into_inner());
-    lists.get(&project.id).map(|c| c.beads.clone())
+    (lists.get(&project.id)).map(|c| (c.beads.clone(), key.is_some() && c.key == key))
 }
 
 /// The tracker decides readiness, including deferrals and dependency state.
