@@ -235,8 +235,8 @@ mod mac {
     use objc2_foundation::{NSArray, NSError, NSString, NSURL};
     use objc2_screen_capture_kit::{
         SCContentFilter, SCDisplay, SCRecordingOutput, SCRecordingOutputConfiguration,
-        SCRecordingOutputDelegate, SCShareableContent, SCStream, SCStreamConfiguration,
-        SCStreamDelegate, SCWindow,
+        SCRecordingOutputDelegate, SCRunningApplication, SCShareableContent, SCStream,
+        SCStreamConfiguration, SCStreamDelegate,
     };
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -424,7 +424,7 @@ mod mac {
     /// Start the stream on Yoke's own windows in `area`, with a recording output into `path`.
     /// `broke` is set when macOS ends the stream or the file fails on its own.
     fn record(area: Area, path: &Path, sound: bool, broke: Arc<AtomicBool>) -> Result<Live> {
-        let (display, windows) = display_under(area)?;
+        let (display, yoke) = display_under(area)?;
         // SAFETY: plain property reads and writes on objects this thread made.
         unsafe {
             let frame = display.frame();
@@ -444,10 +444,12 @@ mod mac {
                 w: right - left,
                 h: bottom - top,
             };
-            let filter = SCContentFilter::initWithDisplay_includingWindows(
+            // By application, not by window: a menu or dialog Yoke opens later is recorded too.
+            let filter = SCContentFilter::initWithDisplay_includingApplications_exceptingWindows(
                 SCContentFilter::alloc(),
                 &display,
-                &windows,
+                &yoke,
+                &NSArray::new(),
             );
             let scale = f64::from(filter.pointPixelScale()).max(1.0);
             let config = SCStreamConfiguration::new();
@@ -560,29 +562,32 @@ mod mac {
         }
     }
 
-    /// Whether the process `owner` is this Yoke. A window with no known owner isn't.
-    pub(super) fn is_ours(owner: Option<i32>) -> bool {
-        owner.and_then(|pid| u32::try_from(pid).ok()) == Some(std::process::id())
+    /// The applications a video shows: this Yoke alone.
+    type Apps = Retained<NSArray<SCRunningApplication>>;
+
+    /// Whether `pid` is this Yoke's own process.
+    pub(super) fn is_ours(pid: i32) -> bool {
+        u32::try_from(pid) == Ok(std::process::id())
     }
 
-    /// Yoke's own windows among `all`.
-    fn own_windows(all: &NSArray<SCWindow>) -> Retained<NSArray<SCWindow>> {
+    /// This Yoke among `all` running applications.
+    fn this_yoke(all: &NSArray<SCRunningApplication>) -> Apps {
+        // SAFETY: a property read.
         let ours: Vec<_> = all
             .iter()
-            // SAFETY: property reads.
-            .filter(|w| is_ours(unsafe { w.owningApplication().map(|a| a.processID()) }))
+            .filter(|a| is_ours(unsafe { a.processID() }))
             .collect();
         NSArray::from_retained_slice(&ours)
     }
 
-    /// The display holding the middle of `area`, and Yoke's own windows.
-    fn display_under(area: Area) -> Result<(Retained<SCDisplay>, Retained<NSArray<SCWindow>>)> {
+    /// The display holding the middle of `area`, and this Yoke.
+    fn display_under(area: Area) -> Result<(Retained<SCDisplay>, Apps)> {
         let (tell, told) = mpsc::channel();
         let handler = RcBlock::new(
             move |content: *mut SCShareableContent, error: *mut NSError| {
                 // SAFETY: ScreenCaptureKit passes valid objects or null for the handler's call.
                 let answer = match unsafe { (content.as_ref(), error.as_ref()) } {
-                    (Some(c), _) => Ok(unsafe { Content(c.displays(), c.windows()) }),
+                    (Some(c), _) => Ok(unsafe { Content(c.displays(), c.applications()) }),
                     (None, Some(e)) => Err(e.localizedDescription().to_string()),
                     (None, None) => Err("no displays".to_string()),
                 };
@@ -591,15 +596,15 @@ mod mac {
         );
         // SAFETY: the handler outlives the call: ScreenCaptureKit copies the block.
         unsafe { SCShareableContent::getShareableContentWithCompletionHandler(&handler) };
-        let Content(displays, windows) = match told.recv_timeout(STEP) {
+        let Content(displays, apps) = match told.recv_timeout(STEP) {
             Ok(Ok(content)) => content,
             Ok(Err(e)) => return Err(failed(&e)),
             Err(_) => return Err(failed("ScreenCaptureKit didn't answer")),
         };
-        let own = own_windows(&windows);
+        let yoke = this_yoke(&apps);
         let nowhere =
             || BridgeError::Invalid("Bring Yoke's window onto a screen to record.".into());
-        if own.is_empty() {
+        if yoke.is_empty() {
             return Err(nowhere());
         }
         let (cx, cy) = (area.x + area.w / 2.0, area.y + area.h / 2.0);
@@ -613,13 +618,13 @@ mod mac {
                     && cy >= f.origin.y
                     && cy < f.origin.y + f.size.height
             })
-            .map(|display| (display, own))
+            .map(|display| (display, yoke))
             .ok_or_else(nowhere)
     }
 
-    /// The displays and windows, handed from ScreenCaptureKit's queue to the thread that asked.
-    struct Content(Retained<NSArray<SCDisplay>>, Retained<NSArray<SCWindow>>);
-    // SAFETY: SCDisplay and SCWindow are immutable snapshots; the lists are only read by the
+    /// The displays and applications, handed from ScreenCaptureKit's queue to the thread that asked.
+    struct Content(Retained<NSArray<SCDisplay>>, Apps);
+    // SAFETY: SCDisplay and SCRunningApplication are immutable snapshots; the lists are only read by the
     // thread they go to.
     unsafe impl Send for Content {}
 }
@@ -883,10 +888,9 @@ mod tests {
     #[test]
     fn only_this_yokes_windows_are_recorded() {
         let me = i32::try_from(std::process::id()).unwrap();
-        assert!(mac::is_ours(Some(me)));
-        assert!(!mac::is_ours(Some(me + 1)));
-        assert!(!mac::is_ours(Some(-1)));
-        assert!(!mac::is_ours(None));
+        assert!(mac::is_ours(me));
+        assert!(!mac::is_ours(me + 1));
+        assert!(!mac::is_ours(-1));
     }
 
     #[test]
