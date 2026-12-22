@@ -93,6 +93,9 @@ pub struct Waits {
     pub unread: (Duration, Duration),
     /// How long a connection stays up before the reconnect backoff starts over.
     pub steady: Duration,
+    /// How long the data connection hears nothing before it asks whether the server is there,
+    /// and how long the server then gets to answer.
+    pub quiet: Duration,
 }
 
 impl Default for Waits {
@@ -101,6 +104,7 @@ impl Default for Waits {
             drop: (Duration::from_secs(1), Duration::from_secs(60)),
             unread: (Duration::from_secs(5), Duration::from_secs(300)),
             steady: Duration::from_secs(30),
+            quiet: Duration::from_secs(30),
         }
     }
 }

@@ -164,7 +164,7 @@ async function checkMissingTask(browser) {
     const { calls } = await mockNetwork(context, []);
     const page = await context.newPage();
     await page.goto(origin);
-    await page.getByLabel(/invite link/i).waitFor();
+    await page.getByRole('button', { name: /^Join project/ }).waitFor();
     await page.evaluate(() => sessionStorage.setItem('yoke.pkce', JSON.stringify({ state: 'smoke-state', verifier: 'v'.repeat(43) })));
     await page.goto(`${origin}/oauth/callback?code=smoke-code&state=smoke-state`);
     await page.getByRole('button', { name: 'Sign out', exact: true }).waitFor();
@@ -190,7 +190,7 @@ async function checkMentionMenu(browser, viewport) {
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.goto(origin);
-    await page.getByLabel(/invite link/i).waitFor();
+    await page.getByRole('button', { name: /^Join project/ }).waitFor();
     await page.evaluate(() => sessionStorage.setItem('yoke.pkce', JSON.stringify({ state: 'smoke-state', verifier: 'v'.repeat(43) })));
     await page.goto(`${origin}/oauth/callback?code=smoke-code&state=smoke-state`);
     await page.getByRole('button', { name: 'Sign out', exact: true }).waitFor();
@@ -268,7 +268,7 @@ async function checkChannels(browser, viewport) {
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.goto(origin);
-    await page.getByLabel(/invite link/i).waitFor();
+    await page.getByRole('button', { name: /^Join project/ }).waitFor();
     await page.evaluate(() => sessionStorage.setItem('yoke.pkce', JSON.stringify({ state: 'smoke-state', verifier: 'v'.repeat(43) })));
     await page.goto(`${origin}/oauth/callback?code=smoke-code&state=smoke-state`);
     await page.getByRole('button', { name: 'Sign out', exact: true }).waitFor();
@@ -401,12 +401,12 @@ try {
     const shot = view => page.screenshot({ path: `${out}/${width}x${height}-${view}.png` });
     try {
       await page.goto(origin);
-      await page.getByLabel(/invite link/i).waitFor();
+      await page.getByRole('button', { name: /^Join project/ }).waitFor();
       await shot('welcome');
       await page.evaluate(() => sessionStorage.setItem('yoke.pkce', JSON.stringify({ state: 'smoke-state', verifier: 'v'.repeat(43) })));
       await page.goto(`${origin}/oauth/callback?code=smoke-code&state=smoke-state`);
       await page.waitForFunction(() => !new URL(location.href).searchParams.has('code'));
-      await page.getByLabel(/invite link/i).waitFor();
+      await page.getByRole('button', { name: /^Join project/ }).waitFor();
 
       await page.goto(`${origin}/join/${room}#k=${key.toString('base64url')}&i=smoke-invite&r=viewer&relay=${relay}`);
       await page.waitForFunction(() => location.hash === '');
@@ -451,7 +451,7 @@ try {
 
       await sharedTab.goto(sharedLink('task', bead.id, 'b'.repeat(32), '?shared=unknown-room'));
       await sharedTab.getByText(/this browser no longer has the key to this project/i).waitFor();
-      await sharedTab.getByLabel(/invite link/i).waitFor();
+      await sharedTab.getByRole('button', { name: /^Join project/ }).waitFor();
       assert.equal(await sharedTab.locator('main.board').count(), 0);
       assert.equal(network.calls.redeem, 1, 'shared destinations never redeem an invite');
       assert.equal(network.calls.socket, 4, 'the unowned room never opens a socket');

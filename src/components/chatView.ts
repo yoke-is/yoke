@@ -12,24 +12,25 @@ import { openLive } from "./liveView";
 import { openAgentPanel } from "./agentPanel";
 import { messagePill, messageReferences } from "./messageReference";
 import { call, initBeads, render, setView, state } from "../app";
+import { refreshRequestCap, requestCapField } from "../requestCap";
 import { keepAttachmentButton, keepMessageAction } from "./keepInLibrary";
 import { drewAllAfterPress, earlierLabel, laterLabel, listWindow, showAround, showEarlier, showLater, windowEnd, windowStart, type ListWindow } from "../listWindow";
 import { beadIdsIn, beadLabel, pillDot, type Column } from "../boardLogic";
 import { workLine, type WorkState } from "../workStateLogic";
 import { beadChip } from "./beadChip";
 import { markIcon } from "./beadMark";
-import { agentGroupsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMessage, goOn, inWindow, interruptCook, interruptState, isCancelling, projectCooks, threadTurns, writableAgents } from "../chat";
+import { agentGroupsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMessage, goOn, inWindow, interruptCook, interruptState, isAskingAgain, isCancelling, projectCooks, threadTurns, writableAgents } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
 import { inCardOnly } from "../cardChatLogic";
 import { isSelectionBlock } from "../drag/selection";
-import { channelTurns, channelsOf, channelsPanel, choose as openChannel, currentChannel, hasChannels, revealChannel } from "./channelsPanel";
+import { channelTurns, channelsOf, channelsPanel, currentChannel, hasChannels, revealChannel, showChannel } from "./channelsPanel";
 import { splitChannelTags } from "../channelsLogic";
 import { button, focusKeyed, h, mount, type Child } from "../dom";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
 import { conciergeName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
-import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, authorPlace, queuedBehind, canDelete, SLOW_MS, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, canDelete, SLOW_MS, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { projectAccountableHost } from "./projectAccountable";
 import { peopleMentions } from "../people";
@@ -41,8 +42,8 @@ import { memberAvatar, photoAt } from "../photos";
 import { composer, replyTo, writeDecisionChange } from "./composer";
 import { unblockDecision } from "./unblockDecision";
 import { runAction, terminalDrawer } from "./terminalDrawer";
-import { helpCard, helpName } from "./helpCard";
-import { HELP, isHelpTurn, pendingTicket, withoutTicket } from "../help";
+import { helpCard, helpName, helpOffers, isGreeting } from "./helpCard";
+import { HELP, isHelpTurn, pendingTicket, readyHelpOffers, withoutTicket } from "../help";
 import { markdown } from "./markdownView";
 import { prText } from "./prPill";
 import { saysPr } from "../prReferenceLogic";
@@ -93,6 +94,7 @@ import { browserGuest } from "../platform";
 import { requestLine } from "../serverProjectLogic";
 import { admittedOwner, isGuestIn, onServer, ownProjects, roleIn, viewerIn } from "../role";
 import { mayCancel } from "../steerLogic";
+import { withSettingsLinks } from "../settingsLink";
 
 /** Which board column's colour each work state's mark takes. */
 const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: "backlog", working: "in_progress", blocked: "blocked", done: "done" };
@@ -555,6 +557,7 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
     Object.keys(chat.bots.aliases),
     known.map((m) => m.handle),
     roster.map((a) => [a.name, a.role, a.backend]),
+    readyHelpOffers().map((o) => o.key),
     agents.aliases[p.id] ?? null,
     state.projects.map((x) => beadMaps.map((m) => identity(m.get(x.id)))),
     [...chat.beadReadPending].sort(),
@@ -1025,6 +1028,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
         })),
       reading ? readingCardView(target ?? p, reading, who, (id) => showInChat(p.id, id)) : null,
       h("div", { class: "reply-body" }, ...paragraphs(p, display, `${p.id}:${replyKey}`, imageTools(p, replyKey))),
+      who === HELP && isGreeting(r.text) ? helpOffers(p) : null,
       reactionRow(p, replyKey),
       roleIn(p.id) === "host" && !t.bot && r.isFinal ? unblockDecision(r.text, summary => writeDecisionChange(p, replyKey, summary)) : null,
     );
@@ -1070,6 +1074,8 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   }
   // A reaction is feedback: an answer may come, but nobody waits on one.
   const wait = isReaction(t) && !t.cancelled ? "answered" : waitState(t, Date.now());
+  // Shown above the wait it restarted, so the person sees their press took.
+  const again = wait === "working" || wait === "slow" ? askedAgainNote(t, name, grouped) : [];
   if (server) {
     // Only a message to an agent waits on anything; what people write to each other doesn't.
     const line = t.cook ? requestLine(server.requests[t.id], name, t.answered) : null;
@@ -1084,20 +1090,40 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
       f.append(h("div", { class: "working" }, cancel));
     }
   }
-  else if ((wait === "working" || wait === "slow") && t.cook && stoppedSince(chat.threads.get(p.id) ?? [], t)) f.append(interruptedWait(p, t, name, wait === "slow" && mine, grouped));
-  else if (wait === "working") f.append(working(p, t, target, mine, name, grouped));
+  else if ((wait === "working" || wait === "slow") && t.cook && stoppedSince(chat.threads.get(p.id) ?? [], t)) f.append(...again, interruptedWait(p, t, name, wait === "slow" && mine, grouped));
+  else if (wait === "working") f.append(...again, working(p, t, target, mine, name, grouped));
   else if (wait === "slow") {
     f.append(
+      ...again,
       h(
         "div",
         { class: "working slow" },
         `No answer from ${name} after 10 minutes.`,
-        // Asking again resends as the viewer, so only for their own messages.
-        mine ? withContext(button(grouped ? `Ask ${name} again` : "Ask again", () => void askAgain(p, t), "link"), controlContext(`Send this message to ${name} again`, p)) : null,
+        // Only on the viewer's own message, and only for the host (askAgainButton checks that).
+        mine ? askAgainButton(p, t, name, grouped) : null,
       ),
     );
   }
   return f;
+}
+
+/** The press that asks `name` again for an answer to `t`; held while that is under way. The host's
+ *  alone: their app reads the agent's queue to remind it instead of sending a second copy, which an
+ *  invited person's Yoke can't ask the host's app to do. */
+function askAgainButton(p: Project, t: Turn, name: string, grouped: boolean): HTMLElement | null {
+  if (roleIn(p.id) !== "host") return null;
+  const b = withContext(button(grouped ? `Ask ${name} again` : "Ask again", () => void askAgain(p, t), "link ask-again"), controlContext(`Ask ${name} again for an answer to this message`, p));
+  (b as HTMLButtonElement).disabled = isAskingAgain(t.id);
+  return b;
+}
+
+/** That `t` was asked again, and when: what the person sees right after pressing Ask again. */
+function askedAgainNote(t: Turn, name: string, grouped: boolean): HTMLElement[] {
+  const who = grouped ? `${name}: ` : "";
+  if (isAskingAgain(t.id)) return [h("div", { class: "working note asked-again" }, `${who}Asking again…`)];
+  if (!t.askedAgain) return [];
+  const how = t.askedAgain.resent ? `${name} no longer had it, so it was sent again` : `${name} still had it, so it was reminded of it`;
+  return [h("div", { class: "working note asked-again", title: how }, `${who}Asked again at ${time(t.askedAgain.at)}`)];
 }
 
 /** Which disclosures of routine updates are open, by project and first update: a redraw keeps them. */
@@ -1206,8 +1232,8 @@ function interruptedWait(p: Project, t: Turn, name: string, slow: boolean, group
   // lets that person's requests through and otherwise refuses with its reason. No steer goes from a browser.
   const steers = roleIn(p.id) === "host" || (!!admittedOwner(p.id) && !browserGuest);
   const back = steers && !later && !busy(t) ? button("Tell it to go on", () => void goOn(p, t.to, t.cook!), "link") : null;
-  // Past 10 minutes, the sender can still ask again, as for any message left unanswered.
-  const again = slow ? withContext(button(grouped ? `Ask ${name} again` : "Ask again", () => void askAgain(p, t), "link"), controlContext(`Send this message to ${name} again`, p)) : null;
+  // Past 10 minutes, the host can still ask again about their own message, as for any left unanswered.
+  const again = slow ? askAgainButton(p, t, name, grouped) : null;
   return h("div", { class: "working note interrupted-wait" }, `${name} was interrupted, so no answer will come until it's told to go on. `, back, back && again ? " " : null, again);
 }
 
@@ -1236,7 +1262,7 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
     const events = chat.threads.get(p.id) ?? [];
     const said = pickupConfirmed(events, t.id) || pickupUnsure(events, t.id);
     const lead = !all ? `Waiting for ${name}` : !cook ? `${name} isn't in this project's swarm any more` : cook.state === "busy" ? `Waiting for ${name}, who is busy` : said ? `Waiting for ${name}` : `Waiting for ${name} to pick it up`;
-    return waitingLine(lead, t.at, err ? ` · can't check for a reply right now (${err})` : null, cancel, cook?.state === "busy" ? interruptControl(p, t, name) : null);
+    return waitingLine(lead, waitingSince(t), err ? ` · can't check for a reply right now (${err})` : null, cancel, cook?.state === "busy" ? interruptControl(p, t, name) : null);
   }
   const sous = all?.find((a) => a.role === "sous");
   // An agent stuck at a sign-in screen looks busy with the very message it isn't working on.
@@ -1260,7 +1286,7 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
           ? `Waiting for ${name}, who is busy`
           : `Waiting for ${name} to pick it up`;
   const err = chat.pollError.get(t.id);
-  return waitingLine(lead, t.at, err ? ` · can't check for a reply right now (${err})` : null, cancel);
+  return waitingLine(lead, waitingSince(t), err ? ` · can't check for a reply right now (${err})` : null, cancel);
 }
 
 function waitingLine(lead: string, since: number, problem: string | null, cancel: HTMLElement | null = null, interrupt: HTMLElement | null = null): HTMLElement {
@@ -1293,7 +1319,7 @@ function channelRuns(p: Project, text: string): (Node | string)[] {
   if (!hasChannels(p.id) || !text.includes("#")) return [text];
   return splitChannelTags(text, channelsOf(p.id).channels).map(({ text: t, channel }) => {
     if (!channel) return t;
-    const pill = button(t, () => openChannel(p.id, channel), "mention channel-mention");
+    const pill = button(t, () => showChannel(p.id, channel), "mention channel-mention");
     pill.title = "Show this channel";
     return pill;
   });
@@ -1398,7 +1424,7 @@ function activityProblem(p: Project): HTMLElement | null {
 
 function sendProblem(p: Project): HTMLElement | null {
   const e = chat.sendError.get(p.id);
-  return e ? h("p", { class: "error" }, `Couldn't send: ${e}`) : null;
+  return e ? h("p", { class: "error" }, "Couldn't send: ", ...withSettingsLinks(e)) : null;
 }
 
 /** Keep every "working…" clock and auto-retire countdown current without a full render. */
@@ -1416,6 +1442,16 @@ export function tickClocks() {
     const ring = el.dataset.show === "ring" ? el.previousElementSibling : null;
     if (ring?.classList.contains("ring")) ring.replaceWith(countdownRing(left / autoRetire.delayMs));
   }
+}
+
+// One field per project, kept across redraws so a number being typed isn't lost. One whose
+// last read failed reads again at each redraw until it can.
+const requestCaps = new Map<string, HTMLElement>();
+function requestCapFor(id: string): HTMLElement {
+  let field = requestCaps.get(id);
+  if (!field) requestCaps.set(id, (field = requestCapField(call, id)));
+  else if (field.dataset.unread) refreshRequestCap(field);
+  return field;
 }
 
 function facts(p: Project): HTMLElement {
@@ -1447,6 +1483,8 @@ function facts(p: Project): HTMLElement {
       ...(isGuestIn(p.id) ? [] : [
         h("dt", {}, "Audit log"),
         h("dd", {}, withContext(button("Open the audit log", () => openAudit(p.id), "link"), controlContext("Everything that happened in this project, and who answers for it", p))),
+        h("dt", {}, "Requests from others"),
+        h("dd", {}, requestCapFor(p.id)),
       ]),
       h("dt", {}, "Accountable"),
       h("dd", {}, projectAccountableHost(p)),
@@ -1457,5 +1495,11 @@ function facts(p: Project): HTMLElement {
   const details = h("details", { class: "project-facts" }, h("summary", {}, "Project details"), content);
   details.open = saved.factsOpen || beads === false || (beads !== undefined && typeof beads === "object");
   details.addEventListener("toggle", () => { if (details.isConnected) saved.factsOpen = details.open; });
+  // Opened by the person (a redraw that rebuilds it open fires toggle too, so not on toggle): the
+  // limit is read again, so one changed elsewhere shows as it is now.
+  details.querySelector("summary")?.addEventListener("click", () => {
+    const cap = requestCaps.get(p.id);
+    if (!details.open && cap) refreshRequestCap(cap);
+  });
   return details;
 }

@@ -267,10 +267,29 @@ pub struct Bundle {
     pub skipped: Vec<String>,
 }
 
-/// Every file under `dir`. Hidden files and folders (`.git`, `.env`) other than `.well-known`,
+/// Why `dir` can't be published, when its `.assetsignore` names files wrangler would keep back.
+/// Yoke doesn't read its patterns, and publishing those files would show what the project meant
+/// to hold back, such as a Worker's own code built into its assets folder.
+fn keeps_files_back(dir: &Path) -> Option<String> {
+    let text = match std::fs::read(dir.join(".assetsignore")) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(_) => return Some("Couldn't read the site's .assetsignore file.".into()),
+    };
+    text.lines()
+        .any(|l| !l.trim().is_empty() && !l.starts_with('#'))
+        .then(|| {
+            "The site's .assetsignore file keeps some files from being published, and Yoke can't follow it yet.".into()
+        })
+}
+
+/// Every file under `dir`, which is refused when `keeps_files_back` says so. Hidden files and folders (`.git`, `.env`) other than `.well-known`,
 /// `node_modules`, links, files named as keys or secrets and folders named in `PRIVATE_DIRS` are
 /// left out; a file the relay couldn't take is named in the error.
 pub fn bundle(dir: &Path) -> Result<Bundle, String> {
+    if let Some(why) = keeps_files_back(dir) {
+        return Err(why);
+    }
     let mut out = Vec::new();
     let mut skipped = Vec::new();
     let mut total = 0u64;
@@ -472,7 +491,7 @@ fn read(response: ureq::Response) -> Answer {
 
 /// Whether the relay can host a project's own Worker (`workers` in `GET /api/deploys/<id>`, read
 /// as the Deploy tab reads it, `pack_at`); None when it can't say (signed out, offline, or an
-/// answer `pack_at` doesn't recognize), which tries the Worker. A relay from before Worker
+/// answer `pack_at` doesn't recognize), which sends nothing (`plan`). A relay from before Worker
 /// projects answers without the field, which counts as no.
 pub fn hosts_workers_at(base: &str, token: &Token, id: &str) -> Option<bool> {
     pack_at(base, token, id).map(|p| p.workers.unwrap_or(false))
@@ -499,15 +518,20 @@ pub enum Plan {
     },
     /// Nothing to send, and why: no static site in the usual folders.
     Refused(String),
-    /// Nothing to send because of the project's wrangler config: one Yoke can't read, or a Worker
-    /// the relay can't host with no static site to publish instead.
+    /// Nothing to send because of the project's wrangler files: a config Yoke can't read, a Worker
+    /// the relay can't host with no static site to publish instead, or, for any site, an
+    /// `.assetsignore` (`keeps_files_back`).
     WorkerRefused(String),
 }
 
+/// A Worker project's deploy when the relay couldn't be asked whether it hosts Workers.
+const UNCHECKED: &str =
+    "Yoke couldn't check whether its relay can host this project's Worker. Check that you're signed in and online, then try again.";
+
 /// What a deploy of `folder` sends (`Plan`). A project whose wrangler config names a Worker
-/// (`main`) deploys as that Worker unless `hosts_workers` says the relay can't host one (None,
-/// when the relay can't be asked, tries the Worker: the relay refuses it if it must); every other
-/// project, and that one on such a relay, deploys as a static site. A config that can't be read is
+/// (`main`) deploys as that Worker only when `hosts_workers` says the relay hosts one; when the
+/// relay says it can't, it deploys as a static site, as every other project does; when the relay
+/// can't be asked (None), it sends nothing and says to try again. A config that can't be read is
 /// refused, not taken for one with no Worker: deploying its static files alone would say Deployed
 /// for a site without its Worker. `hosts_workers` is asked only for a Worker project.
 pub fn plan(id: &str, folder: &Path, hosts_workers: &dyn Fn() -> Option<bool>) -> Plan {
@@ -518,12 +542,24 @@ pub fn plan(id: &str, folder: &Path, hosts_workers: &dyn Fn() -> Option<bool>) -
         None => None,
     };
     let wants_worker = settings.as_ref().is_some_and(|(s, _)| s.main.is_some());
-    if wants_worker && hosts_workers() != Some(false) {
+    let hosted = if wants_worker { hosts_workers() } else { None };
+    if wants_worker && hosted != Some(false) {
         let (settings, config) = settings.expect("a Worker project has its config");
         if let Err(why) = wd::precheck(&settings) {
             return Plan::WorkerRefused(why);
         }
         let assets = settings.assets.as_ref().and_then(|a| a.directory.clone());
+        // The build may still write one: `bundle` looks again.
+        if let Some(why) = assets
+            .as_ref()
+            .and_then(|a| keeps_files_back(&folder.join(a)))
+        {
+            return Plan::WorkerRefused(why);
+        }
+        // Without the relay's word either way, neither the Worker nor its static files alone go.
+        if hosted.is_none() {
+            return Plan::WorkerRefused(UNCHECKED.into());
+        }
         return Plan::Worker {
             config,
             settings: Box::new(settings),
@@ -534,6 +570,9 @@ pub fn plan(id: &str, folder: &Path, hosts_workers: &dyn Fn() -> Option<bool>) -
         .as_ref()
         .and_then(|(s, _)| wd::static_dir(folder, s))
         .or_else(|| site_of(id, folder));
+    if let Some(why) = dir.as_deref().and_then(keeps_files_back) {
+        return Plan::WorkerRefused(why);
+    }
     match dir {
         Some(dir) if wants_worker => Plan::StaticWithoutWorker {
             dir,
@@ -562,7 +601,7 @@ pub struct Shown {
     pub site: Option<String>,
     /// With a Worker: its wrangler config's file name.
     pub worker: Option<String>,
-    /// Why a project with a wrangler config can't deploy.
+    /// Why the project can't deploy because of its wrangler files (`Plan::WorkerRefused`).
     pub refused: Option<String>,
     /// With a Worker project whose static site alone is published: its wrangler config's file
     /// name, so the tab says the Worker is left out.
@@ -638,10 +677,17 @@ pub fn deploy_for_room_at(
     room: Option<&str>,
 ) -> Outcome {
     let hosts = || hosts_workers_at(base, token, id);
-    let (Bundle { files, skipped }, worker) = match plan(id, folder, &hosts) {
+    let planned = plan(id, folder, &hosts);
+    // Signed out, the relay can't be asked: say what to do about that.
+    if planned == Plan::WorkerRefused(UNCHECKED.into()) && token().is_err() {
+        return refused("Sign up or log in to Yoke to deploy.");
+    }
+    let (Bundle { files, skipped }, worker) = match planned {
         Plan::Refused(why) | Plan::WorkerRefused(why) => return refused(why),
         // The build takes a while, so a signed-out person hears it first.
-        Plan::Worker { .. } if token().is_err() => return refused("Sign in to Yoke to deploy."),
+        Plan::Worker { .. } if token().is_err() => {
+            return refused("Sign up or log in to Yoke to deploy.")
+        }
         Plan::Worker {
             config, settings, ..
         } => match crate::worker_deploy::prepare(folder, &config, &settings, stopped) {
@@ -2220,11 +2266,123 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn sends_nothing_for_a_worker_project_when_the_relay_cant_say_it_hosts_workers() {
+        // A relay that errs, and an answer Yoke doesn't recognize: no word either way.
+        for status in [
+            ("503 Service Unavailable", r#"{"error":"unavailable"}"#),
+            ("200 OK", "<html>not an answer</html>"),
+        ] {
+            let d = worker_project(WORKER_CONFIG, BUILDS);
+            let (base, seen) = relay(vec![status, ("200 OK", r#"{"url":"https://a.example"}"#)]);
+            assert_eq!(
+                deploy_at(&base, &token(), "01PROJECT", d.path(), &|| false),
+                refused(
+                    "Yoke couldn't check whether its relay can host this project's Worker. Check that you're signed in and online, then try again."
+                ),
+                "{}",
+                status.0
+            );
+            // Only the question went: no Worker code, and no static files without it.
+            let seen = seen.lock().unwrap();
+            assert_eq!(
+                seen.len(),
+                1,
+                "{:?}",
+                seen.iter().map(|r| &r.0).collect::<Vec<_>>()
+            );
+            assert!(
+                seen[0].0.starts_with("GET /api/deploys/01PROJECT "),
+                "{}",
+                seen[0].0
+            );
+        }
+    }
+
+    #[test]
+    fn refuses_a_site_whose_assetsignore_keeps_files_back() {
+        const WHY: &str = "The site's .assetsignore file keeps some files from being published, and Yoke can't follow it yet.";
+        let unreachable = "http://127.0.0.1:9";
+        // There before the build: the Deploy tab says so too, with the Worker or without it.
+        let d = worker_project(WORKER_CONFIG, &format!("touch built\n{BUILDS}"));
+        std::fs::write(d.path().join("public/.assetsignore"), "_worker.js\n").unwrap();
+        for hosts in [true, false] {
+            assert_eq!(
+                plan("01P", d.path(), &|| Some(hosts)),
+                Plan::WorkerRefused(WHY.into())
+            );
+        }
+        assert_eq!(
+            deploy_at(unreachable, &token(), "01P", d.path(), &|| false),
+            refused(WHY)
+        );
+        assert!(!d.path().join("built").exists());
+        // Written by the build itself.
+        let d = worker_project(
+            WORKER_CONFIG,
+            &format!("echo _worker.js > public/.assetsignore\n{BUILDS}"),
+        );
+        let (hosting, _) = relay(vec![HOSTS_WORKERS]);
+        assert_eq!(
+            deploy_at(&hosting, &token(), "01P", d.path(), &|| false),
+            refused(WHY)
+        );
+        // A plain static site, with no wrangler config.
+        let d = site(&[
+            ("dist/index.html", "x"),
+            // Only a `#` that starts the line makes a comment.
+            ("dist/.assetsignore", " #notes.txt\n"),
+        ]);
+        assert_eq!(
+            shown(plan("01P", d.path(), &|| None), d.path(), d.path()),
+            Shown {
+                refused: Some(WHY.into()),
+                ..Shown::default()
+            }
+        );
+        // One that names nothing keeps nothing back.
+        let d = site(&[
+            ("dist/index.html", "x"),
+            ("dist/.assetsignore", "# none\n\n"),
+        ]);
+        assert_eq!(
+            plan("01P", d.path(), &|| None),
+            Plan::Static(d.path().join("dist"))
+        );
+        assert_eq!(bundle(&d.path().join("dist")).unwrap().files.len(), 1);
+    }
+
+    #[test]
+    fn asks_a_signed_out_person_to_log_in_before_building_the_worker() {
+        let signed_out: Token = Arc::new(|| Err("signed out".into()));
+        let words = refused("Sign up or log in to Yoke to deploy.");
+        let d = worker_project(WORKER_CONFIG, &format!("touch built\n{BUILDS}"));
+        assert_eq!(
+            deploy_at("http://127.0.0.1:9", &signed_out, "01P", d.path(), &|| {
+                false
+            }),
+            words
+        );
+        assert!(!d.path().join("built").exists());
+        let plain = site(&[("dist/index.html", "x")]);
+        assert_eq!(
+            deploy_at(
+                "http://127.0.0.1:9",
+                &signed_out,
+                "01P",
+                plain.path(),
+                &|| false
+            ),
+            words
+        );
+    }
+
+    #[test]
     fn says_why_a_worker_project_wasnt_deployed() {
         let unreachable = "http://127.0.0.1:9";
         let d = worker_project(WORKER_CONFIG, "exit 1");
+        let (hosting, _) = relay(vec![HOSTS_WORKERS]);
         assert_eq!(
-            deploy_at(unreachable, &token(), "01PROJECT", d.path(), &|| false),
+            deploy_at(&hosting, &token(), "01PROJECT", d.path(), &|| false),
             refused("The Worker didn't build. Run the project's wrangler build in it to see why.")
         );
         let d = worker_project(
@@ -2242,8 +2400,9 @@ pub(crate) mod tests {
                 .replace("[assets]\n", "[assets]\nbinding = \"ASSETS\"\n"),
             &format!("mkdir -p empty\n{BUILDS}"),
         );
+        let (hosting, _) = relay(vec![HOSTS_WORKERS]);
         assert_eq!(
-            deploy_at(unreachable, &token(), "01PROJECT", d.path(), &|| false),
+            deploy_at(&hosting, &token(), "01PROJECT", d.path(), &|| false),
             refused("The Worker's config names an assets binding but its assets folder has no files to publish.")
         );
         let d = worker_project(WORKER_CONFIG, BUILDS);
@@ -2302,13 +2461,24 @@ pub(crate) mod tests {
                 answer
             }
         };
-        for answer in [Some(true), None] {
-            let Plan::Worker { config, assets, .. } = plan("01P", d.path(), &hosts(answer)) else {
-                panic!("not a Worker with {answer:?}");
-            };
-            assert_eq!(config, d.path().join("wrangler.jsonc"));
-            assert_eq!(assets.as_deref(), Some("./static/"));
-        }
+        let Plan::Worker { config, assets, .. } = plan("01P", d.path(), &hosts(Some(true))) else {
+            panic!("not a Worker");
+        };
+        assert_eq!(config, d.path().join("wrangler.jsonc"));
+        assert_eq!(assets.as_deref(), Some("./static/"));
+        // No word from the relay: nothing to send, and the Deploy tab says to try again.
+        const TRY_AGAIN: &str = "Yoke couldn't check whether its relay can host this project's Worker. Check that you're signed in and online, then try again.";
+        assert_eq!(
+            plan("01P", d.path(), &hosts(None)),
+            Plan::WorkerRefused(TRY_AGAIN.into())
+        );
+        assert_eq!(
+            shown(plan("01P", d.path(), &hosts(None)), d.path(), d.path()),
+            Shown {
+                refused: Some(TRY_AGAIN.into()),
+                ..Shown::default()
+            }
+        );
         assert_eq!(
             plan("01P", d.path(), &hosts(Some(false))),
             Plan::WorkerRefused(
@@ -2324,14 +2494,14 @@ pub(crate) mod tests {
                 config: d.path().join("wrangler.jsonc")
             }
         );
-        assert_eq!(asked.get(), 4);
+        assert_eq!(asked.get(), 5);
         // A static site with no wrangler config never asks the relay.
         let plain = site(&[("dist/index.html", "x")]);
         assert_eq!(
             plan("01P", plain.path(), &hosts(Some(true))),
             Plan::Static(plain.path().join("dist"))
         );
-        assert_eq!(asked.get(), 4);
+        assert_eq!(asked.get(), 5);
         std::fs::write(plain.path().join("wrangler.toml"), "main = [").unwrap();
         assert_eq!(
             plan("01P", plain.path(), &hosts(Some(true))),
@@ -2481,8 +2651,9 @@ pub(crate) mod tests {
         let d = worker_project(WORKER_CONFIG, "sleep 60 &\necho $! > started\nwait");
         let started = d.path().join("started");
         let stop = || std::fs::read_to_string(&started).is_ok_and(|s| s.ends_with('\n'));
+        let (hosting, _) = relay(vec![HOSTS_WORKERS]);
         assert_eq!(
-            deploy_at("http://127.0.0.1:9", &token(), "01PROJECT", d.path(), &stop),
+            deploy_at(&hosting, &token(), "01PROJECT", d.path(), &stop),
             refused("Everything is stopped. Resume to deploy a preview.")
         );
         let pid: i32 = std::fs::read_to_string(&started)

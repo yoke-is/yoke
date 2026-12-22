@@ -594,6 +594,11 @@ impl Server {
         Ok(m)
     }
 
+    /// Whether the node remembers a request `id`.
+    pub fn has_request(&self, id: &str) -> bool {
+        self.done.get(id).is_some()
+    }
+
     /// After [`Step::Wait`]: `None` while `id` still runs, and its final response goes to `tx`
     /// when it ends; else its response now.
     pub fn wait(&mut self, id: &str, tx: Sender<Message>) -> Option<Message> {

@@ -99,6 +99,57 @@ describe("the web app's start page", () => {
     expect(choices()).toEqual(["Create project", "Join project"]);
   });
 
+  const INVITE = "https://yoke.is/join/abc#k=key&i=secret";
+  /** The page opened by an invite link. */
+  const openInvite = async () => {
+    const answers = app.call.getMockImplementation()!;
+    app.call.mockImplementation(async (cmd: string, ...rest: unknown[]) => cmd === "take_join_link" ? INVITE : answers(cmd, ...rest));
+    await (await import("./guest")).takeJoinLink();
+    app.call.mockImplementation(answers);
+  };
+  const box = () => welcome(start).querySelector<HTMLTextAreaElement>("textarea[name=link]");
+
+  it.each([null, "Sam Rivera"])("opens an invite link on Join with the link filled in (signed in as %s)", async (name) => {
+    // An earlier sign-up to create a project, never finished, doesn't take the page from the invite.
+    sessionStorage.setItem("yoke.web.createAfterSignIn", String(Date.now()));
+    await signIn(name);
+    await openInvite();
+    expect(box()?.value).toBe(INVITE);
+    if (!name) await signIn("Sam Rivera");
+    expect(box()?.value).toBe(INVITE);
+    expect(app.call.mock.calls.map((c) => c[0])).not.toContain("guest_join");
+    // Only the room's first characters are logged.
+    const logged = JSON.stringify(app.call.mock.calls.filter((c) => c[0] === "log_ui"));
+    expect(logged).toContain("invite link for room");
+    expect(logged).not.toMatch(/key|secret/);
+    press("Back");
+    expect(choices()).toEqual(["Create project", "Join project"]);
+  });
+
+  it("keeps the link in the box through either sign-in button, without joining", async () => {
+    await signIn(null);
+    await openInvite();
+    for (const pick of [".web-invited button", ".web-welcome > button"]) {
+      app.call.mockClear();
+      const page = document.createElement("div");
+      page.append(welcome(start));
+      [...page.querySelectorAll<HTMLButtonElement>(pick)].find((b) => b.textContent === "Sign up or log in")!.click();
+      expect(app.call.mock.calls[0]).toEqual(["web_prepare_invite", { link: INVITE, join: false }]);
+      expect(app.call.mock.calls.map((c) => c[0])).not.toContain("guest_join");
+    }
+  });
+
+  it("goes back to the two choices, with an empty box, once the invite is used", async () => {
+    await signIn("Sam Rivera");
+    await openInvite();
+    app.call.mockImplementation(async (cmd: string) => cmd === "guest_join" ? view({ room: "abc", admitted: true }) : true);
+    welcome(start).querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+    expect(choices()).toEqual(["Create project", "Join project"]);
+    press("Join project");
+    expect(box()?.value).toBe("");
+  });
+
   it("asks On my Mac or Hosted; On my Mac ends at the download", async () => {
     await signIn(null);
     press("Create project");
@@ -866,6 +917,20 @@ describe("pending turns", () => {
     expect(el.textContent).not.toContain("Selected:");
   });
 
+  it("names the channel a message was written for once that channel is gone", () => {
+    app.state.role = "guest";
+    const channels = (list: object[]) => ({ channels: [{ id: "general", name: "General", at: 0 }, ...list], placed: {}, names: {} });
+    const outbox = [{ id: "o1", at: 1, text: "Our secret", channel: "c1", ack: { status: "refused", error: "That channel is gone. Choose another one." } }];
+    const project = { id: "gone", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p" } };
+    app.state.joined = view({ room: "gone", admitted: true, outbox, channels: channels([{ id: "c1", name: "secret", at: 1 }]) });
+    // In its own channel, so not in General, where the chat is.
+    expect(pendingTurns(project as never)).toEqual([]);
+    app.state.joined = view({ room: "gone", admitted: true, outbox, channels: channels([]) });
+    const said = pendingTurns(project as never)[0].textContent;
+    expect(said).toContain("Our secret");
+    expect(said).toContain("Written for secret, not for this channel. Not sent: That channel is gone.");
+  });
+
   // Held for the host's approval, a message waits on the host, not on whoever wrote last.
   it("says a message held for approval waits on the host, without blaming another person's message", async () => {
     app.state.role = "guest";
@@ -877,6 +942,16 @@ describe("pending turns", () => {
     const project = { id: "p", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p" } };
     const line = pendingTurns(project as never)[0].querySelector(".working")!.textContent;
     expect(line).toBe("Waiting for the host's approval");
+  });
+
+  it("says why a held message waits when its agent took its day's requests from other people", async () => {
+    app.state.role = "guest";
+    const now = Date.now();
+    const error = "app has taken 50 requests from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Project details.";
+    app.state.joined = view({ admitted: true, host_online: true, outbox: [{ id: "o1", at: now, text: "Can I help?", ack: { status: "held", error } }] });
+    const project = { id: "p", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p" } };
+    const line = pendingTurns(project as never)[0].querySelector(".working")!.textContent;
+    expect(line).toBe("Waiting: app has taken 50 requests from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Project details.");
   });
 
   it.each([
