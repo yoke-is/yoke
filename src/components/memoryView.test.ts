@@ -1137,7 +1137,7 @@ describe("Memory left open while the account changes", () => {
     expect((await drawn()).querySelector('.mem-edit[data-id="mem:crawl-cap"]')).not.toBeNull();
   });
 
-  it("shows Ben the saved text, not what Ana typed and left unsaved, and gives Ana hers back", async () => {
+  it("shows Ben the saved text, not what Ana typed and left unsaved, and drops her edit", async () => {
     memory = { state: "no_key" };
     focusMemory("crawl-cap");
     const el = await drawn();
@@ -1153,7 +1153,63 @@ describe("Memory left open while the account changes", () => {
     account = "ana";
     await drawn();
     focusMemory("crawl-cap");
+    expect((await drawn()).querySelector<HTMLTextAreaElement>('.mem-edit[data-id="mem:crawl-cap"] textarea')!.value).toBe("Cap srch-44 at 4x");
+    expect(memoryBlocksRestart()).toBe(false);
+  });
+
+  it("keeps Ana's unsaved edit while she is signed out, and gives it back when she signs in again", async () => {
+    memory = { state: "no_key" };
+    await typeUnsaved("Ana typed this, unsaved");
+    account = null;
+    await drawn();
+    expect(memoryBlocksRestart()).toBe(true);
+    account = "ana";
+    await drawn();
+    focusMemory("crawl-cap");
     expect((await drawn()).querySelector<HTMLTextAreaElement>('.mem-edit[data-id="mem:crawl-cap"] textarea')!.value).toBe("Ana typed this, unsaved");
+  });
+
+  it("drops Ana's unsaved edit when Ben signs in after she signed out", async () => {
+    memory = { state: "no_key" };
+    await typeUnsaved("Ana typed this, unsaved");
+    account = null;
+    await drawn();
+    account = "ben";
+    expect(memoryBlocksRestart()).toBe(false);
+    focusMemory("crawl-cap");
+    expect((await drawn()).querySelector<HTMLTextAreaElement>('.mem-edit[data-id="mem:crawl-cap"] textarea')!.value).toBe("Cap srch-44 at 4x");
+  });
+
+  it("gives an edit typed while nobody was signed in to the first person who signs in", async () => {
+    account = null;
+    memory = { state: "no_key" };
+    await typeUnsaved("Typed before signing in");
+    account = "ana";
+    await drawn();
+    focusMemory("crawl-cap");
+    expect((await drawn()).querySelector<HTMLTextAreaElement>('.mem-edit[data-id="mem:crawl-cap"] textarea')!.value).toBe("Typed before signing in");
+  });
+
+  it.each([false, true])("keeps B's Undo when the Undo of A pressed during B's delete settles after it (restore fails: %s)", async (fails) => {
+    const before = saved;
+    memory = { state: "no_key" };
+    try {
+      const el = await drawn();
+      el.querySelector<HTMLButtonElement>('[aria-label="Delete mem:crawl-cap"]')!.click();
+      await flush(); await flush();
+      let release!: () => void;
+      holdForget = new Promise<void>((done) => { release = done; });
+      restoreFails = fails;
+      memoryView(p).querySelector<HTMLButtonElement>('[aria-label="Delete mem:never-idle"]')!.click();
+      [...memoryView(p).querySelectorAll<HTMLButtonElement>(".mem-deleted button")].find((b) => b.textContent === "Undo")!.click();
+      await flush();
+      release();
+      await flush(); await flush(); await flush();
+      const after = memoryView(p);
+      expect(after.querySelector(".mem-deleted")!.textContent).toContain("mem:never-idle");
+      expect(after.querySelector(".mem-deleted")!.textContent).not.toContain("bd is locked");
+      if (fails) expect(after.textContent).toContain("Couldn't restore mem:crawl-cap: bd is locked");
+    } finally { saved = before; }
   });
 
   it("carries out Ana's Undo that was still queued when Ben signed in", async () => {
