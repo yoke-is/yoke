@@ -103,13 +103,13 @@ impl Project {
 }
 
 /// What the person is told when the server answered and its answer couldn't be read. A write may
-/// have been made, so these words don't say it failed; a caller that shows them puts its own words
-/// first (the Board's "Couldn't change …"), and the Board reads the server again after.
+/// have been made, so these words don't say it failed; a caller that shows them may put its own
+/// words first (the Board's "Couldn't change …").
 fn unreadable(method: &str) -> &'static str {
     if method == "GET" {
         "Yoke couldn't read the project server's answer. Try again in a moment."
     } else {
-        "Yoke couldn't read the project server's answer, so it can't tell whether that change was made. Check it before trying again."
+        "Yoke couldn't read the project server's answer, so it can't tell whether that change was made."
     }
 }
 

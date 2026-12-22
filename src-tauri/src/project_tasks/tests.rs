@@ -970,7 +970,7 @@ fn an_answer_the_app_cant_read_is_said_in_its_own_words() {
         let server = Project::new(&url, "r1", token());
         assert_eq!(
             board::priority(&server, "p-1", 1),
-            Err("Yoke couldn't read the project server's answer, so it can't tell whether that change was made. Check it before trying again.".to_string()),
+            Err("Yoke couldn't read the project server's answer, so it can't tell whether that change was made.".to_string()),
             "{body:?}"
         );
         // A memory says so too, and is still worth asking again: the write's id is run once.
@@ -980,7 +980,7 @@ fn an_answer_the_app_cant_read_is_said_in_its_own_words() {
         assert_eq!(r.code, None);
         assert_eq!(
             r.why,
-            "Yoke couldn't read the project server's answer, so it can't tell whether that change was made. Check it before trying again."
+            "Yoke couldn't read the project server's answer, so it can't tell whether that change was made."
         );
         // A read changes nothing, so it says only that the answer couldn't be read.
         let (url, _) = relay(vec![("200 OK", body)]);
