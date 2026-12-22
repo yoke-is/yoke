@@ -13,6 +13,10 @@ const thread = (n: number) => Array.from({ length: n }, (_, i) => [
   { type: "reply" as const, id: `t${i}`, at: i * 10 + 2, file: `t${i}.md`, seq: null, is_final: true, text: `Answer ${i}` },
 ]).flat();
 
+/** The first draw asks for the project's channels, and a jump from elsewhere waits for that read:
+ *  the mocked call answers at once, so the read is done once the next task runs. */
+const channelsRead = () => new Promise((done) => setTimeout(done, 0));
+
 const turnIds = (view: HTMLElement) => [...new Set([...view.querySelectorAll<HTMLElement>("[data-msg]")].map((n) => n.dataset.msg!.split("#")[0]))];
 
 it("marks exactly the saved Inbox questions and jumps to the newest marked reply in a turn", async () => {
@@ -117,6 +121,7 @@ it("reaches back to an old message shown from elsewhere", async () => {
   dropScrollers(new Set());
   chat.threads.set("w", thread(500));
   chatView(p as never);
+  await channelsRead();
   showInChat("w", "t3#0");
   const view = chatView(p as never);
   expect(view.querySelector('[data-msg="t3#0"]')?.classList.contains("shown")).toBe(true);
@@ -144,6 +149,7 @@ it("keeps grouped recipients together at the page edge and follows each recipien
 
   chat.threads.set("w", [first, second, reply, ...thread(500)]);
   chatView(p as never);
+  await channelsRead();
   showInChat("w", second.id);
   expect(chatView(p as never).querySelector('[data-msg="handoff-first"].shown')).not.toBeNull();
   showInChat("w", `${second.id}#0`);
@@ -156,6 +162,7 @@ it("grows a window around an old message downward, and offers the newest when th
   dropScrollers(new Set());
   chat.threads.set("w", thread(500));
   chatView(p as never);
+  await channelsRead();
   showInChat("w", "t200");
   let view = chatView(p as never);
   expect(turnIds(view)).toEqual(Array.from({ length: CHAT_PAGE }, (_, i) => `t${195 + i}`));
@@ -554,7 +561,7 @@ describe("while the reader scrolls", () => {
     dropScrollers(new Set());
     chat.threads.set("w", thread(n));
     document.body.replaceChildren(chatView(p as never));
-    await Promise.resolve();
+    await channelsRead();
     const box = document.querySelector<HTMLElement>(".thread")!;
     const size = { height: 1000 };
     Object.defineProperty(box, "scrollHeight", { get: () => size.height });
@@ -938,6 +945,10 @@ describe("after a slow redraw", () => {
   });
 
   it("keeps the project's details whole until the new ones are on the page", async () => {
+    // The details read who is Accountable as they are first drawn, and show what that read found
+    // from the next draw: draw them once and let the read answer, so both draws below agree.
+    (await import("./chatView")).chatView(p as never);
+    for (let i = 0; i < 5; i++) await Promise.resolve();
     const { box, redraw } = await shown();
     const fields = () => box.querySelector(".project-facts")!.querySelectorAll("*").length;
     const was = fields();
