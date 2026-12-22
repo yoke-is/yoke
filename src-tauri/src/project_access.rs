@@ -119,6 +119,41 @@ impl Change {
     }
 }
 
+/// A project folder on this Mac, and whether its project is closed.
+pub type Folder = (PathBuf, bool);
+
+/// How a folder is compared: through links and `..`, and without case, as the Mac's disk does.
+fn as_compared(path: &Path) -> Vec<String> {
+    // The part that exists is resolved, and the rest, a file not made yet, kept after it.
+    let real = (path.ancestors())
+        .find_map(|a| {
+            let rest = path.strip_prefix(a).ok()?;
+            std::fs::canonicalize(a).ok().map(|r| r.join(rest))
+        })
+        .unwrap_or_else(|| path.to_path_buf());
+    (real.components())
+        .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+        .collect()
+}
+
+/// Whether `path` belongs to a closed project: the most specific project folder that holds it
+/// decides, and an open project's wins over a closed one's for the same folder.
+pub fn in_closed_folder(path: &Path, folders: &[Folder]) -> bool {
+    let path = as_compared(path);
+    let mut best: Option<(usize, bool)> = None;
+    for (folder, closed) in folders {
+        let f = as_compared(folder);
+        if !path.starts_with(&f) {
+            continue;
+        }
+        best = match best {
+            Some((len, was)) if len > f.len() || (len == f.len() && !was) => Some((len, was)),
+            _ => Some((f.len(), *closed)),
+        };
+    }
+    best.is_some_and(|(_, closed)| closed)
+}
+
 /// Called with each batch of changes, in the order they happened.
 type Hook = Arc<dyn Fn(&[Change]) + Send + Sync>;
 static HOOKS: Mutex<Vec<Hook>> = Mutex::new(Vec::new());
@@ -759,6 +794,44 @@ mod tests {
         assert_eq!(may_open(d.path(), "p"), Access::Closed(Why::NotConfirmed));
         said(d.path(), "https://relay.example", "r1", &ada(), true);
         assert_eq!(may_open(d.path(), "p"), Access::Open);
+    }
+
+    #[test]
+    fn the_most_specific_project_folder_decides_and_an_open_one_wins_a_tie() {
+        let d = tempfile::tempdir().unwrap();
+        let closed = d.path().join("Closed");
+        let open = closed.join("inner-open");
+        std::fs::create_dir_all(&open).unwrap();
+        std::os::unix::fs::symlink(&closed, d.path().join("link")).unwrap();
+        let folders = vec![(closed.clone(), true), (open.clone(), false)];
+        let at = |p: PathBuf| in_closed_folder(&p, &folders);
+        assert!(at(closed.join("notes.pdf")));
+        assert!(
+            !at(open.join("notes.pdf")),
+            "inside an open project's own folder"
+        );
+        assert!(at(d.path().join("link/notes.pdf")), "through a link");
+        assert!(
+            at(d.path().join("closed/notes.pdf")),
+            "in other letter case"
+        );
+        assert!(at(open.join("../notes.pdf")), "out through ..");
+        assert!(!at(d.path().join("elsewhere.pdf")));
+        let inner_first = vec![(open.clone(), false), (closed.clone(), true)];
+        assert!(
+            !in_closed_folder(&open.join("notes.pdf"), &inner_first),
+            "the inner folder decides, listed first too"
+        );
+        let shared = vec![(closed.clone(), true), (closed.clone(), false)];
+        assert!(
+            !in_closed_folder(&closed.join("x"), &shared),
+            "an open project shares it"
+        );
+        let shared = vec![(closed.clone(), false), (closed.clone(), true)];
+        assert!(
+            !in_closed_folder(&closed.join("x"), &shared),
+            "in either order"
+        );
     }
 
     #[test]

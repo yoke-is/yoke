@@ -476,6 +476,28 @@ fn hire_change(p: &Pool, h: &Host, name: String, reviewer: bool, at: i64) -> Cha
         at,
     }
 }
+impl State {
+    /// What the window may see of this: nothing about a project `closed` names, whose agents
+    /// its own fields key by project, and no note about a change in one.
+    pub fn without(mut self, closed: &dyn Fn(&str) -> bool) -> State {
+        let of = |k: &str, sep: char| k.split_once(sep).is_some_and(|(p, _)| closed(p));
+        let hides = |c: &Option<Change>| c.as_ref().is_some_and(|c| closed(&c.project));
+        if hides(&self.last) || hides(&self.pending) {
+            self.note.clear();
+        }
+        if hides(&self.last) {
+            self.last = None;
+        }
+        if hides(&self.pending) {
+            self.pending = None;
+        }
+        self.kept.retain(|k| !of(k, ':'));
+        self.idle_since.retain(|k, _| !of(k, '/'));
+        self.managed.retain(|m| !closed(&m.change.project));
+        self
+    }
+}
+
 fn key(project: &str, name: &str) -> String {
     format!("{project}/{name}")
 }
@@ -1885,6 +1907,30 @@ mod tests {
         h.pools[0].available.clear();
         assert!(pick(&mut State::default(), &[h], 0).is_none());
     }
+    #[test]
+    fn the_window_sees_nothing_of_a_closed_projects_agents_in_staffing() {
+        let mut s = State {
+            note: "Added Atlas (codex)".into(),
+            ..State::default()
+        };
+        s.last = Some(pick(&mut State::default(), &[host()], 0).unwrap());
+        let project = s.last.as_ref().unwrap().project.clone();
+        s.kept.insert(format!("{project}:Atlas"));
+        s.kept.insert("other:Birch".into());
+        s.idle_since.insert(key(&project, "Atlas"), 0);
+        s.idle_since.insert(key("other", "Birch"), 0);
+        let shown = s.clone().without(&|p| p == project);
+        assert!(shown.last.is_none());
+        assert_eq!(shown.note, "");
+        assert_eq!(shown.kept.into_iter().collect::<Vec<_>>(), ["other:Birch"]);
+        assert_eq!(shown.idle_since.keys().collect::<Vec<_>>(), ["other/Birch"]);
+        let open = s.without(&|_| false);
+        assert_eq!(
+            (open.note.as_str(), open.kept.len()),
+            ("Added Atlas (codex)", 2)
+        );
+    }
+
     #[test]
     fn undo_turns_staffing_off_even_when_a_busy_agent_or_stop_prevents_it() {
         let d = tempfile::tempdir().unwrap();

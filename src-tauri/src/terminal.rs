@@ -117,16 +117,20 @@ pub struct Terminals {
     sessions: Mutex<HashMap<u32, Session>>,
     /// The folders of projects closed to whoever is signed in here: a shell in one keeps running,
     /// and keeps what it prints, but the window gets none of it until the project opens.
-    hidden: Arc<Mutex<Vec<PathBuf>>>,
+    hidden: Arc<Mutex<Vec<crate::project_access::Folder>>>,
 }
 
-fn under(hidden: &Mutex<Vec<PathBuf>>, folder: &Path) -> bool {
-    (hidden.lock().unwrap_or_else(|e| e.into_inner()).iter()).any(|h| folder.starts_with(h))
+fn under(hidden: &Mutex<Vec<crate::project_access::Folder>>, folder: &Path) -> bool {
+    crate::project_access::in_closed_folder(
+        folder,
+        &hidden.lock().unwrap_or_else(|e| e.into_inner()),
+    )
 }
 
 impl Terminals {
-    /// Hides each shell in one of `folders`, and shows again each one that isn't.
-    pub fn hide(&self, folders: Vec<PathBuf>) {
+    /// Hides each shell in a closed project's folder, and shows again each one that isn't: the
+    /// project folders on this Mac, each with whether it is closed.
+    pub fn hide(&self, folders: Vec<crate::project_access::Folder>) {
         *self.hidden.lock().unwrap_or_else(|e| e.into_inner()) = folders;
     }
 
@@ -545,7 +549,7 @@ mod tests {
         let t = sh();
         let (id, mut seen) = open(&t, "main", &folder);
         t.write(id, "sleep 1; echo later-$((40+2))\n").unwrap();
-        t.hide(vec![folder.clone()]);
+        t.hide(vec![(folder.clone(), true)]);
         assert!(
             t.still_open("main").is_empty(),
             "not handed to a reloaded window"

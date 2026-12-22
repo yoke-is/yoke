@@ -993,25 +993,29 @@ fn in_closed_project(b: &KitchenBridge, path: &std::path::Path) -> bool {
         let stem = c.split('.').next().unwrap_or(&c);
         closed.keys().any(|id| id.eq_ignore_ascii_case(stem))
     });
-    let projects = b.store().load_projects().ok().flatten().unwrap_or_default();
-    named
-        || projects.iter().any(|p| {
-            closed.contains_key(&p.id)
-                && p.kitchen.host == store::LOCAL
-                && !p.folder.trim().is_empty()
-                && path.starts_with(p.folder.trim())
-        })
+    named || project_access::in_closed_folder(path, &project_folders(b))
 }
 
-/// The folders on this Mac of the projects closed to whoever is signed in here.
-fn closed_folders(b: &KitchenBridge) -> Vec<std::path::PathBuf> {
+/// The folders on this Mac of the projects, each with whether it is closed to whoever is signed
+/// in here.
+fn project_folders(b: &KitchenBridge) -> Vec<project_access::Folder> {
     let closed = project_access::closed(b.store().dir());
     (b.store().load_projects().ok().flatten().unwrap_or_default())
         .into_iter()
-        .filter(|p| closed.contains_key(&p.id) && p.kitchen.host == store::LOCAL)
-        .filter(|p| !p.folder.trim().is_empty())
-        .map(|p| std::path::PathBuf::from(p.folder.trim()))
+        .filter(|p| p.kitchen.host == store::LOCAL && !p.folder.trim().is_empty())
+        .map(|p| {
+            (
+                std::path::PathBuf::from(p.folder.trim()),
+                closed.contains_key(&p.id),
+            )
+        })
         .collect()
+}
+
+/// What the window may see of automatic staffing: nothing of a closed project's agents.
+fn autoscale_shown(dir: &std::path::Path, state: autoscale::State) -> autoscale::State {
+    let closed = project_access::closed(dir);
+    state.without(&|p| closed.contains_key(p))
 }
 
 /// The instruction updates the window may show: none whose target is in a closed project.
@@ -1020,8 +1024,37 @@ fn open_updates(
     all: Vec<instruction_updates::UpdateView>,
 ) -> Vec<instruction_updates::UpdateView> {
     (all.into_iter())
-        .filter(|u| !in_closed_project(b, std::path::Path::new(&u.target)))
+        .filter(|u| !in_closed_project(b, &update_path(&u.target, home_dir().as_deref())))
         .collect()
+}
+
+/// The file an update's target label names: the label shortens the home folder to `~`.
+fn update_path(label: &str, home: Option<&std::path::Path>) -> std::path::PathBuf {
+    match (label.strip_prefix("~/"), home) {
+        (Some(rest), Some(home)) => home.join(rest),
+        _ => std::path::PathBuf::from(label),
+    }
+}
+
+fn home_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(std::path::PathBuf::from)
+}
+
+/// Refuses a change to update `id` when its target is in a closed project.
+fn update_in_open_project(b: &KitchenBridge, id: &str) -> Result<(), UiError> {
+    let all = instruction_updates::list(b.store()).unwrap_or_default();
+    let home = home_dir();
+    if (all.iter())
+        .any(|u| u.id == id && in_closed_project(b, &update_path(&u.target, home.as_deref())))
+    {
+        return Err(UiError {
+            kind: "refused".into(),
+            message: CLOSED_PROJECT.into(),
+        });
+    }
+    Ok(())
 }
 
 /// Whether the room with relay id `room` is one this Mac saved for a closed project.
@@ -4615,7 +4648,8 @@ async fn autoscale_state(
     s: State<'_, Arc<stop::Stop>>,
 ) -> R<serde_json::Value> {
     let dir = b.store().dir().to_path_buf();
-    without_closed_in(&dir, autoscale_state_unshown(b, r, s).await)
+    let shown = autoscale_state_unshown(b, r, s).await;
+    without_closed_in(&dir, shown.map(|st| autoscale_shown(&dir, st)))
 }
 
 async fn autoscale_state_unshown(
@@ -4653,7 +4687,8 @@ async fn autoscale_set(
     enabled: bool,
 ) -> R<serde_json::Value> {
     let dir = b.store().dir().to_path_buf();
-    without_closed_in(&dir, autoscale_set_unshown(b, r, s, enabled).await)
+    let shown = autoscale_set_unshown(b, r, s, enabled).await;
+    without_closed_in(&dir, shown.map(|st| autoscale_shown(&dir, st)))
 }
 
 async fn autoscale_set_unshown(
@@ -4680,7 +4715,16 @@ async fn autoscale_undo(
     g: State<'_, Arc<guest::Guest>>,
 ) -> R<serde_json::Value> {
     let dir = b.store().dir().to_path_buf();
-    without_closed_in(&dir, autoscale_undo_unshown(b, r, s, g).await)
+    // The change Undo would take back is in a closed project: it isn't this account's to undo.
+    let last = r.state().ok().and_then(|st| st.last);
+    if last.is_some_and(|c| project_access::is_closed(&dir, &c.project)) {
+        return Err(UiError {
+            kind: "refused".into(),
+            message: CLOSED_PROJECT.into(),
+        });
+    }
+    let shown = autoscale_undo_unshown(b, r, s, g).await;
+    without_closed_in(&dir, shown.map(|st| autoscale_shown(&dir, st)))
 }
 
 async fn autoscale_undo_unshown(
@@ -8208,6 +8252,7 @@ async fn instruction_update_accept_unshown(
     let b2 = Arc::clone(b.inner());
     let all = {
         blocking(&b, move |b| {
+            update_in_open_project(b, &id)?;
             Ok(instruction_updates::accept(b.store(), &id)?)
         })
         .await
@@ -8226,7 +8271,13 @@ async fn instruction_update_skip_unshown(
     id: String,
 ) -> R<Vec<instruction_updates::UpdateView>> {
     let b2 = Arc::clone(b.inner());
-    let all = { blocking(&b, move |b| Ok(instruction_updates::skip(b.store(), &id)?)).await }?;
+    let all = {
+        blocking(&b, move |b| {
+            update_in_open_project(b, &id)?;
+            Ok(instruction_updates::skip(b.store(), &id)?)
+        })
+        .await
+    }?;
     Ok(open_updates(&b2, all))
 }
 
@@ -8241,7 +8292,13 @@ async fn instruction_update_undo_unshown(
     id: String,
 ) -> R<Vec<instruction_updates::UpdateView>> {
     let b2 = Arc::clone(b.inner());
-    let all = { blocking(&b, move |b| Ok(instruction_updates::undo(b.store(), &id)?)).await }?;
+    let all = {
+        blocking(&b, move |b| {
+            update_in_open_project(b, &id)?;
+            Ok(instruction_updates::undo(b.store(), &id)?)
+        })
+        .await
+    }?;
     Ok(open_updates(&b2, all))
 }
 
@@ -9138,7 +9195,7 @@ pub fn run() {
             let hiding = Arc::clone(&terminals);
             project_access::on_change(move |batch| {
                 if let Some(b) = closing.try_state::<Bridge>() {
-                    hiding.hide(closed_folders(&b));
+                    hiding.hide(project_folders(&b));
                 }
                 // Any change, a new reason too: the window lists its projects again. One that closes
                 // something reloads it instead, and the new window lists them; listing them in the
@@ -9178,6 +9235,11 @@ pub fn run() {
                     }
                 });
             });
+            // The launch's own batch went out before the hook above was there: shells of a
+            // project already closed are hidden from the start.
+            if let Some(b) = app.try_state::<Bridge>() {
+                terminals.hide(project_folders(&b));
+            }
             // A link opened Yoke, or reached it while it runs.
             if let Ok(Some(urls)) = app.deep_link().get_current() {
                 keep_opened_links(app.handle(), &urls);
@@ -10479,8 +10541,11 @@ mod tests {
         crate::project_access::close_for_test(store.dir(), "p-moved");
         assert_eq!(paths.map(at), [true, false, true, true]);
         assert_eq!(
-            crate::closed_folders(&rig.bridge),
-            [std::path::PathBuf::from("/work/atlas")]
+            crate::project_folders(&rig.bridge),
+            [
+                (std::path::PathBuf::from("/work/atlas"), true),
+                (std::path::PathBuf::from("/work/birch"), false)
+            ]
         );
     }
 
@@ -11293,5 +11358,15 @@ async fn hands_set_done_unshown(
     id: String,
     done: bool,
 ) -> R<hands::Snapshot> {
-    blocking(&b, move |b| Ok(hands::set_done(b, &id, done)?)).await
+    blocking(&b, move |b| {
+        if hands::project_of(b, &id).is_some_and(|p| project_access::is_closed(b.store().dir(), &p))
+        {
+            return Err(UiError {
+                kind: "refused".into(),
+                message: CLOSED_PROJECT.into(),
+            });
+        }
+        Ok(hands::set_done(b, &id, done)?)
+    })
+    .await
 }
