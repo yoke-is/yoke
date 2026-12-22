@@ -143,12 +143,15 @@ function inPage(ID, TURNS, WAITING_AFTER) {
       thread().querySelector('.chat-earlier:not(.chat-later)')?.click();
       return false;
     },
-    /** Put the reader in the middle of the waiting turns, then watch every frame. */
-    start: () => {
+    /** Put the reader in the middle of the waiting turns. */
+    place: () => {
       const t = thread();
       mine = true;
       top.set.call(t, t.querySelector(`[data-msg="q${WAITING_AFTER[30]}#0"]`).getBoundingClientRect().top - t.getBoundingClientRect().top + top.get.call(t));
       mine = false;
+    },
+    /** Watch every frame from here on. */
+    start: () => {
       setTimeout(() => requestAnimationFrame(frame), 500);
       return document.visibilityState;
     },
@@ -217,10 +220,14 @@ try {
     await sleep(200);
   }
   await sleep(1500);
+  // Up from the end first: there, the chat goes back to drawing only its newest messages.
+  await page.js('check.place()');
+  await sleep(1000);
   for (let tries = 0; !(await page.js('check.earlier()')); tries++) {
     assert.ok(tries < 20, 'Show earlier drew the earlier messages');
     await sleep(1500);
   }
+  await page.js('check.place()');
   await sleep(1500);
   assert.equal(await page.js('check.start()'), 'visible', 'the page is drawn as one on screen');
   await sleep(1000);
@@ -248,7 +255,7 @@ try {
   assert.equal(failed, 0, `the message being read moved by itself in ${r.strays.length} frames and after ${off.length} glides`);
   assert.deepEqual(r.broke, [], 'everything could be sent');
   assert.ok(r.frames > 500 && grew.every((n) => n >= 8), `the chat grew above the reader often enough to tell, in every round (${grew.join(', ')} times)`);
-  for (const kind of ['answer', 'picture', 'edit']) assert.ok(r.above[kind] >= 2 && r.arrived[kind] - r.above[kind] >= 2, `${kind}s landed above the reader and below (${r.above[kind] ?? 0} of ${r.arrived[kind]} above)`);
+  for (const kind of ['answer', 'picture', 'edit']) assert.ok(r.above[kind] >= 5 && r.arrived[kind] - r.above[kind] >= 5, `${kind}s landed above the reader and below (${r.above[kind] ?? 0} of ${r.arrived[kind]} above)`);
   assert.equal(r.clamped, 0, 'the reader never came to an end of the chat, where a glide stops');
   assert.deepEqual(r.blind, [], 'every frame had a message to follow');
   assert.ok(r.shorter > 0 && r.notes && Object.keys(r.arrived).length === 10, 'every kind arrived');
