@@ -1555,6 +1555,8 @@ struct Seen {
     requests: Vec<room::JoinRequest>,
     /// Answers made there, so a read an answer overtook isn't kept.
     answers: u64,
+    /// Reads of it that failed since the last one that went through.
+    failures: u32,
 }
 
 impl JoinRooms {
@@ -1640,6 +1642,9 @@ impl room::Members for JoinRooms {
     fn set_name(&self, name: &str) -> Result<bool, String> {
         room::Members::set_name(&self.own, name)
     }
+    fn fresh_connection(&self) {
+        room::Members::fresh_connection(&self.own)
+    }
     /// Both rooms' requests, oldest first; someone who asked in both shows once, as the project
     /// room has them. A failed read of the project room keeps the last list; of the links room,
     /// its last requests, so a links room that stays unreadable can't hold up the project's own.
@@ -1650,10 +1655,22 @@ impl room::Members for JoinRooms {
             let read = room::Members::join_requests(&links);
             let mut seen = self.seen();
             match read {
-                // Unless the room changed or an answer landed while it was read.
-                Ok(list) if seen.room == id && seen.answers == before => seen.requests = list,
-                Ok(_) => {}
-                Err(e) => eprintln!("yoke: reading the requests to join of a links room: {e}"),
+                Ok(list) => {
+                    seen.failures = 0;
+                    // Unless the room changed or an answer landed while it was read.
+                    if seen.room == id && seen.answers == before {
+                        seen.requests = list;
+                    }
+                }
+                // As for the project room's: said only when the read before failed too.
+                Err(e) => {
+                    seen.failures += 1;
+                    if seen.failures >= 2 {
+                        eprintln!(
+                            "yoke: reading the requests to join of a links room failed twice in a row: {e}"
+                        );
+                    }
+                }
             }
             for r in seen.requests.iter().cloned() {
                 if !all.iter().any(|o| o.member == r.member) {
@@ -2620,6 +2637,10 @@ mod tests {
             1,
             "a read opened a new connection"
         );
+        // A new socket: both rooms' next reads go over one new connection.
+        members.fresh_connection();
+        assert_eq!(members.join_requests(), Ok(Vec::new()));
+        assert_eq!(opened.load(Ordering::SeqCst), 2);
     }
 
     #[test]
@@ -2689,6 +2710,11 @@ mod tests {
             ["user_both"],
             "a links room that can't be read holds up none of the project room's requests"
         );
+        assert_eq!(
+            rooms.seen().failures,
+            1,
+            "one failed read of the links room is counted"
+        );
         links_down.store(false, Ordering::SeqCst);
         let listed = members.join_requests().unwrap();
         assert_eq!(
@@ -2698,6 +2724,11 @@ mod tests {
                 .collect::<Vec<_>>(),
             [("user_links", "s_links"), ("user_both", "s_own")],
             "both rooms' requests, oldest first, and one who asked in both shows once"
+        );
+        assert_eq!(
+            rooms.seen().failures,
+            0,
+            "a read that went through starts the count again"
         );
         let before = h.answers();
         assert!(h.set_requests(listed, before));

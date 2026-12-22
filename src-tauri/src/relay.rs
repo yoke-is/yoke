@@ -424,9 +424,16 @@ pub struct Api {
     url: String,
     token: Token,
     /// For the reads the room's connection loop makes (requests to join, the project's name):
-    /// built once, so each read after the first goes over the connection the last one left open
-    /// instead of paying for a new handshake inside its short wait.
-    brief: ureq::Agent,
+    /// kept, so each read after the first goes over the connection the last one left open instead
+    /// of paying for a new handshake inside its short wait. Replaced each time the room's socket
+    /// connects again, since a network change can have dropped the kept connection without a word.
+    brief: std::sync::Arc<Mutex<ureq::Agent>>,
+}
+
+fn brief_agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout(JOIN_REQUESTS_WAIT)
+        .build()
 }
 
 const MAX_ITEM_SHARE_REPLY: u64 = 256 * 1024;
@@ -462,16 +469,23 @@ impl Api {
         Api {
             url: format!("{}/api/rooms/{room}", relay.trim_end_matches('/')),
             token,
-            brief: ureq::AgentBuilder::new()
-                .timeout(JOIN_REQUESTS_WAIT)
-                .build(),
+            brief: std::sync::Arc::new(Mutex::new(brief_agent())),
         }
+    }
+
+    fn brief(&self) -> ureq::Agent {
+        self.brief.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// The next read opens a new connection.
+    fn fresh_brief(&self) {
+        *self.brief.lock().unwrap_or_else(|e| e.into_inner()) = brief_agent();
     }
 
     /// The same routes for `room`, reading through `self`'s connection to the relay.
     pub fn alongside(&self, room: &Room, token: Token) -> Api {
         Api {
-            brief: self.brief.clone(),
+            brief: std::sync::Arc::clone(&self.brief),
             ..Api::with_token(room, token)
         }
     }
@@ -1041,7 +1055,7 @@ impl Members for Api {
         }
         // Read from the room's connection loop: a short wait, so pings and presence keep going.
         let r = self
-            .brief
+            .brief()
             .get(&format!("{}/join-requests", self.url))
             .set("Authorization", &bearer(&self.token)?)
             .call();
@@ -1060,7 +1074,7 @@ impl Members for Api {
     fn set_name(&self, name: &str) -> Result<bool, String> {
         let url = self.url.replacen("/api/rooms/", "/api/projects/", 1);
         let r = self
-            .brief
+            .brief()
             .request("PATCH", &format!("{url}/name"))
             .set("Authorization", &bearer(&self.token)?)
             .send_json(serde_json::json!({ "id": crate::store::new_id(), "name": name }));
@@ -1070,6 +1084,9 @@ impl Members for Api {
             Err(ureq::Error::Status(400 | 403 | 404 | 405, _)) => Ok(false),
             Err(e) => Err(identity(e)),
         }
+    }
+    fn fresh_connection(&self) {
+        self.fresh_brief();
     }
     fn set_join_request(
         &self,
@@ -1571,6 +1588,7 @@ fn session(
         Ok(ws) => ws,
         Err(e) => return (false, Err(e)),
     };
+    members.fresh_connection();
     let auth = lock().auth(&token);
     if let Err(e) = ws.send(Message::text(auth)) {
         return (false, Err(e.to_string()));
@@ -1899,6 +1917,10 @@ mod tests {
             1,
             "a second read opened a new connection"
         );
+        // Once the room's socket connects again, the kept connection isn't trusted.
+        crate::room::Members::fresh_connection(&api);
+        assert_eq!(api.join_requests(), Ok(Vec::new()));
+        assert_eq!(opened.load(Ordering::SeqCst), 2);
     }
 
     #[test]
@@ -3681,6 +3703,70 @@ mod tests {
         fn online(&self) -> Result<bool, String> {
             self.0.clone()
         }
+    }
+
+    /// Counts how often the room loop asks for a new connection for its reads.
+    #[derive(Default)]
+    struct Fresh(std::sync::atomic::AtomicUsize);
+
+    impl Members for Fresh {
+        fn list(&self) -> Result<Vec<Member>, String> {
+            Ok(Vec::new())
+        }
+        fn admit(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn revoke(&self, _: &str) -> Result<bool, String> {
+            Ok(true)
+        }
+        fn drop_invite(&self, _: &str) -> Result<bool, String> {
+            Ok(false)
+        }
+        fn invite(&self, _: crate::room::RoomRole) -> Result<(String, String), String> {
+            Err("down".into())
+        }
+        fn fresh_connection(&self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn each_new_socket_gives_the_rooms_reads_a_new_connection() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let h = host_room(d.path());
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut room = h.room.clone();
+        room.relay = format!("http://{}", l.local_addr().unwrap());
+        let url = socket_url(&room);
+        let room = Mutex::new(h);
+        let (_tx, rx) = mpsc::channel();
+        let (stop, online) = (AtomicBool::new(false), AtomicBool::new(false));
+        let members = Fresh::default();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                // Two sockets, each dropped once the host has signed in on it.
+                for _ in 0..2 {
+                    let (tcp, _) = l.accept().unwrap();
+                    let mut ws = tungstenite::accept(tcp).unwrap();
+                    ws.read().unwrap();
+                }
+                stop.store(true, Ordering::Relaxed);
+            });
+            run(
+                &room,
+                &sous,
+                None,
+                &members,
+                &tokens(),
+                &url,
+                &rx,
+                &stop,
+                &online,
+                &|| {},
+            );
+        });
+        assert_eq!(members.0.load(Ordering::SeqCst), 2);
     }
 
     /// A relay stand-in for the heartbeat: hello, then the host's frames for `quiet`, then a

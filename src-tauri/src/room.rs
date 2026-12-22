@@ -1024,6 +1024,9 @@ pub trait Members {
     fn set_name(&self, _name: &str) -> Result<bool, String> {
         Ok(false)
     }
+    /// The room's socket connected again: the reads above open a new connection to the relay
+    /// instead of trusting the one kept from before, which a network change may have dropped.
+    fn fresh_connection(&self) {}
     /// Whether anyone let in is connected to the room now, by the relay's member list. An error
     /// when it can't say, as from a relay whose list doesn't say who is connected.
     fn online(&self) -> Result<bool, String> {
