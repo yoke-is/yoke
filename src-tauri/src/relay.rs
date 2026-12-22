@@ -756,6 +756,9 @@ fn stream_error(error: ureq::Error) -> String {
         (_, Some("tasks_not_here")) => {
             "Only a project on its server can be live streamed. Move this project to the server first.".into()
         }
+        (409, Some("late_change")) => {
+            "A newer change to this live stream got there first. Try again.".into()
+        }
         (404, Some("not_found")) => "That live stream has ended.".into(),
         (404 | 405, _) => {
             "Live streams aren't available on this project's server yet. Try again after it is updated.".into()
@@ -2524,6 +2527,24 @@ mod tests {
             );
         }
         got
+    }
+
+    #[test]
+    fn a_stream_change_refused_as_late_says_a_newer_one_got_there_first() {
+        let refused = |status: u16, body: &str| {
+            stream_error(ureq::Error::Status(
+                status,
+                ureq::Response::new(status, "x", body).unwrap(),
+            ))
+        };
+        assert_eq!(
+            refused(409, r#"{"error":"late_change"}"#),
+            "A newer change to this live stream got there first. Try again."
+        );
+        assert_eq!(
+            refused(409, r#"{"error":"something_else"}"#),
+            "Yoke couldn't reach the live stream service."
+        );
     }
 
     #[test]
