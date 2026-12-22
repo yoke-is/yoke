@@ -1,6 +1,7 @@
 // Headless check of the main chat's grouped updates: a busy shared conversation, with two asks
 // that overlap, two people who share a display name and a question among an agent's progress
-// updates. Each run of routine updates folds under one line ("3 agent updates · AD"), the answer
+// updates. Each run of routine updates folds under one line ("3 agent updates · AD"), as does a
+// single update once its answer is in, the answer
 // stays below it, and the question and the latest status stay in view. At 1024x768 the last fold
 // is opened, a 140 px smooth scroll starts and the thread redraws partway through it: the scroll
 // must end where it was headed, with the fold still open. As host and as guest, wide and narrow,
@@ -24,6 +25,9 @@ function events(now) {
   const done = (id, m, text) => ({ type: 'reply', id, at: min(m), file: `${id}.md`, seq: null, is_final: true, text });
   return [
     ...Array.from({ length: 12 }, (_, i) => [sent(`old${i}`, 300 - i * 10, `Earlier question ${i}`), done(`old${i}`, 299 - i * 10, `Earlier answer ${i}.\n\nWith a second paragraph.`)]).flat(),
+    sent('ask0', 64, 'Which plan is the most popular?'),
+    step('ask0', 63, 1, 'Looking at the plan numbers.'),
+    done('ask0', 62, 'The yearly plan.'),
     sent('ask1', 60, 'Write the launch page for Thursday.'),
     sent('ask2', 58, 'Can you also fix the logo on the pricing page?', alexA),
     step('ask1', 57, 1, 'Reading the current page.'),
@@ -66,9 +70,9 @@ async function run(engine, view, width, height) {
 
     const folds = await page.evaluate(() => [...document.querySelectorAll('.thread details.chat-fold')].map((d) => ({ line: d.querySelector('summary').textContent, keys: [...d.querySelectorAll('[data-msg]')].map((m) => m.dataset.msg), open: d.open })));
     console.log(`${name}: ${JSON.stringify(folds.map((f) => [f.line, f.keys.join(' ')]))}`);
-    const want = [['3 agent updates · AD', 'ask1#0 ask1#1 ask1#2'], ['2 agent updates · AD', 'ask2#0 ask2#1'], ['2 agent updates · AD', 'ask3#0 ask3#1'], ['2 agent updates · AD', 'ask3#3 ask3#4']];
+    const want = [['1 agent update · AD', 'ask0#0'], ['3 agent updates · AD', 'ask1#0 ask1#1 ask1#2'], ['2 agent updates · AD', 'ask2#0 ask2#1'], ['2 agent updates · AD', 'ask3#0 ask3#1'], ['2 agent updates · AD', 'ask3#3 ask3#4']];
     if (JSON.stringify(folds.map((f) => [f.line, f.keys.join(' ')])) !== JSON.stringify(want)) failures.push(`${name}: folds ${JSON.stringify(folds)}, not ${JSON.stringify(want)}`);
-    const shown = await page.evaluate(() => ['ask1', 'ask2', 'ask3', 'ask1#3', 'ask2#2', 'ask3#2', 'ask3#5'].filter((k) => { const m = document.querySelector(`.thread [data-msg="${k}"]`); return !m || m.closest('details.chat-fold') || !m.getBoundingClientRect().height; }));
+    const shown = await page.evaluate(() => ['ask0', 'ask0#1', 'ask1', 'ask2', 'ask3', 'ask1#3', 'ask2#2', 'ask3#2', 'ask3#5'].filter((k) => { const m = document.querySelector(`.thread [data-msg="${k}"]`); return !m || m.closest('details.chat-fold') || !m.getBoundingClientRect().height; }));
     if (shown.length) failures.push(`${name}: ${shown.join(', ')} should be in view, not folded`);
 
     // Open the last fold by keyboard, as a person can.

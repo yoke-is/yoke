@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { foldLabel, foldReplies, routine } from "./chatFoldLogic";
-import type { ReplyPart } from "./thread";
+import { foldLabel, foldReplies, routine, superseded } from "./chatFoldLogic";
+import { turns, type ChatEvent, type ReplyPart } from "./thread";
 
 const progress = (text: string, n = 0): ReplyPart => ({ key: `reply|t|t.${n}.md`, at: n, text, isFinal: false });
 const final = (text: string, n = 9): ReplyPart => ({ key: `reply|t|t.md`, at: n, text, isFinal: true });
@@ -49,8 +49,9 @@ describe("foldReplies", () => {
     expect(foldReplies(replies)).toEqual([{ kind: "fold", at: [0, 1] }, { kind: "reply", at: 2 }]);
   });
 
-  it("draws a lone update as it is", () => {
-    expect(foldReplies([progress("Reading.", 0), final("Done.", 1)])).toEqual([{ kind: "reply", at: 0 }, { kind: "reply", at: 1 }]);
+  it("folds even a lone update once the answer is in, and draws it as it is until then", () => {
+    expect(foldReplies([progress("Reading.", 0), final("Done.", 1)])).toEqual([{ kind: "fold", at: [0] }, { kind: "reply", at: 1 }]);
+    expect(foldReplies([progress("Reading.", 0)])).toEqual([{ kind: "reply", at: 0 }]);
     expect(foldReplies([progress("Reading.", 0), progress("Writing.", 1)])).toEqual([{ kind: "reply", at: 0 }, { kind: "reply", at: 1 }]);
   });
 
@@ -66,7 +67,53 @@ describe("foldReplies", () => {
 
   it("does not fold across a status line", () => {
     const replies = [progress("Reading.", 0), { ...progress("Picked up.", 1), note: true }, progress("Writing.", 2), final("Done.", 3)];
-    expect(foldReplies(replies)).toEqual([{ kind: "reply", at: 0 }, { kind: "reply", at: 1 }, { kind: "reply", at: 2 }, { kind: "reply", at: 3 }]);
+    expect(foldReplies(replies)).toEqual([{ kind: "fold", at: [0] }, { kind: "reply", at: 1 }, { kind: "fold", at: [2] }, { kind: "reply", at: 3 }]);
+  });
+
+  it("folds a quiet line once the answer is in, not before", () => {
+    const quiet = progress("<!-- yoke:quiet -->\nStill reading.", 0);
+    expect(foldReplies([quiet, final("Fixed.", 1)])).toEqual([{ kind: "fold", at: [0] }, { kind: "reply", at: 1 }]);
+    expect(foldReplies([quiet, progress("Trying again.", 1), progress("Still on it.", 2)])).toEqual([{ kind: "reply", at: 0 }, { kind: "reply", at: 1 }, { kind: "reply", at: 2 }]);
+  });
+
+  it("keeps a failure in view that came after the answer", () => {
+    expect(foldReplies([progress("The deploy failed after all.", 5), final("Deployed.", 1)])).toEqual([{ kind: "reply", at: 0 }, { kind: "reply", at: 1 }]);
+  });
+
+  it("does not take a bot's status line for the answer", () => {
+    expect(foldReplies([progress("Reading.", 0), { ...final("Sent.", 1), note: true }])).toEqual([{ kind: "reply", at: 0 }, { kind: "reply", at: 1 }]);
+  });
+});
+
+describe("superseded", () => {
+  it("is a review notice kept as a quiet line of its own", () => {
+    expect(superseded(progress("<!-- yoke:quiet -->\nUnreviewed: its reviewer is unavailable.\n\n<!-- yoke:reviews a.md -->"))).toBe(true);
+  });
+
+  it("is never an answer, a status line, or an update that may still ask something of the person", () => {
+    expect(superseded(final("Done."))).toBe(false);
+    expect(superseded({ ...progress("Picked up."), note: true })).toBe(false);
+    for (const text of ["Monthly or yearly?", "Asked @Priya for the logo files.", "Blocked on the staging password.", "This needs your approval before I merge.", "I need you to sign in.", "Please confirm the domain.", "Waiting on Priya for the copy.", "**Monthly or yearly?**", "You\u2019ll need to restart Yoke.", "I\u2019ll need the API key to finish.", "Tell me whether to ship it.", "The decision is yours: monthly or yearly.", "<!-- yoke:needs-answer -->\nPick one.", "<!-- yoke:urgent -->\nThe site is down.", "<!-- yoke:quiet -->\n<!-- yoke:urgent -->\nThe site is down."])
+      expect(superseded(progress(text)), text).toBe(false);
+  });
+});
+
+describe("a thread's answers and updates", () => {
+  const sent = (id: string, at: number) => ({ type: "sent", id, at, text: `Ask ${id}`, to: "p", label: "AD" });
+  const update = (id: string, n: number, at: number) => ({ type: "reply", id, at, file: `${id}.${n}.md`, seq: n, is_final: false, text: "Looking into it." });
+  const answer = (id: string, at: number) => ({ type: "reply", id, at, file: `${id}.md`, seq: null, is_final: true, text: `Answer ${id}` });
+  const drawn = (events: unknown[]) => Object.fromEntries(turns(events as ChatEvent[]).map((t) => [t.id, foldReplies(t.replies).map((p) => (p.kind === "fold" ? `fold ${p.at.join()}` : t.replies[p.at].text))]));
+
+  it("fold only under their own message, whatever order the events come in, and again on a replay", () => {
+    const inOrder = [sent("a", 1), sent("b", 2), update("a", 1, 3), update("b", 1, 4), answer("a", 5)];
+    const want = { a: ["fold 0", "Answer a"], b: ["Looking into it."] };
+    expect(drawn(inOrder)).toEqual(want);
+    // The answer is read before the update written ahead of it.
+    expect(drawn([sent("a", 1), sent("b", 2), answer("a", 5), update("b", 1, 4), update("a", 1, 3)])).toEqual(want);
+    // An update that comes after the answer doesn't come back into view.
+    expect(drawn([...inOrder, update("a", 2, 9)])).toEqual({ a: ["fold 0,1", "Answer a"], b: ["Looking into it."] });
+    // A relaunch reads the saved thread again, and a second writer can have recorded a file twice.
+    expect(drawn(JSON.parse(JSON.stringify([...inOrder, ...inOrder.slice(2)])))).toEqual(want);
   });
 });
 

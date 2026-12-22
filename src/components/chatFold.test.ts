@@ -44,6 +44,19 @@ it("folds an answered ask's routine updates under one line, the answer below it 
   expect(el.querySelector('[data-msg="a"]')!.closest("details")).toBeNull();
 });
 
+it("shows a lone update until its answer comes, then folds it, leaving another ask's update in view", async () => {
+  const both = [asked("a", 1, "Write the launch page"), asked("b", 2, "Fix the logo"), progress("a", 1, "Reading the page."), progress("b", 1, "Opening the logo.")];
+  const { chat, draw } = await setup(both);
+  const before = draw();
+  for (const key of ["a#0", "b#0"]) expect(before.querySelector(`[data-msg="${key}"]`)!.closest("details"), key).toBeNull();
+  chat.threads.set("p", [...both, answer("a", 20, "The page is ready.")] as never);
+  const el = draw();
+  const folds = [...el.querySelectorAll<HTMLDetailsElement>("details.chat-fold")];
+  expect(folds.map((d) => [d.querySelector("summary")!.textContent, d.open])).toEqual([["1 agent update \u00b7 AD", false]]);
+  expect(el.querySelector('[data-msg="a#0"]')!.closest("details")).toBe(folds[0]);
+  for (const key of ["a#1", "b#0"]) expect(el.querySelector(`[data-msg="${key}"]`)!.closest("details"), key).toBeNull();
+});
+
 it("keeps the latest status in view while work runs, and a question among the updates", async () => {
   const { draw } = await setup([asked("a", 1, "Write the launch page"), ...updates, progress("a", 4, "Monthly or yearly pricing?"), progress("a", 5, "Still drafting."), progress("a", 6, "Polishing.")]);
   const el = draw();
