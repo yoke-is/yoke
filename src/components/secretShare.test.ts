@@ -608,10 +608,13 @@ it("for a live stream, makes a members stream with no Hide and never offers to o
 
 it("for a live stream whose visibility isn't confirmed, picking the one it had is a choice for new links too", async () => {
   localStorage.setItem("yoke.secret-share.visibility", "anyone");
-  const dialog = open({ ...stream, link: { url, visibility: "members", hide: false, pending: "visibility" } }, service());
+  const actions = service();
+  actions.setVisibility.mockResolvedValueOnce({ url, visibility: "members", hide: false });
+  const dialog = open({ ...stream, link: { url, visibility: "members", hide: false, pending: "visibility" } }, actions);
   expect(visibility(dialog).value).toBe("");
   choose(dialog, "members");
   await vi.waitFor(() => expect(dialog.textContent).toContain("Link updated."));
+  expect(visibility(dialog).value).toBe("members");
   dialog.close();
   expect(visibility(open(item, service())).value).toBe("members");
 });
