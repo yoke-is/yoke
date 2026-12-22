@@ -63,6 +63,29 @@ it("draws a bounded window of a long thread, so a redraw costs the same at 1,000
   expect(view.querySelector(".chat-earlier")?.textContent).toBe(`Show ${CHAT_PAGE} earlier (${1000 - CHAT_PAGE} more)`);
 });
 
+it("keeps a narrow chat's mark on all through a redraw, and drops what else was set on it", async () => {
+  const { chat } = await import("../chat");
+  const { chatView, dropScrollers } = await import("./chatView");
+  dropScrollers(new Set());
+  chat.threads.set("w", thread(3));
+  const main = chatView(p as never);
+  document.body.replaceChildren(main);
+  main.classList.add("narrow", "other");
+  main.dataset.askProject = "w";
+  const seen = new MutationObserver(() => {});
+  seen.observe(main, { attributes: true, attributeOldValue: true, attributeFilter: ["class"] });
+  expect(chatView(p as never)).toBe(main);
+  // Each change's old value is a class the page could have been measured with partway through.
+  const during = seen.takeRecords().map((r) => r.oldValue ?? "");
+  seen.disconnect();
+  expect(during.filter((c) => !c.split(" ").includes("narrow"))).toEqual([]);
+  expect(main.className).toBe("chat narrow");
+  expect(main.dataset.askProject).toBeUndefined();
+  main.className = "chat";
+  chatView(p as never);
+  expect(main.className).toBe("chat");
+});
+
 it("draws earlier turns on request, keeping the same button for keyboard focus", async () => {
   const { chat } = await import("../chat");
   const { chatView, CHAT_PAGE, dropScrollers } = await import("./chatView");
