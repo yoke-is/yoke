@@ -283,7 +283,7 @@ fn register(p: &Paired, n: Registration, jwt: &str) -> Result<Receipt, String> {
         .post(&url)
         .set("Authorization", &format!("Bearer {jwt}"))
         .send_json(serde_json::json!({"token": n.token, "name": n.name, "env": n.env}))
-        .map_err(|_| "Couldn't register notifications with the relay.")?;
+        .map_err(|_| "Couldn't register notifications with Yoke's server.")?;
     if response.status() != 201 {
         return Err("Invalid push registry response.".into());
     }
@@ -334,7 +334,7 @@ fn removal(r: &Receipt, jwt: &str) -> Removal {
 pub fn remove(r: &Receipt, jwt: &str) -> Result<(), String> {
     match removal(r, jwt) {
         Removal::Done => Ok(()),
-        _ => Err("Couldn't remove notifications from the relay.".into()),
+        _ => Err("Couldn't remove notifications from Yoke's server.".into()),
     }
 }
 
