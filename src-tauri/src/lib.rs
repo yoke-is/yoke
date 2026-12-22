@@ -2799,9 +2799,7 @@ async fn worker_setup(
     // one-shot: a bounded worker action; its SSH child observes cancellation and Stop.
     tauri::async_runtime::spawn_blocking(move || {
         let s = Arc::clone(&stop);
-        let cleanup = Arc::clone(&bridge);
         worker::act_closing(bridge, stop, target, action, |id| {
-            preview_cleanup::start(Arc::clone(&cleanup), Arc::clone(&s));
             let (r, shares, streams) = (Arc::clone(&r), Arc::clone(&shares), Arc::clone(&streams));
             close_removed_project(r, shares, streams, Arc::clone(&s), id)
         })
