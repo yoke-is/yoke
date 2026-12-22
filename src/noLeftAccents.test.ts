@@ -18,22 +18,24 @@ function files(dir: string): string[] {
 }
 const COLOUR = /^(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix|light-dark|contrast-color|device-cmyk)$/i;
 /** `value` with its colours dropped and each other function, such as calc() or var(), as a `?`: a length this
- *  can't read. With `fallbacks`, a var() that has a fallback is that fallback instead. */
-function flat(value: string, fallbacks = false): string {
+ *  can't read. A var() is `bare` or, with `fallbacks` and when it has one, its fallback. */
+function flat(value: string, bare = "?", fallbacks = false): string {
   let now = value.replace(/#[\da-f]+/gi, "");
   for (let before = ""; now !== before;) {
     before = now;
     now = now.replace(/([\w-]*)\(([^()]*)\)/g, (_, name: string, held: string) => {
       if (COLOUR.test(name)) return " ";
+      if (!/^var$/i.test(name)) return " ? ";
       const comma = held.indexOf(",");
-      return fallbacks && /^var$/i.test(name) && comma >= 0 ? ` ${held.slice(comma + 1)} ` : " ? ";
+      return ` ${fallbacks && comma >= 0 ? held.slice(comma + 1) : bare} `;
     });
   }
   return now;
 }
 /** Whether an inset shadow in `value` could be a left stripe: across but not down, or with offsets this can't read. */
 function striped(value: string): boolean {
-  return [flat(value), flat(value, true)].flatMap((v) => v.split(",")).some((shadow) => {
+  // A var() can hold a length, a colour or whatever its fallback does, so try each.
+  return [flat(value), flat(value, "?", true), flat(value, "", true)].flatMap((v) => v.split(",")).some((shadow) => {
     const sides = shadow.split(/\binset\b/i);
     if (sides.length < 2) return false;
     const [x, y] = sides.map((side) => side.match(/\?|[-+]?\d*\.?\d+(?:e[-+]?\d+)?/gi) ?? []).find((n) => n.length > 1) ?? ["?", "?"];
@@ -54,7 +56,7 @@ function problems(body: string, divider = false): string[] {
     }
     if (property === "border-width") {
       const [, right, , left] = flat(value).trim().split(/\s+/);
-      if (left === "?" || parseFloat(left) > parseFloat(right)) bad.push(`left-heavy border-width: ${value}`);
+      if (left && parseFloat(left) !== 0 && !(parseFloat(right) >= parseFloat(left))) bad.push(`left-heavy border-width: ${value}`);
     }
     // A custom property, or @property's initial value, can hold the shadow that box-shadow then names.
     if (/(?:^|-)box-shadow$|^--|^initial-value$/.test(property)) {
@@ -139,9 +141,10 @@ describe("no decorative left-edge accents", () => {
   it("reads a bar in any case, order or spelling", () => {
     for (const css of ["BORDER-LEFT: 3PX SOLID RED", "border-left/**/:/* x */3px/**/solid red", "border-left\n:\n3px\nsolid red", "border-left: 3px solid red !important", "border-width: 0 0 0 3px !important", "Box-Shadow: INSET 3PX 0 0 RED",
       "box-shadow: 3px 0 0 red inset", "box-shadow: #300 3px 0 0 inset", "box-shadow: rgb(1 2 3) 3px 0 0 inset", "box-shadow: inset var(--w, 0px) 0 0 red", "box-shadow: inset calc(2px + 1px) 0 0 red", "box-shadow: inset max(3px, 0.2em) 0 0 red", "box-shadow: inset clamp(1px, calc(1px * 3), 9px) 0 0 red", "box-shadow: inset 3px calc(0px) 0 red", "box-shadow: inset var(--w) 0 0 red",
-      "box-shadow: inset var(--offsets) red", "box-shadow: var(--none, inset) 3px 0 0 red", "border-width: 0 0 0 calc(2px + 1px)", "border-width: 0 0 0 var(--w)", "box-shadow: inset 3e1px 0 0 red", "-webkit-box-shadow: inset 3px 0 0 red", "box-shadow: inset/**/calc(3px)/**/0 0 red", "box-shadow: oklch(0.6 0.2 20) inset 3px 0 0", "box-shadow: rgb(calc(1 + 2) 3 4) inset 3px 0 0", "box-shadow: rgb(1, calc(2), 3) inset 3px 0 0",
+      "box-shadow: inset var(--offsets) red", "box-shadow: var(--none, inset) 3px 0 0 red", "border-width: 0 0 0 calc(2px + 1px)", "border-width: 0 0 0 var(--w)", "border-width: 0 calc(0px) 0 3px",
+      "box-shadow: inset var(--amber) 3px 0 0", "box-shadow: var(--amber) 3px 0 0 inset", "box-shadow: var(--none, inset) var(--amber) 3px 0 0", "box-shadow: var(--none, inset) var(--w) 0 0 red", "box-shadow: inset var(--amber) 3px calc(0px) 5px", "box-shadow: inset 3e1px 0 0 red", "-webkit-box-shadow: inset 3px 0 0 red", "box-shadow: inset/**/calc(3px)/**/0 0 red", "box-shadow: oklch(0.6 0.2 20) inset 3px 0 0", "box-shadow: rgb(calc(1 + 2) 3 4) inset 3px 0 0", "box-shadow: rgb(1, calc(2), 3) inset 3px 0 0",
       "box-shadow: var(--none, inset 3px 0 0 red)", "box-shadow: inset var(--none, 3px) 0 0 red", "box-shadow: var(--blue-500) inset 3px 0 0", "--X: inset 3px 0 0 red", "--é: inset 3px 0 0 red", "initial-value: inset 3px 0 0 red"]) expect(seen(`.a { ${css}; }`), css).toEqual(["1 .a"]);
-    for (const css of ["border-left: NONE", "border-left: 0PX solid red", "border-left: 0 !important", "box-shadow: INSET 0 0 0 1px red", "box-shadow: inset 0 3px 0 red", "box-shadow: var(--c) inset 0 2px 0", "box-shadow: inset 0 calc(1px * 2) 0 rgb(1 2 3)", "box-shadow: 3px 0 0 var(--c)", "border-width: 0 calc(3px) 0 0", "clip-path: inset(3px 0 0)", "transition: inset 0.3s 0s"]) expect(seen(`.a { ${css}; }`), css).toEqual([]);
+    for (const css of ["border-left: NONE", "border-left: 0PX solid red", "border-left: 0 !important", "box-shadow: INSET 0 0 0 1px red", "box-shadow: inset 0 3px 0 red", "box-shadow: var(--c) inset 0 2px 0", "box-shadow: inset 0 calc(1px * 2) 0 rgb(1 2 3)", "box-shadow: 3px 0 0 var(--c)", "border-width: 0 calc(3px) 0 0", "border-width: 1px 2px 1px 2px", "border-width: 0 3px", "clip-path: inset(3px 0 0)", "transition: inset 0.3s 0s"]) expect(seen(`.a { ${css}; }`), css).toEqual([]);
   });
   it("lets a divider use only the neutral rule colour, whose name is case-sensitive", () => {
     const panel = (value: string) => seen(`:root { --RULE: red; --rule: gray; } .panel { border-left: ${value}; }`, "styles.css");
