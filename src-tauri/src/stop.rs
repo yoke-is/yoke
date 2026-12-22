@@ -1118,6 +1118,10 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("deploy_note_save", "write the deployment note"),
     ("fleet_read", "read your Macs' agents"),
     ("guest_canvas_ask", "send a canvas to agents"),
+    ("idea_create", "add an idea"),
+    ("idea_reopen", "reopen an idea"),
+    ("idea_set_aside", "set an idea aside"),
+    ("idea_undo", "undo a change to an idea"),
     ("install_knightwatch", "install Knightwatch"),
     ("knightwatch_pulls", "read open pull requests"),
     ("knightwatch_review", "review a pull request"),
@@ -1340,6 +1344,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "claude_pointer_offer",
     "front_desks",
     "has_beads",
+    "ideas_list",
     "kitchen_status",
     "kitchens_overview",
     "list_kitchens",
@@ -3439,12 +3444,16 @@ mod tests {
         assert_eq!(refused("agent_hire"), Some("hire an agent"));
         assert_eq!(refused("guest_join"), Some("join a project"));
         assert_eq!(refused("voice_start"), Some("use voice"));
+        for cmd in ["idea_create", "idea_reopen", "idea_set_aside", "idea_undo"] {
+            assert!(refused(cmd).is_some(), "{cmd}");
+        }
         for cmd in ["product_links", "product_link_make", "product_link_remove"] {
             assert!(refused(cmd).is_some(), "{cmd}");
         }
         for cmd in [
             "chat_history",
             "beads_list",
+            "ideas_list",
             "stop_state",
             "resume_all",
             "voice_stop",
