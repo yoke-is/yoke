@@ -898,18 +898,19 @@ impl GuestRoom {
             dm_relay: false,
         };
         // An unanswered offer nobody is known to have picked is never sent again, so the project
-        // doesn't hear of an agent its person didn't add. If the host has it after all, its list
-        // brings it back (`reconcile_offers`). A Withdraw was always pressed, so it goes on.
-        g.j.offers.retain(|o| {
-            o.chosen
-                || o.ask.as_ref().is_some_and(|a| a.withdraw)
-                || !matches!(o.state, OfferState::Asking | OfferState::Waiting)
-        });
-        for o in &mut g.j.offers {
-            if !o.chosen && o.ask.as_ref().is_some_and(|a| !a.withdraw) {
-                o.ask = None;
+        // doesn't hear of an agent its person didn't add. One the host said it holds stays
+        // listed, to be withdrawn, and only the host's list then says it was approved. A
+        // Withdraw was always pressed, so it goes on.
+        g.j.offers.retain_mut(|o| {
+            if o.chosen || o.ask.as_ref().is_none_or(|a| a.withdraw) {
+                return true;
             }
-        }
+            o.ask = None;
+            o.state == OfferState::Waiting
+        });
+        // An agent of theirs the host has, by its last list, though no answer reached here.
+        let listed = g.listed_as_theirs(g.j.agents.as_ref().unwrap_or(&serde_json::Value::Null));
+        g.show_listed(listed);
         // The asks about offered agents the host hadn't answered, so its answer can be opened.
         g.asks = (g.j.offers.iter())
             .filter_map(|o| o.ask.as_ref())
@@ -1368,24 +1369,37 @@ impl GuestRoom {
     /// it no longer lists was removed by the host, and one removed that it lists again is back.
     /// The host leaves `owner_agents` out when no Owner has an agent there.
     fn reconcile_offers(&mut self, agents: &serde_json::Value) {
-        let me = self.j.member.clone();
-        let listed: Vec<(String, String)> =
-            (agents["owner_agents"].as_array().into_iter().flatten())
-                .filter(|a| a["member"].as_str() == Some(me.as_str()))
-                .filter_map(|a| Some((a["name"].as_str()?.into(), a["runtime"].as_str()?.into())))
-                .collect();
+        let listed = self.listed_as_theirs(agents);
         let mut changed = false;
         for o in &mut self.j.offers {
             let has = (listed.iter()).any(|(n, _)| n.eq_ignore_ascii_case(&o.name));
             let now = match (&o.state, has) {
                 (OfferState::Approved, false) => OfferState::Removed,
                 (OfferState::Removed, true) => OfferState::Approved,
+                // No ask is left whose answer would say so (`GuestRoom::open`).
+                (OfferState::Waiting, true) if o.ask.is_none() => OfferState::Approved,
                 _ => continue,
             };
             o.state = now;
             changed = true;
         }
-        // One of theirs with no record here still shows to them, so they can withdraw it.
+        if self.show_listed(listed) || changed {
+            self.persist();
+        }
+    }
+
+    /// The name and kind of each of this person's agents in the host's list `agents`.
+    fn listed_as_theirs(&self, agents: &serde_json::Value) -> Vec<(String, String)> {
+        (agents["owner_agents"].as_array().into_iter().flatten())
+            .filter(|a| a["member"].as_str() == Some(self.j.member.as_str()))
+            .filter_map(|a| Some((a["name"].as_str()?.into(), a["runtime"].as_str()?.into())))
+            .collect()
+    }
+
+    /// Show the `listed` agents this Mac has no record of, so their person can withdraw them.
+    /// Whether there were any.
+    fn show_listed(&mut self, listed: Vec<(String, String)>) -> bool {
+        let before = self.j.offers.len();
         for (name, runtime) in listed {
             if self.offer_at(&name).is_err() {
                 self.j.offers.push(Offer {
@@ -1395,12 +1409,9 @@ impl GuestRoom {
                     chosen: false,
                     ask: None,
                 });
-                changed = true;
             }
         }
-        if changed {
-            self.persist();
-        }
+        self.j.offers.len() > before
     }
 
     /// One line in `agent-offers.jsonl`, beside the joined room's file: what was done with which
@@ -9278,15 +9289,12 @@ pub(crate) mod tests {
         };
         // As the Yoke that offered every running agent by itself saved them: a name, a kind, a
         // state and the unanswered ask, with nothing to say whether anyone picked the agent.
-        let old_format = |state: Option<&str>| {
+        let old_format = || {
             let mut j: serde_json::Value =
                 serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
             for o in j["offers"].as_array_mut().unwrap() {
                 let o = o.as_object_mut().unwrap();
                 o.remove("chosen");
-                if let Some(s) = state {
-                    o["state"] = serde_json::json!({ "state": s });
-                }
                 assert!(o.contains_key("ask"));
                 let known = ["name", "runtime", "state", "ask"];
                 assert!(o.keys().all(|k| known.contains(&k.as_str())), "{o:?}");
@@ -9294,17 +9302,14 @@ pub(crate) mod tests {
             std::fs::write(&file, j.to_string()).unwrap();
         };
         let mine = [("acme-merger".to_string(), "claude".to_string())];
-        // Sent or not, and held for the host or not: nothing goes after the restart, and the host
-        // never hears the name.
-        for state in [None, Some("waiting")] {
-            g.offer("acme-merger", &mine).unwrap();
-            old_format(state);
-            g = restart();
-            assert!(g.outgoing(&HashSet::new()).is_empty(), "{state:?}");
-            assert!(g.view(Instant::now()).offers.is_empty());
-            trade(&mut h, &mut g, &relay, &mut seq, &sous);
-            assert!(h.owner_agents().is_empty() && h.room.held.is_empty());
-        }
+        // Nothing goes after the restart, and the host never hears the name.
+        g.offer("acme-merger", &mine).unwrap();
+        old_format();
+        g = restart();
+        assert!(g.outgoing(&HashSet::new()).is_empty());
+        assert!(g.view(Instant::now()).offers.is_empty());
+        trade(&mut h, &mut g, &relay, &mut seq, &sous);
+        assert!(h.owner_agents().is_empty() && h.room.held.is_empty());
         // Added by its person, it goes, and an unanswered Add goes again after a restart.
         g.offer("acme-merger", &mine).unwrap();
         let mut g = restart();
@@ -9314,10 +9319,29 @@ pub(crate) mod tests {
         assert_eq!(g.view(Instant::now()).offers[0].state, OfferState::Approved);
         // So does an unanswered Withdraw, from either version.
         g.withdraw_offer("acme-merger").unwrap();
-        old_format(None);
+        old_format();
         let mut g = restart();
         trade(&mut h, &mut g, &relay, &mut seq, &sous);
         assert!(h.owner_agents().is_empty());
+        // One the host already holds stays listed, so its person can take it back, and isn't
+        // sent again; the host's Approve shows once their list has it.
+        removed_before(&mut h, &["acme-merger"]);
+        g.offer_again("acme-merger").unwrap();
+        trade(&mut h, &mut g, &relay, &mut seq, &sous);
+        assert_eq!(h.room.held.len(), 1);
+        assert_eq!(g.view(Instant::now()).offers[0].state, OfferState::Waiting);
+        old_format();
+        let mut g = restart();
+        assert!(g.outgoing(&HashSet::new()).is_empty());
+        assert_eq!(g.view(Instant::now()).offers[0].state, OfferState::Waiting);
+        let id = h.room.held[0].id.clone();
+        h.approve("m1", &id, &sous).1.unwrap();
+        let snap = serde_json::json!({"kitchen_id": "k", "agents": []});
+        let list = h.snapshot("agents", &snap).unwrap();
+        for f in relayed(vec![list], HOST, &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        assert_eq!(g.view(Instant::now()).offers[0].state, OfferState::Approved);
     }
 
     #[test]
@@ -9348,6 +9372,12 @@ pub(crate) mod tests {
             (shown[0].name.as_str(), &shown[0].state),
             ("scout", &OfferState::Approved)
         );
+        // Nor does it take a new list: the one saved here is enough when Yoke starts.
+        g.j.offers.clear();
+        g.persist();
+        let mut g = GuestRoom::load(&d.path().join("guest")).unwrap().unwrap();
+        g.hello(true, None, Some(Owner));
+        assert_eq!(g.view(Instant::now()).offers[0].name, "scout");
         g.withdraw_offer("scout").unwrap();
         trade(&mut h, &mut g, &relay, &mut seq, &sous);
         assert!(h.owner_agents().is_empty());
