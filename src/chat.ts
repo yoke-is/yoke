@@ -4,7 +4,7 @@ import { call, refreshProject, render, state, type GuestView } from "./app";
 import { noteTaskNews, tellArci } from "./arciTell";
 import { pruneAsks } from "./mergeAskStore";
 import { beadsRead } from "./beadsReads";
-import { SOON } from "./renderSoon";
+import { Arrival, SOON } from "./renderSoon";
 import type { AgentRequestState } from "./agentRequestLogic";
 import { agentActionError, requestActions } from "./agentRequestLogic";
 import { threadPostError } from "./agentThreadLogic";
@@ -197,7 +197,8 @@ export async function loadBeadIds(projectId: string, needsVerdict = false) {
     const changed = noteBeads(projectId, beads, read);
     // Only this read can settle a reply's verdict; a queued successor may be fresher.
     const verdictReady = !beadsAgain.has(projectId) && chat.beadReadPending.delete(projectId);
-    if (changed || verdictReady) render(SOON);
+    // A verdict is drawn beside its reply, in this project's chat alone.
+    if (changed || verdictReady) render(changed ? SOON : new Arrival(projectId));
   } catch (e) {
     if (revision !== trackerRevision.get(projectId)) return;
     heldBeads.delete(projectId);
@@ -947,6 +948,7 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
     else chat.activityError.delete(id);
     const errors = polled.errors.filter(([m]) => m !== activityKey);
     const { agent_requests } = polled;
+    const drawNews = () => render(new Arrival(id));
     const requests = isGuestIn(id) ? [] : agent_requests;
     const requestChanged = requests !== undefined && JSON.stringify(chat.agentRequests.get(id) ?? []) !== JSON.stringify(requests);
     if (requests) chat.agentRequests.set(id, requests);
@@ -965,7 +967,7 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
     }
     // Nothing recorded since the last poll: the thread as shown stands.
     if (!events) {
-      if (errorsChanged || requestChanged) render();
+      if (errorsChanged || requestChanged) drawNews();
       return;
     }
     const savedChanged = tookBackendCopy(id, events);
@@ -977,11 +979,11 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
     noteThread(id, thread, viewerIn(id));
     // A reply may name beads filed since the last look.
     if (grew) void loadBeadIds(id, true);
-    if (changed) render();
+    if (changed) drawNews();
   } catch (e) {
     if (cmd !== "chat_poll") return;
     for (const t of open(id)) chat.pollError.set(t.id, (e as UiError).message);
-    render();
+    render(new Arrival(id));
   } finally {
     polling.delete(key);
   }

@@ -35,6 +35,36 @@ function kept<T>(events: ChatEvent[], key: string, work: () => T): T {
   return held.answers.get(key) as T;
 }
 
+/** Per event, whether it only records what agents did among themselves: a ticket, a report, one
+ *  added or stopped. Nearly all of a long thread is that. One that carries a mark of Yoke's (an ask,
+ *  an urgent warning) can be the person's to act on, so it isn't. */
+const routine = new WeakMap<ChatEvent, boolean>();
+function isRoutine(e: ChatEvent): boolean {
+  if (e.type !== "agent_chat" || !e.activity) return false;
+  let is = routine.get(e);
+  if (is === undefined) routine.set(e, (is = !e.reply_to && !e.thread && !e.from.person && !e.text.includes("<!-- yoke:")));
+  return is;
+}
+
+/** `events` without the agents' routine records, which the chat, the questions in it and the Inbox
+ *  say nothing of, and where each one left stands in `events`. A record that another event names
+ *  stays. Asked of its own answer, it gives the same array back. */
+export function talkIn(events: ChatEvent[]): { talk: ChatEvent[]; at: readonly number[] } {
+  return kept(events, "talkIn", () => {
+    const named = new Set<string>();
+    for (const e of events) {
+      if (isRoutine(e)) continue;
+      named.add(e.id);
+      if (e.type === "agent_chat" && e.reply_to) named.add(e.reply_to);
+    }
+    const at: number[] = [];
+    events.forEach((e, i) => {
+      if (!isRoutine(e) || named.has(e.id)) at.push(i);
+    });
+    return { talk: at.length === events.length ? events : at.map((i) => events[i]), at };
+  });
+}
+
 /** The event each drawn message's or reply's words came from, which `readPart` keeps its readings by. */
 const behind = new WeakMap<ReplyPart | Turn, ChatEvent>();
 
@@ -167,7 +197,8 @@ const RECEIPT = "<!-- yoke:front-desk-receipt -->";
 export const SLOW_MS = 10 * 60 * 1000;
 
 export function turns(events: ChatEvent[]): Turn[] {
-  return kept(events, "turns", () => buildTurns(events)).slice();
+  const { talk } = talkIn(events);
+  return kept(talk, "turns", () => buildTurns(talk)).slice();
 }
 
 /** Per event, its words with their page cards opening the builds `published` names. Only the newest:
@@ -862,7 +893,11 @@ export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: Read
 /** `waitingAsks`, each with the index in `events` of the event the chat draws it as. */
 export function waitingAsksAt(...args: Parameters<typeof findWaitingAsks>): { ask: ChatEvent; at: number }[] {
   const [events, ...asked] = args;
-  return kept(events, askedKey("waitingAsksAt", asked), () => findWaitingAsks(...args)).slice();
+  return kept(events, askedKey("waitingAsksAt", asked), () => {
+    const { talk, at } = talkIn(events);
+    // Worked out once for the chat, which asks of the thread, and the Inbox, which asks of its talk.
+    return talk === events ? findWaitingAsks(...args) : waitingAsksAt(talk, ...asked).map((w) => ({ ...w, at: at[w.at] }));
+  }).slice();
 }
 
 /** What a kept answer was asked with: every argument after the thread, a set by its sorted contents,
@@ -1031,6 +1066,7 @@ const settledCache = new WeakMap<ChatEvent[], ReadonlyMap<string, string>>();
  * settled.
  */
 export function settledAsks(events: ChatEvent[]): ReadonlyMap<string, string> {
+  events = talkIn(events).talk;
   const cached = settledCache.get(events);
   if (cached) return cached;
   const recipients = recipientsOf(events);
@@ -1205,7 +1241,7 @@ export function asksByAsker(events: ChatEvent[], viewer: Author, reachable: Read
 const askedOf = new WeakMap<ChatEvent[], { asked: string; length: number; by: ReadonlyMap<string, readonly AgentAsk[]> }>();
 
 function scanAskers(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): Map<string, AgentAsk[]> {
-  const to = new Map(events.flatMap((e) => (e.type === "sent" ? [[e.id, e.cook ?? CONCIERGE] as const] : [])));
+  const to = new Map(talkIn(events).talk.flatMap((e) => (e.type === "sent" ? [[e.id, e.cook ?? CONCIERGE] as const] : [])));
   const by = new Map<string, AgentAsk[]>();
   const add = (who: string, e: AgentAsk) => by.set(who, [e, ...(by.get(who) ?? [])]);
   // waitingAsks lists newest first; adding each to the front leaves each list oldest first.
@@ -1225,6 +1261,7 @@ function scanAskers(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<
 /** The final answers in a thread marked as room conversation and given to the viewer's own
  *  messages (another's mic isn't theirs), each once. */
 export function roomConversationKeys(events: ChatEvent[], viewer: Author): Set<string> {
+  events = talkIn(events).talk;
   const mine = new Set(events.filter((e) => e.type === "sent" && sameAuthor(e.author ?? HOST, viewer)).map((e) => e.id));
   return new Set(events.filter((e) => e.type === "reply" && e.is_final && mine.has(e.id) && eventIsRoom(e, e.text)).map(eventKey));
 }
