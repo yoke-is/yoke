@@ -1128,11 +1128,11 @@ describe("remote agents", () => {
     expect([row.classList.contains("problem"), row.classList.contains("mark-amber")]).toEqual([true, true]);
     expect(row.querySelector(".kind")!.getAttribute("title")).toBe("imac, its agents couldn't start again");
     expect(panel.textContent).not.toMatch(/No Concierge in swarm|Couldn't read agents/);
+    // On that Mac's own page the words are about its project, as for any other.
+    expect(agentsPanel(ph as never).querySelector(".restart-failed p")!.textContent).toBe("Yoke couldn't start this project's agents again.");
     // It is that Mac's agents that are tried again, not this project's.
     click(note.querySelector(".restart-retry"));
     await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("retry_kitchen_restart", { id: "ph" }));
-    // On that Mac's own page the words are about its project, as for any other.
-    expect(agentsPanel(ph as never).querySelector(".restart-failed p")!.textContent).toBe("Yoke couldn't start this project's agents again.");
   });
 
   describe.each([
@@ -1190,10 +1190,37 @@ describe("remote agents", () => {
       failed();
       await draw();
       const said = heard();
-      app.refreshProject.mockImplementationOnce(draw);
+      let started: string[] | undefined;
+      // As the real one does: it draws what the window has, then reads the status and draws that.
+      app.refreshProject.mockImplementationOnce(async () => {
+        await draw();
+        started = [...said()];
+        failed();
+        await draw();
+      });
       click(document.querySelector("#root .restart-retry"));
-      await vi.waitFor(() => expect(app.refreshProject).toHaveBeenCalledWith(id));
       await vi.waitFor(() => expect(said()).toEqual([says]));
+      expect(started, "it has only just started").toEqual([]);
+    });
+
+    it("isn't announced again when the panel goes and comes back", async () => {
+      failed();
+      await draw();
+      const said = heard();
+      const { announceRestarts } = await import("./kitchenRestart");
+      const root = document.querySelector("#root")!;
+      root.replaceChildren();
+      announceRestarts(root);
+      await draw();
+      expect(said()).toEqual([]);
+      // Over while the panel was away, it is new the next time.
+      root.replaceChildren();
+      app.state.status.set(id, { kitchen_id: "k", agents: [] });
+      announceRestarts(root);
+      expect(region().textContent).toBe("");
+      failed();
+      await draw();
+      expect(said()).toEqual([says]);
     });
 
     it("says nothing new when Try again is refused", async () => {
