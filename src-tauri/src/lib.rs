@@ -601,6 +601,7 @@ const GUEST_SAFE: &[&str] = &[
     // Unsent text a window keeps across a reload, and the projects closed to it.
     "closed_projects",
     "drafts_keep",
+    "drafts_return",
     "drafts_take",
 ];
 
@@ -679,6 +680,15 @@ fn drafts_keep(b: State<'_, Arc<KitchenBridge>>, drafts: Vec<held_drafts::Draft>
     let writer = held_drafts::SHOWN.writer(project_access::writer(dir));
     held_drafts::with(|h| h.keep(dir, writer.as_ref(), drafts, &held_drafts::InMemory));
     RELOADS.answered();
+}
+
+/// Drafts the window took but won't show, as when it began reloading meanwhile: kept for the next
+/// window. Not the window's answer to a reload.
+#[tauri::command]
+fn drafts_return(b: State<'_, Arc<KitchenBridge>>, drafts: Vec<held_drafts::Draft>) {
+    let dir = b.store().dir();
+    let writer = held_drafts::SHOWN.writer(project_access::writer(dir));
+    held_drafts::with(|h| h.give_back(dir, writer.as_ref(), drafts, &held_drafts::InMemory));
 }
 
 /// The unsent text the window may show now, handed over before a reload.
@@ -9765,6 +9775,7 @@ pub fn run() {
             terminal::terminal_close,
             terminal::terminal_still_open,
             drafts_keep,
+            drafts_return,
             drafts_take,
             closed_projects,
             chat_attach,

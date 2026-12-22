@@ -27,6 +27,7 @@ const asEdited = (job: Job | undefined): Job => {
 };
 carry("jobs", () => {
   const out = [];
+  const edited = new Set<string>();
   for (const [project, f] of open) {
     for (const [k, job] of f.drafts) {
       // Left as it began: a change someone else saved since doesn't make it this person's edit.
@@ -34,10 +35,11 @@ carry("jobs", () => {
       if (origin && JSON.stringify(job) === JSON.stringify(origin)) continue;
       const kept: Unsaved = { job, base: f.bases.get(k) ?? 0 };
       out.push({ project, place: "jobs", key: k, text: JSON.stringify(kept) });
+      edited.add(`${project}\n${k}`);
     }
   }
-  // A job the open form has a newer draft of goes as that draft.
-  for (const [project, jobs] of carried) for (const [k, kept] of jobs) if (!open.get(project)?.drafts.has(k)) out.push({ project, place: "jobs", key: k, text: JSON.stringify(kept) });
+  // A job the open form has an edit of goes as that edit.
+  for (const [project, jobs] of carried) for (const [k, kept] of jobs) if (!edited.has(`${project}\n${k}`)) out.push({ project, place: "jobs", key: k, text: JSON.stringify(kept) });
   return out;
 }, (items) => {
   for (const c of items) {

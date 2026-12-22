@@ -110,6 +110,18 @@ describe("carrying unsent work across a reload", () => {
     expect(calls.filter((c) => c.cmd === "drafts_take")).toHaveLength(0);
   });
 
+  it("takes back what waited once a later list, loaded for any reason, reaches the screen", async () => {
+    const { watchClosing, listShown } = await import("./carry");
+    watchClosing({ reload: () => {}, listed: Promise.resolve(false), relist: async () => false, notice: () => {} });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(calls.filter((c) => c.cmd === "drafts_take")).toHaveLength(0);
+    listShown();
+    await vi.waitFor(() => expect(calls.filter((c) => c.cmd === "drafts_take")).toHaveLength(1));
+    listShown();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(calls.filter((c) => c.cmd === "drafts_take")).toHaveLength(1);
+  });
+
   it("takes nothing back once it has begun handing over to the next window", async () => {
     const { watchClosing } = await import("./carry");
     let listed!: (v: boolean) => void;
@@ -137,7 +149,7 @@ describe("carrying unsent work across a reload", () => {
     await vi.waitFor(() => expect(calls.map((c) => c.cmd)).toContain("drafts_take"));
     await onClosing();
     answer();
-    await vi.waitFor(() => expect(calls.filter((c) => c.cmd === "drafts_keep").map((c) => c.args)).toContainEqual({ drafts: kept }));
+    await vi.waitFor(() => expect(calls.filter((c) => c.cmd === "drafts_return").map((c) => c.args)).toContainEqual({ drafts: kept }));
     expect(restored).toEqual([]);
   });
 

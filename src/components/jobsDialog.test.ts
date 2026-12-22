@@ -152,15 +152,30 @@ describe("the Jobs dialog across a reload", () => {
     expect(args).toMatchObject({ job: "marketing", expect: 1 });
   });
 
-  it("carries an edit with the change count it was made from, not one read since", async () => {
+  it("carries an edit with the change count it was made from, and saves against it", async () => {
     const el = jobsForm(project);
     await settle();
     editWords(el, "Only the Copywriter writes copy.");
-    // A read after the edit brings someone else's change to Marketing.
-    call.mockImplementation(async (cmd: string) => (cmd === "jobs_list" ? { ...structuredClone(saved), changes: { marketing: 2 } } : null));
-    el.querySelector<HTMLButtonElement>("[data-job=engineering] button")?.click();
+    // Saving Engineering brings back someone else's change to Marketing.
+    call.mockImplementation(async (cmd: string) =>
+      cmd === "jobs_set" || cmd === "jobs_list" ? { ...structuredClone(saved), changes: { marketing: 2, engineering: 1 } } : null,
+    );
+    [...el.querySelectorAll<HTMLButtonElement>("[data-job=engineering] button")].find((b) => b.textContent === "Save")!.click();
     await settle();
-    expect((await jobsCarried()).map((c) => JSON.parse(c.text).base)).toEqual([1]);
+    expect((await jobsCarried()).map((c) => [c.key, JSON.parse(c.text).base])).toEqual([["marketing", 1]]);
+    [...el.querySelectorAll<HTMLButtonElement>("[data-job=marketing] button")].find((b) => b.textContent === "Save")!.click();
+    await settle();
+    const sets = call.mock.calls.filter(([cmd]) => cmd === "jobs_set").map(([, a]) => a as { job: string; expect: number });
+    expect(sets.find((a) => a.job === "marketing")?.expect).toBe(1);
+  });
+
+  it("still carries a job a reload carried while the form was open and untouched", async () => {
+    jobsForm(project);
+    await settle();
+    const { restore } = await import("../carry");
+    const job = { ...structuredClone(saved.jobs.marketing), lead: "reed" };
+    restore([{ project: "p", place: "jobs", key: "marketing", text: JSON.stringify({ job, base: 1 }) }]);
+    expect((await jobsCarried()).map((c) => JSON.parse(c.text).job.lead)).toEqual(["reed"]);
   });
 
   it("keeps nothing of a form once the dialog closes", async () => {

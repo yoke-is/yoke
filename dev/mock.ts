@@ -1668,6 +1668,7 @@ mockIPC(async (cmd, args) => {
     case "closed_projects":
       return params.has("closed") ? [{ id: "moved-1", why: params.get("closed") || "signed_out", unsent: 2 }] : [];
     case "drafts_keep":
+    case "drafts_return":
       return null;
     case "drafts_take":
       return { drafts: [], lost: params.has("draftslost") };

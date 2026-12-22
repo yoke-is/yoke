@@ -85,6 +85,17 @@ describe("reply drafts in the composer", () => {
     expect((await going).filter((c) => c.key === "p#ref").map((c) => c.text)).toEqual(["yoke-9"]);
   });
 
+  it("hands over what was added while the words being said are finished, too", async () => {
+    const { composer, referTo } = await import("./composer");
+    const { gather } = await import("../carry");
+    const draw = () => document.body.replaceChildren(composer(p as never));
+    app.render.mockImplementation(draw);
+    draw();
+    const going = gather();
+    referTo(p as never, "yoke-12");
+    expect((await going).filter((c) => c.key === "p#ref").map((c) => c.text)).toEqual(["yoke-12"]);
+  });
+
   it("shows a task and reply a reload brought back at once, in a composer already drawn", async () => {
     const { composer } = await import("./composer");
     const { restore } = await import("../carry");

@@ -232,13 +232,13 @@ pub(crate) fn archive_source(bridge: &KitchenBridge, project: &str, source: &str
     Ok(())
 }
 
-/// Mark an item handled, or not, with the active items that ask for the same thing. A save
-/// that fails is logged, since the window only says it wasn't saved.
 /// The project checklist item `id` is about, when it is one.
 pub fn project_of(bridge: &KitchenBridge, id: &str) -> Option<String> {
     load(bridge).ok()?.items.get(id).map(|i| i.project.clone())
 }
 
+/// Mark an item handled, or not, with the active items that ask for the same thing. A save
+/// that fails is logged, since the window only says it wasn't saved.
 pub fn set_done(bridge: &KitchenBridge, id: &str, done: bool) -> Result<Snapshot> {
     let saved = save_done(bridge, id, done);
     if let Err(error) = &saved {

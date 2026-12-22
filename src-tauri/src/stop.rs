@@ -1505,6 +1505,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     // Unsent text a window keeps across a reload, and the projects closed to it.
     "closed_projects",
     "drafts_keep",
+    "drafts_return",
     "drafts_take",
 ];
 

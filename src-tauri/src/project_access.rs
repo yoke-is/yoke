@@ -125,8 +125,21 @@ impl Change {
 /// A project folder on this Mac, and whether its project is closed.
 pub type Folder = (PathBuf, bool);
 
-/// How a folder is compared: through links and `..`, and without case, as the Mac's disk does.
-fn as_compared(path: &Path) -> Vec<String> {
+/// A path as it is compared, without case as the Mac's disk does: as written, and through links
+/// and `..`. Working it out reads the disk, so it is done once per path, outside any lock.
+#[derive(Debug, Clone, Default)]
+pub struct Compared {
+    written: Vec<String>,
+    real: Vec<String>,
+}
+
+fn parts(path: &Path) -> Vec<String> {
+    (path.components())
+        .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+        .collect()
+}
+
+pub fn compared(path: &Path) -> Compared {
     // The part that exists is resolved, and the rest, a file not made yet, kept after it.
     let real = (path.ancestors())
         .find_map(|a| {
@@ -134,27 +147,55 @@ fn as_compared(path: &Path) -> Vec<String> {
             std::fs::canonicalize(a).ok().map(|r| r.join(rest))
         })
         .unwrap_or_else(|| path.to_path_buf());
-    (real.components())
-        .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
-        .collect()
+    Compared {
+        written: parts(path),
+        real: parts(&real),
+    }
+}
+
+/// The project folders on this Mac, each with whether it is closed, as compared.
+#[derive(Debug, Clone, Default)]
+pub struct Folders(Vec<(Compared, bool)>);
+
+impl Folders {
+    pub fn new(folders: &[Folder]) -> Folders {
+        Folders(folders.iter().map(|(f, c)| (compared(f), *c)).collect())
+    }
+
+    /// Whether `path` belongs to a closed project, as written or where its links lead: the most
+    /// specific project folder that holds it decides, and an open project's wins over a closed
+    /// one's for the same folder.
+    pub fn hold_closed(&self, path: &Compared) -> bool {
+        if !self.0.iter().any(|(_, closed)| *closed) {
+            return false;
+        }
+        let by = |of: fn(&Compared) -> &Vec<String>| {
+            let mut best: Option<(usize, bool)> = None;
+            for (folder, closed) in &self.0 {
+                let f = of(folder);
+                if !of(path).starts_with(f) {
+                    continue;
+                }
+                best = match best {
+                    Some((len, was)) if len > f.len() || (len == f.len() && !was) => {
+                        Some((len, was))
+                    }
+                    _ => Some((f.len(), *closed)),
+                };
+            }
+            best.is_some_and(|(_, closed)| closed)
+        };
+        by(|c| &c.written) || by(|c| &c.real)
+    }
 }
 
 /// Whether `path` belongs to a closed project: the most specific project folder that holds it
 /// decides, and an open project's wins over a closed one's for the same folder.
 pub fn in_closed_folder(path: &Path, folders: &[Folder]) -> bool {
-    let path = as_compared(path);
-    let mut best: Option<(usize, bool)> = None;
-    for (folder, closed) in folders {
-        let f = as_compared(folder);
-        if !path.starts_with(&f) {
-            continue;
-        }
-        best = match best {
-            Some((len, was)) if len > f.len() || (len == f.len() && !was) => Some((len, was)),
-            _ => Some((f.len(), *closed)),
-        };
+    if !folders.iter().any(|(_, closed)| *closed) {
+        return false;
     }
-    best.is_some_and(|(_, closed)| closed)
+    Folders::new(folders).hold_closed(&compared(path))
 }
 
 /// Called with each batch of changes, in the order they happened.
@@ -892,6 +933,9 @@ mod tests {
             "in other letter case"
         );
         assert!(at(open.join("../notes.pdf")), "out through ..");
+        std::fs::write(d.path().join("shared.pdf"), "").unwrap();
+        std::os::unix::fs::symlink(d.path().join("shared.pdf"), closed.join("spec.pdf")).unwrap();
+        assert!(at(closed.join("spec.pdf")), "a link in it that leads out");
         assert!(!at(d.path().join("elsewhere.pdf")));
         let inner_first = vec![(open.clone(), false), (closed.clone(), true)];
         assert!(

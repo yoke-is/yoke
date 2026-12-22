@@ -203,6 +203,8 @@ export function draftInProgress(draft: SketchDraft | null): boolean {
 /** Whether `id`'s sketch holds work to keep: strokes, a note, an attach under way, or a canvas
  *  still opening, whose saved draft it hasn't read yet. */
 export function sketchInProgress(id: string): boolean {
+  // One a reload carried, waiting to open, is a sketch started too.
+  if (carriedSketches.has(id) || heldSketches.has(id)) return true;
   const sketch = sketches.get(id);
   return !!sketch && (sketch.busy || sketch.starting || !sketch.empty || !!sketch.note.value.trim());
 }
@@ -227,5 +229,5 @@ export function openInlineSketch(id: string, io: SketchIO) {
   io.changed();
 }
 export function inlineSketch(id: string): HTMLElement | null { const sketch = sketches.get(id); return sketch?.open ? sketch.root : null; }
-export function hasSketchDrafts(): boolean { return [...sketches.values()].some(sketch => sketch.open || sketch.busy || !sketch.empty || !!sketch.note.value); }
+export function hasSketchDrafts(): boolean { return carriedSketches.size > 0 || heldSketches.size > 0 || [...sketches.values()].some(sketch => sketch.open || sketch.busy || !sketch.empty || !!sketch.note.value); }
 export function dropSketches(keep: Set<string>) { for (const [id, sketch] of sketches) if (!keep.has(id)) { sketch.destroy(); sketches.delete(id); } }

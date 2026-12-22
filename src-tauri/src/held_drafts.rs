@@ -55,6 +55,8 @@ struct Sealed {
 pub struct Held {
     /// For the next window: drafts of projects it may show.
     open: Vec<Draft>,
+    /// Drafts a window took and gave back unshown: kept apart, so a hand-over doesn't replace them.
+    returned: Vec<Draft>,
     sealed: Vec<Sealed>,
 }
 
@@ -68,11 +70,36 @@ impl Held {
         drafts: Vec<Draft>,
         seal: &dyn Seal,
     ) {
-        let closed = project_access::closed(dir);
         self.open.clear();
+        self.hold(dir, writer, drafts, seal, false);
+    }
+
+    /// Keeps drafts a window took but didn't show, beside what it hands over.
+    pub fn give_back(
+        &mut self,
+        dir: &Path,
+        writer: Option<&Account>,
+        drafts: Vec<Draft>,
+        seal: &dyn Seal,
+    ) {
+        self.hold(dir, writer, drafts, seal, true);
+    }
+
+    fn hold(
+        &mut self,
+        dir: &Path,
+        writer: Option<&Account>,
+        drafts: Vec<Draft>,
+        seal: &dyn Seal,
+        returned: bool,
+    ) {
+        let closed = project_access::closed(dir);
         for d in drafts.into_iter().filter(|d| !d.text.trim().is_empty()) {
             let Some(project) = d.project.clone().filter(|p| closed.contains_key(p)) else {
-                self.open.push(d);
+                match returned {
+                    true => self.returned.push(d),
+                    false => self.open.push(d),
+                }
                 continue;
             };
             let plain = serde_json::to_vec(&d).unwrap_or_default();
@@ -106,7 +133,8 @@ impl Held {
     /// projects open again to the account that wrote them.
     pub fn take(&mut self, dir: &Path, now: Option<&Account>, seal: &dyn Seal) -> Vec<Draft> {
         let closed = project_access::closed(dir);
-        let mut out = std::mem::take(&mut self.open);
+        let mut out = std::mem::take(&mut self.returned);
+        out.append(&mut self.open);
         let mut kept = Vec::new();
         for s in std::mem::take(&mut self.sealed) {
             let ready = !closed.contains_key(&s.project) && s.account.as_ref() == now;
@@ -352,6 +380,29 @@ mod tests {
         member_here(d.path(), "p", &bea);
         assert!(held.take(d.path(), Some(&bea), &InMemory).is_empty());
         assert_eq!(held.sealed_in("p", Some(&ada())), 1);
+    }
+
+    #[test]
+    fn drafts_given_back_and_a_hand_over_are_both_kept_whichever_comes_first() {
+        let d = tempfile::tempdir().unwrap();
+        for back_first in [true, false] {
+            let mut held = Held::default();
+            let back = || vec![draft(Some("p"), "taken, not shown")];
+            let over = vec![draft(Some("q"), "handed over")];
+            if back_first {
+                held.give_back(d.path(), Some(&ada()), back(), &InMemory);
+            }
+            held.keep(d.path(), Some(&ada()), over, &InMemory);
+            if !back_first {
+                held.give_back(d.path(), Some(&ada()), back(), &InMemory);
+            }
+            let mut texts: Vec<String> = (held.take(d.path(), Some(&ada()), &InMemory))
+                .into_iter()
+                .map(|d| d.text)
+                .collect();
+            texts.sort();
+            assert_eq!(texts, ["handed over", "taken, not shown"], "{back_first}");
+        }
     }
 
     #[test]

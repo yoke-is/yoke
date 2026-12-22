@@ -1,6 +1,7 @@
 // App state and the actions that change it. Components read `state` and call
 // actions; every action ends by asking for a render.
 
+import { listShown } from "./carry";
 import { holdForPress } from "./pressHold";
 import type { ClosedProject } from "./closedProjectLogic";
 import { invoke } from "@tauri-apps/api/core";
@@ -280,6 +281,7 @@ export async function loadProjects(): Promise<boolean> {
   render();
   void loadThreads(state.projects);
   if (state.selected) refreshProject(state.selected);
+  if (!failed) listShown();
   return !failed;
 }
 

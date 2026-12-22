@@ -3099,6 +3099,14 @@ class Board {
   /** The epics whose posts a reload carried. */
   private carriedDiscussions = new Set<string>();
 
+  /** `words` for epic `id` were sent from an earlier Board of this project. */
+  forgetCarried(id: string, words: string) {
+    if (this.discussionDrafts.get(id) !== words) return;
+    this.discussionDrafts.delete(id);
+    this.carriedDiscussions.delete(id);
+    this.render();
+  }
+
   /** What a reload carried that this Board hasn't let go of: comments no task's box has taken
    *  yet, and epic posts still unsent. */
   untaken(): Carried[] {
@@ -3154,6 +3162,8 @@ class Board {
       else {
         this.discussionErrors.delete(id);
         if (this.discussionDrafts.get(id) === words) this.discussionDrafts.delete(id);
+        // Sent after the Board closed: what went over to the next one is sent too.
+        forgetSent(this.project.id, `discussion:${id}`, words);
       }
       this.render();
       this.el.querySelector<HTMLTextAreaElement>(".drawer .discussion-box textarea")?.focus();
@@ -3331,6 +3341,14 @@ export function boardView(
     current.start();
   } else current.chatChanged();
   return current.el;
+}
+
+/** A post sent from a Board that has since closed: neither the next Board nor a reload brings it back. */
+function forgetSent(project: string, key: string, words: string) {
+  const left = (carriedBoards.get(project) ?? []).filter((c) => !(c.key === key && c.text === words));
+  if (left.length) carriedBoards.set(project, left);
+  else carriedBoards.delete(project);
+  if (current?.project.id === project) current.forgetCarried(key.slice(key.indexOf(":") + 1), words);
 }
 
 export function stopBoard() {

@@ -96,6 +96,8 @@ fn keep(seen: &mut String, data: &str) {
 struct Session {
     window: String,
     folder: PathBuf,
+    /// `folder` as project folders are compared with it.
+    compared: crate::project_access::Compared,
     seen: Arc<Mutex<String>>,
     pid: Option<u32>,
     master: Box<dyn MasterPty + Send>,
@@ -117,20 +119,22 @@ pub struct Terminals {
     sessions: Mutex<HashMap<u32, Session>>,
     /// The folders of projects closed to whoever is signed in here: a shell in one keeps running,
     /// and keeps what it prints, but the window gets none of it until the project opens.
-    hidden: Arc<Mutex<Vec<crate::project_access::Folder>>>,
+    hidden: Arc<Mutex<crate::project_access::Folders>>,
 }
 
-fn under(hidden: &Mutex<Vec<crate::project_access::Folder>>, folder: &Path) -> bool {
-    crate::project_access::in_closed_folder(
-        folder,
-        &hidden.lock().unwrap_or_else(|e| e.into_inner()),
-    )
+/// Compared in memory: each shell's folder and the project folders were read from disk before.
+fn under(
+    hidden: &Mutex<crate::project_access::Folders>,
+    folder: &crate::project_access::Compared,
+) -> bool {
+    (hidden.lock().unwrap_or_else(|e| e.into_inner())).hold_closed(folder)
 }
 
 impl Terminals {
     /// Hides each shell in a closed project's folder, and shows again each one that isn't: the
     /// project folders on this Mac, each with whether it is closed.
     pub fn hide(&self, folders: Vec<crate::project_access::Folder>) {
+        let folders = crate::project_access::Folders::new(&folders);
         *self.hidden.lock().unwrap_or_else(|e| e.into_inner()) = folders;
     }
 
@@ -153,10 +157,11 @@ impl Terminals {
         rows: u16,
         sink: Sink,
     ) -> Result<u32, String> {
-        if under(&self.hidden, &start_folder(cwd)) {
+        let compared = crate::project_access::compared(&start_folder(cwd));
+        if under(&self.hidden, &compared) {
             return Err(CLOSED.into());
         }
-        let (hidden, folder) = (Arc::clone(&self.hidden), start_folder(cwd));
+        let (hidden, folder) = (Arc::clone(&self.hidden), compared.clone());
         let inner = sink;
         let sink: Sink = Arc::new(move |e| {
             if !under(&hidden, &folder) {
@@ -243,6 +248,7 @@ impl Terminals {
             Session {
                 window: window.to_string(),
                 folder: start_folder(cwd),
+                compared,
                 seen,
                 pid,
                 master: pair.master,
@@ -257,7 +263,7 @@ impl Terminals {
     pub fn write(&self, id: u32, data: &str) -> Result<(), String> {
         let mut sessions = self.sessions.lock().unwrap();
         let s = sessions.get_mut(&id).ok_or("That terminal has closed.")?;
-        if under(&self.hidden, &s.folder) {
+        if under(&self.hidden, &s.compared) {
             return Err(CLOSED.into());
         }
         s.writer
@@ -317,7 +323,7 @@ impl Terminals {
     pub fn still_open(&self, window: &str) -> Vec<Open> {
         let sessions = self.sessions.lock().unwrap();
         let mut open: Vec<Open> = (sessions.iter())
-            .filter(|(_, s)| s.window == window && !under(&self.hidden, &s.folder))
+            .filter(|(_, s)| s.window == window && !under(&self.hidden, &s.compared))
             .map(|(id, s)| Open {
                 id: *id,
                 folder: s.folder.clone(),

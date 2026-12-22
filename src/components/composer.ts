@@ -236,25 +236,33 @@ const pastes = new Map<string, { text: string }[]>();
 // shown project's draft.
 carry("composer", async () => {
   // Everything is copied before any wait, so a redraw meanwhile that drops a closed project's
-  // composer state can't take it from what goes over.
-  const words = new Map(drafts);
-  if (built && current) words.set(current.id, built.text.value);
-  const out: Carried[] = [];
-  for (const [id, list] of pastes) list.forEach((x, i) => out.push({ project: id, place: "composer", key: `${id}#paste${i}`, text: x.text }));
-  for (const [id, ref] of refs) out.push({ project: id, place: "composer", key: `${id}#ref`, text: ref });
-  for (const [id, ids] of taskMentions) if (ids.length) out.push({ project: id, place: "composer", key: `${id}#mentions`, text: JSON.stringify(ids) });
-  for (const [id, reply] of allReplies()) out.push({ project: id, place: "composer", key: `${id}#reply`, text: JSON.stringify(reply) });
+  // composer state can't take it from what goes over; and again after, so what changed meanwhile
+  // (a switch storing the last project's words, a paste) goes over as it is now.
+  const copy = (): Map<string, Carried> => {
+    const out = new Map<string, Carried>();
+    const put = (project: string, key: string, text: string) => out.set(key, { project, place: "composer", key, text });
+    for (const [id, text] of drafts) put(id, id, text);
+    if (built && current) put(current.id, current.id, built.text.value);
+    for (const [id, list] of pastes) list.forEach((x, i) => put(id, `${id}#paste${i}`, x.text));
+    for (const [id, ref] of refs) put(id, `${id}#ref`, ref);
+    for (const [id, ids] of taskMentions) if (ids.length) put(id, `${id}#mentions`, JSON.stringify(ids));
+    for (const [id, reply] of allReplies()) put(id, `${id}#reply`, JSON.stringify(reply));
+    return out;
+  };
+  const before = copy();
   // A project switch in progress still writes to the built composer.
   while (switching) await new Promise((r) => setTimeout(r, 50));
   const b = built;
   const p = current;
+  let said: string | null = null;
   if (b && p) {
     // Words still being transcribed are finished first; the box keeps them if no reload follows.
-    const said = await b.vc.controller.handOff();
-    words.set(p.id, said);
+    said = await b.vc.controller.handOff();
     if (built === b && current === p) setDraft(b, said);
   }
-  return [...[...words].map(([id, text]) => ({ project: id, place: "composer", key: id, text })), ...out];
+  const now = new Map([...before, ...copy()]);
+  if (b && p && said !== null) now.set(p.id, { project: p.id, place: "composer", key: p.id, text: said });
+  return [...now.values()];
 }, (items) => {
   for (const c of items) {
     if (!c.project) continue;

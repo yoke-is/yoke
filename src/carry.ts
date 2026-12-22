@@ -82,8 +82,13 @@ interface Watch {
  *  drops what belongs to a project it doesn't list. */
 async function takeBack(w: Watch, list: Promise<unknown>) {
   // A list that wasn't put on screen would have the stores drop what they take: the core keeps it
-  // for the next list. So does a window about to reload.
-  if ((await list.catch(() => false)) === false || closing) return;
+  // for the next list that is. So does a window about to reload.
+  if ((await list.catch(() => false)) === false) {
+    owed = w;
+    return;
+  }
+  if (closing) return;
+  owed = null;
   let taken: { drafts?: Carried[]; lost?: boolean } | null = null;
   try {
     taken = await invoke<{ drafts: Carried[]; lost: boolean }>("drafts_take");
@@ -92,7 +97,7 @@ async function takeBack(w: Watch, list: Promise<unknown>) {
   }
   if (closing) {
     // Taken while this window began handing over to the next: that one gets it.
-    if (taken?.drafts?.length) await invoke("drafts_keep", { drafts: taken.drafts }).catch(() => {});
+    if (taken?.drafts?.length) await invoke("drafts_return", { drafts: taken.drafts }).catch(() => {});
     if (taken?.lost) w.notice(LOST);
     return;
   }
@@ -102,6 +107,13 @@ async function takeBack(w: Watch, list: Promise<unknown>) {
 
 /** This window has begun handing over to the next: it takes nothing back. */
 let closing = false;
+/** A take-back that waits for a project list to reach the screen. */
+let owed: Watch | null = null;
+
+/** A project list reached the screen: what waited for one is taken back now. */
+export function listShown() {
+  if (owed) void takeBack(owed, Promise.resolve(true));
+}
 
 /** Takes back what the last window handed over, and reloads, keeping everything, when the core says
  *  a project closed. */

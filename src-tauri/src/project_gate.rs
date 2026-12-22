@@ -272,6 +272,7 @@ pub const ALWAYS: &[&str] = &[
     "auth_sign_out",
     "closed_projects",
     "drafts_keep",
+    "drafts_return",
     "drafts_take",
     "resume_all",
     "stop_all",

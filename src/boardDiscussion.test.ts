@@ -152,3 +152,19 @@ it("draws an agent's line about the epic with a pill that opens the agent-to-age
   pill.click();
   expect(show).toHaveBeenCalledWith(key);
 });
+
+it("forgets a carried post sent after its Board closed, so no later Board offers it again", async () => {
+  const { restore, gather } = await import("./carry");
+  restore([{ project: room.id, place: "board", key: "discussion:demo-ep", text: "Carried words" }]);
+  let sent!: (r: string | null) => void;
+  const discuss = vi.fn(() => new Promise<string | null>((r) => (sent = r)));
+  const { el, ready } = open({ discussion: () => [], discuss });
+  await ready;
+  expect(el.querySelector<HTMLTextAreaElement>(".drawer .discussion-box textarea")!.value).toBe("Carried words");
+  el.querySelector<HTMLFormElement>(".drawer .discussion-box")!.dispatchEvent(new Event("submit", { cancelable: true }));
+  await vi.waitFor(() => expect(discuss).toHaveBeenCalled());
+  stopBoard();
+  expect((await gather()).filter((c) => c.place === "board").map((c) => c.text)).toEqual(["Carried words"]);
+  sent(null);
+  await vi.waitFor(async () => expect((await gather()).filter((c) => c.place === "board")).toEqual([]));
+});
