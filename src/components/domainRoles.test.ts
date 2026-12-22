@@ -3,7 +3,8 @@
 import { expect, it, vi } from "vitest";
 
 const call = vi.hoisted(() => vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> =>
-  cmd === "room_domain_add" ? { domain: a!.domain, role: a!.role, joined: 0 } : []));
+  cmd === "room_domain_add" ? { domain: a!.domain, role: a!.role, joined: 0 }
+    : cmd === "room_domains" ? { domains: [], not_set_up: false } : null));
 vi.mock("../app", async (real) => ({ ...(await real<object>()), call, render: vi.fn() }));
 
 it("offers every role the server takes, and adds the domain at the one picked", async () => {

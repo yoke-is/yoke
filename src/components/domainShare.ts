@@ -9,10 +9,10 @@ import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
 import { roleLabel } from "../directoryLogic";
 import { ROLES } from "../room";
-import { domainHelp, joinedLabel, removeQuestion, removedNote, typedDomain, type SharingDomain } from "../domainShareLogic";
+import { domainHelp, joinedLabel, NOT_SET_UP, removeQuestion, removedNote, typedDomain, type SharingDomain, type SharingDomains } from "../domainShareLogic";
 
 /** Project id → its domains; "off" when it isn't on the server; null while a first read failed. */
-const lists = new Map<string, SharingDomain[] | "off" | null>();
+const lists = new Map<string, SharingDomains | "off" | null>();
 const reading = new Set<string>();
 const drafts = new Map<string, string>();
 const roles = new Map<string, string>();
@@ -28,10 +28,11 @@ async function read(id: string) {
   if (reading.has(id)) return;
   reading.add(id);
   try {
-    lists.set(id, (await call<SharingDomain[] | null>("room_domains", { id })) ?? "off");
+    lists.set(id, (await call<SharingDomains | null>("room_domains", { id })) ?? "off");
   } catch (e) {
     // A list already on screen stays; only a first read fails visibly.
-    if (!Array.isArray(lists.get(id))) {
+    const had = lists.get(id);
+    if (!had || had === "off") {
       lists.set(id, null);
       notes.set(id, { text: said(e, "Couldn't read the project's domains."), alert: true });
     }
@@ -132,7 +133,9 @@ export function domainShare(p: Project): (HTMLElement | null)[] | null {
   const note = notes.get(p.id);
   const noted = note ? h("div", { class: "room-note", role: note.alert ? "alert" : "status" }, note.text) : null;
   if (list === null) return [noted, button("Try again", () => (lists.delete(p.id), notes.delete(p.id), void read(p.id)), "link")];
-  return [form(p), ...list.map((d) => row(p, d)), noted];
+  // The domains it is open to stay listed, so they can still be removed.
+  const top = list.not_set_up ? h("div", { class: "room-note domains-not-set-up" }, NOT_SET_UP, " ", button("Check again", () => void read(p.id), "link domains-check")) : form(p);
+  return [top, ...list.domains.map((d) => row(p, d)), noted];
 }
 
 /** Forget what was read (tests). */
