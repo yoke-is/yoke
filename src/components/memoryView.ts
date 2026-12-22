@@ -250,8 +250,11 @@ async function reloadSaved(p: Project, what: string) {
     // The write is done, so a list read before now can lack it, even if this read fails.
     const turn = ++listReads;
     listFrom.set(p.id, turn);
-    const saved = await call<SavedMemory[]>("memories_list", { id: p.id });
-    if (overtaken(p.id, turn)) return;
+    const saved = await call<SavedMemory[]>("memories_list", { id: p.id }).catch((e) => {
+      if (overtaken(p.id, turn)) return null;
+      throw e;
+    });
+    if (!saved || overtaken(p.id, turn)) return;
     const got = loaded.get(p.id);
     forPills.set(p.id, { list: saved, read: Date.now() });
     if (got) {

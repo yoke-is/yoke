@@ -76,8 +76,9 @@ vi.mock("../app", () => ({
   state: { projects: [], role: "host", selected: "p1", mode: { kind: "view" }, view: "memory" },
 }));
 
-const { focusMemory, memoryView, resetMemory, leaveMemory, savedMemory, savedMemoryList } = await import("./memoryView");
+const { focusMemory, memoryView, resetMemory, leaveMemory } = await import("./memoryView");
 const p: Project = { id: "p1", name: "Search", folder: "/x", kitchen: { host: "local", name: "search" } };
+const { savedMemory, savedMemoryList } = await import("./memoryView");
 const flush = () => new Promise((r) => setTimeout(r, 0));
 const moment = (id: string, kind: string, text: string, key: string, at: number, human?: string | null, message?: string) => ({ id, kind, title: null, text, speaker: { key, name: key.split(":")[1] }, at, turn_ids: [], human, message });
 
@@ -582,6 +583,19 @@ describe("the Memory view", () => {
       await answer(1, true);
       await answer(0);
       expect(row()).toContain("Newly saved");
+    });
+
+    it("says nothing of a failed reload once a later read has the saved text", async () => {
+      memory = { state: "no_key" };
+      const el = (focusMemory("never-idle"), await drawn());
+      heldLists = [];
+      await saveIn(el, "Newly saved");
+      reopen();
+      await flush();
+      await answer(1);
+      await answer(0, true);
+      expect(row()).toContain("Newly saved");
+      expect(memoryView(p).textContent).not.toContain("couldn't reload the list");
     });
 
     it("stays out when it is the one a later read overtook", async () => {
