@@ -53,7 +53,7 @@ describe("the stop bar's errors", () => {
   it("drops a failed read once a read works", async () => {
     call.mockRejectedValueOnce({ kind: "failed", message: "no reply" });
     await loadStop();
-    expect(stopBar()!.textContent).toContain("Couldn't read whether everything is stopped: no reply");
+    expect(stopBar()!.textContent).toContain("Couldn't read whether everything is stopped: something went wrong. Try again, and use Report a problem if it keeps happening.");
     call.mockResolvedValueOnce(running);
     await loadStop();
     expect(stopBar()).toBeNull();
@@ -63,7 +63,7 @@ describe("the stop bar's errors", () => {
     call.mockRejectedValueOnce({ kind: "failed", message: "no reply" });
     await stopAll("button");
     const bar = stopBar()!;
-    expect(bar.textContent).toContain("Couldn't stop: no reply");
+    expect(bar.textContent).toContain("Couldn't stop: something went wrong. Try again, and use Report a problem if it keeps happening.");
     [...bar.querySelectorAll("button")].find((b) => b.textContent === "Dismiss")!.click();
     expect(stop.error).toBe("");
     expect(stopBar()).toBeNull();
@@ -93,6 +93,17 @@ describe("the stop bar's errors", () => {
     stop.state = { ...running, not_reopened: ["api on studio: timed out"] };
     [...stopBar()!.querySelectorAll("button")].find((b) => b.textContent === "Dismiss")!.click();
     expect(stopBar()).toBeNull();
+  });
+
+  it("names this Mac's node on the bar while it hasn't confirmed Stop, and not once it has", () => {
+    stop.state = { ...running, stopped: true, at: 1, node_unconfirmed: true };
+    const bar = stopBar()!;
+    expect(bar.textContent).toContain("Not everything stopped");
+    expect(bar.querySelector("li.stop-node")!.textContent).toBe("Agents on this Mac's node may still run: it hasn't confirmed Stop yet. Yoke keeps asking.");
+    expect(bar.querySelector("li.stop-node button")).toBeNull();
+    stop.state = { ...running, stopped: true, at: 1 };
+    expect(stopBar()!.querySelector("li.stop-node")).toBeNull();
+    expect(stopBar()!.textContent).toContain("Everything is stopped");
   });
 
   it("clears an old error when the next stop works", async () => {

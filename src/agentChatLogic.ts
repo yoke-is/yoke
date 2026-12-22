@@ -1,5 +1,5 @@
 import { inlineText, stripMarkers, waitingAsks, type Author, type ChatEvent } from "./thread";
-import { parseMarkdown } from "./markdown";
+import { parseMarkdown, type Block } from "./markdown";
 import { LOCAL } from "./logic";
 import { beadReferences } from "./beadReferenceLogic";
 
@@ -20,6 +20,8 @@ export interface AgentChat {
   is_final?: boolean;
   request_hash?: string;
   resend_of?: string;
+  /** A post to several agents: the id its copies share. */
+  thread?: string;
 }
 
 type Hosts = { id: string; kitchen: { host: string } }[];
@@ -42,10 +44,10 @@ export function agentChatMacs(e: AgentChat, projects: Hosts): string {
 }
 
 /** The project chat: every human-facing event, plus agent lines still waiting on this viewer.
- *  Routine agent traffic belongs to the agent-to-agent chat log. */
+ *  A waiting line is given as `waitingAsks` words it. Routine agent traffic belongs to the agent-to-agent chat log. */
 export function projectChatEvents(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): ChatEvent[] {
-  const waiting = new Set(waitingAsks(events, viewer, reachable).filter((e) => e.type === "agent_chat").map((e) => e.id));
-  return events.filter((e) => e.type !== "agent_chat" || waiting.has(e.id));
+  const waiting = new Map(waitingAsks(events, viewer, reachable).filter((e) => e.type === "agent_chat").map((e) => [e.id, e]));
+  return events.filter((e) => e.type !== "agent_chat" || waiting.has(e.id)).map((e) => (e.type === "agent_chat" ? waiting.get(e.id)! : e));
 }
 
 /** The agent-to-agent chat log: every agent line, oldest first. */
@@ -64,7 +66,8 @@ export function agentPreview(e: AgentChat): string {
 }
 
 function oneLine(e: AgentChat): string {
-  return parseMarkdown(stripMarkers(e.text)).map((b) => b.kind === "image" ? b.alt : b.kind === "code" ? b.text : b.kind === "p" ? inlineText(b.inline) : b.kind === "table" ? [b.header, ...b.rows].flat().map(inlineText).join(" ") : b.items.map(inlineText).join(" ")).join(" ").replace(/\s+/g, " ").trim();
+  const text = (b: Block): string => b.kind === "image" ? b.alt : b.kind === "code" ? b.text : b.kind === "p" ? inlineText(b.inline) : b.kind === "table" ? [b.header, ...b.rows].flat().map(inlineText).join(" ") : b.kind === "quote" ? b.blocks.map(text).join(" ") : b.items.map(inlineText).join(" ");
+  return parseMarkdown(stripMarkers(e.text)).map(text).join(" ").replace(/\s+/g, " ").trim();
 }
 
 /** The most of a line its log row shows; opening the row shows all of it. */

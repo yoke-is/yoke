@@ -30,6 +30,7 @@ describe("production routes on yoke.is", () => {
     "https://yoke.is/api/rooms",
     "https://yoke.is/s/0123456789abcdef0123456789abcdef/abcdef0123456789abcdef0123456789",
     "https://yoke.is/s/auth/0123456789abcdef0123456789abcdef/token",
+    "https://yoke.is/m/01M9HVYV5NYG2WAZ2W2D2HCSFV/01MAB89KXCXZPW1PS1HE3E6YJK",
     "https://yoke.is/api/orgs/org_9",
     "https://yoke.is/api/memory/moments",
     "https://yoke.is/api/health",
@@ -46,6 +47,7 @@ describe("production routes on yoke.is", () => {
     "https://yoke.is/signed-in",
     "https://yoke.is/signed-in?code=x",
     "https://yoke.is/auth-logo.svg",
+    "https://yoke.is/api/account/projects",
   ])("sends %s to the relay", (url) => {
     expect(routed(url)).toBe(true);
   });
@@ -83,7 +85,7 @@ describe("production routes on yoke.is", () => {
 // line must say so; #303 and #321 added routes while the README still listed the old four.
 it("the README's production deploy comment names every production route", () => {
   const lines = readme.split("\n");
-  const start = lines.findIndex((line) => line.includes("wrangler deploy --env production"));
+  const start = lines.findIndex((line) => line.includes("npm run deploy:production"));
   expect(start).toBeGreaterThanOrEqual(0);
   const rest = lines.slice(start + 1);
   const more = rest.slice(0, rest.findIndex((line) => !/^\s+#/.test(line)));

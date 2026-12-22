@@ -86,6 +86,46 @@ it("deploys a site at the project folder itself", () => {
   expect(view.textContent).toContain("Publishes the project folder");
   expect(view.querySelector<HTMLButtonElement>(".deploy-site")!.disabled).toBe(false);
 });
+it("says a project deploys as its own Worker, with its assets folder or none", () => {
+  const view = previewSection({ ...idle, value: { local: true, site: "public", worker: "wrangler.jsonc", live: null } }, vi.fn(), vi.fn())!;
+  expect(view.textContent).toContain("Builds the Worker in wrangler.jsonc with the project's own wrangler, then publishes it with public/. New previews are Permissioned.");
+  expect(view.textContent).not.toContain("Publishes");
+  expect(view.querySelector<HTMLButtonElement>(".deploy-site")!.disabled).toBe(false);
+  const bare = previewSection({ ...idle, value: { local: true, site: "", worker: "wrangler.toml", live: null } }, vi.fn(), vi.fn())!;
+  expect(bare.textContent).toContain("Builds the Worker in wrangler.toml with the project's own wrangler, then publishes it. New previews are Permissioned.");
+});
+it("says a Worker project's static site goes without its Worker where the relay can't host it", () => {
+  const view = previewSection({ ...idle, value: { local: true, site: "public", without_worker: "wrangler.toml", live: null } }, vi.fn(), vi.fn())!;
+  expect(view.textContent).toContain("Publishes public/ without the Worker in wrangler.toml: Yoke's relay can't host a project's own Worker yet. New previews are Permissioned.");
+  expect(view.querySelector<HTMLButtonElement>(".deploy-site")!.disabled).toBe(false);
+});
+it("says what Deploy again sends for a live Worker project, after who can open it", () => {
+  const live = { local: true, live: "https://example.workers.dev", can_roll_back: true } as const;
+  const worker = previewSection({ ...idle, value: { ...live, site: "public", worker: "wrangler.jsonc", access: "permissioned", pack: { state: "live", paid_until: null, price_credits: 5 } } }, vi.fn(), vi.fn())!;
+  expect(worker.textContent).toContain("Permissioned: only signed-in project members, and anyone who used a link from Shipped, can open it. Deploy again builds the Worker in wrangler.jsonc with the project's own wrangler, then publishes it with public/.");
+  const without = previewSection({ ...idle, value: { ...live, site: "public", without_worker: "wrangler.toml", access: "public", pack: { state: "live", paid_until: null, price_credits: 5 } } }, vi.fn(), vi.fn())!;
+  expect(without.textContent).toContain("Public: anyone with the address can open it. Deploy again publishes public/ without the Worker in wrangler.toml: Yoke's relay can't host a project's own Worker yet.");
+  // A preview that is down or paused is brought back by Deploy again too, so it says the same.
+  const down = previewSection({ ...idle, value: { ...live, site: "", worker: "wrangler.toml", access: null, pack: { state: "down", paid_until: null, price_credits: 5 } } }, vi.fn(), vi.fn())!;
+  expect(down.textContent).toContain("This preview is down. Deploy again to bring it back as Permissioned. Deploy again builds the Worker in wrangler.toml with the project's own wrangler, then publishes it.");
+  const paused = previewSection({ ...idle, value: { ...live, site: "public", worker: "wrangler.jsonc", access: "permissioned", pack: { state: "paused", paid_until: null, price_credits: 5 } } }, vi.fn(), vi.fn())!;
+  expect(paused.textContent).toContain("Preview paused. Deploy again builds the Worker in wrangler.jsonc with the project's own wrangler, then publishes it with public/.");
+  // Paused with no address up, the button deploys a new preview, so nothing says "Deploy again".
+  const unlisted = previewSection({ ...idle, value: { local: true, live: null, site: "public", worker: "wrangler.jsonc", pack: { state: "paused", paid_until: null, price_credits: 5 } } }, vi.fn(), vi.fn())!;
+  expect(unlisted.querySelector(".deploy-site")!.textContent).toBe("Deploy preview");
+  expect(unlisted.textContent).not.toContain("Deploy again builds");
+  // A live static site says only who can open it, as before.
+  const plain = previewSection({ ...idle, value: { ...live, site: "dist", access: "public", pack: { state: "live", paid_until: null, price_credits: 5 } } }, vi.fn(), vi.fn())!;
+  expect(plain.textContent).toContain("Public: anyone with the address can open it.");
+  expect(plain.textContent).not.toContain("Deploy again builds");
+  expect(plain.textContent).not.toContain("Deploy again publishes");
+});
+it("says why a project with a wrangler config can't deploy, in place of no site found", () => {
+  const view = previewSection({ ...idle, value: { local: true, site: null, refused: "wrangler.toml couldn't be read as a wrangler config.", live: null } }, vi.fn(), vi.fn())!;
+  expect(view.textContent).toContain("wrangler.toml couldn't be read as a wrangler config.");
+  expect(view.textContent).not.toContain("No site found");
+  expect(view.querySelector<HTMLButtonElement>(".deploy-site")!.disabled).toBe(true);
+});
 it("offers Take down only while a preview is live", () => {
   const deploy = vi.fn(), down = vi.fn();
   const view = previewSection({ ...idle, value: { local: true, site: "dist", live: "https://ydp-1.yoke-is.workers.dev" } }, deploy, down)!;
@@ -113,6 +153,22 @@ it("deploys once, shows the new address, and shows the relay's reason when refus
   vi.mocked(call).mockRejectedValue({ kind: "stopped", message: "Everything is stopped. Resume to deploy a preview." });
   sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-site")!.click();
   await vi.waitFor(() => expect(sitePreview(p)!.querySelector("[role=alert]")?.textContent).toBe("Everything is stopped. Resume to deploy a preview."));
+});
+it("after a deploy, says what the next one sends from the fresh read, not the first", async () => {
+  const p = { id: "site-plan" } as Project;
+  let reads = 0;
+  vi.mocked(call).mockImplementation(async (cmd: string) => cmd === "site_deploy_state"
+    // The first read finds the relay can't host Workers; by the read after the deploy, it can.
+    ? reads++ === 0
+      ? { local: true, site: "public", without_worker: "wrangler.jsonc", live: null }
+      : { local: true, site: "public", worker: "wrangler.jsonc", live: "https://ydp-4.yoke-is.workers.dev", access: "permissioned" }
+    : { at: 1, project: "site-plan", action: "deploy", ok: true, url: "https://ydp-4.yoke-is.workers.dev" });
+  sitePreview(p);
+  await vi.waitFor(() => expect(sitePreview(p)?.querySelector(".deploy-site")).toBeTruthy());
+  sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-site")!.click();
+  await vi.waitFor(() => expect(reads).toBe(2));
+  await vi.waitFor(() => expect(sitePreview(p)!.textContent).toContain("Deploy again builds the Worker in wrangler.jsonc with the project's own wrangler, then publishes it with public/."));
+  expect(sitePreview(p)!.textContent).not.toContain("without the Worker");
 });
 it("says how many files the deploy skipped, and which", () => {
   const live = { local: true, site: "dist", live: "https://ydp-1.yoke-is.workers.dev" };

@@ -1,10 +1,10 @@
 // The app bar fits from the window's minimum width (760, tauri.conf.json) up, with the room relay
-// down and up (up adds Invite people, the normal host case): nothing is cut off at the right, the
+// down and up (the normal host case; Invite people is in the sidebar, not here): nothing is cut off at the right, the
 // project's name shows, and every view tab, action and Here/Away choice keeps its name for screen
 // readers. From a 1000px window up the tabs and the emergency Stop also show their words: an icon
 // alone leaves Memory easy to miss, and an emergency control keeps its word. With the relay up it
-// also checks a two-digit needs-you count (?needs=12 adds tasks) beside Board in Build's own bar
-// under the app bar, which fits too, and that the app bar itself carries no count.
+// also checks Build's own bar under the app bar with tasks that need the person (?needs=12): it
+// fits too, the Board tab's name says how many, and neither bar shows a count beside it.
 // With seven members (?members=7) their circles drop out whole, so they never push a control out.
 // Run: python3 scripts/check-ui.py -- node scripts/check-app-bar-fit.mjs [screenshot-prefix]
 // APP_BAR_WIDTHS=700,720,... overrides the window widths for a sweep. 1293 is the narrowest window
@@ -36,8 +36,8 @@ try {
       await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
       await page.locator('.app-bar h1').waitFor({ state: 'attached' });
       // What each case adds arrives with the mock's data; the quiet window starts after it.
-      if (relay === 'up') await page.locator('.bar-act[aria-label="Invite people"]').waitFor({ state: 'attached' });
-      if (variant) await page.locator('.build-bar .badge:not(.waiting)').first().waitFor({ state: 'attached' });
+      if (relay === 'up') await page.locator('.side button.people-invite').waitFor({ state: 'attached' });
+      if (variant) await page.locator('.build-bar button[aria-label^="Board, "][aria-label*=" need you"]').waitFor({ state: 'attached' });
       if (variant === 'members') await page.locator('.member-avatar').first().waitFor({ state: 'attached' });
       await settled(page, `${width}px, relay ${relay}${variant ? `, ${variant}` : ''}`);
       const m = await page.evaluate(() => {
@@ -48,7 +48,6 @@ try {
           client: bar.clientWidth,
           // How many member circles the row shows, and whether it cuts one part-way.
           circles: ((row) => { const r = row?.getBoundingClientRect(); const on = [...(row?.querySelectorAll('.member-avatar') ?? [])].map((c) => c.getBoundingClientRect()).filter((c) => c.top < r.bottom - 1); return { shown: on.length, cut: on.some((c) => c.right > r.right + 0.5 || c.bottom > r.bottom + 0.5) }; })(bar.querySelector('.member-avatars')),
-          name: bar.querySelector('h1').getBoundingClientRect().width,
           tabs: [...bar.querySelectorAll('.view-toggle button')].map((b) => b.getAttribute('aria-label')),
           words: [...bar.querySelectorAll('.view-toggle .view-word')].every(shown),
           actions: [...bar.querySelectorAll('.bar-act')].map((b) => b.getAttribute('aria-label')),
@@ -57,14 +56,16 @@ try {
           modeWords: ((w) => w.length === 2 && w.every(shown))([...bar.querySelectorAll('.availability-modes .mode-word')]),
           chips: bar.querySelectorAll('.needs-you-review, .review-needs-you').length,
           modes: [...bar.querySelectorAll('.availability-modes button')].map((b) => b.getAttribute('aria-label')),
-          count: document.querySelector('.build-bar .badge:not(.waiting)')?.textContent,
+          buildCounts: document.querySelectorAll('.build-bar .badge').length,
+          boardLabel: [...document.querySelectorAll('.build-bar button')].map((b) => b.getAttribute('aria-label')).find((l) => l?.startsWith('Board')),
           barCounts: bar.querySelectorAll('.badge').length,
           sub: ((b) => b && { scroll: b.scrollWidth, client: b.clientWidth })(document.querySelector('.build-bar')),
         };
       });
       const at = `${width}px, relay ${relay}${variant ? `, ${variant}` : ''}`;
       if (process.argv[2]) await page.screenshot({ path: `${process.argv[2]}-${relay}${variant ? `-${variant}` : ''}-${width}.png`, clip: { x: 0, y: 0, width, height: 70 } });
-      if (variant) assert.match(m.count ?? '', /^\d\d$/, `${at}: the needs-you count beside Board should be two digits`);
+      if (variant) assert.equal(m.buildCounts, 0, `${at}: Build's bar shows a count beside Board`);
+      if (variant) assert.match(m.boardLabel ?? '', /^Board, \d\d tasks need you/, `${at}: the Board tab's name should say how many tasks need you`);
       assert.equal(m.barCounts, 0, `${at}: the app bar shows a count`);
       assert.equal(m.chips, 0, `${at}: a separate needs-you chip repeats the Board tab's count`);
       assert.ok(m.sub && m.sub.scroll <= m.sub.client, `${at}: Build's bar is missing or cut off (${JSON.stringify(m.sub)})`);
@@ -72,9 +73,8 @@ try {
         assert.ok(!m.circles.cut, `${at}: a member circle is cut off part-way`);
         if (width >= 1200) assert.ok(m.circles.shown >= 3, `${at}: only ${m.circles.shown} member circles show`);
       }
-      assert.equal(m.invite, relay === 'up', `${at}: Invite people should show only with the relay up`);
+      assert.equal(m.invite, false, `${at}: Invite people is beside People in the sidebar, not in the app bar`);
       assert.ok(m.scroll <= m.client, `${at}: app bar content is ${m.scroll}px in ${m.client}px`);
-      assert.ok(m.name > 0, `${at}: the project name is squeezed out`);
       assert.ok(m.tabs.every(Boolean), `${at}: a view tab has no name`);
       assert.ok(m.actions.every(Boolean), `${at}: an action button has no name`);
       assert.deepEqual(m.modes, ['Here', 'Away'], `${at}: a Here/Away choice has no name`);
@@ -84,7 +84,7 @@ try {
       if (expectWords) assert.deepEqual(shownWords, expectWords, `${at}: words shown`);
       if (width >= 1000) assert.ok(m.words, `${at}: the view tabs lost their words`);
       if (width >= 1000) assert.ok(m.stopWord, `${at}: the emergency Stop lost its word`);
-      console.log(`${at}: app bar fits (${m.scroll}/${m.client}px), name ${Math.round(m.name)}px${variant === 'members' ? `, ${m.circles.shown} member circles` : ''}`);
+      console.log(`${at}: app bar fits (${m.scroll}/${m.client}px)${variant === 'members' ? `, ${m.circles.shown} member circles` : ''}`);
       await page.close();
     }
   }

@@ -22,8 +22,8 @@ async function open(query, view, width = 1280) {
   return page;
 }
 try {
-  const one = "Done: Sign the Mac build · Shared project: You're Accountable for it.";
-  const two = '2 tasks changed · Shared project: Done: Sign the Mac build; Blocked: Hold Space to talk';
+  const one = 'Done: task-m1 Sign the Mac build · Shared project';
+  const two = '2 tasks changed · Shared project:\nBlocked: task-m2 Hold Space to talk\nDone: task-m1 Sign the Mac build';
   for (const [view, changes, said, width] of [['chat', 1, one, 1280], ['library', 1, one, 1280], ['board', 2, two, 820]]) {
     const page = await open('mode=guest', view, width);
     if (view === 'chat') await page.locator('.thread [data-msg^="q39"]').first().waitFor();
@@ -38,7 +38,7 @@ try {
     await page.waitForFunction(() => Object.keys(localStorage).some((k) => k.startsWith('yoke.told.')));
     await page.evaluate((n) => window.__hostFrame(n), changes);
     await page.locator(view === 'board' ? '.notice' : '.toast').waitFor({ timeout: 10_000 });
-    assert.deepEqual(await inSight(), [view === 'board' ? 'notice' : 'toast'], `${view}: said once, in sight`);
+    assert.deepEqual(await inSight(), [view === 'board' ? 'notice notice-lines' : 'toast toast-lines'], `${view}: said once, in sight`);
     await page.screenshot({ path: `${out}/guest-told-${view}.png` });
     // The host's app sends the same changes with every list: they aren't told again.
     await page.evaluate(async () => (await import('/src/app.ts')).showNotice('Something else'));
@@ -53,14 +53,17 @@ try {
   const page = await open('members=2', 'board');
   await page.locator('.board-view .card:not(.epic-card)').first().click();
   const informed = page.locator('.drawer .arci-informed');
-  const add = informed.locator('select.arci-add');
-  await add.waitFor({ timeout: 15_000 });
+  const box = informed.getByRole('combobox', { name: 'Informed', exact: true });
+  await box.waitFor({ timeout: 15_000 });
   const note = informed.locator('.arci-note');
   for (const [name, says] of [['Sam Ortiz', []], ['ops', ["Yoke tells ops in chat when it's blocked or done."]]]) {
-    await add.selectOption(name);
+    // Once someone is listed, + opens the box for the next.
+    if (!(await box.count())) await informed.locator('.task-people-add').click();
+    await box.click();
+    await informed.getByRole('option', { name, exact: true }).click();
     await informed.locator('.arci-chip', { hasText: name }).waitFor();
     const now = await note.allTextContents();
-    assert.deepEqual(now.map((t) => t.replace("You're told here when it's blocked or done. ", '')).filter((t) => !t.startsWith("You're told")), says);
+    assert.deepEqual(now, says);
   }
   await informed.scrollIntoViewIfNeeded();
   await page.screenshot({ path: `${out}/host-informed.png` });

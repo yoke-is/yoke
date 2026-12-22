@@ -1,5 +1,6 @@
 // Headless check of a guest's Library in the mock: a Viewer opens items and adds nothing; a
-// Collaborator adds under their own name and can't edit or remove; an Owner edits and removes.
+// Collaborator adds under their own name and can't edit or remove; a Team lead edits and removes
+// only what neither an Owner nor the host added; an Owner edits and removes.
 //   python3 scripts/check-ui.py -- node dev/libraryGuest.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -7,7 +8,7 @@ import assert from 'node:assert/strict';
 const out = process.argv[2] ?? '.';
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
 try {
-  for (const access of ['viewer', 'collaborator', 'owner']) {
+  for (const access of ['viewer', 'collaborator', 'lead', 'owner']) {
     const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
@@ -42,6 +43,27 @@ try {
       await page.getByRole('button', { name: 'Remove yoke.is' }).click();
       await page.locator('.lib-status', { hasText: 'Removed yoke.is.' }).getByRole('button', { name: 'Undo' }).click();
       await page.locator('.lib-item', { hasText: 'yoke.is' }).waitFor();
+    } else if (access === 'lead') {
+      assert.equal(await page.locator('.lib-guest').textContent(), "Kept on the project owner's Mac. What you add is saved there under your name; as a Team lead you can also edit and remove what neither an Owner nor the host added.");
+      await page.getByRole('button', { name: 'Paste content' }).click();
+      await page.getByLabel('Title').fill('Sam’s agenda');
+      await page.getByLabel('Content to add').fill('Walk the team through the launch plan.');
+      await page.getByRole('button', { name: 'Add to Library' }).click();
+      await page.locator('.lib-item', { hasText: 'Sam’s agenda' }).waitFor();
+      // Theirs alone gets Edit and Remove: the host added the other five.
+      assert.deepEqual(await page.locator('main.library [aria-label^="Edit"]').evaluateAll((b) => b.map((x) => x.getAttribute('aria-label'))), ['Edit Sam’s agenda']);
+      assert.deepEqual(await page.locator('main.library [aria-label^="Remove"]').evaluateAll((b) => b.map((x) => x.getAttribute('aria-label'))), ['Remove Sam’s agenda']);
+      await page.screenshot({ path: `${out}/guest-lead.png` });
+      await page.getByRole('button', { name: 'Edit Sam’s agenda' }).click();
+      await page.waitForFunction(() => { const t = document.querySelector('.lib-editor textarea'); return t && !t.disabled && t.value.length > 0; });
+      await page.locator('.lib-editor input[aria-label="Title"]').fill('Launch agenda');
+      await page.locator('.lib-editor').getByRole('button', { name: 'Save' }).click();
+      await page.locator('.lib-status', { hasText: 'Changed Sam’s agenda.' }).waitFor();
+      await page.locator('.lib-item', { hasText: 'Launch agenda' }).waitFor();
+      await page.screenshot({ path: `${out}/guest-lead-renamed.png` });
+      await page.getByRole('button', { name: 'Remove Launch agenda' }).click();
+      await page.locator('.lib-status', { hasText: 'Removed Launch agenda.' }).getByRole('button', { name: 'Undo' }).click();
+      await page.locator('.lib-item', { hasText: 'Launch agenda' }).waitFor();
     } else {
       await page.getByRole('button', { name: 'Paste content' }).click();
       await page.getByLabel('Title').fill('Sam’s call notes');

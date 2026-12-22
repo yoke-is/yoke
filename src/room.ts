@@ -1,31 +1,39 @@
 // The host's Share this Project dialog: secret links per role, email invites, and the people in
 // the project's room.
 
+import type { SharedOwnerAgent } from "./ownerAgentsLogic";
 import { listen } from "@tauri-apps/api/event";
+import { approveTip, denyTip, heldTo, heldSince } from "./heldLogic";
 import { call, render, state } from "./app";
 import { replaceThread } from "./chat";
 import { controlContext, withContext } from "./context";
 import { button, focusKeyed, h } from "./dom";
-import type { Project, UiError } from "./logic";
+import { isRemote, refusedWhilePreparing, type Project, type UiError } from "./logic";
 import { isGuestIn } from "./role";
 import type { ChatEvent } from "./thread";
 import { signedIn, signInAgain } from "./signin";
 import { avatarRow, initials } from "./memberAvatarsLogic";
 import { memberAvatar, photoAt } from "./photos";
-import { ASKED_AGAIN, ASKED_AGAIN_CHECK, ROLE_CARDS, inviteMade, inviteState, inviteTitle, joinedText, linkFor, linkOn, personOutcome, waitingTitle, type InviteView, type LinkView } from "./shareLogic";
+import { ASKED_AGAIN, ASKED_AGAIN_CHECK, ROLE_CARDS, inviteMade, inviteState, inviteTitle, joinedText, linkFor, linkOn, personOutcome, revokedAllNote, waitingTitle, type InviteView, type LinkView, type RevokedAll } from "./shareLogic";
 import { icon, iconButton } from "./components/icons";
 import { beadLabel } from "./boardLogic";
 import { oldLinks } from "./components/oldLinks";
-import { Check, ChevronDown, History, Link, Mail, Users, X } from "lucide";
+import { domainShare } from "./components/domainShare";
+import { Check, ChevronDown, Globe, History, Link, Mail, Users, X } from "lucide";
 
-/** A guest's role in the room, set by the invite they opened. */
-export type RoomRole = "owner" | "collaborator" | "viewer";
+/** A guest's role in the room, set by the invite they opened. `lead` is a Team lead: below an
+ *  Owner, above a Collaborator. */
+export type RoomRole = "owner" | "lead" | "collaborator" | "viewer";
 export const ROLES: readonly { role: RoomRole; label: string }[] = [
   { role: "owner", label: "Owner" },
+  { role: "lead", label: "Team lead" },
   { role: "collaborator", label: "Collaborator" },
   { role: "viewer", label: "Viewer" },
 ];
-const roleLabel = (r: RoomRole | undefined) => ROLES.find((x) => x.role === r)?.label ?? "Collaborator";
+/** A role's name. No role is a Collaborator's; one this window doesn't know yet reads as the
+ *  relay names it, never as another role. */
+export const roleLabel = (r: RoomRole | undefined) =>
+  !r ? "Collaborator" : ROLES.find((x) => x.role === r)?.label ?? `${r[0].toUpperCase()}${r.slice(1)}`;
 
 export interface Member {
   id: string;
@@ -43,7 +51,16 @@ export interface Held {
   text: string;
   context?: string;
   cook?: string;
+  /** An Owner's ask to add an agent, held for the host's Approve in place of a message. */
+  hire?: { name: string; backend: string };
+  /** An Owner's own agent, on their Mac, offered to the project: the host approves its first join. */
+  offer?: { name: string; runtime: string };
+  /** When the host's app held it (ms); absent for one an older Yoke held. */
+  held_at?: number;
+  /** Why it waits though its agent would take it: that agent took its day's requests from other people. */
+  capped?: string;
 }
+
 /** Someone signed in who asked, from one of the project's shared items, to join it. */
 export interface JoinRequest {
   member: string;
@@ -69,7 +86,11 @@ export interface RoomView {
   /** The members whose Yoke has said it can read private channels; null while the relay can't carry it. */
   channel_readers?: string[] | null;
   held: Held[];
+  /** Owners' own agents: those the host approved, and those waiting for Approve. */
+  owner_agents?: SharedOwnerAgent[];
   requests?: JoinRequest[];
+  /** People a sharing domain let in whom the relay took out once their mailbox there lapsed. */
+  left_domain?: { id: string; name: string; photo?: string | null; domain: string }[];
 }
 
 /** Each project's room; null when it has none. */
@@ -119,7 +140,7 @@ async function run(p: Project, f: RoomAction, retry?: () => void) {
     const v = await f();
     if (v !== undefined) setRoom(p.id, v);
   } catch (e) {
-    if (retry && signInAgain(e, sharing(p), retry, true)) {
+    if (retry && signInAgain(e, sharing(p), retry)) {
       render();
       return;
     }
@@ -289,10 +310,12 @@ function inviteHistory(p: Project, members: readonly Member[]): HTMLElement | nu
         : null,
     );
   };
+  const open = all.some((v) => v.status === "active");
   const fold = h(
     "details",
     { class: "share-card share-history" },
     h("summary", {}, icon(History), `Invite history (${all.length})`),
+    open ? withContext(button("Revoke all links", () => revokeAll(p), "link share-revoke-all"), controlContext("Revoke every open link to this project", p)) : null,
     h("ul", { class: "share-invites" }, ...all.map(row)),
   ) as HTMLDetailsElement;
   fold.open = historyOpen.has(p.id);
@@ -419,6 +442,21 @@ function revokeLink(p: Project, l: LinkView) {
       links.set(p.id, (links.get(p.id) ?? []).filter((x) => x.id !== l.id));
       void loadInvites(p);
       notes.set(p.id, `${roleLabel(l.role)} link revoked. No one else can join with it.`);
+    }),
+  );
+}
+
+/** Revoke every open secret link and invite at once. People already in stay. */
+function revokeAll(p: Project) {
+  signedIn(sharing(p), () =>
+    void runSignedIn(p, async () => {
+      // When one fails, `run` reads the room again, which reads the invites again: those that
+      // closed before it show as revoked.
+      const n = await call<RevokedAll>("room_links_revoke_all", { id: p.id });
+      edited(p.id);
+      links.set(p.id, []);
+      void loadInvites(p);
+      notes.set(p.id, revokedAllNote(n));
     }),
   );
 }
@@ -639,7 +677,7 @@ export async function prepareInvite(p: Project) {
     void run(p, () => call<RoomView>("room_create", { id: p.id }), again ? () => create(false) : undefined)
       .finally(() => creating.delete(p.id));
   };
-  signedIn(sharing(p), () => create(true), true);
+  signedIn(sharing(p), () => create(true));
 }
 
 /** Projects whose move to the live server is under way. */
@@ -657,7 +695,7 @@ function moveRoom(p: Project) {
   });
 }
 
-/** Projects whose Move to the live server waits for a second press, with the timer that ends it. */
+/** Projects whose Move sharing to the live server waits for a second press, with the timer that ends it. */
 const confirmingMove = new Map<string, ReturnType<typeof setTimeout>>();
 
 /** Stop waiting for the second press. */
@@ -666,9 +704,26 @@ function unconfirm(id: string) {
   confirmingMove.delete(id);
 }
 
-/** For a room on Yoke's test server: what moving it does, and the button that does it, which
- *  asks once more since a move can't be undone. */
+/** What a move leaves where it is: people took it for the whole project moving. Another Mac's
+ *  project, or one with its tasks or chat in another store, isn't all on this Mac. */
+function whatStays(p: Project): string {
+  const here = !isRemote(p.kitchen.host) && (p.task_tracker ?? "beads") === "beads" && (p.storage?.chat ?? "jsonl") === "jsonl";
+  return `The project's tasks and chat stay ${here ? "on this Mac" : "where they are"}.`;
+}
+
+/** For a room on Yoke's test server: what moving it does, and the button that does it. */
 function moveCard(p: Project): HTMLElement {
+  return h(
+    "div",
+    { class: "room-note" },
+    `This project is shared through Yoke's test server. Move sharing to Yoke's live server: everyone you let in keeps their access without a new link, and secret links you already sent still bring people in. ${whatStays(p)} `,
+    moveControls(p),
+  );
+}
+
+/** The button that moves `p`'s room to the live server, which asks once more since a move can't
+ *  be undone. */
+function moveControls(p: Project): HTMLElement {
   const busy = moving.has(p.id);
   // The second press stays offered only briefly, so a later visit never finds it armed.
   const ask = () => {
@@ -681,19 +736,35 @@ function moveCard(p: Project): HTMLElement {
     ? h(
         "span",
         {},
-        "It can't be moved back. ",
-        withContext(button("Move it", go, "link"), controlContext("Move this shared project to Yoke's live server, keeping its members", p)),
+        "Only sharing moves. It can't be moved back. ",
+        withContext(button("Move sharing", go, "link"), controlContext("Move this project's sharing to Yoke's live server, keeping its members; its tasks and chat don't move", p)),
         " · ",
         button("Cancel", () => (unconfirm(p.id), render()), "link"),
       )
-    : button(busy ? "Moving…" : "Move to the live server", ask, "link");
+    : button(busy ? "Moving sharing to the live server…" : "Move sharing to the live server", ask, "link");
   if (controls instanceof HTMLButtonElement) controls.disabled = busy;
-  return h(
-    "div",
-    { class: "room-note" },
-    "This project is shared on Yoke's test server. Move it to the live server: everyone you let in keeps their access without a new link, and secret links you already sent still bring people in. ",
-    controls,
-  );
+  return controls;
+}
+
+/** For a task that asks the host to move `p` to the live server: the Share card's move button,
+ *  with what stays, which says so once the room has moved. Null while the room is unread (reading it), or for a
+ *  room that was never on the test server. */
+export function liveServerMove(p: Project): HTMLElement | null {
+  const key = liveServerMoveKey(p);
+  if (key === "unread" && !failedReads.has(p.id)) void load(p.id);
+  if (key === "unread" || key === "none") return null;
+  return key === "moved"
+    ? h("span", { class: "muted" }, `Sharing moved to Yoke's live server. ${whatStays(p)}`)
+    : h("span", {}, moveControls(p), " ", h("span", { class: "muted" }, whatStays(p)));
+}
+
+/** Where `p`'s move to the live server stands, so a view that draws `liveServerMove` can tell
+ *  when to draw it again. */
+export function liveServerMoveKey(p: Project): "unread" | "none" | "movable" | "confirming" | "moving" | "moved" {
+  const r = rooms.get(p.id);
+  if (r === undefined) return "unread";
+  if (!r || !(r.movable || r.moved)) return "none";
+  return moving.has(p.id) ? "moving" : confirmingMove.has(p.id) ? "confirming" : r.movable ? "movable" : "moved";
 }
 
 /** A project's room: invite, members, Hold and held messages. Opened from `bead`'s `canvas`,
@@ -708,7 +779,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
     if (!retry || retries.get(p.id) !== retry) return;
     retryButton!.disabled = true;
     void runSignedIn(p, retry);
-  }, true), "link") : null;
+  }), "link") : null;
   const retryControl = retryButton ? tag(retryButton, "Retry sharing this project") : null;
   const noteAttrs: Record<string, string> = retry ? { class: "room-note", role: "alert" } : { class: "room-note" };
   if (!r) {
@@ -720,8 +791,13 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
         ? h(
             "span",
             {},
-            "Forget it? People who joined can't be removed from the relay without it. ",
-            button("Forget", () => (closing.delete(p.id), unreadable.delete(p.id), act(p, "close")), "link"),
+            "Forget it? Links to items shared from this project stop working, and people who joined can't be removed from Yoke's server without it. ",
+            button("Forget", () => {
+              closing.delete(p.id);
+              unreadable.delete(p.id);
+              // A failed Forget keeps the saved room, so it offers Forget again.
+              void act(p, "close").then(() => notes.has(p.id) && (unreadable.add(p.id), render()));
+            }, "link"),
             " · ",
             button("Keep it", () => (closing.delete(p.id), render()), "link"),
           )
@@ -747,8 +823,11 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
   const section = (ic: Parameters<typeof icon>[0], title: string, ...body: (Node | string | null)[]) =>
     h("section", { class: "share-card" }, h("h3", {}, icon(ic), title), ...body);
   if (r.cut_off) {
-    return h("div", { class: "room" }, "The people you invited can't reach this project: sharing doesn't recognize your signed-in account. Sign in as whoever shared it and reopen Yoke; if that's you, use Report a problem.");
+    return h("div", { class: "room" }, "The people you invited can't reach this project: sharing doesn't recognize your signed-in account. Log in as whoever shared it and reopen Yoke; if that's you, use Report a problem.");
   }
+  const domain = domainShare(p);
+  // Someone who joined again since is listed as a member, not as gone.
+  const leftDomain = (r.left_domain ?? []).filter((x) => !r.members.some((m) => m.id === x.id));
   const root = h(
     "div",
     { class: "room share" },
@@ -762,7 +841,8 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
       linkError ? h("div", { class: "room-note", role: "alert" }, linkError, " ", tryAgain(p)) : null,
     ),
     section(Mail, "Invite by email", h("div", { class: "share-email" }, rolePicker(p), " ", emailInvite(p, bead, canvas), emailSent(p))),
-    r.members.length || emailed.get(p.id)?.length || r.requests?.length || dismissed.has(p.id)
+    domain ? section(Globe, "Share with a domain", ...domain) : null,
+    r.members.length || emailed.get(p.id)?.length || r.requests?.length || dismissed.has(p.id) || leftDomain.length
       ? section(
           Users,
           "People",
@@ -780,6 +860,15 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
               button("Remove", () => act(p, "revoke", { member: m.id }), "link"),
             ),
           ),
+          ...leftDomain.map((x) =>
+            h(
+              "div",
+              { class: "share-person left" },
+              memberAvatar(initials(x.name), x.name, photoAt(x.photo), null),
+              h("span", { class: "share-person-name" }, x.name),
+              h("span", { class: "share-person-role" }, `Left ${x.domain}`),
+            ),
+          ),
           ...(emailed.get(p.id) ?? []).map((x) =>
             h(
               "div",
@@ -795,18 +884,20 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
     inviteHistory(p, r.members),
     r.held.length ? h("div", { class: "room-note" }, "Messages from the people you invited wait for your Approve before any agent starts on them. They're in your Inbox too.") : null,
     ...r.held.map((x) => {
-      const recipient = x.cook ? `@${x.cook}` : null;
+      const recipient = x.cook || x.hire || x.offer ? heldTo(x) : null;
       return h(
         "div",
         { class: "room-held" },
-        h("b", {}, recipient ? `${nameOf(x.member)} → ${recipient}: ` : `${nameOf(x.member)}: `),
-        x.text,
+        h("b", {}, recipient ? `${nameOf(x.member)} → ${recipient}${x.hire || x.offer ? "" : ": "}` : `${nameOf(x.member)}: `),
+        x.hire || x.offer ? null : x.text,
         // The host approves the destination and the accompanying context.
         x.context ? h("pre", { class: "room-context" }, x.context) : null,
         " ",
-        admitted(x.member) ? tag(button("Approve", () => act(p, "approve", { member: x.member, msg: x.id }), "link"), `Send it to ${recipient ?? "the Concierge"} now`) : "waiting for Admit",
+        ...heldSinceParts(x),
+        admitted(x.member) ? tag(button("Approve", () => act(p, "approve", { member: x.member, msg: x.id }), "link"), approveTip(x)) : "waiting for Admit",
         " · ",
-        tag(button("Deny", () => act(p, "discard", { member: x.member, msg: x.id }), "link"), `Don't send it; ${nameOf(x.member)} is told you declined it`),
+        tag(button("Deny", () => act(p, "discard", { member: x.member, msg: x.id }), "link"), denyTip(x, nameOf(x.member))),
+        x.capped ? h("p", { class: "room-held-capped muted" }, x.capped) : null,
       );
     }),
     note ? h("div", noteAttrs, note, " ", retryControl) : null,
@@ -850,7 +941,7 @@ async function peek(id: string) {
     peekFailed.delete(id);
   } catch (e) {
     // Refused before it was sent: the app redraws once the swarm is ready, and that reads again.
-    if ((e as UiError)?.kind === "preparing") return;
+    if (refusedWhilePreparing(e)) return;
     peekFailed.set(id, Date.now());
     setTimeout(render, PEEK_RETRY_MS);
     return;
@@ -903,7 +994,7 @@ export function waitingCards(p: Project): HTMLElement[] {
         "div",
         { class: "options" },
         withContext(button(`Admit ${m.name}`, () => act(p, "admit", { member: m.id }), "btn primary"), controlContext(`Let ${m.name} send messages to the Concierge`, p)),
-        withContext(button("Remove", () => act(p, "revoke", { member: m.id }), "btn"), controlContext(`Remove ${m.name} from ${p.name}`, p)),
+        withContext(button("Remove", () => act(p, "revoke", { member: m.id }), "btn danger"), controlContext(`Remove ${m.name} from ${p.name}`, p)),
       ),
     ),
   )];
@@ -917,6 +1008,12 @@ export interface HeldRequest {
   who: string;
   /** Approve can go: they're let in. Until then it also waits for Admit. */
   admitted: boolean;
+}
+
+/** How long a held message has waited, then a separator; nothing for one an older Yoke held. */
+function heldSinceParts(x: Held): (HTMLElement | string)[] {
+  const since = heldSince(x);
+  return since === null ? [] : [h("span", { class: "room-held-since", "data-held-at": String(x.held_at) }, since), " · "];
 }
 
 /** Every message waiting for the host's Approve in `projects`, the host's own. */
@@ -947,6 +1044,28 @@ export async function answerHeld(x: HeldRequest, approve: boolean): Promise<stri
   }
 }
 
+/** The Owners' own agents in the host's project `p`, approved or waiting for Approve; none in a
+ *  project the viewer joined, whose list comes with the host's agents. */
+export function hostOwnerAgents(p: Project): SharedOwnerAgent[] {
+  if (isGuestIn(p.id)) return [];
+  const r = rooms.get(p.id);
+  if (r === undefined && state.relayUp) void peek(p.id);
+  return r?.owner_agents ?? [];
+}
+
+/** The host's Remove of an Owner's approved agent: it leaves the project's agents for everyone.
+ *  Resolves to why it failed, if it did. */
+export async function removeOwnerAgent(p: Project, a: SharedOwnerAgent): Promise<string | null> {
+  try {
+    setRoom(p.id, await call<RoomView | null>("room_act", { id: p.id, act: "remove_agent", member: a.member, agent: a.name }));
+    render();
+    return null;
+  } catch (e) {
+    void load(p.id);
+    return (e as UiError)?.message || "That didn't go through. Try again.";
+  }
+}
+
 /** The people the host admitted to the project's room, as last read; none when it has no room. */
 export function admittedMembers(p: Project): Member[] {
   if (isGuestIn(p.id)) return [];
@@ -967,6 +1086,16 @@ export function isShared(id: string): boolean {
   return !!rooms.get(id);
 }
 
+/** A member's circle as a button that opens their panel; its face moves in from `memberAvatar`, photo and all. */
+function avatarButton(m: Member, pick: AvatarPick): HTMLElement {
+  const face = memberAvatar(initials(m.name), m.name, photoAt(m.photo), null);
+  const b = button([...face.childNodes], () => pick.open(m), "member-avatar member-avatar-open");
+  b.setAttribute("title", `About ${m.name}`);
+  b.setAttribute("aria-label", m.name);
+  b.setAttribute("aria-pressed", String(pick.pressed(m)));
+  return b;
+}
+
 /** The room's people as the host's app last read them; null while unread or with no room. */
 export function roomMembers(p: Project): Member[] | null {
   const r = rooms.get(p.id);
@@ -974,9 +1103,15 @@ export function roomMembers(p: Project): Member[] | null {
   return r?.members ?? null;
 }
 
+/** What pressing a member's circle does: open their panel, and whether it is the one open now. */
+export interface AvatarPick {
+  open: (m: Member) => void;
+  pressed: (m: Member) => boolean;
+}
+
 /** The project's members as small round avatars for its header, names on hover; nothing
- *  when it has no room or no one has been admitted yet. */
-export function memberAvatars(p: Project): HTMLElement | null {
+ *  when it has no room or no one has been admitted yet. With `pick`, each circle is a button. */
+export function memberAvatars(p: Project, pick?: AvatarPick): HTMLElement | null {
   const r = rooms.get(p.id);
   // Rooms need the relay: until it answers there is no one to show, and nothing to read yet.
   if (r === undefined && state.relayUp) void peek(p.id);
@@ -985,7 +1120,7 @@ export function memberAvatars(p: Project): HTMLElement | null {
   return h(
     "span",
     { class: "member-avatars", role: "group", "aria-label": "People in this project", title: [...shown.map((m) => m.name), ...more].join(", ") },
-    ...shown.map((m) => memberAvatar(initials(m.name), m.name, photoAt(m.photo))),
+    ...shown.map((m) => (pick ? avatarButton(m, pick) : memberAvatar(initials(m.name), m.name, photoAt(m.photo)))),
     more.length ? memberAvatar(`+${more.length}`, more.join(", "), null, `${more.length} more: ${more.join(", ")}`) : null,
   );
 }

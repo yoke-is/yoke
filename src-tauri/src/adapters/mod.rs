@@ -8,6 +8,7 @@
 //! This folder is a library in waiting: it uses nothing else of Yoke's (a test checks), so it can
 //! move to Kitchen as it is.
 
+mod claude;
 mod codex;
 mod live;
 mod session;
@@ -22,15 +23,32 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// Every runtime there is an adapter for.
-pub const ADAPTERS: &[&dyn Adapter] = &[&codex::Codex];
+pub const ADAPTERS: &[&dyn Adapter] = &[&claude::Claude, &codex::Codex];
 
 /// The adapter for `runtime`, as `agent.start` names it.
 pub fn adapter(runtime: &str) -> Option<&'static dyn Adapter> {
     ADAPTERS.iter().copied().find(|a| a.name() == runtime)
 }
 
-/// The agent to run. It works in `folder` and gets nothing beyond that: raising what an agent may
-/// do needs the person, so there is no way to ask for it here.
+/// How a [`Event::Broken`] begins when the runtime refused to bring a running agent down: the
+/// node stops the agent rather than let it go on with more than its level allows.
+pub const LOWER_REFUSED: &str = "Its permissions couldn't be lowered";
+
+/// What an agent may do without asking. No one is there to answer a permission prompt, so what
+/// would ask is refused. Ordered by what it allows: `Ask` < `Edit` < `Bypass`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Access {
+    /// Read and run what needs no approval: no edits, and no command that would ask.
+    #[default]
+    Ask,
+    /// Edit files in its folder too.
+    Edit,
+    /// Everything: every permission prompt bypassed, and no sandbox.
+    Bypass,
+}
+
+/// The agent to run. It works in `folder` with the access the caller chose; nothing the runtime
+/// reads from the person's own settings chooses it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Want<'a> {
     /// The agent's id, which is also its request id.
@@ -42,15 +60,31 @@ pub struct Want<'a> {
     pub effort: Option<&'a str>,
     /// The runtime's id of a saved conversation to go on with ([`Event::Session`]).
     pub resume: Option<&'a str>,
+    pub access: Access,
+    /// The tools the caller answers for this agent, over the agent's own stdin and stdout
+    /// ([`Event::Call`], [`Live::answer`]). A runtime that can't carry them leaves them out.
+    pub tools: &'a [Tool],
+}
+
+/// A tool the caller offers an agent and answers itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tool {
+    pub name: &'static str,
+    pub description: &'static str,
+    /// The JSON Schema of the object of arguments it takes.
+    pub input: &'static str,
 }
 
 /// How to start a runtime, with its stdin and stdout piped: a program on the caller's PATH, its
-/// arguments and the variables it adds to the caller's environment.
+/// arguments, the variables it adds to the caller's environment and those it takes out of it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Launch {
     pub program: String,
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
+    /// Variables that, passed on from a caller running inside the same runtime, would tie the
+    /// agent to that caller's session.
+    pub env_remove: Vec<String>,
 }
 
 pub trait Adapter: Send + Sync {
@@ -69,12 +103,23 @@ pub trait Adapter: Send + Sync {
 pub trait Protocol: Send {
     /// The lines that open the conversation; [`Event::Ready`] follows.
     fn open(&mut self) -> Vec<String>;
+    /// The answer to the tool call [`Event::Call`] `id`: what the tool said, or why it failed.
+    /// A runtime that carries no tools has none to answer.
+    fn answer(&mut self, _id: &str, _reply: Result<String, String>) -> Vec<String> {
+        Vec::new()
+    }
     /// Start a turn. Called once ready, with no turn running.
     fn turn(&mut self, text: &str) -> Vec<String>;
     /// End the running turn. Called between [`Event::TurnStarted`] and its end.
     fn interrupt(&mut self) -> Vec<String>;
     /// One line of its stdout. A line that means nothing here is an empty step.
     fn read(&mut self, line: &str) -> Step;
+    /// The lines that bring it down to `to` now, its running turn included; None when this runtime
+    /// can't lower a running agent in place, so the caller stops it instead.
+    fn lower(&mut self, to: Access) -> Option<Vec<String>> {
+        let _ = to;
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,6 +147,12 @@ pub enum Event {
     },
     /// It can't take messages at all.
     Broken(String),
+    /// It called one of [`Want::tools`]; the caller answers with [`Live::answer`] and `id`.
+    Call {
+        id: String,
+        tool: String,
+        args: serde_json::Map<String, serde_json::Value>,
+    },
 }
 
 /// What one line from the agent meant, and what to write back.
@@ -111,19 +162,31 @@ pub struct Step {
     pub write: Vec<String>,
 }
 
-/// Runs a runtime's own status command: whether it succeeded, and everything it printed. It is
-/// killed if it hasn't finished within `timeout`.
-fn status(mut command: Command, timeout: Duration) -> Result<(bool, String), String> {
+/// What a runtime's status command did.
+#[derive(Debug, PartialEq, Eq)]
+enum Ran {
+    /// The program isn't on the PATH.
+    Missing,
+    /// Whether it succeeded, and everything it printed.
+    Done(bool, String),
+}
+
+/// Runs a runtime's own status command. It is killed if it hasn't finished within `timeout`.
+fn status(mut command: Command, timeout: Duration) -> Result<Ran, String> {
     let text = |e: std::io::Error| e.to_string();
     let deadline = Instant::now() + timeout;
     // A file, not a pipe: a descendant that keeps its output open can't hold up the read.
     let mut output = tempfile::tempfile().map_err(text)?;
-    let mut child = command
+    let started = command
         .stdin(Stdio::null())
         .stdout(output.try_clone().map_err(text)?)
         .stderr(output.try_clone().map_err(text)?)
-        .spawn()
-        .map_err(|e| format!("can't run it: {e}"))?;
+        .spawn();
+    let mut child = match started {
+        Ok(child) => child,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Ran::Missing),
+        Err(e) => return Err(e.to_string()),
+    };
     let done = loop {
         if let Some(status) = child.try_wait().map_err(text)? {
             break status;
@@ -138,7 +201,10 @@ fn status(mut command: Command, timeout: Duration) -> Result<(bool, String), Str
     let mut said = Vec::new();
     output.rewind().map_err(text)?;
     output.read_to_end(&mut said).map_err(text)?;
-    Ok((done.success(), String::from_utf8_lossy(&said).into_owned()))
+    Ok(Ran::Done(
+        done.success(),
+        String::from_utf8_lossy(&said).into_owned(),
+    ))
 }
 
 #[cfg(test)]

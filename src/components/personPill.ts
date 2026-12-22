@@ -1,63 +1,39 @@
-// A person's name as a pill: pressing it opens a small card with their photo, name and role in
-// the project. One card is open at a time; a click elsewhere or Escape closes it.
+// A person's name as a pill: pressing it opens their side panel (personPanel.ts), and pressing it
+// again closes it.
 
-import { render, state } from "../app";
+import { state } from "../app";
 import { button, h } from "../dom";
 import type { Project } from "../logic";
-import { initials } from "../memberAvatarsLogic";
-import { personFacts } from "../personLogic";
-import { memberAvatar, photoAt } from "../photos";
 import { isGuestIn } from "../role";
-import { isShared, roomMembers } from "../room";
-import { dmLists, openDm } from "../dm";
+import { isShared } from "../room";
+import { dmLists } from "../dm";
 import { mayWrite } from "../dmLogic";
 import type { Author } from "../thread";
+import { factsIn, personPanelOpen, togglePersonPanel } from "./personPanel";
 
-/** The pill whose card is open, by its key. */
-let openKey: string | null = null;
-
-function close() {
-  if (openKey === null) return;
-  openKey = null;
-  render();
-}
-
-document.addEventListener("click", (e) => {
-  if (openKey !== null && !(e.target as Element).closest?.(".person-pill-wrap")) close();
-});
-// Capture, so Escape closes the card before anything under it sees the key.
-document.addEventListener("keydown", (e) => {
-  if (e.key !== "Escape" || openKey === null) return;
-  e.preventDefault();
-  e.stopPropagation();
-  close();
-}, true);
-
-/** `key` tells this pill from others naming the same person, such as one per message. */
-export function personPill(p: Project, who: Author, key: string): HTMLElement {
-  const guest = isGuestIn(p.id);
-  const facts = personFacts(who, guest ? null : roomMembers(p), guest ? state.joined?.host ?? null : null);
-  const open = openKey === key;
-  const pill = button(h("b", {}, facts.name), () => {
-    openKey = open ? null : key;
-    render();
-  }, "person-pill");
-  pill.setAttribute("aria-expanded", String(open));
-  pill.setAttribute("aria-haspopup", "dialog");
+export function personPill(p: Project, who: Author): HTMLElement {
+  const facts = factsIn(p, who);
+  const pill = button(h("b", {}, facts.name), () => togglePersonPanel(p, who), "person-pill");
+  pill.dataset.personRole = who.role;
+  if (who.id) pill.dataset.personId = who.id;
+  pill.setAttribute("aria-pressed", String(personPanelOpen(p.id, who)));
   pill.setAttribute("title", `About ${facts.name}`);
-  const card = open
-    ? h("div", { class: "person-card", role: "dialog", "aria-label": facts.name },
-      memberAvatar(initials(facts.name), facts.name, photoAt(facts.photo), null),
-      h("div", {},
-        h("strong", {}, facts.name),
-        h("span", { class: "muted" }, facts.role),
-        facts.note ? h("span", { class: "muted" }, facts.note) : null,
-        messageButton(p, who, facts.note)))
-    : null;
-  return h("span", { class: "person-pill-wrap" }, pill, card);
+  return pill;
 }
 
-/** Whom a direct message from this card goes to: null for the viewer themselves, someone not let
+/** Says again, on each person pill among `nodes`, whether that person's panel is open: a message
+ *  kept from an earlier draw keeps the pill it was built with. */
+export function repaintPersonPills(p: Project, nodes: readonly Node[]): void {
+  for (const node of nodes) {
+    if (!(node instanceof Element)) continue;
+    for (const pill of node.querySelectorAll<HTMLElement>(".person-pill[data-person-role]")) {
+      const who = { name: "", role: pill.dataset.personRole as Author["role"], ...(pill.dataset.personId ? { id: pill.dataset.personId } : {}) };
+      pill.setAttribute("aria-pressed", String(personPanelOpen(p.id, who)));
+    }
+  }
+}
+
+/** Whom a direct message from their panel goes to: null for the viewer themselves, someone not let
  *  in, a project shared with no one, or a Viewer with no conversation to answer. */
 export function messageTarget(p: Project, who: Author, note: string | null): string | null {
   const guest = isGuestIn(p.id);
@@ -66,13 +42,4 @@ export function messageTarget(p: Project, who: Author, note: string | null): str
   if (!to || (guest && to === state.joined?.member)) return null;
   const viewer = guest && state.joined?.access === "viewer";
   return mayWrite(viewer, dmLists.get(p.id), to) ? to : null;
-}
-
-function messageButton(p: Project, who: Author, note: string | null): HTMLElement | null {
-  const to = messageTarget(p, who, note);
-  if (!to) return null;
-  return button("Message", () => {
-    openKey = null;
-    openDm(p.id, to);
-  }, "btn person-message");
 }

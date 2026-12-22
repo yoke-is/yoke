@@ -3,12 +3,11 @@ import { commandPaletteButton } from "../commandPalette";
 import logoUrl from "../assets/yoke-lockup-line.svg";
 import { loadProjects, removeProject, render, renameProject, select, selectedProject, setMode, setView, state } from "../app";
 import { controlContext, projectContext, withContext } from "../context";
-import { button, h, img } from "../dom";
-import { isRemoteAgent, kitchenLabel, type Project } from "../logic";
+import { button, focusKeyed, h, img } from "../dom";
+import { hostedOn, isRemoteAgent, kitchenLabel, type Project } from "../logic";
 import { ensureLights, lightOf } from "../statusLights";
-import { environments } from "../registryLogic";
 import { openRegistry } from "./projectRegistry";
-import { Bell, ChevronDown, FolderGit2, Inbox, Library, MessageCircle, PanelLeftClose, PanelLeftOpen, Plus, Users } from "lucide";
+import { Bell, ChevronDown, FolderGit2, Inbox, Library, MessageCircle, PanelLeftClose, PanelLeftOpen, Plus, UserPlus, Users } from "lucide";
 import { hiddenAttention, hiddenText, type MenuProject } from "../projectMenuLogic";
 import { inboxBadge, inboxUnreadCount, mentionCounts, unreadCount } from "./inboxView";
 import { dmLists, openDm } from "../dm";
@@ -19,10 +18,13 @@ import { icon, iconButton, MemoryIcon } from "./icons";
 import { trashDialogButton } from "./trash";
 import { accountMenu } from "./accountMenu";
 import { withShortcut } from "../shortcuts";
-import { featuresIn, isGuestIn } from "../role";
+import { featuresIn, isGuestIn, onServer } from "../role";
 import { guestLeaveButton, openBrowserRoom } from "../guest";
 import { browserGuest } from "../platform";
 import { setSideCollapsed, sideCollapsed } from "./panes";
+import { closeOnPressOutside } from "./pressOutside";
+import { openDialog } from "./dialogs";
+import { inviteOffer } from "./inviteOffer";
 
 type Navigate = (go: () => void) => void;
 
@@ -46,33 +48,13 @@ function listenForMenuClose(): void {
   const inMenu = (t: EventTarget | null) => t instanceof Node && !!document.querySelector(".project-switcher")?.contains(t);
   // A dialog the menu opened (Forget) answers over it and gives focus back to its row.
   const kept = (t: EventTarget | null) => inMenu(t) || (t instanceof Element && !!t.closest("dialog"));
-  // A press elsewhere closes the menu once its click is done, and what the click does by default
-  // (a submit button sends its form): closing sooner draws the page again and loses that click.
-  const close = () => setTimeout(() => {
+  const shut = () => {
     if (state.mode.kind !== "rename") setProjectMenu(false);
-  });
-  let pressedOutside = false;
-  let pressing = false;
-  document.addEventListener("pointerdown", (ev) => {
-    pressing = true;
-    pressedOutside = menuOpen && !kept(ev.target);
-  }, true);
-  const released = () => (pressing = false);
-  document.addEventListener("pointerup", released, true);
-  document.addEventListener("pointercancel", () => (pressing = pressedOutside = false), true);
-  // A press that ended without a click (a drag) doesn't close the menu on a later key's click;
-  // a key held during a press (Shift-click) leaves it be.
-  document.addEventListener("keydown", () => {
-    if (!pressing) pressedOutside = false;
-  }, true);
-  document.addEventListener("click", () => {
-    if (!pressedOutside) return;
-    pressedOutside = false;
-    close();
-  }, true);
-  // Tabbing out of the menu closes it too; a press is left to the click above.
+  };
+  const press = closeOnPressOutside((t) => !menuOpen || kept(t), shut);
+  // Tabbing out of the menu closes it too; a press is left to the rule above.
   document.addEventListener("focusout", (ev) => {
-    if (menuOpen && !pressing && inMenu(ev.target) && ev.relatedTarget instanceof Element && !kept(ev.relatedTarget)) close();
+    if (menuOpen && !press.pressing() && inMenu(ev.target) && ev.relatedTarget instanceof Element && !kept(ev.relatedTarget)) setTimeout(shut);
   });
   // Escape closes it from inside the menu, not when it answers a dialog or a field elsewhere.
   document.addEventListener("keydown", (ev) => {
@@ -138,7 +120,7 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
     }
     list.append(li);
   }
-  const sections = [peopleRow(navigate), libraryRow(navigate), memoryRow()].filter((x): x is HTMLElement => !!x);
+  const sections = [peopleRow(navigate, rail), libraryRow(navigate), memoryRow()].filter((x): x is HTMLElement => !!x);
   const switcher = rail ? null : projectSwitcher(navigate, list, rows);
   const nav = h(
     "nav",
@@ -164,7 +146,7 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
     rail ? null : projectSections(sections),
     switcher?.needs ?? null,
     h("div", { class: "grow" }),
-    selectedProject() ? button([icon(FolderGit2), label("Project registry")], () => {
+    selectedProject() && !onServer(state.selected) ? button([icon(FolderGit2), label("Project registry")], () => {
       const project = selectedProject();
       if (project) navigate(() => openRegistry(project));
     }, "add") : null,
@@ -326,11 +308,22 @@ function guestDmRow(navigate: Navigate): HTMLElement | null {
 
 /** Opens who's who: each person in the project, what they can do, and their agents. A Mac that only
  *  joined has it where its role there includes People. */
-function peopleRow(navigate: Navigate): HTMLElement | null {
+function peopleRow(navigate: Navigate, rail: boolean): HTMLElement | null {
   if (state.role === "guest" && !featuresIn(state.selected).people) return null;
   const row = button([icon(Users), label("People")], () => navigate(() => setMode({ kind: "people" })), "add");
   if (state.mode.kind === "people") row.setAttribute("aria-current", "page");
-  return withContext(row, controlContext("Show who's in this project, what they can do, and whose agents are whose", selectedProject()));
+  withContext(row, controlContext("Show who's in this project, what they can do, and whose agents are whose", selectedProject()));
+  const p = selectedProject();
+  const offer = p && !rail ? inviteOffer(p) : null;
+  if (!p || !offer) return row;
+  // Folded to icons, the rail keeps People alone; the invite is beside it when open.
+  const invite = focusKeyed(iconButton(UserPlus, "Invite people", () => navigate(() => openDialog("invite", p.id)), "people-invite"), "people-invite");
+  if (offer.unavailable) {
+    invite.disabled = true;
+    invite.title = offer.unavailable;
+    invite.setAttribute("aria-description", offer.unavailable);
+  } else withShortcut(invite, "invite");
+  return h("div", { class: "people-row" }, row, withContext(invite, controlContext(`Invite someone to ${p.name}'s chat`, p)));
 }
 
 /** A blue mark for messages here that @-mention the viewer and aren't opened yet, or nothing at none. */
@@ -351,9 +344,15 @@ function initial(name: string): string {
 }
 
 function subtitle(p: Project): string {
-  const host = isGuestIn(p.id) && state.joined?.host?.name;
-  const detail = p.subtitle?.trim() || (host ? `Shared by ${host}` : kitchenLabel(p));
-  return !isGuestIn(p.id) && p.storage ? environments[p.storage.environment ?? "local"] + " · " + detail : detail;
+  const own = p.subtitle?.trim();
+  const at = onServer(p.id)?.at;
+  // Someone else's project on their Mac says whose it is.
+  if (isGuestIn(p.id) && !at) {
+    const host = state.joined?.host?.name;
+    return own || (host ? `Shared by ${host}` : kitchenLabel(p));
+  }
+  const rest = own || (!at && !p.kitchen.name ? "finding swarm" : "");
+  return rest ? `${hostedOn(p, at)} · ${rest}` : hostedOn(p, at);
 }
 
 /** Name and subtitle in place of the row, in its own type; Enter or clicking away saves,

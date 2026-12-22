@@ -1,6 +1,7 @@
-//! The agents this node runs itself. Each starts as the leader of a session of its own, with its
-//! output in `agents/<id>/output.log` and one end of a socket pair on fd 3: its per-agent
-//! connection. That socket has no path, so no other process can open it; the node's end is
+//! The agents this node runs itself, each through its runtime's adapter ([`crate::adapters`]).
+//! Each starts as the leader of a session of its own, its stdin, stdout and stderr held by the
+//! node, which keeps the start of its stderr in `agents/<id>/output.log`, and one end of a socket
+//! pair on fd 3: its per-agent connection. That socket has no path, so no other process can open it; the node's end is
 //! close-on-exec, so no agent started later inherits it. What arrives on it is that agent's
 //! alone: the connection says who it is, and nothing an agent sends can name another.
 //!
@@ -8,20 +9,21 @@
 //! `running`, with its pid, after; one still `starting` when the node starts again may or may not
 //! have been spawned, so it becomes `unconfirmed` and is never started again.
 
-use super::adapters::{self, Launch};
 use super::contract::{self, Message};
 use super::log::now_secs;
 use super::tree;
+use crate::adapters::{self, Launch};
 use crate::risk::{Autonomy, Level};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// The fd an agent finds its per-agent connection on, also named in `YOKE_NODE_FD`.
@@ -30,6 +32,44 @@ pub const AGENT_FD: i32 = 3;
 pub const AGENT_TOOLS: &[&str] = &["whoami", "report"];
 /// What a Concierge may ask besides: starting an agent in its own project, within its autonomy.
 pub const CONCIERGE_TOOLS: &[&str] = &["start_agent"];
+
+const WHOAMI: adapters::Tool = adapters::Tool {
+    name: "whoami",
+    description: "Which agent you are on this Mac's Yoke node: your id, name and project.",
+    input: r#"{"type":"object","properties":{}}"#,
+};
+const REPORT: adapters::Tool = adapters::Tool {
+    name: "report",
+    description: "Tell the people on this project something, in Yoke's log of your work.",
+    input: r#"{"type":"object","properties":{"text":{"type":"string","description":"What to tell them."}},"required":["text"]}"#,
+};
+const START_AGENT: adapters::Tool = adapters::Tool {
+    name: "start_agent",
+    description:
+        "Start an agent in your own project and folder, within your autonomy and this Mac's budget.",
+    input: r#"{"type":"object","properties":{"name":{"type":"string","description":"The new agent's name."},"prompt":{"type":"string","description":"What it is to do first."}},"required":["name","prompt"]}"#,
+};
+
+/// The tools an agent in `role` is offered over its own stdin and stdout: those its per-agent
+/// connection answers, [`AGENT_TOOLS`], and [`CONCIERGE_TOOLS`] for a Concierge. They are fixed
+/// at launch, while a Concierge's level can change as it runs, so a Concierge is offered
+/// `start_agent` at any level and [`answer`] refuses it by the level at the time of each ask.
+pub fn tools_for(role: Role) -> &'static [adapters::Tool] {
+    match role {
+        Role::Concierge => &[WHOAMI, REPORT, START_AGENT],
+        Role::Agent => &[WHOAMI, REPORT],
+    }
+}
+
+/// The most of an agent's stderr kept in its `output.log`; the rest is read and dropped.
+pub const OUTPUT_MAX: u64 = 8 * 1024 * 1024;
+/// The most text one report carries into the node's log.
+pub const REPORT_MAX: usize = 16 * 1024;
+/// The most one agent's reports add to the node's log, all together: each one's text and
+/// [`REPORT_OVERHEAD`].
+pub const REPORTS_MAX: usize = 1024 * 1024;
+/// What a report adds to the node's log besides its text, as [`REPORTS_MAX`] counts it.
+pub const REPORT_OVERHEAD: usize = 256;
 
 /// An agent's place in its project.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,6 +83,18 @@ pub enum Role {
 /// How risky starting an agent is, against an autonomy level's action threshold: it spends the
 /// person's model usage on work no person asked for.
 pub const START_RISK: Level = Level::Medium;
+
+/// What an agent at `level` may do without asking: nobody is there to answer, so Intern and
+/// Apprentice (and an agent given no level) only read and propose, Teammate and Senior may also
+/// edit files in their folder, and YOLO runs with every permission prompt bypassed. It comes from
+/// the level the agent was started at, never from the person's own runtime settings.
+pub fn access(level: Option<Autonomy>) -> adapters::Access {
+    match level {
+        None | Some(Autonomy::Intern | Autonomy::Apprentice) => adapters::Access::Ask,
+        Some(Autonomy::Teammate | Autonomy::Senior) => adapters::Access::Edit,
+        Some(Autonomy::Yolo) => adapters::Access::Bypass,
+    }
+}
 
 /// Whether a Concierge at `autonomy` may start an agent without the person: only when its level
 /// asks before acting at a risk above [`START_RISK`]. With no level set it may not.
@@ -70,15 +122,52 @@ pub struct Agent {
     pub runtime: String,
     #[serde(default)]
     pub role: Role,
-    /// A Concierge's autonomy, as the person set it when it started; it never changes after.
+    /// The autonomy it was started at, which chose its [`access`]; a Concierge's also says
+    /// whether it may start agents, and at what level they start. The person may change a
+    /// Concierge's since with `agent.autonomy`, which asks their Touch ID or password to raise it.
+    /// Whether it may start agents follows its current level from its next ask, on its connection or
+    /// over its stdin and stdout alike; they start at the lower of that and the level it was started
+    /// at. A raise changes its [`access`] at its next start; a lower brings its running
+    /// access down now, or stops it when its runtime can't (`agent_autonomy`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autonomy: Option<Autonomy>,
     pub life: Life,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pid: Option<i32>,
+    /// This spawn's own `YOKE_AGENT` value: the id and a random token, so no other node's agent
+    /// and no earlier agent with this id carries it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+    /// When the process `pid` names started, read when the pid was saved, so a later process
+    /// given the same pid isn't taken for it. One saved before this was kept has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started: Option<u64>,
+    /// The machine's boot id when the pid was saved: after a reboot a new session can have the same
+    /// pid, so nothing under another boot is taken for this agent. One saved before this was kept
+    /// has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<i32>,
     pub at: u64,
+}
+
+impl Agent {
+    /// Whether it is starting or may still run, in `procs` (a [`tree::snapshot`]). `running`
+    /// alone may be out of date: a node that restarted isn't told when an agent it finds still
+    /// running exits, so this asks, as [`Agents::list`] does, whether anything in its session, or
+    /// started for it wherever it went, still runs.
+    pub fn may_run(&self, procs: &[tree::Proc]) -> bool {
+        match self.life {
+            // A node that stops mid-start saves it as unconfirmed when it loads again, so a
+            // start listed by a running node is one under way.
+            Life::Starting => true,
+            Life::Running => self.runs(procs),
+            // Spawned, perhaps, before the node stopped: what carries its tag is its process.
+            Life::Unconfirmed => tree::tagged_runs(procs, self.tag()),
+            Life::Exited | Life::Stopped => false,
+        }
+    }
 }
 
 /// How a Stop of one agent ended, as the spec names the four.
@@ -110,6 +199,13 @@ pub struct Start {
     pub autonomy: Option<Autonomy>,
 }
 
+/// A model or effort as runtimes and providers write them (`opus[1m]`, `provider/model`, a
+/// Bedrock id ending `:0`): 1 to 128 of letters, digits and `._-:/[]@`, not starting like a flag.
+fn runtime_word(v: &str) -> bool {
+    let allowed = |b: u8| b.is_ascii_alphanumeric() || b"._-:/[]@".contains(&b);
+    (1..=128).contains(&v.len()) && !v.starts_with('-') && v.bytes().all(allowed)
+}
+
 fn claude() -> String {
     "claude".into()
 }
@@ -123,7 +219,7 @@ impl Start {
             );
         }
         for v in [&self.model, &self.effort].into_iter().flatten() {
-            if !contract::valid_id(v.replace('.', "_").as_str()) || v.starts_with('-') {
+            if !runtime_word(v) {
                 return Err(format!("{v:?} isn't a model or effort the node takes"));
             }
         }
@@ -142,8 +238,14 @@ impl Start {
                 self.runtime
             ));
         }
-        if self.role == Role::Concierge && self.autonomy.is_none() {
-            return Err("a Concierge starts with the autonomy its person chose".into());
+        // Its level chooses what it may do without asking, so a start that names none is
+        // refused rather than given one nobody chose.
+        if self.autonomy.is_none() {
+            return Err(match self.role {
+                Role::Concierge => "a Concierge starts with the autonomy its person chose",
+                Role::Agent => "an agent starts with the autonomy level of its project",
+            }
+            .into());
         }
         Ok(())
     }
@@ -153,38 +255,74 @@ impl Start {
         adapters::Want {
             id,
             name: &self.name,
-            prompt: &self.prompt,
+            folder: Path::new(&self.folder),
             model: self.model.as_deref(),
             effort: self.effort.as_deref(),
+            resume: None,
+            access: access(self.autonomy),
+            tools: tools_for(self.role),
         }
     }
 }
 
+/// Why global Stop fails when this Mac's processes couldn't be listed.
+pub const UNLISTED_ALL: &str =
+    "Stop ended no agent: this Mac's processes couldn't be listed, so the node can't tell which agents run. Try Stop again.";
+
 pub struct Agents {
     dir: PathBuf,
     by_id: BTreeMap<String, Agent>,
+    /// This Mac's processes, or None when they can't be listed: [`tree::listed`].
+    listed: fn() -> Option<Vec<tree::Proc>>,
 }
 
 impl Agents {
     /// `dir` is `yoked`'s folder; the agents' files go in `dir/agents/`.
     pub fn open(dir: &Path) -> io::Result<Agents> {
+        Agents::open_listing(dir, tree::listed)
+    }
+
+    /// [`Agents::open`], with the processes read from `listed`.
+    pub(super) fn open_listing(
+        dir: &Path,
+        listed: fn() -> Option<Vec<tree::Proc>>,
+    ) -> io::Result<Agents> {
         let dir = dir.join("agents");
         fs::create_dir_all(&dir)?;
-        let mut by_id: BTreeMap<String, Agent> = match fs::read(dir.join("agents.json")) {
-            Ok(b) => serde_json::from_slice(&b).unwrap_or_default(),
+        let file = dir.join("agents.json");
+        let mut by_id: BTreeMap<String, Agent> = match fs::read(&file) {
+            Ok(b) => match serde_json::from_slice(&b) {
+                Ok(by_id) => by_id,
+                // Kept aside, so the agents it names can still be found and ended by hand.
+                Err(e) => {
+                    let at = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_nanos());
+                    let aside = dir.join(format!("agents.json.bad-{at}"));
+                    // A roster that can't be kept aside isn't saved over: the node doesn't start.
+                    fs::rename(&file, &aside)?;
+                    eprintln!(
+                        "yoked: {} didn't read ({e}); kept as {}",
+                        file.display(),
+                        aside.display()
+                    );
+                    BTreeMap::new()
+                }
+            },
             Err(e) if e.kind() == io::ErrorKind::NotFound => BTreeMap::new(),
             Err(e) => return Err(e),
         };
+        // Without a listing nothing seems to run, so a running agent keeps its saved life:
+        // marking it exited here would be saved for good.
+        let procs = listed();
         for a in by_id.values_mut() {
-            match a.life {
-                Life::Starting => a.life = Life::Unconfirmed,
-                // Still running from before the node restarted: it can still be stopped by pid,
-                // as long as that pid still leads the agent's own session.
-                Life::Running if !a.pid.is_some_and(still_ours) => a.life = Life::Exited,
-                _ => {}
+            if a.life == Life::Starting {
+                a.life = Life::Unconfirmed;
+            } else if a.life == Life::Running && procs.as_ref().is_some_and(|p| !a.runs(p)) {
+                a.life = Life::Exited;
             }
         }
-        let a = Agents { dir, by_id };
+        let a = Agents { dir, by_id, listed };
         a.save()?;
         Ok(a)
     }
@@ -201,16 +339,117 @@ impl Agents {
         self.by_id.get(id)
     }
 
-    pub fn list(&self) -> Vec<Agent> {
-        self.by_id.values().cloned().collect()
+    /// Every agent as it is saved, without looking at what runs.
+    pub fn saved(&self) -> impl Iterator<Item = &Agent> {
+        self.by_id.values()
     }
 
-    /// Every agent still running.
+    /// Every agent, one `running` shown as `exited` once nothing of it runs. One still
+    /// running from before the node restarted stays `running`, with Stop, until it ends: the node
+    /// can't talk to it, but global Stop and the socket's agent check still count it.
+    /// When this Mac's processes can't be listed, each agent is shown as it was saved.
+    pub fn list(&self) -> Vec<Agent> {
+        self.list_read(false).0
+    }
+
+    /// [`Agents::list`], and whether the processes were listed. With no running agent there
+    /// is nothing to check, so no listing is read, unless `unsure` asks for one also when an agent
+    /// that may not have started has a tag to look for.
+    fn list_read(&self, unsure: bool) -> (Vec<Agent>, bool) {
+        let any = self.by_id.values().any(|a| {
+            a.life == Life::Running || (unsure && a.life == Life::Unconfirmed && a.tag.is_some())
+        });
+        let procs = if any {
+            (self.listed)()
+        } else {
+            Some(Vec::new())
+        };
+        let listed = procs.is_some();
+        let agents = self
+            .by_id
+            .values()
+            .cloned()
+            .map(|mut a| {
+                if let Some(procs) = &procs {
+                    if a.life == Life::Running && !a.runs(procs) {
+                        a.life = Life::Exited;
+                    }
+                }
+                a
+            })
+            .collect();
+        (agents, listed)
+    }
+
+    /// Every agent still running; every one saved as running when the processes can't be listed.
     pub fn running(&self) -> Vec<Agent> {
+        only_running(self.list())
+    }
+
+    /// Every agent still running, or why none can be told running or ended when this Mac's
+    /// processes can't be listed, as for one that may not have started.
+    pub fn running_listed(&self) -> Result<Vec<Agent>, &'static str> {
+        match self.list_read(true) {
+            (agents, true) => Ok(only_running(agents)),
+            (_, false) => Err(UNLISTED_ALL),
+        }
+    }
+
+    /// Whether anything agent `id` started may still run, whatever its saved life: its session, a
+    /// process carrying its tag wherever it went, or a spawn not yet confirmed. When this Mac's
+    /// processes can't be listed, it may.
+    pub fn may_still_run(&self, id: &str) -> bool {
+        let Some(a) = self.by_id.get(id) else {
+            return false;
+        };
+        if a.life == Life::Starting {
+            return true;
+        }
+        let Some(procs) = (self.listed)().filter(|p| !p.is_empty()) else {
+            return true;
+        };
+        a.session_runs(&procs) || a.tag.is_some() && tree::tagged_runs(&procs, a.tag())
+    }
+
+    /// Read this Mac's processes from `listed` from now on.
+    #[cfg(test)]
+    pub(super) fn set_listing(&mut self, listed: fn() -> Option<Vec<tree::Proc>>) {
+        self.listed = listed;
+    }
+
+    /// Every agent that may not have started and has a tag of its own, by which Stop finds what
+    /// its spawn may have left running.
+    pub fn unconfirmed(&self) -> Vec<Agent> {
         self.by_id
             .values()
-            .filter(|a| a.life == Life::Running)
+            .filter(|a| a.life == Life::Unconfirmed && a.tag.is_some())
             .cloned()
+            .collect()
+    }
+
+    /// Every agent starting or running: what the start budget counts. A saved `running` one that
+    /// the node isn't waiting on (it ran from before a restart, or outlived a failed Stop) is left
+    /// out only once a listing shows nothing of it runs and its own pid has ended; when the
+    /// listing fails, or is empty, which a real one can't be (it would hold the node), it still
+    /// counts. The caller holds the node's lock, so an agent started meanwhile is already
+    /// `starting`. Known limit: a pid taken by another process whose start can't be read keeps
+    /// the agent's place.
+    pub fn live(&self) -> Vec<&Agent> {
+        let any = self.by_id.values().any(|a| a.life == Life::Running);
+        let procs = if any {
+            (self.listed)().filter(|p| !p.is_empty())
+        } else {
+            None
+        };
+        self.by_id
+            .values()
+            .filter(|a| match a.life {
+                Life::Starting => true,
+                Life::Running => procs
+                    .as_ref()
+                    .is_none_or(|p| a.runs(p) || a.leader_may_run()),
+                _ => false,
+            })
             .collect()
     }
 
@@ -218,8 +457,18 @@ impl Agents {
         self.dir.join(id).join("output.log")
     }
 
-    /// Record `id` as `starting`, flushed, before anything is spawned.
-    pub fn begin(&mut self, id: &str, s: &Start) -> io::Result<()> {
+    /// Record `id` as `starting`, flushed, before anything is spawned, with the tag its spawn
+    /// is started with, which this returns. Output an earlier agent left under this id goes: it
+    /// may be of another project, and would be taken for this agent's.
+    pub fn begin(&mut self, id: &str, s: &Start) -> io::Result<String> {
+        match fs::remove_file(self.output(id)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        let mut b = [0u8; 16];
+        getrandom::getrandom(&mut b).map_err(io::Error::other)?;
+        let token: String = b.iter().map(|x| format!("{x:02x}")).collect();
+        let tag = format!("{id}.{token}");
         self.by_id.insert(
             id.into(),
             Agent {
@@ -232,10 +481,37 @@ impl Agents {
                 autonomy: s.autonomy,
                 life: Life::Starting,
                 pid: None,
+                tag: Some(tag.clone()),
+                started: None,
+                boot: None,
                 code: None,
                 at: now_secs(),
             },
         );
+        self.save()?;
+        Ok(tag)
+    }
+
+    /// Record that an unconfirmed agent did start: `leader`, which carries its tag and leads a
+    /// session, runs. From then on it is known by that session as well as by its tag, so a Stop
+    /// that leaves part of the session running isn't followed by one that finds nothing.
+    pub fn found(&mut self, id: &str, leader: &tree::Proc) -> io::Result<()> {
+        if let Some(a) = self.by_id.get_mut(id) {
+            a.life = Life::Running;
+            a.pid = Some(leader.pid);
+            a.started = Some(leader.start);
+            a.boot = tree::boot_id().map(str::to_owned);
+            a.at = now_secs();
+        }
+        self.save()
+    }
+
+    /// Set agent `id`'s autonomy.
+    pub fn set_autonomy(&mut self, id: &str, autonomy: Autonomy) -> io::Result<()> {
+        if let Some(a) = self.by_id.get_mut(id) {
+            a.autonomy = Some(autonomy);
+            a.at = now_secs();
+        }
         self.save()
     }
 
@@ -252,7 +528,11 @@ impl Agents {
                 a.code = code;
             } else {
                 a.life = life;
-                a.pid = pid.or(a.pid);
+                if let Some(p) = pid {
+                    a.pid = Some(p);
+                    a.started = tree::started(p);
+                    a.boot = tree::boot_id().map(str::to_owned);
+                }
                 a.code = code;
             }
             a.at = now_secs();
@@ -261,33 +541,112 @@ impl Agents {
     }
 }
 
-/// Whether `pid` still runs and leads a session of its own, as an agent this node started does.
-fn still_ours(pid: i32) -> bool {
-    // SAFETY: getsid has no preconditions.
-    tree::running(pid) && unsafe { libc::getsid(pid) } == pid
+fn only_running(agents: Vec<Agent>) -> Vec<Agent> {
+    agents
+        .into_iter()
+        .filter(|a| a.life == Life::Running)
+        .collect()
 }
 
-/// A spawned agent: its process and the node's end of its per-agent connection.
+impl Agent {
+    /// Whether anything in the session its pid leads, or started for it, still runs, in `procs`.
+    /// A process started for it carries its tag, so the boot it was saved under doesn't matter:
+    /// nothing tagged survives a reboot.
+    fn runs(&self, procs: &[tree::Proc]) -> bool {
+        self.pid.is_some() && (self.session_runs(procs) || tree::tagged_runs(procs, self.tag()))
+    }
+
+    /// Whether anything in the session its pid leads still runs, in `procs`. After a reboot a
+    /// new session can have that pid, so none saved under an earlier boot does.
+    fn session_runs(&self, procs: &[tree::Proc]) -> bool {
+        !self.earlier_boot()
+            && self
+                .pid
+                .is_some_and(|p| tree::session_runs(procs, p, self.started))
+    }
+
+    /// The `YOKE_AGENT` its spawn was started with. Only an agent saved before each spawn had a
+    /// token of its own has none, and it was started with its bare id, which another node's agent
+    /// of that era with the same id shares; that mix-up ends with those agents.
+    pub fn tag(&self) -> &str {
+        self.tag.as_deref().unwrap_or(&self.id)
+    }
+
+    /// Whether its own process still runs and leads its session, as one this node started does.
+    fn leads(&self, procs: &[tree::Proc]) -> bool {
+        !self.earlier_boot()
+            && self
+                .pid
+                .is_some_and(|p| tree::leads(procs, p, self.started))
+    }
+
+    /// Whether its pid was saved before the machine last started, so nothing of it can run.
+    fn earlier_boot(&self) -> bool {
+        tree::earlier_boot(self.boot.as_deref(), tree::boot_id())
+    }
+
+    /// Whether its own pid may still be its leader, asked of the kernel directly: a listing skips a
+    /// process it can't read. A pid whose start can't be read, or that has no start saved to
+    /// compare, may be.
+    fn leader_may_run(&self) -> bool {
+        !self.earlier_boot()
+            && self.pid.is_some_and(|pid| {
+                tree::running(pid)
+                    && tree::started(pid).is_none_or(|now| self.started.is_none_or(|s| s == now))
+            })
+    }
+}
+
+/// A spawned agent: its process, the node's end of its per-agent connection, and its stdin and
+/// stdout.
 pub struct Spawned {
     pub child: std::process::Child,
     pub conn: UnixStream,
+    pub stdin: Stdin,
+    pub stdout: BufReader<ChildStdout>,
 }
 
-/// Start `launch` in `folder` as the leader of a new session, its output appended to
-/// `output`, its per-agent connection on fd 3, and `path` as its PATH.
+/// An agent's stdin, which the node closes once it has nothing more to say, so the runtime ends.
+#[derive(Clone)]
+pub struct Stdin(Arc<Mutex<Option<ChildStdin>>>);
+
+impl Stdin {
+    pub fn close(&self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+}
+
+impl Write for Stdin {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        match self.0.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            Some(s) => s.write(b),
+            None => Err(io::ErrorKind::BrokenPipe.into()),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self.0.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            Some(s) => s.flush(),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Start `launch` in `folder` as the leader of a new session, with its stdin and stdout piped to
+/// the node, the first [`OUTPUT_MAX`] of its stderr appended to `output`, its per-agent connection
+/// on fd 3, `path` as its PATH, and `tag` as its `YOKE_AGENT`.
 pub fn spawn(
     launch: &Launch,
     folder: &Path,
     output: &Path,
     path: &str,
-    agent: &str,
+    tag: &str,
 ) -> io::Result<Spawned> {
     fs::create_dir_all(output.parent().expect("output is in a folder"))?;
     let out = fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(output)?;
-    let err = out.try_clone()?;
     // Both ends are close-on-exec; only the child's copy on fd 3 survives its exec.
     let (node_end, agent_end) = UnixStream::pair()?;
     let raw = {
@@ -295,25 +654,25 @@ pub fn spawn(
         agent_end.as_raw_fd()
     };
     let mut cmd = Command::new(&launch.program);
+    for var in &launch.env_remove {
+        cmd.env_remove(var);
+    }
     cmd.args(&launch.args)
         .envs(&launch.env)
         .current_dir(folder)
         .env("PATH", path)
         .env("YOKE_NODE_FD", AGENT_FD.to_string())
-        .env("YOKE_AGENT", agent)
-        .stdin(Stdio::null())
-        .stdout(out)
-        .stderr(err);
+        .env(tree::AGENT_VAR, tag)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     // SAFETY: only async-signal-safe calls (setsid, dup2, close) run between fork and exec.
     unsafe {
         cmd.pre_exec(move || {
             if libc::setsid() < 0 {
                 return Err(io::Error::last_os_error());
             }
-            // dup2 clears close-on-exec on the copy.
-            if libc::dup2(raw, AGENT_FD) < 0 {
-                return Err(io::Error::last_os_error());
-            }
+            onto(raw, AGENT_FD)?;
             // Nothing else the node holds reaches the agent, whether or not it was opened
             // close-on-exec (the folder watch's are not).
             for fd in AGENT_FD + 1..libc::getdtablesize().min(65_536) {
@@ -322,20 +681,59 @@ pub fn spawn(
             Ok(())
         });
     }
-    let child = cmd.spawn()?;
+    let mut child = cmd.spawn()?;
     drop(agent_end);
+    let stdin = child.stdin.take().expect("stdin is piped");
+    let from = child.stdout.take().expect("stdout is piped");
+    let mut err = child.stderr.take().expect("stderr is piped");
+    // one-shot: copies one agent's stderr until its last process closes it.
+    std::thread::spawn(move || keep_output(&mut err, out, OUTPUT_MAX));
+
     Ok(Spawned {
         child,
         conn: node_end,
+        stdin: Stdin(Arc::new(Mutex::new(Some(stdin)))),
+        stdout: BufReader::new(from),
     })
+}
+
+/// `fd` as a copy of `raw` that survives exec. Async-signal-safe, for `pre_exec`.
+pub(super) fn onto(raw: i32, fd: i32) -> io::Result<()> {
+    // dup2 clears close-on-exec on a new copy, but onto itself it makes none and clears nothing.
+    let r = if raw == fd {
+        // SAFETY: fcntl on a descriptor the caller holds.
+        unsafe { libc::fcntl(fd, libc::F_SETFD, 0) }
+    } else {
+        // SAFETY: dup2 on a descriptor the caller holds.
+        unsafe { libc::dup2(raw, fd) }
+    };
+    if r < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Copy `from` into `to` up to `max` bytes, then read the rest and drop it, so the agent never
+/// blocks on a full pipe.
+pub(super) fn keep_output(from: &mut impl io::Read, mut to: impl Write, max: u64) {
+    let kept = io::copy(&mut from.take(max), &mut to).unwrap_or(0);
+    if kept == max && from.read(&mut [0]).is_ok_and(|n| n > 0) {
+        let _ = writeln!(to, "\n[yoked: output past {max} bytes isn't kept]");
+    }
+    let _ = io::copy(from, &mut io::sink());
 }
 
 /// What an agent's tools do in the node.
 pub trait Tools {
     /// Add `event` to the node's log.
     fn report(&self, event: Value);
-    /// Start an agent in `by`'s own project and folder as request `id`: the new agent's id.
+    /// Agent `id`'s autonomy now, which the person may have changed since it started.
+    fn autonomy(&self, id: &str) -> Option<Autonomy>;
+    /// Start an agent in `by`'s own project and folder as request `id`, within the node's start
+    /// budget: the new agent's id.
     fn start(&self, by: &Agent, id: &str, name: &str, prompt: &str) -> Result<String, String>;
+    /// Whether the agent `by` started as request `id` is live, or `None` when it never used `id`.
+    fn used(&self, by: &Agent, id: &str) -> Option<bool>;
 }
 
 /// One request on an agent's per-agent connection, answered as `agent` in `project` whatever
@@ -360,14 +758,21 @@ pub fn answer(
         return Message::error(id, "An agent's connection speaks only for itself.");
     }
     let text = |k: &str| params.get(k).and_then(Value::as_str).unwrap_or("");
+    if method == "report" && text("text").len() > REPORT_MAX {
+        return Message::error(
+            id,
+            &format!("A report is at most {} KiB.", REPORT_MAX / 1024),
+        );
+    }
     match method {
         "whoami" => Message::ok(
             id,
             json!({"agent": agent.id, "name": agent.name, "project": agent.project}),
         ),
         "start_agent" => {
-            if !may_start(agent.autonomy) {
-                let level = agent.autonomy.map_or("no level", |a| a.name());
+            let autonomy = tools.autonomy(&agent.id);
+            if !may_start(autonomy) {
+                let level = autonomy.map_or("no level", |a| a.name());
                 return Message::error(
                     id,
                     &format!("At {level}, the Concierge asks its person before starting an agent."),
@@ -391,54 +796,357 @@ pub fn answer(
     }
 }
 
+/// Starts one agent's connection may have under way at once; each runs on a thread of its own.
+pub const STARTS_AT_ONCE: usize = 2;
+
+/// One agent's requests, from its per-agent connection or over its own stdin and stdout: each
+/// answered as that agent, with its starts and reports counted across both.
+pub struct Served {
+    agent: Arc<Agent>,
+    tools: Arc<dyn Tools + Send + Sync>,
+    starting: Arc<std::sync::atomic::AtomicUsize>,
+    reported: Mutex<usize>,
+    /// The starts asked for over stdio that are under way or whose agent is live.
+    called: Arc<Mutex<Vec<Called>>>,
+}
+
+/// One start asked for over stdio.
+struct Called {
+    name: String,
+    prompt: String,
+    /// The request id it was given.
+    id: String,
+    under_way: bool,
+}
+
+impl Served {
+    pub fn new(agent: Agent, tools: Arc<dyn Tools + Send + Sync>) -> Arc<Served> {
+        Arc::new(Served {
+            agent: Arc::new(agent),
+            tools,
+            starting: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            reported: Mutex::new(0),
+            called: Arc::default(),
+        })
+    }
+
+    /// Answer tool call `id` over the agent's own stdin and stdout, as [`Served::handle`] does.
+    /// The runtime makes up a new id for every call, so a start goes under the new agent's name
+    /// instead: in lower case, as a Mac's disk ignores case in its folder, and numbered when that
+    /// is used. The same start again (its name and prompt) while the first is under way or its
+    /// agent is live is that one, not another.
+    pub fn call(
+        &self,
+        id: String,
+        method: String,
+        params: Map<String, Value>,
+        later: impl FnOnce(Message) + Send + 'static,
+    ) -> Option<Message> {
+        let text = |k: &str| params.get(k).and_then(Value::as_str).unwrap_or("");
+        let (name, prompt) = (text("name").to_string(), text("prompt").to_string());
+        // A name that can't be an id is refused by the start itself, which says why.
+        if method != "start_agent" || !contract::valid_id(&name) {
+            return self.handle(id, method, params, later);
+        }
+        let start = {
+            let mut called = self.called.lock().unwrap_or_else(|e| e.into_inner());
+            let used = |id: &str| self.tools.used(&self.agent, id);
+            called.retain(|c| c.under_way || used(&c.id) == Some(true));
+            let before = called.iter().find(|c| c.name == name && c.prompt == prompt);
+            if before.is_some_and(|c| c.under_way) {
+                return Some(Message::error(&id, "That start is still running."));
+            }
+            if let Some(c) = before {
+                let start = c.id.clone();
+                drop(called);
+                return self.handle(start, method, params, later);
+            }
+            let start = (1..)
+                .map(|n| numbered(&name.to_ascii_lowercase(), n))
+                .find(|id| called.iter().all(|c| c.id != *id) && used(id).is_none())
+                .expect("numbers don't run out");
+            called.push(Called {
+                name,
+                prompt,
+                id: start.clone(),
+                under_way: true,
+            });
+            start
+        };
+        let (called, ended) = (self.called.clone(), start.clone());
+        let end = move || {
+            let mut called = called.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(c) = called.iter_mut().find(|c| c.id == ended) {
+                c.under_way = false;
+            }
+        };
+        let end_later = end.clone();
+        let now = self.handle(start, method, params, move |m| {
+            end_later();
+            later(m);
+        });
+        if now.is_some() {
+            end();
+        }
+        now
+    }
+
+    /// Answer request `id`. A start, which checks the runtime's sign-in first, is answered on a
+    /// thread of its own through `later`, so the agent's other requests go on meanwhile; anything
+    /// else is answered here.
+    pub fn handle(
+        &self,
+        id: String,
+        method: String,
+        params: Map<String, Value>,
+        later: impl FnOnce(Message) + Send + 'static,
+    ) -> Option<Message> {
+        // fd 3 checks this when it parses a request; a call over stdio can come with the id
+        // Claude Code gave it. A start's becomes part of its agent's id and so of its folder's path.
+        if !contract::valid_id(&id) {
+            return Some(Message::error(
+                &id,
+                "an id is 1 to 64 of A-Z, a-z, 0-9, _ and -",
+            ));
+        }
+        if method == "start_agent" {
+            use std::sync::atomic::Ordering;
+            if self.starting.fetch_add(1, Ordering::SeqCst) >= STARTS_AT_ONCE {
+                self.starting.fetch_sub(1, Ordering::SeqCst);
+                return Some(Message::error(
+                    &id,
+                    "The Concierge is already starting agents; ask again once one has started.",
+                ));
+            }
+            let (agent, tools, starting) = (
+                self.agent.clone(),
+                self.tools.clone(),
+                self.starting.clone(),
+            );
+            // one-shot: answers one start, then ends.
+            std::thread::spawn(move || {
+                // Answered whatever happens: an agent waits on its call until it is.
+                let reply = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let _under_way = UnderWay(starting);
+                    answer(&agent, &id, &method, &params, tools.as_ref())
+                }))
+                .unwrap_or_else(|_| Message::error(&id, "Starting the agent failed partway. Check the agent list before trying again."));
+                later(reply);
+            });
+            return None;
+        }
+        let text = params
+            .get("text")
+            .and_then(Value::as_str)
+            .map_or(0, str::len)
+            + REPORT_OVERHEAD;
+        let mut reported = self.reported.lock().unwrap_or_else(|e| e.into_inner());
+        if method == "report" && *reported + text > REPORTS_MAX {
+            return Some(Message::error(
+                &id,
+                "This agent has reported all the node keeps of it.",
+            ));
+        }
+        let reply = answer(&self.agent, &id, &method, &params, self.tools.as_ref());
+        if method == "report" && matches!(reply, Message::Response { ok: true, .. }) {
+            *reported += text;
+        }
+        Some(reply)
+    }
+}
+
+/// `name` as an id, with `n` after it from the second on; a long name is cut to leave room.
+fn numbered(name: &str, n: usize) -> String {
+    if n == 1 {
+        return name.to_string();
+    }
+    let n = format!("-{n}");
+    format!("{}{n}", &name[..name.len().min(64 - n.len())])
+}
+
+/// A node answer as a tool's: its result as JSON text, or its error.
+pub fn as_tool_result(reply: &Message) -> Result<String, String> {
+    match reply {
+        Message::Response { ok: true, body, .. } => Ok(Value::Object(body.clone()).to_string()),
+        Message::Response { body, .. } => Err(body
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("It failed.")
+            .to_string()),
+        _ => Err("It failed.".into()),
+    }
+}
+
 /// Serve `agent`'s per-agent connection until the agent closes it.
-pub fn serve_agent(conn: UnixStream, agent: Agent, tools: &dyn Tools) {
-    let Ok(mut out) = conn.try_clone() else {
+pub fn serve_agent(conn: UnixStream, served: Arc<Served>) {
+    let Ok(out) = conn.try_clone() else {
         return;
     };
     let _ = conn.set_read_timeout(None);
     let _ = out.set_write_timeout(Some(contract::OFFLINE_AFTER));
+    let out = Arc::new(Mutex::new(out));
     let mut reader = BufReader::new(conn);
     let mut line = String::new();
     loop {
         line.clear();
-        match reader.read_line(&mut line) {
+        // A line over the limit is never read whole: the connection ends at its first byte past.
+        match (&mut reader)
+            .take(contract::MAX_LINE as u64 + 2)
+            .read_line(&mut line)
+        {
             Ok(0) | Err(_) => return,
-            Ok(_) if line.len() > contract::MAX_LINE => return,
+            // The newline doesn't count, as on the app's socket.
+            Ok(_) if line.trim_end_matches('\n').len() > contract::MAX_LINE => return,
             Ok(_) => {}
         }
         let reply = match Message::parse(line.trim()) {
             Ok(Message::Request { id, method, params }) => {
-                answer(&agent, &id, &method, &params, tools)
+                let later = out.clone();
+                match served.handle(id, method, params, move |m| {
+                    let _ = send(&later, &m);
+                }) {
+                    Some(reply) => reply,
+                    None => continue,
+                }
             }
             Ok(_) => continue,
             Err(e) => Message::error("-", &e),
         };
-        let mut l = reply.to_line();
-        l.push('\n');
-        if out.write_all(l.as_bytes()).is_err() {
+        if send(&out, &reply).is_err() {
             return;
         }
     }
 }
 
+/// One start under way on a connection, counted until it ends, however it ends.
+struct UnderWay(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for UnderWay {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+fn send(out: &Mutex<UnixStream>, reply: &Message) -> io::Result<()> {
+    let mut l = reply.to_line();
+    l.push('\n');
+    out.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .write_all(l.as_bytes())
+}
+
+/// Why a Stop fails when this Mac's processes couldn't be listed.
+pub const UNLISTED: &str =
+    "Stop ended nothing: this Mac's processes couldn't be listed, so the node can't tell what of the agent runs. Try Stop again.";
+
 /// End `a`'s whole process tree: its four-way outcome, and whether nothing of it runs after.
 /// An agent that already exited may have left processes in its session; those end too.
-pub fn stop(a: Option<&Agent>, grace: Duration) -> (Outcome, bool) {
+/// Errs, ending nothing, when this Mac's processes can't be listed.
+pub fn stop(a: Option<&Agent>, grace: Duration) -> Result<(Outcome, bool), &'static str> {
+    stop_listing(a, grace, tree::listed)
+}
+
+/// [`stop`], with the processes read from `listed`.
+pub(super) fn stop_listing(
+    a: Option<&Agent>,
+    grace: Duration,
+    mut listed: impl FnMut() -> Option<Vec<tree::Proc>>,
+) -> Result<(Outcome, bool), &'static str> {
     let Some(a) = a else {
-        return (Outcome::NotFound, true);
+        return Ok((Outcome::NotFound, true));
     };
-    if matches!(a.life, Life::Unconfirmed | Life::Starting) {
-        return (Outcome::Unconfirmed, true);
+    match a.life {
+        Life::Starting => return Ok((Outcome::Unconfirmed, true)),
+        Life::Unconfirmed => return stop_unconfirmed(a, grace, listed),
+        _ => {}
     }
     let Some(pid) = a.pid else {
-        return (Outcome::AlreadyFinished, true);
+        return Ok((Outcome::AlreadyFinished, true));
     };
-    if a.life == Life::Running && still_ours(pid) {
-        return (Outcome::Cancelled, tree::end(pid, grace));
+    // With no listing every check below reads "nothing runs", which would answer
+    // already_finished while the agent still runs. A real listing holds the node itself, so an
+    // empty one failed too.
+    let procs = listed().filter(|p| !p.is_empty()).ok_or(UNLISTED)?;
+    if a.life == Life::Running && a.leads(&procs) {
+        return Ok((Outcome::Cancelled, tree::end(pid, Some(a.tag()), grace)));
     }
-    // The kernel never gives out a pid still in use as a session's id, so the session `pid`
-    // is still this agent's.
-    let ended = !tree::session_runs(pid) || tree::end(pid, grace);
-    (Outcome::AlreadyFinished, ended)
+    // The kernel never gives out a pid still in use as a session's id, so while anything of
+    // the session runs it is still this agent's; a pid given out since is told by its start.
+    // Once it isn't, what was started for the agent is ended from one of those processes, never
+    // from the old pid, whose process and session are someone else's now.
+    let root = if a.session_runs(&procs) {
+        Some(pid)
+    } else {
+        tagged_root(&procs, a.tag()).map(|p| p.pid)
+    };
+    let Some(root) = root else {
+        return Ok((Outcome::AlreadyFinished, true));
+    };
+    // One still listed as running is by what it left, though its own process has ended.
+    let outcome = if a.life == Life::Running {
+        Outcome::Cancelled
+    } else {
+        Outcome::AlreadyFinished
+    };
+    Ok((outcome, tree::end(root, Some(a.tag()), grace)))
+}
+
+/// The process that shows the unconfirmed agent `a` did start, in `procs`: it carries `a`'s own
+/// tag and leads its session.
+pub fn leader_of<'a>(a: &Agent, procs: &'a [tree::Proc]) -> Option<&'a tree::Proc> {
+    let tag = a.tag.as_deref().filter(|_| a.life == Life::Unconfirmed)?;
+    tagged_root(procs, tag).filter(|p| p.pid == p.sid)
+}
+
+/// The process to end what carries `tag` from, in `procs`, if any runs: the first started of those
+/// that carry it and lead a session, as the agent's own process does, so what is still in its session
+/// goes with it, as for a running agent. One it started may lead a session of its own too, later.
+/// Once the agent's own process has ended, what it left without the tag can't be found from here.
+fn tagged_root<'a>(procs: &'a [tree::Proc], tag: &str) -> Option<&'a tree::Proc> {
+    procs
+        .iter()
+        .filter(|p| p.tag() == Some(tag) && !tree::zombie(p.pid))
+        .min_by_key(|p| (p.pid != p.sid, p.start))
+}
+
+/// Stop an agent the node may have spawned just before it stopped: no pid was saved, but the tag
+/// its spawn was started with was, so whatever carries that tag is ended. Cancelled when anything
+/// did, already finished when nothing does. An agent saved before each spawn had a tag of its own
+/// is left alone and stays unconfirmed, since its bare id could be another agent's.
+fn stop_unconfirmed(
+    a: &Agent,
+    grace: Duration,
+    mut listed: impl FnMut() -> Option<Vec<tree::Proc>>,
+) -> Result<(Outcome, bool), &'static str> {
+    let Some(tag) = a.tag.as_deref() else {
+        return Ok((Outcome::Unconfirmed, true));
+    };
+    // With no listing nothing would seem to carry the tag, and the agent would be recorded as
+    // stopped while it runs.
+    let mut procs = listed().filter(|p| !p.is_empty()).ok_or(UNLISTED)?;
+    // One end takes every process carrying the tag; another pass catches one that started
+    // between the snapshot and the freeze. One that outlives its end isn't tried again.
+    let mut tried = std::collections::BTreeSet::new();
+    // What an end left running, untagged ones in the session included, which no later listing
+    // by tag would see.
+    let mut all_ended = true;
+    loop {
+        let Some(root) = tagged_root(&procs, tag).map(|p| p.pid) else {
+            let outcome = if tried.is_empty() {
+                Outcome::AlreadyFinished
+            } else {
+                Outcome::Cancelled
+            };
+            return Ok((outcome, all_ended));
+        };
+        if !tried.insert(root) || tried.len() > 50 {
+            return Ok((Outcome::Cancelled, false));
+        }
+        all_ended &= tree::end(root, Some(tag), grace);
+        // Something was ended, so a listing that fails now can't say nothing of it is left.
+        match listed().filter(|p| !p.is_empty()) {
+            Some(next) => procs = next,
+            None => return Ok((Outcome::Cancelled, false)),
+        }
+    }
 }

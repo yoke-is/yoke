@@ -1,13 +1,16 @@
-/** A Mac on this network that accepts SSH, as Bonjour names it. */
-export interface NearbyMac { name: string; host: string }
+/** One of the person's Macs that accepts SSH: on this network as Bonjour names it, or on their tailnet as Tailscale names it. */
+export interface NearbyMac { name: string; host: string; via?: "network" | "tailscale" }
 /** One folder on a worker Mac and the folders inside it. */
 export interface WorkerFolders { path: string; folders: string[] }
+/** ~/Projects on a worker Mac, and whether Yoke just made it there. */
+export interface WorkerDefaultFolder { path: string; made: boolean }
 /** The folder that holds `path`, or null at the top. */
 export function parentFolder(path: string): string | null { return path === "/" ? null : path.replace(/\/[^/]+\/?$/, "") || "/"; }
 export interface WorkerTarget { host: string; folder: string; name: string; signin_code?: string }
 export interface WorkerCheck {
   phase: "missing" | "signin" | "ready" | "running" | "blocked";
-  tools: { id: string; ready: boolean }[];
+  /** `for_yoke`: it runs from the copy setup installed for Yoke, off the person's own PATH. */
+  tools: { id: string; ready: boolean; for_yoke?: boolean }[];
   free_gb: number;
   detail: string;
   cleanup_pending?: boolean;
@@ -35,17 +38,81 @@ export type SigninStage = "start" | "waiting" | "paste" | "exchanging" | "timedO
 export function signinStep(c: WorkerCheck, mac: string, at: { exchanging: boolean; timedOut: boolean }): { stage: SigninStage; title: string; say: string } {
   const claude = c.provider === "claude";
   const app = claude ? "Claude" : "Codex";
-  const title = `Sign in to ${app} on ${mac}`;
+  // "for", not "on": the person signs in from this Mac; nothing is done on the worker itself.
+  const title = `Sign in to ${app} for ${mac}`;
+  const here = `You do it all here, in your browser on this Mac; there's nothing to do on ${mac}.`;
   const who = claude
     ? `The agent that runs the swarm on ${mac} works under your Claude account. If the worker agents need a Codex sign-in too, Yoke asks for it after this one.`
     : `The worker agents on ${mac} work under your ChatGPT account, through Codex.`;
-  if (!c.url) return { stage: "start", title, say: `${who} Yoke opens the sign-in page in your browser.` };
+  if (!c.url) return { stage: "start", title, say: `${who} Yoke opens the sign-in page in your browser on this Mac; there's nothing to do on ${mac}.` };
   if (at.timedOut && (!claude || at.exchanging)) return { stage: "timedOut", title, say: "Yoke stopped checking for your sign-in. If you finished signing in, keep checking; if not, start it again." };
-  if (claude && at.exchanging) return { stage: "exchanging", title: `Finishing your Claude sign-in on ${mac}`, say: "Yoke checks on its own and goes on when it's done." };
-  if (claude) return { stage: "paste", title, say: "Sign in on the page that opened. Claude then shows a code: paste it here." };
+  if (claude && at.exchanging) return { stage: "exchanging", title: `Finishing your Claude sign-in for ${mac}`, say: "Yoke checks on its own and goes on when it's done." };
+  if (claude) return { stage: "paste", title, say: `Sign in on the page that opened. Claude then shows a code: paste it here. ${here}` };
   return {
     stage: "waiting",
     title,
-    say: (c.code ? "On the page that opened, sign in and type this code." : "Sign in on the page that opened.") + " Yoke checks on its own and goes on when you're done.",
+    say: (c.code ? "On the page that opened, sign in and type this code." : "Sign in on the page that opened.") + ` ${here} Yoke checks on its own and goes on when you're done.`,
   };
 }
+/** The fix a worker refusal comes with: turning on Remote Login, or putting this Mac's key on that
+ *  Mac. Matched by the openings of `WORKER_REMOTE_LOGIN_OFF` and the two sign-in sentences in
+ *  src-tauri/src/bridge.rs. */
+export function workerFix(message: string | null | undefined): "remote_login" | "key" | null {
+  if (message?.startsWith("Remote Login is off on that Mac.")) return "remote_login";
+  if (message?.startsWith("That Mac turned down the sign-in.")) return "key";
+  return null;
+}
+/** The one line, run on this Mac, that makes this Mac a key if it has none and puts it on `host`.
+ *  Only for a plain name@address: none for anything else, nor for a part starting with "-", which
+ *  ssh-copy-id would read as an option. */
+export function keyCopyCommand(host: string): string | null {
+  if (!/^[A-Za-z0-9_.@-]+$/.test(host) || host.split("@").some((part) => part.startsWith("-"))) return null;
+  return `test -f ~/.ssh/id_ed25519 || ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/id_ed25519; ssh-copy-id -i ~/.ssh/id_ed25519.pub ${host}`;
+}
+/** What turns Remote Login on from Terminal on the worker Mac. */
+export const REMOTE_LOGIN_COMMAND = "sudo systemsetup -setremotelogin on";
+/** Where a worker Mac stands before setup can check it (`first_contact.rs`). */
+export interface WorkerContact {
+  step: "ready" | "trust" | "changed" | "login" | "proxied" | "unreachable";
+  address: string;
+  fingerprint: string | null;
+  key_type: string | null;
+  undo: ("trust" | "authorize")[];
+}
+/** The one-time step a Mac needs before setup goes on, worded for the person; null when none. */
+export function contactStep(c: WorkerContact, mac: string): { title: string; say: string } | null {
+  if (c.step === "trust") return {
+    title: `Is this your ${mac}?`,
+    say: `Yoke hasn't connected to ${mac} (${c.address}) before. It offers the key below. To be sure it's your Mac and not another one answering in its name, open Terminal on ${mac} and run the command below: it shows the same key. Then trust it, once.`,
+  };
+  if (c.step === "changed") return {
+    title: `${mac} doesn't match the Mac Yoke knows`,
+    say: `The key ${mac} (${c.address}) offers isn't the one saved for it. That happens after reinstalling macOS, or when another machine answers in its name. Yoke won't connect until you check why.`,
+  };
+  if (c.step === "proxied") return {
+    title: `Connect to ${mac} once yourself`,
+    say: `Your ssh config reaches ${mac} through another machine, so Yoke can't read the key it offers. Run this in Terminal, check the key ssh shows, and answer yes; then check this Mac again.`,
+  };
+  if (c.step === "login") return {
+    title: `Let this Mac connect to ${mac}`,
+    say: `Type the password of your account on ${mac}. Yoke uses it once to add this Mac's SSH key there, so setup never asks again. The password isn't saved. If this Mac has no SSH key yet, Yoke first makes one here, in ~/.ssh, without a passphrase, as Terminal's ssh-keygen would; it stays after an undo. If that Mac doesn't take passwords over SSH, set up the key yourself instead.`,
+  };
+  return null;
+}
+/** The one command that lets ssh itself ask the person to confirm a proxied Mac's key. */
+export function firstSshCommand(address: string): string {
+  return /^[\w.@:%-]+$/.test(address) ? `ssh -- ${address} true` : `ssh -- '${address.replace(/'/g, "'\\''")}' true`;
+}
+/** What Undo takes back for a step Yoke did. */
+export const CONTACT_UNDO: Record<"trust" | "authorize", string> = {
+  trust: "Forget this Mac's key",
+  authorize: "Remove this Mac's key there",
+};
+/** The read-only command that prints, on the worker Mac itself, the fingerprint of the key it offers. */
+export function hostKeyCommand(keyType: string | null): string {
+  const kind = keyType === "ssh-rsa" ? "rsa" : keyType?.startsWith("ecdsa") ? "ecdsa" : "ed25519";
+  return `ssh-keygen -lf /etc/ssh/ssh_host_${kind}_key.pub`;
+}
+
+/** Where setup installs the tools it adds on a worker Mac (worker/install.sh's `$root`). */
+export const WORKER_FOLDER = "~/.local/share/yoke-worker";

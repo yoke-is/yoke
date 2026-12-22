@@ -8,8 +8,9 @@ import { extname, resolve, sep } from 'node:path';
 import { chromium } from 'playwright-core';
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import worker, { WEB_ORIGINS } from '../web/worker.mjs';
+import { webBuild } from './webBuild.mjs';
 
-const dist = resolve('dist-web');
+const dist = webBuild();
 const out = process.argv[2] ?? 'evidence/web/chunk6';
 const { relay, issuer } = WEB_ORIGINS.production;
 const room = 'a'.repeat(32);
@@ -129,6 +130,7 @@ async function mockNetwork(context, board = [bead, epic], access = 'viewer', age
       callback.searchParams.set('state', authorize.searchParams.get('state'));
       return route.fulfill({ status: 302, headers: { location: callback.href } });
     }
+    if (url.origin === relay && url.pathname === '/api/projects') return route.fulfill({ headers: cors, json: { projects: [], invites: [] } });
     if (url.origin === relay && url.pathname === '/api/health') return route.fulfill({ headers: cors, json: { protocol: 2 } });
     if (url.origin === relay && url.pathname === `/api/rooms/${room}/redeem` && request.method() === 'POST') {
       calls.redeem++;
@@ -162,7 +164,7 @@ async function checkMissingTask(browser) {
     const { calls } = await mockNetwork(context, []);
     const page = await context.newPage();
     await page.goto(origin);
-    await page.getByLabel(/invite link/i).waitFor();
+    await page.getByRole('button', { name: /^Join project/ }).waitFor();
     await page.evaluate(() => sessionStorage.setItem('yoke.pkce', JSON.stringify({ state: 'smoke-state', verifier: 'v'.repeat(43) })));
     await page.goto(`${origin}/oauth/callback?code=smoke-code&state=smoke-state`);
     await page.getByRole('button', { name: 'Sign out', exact: true }).waitFor();
@@ -188,7 +190,7 @@ async function checkMentionMenu(browser, viewport) {
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.goto(origin);
-    await page.getByLabel(/invite link/i).waitFor();
+    await page.getByRole('button', { name: /^Join project/ }).waitFor();
     await page.evaluate(() => sessionStorage.setItem('yoke.pkce', JSON.stringify({ state: 'smoke-state', verifier: 'v'.repeat(43) })));
     await page.goto(`${origin}/oauth/callback?code=smoke-code&state=smoke-state`);
     await page.getByRole('button', { name: 'Sign out', exact: true }).waitFor();
@@ -266,7 +268,7 @@ async function checkChannels(browser, viewport) {
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.goto(origin);
-    await page.getByLabel(/invite link/i).waitFor();
+    await page.getByRole('button', { name: /^Join project/ }).waitFor();
     await page.evaluate(() => sessionStorage.setItem('yoke.pkce', JSON.stringify({ state: 'smoke-state', verifier: 'v'.repeat(43) })));
     await page.goto(`${origin}/oauth/callback?code=smoke-code&state=smoke-state`);
     await page.getByRole('button', { name: 'Sign out', exact: true }).waitFor();
@@ -399,12 +401,12 @@ try {
     const shot = view => page.screenshot({ path: `${out}/${width}x${height}-${view}.png` });
     try {
       await page.goto(origin);
-      await page.getByLabel(/invite link/i).waitFor();
+      await page.getByRole('button', { name: /^Join project/ }).waitFor();
       await shot('welcome');
       await page.evaluate(() => sessionStorage.setItem('yoke.pkce', JSON.stringify({ state: 'smoke-state', verifier: 'v'.repeat(43) })));
       await page.goto(`${origin}/oauth/callback?code=smoke-code&state=smoke-state`);
       await page.waitForFunction(() => !new URL(location.href).searchParams.has('code'));
-      await page.getByLabel(/invite link/i).waitFor();
+      await page.getByRole('button', { name: /^Join project/ }).waitFor();
 
       await page.goto(`${origin}/join/${room}#k=${key.toString('base64url')}&i=smoke-invite&r=viewer&relay=${relay}`);
       await page.waitForFunction(() => location.hash === '');
@@ -430,7 +432,7 @@ try {
       const sharedLink = (kind, id, roomId = room, query = '') =>
         `${origin}/${query}#${new URLSearchParams({ room: roomId, kind, id })}`;
       await sharedTab.goto(sharedLink('message', 'smoke-message#0'));
-      const signIn = sharedTab.getByRole('dialog', { name: 'Sign in' });
+      const signIn = sharedTab.getByRole('dialog', { name: 'Sign up or log in' });
       await signIn.waitFor();
       assert.equal(new URL(sharedTab.url()).hash, '');
       assert.equal(network.calls.socket, 1, 'the new tab must sign in before opening the saved room');
@@ -449,7 +451,7 @@ try {
 
       await sharedTab.goto(sharedLink('task', bead.id, 'b'.repeat(32), '?shared=unknown-room'));
       await sharedTab.getByText(/this browser no longer has the key to this project/i).waitFor();
-      await sharedTab.getByLabel(/invite link/i).waitFor();
+      await sharedTab.getByRole('button', { name: /^Join project/ }).waitFor();
       assert.equal(await sharedTab.locator('main.board').count(), 0);
       assert.equal(network.calls.redeem, 1, 'shared destinations never redeem an invite');
       assert.equal(network.calls.socket, 4, 'the unowned room never opens a socket');
@@ -469,9 +471,9 @@ try {
         }
       });
       await cancelTab.goto(sharedLink('task', bead.id));
-      const cancelSignIn = cancelTab.getByRole('dialog', { name: 'Sign in' });
+      const cancelSignIn = cancelTab.getByRole('dialog', { name: 'Sign up or log in' });
       await cancelSignIn.getByRole('button', { name: 'Close' }).click();
-      await cancelTab.getByRole('button', { name: 'Sign in', exact: true }).click();
+      await cancelTab.getByRole('button', { name: 'Sign up or log in', exact: true }).click();
       await cancelSignIn.getByRole('button', { name: 'Log in' }).click();
       await cancelTab.getByRole('button', { name: 'Sign out', exact: true }).waitFor();
       assert.equal(await cancelTab.evaluate(() => window.pendingItemAtCallback), null, 'cancel drops the item from the next sign-in');

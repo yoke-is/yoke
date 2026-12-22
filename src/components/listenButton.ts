@@ -5,6 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import { Square, Volume2 } from "lucide";
 import { maskUrl } from "./icons";
 import { call, render } from "../app";
+import { plainWords } from "../logic";
 import { AI_STATUS_EVENT, type AiStatus } from "../aiSettings";
 import { chargeMeter, macSpeaker } from "../speech/macSpeaker";
 import { NATURAL_PREFERENCE_EVENT, readAloudSpeakers } from "../speech/naturalSpeaker";
@@ -118,9 +119,10 @@ export function say(text: string) {
 // toast stays silent rather than say it twice.
 setVoicePreview((voice, rate) => {
   shared().stop();
-  speaker.preview(voice, rate).catch((err: Error) => {
-    say(err.message);
-    toast(err.message, { silent: true });
+  speaker.preview(voice, rate).catch((err: unknown) => {
+    const words = plainWords(call, err, { from: "Yoke", failed: "Couldn't play the voice." });
+    say(words);
+    toast(words, { silent: true });
   });
 });
 
@@ -162,6 +164,12 @@ function redraw(s: PlayerState) {
   for (const button of document.querySelectorAll<HTMLElement>(".listen-button[data-listen]")) draw(button, s);
 }
 
+/** Bring the buttons in `root` up to date once they are on the page: a refusal's notice sits beside
+ *  its button, and ones built ahead missed what the reading did meanwhile. */
+export function redrawListen(root: Element) {
+  if (player) for (const button of root.querySelectorAll<HTMLElement>(".listen-button[data-listen]")) draw(button, player.state);
+}
+
 /** A Listen button reading `body()` (the reply's own text, without its header), or null while
  *  AI Enabled is known to be off, and always for a guest (the host refuses a guest's credits
  *  read and charge). `key` names the reply. */
@@ -194,15 +202,6 @@ export function listenButton(key: string, body: () => Element | null, voice?: ()
       })
       .finally(() => pending.delete(key));
   });
-  const current = (): PlayerState => player?.state ?? IDLE;
-  draw(button, current());
-  // The notice sits beside the button, which a render puts on the page only after this returns:
-  // draw again once it is there, so a redraw keeps a refusal's notice.
-  if (current().key === key && current().notice) {
-    queueMicrotask(() => {
-      if (button.isConnected) draw(button, current());
-      else requestAnimationFrame(() => button.isConnected && draw(button, current()));
-    });
-  }
+  draw(button, player?.state ?? IDLE);
   return button;
 }

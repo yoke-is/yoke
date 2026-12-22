@@ -29,13 +29,14 @@ try {
   assert.equal(await agent.count(), 1);
   assert.equal(await person.count(), 1);
   await agent.click();
-  await page.locator('.live-view').waitFor();
-  console.log('agent pill opened:', await page.locator('.live-view').getAttribute('aria-label'));
+  const panel = page.locator('.side-panel[data-panel="agent"]');
+  await panel.waitFor();
+  console.log('agent pill opened:', await panel.getAttribute('aria-label'));
   await page.screenshot({ path: `${out}/${tag}-3-agent-opened.png` });
   await page.keyboard.press('Escape');
   await page.locator('.msg .bubble', { hasText: 'please check the pricing copy' }).last().locator('button.person-mention').click();
-  await page.locator('main.person-page').waitFor();
-  console.log('person pill opened:', await page.locator('nav[aria-label="Breadcrumb"]').innerText());
+  await page.locator('aside.person-panel').waitFor();
+  console.log('person pill opened:', await page.locator('aside.person-panel .side-panel-head h3').innerText());
   await page.screenshot({ path: `${out}/${tag}-4-person-opened.png` });
   assert.deepEqual(errors, []);
 } finally {

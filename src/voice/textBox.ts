@@ -8,8 +8,13 @@
 // directly, since an editable element would add blocks and line-break elements of its own. Undo
 // is the box's own: the native history doesn't survive a redraw.
 
-export type Mark = "pill" | "code" | "tick";
-export type Run = { text: string; mark?: Mark };
+export type Mark = "pill" | "code" | "tick" | "quote";
+/** `agent`, on a pill, marks an agent's @name: what runs it (empty when not known), for its icon.
+ *  `quote`: the run is in a quote's lines, drawn inside one `.vc-quote` with the runs beside it. A
+ *  `quote` mark is a quote line's `>` marker. */
+export type Run = { text: string; mark?: Mark; agent?: string; quote?: boolean };
+/** The icon for what runs an agent, or null for none. */
+export type AgentIcon = (kind: string) => Node | null;
 
 export interface TextBox extends HTMLDivElement {
   value: string;
@@ -23,8 +28,30 @@ export interface TextBox extends HTMLDivElement {
   redraw(): void;
 }
 
-/** The nodes that draw `runs`: a code span's backticks and code share one `.vc-code` element. */
-export function runNodes(runs: readonly Run[]): Node[] {
+/** The nodes that draw `runs`: a code span's backticks and code share one `.vc-code` element, and
+ *  a quote's runs one `.vc-quote` element. */
+export function runNodes(runs: readonly Run[], icon?: AgentIcon): Node[] {
+  const nodes: Node[] = [];
+  for (let i = 0; i < runs.length; ) {
+    if (!runs[i].quote) {
+      let n = i;
+      while (n < runs.length && !runs[n].quote) n++;
+      nodes.push(...plainNodes(runs.slice(i, n), icon));
+      i = n;
+      continue;
+    }
+    let n = i;
+    while (n < runs.length && runs[n].quote) n++;
+    const quote = document.createElement("span");
+    quote.className = "vc-quote";
+    quote.append(...plainNodes(runs.slice(i, n), icon));
+    nodes.push(quote);
+    i = n;
+  }
+  return nodes;
+}
+
+function plainNodes(runs: readonly Run[], icon?: AgentIcon): Node[] {
   const nodes: Node[] = [];
   let code: HTMLElement | null = null;
   for (const r of runs) {
@@ -43,11 +70,36 @@ export function runNodes(runs: readonly Run[]): Node[] {
       continue;
     }
     code = null;
-    if (r.mark === "pill") {
+    if (r.mark === "pill" && r.agent !== undefined) {
+      // An agent's pill: its icon (no words, so the draft is unchanged) and its name, the @ kept
+      // in the words but taking no room.
       const pill = document.createElement("span");
-      pill.className = "vc-mark";
-      pill.textContent = r.text;
+      pill.className = "vc-mark agent-mention";
+      const mark = icon?.(r.agent);
+      if (mark instanceof Element) {
+        mark.setAttribute("contenteditable", "false");
+        mark.setAttribute("aria-hidden", "true");
+        // The icon holds no words: any text in its markup would join the draft read back.
+        const walker = document.createTreeWalker(mark, NodeFilter.SHOW_TEXT);
+        const texts: Node[] = [];
+        for (let n = walker.nextNode(); n; n = walker.nextNode()) texts.push(n);
+        for (const t of texts) t.parentNode?.removeChild(t);
+      }
+      if (mark) pill.append(mark);
+      const name = r.text.replace(/^@/, "");
+      if (name !== r.text) {
+        const at = document.createElement("span");
+        at.className = "mention-at";
+        at.textContent = "@";
+        pill.append(at);
+      }
+      pill.append(name);
       nodes.push(pill);
+    } else if (r.mark === "pill" || r.mark === "quote") {
+      const span = document.createElement("span");
+      span.className = r.mark === "pill" ? "vc-mark" : "vc-quote-mark";
+      span.textContent = r.text;
+      nodes.push(span);
     } else nodes.push(document.createTextNode(r.text));
   }
   return nodes;
@@ -91,7 +143,7 @@ const UNDO_JOIN_MS = 1000;
 /** A Mac's keys for Undo and Redo, or another system's. */
 const onMac = () => /Mac|iPhone|iPad/.test(navigator.userAgent);
 
-export function textBox(opts: { label: string; className?: string; marks?: (words: string) => Run[]; mac?: boolean }): TextBox {
+export function textBox(opts: { label: string; className?: string; marks?: (words: string) => Run[]; icon?: AgentIcon; mac?: boolean }): TextBox {
   const box = document.createElement("div") as unknown as TextBox;
   box.className = opts.className ?? "";
   box.setAttribute("role", "textbox");
@@ -111,7 +163,7 @@ export function textBox(opts: { label: string; className?: string; marks?: (word
   const focused = () => document.activeElement === box;
   const runs = (w: string): Run[] => (w ? opts.marks?.(w) ?? [{ text: w }] : []);
   const drawn = (w: string) => {
-    const nodes = runNodes(runs(w));
+    const nodes = runNodes(runs(w), opts.icon);
     // A last line break draws a line only with something after it.
     if (w.endsWith("\n")) {
       const end = document.createElement("br");
@@ -404,6 +456,8 @@ export function textBox(opts: { label: string; className?: string; marks?: (word
     disabled: {
       get: () => off,
       set: (d: unknown) => {
+        // Every draw of the chat says it again, and Chromium lays the whole page out at each write.
+        if (off === !!d) return;
         off = !!d;
         box.setAttribute("contenteditable", off ? "false" : "plaintext-only");
         if (off) box.setAttribute("aria-disabled", "true");

@@ -6,16 +6,18 @@ import { AudioLines, ClipboardPaste, Copy, Download, ExternalLink, File, FileIma
 import { call, render, setView, state } from "../app";
 import { blobToBase64, fromBase64, toBase64 } from "../base64";
 import { button, focusKeyed, h } from "../dom";
-import type { Project, UiError } from "../logic";
+import { plainWords, type Project, type UiError } from "../logic";
 import { browserGuest } from "../platform";
 import { isGuestIn, roleIn } from "../role";
-import { clock, DENSITIES, focusAfterRemove, isMemoryFile, isMemoryPdfFile, isMemorySource, isMemoryText, kindWord, libraryRights, loadsContent, localThumbnailKind, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, setAside, sizeLabel, undoable, webAddress, type Density, type LibraryItem, type Removal, canSaveEdit, readAnswers, type EditState, type EditVersion, type UndoEdit, applyChange, withLocalChanges, type LocalChange } from "../libraryLogic";
+import { clock, DENSITIES, focusAfterRemove, isMemoryFile, isMemoryPdfFile, isMemorySource, isMemoryText, kindWord, libraryRights, mayChange, loadsContent, localThumbnailKind, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, setAside, sizeLabel, undoable, webAddress, type Density, type LibraryItem, type Removal, canSaveEdit, readAnswers, type EditState, type EditVersion, type UndoEdit, applyChange, withLocalChanges, type LocalChange } from "../libraryLogic";
 import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
 import { libraryRef, refState, type Reads } from "../libraryRefLogic";
 import { addLibraryRef } from "./composer";
 import { connectionPauseReason, connectionsRunning, onStop } from "../stopSignal";
+import { withHelpAsk } from "./helpAsk";
 
 const DENSITY_KEY = "yoke.library.view";
+const why = (e: unknown) => plainWords(call, e, { from: "the Library", failed: "something went wrong." });
 type Adder = "paste" | "url" | "record" | "memory-file";
 
 interface Shelf {
@@ -133,8 +135,8 @@ async function load(p: Project, quiet = false) {
     // shown says nothing about it.
     if (turn > r.applied) {
       r.failed = true;
-      if (Array.isArray(s.items)) s.error = `${REFRESH_FAILED} ${(e as UiError).message}`;
-      else s.items = e as UiError;
+      if (Array.isArray(s.items)) s.error = `${REFRESH_FAILED} ${why(e)}`;
+      else s.items = { kind: (e as UiError).kind, message: why(e) };
     }
   }
   if (quiet && s.error === was.error && JSON.stringify(s.items) === was.items) return;
@@ -177,7 +179,7 @@ async function add(p: Project, label: string, item: Record<string, unknown>): Pr
     else void load(p);
     return added;
   } catch (e) {
-    s.error = `Couldn't add ${label}: ${(e as UiError).message}`;
+    s.error = `Couldn't add ${label}: ${why(e)}`;
     return null;
   } finally {
     s.saving.splice(s.saving.indexOf(label), 1);
@@ -215,7 +217,7 @@ async function makeMemories(p: Project, item: LibraryItem, justAdded = false) {
     s.found = { title: item.title, count };
   } catch (e) {
     const failure = justAdded ? `${added}Finding memories failed.` : `Couldn't find memories in ${item.title}.`;
-    s.error = `${failure} ${(e as UiError).message}`;
+    s.error = `${failure} ${why(e)}`;
     // Re-read the source version before the host confirms another attempt.
     void load(p);
   } finally {
@@ -256,7 +258,7 @@ async function remove(p: Project, item: LibraryItem) {
     s.downloaded = undefined;
     next = focusAfterRemove(shown, item.id);
   } catch (e) {
-    s.error = `Couldn't remove ${item.title}: ${(e as UiError).message}`;
+    s.error = `Couldn't remove ${item.title}: ${why(e)}`;
   }
   render();
   // Focus the person moved elsewhere while this ran stays where they put it.
@@ -276,7 +278,7 @@ async function openItem(p: Project, item: LibraryItem) {
     s.downloaded = undefined;
   } catch (e) {
     s.downloaded = undefined;
-    s.error = `Couldn't open ${item.title}: ${(e as UiError).message}`;
+    s.error = `Couldn't open ${item.title}: ${why(e)}`;
   }
   render();
 }
@@ -290,7 +292,7 @@ async function downloadItem(p: Project, item: LibraryItem) {
     s.copied = undefined;
   } catch (e) {
     s.downloaded = undefined;
-    s.error = `Couldn't download ${item.title}: ${(e as UiError).message}`;
+    s.error = `Couldn't download ${item.title}: ${why(e)}`;
   }
   render();
 }
@@ -316,9 +318,9 @@ function startEdit(p: Project, i: LibraryItem) {
       },
       (err) => {
         if (!readAnswers(s.editing, i.id, read)) return;
-        e.words = { failed: (err as UiError).message };
+        e.words = { failed: why(err) };
         s.editing = undefined;
-        s.error = `Couldn't read ${i.title} to edit it: ${(err as UiError).message}`;
+        s.error = `Couldn't read ${i.title} to edit it: ${why(err)}`;
         render();
       },
     );
@@ -362,7 +364,7 @@ async function saveEdit(p: Project, i: LibraryItem) {
     s.downloaded = undefined;
   } catch (err) {
     e.saving = false;
-    s.error = `Couldn't save ${i.title}: ${(err as UiError).message}`;
+    s.error = `Couldn't save ${i.title}: ${why(err)}`;
   }
   render();
 }
@@ -382,7 +384,7 @@ async function undoEdit(p: Project) {
     s.error = undefined;
   } catch (err) {
     s.edited ??= was;
-    s.error = `Couldn't undo the change to ${was.title}: ${(err as UiError).message}`;
+    s.error = `Couldn't undo the change to ${was.title}: ${why(err)}`;
   }
   render();
 }
@@ -418,7 +420,7 @@ async function undoRemove(p: Project) {
     await load(p);
   } catch (e) {
     s.removed = setAside(s.removed, item.id);
-    s.error = `Couldn't bring ${item.title} back: ${(e as UiError).message}`;
+    s.error = `Couldn't bring ${item.title} back: ${why(e)}`;
     render();
   }
 }
@@ -615,6 +617,11 @@ export function leaveLibrary() {
   discardTake();
 }
 
+function libraryViews(views: Node): HTMLElement {
+  const name = h("span", { class: "lib-muted" }, "View");
+  return withHelpAsk(h("div", { class: "lib-tools" }, name, views), name, "the Library's views");
+}
+
 function adderBar(p: Project, s: Shelf): HTMLElement {
   const f = inputs(p);
   const toggle = (a: Adder) => () => {
@@ -628,16 +635,17 @@ function adderBar(p: Project, s: Shelf): HTMLElement {
     b.setAttribute("aria-expanded", String(s.adder === a));
     return b;
   };
-  return h(
+  const adders = h(
     "div",
     { class: "lib-adders", role: "group", "aria-label": "Add to the Library" },
-    button([icon(Upload), "Upload files"], () => f.file.click(), "lib-add primary"),
+    button([icon(Upload), "Upload files"], () => f.file.click(), "lib-add"),
     tab("paste", ClipboardPaste, "Paste content"),
     tab("url", Globe, "Add a URL"),
     tab("record", Mic, "Record audio"),
     memoryAllowed(p) ? tab("memory-file", MemoryIcon, "Find memories in a file") : null,
     f.file,
   );
+  return withHelpAsk(adders, adders, "adding to the Library");
 }
 
 function adderPanel(p: Project, s: Shelf): HTMLElement | null {
@@ -680,7 +688,7 @@ function adderPanel(p: Project, s: Shelf): HTMLElement | null {
         h("audio", { controls: "", src: done.url, class: "lib-take" }),
         h("span", { class: "lib-muted" }, clock(done.length)),
         button("Save to Library", () => void saveTake(p), "lib-btn primary"),
-        button("Discard", () => (discardTake(), render()), "lib-btn"),
+        button("Discard", () => (discardTake(), render()), "lib-btn danger"),
       );
     }
     if (asking) return h("div", { class: "lib-panel lib-panel-row" }, h("span", { class: "lib-muted", role: "status" }, "Waiting for the microphone…"), close);
@@ -794,8 +802,8 @@ function actions(p: Project, i: LibraryItem): HTMLElement {
     // Each redraws the Library; the keys hand focus to the new buttons.
     i.file && i.opens && roleIn(p.id) === "host" ? focusKeyed(iconButton(ExternalLink, `Open ${i.title}`, () => void openItem(p, i), "lib-icon"), `library-open:${i.id}`) : null,
     i.file && roleIn(p.id) === "host" ? focusKeyed(iconButton(Download, `Download ${i.title}`, () => void downloadItem(p, i), "lib-icon"), `library-download:${i.id}`) : null,
-    rights(p).edit ? iconButton(Pencil, `Edit ${i.title}`, () => startEdit(p, i), "lib-icon") : null,
-    rights(p).remove ? iconButton(Trash2, `Remove ${i.title}`, () => void remove(p, i), "lib-icon lib-remove") : null,
+    changes(p, i) ? iconButton(Pencil, `Edit ${i.title}`, () => startEdit(p, i), "lib-icon") : null,
+    changes(p, i) ? iconButton(Trash2, `Remove ${i.title}`, () => void remove(p, i), "lib-icon lib-remove") : null,
   );
 }
 
@@ -820,6 +828,11 @@ function rights(p: Project) {
   return libraryRights(roleIn(p.id), state.joined?.access);
 }
 
+/** Whether this window offers Edit and Remove on `i`. */
+function changes(p: Project, i: LibraryItem): boolean {
+  return !browserGuest && mayChange(roleIn(p.id), state.joined?.access, i);
+}
+
 function readContent(p: Project, i: LibraryItem) {
   if (contents.has(i.id)) return;
   contents.set(i.id, "loading");
@@ -827,7 +840,7 @@ function readContent(p: Project, i: LibraryItem) {
     .then((c) => {
       contents.set(i.id, previewOf(i) === "text" ? new TextDecoder().decode(fromBase64(c.data)) : `data:${c.mime};base64,${c.data}`);
     })
-    .catch((e) => contents.set(i.id, { error: (e as UiError).message }))
+    .catch((e) => contents.set(i.id, { error: why(e) }))
     .finally(() => {
       previews.delete(i.id);
       render();
@@ -888,7 +901,9 @@ async function readVisibleThumbnails(observer: IntersectionObserver) {
   }
 }
 
-function thumbnail(p: Project, i: LibraryItem, kind: "pdf" | "image"): HTMLElement {
+/** `now`: read the picture at once rather than when the card scrolls into view, for a view that
+ *  shows only a few and isn't the Library, whose observer stops when the Library leaves the screen. */
+function thumbnail(p: Project, i: LibraryItem, kind: "pdf" | "image", now = false): HTMLElement {
   const box = iconPreview(i, true);
   if (!(i.size > 0 && i.size <= MAX_BYTES)) return box;
   const key = thumbnailKey(p.id, i);
@@ -917,6 +932,10 @@ function thumbnail(p: Project, i: LibraryItem, kind: "pdf" | "image"): HTMLEleme
     }, "lib-add");
     load.setAttribute("aria-label", `Preview ${i.title}`);
     box.append(load);
+    return box;
+  }
+  if (now) {
+    void show();
     return box;
   }
   if (typeof IntersectionObserver === "undefined") return box;
@@ -988,6 +1007,29 @@ function card(p: Project, i: LibraryItem): HTMLElement {
   return li;
 }
 
+/** The project's Library items as last read, for a view other than the Library: "loading" until
+ *  read, or why they couldn't be. On the host's Mac they are read from its files, once, and again
+ *  when `fresh`. An invited person's Yoke asks the host's app only while the Library is open, so
+ *  there an unread list is "unread". */
+export function libraryItemsIn(p: Project, fresh = false): LibraryItem[] | "loading" | "unread" | string {
+  const s = shelf(p.id);
+  if (roleIn(p.id) === "host") {
+    if (fresh && s.items !== "loading") void load(p, true);
+    else if (s.items === "loading") loadOnce(p);
+  } else if (s.items === "loading") return "unread";
+  return Array.isArray(s.items) || s.items === "loading" ? s.items : s.items.message;
+}
+
+/** An item as a small tile outside the Library: the picture the Library draws unasked on this Mac,
+ *  else its kind's icon, with its title. Pressing it shows the item in the Library. */
+export function libraryTile(p: Project, i: LibraryItem): HTMLElement {
+  // Only a file added on this Mac is decoded unasked; the Library's Preview asks for the rest.
+  const local = i.kind === "file" && i.host_added && roleIn(p.id) === "host" ? localThumbnailKind(i) : null;
+  const tile = button([local ? thumbnail(p, i, local, true) : iconPreview(i, true), h("span", { class: "lib-tile-name" }, i.title)], () => openLibraryItem(p.id, i.id), "lib-tile");
+  tile.setAttribute("title", `Show ${i.title} in the Library`);
+  return tile;
+}
+
 export function libraryView(p: Project): HTMLElement {
   thumbnailObserver?.disconnect();
   visibleThumbnails.clear();
@@ -1047,9 +1089,9 @@ export function libraryView(p: Project): HTMLElement {
     ),
     may.add ? adderPanel(p, s) : null,
     s.memoryItem && memoryAllowed(p) ? memoryConfirmation(p, s.memoryItem) : null,
-    isGuestIn(p.id) ? h("p", { class: "lib-muted lib-guest" }, may.edit ? "Kept on the project owner's Mac. What you add is saved there under your name; as an Owner you can also edit and remove items." : may.add ? "Kept on the project owner's Mac. What you add is saved there under your name." : "Kept on the project owner's Mac.") : null,
+    isGuestIn(p.id) ? h("p", { class: "lib-muted lib-guest" }, may.edit ? "Kept on the project owner's Mac. What you add is saved there under your name; as an Owner you can also edit and remove items." : may.add && state.joined?.access === "lead" ? "Kept on the project owner's Mac. What you add is saved there under your name; as a Team lead you can also edit and remove what neither an Owner nor the host added." : may.add ? "Kept on the project owner's Mac. What you add is saved there under your name." : "Kept on the project owner's Mac.") : null,
     ...status,
-    h("div", { class: "lib-tools" }, h("span", { class: "lib-muted" }, "View"), views),
+    libraryViews(views),
     body,
   );
   main.addEventListener("dragover", (ev) => {

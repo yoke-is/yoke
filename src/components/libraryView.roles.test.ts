@@ -67,6 +67,9 @@ describe("the Library page at each role", () => {
   it("lets an Owner add, edit and remove", async () => {
     const el = await page("guest", "owner");
     expect(el.querySelector(".lib-adders")).not.toBeNull();
+    expect([...el.querySelectorAll(".help-ask-host")].map((host) => [host.className, host.querySelector("button.help-ask")?.getAttribute("aria-label")]), "a ? on the add buttons and on View").toEqual([
+      ["lib-adders help-ask-host", "Ask about adding to the Library"], ["lib-tools help-ask-host", "Ask about the Library's views"],
+    ]);
     expect(el.querySelector('[aria-label="Edit Meeting notes"]')).not.toBeNull();
     expect(el.querySelector('[aria-label="Remove Meeting notes"]')).not.toBeNull();
     expect(el.textContent).toContain("as an Owner you can also edit and remove items");
@@ -159,5 +162,30 @@ describe("the Library page at each role", () => {
     expect(undo.parentElement!.textContent).toContain("Changed Meeting notes.");
     undo.click();
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("library_restore", { id: "p", item: "01ITEM", edit: { before: { title: "Meeting notes", file: "01ITEM.txt" }, expected: { title: "Kickoff notes", file: "01ITEM.edited.txt" } } }));
+  });
+});
+
+describe("the Library's items for another view", () => {
+  beforeEach(() => call.mockReset().mockImplementation(answer));
+
+  it("reads the host's own Library, and again when asked fresh", async () => {
+    vi.resetModules();
+    app.state.role = "host";
+    app.state.joined = null;
+    const { libraryItemsIn } = await import("./libraryView");
+    expect(libraryItemsIn(p as never)).toBe("loading");
+    await vi.waitFor(() => expect(libraryItemsIn(p as never)).toEqual([item]));
+    expect(call.mock.calls.filter(([c]) => c === "library_list")).toHaveLength(1);
+    libraryItemsIn(p as never, true);
+    expect(call.mock.calls.filter(([c]) => c === "library_list")).toHaveLength(2);
+  });
+
+  it("never asks the host's app from an invited person's window, where the Library isn't open", async () => {
+    vi.resetModules();
+    app.state.role = "guest";
+    app.state.joined = { access: "collaborator" };
+    const { libraryItemsIn } = await import("./libraryView");
+    expect(libraryItemsIn(p as never, true)).toBe("unread");
+    expect(call).not.toHaveBeenCalledWith("library_list", expect.anything());
   });
 });

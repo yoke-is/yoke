@@ -76,6 +76,22 @@ pub struct Item {
     /// file's name is shown as it is. Older entries have no record of it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) titled: bool,
+    /// Who in a room added it, as the host knew them then. None for an item added on this Mac,
+    /// or over a room before adders were kept: a Team lead may change neither.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) room_adder: Option<RoomAdder>,
+    /// In the host's answer to a Team lead: they may change or remove this item. The host sets it
+    /// on each answer from [`RoomAdder`]; the Library's own files never hold it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) lead_edit: bool,
+}
+
+/// The member who added a Library item over a room.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct RoomAdder {
+    pub member: String,
+    /// They were an Owner when they added it.
+    pub owner: bool,
 }
 
 impl Item {
@@ -94,6 +110,8 @@ impl Item {
             inline_text: kind == Kind::Text && !from_room,
             host_added: !from_room,
             titled: false,
+            room_adder: None,
+            lead_edit: false,
         }
     }
 
@@ -380,7 +398,7 @@ impl Library {
     }
 
     pub fn add(&self, new: NewItem, by: &str, now: u64) -> io::Result<Item> {
-        self.add_item(new, by, now, false, &|| Ok(true))
+        self.add_item(new, by, now, None, &|| Ok(true))
     }
 
     /// `add` to project `project`'s Library, refused once Forget has removed the project. The file
@@ -394,25 +412,51 @@ impl Library {
         now: u64,
     ) -> io::Result<Item> {
         let still = || in_yoke(store, project);
-        Self::of(store.dir(), project)?.add_item(new, by, now, false, &still)
+        Self::of(store.dir(), project)?.add_item(new, by, now, None, &still)
     }
 
-    /// `add_for`, for an item an invited person added from a room.
+    /// `add_for`, for an item `adder`, an invited person, added from a room.
     pub(crate) fn add_from_room_for(
         store_dir: &Path,
         project: &str,
         new: NewItem,
         by: &str,
+        adder: RoomAdder,
         now: u64,
     ) -> io::Result<Item> {
         let store = Store::new(store_dir.to_path_buf());
         let still = || in_yoke(&store, project);
-        Self::of(store_dir, project)?.add_item(new, by, now, true, &still)
+        let lib = Self::of(store_dir, project)?;
+        lib.add_item(new, by, now, Some(adder), &still)
     }
 
     #[cfg(test)]
     pub(crate) fn add_from_room(&self, new: NewItem, by: &str, now: u64) -> io::Result<Item> {
-        self.add_item(new, by, now, true, &|| Ok(true))
+        let adder = RoomAdder {
+            member: by.into(),
+            owner: false,
+        };
+        self.add_from_room_as(new, by, adder, now)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn add_from_room_as(
+        &self,
+        new: NewItem,
+        by: &str,
+        adder: RoomAdder,
+        now: u64,
+    ) -> io::Result<Item> {
+        self.add_item(new, by, now, Some(adder), &|| Ok(true))
+    }
+
+    /// Who in a room added `item`, listed or removed; None when it wasn't added over a room or
+    /// its adder wasn't kept.
+    pub(crate) fn room_adder(&self, item: &str) -> io::Result<Option<RoomAdder>> {
+        let index = self.read()?;
+        let removed = index.removed.iter().map(|r| &r.item);
+        let found = index.items.iter().chain(removed).find(|i| i.id == item);
+        Ok(found.ok_or_else(|| not_found(item))?.room_adder.clone())
     }
 
     fn add_item(
@@ -420,13 +464,14 @@ impl Library {
         new: NewItem,
         by: &str,
         now: u64,
-        from_room: bool,
+        room_adder: Option<RoomAdder>,
         still: &dyn Fn() -> io::Result<bool>,
     ) -> io::Result<Item> {
         let kind = new
             .kind
             .ok_or_else(|| invalid("Say what kind of item this is."))?;
-        let mut item = Item::new(kind, &new.title, by, now, from_room);
+        let mut item = Item::new(kind, &new.title, by, now, room_adder.is_some());
+        item.room_adder = room_adder;
         item.titled = kind != Kind::File && new.titled && !new.title.trim().is_empty();
         let bytes: Vec<u8> = match kind {
             Kind::Url => {
@@ -781,31 +826,7 @@ impl Library {
             }
             _ => (name, ext.to_string()),
         };
-        for n in 1..1000 {
-            let to = dir.join(if n == 1 {
-                format!("{stem}.{ext}")
-            } else {
-                format!("{stem} {n}.{ext}")
-            });
-            match fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&to)
-            {
-                Ok(mut f) => {
-                    // A copy that's partly written or can't be quarantined isn't left behind.
-                    let done = io::copy(&mut source, &mut f).and_then(|_| quarantine(&to));
-                    if let Err(e) = done {
-                        let _ = fs::remove_file(&to);
-                        return Err(e);
-                    }
-                    return Ok(to);
-                }
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(e),
-            }
-        }
-        Err(invalid("Too many copies of this file in Downloads."))
+        save_copy(&mut source, dir, &stem, &ext)
     }
 
     /// `text` with, after it, what an agent needs to use each item it names (`lib-<id>`), in
@@ -1260,6 +1281,60 @@ pub fn forget_project(store: &Path, project: &str) -> io::Result<()> {
     }
 }
 
+/// Whether project `project`'s Library holds anything, so deleting it unasked could lose the
+/// only copy of what someone put there.
+pub fn held(store: &Path, project: &str) -> io::Result<bool> {
+    let lib = Library::of(store, project)?;
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    lib.holds_anything()
+}
+
+/// Deletes project `project`'s Library only while it holds nothing ([`held`]). True when no
+/// Library is left.
+pub fn forget_if_empty(store: &Path, project: &str) -> io::Result<bool> {
+    let lib = Library::of(store, project)?;
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if lib.holds_anything()? {
+        return Ok(false);
+    }
+    match fs::remove_dir_all(&lib.dir) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(true),
+    }
+}
+
+impl Library {
+    /// Empty only while its folder has nothing but an index of no items (none removed or edited
+    /// that Undo could bring back), its change log and an empty `files/`: anything else in it, or
+    /// an index that can't be read, counts as held.
+    fn holds_anything(&self) -> io::Result<bool> {
+        let entries = match fs::read_dir(&self.dir) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            entries => entries?,
+        };
+        for entry in entries {
+            let entry = entry?;
+            let held = match entry.file_name().to_str() {
+                Some("items.json") => {
+                    let index = self.read()?;
+                    !(index.items.is_empty()
+                        && index.removed.is_empty()
+                        && index.replaced.is_empty())
+                }
+                Some("changes.jsonl") => false,
+                Some("files") if entry.file_type()?.is_dir() => {
+                    fs::read_dir(entry.path())?.next().is_some()
+                }
+                _ => true,
+            };
+            if held {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
 fn not_found(item: &str) -> io::Error {
     io::Error::new(
         io::ErrorKind::NotFound,
@@ -1347,6 +1422,41 @@ fn opens_file(file: &str) -> bool {
         .is_some_and(|e| OPENS.contains(&e.to_ascii_lowercase().as_str()))
 }
 
+/// Save `source` in `dir` as "stem.ext", or "stem 2.ext" and so on when that is taken, marked as
+/// downloaded. Returns where it went.
+fn save_copy(source: &mut impl io::Read, dir: &Path, stem: &str, ext: &str) -> io::Result<PathBuf> {
+    for n in 1..1000 {
+        let to = dir.join(if n == 1 {
+            format!("{stem}.{ext}")
+        } else {
+            format!("{stem} {n}.{ext}")
+        });
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&to)
+        {
+            Ok(mut f) => {
+                // A copy that's partly written or can't be quarantined isn't left behind.
+                let done = io::copy(source, &mut f).and_then(|_| quarantine(&to));
+                if let Err(e) = done {
+                    let _ = fs::remove_file(&to);
+                    return Err(e);
+                }
+                return Ok(to);
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(invalid("Too many copies of this file in Downloads."))
+}
+
+/// Save `text` in `dir` as a JSON file named after `title`.
+pub fn save_json(dir: &Path, title: &str, text: &str) -> io::Result<PathBuf> {
+    save_copy(&mut text.as_bytes(), dir, &file_name(title), "json")
+}
+
 /// Mark a file as downloaded, with the attribute and value format browsers write.
 #[cfg(target_os = "macos")]
 fn quarantine(path: &Path) -> io::Result<()> {
@@ -1431,7 +1541,7 @@ pub fn attached_in(events: &[crate::chat::Event], msg: &str, path: &str) -> bool
 }
 
 /// A kept attachment's media type, by its name's extension, so the Library previews it.
-fn mime_of(name: &str) -> &'static str {
+pub(crate) fn mime_of(name: &str) -> &'static str {
     let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
     match ext.as_deref() {
         Some("png") => "image/png",
@@ -1882,6 +1992,13 @@ mod tests {
         fs::remove_file(pic).unwrap();
         let e = l.add_attachment(&events, "m1", pic, "AD", 7).unwrap_err();
         assert_eq!(e.to_string(), "That file isn't on this Mac any more.");
+    }
+
+    fn bo() -> RoomAdder {
+        RoomAdder {
+            member: "m-bo".into(),
+            owner: false,
+        }
     }
 
     fn add_url(l: &Library, url: &str, title: &str, at: u64) -> Item {
@@ -2672,7 +2789,9 @@ mod tests {
 
         // Nor does an add that starts after Forget, from this Mac or from a room.
         assert!(Library::add_for(store, &project.id, file(), "Ada", 3).is_err());
-        assert!(Library::add_from_room_for(store.dir(), &project.id, file(), "Bo", 4).is_err());
+        assert!(
+            Library::add_from_room_for(store.dir(), &project.id, file(), "Bo", bo(), 4).is_err()
+        );
         assert!(!library.dir.exists());
     }
 
@@ -3130,5 +3249,56 @@ mod tests {
         add(30 + KEEP_REMOVED_MS);
         assert!(!path.exists());
         assert!(l.restore(&first.id, "Ana", 30 + KEEP_REMOVED_MS).is_err());
+    }
+
+    #[test]
+    fn only_an_empty_library_is_forgotten_unasked() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path();
+        let lib = |id: &str| store.join("library").join(id);
+        // None at all, or one with nothing in it.
+        assert!(!held(store, "01NONE").unwrap());
+        assert!(forget_if_empty(store, "01NONE").unwrap());
+        std::fs::create_dir_all(lib("01EMPTY").join("files")).unwrap();
+        std::fs::write(lib("01EMPTY").join("items.json"), r#"{"items":[]}"#).unwrap();
+        std::fs::write(lib("01EMPTY").join("changes.jsonl"), "{}\n").unwrap();
+        assert!(!held(store, "01EMPTY").unwrap());
+        // Anything else is held, and kept as it was.
+        type Fill<'a> = &'a dyn Fn(&Path);
+        let cases: [(&str, Fill); 4] = [
+            ("01FILE", &|d| {
+                std::fs::write(d.join("files/a.txt"), "x").unwrap()
+            }),
+            ("01OTHER", &|d| {
+                std::fs::write(d.join("notes.md"), "x").unwrap()
+            }),
+            ("01EDITED", &|d| {
+                std::fs::write(
+                    d.join("items.json"),
+                    r#"{"items":[],"replaced":[{"item":"lib-1","file":"old.txt","at":1}]}"#,
+                )
+                .unwrap()
+            }),
+            ("01LINK", &|d| {
+                std::fs::remove_dir(d.join("files")).unwrap();
+                std::os::unix::fs::symlink(d.join("elsewhere"), d.join("files")).unwrap()
+            }),
+        ];
+        for (id, fill) in cases {
+            std::fs::create_dir_all(lib(id).join("files")).unwrap();
+            std::fs::write(lib(id).join("items.json"), r#"{"items":[]}"#).unwrap();
+            fill(&lib(id));
+            assert!(held(store, id).unwrap(), "{id}");
+            assert!(!forget_if_empty(store, id).unwrap(), "{id}");
+            assert!(lib(id).join("items.json").exists(), "{id}");
+        }
+        std::fs::write(lib("01FILE").join("items.json"), "{").unwrap();
+        assert!(forget_if_empty(store, "01FILE").is_err());
+        assert!(lib("01FILE").join("files/a.txt").exists());
+        // Only its own folder goes.
+        assert!(forget_if_empty(store, "01EMPTY").unwrap());
+        assert!(!lib("01EMPTY").exists());
+        assert!(lib("01OTHER").join("notes.md").exists());
+        assert!(held(store, "../library").is_err());
     }
 }

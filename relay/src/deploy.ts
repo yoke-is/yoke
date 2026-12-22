@@ -1,4 +1,5 @@
 import { verifyToken } from "./clerk";
+import { creditAccount } from "./creditAccount";
 import type { Env } from "./index";
 import { DEPLOY_CREDITS_PER_MONTH } from "./deployPrice";
 import { PREVIEW_ACCESS_WORKER } from "./deployAccess";
@@ -38,11 +39,23 @@ export const MAX_FILES = 2000;
  * Cloudflare can't confirm or delete them. Past this, new uploads wait for the provider. */
 export const MAX_RETAINED_UPLOADS = 4;
 export const MAX_BUNDLE_BYTES = 10 * 1024 * 1024;
-/** The request body a full bundle needs: its bytes as base64 (4/3), plus each file's path and JSON around it. */
-export const MAX_BODY_BYTES = Math.ceil(MAX_BUNDLE_BYTES / 3) * 4 + MAX_FILES * (512 + 64) + 1024;
+/** A Worker project's built code: at most this many modules, and this many plain-text variables. */
+export const MAX_MODULES = 100;
+export const MAX_VARS = 50;
+const MAX_VAR_CHARS = 1024;
+/** The request body a full bundle needs: its bytes as base64 (4/3), plus each file's path and JSON
+ * around it, each module's name, and each variable escaped at worst six characters to one. */
+export const MAX_BODY_BYTES = Math.ceil(MAX_BUNDLE_BYTES / 3) * 4
+  + MAX_FILES * (512 + 64)
+  + MAX_MODULES * (1024 + 64)
+  + MAX_VARS * (64 + MAX_VAR_CHARS * 6 + 16)
+  + 4096;
 const COMPATIBILITY_DATE = "2026-12-01";
 const SCRIPT = /^ydp-[0-9a-f]{20}(?:-v[0-9a-f]{20})?$/;
 type HostedEnv = DeployEnv & { DEPLOY_METERS?: DurableObjectNamespace<DeployMeter> };
+
+/** Whether a Worker project's own code can be hosted: only in a configured dispatch namespace. */
+export const hostsWorkers = (env: DeployEnv): boolean => !!env.DEPLOY_DISPATCH_NAMESPACE && hostingConfigured(env);
 
 export function hostingConfigured(env: DeployEnv): boolean {
   const namespace = env.DEPLOY_DISPATCH_NAMESPACE, domain = env.DEPLOY_CONTENT_DOMAIN;
@@ -193,16 +206,99 @@ export const typeOf = (ext: string) => {
   return Object.hasOwn(TYPES, key) ? TYPES[key]! : "application/octet-stream";
 };
 
-type Parsed = { files: File[] } | { error: string; status: number; path?: string };
+/** A Worker project's code, as `wrangler deploy --dry-run` built it on the Mac. */
+export interface WorkerCode {
+  main: string;
+  modules: { name: string; base64: string; type: string }[];
+  compatibility_date: string;
+  compatibility_flags: string[];
+  assets: { binding?: string; html_handling: string; not_found_handling: string; run_worker_first: boolean };
+  vars: [string, string][];
+}
 
-/** The bundle the app sends: `{ files: [{ path, data }] }` with `data` in base64. */
+type Parsed = { files: File[]; worker?: WorkerCode } | { error: string; status: number; path?: string };
+
+// The module types the Workers upload API takes, by extension. ES modules only: a CommonJS or
+// service-worker script would need a different upload format.
+const MODULE_TYPES: Record<string, string> = {
+  js: "application/javascript+module", mjs: "application/javascript+module",
+  wasm: "application/wasm", txt: "text/plain", html: "text/plain", bin: "application/octet-stream",
+};
+/** A module name: plain relative segments, none starting with a dot, so none is `..`. */
+const MODULE = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}(?:\/[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}){0,7}$/;
+const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+const HTML_HANDLING = ["auto-trailing-slash", "force-trailing-slash", "drop-trailing-slash", "none"];
+const NOT_FOUND_HANDLING = ["none", "404-page", "single-page-application"];
+/** The compatibility flags a project may ask for: Node.js APIs, which reach no binding. */
+const FLAGS = ["nodejs_compat", "nodejs_compat_v2", "nodejs_als", "no_nodejs_compat_v2"];
+/** A real calendar day, no later than today (UTC). */
+function dayOk(day: string): boolean {
+  const at = new Date(`${day}T00:00:00Z`);
+  if (Number.isNaN(at.getTime())) return false;
+  return at.toISOString().slice(0, 10) === day && day <= new Date().toISOString().slice(0, 10);
+}
+
+/** `worker` in the bundle, or why it can't be taken. Its modules count toward the bundle's bytes. */
+function parseWorker(raw: unknown, budget: number): { worker: WorkerCode; bytes: number } | { error: string; status: number; path?: string } {
+  const bad = { error: "invalid_worker", status: 400 };
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return bad;
+  const w = raw as Record<string, unknown>;
+  if (!Array.isArray(w.modules) || w.modules.length === 0) return bad;
+  if (w.modules.length > MAX_MODULES) return { error: "too_many_modules", status: 413 };
+  const modules: WorkerCode["modules"] = [];
+  const seen = new Set<string>();
+  let bytes = 0;
+  for (const m of w.modules) {
+    const name = (m as { name?: unknown })?.name, data = (m as { data?: unknown })?.data;
+    if (typeof name !== "string") return bad;
+    const ext = extension(name);
+    const type = Object.hasOwn(MODULE_TYPES, ext) ? MODULE_TYPES[ext] : undefined;
+    if (!MODULE.test(name) || name === "metadata" || seen.has(name) || !type) return { error: "invalid_module", status: 400, path: name.slice(0, 512) };
+    if (typeof data !== "string" || !base64Ok(data)) return { error: "invalid_data", status: 400, path: name };
+    bytes += decodedSize(data);
+    if (bytes > budget) return { error: "bundle_too_large", status: 413 };
+    seen.add(name);
+    modules.push({ name, base64: data, type });
+  }
+  const main = w.main;
+  if (typeof main !== "string" || !seen.has(main) || !/\.m?js$/.test(main)) return bad;
+  const date = w.compatibility_date;
+  if (typeof date !== "string" || !dayOk(date)) return bad;
+  const flags = w.compatibility_flags ?? [];
+  if (!Array.isArray(flags) || flags.some(f => typeof f !== "string" || !FLAGS.includes(f)) || new Set(flags).size !== flags.length
+    || (flags.includes("nodejs_compat_v2") && flags.includes("no_nodejs_compat_v2"))) return bad;
+  const assets = (w.assets ?? {}) as Record<string, unknown>;
+  if (typeof assets !== "object" || Array.isArray(assets)) return bad;
+  const binding = assets.binding;
+  if (binding !== undefined && (typeof binding !== "string" || !IDENTIFIER.test(binding))) return bad;
+  const html = assets.html_handling ?? "auto-trailing-slash", notFound = assets.not_found_handling ?? "none", first = assets.run_worker_first ?? false;
+  if (typeof html !== "string" || !HTML_HANDLING.includes(html) || typeof notFound !== "string" || !NOT_FOUND_HANDLING.includes(notFound) || typeof first !== "boolean") return bad;
+  const rawVars = w.vars ?? {};
+  if (!rawVars || typeof rawVars !== "object" || Array.isArray(rawVars)) return bad;
+  const vars = Object.entries(rawVars as Record<string, unknown>);
+  if (vars.length > MAX_VARS) return { error: "too_many_vars", status: 413 };
+  // Plain text only: a binding to anything else could reach past the outbound policy.
+  if (vars.some(([k, v]) => !IDENTIFIER.test(k) || k === binding || typeof v !== "string" || v.length > MAX_VAR_CHARS)) return bad;
+  return { worker: { main, modules, compatibility_date: date, compatibility_flags: flags as string[], assets: { ...(binding ? { binding } : {}), html_handling: html, not_found_handling: notFound, run_worker_first: first }, vars: vars as [string, string][] }, bytes };
+}
+
+/** The bundle the app sends: `{ files: [{ path, data }] }` with `data` in base64. A Worker project
+ * adds `worker` (its built modules and settings), and its `files` are its static assets, which may
+ * be none and need no `index.html`. */
 export async function parseBundle(body: unknown): Promise<Parsed> {
   const list = (body as { files?: unknown } | null)?.files;
-  if (!Array.isArray(list) || list.length === 0) return { error: "invalid_bundle", status: 400 };
+  const rawWorker = (body as { worker?: unknown } | null)?.worker;
+  let worker: WorkerCode | undefined;
+  let total = 0;
+  if (rawWorker !== undefined) {
+    const parsed = parseWorker(rawWorker, MAX_BUNDLE_BYTES);
+    if ("error" in parsed) return parsed;
+    worker = parsed.worker; total = parsed.bytes;
+  }
+  if (!Array.isArray(list) || (list.length === 0 && !worker)) return { error: "invalid_bundle", status: 400 };
   if (list.length > MAX_FILES) return { error: "too_many_files", status: 413 };
   const files: File[] = [];
   const seen = new Set<string>();
-  let total = 0;
   for (const f of list) {
     const path = (f as { path?: unknown })?.path, data = (f as { data?: unknown })?.data;
     if (typeof path !== "string") return { error: "invalid_bundle", status: 400 };
@@ -213,6 +309,10 @@ export async function parseBundle(body: unknown): Promise<Parsed> {
     seen.add(path);
     const ext = extension(path);
     files.push({ path, size: decodedSize(data), base64: data, hash: (await sha256(data + ext)).slice(0, 32), type: typeOf(ext) });
+  }
+  if (worker) {
+    if (worker.assets.binding && files.length === 0) return { error: "invalid_worker", status: 400 };
+    return { files, worker };
   }
   if (!seen.has("/index.html")) return { error: "no_index_html", status: 400 };
   return { files };
@@ -260,9 +360,12 @@ async function cf<T>(env: DeployEnv, path: string, init: RequestInit & { auth?: 
   return body.result as T;
 }
 
-/** `made` is set once the script PUT is sent: from then on a failure may leave a Worker behind. */
-export async function upload(env: HostedEnv, name: string, files: File[], made: { worker: boolean; script?: string; tenant?: string; uncertain?: boolean } = { worker: false }, identity?: { user: string; project: string; org?: string | null }): Promise<string> {
+/** `made` is set once the script PUT is sent: from then on a failure may leave a Worker behind.
+ * `code` is a Worker project's own code, uploaded only into the namespace, whose dispatcher
+ * checks access, sets limits and routes its fetches through the outbound policy. */
+export async function upload(env: HostedEnv, name: string, files: File[], made: { worker: boolean; script?: string; tenant?: string; uncertain?: boolean } = { worker: false }, identity?: { user: string; project: string; org?: string | null }, code?: WorkerCode): Promise<string> {
   if (!SCRIPT.test(name)) throw new Error("refusing a script name outside ydp-*");
+  if (code && !env.DEPLOY_DISPATCH_NAMESPACE) throw new Error("a Worker project needs namespace hosting");
   if (!env.DEPLOY_ACCESS_SERVICE || !env.DEPLOY_LOGIN_ORIGIN) throw new Error("preview access is not configured");
   const account = `/accounts/${env.CLOUDFLARE_ACCOUNT_ID}`;
   const manifest = Object.fromEntries(files.map((f) => [f.path, { hash: f.hash, size: f.size }]));
@@ -273,7 +376,8 @@ export async function upload(env: HostedEnv, name: string, files: File[], made: 
   const script = namespace ? `${name}-v${version}` : name;
   const path = hostedScriptPath(env, script);
   const tenant = namespace ? (await sha256(identity!.org ?? identity!.user)).slice(0, 20) : undefined;
-  const session = await cf<{ jwt: string; buckets?: string[][] }>(env, `${path}/assets-upload-session`, {
+  // A Worker project may have no static assets: then there is no upload session to open.
+  const session = files.length === 0 ? { jwt: "", buckets: [] } : await cf<{ jwt: string; buckets?: string[][] }>(env, `${path}/assets-upload-session`, {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ manifest }),
   });
   let completion = session.jwt;
@@ -288,7 +392,18 @@ export async function upload(env: HostedEnv, name: string, files: File[], made: 
     if (done?.jwt) completion = done.jwt;
   }
   const form = new FormData();
-  form.append("metadata", JSON.stringify({
+  if (code) {
+    form.append("metadata", JSON.stringify({
+      main_module: code.main,
+      compatibility_date: code.compatibility_date,
+      compatibility_flags: code.compatibility_flags,
+      tags: [`org-${tenant}`, `project-${name.slice(4)}`],
+      bindings: [...(code.assets.binding ? [{ type: "assets", name: code.assets.binding }] : []),
+        ...code.vars.map(([key, text]) => ({ type: "plain_text", name: key, text }))],
+      ...(files.length ? { assets: { jwt: completion, config: { html_handling: code.assets.html_handling, not_found_handling: code.assets.not_found_handling, run_worker_first: code.assets.run_worker_first } } } : {}),
+    }));
+    for (const m of code.modules) form.append(m.name, new Blob([Uint8Array.from(atob(m.base64), c => c.charCodeAt(0))], { type: m.type }), m.name);
+  } else form.append("metadata", JSON.stringify({
     main_module: "index.js",
     compatibility_date: COMPATIBILITY_DATE,
     ...(namespace ? { tags: [`org-${tenant}`, `project-${name.slice(4)}`] } : {}),
@@ -298,8 +413,7 @@ export async function upload(env: HostedEnv, name: string, files: File[], made: 
       { type: "plain_text", name: "YOKE_LOGIN_ORIGIN", text: env.DEPLOY_LOGIN_ORIGIN }],
     assets: { jwt: completion, config: { html_handling: "auto-trailing-slash", not_found_handling: "404-page", run_worker_first: true } },
   }));
-  const code = namespace ? "export default { fetch(request, env) { return env.ASSETS.fetch(request); } };" : WORKER;
-  form.append("index.js", new Blob([code], { type: "application/javascript+module" }), "index.js");
+  if (!code) form.append("index.js", new Blob([namespace ? "export default { fetch(request, env) { return env.ASSETS.fetch(request); } };" : WORKER], { type: "application/javascript+module" }), "index.js");
   if (namespace) {
     if (!env.DEPLOY_METERS) throw new Error("namespace upload needs a deploy meter");
     await env.DEPLOY_METERS.get(env.DEPLOY_METERS.idFromName(name)).namespacePending(script, env.DEPLOY_DISPATCH_NAMESPACE!);
@@ -473,7 +587,9 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
   if (request.method === "GET") {
     try {
       if (action === "/access") { const meter = await meterFor(); return json({ access: await meter.guarded() ? await meter.access() : null }, 200); }
-      return json(await (await meterFor()).status(), 200);
+      // `workers` says whether this relay takes a Worker project's code, so the Mac knows before
+      // building whether to send one or the project's static site.
+      return json({ ...(await (await meterFor()).status()), workers: hostsWorkers(env) }, 200);
     } catch (e) {
       console.error("deploy status failed", e instanceof Error ? e.message : e);
       return json({ error: "status_unavailable" }, 502);
@@ -492,7 +608,7 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
 
   const name = await scriptName(person.user, project);
   try {
-    const account = env.CREDITS.get(env.CREDITS.idFromName(person.user));
+    const account = await creditAccount(env, person);
     if (action === "/access") {
       if (await account.deployBlocked()) return json({ error: "blocked" }, 403);
       if (!await (await meterFor()).guarded()) return json({ error: "redeploy_required" }, 409);
@@ -540,6 +656,8 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
     if (typeof room === "string" && !await env.ROOMS.get(env.ROOMS.idFromName(room)).canViewDeploy(person.user, person.user)) return json({ error: "not_project_owner" }, 403);
     const parsed = await parseBundle(body);
     if ("error" in parsed) return json({ error: parsed.error, ...(parsed.path ? { path: parsed.path } : {}) }, parsed.status);
+    // A project's own code runs only where the dispatcher limits it and checks its egress.
+    if (parsed.worker && !hostsWorkers(env)) return json({ error: "workers_not_hosted" }, 409);
     const meter = await meterFor();
     const storedNamespace = await meter.namespaceConfig();
     const existingState = (await meter.status()).state;
@@ -579,7 +697,7 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
     const made: { worker: boolean; script?: string; tenant?: string; uncertain?: boolean } = { worker: false };
     try {
       const org = env.DEPLOY_DISPATCH_NAMESPACE && typeof room === "string" ? await env.ROOMS.get(env.ROOMS.idFromName(room)).deployOrganization(person.user) : null;
-      url = await upload(env, name, parsed.files, made, { user: person.user, project, org });
+      url = await upload(env, name, parsed.files, made, { user: person.user, project, org }, parsed.worker);
       if (env.DEPLOY_DISPATCH_NAMESPACE) {
         const retired = await meter.namespaceUploaded(made.script!, made.tenant!, env.DEPLOY_DISPATCH_NAMESPACE, room as string | undefined);
         if (!retired) throw new Error("namespace upload expired");

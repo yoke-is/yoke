@@ -6,11 +6,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { rememberRemote } from "./remoteStatus";
 import type { View } from "./context";
 import { ensureBeadIds, loadThreads } from "./chat";
-import { SOON, SOON_BATCH } from "./renderSoon";
+import { Arrival, SOON, SOON_BATCH } from "./renderSoon";
 import { noteLatest } from "./components/team";
 import { toast } from "./components/toast";
 import { isGuestIn } from "./role";
-import { toUiError, type KitchenStatus, type Project, type UiError } from "./logic";
+import { plainWords, toUiError, type KitchenStatus, type Project, type UiError } from "./logic";
 
 export interface KitchenInfo {
   id: string;
@@ -25,8 +25,9 @@ export type Mode =
   | { kind: "rename"; id: string }
   | { kind: "settings" }
   | { kind: "inbox" }
-  /** People, or one person's page there when `person` names their key (`personKey`). */
-  | { kind: "people"; person?: string };
+  /** People, or one person's page there when `person` names their key (`personKey`), or that
+   *  person's inbox when `inbox` is set too. */
+  | { kind: "people"; person?: string; inbox?: true };
 
 /** A guest's joined room, as the backend reports it. */
 export interface Pending {
@@ -47,7 +48,7 @@ export interface GuestView {
   host_online: boolean;
   admitted: boolean;
   /** What the host let this guest do; a Viewer can't type or act. */
-  access?: "owner" | "collaborator" | "viewer";
+  access?: "owner" | "lead" | "collaborator" | "viewer";
   removed: boolean;
   /** The relay said the host removed this guest (a sign-in to another account is only `removed`). */
   revoked?: boolean;
@@ -60,6 +61,10 @@ export interface GuestView {
   /** The relay isn't letting in the account that joined, and didn't say the host removed it. */
   not_let_in?: boolean;
   problem: string | null;
+  /** The project is on the server, so nothing waits on a host's Mac: where each request to an agent
+   *  is, who is in it, whether this person made the project, and the server's address (`at`). Only
+   *  the web app opens one so far. */
+  server?: { requests: Record<string, { state: string; reason?: string }>; mine: boolean; people: import("./serverProjectLogic").ServerPerson[]; at?: string };
   /** Beads the host's snapshot left out to fit. */
   omitted_beads: number;
   /** How many of those were open; an older Yoke doesn't say. */
@@ -72,6 +77,8 @@ export interface GuestView {
   /** The channels this person can read, where each message is, and the names of the people the
    *  channels are for; none until the host shares them, as an older Yoke never does. */
   channels?: (import("./channelsLogic").ChannelsView & { names: Record<string, string> }) | null;
+  /** This Owner's new agents the host kept for their Approve, and how each went; none from an older Yoke. */
+  hires?: import("./addAgent").HeldHire[];
 }
 
 export const state = {
@@ -98,20 +105,32 @@ export const state = {
   beads: new Map<string, boolean | UiError>(),
 };
 
-let renderFn: () => void = () => {};
-export function onRender(fn: () => void) {
+type Draw = (arrived?: ReadonlySet<string>) => void;
+let renderFn: Draw = () => {};
+/** `fn` draws the window; given `arrived`, all that changed since its last draw is what came to
+ *  those projects' threads. */
+export function onRender(fn: Draw) {
   renderFn = fn;
+  whole = true;
 }
+/** Something other than an arrival asked for the next draw, so it can't be told what changed. */
+let whole = true;
+const arrived = new Set<string>();
 let soonFrame = 0;
 let soonTimer: ReturnType<typeof setTimeout> | 0 = 0;
 let drewAt = -Infinity;
 
-/** With SOON, waits for the next frame and, after a recent redraw, for the rest of SOON_BATCH
+/** With SOON or an Arrival, waits for the next frame and, after a recent redraw, for the rest of SOON_BATCH
  *  (see renderSoon.ts); any render() before then does the redraw, and the waiting one is dropped. */
 export function render(when?: unknown) {
   // Dev only, for dev/benchThread.mjs --why: who asked for this render. Not in production builds.
-  if (import.meta.env.DEV) (globalThis as { __renderWhy?: (soon: boolean) => void }).__renderWhy?.(when === SOON);
-  if (when === SOON) {
+  if (import.meta.env.DEV) (globalThis as { __renderWhy?: (soon: boolean) => void }).__renderWhy?.(when === SOON || when instanceof Arrival);
+  if (when instanceof Arrival) arrived.add(when.project);
+  else whole = true;
+  // A hidden window has no frames. What arrives there is drawn at once, so that on the way back it
+  // isn't all new, and read aloud (readAloudSwitch.ts).
+  if (when === SOON || (when instanceof Arrival && !document.hidden)) {
+    if (when !== SOON) document.addEventListener("visibilitychange", drawBeforeHidden);
     if (soonFrame || soonTimer) return;
     const nextFrame = () => {
       soonFrame = requestAnimationFrame(() => {
@@ -130,6 +149,11 @@ export function render(when?: unknown) {
   draw();
 }
 
+/** What arrived and still waits for a frame is drawn as the window is hidden, for the same reason. */
+function drawBeforeHidden() {
+  if (document.hidden && arrived.size) draw();
+}
+
 /** Clears what waits and stamps the time before drawing, so a draw that throws still counts
  *  as one and no read stays stuck waiting. */
 function draw() {
@@ -142,7 +166,16 @@ function draw() {
   // Dev only, for dev/pressRedraw.check.mjs: each redraw that actually draws.
   if (import.meta.env.DEV) (globalThis as { __drew?: () => void }).__drew?.();
   drewAt = performance.now();
-  renderFn();
+  const only = whole ? undefined : new Set(arrived);
+  whole = false;
+  arrived.clear();
+  try {
+    renderFn(only);
+  } catch (e) {
+    // What this draw left undone is unknown.
+    whole = true;
+    throw e;
+  }
 }
 
 export function selectedProject(): Project | undefined {
@@ -155,9 +188,10 @@ const swarmReady = (id: string) => { const p = state.projects.find(p => p.id ===
 /** Whether project `id`'s swarm is still being prepared, so `call` refuses to read it. */
 export const swarmPreparing = (id: string) => !isGuestIn(id) && state.preparingSwarms && !swarmReady(id);
 
+// A view that reads on its first draw treats a "preparing" refusal as not read yet: refusedWhilePreparing (logic.ts).
 export async function call<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
   const projectId = args.id === undefined ? undefined : state.projects.find(p => p.id === args.id)?.id;
-  const safe = cmd.startsWith("stop") || cmd.startsWith("resume") || cmd.startsWith("dm_") || ["project_registry", "rename_project", "remove_project", "set_chief", "set_remote_agent", "chat_history", "last_project_action", "item_share_get", "item_share_members_apart", "item_share_revoke"].includes(cmd) || (cmd === "room_act" && args.act === "close");
+  const safe = cmd.startsWith("stop") || cmd.startsWith("resume") || cmd.startsWith("dm_") || ["project_registry", "rename_project", "remove_project", "set_chief", "chat_history", "last_project_action", "item_share_get", "item_share_members_apart", "item_share_revoke"].includes(cmd) || (cmd === "room_act" && args.act === "close");
   if (projectId && !isGuestIn(projectId) && !safe && (state.swarmFailures.has(projectId) || swarmPreparing(projectId))) {
     if (state.swarmFailures.has(projectId)) throw {kind:"swarm_unresolved",message:"This project's swarm could not be verified. Check its Mac and folder, then edit and save the project to retry."} satisfies UiError;
     throw {kind:"preparing",message:"This project's swarm is being prepared. Try again shortly."} satisfies UiError;
@@ -167,6 +201,13 @@ export async function call<T>(cmd: string, args: Record<string, unknown> = {}): 
   } catch (e) {
     throw toUiError(e);
   }
+}
+
+/** Whether the Inbox is on screen: its own page, or your inbox under People (Yoke › People › you › Inbox).
+ *  Someone else's inbox there is their side panel's sections, not the Inbox. */
+export function inboxShown(): boolean {
+  if (state.mode.kind === "inbox") return true;
+  return state.mode.kind === "people" && !!state.mode.inbox && state.mode.person === "you" && state.role !== "guest" && !isGuestIn(state.selected);
 }
 
 export function setMode(mode: Mode) {
@@ -328,6 +369,25 @@ export async function removeProject(p: Project) {
   loadProjects();
 }
 
+/** Forget one of the person's other Macs in Yoke, leaving the person where they are; resolves once
+ *  the project list has been read again, or false when it couldn't forget it (the notice says why).
+ *  Its agents keep running on that Mac. */
+export async function forgetMac(p: Project): Promise<boolean> {
+  let note: string | null;
+  try {
+    note = await call<string | null>("remove_project", { id: p.id });
+  } catch (e) {
+    showNotice((e as UiError).message);
+    return false;
+  }
+  // A view about it (a rename) ends; other views stay. A selection of it moves on with the list.
+  if ("id" in state.mode && state.mode.id === p.id) state.mode = { kind: "view" };
+  state.notice = `Forgot “${p.name}”. Its agents keep running on ${p.kitchen.host}.${note ? ` ${note}` : ""}`;
+  state.status.delete(p.id);
+  await loadProjects();
+  return true;
+}
+
 export async function initBeads(p: Project) {
   try {
     await call("bd_init", { id: p.id });
@@ -356,7 +416,7 @@ export async function addProject(f: { name: string; folder: string; host: string
     void noteLatest(p.id);
     return null;
   } catch (e) {
-    if (!shown()) toast(`Couldn't add ${f.name}: ${(e as UiError).message}`);
+    if (!shown()) toast(`Couldn't add ${f.name}: ${plainWords(call, e, { from: "that Mac", failed: "Yoke couldn't set it up.", unconfirmed: "Add it again and stay on the form to see how to fix that." })}`);
     return e as UiError;
   } finally {
     adding = false;

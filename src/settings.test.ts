@@ -8,6 +8,33 @@ vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, se
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
 describe("Settings section navigation", () => {
+  it("opens on Keep improving for the project behind it, above Autonomy", async () => {
+    const { state } = (await import("./app")) as unknown as { state: { selected?: string | null } };
+    state.selected = "p2";
+    const call = vi.fn(async (cmd: string) => {
+      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "" };
+      if (cmd === "accounts_list") return [];
+      return null;
+    }) as never;
+    const { closeSettings, settingsView } = await import("./settings");
+    closeSettings();
+    const el = settingsView(call);
+    document.body.append(el);
+    try {
+      await flush();
+      const headings = [...el.querySelectorAll(".settings-content > section h2")].map((h) => h.textContent);
+      expect(headings.slice(0, 2)).toEqual(["Keep improving", "Autonomy"]);
+      expect(el.querySelector(".keep-improving-settings")?.textContent).toContain("For Mail.");
+      const nav = [...el.querySelectorAll<HTMLButtonElement>('nav[aria-label="Settings sections"] button')];
+      expect(nav[0].textContent).toBe("Keep improving");
+      expect(nav[0].getAttribute("aria-current")).toBe("location");
+    } finally {
+      el.remove();
+      closeSettings();
+      state.selected = null;
+    }
+  });
+
   it("lists each section, jumps to it, and follows scrolling after a save", async () => {
     const call = vi.fn(async (cmd: string) => {
       if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "" };
@@ -36,10 +63,13 @@ describe("Settings section navigation", () => {
       inner.append(loadedHeading);
       await flush();
       expect(buttons().some((b) => b.textContent === "Integration ready")).toBe(true);
+      expect(loadedHeading.querySelector("button.help-ask")?.getAttribute("aria-label"), "a section drawn later gets its ? too").toBe("Ask about the Integration ready settings");
       loadingSection.remove();
       await flush();
       expect(buttons().map((b) => b.textContent)).toEqual(sections().map((s) => s.querySelector("h2")!.textContent));
       expect(buttons().length).toBeGreaterThan(10);
+      expect(sections().map((s) => s.querySelectorAll(":scope h2 > button.help-ask").length), "one ? on each section heading").toEqual(sections().map(() => 1));
+      expect(sections().every((s) => s.classList.contains("help-ask-host"))).toBe(true);
       expect(buttons()[0].getAttribute("aria-current")).toBe("location");
       const agents = sections().find((s) => s.querySelector("h2")!.textContent === "Agents")!;
       const jump = vi.fn();
@@ -48,7 +78,7 @@ describe("Settings section navigation", () => {
       expect(jump).toHaveBeenCalledWith({ block: "start" });
       expect(el.querySelector('[aria-current="location"]')?.textContent).toBe("Agents");
       // Saving rebuilds the sections, but must preserve navigation state and handlers.
-      agents.querySelector<HTMLButtonElement>("button")!.click();
+      agents.querySelector<HTMLButtonElement>("button:not(.help-ask)")!.click();
       await flush();
       expect(el.querySelector('[aria-current="location"]')?.textContent).toBe("Agents");
       for (const s of sections()) vi.spyOn(s, "getBoundingClientRect").mockReturnValue({ top: s.querySelector("h2")!.textContent === "Memory" ? 10 : 100 } as DOMRect);
@@ -130,6 +160,7 @@ describe("Settings text replacements", () => {
     await flush();
     expect(saved[2]).toEqual({ heard: "yolk", write: "Yoke" });
 
+    expect(el.querySelector('button[aria-label="Remove row 2"]')!.classList.contains("danger")).toBe(true);
     el.querySelector<HTMLButtonElement>('button[aria-label="Remove row 2"]')!.click();
     await flush();
     expect(saved.map((r) => r.heard)).toEqual(["Drodeo", "yolk"]);
@@ -194,6 +225,167 @@ describe("Settings text replacements, edge cases", () => {
   });
 });
 
+describe("Settings: Integrations", () => {
+  const settings = (saved: boolean | undefined | Error) => {
+    let on = saved;
+    return vi.fn(async (cmd: string, a?: Record<string, unknown>) => {
+      if (cmd === "get_settings" && on instanceof Error) throw on;
+      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "", builder_index: on };
+      if (cmd === "accounts_list") return [];
+      if (cmd === "set_builder_index") { on = a?.on === true; return on; }
+      return null;
+    });
+  };
+  const open = async (call: ReturnType<typeof settings>) => {
+    const { closeSettings, settingsView } = await import("./settings");
+    closeSettings();
+    const el = settingsView(call as never);
+    document.body.append(el);
+    await flush();
+    return el;
+  };
+
+  it("shows the Builder Index switch off by default, says what it sends, and sends nothing until it is ticked", async () => {
+    const call = settings(false);
+    const el = await open(call);
+    try {
+      const section = [...el.querySelectorAll<HTMLElement>(".settings-content > section")].find((s) => s.querySelector("h2")?.textContent === "Integrations")!;
+      expect(section.querySelector("h3")!.textContent).toBe("Builder Index");
+      const box = section.querySelector<HTMLInputElement>('input[name="builder_index"]')!;
+      expect(box.checked).toBe(false);
+      expect(box.disabled).toBe(false);
+      expect(box.closest("label")!.textContent).toBe("Report this Mac's token use to the Builder Index");
+      expect(section.textContent).toContain("About every two hours while this is on, Yoke sends the Builder Index your username, an id for this Mac made from its hardware id and your username, and for each of the last 7 days the input, output and cached tokens of every Claude Code and Codex account it finds on this Mac, totalled per model and marked Claude Code or Codex.");
+      expect(section.textContent).toContain("It never sends a prompt, a reply, a folder, a file name, a sign-in, a cost or anything else about this Mac, and nothing while this is off, while everything is stopped, or while AI Enabled is off. What it sent stays on the Builder Index: turning this off stops new reports but doesn't delete those. Each report is a line in builder-index.jsonl in Yoke's folder.");
+      expect(call).not.toHaveBeenCalledWith("set_builder_index", expect.anything());
+
+      box.checked = true;
+      box.dispatchEvent(new Event("change"));
+      await flush(); await flush();
+      expect(call).toHaveBeenCalledWith("set_builder_index", { on: true });
+      expect(el.querySelector<HTMLInputElement>('input[name="builder_index"]')!.checked).toBe(true);
+      expect(el.textContent).toContain("Saved. Yoke reports this Mac's token use about every two hours while this is on.");
+
+      const again = el.querySelector<HTMLInputElement>('input[name="builder_index"]')!;
+      again.checked = false;
+      again.dispatchEvent(new Event("change"));
+      await flush(); await flush();
+      expect(call).toHaveBeenCalledWith("set_builder_index", { on: false });
+      expect(el.querySelector<HTMLInputElement>('input[name="builder_index"]')!.checked).toBe(false);
+      expect(el.textContent).toContain("Saved. Yoke won't report this Mac's token use.");
+    } finally {
+      el.remove();
+    }
+  });
+
+  it("can't be switched when the settings don't include the saved choice, or can't be read", async () => {
+    for (const saved of [undefined, new Error("Settings couldn't be read.")]) {
+      const el = await open(settings(saved));
+      try {
+        const box = el.querySelector<HTMLInputElement>('input[name="builder_index"]')!;
+        expect(box.checked).toBe(false);
+        expect(box.disabled).toBe(true);
+        if (saved) expect(el.textContent).toContain("Can't load settings: Settings couldn't be read.");
+      } finally {
+        el.remove();
+      }
+    }
+  });
+});
+
+describe("Settings: Builder Index account", () => {
+  type Saved = { on: boolean; username: string | null; hasKey: boolean; waiting: string | null };
+  const settings = (saved: Saved) => {
+    const s = { ...saved };
+    return vi.fn(async (cmd: string, a?: Record<string, unknown>) => {
+      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "", builder_index: s.on, builder_index_username: s.username, builder_index_has_key: s.hasKey, builder_index_waiting: s.waiting };
+      if (cmd === "accounts_list") return [];
+      if (cmd === "set_builder_index_account") {
+        if (!String(a?.username).trim()) throw { kind: "invalid", message: "Enter your Builder Index username." };
+        s.username = String(a?.username).trim();
+        if (String(a?.key).trim()) s.hasKey = true;
+        s.waiting = null;
+        return null;
+      }
+      if (cmd === "forget_builder_index") { Object.assign(s, { on: false, username: null, hasKey: false, waiting: null }); return null; }
+      return null;
+    });
+  };
+  const open = async (call: ReturnType<typeof settings>) => {
+    const { closeSettings, settingsView } = await import("./settings");
+    closeSettings();
+    const el = settingsView(call as never);
+    document.body.append(el);
+    await flush();
+    return el;
+  };
+  const q = <T extends Element>(el: Element, sel: string) => el.querySelector<T>(sel)!;
+
+  it("starts empty, saves the username and key, and never shows the key again", async () => {
+    const call = settings({ on: false, username: null, hasKey: false, waiting: null });
+    const el = await open(call);
+    try {
+      const user = q<HTMLInputElement>(el, 'input[name="builder_index_username"]');
+      const key = q<HTMLInputElement>(el, 'input[name="builder_index_key"]');
+      expect(user.value).toBe("");
+      expect(key.type).toBe("password");
+      expect(key.placeholder).toBe("Paste your API key");
+      expect(el.querySelector(".builder-index-forget")).toBeNull();
+      expect(el.textContent).toContain("The key is kept in this Mac's Keychain, never in Yoke's files, and Yoke never shows it again.");
+
+      user.value = "ada";
+      key.value = "bi_fake_key_7";
+      q<HTMLButtonElement>(el, ".builder-index-save").click();
+      await flush(); await flush();
+      expect(call).toHaveBeenCalledWith("set_builder_index_account", { username: "ada", key: "bi_fake_key_7" });
+      expect(el.textContent).toContain("Saved your Builder Index account.");
+      expect(q<HTMLInputElement>(el, 'input[name="builder_index_key"]').value).toBe("");
+      expect(q<HTMLInputElement>(el, 'input[name="builder_index_key"]').placeholder).toBe("Saved in the Keychain");
+      expect(q<HTMLInputElement>(el, 'input[name="builder_index_username"]').value).toBe("ada");
+      expect(el.innerHTML).not.toContain("bi_fake_key_7");
+      expect(el.querySelector(".builder-index-forget")).not.toBeNull();
+    } finally {
+      el.remove();
+    }
+  });
+
+  it("keeps a typed key when the save is refused, and says why", async () => {
+    const call = settings({ on: true, username: null, hasKey: false, waiting: "Add your Builder Index username to start reporting." });
+    const el = await open(call);
+    try {
+      expect(q(el, ".builder-index-waiting").textContent).toBe("Add your Builder Index username to start reporting.");
+      q<HTMLInputElement>(el, 'input[name="builder_index_key"]').value = "bi_fake_key_8";
+      q<HTMLButtonElement>(el, ".builder-index-save").click();
+      await flush(); await flush();
+      expect(el.textContent).toContain("Enter your Builder Index username.");
+      expect(el.textContent).not.toContain("Saved your Builder Index account.");
+      expect(q<HTMLInputElement>(el, 'input[name="builder_index_key"]').value).toBe("bi_fake_key_8");
+    } finally {
+      el.remove();
+    }
+  });
+
+  it("Turn off and forget clears the fields and the switch", async () => {
+    const call = settings({ on: true, username: "ada", hasKey: true, waiting: null });
+    const el = await open(call);
+    try {
+      expect(q<HTMLInputElement>(el, 'input[name="builder_index_username"]').value).toBe("ada");
+      expect(q<HTMLInputElement>(el, 'input[name="builder_index"]').checked).toBe(true);
+      expect(q(el, ".builder-index-forget").classList.contains("danger")).toBe(true);
+      q<HTMLButtonElement>(el, ".builder-index-forget").click();
+      await flush(); await flush();
+      expect(call).toHaveBeenCalledWith("forget_builder_index");
+      expect(el.textContent).toContain("Turned off. Your Builder Index username and API key are gone from this Mac. Reports already sent stay on the Builder Index.");
+      expect(q<HTMLInputElement>(el, 'input[name="builder_index_username"]').value).toBe("");
+      expect(q<HTMLInputElement>(el, 'input[name="builder_index_key"]').placeholder).toBe("Paste your API key");
+      expect(q<HTMLInputElement>(el, 'input[name="builder_index"]').checked).toBe(false);
+      expect(el.querySelector(".builder-index-forget")).toBeNull();
+    } finally {
+      el.remove();
+    }
+  });
+});
+
 describe("Settings: Memory", () => {
   it("sends no project's chat until its box is ticked, and keeps the key out of the page", async () => {
     const sparkle = { projects: [] as string[], has_key: false };
@@ -214,10 +406,11 @@ describe("Settings: Memory", () => {
       expect(box.checked).toBe(false);
       expect(el.querySelector<HTMLInputElement>('input[name="sparkle_p2"]')!.checked).toBe(false);
       // The consent names everything that goes: agents' conversations are sent too, and only on opening Memory.
-      expect(box.closest("label")!.textContent).toMatch(/chat \+ agents$/);
-      expect(box.getAttribute("aria-label")).toBe("Search: chat + agents. Send Search's chat and agent conversations to Sparkle");
-      expect(el.textContent).toContain("including your agents' conversations, tickets and reports");
-      expect(el.textContent).toContain("tickets and reports, only when someone opens Memory.");
+      expect(box.closest("label")!.textContent).toMatch(/chat \+ agents \+ sessions$/);
+      expect(box.getAttribute("aria-label")).toBe("Search: chat + agents + sessions. Send Search's chat, agent conversations and their terminal sessions to Sparkle");
+      expect(el.textContent).toContain("including your agents' conversations, tickets and reports, and their terminal sessions");
+      expect(el.textContent).toContain("and their terminal sessions, only when someone opens Memory.");
+      expect(el.textContent).toContain("Words that look like keys or tokens are hidden before any of it is kept or sent.");
       box.checked = true;
       box.dispatchEvent(new Event("change"));
       await flush();
@@ -234,7 +427,7 @@ describe("Settings: Memory", () => {
 
   it("says a project ticked before agent conversations were sent still sends only its chat", async () => {
     const call = vi.fn(async (cmd: string) => {
-      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "", sparkle: { projects: ["p1", "p2"], agent_projects: ["p2"], has_key: false } };
+      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "", sparkle: { projects: ["p1", "p2"], agent_projects: ["p2"], transcript_projects: [], has_key: false } };
       if (cmd === "accounts_list") return [];
       return null;
     });
@@ -246,7 +439,10 @@ describe("Settings: Memory", () => {
       await flush();
       const label = (id: string) => el.querySelector<HTMLInputElement>(`input[name="sparkle_${id}"]`)!.closest("label")!.textContent;
       expect(label("p1")).toMatch(/chat \(approve agents in Memory\)$/);
-      expect(label("p2")).toMatch(/chat \+ agents$/);
+      expect(label("p2")).toMatch(/chat \+ agents \(approve sessions in Memory\)$/);
+      const aria = (id: string) => el.querySelector<HTMLInputElement>(`input[name="sparkle_${id}"]`)!.getAttribute("aria-label");
+      expect(aria("p1")).toMatch(/agents' conversations and their terminal sessions wait for approval in Memory$/);
+      expect(aria("p2")).toMatch(/their terminal sessions wait for approval in Memory$/);
       for (const id of ["p1", "p2"]) {
         const box = el.querySelector<HTMLInputElement>(`input[name="sparkle_${id}"]`)!;
         expect(box.getAttribute("aria-label")?.startsWith(label(id)!.trim())).toBe(true);
@@ -272,6 +468,7 @@ describe("Settings: Memory", () => {
       await flush();
       expect(el.textContent).toContain("used when credits aren't available");
       expect(el.querySelector('input[name="sparkle_key"]')).toBeNull();
+      expect([...el.querySelectorAll("button")].find((b) => b.textContent === "Remove")!.classList.contains("danger")).toBe(true);
       [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Remove")!.click();
       await flush();
       expect(call).toHaveBeenCalledWith("set_sparkle_key", { key: "" });
@@ -395,7 +592,7 @@ describe("Settings backlog sweep", () => {
     const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
       if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, backlog_sweep: saved, guidelines: "", instructions: "" };
       if (cmd === "set_backlog_sweep") {
-        if (args?.enabled === false) throw new Error("Everything is stopped");
+        if (args?.enabled === false) throw { kind: "stopped", message: "Everything is stopped" };
         saved = args?.enabled === true;
       }
       if (cmd === "accounts_list") return [];

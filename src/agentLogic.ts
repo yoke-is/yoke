@@ -12,7 +12,11 @@ export function conciergeName(p: Pick<Project, "chief">): string {
 
 /** An agent's shown name: the Concierge for the sous, else its Yoke name or kitchen name. */
 export function agentName(p: Pick<Project, "chief">, a: { name: string; role?: string }, aliases: Record<string, string> | undefined): string {
-  return a.role === "sous" ? conciergeName(p) : displayName(a.name, aliases);
+  if (a.role === "sous") return conciergeName(p);
+  // A researcher the lead hands questions to goes by its number (`researcher-2` is "researcher 2").
+  const n = a.role === "researcher" ? /^researcher[-_](\d+)$/.exec(a.name)?.[1] : undefined;
+  const shown = displayName(a.name, aliases);
+  return n && shown === a.name ? `researcher ${n}` : shown;
 }
 
 /** A few words for an agent's state: "working", "idle", "blocked", "not taking tickets", "stopped" (the global stop suspended its kitchen), else kitchen's own word. */
@@ -64,11 +68,12 @@ const HELD_PLAINLY: [RegExp, (m: RegExpExecArray) => string][] = [
 ];
 
 /** The row's second line for a held agent: what is wrong, in plain words when Yoke knows the
- *  reason, else kitchen's own. */
-export function heldLine(a: Pick<AgentState, "blocked">): string {
+ *  reason, else kitchen's own. `tip`: its only open prompt is an optional tip of its tool. */
+export function heldLine(a: Pick<AgentState, "blocked">, tip = false): string {
   if (!a.blocked) return "";
   const reason = inYokeWords(blockReason(a));
   if (notTakingTickets(a)) return `Not taking tickets: ${reason}`;
+  if (tip) return "At an optional tip";
   for (const [known, say] of HELD_PLAINLY) {
     const m = known.exec(reason);
     if (m) return say(m);
@@ -78,9 +83,9 @@ export function heldLine(a: Pick<AgentState, "blocked">): string {
 
 /** The runtime's own words behind a plain `heldLine`, for whoever wants them; empty when the
  *  line already shows them. */
-export function heldDetails(a: Pick<AgentState, "blocked">): string {
+export function heldDetails(a: Pick<AgentState, "blocked">, tip = false): string {
   const reason = inYokeWords(blockReason(a));
-  const line = heldLine(a);
+  const line = heldLine(a, tip);
   return reason && line && !line.includes(reason) ? reason : "";
 }
 
@@ -321,26 +326,48 @@ export interface TaskFacts {
   needsYou?: boolean;
   /** A question it asked in the thread waits on the person's answer. */
   asked?: boolean;
+  /** Its only open prompt is an optional tip of its tool, which kitchen reports as blocked. */
+  tip?: boolean;
 }
+
+/** `agentTone`, but an agent kitchen holds only at an optional tip (`tip`) waits rather than is blocked on the person. */
+export function heldTone(a: Pick<AgentState, "state" | "blocked">, tip: boolean): Tone {
+  const tone = agentTone(a);
+  return tip && tone === "blocked" ? "problem" : tone;
+}
+
+const tipHeld = (a: Pick<AgentState, "state" | "blocked">, task: TaskFacts) => !!task.tip && agentTone(a) === "blocked";
+const ownColor = (a: Pick<AgentState, "state" | "blocked">, task: TaskFacts): LightColor => toneColor(heldTone(a, !!task.tip));
 
 /**
  * An agent's mark colour, as a project's square: red when kitchen holds it or its person must
  * act (its question in the thread waits on an answer, or its task needs you), amber when it
- * waits otherwise (its task is blocked, or kitchen can't run it), else green working and gray
+ * waits otherwise (its task is blocked, kitchen can't run it, or it is held at an optional tip), else green working and gray
  * idle. Stopped by the global stop: gray, whatever its task says.
  */
 export function agentColor(a: Pick<AgentState, "state" | "blocked">, task: TaskFacts = {}): LightColor {
   if (a.state === "stopped") return "gray";
-  const own = toneColor(agentTone(a));
+  const own = ownColor(a, task);
   if (own === "red" || task.needsYou || task.asked) return "red";
   if (own === "amber" || task.column === "blocked") return "amber";
   return own;
 }
 
+/** Why a row is red for its questions, in the row's own line: "Waiting on your answer · 3
+ *  questions since Dec 20", or the time for one asked today. Empty when none waits. */
+export function waitingOnYouLine(asked: readonly { at: number }[], now = Date.now()): string {
+  if (!asked.length) return "";
+  const first = new Date(Math.min(...asked.map((q) => q.at)));
+  const today = first.toDateString() === new Date(now).toDateString();
+  const since = today ? first.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : first.toLocaleDateString([], { month: "short", day: "numeric" });
+  const count = asked.length === 1 ? "1 question" : `${asked.length} questions`;
+  return `Waiting on your answer · ${count} since ${since}`;
+}
+
 /** The mark's tooltip words: the agent's state, and why its task colours it when that does. */
 export function colorWhy(a: AgentState, task: TaskFacts = {}): string {
-  const own = toneColor(agentTone(a));
-  const word = stateWord(a);
+  const own = ownColor(a, task);
+  const word = tipHeld(a, task) ? "at an optional tip" : stateWord(a);
   if (own !== "red" && task.asked) return `${word}, waiting on your answer`;
   if (own !== "red" && task.needsYou) return `${word}, its task needs you`;
   if (own !== "red" && own !== "amber" && task.column === "blocked") return `${word}, its task is blocked`;
@@ -364,6 +391,8 @@ export interface LightFacts {
   waiting?: string[];
   /** The same agents by kitchen name: held at their prompt, they wait on the person rather than being blocked. */
   waitingAgents?: string[];
+  /** Agents whose only prompt is an optional tip, by kitchen name: held at the tip, not blocked. */
+  tipAgents?: string[];
   /** Tasks in the project's board's Blocked column. */
   blockedTasks?: number;
   /** Tasks within that total that are waiting on the person. */
@@ -385,7 +414,8 @@ const tasks = (n: number, one: string, many: string) => (n === 1 ? `1 task ${one
  * A project's light, red > amber > green > gray. Red: a person must act: something waits on
  * them (an agent at a prompt only they can answer, said first; a bead labelled needs-you; an
  * agent's question), its kitchen can't be reached, or an agent in its kitchen is blocked.
- * Amber: its board has tasks blocked on something else, such as another task.
+ * Amber: its board has tasks blocked on something else, such as another task, or an agent is held
+ * at an optional tip of its tool.
  * Green: the project has tasks in progress. Gray: it has none. Before its beads are read (or
  * when it has none to read), green and gray follow its kitchen's agents instead. Null until
  * its kitchen has answered, unless something is already red or amber.
@@ -414,12 +444,17 @@ export function statusLight(agents: (Pick<AgentState, "state" | "blocked"> & { n
   const where = facts.sharedWith?.length ? ` in the ${facts.kitchen} swarm, which this project shares with ${andList(facts.sharedWith)}` : "";
   const count = (n: number, what: string) => `${n === 1 ? "1 agent is" : `${n} agents are`} ${what}${where}`;
   const held = new Set(facts.waitingAgents ?? []);
-  const blocked = agents.filter((a) => agentTone(a) === "blocked" && !held.has(a.name ?? "")).length;
+  const tipSet = new Set(facts.tipAgents ?? []);
+  const stuck = agents.filter((a) => agentTone(a) === "blocked" && !held.has(a.name ?? ""));
+  // An agent held only at an optional tip isn't blocked on the person, but it isn't working either.
+  const tips = stuck.filter((a) => tipSet.has(a.name ?? "")).length;
+  const blocked = stuck.length - tips;
   const working = agents.filter((a) => agentTone(a) === "ok").length;
-  const line = blocked ? count(blocked, "blocked") : working ? count(working, "working") : `No agent is working${where}`;
+  const main = blocked ? count(blocked, "blocked") : working ? count(working, "working") : `No agent is working${where}`;
+  const line = tips ? `${main}; ${tips === 1 ? "1 agent is" : `${tips} agents are`} at an optional tip` : main;
   const agentColor = toneColor(blocked ? "blocked" : working ? "ok" : "idle");
-  // A person's part or a blocked agent is red; otherwise the beads decide.
-  const color = needsYou || blocked ? "red" : (beadColor ?? agentColor);
+  // A person's part or a blocked agent is red, an agent at a tip amber; otherwise the beads decide.
+  const color = needsYou || blocked ? "red" : tips ? "amber" : (beadColor ?? agentColor);
   return light(color, lead ? `${lead}; ${line[0].toLowerCase()}${line.slice(1)}` : line, !!blockedLead || blocked > 0);
 }
 

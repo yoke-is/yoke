@@ -1,0 +1,507 @@
+//! This Mac's node and the project server, as the app does it with the person's sign-in: pairing
+//! the node's key to them (`/api/nodes`), listing their Macs, and telling the node which of
+//! this Mac's projects to follow there. The node signs; the app carries
+//! the signature to the server, so the person's Clerk token never reaches the node and the
+//! node's private key never leaves it. Every failure is told in fixed words.
+
+use serde_json::{json, Value};
+use std::time::Duration;
+
+/// One of the person's Macs, as the server lists it.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Mac {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub online: bool,
+    /// When it last pinged or connected, in ms, if ever.
+    pub seen: Option<u64>,
+    /// Set once its key stopped being accepted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoked: Option<Value>,
+    /// Whether it is this Mac's node.
+    #[serde(default)]
+    pub this_mac: bool,
+}
+
+/// What pairing needs, apart so a test can stand in for the server and the node.
+pub trait Ends {
+    /// `POST /api/nodes/challenge`: a one-use nonce.
+    fn challenge(&self) -> Result<String, String>;
+    /// The node's `node.pair`: its key, Mac id, name and signature, after the person confirms.
+    fn sign(&self, user: &str, nonce: &str) -> Result<Value, String>;
+    /// `POST /api/nodes`: the server's id for the node.
+    fn register(&self, signed: &Value, nonce: &str) -> Result<String, String>;
+    /// The node's `node.paired`.
+    fn saved(&self, user: &str, node: &str) -> Result<(), String>;
+}
+
+/// Pair this Mac's node to `user`: the server's id for it.
+pub fn pair(ends: &dyn Ends, user: &str) -> Result<String, String> {
+    let nonce = ends.challenge()?;
+    let signed = ends.sign(user, &nonce)?;
+    let node = ends.register(&signed, &nonce)?;
+    ends.saved(user, &node)?;
+    Ok(node)
+}
+
+/// The real ends: the relay at `base` with `token`, and the node under `home`.
+pub struct Live<'a> {
+    pub base: &'a str,
+    pub token: &'a str,
+    pub home: &'a std::path::Path,
+}
+
+impl Ends for Live<'_> {
+    fn challenge(&self) -> Result<String, String> {
+        let v = answer(
+            request("POST", self.base, "/api/nodes/challenge", self.token)?.call(),
+            FAILED,
+        )?;
+        v["nonce"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| FAILED.into())
+    }
+
+    fn sign(&self, user: &str, nonce: &str) -> Result<Value, String> {
+        crate::node_local::ensure(self.home)?;
+        let dir = crate::yoked::contract::dir(self.home);
+        let body = crate::node_local::ask(
+            &dir,
+            "node.pair",
+            json!({"server": self.base.trim_end_matches('/'), "user": user, "nonce": nonce}),
+        )?;
+        let text = body.get("result").and_then(Value::as_str).unwrap_or("");
+        serde_json::from_str::<Value>(text)
+            .ok()
+            .filter(Value::is_object)
+            .ok_or_else(|| FAILED.into())
+    }
+
+    fn register(&self, signed: &Value, nonce: &str) -> Result<String, String> {
+        let mut body = signed.clone();
+        body["nonce"] = nonce.into();
+        let v = answer(
+            request("POST", self.base, "/api/nodes", self.token)?.send_json(body),
+            FAILED,
+        )?;
+        v["node"]["id"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| FAILED.into())
+    }
+
+    fn saved(&self, user: &str, node: &str) -> Result<(), String> {
+        let dir = crate::yoked::contract::dir(self.home);
+        let server = self.base.trim_end_matches('/');
+        crate::node_local::ask(
+            &dir,
+            "node.paired",
+            json!({"server": server, "user": user, "node": node}),
+        )
+        .map(|_| ())
+    }
+}
+
+/// Undo of [`pair`]: the server revokes this Mac's node key and the node forgets the server,
+/// making a new key, since the server never takes a revoked one again. Pairing again works.
+pub fn unpair(base: &str, token: &str, home: &std::path::Path, node: &str) -> Result<(), String> {
+    if !node.starts_with("n-")
+        || node.len() != 18
+        || !node[2..].bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(NOT_UNPAIRED.into());
+    }
+    answer(
+        request("DELETE", base, &format!("/api/nodes/{node}"), token)?.call(),
+        NOT_UNPAIRED,
+    )?;
+    let dir = crate::yoked::contract::dir(home);
+    crate::node_local::ask(&dir, "node.unpaired", json!({})).map(|_| ())
+}
+
+/// Note a pairing or unpairing in `node-pairing.jsonl` in the app's folder: when, which node,
+/// and which person, never a key or signature.
+pub fn record(dir: &std::path::Path, action: &str, user: &str, node: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let line =
+        json!({"at": crate::yoked::log::now_secs(), "action": action, "user": user, "node": node});
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("node-pairing.jsonl"))?;
+    writeln!(f, "{line}")
+}
+
+/// The room ids of the projects this Mac hosts on `server`, from the saved rooms in `app_dir`:
+/// what a node paired with `server` follows. A room kept only for item links isn't a project, and
+/// neither is one left by a removed project, which stays until the relay confirms its close. While
+/// the project list can't be read, which were removed can't be told, so every room counts.
+pub fn hosted_rooms(app_dir: &std::path::Path, server: &str) -> Vec<String> {
+    let same = |relay: &str| relay.trim_end_matches('/') == server.trim_end_matches('/');
+    let listed = crate::store::Store::new(app_dir.to_path_buf()).load_projects();
+    let known = |project: &str| match &listed {
+        Ok(Some(projects)) => projects.iter().any(|p| p.id == project),
+        _ => true,
+    };
+    let mut rooms: Vec<String> = std::fs::read_dir(app_dir.join("rooms"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            name.strip_suffix(".json").is_some_and(known)
+        })
+        .filter_map(|e| serde_json::from_slice::<Value>(&std::fs::read(e.path()).ok()?).ok())
+        .filter(|r| r["item_shares_only"] != true && same(r["relay"].as_str().unwrap_or("")))
+        .filter_map(|r| r["room"].as_str().map(str::to_string))
+        .filter(|id| {
+            id.len() == 32
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        })
+        .collect();
+    rooms.sort();
+    rooms.dedup();
+    rooms
+}
+
+/// [`follow`] on a thread of its own, for a change in this Mac's rooms. The node keeps what it
+/// was told in `follow.json`; one that isn't running is told at the next change or pairing.
+pub fn follow_later(app_dir: std::path::PathBuf) {
+    // A test's rooms are in a temporary folder, but the node is the real one: a test only notes
+    // that it would be told.
+    #[cfg(test)]
+    {
+        TOLD.lock().unwrap_or_else(|e| e.into_inner()).push(app_dir);
+    }
+    #[cfg(not(test))]
+    // one-shot: one node.follow, ended by the node's answer or its timeout.
+    std::thread::spawn(move || {
+        if let Err(e) = follow(&app_dir, &crate::store::home()) {
+            if e != crate::node_local::NOT_RUNNING {
+                crate::applog::write(&format!(
+                    "the node wasn't told which projects to follow: {e}"
+                ));
+            }
+        }
+    });
+}
+
+/// The app folders [`follow_later`] was called for, in tests.
+#[cfg(test)]
+static TOLD: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// How often [`follow_later`] was called for `app_dir`, in tests.
+#[cfg(test)]
+pub fn told(app_dir: &std::path::Path) -> usize {
+    let told = TOLD.lock().unwrap_or_else(|e| e.into_inner());
+    told.iter().filter(|t| t.as_path() == app_dir).count()
+}
+
+/// Tell this Mac's node to follow the projects this Mac hosts on the server it is paired with,
+/// so it receives their events. Nothing when it isn't paired. One at a time, so an older set
+/// never arrives after a newer one. Only the installed app's own folder counts: a dev build, or a
+/// copy with its own `YOKE_DATA_DIR`, shares the node, and its set would replace the app's.
+pub fn follow(app_dir: &std::path::Path, home: &std::path::Path) -> Result<(), String> {
+    if app_dir != crate::store::installed_dir(home) {
+        return Ok(());
+    }
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = crate::yoked::contract::dir(home);
+    let Some(paired) = crate::yoked::pairing::Paired::unverified(&dir) else {
+        return Ok(());
+    };
+    let projects = hosted_rooms(app_dir, &paired.server);
+    crate::node_local::ask(&dir, "node.follow", json!({ "projects": projects })).map(|_| ())
+}
+
+/// The person's Macs, as the server lists them, revoked ones left out; `this_node` marks this Mac's.
+pub fn macs(base: &str, token: &str, this_node: Option<&str>) -> Result<Vec<Mac>, String> {
+    let v = answer(
+        request("GET", base, "/api/nodes", token)?.call(),
+        UNREADABLE,
+    )?;
+    listed(&v, this_node)
+}
+
+/// The Macs in the server's answer to `GET /api/nodes`.
+fn listed(v: &Value, this_node: Option<&str>) -> Result<Vec<Mac>, String> {
+    let mut all: Vec<Mac> =
+        serde_json::from_value(v["nodes"].clone()).map_err(|_| UNREADABLE.to_string())?;
+    all.retain(|m| m.revoked.is_none());
+    for m in &mut all {
+        m.this_mac = Some(m.id.as_str()) == this_node;
+    }
+    Ok(all)
+}
+
+fn request(method: &str, base: &str, path: &str, token: &str) -> Result<ureq::Request, String> {
+    if !base.starts_with("https://") && !base.starts_with("http://127.0.0.1:") {
+        return Err(FAILED.into());
+    }
+    let url = format!("{}{path}", base.trim_end_matches('/'));
+    Ok(ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(25))
+        .redirects(0)
+        .build()
+        .request(method, &url)
+        .set("Authorization", &format!("Bearer {token}")))
+}
+
+/// The server's answer, or fixed words for why there is none: `failed` for anything unnamed.
+fn answer(r: Result<ureq::Response, ureq::Error>, failed: &str) -> Result<Value, String> {
+    match r {
+        Ok(r) => serde_json::from_reader(std::io::Read::take(r.into_reader(), 256 * 1024))
+            .map_err(|_| failed.into()),
+        Err(ureq::Error::Status(status, r)) => {
+            let body = std::io::Read::take(r.into_reader(), 4096);
+            let code = serde_json::from_reader::<_, Value>(body).ok();
+            Err(refusal(
+                status,
+                code.as_ref().and_then(|v| v["error"].as_str()),
+                failed,
+            )
+            .into())
+        }
+        Err(ureq::Error::Transport(_)) => Err(UNREACHABLE.into()),
+    }
+}
+
+/// The words for a refusal with HTTP `status` and the server's error `code`.
+fn refusal<'a>(status: u16, code: Option<&str>, failed: &'a str) -> &'a str {
+    match (status, code) {
+        (401, _) => SIGN_IN_AGAIN,
+        (429, _) => TOO_MANY,
+        (409, Some("key_revoked")) => KEY_REVOKED,
+        (409, Some("too_many_nodes")) => TOO_MANY_MACS,
+        (404 | 405, Some("not_found") | None) => NOT_YET,
+        _ => failed,
+    }
+}
+
+const FAILED: &str = "Yoke couldn't pair this Mac. Try again.";
+const UNREADABLE: &str = "Yoke couldn't read your list of Macs. Try again.";
+const NOT_UNPAIRED: &str = "Yoke couldn't unpair this Mac. Try again.";
+/// What the app says when the person's sign-in can't be had.
+pub const SIGN_IN_FIRST: &str = "Sign up or log in to Yoke first, then try again.";
+const UNREACHABLE: &str = "Yoke couldn't reach its server. Check your connection and try again.";
+const SIGN_IN_AGAIN: &str =
+    "Yoke's server didn't accept your sign-in. Sign out, log in again, then try again.";
+const TOO_MANY: &str = "Too many tries. Wait a minute, then try again.";
+const KEY_REVOKED: &str = "This Mac's node key was revoked. Unpair this Mac, then pair it again.";
+const TOO_MANY_MACS: &str = "Your account has as many Macs paired as it can hold.";
+const NOT_YET: &str = "Yoke's server doesn't pair Macs yet.";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct StandIn {
+        calls: Mutex<Vec<String>>,
+        refuse_sign: bool,
+    }
+
+    impl Ends for StandIn {
+        fn challenge(&self) -> Result<String, String> {
+            self.calls.lock().unwrap().push("challenge".into());
+            Ok("nonce-1".into())
+        }
+        fn sign(&self, user: &str, nonce: &str) -> Result<Value, String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("sign {user} {nonce}"));
+            if self.refuse_sign {
+                return Err(crate::yoked::confirm::NOT_CONFIRMED.into());
+            }
+            Ok(json!({"key": "k", "sig": "s"}))
+        }
+        fn register(&self, signed: &Value, nonce: &str) -> Result<String, String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("register {} {nonce}", signed["sig"]));
+            Ok("n-0123456789abcdef".into())
+        }
+        fn saved(&self, user: &str, node: &str) -> Result<(), String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("saved {user} {node}"));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn pairing_registers_only_what_the_node_signed_for_that_challenge() {
+        let s = StandIn::default();
+        assert_eq!(pair(&s, "user_a").unwrap(), "n-0123456789abcdef");
+        assert_eq!(
+            *s.calls.lock().unwrap(),
+            [
+                "challenge",
+                "sign user_a nonce-1",
+                "register \"s\" nonce-1",
+                "saved user_a n-0123456789abcdef"
+            ]
+        );
+        let refused = StandIn {
+            refuse_sign: true,
+            ..Default::default()
+        };
+        assert!(pair(&refused, "user_a").is_err());
+        assert_eq!(
+            refused.calls.lock().unwrap().len(),
+            2,
+            "nothing goes to the server unconfirmed"
+        );
+    }
+
+    #[test]
+    fn refusals_are_told_in_fixed_words_that_fit_what_was_asked() {
+        assert_eq!(refusal(401, Some("unauthorized"), FAILED), SIGN_IN_AGAIN);
+        assert_eq!(refusal(429, None, UNREADABLE), TOO_MANY);
+        assert_eq!(refusal(409, Some("key_revoked"), FAILED), KEY_REVOKED);
+        assert_eq!(refusal(409, Some("too_many_nodes"), FAILED), TOO_MANY_MACS);
+        assert_eq!(refusal(404, Some("not_found"), UNREADABLE), NOT_YET);
+        assert_eq!(
+            refusal(405, None, FAILED),
+            NOT_YET,
+            "true for a pairing too"
+        );
+        assert_eq!(refusal(404, Some("no_node"), NOT_UNPAIRED), NOT_UNPAIRED);
+        assert_eq!(
+            refusal(500, Some("<script>"), UNREADABLE),
+            UNREADABLE,
+            "a list never says pair"
+        );
+        assert_eq!(refusal(403, Some("bad_signature"), FAILED), FAILED);
+    }
+
+    #[test]
+    fn the_pairing_log_holds_no_key_or_signature() {
+        let dir = tempfile::tempdir().unwrap();
+        record(dir.path(), "paired", "user_a", "n-0123456789abcdef").unwrap();
+        record(dir.path(), "unpaired", "user_a", "n-0123456789abcdef").unwrap();
+        let text = std::fs::read_to_string(dir.path().join("node-pairing.jsonl")).unwrap();
+        let lines: Vec<Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 2);
+        for l in &lines {
+            let keys: Vec<&String> = l.as_object().unwrap().keys().collect();
+            assert_eq!(keys, ["action", "at", "node", "user"]);
+        }
+        assert_eq!(lines[1]["action"], "unpaired");
+    }
+
+    #[test]
+    fn unpairing_names_only_a_node_id_and_never_a_plain_server() {
+        let home = tempfile::tempdir().unwrap();
+        for bad in ["../x", "n-xyz", "n-0123456789abcdef/x"] {
+            assert_eq!(
+                unpair("https://yoke.is", "t", home.path(), bad).unwrap_err(),
+                NOT_UNPAIRED
+            );
+        }
+        assert!(request("GET", "http://yoke.is", "/api/nodes", "t").is_err());
+        assert!(request("GET", "http://127.0.0.1:9", "/api/nodes", "t").is_ok());
+    }
+
+    #[test]
+    fn the_list_leaves_out_revoked_macs_and_marks_this_one() {
+        let v = json!({"nodes": [
+            {"id": "n-1", "key": "k", "machine": "m", "name": "Studio", "paired": 2, "online": true, "seen": 5},
+            {"id": "n-3", "key": "k", "machine": "m2", "name": "Air", "paired": 2, "online": false, "seen": null},
+            {"id": "n-2", "key": "k", "machine": "m", "name": "Old", "paired": 1, "online": false, "seen": null, "revoked": {"at": 3, "reason": "replaced"}},
+        ], "ping_ms": 15000});
+        let macs = listed(&v, Some("n-3")).unwrap();
+        let seen: Vec<(&str, bool, bool)> = macs
+            .iter()
+            .map(|m| (m.name.as_str(), m.online, m.this_mac))
+            .collect();
+        assert_eq!(seen, [("Studio", true, false), ("Air", false, true)]);
+        assert!(listed(&json!({"error": "x"}), None).is_err());
+    }
+
+    #[test]
+    fn a_node_follows_the_projects_this_mac_hosts_on_its_server_only() {
+        let d = tempfile::tempdir().unwrap();
+        let rooms = d.path().join("rooms");
+        std::fs::create_dir_all(&rooms).unwrap();
+        let (a, b, c, e) = (
+            "a".repeat(32),
+            "b".repeat(32),
+            "c".repeat(32),
+            "e".repeat(32),
+        );
+        let save = |name: &str, v: Value| {
+            std::fs::write(rooms.join(format!("{name}.json")), v.to_string()).unwrap()
+        };
+        save(
+            "p1",
+            json!({"project": "p1", "relay": "https://yoke.is", "room": a}),
+        );
+        save(
+            "p2",
+            json!({"project": "p2", "relay": "https://yoke.is/", "room": b}),
+        );
+        // On another server, kept only for links, or not a room id: none is followed.
+        save(
+            "p3",
+            json!({"project": "p3", "relay": "https://relay-staging.yoke.is", "room": c}),
+        );
+        save(
+            "p4",
+            json!({"project": "p4", "relay": "https://yoke.is", "room": e, "item_shares_only": true}),
+        );
+        save(
+            "p5",
+            json!({"project": "p5", "relay": "https://yoke.is", "room": "../x"}),
+        );
+        std::fs::write(rooms.join("p6.json"), "not json").unwrap();
+        assert_eq!(hosted_rooms(d.path(), "https://yoke.is"), vec![a, b]);
+        assert_eq!(
+            hosted_rooms(d.path(), "https://relay-staging.yoke.is"),
+            vec![c]
+        );
+        assert!(hosted_rooms(&d.path().join("none"), "https://yoke.is").is_empty());
+    }
+
+    #[test]
+    fn a_removed_projects_leftover_room_isnt_followed_but_a_bad_project_list_drops_none() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("rooms")).unwrap();
+        let (kept, gone) = ("a".repeat(32), "b".repeat(32));
+        for (project, room) in [("KEEP", &kept), ("GONE", &gone)] {
+            std::fs::write(
+                d.path().join("rooms").join(format!("{project}.json")),
+                json!({"project": project, "relay": "https://yoke.is", "room": room}).to_string(),
+            )
+            .unwrap();
+        }
+        let followed = || hosted_rooms(d.path(), "https://yoke.is");
+        let list = d.path().join("projects.json");
+        std::fs::write(
+            &list,
+            r#"{"projects": [{"id": "KEEP", "name": "Keep", "folder": "/keep",
+                "kitchen": {"host": "local", "name": "k"}}]}"#,
+        )
+        .unwrap();
+        assert_eq!(followed(), vec![kept.clone()]);
+        std::fs::write(&list, r#"{"projects": []}"#).unwrap();
+        assert!(followed().is_empty());
+        // Which projects were removed can't be told, so none is dropped.
+        std::fs::write(&list, "{ torn").unwrap();
+        assert_eq!(followed(), vec![kept.clone(), gone.clone()]);
+        std::fs::remove_file(&list).unwrap();
+        assert_eq!(followed(), vec![kept, gone]);
+    }
+}

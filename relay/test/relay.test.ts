@@ -6,7 +6,7 @@ import worker, { type Env } from "../src/index";
 import { ALERT, EXPIRY_S, JWT_MIN_MS, JWT_TTL_MS, providerToken, pushAll } from "../src/push";
 import { ROOM_QUOTA, ROOM_QUOTA_MESSAGE } from "../src/quota";
 import {
-  AUTH_TIMEOUT_MS, BACKLOG_MAX, BACKLOG_MS, CLEANUP_SLACK_MS, DEVICES_MAX, HELD_MAX, INVITE_KEEP_MS, JOIN_REQUESTS_MAX, MEMBER_TTL_MS, Room, YJS_BACKLOG_MAX, DM_BACKLOG_MAX, BOARDS_BACKLOG_MAX,
+  AUTH_TIMEOUT_MS, BACKLOG_MAX, BACKLOG_MS, CLEANUP_SLACK_MS, DEVICES_MAX, HELD_MAX, INVITE_KEEP_MS, JOIN_REQUESTS_MAX, LINK_LASTS_MS, MEMBER_TTL_MS, Room, YJS_BACKLOG_MAX, DM_BACKLOG_MAX, BOARDS_BACKLOG_MAX,
   deliverable,
 } from "../src/room";
 import { MEMBERS_ROWS_MAX, MEMBER_ROWS_MAX, ROOM_ROWS_MAX, ROWS_PER_WRITE } from "../src/roomKeys";
@@ -337,7 +337,7 @@ describe("health", () => {
   it("names the service and its room protocol, without sign-in", async () => {
     const res = await SELF.fetch(`${BASE}/api/health`);
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ service: "yoke-relay", protocol: 2 });
+    expect(await res.json()).toEqual({ service: "yoke-relay", protocol: 2, commit: null });
     expect((await SELF.fetch(`${BASE}/api/health`, { method: "POST" })).status).toBe(405);
   });
 });
@@ -670,14 +670,16 @@ describe("invites", () => {
     const plain = await made();
     const viewer = await made({ role: "viewer" });
     const owner = await made({ role: "owner" });
-    expect([plain.role, viewer.role, owner.role]).toEqual(["collaborator", "viewer", "owner"]);
-    const [ada, bob, cy] = [seat(r.org, "Ada"), seat(r.org, "Bob"), seat(r.org, "Cy")];
+    const lead = await made({ role: "lead" });
+    expect([plain.role, viewer.role, owner.role, lead.role]).toEqual(["collaborator", "viewer", "owner", "lead"]);
+    const [ada, bob, cy, dee] = [seat(r.org, "Ada"), seat(r.org, "Bob"), seat(r.org, "Cy"), seat(r.org, "Dee")];
     expect((await redeem(r.room, plain.secret, await token(ada))).status).toBe(201);
     expect((await redeem(r.room, viewer.secret, await token(bob))).status).toBe(201);
     // A redeemer can't pick their own role.
     expect((await redeem(r.room, owner.secret, await token(cy), { role: "viewer" })).status).toBe(201);
+    expect((await redeem(r.room, lead.secret, await token(dee), { role: "owner" })).status).toBe(201);
     const { members } = (await (await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken })).json()) as Msg;
-    expect(Object.fromEntries(members.map((m: Msg) => [m.id, m.role]))).toEqual({ [ada]: "collaborator", [bob]: "viewer", [cy]: "owner" });
+    expect(Object.fromEntries(members.map((m: Msg) => [m.id, m.role]))).toEqual({ [ada]: "collaborator", [bob]: "viewer", [cy]: "owner", [dee]: "lead" });
   });
 
   it("a member who redeems a second invite takes its role, and the host is told which invite they came through", async () => {
@@ -747,6 +749,13 @@ describe("invites", () => {
     expect(await (await redeem(r.room, await make("collaborator", false), tok)).json()).toMatchObject({ role: "collaborator", admitted: false });
     const { members } = (await (await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken })).json()) as Msg;
     expect(members.map((m: Msg) => [m.role, m.admitted])).toEqual([["collaborator", false]]);
+    // Team lead sits between Collaborator and Owner: up from Collaborator waits, down to it doesn't.
+    const bo = await token(seat(r.org, "Bo"));
+    expect(await (await redeem(r.room, await make("collaborator", true), bo)).json()).toMatchObject({ role: "collaborator", admitted: true });
+    expect(await (await redeem(r.room, await make("lead", false), bo)).json()).toMatchObject({ role: "lead", admitted: false });
+    const cy = await token(seat(r.org, "Cy"));
+    expect(await (await redeem(r.room, await make("owner", true), cy)).json()).toMatchObject({ role: "owner", admitted: true });
+    expect(await (await redeem(r.room, await make("lead", false), cy)).json()).toMatchObject({ role: "lead", admitted: true });
   });
 
   it("someone the host removed comes back through a reusable link they hold, marked returning until the host's app admits them", async () => {
@@ -885,7 +894,7 @@ describe("invites", () => {
     expect(await host.next()).toMatchObject({ type: "member", member: g.member, role: "collaborator", admitted: true });
   });
 
-  it("a reusable link never expires and is never swept", async () => {
+  it("a reusable link is never swept, even long after it ran out, so the host can renew it", async () => {
     const r = await createRoom();
     const link = (await (await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body: { reusable: true } })).json()) as Msg;
     await runInDurableObject(stub(r.room), async (relay: Room, state) => {
@@ -895,7 +904,91 @@ describe("invites", () => {
       expect(state.storage.sql.exec("SELECT id FROM invites").toArray()).toHaveLength(1);
       expect(await state.storage.getAlarm()).toBeNull();
     });
-    expect((await redeem(r.room, link.secret, await token(seat(r.org)))).status).toBe(201);
+    const ada = await token(seat(r.org, "Ada"));
+    expect((await redeem(r.room, link.secret, ada)).status).toBe(410);
+    // Still listed, as run out, so the host has its id to renew it.
+    const { invites } = (await (await call(`/api/rooms/${r.room}/invites`, { method: "GET", token: r.hostToken })).json()) as Msg;
+    expect(invites).toHaveLength(1);
+    expect(invites[0]).toMatchObject({ id: link.id, reusable: true });
+    expect(invites[0].expires).toBeLessThan(Date.now());
+    const renewed = await call(`/api/rooms/${r.room}/invites/${link.id}`, { method: "PATCH", token: r.hostToken, body: { lasts: null } });
+    expect(await renewed.json()).toEqual({ id: link.id, expires: null });
+    expect((await redeem(r.room, link.secret, ada)).status).toBe(201);
+  });
+
+  it("a reusable link lasts as long as the host chose, then is refused as expired", async () => {
+    const r = await createRoom();
+    const before = Date.now();
+    const res = await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body: { role: "viewer", reusable: true, lasts: 60_000 } });
+    expect(res.status).toBe(201);
+    const link = (await res.json()) as Msg;
+    expect(link.expires).toBeGreaterThanOrEqual(before + 60_000);
+    expect(link.expires).toBeLessThanOrEqual(Date.now() + 60_000);
+    const listed = async () => ((await (await call(`/api/rooms/${r.room}/invites`, { method: "GET", token: r.hostToken })).json()) as Msg).invites;
+    expect((await listed())[0]).toMatchObject({ id: link.id, reusable: true, expires: link.expires });
+    expect((await redeem(r.room, link.secret, await token(seat(r.org, "Ada")))).status).toBe(201);
+    await runInDurableObject(stub(r.room), async (_relay: Room, state) => {
+      state.storage.sql.exec("UPDATE invites SET expires = ?", Date.now() - 1);
+    });
+    const late = await redeem(r.room, link.secret, await token(seat(r.org, "Bob")));
+    expect(late.status).toBe(410);
+    expect(await late.json()).toEqual({ error: "invite_expired" });
+    const { members } = (await (await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken })).json()) as Msg;
+    expect(members).toHaveLength(1);
+  });
+
+  it("the host changes how long a reusable link lasts, from now, and only a reusable one", async () => {
+    const r = await createRoom();
+    const make = async (body: Msg) => (await (await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body })).json()) as Msg;
+    const link = await make({ reusable: true });
+    expect(link.expires).toBeNull();
+    const patch = (id: string, body: unknown, t = r.hostToken) => call(`/api/rooms/${r.room}/invites/${id}`, { method: "PATCH", token: t, body });
+    const before = Date.now();
+    const day = (await (await patch(link.id, { lasts: 86_400_000 })).json()) as Msg;
+    expect(day.expires).toBeGreaterThanOrEqual(before + 86_400_000);
+    expect(day.expires).toBeLessThanOrEqual(Date.now() + 86_400_000);
+    const listed = async () => ((await (await call(`/api/rooms/${r.room}/invites`, { method: "GET", token: r.hostToken })).json()) as Msg).invites;
+    expect((await listed())[0].expires).toBe(day.expires);
+    expect(await (await patch(link.id, { lasts: null })).json()).toEqual({ id: link.id, expires: null });
+    expect((await listed())[0].expires).toBeNull();
+    for (const lasts of [undefined, 5, "day", -60_000, 2 * 365 * 86_400_000]) {
+      const res = await patch(link.id, lasts === undefined ? {} : { lasts });
+      expect(res.status, String(lasts)).toBe(400);
+      expect(await res.json()).toEqual({ error: "bad_lasts" });
+    }
+    const once = await make({ role: "viewer" });
+    expect((await patch(once.id, { lasts: 60_000 })).status).toBe(409);
+    expect((await patch("0123456789abcdef", { lasts: 60_000 })).status).toBe(404);
+    // The host's alone.
+    const ada = seat(r.org, "Ada");
+    expect((await redeem(r.room, link.secret, await token(ada))).status).toBe(201);
+    expect((await patch(link.id, { lasts: 60_000 }, await token(ada))).status).toBe(403);
+    expect((await listed())[0].expires).toBeNull();
+  });
+
+  it("every offered length, and until revoked, reads back as chosen when made and when changed", async () => {
+    const r = await createRoom();
+    const listed = async (id: string) => ((await (await call(`/api/rooms/${r.room}/invites`, { method: "GET", token: r.hostToken })).json()) as Msg).invites.find((i: Msg) => i.id === id);
+    const near = (got: number | null, lasts: number | null, from: number) => lasts === null ? got === null : got !== null && got >= from + lasts && got <= Date.now() + lasts;
+    for (const lasts of [...LINK_LASTS_MS, null]) {
+      let from = Date.now();
+      const link = (await (await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body: { reusable: true, lasts } })).json()) as Msg;
+      expect([lasts, near(link.expires, lasts, from), near((await listed(link.id)).expires, lasts, from)]).toEqual([lasts, true, true]);
+      for (const next of [...LINK_LASTS_MS, null]) {
+        from = Date.now();
+        const changed = (await (await call(`/api/rooms/${r.room}/invites/${link.id}`, { method: "PATCH", token: r.hostToken, body: { lasts: next } })).json()) as Msg;
+        expect([lasts, next, near(changed.expires, next, from), near((await listed(link.id)).expires, next, from)]).toEqual([lasts, next, true, true]);
+      }
+    }
+  });
+
+  it("refuses a length on a single-use invite, or one that isn't offered", async () => {
+    const r = await createRoom();
+    for (const body of [{ lasts: 60_000 }, { reusable: true, lasts: 1234 }, { reusable: true, lasts: "week" }]) {
+      const res = await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body });
+      expect(res.status, JSON.stringify(body)).toBe(400);
+      expect(await res.json()).toEqual({ error: "bad_lasts" });
+    }
   });
 
   it("refuses a reusable that isn't true or false", async () => {
@@ -952,13 +1045,13 @@ describe("room item shares", () => {
   const refreshed = "B".repeat(40);
   const path = (r: Room_, share = id) => `/api/rooms/${r.room}/shares/${share}`;
   const publish = (r: Room_, visibility: "anyone" | "members") =>
-    call(path(r), { token: r.hostToken, body: { visibility, sealed } });
+    call(path(r), { token: r.hostToken, body: { visibility, level: "floor", sealed } });
 
   it("publishes only the selected sealed item and removes it immediately without reusing its id", async () => {
     const r = await createRoom();
     expect((await publish(r, "anyone")).status).toBe(201);
     const other = "b".repeat(32);
-    expect((await call(path(r, other), { token: r.hostToken, body: { visibility: "anyone", sealed: refreshed } })).status).toBe(201);
+    expect((await call(path(r, other), { token: r.hostToken, body: { visibility: "anyone", level: "floor", sealed: refreshed } })).status).toBe(201);
     const shared = await call(path(r), { method: "GET" });
     expect(shared.status).toBe(200);
     expect(shared.headers.get("cache-control")).toBe("no-store");
@@ -976,7 +1069,7 @@ describe("room item shares", () => {
     // A revoke may arrive before the first create.
     const unseen = path(r, "c".repeat(32));
     expect((await call(unseen, { method: "DELETE", token: r.hostToken })).status).toBe(204);
-    expect((await call(unseen, { token: r.hostToken, body: { visibility: "anyone", sealed } })).status).toBe(409);
+    expect((await call(unseen, { token: r.hostToken, body: { visibility: "anyone", level: "floor", sealed } })).status).toBe(409);
   });
 
   it("requires current project membership, with a same-origin browser session only on reads", async () => {
@@ -1030,13 +1123,34 @@ describe("room item shares", () => {
     expect((await publish(r, "members")).status).toBe(201);
     const mutation = (method: string, body: unknown) => call(path(r), { method, token: r.hostToken, body });
     expect((await mutation("PUT", { sealed: refreshed, visibility: "anyone" })).status).toBe(400);
-    expect((await mutation("PUT", { sealed: refreshed })).status).toBe(204);
+    expect((await mutation("PUT", { sealed: refreshed, level: "none" })).status).toBe(204);
     expect((await call(path(r), { method: "GET" })).status).toBe(401);
     expect(await (await call(path(r), { method: "GET", token: r.hostToken })).json()).toEqual({ sealed: refreshed, member: true });
+    // Nothing hidden yet: the members' text can't go to anyone.
+    expect((await mutation("PATCH", { visibility: "anyone" })).status).toBe(409);
+    expect((await call(path(r), { method: "GET" })).status).toBe(401);
+    expect((await mutation("PUT", { sealed, level: "full" })).status).toBe(204);
     expect((await mutation("PATCH", { visibility: "anyone" })).status).toBe(204);
-    expect(await (await call(path(r), { method: "GET" })).json()).toEqual({ sealed: refreshed });
+    expect(await (await call(path(r), { method: "GET" })).json()).toEqual({ sealed });
+    // Shown to anyone, a refresh must hide at least the floor; an older Mac names no level.
+    for (const level of [undefined, "none"]) {
+      expect((await mutation("PUT", { sealed: refreshed, level })).status, String(level)).toBe(409);
+    }
+    expect((await mutation("PUT", { sealed: refreshed, level: "secret" })).status).toBe(400);
+    expect((await mutation("PATCH", { visibility: "members", level: "full" })).status).toBe(400);
+    expect(await (await call(path(r), { method: "GET" })).json()).toEqual({ sealed });
     expect((await mutation("PATCH", { visibility: "members" })).status).toBe(204);
     expect((await call(path(r), { method: "GET" })).status).toBe(401);
+    expect((await mutation("PUT", { sealed: refreshed, level: "none" })).status).toBe(204);
+  });
+
+  it("refuses a link for anyone that hides nothing, or that an older Mac made without saying", async () => {
+    const r = await createRoom();
+    for (const body of [{ visibility: "anyone", sealed }, { visibility: "anyone", level: "none", sealed }]) {
+      expect((await call(path(r), { token: r.hostToken, body })).status, JSON.stringify(body)).toBe(409);
+    }
+    expect((await call(path(r), { method: "GET" })).status).toBe(404);
+    expect((await call(path(r), { token: r.hostToken, body: { visibility: "members", sealed } })).status).toBe(201);
   });
 
   it.each([
@@ -1068,16 +1182,91 @@ describe("room item shares", () => {
     const r = await createRoom();
     for (const body of [
       { visibility: "public", sealed },
-      { visibility: "anyone", sealed: "A".repeat(37) },
-      { visibility: "anyone", sealed: sealed.slice(1) + "\n" },
-      { visibility: "anyone", sealed, plaintext: "example" },
+      { visibility: "anyone", level: "floor", sealed: "A".repeat(37) },
+      { visibility: "anyone", level: "floor", sealed: sealed.slice(1) + "\n" },
+      { visibility: "anyone", level: "floor", sealed, plaintext: "example" },
     ]) {
       expect((await call(path(r), { token: r.hostToken, body })).status).toBe(400);
     }
-    expect((await call(path(r), { token: r.hostToken, body: { visibility: "anyone", sealed: "A".repeat(256 * 1024) } })).status).toBe(413);
-    expect((await call(path(r, id.toUpperCase()), { token: r.hostToken, body: { visibility: "anyone", sealed } })).status).toBe(404);
+    expect((await call(path(r), { token: r.hostToken, body: { visibility: "anyone", level: "floor", sealed: "A".repeat(256 * 1024) } })).status).toBe(413);
+    expect((await call(path(r, id.toUpperCase()), { token: r.hostToken, body: { visibility: "anyone", level: "floor", sealed } })).status).toBe(404);
     const control = await createControlRoom();
     expect((await publish(control, "anyone")).status).toBe(404);
+  });
+});
+
+describe("a link's full copy for members", () => {
+  const id = "f".repeat(32);
+  const hidden = "A".repeat(40);
+  const full = "C".repeat(40);
+  const half = "h".repeat(43);
+  const path = (r: Room_, sub = "/full") => `/api/rooms/${r.room}/shares/${id}${sub}`;
+  const publish = (r: Room_, level = "full", visibility = "anyone") =>
+    call(path(r, ""), { token: r.hostToken, body: { visibility, level, sealed: hidden } });
+  const put = (r: Room_, bearer = r.hostToken, body: unknown = { sealed: full, half }) =>
+    call(path(r), { method: "PUT", token: bearer, body });
+  const read = (r: Room_, bearer?: string) => call(path(r), { method: "GET", token: bearer });
+  const stored = (r: Room_) => runInDurableObject(stub(r.room), (_, state) =>
+    state.storage.sql.exec("SELECT full_sealed, half FROM item_shares WHERE id = ?", id).one());
+
+  it("goes only to a signed-in member, checked on every read", async () => {
+    const r = await createRoom();
+    const admitted = await guest(r);
+    const waiting = await guest(r, { admit: false });
+    const outsider = await token(seat(r.org, "Ann", "org:admin"));
+    expect((await publish(r)).status).toBe(201);
+    expect((await put(r)).status).toBe(204);
+    expect((await read(r)).status).toBe(401);
+    expect((await read(r, waiting.token)).status).toBe(403);
+    expect((await read(r, outsider)).status).toBe(403);
+    const answer = await read(r, admitted.token);
+    expect(answer.headers.get("cache-control")).toBe("no-store");
+    expect(await answer.json()).toEqual({ sealed: full, half });
+    expect(await (await read(r, r.hostToken)).json()).toEqual({ sealed: full, half });
+    // The hidden copy itself still goes to anyone with the link, as before.
+    expect(await (await call(path(r, ""), { method: "GET" })).json()).toEqual({ sealed: hidden });
+    expect((await call(`/api/rooms/${r.room}/members/${admitted.member}`, { method: "DELETE", token: r.hostToken })).status).toBe(204);
+    expect((await read(r, admitted.token)).status).toBe(403);
+  });
+
+  it("is written by the host alone, keeps one half per link, and goes with a revoke", async () => {
+    const r = await createRoom();
+    const admitted = await guest(r);
+    expect((await publish(r)).status).toBe(201);
+    expect((await put(r, admitted.token)).status).toBe(403);
+    for (const body of [{ sealed: full }, { sealed: full, half: "short" }, { sealed: full, half, level: "full" }]) {
+      expect((await put(r, r.hostToken, body)).status, JSON.stringify(body)).toBe(400);
+    }
+    expect((await put(r)).status).toBe(204);
+    expect((await put(r, r.hostToken, { sealed: full, half: "g".repeat(43) })).status).toBe(409);
+    expect((await call(path(r, ""), { method: "DELETE", token: r.hostToken })).status).toBe(204);
+    expect((await read(r, admitted.token)).status).toBe(404);
+    expect(await stored(r)).toEqual({ full_sealed: null, half: null });
+  });
+
+  it("is dropped when the hidden copy or who can open the link changes", async () => {
+    const r = await createRoom();
+    const admitted = await guest(r);
+    expect((await publish(r)).status).toBe(201);
+    expect((await put(r)).status).toBe(204);
+    expect((await call(path(r, ""), { method: "PUT", token: r.hostToken, body: { sealed: "B".repeat(40), level: "full" } })).status).toBe(204);
+    expect((await read(r, admitted.token)).status).toBe(404);
+    expect((await put(r)).status).toBe(204);
+    expect((await call(path(r, ""), { method: "PATCH", token: r.hostToken, body: { visibility: "members" } })).status).toBe(204);
+    expect((await read(r, admitted.token)).status).toBe(404);
+    expect((await put(r)).status).toBe(404);
+    // Opened to anyone again, it has no full copy until the host sends one.
+    expect((await call(path(r, ""), { method: "PATCH", token: r.hostToken, body: { visibility: "anyone" } })).status).toBe(204);
+    expect((await read(r, admitted.token)).status).toBe(404);
+  });
+
+  it("is kept only for a link for anyone that hides sensitive data", async () => {
+    for (const [level, visibility] of [["floor", "anyone"], ["none", "members"]]) {
+      const r = await createRoom();
+      expect((await publish(r, level, visibility)).status).toBe(201);
+      expect((await put(r)).status, level).toBe(404);
+      expect((await read(r, r.hostToken)).status, level).toBe(404);
+    }
   });
 });
 
@@ -1086,7 +1275,7 @@ describe("item share card previews", () => {
   const sealed = "A".repeat(40);
   const path = (r: Room_) => `/api/rooms/${r.room}/shares/${id}`;
   const preview = { name: "Dragon", text: "Ship the release notes before the demo, and keep [hidden] out of them." };
-  const publish = (r: Room_, body: unknown = { visibility: "anyone", sealed, preview }) => call(path(r), { token: r.hostToken, body });
+  const publish = (r: Room_, body: unknown = { visibility: "anyone", level: "floor", sealed, preview }) => call(path(r), { token: r.hostToken, body });
   const head = async (r: Room_) => {
     const page = await SELF.fetch(`${BASE}/s/${r.room}/${id}`);
     expect(page.status).toBe(200);
@@ -1109,7 +1298,7 @@ describe("item share card previews", () => {
 
   it("keeps the generic card for a link made without one, such as a task's", async () => {
     const r = await createRoom();
-    expect((await publish(r, { visibility: "anyone", sealed })).status).toBe(201);
+    expect((await publish(r, { visibility: "anyone", level: "floor", sealed })).status).toBe(201);
     expect(await stored(r)).toBeNull();
     expect(await head(r)).toContain('<meta property="og:title" content="Shared with you on Yoke">');
   });
@@ -1127,7 +1316,7 @@ describe("item share card previews", () => {
   it("keeps the preview when the host refreshes the sealed item or changes who can read it", async () => {
     const r = await createRoom();
     expect((await publish(r)).status).toBe(201);
-    expect((await call(path(r), { method: "PUT", token: r.hostToken, body: { sealed: "B".repeat(40) } })).status).toBe(204);
+    expect((await call(path(r), { method: "PUT", token: r.hostToken, body: { sealed: "B".repeat(40), level: "full" } })).status).toBe(204);
     expect((await call(path(r), { method: "PATCH", token: r.hostToken, body: { visibility: "members" } })).status).toBe(204);
     expect(JSON.parse((await stored(r))!)).toEqual(preview);
     expect((await call(path(r), { method: "PUT", token: r.hostToken, body: { sealed, preview } })).status, "set only with the link").toBe(400);
@@ -1137,7 +1326,7 @@ describe("item share card previews", () => {
   it("escapes what it shows", async () => {
     const r = await createRoom();
     const odd = { name: 'Al "x" <b>', text: `"><script>alert(1)</script> & '` };
-    expect((await publish(r, { visibility: "anyone", sealed, preview: odd })).status).toBe(201);
+    expect((await publish(r, { visibility: "anyone", level: "floor", sealed, preview: odd })).status).toBe(201);
     const shown = await head(r);
     expect(shown).not.toContain("<script>alert");
     expect(shown).toContain('content="Message from Al &quot;x&quot; &lt;b&gt;"');
@@ -1147,7 +1336,7 @@ describe("item share card previews", () => {
   it("gives a room made before previews its column, keeping its links", async () => {
     const r = await createRoom();
     const older = "e".repeat(32);
-    expect((await call(`/api/rooms/${r.room}/shares/${older}`, { token: r.hostToken, body: { visibility: "anyone", sealed } })).status).toBe(201);
+    expect((await call(`/api/rooms/${r.room}/shares/${older}`, { token: r.hostToken, body: { visibility: "anyone", level: "floor", sealed } })).status).toBe(201);
     await runInDurableObject(stub(r.room), (relay: Room, state) => {
       state.storage.sql.exec("ALTER TABLE item_shares DROP COLUMN preview");
       (relay as unknown as { upgrade(): void }).upgrade();
@@ -1174,12 +1363,12 @@ describe("item share card previews", () => {
       [preview.name, preview.text],
       null,
     ]) {
-      expect((await publish(r, { visibility: "anyone", sealed, preview: bad })).status, JSON.stringify(bad)).toBe(400);
+      expect((await publish(r, { visibility: "anyone", level: "floor", sealed, preview: bad })).status, JSON.stringify(bad)).toBe(400);
     }
-    expect((await publish(r, { visibility: "anyone", sealed, preview, extra: 1 })).status).toBe(400);
-    expect((await call(path(r), { token: g.token, body: { visibility: "anyone", sealed, preview } })).status).toBe(403);
+    expect((await publish(r, { visibility: "anyone", level: "floor", sealed, preview, extra: 1 })).status).toBe(400);
+    expect((await call(path(r), { token: g.token, body: { visibility: "anyone", level: "floor", sealed, preview } })).status).toBe(403);
     const long = { ...preview, text: "é".repeat(140) };
-    expect((await publish(r, { visibility: "anyone", sealed, preview: long })).status, "140 characters, not bytes").toBe(201);
+    expect((await publish(r, { visibility: "anyone", level: "floor", sealed, preview: long })).status, "140 characters, not bytes").toBe(201);
     expect(JSON.parse((await stored(r))!)).toEqual(long);
   });
 });
@@ -1890,6 +2079,103 @@ describe("sockets", () => {
     expect(span).toEqual({ lo: 4, hi: BACKLOG_MAX + 3, n: BACKLOG_MAX });
   });
 
+  it("keeps each member's messages in a full backlog while another member sends many", async () => {
+    const { room } = await createRoom();
+    const kept = await runInDurableObject(stub(room), (relay: Room, state) => {
+      const forward = (relay as unknown as { forward(frame: Msg): void }).forward.bind(relay);
+      // The quiet members write first, so their frames are the oldest when the burst arrives.
+      for (let i = 0; i < 3; i++) forward({ v: 1, from: "quiet_a", type: "event", body: `a${i}` });
+      for (let i = 0; i < 2; i++) forward({ v: 1, from: "quiet_b", type: "dm", body: `b${i}`, to: "user_x" });
+      for (let i = 0; i < 2 * BACKLOG_MAX; i++) forward({ v: 1, from: "busy", device: "host", type: "event", body: String(i) });
+      for (let i = 0; i < 2 * DM_BACKLOG_MAX; i++) forward({ v: 1, from: "busy", type: "dm", body: String(i), to: "user_x" });
+      return {
+        quiet: [...state.storage.sql.exec("SELECT json_extract(frame, '$.body') body FROM frames WHERE sender != 'busy' ORDER BY seq")].map((r) => r.body),
+        busy: [...state.storage.sql.exec("SELECT yjs, count(*) n, min(CAST(json_extract(frame, '$.body') AS INTEGER)) lo FROM frames WHERE sender = 'busy' GROUP BY yjs ORDER BY yjs")],
+      };
+    });
+    expect(kept.quiet).toEqual(["a0", "a1", "a2", "b0", "b1"]);
+    // The busy member's own oldest went instead: their newest fill what is left of each class.
+    expect(kept.busy).toEqual([
+      { yjs: 0, n: BACKLOG_MAX - 3, lo: BACKLOG_MAX + 3 },
+      { yjs: 2, n: DM_BACKLOG_MAX - 2, lo: DM_BACKLOG_MAX + 2 },
+    ]);
+  });
+
+  it("a member's backlog that others filled still gains their messages, from the biggest sender", async () => {
+    const { room } = await createRoom();
+    const counts = await runInDurableObject(stub(room), (relay: Room, state) => {
+      const forward = (relay as unknown as { forward(frame: Msg): void }).forward.bind(relay);
+      for (let i = 0; i < 100; i++) forward({ v: 1, from: "few", type: "event", body: "" });
+      for (let i = 0; i < BACKLOG_MAX - 100; i++) forward({ v: 1, from: "many", type: "event", body: "" });
+      for (let i = 0; i < 10; i++) forward({ v: 1, from: "late", type: "event", body: "" });
+      // After a restart the counts are read again from storage, and are still each member's.
+      const fresh = new Room(state, env as never) as unknown as { forward(frame: Msg): void };
+      fresh.forward({ v: 1, from: "late", type: "event", body: "" });
+      const counted = [...state.storage.sql.exec("SELECT sender, n FROM sender_counts WHERE yjs = 0 ORDER BY sender")];
+      expect(counted).toEqual([...state.storage.sql.exec("SELECT sender, count(*) n FROM frames GROUP BY sender ORDER BY sender")]);
+      return counted;
+    });
+    expect(counts).toEqual([
+      { sender: "few", n: 100 },
+      { sender: "late", n: 11 },
+      { sender: "many", n: BACKLOG_MAX - 111 },
+    ]);
+  });
+
+  it("a member who holds as many as the busiest gives up their own, and expired frames stop counting", async () => {
+    const { room } = await createRoom();
+    const seen = await runInDurableObject(stub(room), (relay: Room, state) => {
+      const { sql } = state.storage;
+      const forward = (relay as unknown as { forward(frame: Msg): void }).forward.bind(relay);
+      const held = () => [...sql.exec("SELECT sender, count(*) n FROM frames GROUP BY sender ORDER BY sender")];
+      for (const from of ["a", "b"]) for (let i = 0; i < BACKLOG_MAX / 2; i++) forward({ v: 1, from, type: "event", body: "" });
+      const tied = ["a", "b"].map((from) => (forward({ v: 1, from, type: "event", body: "" }), held()));
+      sql.exec("UPDATE frames SET ts = ? WHERE seq IN (SELECT seq FROM frames WHERE sender = 'a' ORDER BY seq LIMIT 200)", Date.now() - BACKLOG_MS - 1000);
+      forward({ v: 1, from: "c", type: "event", body: "" });
+      return { tied, counts: [...sql.exec("SELECT sender, n FROM sender_counts WHERE yjs = 0 ORDER BY sender")] };
+    });
+    expect(seen.tied).toEqual([
+      [{ sender: "a", n: 250 }, { sender: "b", n: 250 }],
+      [{ sender: "a", n: 250 }, { sender: "b", n: 250 }],
+    ]);
+    expect(seen.counts).toEqual([{ sender: "a", n: 50 }, { sender: "b", n: 250 }, { sender: "c", n: 1 }]);
+  });
+
+  it("counts each member's frames in a room stored before frames kept their sender", async () => {
+    const { room } = await createRoom();
+    await runInDurableObject(stub(room), (relay: Room, state) => {
+      const { sql } = state.storage;
+      const forward = (relay as unknown as { forward(frame: Msg): void }).forward.bind(relay);
+      for (const from of ["a", "a", "b"]) forward({ v: 1, from, type: "event", body: "" });
+      forward({ v: 1, from: "b", type: "yjs", body: "" });
+      // The relay's word that b changed their name is b's; its other frames stay its own.
+      forward({ v: 1, from: "relay", type: "member", body: "", member: "b", name: "Bea" });
+      forward({ v: 1, from: "relay", type: "event", body: "" });
+      sql.exec(`DROP TRIGGER frames_sender_insert; DROP TRIGGER frames_sender_delete; DROP TRIGGER frames_sender_update;
+        DROP TABLE sender_counts; DROP INDEX frames_by_sender; ALTER TABLE frames DROP COLUMN sender`);
+      new Room(state, env as never);
+      expect([...sql.exec("SELECT yjs, sender, n FROM sender_counts ORDER BY yjs, sender")])
+        .toEqual([{ yjs: 0, sender: "a", n: 2 }, { yjs: 0, sender: "b", n: 2 }, { yjs: 0, sender: "relay", n: 1 }, { yjs: 1, sender: "b", n: 1 }]);
+    });
+  });
+
+  it("counts the relay's frames about a member as that member's when the backlog is trimmed", async () => {
+    const { room } = await createRoom();
+    const kept = await runInDurableObject(stub(room), (relay: Room, state) => {
+      const forward = (relay as unknown as { forward(frame: Msg): void }).forward.bind(relay);
+      forward({ v: 1, from: "quiet", type: "event", body: "q0" });
+      // A member who keeps changing their photo fills the backlog with the relay's frames about them.
+      for (let i = 0; i < BACKLOG_MAX; i++) forward({ v: 1, from: "relay", type: "member", body: "", member: "restless", photo: `p${i}` });
+      forward({ v: 1, from: "relay", type: "member", body: "", member: "quiet", name: "Quinn" });
+      return {
+        counts: [...state.storage.sql.exec("SELECT sender, n FROM sender_counts WHERE yjs = 0 ORDER BY sender")],
+        quiet: [...state.storage.sql.exec("SELECT coalesce(json_extract(frame, '$.name'), json_extract(frame, '$.body')) said FROM frames WHERE sender = 'quiet' ORDER BY seq")].map((r) => r.said),
+      };
+    });
+    expect(kept.counts).toEqual([{ sender: "quiet", n: 2 }, { sender: "restless", n: BACKLOG_MAX - 2 }]);
+    expect(kept.quiet).toEqual(["q0", "Quinn"]);
+  });
+
   it("yjs updates and other frames each keep their own backlog budget", async () => {
     const { room } = await createRoom();
     // A few of each, then a burst of each: neither burst may evict the other class. The frames go
@@ -2170,7 +2456,7 @@ describe("sockets", () => {
     const host = await authed(room, hostToken, 1);
     const ac = await authed(room, a.token, 1);
     const b = await guest(r, { admit: false, name: "Bo" });
-    expect(await host.next()).toEqual({ v: 1, seq: 2, from: "relay", type: "member", body: "", member: b.member, name: "Bo Lovelace", email: "bo@example.com", role: "collaborator", invite: expect.any(String) });
+    expect(await host.next()).toEqual({ v: 1, seq: 2, from: "relay", type: "member", body: "", member: b.member, name: "Bo Lovelace", email: "bo@example.com", role: "collaborator", invite: expect.any(String), by: "link" });
     await ac.quiet();
   });
 
@@ -2221,6 +2507,32 @@ describe("sockets", () => {
     await recheck();
     await host.quiet();
     await ac.quiet();
+  });
+
+  it("asks Clerk again at once when a member says their profile changed, and tells the host before anything they send after", async () => {
+    const r = await createRoom();
+    const ada = await guest(r, { access: "viewer" });
+    const host = await authed(r.room, r.hostToken, 1);
+    const ac = await authed(r.room, ada.token, 1);
+    await host.quiet();
+    // Their name changes in Clerk while the room's copy is still fresh.
+    clerk.orgs.get(r.org)!.get(ada.member)!.first = "ADA";
+    const told = await call(`/api/rooms/${r.room}/profile-changed`, { method: "POST", token: ada.token });
+    expect(told.status).toBe(204);
+    const about = { v: 1, from: "relay", type: "member", body: "", member: ada.member, email: "ada@example.com", role: "viewer" };
+    expect(await host.next()).toMatchObject({ ...about, name: "ADA Lovelace" });
+    // Nothing changed since: nothing more to tell.
+    expect((await call(`/api/rooms/${r.room}/profile-changed`, { method: "POST", token: ada.token })).status).toBe(204);
+    await host.quiet();
+    // A second change straight after, as a photo saved after a name: told too.
+    clerk.orgs.get(r.org)!.get(ada.member)!.photo = "https://img.clerk.com/ada";
+    expect((await call(`/api/rooms/${r.room}/profile-changed`, { method: "POST", token: ada.token })).status).toBe(204);
+    expect(await host.next()).toMatchObject({ ...about, name: "ADA Lovelace", photo: "https://img.clerk.com/ada" });
+    await ac.quiet();
+    // Only someone in the room can ask.
+    expect((await call(`/api/rooms/${r.room}/profile-changed`, { method: "POST" })).status).toBe(401);
+    const stranger = await token("user_stranger");
+    expect((await call(`/api/rooms/${r.room}/profile-changed`, { method: "POST", token: stranger })).status).toBe(403);
   });
 
   it("says nothing of a changed name when the person isn't in the room: its host, or someone removed while Clerk was asked", async () => {
@@ -3474,7 +3786,7 @@ describe("asking to join a project from a shared item", () => {
     const made = await call("/api/rooms", { token: hostToken, body: { org, guest_scope: "project" }, from: `198.18.9.${++ip % 250}` });
     expect(made.status).toBe(201);
     const r = { room: (await made.json() as Msg).room as string, org, host, hostToken };
-    expect((await call(`/api/rooms/${r.room}/shares/${share}`, { token: hostToken, body: { visibility: "anyone", sealed: "A".repeat(40) } })).status).toBe(201);
+    expect((await call(`/api/rooms/${r.room}/shares/${share}`, { token: hostToken, body: { visibility: "anyone", level: "floor", sealed: "A".repeat(40) } })).status).toBe(201);
     return r;
   }
   // A fresh client address per ask keeps the real per-address limit out of the way.
@@ -3612,7 +3924,7 @@ describe("asking to join a project from a shared item", () => {
 
   it("in a team room, only the team's people may ask", async () => {
     const r = await createRoom();
-    expect((await call(`/api/rooms/${r.room}/shares/${share}`, { token: r.hostToken, body: { visibility: "anyone", sealed: "A".repeat(40) } })).status).toBe(201);
+    expect((await call(`/api/rooms/${r.room}/shares/${share}`, { token: r.hostToken, body: { visibility: "anyone", level: "floor", sealed: "A".repeat(40) } })).status).toBe(201);
     const outsider = await stranger();
     expect((await ask(r, outsider.token)).status).toBe(403);
     const teammate = await token(seat(r.org, "Tess"));
@@ -3699,7 +4011,7 @@ describe("replying from a shared item page", () => {
     call(`/api/rooms/${r.room}/shares/${item}/reply`, { token: tok, body });
   async function shared(visibility: "anyone" | "members" = "anyone") {
     const r = await createRoom();
-    expect((await call(`/api/rooms/${r.room}/shares/${share}`, { token: r.hostToken, body: { visibility, sealed: "A".repeat(40) } })).status).toBe(201);
+    expect((await call(`/api/rooms/${r.room}/shares/${share}`, { token: r.hostToken, body: { visibility, level: "floor", sealed: "A".repeat(40) } })).status).toBe(201);
     return r;
   }
   /** A socket signed in, past what the room replays to it. The host's is an app that reads page replies,

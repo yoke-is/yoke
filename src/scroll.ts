@@ -1,7 +1,7 @@
 // Scroll containers rebuilt by the desktop render. Other scrolled descendants (including
 // embedded editors) are restored by element identity when their DOM is retained.
 const BOXES = [
-  "main", ".side-lists", ".panel", ".epics", ".lane-cards", ".drawer", ".task-panel-content", ".task-people-options", ".rank-menu",
+  "main", ".side-lists", ".panel", ".lane-cards", ".drawer", ".task-panel-content", ".task-people-options", ".rank-menu",
   ".mem-saved", ".mem-timeline", ".settings-nav", ".whats-new",
   ".whats-new .notes", ".chat-picks", ".diagnostics", ".demo-zoom", ".term-tabs",
   "pre", "textarea", "input", ".vc-text",
@@ -60,7 +60,8 @@ export function keepingScroll(root: HTMLElement, render: () => void) {
   for (const s of saved) {
     const el = root.contains(s.el) && scopeOf(s.el) === s.scope ? s.el : s.key ? after.get(s.key) : undefined;
     if (!el || el.closest('[data-scroll-managed="true"]')) continue;
-    el.scrollTop = s.top;
-    el.scrollLeft = s.left;
+    // A box the redraw kept mounted is still where it was; writing its scroll would stop one under way.
+    if (el.scrollTop !== s.top) el.scrollTop = s.top;
+    if (el.scrollLeft !== s.left) el.scrollLeft = s.left;
   }
 }

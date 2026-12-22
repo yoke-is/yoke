@@ -1,6 +1,6 @@
 // Run against the local relay and fake Clerk, never a deployed room.
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { createHash, hkdfSync, randomBytes } from "node:crypto";
 import { mkdir, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -38,9 +38,36 @@ async function makeShare(root, visibility, item) {
     const cipher = await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce }, aes, bytes);
     return Buffer.concat([nonce, Buffer.from(cipher)]).toString("base64url");
   };
-  await request(path, 201, { method: "POST", token: host, body: { visibility, sealed: await refresh(item) } });
+  await request(path, 201, { method: "POST", token: host, body: { visibility, level: "floor", sealed: await refresh(item) } });
   const room = root.split("/").at(-1);
   return { path, url: new URL(`/s/${room}/${id}#k=${key.toString("base64url")}`, base), refresh };
+}
+
+/**
+ * A link for anyone that hides sensitive data, as the host's Mac seals it: the hidden copy under the
+ * link's key, and the full copy under a key from the link's key and the relay's half, bound to the
+ * link's id and the hidden copy beside it.
+ */
+async function makeHidingShare(root, hidden, full) {
+  const id = randomBytes(16).toString("hex");
+  const key = randomBytes(32);
+  const half = randomBytes(32);
+  const path = `${root}/shares/${id}`;
+  const seal = async (rawKey, item, bound) => {
+    const nonce = randomBytes(12);
+    const aes = await crypto.subtle.importKey("raw", rawKey, "AES-GCM", false, ["encrypt"]);
+    const bytes = new TextEncoder().encode(JSON.stringify(item));
+    const cipher = await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce, ...(bound && { additionalData: bound }) }, aes, bytes);
+    return Buffer.concat([nonce, Buffer.from(cipher)]).toString("base64url");
+  };
+  const fullKey = Buffer.from(hkdfSync("sha256", Buffer.concat([key, half]), Buffer.alloc(0), "yoke item full copy v1", 32));
+  const sealFull = (item, beside, forId = id) =>
+    seal(fullKey, item, Buffer.concat([Buffer.from(forId), createHash("sha256").update(beside).digest()]));
+  const sealed = await seal(key, { ...hidden, level: "full" });
+  await request(path, 201, { method: "POST", token: host, body: { visibility: "anyone", level: "full", sealed } });
+  await request(path + "/full", 204, { method: "PUT", token: host, body: { sealed: await sealFull(full, sealed), half: half.toString("base64url") } });
+  const room = root.split("/").at(-1);
+  return { path, sealed, half: half.toString("base64url"), sealFull, url: new URL(`/s/${room}/${id}#k=${key.toString("base64url")}`, base) };
 }
 
 async function browserAs(browser, token) {
@@ -65,7 +92,7 @@ async function browserAs(browser, token) {
   return context;
 }
 
-async function signIn(page, label = "Sign in to Yoke") {
+async function signIn(page, label = "Sign up or log in") {
   const popup = page.context().waitForEvent("page");
   await page.getByText(label, { exact: true }).click();
   const auth = await popup;
@@ -184,13 +211,13 @@ try {
   assert.equal(await anonymous.getByRole("dialog", { name: JOIN }).isVisible(), false, "the prompt closes so the page can say where to finish");
 
   const updated = { ...publicItem, text: "Updated fixture task snapshot." };
-  await request(publicShare.path, 204, { method: "PUT", token: host, body: { sealed: await publicShare.refresh(updated) } });
+  await request(publicShare.path, 204, { method: "PUT", token: host, body: { level: "floor", sealed: await publicShare.refresh(updated) } });
   await anonymous.reload();
   await anonymous.getByText(updated.text).waitFor();
 
   const memberPage = await (await browserAs(browser, browserGuest)).newPage();
   await memberPage.goto(privateShare.url.href);
-  await memberPage.getByText("Sign in to Yoke", { exact: true }).waitFor();
+  await memberPage.getByText("Sign up or log in", { exact: true }).waitFor();
   assert.equal(await memberPage.getByText(privateItem.text).count(), 0);
   const memberAuth = await signIn(memberPage);
   await memberPage.getByText(privateItem.text).waitFor();
@@ -208,11 +235,12 @@ try {
     await assertDestination(publicMember, room, updated);
     await assertHandBack(publicAuth, publicMember);
     await publicAuth.screenshot({ path: join(directory, "open-in-browser-sign-in-tab.png") });
-    assert.equal(await publicMember.getByRole("button", { name: "Post" }).count(), 0, "a member opens the project to post");
-    assert.equal(await publicMember.getByRole("textbox", { name: "Reply" }).count(), 0, "an empty box goes");
+    assert.equal(await publicMember.getByRole("button", { name: "Post" }).count(), 1, "a member can post a reply here");
+    assert.equal(await publicMember.getByRole("textbox", { name: "Reply" }).isEditable(), true);
   }
 
-  // A member who typed before signing in keeps the draft, read-only, with where to post it.
+  // A member who typed before signing in keeps the draft. No host's app ever connected to this room,
+  // so Post leaves it read-only, with where to post it.
   const draftMember = await (await browserAs(browser, browserGuest)).newPage();
   await draftMember.goto(publicShare.url.href);
   await pressPost(draftMember, "Already on it");
@@ -220,8 +248,10 @@ try {
   await assertDestination(draftMember, room, updated);
   const kept = draftMember.getByRole("textbox", { name: "Reply" });
   assert.equal(await kept.inputValue(), "Already on it");
-  assert.equal(await kept.isEditable(), false);
+  await draftMember.getByRole("button", { name: "Post", exact: true }).click();
   await draftMember.getByText("To post it, open this item in Yoke.", { exact: false }).waitFor();
+  assert.equal(await kept.inputValue(), "Already on it");
+  assert.equal(await kept.isEditable(), false);
   assert.equal(await draftMember.getByRole("button", { name: "Post" }).count(), 0);
 
   const outsider = await (await browserAs(browser, browserVisitor)).newPage();
@@ -267,8 +297,57 @@ try {
   assert.equal(await outsider.getByRole("button", { name: "Request to join" }).count(), 0, "already asked: no second request");
   await outsider.screenshot({ path: join(directory, "already-requested.png") });
 
+  // Hide sensitive data on: a signed-in member reads the full text, everyone else the hidden copy.
+  const hiddenItem = { kind: "task", id: "hidden-1", title: "Ask ••• about it", text: "Call ••• today." };
+  const fullItem = { kind: "task", id: "fixture-2.7", title: "Ask Dana Example about it", text: "Call Dana Example today." };
+  const hiding = await makeHidingShare(root, hiddenItem, fullItem);
+  await anonymous.goto(hiding.url.href);
+  await anonymous.getByText(hiddenItem.text, { exact: true }).waitFor();
+  assert.equal(await anonymous.getByText(fullItem.text).count(), 0, "not signed in: the hidden copy");
+  await outsider.goto(hiding.url.href);
+  await pressPost(outsider, "Hidden?");
+  await signIn(outsider, "Log in");
+  await outsider.getByRole("link", { name: "Open in app" }).waitFor();
+  await outsider.getByText(hiddenItem.text, { exact: true }).waitFor();
+  assert.equal(await outsider.getByText(fullItem.text).count(), 0, "signed in, not a member: the hidden copy");
+  const hidingMember = await (await browserAs(browser, browserGuest)).newPage();
+  /** What the member's page reads beside the hidden copy: the relay's answer, or a stand-in's. */
+  const memberReads = async (answer) => {
+    await hidingMember.unrouteAll();
+    if (answer) await hidingMember.route("**/shares/*/full", (route) => route.fulfill(answer));
+    // A load of the same address that differs only after # wouldn't load the page again.
+    await hidingMember.goto("about:blank");
+    await hidingMember.goto(hiding.url.href);
+    await pressPost(hidingMember, "Full?");
+    await signIn(hidingMember, "Log in");
+    await hidingMember.getByRole("link", { name: "Open in app" }).waitFor();
+  };
+  await memberReads(null);
+  await hidingMember.getByText(fullItem.text, { exact: true }).waitFor();
+  assert.equal(await hidingMember.getByText(hiddenItem.text).count(), 0, "a member: the full text");
+  // Open in app names the item itself, as on a link that hides nothing.
+  await assertDestination(hidingMember, room, fullItem);
+  await hidingMember.screenshot({ path: join(directory, "hidden-member.png") });
+  const otherLink = randomBytes(16).toString("hex");
+  const served = async (sealed) => ({ contentType: "application/json", body: JSON.stringify({ sealed: await sealed, half: hiding.half }) });
+  for (const [why, answer] of [
+    ["a relay without full copies", { status: 404, contentType: "application/json", body: '{"error":"not_found"}' }],
+    ["another link's copy", await served(hiding.sealFull(fullItem, hiding.sealed, otherLink))],
+    ["a copy from before the hidden copy changed", await served(hiding.sealFull(fullItem, "an older hidden copy"))],
+    ["a half that isn't this link's", { contentType: "application/json", body: JSON.stringify({ sealed: await hiding.sealFull(fullItem, hiding.sealed), half: randomBytes(32).toString("base64url") }) }],
+    ["another kind of item", await served(hiding.sealFull({ ...fullItem, kind: "epic" }, hiding.sealed))],
+  ]) {
+    await memberReads(answer);
+    await hidingMember.getByText(hiddenItem.text, { exact: true }).waitFor();
+    assert.equal(await hidingMember.getByText(fullItem.text).count(), 0, `${why}: the hidden copy`);
+  }
+  await hidingMember.unrouteAll();
+  await request(hiding.path, 204, { method: "DELETE", token: host });
+  await request(hiding.path + "/full", 404, { token: browserGuest });
+  await anonymous.goto(publicShare.url.href);
+
   const older = { kind: "epic", title: "Older shared item", text: "Saved before item destinations." };
-  await request(publicShare.path, 204, { method: "PUT", token: host, body: { sealed: await publicShare.refresh(older) } });
+  await request(publicShare.path, 204, { method: "PUT", token: host, body: { level: "floor", sealed: await publicShare.refresh(older) } });
   await anonymous.reload();
   await anonymous.getByText(older.text).waitFor();
   assert.equal(await anonymous.getByRole("link", { name: "Open in app" }).count(), 0);
@@ -284,7 +363,7 @@ try {
   await request(privateShare.path, 404, { token: browserGuest });
   await memberPage.reload();
   await memberPage.getByText("This shared item is unavailable.", { exact: false }).waitFor();
-  console.log("PASS local relay in Chromium: exact member destinations, non-member guidance, join prompt on Post (signed out and signed-in non-member), Request to join recorded for the host and shown as already asked, public fallback, older snapshot, both links revoked.");
+  console.log("PASS local relay in Chromium: exact member destinations, non-member guidance, join prompt on Post (signed out and signed-in non-member), Request to join recorded for the host and shown as already asked, public fallback, older snapshot, both links revoked, and a hidden link's full text for members alone.");
   console.log("Screenshots in " + directory);
 } finally {
   await browser?.close();

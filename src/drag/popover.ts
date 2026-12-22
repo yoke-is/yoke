@@ -1,19 +1,20 @@
 // The chat popover a drag opens: the voice composer, anchored to the dragged
 // rectangle, sending to the project's chief of staff with the selection's
-// context block ahead of the text. Its exchange is also in the main thread.
+// context block ahead of the text. Its exchange stays here: the main chat leaves it out, and
+// opening the same selection again shows what was asked about it before.
 
 import { SECRET_MARKER } from "../secretRedaction";
 import { render, state } from "../app";
 import { sentAttachments } from "../attachLogic";
 import { chat, sendMessage, threadTurns } from "../chat";
-import { currentChannel } from "../components/channelsPanel";
+import { channelGone, channelName, currentChannel, whereLine } from "../components/channelsPanel";
 import { sentAttachmentStrip } from "../components/attachmentTile";
 import { parkComposer, unparkComposer } from "../components/composer";
 import { h } from "../dom";
 import { reviewBadge } from "../components/reviewBadge";
 import { markdown } from "../components/markdownView";
 import type { Project } from "../logic";
-import { chiefLabel, elapsed, OPENING_QUESTION, stripMarkers, type Turn } from "../thread";
+import { chiefLabel, elapsed, OPENING_QUESTION, SLOW_MS, stripMarkers, type Turn } from "../thread";
 import { withoutTicket } from "../help";
 import { SEND_FAILED } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
@@ -38,10 +39,11 @@ export interface Popover {
 /** `onClosed` runs once, however it closes. */
 export function openPopover(p: Project, sel: Rect, block: string, onClosed: () => void, prepareOpening?: (text: string) => Promise<string>, subject: "selection" | "screenshot" = "selection"): Popover {
   const label = chiefLabel(p);
-  const openedAt = Date.now();
   // Opened over the chat, it asks in the channel on screen then, whose words the selection may hold.
-  const channel = state.view === "chat" ? currentChannel(p.id) : false;
+  let channel: string | false = state.view === "chat" ? currentChannel(p.id) : false;
+  const gone = () => (channel && channelGone(p.id, channel) ? channel : null);
   const thread = h("div", { class: "yk-pop-thread" });
+  const where = h("div", { class: "words-for-slot" });
   const slot = h("div", { class: "yk-pop-composer" }, h("p", { class: "muted" }, "Getting the microphone…"));
   const closeBtn = h("button", { type: "button", class: "yk-pop-close", "aria-label": "Close" }, "×");
   const failed = h("p", { class: "muted", hidden: "" });
@@ -55,6 +57,7 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
       : "Selections are screened for secret-looking strings before sending. This screen may miss secrets."),
     thread,
     failed,
+    where,
     slot,
   );
   place(el, sel);
@@ -67,7 +70,7 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
   let shown = "";
 
   // The main view re-renders on its own schedule; this only redraws when its turns change.
-  const mine = (): Turn[] => threadTurns(p.id).filter((t) => t.context === block && t.at >= openedAt);
+  const mine = (): Turn[] => threadTurns(p.id).filter((t) => t.context === block);
   function refresh() {
     const turns = mine();
     const key = JSON.stringify(turns.map((t) => [t.id, t.replies.length, t.answered, t.cancelled]));
@@ -77,16 +80,38 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
       thread.hidden = turns.length === 0;
       thread.scrollTop = thread.scrollHeight;
     }
+    showWhere();
     for (const c of thread.querySelectorAll<HTMLElement>("[data-since]")) c.textContent = elapsed(Date.now() - Number(c.dataset.since));
+  }
+  /** Its channel is gone: Send waits until the person chooses another. */
+  function showWhere() {
+    const was = gone();
+    if (where.dataset.key === (was ?? "")) return;
+    where.dataset.key = was ?? "";
+    where.replaceChildren(...(was ? [whereLine(p.id, { channel: was, gone: true }, true, (to) => {
+      channel = to;
+      // Choosing sends nothing: not the opening question still waiting, nor a pause or a press before it.
+      window.clearTimeout(openingTimer);
+      vc?.controller.holdSend();
+      showWhere();
+      vc?.focus();
+    })] : []));
+    vc?.refresh();
   }
   const timer = window.setInterval(refresh, 500);
   refresh();
 
   closeBtn.addEventListener("click", () => void close());
 
-  async function ask(text: string) {
+  /** Asks in `to`, the channel this was for when the person pressed Send or opened it. */
+  async function ask(text: string, to: string | false) {
     if (!state.projects.some((x) => x.id === p.id)) throw { kind: "send", message: "That project was removed from Yoke." };
-    if (await sendMessage(p, text, block, true, undefined, [], channel)) {
+    const was = to && (to !== channel || gone()) ? to : null;
+    if (was) {
+      showWhere();
+      throw { kind: "send", message: `${channelName(p.id, was)} is gone, or you’re not in it any more.` };
+    }
+    if (await sendMessage(p, text, block, true, undefined, [], to)) {
       refresh();
       return;
     }
@@ -96,13 +121,17 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
     render();
     throw { kind: "send", message };
   }
+  /** Asked about this selection before, and answered or still being answered: it shows here, so
+   *  the opening question isn't sent again. Read when it would go, once the thread has loaded. */
+  const askedBefore = () => !opening && !prepareOpening && mine().some((t) =>
+    t.text === OPENING_QUESTION && !t.cancelled && (t.answered || Date.now() - t.at < SLOW_MS));
   let opening: Promise<void> | null = null;
   const openingTimer = window.setTimeout(() => void openingQuestion(), OPENING_GRACE_MS);
   /** Sends the opening question once; a question typed in the grace waits for it, to keep their order. */
   function openingQuestion(): Promise<void> {
     window.clearTimeout(openingTimer);
     // Closed (Esc, ×) before it went: a send the closing flushes asks nothing.
-    if (closed) return Promise.resolve();
+    if (closed || askedBefore()) return Promise.resolve();
     opening ??= sendOpening().catch((e: { message?: string }) => {
       failed.textContent = `Couldn't ask “${OPENING_QUESTION}”: ${e.message ?? SEND_FAILED}`;
       failed.hidden = false;
@@ -111,8 +140,9 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
   }
 
   async function sendOpening() {
+    const to = channel;
     const text = prepareOpening ? await prepareOpening(OPENING_QUESTION) : OPENING_QUESTION;
-    if (!closed) await ask(text);
+    if (!closed) await ask(text, to);
   }
 
   void (async () => {
@@ -123,10 +153,12 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
       placeholder: `Ask ${label} about this`,
       prefs: voicePrefs(() => p.id),
       thread: () => p.id,
+      waits: () => gone() !== null,
       send: async (text) => {
+        const to = channel;
         await openingQuestion();
         // Text a closing flushes (Esc, ×) is dropped on purpose: closing means send nothing.
-        if (!closed) return ask(text);
+        if (!closed) return ask(text, to);
       },
     });
     // While this composer has the mic, the project's marked answers are counted here.
@@ -174,7 +206,7 @@ function turnEl(p: Project, t: Turn): HTMLElement {
         "div",
         { class: `msg${r.isFinal ? "" : " progress"}` },
         h("div", { class: "who" }, h("b", {}, r.from || t.label), r.isFinal ? null : h("span", {}, "progress"), reviewBadge(r.text, r.review)),
-        ...markdown(withoutTicket(stripMarkers(r.text)), undefined, undefined, `popover:${t.id}#${t.replies.indexOf(r)}`, undefined, p.id),
+        ...markdown(withoutTicket(stripMarkers(r.text)), undefined, undefined, `popover:${t.id}#${t.replies.indexOf(r)}`, undefined, p.id, undefined, /* agent */ true),
       ),
     );
   }

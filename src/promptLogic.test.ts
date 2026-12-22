@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { answerFailed, promptCandidates, waitingWhy } from "./promptLogic";
+import { answerFailed, closedOnItsOwn, promptCandidates, waitingWhy } from "./promptLogic";
 import { statusLight } from "./agentLogic";
 
 const a = (name: string, role: string, state: string, blocked: unknown = null) => ({ name, role, state, blocked });
@@ -46,6 +46,13 @@ describe("agent prompts", () => {
     const other = [...held, a("eng2", "eng", "busy", "waiting on a login")];
     expect(statusLight(other, null, { waiting: ["Bea"], waitingAgents: ["eng1"] })).toEqual({ color: "red", why: "1 agent is blocked; Bea is waiting on you" });
   });
+
+  it("doesn't count an agent whose only prompt is an optional tip as blocked", () => {
+    const tip = [a("sous", "sous", "busy"), a("eng1", "eng", "busy", { reason: "Claude blocked, needs approval: Bash" })];
+    expect(statusLight(tip, null, { tipAgents: ["eng1"] })).toEqual({ color: "amber", why: "1 agent is working; 1 agent is at an optional tip" });
+    expect(statusLight(tip, null, { tipAgents: ["eng1"], needsYou: 1 })).toEqual({ color: "red", why: "1 item needs you; 1 agent is working; 1 agent is at an optional tip" });
+    expect(statusLight(tip, null, {})).toEqual({ color: "red", why: "1 agent is blocked" });
+  });
 });
 
 describe("answer failures", () => {
@@ -55,5 +62,13 @@ describe("answer failures", () => {
     expect(answerFailed("failed", "command failed: kitchen press: expected text not found")).toMatch(/^Nothing was pressed/);
     expect(answerFailed("failed", "error: unexpected argument '--expect'")).toBe("Couldn't answer (error: unexpected argument '--expect').");
     expect(answerFailed("invalid", "Pick one of the options.")).toBe("Pick one of the options.");
+  });
+});
+
+describe("prompts that closed on their own", () => {
+  it("name each agent once, in one sentence", () => {
+    expect(closedOnItsOwn(["Dragon"])).toBe("Dragon's question closed without an answer from here: it was answered in its terminal, or is no longer needed.");
+    expect(closedOnItsOwn(["Dragon", "Lark"])).toBe("Dragon and Lark's questions closed without an answer from here: they were answered in their terminals, or are no longer needed.");
+    expect(closedOnItsOwn(["Dragon", "Lark", "Bea"])).toBe("Dragon, Lark and Bea's questions closed without an answer from here: they were answered in their terminals, or are no longer needed.");
   });
 });

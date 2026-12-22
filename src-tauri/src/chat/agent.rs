@@ -36,7 +36,7 @@ fn chief(project: &Project) -> &str {
     }
 }
 
-fn slug(name: &str) -> String {
+pub(crate) fn slug(name: &str) -> String {
     name.split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
@@ -62,9 +62,10 @@ fn project_matches<'a>(
         .filter(move |p| chief(p).eq_ignore_ascii_case(handle) || slug(&p.name) == lower)
 }
 
-/// Leaves `why` in the inbox of `from`, when it is a session connected to `source`, about its request
-/// `(outbox file, words)`: a session doesn't see the chat's note. Nothing is written while
-/// everything is stopped, and a failed write is only recorded.
+/// Leaves `why` beside the outbox file of request `(outbox file, words)`, and in the inbox of
+/// `from` when it is a session connected to `source`: neither a session nor the project's chief
+/// sees the chat's note. Nothing is written while everything is stopped, and a failed write is
+/// only recorded.
 fn tell_session(
     bridge: &KitchenBridge,
     source: &Project,
@@ -73,9 +74,13 @@ fn tell_session(
     why: &str,
     deliver: &dyn Fn() -> bool,
 ) {
-    if from == chief(source)
-        || !crate::session_members::connected(bridge.store(), &source.id, from)
-        || !deliver()
+    if !deliver() {
+        return;
+    }
+    if let Err(error) = bridge.note_outbox(source, request.0, OutboxNote::Refused, why) {
+        crate::report::record(&format!("an outbox refusal could not be left: {error}"));
+    }
+    if from == chief(source) || !crate::session_members::connected(bridge.store(), &source.id, from)
     {
         return;
     }
@@ -476,6 +481,27 @@ impl Threads {
                 let since = format!("{:x}", Sha256::digest(since.unwrap_or("").as_bytes()));
                 let file = format!("agent-thread-paused-{}.md", &since[..16]);
                 self.agent_note(&source.id, &file, &format!("{PAUSED_NOTE}\n**Agents paused, waiting for you.** They have posted {MAX_AGENT_POSTS_IN_A_ROW} times in a row in their thread with no word from you. Write in this chat and Yoke sends their next post."))?;
+                // The sender may read neither the chat nor an inbox: it is told beside its file,
+                // once per run of posts.
+                // One try per run, even a failed one: a Mac that can't be reached isn't asked on
+                // every poll, and its sender has only the chat's note until the next run.
+                let key = format!("{}/{}/{since}", source.id, post.file);
+                if deliver()
+                    && self
+                        .outbox_notes
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(key)
+                {
+                    let why = format!("Yoke is holding this thread post: agents have posted {MAX_AGENT_POSTS_IN_A_ROW} times in a row in their thread with no word from a person. It goes out once a person writes in the project chat, so don't post it again.");
+                    if let Err(error) =
+                        bridge.note_outbox(source, &post.file, OutboxNote::Held, &why)
+                    {
+                        crate::report::record(&format!(
+                            "a held outbox post's note could not be left: {error}"
+                        ));
+                    }
+                }
                 return Ok(false);
             }
         }
@@ -880,7 +906,7 @@ impl Threads {
             .remove(&held_key(thread, post));
     }
 
-    fn agent_note(&self, thread: &str, file: &str, text: &str) -> Result<()> {
+    pub(super) fn agent_note(&self, thread: &str, file: &str, text: &str) -> Result<()> {
         let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
         if self.load(thread)?.iter().any(|e| matches!(e, Event::Posted { file: old_file, text: old_text, .. } if old_file == file && old_text == text)) { return Ok(()); }
         self.append(
@@ -959,7 +985,8 @@ impl Threads {
     }
 
     fn uncertain_note(&self, thread: &str, id: &str) -> Result<()> {
-        self.agent_note(thread, &format!("agent-uncertain-{id}.md"), "Yoke could not confirm delivery of this agent request. It will not resend automatically: the other Mac may have accepted it. Check the recipient before submitting a new file.")
+        let text = format!("{}Yoke could not confirm delivery of this agent request. It will not resend automatically: the other Mac may have accepted it. Check the recipient before submitting a new file.", crate::reply_review::URGENT_MARKER);
+        self.agent_note(thread, &format!("agent-uncertain-{id}.md"), &text)
     }
 }
 
@@ -1282,7 +1309,7 @@ mod tests {
         assert_eq!(transport.0.get(), 1);
         let events = threads.load(&source.id).unwrap();
         assert!(
-            matches!(&events[..], [Event::AgentChat { id, .. }, Event::Posted { text, .. }] if !threads.dispatch_confirmed(id) && text.contains("could not confirm delivery"))
+            matches!(&events[..], [Event::AgentChat { id, .. }, Event::Posted { text, .. }] if !threads.dispatch_confirmed(id) && text.starts_with("<!-- yoke:urgent -->\nYoke could not confirm delivery"))
         );
         assert!(!rig.calls().iter().any(|call| call[0] == "ticket"));
     }
@@ -1804,6 +1831,17 @@ mod tests {
             "{events:?}"
         );
         assert_eq!(tickets(&rig).len(), MAX_OPEN_THREAD_COPIES);
+        // The chief reads no chat note and has no inbox: why is left beside its file.
+        let outbox = rig.dir.path().join(".yoke/outbox").join(&source.id);
+        assert_eq!(
+            fs::read_to_string(outbox.join("sent/over.md.why")).unwrap(),
+            "Agent thread post was not sent: this project already has 24 unanswered thread posts, counting one for each participant. Wait for answers before posting again.\n"
+        );
+        assert!(!outbox.join("claimed/over.md.why").exists());
+        assert!(
+            !outbox.join("sent/p0.md.why").exists(),
+            "a sent post has none"
+        );
     }
 
     #[test]
@@ -1955,6 +1993,11 @@ mod tests {
         assert_eq!(tickets(&rig).len(), MAX_AGENT_POSTS_IN_A_ROW, "held");
         assert!(held.exists(), "the post waits in the outbox");
         assert_eq!(paused(&t), 1, "said once");
+        let why = held.with_file_name("seventh.md.held");
+        assert_eq!(
+            fs::read_to_string(&why).unwrap(),
+            "Yoke is holding this thread post: agents have posted 6 times in a row in their thread with no word from a person. It goes out once a person writes in the project chat, so don't post it again.\n"
+        );
         let note = t
             .load(&source.id)
             .unwrap()
@@ -1982,6 +2025,10 @@ mod tests {
             "released"
         );
         assert!(!held.exists());
+        assert!(!why.exists(), "the note goes with the hold");
+        let sent = held.parent().unwrap().with_file_name("sent");
+        assert!(sent.join("seventh.md").exists());
+        assert!(!sent.join("seventh.md.held").exists());
         assert_eq!(agent_posts_in_a_row(&t.load(&source.id).unwrap()).0, 1);
 
         // A second run of posts pauses again, with a note of its own.
@@ -1999,6 +2046,36 @@ mod tests {
         t.outbox(&rig.bridge, &source.id).unwrap();
         assert_eq!(tickets(&rig).len(), 2 * MAX_AGENT_POSTS_IN_A_ROW);
         assert_eq!(paused(&t), 2);
+    }
+
+    #[test]
+    fn a_long_backlog_goes_out_six_posts_for_each_word_from_the_person() {
+        let (rig, source) = five_engineers();
+        let t = Threads::new(rig.bridge.store().dir());
+        let backlog = 2 * MAX_AGENT_POSTS_IN_A_ROW + 2;
+        for n in 0..backlog {
+            let text = format!("@eng1 point {n:02}");
+            thread_post(&rig, &source, &format!("p{n:02}.md"), "AD", &text);
+        }
+        let notes = || {
+            let events = t.load(&source.id).unwrap();
+            events
+                .iter()
+                .filter(|e| matches!(e, Event::Posted { file, .. } if file.starts_with("agent-thread-paused-")))
+                .count()
+        };
+        let sweep = || {
+            // A second read sends nothing more.
+            for _ in 0..2 {
+                t.outbox(&rig.bridge, &source.id).unwrap();
+            }
+            (tickets(&rig).len(), notes())
+        };
+        assert_eq!(sweep(), (6, 1));
+        person_says(&t, &source, "first", false);
+        assert_eq!(sweep(), (12, 2), "six more, then a note of its own");
+        person_says(&t, &source, "second", false);
+        assert_eq!(sweep(), (14, 2), "the rest, with nothing left to hold");
     }
 
     #[test]

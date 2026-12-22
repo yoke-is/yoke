@@ -1,8 +1,9 @@
 import { startsOnArrival, staySignedOut } from "./arrival";
 import { browserEnv, type WebAuthConfig } from "./auth";
-import { createWebClient, takeSignInInvite } from "./client";
+import { createWebClient, takeSignInInvite, takeSignInLink } from "./client";
 import { parseSharedItem, sharedItemFragment, SHARED_ITEM_AFTER_SIGN_IN, takeStartupLinks } from "./sharedItemLink";
 import { installBridge } from "./tauri";
+import { showCount } from "./attention";
 import "./shell.css";
 
 const callbackPath = "/oauth/callback";
@@ -35,6 +36,10 @@ function browserFile(args: Record<string, unknown>) {
 }
 
 async function bootWeb() {
+  // Taken before anything that can fail or be left waiting, so an abandoned sign-in leaves nothing
+  // for whoever uses this tab next.
+  const invite = takeSignInInvite(sessionStorage);
+  const link = takeSignInLink(sessionStorage);
   const response = await fetch("/web-config.json", { redirect: "error" });
   if (!response.ok) throw new Error("Web configuration unavailable");
   const { issuer, clientId, relay, trustedRelays } = await response.json() as Omit<WebAuthConfig, "redirect"> & { trustedRelays: string[] };
@@ -54,28 +59,41 @@ async function bootWeb() {
     return parseSharedItem(pending);
   };
   const arrival = { path, sharedItem: !!initialSharedItem, cookie: document.cookie, issuer, host: location.hostname, session: env.session, local: () => localStorage };
+  let finishing = false, declined = false;
   client.auth.onSignedOut((_sub, here) => {
     staySignedOut({ ...arrival, cookie: document.cookie }, here);
     takePendingSharedItem();
-    location.replace("/");
+    // Declining an account switch ends the sign-in below before anything is on screen. Loading the
+    // page again would only lose the invite.
+    if (finishing && here) declined = true;
+    else location.replace("/");
   });
 
-  if (startsOnArrival(arrival)) {
+  // Only Back from the sign-in page is the same person returning to the link they had.
+  const [entry] = performance.getEntriesByType("navigation") as PerformanceNavigationTiming[];
+  const returned = !callback && !initialInvite && !initialSharedItem && entry?.type === "back_forward" ? invite ?? link : null;
+  if (returned) client.restoreInvite(returned);
+  else if (startsOnArrival(arrival)) {
     notice("Signing you in…", "status");
     return client.auth.beginSignIn();
   }
 
   let resumeJoin: string | null = null;
   if (callback) {
-    const invite = takeSignInInvite(env.session);
     const item = takePendingSharedItem();
+    finishing = true;
     try {
       await client.finishSignIn(callback);
+      if (declined) return location.replace("/");
       resumeJoin = invite;
-      sharedItem = invite ? null : item;
-    } catch {
-      notice("Sign-in didn't finish. Try signing in again.");
-      client.restoreInvite(invite);
+      sharedItem = invite || link ? null : item;
+      client.restoreInvite(link);
+    } catch (error) {
+      const e = error as { declined?: boolean; message: string };
+      notice(`Sign-in didn't finish. ${e.declined ? e.message : "Try signing in again."}`);
+      client.restoreInvite(invite ?? link);
+    } finally {
+      finishing = false;
     }
   }
 
@@ -97,6 +115,7 @@ async function bootWeb() {
         takePendingSharedItem();
         return client.invoke<T>(cmd, args);
       }
+      case "app_mode": return client.invoke<T>(cmd, { ...args, ...((resumeJoin || sharedItem) && { stay: true }) });
       case "web_resume_join": {
         const resume = resumeJoin;
         resumeJoin = null;
@@ -109,9 +128,9 @@ async function bootWeb() {
         return undefined as T;
       }
       case "canvas_export": return browserFile(args) as T;
+      case "auth_save_export": return browserFile({ name: `${args.name}.json`, scene: args.text }) as T;
       case "set_badge": {
-        const count = Number(args.count);
-        document.title = count > 0 ? `(${count}) Yoke` : "Yoke";
+        showCount(args.count);
         return undefined as T;
       }
       case "web_forget": {

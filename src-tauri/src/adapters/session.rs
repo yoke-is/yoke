@@ -19,6 +19,8 @@ pub struct Session {
     /// An interrupt asked for before the turn started: Codex refuses one that early.
     interrupt: bool,
     waiting: VecDeque<String>,
+    /// The agent can take no more: it said so, or a line to it didn't go.
+    broken: bool,
 }
 
 impl Session {
@@ -29,6 +31,7 @@ impl Session {
             turn: Turn::None,
             interrupt: false,
             waiting: VecDeque::new(),
+            broken: false,
         }
     }
 
@@ -38,6 +41,9 @@ impl Session {
 
     /// Give it a message: now when it is free, otherwise after the messages before it.
     pub fn send(&mut self, text: &str) -> Vec<String> {
+        if self.broken {
+            return Vec::new();
+        }
         self.waiting.push_back(text.into());
         self.next()
     }
@@ -49,6 +55,35 @@ impl Session {
         }
         self.interrupt = self.turn == Turn::Sent || !self.waiting.is_empty();
         Vec::new()
+    }
+
+    /// The lines that bring it down to `to` now, or None when it can't be lowered in place: its
+    /// runtime can't, or it takes no more lines, so the caller stops it.
+    pub fn lower(&mut self, to: super::Access) -> Option<Vec<String>> {
+        if self.broken {
+            return None;
+        }
+        self.protocol.lower(to)
+    }
+
+    /// The answer to tool call `id`.
+    pub fn answer(&mut self, id: &str, reply: Result<String, String>) -> Vec<String> {
+        if self.broken {
+            return Vec::new();
+        }
+        self.protocol.answer(id, reply)
+    }
+
+    /// Whether the agent can take no more, so a message to it goes nowhere.
+    pub fn broken(&self) -> bool {
+        self.broken
+    }
+
+    /// Nothing more goes to the agent, and nothing waits for it.
+    pub fn break_off(&mut self) {
+        self.broken = true;
+        self.turn = Turn::None;
+        self.waiting.clear();
     }
 
     pub fn read(&mut self, line: &str) -> Step {
@@ -66,6 +101,7 @@ impl Session {
                     self.turn = Turn::None;
                     self.interrupt = false;
                 }
+                Event::Broken(_) => self.break_off(),
                 _ => {}
             }
         }
@@ -74,7 +110,7 @@ impl Session {
     }
 
     fn next(&mut self) -> Vec<String> {
-        if !self.ready || self.turn != Turn::None {
+        if self.broken || !self.ready || self.turn != Turn::None {
             return Vec::new();
         }
         let Some(text) = self.waiting.pop_front() else {

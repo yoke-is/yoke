@@ -1,5 +1,5 @@
-// Headless check that the Inbox is the one place for what needs the person: the Board's red count
-// opens it, it lists the tasks that need you and the Hands items with their steps, and the sidebar
+// Headless check that the Inbox is the one place for what needs the person: the sidebar's Inbox
+// row opens it, it lists the tasks that need you and the Hands items with their steps, and the sidebar
 // has no Hands button.
 //   python3 scripts/check-ui.py -- node dev/inboxNeedsYou.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
@@ -20,10 +20,14 @@ try {
     await page.screenshot({ path: `${out}/${width}-1-build${tag}.png` });
     if (tag === '-before') { await page.close(); continue; }
     assert.equal(await page.locator('nav.side').getByRole('button', { name: /^Hands/ }).count(), 0, 'the sidebar has no Hands button');
-    await page.locator('.build-bar .needs-step').click();
+    await page.locator('nav.side').getByRole('button', { name: /^Inbox/ }).click();
     const tasks = page.locator(".inbox section[aria-label='Tasks that need you']");
     await tasks.locator('.inbox-item').first().waitFor();
     const hands = page.locator(".inbox section[aria-label='Only you can do']");
+    // It starts closed; its heading opens it.
+    const open = hands.locator('.needs-toggle');
+    assert.equal(await open.getAttribute('aria-expanded'), 'false');
+    await open.click();
     await hands.locator('[data-hands-id]').first().waitFor();
     assert.match(await hands.textContent(), /Finish signing in.*Complete the browser's sign-in/);
     await page.screenshot({ path: `${out}/${width}-2-inbox${tag}.png`, fullPage: true });

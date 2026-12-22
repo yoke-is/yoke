@@ -9,6 +9,7 @@ import type { UiError } from "../logic";
 /** Must match SCOPES in src-tauri/src/auth.rs. */
 export const SCOPES = "openid profile email offline_access user:org:read";
 const SIGNED_OUT = "signed out; sign in again";
+const PROJECTS_CHANGED = "Your projects changed since this opened, so nothing was deleted. Look at the list again, then confirm.";
 const ACCOUNT_CHANGED = "A different account is signed in now. Close this and try again.";
 /** sessionStorage keys: the sign-in in flight, and the refresh token. */
 const PENDING = "yoke.pkce";
@@ -177,13 +178,14 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
     return (person = { user_id: sub, name, email: i.email ?? "", ...org(token) });
   }
 
-  /** Start a sign-in: the tab leaves for the relay's hosted page and comes back to the callback. */
-  async function beginSignIn(): Promise<void> {
+  /** Start a sign-in: the tab leaves for the relay's hosted page and comes back to the callback.
+   *  The page opens on Sign up unless its address ends in #log-in. */
+  async function beginSignIn(logIn = false): Promise<void> {
     const verifier = random(32), state = random(16);
     env.session.setItem(PENDING, JSON.stringify({ verifier, state }));
     const q = new URLSearchParams({ response_type: "code", client_id: cfg.clientId, redirect_uri: cfg.redirect, scope: SCOPES, code_challenge: await challenge(verifier), code_challenge_method: "S256", state });
     const authorize = `${cfg.issuer}/oauth/authorize?${q}`;
-    env.navigate(`${cfg.relay.replace(/\/$/, "")}/sign-in?resume=${encodeURIComponent(authorize)}`);
+    env.navigate(`${cfg.relay.replace(/\/$/, "")}/sign-in?resume=${encodeURIComponent(authorize)}${logIn ? "#log-in" : ""}`);
   }
 
   /** The callback: the `state` must be the one this tab sent, then the code is exchanged. */
@@ -197,9 +199,9 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
       /* unreadable: no sign-in started here */
     }
     const p = url.searchParams;
-    if (!pending || p.get("state") !== pending.state) throw fail("auth", "This sign-in didn't start in this tab. Sign in again.");
+    if (!pending || p.get("state") !== pending.state) throw fail("auth", "This sign-in didn't start in this tab. Log in again.");
     const code = p.get("code");
-    if (!code) throw fail("auth", "Sign-in didn't finish. Sign in again.");
+    if (!code) throw fail("auth", "Sign-in didn't finish. Log in again.");
     forget();
     adopt(await oauth("/oauth/token", { grant_type: "authorization_code", code, redirect_uri: cfg.redirect, client_id: cfg.clientId, code_verifier: pending.verifier }));
     const who = await whoIs();
@@ -254,14 +256,42 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
     };
   }
 
-  async function deleteAccount(expected: string) {
+  async function mustBe(expected: string) {
     const who = await whoIs();
     if (!who) throw fail("auth", SIGNED_OUT);
     if (who.user_id !== expected) throw fail("account", ACCOUNT_CHANGED);
-    const r = await reach(`${cfg.relay.replace(/\/$/, "")}/api/account`, { method: "DELETE", headers: { authorization: `Bearer ${await getAccessToken()}` } });
+  }
+
+  /** Reads the relay as `expected`, for Delete account's warning and the copies it offers. `absent`: the
+   *  answer when the relay has no such part (404). */
+  async function read(expected: string, path: string, absent?: unknown): Promise<unknown> {
+    await mustBe(expected);
+    const r = await reach(`${cfg.relay.replace(/\/$/, "")}${path}`, { method: "GET", headers: { authorization: `Bearer ${await getAccessToken()}` } });
+    if (r.status === 404 && absent !== undefined) return absent;
+    if (!r.ok) throw fail("account", "Yoke couldn't read that project. Try again.");
+    return r.json();
+  }
+
+  async function deleteAccount(expected: string, erases: unknown) {
+    await mustBe(expected);
+    const r = await reach(`${cfg.relay.replace(/\/$/, "")}/api/account`, { method: "DELETE", headers: { authorization: `Bearer ${await getAccessToken()}`, "content-type": "application/json" }, body: JSON.stringify({ erases }) });
+    if (r.status === 409) throw fail("account", PROJECTS_CHANGED);
     if (!r.ok) throw fail("account", "Your account couldn't be deleted. Try again.");
     // Clerk deleted the user and its grants with it, so there is nothing left to revoke.
     await ended();
+  }
+
+  /** Keep `name` on the account through the relay, which has Clerk change it, as the desktop app's
+   *  Edit profile does; the person this tab shows then carries it. */
+  async function setName(expected: string, name: unknown) {
+    await mustBe(expected);
+    const r = await reach(`${cfg.relay.replace(/\/$/, "")}/api/account`, { method: "PATCH", headers: { authorization: `Bearer ${await getAccessToken()}`, "content-type": "application/json" }, body: JSON.stringify({ name }) });
+    if (!r.ok) throw fail("account", r.status === 429 ? "Too many changes just now. Try again in a minute." : "Your name couldn't be changed. Try another.");
+    const kept = (await r.json().catch(() => null)) as { name?: unknown } | null;
+    const who = await whoIs();
+    if (!who || who.user_id !== expected) throw fail("account", ACCOUNT_CHANGED);
+    if (typeof kept?.name === "string" && kept.name.trim()) person = { ...who, name: kept.name };
+    return person ?? who;
   }
 
   /** The `auth_*` commands, as the desktop app answers them. */
@@ -270,10 +300,18 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
       case "auth_available": return true;
       case "auth_person": return whoIs();
       // The tab navigates away, so this never answers; the callback finishes the sign-in.
-      case "auth_sign_in": await beginSignIn(); return new Promise(() => {});
+      case "auth_sign_in": await beginSignIn(args.logIn === true); return new Promise(() => {});
       case "auth_cancel_sign_in": return;
       case "auth_sign_out": await signOut(); return;
-      case "auth_delete_account": return deleteAccount(String(args.expectedUser));
+      case "auth_delete_account": return deleteAccount(String(args.expectedUser), args.erases);
+      case "auth_set_name": return setName(String(args.expectedUser), args.name);
+      case "auth_projects": return ((await read(String(args.expectedUser), "/api/account/projects")) as { projects: unknown }).projects;
+      case "auth_project_read": {
+        const { project, part } = args as { project: string; part: string };
+        if (!/^[0-9a-f]{32}$/.test(project) || !["tasks", "channels", "members", "memories", "events"].includes(part)) throw fail("invalid", "That isn't a project.");
+        // A relay from before the project server kept memories has none, and answers 404.
+        return read(String(args.expectedUser), `/api/projects/${project}/${part}${part === "events" ? `?since=${Number(args.since)}` : ""}`, part === "memories" ? { memories: [] } : undefined);
+      }
       default: throw fail("not_in_browser", "This isn't available in the browser. Use Yoke for Mac.");
     }
   }

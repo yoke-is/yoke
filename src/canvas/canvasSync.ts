@@ -9,6 +9,7 @@ import * as Y from "yjs";
 import { SaveQueue } from "./canvasLogic";
 import { pieces } from "./updatePieces";
 import { fromBase64, toBase64 } from "../base64";
+import { refusalWords, toUiError } from "../logic";
 import { MAX_BYTES, PART_CHARS } from "./wire";
 
 export { MAX_BYTES, PART_CHARS } from "./wire";
@@ -42,7 +43,7 @@ export interface Part {
 export interface Incoming extends Part {
   from: string;
   /** The sender's role in the room: what a Collaborator deletes is put back. */
-  role?: "owner" | "collaborator" | "viewer";
+  role?: "owner" | "lead" | "collaborator" | "viewer";
 }
 
 /** The most one change or catch-up carries, in messages of at most MAX_BYTES:
@@ -497,7 +498,7 @@ export class CanvasRoom {
           e.saved++;
         }
       }, (s) => {
-        if (s.kind === "failed") this.problem(`Couldn't save a canvas of ${doc.split("/")[0]}: ${s.message}`);
+        if (s.kind === "failed") this.problem(`Couldn't save a canvas of ${doc.split("/")[0]}: ${refusalWords(toUiError(s.error), { from: "the project folder", failed: "something went wrong." })}`);
       });
       e.saver.push({ text: e.canvas.text(), empty: e.canvas.empty() });
     }

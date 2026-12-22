@@ -108,6 +108,64 @@ server.serve_forever()
         self.assertIn("npm ci", error.getvalue())
         spawn.assert_not_called()
 
+    def refusal(self, repo):
+        error = io.StringIO()
+        with contextlib.redirect_stderr(error), patch.object(ui.subprocess, "Popen") as spawn:
+            result = ui.check(repo, [sys.executable, "-c", "raise AssertionError('must not run')"])
+        spawn.assert_not_called()
+        self.assertEqual(result, 1)
+        return error.getvalue()
+
+    def test_an_emptied_copy_with_vite_but_no_install_record_is_refused(self):
+        vite = self.repo / "node_modules/vite/bin/vite.js"
+        vite.parent.mkdir(parents=True)
+        vite.touch()
+        self.assertIn("has Vite but no .package-lock.json, the record npm writes by default, so check-ui treats it as incomplete", self.refusal(self.repo))
+
+    def test_names_the_link_script_above_the_checkout_instead_of_npm_ci(self):
+        script = self.repo / ".build-cache/bin/node-modules"
+        script.parent.mkdir(parents=True)
+        script.touch()
+        checkout = self.repo / "wt.noindex/some-task"
+        checkout.mkdir(parents=True)
+        message = self.refusal(checkout)
+        self.assertIn(f"run {script} {checkout} to link it", message)
+        self.assertNotIn("run npm ci", message)
+
+    def link_script_above(self):
+        script = self.repo / ".build-cache/bin/node-modules"
+        script.parent.mkdir(parents=True)
+        script.touch()
+        return script
+
+    def test_a_linked_empty_copy_names_the_link_script(self):
+        script = self.link_script_above()
+        checkout = self.repo / "wt.noindex/linked"
+        checkout.mkdir(parents=True)
+        (checkout / "node_modules").symlink_to(self.repo / "emptied", target_is_directory=True)
+        (self.repo / "emptied").mkdir()
+        message = self.refusal(checkout)
+        self.assertIn(f"run {script} {checkout} to link it", message)
+        self.assertNotIn("run npm ci", message)
+
+    def test_a_checkout_with_its_own_node_modules_folder_says_npm_ci_even_beside_the_script(self):
+        self.link_script_above()
+        checkout = self.repo / "wt.noindex/own"
+        (checkout / "node_modules").mkdir(parents=True)
+        message = self.refusal(checkout)
+        self.assertIn(f"run npm ci in {checkout} first.", message)
+        self.assertNotIn("node-modules", message.split("so Vite can't start;")[1])
+
+    def test_a_linked_empty_copy_without_the_script_never_says_npm_ci(self):
+        shared = self.repo / "shared"
+        shared.mkdir()
+        checkout = self.repo / "checkout"
+        checkout.mkdir()
+        (checkout / "node_modules").symlink_to(shared)
+        message = self.refusal(checkout)
+        self.assertIn("links to a copy other checkouts share", message)
+        self.assertNotIn("run npm ci", message)
+
     def test_failed_check_preserves_exit_status_and_stops_owned_server(self):
         self.assertEqual(self.run_check("raise SystemExit(7)"), 7)
         self.assert_server_gone()
@@ -122,6 +180,36 @@ server.serve_forever()
         with contextlib.redirect_stderr(error):
             self.assertEqual(self.run_check("pass"), 0)
         self.assertNotIn("Dev server output", error.getvalue())
+
+    def test_log_dir_keeps_the_checks_whole_output_and_still_shows_it(self):
+        logs = self.repo / "logs"
+        logs.mkdir()
+        out, error = io.StringIO(), io.StringIO()
+        code = 'import sys; print("first, on stdout"); print("then on stderr", file=sys.stderr); print("last"); raise SystemExit(7)'
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(error):
+            self.assertEqual(self.run_check(code, log_dir=logs, name="after"), 7)
+        # In the order the check wrote it, both streams in one file, and shown as it came.
+        self.assertEqual((logs / "after.log").read_text(), "first, on stdout\nthen on stderr\nlast\n")
+        self.assertIn("Dev mock ready: http://127.0.0.1:", out.getvalue())
+        self.assertIn("\nfirst, on stdout\nthen on stderr\nlast\n", out.getvalue())
+        # Kept, stderr shows on stdout with the rest, so the two keep their order there too.
+        self.assertNotIn("then on stderr", error.getvalue())
+        self.assertIn(f"Local: http://127.0.0.1:{self.port}/", (logs / "after-vite.log").read_text())
+        self.assertIn(f"Full output of this run: {logs / 'after.log'} (dev server: {logs / 'after-vite.log'})\n", out.getvalue())
+        self.assert_server_gone()
+
+    def test_log_dir_keeps_what_a_node_check_wrote_just_before_process_exit(self):
+        # Node writes to a pipe on macOS asynchronously, so process.exit() right after a big write
+        # can drop its end; written to a file, all of it stays.
+        logs = self.repo / "logs"
+        logs.mkdir()
+        code = 'process.stdout.write("x".repeat(300000) + "end\\n"); process.exit(3)'
+        with contextlib.redirect_stdout(io.StringIO()):
+            result = ui.check(self.repo, ["node", "-e", code], port=self.port, server_command=self.command,
+                              startup_timeout=5, log_dir=logs, name="check")
+        self.assertEqual(result, 3)
+        self.assertEqual((logs / "check.log").read_text(), "x" * 300000 + "end\n")
+        self.assert_server_gone()
 
     def test_checker_signal_exit_uses_shell_convention(self):
         self.assertEqual(self.run_check("import os,signal; os.kill(os.getpid(), signal.SIGTERM)"), 128 + signal.SIGTERM)
@@ -197,6 +285,7 @@ server.serve_forever()
         vite = self.repo / "node_modules/vite/bin/vite.js"
         vite.parent.mkdir(parents=True)
         vite.touch()
+        (self.repo / "node_modules/.package-lock.json").touch()
         binary = self.repo / "bin"
         binary.mkdir()
         node = binary / "node"
@@ -266,7 +355,7 @@ server.serve_forever()
 
     def test_second_stop_signal_cannot_interrupt_cleanup_and_nohup_is_preserved(self):
         original = {item: signal.getsignal(item) for item in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
-        def interrupted_check(*_args):
+        def interrupted_check(*_args, **_kwargs):
             with self.assertRaises(SystemExit) as caught:
                 os.kill(os.getpid(), signal.SIGTERM)
             self.assertEqual(caught.exception.code, 128 + signal.SIGTERM)
@@ -275,7 +364,9 @@ server.serve_forever()
             return 143
         try:
             signal.signal(signal.SIGHUP, signal.SIG_IGN)
-            with patch.object(sys, "argv", ["check-ui.py", "--", "true"]), patch.object(ui, "check", side_effect=interrupted_check):
+            # The Node this Mac puts first on PATH isn't what this test is about.
+            with patch.object(sys, "argv", ["check-ui.py", "--", "true"]), patch.object(ui, "check", side_effect=interrupted_check), \
+                    patch.object(ui, "node_too_old", return_value=None):
                 self.assertEqual(ui.main(), 143)
             self.assertEqual(signal.getsignal(signal.SIGHUP), signal.SIG_IGN)
         finally:
@@ -318,14 +409,99 @@ server.serve_forever()
         code = ('import os,urllib.request; from pathlib import Path; tag=os.environ["SHOT_TAG"]; '
                 'Path(tag).write_bytes(urllib.request.urlopen(os.environ["YOKE_MOCK_URL"].replace("/dev/mock.html","/page.txt"),timeout=2).read()); '
                 'raise SystemExit(3 if tag == "before" else 0)')
-        with patch.object(ui.tempfile, "tempdir", scratch.name):
+        out = io.StringIO()
+        with patch.object(ui.tempfile, "tempdir", scratch.name), contextlib.redirect_stdout(out):
             result = ui.compare(self.repo, [sys.executable, "-c", code], "HEAD", port=self.port,
                                 server_command=self.command, startup_timeout=5)
         # The after run's status is the result: a before run may fail where the change is missing.
         self.assertEqual(result, 0)
+        self.assertIn("Check exited 0 on this checkout and 3 on HEAD\n", out.getvalue())
+        self.assertNotIn("skips its asserts", out.getvalue())
         self.assertEqual((self.repo / "after").read_text(), "new")
         self.assertEqual((self.repo / "before").read_text(), "old")
         self.assertEqual(list(Path(scratch.name).glob("check-ui-base-*")), [])
+        self.assert_server_gone()
+
+    def test_base_says_when_this_checkout_changes_the_mock_the_before_run_wont_have(self):
+        git = lambda *a: subprocess.run(["git", "-C", str(self.repo), *a], check=True, capture_output=True)
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        hooks = Path(scratch.name) / "hooks"
+        hooks.mkdir()
+        git("-c", f"core.hooksPath={hooks}", "init", "-q")
+        git("config", "--local", "core.hooksPath", str(hooks))
+        (self.repo / "dev").mkdir()
+        (self.repo / "dev/mock.ts").write_text("old")
+        (self.repo / "dev/other.check.mjs").write_text("old")
+        git("add", "server.py", "dev")
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base")
+        code = "raise SystemExit(0)"
+
+        def run():
+            out = io.StringIO()
+            with patch.object(ui.tempfile, "tempdir", scratch.name), contextlib.redirect_stdout(out):
+                result = ui.compare(self.repo, [sys.executable, "-c", code], "HEAD", port=self.port,
+                                    server_command=self.command, startup_timeout=5)
+            self.assertEqual(result, 0)
+            return out.getvalue()
+
+        (self.repo / "dev/other.check.mjs").write_text("new")
+        self.assertNotIn("before run uses", run(), "a change outside the mock says nothing")
+        (self.repo / "dev/mock.ts").write_text("new")
+        (self.repo / "dev/mockFlags.ts").write_text("untracked")
+        said = run()
+        note = ("This checkout's mock differs from HEAD's (dev/mock.ts, dev/mockFlags.ts), and the before run uses "
+                "HEAD's: a case that needs this checkout's mock can't go red there. Mutation-check it instead (undo the fix, keep the mock), "
+                "and make the check fail when its premise didn't hold.\n")
+        self.assertIn(note, said)
+        self.assertLess(said.index(note), said.index("Dev mock ready"), "said before either run starts")
+        self.assert_server_gone()
+
+    def test_base_keeps_each_sides_output_in_its_own_file(self):
+        git = lambda *a: subprocess.run(["git", "-C", str(self.repo), *a], check=True, capture_output=True)
+        hooks = self.repo.parent / f"{self.repo.name}-hooks"
+        hooks.mkdir()
+        self.addCleanup(lambda: hooks.rmdir())
+        git("-c", f"core.hooksPath={hooks}", "init", "-q")
+        git("config", "--local", "core.hooksPath", str(hooks))
+        git("add", "server.py")
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base")
+        logs = self.repo / "logs"
+        logs.mkdir()
+        code = 'import os; print("ran as", os.environ["SHOT_TAG"]); raise SystemExit(3 if os.environ["SHOT_TAG"] == "before" else 0)'
+        with contextlib.redirect_stdout(io.StringIO()):
+            result = ui.compare(self.repo, [sys.executable, "-c", code], "HEAD", port=self.port,
+                                server_command=self.command, startup_timeout=5, log_dir=logs)
+        self.assertEqual(result, 0)
+        self.assertEqual((logs / "after.log").read_text(), "ran as after\n")
+        self.assertEqual((logs / "before.log").read_text(), "ran as before\n")
+        self.assertEqual(sorted(p.name for p in logs.iterdir()), ["after-vite.log", "after.log", "before-vite.log", "before.log"])
+        self.assert_server_gone()
+
+    def test_base_summary_doesnt_pass_off_a_zero_on_the_base_as_a_pass_and_ignores_a_callers_tag(self):
+        git = lambda *a: subprocess.run(["git", "-C", str(self.repo), *a], check=True, capture_output=True)
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        hooks = Path(scratch.name) / "hooks"
+        hooks.mkdir()
+        git("-c", f"core.hooksPath={hooks}", "init", "-q")
+        git("config", "--local", "core.hooksPath", str(hooks))
+        git("add", "server.py")
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base")
+        # A check that writes the tag it was given and skips its asserts on the before run.
+        code = 'import os; from pathlib import Path; Path(os.environ["SHOT_TAG"]).touch()'
+        out, err = io.StringIO(), io.StringIO()
+        with patch.dict(os.environ, {"SHOT_TAG": "mine"}), patch.object(ui.tempfile, "tempdir", scratch.name), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            result = ui.compare(self.repo, [sys.executable, "-c", code], "HEAD", port=self.port,
+                                server_command=self.command, startup_timeout=5)
+        self.assertEqual(result, 0)
+        self.assertEqual(sorted(p.name for p in self.repo.iterdir() if p.name in ("after", "before", "mine")),
+                         ["after", "before"], "each run gets its own tag, never the caller's")
+        self.assertIn("SHOT_TAG=mine from your shell is ignored: --base names the runs after and before.", err.getvalue())
+        self.assertIn("Check exited 0 on this checkout and 0 on HEAD\nA check that skips its asserts when "
+                      "SHOT_TAG=before also exits 0 there, so read its before shots rather than that status.\n",
+                      out.getvalue())
         self.assert_server_gone()
 
     def test_an_unknown_base_runs_nothing(self):
@@ -333,6 +509,96 @@ server.serve_forever()
                             "no-such-ref", port=self.port, server_command=self.command, startup_timeout=5)
         self.assertEqual(result, 1)
         self.assertFalse((self.repo / "ran").exists())
+
+    def base_repo(self):
+        """This folder as a repo whose HEAD has server.py, with hooks of its own so none of the Mac's run."""
+        git = lambda *a: subprocess.run(["git", "-C", str(self.repo), *a], check=True, capture_output=True)
+        hooks = self.repo.parent / f"{self.repo.name}-hooks"
+        hooks.mkdir()
+        self.addCleanup(lambda: hooks.rmdir())
+        git("-c", f"core.hooksPath={hooks}", "init", "-q")
+        git("config", "--local", "core.hooksPath", str(hooks))
+        git("add", "server.py")
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base")
+
+    def compare_said(self, code="raise SystemExit(1)"):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            result = ui.compare(self.repo, [sys.executable, "-c", code], "HEAD", port=self.port,
+                                server_command=self.command, startup_timeout=5)
+        return result, out.getvalue()
+
+    def test_base_says_vite_didnt_start_on_the_base_instead_of_comparing_exit_codes(self):
+        # The stand-in starts only where serve.txt is: in this checkout, not in HEAD's exported files.
+        source = self.server_script.read_text()
+        self.server_script.write_text("import sys\nfrom pathlib import Path\nif not Path('serve.txt').exists(): sys.exit(1)\n" + source)
+        self.base_repo()
+        (self.repo / "serve.txt").write_text("")
+        result, said = self.compare_said("raise SystemExit(0)")
+        self.assertEqual(result, 1, "an error, though the check passed on this checkout")
+        self.assertIn("Vite didn't start on HEAD, so nothing was compared", said)
+        self.assertNotIn("Check exited", said)
+        self.assert_server_gone()
+
+    def test_base_says_vite_didnt_start_on_either_side(self):
+        self.server_script.write_text("import sys; sys.exit(1)")
+        self.base_repo()
+        result, said = self.compare_said()
+        self.assertEqual(result, 1)
+        self.assertIn("Vite didn't start on this checkout or HEAD, so nothing was compared", said)
+        self.assertNotIn("Check exited", said)
+
+    def test_base_still_compares_exit_codes_when_vite_started_on_both_sides(self):
+        self.base_repo()
+        result, said = self.compare_said("raise SystemExit(1)")
+        self.assertEqual(result, 1)
+        self.assertIn("Check exited 1 on this checkout and 1 on HEAD", said)
+        self.assertNotIn("didn't start", said)
+
+    def test_base_compares_when_vite_started_but_the_check_command_couldnt(self):
+        self.base_repo()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            result = ui.compare(self.repo, [str(self.repo / "no-such-check")], "HEAD", port=self.port,
+                                server_command=self.command, startup_timeout=5)
+        self.assertEqual(result, 1)
+        self.assertIn("Check exited 1 on this checkout and 1 on HEAD", out.getvalue())
+        self.assertNotIn("didn't start", out.getvalue())
+        self.assert_server_gone()
+
+    def fake_node(self, version):
+        bin_dir = self.repo / "fake-bin"
+        bin_dir.mkdir(exist_ok=True)
+        node = bin_dir / "node"
+        node.write_text(f"#!/bin/sh\necho {version}\n")
+        node.chmod(0o755)
+        return patch.dict(os.environ, {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"})
+
+    def test_a_node_older_than_nvmrc_is_refused_in_one_line(self):
+        (self.repo / ".nvmrc").write_text("22\n")
+        with self.fake_node("v16.15.0"):
+            said = ui.node_too_old(self.repo)
+        self.assertEqual(said, "check-ui: node on PATH is v16.15.0, but this checkout needs Node 22 (.nvmrc): switch first, e.g. nvm use 22")
+        for version in ("v22.24.0", "v25.9.0"):
+            with self.fake_node(version):
+                self.assertIsNone(ui.node_too_old(self.repo), version)
+        (self.repo / ".nvmrc").unlink()
+        with self.fake_node("v16.15.0"):
+            self.assertIsNone(ui.node_too_old(self.repo), "no .nvmrc, nothing to hold it to")
+
+    def test_main_refuses_an_old_node_before_it_starts_anything(self):
+        (self.repo / ".nvmrc").write_text("22\n")
+        script = Path(ui.__file__)
+        with self.fake_node("v16.15.0"):
+            run = subprocess.run([sys.executable, str(script), "--repo", str(self.repo), "--",
+                                  sys.executable, "-c", 'from pathlib import Path; Path("ran").touch()'],
+                                 capture_output=True, text=True, timeout=30, cwd=self.repo)
+        self.assertEqual(run.returncode, 2)
+        self.assertEqual(run.stderr.strip().splitlines(), [
+            "check-ui: node on PATH is v16.15.0, but this checkout needs Node 22 (.nvmrc): switch first, e.g. nvm use 22"])
+        self.assertEqual(run.stdout, "")
+        self.assertFalse((self.repo / "ran").exists())
+        self.assertFalse((self.repo / "slots").exists(), "no slot taken")
 
     def test_missing_check_or_nonpositive_deadlines_are_refused(self):
         with self.assertRaises(ValueError):
