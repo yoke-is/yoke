@@ -124,6 +124,9 @@ const CASES = [
   { name: 'further up, answers land above, scrolled 60 ms after a quick redraw', from: 'middle', news: 'answers above', steps: 20, freeze: 0, lag: 60 },
   { name: 'further up, answers land above, scrolled 70 ms after a quick redraw', from: 'middle', news: 'answers above', steps: 20, freeze: 0, lag: 70 },
   { name: 'further up, answers land above, scrolled 80 ms after a quick redraw', from: 'middle', news: 'answers above', steps: 20, freeze: 0, lag: 80 },
+  // The first step can come before the end moves for the message (the message being read moves by all
+  // of the scroll) or after it (the view ends up all of it from the new end).
+  ...[50, 55, 60, 65, 70, 75].map((lag) => ({ name: `at the end, a new message, scrolled up ${lag} ms after a quick redraw`, from: 'end', news: 'a message', steps: 20, freeze: 0, lag, around: true })),
   { name: 'at the end, a new message, scrolled up during the freeze', from: 'end', news: 'a message', steps: 20 },
   { name: 'further up, answers land above, scrolled during the freeze', from: 'middle', news: 'answers above', steps: 20 },
   { name: 'further up, answers land above, already scrolling when it starts', from: 'middle', news: 'answers above', steps: 30, early: true },
@@ -163,12 +166,13 @@ const todo = CASES.map((c, i) => [c, i]);
 const results = [];
 await Promise.all([0, 1].map(async () => { for (let next; (next = todo.shift());) results[next[1]] = await run(next[0]); }));
 let failed = 0;
-for (const [i, { name, steps }] of CASES.entries()) {
+for (const [i, { name, steps, around }] of CASES.entries()) {
   const { moved, fromEnd, drawn, writes } = results[i];
   const want = steps * STEP_PX;
-  const ok = drawn && (steps ? Math.abs(moved - want) <= 1 : fromEnd <= 1);
+  const kept = around && Math.abs(fromEnd - want) < Math.abs(moved - want) ? fromEnd : moved;
+  const ok = drawn && (steps ? Math.abs(kept - want) <= 1 : fromEnd <= 1);
   if (!ok) failed++;
-  console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${steps ? `kept ${moved} of ${want}px` : `${fromEnd}px from the end`}${drawn ? '' : ', what arrived was not drawn'}; app scroll writes: ${writes.join(', ') || 'none'}`);
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${steps ? `kept ${kept} of ${want}px` : `${fromEnd}px from the end`}${drawn ? '' : ', what arrived was not drawn'}; app scroll writes: ${writes.join(', ') || 'none'}`);
 }
 assert.equal(failed, 0, `${failed} of ${CASES.length} cases lost the reader's scroll`);
 console.log('ok');

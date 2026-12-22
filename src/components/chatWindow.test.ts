@@ -240,22 +240,22 @@ it("stays at the end when the thread grows between a jump there and that jump's 
       await Promise.resolve();
       return box.scrollTop;
     };
-    expect(await end()).toBe(1000);
+    expect(await end()).toBe(900);
     // An image's size arrives, and only then does the jump's own scroll event.
     height = 1400;
     box.dispatchEvent(new Event("scroll"));
-    expect(await end()).toBe(1400);
+    expect(await end()).toBe(1300);
     // Growing while the reader is at the end: the view follows before the next redraw.
     height = 1800;
     grow();
-    expect(box.scrollTop).toBe(1800);
+    expect(box.scrollTop).toBe(1700);
     // It shrinks while the reader is at the end: the browser pulls the view up, which still follows.
     height = 1600;
     box.scrollTop = 1500;
     box.dispatchEvent(new Event("scroll"));
     height = 1900;
     grow();
-    expect(box.scrollTop).toBe(1900);
+    expect(box.scrollTop).toBe(1800);
     // The reader scrolls up: growth and redraws leave them there.
     box.scrollTop = 500;
     box.dispatchEvent(new Event("scroll"));
@@ -310,9 +310,9 @@ describe("following the end", () => {
       await Promise.resolve();
     };
 
-    expect(box.scrollTop).toBe(1000);
+    expect(box.scrollTop).toBe(900);
     await reopen();
-    expect(box.scrollTop).toBe(1000);
+    expect(box.scrollTop).toBe(900);
 
     box.scrollTop = 400;
     box.dispatchEvent(new Event("scroll"));
@@ -341,7 +341,7 @@ describe("following the end", () => {
 
   it("stops following once the reader scrolls up, even a little", async () => {
     const { box, size } = await setup();
-    expect(box.scrollTop).toBe(1000);
+    expect(box.scrollTop).toBe(900);
     // 20px from the end: close, but the reader moved.
     box.scrollTop = 880;
     box.dispatchEvent(new Event("scroll"));
@@ -384,7 +384,7 @@ describe("following the end", () => {
     chat.threads.set("w", [...thread(5), post(1), post(2)]);
     size.height = 1700;
     await redraw();
-    expect(box.scrollTop).toBe(1700);
+    expect(box.scrollTop).toBe(1600);
   });
 
   it("keeps a reader further up where they are when anything arrives, their own message too, and offers New messages", async () => {
@@ -434,7 +434,7 @@ describe("following the end", () => {
     app.render.mockImplementationOnce(() => document.body.replaceChildren(chatView(p as never)));
     box.parentElement!.querySelector<HTMLButtonElement>(".chat-new-messages")!.click();
     await Promise.resolve();
-    expect(box.scrollTop).toBe(1300);
+    expect(box.scrollTop).toBe(1200);
     expect(box.parentElement!.querySelector<HTMLButtonElement>(".chat-new-messages")!.hidden).toBe(true);
     expect(box.parentElement!.querySelector(".rail-back")).not.toBeNull();
   });
@@ -523,19 +523,19 @@ describe("following the end", () => {
     box.querySelector<HTMLElement>(".project-facts summary")!.click();
     size.height = 1400;
     grow();
-    expect(box.scrollTop).toBe(1000);
+    expect(box.scrollTop).toBe(900);
     // Nor does the next redraw take it away.
     await redraw();
-    expect(box.scrollTop).toBe(1000);
+    expect(box.scrollTop).toBe(900);
     // Back at the end, the view follows again.
     box.scrollTop = 1300;
     box.dispatchEvent(new Event("scroll"));
     size.height = 1800;
     grow();
-    expect(box.scrollTop).toBe(1800);
+    expect(box.scrollTop).toBe(1700);
     size.height = 2200;
     await redraw();
-    expect(box.scrollTop).toBe(2200);
+    expect(box.scrollTop).toBe(2100);
   });
 });
 
