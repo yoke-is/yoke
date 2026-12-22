@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""Tells this Mac's lead, and the lead of all the Macs, when this Mac's task list stops syncing.
+
+Run every 5 minutes from the folder that holds .beads, on a schedule that tickets the lead when a
+run fails. Setup and what it sends: docs/tracker-sync-watch.md.
+"""
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+LIMIT = 30 * 60  # how long a change may wait on either side, or a check may keep failing
+PILE = 100  # unsent changes that count as piling up, however new they are
+REPEAT = 60 * 60
+TITLE = "Task list not syncing: "
+LOCKED = re.compile(r"read only|locked by another|database is locked")
+MIGRATE = re.compile(r"this bd release uses schema v|requires v\d+ \(\d+ pending|bd migrate schema")
+
+
+class Failed(Exception):
+    pass
+
+
+def reason(text):
+    """The error in a command's output: its last line before any usage text, without bd's guesses."""
+    if MIGRATE.search(text):
+        return "this bd wants to change the task list's format, which would lock out the other Macs. Don't migrate it"
+    lines = []
+    for line in re.split(r"[\n\r\b]+", text):
+        line = re.sub(r"^(?:[-\\|/] Fetching\.\.\.)+", "", line.strip()).strip()
+        if line.startswith("Usage:"):
+            break
+        if line and not line.startswith("hint:"):
+            lines.append(line)
+    last = re.sub(r"//[^/@\s]+@", "//", lines[-1]) if lines else ""
+    return last.replace(str(Path.home()), "~")[:400]
+
+
+def run(args, limit, cwd=None):
+    """The command's stdout. Output goes to files: a child that outlives a timeout holds a pipe open."""
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        try:
+            p = subprocess.Popen(args, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=err, start_new_session=True)
+        except OSError as e:
+            raise Failed(f"couldn't start {args[0]}: {e.strerror}") from e
+        try:
+            code = p.wait(limit)
+        except subprocess.TimeoutExpired:
+            os.killpg(p.pid, signal.SIGKILL)
+            p.wait()
+            raise Failed(f"no answer in {limit} s") from None
+        out.seek(0)
+        err.seek(0)
+        said = out.read().decode(errors="replace")
+        if code:
+            raise Failed(reason(said + "\n" + err.read().decode(errors="replace")) or f"exit {code}")
+        return said
+
+
+def sql(store, query):
+    return json.loads(run(["dolt", "sql", "-r", "json", "-q", query], 60, store) or "{}").get("rows", [])
+
+
+def fetch(store):
+    """Reads the shared list's latest state. bd holds the store in short turns, so wait for a gap.
+    Few tries: each one downloads again, and a later run gets another chance."""
+    for left in range(4, -1, -1):
+        try:
+            return run(["dolt", "fetch", "origin"], 120, store)
+        except Failed as e:
+            if not left or not LOCKED.search(str(e)):
+                raise
+        time.sleep(3)
+
+
+def waiting(store, commits, now):
+    """How many commits are in the range, and the age in seconds of the oldest."""
+    row = sql(store, f"select count(*) n, min(date) oldest from dolt_log('{commits}')")[0]
+    if not row["n"]:
+        return 0, 0
+    oldest = datetime.fromisoformat(row["oldest"].split(".")[0]).replace(tzinfo=timezone.utc)
+    return row["n"], now - oldest.timestamp()
+
+
+def behind(store, now):
+    """What is overdue on this Mac's copy, or None. Raises Failed when it can't be read."""
+    fetch(store)
+    unsent, unsent_age = waiting(store, "origin/main..main", now)
+    unread, unread_age = waiting(store, "main..origin/main", now)
+    if unsent_age <= LIMIT and unread_age <= LIMIT and unsent < PILE:
+        return None
+    return f"{unsent} changes here not sent, {unread} from other Macs not received"
+
+
+def check(beads, now):
+    """None when the list syncs, else (what is behind, why). An overdue list gets one real sync."""
+    try:
+        store = beads / "embeddeddolt" / json.loads((beads / "metadata.json").read_text())["dolt_database"]
+        overdue = behind(store, now)
+    except (Failed, OSError, ValueError, KeyError) as e:
+        return "couldn't compare it with the shared list", str(e)
+    if not overdue:
+        return None
+    for step, limit in (("pull", 300), ("push", 90)):
+        try:
+            run(["bd", "dolt", step, "--remote", "origin"], limit, beads.parent)
+        except Failed as e:
+            return overdue, f"{step}: {e}"
+    return None
+
+
+def tracker_repo(beads):
+    """The private GitHub repo the list syncs through, as OWNER/NAME."""
+    meta = json.loads((beads / "metadata.json").read_text())
+    rows = sql(beads / "embeddeddolt" / meta["dolt_database"], "select url from dolt_remotes where name = 'origin'")
+    m = re.search(r"github\.com[/:]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", rows[0]["url"] if rows else "")
+    if not m:
+        raise Failed("the list doesn't sync through GitHub")
+    return m[1]
+
+
+def open_issues(repo):
+    found = json.loads(run(["gh", "issue", "list", "-R", repo, "--state", "open", "--limit", "100",
+                            "--json", "number,title,body"], 30))
+    return [i for i in found if i["title"].startswith(TITLE)]
+
+
+def tell_fleet(beads, mac, text):
+    repo = tracker_repo(beads)
+    if any(i["title"] == TITLE + mac for i in open_issues(repo)):
+        return
+    if run(["gh", "repo", "view", repo, "--json", "isPrivate", "-q", ".isPrivate"], 30).strip() != "true":
+        raise Failed(f"{repo} isn't private")
+    run(["gh", "issue", "create", "-R", repo, "--title", TITLE + mac, "--body", text], 30)
+
+
+def clear_fleet(beads, mac):
+    repo = tracker_repo(beads)
+    for issue in open_issues(repo):
+        if issue["title"] == TITLE + mac:
+            run(["gh", "issue", "close", str(issue["number"]), "-R", repo, "--comment", "Syncing again."], 30)
+
+
+def mac_name():
+    try:
+        return run(["scutil", "--get", "ComputerName"], 10).strip()
+    except Failed:
+        return socket.gethostname()
+
+
+def watch(beads, state, mac, fleet_lead, now):
+    """Updates state and returns what the lead should hear now, if anything."""
+    say = []
+    trouble = check(beads, now)
+    if trouble is None:
+        state.update(ok=now, failed_runs=0, told=0)
+        if state.get("reported"):
+            try:
+                clear_fleet(beads, mac)
+                state["reported"] = False
+            except (Failed, OSError, ValueError, KeyError):
+                pass  # still marked reported, so the next run tries again
+    else:
+        what, why = trouble
+        state["failed_runs"] = state.get("failed_runs", 0) + 1
+        # The first run after a sleep can fail before the network is back, so one failure says nothing.
+        overdue = not what.startswith("couldn't") or now - state.setdefault("ok", now) > LIMIT
+        if overdue and state["failed_runs"] > 1:
+            since = datetime.fromtimestamp(state["ok"], timezone.utc).strftime("%Y-%m-%d %H:%MZ") if state.get("ok") else "unknown"
+            text = f"{mac}: the task list isn't syncing ({what}). Last in sync: {since}. Last error: {why}"
+            unsent = ""
+            if not fleet_lead and not state.get("reported"):
+                try:
+                    tell_fleet(beads, mac, text)
+                    state["reported"] = True
+                except (Failed, OSError, ValueError, KeyError) as e:
+                    unsent = f"\nThe lead of all the Macs hasn't been told ({e}). Tell them yourself."
+            if now - state.get("told", 0) >= REPEAT:
+                state["told"] = now
+                say.append(text + "\nAgents here may see no free tasks, or take one another Mac has. Back the list up before resolving conflicts." + unsent)
+    if fleet_lead:
+        say += other_macs(beads, state, mac, now)
+    return say
+
+
+def other_macs(beads, state, mac, now):
+    """The other Macs' open reports, each once an hour."""
+    try:
+        issues = [i for i in open_issues(tracker_repo(beads)) if i["title"] != TITLE + mac]
+        state["fleet_ok"] = now
+    except (Failed, OSError, ValueError, KeyError) as e:
+        if now - state.setdefault("fleet_ok", now) <= LIMIT or now - state.get("fleet_told", 0) < REPEAT:
+            return []
+        state["fleet_told"] = now
+        return [f"Couldn't read the other Macs' reports for over {LIMIT // 60} min: {e}"]
+    told = state.get("others", {})
+    due = [i for i in issues if now - told.get(str(i["number"]), 0) >= REPEAT]
+    state["others"] = {str(i["number"]): now if i in due else told[str(i["number"])] for i in issues}
+    return [i["body"] for i in due]
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--fleet-lead", action="store_true", help="also pass on the other Macs' reports (on the lead's Mac only)")
+    ap.add_argument("--state", type=Path, default=Path.home() / ".yoke" / "tracker-sync-watch.json")
+    args = ap.parse_args()
+    # A schedule's PATH can lack Homebrew and the folders gh, bd and dolt sit in.
+    os.environ["PATH"] = os.environ.get("PATH", "/usr/bin:/bin") + f":/opt/homebrew/bin:/usr/local/bin:{Path.home()}/.local/bin"
+    try:
+        state = json.loads(args.state.read_text())
+    except (OSError, ValueError):
+        state = {}
+    say = watch(Path.cwd() / ".beads", state, mac_name(), args.fleet_lead, time.time())
+    args.state.parent.mkdir(parents=True, exist_ok=True)
+    tmp = args.state.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state))
+    tmp.replace(args.state)
+    print("\n\n".join(say) or "tracker-sync-watch: nothing new to report")
+    return 1 if say else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

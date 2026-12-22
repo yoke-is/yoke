@@ -1,0 +1,159 @@
+"""Runs scripts/tracker-sync-watch.py against stand-in dolt, bd and gh commands."""
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+SCRIPT = Path(__file__).resolve().parents[1] / "tracker-sync-watch.py"
+CONFLICT = "Error: merge origin/main: merge conflicts in issues require operator resolution; merge aborted"
+
+# One program under several names. world.json holds what each answers; calls.log what was asked.
+STAND_IN = '''#!%s
+import json, os, sys
+d = os.environ["WORLD"]
+name, args = os.path.basename(sys.argv[0]), sys.argv[1:]
+open(d + "/calls.log", "a").write(name + " " + " ".join(args) + "\\n")
+w = json.load(open(d + "/world.json"))
+def save(): json.dump(w, open(d + "/world.json", "w"))
+def fail(text): sys.stderr.write(text + "\\n"); sys.exit(1)
+if name == "scutil": print(w["mac"])
+elif name == "dolt" and args[0] == "fetch":
+    if w["fetch"]: fail(w["fetch"])
+elif name == "dolt":
+    q = args[-1]
+    if "dolt_remotes" in q: rows = [{"url": w["remote"]}]
+    else:
+        n, oldest = w["unsent"] if "origin/main..main" in q else w["unread"]
+        rows = [{"n": n, "oldest": oldest} if n else {"n": 0}]
+    print(json.dumps({"rows": rows}))
+elif name == "bd":
+    if w[args[1]]: fail(w[args[1]])
+    w["unread" if args[1] == "pull" else "unsent"] = [0, None]; save()
+elif w["gh"]: fail(w["gh"])
+elif args[:2] == ["issue", "list"]: print(json.dumps(w["issues"]))
+elif args[:2] == ["repo", "view"]: print("true" if w["private"] else "false")
+elif args[:2] == ["issue", "create"]:
+    w["issues"].append({"number": 7, "title": args[args.index("--title") + 1], "body": args[args.index("--body") + 1]}); save()
+elif args[:2] == ["issue", "close"]:
+    w["issues"] = [i for i in w["issues"] if str(i["number"]) != args[2]]; save()
+''' % sys.executable
+
+
+def ago(minutes):
+    return (datetime.now(timezone.utc) - timedelta(minutes=minutes)).strftime("%Y-%m-%d %H:%M:%S.123")
+
+
+class TrackerSyncWatch(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        (self.dir / "bin").mkdir()
+        (self.dir / ".beads/embeddeddolt/list").mkdir(parents=True)
+        (self.dir / ".beads/metadata.json").write_text('{"dolt_database": "list"}')
+        for name in ("dolt", "bd", "gh", "scutil"):
+            (self.dir / "bin" / name).write_text(STAND_IN)
+            (self.dir / "bin" / name).chmod(0o755)
+        self.world = {"mac": "Test Mac", "fetch": "", "unsent": [0, None], "unread": [0, None], "pull": "", "push": "",
+                      "gh": "", "private": True, "issues": [], "remote": "git+https://github.com/example/list.git"}
+
+    def run_watch(self, *args, **changes):
+        self.world.update(changes)
+        (self.dir / "world.json").write_text(json.dumps(self.world))
+        (self.dir / "calls.log").write_text("")
+        p = subprocess.run([sys.executable, str(SCRIPT), "--state", str(self.dir / "state.json"), *args], cwd=self.dir,
+                           env={**os.environ, "PATH": f"{self.dir}/bin:/usr/bin:/bin", "WORLD": str(self.dir)}, capture_output=True, text=True, timeout=30)
+        self.assertEqual(p.stderr, "")
+        self.world = json.loads((self.dir / "world.json").read_text())
+        self.calls = (self.dir / "calls.log").read_text()
+        self.assertIn("dolt fetch origin", self.calls, "the stand-ins ran")
+        return p.returncode, p.stdout
+
+    def age_state(self, **minutes):
+        path = self.dir / "state.json"
+        state = json.loads(path.read_text())
+        for key, value in minutes.items():
+            state[key] -= value * 60
+        path.write_text(json.dumps(state))
+
+    def test_a_list_in_sync_or_just_changed_says_nothing_and_leaves_bd_alone(self):
+        for unsent in ([0, None], [5, ago(10)]):
+            for _ in range(2):
+                self.assertEqual(self.run_watch(unsent=unsent)[0], 0)
+                self.assertNotIn("bd ", self.calls)
+                self.assertNotIn("gh ", self.calls)
+
+    def test_a_conflict_reaches_both_leads_once_with_the_error_and_clears(self):
+        stuck = {"unsent": [242, ago(300)], "unread": [2700, ago(300)], "pull": CONFLICT + "\nhint: check your login\nUsage:\n  bd dolt pull"}
+        self.assertEqual(self.run_watch(**stuck)[0], 0, "one failure can be a Mac waking up")
+        code, said = self.run_watch()
+        self.assertEqual(code, 1)
+        for part in ("Test Mac", "242 changes here not sent", "2700 from other Macs", "pull: " + CONFLICT):
+            self.assertIn(part, said)
+        self.assertNotIn("hint:", said)
+        self.assertEqual([i["title"] for i in self.world["issues"]], ["Task list not syncing: Test Mac"])
+        self.assertIn(CONFLICT, self.world["issues"][0]["body"])
+        self.assertEqual(self.run_watch()[0], 0, "quiet until an hour has passed")
+        self.age_state(told=61)
+        self.assertEqual(self.run_watch()[0], 1)
+        (self.dir / "state.json").unlink()
+        self.run_watch()
+        self.run_watch()
+        self.assertIn("gh issue list", self.calls)
+        self.assertEqual(len(self.world["issues"]), 1, "an open report isn't opened again, even with the state lost")
+        self.assertEqual(self.run_watch(pull="")[0], 0)
+        self.assertEqual(self.world["issues"], [])
+
+    def test_a_push_that_fails_and_changes_that_pile_up_are_told(self):
+        self.run_watch(unsent=[100, ago(3)], push="Error: push rejected")
+        code, said = self.run_watch()
+        self.assertEqual(code, 1)
+        self.assertIn("push: Error: push rejected", said)
+
+    def test_an_idle_mac_that_only_needed_a_sync_is_synced_quietly(self):
+        for _ in range(2):
+            self.assertEqual(self.run_watch(unread=[40, ago(90)])[0], 0)
+            self.assertIn("bd dolt pull --remote origin", self.calls)
+        self.assertEqual(self.world["issues"], [])
+
+    def test_a_shared_list_that_cant_be_reached_is_told_after_half_an_hour(self):
+        self.run_watch()
+        for _ in range(2):
+            self.assertEqual(self.run_watch(fetch="fetch failed: could not resolve host")[0], 0)
+        self.age_state(ok=31)
+        code, said = self.run_watch(gh="error connecting to github.com")
+        self.assertEqual(code, 1)
+        self.assertIn("could not resolve host", said)
+        self.assertIn("hasn't been told (error connecting to github.com)", said)
+
+    def test_a_public_repo_gets_no_report(self):
+        self.run_watch(unsent=[1, ago(60)], pull=CONFLICT, private=False)
+        self.assertIn("isn't private", self.run_watch()[1])
+        self.assertEqual(self.world["issues"], [])
+
+    def test_a_format_change_is_named_without_the_way_to_force_it(self):
+        self.run_watch(unsent=[1, ago(60)], pull="this bd release uses schema v74\nset BD_ALLOW_MIGRATE=1 to go on")
+        said = self.run_watch()[1]
+        self.assertIn("Don't migrate it", said)
+        self.assertNotIn("BD_ALLOW", said)
+
+    def test_the_lead_of_all_macs_hears_each_other_mac_once_an_hour(self):
+        issues = [{"number": 3, "title": "Task list not syncing: Other Mac", "body": "Other Mac: stuck"},
+                  {"number": 4, "title": "Something else", "body": "unrelated"}]
+        code, said = self.run_watch("--fleet-lead", issues=issues)
+        self.assertEqual((code, said.strip()), (1, "Other Mac: stuck"))
+        self.assertEqual(self.run_watch("--fleet-lead")[0], 0)
+        path = self.dir / "state.json"
+        state = json.loads(path.read_text())
+        state["others"]["3"] -= 3700
+        path.write_text(json.dumps(state))
+        self.assertEqual(self.run_watch("--fleet-lead")[0], 1)
+        self.assertEqual(self.run_watch()[0], 0, "only the lead's Mac passes reports on")
+
+
+if __name__ == "__main__":
+    unittest.main()
