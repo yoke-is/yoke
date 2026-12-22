@@ -809,6 +809,10 @@ input, select { font: inherit; color: inherit; }
 /* A person's mention carries their face, so it reads as a person and not an agent. */
 .person-mention { display: inline-flex; align-items: center; gap: 4px; vertical-align: bottom; }
 .person-mention .member-avatar { width: 16px; height: 16px; font-size: 8px; }
+/* In a message, a person's @mention is set as an agent's pill is (agentReference.css): its face
+   where the agent's mark goes. */
+.msg .person-mention { padding: 0 3px; border-radius: 6px; font: 500 12px/1.6 ui-monospace, "SF Mono", monospace; box-shadow: inset 0 0 0 1px var(--rule); white-space: nowrap; }
+.msg .person-mention .member-avatar { width: 14px; height: 14px; font-size: 7px; }
 button.person-mention, button.channel-mention { border: 0; padding: 0; font-family: inherit; font-size: inherit; line-height: inherit; color: inherit; cursor: pointer; }
 button.person-mention:hover, button.person-mention:focus-visible, button.channel-mention:hover, button.channel-mention:focus-visible { text-decoration: underline; }
 /* Pressed while the person's side panel is open, as their name pill is: a deeper tint, since the

@@ -178,6 +178,9 @@ describe("@-mentioning the project's people", () => {
       ["@marble", false, true],
     ]);
     expect(pills[1].getAttribute("title")).toBe("Mark Smith");
+    // Its @ is set apart, as an agent pill's is, so it takes no room but stays in a copy.
+    expect([...pills].map((m) => m.querySelector(".mention-at")?.textContent)).toEqual(["@", "@", "@"]);
+    expect(pills[0].querySelector(".person-name")?.textContent).toBe("@Ana-Lee");
     // Each person's pill opens their side panel: a room member by their id, the host as themself.
     const { personPanelOpen } = await import("./personPanel");
     (pills[1] as HTMLElement).click();

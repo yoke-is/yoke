@@ -219,14 +219,17 @@ export const selfHandles = (p: Project) => knownMentions(p).filter((m) => isPers
 mentionHandlesFrom(ownHandles);
 showMessagesWith((project, key) => showInChat(project, key));
 
-/** A mention of one of the project's people: their face and the @name they were mentioned by.
- *  In a project this Mac runs, it opens their side panel, as their name on a message does, and
+/** A mention of one of the project's people: their face and the name they were mentioned by, set
+ *  as an agent's pill is. The @ stays in the pill's text, so a copy of the message keeps it, but
+ *  takes no room. In a project this Mac runs, it opens their side panel, as their name on a message does, and
  *  pressed again closes it; one with no panel to open (`mentionAuthor`) doesn't press. */
 function personMentionPill(p: Project, m: PersonMention, written: string): HTMLElement {
   const face = memberAvatar(initials(m.label), m.label, photoAt(m.person.photo), null);
+  const name = written.replace(/^@/, "");
+  const words = h("span", { class: "person-name" }, ...(name !== written ? [h("span", { class: "mention-at" }, "@")] : []), name);
   const who = mentionAuthor(m.person, isGuestIn(p.id));
-  if (!who) return h("span", { class: "mention person-mention", title: m.label }, face, written);
-  const pill = pressesPanel(button([face, written], () => togglePersonPanel(p, who), "mention person-mention"), p, who);
+  if (!who) return h("span", { class: "mention person-mention", title: m.label }, face, words);
+  const pill = pressesPanel(button([face, words], () => togglePersonPanel(p, who), "mention person-mention"), p, who);
   pill.setAttribute("title", m.label);
   return pill;
 }
