@@ -163,13 +163,18 @@ const BLOCKED = new Set(['action_blocked']);
  *  minutes: another client's sign-in in this tab still asks, and picks a team where it must. */
 const CONTINUE = 'yoke-sign-in-continue';
 const clientOf = (next) => (next ? new URL(next).searchParams.get('client_id') : null);
-function rememberContinue(clerk, next) {
-  try { sessionStorage.setItem(CONTINUE, JSON.stringify({ session: clerk.session?.id, client: clientOf(next), at: Date.now() })); } catch { /* storage off: ask as before */ }
+/** The client a continue is for. With nothing to resume the page goes on to its home, whose sign-in
+ *  uses the relay's own client; a continue saved without one is that client's too. Never any client. */
+const continueClient = (client, config) => client ?? config.client ?? null;
+function rememberContinue(clerk, next, config) {
+  try { sessionStorage.setItem(CONTINUE, JSON.stringify({ session: clerk.session?.id, client: continueClient(clientOf(next), config), at: Date.now() })); } catch { /* storage off: ask as before */ }
 }
-function takeContinue(clerk, next) {
+function takeContinue(clerk, next, config) {
   let saved = null;
   try { saved = JSON.parse(sessionStorage.getItem(CONTINUE) ?? 'null'); sessionStorage.removeItem(CONTINUE); } catch { return false; }
-  return !!clerk.session?.id && saved?.session === clerk.session.id && (saved.client ?? null) === clientOf(next) && Date.now() - saved.at < 120000;
+  const client = continueClient(clientOf(next), config);
+  return !!clerk.session?.id && saved?.session === clerk.session.id && !!client &&
+    continueClient(saved.client, config) === client && Date.now() - saved.at < 120000;
 }
 
 /** Whether `next` resumes one of Yoke's own clients with Clerk's consent screen off (the Mac's, the
@@ -235,7 +240,7 @@ export function mountExistingSession(clerk, config, root = document) {
       await ensureOrganization(clerk);
       const proceed = async () => {
         // An automatic continue never re-arms itself, so a bounce that keeps coming back stops at this screen.
-        if (pressed) rememberContinue(clerk, next);
+        if (pressed) rememberContinue(clerk, next, config);
         await clerk.redirectWithAuth(next ?? config.home);
       };
       // An automatic continue comes straight back from a pick already made, so only a press asks.
@@ -252,7 +257,7 @@ export function mountExistingSession(clerk, config, root = document) {
     catch { error.textContent = 'Could not switch accounts. Try again.'; }
   });
   // Going straight on keeps "Signing you in…" up; otherwise ask.
-  if (takeContinue(clerk, next)) go(false); else settle(root);
+  if (takeContinue(clerk, next, config)) go(false); else settle(root);
 }
 
 export function mountEmailPage(clerk, config, root = document) {
@@ -277,7 +282,7 @@ export function mountEmailPage(clerk, config, root = document) {
     result = value;
     if (value.status === 'complete' && value.createdSessionId) {
       await clerk.setActive({ session: value.createdSessionId });
-      const proceed = async () => { rememberContinue(clerk, next); await clerk.redirectWithAuth(next ?? config.home); };
+      const proceed = async () => { rememberContinue(clerk, next, config); await clerk.redirectWithAuth(next ?? config.home); };
       try {
         await ensureOrganization(clerk);
         if (skipsConsent(next, config) && await pickTeam(clerk, root, proceed)) return;
