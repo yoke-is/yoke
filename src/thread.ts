@@ -94,7 +94,7 @@ export type ChatEvent =
   | { type: "reaction"; id: string; at: number; target: string; emoji: string; on: boolean; author?: ReactionAuthor }
   /** `author` asked again for an answer to message `id`, which waits afresh from `at`. `resent`: its
    *  words went again, since its agent no longer had it; otherwise its agent was reminded of it. */
-  | { type: "asked_again"; id: string; at: number; resent: boolean; ticket?: string; author?: Author };
+  | { type: "asked_again"; id: string; at: number; resent: boolean; ticket?: string; retry?: number; author?: Author };
 
 /** Who reacted: a person, as any author, or an agent by its roster name. */
 export type ReactionAuthor = Author | { id?: string; name: string; role: "agent" };
@@ -149,8 +149,9 @@ export interface Turn {
   steered?: "entered" | "typed";
   /** The host pressed Escape on the cook mid-turn; the turn has no words of its own. */
   interrupted?: boolean;
-  /** The latest time someone asked again for an answer, and whether the words went again. */
-  askedAgain?: { at: number; resent: boolean };
+  /** The latest time someone asked again for an answer, and whether the words went again.
+   *  `retry`: Yoke asked on its own, and this was its retry number, from 1. */
+  askedAgain?: { at: number; resent: boolean; retry?: number };
 }
 
 /** Whether `viewer` wrote the turn, so it is drawn as "me". */
@@ -250,7 +251,7 @@ function buildTurns(events: ChatEvent[]): Turn[] {
     }
     if (e.type === "asked_again") {
       const asked = byId.get(e.id);
-      if (asked && e.at >= (asked.askedAgain?.at ?? 0)) asked.askedAgain = { at: e.at, resent: e.resent };
+      if (asked && e.at >= (asked.askedAgain?.at ?? 0)) asked.askedAgain = { at: e.at, resent: e.resent, ...(e.retry ? { retry: e.retry } : {}) };
       continue;
     }
     if (e.type === "cancelled") {
@@ -307,6 +308,10 @@ function buildTurns(events: ChatEvent[]): Turn[] {
   const kept = new Set(out.filter((t) => t.group_id && !deleted.has(t.id)).map((t) => t.group_id));
   return out.filter((t) => !deleted.has(t.id) || kept.has(t.group_id));
 }
+
+/** How many times Yoke asks again on its own for an unanswered message (`RETRY_MINUTES` in
+ *  src-tauri/src/chat/ask_again.rs). */
+export const AUTO_RETRIES = 6;
 
 export function waitState(t: Turn, now: number): "answered" | "cancelled" | "working" | "slow" {
   if (t.answered) return "answered";
@@ -554,6 +559,8 @@ function mentionSource(text: string): string {
 /** The recipient handles written outside code and quoted lines, as `mentionKey`s. Where a
  *  mention could mean more than one handle, `knows` picks the longest it knows. */
 export function authoredMentions(text: string, knows?: (key: string) => boolean): string[] {
+  // Most messages of a long thread mention no one, and masking their code and quotes is the slow part.
+  if (!text.includes("@")) return [];
   return mentionsIn(mentionSource(text), knows).map((m) => mentionKey(m.handle));
 }
 
