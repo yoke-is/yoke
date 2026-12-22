@@ -8,7 +8,7 @@ vi.mock("./app", () => app);
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 vi.mock("./chat", () => ({ replaceThread: vi.fn() }));
 vi.mock("./context", () => ({ controlContext: vi.fn(), withContext: (el: HTMLElement) => el }));
-vi.mock("./signin", () => ({ signedIn: (_: string, f: () => void) => f(), signInAgain: () => false }));
+vi.mock("./signin", () => ({ signedIn: (_: string, f: () => void) => f(), signInAgain: () => false, awaitsSignIn: () => false }));
 vi.mock("./role", () => ({ isGuestIn: () => false }));
 vi.mock("./canvas/live", () => ({ hostClosed: vi.fn() }));
 const { roomFacts, prepareInvite, waitingCards, waitingToJoin, askingToJoin, heldRequests } = await import("./room");

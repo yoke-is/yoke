@@ -2444,6 +2444,7 @@ mod tests {
                 at: 6_000,
                 file: "o1.md".into(),
                 text: "Research finished".into(),
+                by_concierge: false,
             },
             Event::Cancelled {
                 id: "m2".into(),
@@ -2569,6 +2570,7 @@ mod tests {
                 at: 3_000,
                 file: "o1.md".into(),
                 text: "Research finished".into(),
+                by_concierge: false,
             },
             sent("m2", 4_000, "Cap it", Author::default(), None),
         ];
