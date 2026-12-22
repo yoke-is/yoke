@@ -2073,7 +2073,8 @@ impl KitchenBridge {
         })
     }
 
-    /// Whether `author` is an invited person the host let in to `project` as an Owner.
+    /// Whether `author` is an invited person let in to `project` as an Owner, by the host or by
+    /// another Owner.
     pub(crate) fn asked_by_owner(&self, project: &Project, author: &Author) -> bool {
         author.role == Role::Guest
             && crate::room::is_admitted_owner(self.store.dir(), &project.id, &author.id)

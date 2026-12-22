@@ -1560,9 +1560,34 @@ pub fn path(app_dir: &Path, project: &str) -> PathBuf {
     app_dir.join("rooms").join(format!("{project}.json"))
 }
 
-/// Whether `member` is someone the host let in to `project` and invited as an Owner (role
-/// `owner`), by the host's own saved record. A record that can't be read says no.
+/// What this run of Yoke knows of a saved room's file, for [`is_admitted_owner`].
+#[derive(Default)]
+struct Checked {
+    /// The last write of it succeeded.
+    saved: bool,
+    /// Once the relay's member list was read: the members on file it no longer lists.
+    unlisted: Option<Vec<String>>,
+}
+
+static CHECKED: std::sync::Mutex<BTreeMap<PathBuf, Checked>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+fn checked<T>(path: &Path, f: impl FnOnce(&mut Checked) -> T) -> T {
+    let mut all = CHECKED.lock().unwrap_or_else(|e| e.into_inner());
+    f(all.entry(path.to_path_buf()).or_default())
+}
+
+/// Whether `member` is let in to `project` as an Owner now, by the host or by another Owner. The
+/// host's saved record says so, and counts only while it is known to be current: its last write
+/// succeeded, and the relay's member list, read since Yoke started, still has them. A removal
+/// whose save failed therefore leaves them, and until a save succeeds everyone, without it.
 pub fn is_admitted_owner(app_dir: &Path, project: &str, member: &str) -> bool {
+    let current = checked(&path(app_dir, project), |c| {
+        c.saved && (c.unlisted.as_ref()).is_some_and(|gone| !gone.iter().any(|g| g == member))
+    });
+    if !current {
+        return false;
+    }
     match HostRoom::load(app_dir, project) {
         Ok(Some(h)) => {
             !h.room.item_shares_only
@@ -1579,6 +1604,14 @@ pub fn is_admitted_owner(app_dir: &Path, project: &str, member: &str) -> bool {
 
 /// Write `room` to `path` in one step: a temp file (0600), then a rename over the old one.
 fn write_room(path: &Path, room: &Room) -> io::Result<()> {
+    // Not current while it is written, nor after a write that failed.
+    checked(path, |c| c.saved = false);
+    write_room_file(path, room)?;
+    checked(path, |c| c.saved = true);
+    Ok(())
+}
+
+fn write_room_file(path: &Path, room: &Room) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     std::fs::create_dir_all(path.parent().unwrap())?;
     let tmp = path.with_extension("tmp");
@@ -1750,6 +1783,7 @@ impl HostRoom {
         if let Some(dir) = self.rooms_parent() {
             forget_members(dir, &self.room.project);
         }
+        checked(&self.path, |c| *c = Checked::default());
         match std::fs::remove_file(&self.path) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
@@ -4068,6 +4102,11 @@ impl HostRoom {
     pub fn merge_read(&mut self, list: Vec<Member>, before: u64) {
         let fresh = self.removals == before;
         self.write_members_read(&list, fresh);
+        let unlisted = (self.room.members.iter())
+            .filter(|m| !list.iter().any(|l| l.id == m.id))
+            .map(|m| m.id.clone())
+            .collect();
+        checked(&self.path, |c| c.unlisted = Some(unlisted));
         if fresh {
             for id in std::mem::take(&mut self.unchecked_leaves) {
                 if !list.iter().any(|m| m.id == id && m.admitted) {
@@ -7000,6 +7039,55 @@ pub(crate) mod tests {
         assert!(
             RoomRole::Collaborator.rank() < lead.rank() && lead.rank() < RoomRole::Owner.rank()
         );
+    }
+
+    #[test]
+    fn an_owner_counts_only_while_the_saved_record_is_known_to_be_current() {
+        let d = tempfile::tempdir().unwrap();
+        let member = |id: &str, role| Member {
+            id: id.into(),
+            name: id.into(),
+            admitted: true,
+            role,
+            ..Default::default()
+        };
+        let mut room = new_room("P", "https://relay.invalid", "r1", "org", 0);
+        room.members = vec![
+            member("ana", RoomRole::Owner),
+            member("ben", RoomRole::Owner),
+        ];
+        let mut h = HostRoom::new(d.path(), room).unwrap();
+        let is = |who: &str| is_admitted_owner(d.path(), "P", who);
+        assert!(!is("ana"), "the relay's list not read yet");
+        let both = FakeMembers(h.room.members.clone());
+        h.refresh(&both).unwrap();
+        assert!(is("ana") && is("ben") && !is("cal"));
+
+        // Ben's removal can't be saved: the file still has him, and nobody counts until it can.
+        let blocked = path(d.path(), "P").with_extension("tmp");
+        std::fs::create_dir(&blocked).unwrap();
+        h.revoke("ben", &both).unwrap();
+        assert!(!is("ben") && !is("ana"));
+        let old = std::fs::read(path(d.path(), "P")).unwrap();
+        std::fs::remove_dir(&blocked).unwrap();
+        h.persist();
+        assert!(is("ana") && !is("ben"));
+
+        // Yoke restarts with the old file: no one before the relay's list, nor Ben after it.
+        std::fs::write(path(d.path(), "P"), old).unwrap();
+        checked(&path(d.path(), "P"), |c| *c = Checked::default());
+        let mut h = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        assert!(h.let_in("ben") && !is("ben") && !is("ana"));
+        let ana = FakeMembers(vec![member("ana", RoomRole::Owner)]);
+        h.refresh(&ana).unwrap();
+        assert!(is("ana") && !is("ben"));
+        // Made a Collaborator, then the room closed.
+        h.merge(vec![member("ana", RoomRole::Collaborator)]);
+        assert!(!is("ana"));
+        h.merge(vec![member("ana", RoomRole::Owner)]);
+        assert!(is("ana"));
+        h.close().unwrap();
+        assert!(!is("ana"));
     }
 
     #[test]

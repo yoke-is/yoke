@@ -1825,7 +1825,11 @@ mod tests {
     #[test]
     fn a_helper_handed_an_owners_message_at_yolo_is_told_their_merges_follow_the_threshold() {
         use crate::room::RoomRole;
-        for (role, merges) in [(RoomRole::Owner, true), (RoomRole::Collaborator, false)] {
+        for (role, removed, merges) in [
+            (RoomRole::Owner, false, true),
+            (RoomRole::Collaborator, false, false),
+            (RoomRole::Owner, true, false),
+        ] {
             let r = rig();
             let p = r.project("box", "chef", "/work/chef");
             let dir = r.bridge.store().dir();
@@ -1843,7 +1847,9 @@ mod tests {
                 role,
                 ..Default::default()
             });
-            crate::room::HostRoom::new(dir, room).unwrap();
+            let mut room = crate::room::HostRoom::new(dir, room).unwrap();
+            let relay = crate::room::tests::FakeMembers(room.room.members.clone());
+            room.refresh(&relay).unwrap();
             let t = Threads::new(dir);
             r.bridge.set_front_desk(&p, Some("desk")).unwrap();
             let fran = Author::guest("member-a", "Fran");
@@ -1854,12 +1860,24 @@ mod tests {
             else {
                 panic!("expected a recorded human ask")
             };
+            if removed {
+                // Removed while the desk has their message, and the save fails: the file still
+                // says they are a let-in Owner.
+                let blocked = crate::room::path(dir, &p.id).with_extension("tmp");
+                fs::create_dir(&blocked).unwrap();
+                room.revoke("member-a", &relay).unwrap();
+                let left = crate::room::HostRoom::load(dir, &p.id).unwrap().unwrap();
+                assert!(left.room.members[0].admitted && left.room.revoked.is_empty());
+            }
             let reply = progress(&id);
             write_reply(&r, &reply.file, &reply.text);
             t.poll(&r.bridge, &p.id).unwrap();
             let never = "never authorizes queueing or merging a PR";
             // The desk only passes work on and has no merge policy to follow.
-            assert!(tickets_to(&r, "desk")[0].contains(never), "{role:?}");
+            assert!(
+                tickets_to(&r, "desk")[0].contains(never),
+                "{role:?} {removed}"
+            );
             let handed = &tickets_to(&r, "fern")[0];
             assert_eq!(handed.contains("They are an Owner"), merges, "{handed}");
             assert_eq!(handed.contains(never), !merges, "{handed}");

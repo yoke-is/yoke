@@ -4032,7 +4032,9 @@ mod tests {
             });
         }
         room.revoked.push("removed".into());
-        crate::room::HostRoom::new(&dir, room).unwrap();
+        let mut room = crate::room::HostRoom::new(&dir, room).unwrap();
+        let listed = room.room.members.clone();
+        room.merge(listed);
         let t = Threads::new(&dir);
         // What the agent is told of merging for `id`, in a message and in a typed line.
         let told = |id: &str| {
