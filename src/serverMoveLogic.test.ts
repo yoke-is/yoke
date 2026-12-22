@@ -21,7 +21,7 @@ it("names what can't be undone, and who is affected", () => {
   expect(alone.title).toBe("Move Site to its project server?");
   expect(alone.detail[0]).toBe("This can't be undone. You also won't be able to stop sharing the project or remove it from Yoke.");
   const said = alone.detail.join(" ");
-  for (const fact of ["plain text it can read", "every earlier version", "read-only copy", "encrypted copy of the tasks that sharing kept is deleted", "chat so far stay on this Mac", "A private channel stays private there, and can never be opened to everyone again.", "Its Library, pictures and direct messages", "Anyone who uses this Mac can read what stays here, even when you're signed out of Yoke."])
+  for (const fact of ["plain text it can read", "every earlier version", "read-only copy", "encrypted copy of the tasks that sharing kept is deleted", "chat so far stay on this Mac", "A private channel stays private there, and can never be opened to everyone again.", "with the pictures in those comments", "Its Library, chat pictures and direct messages do too.", "Anyone who uses this Mac can read what stays here, even when you're signed out of Yoke."])
     expect(said).toContain(fact);
   expect(said).not.toContain("you let in stop");
   expect(moveQuestion("Site", 1).detail.at(-1)).toMatch(/^The person you let in stops seeing/);
