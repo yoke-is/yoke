@@ -462,6 +462,31 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_counts_when_it_comes_in_a_later_read_than_its_ask() {
+        let read = |s: &Swarm, tickets: serde_json::Value, reports: serde_json::Value| {
+            s.threads.note_activity(
+                &s.project,
+                serde_json::json!({"kitchen_id":"i1", "cursor":"c.1",
+                    "agents":[{"agent":{"name":"eng","execution":"e1","ready":true}}],
+                    "tickets":tickets, "reports":reports}),
+            );
+        };
+        let none = || serde_json::json!([]);
+        let ask =
+            || serde_json::json!([{"id":"t1","cook":"eng","text":format!("{YOKE_ASKS}{ASK} …")}]);
+        let s = Swarm::new(TASK);
+        assert_eq!(s.look(false).unwrap(), Look::Asked);
+        read(&s, ask(), none());
+        assert_eq!(s.look(false).unwrap(), Look::Waiting);
+        // An older runtime's report doesn't say how the turn ended.
+        let report = serde_json::json!([{"id":"r1","cook":"eng","ticket":"t1","text":"Done."}]);
+        read(&s, none(), report);
+        read(&s, ask(), none());
+        read(&s, none(), none());
+        assert_eq!(s.look(false).unwrap(), Look::Retired);
+    }
+
+    #[test]
     fn an_agent_whose_answer_cant_be_read_is_kept_and_not_asked_over_and_over() {
         let s = Swarm::new(TASK);
         assert_eq!(s.look(false).unwrap(), Look::Asked);
