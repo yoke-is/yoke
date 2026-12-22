@@ -302,13 +302,46 @@ it("a Viewer whose key never comes can't disturb a call whose one speaker has it
   p.join("ada");
   p.held("ada");
   p.join("vi", "watch");
-  p.join("wu", "watch");
-  p.held("wu");
+  // Someone who may speak has just come in, and may yet get the key.
+  p.at += 9_000;
+  p.join("bo");
   for (let i = 0; i < 5; i++) {
-    p.at += 10_000;
+    p.at += 1_000;
     expect(p.missing("vi").ended).toBeUndefined();
     expect(p.call).toMatchObject({ gen: 1, state: "live", keeper: "ada", key_misses: 0 });
   }
+});
+
+it("a speaker whose key never comes can't disturb a Viewer who has it", () => {
+  const p = project();
+  p.start("ada");
+  p.serve();
+  p.join("ada");
+  p.join("vi", "watch");
+  p.join("bo");
+  p.held("ada");
+  p.held("vi");
+  for (let i = 0; i < 5; i++) {
+    p.at += 10_000;
+    expect(p.missing("bo").ended).toBeUndefined();
+    expect(p.call).toMatchObject({ gen: 1, state: "live", keeper: "ada", key_misses: 0 });
+  }
+});
+
+it("when only the keeper has the key, a speaker it doesn't reach makes the next one", () => {
+  const p = project();
+  p.start("ada");
+  p.serve();
+  p.join("ada");
+  p.join("bo");
+  p.held("ada");
+  p.at += 10_000;
+  p.missing("bo");
+  expect(p.call).toMatchObject({ gen: 2, state: "changing", key_misses: 1 });
+  p.serve();
+  p.join("ada");
+  p.join("bo");
+  expect(p.call.keeper).toBe("bo");
 });
 
 it("someone who joins again may have lost the key, so the relay no longer says they have it", () => {

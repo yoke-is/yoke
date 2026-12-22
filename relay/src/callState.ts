@@ -176,9 +176,9 @@ export function step(state: State, event: CallEvent, at: number, fresh: (prefix:
       // them, and nobody else's call is touched.
       const other = call.people.find((x) => x.key && x.member !== call.keeper && speaks(call, x));
       if (other) return to({ ...call, keeper: other.member, keeper_since: at });
-      // Nobody else who may speak can hand it on, but it works, and a new one would cut off whoever
-      // is using it. The keeper's app sees who still has none, and sends it to them again.
-      if (call.people.some((x) => x.key)) return same;
+      // No other speaker has it. A new key would cut off anyone else who does, and is no help to a
+      // Viewer while the keeper has one that works: only another speaker could make it.
+      if (call.people.some((x) => x.key && (x.member !== call.keeper || !speaks(call, me)))) return same;
       const key_misses = call.key_misses + 1;
       return key_misses >= KEY_TRIES ? end(call, "no_key") : replace(call, { key_misses, not_keeper: call.keeper });
     }
