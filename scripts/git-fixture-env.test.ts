@@ -1,8 +1,8 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { gitFixtureEnv } from "./git-fixture-env";
 
 const made: string[] = [];
@@ -16,10 +16,13 @@ function signingRepo() {
   const gpg = join(dir, "gpg");
   writeFileSync(gpg, `#!/bin/sh\ntouch "${join(dir, "gpg-ran")}"\nexit 1\n`);
   chmodSync(gpg, 0o755);
-  execFileSync("git", ["init", "-q", "-b", "main", join(dir, "repo")]);
+  // Its own setup runs clear of the checkout the tests run in too, so the signing config can only
+  // land in this throwaway repo.
+  const env = gitFixtureEnv();
+  execFileSync("git", ["init", "-q", "-b", "main", join(dir, "repo")], { env });
   const repo = join(dir, "repo");
   for (const [k, v] of [["commit.gpgsign", "true"], ["tag.gpgsign", "true"], ["gpg.program", gpg]]) {
-    execFileSync("git", ["config", "--local", k, v], { cwd: repo });
+    execFileSync("git", ["config", "--local", k, v], { cwd: repo, env });
   }
   return { dir, repo };
 }
@@ -53,4 +56,21 @@ it("never signs when the caller passes no config of its own", () => {
   expect(git("commit", "-q", "--allow-empty", "-m", "fixture").status).toBe(0);
   expect(git("cat-file", "-p", "HEAD").stdout).not.toContain("gpgsig");
   expect(existsSync(join(dir, "gpg-ran"))).toBe(false);
+});
+
+it("keeps a fixture out of the checkout the tests run in", () => {
+  const foreign = mkdtempSync(join(tmpdir(), "git-fixture-env-foreign-"));
+  made.push(foreign);
+  mkdirSync(join(foreign, "work"));
+  vi.stubEnv("GIT_DIR", join(foreign, "work", ".git"));
+  vi.stubEnv("GIT_WORK_TREE", join(foreign, "work"));
+  try {
+    const { repo } = signingRepo();
+    const git = (...args: string[]) => spawnSync("git", args, { cwd: repo, encoding: "utf8", env: gitFixtureEnv(identity) });
+    expect(git("commit", "-q", "--allow-empty", "-m", "fixture").status).toBe(0);
+    expect(git("rev-parse", "--git-dir").stdout.trim()).toBe(".git");
+  } finally {
+    vi.unstubAllEnvs();
+  }
+  expect(readdirSync(join(foreign, "work"))).toEqual([]);
 });
