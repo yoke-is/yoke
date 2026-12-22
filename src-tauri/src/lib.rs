@@ -11611,6 +11611,15 @@ mod tests {
         let quiet = std::time::Duration::from_millis(300);
         crate::page_loads("main", Started, dir);
         crate::project_access::signed_in(who("ada"));
+        // Heard on another thread, which reads who is signed in as it gets there.
+        let until = std::time::Instant::now() + soon;
+        while SHOWN.writer(None) != Some(who("ada")) {
+            assert!(
+                std::time::Instant::now() < until,
+                "ada's sign-in wasn't heard"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         assert!(asked.recv_timeout(quiet).is_err(), "nobody's words yet");
         crate::project_access::signed_in(who("bea"));
         asked
