@@ -4,7 +4,7 @@ import { call, refreshProject, render, state, type GuestView } from "./app";
 import { noteTaskNews, tellArci } from "./arciTell";
 import { pruneAsks } from "./mergeAskStore";
 import { beadsRead } from "./beadsReads";
-import { SOON } from "./renderSoon";
+import { Arrival, SOON } from "./renderSoon";
 import type { AgentRequestState } from "./agentRequestLogic";
 import { agentActionError, requestActions } from "./agentRequestLogic";
 import { threadPostError } from "./agentThreadLogic";
@@ -197,7 +197,8 @@ export async function loadBeadIds(projectId: string, needsVerdict = false) {
     const changed = noteBeads(projectId, beads, read);
     // Only this read can settle a reply's verdict; a queued successor may be fresher.
     const verdictReady = !beadsAgain.has(projectId) && chat.beadReadPending.delete(projectId);
-    if (changed || verdictReady) render(SOON);
+    // A verdict is drawn beside its reply, in this project's chat alone.
+    if (changed || verdictReady) render(changed ? SOON : new Arrival(projectId));
   } catch (e) {
     if (revision !== trackerRevision.get(projectId)) return;
     heldBeads.delete(projectId);
@@ -972,6 +973,11 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
     const errors = polled.errors.filter(([m]) => m !== activityKey);
     const { agent_requests } = polled;
     const beforeReview = reviewNotice();
+    const drawNews = () => {
+      render(new Arrival(id));
+      // Every view shows the replies held for review, in any project.
+      if (reviewNotice() !== beforeReview) render(SOON);
+    };
     const reviews = errors.filter(([, why]) => why.startsWith(REVIEW_PREFIX));
     const by = reviewStatus.get(id) ?? new Map<string, { why: string; count: number }>();
     if (reviews.length) by.set(cmd, { why: reviews[0]![1], count: reviews.length });
@@ -996,7 +1002,7 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
     }
     // Nothing recorded since the last poll: the thread as shown stands.
     if (!events) {
-      if (errorsChanged || requestChanged) render();
+      if (errorsChanged || requestChanged) drawNews();
       return;
     }
     const savedChanged = tookBackendCopy(id, events);
@@ -1008,11 +1014,11 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
     noteThread(id, thread, viewerIn(id));
     // A reply may name beads filed since the last look.
     if (grew) void loadBeadIds(id, true);
-    if (changed) render();
+    if (changed) drawNews();
   } catch (e) {
     if (cmd !== "chat_poll") return;
     for (const t of open(id)) chat.pollError.set(t.id, (e as UiError).message);
-    render();
+    render(new Arrival(id));
   } finally {
     polling.delete(key);
   }
@@ -1036,7 +1042,7 @@ export function startPolling() {
       // Nothing left for the reply poll to check: what it last held is no longer held.
       else if (reviewStatus.get(id)?.delete("chat_poll") && !reviewStatus.get(id)!.size) reviewStatus.delete(id);
     }
-    if (reviewNotice() !== before) render();
+    if (reviewNotice() !== before) render(SOON);
   }, POLL_MS);
   setInterval(() => {
     for (const p of state.projects) void poll(p.id, "chat_outbox");
