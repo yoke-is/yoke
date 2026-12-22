@@ -1,3 +1,4 @@
+import { readOnce } from "./readOnce";
 import type { ChatEvent } from "./thread";
 
 /** Where a host message Yoke brought in from iMessage came from, as its mark says
@@ -18,7 +19,7 @@ export function imessageOrigin(text: string): { sent: number | null } | null {
 
 /** Whether the host's message `text` quotes one of their iMessages or an answer to it, as Yoke marks
  *  it (`IMESSAGE_QUOTED` in src-tauri/src/chat.rs). */
-export const quotesImessage = (text: string): boolean => /^<!-- yoke:imessage quoted\b/.test(text);
+export const quotesImessage = (text: string): boolean => text.startsWith("<!-- yoke:imessage quoted ");
 
 /** The ids of the lines in `events` that only the host sees: their iMessages, their messages that
  *  quote one, and the agents' and Yoke's lines about either. An answer has its message's id. */
@@ -30,7 +31,7 @@ export function hostOnlyIds(events: readonly ChatEvent[]): Set<string> {
 // Each update replaces the event array, so its rows share one reading of it.
 const known = new WeakMap<readonly ChatEvent[], Set<string>>();
 function readHostOnly(events: readonly ChatEvent[]): Set<string> {
-  const ids = new Set(events.flatMap((e) => (e.type === "sent" && ((e.author?.role ?? "host") === "host" ? e.text.includes("<!-- yoke:imessage ") : e.author?.role === "notice" && e.text.startsWith("<!-- yoke:imessage undelivered -->")) ? [e.id] : [])));
+  const ids = new Set(events.flatMap((e) => (e.type === "sent" && ((e.author?.role ?? "host") === "host" ? readOnce(e, e.text, "imessage", (t) => t.includes("<!-- yoke:imessage ")) : e.author?.role === "notice" && e.text.startsWith("<!-- yoke:imessage undelivered -->")) ? [e.id] : [])));
   if (ids.size) for (const e of events) if (e.type === "agent_chat" && e.reply_to && ids.has(e.reply_to)) ids.add(e.id);
   return ids;
 }

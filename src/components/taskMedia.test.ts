@@ -1,5 +1,7 @@
 // @vitest-environment happy-dom
 import { expect, it, vi } from "vitest";
+import { chat } from "../chat";
+import { HOST_ONLY } from "../imessageLogic";
 import { taskMediaGrid } from "./taskMedia";
 
 const key = "01M9MAJBPEPKKS6V7RJBGMYF46#2";
@@ -27,4 +29,14 @@ it("does not invent a message link for task-only media or a view without chat ac
   const io = access();
   expect(taskMediaGrid([image], "p", io)!.querySelector(".msg-pill")).toBeNull();
   expect(taskMediaGrid([{ ...image, source: { task: "demo-1", message: key } }], "p", { ...io, show: undefined })!.querySelector(".msg-pill")).toBeNull();
+});
+
+it("marks the pictures of a message only the host sees, and no others", () => {
+  const sent = (id: string, text: string) => ({ type: "sent" as const, id, at: 1, text, to: "p", label: "AD" });
+  chat.threads.set("p", [sent("i1", '<!-- yoke:imessage {"chat":"c","message":"m"} Private. -->\nLook'), sent("m1", "Look")]);
+  const page = { kind: "page" as const, id: "page", src: "http://localhost:3000/", alt: "Page" };
+  const tiles = ["i1", "i1#0", "m1", undefined].flatMap((message) => [image, page].map((m) => ({ ...m, source: { task: "demo-1", message } })));
+  const grid = taskMediaGrid(tiles as Parameters<typeof taskMediaGrid>[0], "p", access())!;
+  expect([...grid.querySelector(".task-media-grid")!.children].map((t) => t.hasAttribute(HOST_ONLY))).toEqual([true, true, true, true, false, false, false, false]);
+  chat.threads.delete("p");
 });
