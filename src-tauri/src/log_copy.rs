@@ -935,7 +935,7 @@ fn device_hits(text: &str, known: &Known) -> Vec<Hit> {
     static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{L}\p{N}\p{M}._-]+").unwrap());
     static NAMES: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(&format!(
-            r"(?i){DEVICES}|(?:^|[^a-z])(?:mac|mini|mba|air|studio)(?:[^a-z]|$)|\.(?:local|lan|ts\.net)$"
+            r"(?i){DEVICES}|(?:^|[^a-z])(?:mac|mini|mba|air|studio)(?:[^a-z]|$)|\.(?:local|lan|ts\.net)\.*$"
         ))
         .unwrap()
     });
@@ -957,9 +957,10 @@ fn device_hits(text: &str, known: &Known) -> Vec<Hit> {
         .flat_map(|n| [bare(n), latin(n), n.clone()])
         .flat_map(|n| words(&n).into_iter().map(|w| w.2))
         .collect();
-    // The host ssh's own errors name, whatever it is called.
-    static TOLD: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?:connect to host|resolve hostname) $").unwrap());
+    // The host an error from ssh, or Yoke's own about it, names, whatever it is called.
+    static TOLD: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?:connect to host|resolve hostname|can't reach) $").unwrap()
+    });
     let told = |at: usize| {
         let from = text[..at].char_indices().rev().nth(30).map_or(0, |c| c.0);
         TOLD.is_match(&text[from..at])
@@ -2727,6 +2728,13 @@ mod tests {
                 &known
             ),
             "yoke: ssh: connect to host [name] port 22: refused; ssh: Could not resolve hostname [name]: unknown"
+        );
+        assert_eq!(
+            cleaned(
+                "yoke: can't reach danaserver: gone; at Dana-Server.local.:22",
+                &known
+            ),
+            "yoke: can't reach [name]: gone; at [name]-[name].local.:22"
         );
         let line = "yoke: Host key verification failed; host is up; yoke-mac-arm64.dmg; .env.local; repair the pair; chair";
         assert_eq!(cleaned(line, &known), line);
