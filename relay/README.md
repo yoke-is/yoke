@@ -40,7 +40,7 @@ npm run test:node      # the Mac's real node against that server (a Mac with Rus
 npm run deploy:staging # https://relay-staging.yoke.is; never yoke.is itself
 npm run deploy:production              # yoke.is/api/rooms*, /api/projects*, /api/nodes*, /api/orgs/*, /api/memory/*, /api/speech/*, /api/account,
                                        # /api/account/photo, /api/account/projects, /api/credits*, /api/health, /s/*, /m/*, /sign-in*, /sign-up*,
-                                       # /signed-in*, /auth-logo.svg, /preview/*, /preview-open/*, /api/preview-*, /api/deploys and /api/deploys/* (see wrangler.toml)
+                                       # /signed-in*, /auth-logo.svg, /.well-known/apple-app-site-association, /preview/*, /preview-open/*, /api/preview-*, /api/deploys and /api/deploys/* (see wrangler.toml)
 ```
 
 Both relay Workers, `yoke-relay` and `yoke-relay-staging`, are in one Cloudflare account. It isn't the
@@ -376,6 +376,12 @@ unset, nothing is pushed. The provider token is signed with ES256 and reused
 for 50 minutes, or replaced sooner (but not within 20 minutes) when APNs
 refuses it. Alerts for one room replace each other on the phone
 (`apns-collapse-id`), and APNs keeps trying an offline phone for 24 hours.
+
+`GET /.well-known/apple-app-site-association` names the same team and app under
+`webcredentials`, which is how Apple lets the iPhone app claim an https address on
+this host for its sign-in. It answers 404 until `APNS_TEAM_ID` and `APNS_TOPIC`
+are set. That address is `/signed-in/iphone`: iOS hands it to the app, so its page
+shows only when that didn't happen, and asks the person to log in again.
 
 ## WebSocket `GET /api/rooms/<room>/ws`
 
