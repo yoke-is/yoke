@@ -8,6 +8,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+# Git's checkout-specific variables, cleared for each fixture: read once, not once a test.
+LOCAL_ENV_VARS = subprocess.check_output(["git", "rev-parse", "--local-env-vars"], text=True).split()
+
 spec = importlib.util.spec_from_file_location("publish", Path(__file__).with_name("publish.py"))
 publisher = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(publisher)
@@ -32,7 +35,7 @@ class PublishTest(unittest.TestCase):
         environment = patch.dict(os.environ)
         environment.start()
         self.addCleanup(environment.stop)
-        for name in subprocess.check_output(["git", "rev-parse", "--local-env-vars"], text=True).split():
+        for name in LOCAL_ENV_VARS:
             os.environ.pop(name, None)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -46,13 +49,19 @@ class PublishTest(unittest.TestCase):
         for repo, options in ((self.remote, ["--bare"]), (self.repo, ["-b", "main"])):
             subprocess.run(["git", "-c", f"core.hooksPath={hooks}", "init", *options, str(repo)],
                            check=True, capture_output=True)
-            publisher.git(repo, "config", "--local", "core.hooksPath", str(hooks))
-        self.git("config", "user.name", "Test")
-        self.git("config", "user.email", "test@example.com")
+        # Written straight into each repo's config: one `git config` call per setting cost every
+        # test seven more git processes, and the suite runs in one test with a fixed time limit.
         # Throwaway commits must not depend on the person's own signing setup (a gpg waiting on a passphrase).
-        self.git("config", "commit.gpgsign", "false")
-        self.git("config", "tag.gpgsign", "false")
-        self.git("remote", "add", "origin", str(self.remote))
+        with open(self.remote / "config", "a") as config:
+            config.write(f"[core]\n\thooksPath = {json.dumps(str(hooks))}\n")
+        with open(self.repo / ".git" / "config", "a") as config:
+            config.write(
+                f"[core]\n\thooksPath = {json.dumps(str(hooks))}\n"
+                "[user]\n\tname = Test\n\temail = test@example.com\n"
+                "[commit]\n\tgpgsign = false\n[tag]\n\tgpgsign = false\n"
+                f"[remote \"origin\"]\n\turl = {json.dumps(str(self.remote))}\n"
+                "\tfetch = +refs/heads/*:refs/remotes/origin/*\n"
+            )
         self.first = self.commit("first")
         self.write_images(self.first)
 
