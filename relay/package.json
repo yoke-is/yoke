@@ -12,6 +12,7 @@
     "test:selfhost": "node scripts/selfhost-local.mjs",
     "prepackage:selfhost": "npm run build:redact",
     "package:selfhost": "node scripts/package-selfhost.mjs",
+    "pretest:node": "npm run build:redact",
     "test:node": "node scripts/node-local.mjs",
     "test:preview-access": "node scripts/preview-access-local.mjs",
     "test:shared-item": "../scripts/slot.sh -- node scripts/shared-item-local.mjs",
