@@ -292,7 +292,11 @@ async fn sign_in(
 
 async fn sign_in_with(app: tauri::AppHandle, session: &Session) -> Result<Account, String> {
     let attempt = Attempt::new();
-    let url = with(session, |a| Ok(attempt.url(a.config()))).map_err(|e| e.to_string())?;
+    let url = with(
+        session,
+        |a| Ok(attempt.url(a.config(), auth::SIGN_IN_RELAY)),
+    )
+    .map_err(|e| e.to_string())?;
     // The sheet blocks until the person finishes with it.
     let redirect = tauri::async_runtime::spawn_blocking(move || {
         app.web_auth().authenticate(&url, auth::SCHEME)

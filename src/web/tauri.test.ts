@@ -17,12 +17,21 @@ async function rosterBridge(access: string, admitted: boolean, send = vi.fn()) {
   const frame = (data: object) => socket.onmessage!({ data: JSON.stringify(data) } as MessageEvent);
   frame({ type: 'hello', host, member: 'me', admitted, access });
   await vi.waitFor(async () => expect(await bridge.invoke('guest_view')).toMatchObject({ admitted, access }));
+  // Once let in, the guest's first frame tells the host it came; the tests count what follows.
+  if (admitted) await vi.waitFor(() => expect(send.mock.calls.map(([t]) => JSON.parse(t).type)).toEqual(['presence']));
+  send.mockClear();
   return { bridge, store, person, room, key, host, frame, send };
 }
 
 it('lists an admitted browser Owner’s roster through the host’s sealed reply', async () => {
   const f = await rosterBridge('owner', true);
-  const members = [{ id: 'guest-1', name: 'Margo', admitted: true, role: 'viewer' }];
+  const members = [
+    { id: 'guest-1', name: 'Margo', admitted: true, role: 'viewer' },
+    { id: 'guest-2', name: 'Lena', admitted: true, role: 'lead' },
+    { id: 'guest-3', name: 'Omar', admitted: true, role: 'owner' },
+    { id: 'guest-4', name: 'Cleo', admitted: false, role: 'collaborator' },
+    { id: 'guest-5', name: 'Nico', admitted: true },
+  ];
   let replyKey: string | undefined;
   f.send.mockImplementation(text => {
     const sent = JSON.parse(text);
@@ -46,6 +55,22 @@ it('lists an admitted browser Owner’s roster through the host’s sealed reply
     expect((await f.store.rooms(f.person))[0].outbox).toBeUndefined();
     await expect(f.bridge.invoke('guest_members', { id: f.room, act: 'remove', member: 'guest-1' })).rejects.toMatchObject({ kind: 'not_in_browser' });
     expect(f.send).toHaveBeenCalledOnce();
+  } finally { f.bridge.dispose(); f.store.db.close(); }
+});
+
+it('refuses a roster that names a role this browser doesn’t know', async () => {
+  const f = await rosterBridge('owner', true);
+  f.send.mockImplementation(text => {
+    const { id, plain } = open(f.key, 'guest', 'send', f.room, JSON.parse(text).body);
+    const bytes = (data: unknown) => new TextEncoder().encode(JSON.stringify(data));
+    const members = [{ id: 'guest-1', name: 'Margo', admitted: true, role: 'admin' }];
+    const reply = seal(parseKey(JSON.parse(new TextDecoder().decode(plain)).reply)!, 'host', 'answer', f.room, id, bytes({ members }));
+    f.frame({ type: 'ack', from: f.host, seq: 1, body: seal(f.key, 'host', 'ack', f.room, id,
+      bytes({ id, ack: { status: 'answered', reply } })) });
+  });
+  try {
+    await expect(f.bridge.invoke('guest_members', { id: f.room, act: 'list' }))
+      .rejects.toThrow("The host's Yoke didn't send a readable member list. Try again.");
   } finally { f.bridge.dispose(); f.store.db.close(); }
 });
 

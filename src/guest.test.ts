@@ -139,6 +139,43 @@ describe("the web app's start page", () => {
     }
   });
 
+  it("says why a link in the box can't be kept instead of signing in without it, and signs in once it is cleared", async () => {
+    await signIn(null);
+    press("Join project");
+    box()!.value = "https://elsewhere.example/join/abc#k=key&i=secret";
+    app.call.mockImplementation(async (cmd: string, args?: { link?: string }) => {
+      if (cmd === "web_prepare_invite") throw new Error(args?.link ? "This invite names an untrusted relay. Ask the host for a new link." : "That isn't a Yoke invite link.");
+      return true;
+    });
+    press("Sign up or log in");
+    await vi.waitFor(() => expect(welcome(start).querySelector(".error")?.textContent).toBe("This invite names an untrusted relay. Ask the host for a new link. To sign in without it, clear the box."));
+    expect(box()!.value).toContain("elsewhere");
+    const { resetSignIn, signInOverlay } = await import("./signin");
+    expect(signInOverlay()).toBeNull();
+    // A good link pasted instead, and Join: the old reason goes, also when the sign-in is closed.
+    const refuse = app.call.getMockImplementation()!;
+    app.call.mockImplementation(async () => true);
+    box()!.value = INVITE;
+    welcome(start).querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => expect(signInOverlay()).not.toBeNull());
+    expect(welcome(start).querySelector(".error")).toBeNull();
+    resetSignIn();
+    await signIn(null);
+    app.call.mockImplementation(refuse);
+    box()!.value = " ";
+    press("Sign up or log in");
+    await vi.waitFor(() => expect(signInOverlay()).not.toBeNull());
+    expect(welcome(start).querySelector(".error")).toBeNull();
+    // On another step the box isn't on screen, so what is left in it doesn't stop a sign-in.
+    resetSignIn();
+    await signIn(null);
+    box()!.value = "junk";
+    press("Back");
+    app.call.mockImplementation(async (cmd: string) => { if (cmd === "web_prepare_invite") throw new Error("no"); return true; });
+    press("Sign up or log in");
+    await vi.waitFor(() => expect(signInOverlay()).not.toBeNull());
+  });
+
   it("goes back to the two choices, with an empty box, once the invite is used", async () => {
     await signIn("Sam Rivera");
     await openInvite();
@@ -589,7 +626,7 @@ describe("an invite link Yoke was opened with", () => {
     await takeJoinLink();
     const waiting = welcome(() => {});
     expect(waiting.querySelector<HTMLTextAreaElement>("textarea[name=link]")!.value).toBe("yoke://join/abc#k=key&i=secret");
-    expect(waiting.querySelector("[role=status]")!.textContent).toContain("hasn't reached its relay yet");
+    expect(waiting.querySelector("[role=status]")!.textContent).toContain("hasn't reached its server yet");
     // The check's next try can be far off, so Join is open meanwhile: joining asks the relay itself.
     expect(waiting.querySelector<HTMLButtonElement>("button[type=submit]")!.disabled).toBe(false);
     // Clearing the field to paste another link doesn't take the form away.

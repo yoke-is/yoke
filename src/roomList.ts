@@ -132,7 +132,7 @@ export function roomListSection(call: Call): HTMLElement {
     const kids: (HTMLElement | null)[] = [
       h("h2", {}, "Shared projects"),
       h("p", { class: "help" }, "Stopping disconnects everyone."),
-      settingsHelp("Each project you invite people to is shared through Yoke's relay. Stop sharing one you no longer use: everyone in it is disconnected, and you can share it again later."),
+      settingsHelp("Each project you invite people to is shared through Yoke's server. Stop sharing one you no longer use: everyone in it is disconnected, and you can share it again later."),
       status ? h("p", { class: "notice" }, status) : null,
       listError ? h("p", { class: "notice" }, listError) : null,
       ...unlisted.map((u) => h("p", { class: "notice" }, u)),

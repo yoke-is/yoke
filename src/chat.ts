@@ -4,7 +4,7 @@ import { call, refreshProject, render, state, type GuestView } from "./app";
 import { noteTaskNews, tellArci } from "./arciTell";
 import { pruneAsks } from "./mergeAskStore";
 import { beadsRead } from "./beadsReads";
-import { SOON } from "./renderSoon";
+import { Arrival, SOON } from "./renderSoon";
 import type { AgentRequestState } from "./agentRequestLogic";
 import { agentActionError, requestActions } from "./agentRequestLogic";
 import { threadPostError } from "./agentThreadLogic";
@@ -25,7 +25,7 @@ import { cooksOf } from "./agentLogic";
 import { steerRefusal } from "./steerLogic";
 import { isGuestIn, ownProjects, roleIn, viewerIn } from "./role";
 import { ALL_AGENTS } from "./groupMentionLogic";
-import { HOST, answeredCook, authoredMentions, mentionKey, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, routeOf, isBotRoute, turns, type Author, type ChatEvent, type Routes, type SwarmTarget, type Target, type Turn } from "./thread";
+import { asShown, HOST, answeredCook, authoredMentions, mentionKey, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, routeOf, isBotRoute, turns, waitingSince, type Author, type ChatEvent, type Routes, type SwarmTarget, type Target, type Turn } from "./thread";
 import { forgetList, keepList } from "./beadLists";
 import { decodeReply } from "./replyLogic";
 import { channelName, currentChannel, limitedChannel, placeSent, sendingIn } from "./components/channelsPanel";
@@ -110,6 +110,17 @@ export function savedThread(id: string): readonly ChatEvent[] | undefined {
   return savedCopies.get(id);
 }
 
+/** A redraw this long freezes the window (clicks and scrolling wait), so it goes into Yoke's log. */
+export const SLOW_DRAW_MS = 1000;
+let slowDrawLogged = -Infinity;
+/** Log a redraw of `ms` milliseconds when it was slow, with how many events the thread on screen
+ *  holds and never their words; at most once a minute, so a busy Mac doesn't fill the log. */
+export function noteDraw(ms: number, events: number, now = Date.now()) {
+  if (ms < SLOW_DRAW_MS || now - slowDrawLogged < 60_000) return;
+  slowDrawLogged = now;
+  void call("log_ui", { line: `slow redraw: ${Math.round(ms)} ms, ${events} events in the thread on screen` }).catch(() => {});
+}
+
 export function threadTurns(projectId: string): Turn[] {
   return turns(chat.threads.get(projectId) ?? []);
 }
@@ -186,7 +197,8 @@ export async function loadBeadIds(projectId: string, needsVerdict = false) {
     const changed = noteBeads(projectId, beads, read);
     // Only this read can settle a reply's verdict; a queued successor may be fresher.
     const verdictReady = !beadsAgain.has(projectId) && chat.beadReadPending.delete(projectId);
-    if (changed || verdictReady) render(SOON);
+    // A verdict is drawn beside its reply, in this project's chat alone.
+    if (changed || verdictReady) render(changed ? SOON : new Arrival(projectId));
   } catch (e) {
     if (revision !== trackerRevision.get(projectId)) return;
     heldBeads.delete(projectId);
@@ -311,7 +323,11 @@ export async function loadThreads(projects: Project[]) {
       .filter((p) => !chat.threads.has(p.id))
       .map(async (p) => {
         try {
-          const events = await call<ChatEvent[]>("chat_history", { id: p.id });
+          // With its cursor, so the first poll reads only what came after it, not the whole
+          // thread again; a joined room's thread (and an older backend) comes without one.
+          const got = await call<ChatEvent[] | Polled>("chat_history", { id: p.id, cursor: true });
+          const events = Array.isArray(got) ? got : got.events;
+          if (!Array.isArray(got) && typeof got.cursor === "number") held.set(p.id, { cursor: got.cursor, events });
           baseline(p.id, events);
           savedCopies.set(p.id, events);
           chat.threads.set(p.id, events);
@@ -701,7 +717,7 @@ export async function agentRequestAction(p: Project, id: string, action: "cancel
     const sent = held.get(p.id);
     const snapshot = await call<AgentSnapshot>("chat_agent_action", {id:p.id,message:id,action,confirm,...(sent ? {since: sent.cursor} : {})});
     chat.agentRequests.set(p.id, isGuestIn(p.id) ? [] : snapshot.agent_requests ?? []);
-    const took = takePolled(held.get(p.id), sent, snapshot);
+    const took = takePolled(held.get(p.id), sent, snapshot, chat.threads.get(p.id));
     if (took.held) held.set(p.id, took.held);
     else held.delete(p.id);
     if (took.copy) {
@@ -725,7 +741,7 @@ export async function agentThreadPost(project: string, text: string): Promise<{ 
   try {
     const sent = held.get(project);
     const snapshot = await call<AgentSnapshot>("agent_thread_post", { id: project, text, ...(sent ? { since: sent.cursor } : {}) });
-    const took = takePolled(held.get(project), sent, snapshot);
+    const took = takePolled(held.get(project), sent, snapshot, chat.threads.get(project));
     if (took.held) held.set(project, took.held);
     else held.delete(project);
     if (took.copy) {
@@ -743,15 +759,27 @@ export async function agentThreadPost(project: string, text: string): Promise<{ 
   }
 }
 
-/** Send the same text again to whoever got it: the same chief of staff, or the same cook. */
+/** Messages being asked again now, by id. */
+const askingAgain = new Set<string>();
+export const isAskingAgain = (id: string) => askingAgain.has(id);
+
+/** Ask again for an answer to the host's message `t`. The core reminds its agent while it still has
+ *  the message, and sends the words again only when it doesn't, so no second copy waits; either
+ *  way the message's own line says it was asked again, and its wait starts over. */
 export async function askAgain(p: Project, t: Turn) {
-  // The channel it is shown in when pressed, not the one on screen once its pictures are read.
-  const channel = currentChannel(p.id);
+  if (askingAgain.has(t.id)) return;
+  askingAgain.add(t.id);
+  chat.sendError.delete(p.id);
+  render();
   try {
     const [text, context] = await Promise.all([inlineImages(p.id, t.text), t.context === undefined ? undefined : inlineImages(p.id, t.context)]);
-    await sendTo(p, t.to, text, context, t.cook, false, [], false, channel);
+    const e = await call<ChatEvent>("chat_ask_again", { id: p.id, message: t.id, text, ...(context ? { context } : {}) });
+    const current = chat.threads.get(p.id) ?? [];
+    if (!current.some((item) => eventKey(item) === eventKey(e))) chat.threads.set(p.id, [...current, e]);
   } catch (e) {
-    chat.sendError.set(p.id, `couldn't send again: ${(e as UiError).message}`);
+    chat.sendError.set(p.id, `couldn't ask again: ${(e as UiError).message}`);
+  } finally {
+    askingAgain.delete(t.id);
     render();
   }
 }
@@ -892,9 +920,10 @@ function countRoomConversations(id: string, events: ChatEvent[]) {
 export function replaceThread(id: string, events: ChatEvent[]) {
   // No cursor came with it: the next poll reads the whole thread again.
   held.delete(id);
-  tookBackendCopy(id, events);
-  chat.threads.set(id, events);
-  noteThread(id, events, viewerIn(id));
+  const copy = asShown(events, chat.threads.get(id) ?? []);
+  tookBackendCopy(id, copy);
+  chat.threads.set(id, copy);
+  noteThread(id, copy, viewerIn(id));
 }
 
 /** Drop a project's thread once this Mac has left it: joined again, it is read afresh. */
@@ -944,6 +973,11 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
     const errors = polled.errors.filter(([m]) => m !== activityKey);
     const { agent_requests } = polled;
     const beforeReview = reviewNotice();
+    const drawNews = () => {
+      render(new Arrival(id));
+      // Every view shows the replies held for review, in any project.
+      if (reviewNotice() !== beforeReview) render(SOON);
+    };
     const reviews = errors.filter(([, why]) => why.startsWith(REVIEW_PREFIX));
     const by = reviewStatus.get(id) ?? new Map<string, { why: string; count: number }>();
     if (reviews.length) by.set(cmd, { why: reviews[0]![1], count: reviews.length });
@@ -952,7 +986,7 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
     const requests = isGuestIn(id) ? [] : agent_requests;
     const requestChanged = requests !== undefined && JSON.stringify(chat.agentRequests.get(id) ?? []) !== JSON.stringify(requests);
     if (requests) chat.agentRequests.set(id, requests);
-    const took = takePolled(held.get(id), sent, polled);
+    const took = takePolled(held.get(id), sent, polled, chat.threads.get(id));
     if (took.held) held.set(id, took.held);
     else held.delete(id);
     const events = took.copy;
@@ -968,7 +1002,7 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
     }
     // Nothing recorded since the last poll: the thread as shown stands.
     if (!events) {
-      if (errorsChanged || requestChanged) render();
+      if (errorsChanged || requestChanged) drawNews();
       return;
     }
     const savedChanged = tookBackendCopy(id, events);
@@ -980,11 +1014,11 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
     noteThread(id, thread, viewerIn(id));
     // A reply may name beads filed since the last look.
     if (grew) void loadBeadIds(id, true);
-    if (changed) render();
+    if (changed) drawNews();
   } catch (e) {
     if (cmd !== "chat_poll") return;
     for (const t of open(id)) chat.pollError.set(t.id, (e as UiError).message);
-    render();
+    render(new Arrival(id));
   } finally {
     polling.delete(key);
   }
@@ -995,7 +1029,7 @@ function open(id: string): Turn[] {
 }
 
 export function inWindow(t: Turn): boolean {
-  return Date.now() - t.at < POLL_FOR_MS;
+  return Date.now() - waitingSince(t) < POLL_FOR_MS;
 }
 
 /** Poll every thread with an open message, and every project's thread now and then for what
@@ -1008,7 +1042,7 @@ export function startPolling() {
       // Nothing left for the reply poll to check: what it last held is no longer held.
       else if (reviewStatus.get(id)?.delete("chat_poll") && !reviewStatus.get(id)!.size) reviewStatus.delete(id);
     }
-    if (reviewNotice() !== before) render();
+    if (reviewNotice() !== before) render(SOON);
   }, POLL_MS);
   setInterval(() => {
     for (const p of state.projects) void poll(p.id, "chat_outbox");
