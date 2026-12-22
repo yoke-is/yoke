@@ -3938,7 +3938,8 @@ describe("device chains", () => {
     const ada = await guest(r);
     await runInDurableObject(stub(r.room), (_: Room, state) => {
       for (let m = 0; m < 50; m++) state.storage.sql.exec("INSERT INTO members (id, admitted, created) VALUES (?, 1, 0)", `user_other${m}`);
-      for (let i = 0; i < CHAIN_ROOM_MAX; i++) {
+      // One past the limit, as when someone who left comes back.
+      for (let i = 0; i <= CHAIN_ROOM_MAX; i++) {
         state.storage.sql.exec("INSERT INTO device_chain VALUES (?, ?, 'T', 'G', 'S', NULL, 0, 0)", `user_other${i % 50}`, device(i));
       }
     });
@@ -3947,9 +3948,11 @@ describe("device chains", () => {
     expect(await error(over)).toBe("too_many_rows");
     // Members' rows filled it, not the host's.
     expect((await put(r, r.hostToken, [row(ada.member, device(1))])).status).toBe(204);
+    // Past the limit, a write that adds no row still goes through: Ada's revocation of a row.
+    expect((await put(r, ada.token, [row(ada.member, device(1), "R".repeat(200))])).status).toBe(204);
     // A chain kept for someone who left counts again only once they are back.
     await runInDurableObject(stub(r.room), (_: Room, state) => {
-      state.storage.sql.exec("DELETE FROM members WHERE id = 'user_other0'");
+      state.storage.sql.exec("DELETE FROM members WHERE id IN ('user_other0', 'user_other1')");
     });
     expect((await put(r, ada.token, [row(ada.member, device(2))])).status).toBe(204);
   });

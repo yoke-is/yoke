@@ -169,8 +169,10 @@ export function forgetMemberKeys(sql: SqlStorage, member: string) {
  *  signs adding a new one (K3), kept until the host countersigns it. `revoked` caches the
  *  revocation the host confirmed, which devices check for themselves; `host` marks a row the host
  *  wrote. A revocation a member posts (K9) waits in `chain_revocations` instead, a few per device,
- *  so one Mac's junk never takes the place of another's real one, until the host confirms one
- *  (writing it in `revoked`) or declines it by name. */
+ *  so junk never overwrites a real one, until the host confirms one (writing it in `revoked`)
+ *  or declines it by name. The relay can't check their signatures, so a Mac of the member's that
+ *  fills a device's PENDING_MAX slots with junk keeps further ones out until the host declines
+ *  those; the host can always revoke a device itself. */
 export const DEVICE_CHAIN_TABLE = `CREATE TABLE IF NOT EXISTS device_chain (
   member TEXT NOT NULL, device TEXT NOT NULL, statement TEXT NOT NULL, signature TEXT NOT NULL,
   signer TEXT NOT NULL, revoked TEXT, created INTEGER NOT NULL, host INTEGER NOT NULL,
@@ -232,6 +234,7 @@ export function writeChainRows(
   }
   const sql = storage.sql;
   const now = Date.now();
+  let added = false;
   try {
     return storage.transactionSync(() => {
       for (const r of rows) {
@@ -253,6 +256,7 @@ export function writeChainRows(
           if (had?.revoked) throw new ChainRollback("revoked");
           if (had?.host) throw new ChainRollback("row_held");
         }
+        added ||= !had;
         sql.exec(
           `INSERT INTO device_chain (member, device, statement, signature, signer, revoked, created, host) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT (member, device) DO UPDATE SET statement = excluded.statement, signature = excluded.signature,
@@ -260,6 +264,9 @@ export function writeChainRows(
           r.member, r.device, r.statement, r.signature, r.signer, r.revoked, now, isHost ? 1 : 0,
         );
       }
+      // Only a write that adds a row is held to the limits, so a room past one (when people who
+      // left come back) still takes revocations and changes to rows it holds.
+      if (!added) return "ok";
       const mine = isHost ? 1 : 0;
       const count = (where: string, ...args: SqlStorageValue[]) =>
         sql.exec<{ n: number }>(`SELECT count(*) AS n FROM device_chain WHERE host = ? ${where}`, mine, ...args).one().n;
