@@ -457,6 +457,41 @@ it("a reply edited while signing in again waits for Post instead of going by its
   expect(replyBox().value).toBe("Second thoughts");
 });
 
+it("a reply in a project on the server goes in words once the relay says so, under the same id", async () => {
+  await signedInMember();
+  replyBox().value = "Looks good";
+  const moved = () => new Response(JSON.stringify({ error: "tasks_on_server" }), { status: 409 });
+  const before = requests.length;
+  answers = [moved, () => { throw new Error("offline"); }];
+  postButton().click();
+  await vi.waitFor(() => expect(replyStatus()).toBe("Your reply didn't send. Try again."));
+  answers = [moved, () => new Response(JSON.stringify({ status: "posted" }), { status: 201 })];
+  postButton().click();
+  await vi.waitFor(() => expect(sent()).toEqual(["Looks good"]));
+  expect(replyStatus()).toBe("Posted in the project's chat.");
+  const posts = requests.slice(before).map((r) => JSON.parse(r.body!));
+  expect(posts.map((b) => Object.keys(b))).toEqual([["id", "sealed"], ["id", "text"], ["id", "sealed"], ["id", "text"]]);
+  expect(new Set(posts.map((b) => b.id)).size).toBe(1);
+  expect(posts[3].text).toBe("Reply on the shared task fixture-2.5\n\nLooks good");
+  expect(replyBox().value).toBe("");
+});
+
+it("a reply already posted from another account used on the page isn't offered to post again", async () => {
+  await signedInMember();
+  replyBox().value = "Only once";
+  const refused = (error: string, status = 409) => () => new Response(JSON.stringify({ error }), { status });
+  answers = [refused("tasks_on_server"), refused("id_used")];
+  postButton().click();
+  await vi.waitFor(() => expect(replyStatus()).toBe("Already in the project's chat, from the account you used here before."));
+  expect(replyBox().value).toBe("");
+  expect(sent()).toEqual(["Only once"]);
+  // Refused in words for another reason, the page says that one.
+  replyBox().value = "Again";
+  answers = [refused("tasks_on_server"), refused("viewer", 403)];
+  postButton().click();
+  await vi.waitFor(() => expect(document.querySelector("#reply-note")?.textContent).toBe("Viewers can't post in this project. Your draft is kept here to copy."));
+});
+
 it("a reply the host's Yoke wouldn't read is kept to copy, with the note to open the item in Yoke", async () => {
   await signedInMember();
   replyBox().value = "Only for links";
@@ -513,6 +548,38 @@ it("shows a task as its panel in the app: its pill, its details, and its referen
   expect(article.textContent).toContain("not yoke-7k2.45.");
   expect(article.querySelector("b")).toBeNull();
   expect(article.textContent).toContain("<b>kept as words</b>");
+});
+
+it("draws tasks and epics a link for anyone hides as task-••• and epic-•••, opening the item by its link", async () => {
+  snapshot = {
+    kind: "task", id: "hidden-1", level: "full", title: "Done in task-•••", project: "Yoke",
+    text: "Follows hidden-2 under hidden-3; see task-•••, PR #••• and hidden-4.",
+    status: "blocked", priority: 2, parent: "hidden-3",
+    refs: [
+      { id: "hidden-2", epic: false, status: "done", priority: 2 },
+      { id: "hidden-3", epic: true, status: "blocked", priority: 1 },
+    ],
+  };
+  await open();
+  await vi.waitFor(() => expect(document.querySelector(".item-pill")).not.toBeNull());
+  const self = document.querySelector<HTMLAnchorElement>("header .item-pill")!;
+  expect(self.querySelector(".pill-id")!.textContent).toBe("task-•••");
+  expect(self.hasAttribute("href")).toBe(false);
+  expect(self.title).not.toContain("hidden-");
+  const article = document.querySelector("article")!;
+  expect(pills(article).map((p) => [p.textContent, p.hasAttribute("href")])).toEqual([["task-•••P2", false], ["epic-•••P1", false]]);
+  // An alias with no mark stays a word; nothing else reads as an id.
+  expect(article.textContent).toContain("see task-•••, PR #••• and hidden-4.");
+  expect(document.querySelector("h1")!.textContent).toBe("Done in task-•••");
+  expect(link("Open in app")!.getAttribute("href")).toBe("yoke://shared-item?" + new URLSearchParams({ room: ROOM, kind: "task", share: SHARE }));
+});
+
+it("reads hidden-1 as an id like any other when nothing was hidden at the full level", async () => {
+  snapshot = { ...task, id: "hidden-1", level: "floor", refs: [], parent: undefined };
+  await open();
+  await vi.waitFor(() => expect(document.querySelector(".item-pill")).not.toBeNull());
+  expect(document.querySelector("header .item-pill .pill-id")!.textContent).toBe("task-1");
+  expect(link("Open in app")!.getAttribute("href")).toBe("yoke://shared-item?" + new URLSearchParams({ room: ROOM, kind: "task", id: "hidden-1" }));
 });
 
 it("lays out an epic's tasks by status, as its panel does", async () => {
@@ -1027,11 +1094,14 @@ it.each(["floor", "full"])("draws what the host's Mac hid as blurs when the item
 });
 
 it.each([
-  ["light", "rgba(33, 32, 28, .25)", ""],
+  ["light", "article", "rgba(33, 32, 28, .25)", ""],
   // The text's own colour, so it shows on the dark page and on the risk pill, which stays white.
-  ["dark", "currentcolor", ".3"],
-])("draws a blur that shows in %s mode", async (scheme, background, opacity) => {
-  snapshot = { ...item, level: "full", text: `Mail ${E0}e12${E1}` };
+  ["dark", "article", "currentcolor", ".3"],
+  // The top bar is black with light text in both modes.
+  ["light", ".banner .project", "currentcolor", ".3"],
+  ["dark", ".banner .project", "currentcolor", ".3"],
+])("draws a blur that shows in %s mode in %s", async (scheme, where, background, opacity) => {
+  snapshot = { ...item, level: "full", project: `Acme ${E0}n8${E1}`, text: `Mail ${E0}e12${E1}` };
   await open();
   await vi.waitFor(() => expect(document.querySelector("article .redacted")).not.toBeNull());
   const device = (window as unknown as { happyDOM: { settings: { device: { prefersColorScheme: string } } } }).happyDOM.settings.device;
@@ -1040,7 +1110,7 @@ it.each([
   document.head.append(style);
   device.prefersColorScheme = scheme;
   try {
-    const blur = getComputedStyle(document.querySelector("article .redacted")!);
+    const blur = getComputedStyle(document.querySelector(`${where} .redacted`)!);
     expect([blur.backgroundColor.toLowerCase(), blur.opacity]).toEqual([background, opacity]);
   } finally {
     device.prefersColorScheme = "light";
@@ -1077,6 +1147,36 @@ it("links a bare https address without the punctuation after it, and leaves http
     ["https://yoke.is/docs/(intro)", "https://yoke.is/docs/(intro)", "_blank", "noopener noreferrer"],
   ]);
   expect(document.querySelector("article p")!.textContent).toContain("(intro). Not http://yoke.is");
+});
+
+it("draws > lines as one quote, a quote in a quote inside it, and leaves other > text and code as written", async () => {
+  snapshot = { ...item, kind: "message", id: "turn-1", text: "Above\n> first\n>\n> - one\n> > deeper\nBelow\n\n>= 5 passed\n\n```\n> not a quote\n```" };
+  await open();
+  await vi.waitFor(() => expect(document.querySelector("article blockquote.md-quote")).not.toBeNull());
+  const article = document.querySelector("article")!;
+  expect([...article.children].map((b) => b.tagName.toLowerCase())).toEqual(["p", "blockquote", "p", "p", "pre"]);
+  const quote = article.querySelector("blockquote")!;
+  expect([...quote.children].map((b) => [b.tagName.toLowerCase(), b.textContent])).toEqual([
+    ["p", "first"],
+    ["ul", "one"],
+    ["blockquote", "deeper"],
+  ]);
+  expect(article.children[3].textContent).toBe(">= 5 passed");
+  expect(article.querySelector("pre")!.textContent).toBe("> not a quote");
+});
+
+it("stops reading quotes in quotes past eight deep, as the app does", async () => {
+  snapshot = { ...item, kind: "message", id: "turn-1", text: `${"> ".repeat(12)}deep` };
+  await open();
+  await vi.waitFor(() => expect(document.querySelector("article blockquote")).not.toBeNull());
+  let node = document.querySelector("article")!.firstElementChild!;
+  let depth = 0;
+  while (node.tagName === "BLOCKQUOTE") {
+    node = node.firstElementChild!;
+    depth++;
+  }
+  expect(depth).toBe(8);
+  expect(node.textContent).toBe("> > > > deep");
 });
 
 it("draws a table's header, rows and alignment, its cells' Markdown inline", async () => {

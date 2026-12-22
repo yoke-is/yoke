@@ -10,7 +10,7 @@ import { icon } from "./components/icons";
 import { byKind, messageMatches, PALETTE_SETTINGS, paletteMatches, snippet, type PaletteEntry } from "./commandPaletteLogic";
 import { chat } from "./chat";
 import { knownMentions, showInChat } from "./components/chatView";
-import { channelsOf, choose, hasChannels } from "./components/channelsPanel";
+import { channelsOf, hasChannels, showChannel } from "./components/channelsPanel";
 import { openPerson } from "./components/directoryOpen";
 import { channelTag } from "./channelsLogic";
 import { personKey } from "./directoryLogic";
@@ -46,7 +46,7 @@ const found = new Map<string, string>();
 function destinations(): PaletteEntry[] {
   const entries: PaletteEntry[] = [];
   for (const p of state.projects) {
-    entries.push({ id: `project:${p.id}`, label: p.name, detail: `Project · ${p.kitchen.host === "local" ? "This Mac" : p.kitchen.host}`, keywords: `${p.subtitle ?? ""} ${p.folder}`, target: { kind: "project", project: p.id } });
+    entries.push({ id: `project:${p.id}`, label: p.name, detail: p.kitchen.host === "local" ? "" : p.kitchen.host, keywords: `${p.subtitle ?? ""} ${p.folder}`, target: { kind: "project", project: p.id } });
     const st = state.status.get(p.id);
     if (roleIn(p.id) === "host" && st && typeof st === "object" && "agents" in st) for (const a of st.agents) {
       entries.push({ id: `agent:${p.id}:${a.name}`, label: agentName(p, a, agents.aliases[p.id]), detail: `${p.name} · ${stateWord(a)}`, keywords: `${a.name} ${a.backend ?? ""}`, target: { kind: "agent", project: p.id, agent: a.name } });
@@ -204,7 +204,7 @@ function activate(entry: PaletteEntry) {
   else if (t.kind === "agent-log") { select(t.project); setMode({ kind: "view" }); openAgentChatLog(t.project); }
   else if (t.kind === "agent") { const p = state.projects.find((p) => p.id === t.project); if (p) { select(p.id); setView("chat"); openLive(p, t.agent); } }
   else if (t.kind === "person") openPerson(t.project, t.person);
-  else if (t.kind === "chat") { select(t.project); setMode({ kind: "view" }); setView("chat"); choose(t.project, t.channel); }
+  else if (t.kind === "chat") { select(t.project); setMode({ kind: "view" }); setView("chat"); showChannel(t.project, t.channel); }
   else if (t.kind === "setting") { setMode({ kind: "settings" }); focusSettingsSection(t.section); }
   else if (t.kind === "message") { select(t.project); setMode({ kind: "view" }); showInChat(t.project, t.key); }
   else if (t.kind === "inbox") searchInbox(t.query);

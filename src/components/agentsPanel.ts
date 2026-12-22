@@ -1,12 +1,16 @@
 import "../agents.css";
 import { leadBadge, leadOf } from "../leadConciergeLogic";
-import { render, select, showNotice, state } from "../app";
+import { render, showNotice, state } from "../app";
 import { remoteProblem } from "../remoteStatus";
 import { remoteProblemNote } from "./remoteProblem";
+import { restartNote } from "./kitchenRestart";
+import { restartOf } from "../kitchenRestartLogic";
 import { agents, autoRetire, chooseLeadConcierge, clearFrontDesk, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
 import { clockKey, retireText, retiresIn } from "../autoRetire";
 import { agentName, conciergeName, guestWorkingLine, hasWork, heldDetails, heldLine, heldTone, kindOf, leadingBead, retireQuestion, rowTask, stateWord, taskBead, workingLine } from "../agentLogic";
 import { beadTitle, chat, ensureBeadIds, loadBeadIds } from "../chat";
+import { agentsPaused } from "../thread";
+import { connectionsRunning } from "../stopSignal";
 import { beadChip } from "./beadChip";
 import { agentContext, controlContext, withContext } from "../context";
 import { button, h } from "../dom";
@@ -15,10 +19,10 @@ import { autonomyLine } from "../agentAutonomyLogic";
 import { ownerGroups, rowOwnerLine, ownerTitle, withViewerFirst, type OwnerGroup } from "../ownerLogic";
 import { modelText } from "../addAgent";
 import { shownName, signedInPerson } from "../signin";
-import { isGuestIn, onServer } from "../role";
-import { ChevronRight, Pencil } from "lucide";
+import { featuresIn, isGuestIn, onServer } from "../role";
+import { BotPlus, ChevronRight, Monitor, Pencil } from "lucide";
 import { isFolded, isOpen, setFolded, setOpen } from "../agentOpen";
-import { icon } from "./icons";
+import { icon, iconButton } from "./icons";
 import { kindIcon } from "./kindIcon";
 import { macRows, makeRemoteAgent, otherMacs, thisMacHead, type MacFold } from "./remoteAgents";
 import { addCounts, countMarks, type MarkCounts } from "../agentCountsLogic";
@@ -31,16 +35,19 @@ import { nodeAgents } from "./nodeAgents";
 import { liveCook, openLive } from "./liveView";
 import { trashButton } from "./trash";
 import { markColor } from "./agentColor";
+import { questionsLink } from "./agentQuestions";
 import { atTip } from "../agentPrompts";
 import type { LightColor } from "../agentLogic";
 import { limitedChannel } from "./channelsPanel";
-import { openAutonomy, openInstructions, openSessionSetup } from "./dialogs";
+import { openAutonomy, openDialog, openInstructions, openSessionSetup } from "./dialogs";
+import { browserGuest } from "../platform";
 import { agentPreview, previewFailing, previewOf } from "./agentPreview";
 import { AGENT_CHAT_LOG_TITLE, agentChatLogButton } from "./agentChatLogPanel";
 import { leadsList } from "./leadsView";
 import { unreadCount } from "./inboxView";
 import { menuItem, menuNote, rowMenu } from "./rowMenu";
 import { keptPaused, setKeptPaused } from "./limitBanner";
+import { withHelpAsk } from "./helpAsk";
 
 /** Kitchen's own words for why it holds an agent, in the row's ⋯ menu. */
 function detailsNote(details: string): HTMLElement {
@@ -65,6 +72,7 @@ export function agentsPanel(p: Project): HTMLElement {
   let listed = false;
   if (problem && !problem.connected) body = remoteProblemNote(p, problem);
   else if (st === undefined || st === "loading") body = h("p", { class: "note" }, "Checking…");
+  else if (restartOf(st)) body = restartNote(p, restartOf(st)!);
   else if ("kind" in st) body = h("p", { class: "note" }, isUnreachable(st) ? `Can't reach ${p.kitchen.host}.` : st.message);
   else {
     if (isGuestIn(p.id)) {
@@ -100,9 +108,11 @@ export function agentsPanel(p: Project): HTMLElement {
       const groups = only ? owned : withViewerFirst(owned, !!viewer || isGuestIn(p.id));
       // Another Mac's agents, and the jobs below, are the project's, never a channel's.
       const macs = only ? [] : otherMacs(p);
-      if (macs.length && !groups.some((g) => g.you)) groups.unshift({ key: "you", owner: null, you: true, agents: [] });
+      // An Owner who joined has a row of their own on top, to add agents from, before they have any.
+      const ownRow = macs.length > 0 || (!only && isGuestIn(p.id) && canAddAgents(p));
+      if (ownRow && !groups.some((g) => g.you)) groups.unshift({ key: "you", owner: null, you: true, agents: [] });
       for (const g of groups) {
-        const person = groups.length > 1 || macs.length ? personHead(p, g, isGuestIn(p.id)) : null;
+        const person = groups.length > 1 || ownRow ? personHead(p, g) : null;
         if (person) ul.append(person);
         // Each person's group, and each of their Macs, folds from its caret. Folded, it keeps its
         // counts and the rows that need the person.
@@ -152,7 +162,8 @@ export function agentsPanel(p: Project): HTMLElement {
   if (macsAlone.length) body = h("div", {}, body, h("ul", { class: "agents" }, ...macsAlone));
   // The room never carries what agents say to each other, so a guest's log would always be empty.
   const log = isGuestIn(p.id) ? null : agentChatLogButton(p, AGENT_CHAT_LOG_TITLE, unreadCount(p.id, "agents"));
-  return h("aside", { class: "panel" }, h("div", { class: "panel-head" }, h("h2", {}, `Agents in ${only ? `#${only.name}` : p.name}`), log), makeRemoteAgent(p), only ? null : savedFrontDesk(p, st), only ? null : leadPicker(p), body, only ? null : nodeAgents(p), only ? null : sessionGroup(p, (name) => openSessionSetup(p.id, name)), only ? null : plowChatsGroup(p));
+  const heading = h("h2", {}, `Agents in ${only ? `#${only.name}` : p.name}`);
+  return withHelpAsk(h("aside", { class: "panel" }, h("div", { class: "panel-head" }, heading, log), makeRemoteAgent(p), only ? null : savedFrontDesk(p, st), only ? null : leadPicker(p), body, only ? null : nodeAgents(p), only ? null : sessionGroup(p, (name) => openSessionSetup(p.id, name)), only ? null : plowChatsGroup(p)), heading, "the agents list");
 }
 
 /** The agents of a project on the server: those that have written in its chat, and whose each is. The
@@ -166,16 +177,24 @@ function serverAgents(p: Project): HTMLElement {
       : h("p", { class: "note" }, "An agent shows here once it has written in the chat."));
 }
 
+/** Whether this window may open Add agents for `p`: the toolbar's Add agents asks the same. */
+function canAddAgents(p: Project): boolean {
+  return featuresIn(p.id).addAgents && !browserGuest;
+}
+
 /** A person's header: their avatar and name. The viewer's own shows their sign-in's name and photo,
- *  whichever names their agents were recorded under. */
-function personHead(p: Project, g: OwnerGroup<AgentState>, guest: boolean): HTMLElement {
+ *  whichever names their agents were recorded under, and, when they may add agents, a button to the
+ *  right of the name that opens Add agents. */
+function personHead(p: Project, g: OwnerGroup<AgentState>): HTMLElement {
+  const guest = isGuestIn(p.id);
   const me = g.you ? signedInPerson() : null;
   const signedIn = me ? shownName(me) : "";
   // A name recorded as an email shows as the email's local part, as a signed-in name does.
   const recorded = g.owner?.name.trim() ?? "";
   const name = signedIn || (/^[^@\s]+@[^@\s]+$/.test(recorded) ? recorded.split("@")[0] : recorded) || (g.you ? "You" : "Owner unknown");
   const title: Record<string, string> = me ? { title: signedIn ? `Your agents, signed in to Yoke as ${signedIn}` : "Your agents" } : g.owner ? { title: ownerTitle(g.owner, guest) } : {};
-  return h("li", { class: "owner-head", ...title }, g.owner || g.you ? avatar(name, me ? ownPhoto() : null) : null, foldCaret(p, `person:${g.key}`, g.you ? "your agents" : `${name}'s agents`), h("span", { class: "owner-name" }, name));
+  const add = g.you && canAddAgents(p) ? iconButton(BotPlus, `Add agents to ${p.name}`, () => openDialog("bots", p.id), "owner-add-agent") : null;
+  return h("li", { class: "owner-head", ...title }, g.owner || g.you ? avatar(name, me ? ownPhoto() : null) : null, foldCaret(p, `person:${g.key}`, g.you ? "your agents" : `${name}'s agents`), h("span", { class: "owner-name" }, name), add);
 }
 
 /** Folds a group of the panel's rows, or shows it again; the choice is kept. Inside a folded `parent`
@@ -284,6 +303,18 @@ function macCounts(r: Project, panel: string): MarkCounts {
   return agentCounts(r, st && typeof st === "object" && "agents" in st ? st.agents : [], true, panel);
 }
 
+/** What `a` in `p` works on: its task's bead and the project that holds it, the ticket's first
+ *  line, and the words for it. `remote` and `panel` as for `row`. */
+export function agentWork(p: Project, a: AgentState, remote = false, panel: string | null = null) {
+  const { tickets, first, task } = rowTaskOf(p, a, remote, panel);
+  const bead = task?.bead ?? null;
+  const beadProject = task?.project ?? p.id;
+  // The ticket names the pill's bead: its line is the tooltip, and the row keeps its words after the id.
+  const named = !!first && !!bead && leadingBead(first, new Set([bead])) === bead;
+  const doing = isGuestIn(p.id) ? guestWorkingLine(a, bead ? beadTitle(beadProject, bead) : undefined) : named ? ticketWords(first!, bead!) : workingLine(a, tickets);
+  return { task, bead, beadProject, first, named, doing };
+}
+
 /** `panel` is the project whose panel shows this row; a remote row's ticket may cite its tasks. */
 function row(p: Project, a: AgentState, remote = false, panel: string | null = null): HTMLElement {
   const r = agentRow(a);
@@ -292,29 +323,21 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const model = modelText(a.model, a.effort);
   const shown = agentName(p, a, agents.aliases[p.id]);
   const sous = a.role === "sous";
-  const { tickets, first, task } = rowTaskOf(p, a, remote, panel);
-  const bead = task?.bead ?? null;
-  const beadProject = task?.project ?? p.id;
-  const borrowed = beadProject !== p.id;
-  // The ticket names the pill's bead: its line is the tooltip, and the row keeps its words after the id.
-  const named = !!first && !!bead && leadingBead(first, new Set([bead])) === bead;
+  const { task, bead, beadProject, first, named, doing } = agentWork(p, a, remote, panel);
   // Closed, a row is its mark and the pill of its task in place of its name (the Concierge keeps its
   // name, as does an agent with no task); open, it shows its name and today's detail. A closed row's
   // screen isn't read.
   const opened = isOpen(p.id, a.name);
-  const pill = bead ? taskPill(bead, beadProject, named ? first : undefined, remote && !borrowed ? () => select(p.id) : undefined) : null;
+  // Another Mac's task opens over this chat (`openProjectTask`), as its live screen and dialogs do.
+  const pill = bead ? taskPill(bead, beadProject, named ? first : undefined) : null;
   const closedPill = !opened && !sous ? pill : null;
   // Closed, a researcher keeps its name, with its task's pill on the line below as an open row has it.
   const keepsName = a.role === "researcher";
   // The host sees the agent's screen live; the ticket's words show until it's read, and a
   // held agent's reason stays above it.
   const watchable = !guest;
-  // Dialogs close unless their project is the selected one, so a remote row selects its Mac's project
-  // before opening one, as its task pill does. The live view opens in place (`liveOverlay`).
-  const selectMac = () => { if (remote && state.selected !== p.id) select(p.id); };
   const preview = !watchable || !opened ? null : agentPreview(p.id, a.name);
   const previewing = !!preview && previewOf(p.id, a.name).length > 0;
-  const doing = guest ? guestWorkingLine(a, bead ? beadTitle(beadProject, bead) : undefined) : named ? ticketWords(first!, bead!) : workingLine(a, tickets);
   const tip = atTip(p, a.name);
   const held = heldLine(a, tip);
   const line = held || (previewing ? "" : doing);
@@ -326,17 +349,21 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const hint = preview && !now && !previewing ? h("span", { class: "hint" }, previewFailing(p.id, a.name) ? "Can't read the screen" : "Show the live screen") : null;
   // The line and the preview open the live view; its Take control acts with the host's own sign-ins (D9).
   // Closed, only why the agent is held stays, still one click from the screen a person may have to act on.
-  const live = (...parts: (HTMLElement | null)[]) => {
+  const live = (...parts: (Element | null)[]) => {
     const b = button(parts, () => openLive(p, a.name), "peek");
     b.setAttribute("aria-label", `Live view of ${shown}: ${line || stateWord(a)}`);
     b.setAttribute("title", "Open the live view");
     if (watching) b.setAttribute("aria-pressed", "true");
     return withContext(b, controlContext(`Show ${shown}'s live screen`, p));
   };
-  const peek = !opened ? (held ? (watchable ? live(now) : now) : null) : !preview ? now : live(now, hint, preview);
+  const peek = !opened ? (held ? (watchable ? live(now) : now) : null) : !preview ? now : live(icon(Monitor, 12), now, hint, preview);
   const owned = rowOwnerLine(a.owner, p.kitchen.host, signedInPerson()?.user_id ?? null, guest);
   const owner = opened && owned && a.owner ? h("span", { class: "owner", title: ownerTitle(a.owner, guest) }, owned) : null;
   const autonomy = opened && a.autonomy ? h("span", { class: "agent-autonomy" }, autonomyLine(a.autonomy)) : null;
+  // Yoke holds the agents' thread until the host writes. While stopped, writing wouldn't resume it.
+  const paused = sous && !guest && connectionsRunning() && agentsPaused(chat.threads.get(p.id) ?? [])
+    ? h("span", { class: "now thread-paused" }, `Agents' thread paused. Write in ${remote ? `${p.name}'s` : "this"} chat to resume it.`)
+    : null;
   const tone = heldTone(a, tip);
   // A closed researcher's name already says its role.
   const roleLine = (opened ? [r.role, model] : closedPill || keepsName ? [] : [r.role]).filter(Boolean).join(" · ");
@@ -349,6 +376,8 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const { color, why } = agentMark(p, a, task);
   const mark = kind ? kindIcon(kind) : h("span", { class: "kind" });
   mark.setAttribute("title", `${kind ? `${kind.label}, ` : ""}${why}`);
+  // Red for questions in the chat: the row says so, and opens the chat at the oldest one.
+  const asks = color === "red" ? questionsLink(p, a, "agent-asks") : null;
   // Retiring is the host's (D9) and never the Concierge's. An idle agent goes at once; a working
   // agent's question says what it loses, on a line of its own.
   const host = !guest && !sous;
@@ -381,9 +410,9 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
           kept ? withContext(menuItem("Auto-retire", () => keepAgent(p.id, a.name, false)), controlContext(`Let ${shown} auto-retire again`, p)) : null,
           movesOnLimit && !keptOnLimit ? withContext(menuItem("Keep paused on its limit", () => keepOnLimit(true)), controlContext(`Keep ${shown} paused when it hits a usage limit: Yoke won't move it to another account`, p)) : null,
           keptOnLimit ? withContext(menuItem("Let Yoke move it on a limit", () => keepOnLimit(false)), controlContext(`Let Yoke move ${shown} to another account when it hits a usage limit`, p)) : null,
-          menuItem("Instructions", () => { selectMac(); openInstructions(p.id, a.name, shown, false); }),
-          menuItem("Reset instructions", () => { selectMac(); openInstructions(p.id, a.name, shown, true); }),
-          withContext(menuItem("Autonomy", () => { selectMac(); openAutonomy(p.id, a.name, shown); }), controlContext(`Set how freely ${shown} takes other people's requests`, p)),
+          menuItem("Instructions", () => openInstructions(p.id, a.name, shown, false)),
+          menuItem("Reset instructions", () => openInstructions(p.id, a.name, shown, true)),
+          withContext(menuItem("Autonomy", () => openAutonomy(p.id, a.name, shown)), controlContext(`Set how freely ${shown} takes other people's requests`, p)),
           retire?.classList.contains("retire") ? withContext(menuItem("Retire", () => retire.click()), controlContext(`Retire ${shown}`, p)) : null,
         ],
         p,
@@ -410,6 +439,8 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
     owner,
     autonomy,
     peek,
+    paused,
+    asks,
     retireLine,
     // Retire's question takes a line of its own.
     asking ? retire : null,
@@ -434,8 +465,8 @@ function closedOnTask(caret: HTMLElement, shown: string, role: string, state: st
 }
 
 /** The agent's task as a board pill: its status dot, and a click opens its card on the Board. */
-function taskPill(bead: string, project: string, ticket: string | undefined, beforeOpen?: () => void): HTMLElement {
-  const pill = beadChip(bead, project, beforeOpen ? { beforeOpen } : undefined);
+export function taskPill(bead: string, project: string, ticket: string | undefined): HTMLElement {
+  const pill = beadChip(bead, project);
   pill.classList.add("task-pill");
   if (ticket) pill.title = `${ticket}${pill.title ? `\n${pill.title}` : ""}`;
   return pill;

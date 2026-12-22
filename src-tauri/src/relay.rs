@@ -38,6 +38,8 @@ const PING_EVERY: Duration = Duration::from_secs(20);
 const PRESENCE_EVERY: Duration = Duration::from_secs(5);
 /// How often the host's app reads the requests to join, while the room is connected.
 const JOIN_REQUESTS_EVERY: Duration = Duration::from_secs(60);
+/// How often a room's key change that stopped is tried again while its socket stays up.
+const KEY_CHANGE_EVERY: Duration = Duration::from_secs(60);
 /// The longest one read of the requests to join may hold up the room's connection.
 const JOIN_REQUESTS_WAIT: Duration = Duration::from_secs(5);
 /// No frame and no pong for this long: the connection is taken as dead.
@@ -48,7 +50,7 @@ pub fn base() -> String {
 }
 
 /// Yoke's own relays: production and staging.
-const KNOWN_RELAYS: [&str; 2] = [PRODUCTION_RELAY, STAGING_RELAY];
+pub(crate) const KNOWN_RELAYS: [&str; 2] = [PRODUCTION_RELAY, STAGING_RELAY];
 
 /// Whether `relay` may be sent a Clerk access token: one of Yoke's own, or the
 /// one this app is configured with (`base`).
@@ -254,7 +256,7 @@ pub fn owned_rooms(base: &str, token: &Token) -> Result<OwnedRooms, String> {
 /// [`CLOSE_DELETED`] and its links stop working. One already gone is fine.
 pub fn delete_room(base: &str, token: &Token, room: &str) -> Result<(), String> {
     if room.len() != 32 || !room.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err("that isn't a room id".into());
+        return Err("that isn't a shared project's id".into());
     }
     gone(
         agent()
@@ -716,6 +718,9 @@ fn stream_error(error: ureq::Error) -> String {
             "A live stream for anyone with the link must hide sensitive data.".into()
         }
         (_, Some("host_only")) => "Only the project's host can manage its live streams.".into(),
+        (_, Some("tasks_not_here")) => {
+            "Only a project on its server can be live streamed. Move this project to the server first.".into()
+        }
         (404, Some("not_found")) => "That live stream has ended.".into(),
         (404 | 405, _) => {
             "Live streams aren't available on this project's server yet. Try again after it is updated.".into()
@@ -730,20 +735,20 @@ impl crate::streams::StreamApi for Api {
         id: &str,
         visibility: crate::item_shares::Visibility,
         hide: bool,
-        level: crate::redact::Level,
-        publish_hash: &str,
-    ) -> Result<(), crate::streams::CreateError> {
+        token_hash: &str,
+    ) -> Result<crate::streams::Created, crate::streams::CreateError> {
         use crate::streams::CreateError;
-        let body = serde_json::json!({
-            "visibility": visibility, "hide": hide, "level": level.as_str(), "publish_hash": publish_hash,
-        });
+        let body =
+            serde_json::json!({ "visibility": visibility, "hide": hide, "token_hash": token_hash });
         let request = self
             .stream_request("PUT", id)
             .map_err(CreateError::Refused)?;
         match request.send_json(body) {
-            Ok(r) if r.status() == 200 || r.status() == 201 => Ok(()),
-            // The relay's own refusals: the stream was never made. A server error, a timeout a proxy
-            // answers (408) or a rate limit may come after it was.
+            Ok(r) if r.status() == 200 || r.status() == 201 => r
+                .into_json::<crate::streams::Created>()
+                .map_err(|_| CreateError::Unsure(SHARING_FAILED.into())),
+            // The server's own refusals: the stream was never made. A server error, a timeout a
+            // proxy answers (408) or a rate limit may come after it was.
             Err(error @ ureq::Error::Status(400 | 401 | 403 | 404 | 405 | 409 | 413, _)) => {
                 Err(CreateError::Refused(stream_error(error)))
             }
@@ -757,14 +762,20 @@ impl crate::streams::StreamApi for Api {
         &self,
         id: &str,
         visibility: crate::item_shares::Visibility,
-        publish_secret: Option<&str>,
     ) -> Result<(), String> {
-        let mut body = serde_json::json!({ "visibility": visibility });
-        if let Some(secret) = publish_secret {
-            body["publish_secret"] = secret.into();
-        }
+        self.patch_stream(id, serde_json::json!({ "visibility": visibility }))
+    }
+
+    fn set_stream_paused(&self, id: &str, paused: bool) -> Result<bool, String> {
+        let state = if paused { "paused" } else { "live" };
+        let body = serde_json::json!({ "state": state });
         match self.stream_request("PATCH", id)?.send_json(body) {
-            Ok(r) if r.status() == 200 => Ok(()),
+            Ok(r) if r.status() == 200 => Ok(true),
+            // Only the server's own answer counts: a proxy's 404 page says nothing about the stream.
+            Err(ureq::Error::Status(404, r)) => match r.into_json::<serde_json::Value>() {
+                Ok(v) if matches!(v["error"].as_str(), Some("not_found" | "no_room")) => Ok(false),
+                _ => Err(SHARING_FAILED.into()),
+            },
             Ok(_) => Err(SHARING_FAILED.into()),
             Err(error) => Err(stream_error(error)),
         }
@@ -773,11 +784,44 @@ impl crate::streams::StreamApi for Api {
     fn end_stream(&self, id: &str) -> Result<(), String> {
         match self.stream_request("DELETE", id)?.call() {
             Ok(r) if r.status() == 204 => Ok(()),
-            // Only the relay's own answer counts: a proxy's 404 page says nothing about the stream.
+            // Only the server's own answer counts: a proxy's 404 page says nothing about the stream.
             Err(ureq::Error::Status(404, r)) => match r.into_json::<serde_json::Value>() {
                 Ok(v) if matches!(v["error"].as_str(), Some("not_found" | "no_room")) => Ok(()),
                 _ => Err(SHARING_FAILED.into()),
             },
+            Ok(_) => Err(SHARING_FAILED.into()),
+            Err(error) => Err(stream_error(error)),
+        }
+    }
+
+    fn list_streams(&self) -> Result<Vec<crate::streams::Listed>, String> {
+        #[derive(serde::Deserialize)]
+        struct Streams {
+            streams: Vec<crate::streams::Listed>,
+        }
+        let auth = bearer(&self.token)?;
+        let read = ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(15))
+            .redirects(0)
+            .build()
+            .get(&format!("{}/streams", self.url))
+            .set("Authorization", &auth)
+            .call();
+        match read {
+            Ok(r) if r.status() == 200 => r
+                .into_json::<Streams>()
+                .map(|s| s.streams)
+                .map_err(|_| SHARING_FAILED.into()),
+            Ok(_) => Err(SHARING_FAILED.into()),
+            Err(error) => Err(stream_error(error)),
+        }
+    }
+}
+
+impl Api {
+    fn patch_stream(&self, id: &str, body: serde_json::Value) -> Result<(), String> {
+        match self.stream_request("PATCH", id)?.send_json(body) {
+            Ok(r) if r.status() == 200 => Ok(()),
             Ok(_) => Err(SHARING_FAILED.into()),
             Err(error) => Err(stream_error(error)),
         }
@@ -851,6 +895,30 @@ impl crate::room::Links for Api {
     }
 }
 
+impl crate::room::KeyRelay for Api {
+    fn put_rows(&self, rows: &[crate::device::epochs::KeyRow], signer: &str) -> Result<(), String> {
+        let rows: Vec<_> = rows.iter().map(|r| r.wire(signer)).collect();
+        agent()
+            .put(&format!("{}/keys", self.url))
+            .set("Authorization", &bearer(&self.token)?)
+            .send_json(serde_json::json!({ "rows": rows }))
+            .map_err(identity)
+            .map(drop)
+    }
+    fn put_epoch(
+        &self,
+        epoch: u64,
+        announcement: &crate::device::epochs::Announcement,
+    ) -> Result<(), String> {
+        agent()
+            .put(&format!("{}/epochs/{epoch}", self.url))
+            .set("Authorization", &bearer(&self.token)?)
+            .send_json(serde_json::json!({ "announcement": announcement.wire() }))
+            .map_err(identity)
+            .map(drop)
+    }
+}
+
 impl Members for Api {
     fn list(&self) -> Result<Vec<Member>, String> {
         #[derive(serde::Deserialize)]
@@ -893,6 +961,9 @@ impl Members for Api {
         Api::drop_invite(self, invite)
     }
     fn links(&self) -> Option<&dyn crate::room::Links> {
+        Some(self)
+    }
+    fn keys(&self) -> Option<&dyn crate::room::KeyRelay> {
         Some(self)
     }
     fn invite(&self, role: crate::room::RoomRole) -> Result<(String, String), String> {
@@ -1384,6 +1455,7 @@ fn session(
     let presence = || Message::text(serde_json::to_string(&lock().presence()).unwrap_or_default());
     let mut resnapped = Instant::now() - RESNAPSHOT_EVERY;
     let mut polled = Instant::now() - JOIN_REQUESTS_EVERY;
+    let mut rekeyed = Instant::now();
     let end = |greeted: bool, r: Result<(), String>| (greeted, r);
     loop {
         if stop.load(Ordering::Relaxed) {
@@ -1406,6 +1478,14 @@ fn session(
             polled = Instant::now();
             poll_requests(room, members, changed);
             send_name(room, sous, members);
+        }
+        if greeted && rekeyed.elapsed() >= KEY_CHANGE_EVERY {
+            rekeyed = Instant::now();
+            // A change that stopped (the relay refused or timed out) leaves the room frozen; it
+            // goes on here, not only at the next connect.
+            if let Err(e) = lock().retry_key_change(members) {
+                eprintln!("yoke: changing the room's key: {e}");
+            }
         }
         if greeted && resnapped.elapsed() >= RESNAPSHOT_EVERY {
             resnapped = Instant::now();
@@ -1545,10 +1625,11 @@ fn closed(greeted: bool, c: Option<&tungstenite::protocol::CloseFrame>) -> Resul
     match c.map(|c| u16::from(c.code)) {
         Some(4002) => Err("the relay's sign-in expired; reconnecting with a fresh one".into()),
         Some(4004) => Err(
-            "the relay says you're no longer in the room's organization; not reconnecting".into(),
+            "the relay says you're no longer in the project's organization; not reconnecting"
+                .into(),
         ),
         Some(4013) => Err("the relay can't reach Yoke's sign-in service; retrying".into()),
-        Some(CLOSE_DELETED) => Err("the room was deleted; not reconnecting".into()),
+        Some(CLOSE_DELETED) => Err("sharing for this project was deleted; not reconnecting".into()),
         Some(4001) if !greeted => Err("the relay refused the host's sign-in".into()),
         _ if greeted => Ok(()),
         _ => Err("the relay closed the connection before saying hello".into()),
