@@ -536,11 +536,8 @@ fn label(kind: Kind) -> &'static str {
 fn repeated(value: &str) -> Vec<(&str, bool)> {
     // A mark such as `@` can part a name from the secret (`sid=…`) or be in the secret, so the
     // value is looked for both ways.
-    let mut out = repeated_words(value, "\"'`,;&{}()[]<>«»");
+    let mut out = repeated_words(value, "\"'`");
     out.extend(repeated_words(value, "\"'`,;&{}()[]<>«»:=@"));
-    if value.trim().chars().count() >= 6 {
-        out.push((value.trim(), false));
-    }
     out
 }
 
@@ -598,7 +595,6 @@ fn redactions(text: &str, views: &[View]) -> (Vec<Hit>, Vec<Hit>) {
     }
     secrets.sort_by_key(|r| (r.start, r.end));
     secrets.dedup();
-    let found = secrets.clone();
     for r in &mut secrets {
         // A token's pattern can stop at a mark inside a password (`abcdefgh1!Rest`).
         if text[r.end..].starts_with(['!', '@', '#', '$', '%', '^', '*', '?', '~', '|']) {
@@ -608,7 +604,7 @@ fn redactions(text: &str, views: &[View]) -> (Vec<Hit>, Vec<Hit>) {
         }
     }
     let mut again = Vec::new();
-    for r in found.iter().chain(&secrets) {
+    for r in &secrets {
         let start = text[..r.start].rfind('\n').map_or(0, |i| i + 1);
         let end = text[r.start..]
             .find('\n')
@@ -671,14 +667,17 @@ fn project_hits(text: &str, known: &Known) -> Vec<Hit> {
         .flat_map(|(i, p)| {
             let p = plain(p);
             let slugs = [p.clone(), bare(&p)].map(|p| crate::chat::agent::slug(&p));
-            // A slug keeps ASCII only: `Forêt` is `for-t`, which is in `for the` too, and what is
+            // A slug keeps ASCII only. `Forêt` is `for-t`, which is in `for the` too, and what is
             // left of `Проект 1` is every 1.
             let count = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).count();
             let all = count(&p);
+            let broken = p
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|w| w.contains(|c: char| c.is_ascii()) && w.contains(|c: char| !c.is_ascii()));
             let slugs = slugs.map(|s| (count(&s), s)).into_iter();
             let slugs = slugs
                 .filter(move |(n, _)| *n == all || *n >= INSIDE_WORDS)
-                .map(move |(n, s)| (s, n < all));
+                .map(move |(n, s)| (s, broken && n < all));
             let names = [(bare(&p), false), (p, false)];
             names.into_iter().chain(slugs).map(move |(p, w)| (i, p, w))
         })
@@ -715,8 +714,8 @@ fn runs_on(name: &str) -> bool {
 /// The people this Mac knows, as `[name]`. A full name is hidden however it is written: in any
 /// capitals, its words joined or split, first or last name first. One word of it (`May`, `Will`,
 /// a surname) is hidden only where it starts with a capital, follows an `@` or names a Mac
-/// (`danas-macbook-pro`), so the words it also is stay readable; a first name someone recorded in
-/// lower case is hidden in lower case too. An agent's name stays.
+/// (`danas-macbook-pro`), so the words it also is stay readable, however it was recorded; only
+/// a full name's first word, recorded in lower case, is hidden in lower case. An agent's name stays.
 fn name_hits(text: &str, known: &Known) -> Vec<Hit> {
     let agent = |n: &str| {
         let n = n.to_lowercase();
@@ -1845,6 +1844,10 @@ mod tests {
             ),
             // Another copy of it on the line, without its name.
             (
+                "yoke: tried hunter&2xq9z; password: hunter&2xq9z rejected".to_string(),
+                "2xq9z",
+            ),
+            (
                 r#"yoke: tried hunter&2xq9z; ran op --db-password "hunter&2xq9z" --ok"#.to_string(),
                 "2xq9z",
             ),
@@ -1873,6 +1876,10 @@ mod tests {
             (format!("yoke: body <password>{pw}</password>"), pw.as_str()),
         ];
         none_left(&Known::default(), &lines);
+        assert_eq!(
+            cleaned("yoke: unlocked; auth: locked", &Known::default()),
+            "yoke: unlocked; auth: [hidden]"
+        );
         // The digits of a link aren't a secret to look for again.
         assert_eq!(
             cleaned(
@@ -1905,6 +1912,12 @@ mod tests {
                 "Dana's Site & Shop",
                 "~/dana-s-site-shop/a",
                 "~/project-1/a",
+            ),
+            ("Zoë's Shop", "~/zoe-s-shop/a", "~/project-1/a"),
+            (
+                "Globex Merger 東京",
+                "Globex_Merger ok; globex-merger ok",
+                "project-1 ok; project-1 ok",
             ),
             (
                 "Müller Umbau",
