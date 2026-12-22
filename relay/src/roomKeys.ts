@@ -208,8 +208,8 @@ export type ChainResult = "ok" | "not_member" | "not_yours" | "row_held" | "revo
 
 /** Writes chain `rows` as `writer`, all or none: the host for any admitted member, anyone else only
  *  for their own member id. Over a row the host wrote, a member only adds a revocation (K9), the
- *  host's statement left as it is. A member never changes a revoked row, and no write takes a
- *  revocation back. Member and host rows count against limits of their own, so a member's rows
+ *  host's statement left as it is. A member never changes a revoked row; only the host clears one,
+ *  as when it declines that revocation. Member and host rows count against limits of their own, so a member's rows
  *  never keep out the host's.
  *  `admitted` as in `writeKeyRows`: no await between it and here. */
 export function writeChainRows(
@@ -227,7 +227,7 @@ export function writeChainRows(
         const had = sql
           .exec<ChainRow & { host: number }>("SELECT * FROM device_chain WHERE member = ? AND device = ?", r.member, r.device)
           .toArray()[0];
-        if (had?.revoked && (!r.revoked || !isHost)) throw new ChainRollback("revoked");
+        if (had?.revoked && !isHost) throw new ChainRollback("revoked");
         if (!isHost && had?.host) {
           const same = r.statement === had.statement && r.signature === had.signature && r.signer === had.signer;
           if (!same || !r.revoked) throw new ChainRollback("row_held");

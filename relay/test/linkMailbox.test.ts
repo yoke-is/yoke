@@ -72,6 +72,17 @@ describe("the pairing mailbox", () => {
     });
   });
 
+  it("is set again by an alarm that comes early", async () => {
+    const ann = await person("ann");
+    await put(ann, "new", "commit");
+    await runInDurableObject(directory(ann), async (d: Directory, state) => {
+      await state.storage.deleteAlarm();
+      await d.alarm();
+      expect(await state.storage.getAlarm()).not.toBeNull();
+      expect(state.storage.sql.exec("SELECT count(*) AS c FROM link_frames").one().c).toBe(1);
+    });
+  });
+
   it("is emptied when either Mac ends the exchange, and a new one never reuses a frame's number", async () => {
     const ann = await person("ann");
     await put(ann, "new", "commit");

@@ -212,9 +212,10 @@ it("keeps the device chain of a member who left, for when they come back", async
   expect((await p.rooms("PUT", "/chain", { rows: [row] })).status).toBe(204);
   expect((await p.api(ada, "POST", "/leave")).status).toBe(204);
   expect((await p.rooms("GET", `/chain?member=${ada.user}`)).body.rows.map((r: Msg) => r.device)).toEqual([row.device]);
-  // A removal ends it.
+  // A removal ends it, even one that comes after the leave.
+  await p.rooms("DELETE", `/members/${ada.user}`);
+  expect((await p.rooms("GET", `/chain?member=${ada.user}`)).body.rows).toEqual([]);
   await p.join(ada, "collaborator");
-  expect((await p.rooms("DELETE", `/members/${ada.user}`)).status).toBe(204);
   expect((await p.rooms("GET", `/chain?member=${ada.user}`)).body.rows).toEqual([]);
 });
 

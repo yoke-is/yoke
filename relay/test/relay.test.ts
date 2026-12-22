@@ -3835,20 +3835,22 @@ describe("device chains", () => {
     expect((await put(r, r.hostToken, [row(ada.member, device(99))])).status).toBe(204);
   });
 
-  it("no write takes a revocation back, the host's included", async () => {
+  it("only the host takes a revocation back, as when it declines one", async () => {
     const r = await createRoom();
     const ada = await guest(r);
     expect((await put(r, ada.token, [row(ada.member, device(1), "R".repeat(200))])).status).toBe(204);
-    for (const tok of [ada.token, r.hostToken]) {
-      const back = await put(r, tok, [row(ada.member, device(1))]);
-      expect(back.status).toBe(409);
-      expect(await error(back)).toBe("chain_revoked");
-    }
+    const back = await put(r, ada.token, [row(ada.member, device(1))]);
+    expect(back.status).toBe(409);
+    expect(await error(back)).toBe("chain_revoked");
     // Nor does a member swap it for another, which a stolen Mac of theirs could.
     const swapped = await put(r, ada.token, [row(ada.member, device(1), "Z", "U".repeat(300))]);
     expect(swapped.status).toBe(409);
     expect(await error(swapped)).toBe("chain_revoked");
     expect(what((await read(r, ada.token)).rows)).toEqual([`${ada.member} ${device(1)} own T revoked`]);
+    // The host declines it, and writes its own countersigned row again later.
+    expect((await put(r, r.hostToken, [row(ada.member, device(1))])).status).toBe(204);
+    expect((await put(r, r.hostToken, [row(ada.member, device(1), null, "U".repeat(300))])).status).toBe(204);
+    expect(what((await read(r, ada.token)).rows)).toEqual([`${ada.member} ${device(1)} host U`]);
   });
 
   it("is closed to anyone the host hasn't admitted", async () => {

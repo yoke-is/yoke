@@ -100,7 +100,8 @@ export class Directory extends DurableObject<MailEnv> {
   }
 
   async alarm(): Promise<void> {
-    linkExpiry(this.sql, Date.now());
+    const expires = linkExpiry(this.sql, Date.now());
+    if (expires !== null) await this.ctx.storage.setAlarm(expires);
   }
 
   /** Count one invite email this person sends at `now`, unless they already sent `perDay` in
