@@ -339,9 +339,9 @@ pub struct Store {
     lock: Mutex<()>,
     /// Only memory mutations for the same project wait for a slow provider.
     memory_writes: Mutex<BTreeMap<String, std::sync::Arc<Mutex<()>>>>,
-    /// Name and folder of each project renamed, moved or removed since Yoke started, for Copy
-    /// logs: the log still has them.
-    retired: Mutex<Vec<(String, String)>>,
+    /// Each project renamed, moved or removed since Yoke started, as it was, for Copy logs: the
+    /// log still names it.
+    retired: Mutex<Vec<Project>>,
 }
 
 impl Store {
@@ -356,11 +356,11 @@ impl Store {
 
     fn retire(&self, p: &Project) {
         let mut retired = self.retired.lock().unwrap_or_else(|e| e.into_inner());
-        retired.push((p.name.clone(), p.folder.clone()));
+        retired.push(p.clone());
     }
 
-    /// Name and folder of each project renamed, moved or removed since Yoke started.
-    pub fn retired_projects(&self) -> Vec<(String, String)> {
+    /// Each project renamed, moved or removed since Yoke started, as it was.
+    pub fn retired_projects(&self) -> Vec<Project> {
         let retired = self.retired.lock().unwrap_or_else(|e| e.into_inner());
         retired.clone()
     }
@@ -725,7 +725,7 @@ impl Store {
         validate(&p)?;
         let before = std::mem::replace(slot, p.clone());
         self.save_projects_file(&file)?;
-        if (&before.name, &before.folder) != (&p.name, &p.folder) {
+        if (&before.name, &before.folder, &before.kitchen) != (&p.name, &p.folder, &p.kitchen) {
             self.retire(&before);
         }
         Ok(p)

@@ -39,20 +39,37 @@ pub struct Known {
     pub projects: Vec<String>,
     /// Each project's folder name, with that project's place in `projects`.
     pub folders: Vec<(usize, String)>,
-    /// The other Macs the projects run on, in the order `mac-N` numbers them.
+    /// The other Macs the projects run on, by the first part of their names, in the order
+    /// `mac-N` numbers them.
     pub macs: Vec<String>,
 }
 
 impl Known {
     /// Projects whose name or folder has changed or which are gone: the log still has the old one.
-    pub fn with_retired(mut self, retired: Vec<(String, String)>) -> Known {
-        for (name, folder) in retired {
-            if let Some(folder) = folder_name(&folder) {
+    pub fn with_retired(mut self, retired: Vec<crate::store::Project>) -> Known {
+        for p in retired {
+            if let Some(folder) = folder_name(&p.folder) {
                 self.folders.push((self.projects.len(), folder));
             }
-            self.projects.push(name);
+            self.add_mac(&p);
+            self.projects.push(p.name);
         }
         self
+    }
+
+    /// The Mac `p` runs on, once however it is reached: `studio` is `studio.tail1a2b.ts.net`.
+    fn add_mac(&mut self, p: &crate::store::Project) {
+        let host = p.kitchen.host.rsplit('@').next().unwrap_or("").trim();
+        let first = match host.parse::<std::net::IpAddr>() {
+            Ok(_) => host,
+            Err(_) => host.split('.').next().unwrap_or(""),
+        };
+        if !p.is_local()
+            && !first.is_empty()
+            && !self.macs.iter().any(|m| m.eq_ignore_ascii_case(first))
+        {
+            self.macs.push(first.to_string());
+        }
     }
 }
 
@@ -344,13 +361,6 @@ pub fn gather(
     let mut seen = HashSet::new();
     let same = |n: &str| plain(n.trim()).to_lowercase();
     names.retain(|n| !n.trim().is_empty() && seen.insert(same(n)));
-    let mut macs: Vec<String> = Vec::new();
-    for p in projects.iter().filter(|p| !p.is_local()) {
-        let host = p.kitchen.host.rsplit('@').next().unwrap_or("").trim();
-        if !host.is_empty() && !macs.iter().any(|m| m.eq_ignore_ascii_case(host)) {
-            macs.push(host.to_string());
-        }
-    }
     let folders = projects
         .iter()
         .filter_map(|p| {
@@ -358,13 +368,15 @@ pub fn gather(
             Some((at, folder_name(&p.folder)?))
         })
         .collect();
-    Ok(Known {
+    let mut known = Known {
         people: tidy(people),
         agents: tidy(agents),
         projects: names,
         folders,
-        macs,
-    })
+        macs: Vec::new(),
+    };
+    projects.iter().for_each(|p| known.add_mac(p));
+    Ok(known)
 }
 
 fn tidy(names: Vec<String>) -> Vec<String> {
@@ -808,12 +820,35 @@ fn owners<'a>(re: &'a Regex, text: &'a str) -> impl Iterator<Item = Range<usize>
     })
 }
 
-/// What stays readable in a word that names a device: devices, network names, models and
-/// agents, and the small words between them.
-const PLAIN_WORDS: [&str; 72] = [
-    "a",
+/// The parts of a device's name and its network's, which stay readable even when someone is
+/// called that.
+const DEVICE_PARTS: [&str; 20] = [
     "air",
     "airpods",
+    "imac",
+    "ipad",
+    "iphone",
+    "laptop",
+    "local",
+    "mac",
+    "macbook",
+    "macmini",
+    "macos",
+    "macpro",
+    "macstudio",
+    "mba",
+    "mbp",
+    "mini",
+    "net",
+    "pro",
+    "studio",
+    "ts",
+];
+
+/// What else stays readable in a word that names a device: models and agents, and the small words
+/// between them, unless someone is called that (`Max`).
+const PLAIN_WORDS: [&str; 52] = [
+    "a",
     "an",
     "and",
     "antigravity",
@@ -838,29 +873,14 @@ const PLAIN_WORDS: [&str; 72] = [
     "grok",
     "haiku",
     "home",
-    "imac",
     "inch",
     "ip",
-    "ipad",
-    "iphone",
     "is",
     "la",
     "lan",
-    "laptop",
     "lite",
-    "local",
-    "mac",
-    "macbook",
-    "macmini",
-    "macos",
-    "macpro",
-    "macstudio",
     "max",
-    "mba",
-    "mbp",
-    "mini",
     "my",
-    "net",
     "new",
     "no",
     "not",
@@ -872,13 +892,10 @@ const PLAIN_WORDS: [&str; 72] = [
     "other",
     "plus",
     "preview",
-    "pro",
     "sonnet",
-    "studio",
     "the",
     "this",
     "to",
-    "ts",
     "van",
     "von",
     "work",
@@ -887,7 +904,7 @@ const PLAIN_WORDS: [&str; 72] = [
 
 /// Whatever else stands in a word that names a device, as `[name]`: a Mac's network name says
 /// whose it is in more ways than names can be looked for (`DananoMacBook-Pro`, `jsmith-mbp`,
-/// `macbook-pro-de-dana`), so all but `PLAIN_WORDS`, single letters and an agent's name goes.
+/// `macbook-pro-de-dana`), so all but `DEVICE_PARTS`, `PLAIN_WORDS`, single letters and an agent's name goes.
 fn device_hits(text: &str, known: &Known) -> Vec<Hit> {
     static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{L}\p{N}\p{M}._-]+").unwrap());
     static NAMES: LazyLock<Regex> = LazyLock::new(|| {
@@ -908,6 +925,12 @@ fn device_hits(text: &str, known: &Known) -> Vec<Hit> {
         .iter()
         .map(|a| a.trim().to_lowercase())
         .collect();
+    let people: HashSet<String> = known
+        .people
+        .iter()
+        .flat_map(|n| [bare(n), latin(n), n.clone()])
+        .flat_map(|n| words(&n).into_iter().map(|w| w.2))
+        .collect();
     let mut hits = Vec::new();
     for word in WORD.find_iter(text).filter(|w| NAMES.is_match(w.as_str())) {
         if agents.contains(&word.as_str().to_lowercase()) {
@@ -917,39 +940,33 @@ fn device_hits(text: &str, known: &Known) -> Vec<Hit> {
             let lower = run.as_str().to_lowercase();
             if run.as_str().contains(|c: char| c.is_ascii_digit())
                 || lower.chars().count() == 1
-                || PLAIN_WORDS.contains(&lower.as_str())
+                || DEVICE_PARTS.contains(&lower.as_str())
+                || (PLAIN_WORDS.contains(&lower.as_str()) && !people.contains(&lower))
                 || agents.contains(&lower)
             {
                 continue;
             }
             let from = word.start() + run.start();
             let mut at = 0;
-            let ends = [run.len()..run.len()];
-            for d in JOINED
-                .find_iter(run.as_str())
-                .map(|d| d.range())
-                .chain(ends)
-            {
-                if d.start > at {
-                    hits.push((from + at..from + d.start, "[name]".to_string()));
+            for d in JOINED.find_iter(run.as_str()) {
+                if d.start() > at {
+                    hits.push((from + at..from + d.start(), "[name]".to_string()));
                 }
-                at = d.end;
+                at = d.end();
+            }
+            if run.len() > at {
+                hits.push((from + at..from + run.len(), "[name]".to_string()));
             }
         }
     }
     hits
 }
 
-/// The other Macs the projects run on as `mac-N`, by the name Yoke reaches them at or its first
-/// part, with whatever domain follows.
+/// The other Macs the projects run on as `mac-N`, with whatever domain follows the name.
 fn mac_hits(text: &str, known: &Known) -> Vec<Hit> {
     let joined = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || "-_".contains(c));
     let mut hits = Vec::new();
-    for (i, host) in known.macs.iter().enumerate() {
-        let first = match host.parse::<std::net::IpAddr>() {
-            Ok(_) => host.as_str(),
-            Err(_) => host.split('.').next().unwrap_or(host),
-        };
+    for (i, first) in known.macs.iter().enumerate() {
         let re = sized(&format!(r"(?i){}(?:\.[\w-]+)*", regex::escape(first)));
         for m in re.find_iter(text) {
             let before = text[..m.start()].chars().next_back();
@@ -2605,6 +2622,51 @@ mod tests {
                 &known
             ),
             "stop: k on mac-1; ssh: connect to host mac-1 port 22; [email]; mac-2: down; local dana-server2 studios"
+        );
+    }
+
+    #[test]
+    fn a_plain_word_that_is_someones_name_isnt_plain() {
+        let mut known = from_records("Moonbase", "/tmp/x9", &["Max Weber", "Claude Van Pro"]);
+        assert_eq!(
+            cleaned(
+                "yoke: max-mbp.local; macbook-pro-de-max; claude-mac-mini",
+                &known
+            ),
+            "yoke: [name]-mbp.local; macbook-pro-de-[name]; [name]-mac-mini"
+        );
+        known.agents = vec!["otter".into(), "mini-moss".into()];
+        let line = "yoke: o4-mini and otter-mac-mini and mini-moss ok; bogmaxs airpods";
+        assert_eq!(cleaned(line, &known), line);
+    }
+
+    #[test]
+    fn the_macs_of_a_removed_project_and_of_one_name_are_numbered_too() {
+        let d = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::new(d.path().to_path_buf());
+        let mut gone = String::new();
+        for (name, host) in [
+            ("One", "studio"),
+            ("Two", "studio.tail1a2b.ts.net"),
+            ("Three", "pat@dana-server"),
+        ] {
+            let kitchen = crate::store::KitchenRef {
+                host: host.into(),
+                name: String::new(),
+            };
+            gone = store.add_project(name, "/tmp/x9", kitchen).unwrap().id;
+        }
+        store.remove_project(&gone).unwrap();
+        let projects = store.load_projects().unwrap().unwrap();
+        let known = gather(d.path(), &projects, &|_| Vec::new(), None)
+            .unwrap()
+            .with_retired(store.retired_projects());
+        assert_eq!(
+            cleaned(
+                "yoke: k on studio; k on dana-server; my-studio, a.studio",
+                &known
+            ),
+            "yoke: k on mac-1; k on mac-2; my-studio, a.studio"
         );
     }
 }
