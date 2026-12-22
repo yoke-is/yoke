@@ -11,18 +11,11 @@ import type { AgentPrompt } from "../promptLogic";
 import { liveCook, openLive } from "./liveView";
 import { isGuestIn } from "../role";
 
-/** The prompts now on the project's screens, wherever they are listed as waiting on someone. */
+/** The project's prompts, the same in every view. One that just closed on its own keeps its place
+ *  (class `closed`, no buttons), so the others don't move; it no longer waits on anyone, so no count has it. */
 export function promptCards(p: Project, beforeOpenLive?: () => void): HTMLElement[] {
-  return cardsOf(p, [], beforeOpenLive);
-}
-
-/** The chat's prompts: a question that just closed on its own stays in its place there, without its buttons. */
-export function threadPromptCards(p: Project): HTMLElement[] {
-  return cardsOf(p, prompts.closed.get(p.id) ?? []);
-}
-
-function cardsOf(p: Project, closed: AgentPrompt[], beforeOpenLive?: () => void): HTMLElement[] {
   if (isGuestIn(p.id)) return [];
+  const closed = prompts.closed.get(p.id) ?? [];
   const note = prompts.note.get(p.id);
   const cards = inOrder([...(prompts.open.get(p.id) ?? []), ...closed]).map((ask) => (closed.includes(ask) ? closedCard(p, ask) : card(p, ask, beforeOpenLive)));
   return note ? [...cards, h("p", { class: "prompt-note", role: "status" }, note)] : cards;

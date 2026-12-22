@@ -120,7 +120,7 @@ describe("an agent waiting at a prompt", () => {
 
   it("stays up through every read that still shows it, then stays in place with its question, no buttons and no claim that it was answered", async () => {
     const { prompts, readPrompts } = await import("../agentPrompts");
-    const { promptCards, threadPromptCards } = await import("./promptCard");
+    const { promptCards } = await import("./promptCard");
     app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? [ask] : null));
     for (let i = 0; i < 3; i++) await readPrompts(p as never, busySous as never);
     expect(promptCards(p as never).map((c) => c.querySelector("h3")?.textContent)).toEqual(["Concierge is waiting on you"]);
@@ -132,7 +132,7 @@ describe("an agent waiting at a prompt", () => {
     await readPrompts(p as never, busySous as never);
     expect(prompts.open.has("p")).toBe(false);
     for (let draw = 0; draw < 2; draw++) {
-      const cards = threadPromptCards(p as never);
+      const cards = promptCards(p as never);
       expect(cards).toHaveLength(1);
       expect(cards[0].querySelector('[role="status"]')!.textContent).toBe("Concierge is no longer asking this.");
       expect(cards[0].querySelector(".about")!.textContent).toBe("Bash command\ngit push origin main");
@@ -178,33 +178,31 @@ describe("an agent waiting at a prompt", () => {
     expect(prompts.closed.get("p")).toEqual([ask, other]);
   });
 
-  it("keeps each card's place as others are missed and close, and shows a closed one only in the chat", async () => {
+  it("keeps each card's place as others are missed and close", async () => {
     const { readPrompts } = await import("../agentPrompts");
-    const { promptCards, threadPromptCards } = await import("./promptCard");
+    const { promptCards } = await import("./promptCard");
     const other = { ...ask, id: "pother", agent: "ops" };
     const placed = (cards: HTMLElement[]) => cards.map((c) => [c.dataset.ask, c.querySelectorAll("button").length]);
     let screens = [ask, other];
     app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? screens : null));
     await readPrompts(p as never, busySous as never);
-    expect(placed(threadPromptCards(p as never))).toEqual([["pabc", 3], ["pother", 3]]);
+    expect(placed(promptCards(p as never))).toEqual([["pabc", 3], ["pother", 3]]);
     // A read that lists them the other way round moves nothing.
     screens = [other, ask];
     await readPrompts(p as never, busySous as never);
-    expect(placed(threadPromptCards(p as never))).toEqual([["pabc", 3], ["pother", 3]]);
+    expect(placed(promptCards(p as never))).toEqual([["pabc", 3], ["pother", 3]]);
     screens = [other];
     await readPrompts(p as never, busySous as never);
-    expect(placed(threadPromptCards(p as never))).toEqual([["pabc", 3], ["pother", 3]]);
+    expect(placed(promptCards(p as never))).toEqual([["pabc", 3], ["pother", 3]]);
     await readPrompts(p as never, busySous as never);
-    expect(placed(threadPromptCards(p as never))).toEqual([["pabc", 0], ["pother", 3]]);
-    // The Inbox and a person's panel list what waits on someone, and count it.
-    expect(placed(promptCards(p as never))).toEqual([["pother", 3]]);
+    expect(placed(promptCards(p as never))).toEqual([["pabc", 0], ["pother", 3]]);
     app.state.role = "guest";
-    expect(threadPromptCards(p as never)).toEqual([]);
+    expect(promptCards(p as never)).toEqual([]);
   });
 
   it("gives its closed card's place to what that agent asks next, the same question included", async () => {
     const { prompts, readPrompts } = await import("../agentPrompts");
-    const { threadPromptCards } = await import("./promptCard");
+    const { promptCards } = await import("./promptCard");
     for (const next of [ask, { ...ask, id: "pnext", question: "Overwrite it?" }]) {
       prompts.closed.clear();
       prompts.open.set("p", [ask]);
@@ -214,17 +212,17 @@ describe("an agent waiting at a prompt", () => {
       expect(prompts.closed.get("p")).toEqual([ask]);
       app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? [next] : null));
       await readPrompts(p as never, busySous as never);
-      const cards = threadPromptCards(p as never);
+      const cards = promptCards(p as never);
       expect(cards.map((c) => [c.querySelector(".question")!.textContent, c.querySelectorAll("button").length])).toEqual([[next.question, 3]]);
     }
   });
 
   it("puts an agent's next question where its last one was, above the other agents' cards", async () => {
     const { prompts, readPrompts } = await import("../agentPrompts");
-    const { threadPromptCards } = await import("./promptCard");
+    const { promptCards } = await import("./promptCard");
     const other = { ...ask, id: "pother", agent: "ops" };
     const next = { ...ask, id: "pnext" };
-    const placed = () => threadPromptCards(p as never).map((c) => [c.dataset.ask, c.querySelectorAll("button").length]);
+    const placed = () => promptCards(p as never).map((c) => [c.dataset.ask, c.querySelectorAll("button").length]);
     let screens = [ask, other];
     app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? screens : null));
     // Straight from one question to the next: its one screen asks only the new one.

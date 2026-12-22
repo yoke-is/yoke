@@ -19,8 +19,8 @@ export const prompts = {
   missed: new Set<string>(),
   /** Each project's real prompts that left their screen with no answer from here, for `CLOSED_MS`. */
   closed: new Map<string, AgentPrompt[]>(),
-  /** The order the prompts now shown were first read in, by id. In the chat a card keeps its place
-   *  when another closes; the Inbox and a person's panel drop a closed one at once. */
+  /** The order the prompts now shown were first read in, by id: a card keeps its place when
+   *  another closes. */
   order: new Map<string, number>(),
   /** Each prompt just answered, by id: when, and on which project's agent. */
   answered: new Map<string, { at: number; project: string; agent: string }>(),
