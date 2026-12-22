@@ -29,7 +29,10 @@ const ASK: &str = "Yoke retires finished agents, and you have nothing queued.";
 const RUNNING: &str = "\nBackground work remains: [";
 const RUNNING_END: &str = "these tasks are not awaited.";
 
-fn left_running(report: &str) -> bool {
+pub(crate) fn left_running(report: &str) -> bool {
+    let report = report
+        .strip_suffix(crate::chat::OBSERVED_NOTE)
+        .unwrap_or(report);
     report.contains(RUNNING) && report.trim_end().ends_with(RUNNING_END)
 }
 
@@ -60,9 +63,28 @@ fn uncertain(cook: &str) -> String {
     format!("Yoke may not have told @{cook}: ")
 }
 
+/// How long an ask counts. One idle again later than this did something else in between, which
+/// the thread may not show (another swarm's ticket), so it is asked again.
+const ASK_COUNTS_MS: u64 = 60 * 60_000;
+
+#[derive(PartialEq)]
+enum Asked {
+    No,
+    /// The ask may not have arrived.
+    Unsure,
+    Yes,
+}
+
 /// Whether the last thing `cook` was sent is the ask for a handoff. Work sent since then means a
 /// new handoff.
-fn asked(history: &[Event], cook: &str) -> bool {
+fn asked(history: &[Event], cook: &str, now: u64) -> Asked {
+    let counts = |at: u64, said: Asked| {
+        if now.saturating_sub(at) < ASK_COUNTS_MS {
+            said
+        } else {
+            Asked::No
+        }
+    };
     history
         .iter()
         .rev()
@@ -71,23 +93,32 @@ fn asked(history: &[Event], cook: &str) -> bool {
                 author,
                 cook: None,
                 text,
+                at,
                 ..
-            } if author.role == Role::Notice => text.starts_with(&uncertain(cook)).then_some(true),
+            } if author.role == Role::Notice => text
+                .starts_with(&uncertain(cook))
+                .then(|| counts(*at, Asked::Unsure)),
             Event::Sent {
                 author,
                 cook: Some(to),
                 text,
+                at,
                 ..
-            } if to == cook => Some(author.role == Role::Notice && text.contains(ASK)),
+            } if to == cook => Some(if author.role == Role::Notice && text.contains(ASK) {
+                counts(*at, Asked::Yes)
+            } else {
+                Asked::No
+            }),
+            Event::Steered { cook: to, .. } if to == cook => Some(Asked::No),
             Event::AgentChat {
                 activity:
                     Some(AgentActivity::Ticket | AgentActivity::Hired | AgentActivity::ClockedOut),
                 to,
                 ..
-            } if to.name == cook => Some(false),
+            } if to.name == cook => Some(Asked::No),
             _ => None,
         })
-        .unwrap_or(false)
+        .unwrap_or(Asked::No)
 }
 
 /// The ask, naming each task by its display id and title.
@@ -121,9 +152,19 @@ pub fn look(
     waited: bool,
 ) -> Result<Look> {
     let history = threads.load(&project.id)?;
-    if !asked(&history, cook) {
+    let asked = asked(&history, cook, crate::chat::now_ms());
+    // It may never have heard the ask, so it isn't retired on it: it is asked again once that
+    // no longer counts.
+    if asked == Asked::Unsure {
+        return Ok(Look::Waiting);
+    }
+    if asked == Asked::No {
         // While the agents' reports can't be read, a running job wouldn't show.
-        if !waited && (threads.activity_unread(&project.id) || has_job_running(&history, cook)) {
+        if !waited
+            && (threads.activity_unread(&project.id)
+                || threads.job_left_unshown(&project.id, cook)
+                || has_job_running(&history, cook))
+        {
             return Ok(Look::Waiting);
         }
         let beads = match beads::list(b, project) {
@@ -148,7 +189,7 @@ pub fn look(
                     threads.record_notice(project, Some(cook), ticket, &text)?;
                     Ok(Look::Asked)
                 }
-                // It may be queued, so it counts as asked and isn't sent again.
+                // It may be queued, so it isn't sent again for now.
                 Err(BridgeError::Unconfirmed(why)) => {
                     let said = format!("{}{text}", uncertain(cook));
                     threads.record_notice(project, None, None, &said)?;
@@ -186,6 +227,29 @@ mod tests {
     }
 
     impl Swarm {
+        fn write(&self, event: &Event) {
+            let dir = self.rig.bridge.store().dir().join("threads");
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut log = std::fs::File::options()
+                .create(true)
+                .append(true)
+                .open(dir.join(format!("{}.jsonl", self.project.id)))
+                .unwrap();
+            writeln!(log, "{}", serde_json::to_string(event).unwrap()).unwrap();
+        }
+
+        /// Makes everything the thread holds `ms` older.
+        fn age(&self, ms: u64) {
+            let events = self.threads.load(&self.project.id).unwrap();
+            let dir = self.rig.bridge.store().dir().join("threads");
+            std::fs::remove_file(dir.join(format!("{}.jsonl", self.project.id))).unwrap();
+            for e in events {
+                let mut e = serde_json::to_value(&e).unwrap();
+                e["at"] = (e["at"].as_u64().unwrap() - ms).into();
+                self.write(&serde_json::from_value(e).unwrap());
+            }
+        }
+
         /// `eng` idle in a swarm on this Mac, with `board` as the project's tasks.
         fn new(board: &str) -> Swarm {
             Swarm::with(board, r#"{"name":"eng","role":"eng","state":"idle"}"#)
@@ -251,14 +315,7 @@ mod tests {
                 resend_of: None,
                 thread: None,
             };
-            let dir = self.rig.bridge.store().dir().join("threads");
-            std::fs::create_dir_all(&dir).unwrap();
-            let mut log = std::fs::File::options()
-                .create(true)
-                .append(true)
-                .open(dir.join(format!("{}.jsonl", self.project.id)))
-                .unwrap();
-            writeln!(log, "{}", serde_json::to_string(&event).unwrap()).unwrap();
+            self.write(&event);
         }
     }
 
@@ -311,13 +368,53 @@ mod tests {
     }
 
     #[test]
+    fn a_steer_or_an_old_ask_means_asking_again() {
+        let s = Swarm::new(TASK);
+        assert_eq!(s.look(false).unwrap(), Look::Asked);
+        s.write(&Event::Steered {
+            id: "s1".into(),
+            at: crate::chat::now_ms(),
+            text: "Use the other map".into(),
+            to: s.project.id.clone(),
+            label: "eng".into(),
+            cook: "eng".into(),
+            entered: true,
+            author: Default::default(),
+        });
+        assert_eq!(s.look(false).unwrap(), Look::Asked);
+        s.age(61 * 60_000);
+        assert_eq!(s.look(false).unwrap(), Look::Asked);
+        assert_eq!(s.calls("ticket").len(), 3);
+        assert!(s.calls("clock-out").is_empty());
+    }
+
+    #[test]
+    fn a_job_shows_through_the_note_on_a_report_with_no_time() {
+        let noted = format!("{JOBS}{}", crate::chat::OBSERVED_NOTE);
+        assert!(left_running(&noted));
+        assert!(!left_running("All done."));
+    }
+
+    #[test]
     fn an_ask_that_may_have_gone_isnt_sent_again_and_one_refused_is() {
         let s = Swarm::new(TASK);
         std::fs::write(s.rig.dir.path().join("ticket-disconnect"), "").unwrap();
         assert_eq!(s.look(false).unwrap(), Look::Asked);
         std::fs::remove_file(s.rig.dir.path().join("ticket-disconnect")).unwrap();
-        assert_eq!(s.look(false).unwrap(), Look::Retired);
+        for waited in [false, true] {
+            assert_eq!(s.look(waited).unwrap(), Look::Waiting);
+        }
         assert_eq!(s.calls("ticket").len(), 1);
+        s.age(61 * 60_000);
+        assert_eq!(s.look(true).unwrap(), Look::Asked);
+        assert_eq!(s.calls("ticket").len(), 2);
+
+        let s = Swarm::new(TASK);
+        std::fs::write(s.rig.dir.path().join("ticket-refused"), "ERR_USAGE bad").unwrap();
+        assert!(s.look(false).is_err());
+        assert!(s.look(true).is_err());
+        assert_eq!(s.calls("ticket").len(), 2);
+        assert!(s.calls("clock-out").is_empty());
     }
 
     #[test]

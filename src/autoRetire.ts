@@ -14,9 +14,9 @@ import type { AgentState } from "./logic";
 export interface AutoRetire {
   on: boolean;
   delayMs: number;
-  /** `project:cook` → when it was first seen idle, last seen at all, and how long it waits when
-   *  that isn't `delayMs`. */
-  idleSince: Map<string, { since: number; seen: number; wait?: number }>;
+  /** `project:cook` → when it was first seen idle, last seen at all, how long it waits when that
+   *  isn't `delayMs`, and when the host app last looked and found it waiting. */
+  idleSince: Map<string, { since: number; seen: number; wait?: number; looked?: number }>;
   kept: Set<string>;
   /** Staffing owns these clocks and their audit trail; do not show the separate auto-retire timer. */
   staffed?: Set<string>;
@@ -28,6 +28,8 @@ export const STANDBY_MS = 2 * 3600_000;
 /** The default until version 2 of the saved settings, which any Keep saved along with the pin:
  *  read from an older save, it isn't a choice. */
 const OLD_DEFAULT_MS = 2 * 3600_000;
+/** One found waiting is looked at again this often: its job may have ended, or a read that failed work. */
+const LOOK_AGAIN_MS = 10 * 60_000;
 /** Readings further apart than this may have missed work: the clock starts over. */
 export const GAP_MS = 5 * 60_000;
 const SETTINGS = "yoke.autoRetire";
@@ -55,10 +57,13 @@ export function saveAutoRetire(s: AutoRetire, store: Pick<Storage, "setItem"> | 
 /** How long the agent whose clock is `k` is left idle in all. */
 export const waitOf = (s: AutoRetire, k: string) => s.idleSince.get(k)?.wait ?? s.delayMs;
 
-/** Give the agent whose clock is `k` the long wait, from when it went idle. */
-export function standBy(s: AutoRetire, k: string) {
+/** Give the agent whose clock is `k` the long wait, from when it went idle. `looked`: when the
+ *  host app found it waiting. */
+export function standBy(s: AutoRetire, k: string, looked?: number) {
   const c = s.idleSince.get(k);
-  if (c) c.wait = Math.max(s.delayMs, STANDBY_MS);
+  if (!c) return;
+  c.wait = Math.max(s.delayMs, STANDBY_MS);
+  if (looked !== undefined) c.looked = looked;
 }
 
 /** Update the idle clocks from a status read; returns the cooks now due for retiring. */
@@ -80,7 +85,10 @@ export function observe(s: AutoRetire, project: string, list: AgentState[], now:
     if (!c || now - c.seen > GAP_MS || !s.on || keep) s.idleSince.set(k, { since: now, seen: now });
     else c.seen = now;
     if (a.role === "reviewer") standBy(s, k);
-    if (s.on && !keep && !s.staffed?.has(k) && now - s.idleSince.get(k)!.since >= waitOf(s, k)) due.push(a.name);
+    const { since, looked } = s.idleSince.get(k)!;
+    // Found waiting, it is next looked at when that look is old, past the long wait too.
+    const ready = looked === undefined ? now - since >= waitOf(s, k) : now - looked >= LOOK_AGAIN_MS;
+    if (s.on && !keep && !s.staffed?.has(k) && ready) due.push(a.name);
   }
   return due;
 }

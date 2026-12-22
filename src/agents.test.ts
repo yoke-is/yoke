@@ -145,11 +145,12 @@ describe("auto-retire sweep", () => {
     for (let t = 180_000; t <= 300_000; t += 60_000) await sweepIdle(t);
     expect(looks()).toHaveLength(3);
     expect(app.showNotice).toHaveBeenLastCalledWith("Retired hands in B, idle 2m");
+    // One found waiting is looked at again every 10 minutes, as not having waited until 2 hours.
     for (let t = 360_000; t < 7_200_000; t += 60_000) await sweepIdle(t);
-    expect(looks()).toHaveLength(3);
-    await sweepIdle(7_200_000);
+    expect(looks().slice(3)).toEqual(Array(11).fill(["waits", false]));
+    for (let t = 7_200_000; t <= 7_320_000; t += 60_000) await sweepIdle(t);
     expect(looks().at(-1)).toEqual(["waits", true]);
-    expect(app.showNotice).toHaveBeenLastCalledWith("Retired waits in B, idle 2h");
+    expect(app.showNotice).toHaveBeenLastCalledWith("Retired waits in B, idle 2h 2m");
   });
 
   it("redraws after a sweep only when what it read changed on screen", async () => {

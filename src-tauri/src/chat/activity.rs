@@ -227,11 +227,20 @@ impl Threads {
 
     /// Whether the last read of the project's activity failed, so its newest reports may be missing.
     pub(crate) fn activity_unread(&self, thread: &str) -> bool {
-        let errors = self
-            .activity_errors
+        self.activity_stale
             .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        errors.contains_key(thread)
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(thread)
+    }
+
+    /// Whether `cook`'s newest report, since Yoke started, on work the thread leaves out (another
+    /// swarm's, or Yoke's own notice) says a job it started still runs.
+    pub(crate) fn job_left_unshown(&self, thread: &str, cook: &str) -> bool {
+        self.jobs_left
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(thread)
+            .is_some_and(|cooks| cooks.contains(cook))
     }
 
     /// Reads the project's activity into its thread, keeping a failure for the polls to show.
@@ -267,10 +276,17 @@ impl Threads {
             .activity_errors
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        let mut stale = self
+            .activity_stale
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let Err(error) = read else {
             errors.remove(thread);
+            stale.remove(thread);
             return;
         };
+        stale.insert(thread.into());
+        drop(stale);
         // A read Stop cut short isn't a failure, and is due again after Resume.
         if stopped() {
             self.remote_activity
@@ -524,13 +540,23 @@ impl Threads {
                 ticket.queued_at,
             );
         }
-        for report in &snapshot.reports {
-            if report.cook == "sous"
-                || report
-                    .ticket
-                    .as_ref()
-                    .is_some_and(|id| external_tickets.contains(id) || notice(id, None))
+        let mut reports: Vec<_> = snapshot.reports.iter().collect();
+        reports.sort_by_key(|r| r.received_at);
+        for report in reports {
+            let unshown = report
+                .ticket
+                .as_ref()
+                .is_some_and(|id| external_tickets.contains(id) || notice(id, None));
             {
+                let mut left = self.jobs_left.lock().unwrap_or_else(|e| e.into_inner());
+                let cooks = left.entry(project.id.clone()).or_default();
+                if unshown && crate::retire_finished::left_running(&report.text) {
+                    cooks.insert(report.cook.clone());
+                } else {
+                    cooks.remove(&report.cook);
+                }
+            }
+            if report.cook == "sous" || unshown {
                 continue;
             }
             // Older Kitchen releases expose a variable-length display prefix.
@@ -1132,6 +1158,54 @@ mod polling_tests {
             kept,
             "the outbox poll carries it too"
         );
+    }
+
+    #[test]
+    fn a_mac_out_of_reach_leaves_the_activity_unread_until_a_read_works() {
+        let value = serde_json::json!({"kitchen_id":"K", "cursor":"c.1", "agents":[], "tickets":[], "reports":[]});
+        let rig = Rig::with_status(&value.to_string());
+        let mut p = rig.project("down", "remote", "/");
+        let t = Threads::new(rig.bridge.store().dir());
+        assert!(!t.activity_unread(&p.id));
+        t.poll_every_activity(&rig.bridge, &p.id, &|| false);
+        assert!(t.activity_unread(&p.id));
+        assert!(t.activity_error(&p.id).is_none(), "its own state says so");
+        p.kitchen.host = "box".into();
+        rig.bridge
+            .store()
+            .save_projects(std::slice::from_ref(&p))
+            .unwrap();
+        t.remote_activity.lock().unwrap().clear();
+        t.poll_every_activity(&rig.bridge, &p.id, &|| false);
+        assert!(!t.activity_unread(&p.id));
+    }
+
+    #[test]
+    fn a_job_left_by_a_turn_the_thread_leaves_out_counts_until_the_next_report() {
+        let jobs = "Waiting.\n\nBackground work remains: [{\"id\":\"b1\"}]. The turn has finished; these tasks are not awaited.";
+        let read = |reports: serde_json::Value| {
+            serde_json::from_value::<Snapshot>(serde_json::json!({"kitchen_id":"K", "cursor":"c.1", "agents":[],
+                "tickets":[{"id":"t1","cook":"eng","text":"Look","origin":"/other/kitchen"}], "reports":reports}))
+            .unwrap()
+        };
+        let rig = Rig::new();
+        let p = rig.project("box", "remote", "/");
+        let t = Threads::new(rig.bridge.store().dir());
+        let path = rig.dir.path().join("checkpoint.json");
+        let one =
+            serde_json::json!({"id":"r1","cook":"eng","ticket":"t1","text":jobs,"received_at":1});
+        t.ingest_activity(&p, read(serde_json::json!([one])), None, &path)
+            .unwrap();
+        assert!(
+            t.load(&p.id).unwrap().is_empty(),
+            "the thread leaves it out"
+        );
+        assert!(t.job_left_unshown(&p.id, "eng"));
+        assert!(!t.job_left_unshown(&p.id, "qa"));
+        let two = serde_json::json!({"id":"r2","cook":"eng","ticket":"t2","text":"Done.","received_at":2});
+        t.ingest_activity(&p, read(serde_json::json!([two, one])), None, &path)
+            .unwrap();
+        assert!(!t.job_left_unshown(&p.id, "eng"));
     }
 
     #[test]
