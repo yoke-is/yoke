@@ -166,6 +166,8 @@ describe("postFolds", () => {
   it("folds what its agent marked quiet, unless a reviewer objected", () => {
     expect(folds("<!-- yoke:quiet -->\nThree checks failed and passed again.")).toBe(true);
     expect(folds("<!-- yoke:quiet -->\n_Reviewer objected: the price is wrong_")).toBe(false);
+    // Quiet is its agent's word that nobody needs to see it, whoever it names.
+    expect(folds("<!-- yoke:quiet -->\nHanded the logo to @Priya.")).toBe(true);
   });
 
   it("folds a question only once it is settled", () => {
@@ -175,7 +177,7 @@ describe("postFolds", () => {
   });
 
   it("keeps what is urgent, asks, @-mentions someone or opens with trouble", () => {
-    for (const text of ["<!-- yoke:urgent -->\nThe site is down.", "The page is up.\n\nShall I share it?", "The page is up, @Priya.", "The deploy failed.\n\nI put the old one back.", "\nBlocked on the staging key."]) expect(folds(text), text).toBe(false);
+    for (const text of ["<!-- yoke:urgent -->\nThe site is down.", "The page is up.\n\nShall I share it?", "The page is up, @Priya.", "The deploy failed.\n\nI put the old one back.", "\nBlocked on the staging key.", "\u4ed6\u306e\u6848\u3082\u898b\u307e\u3059\u304b\uff1f\u3069\u3046\u305e", "The release is built.\n\nPlease look it over before Friday.", "The release is built.\n\nIt goes out on your approval."]) expect(folds(text), text).toBe(false);
   });
 });
 

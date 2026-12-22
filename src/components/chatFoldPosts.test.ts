@@ -83,3 +83,17 @@ it("doesn't fold a post the reader has on screen", async () => {
   await vi.waitFor(() => expect(newest.closest("details")).not.toBeNull());
   document.body.replaceChildren();
 });
+
+it("doesn't fold a question on screen as it is settled, though its note draws it anew", async () => {
+  const ask = post("q", 20, "<!-- yoke:needs-answer -->\nMonthly or yearly pricing?");
+  const { chat, draw } = await setup([ask, ...NEWS]);
+  document.body.replaceChildren(draw());
+  const rect = (el: Element, top: number, bottom: number) => { el.getBoundingClientRect = () => ({ top, bottom, left: 0, right: 0, width: 0, height: bottom - top, x: 0, y: top, toJSON: () => ({}) }); };
+  rect(document.querySelector(".thread")!, 0, 500);
+  rect(document.querySelector('[data-msg="q#0"]')!, 100, 200);
+  chat.threads.set("p", [ask, ...NEWS, post("n5", 60, "Going with yearly.\n\n<!-- yoke:resolved msg-q -->")] as never);
+  draw();
+  await vi.waitFor(() => expect(document.querySelector(".settled")).not.toBeNull());
+  expect(document.querySelector('[data-msg="q#0"]')!.closest("details")).toBeNull();
+  document.body.replaceChildren();
+});

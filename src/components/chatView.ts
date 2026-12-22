@@ -518,7 +518,7 @@ function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], pro
   for (const t of groups.flat()) {
     const r = t.posted ? t.replies[0] : undefined;
     if (!r) continue;
-    const post = { key: `${p.id}|${r.key}`, name: r.from || conciergeName(p), agent: agentFor(p, t, r.from), folds: postFolds(r, settledPosts.has(r.key)) };
+    const post = { id: r.key, key: `${p.id}|${r.key}`, name: r.from || conciergeName(p), agent: agentFor(p, t, r.from), folds: postFolds(r, settledPosts.has(r.key)) };
     for (const node of now.get(t.id)!.nodes) posts.set(node, post);
   }
   // Routine agent traffic lives in the agent-to-agent chat log; only lines waiting on this viewer stay here.
@@ -531,18 +531,19 @@ function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], pro
 }
 
 /** The post each of its nodes is of, as last drawn. */
-const posts = new WeakMap<Node, { key: string; name: string; agent: AgentState | undefined; folds: boolean }>();
+const posts = new WeakMap<Node, { id: string; key: string; name: string; agent: AgentState | undefined; folds: boolean }>();
 
 /** `nodes` with each run of messages agents posted unasked folded under one line, but the newest.
  *  It moves messages that are on the page, so only the step that puts a redraw there calls it. One
  *  the reader has on screen isn't folded: it would go while they read it. */
 function withPostsFolded(s: Scroller, nodes: Node[]): Node[] {
   const view = s.el.getBoundingClientRect();
-  const onScreen = (node: Node) => {
-    if (!(node instanceof HTMLElement) || !s.el.contains(node) || node.closest(".chat-fold:not([open])")) return false;
-    const r = node.getBoundingClientRect();
+  // By key, since a post whose note or reactions changed is drawn anew and isn't on the page yet.
+  const reading = new Set([...s.el.querySelectorAll<HTMLElement>("[data-anchor]")].filter((m) => {
+    if (m.closest(".chat-fold")) return false;
+    const r = m.getBoundingClientRect();
     return r.bottom > view.top && r.top < view.bottom;
-  };
+  }).map((m) => m.dataset.anchor));
   // A post is one row, whatever is drawn with it (the note that its question was settled).
   const rows: Node[][] = [];
   for (const node of nodes) {
@@ -553,7 +554,7 @@ function withPostsFolded(s: Scroller, nodes: Node[]): Node[] {
   const folds = new Map<string, HTMLElement>();
   const out = foldPosts(rows, (row) => {
     const post = posts.get(row[0]);
-    return post && post.folds && !row.some((node) => onScreen(node) && !node.parentElement?.closest(".chat-fold"));
+    return post && post.folds && !reading.has(post.id);
   }).flatMap((piece) => {
     if (!Array.isArray(piece[0])) return piece as Node[];
     const run = piece as Node[][];
