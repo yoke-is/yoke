@@ -409,12 +409,6 @@ it("says so when Create link makes the link but can't copy it", async () => {
   expect(button(dialog, "Copy link").classList.contains("copied")).toBe(false);
 });
 
-it("says nothing about a pasted card's encryption", () => {
-  const message = open({ ...item, link: { url, visibility: "members" } }, service());
-  expect(message.textContent).not.toContain("encrypted");
-  expect(message.querySelector("[title*='encrypted']")).toBeNull();
-});
-
 function linkRow(dialog: HTMLDialogElement) {
   const address = dialog.querySelector<HTMLInputElement>('input[aria-label="Secret link"]')!;
   const note = address.nextElementSibling as HTMLElement;

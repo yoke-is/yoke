@@ -35,7 +35,7 @@ async function run(name, engine) {
       const { openSecretShare } = await import('/src/components/secretShare.ts');
       const link = async (visibility, hide) => ({ url: 'https://yoke.is/shared/layers', visibility, hide });
       window.openShare = () => openSecretShare({
-        title: 'Message', textBlock: 'Ship the release notes before the demo.', headers: '', cardPreview: true,
+        title: 'Message', textBlock: 'Ship the release notes before the demo.', headers: '',
         link: { url: 'https://yoke.is/shared/layers', visibility: 'anyone', hide: true },
       }, { createLink: link, setVisibility: (_l, v, h) => link(v, h), revokeLink: async () => {} });
       window.openShare();
@@ -96,6 +96,35 @@ async function run(name, engine) {
     assert.ok(await dialog.isVisible(), 'Escape closes the Ask window alone');
     await page.keyboard.press('Escape');
     await dialog.waitFor({ state: 'hidden' });
+
+    // Drawn inside a dialog, an Ask window or a picture keeps its own look, not the dialog's.
+    const restyled = await page.evaluate(async () => {
+      await Promise.all(['confirmDialog', 'projectRegistry', 'secretShare'].map((f) => import(`/src/components/${f}.css`)));
+      const props = ['color', 'fontSize', 'fontWeight', 'marginTop', 'marginRight', 'marginBottom', 'paddingTop', 'borderTopWidth', 'opacity', 'cursor', 'display'];
+      const look = (dialogClass, layer) => {
+        const dialog = Object.assign(document.createElement(dialogClass ? 'dialog' : 'div'), { className: dialogClass });
+        // The dialog's own inherited text is not under test: the same for both.
+        dialog.style.cssText = 'color: rgb(1, 2, 3); font: 400 14px/1.4 sans-serif';
+        dialog.innerHTML = `<div class="${layer}"><h2>T</h2><p>w</p><p></p><textarea></textarea><select></select><details><summary>s</summary></details><button class="btn" disabled>b</button></div>`;
+        document.body.append(dialog);
+        if (dialogClass) dialog.showModal();
+        const out = [...dialog.querySelectorAll('h2, p, textarea, select, summary, button')].map((el) => {
+          const s = getComputedStyle(el);
+          return `${el.tagName} ${props.map((p) => `${p}=${s[p]}`).join(' ')}`;
+        });
+        dialog.remove();
+        return out;
+      };
+      const wrong = [];
+      for (const layer of ['yk-pop', 'image-scrim']) {
+        const own = look('', layer);
+        for (const d of ['confirm-dialog', 'join-name', 'project-registry', 'secret-share-dialog']) {
+          look(d, layer).forEach((l, i) => { if (l !== own[i]) wrong.push(`${layer} in ${d}: ${l} | alone: ${own[i]}`); });
+        }
+      }
+      return wrong;
+    });
+    assert.deepEqual(restyled, [], 'the dialog restyles what is drawn over it');
     assert.deepEqual(errors, []);
     console.log(`share dialog layers passed (${name})`);
   } finally {
