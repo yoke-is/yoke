@@ -14,7 +14,7 @@ vi.mock("./chat", () => chat);
 const toast = vi.hoisted(() => vi.fn());
 vi.mock("./components/toast", () => ({ toast }));
 
-const { heldRequests, watchRooms } = await import("./room");
+const { heldRequests, roomFacts, watchRooms } = await import("./room");
 
 const andi = { id: "u-andi", name: "Andi", admitted: true, role: "owner" };
 const hire = (id: string, name: string, at = Date.now() + 1000) => ({ member: andi.id, id, text: `Add a Claude agent called ${name}`, hire: { name, backend: "claude" }, held_at: at });
@@ -114,6 +114,56 @@ it("lists a request kept from before Yoke opened, once a swarm that was being pr
   await vi.waitFor(() => expect(listed(p)).toEqual(["h1"]));
   // It isn't news: the Inbox lists it, and no banner says it again at each launch.
   expect(banners()).toEqual([]);
+});
+
+it("an open Share doesn't ask over and over while the swarm is being prepared", async () => {
+  const p = await openProject();
+  answers((cmd) => {
+    if (cmd === "room_view") throw { kind: "preparing", message: "This project's swarm is being prepared. Try again shortly." };
+    return [];
+  });
+  app.call.mockClear();
+  // Bounded, so the loop this looks for fails the test and doesn't hang it.
+  let draws = 0;
+  app.render.mockImplementation(() => void (++draws < 50 && roomFacts(p as never)));
+  try {
+    await changed(p.id);
+    await new Promise((r) => setTimeout(r, 20));
+  } finally {
+    app.render.mockReset();
+  }
+  expect(draws).toBeLessThan(5);
+});
+
+it("keeps the newer chat when an older read of it ends last", async () => {
+  const p = await openProject();
+  const chats: ((v: unknown[]) => void)[] = [];
+  answers((cmd) => (cmd === "chat_history" ? new Promise((r) => chats.push(r)) : cmd === "room_view" ? room() : null));
+  const first = changed(p.id);
+  const second = changed(p.id);
+  await vi.waitFor(() => expect(chats.length).toBe(2));
+  chats[1]!(["old", "new"]);
+  await second;
+  chats[0]!(["old"]);
+  await first;
+  expect(chat.replaceThread.mock.calls.map(([, events]) => events)).toEqual([["old", "new"]]);
+});
+
+it("shows the chat while the room is still being read", async () => {
+  const p = await openProject();
+  let finish!: (v: object) => void;
+  answers((cmd) => (cmd === "room_view" ? new Promise((r) => (finish = r)) : ["new"]));
+  const done = changed(p.id);
+  await vi.waitFor(() => expect(chat.replaceThread).toHaveBeenCalledTimes(1));
+  finish(room());
+  await done;
+});
+
+it("says to admit someone first when they aren't let in yet", async () => {
+  const p = await openProject();
+  answers((cmd) => (cmd === "room_view" ? { ...room({ member: andi.id, id: "m1", text: "Hi", held_at: Date.now() + 1000 }), members: [{ ...andi, admitted: false }] } : []));
+  await changed(p.id);
+  expect(banners().map((b) => [b.title, b.body])).toEqual([["Andi wrote to the Concierge · Yoke", "Admit them in Share first, or deny it in the Inbox."]]);
 });
 
 it("tells the host of a new request once, with a banner that opens the Inbox", async () => {

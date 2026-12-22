@@ -119,7 +119,8 @@ function tellOfRequests(id: string, view: RoomView) {
     const key = `${id} ${x.member} ${x.id}`;
     if (x.held_at === undefined || x.held_at < openedAt || toldOf.has(key)) continue;
     toldOf.add(key);
-    tellAboutRequest(id, heldNews(x, view.members.find((m) => m.id === x.member)?.name || "Someone who joined"));
+    const from = view.members.find((m) => m.id === x.member);
+    tellAboutRequest(id, heldNews(x, from?.name || "Someone who joined"), !!from?.admitted);
   }
 }
 const notes = new Map<string, string>();
@@ -187,13 +188,19 @@ async function load(id: string, ifNew = false) {
     readRecovered(id);
   } catch (e) {
     // Refused before it was sent: forget the room, so the redraw once the swarm is ready reads it.
-    if (refusedWhilePreparing(e)) rooms.delete(id);
-    else readFailed(id, e);
+    // No redraw here: an open Share reads an unknown room as it draws, and would be refused again.
+    if (refusedWhilePreparing(e)) return void rooms.delete(id);
+    readFailed(id, e);
   } finally {
     loading.delete(id);
   }
   if (!ifNew || before[0] !== JSON.stringify(rooms.get(id)) || before[1] !== notes.get(id)) render();
 }
+
+/** Room changes so far, and per project the latest one whose chat is shown: a slower, older read
+ *  never replaces a newer one. */
+let changes = 0;
+const chatShown = new Map<string, number>();
 
 /** A guest's message or a room change: show the thread and room as they are now. */
 export function watchRooms() {
@@ -202,13 +209,17 @@ export function watchRooms() {
   void listen<string>("room-canvas", (e) => void import("./canvas/live").then((m) => m.hostTake(e.payload, call)).catch(() => {}));
   void listen<string>("room-changed", async (e) => {
     const id = e.payload;
+    const change = ++changes;
     // The room first: a long chat takes seconds to read, and a request waiting on the host's
     // Approve can't wait for it, or be lost with it.
     const room = load(id, true);
     const events = await call<ChatEvent[]>("chat_history", { id }).catch(() => null);
-    await room;
-    if (events) replaceThread(id, events);
+    if (events && change > (chatShown.get(id) ?? 0)) {
+      chatShown.set(id, change);
+      replaceThread(id, events);
+    }
     render();
+    await room;
   });
 }
 

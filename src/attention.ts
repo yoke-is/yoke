@@ -217,10 +217,11 @@ export function bannerAboutTask(thread: string, title: string, body: string) {
 }
 
 /** Someone's request waits for the host's Approve: a banner that opens the Inbox while Yoke is in
- *  the background, and a notice in the window while it's in front, unless the Inbox is on screen. */
-export function tellAboutRequest(thread: string, news: string) {
+ *  the background, and a notice in the window while it's in front, unless the Inbox is on screen.
+ *  `admitted`: they're let in, without which Approve can't go. */
+export function tellAboutRequest(thread: string, news: string, admitted: boolean) {
   const name = state.projects.find((p) => p.id === thread)?.name;
-  const body = "Approve or deny it in the Inbox.";
+  const body = admitted ? "Approve or deny it in the Inbox." : "Admit them in Share first, or deny it in the Inbox.";
   if (!inFront()) void call("notify", { thread, title: name ? `${news} · ${name}` : news, body, inbox: true }).catch(() => {});
   else if (!inboxShown()) toast(`${news}${name ? ` in ${name}` : ""}. ${body}`, { plain: true });
 }
