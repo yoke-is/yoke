@@ -148,7 +148,7 @@ fn snapshot(s: &Saved, stopped: bool, closed: &dyn Fn(&str) -> bool) -> Snapshot
     });
     Snapshot {
         mode: s.mode, automatic: s.automatic, auto_after_minutes: s.auto_after_minutes,
-        recipient: s.recipient.clone(), pending: s.jobs.iter().filter(|j| j.pending()).count(),
+        recipient: s.recipient.clone(), pending: shown().filter(|j| j.pending()).count(),
         problem: s.problem.clone().or_else(|| unresolved.and_then(|j| j.error.clone()).or_else(|| unresolved.map(|_| "An iMessage copy could not be confirmed. Check iMessage before sending again.".into()))),
         last_delivery: shown().rev().find(|j| !j.parts.is_empty() && j.parts.iter().all(|p| *p == Attempt::Sent)).map(|j| format!("Sent an update from {} to iMessage.", j.name)),
         stopped,
@@ -355,10 +355,7 @@ impl Presence {
             let ids: HashSet<_> = projects.iter().map(|p| p.id.as_str()).collect();
             s.cursors.retain(|id, _| ids.contains(id.as_str()));
             for job in &mut s.jobs {
-                // Nothing of a project closed to whoever is signed in here goes to their phone.
-                if !ids.contains(job.project.as_str())
-                    || (job.pending() && self.closed(&job.project))
-                {
+                if !ids.contains(job.project.as_str()) {
                     job.dismissed = true;
                 }
             }
@@ -434,7 +431,11 @@ impl Presence {
                 );
             }
             if s.mode == Mode::Here && s.recipient.is_some() && s.auto_after_minutes > 0 {
-                if let Some(first) = s.jobs.iter().filter(|j| j.pending()).map(|j| j.at).min() {
+                if let Some(first) = (s.jobs.iter())
+                    .filter(|j| j.pending() && !self.closed(&j.project))
+                    .map(|j| j.at)
+                    .min()
+                {
                     if now.saturating_sub(first.max(s.human_at))
                         >= u64::from(s.auto_after_minutes) * 60_000
                     {
@@ -481,7 +482,13 @@ impl Presence {
         now: u64,
         allowed: &impl Fn() -> bool,
     ) -> Result<bool> {
-        let untouched = |j: &Job| j.pending() && j.parts.iter().all(|p| *p == Attempt::Pending);
+        // Nothing of a project closed to whoever is signed in here goes to their phone; it waits
+        // there until the project opens again.
+        let untouched = |j: &Job| {
+            j.pending()
+                && j.parts.iter().all(|p| *p == Attempt::Pending)
+                && !self.closed(&j.project)
+        };
         let chosen = self.edit(now, |s| {
             if s.mode != Mode::Away || !allowed() {
                 return Ok(None);
@@ -622,7 +629,7 @@ impl Presence {
                 s.recipient.clone().and_then(|dest| {
                     s.jobs
                         .iter()
-                        .find(|j| j.pending())
+                        .find(|j| j.pending() && !self.closed(&j.project))
                         .cloned()
                         .map(|job| (dest, job, s.plow_home.clone()))
                 })
@@ -1725,6 +1732,24 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
             assert_eq!(sent.len(), i + 1, "{sent:?}");
             assert_eq!(sent[i].1, format!("Yoke · Yoke\n{said}"));
         }
+    }
+
+    #[test]
+    fn a_closed_projects_copy_waits_unsent_and_uncounted_until_it_opens() {
+        const MINUTE: u64 = 60_000;
+        let s = setup();
+        let dir = s.rig.bridge.store().dir().to_path_buf();
+        // Its copy is waiting, Here, when the project closes.
+        post_as_written(&s, "n0", MINUTE, "Should I publish it?");
+        assert_eq!(tick(&s, MINUTE + 1, true).pending, 1);
+        crate::project_access::close_for_test(&dir, &s.project);
+        s.presence.set(Mode::Away, 2 * MINUTE, false).unwrap();
+        let snap = tick(&s, 2 * MINUTE + 1, true);
+        assert!(sends(&s.plow).is_empty(), "nothing of it goes to the phone");
+        assert_eq!(snap.pending, 0, "nor is it counted");
+        std::fs::remove_file(dir.join(format!("project-server/{}.json", s.project))).unwrap();
+        tick(&s, 3 * MINUTE, true);
+        assert_eq!(sends(&s.plow).len(), 1, "it goes once the project opens");
     }
 
     #[test]

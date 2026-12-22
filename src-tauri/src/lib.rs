@@ -644,11 +644,31 @@ fn closed_refusal(
     cmd: &str,
     args: &tauri::ipc::InvokeBody,
 ) -> Option<UiError> {
-    let closed: Vec<String> = project_access::closed(dir).into_keys().collect();
-    project_gate::refused(cmd, args, &closed).then(|| UiError {
+    let closed = project_access::closed(dir);
+    let ids: Vec<String> = closed.keys().cloned().collect();
+    if !project_gate::refused(cmd, args, &ids) {
+        return None;
+    }
+    // Why the project it names is closed, when it names one; still without naming it.
+    let why = (closed.iter())
+        .find(|(id, _)| project_gate::refused(cmd, args, std::slice::from_ref(*id)))
+        .filter(|_| project_gate::NAMES.contains(&cmd) || project_gate::FINDS.contains(&cmd))
+        .map(|(_, why)| *why);
+    Some(UiError {
         kind: "closed".into(),
-        message: CLOSED.into(),
+        message: closed_words(why).into(),
     })
+}
+
+/// What a refusal says about a closed project: what opens it, when it's known why it is closed.
+fn closed_words(why: Option<project_access::Why>) -> &'static str {
+    use project_access::Why;
+    match why {
+        None | Some(Why::SignedOut) => CLOSED,
+        Some(Why::NotAMember) => "This project isn't open to the account you're signed in with. Sign in with one that's in it, or ask to be invited.",
+        Some(Why::NotConfirmed) => "Yoke is still checking that your account is in this project. It opens once the project's server says so.",
+        Some(Why::RecordUnreadable) => "Yoke can't read its record of where this project is kept, in its data folder, so it stays closed on this Mac.",
+    }
 }
 
 /// Hands over the window's unsent text before it reloads, every piece of it; a closed project's is
@@ -656,7 +676,7 @@ fn closed_refusal(
 #[tauri::command]
 fn drafts_keep(b: State<'_, Arc<KitchenBridge>>, drafts: Vec<held_drafts::Draft>) {
     let dir = b.store().dir();
-    let writer = project_access::writer(dir);
+    let writer = held_drafts::SHOWN.writer(project_access::writer(dir));
     held_drafts::with(|h| h.keep(dir, writer.as_ref(), drafts, &held_drafts::InMemory));
     RELOADS.answered();
 }
@@ -666,6 +686,7 @@ fn drafts_keep(b: State<'_, Arc<KitchenBridge>>, drafts: Vec<held_drafts::Draft>
 fn drafts_take(b: State<'_, Arc<KitchenBridge>>) -> Taken {
     let dir = b.store().dir();
     let now = project_access::account(dir);
+    held_drafts::SHOWN.loaded(project_access::writer(dir));
     Taken {
         drafts: held_drafts::with(|h| h.take(dir, now.as_ref(), &held_drafts::InMemory)),
         lost: UNANSWERED.swap(false, std::sync::atomic::Ordering::SeqCst),
@@ -868,7 +889,9 @@ struct ClosedProject {
 
 #[tauri::command]
 fn closed_projects(b: State<'_, Bridge>) -> Vec<ClosedProject> {
-    let held = |id: &str| held_drafts::with(|h| h.sealed_in(id));
+    // Only the drafts of whoever wrote here last: another account's are neither theirs nor shown.
+    let writer = project_access::writer(b.store().dir());
+    let held = |id: &str| held_drafts::with(|h| h.sealed_in(id, writer.as_ref()));
     project_access::closed(b.store().dir())
         .into_iter()
         .map(|(id, why)| ClosedProject {
@@ -974,8 +997,6 @@ async fn ensure_project_swarms(
     .await
 }
 
-/// `report` without the projects closed to whoever is signed in here. Its message can name a
-/// project, so one about a closed project says only that a project couldn't be got ready.
 /// Said when the window reaches, by a path, a room or an action, a project closed to whoever is
 /// signed in here. It doesn't say which project.
 const CLOSED_PROJECT: &str =
@@ -1081,6 +1102,8 @@ fn without_closed_in<T: serde::Serialize>(
     answer.map(|a| project_access::hidden(dir, a))
 }
 
+/// `report` without the projects closed to whoever is signed in here. Its message can name a
+/// project, so one about a closed project says only that a project couldn't be got ready.
 fn without_closed(dir: &std::path::Path, mut report: team::SwarmReport) -> team::SwarmReport {
     let closed = project_access::closed(dir);
     if closed.is_empty() {
@@ -10547,6 +10570,29 @@ mod tests {
                 (std::path::PathBuf::from("/work/birch"), false)
             ]
         );
+    }
+
+    #[test]
+    fn a_command_that_reaches_a_closed_project_is_refused_without_naming_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = |id: &str| tauri::ipc::InvokeBody::Json(serde_json::json!({ "id": id }));
+        assert!(crate::closed_refusal(dir.path(), "accountable_list", &body("p-moved")).is_none());
+        crate::project_access::close_for_test(dir.path(), "p-moved");
+        let refused = crate::closed_refusal(dir.path(), "accountable_list", &body("p-moved"))
+            .expect("refused while closed");
+        assert_eq!(
+            (refused.kind.as_str(), refused.message.as_str()),
+            ("closed", crate::CLOSED)
+        );
+        assert!(!refused.message.contains("p-moved"));
+        std::fs::write(dir.path().join("project-server/p-moved.json"), "not json").unwrap();
+        let unreadable = crate::closed_refusal(dir.path(), "accountable_list", &body("p-moved"))
+            .expect("refused while closed");
+        assert_eq!(
+            unreadable.message,
+            crate::closed_words(Some(crate::project_access::Why::RecordUnreadable))
+        );
+        assert!(crate::closed_refusal(dir.path(), "accountable_list", &body("p-here")).is_none());
     }
 
     #[test]

@@ -104,18 +104,21 @@ static NOW: Mutex<Now> = Mutex::new(Now::Unknown);
 /// The data folder, once the app has opened it; `auth` changes are saved there.
 static HOME: OnceLock<PathBuf> = OnceLock::new();
 /// One project whose access changed: closed now for `now`'s reason, or open when it is none, and
-/// what it was before, none when it was open (or not yet told, at launch).
+/// what it was before, none when it was open. At launch nothing was told before, so `launch` says
+/// there was no before.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Change {
     pub project: String,
     pub now: Option<Why>,
     pub was: Option<Why>,
+    pub launch: bool,
 }
 
 impl Change {
-    /// It was open and is closed now: what the window shows of it has to go.
+    /// It was open and is closed now: what the window shows of it has to go. At launch the window
+    /// showed nothing of it yet.
     pub fn closes(&self) -> bool {
-        self.was.is_none() && self.now.is_some()
+        !self.launch && self.was.is_none() && self.now.is_some()
     }
 }
 
@@ -211,17 +214,18 @@ pub fn writer(dir: &Path) -> Option<Account> {
 
 /// Whether the account signed in here may open `project` now.
 pub fn may_open(dir: &Path, project: &str) -> Access {
+    may_open_to(dir, project, account(dir).as_ref())
+}
+
+/// Whether `who` may open `project`, from what its server last said about them.
+fn may_open_to(dir: &Path, project: &str, who: Option<&Account>) -> Access {
     let answers = saved(dir).answers;
-    decide(
-        server_move::read(dir, project),
-        account(dir).as_ref(),
-        &|b, who| {
-            answers
-                .iter()
-                .find(|a| a.relay == b.relay && a.room == b.room && a.account == *who)
-                .map(|a| a.member)
-        },
-    )
+    decide(server_move::read(dir, project), who, &|b, who| {
+        answers
+            .iter()
+            .find(|a| a.relay == b.relay && a.room == b.room && a.account == *who)
+            .map(|a| a.member)
+    })
 }
 
 /// The projects closed to the account signed in here now, with why. Only a project with a move
@@ -298,10 +302,19 @@ fn hide(v: &mut serde_json::Value, ids: &[&str]) {
 }
 
 /// Each project with a move record, by its file's name, readable or not. The folder is
-/// `server_move`'s.
+/// `server_move`'s. One that is there but can't be listed could hold any project's record, so it
+/// counts for every project: their records can't be read either, which closes them.
 fn recorded(dir: &Path) -> Vec<String> {
-    let Ok(files) = std::fs::read_dir(dir.join("project-server")) else {
-        return Vec::new();
+    let files = match std::fs::read_dir(dir.join("project-server")) {
+        Ok(files) => files,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Vec::new(),
+        Err(_) => {
+            let projects = crate::store::Store::new(dir.to_path_buf()).load_projects();
+            return (projects.ok().flatten().unwrap_or_default())
+                .into_iter()
+                .map(|p| p.id)
+                .collect();
+        }
     };
     let mut found: Vec<String> = files
         .flatten()
@@ -356,6 +369,7 @@ pub fn settle(dir: &Path) {
             project: p.clone(),
             now: Some(*why),
             was: before.get(p).copied(),
+            launch: first,
         })
         .collect();
     changes.extend(
@@ -365,6 +379,7 @@ pub fn settle(dir: &Path) {
                 project: p.clone(),
                 now: None,
                 was: Some(*was),
+                launch: first,
             }),
     );
     // At launch each moved project is told once, open ones too.
@@ -375,6 +390,7 @@ pub fn settle(dir: &Path) {
                     project: p,
                     now: None,
                     was: None,
+                    launch: true,
                 });
             }
         }
@@ -544,6 +560,11 @@ fn said(dir: &Path, relay: &str, room: &str, asked: &Account, member: bool) {
 /// What the server of `relay`'s `room` said about `account`: a member when a read of the project's
 /// own contents succeeded, not one when it answered `not_member`.
 pub fn heard(dir: &Path, relay: &str, room: &str, account: &Account, member: bool) {
+    // Said again, as every read of the project's contents says it: nothing to write or re-check.
+    let same = |a: &Answer| a.relay == relay && a.room == room && a.account == *account;
+    if (saved(dir).answers.iter()).any(|a| same(a) && a.member == member) {
+        return;
+    }
     save(dir, |s| {
         s.answers
             .retain(|a| !(a.relay == relay && a.room == room && a.account == *account));
@@ -649,6 +670,55 @@ mod tests {
     }
 
     #[test]
+    fn a_launch_while_offline_knows_who_was_signed_in_and_whether_that_session_ended() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!((account(d.path()), writer(d.path())), (None, None));
+        save(d.path(), |s| s.account = Some(ada()));
+        assert_eq!(account(d.path()), Some(ada()));
+        save(d.path(), |s| s.ended = true);
+        assert_eq!(account(d.path()), None, "signed out before quitting");
+        assert_eq!(writer(d.path()), Some(ada()), "still whoever wrote last");
+    }
+
+    #[test]
+    fn a_move_folder_that_cant_be_listed_closes_every_project() {
+        let d = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::new(d.path().to_path_buf());
+        let kitchen = crate::store::KitchenRef {
+            host: "local".into(),
+            name: "k".into(),
+        };
+        let id = store
+            .add_project("Atlas", "/work/atlas", kitchen)
+            .unwrap()
+            .id;
+        assert!(closed(d.path()).is_empty(), "no folder: nothing moved");
+        std::fs::write(d.path().join("project-server"), "not a folder").unwrap();
+        assert_eq!(
+            closed(d.path()).into_iter().collect::<Vec<_>>(),
+            [(id, Why::RecordUnreadable)]
+        );
+    }
+
+    #[test]
+    fn the_same_answer_again_writes_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let b = moved();
+        heard(d.path(), &b.relay, &b.room, &ada(), true);
+        let file = d.path().join(FILE);
+        let first = std::fs::read(&file).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        heard(d.path(), &b.relay, &b.room, &ada(), true);
+        assert_eq!(std::fs::read(&file).unwrap(), first);
+        heard(d.path(), &b.relay, &b.room, &ada(), false);
+        assert_ne!(
+            std::fs::read(&file).unwrap(),
+            first,
+            "a different answer is saved"
+        );
+    }
+
+    #[test]
     fn an_answer_counts_only_for_its_own_server_room_issuer_and_account() {
         let d = tempfile::tempdir().unwrap();
         record(d.path(), "p", &moved());
@@ -660,20 +730,26 @@ mod tests {
         heard(d.path(), &b.relay, "r-old", &ada(), true);
         heard(d.path(), "https://old.example", &b.room, &ada(), true);
         heard(d.path(), &b.relay, &b.room, &other_issuer, true);
-        let answers = saved(d.path()).answers;
-        let find = |who: &Account| {
-            answers
-                .iter()
-                .find(|a| a.relay == b.relay && a.room == b.room && a.account == *who)
-                .map(|a| a.member)
+        let bea = Account {
+            id: "user_bea".into(),
+            ..ada()
         };
+        heard(d.path(), &b.relay, &b.room, &bea, true);
+        assert!(
+            matches!(may_open_to(d.path(), "p", Some(&ada())), Access::Closed(_)),
+            "no answer for this server, room, issuer and account"
+        );
         assert_eq!(
-            find(&ada()),
-            None,
-            "no answer for this server, room and account"
+            may_open_to(d.path(), "p", Some(&other_issuer)),
+            Access::Open
         );
         heard(d.path(), &b.relay, &b.room, &ada(), true);
+        assert_eq!(may_open_to(d.path(), "p", Some(&ada())), Access::Open);
         heard(d.path(), &b.relay, &b.room, &ada(), false);
+        assert!(
+            matches!(may_open_to(d.path(), "p", Some(&ada())), Access::Closed(_)),
+            "a later answer replaces the earlier one"
+        );
         let answers = saved(d.path()).answers;
         let mine: Vec<_> = answers
             .iter()
@@ -834,6 +910,55 @@ mod tests {
         );
     }
 
+    /// What `ask_with` makes of a server that answers `status` and `body`.
+    fn asked(status: &str, body: &'static str) -> (Result<bool, String>, usize) {
+        let (url, count) = crate::project_tasks::tests::answering_at(status, body);
+        let b = Binding {
+            relay: url.clone(),
+            ..moved()
+        };
+        let token: crate::relay::Token = std::sync::Arc::new(|| Ok("t".into()));
+        let said = ask_with(&b, &url, token);
+        (said, count.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    #[test]
+    fn a_read_of_the_project_says_a_member_and_not_member_or_erased_says_not_one() {
+        assert_eq!(asked("200 OK", "[]"), (Ok(true), 1));
+        let not = asked("403 Forbidden", r#"{"error":"not_member"}"#);
+        assert_eq!(not, (Ok(false), 1));
+        let erased = asked("410 Gone", r#"{"error":"project_erased"}"#);
+        assert_eq!(erased, (Ok(false), 1));
+    }
+
+    #[test]
+    fn a_refused_sign_in_or_a_server_error_decides_nothing_and_is_asked_once() {
+        for (status, body) in [
+            ("401 Unauthorized", r#"{"error":"unauthorized"}"#),
+            ("500 Internal Server Error", r#"{"error":"broken"}"#),
+            ("503 Service Unavailable", "{}"),
+        ] {
+            let (said, count) = asked(status, body);
+            assert!(said.is_err(), "{status}");
+            assert_eq!(count, 1, "{status}: the next check asks again");
+        }
+    }
+
+    #[test]
+    fn a_relay_this_app_doesnt_trust_is_never_sent_the_sign_in() {
+        let (url, count) = crate::project_tasks::tests::answering_at("200 OK", "[]");
+        let b = Binding {
+            relay: url,
+            ..moved()
+        };
+        let token: crate::relay::Token = std::sync::Arc::new(|| Ok("t".into()));
+        assert_eq!(
+            ask_with(&b, "https://relay.elsewhere.example", token),
+            Err(crate::rooms::UNTRUSTED.to_string())
+        );
+        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
     #[test]
     fn projects_closing_together_reach_the_hooks_as_one_batch_and_a_reopening_as_the_next() {
         let dir = tempfile::tempdir().unwrap();
@@ -854,7 +979,10 @@ mod tests {
                 .recv_timeout(std::time::Duration::from_secs(5))
                 .unwrap()
         };
+        // Closed at launch: the window showed nothing of it, so nothing closes.
+        close_for_test(dir.path(), "batch-test-c");
         settle(dir.path());
+        assert_eq!(next(), vec![("batch-test-c".into(), false)]);
         close_for_test(dir.path(), "batch-test-a");
         close_for_test(dir.path(), "batch-test-b");
         settle(dir.path());

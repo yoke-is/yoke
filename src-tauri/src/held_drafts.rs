@@ -126,14 +126,41 @@ impl Held {
         out
     }
 
-    /// How many drafts each closed project holds, by project id.
-    pub fn sealed_in(&self, project: &str) -> usize {
-        self.sealed.iter().filter(|s| s.project == project).count()
+    /// How many of `account`'s drafts `project` holds.
+    pub fn sealed_in(&self, project: &str, account: Option<&Account>) -> usize {
+        self.sealed
+            .iter()
+            .filter(|s| s.project == project && s.account.as_ref() == account)
+            .count()
     }
 }
 
 /// The app's held drafts.
 pub static HELD: Mutex<Option<Held>> = Mutex::new(None);
+
+/// Whose words the window holds: the account it showed when it loaded. A sign-in as someone else
+/// since doesn't make what was typed before it theirs.
+#[derive(Default)]
+pub struct Shown(Mutex<Option<Option<Account>>>);
+
+impl Shown {
+    /// A window loaded showing `who`.
+    pub fn loaded(&self, who: Option<Account>) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(who);
+    }
+
+    /// Who wrote what the window hands over; `now` when no window said whom it showed.
+    pub fn writer(&self, now: Option<Account>) -> Option<Account> {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .unwrap_or(now)
+    }
+}
+
+/// Whom the app's window showed when it loaded.
+pub static SHOWN: Shown = Shown(Mutex::new(None));
 
 pub fn with<T>(f: impl FnOnce(&mut Held) -> T) -> T {
     let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
@@ -219,7 +246,7 @@ mod tests {
             vec![draft(Some("p"), "unsent")],
             &InMemory,
         );
-        assert_eq!(held.sealed_in("p"), 1);
+        assert_eq!(held.sealed_in("p", Some(&ada())), 1);
         assert!(
             held.take(d.path(), None, &InMemory).is_empty(),
             "closed: nothing shown"
@@ -232,14 +259,14 @@ mod tests {
         member_here(d.path(), "p", &bea);
         assert!(project_access::closed(d.path()).is_empty(), "open to bea");
         assert!(held.take(d.path(), Some(&bea), &InMemory).is_empty());
-        assert_eq!(held.sealed_in("p"), 1, "still held");
+        assert_eq!(held.sealed_in("p", Some(&ada())), 1, "still held");
         // The account that wrote it signs in, and it comes back.
         member_here(d.path(), "p", &ada());
         assert_eq!(
             held.take(d.path(), Some(&ada()), &InMemory),
             [draft(Some("p"), "unsent")]
         );
-        assert_eq!(held.sealed_in("p"), 0);
+        assert_eq!(held.sealed_in("p", Some(&ada())), 0);
     }
 
     #[test]
@@ -263,20 +290,68 @@ mod tests {
             vec![draft(Some("p"), "bea's")],
             &InMemory,
         );
-        assert_eq!(held.sealed_in("p"), 2, "bea's doesn't replace ada's");
+        assert_eq!(
+            (
+                held.sealed_in("p", Some(&ada())),
+                held.sealed_in("p", Some(&bea))
+            ),
+            (1, 1),
+            "bea's doesn't replace ada's, and each counts only its own"
+        );
         held.keep(
             d.path(),
             Some(&ada()),
             vec![draft(Some("p"), "ada's, later")],
             &InMemory,
         );
-        assert_eq!(held.sealed_in("p"), 2, "ada's later copy replaces her own");
+        assert_eq!(
+            held.sealed_in("p", Some(&ada())),
+            1,
+            "ada's later copy replaces her own"
+        );
         member_here(d.path(), "p", &ada());
         assert_eq!(
             held.take(d.path(), Some(&ada()), &InMemory),
             [draft(Some("p"), "ada's, later")]
         );
-        assert_eq!(held.sealed_in("p"), 1, "bea's still waits for bea");
+        assert_eq!(
+            (
+                held.sealed_in("p", Some(&ada())),
+                held.sealed_in("p", Some(&bea))
+            ),
+            (0, 1),
+            "bea's still waits for bea"
+        );
+    }
+
+    #[test]
+    fn words_typed_before_a_sign_in_as_someone_else_stay_with_whoever_typed_them() {
+        let d = tempfile::tempdir().unwrap();
+        moved(d.path(), "p");
+        let bea = Account {
+            id: "user_bea".into(),
+            ..ada()
+        };
+        let shown = Shown::default();
+        assert_eq!(
+            shown.writer(Some(bea.clone())),
+            Some(bea.clone()),
+            "no window yet"
+        );
+        shown.loaded(Some(ada()));
+        // Bea signed in over Ada before the window handed over.
+        let writer = shown.writer(Some(bea.clone()));
+        assert_eq!(writer, Some(ada()));
+        let mut held = Held::default();
+        held.keep(
+            d.path(),
+            writer.as_ref(),
+            vec![draft(Some("p"), "ada's")],
+            &InMemory,
+        );
+        member_here(d.path(), "p", &bea);
+        assert!(held.take(d.path(), Some(&bea), &InMemory).is_empty());
+        assert_eq!(held.sealed_in("p", Some(&ada())), 1);
     }
 
     #[test]
@@ -299,7 +374,7 @@ mod tests {
             vec![draft(Some("p"), "unsent")],
             &Broken,
         );
-        assert_eq!(held.sealed_in("p"), 1);
+        assert_eq!(held.sealed_in("p", Some(&ada())), 1);
         assert!(held.take(d.path(), None, &Broken).is_empty());
         // Back once ada can open it, without being opened as sealed.
         member_here(d.path(), "p", &ada());

@@ -655,7 +655,6 @@ const ORG_NAME_CHARS: usize = 100;
 /// How long the chip's org name may hold up reading who is signed in.
 const ORG_NAME_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The subject claimed by the access token; the relay still verifies the token.
 /// The account `token` was issued to, as project access tells accounts apart.
 pub fn account_of(token: &str) -> Option<crate::project_access::Account> {
     Some(crate::project_access::Account {
@@ -664,6 +663,7 @@ pub fn account_of(token: &str) -> Option<crate::project_access::Account> {
     })
 }
 
+/// The subject claimed by the access token; the relay still verifies the token.
 pub(crate) fn sub_claim(jwt: &str) -> Option<String> {
     claims(jwt)?.get("sub")?.as_str().map(String::from)
 }
