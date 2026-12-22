@@ -149,6 +149,7 @@ pub mod updater;
 #[cfg(feature = "voice")]
 pub mod voice;
 pub mod voices;
+pub mod waiting;
 pub mod whatsnew;
 pub mod worker;
 pub mod worker_deploy;
@@ -329,6 +330,7 @@ const HOST_ONLY: &[&str] = &[
     "canvas_stamp",
     "change_memory_provider",
     "change_task_tracker",
+    "chat_ask_again",
     "chat_interrupt",
     "claude_pointer_offer",
     "dismiss_project_action",
@@ -1130,15 +1132,11 @@ async fn auth_sign_in(
     b: State<'_, Bridge>,
     s: State<'_, Arc<stop::Stop>>,
     g: GuestState<'_>,
-    prepare_organization: Option<bool>,
     log_in: Option<bool>,
 ) -> R<auth::Person> {
     let g = Arc::clone(g.inner());
     let person = on_auth(move || {
-        let person = auth::sign_in(
-            prepare_organization.unwrap_or(false),
-            log_in.unwrap_or(false),
-        )?;
+        let person = auth::sign_in(log_in.unwrap_or(false))?;
         g.signed_in();
         Ok(person)
     })
@@ -1968,7 +1966,7 @@ async fn site_deploy_state(
             )
         });
         // The same choice the deploy makes, with the relay's answer to whether it hosts Workers
-        // from the read above (None, when it couldn't be read, tries the Worker as a deploy does).
+        // from the read above (None, when it couldn't be read, refuses as a deploy does).
         let hosts = pack.as_ref().map(|p| p.workers.unwrap_or(false));
         let site_deploy::Shown {
             site,
@@ -2987,6 +2985,15 @@ async fn bd_init(b: State<'_, Bridge>, id: String) -> R<String> {
     blocking(&b, move |b| Ok(b.bd_init(&b.store().get_project(&id)?)?)).await
 }
 
+/// `chat_history`'s answer: the events alone, or with `cursor` asked for, with the cursor the
+/// first poll reads on from (a joined room's thread has none, and comes as the events alone).
+#[derive(Serialize)]
+#[serde(untagged)]
+enum History {
+    Events(Vec<Event>),
+    From(Polled),
+}
+
 /// The project's thread as recorded, without polling.
 #[tauri::command]
 async fn chat_history(
@@ -2994,12 +3001,20 @@ async fn chat_history(
     t: State<'_, Arc<Threads>>,
     g: GuestState<'_>,
     id: String,
-) -> R<Vec<Event>> {
+    cursor: Option<bool>,
+) -> R<History> {
     if g.mode_in(&id) != guest::Mode::Host {
-        return from_room(g.with(&id, |r| r.thread()));
+        return from_room(g.with(&id, |r| r.thread())).map(History::Events);
     }
     let t = Arc::clone(t.inner());
-    blocking(&b, move |_| Ok(t.history(&id)?)).await
+    if cursor == Some(true) {
+        return blocking(&b, move |_| Ok(t.history_from(&id)?))
+            .await
+            .map(History::From);
+    }
+    blocking(&b, move |_| Ok(t.history(&id)?))
+        .await
+        .map(History::Events)
 }
 
 /// The data URL behind an image reference in the window's copy of project `id`'s thread
@@ -3398,6 +3413,32 @@ async fn chat_cancel(
         } else {
             t.cancel(b, &id, &message)?
         })
+    })
+    .await
+}
+
+/// Ask again for an answer to the host's open message `message` in project `id`: its agent is
+/// reminded of it while it still has it, and only otherwise gets `text` (and `context`), the
+/// message's words with its images inlined, again. Returns the thread line that says which.
+#[tauri::command]
+async fn chat_ask_again(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    g: GuestState<'_>,
+    id: String,
+    message: String,
+    text: String,
+    context: Option<String>,
+) -> R<Event> {
+    if !g.hosts(&id) {
+        return Err(UiError {
+            kind: "invalid".into(),
+            message: "Only the project owner can ask an agent again.".into(),
+        });
+    }
+    let t = Arc::clone(t.inner());
+    blocking(&b, move |b| {
+        Ok(t.ask_again(b, &id, &message, &text, context.as_deref())?)
     })
     .await
 }
@@ -9286,6 +9327,7 @@ pub fn run() {
             chat_outbox,
             chat_record,
             chat_cancel,
+            chat_ask_again,
             chat_react,
             chat_agent_action,
             agent_thread_post,

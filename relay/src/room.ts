@@ -244,7 +244,9 @@ const streamResponse = (a: StreamAnswer) => a.body ? json(a.body, a.status) : ne
 
 type ShareVisibility = "anyone" | "members";
 type ItemShare = { visibility: ShareVisibility | null; sealed: string | null; level: ShareLevel | null };
-const ITEM_SHARES_TABLE = "CREATE TABLE IF NOT EXISTS item_shares (id TEXT PRIMARY KEY, visibility TEXT, sealed TEXT, preview TEXT, level TEXT)";
+const ITEM_SHARES_TABLE = "CREATE TABLE IF NOT EXISTS item_shares (id TEXT PRIMARY KEY, visibility TEXT, sealed TEXT, preview TEXT, level TEXT, full_sealed TEXT, half TEXT)";
+/** The relay's half of a full copy's key: 32 random bytes, base64url. */
+const fullHalf = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9_-]{43}$/.test(value);
 const shareVisibility = (value: unknown): value is ShareVisibility => value === "anyone" || value === "members";
 /** How much the host's Mac hid from an item before sealing it, as it says: the relay never sees the
  *  text, so it takes the Mac's word, and refuses to show a link to anyone with nothing hidden. */
@@ -332,6 +334,8 @@ export class Room extends DurableObject<RoomEnv> {
     this.sql.exec(ITEM_SHARES_TABLE);
     if (!this.has("SELECT preview FROM item_shares LIMIT 0")) this.sql.exec("ALTER TABLE item_shares ADD COLUMN preview TEXT");
     if (!this.has("SELECT level FROM item_shares LIMIT 0")) this.sql.exec("ALTER TABLE item_shares ADD COLUMN level TEXT");
+    if (!this.has("SELECT full_sealed FROM item_shares LIMIT 0")) this.sql.exec("ALTER TABLE item_shares ADD COLUMN full_sealed TEXT");
+    if (!this.has("SELECT half FROM item_shares LIMIT 0")) this.sql.exec("ALTER TABLE item_shares ADD COLUMN half TEXT");
     this.sql.exec(JOIN_REQUESTS_TABLE);
     this.sql.exec(ROOM_KEYS_TABLE);
     this.sql.exec(EPOCHS_TABLE);
@@ -565,7 +569,7 @@ export class Room extends DurableObject<RoomEnv> {
   async closeItemShares(owner: string): Promise<void> {
     if (this.meta("owner") !== owner) return;
     this.ctx.storage.transactionSync(() => {
-      this.sql.exec("UPDATE item_shares SET visibility = NULL, sealed = NULL, preview = NULL, level = NULL");
+      this.sql.exec("UPDATE item_shares SET visibility = NULL, sealed = NULL, preview = NULL, level = NULL, full_sealed = NULL, half = NULL");
       this.setMeta("shares_closed", "1");
       endAllStreams(this.sql);
       // The project's log goes too: its tasks, chat and requests are plain text, and with its creator
@@ -711,7 +715,7 @@ export class Room extends DurableObject<RoomEnv> {
     if (!this.shareMember(actor)) return error("not_member", 403);
     if (method === "DELETE") {
       this.sql.exec(
-        "INSERT INTO item_shares (id) VALUES (?) ON CONFLICT (id) DO UPDATE SET visibility = NULL, sealed = NULL, preview = NULL, level = NULL", id,
+        "INSERT INTO item_shares (id) VALUES (?) ON CONFLICT (id) DO UPDATE SET visibility = NULL, sealed = NULL, preview = NULL, level = NULL, full_sealed = NULL, half = NULL", id,
       );
       return new Response(null, { status: 204 });
     }
@@ -728,7 +732,7 @@ export class Room extends DurableObject<RoomEnv> {
       if (!current?.sealed) return error("not_found", 404);
       // The Mac publishes the hidden snapshot first: the members' text never reaches anyone.
       if (visibility === "anyone" && !hidden(current.level)) return error("needs_redaction", 409);
-      this.sql.exec("UPDATE item_shares SET visibility = ? WHERE id = ?", visibility, id);
+      this.sql.exec("UPDATE item_shares SET visibility = ?, full_sealed = NULL WHERE id = ?", visibility, id);
       return new Response(null, { status: 204 });
     }
     if (!sealedItem(sealed)) return error("bad_share", 400);
@@ -737,7 +741,8 @@ export class Room extends DurableObject<RoomEnv> {
       const current = this.itemShare(id);
       if (!current?.sealed) return error("not_found", 404);
       if (current.visibility === "anyone" && !hidden(level)) return error("needs_redaction", 409);
-      this.sql.exec("UPDATE item_shares SET sealed = ?, level = ? WHERE id = ?", sealed, level, id);
+      // The full copy opens only beside the hidden copy it was sealed with, so it goes with it.
+      this.sql.exec("UPDATE item_shares SET sealed = ?, level = ?, full_sealed = NULL WHERE id = ?", sealed, level, id);
       return new Response(null, { status: 204 });
     }
     // A message's link comes with its card preview, in the same request, so it is never live without it.
@@ -754,6 +759,34 @@ export class Room extends DurableObject<RoomEnv> {
       id, visibility, sealed, preview && JSON.stringify(preview), level,
     ).rowsWritten;
     return created ? new Response(null, { status: 201 }) : error("share_id_used", 409);
+  }
+
+  /** The full copy of a link for anyone that hides sensitive data. Its key is made from the link's
+   *  key, which never reaches the relay, and `half`, which only this read gives out: to the host or
+   *  an admitted member, checked against the room's members on every read. Only the host writes it,
+   *  and a link keeps one half for good. */
+  private async fullCopy(request: Request, id: string): Promise<Response> {
+    if (this.meta("kind") !== "project" || await this.ownerDeleted()) return error("not_found", 404);
+    const method = request.method;
+    if (method !== "GET" && method !== "PUT") return error("method_not_allowed", 405);
+    const actor = await this.shareActor(request, method === "GET");
+    if (actor instanceof Response) return actor;
+    const read = method === "PUT" ? await jsonWithin<{ sealed?: unknown; half?: unknown }>(request, MAX_BODY) : null;
+    if (read instanceof Response) return read;
+    // No await from here: a revoke or a removal made while Clerk answered is seen.
+    if (this.meta("kind") !== "project" || !this.shareMember(actor)) return error("not_member", 403);
+    const row = this.sql.exec<{ visibility: string | null; sealed: string | null; level: string | null; full_sealed: string | null; half: string | null }>(
+      "SELECT visibility, sealed, level, full_sealed, half FROM item_shares WHERE id = ?", id,
+    ).toArray()[0];
+    if (!row?.sealed || row.visibility !== "anyone" || row.level !== "full") return error("not_found", 404);
+    // A PUT got here from the host alone: shareActor answers anyone else host_only.
+    if (method === "GET") return row.full_sealed && row.half ? json({ sealed: row.full_sealed, half: row.half }) : error("not_found", 404);
+    const body = read?.body;
+    if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).length !== 2 ||
+        !sealedItem(body.sealed) || !fullHalf(body.half)) return error("bad_share", 400);
+    if (row.half && row.half !== body.half) return error("half_used", 409);
+    this.sql.exec("UPDATE item_shares SET full_sealed = ?, half = ? WHERE id = ?", body.sealed, body.half, id);
+    return new Response(null, { status: 204 });
   }
 
   /** The card preview of live link `id`, for its page; null when it has none or isn't live. */
@@ -910,10 +943,11 @@ export class Room extends DurableObject<RoomEnv> {
       return response;
     }
     if (pathname === "/shares" || pathname.startsWith("/shares/")) {
-      const [, id, sub] = /^\/shares\/([0-9a-f]{32})(\/join|\/reply)?$/.exec(pathname) ?? [];
+      const [, id, sub] = /^\/shares\/([0-9a-f]{32})(\/join|\/reply|\/full)?$/.exec(pathname) ?? [];
       const response = !id
         ? error("not_found", 404)
         : sub === "/join" ? await this.askToJoin(request, id)
+        : sub === "/full" ? await this.fullCopy(request, id)
         : sub === "/reply" ? await this.shareReply(request, id)
         : await this.sharedItem(request, id);
       response.headers.set("cache-control", "no-store");

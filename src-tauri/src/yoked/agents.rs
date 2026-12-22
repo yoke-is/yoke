@@ -402,11 +402,29 @@ impl Agents {
             .collect()
     }
 
-    /// Every agent starting or running.
+    /// Every agent starting or running: what the start budget counts. A saved `running` one that
+    /// the node isn't waiting on (it ran from before a restart, or outlived a failed Stop) is left
+    /// out only once a listing shows nothing of it runs and its own pid has ended; when the
+    /// listing fails, or is empty, which a real one can't be (it would hold the node), it still
+    /// counts. The caller holds the node's lock, so an agent started meanwhile is already
+    /// `starting`. Known limit: a pid taken by another process whose start can't be read keeps
+    /// the agent's place.
     pub fn live(&self) -> Vec<&Agent> {
+        let any = self.by_id.values().any(|a| a.life == Life::Running);
+        let procs = if any {
+            (self.listed)().filter(|p| !p.is_empty())
+        } else {
+            None
+        };
         self.by_id
             .values()
-            .filter(|a| matches!(a.life, Life::Starting | Life::Running))
+            .filter(|a| match a.life {
+                Life::Starting => true,
+                Life::Running => procs
+                    .as_ref()
+                    .is_none_or(|p| a.runs(p) || a.leader_may_run()),
+                _ => false,
+            })
             .collect()
     }
 
@@ -540,6 +558,17 @@ impl Agent {
     /// Whether its pid was saved before the machine last started, so nothing of it can run.
     fn earlier_boot(&self) -> bool {
         tree::earlier_boot(self.boot.as_deref(), tree::boot_id())
+    }
+
+    /// Whether its own pid may still be its leader, asked of the kernel directly: a listing skips a
+    /// process it can't read. A pid whose start can't be read, or that has no start saved to
+    /// compare, may be.
+    fn leader_may_run(&self) -> bool {
+        !self.earlier_boot()
+            && self.pid.is_some_and(|pid| {
+                tree::running(pid)
+                    && tree::started(pid).is_none_or(|now| self.started.is_none_or(|s| s == now))
+            })
     }
 }
 

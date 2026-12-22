@@ -3187,7 +3187,8 @@ fn the_node_works_with_the_real_relay() {
     assert!(base.starts_with("http://127.0.0.1:"), "only a local relay");
     let home = tempfile::tempdir().unwrap();
     let n = node(home.path(), Arc::default(), Timing::default());
-    n.shared.lock().node_key = super::server::KeyState::Ready(Arc::new(super::key::for_test()));
+    let key = Arc::new(super::key::for_test());
+    n.shared.lock().node_key = super::server::KeyState::Ready(key.clone());
     let ends = RelayAndNode {
         relay: crate::node_server::Live {
             base: &base,
@@ -3227,28 +3228,49 @@ fn the_node_works_with_the_real_relay() {
     assert!(!online(), "paired, not yet connected");
 
     ask("f1", "node.follow", json!({"projects": [room]}));
+    // An agent in the followed project, with output to send and no process.
+    let start = json!({"name": "a1", "project": room, "folder": home.path(), "prompt": "work"});
+    let start = serde_json::from_value(start).unwrap();
+    n.shared.lock().agents.begin("a1", &start).unwrap();
+    let out = n.shared.lock().agents.output("a1");
+    fs::create_dir_all(out.parent().unwrap()).unwrap();
+    fs::write(&out, "one\n").unwrap();
+    // Saved only once the relay acknowledged it.
+    let sent = || {
+        let to = super::pairing::Paired::read(&n.dir, &key)?;
+        let sent = super::data::Sent::read(&n.dir, &to);
+        sent.agents.get("a1").map(|a| a.bytes)
+    };
     let quit = Arc::new(AtomicBool::new(false));
+    let (s, q) = (n.shared.clone(), quit.clone());
+    // one-shot: ends when the test sets `quit`.
+    let data = std::thread::spawn(move || super::data::data_loop(&s, &q));
     let (s, q) = (n.shared.clone(), quit.clone());
     // one-shot: ends when the test sets `quit`.
     let up = std::thread::spawn(move || super::uplink::uplink_loop(&s, &q));
     wait_for("the relay to list the node online", &online);
     say("before Stop");
     wait_for("the message", &|| kept() == ["before Stop"]);
+    wait_for("the relay to take the output", &|| sent() == Some(4));
 
     ask("x1", "stop", json!({}));
     wait_for("the relay to list the node offline", &|| !online());
     say("while stopped");
+    fs::write(&out, "one\ntwo\n").unwrap();
     // Longer than an idle node waits to look again.
     std::thread::sleep(Duration::from_secs(3));
     assert!(!online(), "a stopped node stays away");
     assert_eq!(kept(), ["before Stop"]);
+    assert_eq!(sent(), Some(4), "a stopped node sends no output");
 
     ask("x2", "resume", json!({}));
     wait_for("the relay to list the node online again", &online);
     wait_for("what it missed", &|| {
         kept() == ["before Stop", "while stopped"]
     });
+    wait_for("the relay to take the rest", &|| sent() == Some(8));
     quit.store(true, Ordering::SeqCst);
+    data.join().unwrap();
     up.join().unwrap();
 }
 
@@ -5198,6 +5220,88 @@ fn a_failed_listing_at_start_up_keeps_a_running_agent_running() {
 }
 
 #[test]
+fn an_agent_that_ended_after_a_restart_frees_its_place_in_the_start_budget() {
+    use super::agents::{Agents, Life};
+    let home = tempfile::tempdir().unwrap();
+    let pid = survivor(home.path(), "sleep 60\n");
+    let _end = EndSession(pid);
+    let dir = home.path().join("yoked");
+    // Found running at start-up, so no thread waits for it to end.
+    let mut agents = Agents::open(&dir).unwrap();
+    let ids = |a: &Agents| -> Vec<String> { a.live().iter().map(|a| a.id.clone()).collect() };
+    assert_eq!(ids(&agents), ["a1"]);
+
+    super::tree::end(pid, None, Duration::ZERO);
+    // Still saved as running, but nothing of it runs.
+    let saved: Value =
+        serde_json::from_slice(&fs::read(dir.join("agents/agents.json")).unwrap()).unwrap();
+    assert_eq!(saved["a1"]["life"], "running");
+    assert!(ids(&agents).is_empty());
+
+    // A listing that fails can't tell it ended, so it keeps its place.
+    agents.set_listing(unlisted);
+    assert_eq!(ids(&agents), ["a1"]);
+    agents.set_listing(super::tree::listed);
+
+    // An agent started at the same moment counts, before its spawn and once it runs.
+    let start: super::agents::Start = serde_json::from_value(json!({
+        "name": "a2", "project": "p1", "folder": "/", "prompt": "go",
+    }))
+    .unwrap();
+    agents.begin("a2", &start).unwrap();
+    assert_eq!(ids(&agents), ["a2"]);
+    let other = tempfile::tempdir().unwrap();
+    let pid2 = survivor(other.path(), "sleep 60\n");
+    let _end2 = EndSession(pid2);
+    agents.set("a2", Life::Running, Some(pid2), None).unwrap();
+    assert_eq!(ids(&agents), ["a2"]);
+}
+
+/// A listing that came back empty, which a real one can't be: it would hold the node.
+fn listed_empty() -> Option<Vec<super::tree::Proc>> {
+    Some(Vec::new())
+}
+
+/// A listing that skipped every process but this one, as one does a process it can't read.
+fn listed_only_this() -> Option<Vec<super::tree::Proc>> {
+    let this = std::process::id() as i32;
+    Some(
+        super::tree::listed()?
+            .into_iter()
+            .filter(|p| p.pid == this)
+            .collect(),
+    )
+}
+
+#[test]
+fn an_empty_listing_frees_no_place_in_the_start_budget() {
+    use super::agents::Agents;
+    let home = tempfile::tempdir().unwrap();
+    let pid = survivor(home.path(), "sleep 60\n");
+    let _end = EndSession(pid);
+    let mut agents = Agents::open(&home.path().join("yoked")).unwrap();
+    super::tree::end(pid, None, Duration::ZERO);
+    agents.set_listing(listed_empty);
+    let live: Vec<&str> = agents.live().iter().map(|a| a.id.as_str()).collect();
+    assert_eq!(live, ["a1"]);
+}
+
+#[test]
+fn an_agent_a_listing_skipped_keeps_its_place_while_its_pid_runs() {
+    use super::agents::Agents;
+    let home = tempfile::tempdir().unwrap();
+    let pid = survivor(home.path(), "sleep 60\n");
+    let _end = EndSession(pid);
+    let mut agents = Agents::open(&home.path().join("yoked")).unwrap();
+    agents.set_listing(listed_only_this);
+    let live: Vec<&str> = agents.live().iter().map(|a| a.id.as_str()).collect();
+    assert_eq!(live, ["a1"]);
+    // Once its pid has ended too, the same listing frees its place.
+    super::tree::end(pid, None, Duration::ZERO);
+    assert!(agents.live().is_empty());
+}
+
+#[test]
 fn global_stop_fails_and_ends_no_agent_when_the_processes_cant_be_listed() {
     let home = tempfile::tempdir().unwrap();
     let pid = survivor(home.path(), "sleep 60\n");
@@ -5473,6 +5577,14 @@ fn once_paired_the_app_has_the_node_follow_the_projects_this_mac_hosts_there() {
     fs::create_dir_all(dev.join("rooms")).unwrap();
     crate::node_server::follow(&dev, home.path()).unwrap();
     assert_eq!(n.shared.lock().follow.projects.len(), 1, "it still follows");
+
+    // Its project removed, but its room not closed yet: the node stops following it all the same.
+    fs::write(app.join("projects.json"), r#"{"projects": []}"#).unwrap();
+    crate::node_server::follow(&app, home.path()).unwrap();
+    assert!(n.shared.lock().follow.projects.is_empty());
+    fs::remove_file(app.join("projects.json")).unwrap();
+    crate::node_server::follow(&app, home.path()).unwrap();
+    assert_eq!(n.shared.lock().follow.projects.len(), 1);
 
     // A room closed: the node stops following it.
     fs::remove_file(app.join("rooms").join("p1.json")).unwrap();

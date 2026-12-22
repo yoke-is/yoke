@@ -140,7 +140,7 @@ done
 ```
 
 Each answer names the issuer, its OAuth `client`, and `mac` when that instance has the Mac's own
-client set (`CLERK_MAC_AUDIENCE` for the first instance, `CLERK_ALT_MAC_AUDIENCE` for the second);
+client set (`CLERK_MAC_AUDIENCE` for the first instance, `CLERK_ALT_MAC_AUDIENCE` for the second), and `web` when it has the web app's own client set (`CLERK_WEB_AUDIENCE`, `CLERK_ALT_WEB_AUDIENCE`);
 an empty one means the page couldn't serve sign-in. The two issuers above are the instances in use
 as of December 2026. A `redirect_url` that isn't a configured second instance, or a second instance
 missing any of its `CLERK_ALT_ISSUER`, `CLERK_ALT_AUDIENCE` and `CLERK_ALT_PUBLISHABLE_KEY`, gets
@@ -165,13 +165,17 @@ Room routes use a Clerk OAuth access token, except for the public pages and shar
 `Authorization: Bearer <token>` or in the socket's `auth` frame. The relay checks
 its signature against `CLERK_JWT_KEY` (or the issuer's JWKS), `exp` and `nbf`,
 `iss` = `CLERK_ISSUER`, the app named in `client_id` or `azp` = `CLERK_AUDIENCE`
-or, when set, `CLERK_MAC_AUDIENCE` (the Mac app's own OAuth client, which skips
-Clerk's consent screen; the iPhone and web keep the shared one). At least one
+or, when set, `CLERK_MAC_AUDIENCE` or `CLERK_WEB_AUDIENCE` (the Mac app's and the web app's own
+OAuth clients, which skip Clerk's consent screen; the iPhone keeps the shared one). At least one
 must be present, each one present must name the same app, and `aud`, if the
 token has one, must include it or the issuer, which Clerk may fill in when the
 app names no resource. The header must be `typ: at+jwt`. The relay uses only
 `sub` (a `user_…` id), and its hosted sign-in page resumes a
-`CLERK_MAC_AUDIENCE` authorization only back to the Mac's loopback listener. The relay then asks Clerk's Backend API whether
+`CLERK_MAC_AUDIENCE` authorization only back to the Mac's loopback listener, and a
+`CLERK_WEB_AUDIENCE` one only back to the web app's callbacks. For both it asks a person in several
+teams which one to use, since Clerk's consent screen, where that question is otherwise asked, is
+off; with consent off, Clerk sends a signed-out person back to the page from
+`/oauth/authorize/continue`, which the page resumes too. The relay then asks Clerk's Backend API whether
 that user is a member of the room's org and caches the answer (role, name,
 email, photo address) for 5 minutes, for that Clerk instance only. A room
 belongs to one org. Its **host** is the person who created it, and no one else:
@@ -179,6 +183,21 @@ an org admin who didn't create the room is an ordinary member of it.
 
 If Clerk can't be reached, new joins get 503 or socket close 4013, and sockets
 that are already authenticated stay open.
+
+### The Identity entrypoint
+
+yoke.is's site Worker (yoke-is/yoke-website), deployed apart in the same
+Cloudflare account, has no Clerk settings of its own. It asks this one through a
+service binding to the `Identity` entrypoint
+(`{ binding = "IDENTITY", service = "yoke-relay", entrypoint = "Identity" }`),
+whose one RPC method, `whoami(token, { origin?, profile? })`, runs the checks
+above on an app's access token, or `verifyPreviewSession` on a browser session
+token whose `azp` is `origin`. It answers `{ ok: true, signed: { issuer, user } }`,
+or `{ ok: false, error: "signed_out" | "unavailable" }`. With `profile` it also
+reads the account from Clerk's Backend API and adds the addresses Clerk verified
+(`emails`), the primary one when it is verified (`email`) and the name; a banned,
+locked or deleted account is then signed out. RPC has no URL, so this adds
+nothing reachable from the internet (`src/identity.ts`).
 
 ## HTTP
 
@@ -282,6 +301,8 @@ no item. The host answers by inviting them, so a share link never works as an in
 |---|---|---|
 | `POST /api/rooms/<room>/shares/<id>/join` | anyone signed in (in a team room, a member of the team); in a project room also the shared item page's browser session, sent to this relay's sign-in origin and pinned to it, as on its reads | 201 `{status: "requested"}`; 200 the same when they asked before, keeping that request's status and age. 404 when the item isn't live, 409 `is_host` or `already_member`, 429 `requests_full` when 50 requests are open, or `rate_limited` per client address |
 | `GET /api/rooms/<room>/shares/<id>/join` | the same | Clerk isn't asked in a project room. `{status}`: `none`, `requested` (a dismissed request reads the same), `waiting` (a member waiting for Admit) or `member` |
+| `PUT /api/rooms/<room>/shares/<id>/full` `{sealed, half}` | host | 204. Only for a link anyone can open whose snapshot is at level `full` (Hide sensitive data on). `sealed` is the item as members see it, sealed under a key made from the link's key and `half` (32 random bytes, base64url, the link's own and never changed: a different one is 409 `half_used`), and bound to the link and its current snapshot. A new snapshot (`PUT`), a visibility change or a revoke drops it. 400 `bad_share`, 401, 403 `not_member` or `host_only`, 404 for any other link |
+| `GET /api/rooms/<room>/shares/<id>/full` | the host or an admitted member, checked on each read; a same-origin browser session will do | 200 `{sealed, half}`, `no-store`; 401, 403 `not_member`, 404 when there is none. An older relay answers 404, and the page then shows the snapshot |
 | `POST /api/rooms/<room>/shares/<id>/reply` `{id, sealed}`, or `{id, text}` | the host or an admitted member who isn't a Viewer; a same-origin browser session will do | 202 `{status: "sent"}`: stored as a `share-reply` frame for the host's app, body `{share, id, sealed}`. `id` is the page's reply id (16 to 32 of `A-Za-z0-9_-`), which the host's app takes once; `sealed` is the reply `{text}` sealed with the link's key, as a snapshot is, at most 12 KiB. 400 `bad_reply`, 401, 403 `not_member` or `viewer`, 404 when the item isn't live, 409 `no_host_app` while the host's app (not the phone) has never signed in to the room with `shareReplies: true` in its `auth`, as in a room kept only for links. In a project moved to the [project server](#project-server) a sealed reply is 409 `tasks_on_server`, and the page sends `{id, text}` instead: 201 `{status: "posted"}`, posted in General as that member under `id`, once. `text` is at most 12 Ki characters and gets 409 `tasks_not_here`, and isn't kept, in a project that hasn't moved. The page sends words only after `tasks_on_server`, so there they never reach the relay |
 | `GET /api/rooms/<room>/join-requests` | host | `{requests: [{member, name, email, photo, share, status, created, returning}]}`, oldest first. `status` is `open`, `dismissed` or `invited`. A request goes when its person redeems an invite, or 30 days after it was first made, a dismissed one too: asking again after that starts a new, open request |
 | `PATCH /api/rooms/<room>/join-requests/<user>` `{status}` | host | 204; 400 `bad_status`, 404 `no_request`, 429 `requests_full` when reopening one while 50 are open. Any status to any other, so a dismissal or an invite can be undone |
