@@ -230,15 +230,17 @@ it("keeps the keyboard's place and the status line's element across redraws", as
 
 it("reads the preview again when it is reopened after its access changed elsewhere", async () => {
   site = { local: true, site: "dist", live: "https://ydp-p1.example.test", access: "permissioned", pack };
-  await ready(document.body.appendChild(epicDeploySection("p1", "yoke-e1")));
-  // Within READ_AGAIN_MS: the Deploy tab or Shipped makes it Public.
+  const closed = document.body.appendChild(epicDeploySection("p1", "yoke-e1"));
+  await ready(closed);
+  // The epic is closed; within READ_AGAIN_MS the Deploy tab or Shipped makes it Public.
+  closed.remove();
   await setAccess("p1", "public");
   const reopened = document.body.appendChild(epicDeploySection("p1", "yoke-e1"));
   await vi.waitFor(() => expect(reopened.textContent).toContain("Public: anyone with the address can open it."));
 });
 
 it("reads a live preview whose access couldn't be read again when reopened, and says how", async () => {
-  site = { local: true, site: "dist", live: "https://ydp-p1.example.test", access: null, pack };
+  site = { local: true, site: "dist", live: "https://ydp-p1.example.test", access: null, pack: { ...pack, state: "live" } };
   const section = document.body.appendChild(epicDeploySection("p1", "yoke-e1"));
   await ready(section);
   expect(section.textContent).toContain("Preview access couldn't be read. Open the epic again to check it.");
@@ -318,4 +320,62 @@ it("tells other copies to read again even when a deploy fails", async () => {
   deployButton(section).click();
   await vi.waitFor(() => expect(section.textContent).toContain("Shop wasn't deployed. Try again."));
   expect(noteDeployed.mock.calls).toEqual([["p1"]]);
+});
+
+it("drops a read on its way when the preview changes while the epic is closed", async () => {
+  site = { local: true, site: "dist", live: "https://ydp-p1.example.test", access: "permissioned", pack };
+  const closed = document.body.appendChild(epicDeploySection("p1", "yoke-e1"));
+  await ready(closed);
+  let answer!: () => void;
+  const held = new Promise<void>((resolve) => { answer = resolve; });
+  const real = app.call.getMockImplementation()!;
+  let first = true;
+  app.call.mockImplementation(async (cmd: string, a: Record<string, unknown>) => {
+    if (cmd === "site_deploy_state" && first) { first = false; const before = site; await held; return before; }
+    return real(cmd, a);
+  });
+  const now = Date.now();
+  vi.spyOn(Date, "now").mockReturnValue(now + 11_000);
+  try {
+    // A read starts once the last is old, then the epic closes and Shipped makes it Public.
+    epicDeploySection("p1", "yoke-e1");
+    await vi.waitFor(() => expect(first).toBe(false));
+    closed.remove();
+    site = { ...site, access: "public" };
+    noteAccess("p1", "public");
+    const reopened = document.body.appendChild(epicDeploySection("p1", "yoke-e1"));
+    await vi.waitFor(() => expect(reopened.textContent).toContain("Public: anyone with the address can open it."));
+    answer();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(reopened.textContent).toContain("Public: anyone with the address can open it.");
+  } finally { vi.restoreAllMocks(); }
+});
+
+it("times the wait before reading unread access again from when the read ended, and not for a preview the relay says isn't up", async () => {
+  const reads = () => app.call.mock.calls.filter(([cmd]) => cmd === "site_deploy_state").length;
+  let clock = Date.now();
+  vi.spyOn(Date, "now").mockImplementation(() => clock);
+  try {
+    // The relay was slow: the read took 3 s.
+    const real = app.call.getMockImplementation()!;
+    app.call.mockImplementation(async (cmd: string, a: Record<string, unknown>) => {
+      if (cmd === "site_deploy_state") clock += 3_000;
+      return real(cmd, a);
+    });
+    site = { local: true, site: "dist", live: "https://ydp-p1.example.test", access: null, pack: { ...pack, state: "live" } };
+    await ready(document.body.appendChild(epicDeploySection("p1", "yoke-e1")));
+    expect(reads()).toBe(1);
+    clock += 1_000;
+    epicDeploySection("p1", "yoke-e1");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(reads()).toBe(1);
+    // The relay knows no such preview (`none`): no access is the answer.
+    resetEpicDeploy();
+    site = { ...site, pack: { ...pack, state: "none" } };
+    await ready(document.body.appendChild(epicDeploySection("p1", "yoke-e1")));
+    clock += 5_000;
+    epicDeploySection("p1", "yoke-e1");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(reads()).toBe(2);
+  } finally { vi.restoreAllMocks(); }
 });

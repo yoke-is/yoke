@@ -13,8 +13,9 @@ export interface Target { preview: string; name: string }
  *  epic id → where it deploys; an epic not listed deploys to the project's own. */
 export interface Targets { targets: Target[]; chosen: Record<string, Target> }
 
-/** A read: when it started, and which request it is, so an older answer never replaces a newer. */
-type Read<T> = { value?: T; at: number; request: symbol; loading?: boolean; error?: boolean };
+/** A read: when it started and ended, and which request it is, so an older answer never replaces
+ *  a newer. */
+type Read<T> = { value?: T; at: number; done?: number; request: symbol; loading?: boolean; error?: boolean };
 /** What each project's epics can deploy to, as last read. */
 const targetsRead = new Map<string, Read<Targets>>();
 /** Each preview's state (its site, price and access), as last read. */
@@ -45,12 +46,13 @@ export function targetOf(value: Targets, project: string, epic: string): { targe
 /** Read again: never read, or (not while a read is on its way) after a failed read or once it is old. */
 const stale = (r: Read<unknown> | undefined) => !r || (!r.loading && (!!r.error || Date.now() - r.at > READ_AGAIN_MS));
 /** A preview's read is stale too when it couldn't say who can open a live preview, unless that is
- *  the answer: the preview is down, or everything is stopped. */
+ *  the answer: the relay says it isn't up (`Pack::is_up`), or everything is stopped. */
 function siteStale(preview: string): boolean {
   const r = sitesRead.get(preview);
   if (stale(r)) return true;
   const v = r!.value;
-  return !r!.loading && connectionsRunning() && !!v?.live && v.access == null && v.pack?.state !== "down" && Date.now() - r!.at > UNREAD_AGAIN_MS;
+  const up = !v?.pack || v.pack.state === "live" || v.pack.state === "paused";
+  return !r!.loading && connectionsRunning() && !!v?.live && v.access == null && up && Date.now() - (r!.done ?? r!.at) > UNREAD_AGAIN_MS;
 }
 
 const projectOf = (preview: string) => preview.split(".", 1)[0];
@@ -97,7 +99,7 @@ async function loadSite(project: string, preview: string) {
     error = true;
   }
   if (sitesRead.get(preview)?.request !== read.request) return;
-  sitesRead.set(preview, { ...read, value, loading: false, error });
+  sitesRead.set(preview, { ...read, value, loading: false, error, done: Date.now() });
   for (const epic of epicsOf(project)) redrawEpic(project, epic);
 }
 
