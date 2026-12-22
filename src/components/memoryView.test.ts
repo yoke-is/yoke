@@ -198,16 +198,31 @@ describe("the Memory view", () => {
     const { chat } = await import("../chat");
     const { keepingFocus } = await import("../dom");
     document.body.replaceChildren(await drawn());
-    const pills = () => [...document.querySelectorAll<HTMLElement>('[data-id="mem:crawl-cap"] :is(.msg-pill, .bead-pill)')];
-    const task = pills().find((x) => x.textContent?.includes("task-44"))!;
-    task.focus();
-    expect(document.activeElement).toBe(task);
+    const row = () => document.querySelector<HTMLElement>('[data-id="mem:crawl-cap"]')!;
+    const task = () => row().querySelector<HTMLElement>('[data-bead-id="srch-44"] .pill-open')!;
+    const was = task();
+    was.focus();
+    expect(document.activeElement).toBe(was);
     chat.threads.set("p1", [{ type: "sent", id: "m1", at: 1000, text: "Cap srch-44", to: "p1", label: "AD" }] as never);
     try {
       keepingFocus(() => document.body.replaceChildren(memoryView(p)));
-      expect(pills()[0].textContent).toBe("msg-m1");
-      expect(document.activeElement).not.toBe(task);
-      expect(document.activeElement?.textContent).toContain("task-44");
+      expect(row().querySelector(".msg-pill")!.compareDocumentPosition(task()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(task()).not.toBe(was);
+      expect(document.activeElement).toBe(task());
+      // A memory's own pill opens the same memory whatever its text now says.
+      const own = () => row().querySelector<HTMLElement>(".mem-pill")!;
+      own().focus();
+      expect(document.activeElement).toBe(own());
+      const before = saved;
+      saved = saved.map((m) => ({ ...m, text: `${m.text} now` }));
+      try {
+        leaveMemory();
+        memoryView(p);
+        await flush();
+        keepingFocus(() => document.body.replaceChildren(memoryView(p)));
+        expect(own().title).toContain("now");
+        expect(document.activeElement).toBe(own());
+      } finally { saved = before; }
     } finally { chat.threads.delete("p1"); }
   });
 

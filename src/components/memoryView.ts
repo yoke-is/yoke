@@ -669,7 +669,7 @@ function keyedRow(row: HTMLElement, id: string): HTMLElement {
   const seen = new Map<string, number>();
   row.querySelectorAll<HTMLElement>("button:not([data-focus-key]), a:not([data-focus-key])").forEach((el) => {
     const pill = el.closest<HTMLElement>("[data-bead-id], [data-library-item]") ?? el;
-    const opens = pill.dataset.beadId ?? pill.dataset.libraryItem ?? (el.title || el.textContent);
+    const opens = pill.dataset.beadId ?? pill.dataset.libraryItem ?? el.dataset.memoryKey ?? (el.title || el.textContent);
     const key = JSON.stringify([id, opens]);
     const n = seen.get(key) ?? 0;
     seen.set(key, n + 1);
