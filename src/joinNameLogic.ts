@@ -35,6 +35,26 @@ export function joinedLine(c: Came): string {
   return `Joined ${how}on ${day}`;
 }
 
+/** What `seenByOthers` reads of the project this person joined. */
+export interface JoinedView {
+  room: string;
+  removed: boolean;
+  deleted?: boolean;
+  left_org?: boolean;
+  not_let_in?: boolean;
+  other_account?: boolean;
+  server?: { people: { id: string }[] };
+}
+
+/** Whether others in project `id` know this person only by their account's name: it is the project
+ *  they joined, they aren't shut out of it, and someone else is in it (on a Mac, its host always is).
+ *  A project shared from their own Mac shows the Mac's name in place of a missing one. */
+export function seenByOthers(joined: JoinedView | null | undefined, id: string, me: string): boolean {
+  if (!joined || joined.room !== id) return false;
+  if (joined.removed || joined.deleted || joined.left_org || joined.not_let_in || joined.other_account) return false;
+  return joined.server ? joined.server.people.some((p) => p.id !== me) : true;
+}
+
 /** Fired on `window` when something the ask for a name waits on arrives (the room, the account, the
  *  project list); `guest.ts` listens. An event, not an import, so the senders add no import cycle. */
 export const ASK_NAME_EVENT = "yoke:ask-name";

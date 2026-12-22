@@ -2,7 +2,7 @@
 // invite link, and what the window shows about the joined room. A joined
 // project is the host's room; this Mac runs no tools for it.
 
-import { isShared, roleLabel } from "./room";
+import { roleLabel } from "./room";
 import { listen } from "@tauri-apps/api/event";
 import logoUrl from "./assets/yoke-logo.svg";
 import { call, loadProjects, render, select, setMode, state, type GuestView, type Pending } from "./app";
@@ -23,7 +23,7 @@ import { SETUP_PENDING, startSetup } from "./setup";
 import { mayCancel } from "./steerLogic";
 import { AUTO_KEY } from "./voice/controller";
 import { accountFailure, personEdited, shownName, signedIn, signInAgain, signedInPerson, startSignIn, type Person } from "./signin";
-import { ASK_NAME_EVENT, needsName } from "./joinNameLogic";
+import { ASK_NAME_EVENT, needsName, seenByOthers } from "./joinNameLogic";
 import { ALREADY_IN, askJoinName, askingName } from "./components/joinName";
 import { toast } from "./components/toast";
 import { ownerLinks, ownerPeople } from "./guestOwner";
@@ -316,12 +316,15 @@ async function redeemNamed(invite: string): Promise<GuestView | null> {
 /** The project this open of it already asked about, so a later read of its room doesn't ask again. */
 let askedOn: string | null = null;
 
-/** Someone whose account has no name opened project `id`, shared with others: ask for one, once each
- *  time they open it, and let them go on without it. Also called when what this depends on arrives
- *  (the room, the guest's project, the account), since the project open at launch can come first. */
+/** Someone whose account has no name opened project `id`, where others know them by it: ask for one,
+ *  once each time they open it, and let them go on without it. Also called when what this depends on
+ *  arrives (the room, the joined project, the account), since the project open at launch can come
+ *  first; one that can't ask yet, behind another dialog or a join, asks at the next. */
 export async function askNameOnOpen(id: string | null = state.selected): Promise<void> {
-  if (!id || askedOn === id || busy || askingName() || !needsName(signedInPerson())) return;
-  if (!isGuestIn(id) && !isShared(id)) return;
+  const person = signedInPerson();
+  if (!id || askedOn === id || busy || askingName() || !person || !needsName(person)) return;
+  if (!seenByOthers(state.joined, id, person.user_id)) return;
+  if (document.querySelector('[aria-modal="true"], dialog[open]')) return;
   askedOn = id;
   await askJoinName(saveName, ALREADY_IN);
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { joinedLine, needsName, usableName } from "./joinNameLogic";
+import { joinedLine, needsName, seenByOthers, usableName } from "./joinNameLogic";
 
 describe("a joiner's name", () => {
   it("is missing when the account has none, only spaces, or only an address", () => {
@@ -12,6 +12,19 @@ describe("a joiner's name", () => {
     for (const name of ["Sam Rivera", "Q", "李", "Ólafur", "محمد", "O'Neil", "\u200bSam"]) expect(needsName({ name }), name).toBe(false);
     expect(needsName({ name: "Sam Rivera" })).toBe(false);
     expect(needsName({ name: " Sam " })).toBe(false);
+  });
+
+  it("counts as seen by others only the project they joined and aren't shut out of, with someone else there", () => {
+    const joined = { room: "r", removed: false };
+    expect(seenByOthers(joined, "r", "u1")).toBe(true);
+    // Their own project: it isn't the one they joined, and members see the Mac's name there.
+    expect(seenByOthers(null, "mine", "u1")).toBe(false);
+    expect(seenByOthers(joined, "mine", "u1")).toBe(false);
+    for (const out of [{ removed: true }, { deleted: true }, { left_org: true }, { not_let_in: true }, { other_account: true }]) {
+      expect(seenByOthers({ ...joined, ...out }, "r", "u1")).toBe(false);
+    }
+    expect(seenByOthers({ ...joined, server: { people: [{ id: "u1" }] } }, "r", "u1")).toBe(false);
+    expect(seenByOthers({ ...joined, server: { people: [{ id: "u1" }, { id: "u2" }] } }, "r", "u1")).toBe(true);
   });
 
   it("counts a username, which others see when there is no name", () => {

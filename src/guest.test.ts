@@ -566,6 +566,31 @@ describe("opening a shared project with no name on the account", () => {
     expect(document.querySelector("dialog.join-name")).toBeNull();
   });
 
+  it("asks on the server only when someone else is there, and never someone shut out", async () => {
+    const askNameOnOpen = await signIn(nameless);
+    const person = (id: string) => ({ id, name: "", photo: null, role: "owner", admitted: true, online: true });
+    app.state.joined = view({ room: "r", server: { requests: {}, mine: true, people: [person("u1")] } });
+    void askNameOnOpen("r");
+    expect(document.querySelector("dialog.join-name")).toBeNull();
+    app.state.joined = view({ room: "r", removed: true });
+    void askNameOnOpen("r");
+    expect(document.querySelector("dialog.join-name")).toBeNull();
+    app.state.joined = view({ room: "r", server: { requests: {}, mine: true, people: [person("u1"), person("u2")] } });
+    void askNameOnOpen("r");
+    expect(document.querySelector("dialog.join-name")).not.toBeNull();
+  });
+
+  it("waits for another dialog to close, and asks at the next chance", async () => {
+    const askNameOnOpen = await signIn(nameless);
+    const other = document.body.appendChild(document.createElement("dialog"));
+    other.setAttribute("open", "");
+    void askNameOnOpen("r");
+    expect(document.querySelectorAll("dialog").length).toBe(1);
+    other.remove();
+    void askNameOnOpen("r");
+    expect(document.querySelector("dialog.join-name")).not.toBeNull();
+  });
+
 });
 
 describe("welcome without the relay", () => {
