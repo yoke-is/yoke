@@ -1,4 +1,5 @@
 import { verifyToken } from "./clerk";
+import { creditAccount } from "./creditAccount";
 import type { Env } from "./index";
 import { jsonWithin } from "./body";
 
@@ -21,7 +22,8 @@ export async function memory(request: Request, env: Env, path: string): Promise<
   if (!person) return json({ error: "unauthorized" }, 401);
   if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `memory:${person.user}` })).success) return json({ error: "rate_limited" }, 429);
 
-  const account = env.CREDITS.get(env.CREDITS.idFromName(person.user));
+  const account = await creditAccount(env, person).catch(() => null);
+  if (!account) return json({ error: "memory_unavailable" }, 502);
   if ((path === "/authorize" || path === "/settle") && request.method === "POST") {
     const readBody = await jsonWithin<{ operation?: unknown; seconds?: unknown }>(request);
     if (readBody instanceof Response) return readBody;

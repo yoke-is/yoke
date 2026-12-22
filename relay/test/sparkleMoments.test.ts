@@ -79,6 +79,7 @@ const later = () => Date.now() + 15_000;
 /** A person whose Memory is open, so their organization exists. */
 async function person() {
   const account = env.CREDITS.get(env.CREDITS.newUniqueId());
+  await account.open(true);
   expect(await account.authorizeMemory("user_test", operation, 20)).toHaveProperty("raw_key");
   calls = [];
   return account;
