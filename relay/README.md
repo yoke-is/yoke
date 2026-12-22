@@ -40,7 +40,7 @@ npm run test:node      # the Mac's real node against that server (a Mac with Rus
 npm run deploy:staging # https://relay-staging.yoke.is; never yoke.is itself
 npm run deploy:production              # yoke.is/api/rooms*, /api/projects*, /api/nodes*, /api/orgs/*, /api/memory/*, /api/speech/*, /api/account,
                                        # /api/account/photo, /api/account/projects, /api/credits*, /api/health, /s/*, /m/*, /sign-in*, /sign-up*,
-                                       # /signed-in*, /auth-logo.svg, /preview/*, /preview-open/*, /api/preview-*, /api/deploys and /api/deploys/* (see wrangler.toml)
+                                       # /signed-in*, /auth-logo.svg, /.well-known/apple-app-site-association, /preview/*, /preview-open/*, /api/preview-*, /api/deploys and /api/deploys/* (see wrangler.toml)
 ```
 
 Both relay Workers, `yoke-relay` and `yoke-relay-staging`, are in one Cloudflare account. It isn't the
@@ -377,6 +377,12 @@ for 50 minutes, or replaced sooner (but not within 20 minutes) when APNs
 refuses it. Alerts for one room replace each other on the phone
 (`apns-collapse-id`), and APNs keeps trying an offline phone for 24 hours.
 
+`GET /.well-known/apple-app-site-association` names the same team and app under
+`webcredentials`, which is how Apple lets the iPhone app claim an https address on
+this host for its sign-in. It answers 404 until `APNS_TEAM_ID` and `APNS_TOPIC`
+are set. That address is `/signed-in/iphone`: iOS hands it to the app, so its page
+shows only when that didn't happen, and asks the person to log in again.
+
 ## WebSocket `GET /api/rooms/<room>/ws`
 
 1. Within 5 s, send `{"type":"auth","token":"<Clerk access token>","since":<lastSeq>}`,
@@ -624,8 +630,8 @@ doesn't count for domains or isn't from the instance that knew them here, and th
 Their Macs' nodes are then told `detached` with reason `unread` and sent nothing there: what a node holds there is lost,
 and what it writes is 503 `unread`. They attach again after a wait, so they follow the project again once the server can
 judge them. Removing the domain takes out everyone it let in
-(those who came another way stay) as Remove does: each gets a `member` frame with `left: true`, and comes back only
-through the creator's Admit, even if the domain is added again.
+(those who came another way stay) as Remove does: the creator's app gets a `member` frame with `left: true` and
+`taken_out: true` for each, and they come back only through the creator's Admit, even if the domain is added again.
 
 Each person's `Directory` notes which rooms they joined, and one named for each invited address notes which rooms invited it. These only say
 which rooms to ask, as one named for each domain notes which rooms are open to it. Each room then answers from its own members, invites and domains, and a line whose room says no is dropped. Someone who
