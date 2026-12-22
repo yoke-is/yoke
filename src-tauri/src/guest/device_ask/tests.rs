@@ -245,6 +245,8 @@ fn a_direct_message_under_a_newer_key_is_read_again_when_it_came_first() {
         to: SAM.into(),
     };
     let from = p.seq;
+    // Up to date until the key changed.
+    p.g.j.last_seq = from;
     let dm = crate::dm::seal(&p.h.sealing_with(), Sender::Host, ROOM, &receipt);
     p.reach_guest(dm);
     let f = p.beads("b1");
