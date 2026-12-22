@@ -177,7 +177,7 @@ describe("postFolds", () => {
   });
 
   it("keeps what is urgent, asks, @-mentions someone or opens with trouble", () => {
-    for (const text of ["<!-- yoke:urgent -->\nThe site is down.", "The page is up.\n\nShall I share it?", "The page is up, @Priya.", "The deploy failed.\n\nI put the old one back.", "\nBlocked on the staging key.", "\u4ed6\u306e\u6848\u3082\u898b\u307e\u3059\u304b\uff1f\u3069\u3046\u305e", "The release is built.\n\nPlease look it over before Friday.", "The release is built.\n\nIt goes out on your approval.", "The page is ready.\n\nI need your review before it goes out.", "The page is ready.\n\nThis needs your sign-off.", "The page is ready.\n\nWaiting on your go-ahead."]) expect(folds(text), text).toBe(false);
+    for (const text of ["<!-- yoke:urgent -->\nThe site is down.", "The page is up.\n\nShall I share it?", "The page is up, @Priya.", "The deploy failed.\n\nI put the old one back.", "\nBlocked on the staging key.", "\u4ed6\u306e\u6848\u3082\u898b\u307e\u3059\u304b\uff1f\u3069\u3046\u305e", "The release is built.\n\nPlease look it over before Friday.", "The release is built.\n\nIt goes out on your approval.", "The page is ready.\n\nI need your review before it goes out.", "The page is ready.\n\nThis needs your sign-off.", "The page is ready.\n\nIt ships on your go ahead.", "The page is ready.\n\nI need your feedback.", "The page is ready.\n\nWaiting on your list.", "The page is ready.\n\nAwaiting your feedback."]) expect(folds(text), text).toBe(false);
   });
 });
 

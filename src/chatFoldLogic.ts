@@ -11,7 +11,7 @@ export type FoldPiece = { kind: "reply"; at: number } | { kind: "fold"; at: numb
 const ATTENTION = /\b(block\w*|unblock\w*|stuck|approv\w*|need\w*|wait\w* (on|for)|permission\w*|decid\w*|decision\w*|sign[ -]?in|log[ -]?in|password\w*|can[\u0027\u2019]?t|cannot|couldn[\u0027\u2019]?t|won[\u0027\u2019]?t|unable|fail\w*|error\w*|crash\w*|broke\w*|please|confirm\w*|let me know|(could|can|would|will) you|whether|urgent|must|should|warn\w*|careful|risk\w*|authori[sz]\w*|choose|pick|reply|paus\w*|expir\w*|den(y|ies|ied|ying)|do not|don[\u0027\u2019]?t|cost\w*|turn on)\b/i;
 
 /** Words that ask the person for something outright, wherever in a message they stand. */
-const REQUEST = /\b(please|let me know|tell me|needs? your?|your (approval|ok|yes|decision|call|answer|password|review|sign-?off|go-?ahead)|wait\w* (on|for) your?|(could|can|would|will) you)\b/i;
+const REQUEST = /\b(please|let me know|tell me|needs? your?|your (approval|ok|yes|decision|call|answer|password|review|sign[ -]?off|go[ -]?ahead)|a?wait\w* (on |for )?your?|(could|can|would|will) you)\b/i;
 
 /** Yoke's line that a reply went out unreviewed (`src-tauri/src/chat/review_queue.rs`), and nothing
  *  more. Other quiet or review lines can say something the person must see, such as an objection. */
