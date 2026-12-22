@@ -1117,6 +1117,8 @@ function drawnReplies(events: ChatEvent[]): (Drawn | undefined)[] {
     // A second copy of the same reply file is drawn once, as the first.
     const own = (n ? byKey.get(`${key}#${n}`) : undefined) ?? byKey.get(key);
     if (own || !("text" in e)) return own;
+    // It corrects nothing, though it names the message it was about.
+    if (onlyExpired(e, e.text)) return undefined;
     const posted = e.type === "posted" ? postedEdit(e, e.text) : null;
     const reviews = e.type === "reply" ? reviewed(e, e.text) : null;
     return posted ? byKey.get(`posted|${posted.of}`) : reviews ? byKey.get(`reply|${e.id}|${reviews.file}`) : undefined;

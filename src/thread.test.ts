@@ -1156,3 +1156,26 @@ describe("Yoke's notes that a message didn't get through", () => {
     expect(waiting(...posts, lost("r0"), lost("r1"))).toBe(1);
   });
 });
+
+describe("an earlier version's notice that no reviewer came, after the viewer answered", () => {
+  const gone = "<!-- yoke:quiet -->\nUnreviewed: its reviewer is unavailable.";
+  const question = `${NEEDS_ANSWER_MARKER}\n_Shown before review._\n\nMerge it?`;
+  const mine = (id: string, at: number): ChatEvent => ({ type: "sent", id, at, text: "go", to: "p", label: "AD" });
+  it.each<[string, ChatEvent[]]>([
+    ["a reply", [
+      mine("m", 1),
+      { type: "reply", id: "m", at: 2, file: "m.md", seq: null, is_final: true, text: question },
+      mine("yes", 3),
+      { type: "reply", id: "m", at: 4, file: "review-h.md", seq: null, is_final: true, text: `${gone}\n\n<!-- yoke:reviews m.md -->` },
+    ]],
+    ["a post", [
+      { type: "posted", id: "P", at: 2, file: "p.md", text: question },
+      mine("yes", 3),
+      { type: "posted", id: "reviewh", at: 4, file: "review-h.md", text: `${gone}\n\nReply check for msg-P.` },
+    ]],
+  ])("doesn't ask %s's question again", (_, events) => {
+    expect(waitingAsks(events, HOST, new Set())).toEqual([]);
+    // Without the answer it still waits, once.
+    expect(waitingAsks(events.filter((e) => e.id !== "yes"), HOST, new Set())).toHaveLength(1);
+  });
+});
