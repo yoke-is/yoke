@@ -1027,7 +1027,9 @@ fn person_spoke(event: &Event) -> Option<&str> {
         } if from.person => Some(id),
         Event::Bot {
             id, role, author, ..
-        } if role == "me" && host(author) && !id.starts_with("plow-outbox-") => Some(id),
+        } if role == "me" && host(author) && !id.starts_with(crate::audit::PLOW_HANDOFF) => {
+            Some(id)
+        }
         _ => None,
     }
 }

@@ -2146,7 +2146,7 @@ impl Threads {
             if let Some((alias, body)) = plow_request(&post.text) {
                 if !deliver() {
                     if held {
-                        let id = format!("plow-outbox-{}-held", post.file);
+                        let id = format!("{}{}-held", crate::audit::PLOW_HANDOFF, post.file);
                         let key = format!("{thread}/{id}");
                         let mut noted = self.held_notes.lock().unwrap_or_else(|e| e.into_inner());
                         if noted.contains(&key) {
@@ -2180,7 +2180,7 @@ impl Threads {
                     held_back = true;
                     continue;
                 };
-                let id = format!("plow-outbox-{}", post.file);
+                let id = format!("{}{}", crate::audit::PLOW_HANDOFF, post.file);
                 let event = |id: &str, role: &str, text: String| Event::Bot {
                     id: id.to_string(),
                     at: now_ms(),

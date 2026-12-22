@@ -788,7 +788,10 @@ fn host_response(e: &Event) -> Option<u64> {
             role,
             author,
             ..
-        } if role == "me" && author.role == Role::Host && !id.starts_with("plow-outbox-") => {
+        } if role == "me"
+            && author.role == Role::Host
+            && !id.starts_with(crate::audit::PLOW_HANDOFF) =>
+        {
             Some(*at)
         }
         _ => None,
@@ -912,7 +915,7 @@ fn feedback<'a>(project: &str, events: &[Event], e: &'a Event) -> Option<Feedbac
             Some(Feedback { key: format!("{NOTE_KEY}{id}"), at: *at, text: text.into() })
         }
         Event::Reply { id, file, at, text, .. } if host_request(id) && (urgent || has_marker(text, NEEDS_ANSWER_MARKER) || !has_marker(text, ROOM_MARKER)) => Some(Feedback { key: format!("reply:{id}:{file}"), at: *at, text: text.into() }),
-        Event::Bot { id, at, role, text, .. } if role == "bot" && !id.starts_with("plow-outbox-") && events.iter().any(|x| matches!(x, Event::Bot { id: request, role, author, .. } if request == id && role == "me" && author.role == Role::Host)) => Some(Feedback { key: format!("bot:{id}:{at}"), at: *at, text: text.into() }),
+        Event::Bot { id, at, role, text, .. } if role == "bot" && !id.starts_with(crate::audit::PLOW_HANDOFF) && events.iter().any(|x| matches!(x, Event::Bot { id: request, role, author, .. } if request == id && role == "me" && author.role == Role::Host)) => Some(Feedback { key: format!("bot:{id}:{at}"), at: *at, text: text.into() }),
         _ => None,
     }
 }

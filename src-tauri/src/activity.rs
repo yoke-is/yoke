@@ -68,7 +68,7 @@ impl Seen {
         // The Concierge's handoffs were entered as a person's before they were as an agent's.
         let handoff = e.link.as_deref().is_some_and(|l| {
             l.strip_prefix("bot:")
-                .is_some_and(|id| id.starts_with(crate::audit::HANDOFF))
+                .is_some_and(|id| id.starts_with(crate::audit::PLOW_HANDOFF))
         });
         if !hosts || handoff || !COUNTED.contains(&e.kind.as_str()) {
             return;
@@ -244,7 +244,7 @@ mod tests {
                 ..Author::default()
             },
         };
-        let handoff = audit::from_event(&bot("plow-outbox-a.md", "Concierge"));
+        let handoff = audit::from_event(&bot(&format!("{}a.md", audit::PLOW_HANDOFF), "Concierge"));
         assert_eq!(handoff.actor.kind, "agent");
         let mut before = handoff.clone();
         before.actor = Actor::person(&Author {
