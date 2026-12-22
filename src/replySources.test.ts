@@ -35,3 +35,15 @@ it("keeps bot source links when older unrelated history is prepended", () => {
   const ref = sourceAt([ask, answer], "C#0")!;
   expect(sourceAnchor([sent, final, ask, answer], ref)).toBe("C#0");
 });
+it("finds a message among many without reading the others, and one whose id ends as an answer's place does", () => {
+  let reads = 0;
+  const others = Array.from({ length: 50 }, (_, i) => Object.defineProperty({ type: "reply", id: `O${i}`, at: 1, file: `${i}.md`, seq: null, is_final: true }, "text", { enumerable: true, get: () => (reads++, `Answer ${i}`) }) as ChatEvent);
+  const odd: ChatEvent = { ...sent, id: "X#2", text: "Odd" };
+  const events = [...others, sent, final, odd];
+  sourceAt(events, "A");
+  reads = 0;
+  expect(sourceAt(events, "A#0")?.text).toBe("Answer");
+  expect(sourceAt(events, "X#2")).toMatchObject({ id: "X#2", source: "message|X#2", text: "Odd" });
+  expect(sourceAt(events, "A#7")).toBeNull();
+  expect(reads).toBe(0);
+});
