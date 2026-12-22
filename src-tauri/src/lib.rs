@@ -698,6 +698,7 @@ fn drafts_keep(b: State<'_, Arc<KitchenBridge>>, drafts: Vec<held_drafts::Draft>
     let dir = b.store().dir();
     let writer = held_drafts::SHOWN.writer(project_access::writer(dir));
     held_drafts::with(|h| h.keep(dir, writer.as_ref(), drafts, &held_drafts::InMemory));
+    held_drafts::SHOWN.handed_over();
     RELOADS.answered();
 }
 
@@ -715,7 +716,7 @@ fn drafts_return(b: State<'_, Arc<KitchenBridge>>, drafts: Vec<held_drafts::Draf
 fn drafts_take(b: State<'_, Arc<KitchenBridge>>) -> Taken {
     let dir = b.store().dir();
     let now = project_access::account(dir);
-    held_drafts::SHOWN.loaded(project_access::writer(dir));
+    held_drafts::SHOWN.first_load(project_access::writer(dir));
     Taken {
         drafts: held_drafts::with(|h| h.take(dir, now.as_ref(), &held_drafts::InMemory)),
         lost: UNANSWERED.swap(false, std::sync::atomic::Ordering::SeqCst),

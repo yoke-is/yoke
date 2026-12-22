@@ -584,6 +584,8 @@ impl Presence {
                     || s.mode != Mode::Away
                     || s.recipient.as_ref() != Some(&dest)
                     || s.plow_home != home
+                    // A project closed since its line was written: the text goes again without it.
+                    || (s.jobs.iter()).any(|j| included.contains(&j.id) && self.closed(&j.project))
                 {
                     return Ok(false);
                 }
@@ -700,7 +702,7 @@ impl Presence {
                             .iter()
                             .find(|j| j.id == job.id && !j.dismissed)
                             .is_some_and(|j| j.parts.get(part) == Some(&Attempt::Pending)))
-                    })?;
+                    })? && !self.closed(&job.project);
                     if !pending {
                         continue;
                     }

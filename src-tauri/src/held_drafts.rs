@@ -94,8 +94,14 @@ impl Held {
         returned: bool,
     ) {
         let closed = project_access::closed(dir);
+        // Someone else is signed in now: a moved project open to them still keeps its words for
+        // whoever wrote them.
+        let someone_else = writer != project_access::account(dir).as_ref();
+        let kept_for_writer = |p: &String| {
+            closed.contains_key(p) || (someone_else && crate::server_move::moved(dir, p).is_some())
+        };
         for d in drafts.into_iter().filter(|d| !d.text.trim().is_empty()) {
-            let Some(project) = d.project.clone().filter(|p| closed.contains_key(p)) else {
+            let Some(project) = d.project.clone().filter(kept_for_writer) else {
                 match returned {
                     true => self.returned.push(d),
                     false => self.open.push(d),
@@ -172,18 +178,28 @@ pub static HELD: Mutex<Option<Held>> = Mutex::new(None);
 pub struct Shown(Mutex<Option<Option<Account>>>);
 
 impl Shown {
-    /// A window loaded showing `who`.
-    pub fn loaded(&self, who: Option<Account>) {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(who);
+    /// A window loaded, unless this one already said whom it showed: a later take by the same
+    /// window doesn't change who wrote what it holds.
+    pub fn first_load(&self, who: Option<Account>) {
+        let mut shown = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if shown.is_none() {
+            *shown = Some(who);
+        }
     }
 
-    /// Who wrote what the window hands over; `now` when no window said whom it showed.
+    /// The window handed over: the next one says whom it shows.
+    pub fn handed_over(&self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// Who wrote what the window hands over; `now` when no window said, or it showed nobody.
     pub fn writer(&self, now: Option<Account>) -> Option<Account> {
         self.0
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
-            .unwrap_or(now)
+            .flatten()
+            .or(now)
     }
 }
 
@@ -366,7 +382,9 @@ mod tests {
             Some(bea.clone()),
             "no window yet"
         );
-        shown.loaded(Some(ada()));
+        shown.first_load(Some(ada()));
+        // A take after an access change in the same window doesn't make the words Bea's.
+        shown.first_load(Some(bea.clone()));
         // Bea signed in over Ada before the window handed over.
         let writer = shown.writer(Some(bea.clone()));
         assert_eq!(writer, Some(ada()));
@@ -380,6 +398,37 @@ mod tests {
         member_here(d.path(), "p", &bea);
         assert!(held.take(d.path(), Some(&bea), &InMemory).is_empty());
         assert_eq!(held.sealed_in("p", Some(&ada())), 1);
+        // The next window shows Bea.
+        shown.handed_over();
+        shown.first_load(Some(bea.clone()));
+        assert_eq!(shown.writer(Some(ada())), Some(bea.clone()));
+    }
+
+    #[test]
+    fn ada_s_words_handed_over_after_the_project_opened_to_bea_stay_ada_s() {
+        let d = tempfile::tempdir().unwrap();
+        moved(d.path(), "p");
+        let bea = Account {
+            id: "user_bea".into(),
+            ..ada()
+        };
+        member_here(d.path(), "p", &bea);
+        let mut held = Held::default();
+        held.keep(
+            d.path(),
+            Some(&ada()),
+            vec![draft(Some("p"), "ada's")],
+            &InMemory,
+        );
+        assert!(held.take(d.path(), Some(&bea), &InMemory).is_empty());
+        assert_eq!(held.sealed_in("p", Some(&ada())), 1);
+    }
+
+    #[test]
+    fn a_window_that_loaded_with_nobody_signed_in_holds_whoever_signs_in_words() {
+        let shown = Shown::default();
+        shown.first_load(None);
+        assert_eq!(shown.writer(Some(ada())), Some(ada()));
     }
 
     #[test]

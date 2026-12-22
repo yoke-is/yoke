@@ -604,6 +604,8 @@ pub fn heard(dir: &Path, relay: &str, room: &str, account: &Account, member: boo
     // Said again, as every read of the project's contents says it: nothing to write or re-check.
     let same = |a: &Answer| a.relay == relay && a.room == room && a.account == *account;
     if (saved(dir).answers.iter()).any(|a| same(a) && a.member == member) {
+        // Still checked: a move folder that couldn't be listed may be readable again.
+        settle(dir);
         return;
     }
     save(dir, |s| {
