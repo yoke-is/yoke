@@ -239,7 +239,7 @@ const KEY_ASK_ID: &str = "keyask";
 
 /// The relay refused the access token on redeem; the window asks the person to sign in again.
 pub const REDEEM_SIGN_IN_REFUSED: &str =
-    "Yoke's relay didn't accept your sign-in. Sign out and log in again.";
+    "Yoke's server didn't accept your sign-in. Sign out and log in again.";
 
 /// The relay refused this guest's account for this room.
 pub const NOT_LET_IN: &str =
@@ -718,7 +718,7 @@ impl GuestRoom {
         // The redeem and every socket carry the person's Clerk token: only to a relay Yoke trusts.
         if !crate::relay::trusted(&i.relay, default_relay) {
             return Err(format!(
-                "This invite points at a relay Yoke doesn't know ({}), so Yoke won't send your sign-in there. Ask the host for a link from Yoke.",
+                "This invite points at a server Yoke doesn't know ({}), so Yoke won't send your sign-in there. Ask the host for a link from Yoke.",
                 i.relay
             ));
         }
@@ -1080,7 +1080,7 @@ impl GuestRoom {
             }
             Ack::Refused { error } | Ack::Failed { error } => Some(Err(sentence(error))),
             // Kept for the host's Approve: the answer comes when they give it.
-            Ack::Held => {
+            Ack::Held { .. } => {
                 a.held = true;
                 return;
             }
@@ -1096,9 +1096,9 @@ impl GuestRoom {
 
     /// Forget a message the host refused or that failed.
     pub fn dismiss(&mut self, id: &str) {
-        self.j
-            .outbox
-            .retain(|p| p.id != id || matches!(p.ack, None | Some(Ack::Waiting) | Some(Ack::Held)));
+        self.j.outbox.retain(|p| {
+            p.id != id || matches!(p.ack, None | Some(Ack::Waiting) | Some(Ack::Held { .. }))
+        });
         // A held new agent the host has answered, once its outcome has been seen.
         self.asks
             .retain(|a| a.id != id || !a.held || a.answer.is_none());
@@ -1841,6 +1841,25 @@ impl GuestRoom {
         }
     }
 
+    /// A sealed word to the host's app that this guest's socket just came up, so it says it is
+    /// here at once (`crate::room::GUEST_HERE`). None before the host lets us in: nothing of the
+    /// host's reaches us then.
+    pub fn here(&self) -> Option<Frame> {
+        self.may_send().ok()?;
+        Some(Frame {
+            v: 1,
+            kind: "presence".into(),
+            body: Some(self.key.seal(
+                Sender::Guest,
+                "presence",
+                &self.j.room,
+                crate::room::GUEST_HERE,
+                b"{}",
+            )),
+            ..Default::default()
+        })
+    }
+
     /// Seal this window's cursor for the socket. Only the newest is kept, and
     /// none while disconnected or before the host admits us (the relay would refuse it).
     pub fn queue_cursor(&mut self, c: &Cursor) -> Result<(), String> {
@@ -2289,14 +2308,16 @@ impl GuestRoom {
         }
     }
 
-    /// The latest tasks that became blocked or done, as the host sent them with the beads
-    /// (`task_changes::Change`); null until its beads have come.
+    /// The latest tasks that became blocked or done (`task_changes::Change`), then the latest
+    /// members put on a task's Consulted or Informed list (`task_changes::Added`, which has a
+    /// `list` in place of `to`), as the host sent them with the beads; null until its beads have
+    /// come.
     pub fn task_changes(&self) -> serde_json::Value {
-        match &self.j.beads {
-            None => serde_json::Value::Null,
-            Some(b) if b["changes"].is_array() => b["changes"].clone(),
-            Some(_) => serde_json::json!([]),
-        }
+        let Some(b) = &self.j.beads else {
+            return serde_json::Value::Null;
+        };
+        let of = |key: &str| b[key].as_array().cloned().unwrap_or_default();
+        serde_json::Value::Array([of("changes"), of("added")].concat())
     }
 
     /// The host's picks as its answer to a change gave them, until its next beads say otherwise.
@@ -2527,6 +2548,13 @@ fn session(
                                 sent.clear();
                             }
                             lock().set_dm_relay(v["dm"].as_bool() == Some(true));
+                            let here = lock().here();
+                            if let Some(f) = here {
+                                let f = serde_json::to_string(&f).expect("serializable");
+                                if ws.send(Message::text(f)).is_err() {
+                                    return greeted;
+                                }
+                            }
                             changed();
                         } else {
                             // Presence changes nothing shown; a canvas part wakes only the canvas.
@@ -3864,6 +3892,43 @@ pub(crate) mod tests {
                 cursors: vec![]
             }
         );
+    }
+
+    #[test]
+    fn a_guest_let_in_tells_the_host_it_came_and_the_host_alone_reads_it() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        g.hello(false, None, None);
+        assert!(
+            g.here().is_none(),
+            "nothing of the host's reaches us before Admit"
+        );
+        g.hello(true, None, None);
+        let mut f = g.here().expect("a word once let in");
+        assert_eq!(f.kind, "presence", "never stored");
+        // The relay passes a guest's presence starting `lib-` to the host alone.
+        assert!(f.body.as_deref().unwrap().starts_with("lib-"));
+        f.from = Some("m1".into());
+        assert!(h.guest_here(&f));
+        // Only a guest's, sealed with the room key.
+        let mut host_said = f.clone();
+        host_said.from = Some(HOST.into());
+        assert!(!h.guest_here(&host_said));
+        let mut forged = f.clone();
+        forged.body = Some("lib-here.v2.AAAA".into());
+        assert!(!h.guest_here(&forged));
+        let cursor = crate::canvas_room::seal_cursor(
+            &crate::seal::RoomKey::decode(&h.room.key).unwrap(),
+            Sender::Guest,
+            &h.room.room,
+            &serde_json::json!({"x": 1}),
+        );
+        assert!(!h.guest_here(&Frame {
+            from: Some("m1".into()),
+            ..cursor
+        }));
+        // Taken as a Library part, it asks for nothing.
+        assert!(h.on_frame(f, &FakeSous::default(), &sam()).is_empty());
     }
 
     #[test]
@@ -6424,7 +6489,7 @@ pub(crate) mod tests {
         // A frame the connection read just before it stopped writes nothing back.
         let mut seq = 0;
         g.on_frame(
-            relayed(vec![h.ack("x", &Ack::Held)], HOST, &mut seq)[0].clone(),
+            relayed(vec![h.ack("x", &Ack::Held { error: None })], HOST, &mut seq)[0].clone(),
             Instant::now(),
         );
         assert!(!d.path().join("guest").join(FILE).exists());
@@ -6557,12 +6622,25 @@ pub(crate) mod tests {
                 let _ = stand_in(&l, |ws| close(ws, "auth timeout"));
                 let mut ids = Vec::new();
                 let _ = stand_in(&l, |ws| {
-                    let id = |m: Message| m.to_text().unwrap().contains("\"send\"");
+                    // The next frame that isn't presence, and whether presence came before it.
+                    let next = |ws: &mut tungstenite::WebSocket<std::net::TcpStream>| {
+                        let mut presence = false;
+                        loop {
+                            let m = ws.read().unwrap();
+                            let t = m.to_text().unwrap();
+                            if t.contains("\"presence\"") {
+                                presence = true;
+                            } else {
+                                return (t.contains("\"send\""), presence);
+                            }
+                        }
+                    };
                     ws.send(hello(false)).unwrap();
-                    ids.push(id(ws.read().unwrap()));
-                    // Admitted: what the relay may have refused goes again on this socket.
+                    ids.push(next(ws));
+                    // Admitted: what the relay may have refused goes again on this socket,
+                    // after the word that this guest came.
                     ws.send(hello(true)).unwrap();
-                    ids.push(id(ws.read().unwrap()));
+                    ids.push(next(ws));
                     close_with(ws, 4003, "revoked");
                 });
                 ids
@@ -6570,7 +6648,7 @@ pub(crate) mod tests {
             run(&room, &tokens(), &url, &stop, &|| {});
             relay.join().unwrap()
         });
-        assert_eq!(sends, [true, true]);
+        assert_eq!(sends, [(true, false), (true, true)]);
         let g = room.lock().unwrap();
         assert!(
             g.j.removed && g.j.admitted,
@@ -7552,6 +7630,17 @@ pub(crate) mod tests {
         assert_eq!(g.mode(), Mode::Host);
         room.save().unwrap();
         g.connect(room);
+        (g, dir)
+    }
+
+    /// A Mac with no projects of its own that joined a room, and the folder it keeps them in.
+    pub(crate) fn guest_that_joined(d: &Path) -> (Guest, PathBuf) {
+        let room = joined_room(d);
+        let dir = d.join("guest");
+        assert!(!dir.join("projects.json").exists());
+        let g = opened(&dir);
+        g.connect(room);
+        assert_eq!(g.mode_in(ROOM), Mode::Guest);
         (g, dir)
     }
 
@@ -8620,7 +8709,7 @@ pub(crate) mod tests {
                 g.on_frame(back, Instant::now());
             }
         }
-        assert_eq!(g.j.outbox[0].ack, Some(Ack::Held));
+        assert_eq!(g.j.outbox[0].ack, Some(Ack::Held { error: None }));
         assert_eq!(h.room.held.len(), 1);
         let ask = OwnerAsk::Cancel {
             message: waiting.clone(),
@@ -8790,7 +8879,36 @@ pub(crate) mod tests {
         t.look("open");
         *t.sous.meanwhile.borrow_mut() = Some(Box::new(move || informed(&["Kim".into()])));
         let sent = t.look("closed");
-        assert_eq!(t.told(sent), demo_1("done"));
+        let mut told = demo_1("done");
+        // Put on the list, Kim is also told that.
+        let kim = serde_json::json!({"id": "demo-1", "title": "Ship it", "list": "informed", "by": "Dan", "to": ["m2"]});
+        told.as_array_mut().unwrap().push(kim);
+        assert_eq!(t.told(sent), told);
+    }
+
+    #[test]
+    fn a_guest_the_host_consults_on_a_task_is_sent_who_is_consulting_them() {
+        let mut t = Told::new();
+        let sent = t.look("open");
+        assert_eq!(t.told(sent), serde_json::json!([]));
+        let who = ["Dan".to_string()];
+        let sam = [crate::arci_lists::Entry::Person {
+            id: "m1".into(),
+            name: "Sam".into(),
+        }];
+        crate::arci_lists::set(t.dir.path(), "P", "demo-1", "consulted", &sam, "Dan", &who)
+            .unwrap();
+        let sent = t.look("open");
+        assert_eq!(
+            t.told(sent),
+            serde_json::json!([{"id": "demo-1", "title": "Ship it", "list": "consulted", "by": "Dan", "to": ["m1"]}])
+        );
+        assert!(t.look("open").is_none(), "told once: not sent again");
+        // Still so after the host's Yoke restarts, and not told again as new.
+        t.restart_the_hosts_yoke();
+        let sent = t.look("open");
+        let told = t.told(sent);
+        assert_eq!(told.as_array().unwrap().len(), 1);
     }
 
     #[test]

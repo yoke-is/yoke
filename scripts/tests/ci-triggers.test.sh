@@ -55,7 +55,9 @@ git() {
   case "$1" in
     fetch) echo "$*" >> "$fetched" ;;
     diff)
-      [ "$*" = "diff --name-only --no-renames base123 HEAD" ] || { echo "unexpected git $*" >&2; return 2; }
+      [ "$*" = "diff --name-only --no-renames base123 HEAD" ] ||
+        { [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$*" = "diff --name-only --no-renames prbase...prhead" ]; } || { echo "unexpected git $*" >&2; return 2; }
+      [ "$CHANGED" != fail ] || { echo "fatal: no merge base" >&2; return 128; }
       [ -n "$CHANGED" ] && tr ' ' '\n' <<<"$CHANGED"
       return 0
       ;;
@@ -63,6 +65,7 @@ git() {
   esac
 }
 export -f git
+export PR_BASE=prbase PR_HEAD=prhead
 # gh is a stub for the merge-queue check a scheduled run makes. $RUNS lists unfinished merge-group
 # runs as id:count, the count being that run's unfinished macOS jobs; "fail" makes the run listing
 # fail, and a count of "fail" or "bad" makes that run's jobs call fail or print a non-number.
@@ -129,6 +132,53 @@ classify_case merge_group docs/ci.md false false
 classify_case merge_group AGENTS.md false false
 classify_case merge_group "AGENTS.md src-tauri/src/lib.rs" true false
 classify_case merge_group relay/src/worker.ts false false
+# The legs build-and-test runs then: both Rust feature sets with the script tests on one of them, or
+# one leg of script tests with no Rust when only scripts, other workflows or package files changed.
+rust_legs='[{"name":"default features","ui":true,"rust":true,"features":"--features dev-tools,update-e2e"},{"name":"voice","rust":true,"features":"--features voice,dev-tools"}]'
+script_legs='[{"name":"scripts","ui":true}]'
+legs_case() { # event, changed paths, want macos, want macos_legs
+  : > "$output"
+  if BASE=base123 CHANGED="$2" RUNS= GITHUB_REPOSITORY=yoke-is/yoke GITHUB_EVENT_NAME="$1" GITHUB_OUTPUT="$output" \
+      bash -eu -c "$classify" > /dev/null && grep -qx "macos=$3" "$output" && grep -qxF "macos_legs=$4" "$output"; then
+    echo "ok   $1 [$2] macos_legs=$4"
+  else
+    echo "FAIL $1 [$2] must set macos=$3 macos_legs=$4, set [$(grep macos "$output")]"
+    fail=1
+  fi
+}
+legs_case merge_group src-tauri/src/lib.rs true "$rust_legs"
+legs_case merge_group "scripts/notary.sh src-tauri/src/lib.rs" true "$rust_legs"
+legs_case merge_group .github/workflows/ci.yml true "$rust_legs"
+legs_case merge_group scripts/build-tmux.sh true "$rust_legs"
+legs_case merge_group scripts/notary.sh true "$script_legs"
+legs_case merge_group ".github/workflows/cache-warm.yml scripts/ci/cache-warm-plan.sh docs/ci.md" true "$script_legs"
+legs_case merge_group package-lock.json true "$script_legs"
+legs_case merge_group docs/ci.md false '[]'
+legs_case workflow_dispatch "" true "$rust_legs"
+legs_case schedule "" true "$rust_legs"
+# The classify step's legs reach the job's matrix.
+for line in '      macos_legs: ${{ steps.classify.outputs.macos_legs }}' '        include: ${{ fromJSON(needs.changes.outputs.macos_legs) }}'; do
+  if grep -qxF "$line" .github/workflows/ci.yml; then echo "ok   ci.yml has: $line"; else echo "FAIL ci.yml must have: $line"; fail=1; fi
+done
+# In the script-test leg every step that is Rust's alone is skipped, and no script test is. The voice
+# clean-up step reads matrix.features, which that leg doesn't have.
+steps=$(awk '
+  /^  build-and-test:/ { job = 1; next }
+  job && /^  [^ ]/ { exit }
+  job && /^      - / { name = $0; sub(/^      - (name: |uses: )?/, "", name); cond[name] = ""; order[++n] = name }
+  job && /^        if: / && name { c = $0; sub(/^        if: /, "", c); cond[name] = c }
+  END { for (i = 1; i <= n; i++) print order[i] "|" cond[order[i]] }
+' .github/workflows/ci.yml)
+step_case() { # step, want condition
+  if grep -qxF "$1|$2" <<<"$steps"; then
+    echo "ok   build-and-test step '$1' runs if: ${2:-always}"
+  else
+    echo "FAIL build-and-test step '$1' must have if: ${2:-nothing}, has [$(grep -F "$1|" <<<"$steps")]"
+    fail=1
+  fi
+}
+for step in Swatinem/rust-cache@v2 "Rust build" "Install bd" "Rust tests" Clippy; do step_case "$step" matrix.rust; done
+for step in "Release script tests" "Script tests under bash 3.2"; do step_case "$step" matrix.ui; done
 # A PR skips the macOS legs, so a Linux job checks Rust formatting on every run, and ci-gate
 # requires it: a fmt slip shows on the PR instead of dropping it from the merge queue.
 fmt_job=$(awk '
@@ -188,6 +238,47 @@ done
 capture_case workflow_dispatch "" true
 capture_case schedule "" true
 
+web_job=$(awk '
+  /^  web-project:/ { job = 1; print; next }
+  job && /^  [^ ]/ { exit }
+  job { print }
+' .github/workflows/ci.yml)
+app_checks=$(awk '
+  /^      - / { step = 0 }
+  /^      - name: Web app checks$/ { step = 1; next }
+  step && /^        (if|continue-on-error):/ { print "exit 3" }
+  step && /^          / { sub(/^          /, ""); print }
+' <<<"$web_job")
+# Run the step with one check failing (or none): every check still runs, and the step fails with it.
+app_checks_case() { # the check that fails, or none; then the status the step should have
+  : > "$output"
+  (
+    record() { grep -oE 'web[A-Za-z]+\.check' <<<"$*" >> "$output"; ! grep -q "$BROKEN" <<<"$*"; }
+    node() { record "$@"; }
+    python3() { record "$@"; }
+    export -f record node python3
+    export output BROKEN="$1" RUNNER_TEMP=/nowhere
+    bash -e -c "$app_checks"
+  ) > /dev/null
+  local got=$? ran
+  ran=$(sort "$output" | paste -sd' ' -)
+  if [ "$got" = "$2" ] && [ "$ran" = "webMacBanner.check webPhoneTaps.check webStart.check" ]; then
+    echo "ok   web app checks with $1 broken: all three run, exit $2"
+  else
+    echo "FAIL web app checks with $1 broken must run all three and exit $2, ran [$ran] and exited $got"
+    fail=1
+  fi
+}
+app_checks_case none 0
+for name in webMacBanner webStart webPhoneTaps; do app_checks_case "$name" 1; done
+# The slowest check needs the relay and stays in the merge queue, which keeps a PR's run short.
+if grep -A1 'name: Web project check' <<<"$web_job" | grep -qF "if: github.event_name != 'pull_request'"; then
+  echo "ok   web-project leaves the web project check to the merge queue"
+else
+  echo "FAIL web-project must skip the web project check on a pull request"
+  fail=1
+fi
+
 # The web project check (the web app against the relay under wrangler dev) runs in a merge group
 # that touches the web app, the relay or the check, and ci-gate requires it then.
 web_project_case() { # event, changed paths, want web_project
@@ -200,14 +291,40 @@ web_project_case() { # event, changed paths, want web_project
     fail=1
   fi
 }
-web_project_case pull_request relay/src/projectLog.ts false
+# A PR runs the job only for the web app's own files, so a break in them shows before queueing. The
+# app's shared code (src/) changes in about a third of PRs, so it waits for the queue.
+for changed in src/web/main.ts src/web/shell.css src/guest.ts web/worker.mjs web.html vite.web.config.ts \
+  dev/webArrival.check.mjs dev/webMacBanner.check.mjs dev/webPhoneTaps.check.mjs dev/webProject.check.mjs \
+  dev/webShell.check.mjs dev/webStart.check.mjs dev/webBuild.mjs "docs/ci.md src/guest.ts"; do
+  web_project_case pull_request "$changed" true
+  web_project_case merge_group "$changed" true
+done
+for changed in src/logic.ts src/guestLogic.ts relay/src/projectLog.ts dev/webGuest.check.mjs dev/mock.ts docs/ci.md package-lock.json; do
+  web_project_case pull_request "$changed" false
+done
+if grep -qF 'PR_BASE: ${{ github.event.pull_request.base.sha }}' .github/workflows/ci.yml &&
+    grep -qF 'PR_HEAD: ${{ github.event.pull_request.head.sha }}' .github/workflows/ci.yml; then
+  echo "ok   the change check knows the PR's two commits"
+else
+  echo "FAIL the change check must be given PR_BASE and PR_HEAD"
+  fail=1
+fi
+# A PR whose files can't be read runs it.
+web_project_case pull_request fail true
 for changed in relay/src/projectLog.ts relay/package-lock.json src/web/main.ts src/logic.ts web/worker.mjs \
   dev/webProject.check.mjs vite.web.config.ts vite.config.ts web.html tsconfig.json public/fonts/a.woff2 \
   scripts/web-bundle-origin.ts scripts/check-web-build.mjs scripts/screenshots/install-chromium.sh \
   package-lock.json .github/workflows/ci.yml; do
   web_project_case merge_group "$changed" true
 done
-for changed in docs/ci.md src-tauri/src/lib.rs dev/mock.ts scripts/screenshots/capture.mjs; do
+# webPhoneTaps also reads the mock page, through check-ui: anything in dev/ but the other checks, and
+# what the page and the web build take from outside src/ and dev/.
+for changed in dev/mock.ts dev/mock.html dev/visualWorkEntry.ts dev/memoryFixture.ts dev/voice-events.json \
+  test-fixtures/audit-gate.json src-tauri/agent-names.txt scripts/check-ui.py scripts/slot.sh scripts/vitest-slot.mjs .nvmrc \
+  "dev/arci.check.mjs dev/mock.ts"; do
+  web_project_case merge_group "$changed" true
+done
+for changed in docs/ci.md src-tauri/src/lib.rs dev/arci.check.mjs scripts/screenshots/capture.mjs; do
   web_project_case merge_group "$changed" false
 done
 web_project_case workflow_dispatch "" true
@@ -308,10 +425,10 @@ chromium_install() (
   fi
 )
 for wf in .github/workflows/ci.yml .github/workflows/screenshots.yml; do
-  if chromium_install "$wf" capture Linux 0 && chromium_install "$wf" capture Linux 42; then
-    echo "ok   $wf capture installs Chromium during a Microsoft APT outage and propagates install failures"
+  if chromium_install "$wf" capture Linux 0 webkit && chromium_install "$wf" capture Linux 42 webkit; then
+    echo "ok   $wf capture installs Chromium and WebKit during a Microsoft APT outage and propagates install failures"
   else
-    echo "FAIL $wf capture must install Chromium during a Microsoft APT outage and propagate install failures"
+    echo "FAIL $wf capture must install Chromium and WebKit during a Microsoft APT outage and propagate install failures"
     fail=1
   fi
 done

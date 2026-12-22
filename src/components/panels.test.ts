@@ -48,6 +48,24 @@ describe("agents panel", () => {
     return agentsPanel(p as never);
   }
 
+  it("says on the Concierge's row how long the oldest person's message has waited", async () => {
+    const { chat } = await import("../chat");
+    const now = Date.now();
+    const sent = (id: string, ago: number) => ({ type: "sent" as const, id, at: now - ago * 60_000, text: id, to: "p", label: "Concierge" });
+    chat.threads.set("p", [sent("m1", 45), sent("m2", 5)]);
+    try {
+      const el = await panel();
+      const waits = [...el.querySelectorAll(".agent")].filter((r) => r.querySelector(".oldest-wait"));
+      expect(waits.map((r) => r.querySelector(".name")!.textContent)).toEqual(["Concierge"]);
+      expect(waits[0].querySelector(".oldest-wait")!.textContent).toMatch(/^Oldest message waiting 45 min \d+ s$/);
+      // Answered, nothing waits.
+      chat.threads.set("p", [sent("m1", 45), { type: "reply", id: "m1", at: now, file: "m1.md", seq: null, is_final: true, text: "Done" }]);
+      expect((await panel()).querySelector(".oldest-wait")).toBeNull();
+    } finally {
+      chat.threads.delete("p");
+    }
+  });
+
   it("lists only the agents of the channel on screen, and every agent in General", async () => {
     const channels = [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "build", at: 1, agents: ["app"] }, { id: "c2", name: "review", at: 2, agents: ["rev", "ops"] }, { id: "c3", name: "old", at: 3, agents: ["gone"] }, { id: "c4", name: "all", at: 4 }];
     call.mockImplementation(async (...a: unknown[]) => (a[0] === "channels_list" ? { channels, placed: {} } : null));
@@ -118,6 +136,12 @@ describe("agents panel", () => {
       .map((li) => `${li.classList.contains("agent-child") ? "  " : ""}${li.querySelector(".name")!.textContent}`);
     expect(tree).toEqual(["Concierge", "  researcher 1", "  researcher 2", "  app", "  ops", "  rev"]);
   });
+  it("leaves an agent's autonomy level out of its open row", async () => {
+    app.state.status.get("p").agents.find((a: { name: string }) => a.name === "app").autonomy = { level: "yolo", inherited: true };
+    const open = row(await panel(), "app");
+    expect(open.querySelector(".caret")!.getAttribute("aria-expanded")).toBe("true");
+    expect(open.textContent).not.toMatch(/Autonomy:|YOLO/);
+  });
   it("keeps a closed researcher's name, with its task's pill on the line below and no role", async () => {
     rows.allOpen = false;
     try {
@@ -158,6 +182,54 @@ describe("agents panel", () => {
     }
     // The host, not signed in, sees its own agents with no header.
     expect((await panel()).querySelector(".owner-head")).toBeNull();
+  });
+  it("puts Add agents beside the viewer's own name only: the host's, and an admitted Owner's row on top before they have agents", async () => {
+    const signin = await import("../signin");
+    const who = vi.spyOn(signin, "signedInPerson").mockReturnValue({ user_id: "user_dro", name: "DROdio", email: "dro@example.com", org: null, org_name: null });
+    const dialogs = await import("./dialogs");
+    const open = vi.spyOn(dialogs, "openDialog").mockImplementation(() => {});
+    const dro = { name: "DROdio", user_id: "user_dro", this_mac: false };
+    const mark = { name: "Mark", user_id: "user_mark", this_mac: false };
+    const owners: Record<string, typeof dro> = { sous: dro, app: dro, rev: mark, ops: mark };
+    for (const a of app.state.status.get("p").agents) a.owner = owners[a.name];
+    const heads = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>("ul.agents > .owner-head")]
+      .map((li) => `${li.querySelector(".owner-name")!.textContent} ${li.querySelector("button.owner-add-agent")?.getAttribute("aria-label") ?? "-"}`);
+    const { role, joined } = app.state as { role: string; joined?: unknown };
+    const st = app.state.status.get("p");
+    const roster = st.agents;
+    try {
+      const host = await panel();
+      expect(heads(host)).toEqual(["DROdio Add agents to Yoke", "Mark -"]);
+      (host.querySelector("button.owner-add-agent") as HTMLButtonElement).click();
+      expect(open).toHaveBeenCalledWith("bots", "p");
+      // Mark joined DROdio's project as an admitted Owner and has no agents in it yet.
+      who.mockReturnValue({ user_id: "user_mark", name: "Mark", email: "mark@example.com", org: null, org_name: null });
+      for (const a of app.state.status.get("p").agents) a.owner = dro;
+      Object.assign(app.state, { role: "guest", joined: { room: "p", access: "owner", admitted: true } });
+      expect(heads(await panel())).toEqual(["Mark Add agents to Yoke", "DROdio -"]);
+      // In a project with no agents at all, the Owner's row is still there to add from.
+      st.agents = [];
+      expect(heads(await panel())).toEqual(["Mark Add agents to Yoke"]);
+      st.agents = roster;
+      // A channel's panel lists only the channel's agents, and adds no row of the Owner's own.
+      const channels = await import("./channelsPanel");
+      const channel = vi.spyOn(channels, "limitedChannel").mockReturnValue({ name: "design", agents: ["sous", "app"] } as never);
+      try {
+        expect(heads(await panel())).toEqual([]);
+      } finally {
+        channel.mockRestore();
+      }
+      // A Collaborator can't add agents: their own row on top has no button.
+      Object.assign(app.state, { joined: { room: "p", access: "collaborator", admitted: true } });
+      expect(heads(await panel())).toEqual(["Mark -", "DROdio -"]);
+      roster.find((a: { name: string }) => a.name === "rev").owner = { name: "Mark", user_id: "user_mark", this_mac: false };
+      expect(heads(await panel())).toEqual(["Mark -", "DROdio -"]);
+    } finally {
+      st.agents = roster;
+      Object.assign(app.state, { role, joined });
+      open.mockRestore();
+      who.mockRestore();
+    }
   });
   it("puts the signed-in viewer's own row above another owner's agents, with their own agents under it", async () => {
     const signin = await import("../signin");
@@ -1165,10 +1237,12 @@ describe("remote agents", () => {
     const { agentsPanel } = await import("./agentsPanel");
     const logs = (heading: string) => {
       const head = [...agentsPanel(p as never).querySelectorAll(".panel-head")].find((h) => h.querySelector("h2")?.textContent === heading)!;
-      return [...head.querySelectorAll("button")].map((b) => b.title);
+      return [...head.querySelectorAll<HTMLButtonElement>("button:not(.help-ask)")].map((b) => b.title);
     };
     const line = { type: "agent_chat", id: "x", at: 1, from: { name: "AP", project: "ph" }, to: { name: "ph-1", project: "ph" }, text: "Build it" } as const;
     expect(logs("Agents in Yoke")).toEqual(["Agent-to-agent chat log"]);
+    const panel = agentsPanel(p as never);
+    expect([panel.classList.contains("help-ask-host"), panel.querySelector(".panel-head h2 > button.help-ask")?.getAttribute("aria-label")], "the heading's ? asks about the whole panel").toEqual([true, "Ask about the agents list"]);
     // What's new between the agents shows on it, as it did on the sidebar's Agent conversations row.
     const inbox = await import("./inboxView");
     const unread = vi.spyOn(inbox, "unreadCount").mockImplementation((id, kind) => (id === "p" && kind === "agents" ? 3 : 0));
