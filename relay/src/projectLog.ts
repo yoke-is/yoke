@@ -424,6 +424,17 @@ export class ProjectLog {
     return { status: was ? 200 : 201, body: { id: ref, seq } };
   }
 
+  /** Runs a change to one of the project's live streams and, in the same transaction, records what
+   *  it changed as a `stream` event every member reads, so no one learns from elsewhere that their
+   *  project is shown outside it. */
+  streamChange<T extends { event?: { id: string; data: Fields } }>(author: Author, run: () => T): T {
+    return this.commit(() => {
+      const answer = run();
+      if (answer.event) this.append(author, "stream", answer.event.id, answer.event.data);
+      return answer;
+    });
+  }
+
   /** The project is now called `name`, which the room keeps. */
   rename(author: Author, name: string): Answer {
     return { status: 200, body: { seq: this.append(author, "project", "name", { name }) } };
@@ -436,6 +447,12 @@ export class ProjectLog {
     const named = this.sql.exec<{ name: string }>("SELECT json_extract(data, '$.name') AS name FROM events WHERE kind = 'member' AND ref = ? AND json_extract(data, '$.name') IS NOT NULL ORDER BY seq DESC LIMIT 1", id).toArray()[0];
     if (last && JSON.parse(last.data).role === role && (!name || name === named?.name)) return;
     this.commit(() => this.append(SERVER, "member", id, { role, ...(name && { name }) }));
+  }
+
+  /** Records that the creator opened the project to `domain` at `role`, or closed it (`role` null),
+   *  taking out the `removed` people it had let in. */
+  domain(author: Author, domain: string, role: string | null, removed?: number) {
+    this.commit(() => this.append(author, "domain", domain, { role, ...(removed !== undefined && { removed }) }));
   }
 
   /** Takes someone who is out of the project out of its channels, so coming back doesn't put them in
