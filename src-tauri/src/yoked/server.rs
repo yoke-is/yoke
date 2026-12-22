@@ -498,10 +498,7 @@ impl Server {
             }
             // Decided with the server held, so no start can come between this and the refusals.
             "node.replace" => {
-                let idle = !self.done.any_running() && {
-                    let procs = super::tree::snapshot();
-                    !self.agents.list().iter().any(|a| a.may_run(&procs))
-                };
+                let idle = !self.done.any_running() && self.agents.idle();
                 self.replacing = idle.then(|| Instant::now() + contract::REPLACING_FOR);
                 reply(Message::ok(id, json!({"replacing": idle})))
             }
@@ -531,6 +528,15 @@ impl Server {
                     .and_then(|s| s.check());
                     if let Err(e) = start {
                         return reply(Message::error(id, &e));
+                    }
+                    // Its request is forgotten after IDS_KEPT_DAYS, but the agent can outlive it:
+                    // starting again under its id would take over its record, and Stop couldn't
+                    // find it any more.
+                    if self.agents.may_still_run(id) {
+                        return reply(Message::error(
+                            id,
+                            "An agent with this id may still be running. Start it under another id.",
+                        ));
                     }
                 }
                 if method == "agent.stop" && !params.get("agent").is_some_and(Value::is_string) {

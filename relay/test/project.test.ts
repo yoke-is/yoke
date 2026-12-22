@@ -111,6 +111,17 @@ describe("tasks on the server", () => {
     expect((await p.api(p.host, "GET", "/tasks")).body.tasks).toHaveLength(2);
   });
 
+  it("says in its creator's list of rooms that a project is kept on the server, until it is erased", async () => {
+    const p = await project({ moved: false });
+    const mine = async () => ((await call(p.host, "GET", "/api/rooms")).body.rooms as Record<string, unknown>[]).find((r) => r.room === p.room);
+    expect(await mine()).not.toHaveProperty("on_server");
+    await p.move([{ id: "a", title: "Only copy" }]);
+    await runInDurableObject(p.stub, (_, ctx) => { ctx.storage.sql.exec("INSERT OR REPLACE INTO meta (k, v) VALUES ('name', 'Launch plan')"); });
+    expect(await mine()).toMatchObject({ kind: "project", on_server: true, name: "Launch plan" });
+    expect((await p.rooms("DELETE", "?erase=project")).status).toBe(204);
+    expect(await mine()).toBeUndefined();
+  });
+
   it("won't delete a room that holds a moved project unless the request says it means to", async () => {
     const p = await project({ moved: false });
     await p.move([{ id: "a", title: "Only copy" }]);
