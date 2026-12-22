@@ -1817,11 +1817,6 @@ mockIPC(async (cmd, args) => {
       if (params.has("syncfail")) throw { kind: "refused", message: "GitHub sync stopped: GitHub token not configured (set github.token)" };
       return { issues: 12, github: a.tracker === "beads" ? { pulled: 3, created: 2, updated: 1, pushed: 4, conflicts: 0 } : null };
     case "open_local_web": return null;
-    case "linear_destinations":
-      return [
-        { team_id: "t", team: "Product", key: "PR", project_id: "p", project: find(a.id)?.name ?? "Example" },
-        { team_id: "t", team: "Product", key: "PR", project_id: null, project: null },
-      ];
     case "change_task_tracker": {
       const task_tracker = a.selection ? "linear" : "beads";
       const storage = { ...mockRegistry(a.id).storage, tasks: task_tracker } as Project["storage"];
@@ -3445,6 +3440,22 @@ mockIPC(async (cmd, args) => {
       if (a.clear) { localStorage.removeItem(key); return null; }
       if (a.draft) { localStorage.setItem(key, JSON.stringify(a.draft)); return a.draft; }
       return JSON.parse(localStorage.getItem(key) ?? "null");
+    }
+    case "sketch_history":
+      return JSON.parse(localStorage.getItem(`yoke-mock-sketches-${a.id}`) ?? "[]").map(({ scene: _, ...item }: { scene: string }) => item);
+    case "sketch_history_keep": {
+      const key = `yoke-mock-sketches-${a.id}`;
+      const keep = a.keep as unknown as { id: string | null; name: string; kind: string; scene: string };
+      const list = JSON.parse(localStorage.getItem(key) ?? "[]") as { id: string }[];
+      const id = keep.id ?? `01MOCK${String(Date.now()).padStart(20, "0")}`;
+      const entry = { id, name: keep.name.trim(), kind: keep.kind, at: Date.now() };
+      localStorage.setItem(key, JSON.stringify([{ ...entry, scene: keep.scene, thumb: `data:image/png;base64,${a.thumb}` }, ...list.filter((e) => e.id !== id)]));
+      return entry;
+    }
+    case "sketch_history_scene": {
+      const found = (JSON.parse(localStorage.getItem(`yoke-mock-sketches-${a.id}`) ?? "[]") as { id: string; scene: string }[]).find((e) => e.id === a.entry);
+      if (!found) throw { kind: "invalid", message: "That sketch's drawing isn't on this Mac." };
+      return found.scene;
     }
     case "drawing_save":
       drawn = String(a.png);
