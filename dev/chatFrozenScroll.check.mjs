@@ -2,7 +2,7 @@
 // A slow redraw freezes the page, but macOS goes on scrolling it: the page hears where the reader
 // went only once it is done. The chat must not then put them back where they were before. Runs in
 // this Mac's own WebKit (dev/webkitHost.swift; macOS only), since Playwright's can't scroll a
-// frozen page. Each case freezes the page for 1.5 s (the first, not at all), scrolls with trackpad
+// frozen page. Each case freezes the page for 1.5 s (those after a quick redraw, not at all), scrolls with trackpad
 // steps, and asserts that the message being read moved by exactly what the reader scrolled.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
@@ -40,6 +40,11 @@ function inPage(ID, TURNS, ABOVE, WAITING) {
     if (!mine && this.classList.contains('thread')) writes.push(`${Math.round(top.get.call(this))} -> ${Math.round(v)}`);
     top.set.call(this, v);
   } });
+  const by = Element.prototype.scrollBy;
+  Element.prototype.scrollBy = function (...a) {
+    if (this.classList.contains('thread')) writes.push(`by ${JSON.stringify(a)}`);
+    return by.apply(this, a);
+  };
   const block = (ms) => {
     webkit.messageHandlers.check.postMessage('frozen');
     for (const from = performance.now(); performance.now() - from < ms;);
@@ -115,6 +120,10 @@ const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
 const CASES = [
   { name: 'further up, answers land above, scrolled after a quick redraw', from: 'middle', news: 'answers above', steps: 20, freeze: 0 },
+  // The redraw is put on the page a moment after it is made: these scrolls start right around then.
+  { name: 'further up, answers land above, scrolled 60 ms after a quick redraw', from: 'middle', news: 'answers above', steps: 20, freeze: 0, lag: 60 },
+  { name: 'further up, answers land above, scrolled 70 ms after a quick redraw', from: 'middle', news: 'answers above', steps: 20, freeze: 0, lag: 70 },
+  { name: 'further up, answers land above, scrolled 80 ms after a quick redraw', from: 'middle', news: 'answers above', steps: 20, freeze: 0, lag: 80 },
   { name: 'at the end, a new message, scrolled up during the freeze', from: 'end', news: 'a message', steps: 20 },
   { name: 'further up, answers land above, scrolled during the freeze', from: 'middle', news: 'answers above', steps: 20 },
   { name: 'further up, answers land above, already scrolling when it starts', from: 'middle', news: 'answers above', steps: 30, early: true },
@@ -123,7 +132,7 @@ const CASES = [
   { name: 'at the end, a new message, not scrolled', from: 'end', news: 'a message', steps: 0 },
 ];
 
-async function run({ from, news, steps, early, after, freeze = FREEZE_MS }) {
+async function run({ from, news, steps, early, after, freeze = FREEZE_MS, lag = 0 }) {
   const page = open();
   try {
     for (let tries = 0; !(await page.js('window.check?.ready() ?? false')); tries++) {
@@ -139,6 +148,7 @@ async function run({ from, news, steps, early, after, freeze = FREEZE_MS }) {
     if (early) await sleep(200);
     const drew = page.js(`check.draw('${news}', ${freeze}, ${!!after})`);
     await frozen;
+    if (lag) await sleep(lag);
     await (scrolled ?? (steps ? page.glide(steps) : null));
     await drew;
     await sleep(FREEZE_MS + 1200);

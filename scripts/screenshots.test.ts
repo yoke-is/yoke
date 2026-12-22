@@ -294,6 +294,24 @@ describe("captureScene", () => {
     expect(said.mock.calls.flat().join("\n")).toMatch(/redraw: the page redrew what frame\(\) marked; give this scene a stable selector/);
   });
 
+  it("takes a scene again when a redraw took a control away as it was measured, and fails when it is missing both times", async () => {
+    const { captureScene, sceneClip } = await import("./screenshots/release-features.mjs");
+    const still = { query: "", steps: [], run: async () => ({ selector: ".card" }) };
+    const pages = (sized: (n: number) => boolean) => {
+      let n = 0;
+      return async () => {
+        const at = n++;
+        const card = { boundingBox: async () => (sized(at) ? { x: 0, y: 0, width: 100, height: 50 } : null), waitFor: async () => {} };
+        return { n: at, on: () => {}, url: () => "", evaluate: async () => false, viewportSize: () => ({ width: 1280, height: 860 }), locator: () => ({ first: () => card }), context: () => ({ close: async () => {} }) };
+      };
+    };
+    const shot = async (page: { n: number }, id: string, selector: string, pad: number) => { await sceneClip(page as never, id, selector, pad); return page.n; };
+    const flaky: string[] = [];
+    await expect(captureScene("card", still, pages((n) => n > 0), shot, flaky)).resolves.toBe(1);
+    expect(flaky).toEqual(["card: something in it had no size when it was measured (Nothing to capture for card)"]);
+    await expect(captureScene("card", still, pages(() => false), shot)).rejects.toThrow(/^Scene card: Nothing to capture for card$/);
+  });
+
   it("says once that the page navigated when a quiet reload spoils both tries", async () => {
     const { captureScene } = await import("./screenshots/release-features.mjs");
     const { open, scene, shoot } = scenePages(["quiet", "quiet"]);

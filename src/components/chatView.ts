@@ -767,7 +767,9 @@ function holdAnchor(el: HTMLElement, anchor: Anchor) {
   const m = found?.closest<HTMLElement>(".chat-fold:not([open])") ?? found;
   if (!m) return;
   const shift = m.getBoundingClientRect().top - el.getBoundingClientRect().top - anchor.offset;
-  if (Math.abs(shift) >= 0.5) el.scrollTop = Math.round(el.scrollTop + shift);
+  // By a distance, not to a position: WebKit can have taken scroll steps this page hasn't heard of
+  // yet, which a written position would undo.
+  if (Math.abs(shift) >= 0.5) el.scrollBy({ top: Math.round(el.scrollTop + shift) - el.scrollTop, behavior: "instant" });
 }
 
 /** Where the reader is, read before a redraw changes the thread.
