@@ -1083,7 +1083,7 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     expect(went()).toEqual([]);
   });
 
-  it("an invited person's, whose channel nobody knows, asks until the project's channels have arrived and are just one", async () => {
+  it("an invited person's, whose channel nobody knows, asks until the project's channels have arrived, and once there was more than one", async () => {
     app.state.role = "guest";
     app.state.joined = view([general, secret, other]);
     keptSketch = { scene, note: "Move the logo" };
@@ -1093,10 +1093,45 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     const asked = (joined: unknown) => { app.state.joined = joined; return panel.waitingWords("p")?.channel; };
     expect(asked(view([general, secret, other]))).toBe("");
     expect(asked(null)).toBe("");
-    expect(asked(view([general]))).toBeUndefined();
-    // The host's app shares no channels: they have the whole thread.
-    expect(asked(view(null))).toBeUndefined();
+    // Its channel may be one they are no longer in.
+    expect(asked(view([general]))).toBe("");
+    expect(asked(view(null))).toBe("");
   });
+
+  it("an invited person's, whose channel nobody knows, asks nothing when only General, or the whole thread, was ever shared", async () => {
+    app.state.role = "guest";
+    for (const channels of [[general], null]) {
+      app.state.joined = view(channels);
+      keptSketch = { scene, note: "Move the logo" };
+      await launch();
+      await canvas();
+      await attach();
+      expect(asks()).toBe("");
+    }
+  });
+
+  for (const [how, lose] of LOSSES) for (const first of ["lost", "attached"]) {
+    it(`an invited person's past sketch asks when ${how}, ${first} first`, async () => {
+      app.state.role = "guest";
+      app.state.joined = view([general, secret]);
+      pastSketches = [{ id: "h1", name: "Secret plan", kind: "attached", at: 1, thumb: null }];
+      await launch();
+      if (first === "lost") (lose(), draw());
+      await canvas();
+      document.querySelector<HTMLButtonElement>(".sketch-history-item")!.click();
+      await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>(".inline-sketch input")!.value).toBe("Secret plan"));
+      await flush();
+      await attach();
+      if (first === "attached") (lose(), draw());
+      expect(asks()).toBe(unknown);
+      await enter();
+      expect(went()).toEqual([]);
+      pick("general");
+      await flush();
+      await enter();
+      expect(went()).toEqual([[expect.any(String), "general"]]);
+    });
+  }
 
   it("kept before its channel was saved, is kept again without one", async () => {
     keptSketch = { scene, note: "Move the logo" };

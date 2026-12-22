@@ -192,9 +192,11 @@ export const channelGone = (project: string, channel: string): boolean =>
 export const channelName = (project: string, channel: string): string =>
   known(project)?.channels.find((c) => c.id === channel)?.name ?? names.get(project)?.get(channel) ?? "that channel";
 
-/** Whether the project's channels were read and there is just one, so there is nothing to choose. An
- *  invited person whose host shares none has the whole thread. */
+/** Whether the project's channels were read and there was never more than one, so there is nothing to
+ *  choose. One left of several isn't that: the sketch may be from the one that went. An invited
+ *  person whose host shares none has the whole thread. */
 function oneChannel(project: string): boolean {
+  if ([...(names.get(project)?.keys() ?? [])].some((id) => id !== GENERAL)) return false;
   if (!isGuestIn(project)) return views.get(project)?.channels.length === 1;
   return state.joined?.room === project && (guestShared(project)?.view.channels.length ?? 1) === 1;
 }
