@@ -205,4 +205,27 @@ mod tests {
             .is_err());
         assert!(!rig.calls().iter().any(|call| call[0] == "ticket"));
     }
+
+    #[test]
+    fn an_agents_request_naming_a_card_is_not_briefed_as_a_discussion_post() {
+        let rig = crate::bridge::tests::Rig::new();
+        let target = rig.project(crate::store::LOCAL, "ap", "/work/ap");
+        let message: Message = serde_json::from_value(serde_json::json!({
+            "type":"agent_chat", "id":"request", "at":237,
+            "from":{"name":"AD","project":"source"},
+            "to":{"name":"AP","project":target.id},
+            "text":"@AP re: task-7k2 please check the migration"
+        }))
+        .unwrap();
+        Ssh::new(&rig.bridge)
+            .send(&target, "sous", &message)
+            .unwrap();
+        let calls = rig.calls();
+        let ticket = &calls.iter().rev().find(|c| c[0] == "ticket").unwrap()[5];
+        assert!(ticket.contains("please check the migration"), "{ticket}");
+        assert!(
+            !ticket.contains("posted in a card's Discussion"),
+            "{ticket}"
+        );
+    }
 }
