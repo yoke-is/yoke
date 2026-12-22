@@ -9,7 +9,7 @@ if [ -n "${yoke_kitchen-}" ]; then
   elif "$yoke_kitchen" ls >/dev/null 2>&1 </dev/null; then kitchen_ls=1
   else printf 'kitchen_failed=1\n'; fi
 fi
-for t in codex rustc node kitchen tmux claude; do
+for t in codex rustc node kitchen tmux claude bd; do
   # Ready means the tool runs here, not only that its name is on PATH: a leftover shim whose
   # program is gone is found but fails. The kitchen was checked above, as the app's own.
   case "$t" in node) node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 18 ? 0 : 1)' >/dev/null 2>&1 ;; tmux) tmux -V >/dev/null 2>&1 ;; kitchen) [ "$kitchen_ls" = 1 ] ;; *) "$t" --version >/dev/null 2>&1 ;; esac
@@ -21,6 +21,8 @@ for t in codex rustc node kitchen tmux claude; do
     if [ "$at" = "$HOME/.local/bin/$t" ] && sed -n 2p "$at" 2>/dev/null | grep -qx '# Yoke worker tool shim'; then printf '%s_for_yoke=1\n' "$t"; fi ;;
   esac
 done
+# Setup finished here within a day, so these are the latest tools it installs.
+[ -L "$root/latest" ] || [ -z "$(find "$root/latest" -prune -type f -mmin -1440 -print 2>/dev/null)" ] || printf 'latest=1\n'
 [ ! -d "$folder" ] || printf 'folder_real=%s\n' "$(cd "$folder" && pwd -P)"
 [ -d "$folder" ] && printf 'folder=1\n' || printf 'folder=0\n'
 if command -v codex >/dev/null 2>&1 && codex login status >/dev/null 2>&1; then printf 'signed_in=1\n'; else printf 'signed_in=0\n'; fi

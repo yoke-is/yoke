@@ -29,7 +29,7 @@ try {
   const rows = await setup.locator('.worker-tools li').allTextContents();
   console.log('rows:', JSON.stringify(rows));
   if (!tag.startsWith('before')) {
-    assert.deepEqual(rows, ['ReadyCodex · installed for Yoke', 'ReadyRust', 'ReadyNode.js · installed for Yoke', 'ReadySwarm engine · installed for Yoke', 'ReadySession host · installed for Yoke', 'ReadySupervisor · installed for Yoke']);
+    assert.deepEqual(rows, ['ReadyCodex · installed for Yoke', 'ReadyRust', 'ReadyNode.js · installed for Yoke', 'ReadySwarm engine · installed for Yoke', 'ReadySession host · installed for Yoke', 'ReadySupervisor · installed for Yoke', 'ReadyTask tracker · installed for Yoke']);
     assert.equal(await setup.locator('.worker-private').first().getAttribute('title'), '~/.local/share/yoke-worker');
   }
   await setup.locator('.worker-tools').scrollIntoViewIfNeeded();
