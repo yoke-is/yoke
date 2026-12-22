@@ -279,6 +279,8 @@ class Board {
   private detailError: UiError | null = null;
   /** Cards being read: a copy shown meanwhile says so, and Try again waits for the read. */
   private readonly readingDetails = new Set<string>();
+  /** Epics a task's card is reading now: a poll doesn't start another read of one. */
+  private readonly readingEpics = new Set<string>();
   /** Open cards a list poll is reading again; the next poll waits for that read. */
   private readonly reloading = new Map<string, object>();
   /** Each card's latest read started. bd may take minutes, so an older read can answer after
@@ -1299,14 +1301,20 @@ class Board {
     const parent = this.beads?.find((b) => b.id === id)?.parent;
     const epic = parent ? this.beads?.find((b) => b.id === parent) : undefined;
     if (!epic || !isEpic(epic) || this.snapshot || this.room || this.server) return;
+    // One read of the epic at a time, whoever started it: a slower read superseded at each poll
+    // would never land.
+    if (this.readingEpics.has(epic.id) || this.readingDetails.has(epic.id) || this.reloading.has(epic.id)) return;
     const canvases = () => JSON.stringify(attachedCanvases(epic.id, lastDetail(this.project, epic.id)?.comments ?? []));
     const before = canvases();
     const latest = this.startRead(this.detailReads, epic.id);
+    this.readingEpics.add(epic.id);
     let d: BeadDetail;
     try {
       d = await this.call<BeadDetail>("bead_show", { id: this.project.id, bead: epic.id });
     } catch {
       return;
+    } finally {
+      this.readingEpics.delete(epic.id);
     }
     if (!latest() || this.stopped) return;
     keepDetail(this.project, epic.id, d);

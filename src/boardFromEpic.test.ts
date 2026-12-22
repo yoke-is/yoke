@@ -49,7 +49,8 @@ beforeEach(() => {
   for (const id of ["e-1", "t-1", "t-2", "t-3"]) forgetDetail(proj, id);
   comments = {};
   editor.mounts = [];
-  call.mockClear();
+  // A test's own answers end with it, even when it fails part way.
+  call.mockReset().mockImplementation(answer);
   URL.createObjectURL ??= () => "blob:x";
   URL.revokeObjectURL ??= () => {};
 });
@@ -129,10 +130,7 @@ it("reads the epic with the card, not at each redraw, even when the read fails",
   const reads = () => call.mock.calls.filter((c) => c[0] === "bead_show" && (c[1] as { bead: string }).bead === "e-1").length;
   call.mockImplementation(async (cmd: string, a: Record<string, unknown> = {}) => {
     if (cmd === "bead_show" && a.bead === "e-1") throw { kind: "unreachable", message: "bd is slow" };
-    if (cmd === "room_view") return null;
-    if (cmd === "beads_list") return beads;
-    if (cmd === "bead_show") return { bead: beads.find((b) => b.id === a.bead), comments: [...(comments[a.bead as string] ?? [])] };
-    return null;
+    return answer(cmd, a);
   });
   const el = await openCard("t-1", { discussion: () => [] });
   await vi.waitFor(() => expect(reads()).toBe(1));
@@ -145,7 +143,6 @@ it("reads the epic with the card, not at each redraw, even when the read fails",
   await new Promise((r) => setTimeout(r, 50));
   expect(el.querySelector(".drawer")).not.toBe(drawn);
   expect(reads()).toBe(1);
-  call.mockImplementation(answer);
 });
 
 it("draws the epic's canvases when the epic's read comes after the card is drawn", async () => {
@@ -161,5 +158,47 @@ it("draws the epic's canvases when the epic's read comes after the card is drawn
   expect(fromEpic(el)!.querySelector(".canvas-thumb")).toBeNull();
   release();
   await vi.waitFor(() => expect([...fromEpic(el)!.querySelectorAll<HTMLElement>(".canvas-thumb")].map((b) => b.dataset.canvas)).toEqual(["plan"]));
-  call.mockImplementation(answer);
+});
+
+it("lets a slow read of the epic land, however many polls pass while it runs", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    added("e-1", "plan");
+    const reads = () => call.mock.calls.filter((c) => c[0] === "bead_show" && (c[1] as { bead: string }).bead === "e-1").length;
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    call.mockImplementation(async (cmd: string, a: Record<string, unknown> = {}) => {
+      if (cmd === "bead_show" && a.bead === "e-1") await held;
+      return answer(cmd, a);
+    });
+    const el = await openCard("t-1");
+    await vi.waitFor(() => expect(reads()).toBe(1));
+    // Two polls while the epic's read is held: neither starts another.
+    await vi.advanceTimersByTimeAsync(4_500);
+    await vi.advanceTimersByTimeAsync(4_500);
+    expect(reads()).toBe(1);
+    release();
+    await vi.waitFor(() => expect([...fromEpic(el)!.querySelectorAll<HTMLElement>(".canvas-thumb")].map((b) => b.dataset.canvas)).toEqual(["plan"]));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("leaves an epic's own card to fill from its read when one of its tasks is opened meanwhile", async () => {
+  added("e-1", "plan");
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  call.mockImplementation(async (cmd: string, a: Record<string, unknown> = {}) => {
+    if (cmd === "bead_show" && a.bead === "e-1") await held;
+    return answer(cmd, a);
+  });
+  const el = await openCard("e-1");
+  // The epic's card is still reading; open its task, then come back before the read ends.
+  await openBead("t-1");
+  const title = () => { const t = el.querySelector<HTMLInputElement | HTMLElement>(".drawer .title-edit, .drawer h2"); return t && "value" in t ? t.value : t?.textContent; };
+  await vi.waitFor(() => expect(title()).toBe("Bead t-1"));
+  await openBead("e-1");
+  release();
+  await vi.waitFor(() => expect(title()).toBe("Bead e-1"));
+  await vi.waitFor(() => expect(el.querySelector('.drawer .canvases .canvas-thumb[data-canvas="plan"]')).not.toBeNull());
 });
