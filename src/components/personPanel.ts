@@ -26,6 +26,7 @@ import { libraryItemsIn, libraryTile } from "./libraryView";
 import { needsYouTasks } from "./needsYouTasks";
 import { messageTarget } from "./personPill";
 import { sidePanel } from "./sidePanel";
+import { hostOnlyMark } from "../imessageLogic";
 
 /** Past this many, the newest are listed: neither list holds anything that waits on a person. */
 const MESSAGES_SHOWN = 20;
@@ -75,7 +76,7 @@ function needs(p: Project, who: Author, you: boolean, name: string): HTMLElement
     const item = { project: p.id, projectName: p.name, key: e.id, at: e.at, who: by, text: e.text } as InboxItem;
     const row = button([by ? h("b", {}, by) : null, h("span", {}, firstLine(e.text, 120))], () => showAnswerInChat(item), "person-row");
     row.title = "Show it in the chat";
-    return h("li", {}, row);
+    return h("li", hostOnlyMark(chat.threads.get(p.id), e.id), row);
   });
   const listed = you ? handsTaskIds(p.id) : new Set<string>();
   const tasks = who.role === "host" ? needsYouTasks(p.id).filter((id) => !listed.has(id)) : [];
@@ -99,7 +100,7 @@ function messages(p: Project, who: Author, name: string): HTMLElement {
   const rows = sent.slice(0, MESSAGES_SHOWN).map((t) => {
     const row = button([h("span", { class: "muted person-when" }, ago(now - t.at)), h("span", {}, t.text.trim() ? firstLine(t.text, 120) : "A message with attachments")], () => showInChat(p.id, t.id), "person-row");
     row.title = "Show it in the chat";
-    return h("li", {}, row);
+    return h("li", hostOnlyMark(chat.threads.get(p.id), t.id), row);
   });
   return h("section", { class: "person-section person-messages", "aria-label": "Messages" },
     h("h4", {}, "Messages"),

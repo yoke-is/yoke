@@ -25,7 +25,7 @@ import { inCardOnly } from "../cardChatLogic";
 import { isSelectionBlock } from "../drag/selection";
 import { channelTurns, channelsOf, channelsPanel, currentChannel, hasChannels, revealChannel, showChannel } from "./channelsPanel";
 import { splitChannelTags } from "../channelsLogic";
-import { imessageOrigin, withoutImessageMark } from "../imessageLogic";
+import { HOST_ONLY, hostOnlyIds, imessageOrigin, withoutImessageMark } from "../imessageLogic";
 import { button, focusKeyed, h, mount, type Child } from "../dom";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
 import { conciergeName, kindOf } from "../agentLogic";
@@ -608,7 +608,8 @@ export const agentLogWorld = (p: Project): string => `${state.view} ${worldKey(p
 
 /** Above the host's message from iMessage: where it came from and when it was sent, since it can
  *  reach Yoke late. Seen only by the host: such messages never leave this Mac. */
-function imessageNote(text: string): HTMLElement | null {
+function imessageNote({ text, quotesImessage }: Turn): HTMLElement | null {
+  if (quotesImessage) return h("div", { class: "imessage-origin" }, "Only you see this: it quotes your iMessage");
   const from = imessageOrigin(text);
   if (!from) return null;
   return h("div", { class: "imessage-origin" }, from.sent === null ? "From iMessage" : `From iMessage · sent ${time(from.sent)}`);
@@ -618,6 +619,7 @@ function imessageNote(text: string): HTMLElement | null {
  *  survive redraws; `fresh` draws a kept row again, because what it was drawn from changed. */
 export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache = new Map<string, HTMLDetailsElement>(), fresh = true): HTMLElement {
   const text = stripMarkers(e.text);
+  const only: Record<string, string> = e.reply_to && hostOnlyIds(chat.threads.get(p.id) ?? []).has(e.reply_to) ? { [HOST_ONLY]: "" } : {};
   const context = { kind: "chat-message" as const, project: p.name, id: e.id, from: e.from.name, to: e.to.name, text };
   const pill = (agent: AgentChat["from"]): Node => {
     // An agent in this swarm is the pill that opens its live screen, as anywhere else in the chat.
@@ -633,7 +635,7 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
   const copyText = () => withImages(p.id, text);
   const tools = () => [copyButton(copyText, "Copy message"), msgMenu(copyText, undefined, keepMessageAction(p.id, e.id, () => text, "Message"))];
   if (needsYou) {
-    return withContext(h("div", { class: "msg agent-needs-you", "data-msg": e.id },
+    return withContext(h("div", { class: "msg agent-needs-you", "data-msg": e.id, ...only },
       h("div", { class: "who" }, h("b", { class: "agent-needs-label" }, "Needs you"), direction()),
       h("div", { class: "who" }, h("span", {}, [where, time(e.at)].filter(Boolean).join(" · ")), agentReviewBadge(e.text), ...tools()), ...paragraphs(p, text, `${p.id}:${e.id}`)), context);
   }
@@ -641,7 +643,7 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
   const key = JSON.stringify([chatPreferencePerson(), e.id]);
   let row = cache.get(key);
   if (!row) {
-    row = h("details", { class: "msg agent-chat", "data-msg": e.id }, h("summary"), h("div", { class: "agent-chat-body" }));
+    row = h("details", { class: "msg agent-chat", "data-msg": e.id, ...only }, h("summary"), h("div", { class: "agent-chat-body" }));
     // A pill opens what it names; the rest of the line opens the line.
     row.querySelector("summary")!.addEventListener("click", (ev) => { if ((ev.target as Element).closest("button, .chip")) ev.preventDefault(); }, true);
     cache.set(key, row);
@@ -920,6 +922,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   // Help's greeting is a bot line with no project, but it answers here.
   const elsewhere = !t.posted && t.to !== p.id && t.bot !== "help";
   const mine = isMine(t, viewerIn(p.id));
+  const only: Record<string, string> = hostOnlyIds(chat.threads.get(p.id) ?? []).has(t.id) ? { [HOST_ONLY]: "" } : {};
   // Drag context names someone else with their role, so a guest called "me" isn't read as the viewer.
   const author = mine ? "me" : `${authorName(t.author)} (${authorPlace(t.author)})`;
   const grouped = group.length > 1;
@@ -979,13 +982,13 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     })];
     const sent = h(
       "div",
-      { class: mine ? "msg me" : "msg them", "data-msg": t.id },
+      { class: mine ? "msg me" : "msg them", "data-msg": t.id, ...only },
       mine ? h("div", { class: "who mine" }, h("b", {}, "You"), h("span", {}, time(t.at))) : h("div", { class: "who" }, face ? memberAvatar(initials(face.name), face.name, photoAt(face.photo), null) : null, personPill(p, t.author), h("span", {}, `${onServer(p.id) ? "" : `${authorPlace(t.author)}, `}${time(t.at)}`), listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), reactionAdd(p, t.id), ...sentTools),
       t.context ? quotedContext(t.context, replies) : null,
       h(
         "div",
         { class: "bubble" },
-        imessageNote(t.text),
+        imessageNote(t),
         ...markdown(marked, paint, undefined, `${p.id}:${t.id}`, mine ? undefined : imageTools(p, t.id), p.id, literal),
         // A guest's message names its files itself: the host's Finder never goes where a guest points it.
         files ? sentAttachmentStrip(
@@ -1024,7 +1027,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const reading = r.isFinal && !t.bot && !elsewhere && readingMarker(r.text) ? readingCard(r.text, t.id, r.at, chat.threads.get(p.id) ?? [], readingFacts(p.id), roleIn(p.id) === "host" ? answersIn(p.id) ?? [] : []) : null;
     const msg = h(
       "div",
-      { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}${reading ? " one-reading" : ""}${t.posted ? "" : " under-ask"}`, "data-msg": replyKey, "data-anchor": r.key },
+      { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}${reading ? " one-reading" : ""}${t.posted ? "" : " under-ask"}`, "data-msg": replyKey, "data-anchor": r.key, ...only },
       h("div", { class: "who" },
         who === HELP ? helpName() : h("b", {}, who),
         r.isFinal && !help ? answerRole(agentFor(target ?? p, t, r.from)) : null,

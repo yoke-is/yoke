@@ -90,6 +90,119 @@ it("a text drag, including Option-drag, copies text and asks only after its popu
   expect(app.call).toHaveBeenCalledWith("drawing_save", { png: "ZWRpdGVk" });
 });
 
+it("asks nothing about a box over a row only the host sees, or over its words drawn elsewhere", async () => {
+  const { chat } = await import("../chat");
+  await installed();
+  chat.threads.set("p", [
+    { type: "sent", id: "i1", at: 1, to: "p", label: "AD", text: '<!-- yoke:imessage {"chat":"c","message":"m"} Private. -->\nBook the clinic on Baker Street' },
+  ]);
+  const at = (el: HTMLElement, left: number) => vi.spyOn(el, "getBoundingClientRect").mockReturnValue({ left, top: 200, right: left + 50, bottom: 260 } as DOMRect);
+  const row = document.createElement("div");
+  row.dataset.hostOnly = "";
+  const copy = document.createElement("p");
+  copy.textContent = "AD: book the clinic on Baker Street";
+  const other = withContext(document.createElement("div"), { kind: "region", text: "An ordinary row" });
+  document.body.append(row, copy, other);
+  at(row, 200);
+  at(copy, 300);
+  at(other, 400);
+  Object.defineProperty(Range.prototype, "getClientRects", { configurable: true, value(this: Range) { return copy.contains(this.startContainer) ? [copy.getBoundingClientRect()] : []; } });
+  const drag = async (left: number) => {
+    app.call.mockClear();
+    for (const [type, x] of [["pointerdown", left + 5], ["pointermove", left + 40], ["pointerup", left + 40]] as const) other.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, buttons: 1, clientX: x, clientY: type === "pointerdown" ? 205 : 250 }));
+    await new Promise((r) => setTimeout(r, 5));
+    const said = document.querySelector(".yk-box-note")?.textContent ?? null;
+    document.querySelector(".yk-box")?.remove();
+    return [app.call.mock.calls.some(([cmd]) => cmd === "selection_capture"), said];
+  };
+  const refused = "Only you see some of this, so it can't go in a message";
+  expect(await drag(200)).toEqual([false, refused]);
+  expect(await drag(300)).toEqual([false, refused]);
+  expect(await drag(400)).toEqual([true, null]);
+  // The same words in a chat row anyone there can read are that row's own.
+  copy.className = "msg";
+  copy.dataset.msg = "m1";
+  expect(await drag(300)).toEqual([true, null]);
+  // A help icon beside a row only the host sees asks about its own control alone.
+  const { askAbout } = await import("./askAbout");
+  const help = document.createElement("button");
+  help.textContent = "Help with this";
+  withContext(row, { kind: "region", text: "Book the clinic" });
+  document.body.append(help);
+  at(help, 200);
+  ask.mockClear();
+  expect(askAbout(help)).toBe(true);
+  await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(1), 2000);
+  expect(ask.mock.calls[0]?.[2]).toContain('"text":"Help with this"');
+  expect(ask.mock.calls[0]?.[2]).not.toContain("clinic");
+  // Nor does one that says those words itself.
+  help.textContent = "Book the clinic on Baker Street";
+  expect(askAbout(help)).toBe(true);
+  await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(2), 2000);
+  expect(ask.mock.calls[1]?.[2]).toContain('"text":"A control in the Yoke window"');
+  chat.threads.delete("p");
+});
+
+it("offers no message made of words selected in a row only the host sees, alone or across rows", async () => {
+  Object.defineProperty(navigator, "clipboard", { value: { writeText: vi.fn(async () => {}) }, configurable: true });
+  Object.defineProperty(Range.prototype, "getClientRects", { configurable: true, value: () => [{ left: 10, top: 10, right: 60, bottom: 30, width: 50, height: 20 }] });
+  await installed();
+  const row = (id: string, only: boolean) => {
+    const p = document.createElement("p");
+    p.className = "plain msg";
+    p.dataset.msg = id;
+    if (only) p.dataset.hostOnly = "";
+    p.textContent = `words of ${id}`;
+    return p;
+  };
+  const thread = document.createElement("div");
+  const [open, mine, last] = [row("m1", false), row("i1", true), row("m2", false)];
+  thread.append(open, mine, last);
+  document.body.append(thread);
+  const select = (from: Element, to: Element) => {
+    from.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 10, clientY: 20 }));
+    const range = document.createRange();
+    range.setStart(from.firstChild!, 0);
+    range.setEnd(to.firstChild!, to.firstChild!.textContent!.length);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    to.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0, clientX: 60, clientY: 20 }));
+    const shown = [document.querySelector<HTMLButtonElement>(".yk-copy-ask")!.disabled, !!document.querySelector(".yk-quote-reply")];
+    document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    return shown;
+  };
+  expect(select(open, open)).toEqual([false, true]);
+  expect(select(mine, mine)).toEqual([true, false]);
+  expect(select(open, last)).toEqual([true, false]);
+  // A row anyone there can read, with a part only the host sees.
+  const card = row("m3", false);
+  const part = document.createElement("span");
+  part.dataset.hostOnly = "";
+  part.textContent = "their ask";
+  card.append(part, document.createTextNode(" and more"));
+  document.body.append(card);
+  expect(select(part, part)).toEqual([true, false]);
+  const whole = document.createRange();
+  whole.selectNodeContents(card);
+  card.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 10, clientY: 20 }));
+  window.getSelection()!.removeAllRanges();
+  window.getSelection()!.addRange(whole);
+  card.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0, clientX: 60, clientY: 20 }));
+  expect(document.querySelector<HTMLButtonElement>(".yk-copy-ask")!.disabled).toBe(true);
+  document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+  // The same words in a view that doesn't mark them.
+  const { chat } = await import("../chat");
+  const copy = document.createElement("p");
+  copy.className = "plain";
+  open.textContent = copy.textContent = "Book the clinic on Baker Street";
+  document.body.append(copy);
+  chat.threads.set("p", [{ type: "sent", id: "i1", at: 1, to: "p", label: "AD", text: '<!-- yoke:imessage {"chat":"c","message":"m"} Private. -->\nBook the clinic on Baker Street' }]);
+  expect(select(copy, copy)).toEqual([true, false]);
+  // In a chat row anyone there can read, they are that row's own words.
+  expect(select(open, open)).toEqual([false, true]);
+  chat.threads.delete("p");
+});
+
 it("a box drawn in someone else's project says nothing of this Mac's own: not their folders, nor their swarms", async () => {
   const { collect } = await import("./gesture");
   const main = document.createElement("main");

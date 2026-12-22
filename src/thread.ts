@@ -6,6 +6,7 @@ import { beadReferences, referenceTokens } from "./beadReferenceLogic";
 import { conciergeName } from "./agentLogic";
 import { ALL_AGENTS } from "./groupMentionLogic";
 import type { AgentChat } from "./agentChatLogic";
+import { quotesImessage, withoutImessageMark } from "./imessageLogic";
 import { beadIdsIn } from "./boardLogic";
 import { routeBot, type BotSettings } from "./bots";
 import type { Project } from "./logic";
@@ -89,6 +90,8 @@ export interface Turn {
   cook?: string;
   /** The selection's context block, for a message sent from a drag. */
   context?: string;
+  /** It quotes the host's iMessage or an answer to one, so only they see it; `text` is without its mark. */
+  quotesImessage?: true;
   author: Author;
   /** The Concierge posted it unasked: `text` is empty and its one reply is the message. */
   posted?: boolean;
@@ -153,6 +156,10 @@ export function turns(events: ChatEvent[]): Turn[] {
   for (const e of events) {
     if (e.type === "sent") {
       const t: Turn = { id: e.id, at: e.at, text: e.text, to: e.to, label: e.label, replies: [], answered: e.author?.role === "notice", author: e.author ?? HOST };
+      if (t.author.role === "host" && quotesImessage(e.text)) {
+        t.text = withoutImessageMark(e.text);
+        t.quotesImessage = true;
+      }
       if (e.context) t.context = e.context;
       if (e.cook) t.cook = e.cook;
       if (e.group_id) t.group_id = e.group_id;

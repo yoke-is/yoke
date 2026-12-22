@@ -120,7 +120,7 @@ pub(crate) fn private_ids(events: &[Event]) -> std::collections::HashSet<&str> {
 }
 
 /// Whether `e` stays with the host: one of the host's iMessages, or an answer, cancel,
-/// interruption or asking again of one, or Yoke's note about one (`ids`, from `private_ids` over the whole thread).
+/// interruption or asking again of one, a reaction to one, or Yoke's note about one (`ids`, from `private_ids` over the whole thread).
 pub(crate) fn host_only(e: &Event, ids: &std::collections::HashSet<&str>) -> bool {
     private_to_host(e)
         || match e {
@@ -131,12 +131,35 @@ pub(crate) fn host_only(e: &Event, ids: &std::collections::HashSet<&str>) -> boo
             Event::AgentChat {
                 reply_to: Some(id), ..
             } => ids.contains(id.as_str()),
+            // `message|id`, `reply|id|file` or `posted|id`.
+            Event::Reaction { target, .. } => {
+                target.split('|').nth(1).is_some_and(|id| ids.contains(id))
+            }
             _ => false,
         }
 }
 
+/// Whether the host's message `text` with `context` names one of their iMessages in `events`, or
+/// Yoke's note about one, by its id, as the window's quotes of a message, of an answer to it and of
+/// a note do.
+fn quotes_private(events: &[Event], text: &str, context: Option<&str>) -> bool {
+    let ids = private_ids(events);
+    let notes = events.iter().filter_map(|e| match e {
+        Event::AgentChat { id, .. } if host_only(e, &ids) => Some(id.as_str()),
+        _ => None,
+    });
+    ids.iter()
+        .copied()
+        .chain(notes)
+        .any(|id| text.contains(id) || context.is_some_and(|c| c.contains(id)))
+}
+
 /// What a cancel notice quotes in place of the words of the host's iMessage.
 const IMESSAGE_CANCELLED: &str = "The host's iMessage. Its words aren't repeated here.";
+
+/// The same for the host's message that quotes one, so the iMessage itself isn't taken as withdrawn.
+const QUOTING_CANCELLED: &str =
+    "The host's message about their iMessage, not the iMessage itself. Its words aren't repeated here.";
 
 /// The first line of a host message Yoke brought in from iMessage (`imessage_inbound.rs`).
 pub const IMESSAGE_MARK: &str = "<!-- yoke:imessage ";
@@ -150,6 +173,13 @@ pub struct FromImessage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent: Option<String>,
 }
+
+/// How the mark starts on the host's message that quotes one of their iMessages, or an answer to it.
+pub const IMESSAGE_QUOTED: &str = "<!-- yoke:imessage quoted";
+
+/// What the mark on that one tells the lead. It can ask for work, as Yoke's notices that name an
+/// iMessage do, so only the quoted words are kept closed.
+pub const IMESSAGE_QUOTES_PRIVATE: &str = "Private: this names or quotes the host's iMessage. Do what it asks, but keep the iMessage's own words to your reply here: don't post them, file them in a task or pass them to other agents.";
 
 /// What the mark tells the lead: the routes `host_only` doesn't follow are its to keep closed.
 pub const IMESSAGE_PRIVATE: &str = "Private: the host's iMessage. Answer only by replying here; don't post it, file it as a task or pass its words to other agents.";
@@ -1296,19 +1326,31 @@ impl Threads {
         intake: bool,
         id: Option<String>,
     ) -> Result<Event> {
+        let author = bridge.host_author();
+        // One that quotes the host's iMessage, or an answer to one, is as private as what it
+        // quotes: it carries the same mark, and goes only to a swarm whose screens Memory never
+        // reads, to the agent the host chose. A sketch with it stays out of the Library, which
+        // invited people can open.
+        // An iMessage that names an earlier one has its own mark and swarm already.
+        let from_imessage = text.starts_with(IMESSAGE_MARK) && !text.starts_with(IMESSAGE_QUOTED);
+        if !from_imessage && quotes_private(&self.load(thread)?, text, context) {
+            return self.send_ticket(
+                bridge,
+                thread,
+                &bridge.hold_imessage_session(to)?,
+                cook,
+                &format!("{IMESSAGE_QUOTED} {IMESSAGE_QUOTES_PRIVATE} -->\n{text}"),
+                context,
+                &author,
+                group_id,
+                &[],
+                false,
+                false,
+                id,
+            );
+        }
         self.send_ticket(
-            bridge,
-            thread,
-            to,
-            cook,
-            text,
-            context,
-            &bridge.host_author(),
-            group_id,
-            sketches,
-            intake,
-            false,
-            id,
+            bridge, thread, to, cook, text, context, &author, group_id, sketches, intake, false, id,
         )
     }
 
@@ -1427,6 +1469,11 @@ impl Threads {
         id: String,
     ) -> Result<Event> {
         crate::agents::check_cook(cook)?;
+        if author.role == Role::Host && quotes_private(&self.load(thread)?, text, None) {
+            return Err(BridgeError::Refused(
+                "This quotes one of your iMessages, so it can't be typed into an agent's session. Press Enter to send it as a message.".into(),
+            ));
+        }
         let here = bridge.status(to)?;
         let Some(agent) = here
             .agents
@@ -1952,7 +1999,11 @@ impl Threads {
             .or(to_cook);
         // The project may have changed swarms since, to one whose screens Memory reads: the id
         // says which of the host's iMessages it was, without its words.
-        let quoted = if private { IMESSAGE_CANCELLED } else { text };
+        let quoted = match private {
+            true if text.starts_with(IMESSAGE_QUOTED) => QUOTING_CANCELLED,
+            true => IMESSAGE_CANCELLED,
+            false => text,
+        };
         bridge.cancel_to_sous(&bridge.store().get_project(to)?, message, quoted, cook)?;
         let e = Event::Cancelled {
             id: message.to_string(),
@@ -2684,6 +2735,16 @@ fn sent_with_id<'a>(events: &'a [Event], id: &str) -> Option<&'a Event> {
 /// How long after a message the same words to the same place count as a second copy of it.
 const SAME_WORDS_MS: u64 = 60_000;
 
+/// The words the host typed in `text`: without the mark of one that quotes an iMessage. An iMessage
+/// keeps its mark, so typing the same words in Yoke isn't a repeat of it.
+fn own_words(text: &str) -> &str {
+    if text.starts_with(IMESSAGE_QUOTED) {
+        imessage_words(text).trim()
+    } else {
+        text.trim()
+    }
+}
+
 /// The host's message to `to` (to `cook` there, or to its lead when none is named) that says `text`
 /// about the same `context` and is still waiting for an answer: one of `open`, not cancelled.
 ///
@@ -2719,7 +2780,7 @@ fn same_just_sent<'a>(
         } if author.role == Role::Host
             && now.saturating_sub(*at) < SAME_WORDS_MS
             && sent_to == to
-            && said.trim() == text.trim()
+            && own_words(said) == own_words(text)
             && about.as_deref().map(str::trim).unwrap_or_default() == context
             && sent_cook.as_deref() == cook
             && open.contains(id)
@@ -5449,8 +5510,152 @@ exit 5
     }
 
     #[test]
+    fn a_message_that_quotes_an_imessage_or_its_answer_is_private_too() {
+        let from = FromImessage {
+            chat: "c1".into(),
+            message: "i1".into(),
+            sent: None,
+        };
+        let quote = |id: &str| format!(r#"[Quoted]{{"id":"{id}","text":"The clinic is booked."}}"#);
+        for cook in [None, Some("eng1")] {
+            let rig = crate::bridge::tests::Rig::with_status(
+                r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"},{"name":"eng1","role":"implementer","state":"idle"}]}"#,
+            );
+            let b = &rig.bridge;
+            let p = rig.project("box", "chef", "/");
+            let t = Threads::new(b.store().dir());
+            let imessage = imessage_text(&from, "Book the clinic");
+            let Event::Sent { id, .. } = t.send(b, &p.id, &p, &imessage).unwrap() else {
+                panic!("not a sent event")
+            };
+            let send = |text: &str, context: Option<&str>| {
+                t.send_from_host(b, &p.id, &p, cook, text, context, None, &[], true, None)
+            };
+            // Quoting nothing private, it is an ordinary message.
+            let plain = send("Thanks", Some(&quote("other"))).unwrap();
+            assert!(!private_to_host(&plain));
+            assert!(b.config().imessage_swarms.is_empty());
+
+            let context = quote(&id);
+            let quoted = send("Thanks", Some(&context)).unwrap();
+            assert!(private_to_host(&quoted));
+            assert_eq!(b.config().imessage_swarms, ["i1"]);
+            let calls = rig.calls();
+            let sent = calls.iter().rfind(|c| c[0] == "ticket").unwrap();
+            assert_eq!(sent[1..3], ["--kitchen-id", "i1"]);
+            // What tells the lead not to act on an iMessage's words elsewhere isn't said of it.
+            assert!(sent.last().unwrap().contains(IMESSAGE_QUOTES_PRIVATE));
+            assert!(!sent.last().unwrap().contains(IMESSAGE_PRIVATE));
+            // Its quote stays as the window wrote it, and its own words are what a repeat matches.
+            let Event::Sent {
+                id: quoted_id,
+                text,
+                context: kept,
+                ..
+            } = &quoted
+            else {
+                panic!("not a sent event")
+            };
+            assert_eq!(imessage_words(text), "Thanks");
+            assert_eq!(kept.as_deref(), Some(context.as_str()));
+            let again =
+                t.send_host_once(&p.id, &p.id, cook, "Thanks", Some(&context), None, || {
+                    panic!("sent twice")
+                });
+            assert!(again.is_err());
+            // Another iMessage that names it keeps its own mark alone.
+            let named = imessage_text(&from, &format!("About msg-{id}"));
+            let named = send(&named, None).unwrap();
+            assert!(
+                matches!(&named, Event::Sent { text, .. } if !text.contains(IMESSAGE_QUOTED)),
+                "{named:?}"
+            );
+            assert!(private_to_host(&named));
+            // Typing what an open iMessage said is no repeat of it.
+            let typed = t.send_host_once(&p.id, &p.id, None, "Book the clinic", None, None, || {
+                send("Book the clinic", None)
+            });
+            assert!(typed.is_ok(), "{typed:?}");
+            // One that quotes that message is private in turn, by the id its words name.
+            let next = send(&format!("Change the decision in msg-{quoted_id}: no"), None).unwrap();
+            assert!(private_to_host(&next));
+            // So is one that quotes Yoke's note about the iMessage, and no other note.
+            let peer = |name: &str| serde_json::json!({"name": name, "project": p.id});
+            let notes = [("note-a", id.as_str()), ("note-b", "other")].map(|(note, about)| {
+                serde_json::from_value(serde_json::json!({
+                    "type": "agent_chat", "id": note, "at": 1, "from": peer("Yoke"),
+                    "to": peer("you"), "text": "It waits.", "reply_to": about
+                }))
+                .unwrap()
+            });
+            t.append(&p.id, &notes).unwrap();
+            for (note, private) in [("note-a", true), ("note-b", false)] {
+                let about = send(&format!("About {note}"), Some(&quote(note))).unwrap();
+                assert_eq!(private_to_host(&about), private, "{note}");
+            }
+            // A sketch with it isn't kept in the Library.
+            let png = b"\x89PNG\r\n\x1a\nsketch";
+            let scene = r#"{"type":"excalidraw","elements":[]}"#;
+            let path = crate::sketch::save(b.store().dir(), png, scene).unwrap();
+            let sketch = path.file_stem().unwrap().to_str().unwrap()["Sketch-".len()..].to_string();
+            t.send_from_host(
+                b,
+                &p.id,
+                &p,
+                cook,
+                "Look",
+                Some(&context),
+                None,
+                &[sketch],
+                true,
+                None,
+            )
+            .unwrap();
+            let library = crate::library::Library::of(b.store().dir(), &p.id).unwrap();
+            assert!(library.list().unwrap().is_empty());
+            // Holding a mark among its words changes nothing.
+            let moved = format!("Moved: {IMESSAGE_QUOTED} x -->\nThanks");
+            let moved = send(&moved, Some(&context)).unwrap();
+            assert!(
+                matches!(&moved, Event::Sent { text, .. } if text.starts_with(IMESSAGE_QUOTED)),
+                "{moved:?}"
+            );
+            // It is never typed into an agent's session, where nothing would mark it.
+            let typed = t.steer_cook(b, &p.id, &p, "eng1", &format!("see msg-{id}"));
+            assert!(matches!(typed, Err(BridgeError::Refused(_))), "{typed:?}");
+            // With the swarm unnamed, it doesn't go.
+            rig.kitchen_cases(r#"  ls) echo '{"kitchens":[]}' ;;"#);
+            let before = rig.calls().iter().filter(|c| c[0] == "ticket").count();
+            assert!(send("Later", Some(&context)).is_err());
+            let after = rig.calls().iter().filter(|c| c[0] == "ticket").count();
+            assert_eq!(before, after);
+        }
+    }
+
+    #[test]
+    fn a_reaction_to_an_imessage_or_its_answer_stays_with_the_host() {
+        let ids = std::collections::HashSet::from(["i1"]);
+        let on = |target: &str| Event::Reaction {
+            id: "r".into(),
+            at: 1,
+            target: target.into(),
+            emoji: "👍".into(),
+            on: true,
+            author: Author::default(),
+        };
+        for (target, stays) in [
+            ("message|i1", true),
+            ("reply|i1|i1.md", true),
+            ("reply|m1|i1.md", false),
+            ("posted|p1", false),
+        ] {
+            assert_eq!(host_only(&on(target), &ids), stays, "{target}");
+        }
+    }
+
+    #[test]
     fn cancelling_or_deleting_an_imessage_never_repeats_its_words() {
-        for delete in [false, true] {
+        for (delete, quoting) in [(false, false), (true, false), (false, true), (true, true)] {
             let rig = crate::bridge::tests::Rig::new();
             let p = rig.project("box", "k", "/");
             let t = Threads::new(rig.bridge.store().dir());
@@ -5459,7 +5664,12 @@ exit 5
                 message: "i1".into(),
                 sent: None,
             };
-            let text = imessage_text(&from, "Book the clinic");
+            let (text, said) = if quoting {
+                let text = format!("{IMESSAGE_QUOTED} x -->\nBook the clinic");
+                (text, QUOTING_CANCELLED)
+            } else {
+                (imessage_text(&from, "Book the clinic"), IMESSAGE_CANCELLED)
+            };
             let Event::Sent { id, .. } = t.send(&rig.bridge, &p.id, &p, &text).unwrap() else {
                 panic!("not a sent event")
             };
@@ -5473,10 +5683,7 @@ exit 5
                 .find(|c| c.iter().any(|a| a == "--notice"))
                 .and_then(|c| c.last())
                 .unwrap();
-            assert!(
-                notice.contains(&id) && notice.contains(IMESSAGE_CANCELLED),
-                "{notice}"
-            );
+            assert!(notice.contains(&id) && notice.contains(said), "{notice}");
             assert!(!notice.contains("clinic"), "{notice}");
         }
     }

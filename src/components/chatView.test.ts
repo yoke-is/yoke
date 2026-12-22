@@ -25,6 +25,35 @@ describe("the thread's prompt rail", () => {
   });
 });
 
+describe("what only the host sees", () => {
+  it("marks the row of the host's iMessage, its answer, and their message that quotes it, and no other", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    app.state.role = "host";
+    const at = Date.now();
+    const sent = (id: string, text: string) => ({ type: "sent" as const, id, at, text, to: "p", label: "Concierge" });
+    const reply = (id: string) => ({ type: "reply" as const, id, at, file: `${id}.md`, seq: null, is_final: true, text: "Booked." });
+    const who = (name: string) => ({ name, project: "p" });
+    const note = (id: string, about: string) => ({ type: "agent_chat" as const, id, at, from: who("Yoke"), to: who("you"), reply_to: about, text: "<!-- yoke:needs-answer -->\nNot picked up: your message waits." });
+    chat.threads.set("p", [
+      sent("i1", '<!-- yoke:imessage {"chat":"c","message":"m"} Private. -->\nBook the clinic'), reply("i1"),
+      sent("q1", "<!-- yoke:imessage quoted Private. -->\nThanks"),
+      sent("m1", "Ship it"), reply("m1"),
+      note("n1", "i1"), note("n2", "m1"),
+    ]);
+    const view = chatView(p as never);
+    expect([...view.querySelectorAll("[data-host-only]")].map((el) => el.getAttribute("data-msg"))).toEqual(["i1", "i1#0", "q1", "n1"]);
+    expect(view.querySelector('[data-msg="n2"]')).not.toBeNull();
+    const { agentMessage } = await import("./chatView");
+    for (const [about, marked] of [["i1", true], ["m1", false]] as const) expect(agentMessage(p as never, note(`c-${about}`, about), false).matches("details[data-host-only]")).toBe(marked);
+    const quoted = view.querySelector('[data-msg="q1"] .bubble')!.textContent;
+    expect(quoted).toContain("Only you see this: it quotes your iMessage");
+    expect(quoted).toContain("Thanks");
+    expect(quoted).not.toContain("yoke:imessage");
+  });
+});
+
 describe("cancelling a message still being worked on", () => {
   const sent = { type: "sent", id: "m1", at: Date.now(), text: "Rewrite the relay", to: "p", label: "Concierge" } as const;
 

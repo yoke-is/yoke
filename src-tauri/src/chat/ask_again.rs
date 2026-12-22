@@ -46,6 +46,7 @@ impl Threads {
                 to,
                 at,
                 text,
+                context,
                 author,
                 cook,
                 ticket,
@@ -56,7 +57,7 @@ impl Threads {
                 author,
                 cook.as_deref(),
                 ticket.as_deref(),
-                private_to_host(e).then_some(text.as_str()),
+                private_to_host(e).then_some((text.as_str(), context.as_deref())),
             )),
             _ => None,
         }) else {
@@ -85,7 +86,7 @@ impl Threads {
             project = bridge.hold_imessage_session(&project)?;
         }
         let (text, context) = match private {
-            Some(stored) => (stored, None),
+            Some(stored) => stored,
             None => (text, context),
         };
         // The latest ticket its words went with, and the agent holding it after any move.
@@ -108,7 +109,12 @@ impl Threads {
         let (resent, words) = if has {
             let mut words = reminder(message, at, now_ms(), imessage_words(text));
             if private.is_some() {
-                words = format!("{words}\n\n{IMESSAGE_PRIVATE}");
+                let kept = if text.starts_with(super::IMESSAGE_QUOTED) {
+                    super::IMESSAGE_QUOTES_PRIVATE
+                } else {
+                    IMESSAGE_PRIVATE
+                };
+                words = format!("{words}\n\n{kept}");
             }
             (false, words)
         } else {
@@ -265,14 +271,19 @@ mod tests {
             message: "i1".into(),
             sent: None,
         };
+        private_message(s, imessage_text(&from, "Book the clinic"));
+    }
+
+    /// The host's message m1 in the thread, delivered as t0.
+    fn private_message(s: &Swarm, text: String) {
         s.add(Event::Sent {
             id: "m1".into(),
             at: s.sent,
-            text: imessage_text(&from, "Book the clinic"),
+            text,
             to: s.project.id.clone(),
             label: "AP".into(),
             cook: None,
-            context: None,
+            context: Some("the quoted form".into()),
             author: Author::default(),
             ticket: Some("t0".into()),
             group_id: None,
@@ -301,11 +312,36 @@ mod tests {
             assert!(sent[0].contains("Book the clinic"), "{status}");
             assert!(sent[0].contains(IMESSAGE_PRIVATE), "{status}");
             assert!(!sent[0].contains("Fix the login page"), "{status}");
+            // What it quoted goes again with its words.
+            assert_eq!(
+                sent[0].contains("the quoted form"),
+                status == "failed",
+                "{status}"
+            );
             // The line that records it stays with the host, as the message does.
             let thread = s.threads.load(&s.project.id).unwrap();
             assert!(host_only(&e, &private_ids(&thread)), "{status}");
             assert!(!host_only(&e, &Default::default()), "{status}");
         }
+    }
+
+    #[test]
+    fn a_reminder_of_a_message_that_quotes_an_imessage_still_lets_the_agent_do_what_it_asks() {
+        let s = Swarm::on(LOCAL);
+        private_message(
+            &s,
+            format!("{IMESSAGE_QUOTED} {IMESSAGE_QUOTES_PRIVATE} -->\nGo ahead"),
+        );
+        s.says(&[("sous", idle())], &[("t0", "sous", "queued")]);
+        s.rig.kitchen_cases(
+            r#"  ls) echo '{"kitchens":[{"id":"i9","name":"k","running":true}]}' ;;"#,
+        );
+        assert!(!resent(&ask(&s).unwrap()));
+        let sent = tickets(&s);
+        assert!(sent[0].contains("--kitchen-id i9"), "{}", sent[0]);
+        assert!(sent[0].contains("Go ahead"));
+        assert!(sent[0].contains(IMESSAGE_QUOTES_PRIVATE));
+        assert!(!sent[0].contains(IMESSAGE_PRIVATE));
     }
 
     #[test]

@@ -1,5 +1,47 @@
 import { describe, expect, it } from "vitest";
-import { imessageOrigin, withoutImessageMark } from "./imessageLogic";
+import { hostOnlyIds, imessageOrigin, repeatsHostOnly, withoutImessageMark } from "./imessageLogic";
+import { cardLines } from "./cardChatLogic";
+import { imageReactions } from "./imageFeedbackLogic";
+import { encodeReply } from "./replyLogic";
+import { turns, type ChatEvent } from "./thread";
+
+const MARK = '<!-- yoke:imessage {"chat":"c","message":"m"} Private. -->\n';
+const QUOTED = "<!-- yoke:imessage quoted Private. -->\n";
+const sent = (id: string, text: string, context?: string): ChatEvent => ({ type: "sent", id, at: 1, text, to: "p", label: "AD", ...(context ? { context } : {}) });
+const reply = (id: string, text: string): ChatEvent => ({ type: "reply", id, at: 2, file: `${id}.md`, seq: null, is_final: true, text });
+const line = (id: string, about: string): ChatEvent => ({ type: "agent_chat", id, at: 3, from: { name: "AD", project: "p" }, to: { name: "you", project: "p" }, text: "Shall I pay it?", reply_to: about });
+
+describe("what only the host sees", () => {
+  const events = [sent("i1", `${MARK}Book the clinic on Baker Street`), reply("i1", "The **clinic** on Baker Street\nis booked for Tuesday."), sent("m1", "Ship the new release to everyone"), line("a1", "i1"), line("a2", "m1")];
+
+  it("counts an agent's line about an iMessage, and no other", () => {
+    expect([...hostOnlyIds(events)]).toEqual(["i1", "a1"]);
+    const notice = (id: string, text: string) => ({ ...sent(id, text), author: { name: "Yoke", role: "notice" } }) as ChatEvent;
+    const undelivered = "<!-- yoke:imessage undelivered -->";
+    expect([...hostOnlyIds([notice("n1", `${undelivered}\nIt didn't reach the lead.`), notice("n2", `A task named ${undelivered}`)])]).toEqual(["n1"]);
+  });
+
+  it("knows its words wherever they are drawn, and leaves other words alone", () => {
+    expect(repeatsHostOnly(events, "Tuesday 9:00 the clinic on Baker Street is booked")).toBe(true);
+    expect(repeatsHostOnly(events, "AD asks: book the clinic on Baker…")).toBe(true);
+    expect(repeatsHostOnly(events, "Ship the new release to everyone")).toBe(false);
+    expect(repeatsHostOnly(events, "the clinic")).toBe(false);
+    const short = [sent("i2", `${MARK}Gate code is 4821`), sent("i3", `${MARK}明日の会議は十時です`), sent("i4", `${MARK}Yes`), { ...line("a3", "i4"), text: "Your sister lands at noon today" } as ChatEvent, { ...line("a4", "i4"), from: { name: "Yoke", project: "p" }, text: "It isn't working on your message yet" } as ChatEvent];
+    expect(repeatsHostOnly(short, "You: gate code is 4821.")).toBe(true);
+    expect(repeatsHostOnly(short, "会議は十時")).toBe(true);
+    expect(repeatsHostOnly(short, "AD: your sister lands at noon")).toBe(true);
+    expect(repeatsHostOnly(short, "Yes, it isn't working on your message")).toBe(false);
+    expect(repeatsHostOnly(events.slice(2, 3), "Book the clinic on Baker Street")).toBe(false);
+  });
+
+  it("reads a message that quotes one by its own words, everywhere a turn is read", () => {
+    const image = { id: "i1", source: "reply|i1|i1.md", from: "AD", text: "[Image 1]", image: 1 };
+    const [said, thumb, plain] = turns([sent("q1", `${QUOTED}Thanks`), sent("q2", `${QUOTED}👍`, encodeReply(image)), sent("m1", "Ship it")]);
+    expect([said.text, said.quotesImessage, plain.text, plain.quotesImessage]).toEqual(["Thanks", true, "Ship it", undefined]);
+    expect(cardLines([said]).map((l) => l.text)).toEqual(["Thanks"]);
+    expect(imageReactions([thumb], image.source, 1, said.author).mine).toBe("up");
+  });
+});
 
 describe("imessageOrigin", () => {
   it("reads when Plow says the host's iMessage was sent", () => {

@@ -2043,7 +2043,8 @@ pub(crate) mod tests {
     #[test]
     fn an_imessage_or_a_reminder_of_one_never_waits_in_the_agents_folder() {
         let reminder = format!("It began: “Book the clinic”\n\n{IMESSAGE_PRIVATE}");
-        for text in [from_imessage("Book the clinic"), reminder] {
+        let quoting = format!("It began: “Go ahead”\n\n{IMESSAGE_QUOTES_PRIVATE}");
+        for text in [from_imessage("Book the clinic"), reminder, quoting] {
             let s = Swarm::on("box");
             s.says(&[("sous", idle())], &[("t1", "sous", "queued")]);
             let author = s.rig.bridge.host_author();

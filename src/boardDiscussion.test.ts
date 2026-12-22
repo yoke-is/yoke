@@ -195,3 +195,12 @@ it("drops a card's unsent post when the card closes, and keeps it while the card
   await vi.waitFor(() => expect(box()).not.toBeNull());
   expect(box().value).toBe("");
 });
+
+it("marks the lines of a discussion only the host sees", async () => {
+  const { chat } = await import("./chat");
+  chat.threads.set(room.id, [{ type: "sent", id: MSG, at: 1, to: room.id, label: "AD", text: '<!-- yoke:imessage {"chat":"c","message":"m"} Private. -->\nwhat goes first?' }]);
+  const { el, ready } = open({ discussion: () => [...lines, { ...lines[0], key: "m2", turn: "m2" }] });
+  await ready;
+  expect([...el.querySelectorAll<HTMLElement>(".discussion-line")].map((li) => li.dataset.hostOnly)).toEqual(["", "", undefined]);
+  chat.threads.delete(room.id);
+});

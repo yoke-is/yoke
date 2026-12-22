@@ -1,3 +1,5 @@
+import type { ChatEvent } from "./thread";
+
 /** Where a host message Yoke brought in from iMessage came from, as its mark says
  *  (`imessage_text` in src-tauri/src/chat.rs): when Plow says it was sent, in milliseconds, or null
  *  when the mark doesn't say. Null for any other message. */
@@ -13,6 +15,58 @@ export function imessageOrigin(text: string): { sent: number | null } | null {
     return { sent: null };
   }
 }
+
+/** Whether the host's message `text` quotes one of their iMessages or an answer to it, as Yoke marks
+ *  it (`IMESSAGE_QUOTED` in src-tauri/src/chat.rs). */
+export const quotesImessage = (text: string): boolean => /^<!-- yoke:imessage quoted\b/.test(text);
+
+/** The ids of the lines in `events` that only the host sees: their iMessages, their messages that
+ *  quote one, and the agents' and Yoke's lines about either. An answer has its message's id. */
+export function hostOnlyIds(events: readonly ChatEvent[]): Set<string> {
+  let ids = known.get(events);
+  if (!ids) known.set(events, (ids = readHostOnly(events)));
+  return ids;
+}
+// Each update replaces the event array, so its rows share one reading of it.
+const known = new WeakMap<readonly ChatEvent[], Set<string>>();
+function readHostOnly(events: readonly ChatEvent[]): Set<string> {
+  const ids = new Set(events.flatMap((e) => (e.type === "sent" && ((e.author?.role ?? "host") === "host" ? e.text.includes("<!-- yoke:imessage ") : e.author?.role === "notice" && e.text.startsWith("<!-- yoke:imessage undelivered -->")) ? [e.id] : [])));
+  if (ids.size) for (const e of events) if (e.type === "agent_chat" && e.reply_to && ids.has(e.reply_to)) ids.add(e.id);
+  return ids;
+}
+
+/** How many words in a row, the same as in a line only the host sees, make some words a copy of it. */
+const COPIED_WORDS = 5;
+/** A shorter line counts when all of it is there, if it has this many words. */
+const SHORT_LINE_WORDS = 3;
+/** In lower case, without punctuation. Scripts that don't space words apart count each character. */
+const wordsOf = (text: string): string[] =>
+  text.toLowerCase().match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]|[\p{L}\p{N}]+/gu) ?? [];
+const runsOf = (words: string[]): string[] => words.slice(COPIED_WORDS - 1).map((_, i) => words.slice(i, i + COPIED_WORDS).join(" "));
+
+/** Whether `said` repeats words of a line in `events` that only the host sees, or of an answer to
+ *  one, wherever in the window it was read. Yoke's own notes don't count: their words are about any
+ *  message, and what they quote is in the message itself. */
+export function repeatsHostOnly(events: readonly ChatEvent[], said: string): boolean {
+  const ids = hostOnlyIds(events);
+  if (!ids.size) return false;
+  const words = wordsOf(said);
+  const all = ` ${words.join(" ")} `;
+  const runs = new Set(runsOf(words));
+  return events.some((e) => {
+    if (!(e.type === "sent" || e.type === "reply" || (e.type === "agent_chat" && e.from.name !== "Yoke")) || !ids.has(e.id)) return false;
+    const line = wordsOf(withoutImessageMark(e.text).replace(/<!--[\s\S]*?-->/g, ""));
+    return line.length < COPIED_WORDS ? line.length >= SHORT_LINE_WORDS && all.includes(` ${line.join(" ")} `) : runsOf(line).some((r) => runs.has(r));
+  });
+}
+
+/** On a row or card that only the host sees: words selected there make no new message,
+ *  since they would go without what says they're private. */
+export const HOST_ONLY = "data-host-only";
+
+/** `HOST_ONLY` for the row that draws line `key` (an id, or an id and "#" with its reply's place). */
+export const hostOnlyMark = (events: readonly ChatEvent[] | undefined, key: string): Record<string, string> =>
+  hostOnlyIds(events ?? []).has(key.split("#")[0]!) ? { [HOST_ONLY]: "" } : {};
 
 /** `text` without its iMessage mark: the words the host wrote. */
 export function withoutImessageMark(text: string): string {

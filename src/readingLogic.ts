@@ -2,6 +2,7 @@
  *  `<!-- yoke:one-reading bead=task-x a=msg-<id> b=msg-<id> -->`, and labels the bead `one-reading`
  *  so no agent claims it. The chat draws the two asks side by side from the thread (each person's
  *  own words, never the agent's paraphrase) under the Concierge's proposed reading. */
+import { withoutImessageMark } from "./imessageLogic";
 import type { Column } from "./boardLogic";
 import { HOST, markerLines, type Author, type ChatEvent } from "./thread";
 
@@ -138,7 +139,7 @@ function agentsWord(e: ChatEvent): e is Extract<ChatEvent, { type: "reply" | "po
 /** The person's message `id` in the thread: what they sent, in their words. */
 export function askIn(events: readonly ChatEvent[], id: string): Ask {
   const sent = events.find((e) => e.type === "sent" && e.id === id);
-  return sent?.type === "sent" ? { id, found: true, author: sent.author ?? HOST, at: sent.at, text: sent.text } : { id, found: false };
+  return sent?.type === "sent" ? { id, found: true, author: sent.author ?? HOST, at: sent.at, text: withoutImessageMark(sent.text) } : { id, found: false };
 }
 
 /**

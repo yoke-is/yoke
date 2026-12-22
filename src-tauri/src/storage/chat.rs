@@ -147,6 +147,7 @@ pub(crate) fn archive(store: &Store, id: &str, stopped: &dyn Fn() -> bool) -> Re
                 | crate::chat::Event::Cancelled { .. }
                 | crate::chat::Event::Interrupted { .. }
                 | crate::chat::Event::AskedAgain { .. }
+                | crate::chat::Event::Reaction { .. }
                 | crate::chat::Event::AgentChat {
                     reply_to: Some(_),
                     ..
