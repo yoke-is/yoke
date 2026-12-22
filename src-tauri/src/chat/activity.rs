@@ -31,6 +31,17 @@ struct RosterEntry {
     /// Whether its newest report says a job it started still runs; None before its first.
     #[serde(default)]
     job_left: Option<bool>,
+    /// The last handoff auto-retire asked it for.
+    #[serde(default)]
+    handoff: Option<Handoff>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct Handoff {
+    /// The ask's ticket, by its short and full id.
+    ticket: BTreeSet<String>,
+    /// Its turn on the ask ended in a report, uninterrupted.
+    done: bool,
 }
 
 #[derive(Deserialize)]
@@ -100,6 +111,10 @@ struct Report {
     text: String,
     #[serde(default)]
     received_at: Option<u64>,
+    /// How the turn ended: `completed`, or `interrupted` and the like. Absent on older runtimes,
+    /// which report only a turn that ended by itself.
+    #[serde(default)]
+    outcome: Option<String>,
 }
 
 /// A failure's kind without its text, for a log line.
@@ -242,6 +257,27 @@ impl Threads {
         let path = self.dir.join("agent-audit").join(format!("{thread}.json"));
         let read: Option<Checkpoint> = read_json(&path).ok()?;
         read?.roster.get(cook)?.job_left
+    }
+
+    /// Whether `cook` finished the turn on its last handoff ask, which became `ticket` when that
+    /// is known. A turn that was interrupted, or has no report yet, didn't.
+    pub(crate) fn handed_off(&self, thread: &str, cook: &str, ticket: Option<&str>) -> bool {
+        let path = self.dir.join("agent-audit").join(format!("{thread}.json"));
+        let read: Option<Checkpoint> = read_json(&path).ok().flatten();
+        read.and_then(|mut c| c.roster.remove(cook)?.handoff)
+            .is_some_and(|h| h.done && ticket.is_none_or(|t| h.ticket.contains(t)))
+    }
+
+    /// Takes in what `status --full` would show, as a read of it does.
+    #[cfg(test)]
+    pub(crate) fn note_activity(&self, project: &Project, status: serde_json::Value) {
+        let path = self
+            .dir
+            .join("agent-audit")
+            .join(format!("{}.json", project.id));
+        let (snapshot, old) = (serde_json::from_value(status), read_json(&path));
+        self.ingest_activity(project, snapshot.unwrap(), old.unwrap(), &path)
+            .unwrap();
     }
 
     /// Reads the project's activity into its thread, keeping a failure for the polls to show.
@@ -584,12 +620,37 @@ impl Threads {
                 let newest = (snapshot.reports.iter())
                     .filter(|r| r.cook == agent.name)
                     .max_by_key(|r| r.received_at);
+                let asked = (snapshot.tickets.iter())
+                    .filter(|t| t.cook == agent.name && crate::retire_finished::is_ask(&t.text))
+                    .max_by_key(|t| t.queued_at)
+                    .map(|t| Handoff {
+                        ticket: [Some(t.id.clone()), t.full_id.clone()]
+                            .into_iter()
+                            .flatten()
+                            .collect(),
+                        done: false,
+                    });
+                let mut handoff = old.and_then(|old| old.handoff.clone());
+                // A read can list again the ask an earlier one saw answered.
+                if let Some(asked) = asked {
+                    if !(handoff.as_ref()).is_some_and(|h| h.ticket == asked.ticket) {
+                        handoff = Some(asked);
+                    }
+                }
+                if let Some(h) = &mut handoff {
+                    h.done |= snapshot.reports.iter().any(|r| {
+                        r.cook == agent.name
+                            && r.outcome.as_deref().is_none_or(|o| o == "completed")
+                            && r.ticket.as_ref().is_some_and(|t| h.ticket.contains(t))
+                    });
+                }
                 (
                     agent.name.clone(),
                     RosterEntry {
                         job_left: newest
                             .map(|r| crate::retire_finished::left_running(&r.text))
                             .or_else(|| old.and_then(|old| old.job_left)),
+                        handoff,
                         execution: agent.execution.clone(),
                         ready: agent.ready || old.is_some_and(|old| old.ready),
                         baseline: baseline.is_none() || old.is_some_and(|old| old.baseline),

@@ -263,6 +263,11 @@ pub fn type_line(
 /// Concierge) is never retired.
 pub fn clock_out(b: &KitchenBridge, project: &Project, cook: &str, warned: bool) -> Result<()> {
     check_retire(b, project, cook, warned)?;
+    clock_out_checked(b, project, cook)
+}
+
+/// Clocks out `cook`, which the caller has just checked with `check_idle`.
+pub(crate) fn clock_out_checked(b: &KitchenBridge, project: &Project, cook: &str) -> Result<()> {
     let k = b.kitchen_of(project)?;
     b.kitchen_call(&k.host, &k.name, &["clock-out", "--", cook])?;
     Ok(())

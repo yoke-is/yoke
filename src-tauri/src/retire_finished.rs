@@ -1,8 +1,8 @@
 //! Auto-retire's last look at an idle agent. The window keeps the clock (`src/autoRetire.ts`);
 //! this decides whether the agent is finished: one waiting on a job it left running is not, and
 //! one that still has tasks in progress is asked for a short handoff first and retired once it
-//! has answered. The ask is a line in the project's chat, and that line is also how the next look
-//! knows it was made. The window's clock starts over on a restart, a long sleep or a change to
+//! has answered: the swarm shows a report that ended its turn on that ask. The ask is a line in
+//! the project's chat, and that line is also how the next look knows it was made. The window's clock starts over on a restart, a long sleep or a change to
 //! auto-retire or Keep, so one of those an hour or more after the ask means asking once more.
 
 use serde::Serialize;
@@ -25,6 +25,11 @@ pub enum Look {
 
 /// How the ask starts, which is also how it is recognized in the chat.
 const ASK: &str = "Yoke retires finished agents, and you have nothing queued.";
+
+/// Whether an agent's ticket is the ask for a handoff.
+pub(crate) fn is_ask(ticket: &str) -> bool {
+    (ticket.strip_prefix(YOKE_ASKS)).is_some_and(|said| said.starts_with(ASK))
+}
 
 /// The swarm runtime ends a turn's report with this when jobs the agent started still run.
 const RUNNING: &str = "\nBackground work remains: [";
@@ -70,19 +75,20 @@ fn uncertain(cook: &str) -> String {
 const ASK_COUNTS_MS: u64 = 60 * 60_000;
 
 #[derive(PartialEq)]
-enum Asked {
+enum Asked<'a> {
     No,
     /// The ask may not have arrived.
     Unsure,
-    Yes,
+    /// With the ticket it became, when the swarm said.
+    Yes(Option<&'a str>),
 }
 
 /// Whether the last thing `cook`, idle since `since`, was sent is the ask for a handoff. Work sent
 /// since then means a new handoff.
-fn asked(history: &[Event], cook: &str, now: u64, since: u64) -> Asked {
-    let heard = |at: u64| {
+fn asked<'a>(history: &'a [Event], cook: &str, now: u64, since: u64) -> Asked<'a> {
+    let heard = |at: u64, ticket: Option<&'a str>| {
         if since.saturating_sub(at) < ASK_COUNTS_MS {
-            Asked::Yes
+            Asked::Yes(ticket)
         } else {
             Asked::No
         }
@@ -109,9 +115,10 @@ fn asked(history: &[Event], cook: &str, now: u64, since: u64) -> Asked {
                 cook: Some(to),
                 text,
                 at,
+                ticket,
                 ..
             } if to == cook => Some(if author.role == Role::Notice && text.contains(ASK) {
-                heard(*at)
+                heard(*at, ticket.as_deref())
             } else {
                 Asked::No
             }),
@@ -123,11 +130,7 @@ fn asked(history: &[Event], cook: &str, now: u64, since: u64) -> Asked {
                 text,
                 at,
                 ..
-            } if to.name == cook
-                && (text.strip_prefix(YOKE_ASKS)).is_some_and(|said| said.starts_with(ASK)) =>
-            {
-                Some(heard(*at))
-            }
+            } if to.name == cook && is_ask(text) => Some(heard(*at, None)),
             Event::AgentChat {
                 activity:
                     Some(AgentActivity::Ticket | AgentActivity::Hired | AgentActivity::ClockedOut),
@@ -161,7 +164,8 @@ fn ask(tasks: &[&beads::Bead]) -> String {
 }
 
 /// Retire `cook`, idle for `idle` ms, if it is finished. `waited`: it has been idle for the long wait too, so a job
-/// still running, or a Board that can't be read, no longer keeps it.
+/// still running, or a Board that can't be read, no longer keeps it. Nothing is asked or retired
+/// once `stopped`, however long the reads before it took.
 pub fn look(
     b: &KitchenBridge,
     threads: &Threads,
@@ -169,6 +173,7 @@ pub fn look(
     cook: &str,
     waited: bool,
     idle: u64,
+    stopped: &dyn Fn() -> bool,
 ) -> Result<Look> {
     let history = threads.load(&project.id)?;
     let now = crate::chat::now_ms();
@@ -187,7 +192,19 @@ pub fn look(
     {
         return Ok(Look::Waiting);
     }
-    if asked == Asked::No {
+    let ask_now = match asked {
+        // Interrupted, or its report isn't in yet. After the long wait it is asked again, unless
+        // that report could be one Yoke can't read.
+        Asked::Yes(ticket) if !threads.handed_off(&project.id, cook, ticket) => {
+            if !waited || threads.activity_unread(&project.id) {
+                return Ok(Look::Waiting);
+            }
+            true
+        }
+        Asked::Yes(_) => false,
+        _ => true,
+    };
+    if ask_now {
         let beads = match beads::list(b, project) {
             Ok(beads) => beads,
             Err(_) if !waited => return Ok(Look::Waiting),
@@ -204,6 +221,9 @@ pub fn look(
         if !mine.is_empty() {
             // Never a ticket on top of work it picked up since the window's read.
             crate::agents::check_idle(b, project, cook)?;
+            if stopped() {
+                return Ok(Look::Waiting);
+            }
             let text = ask(&mine);
             return match b.send_yoke_ask(project, cook, &text) {
                 Ok(ticket) => {
@@ -221,7 +241,11 @@ pub fn look(
             };
         }
     }
-    crate::agents::clock_out(b, project, cook, false)?;
+    crate::agents::check_idle(b, project, cook)?;
+    if stopped() {
+        return Ok(Look::Waiting);
+    }
+    crate::agents::clock_out_checked(b, project, cook)?;
     Ok(Look::Retired)
 }
 
@@ -297,6 +321,22 @@ mod tests {
         }
 
         fn look_idle(&self, waited: bool, idle: u64) -> Result<Look> {
+            self.look_until(waited, idle, &|| false)
+        }
+
+        /// `eng`'s turn on the ask ended with `outcome`.
+        fn answered(&self, outcome: &str) {
+            let ask = format!("{YOKE_ASKS}{ASK} …");
+            self.threads.note_activity(
+                &self.project,
+                serde_json::json!({"kitchen_id":"i1", "cursor":"c.1",
+                    "agents":[{"agent":{"name":"eng","execution":"e1","ready":true}}],
+                    "tickets":[{"id":"t1","cook":"eng","text":ask}],
+                    "reports":[{"id":"r1","cook":"eng","ticket":"t1","text":"Said so.","outcome":outcome}]}),
+            );
+        }
+
+        fn look_until(&self, waited: bool, idle: u64, stopped: &dyn Fn() -> bool) -> Result<Look> {
             look(
                 &self.rig.bridge,
                 &self.threads,
@@ -304,6 +344,7 @@ mod tests {
                 "eng",
                 waited,
                 idle,
+                stopped,
             )
         }
 
@@ -383,7 +424,10 @@ mod tests {
             ask.contains("Still in progress under your name: task-run (Draw the map). On each"),
             "only its own tasks: {ask}"
         );
-        // Answered and idle again.
+        // Idle again, with no word on the ask yet, and then answered.
+        assert_eq!(s.look(false).unwrap(), Look::Waiting);
+        assert!(s.calls("clock-out").is_empty());
+        s.answered("completed");
         assert_eq!(s.look(false).unwrap(), Look::Retired);
         assert_eq!(s.calls("ticket").len(), 1);
         assert_eq!(s.calls("clock-out").len(), 1);
@@ -391,6 +435,70 @@ mod tests {
         s.heard(AgentActivity::Ticket, "Fix the review findings");
         assert_eq!(s.look(false).unwrap(), Look::Asked);
         assert_eq!(s.calls("ticket").len(), 2);
+    }
+
+    #[test]
+    fn a_handoff_cut_short_never_retires_the_agent_and_is_asked_for_again() {
+        let s = Swarm::new(TASK);
+        assert_eq!(s.look(false).unwrap(), Look::Asked);
+        s.write(&Event::Interrupted {
+            id: "i1".into(),
+            at: crate::chat::now_ms(),
+            to: s.project.id.clone(),
+            label: "eng".into(),
+            cook: "eng".into(),
+            author: Default::default(),
+        });
+        // No report at first, then one that says how the turn ended.
+        assert_eq!(s.look(false).unwrap(), Look::Waiting);
+        s.answered("interrupted");
+        assert_eq!(s.look(false).unwrap(), Look::Waiting);
+        assert_eq!(s.calls("ticket").len(), 1);
+        assert_eq!(s.look(true).unwrap(), Look::Asked);
+        assert_eq!(s.calls("ticket").len(), 2);
+        assert!(s.calls("clock-out").is_empty());
+        s.answered("completed");
+        assert_eq!(s.look(false).unwrap(), Look::Retired);
+    }
+
+    #[test]
+    fn an_agent_whose_answer_cant_be_read_is_kept_and_not_asked_over_and_over() {
+        let s = Swarm::new(TASK);
+        assert_eq!(s.look(false).unwrap(), Look::Asked);
+        // This swarm's status isn't one the activity read understands.
+        s.threads
+            .poll_every_activity(&s.rig.bridge, &s.project.id, &|| false);
+        assert!(s.threads.activity_unread(&s.project.id));
+        assert_eq!(s.look(true).unwrap(), Look::Waiting);
+        assert_eq!(s.calls("ticket").len(), 1);
+        assert!(s.calls("clock-out").is_empty());
+    }
+
+    #[test]
+    fn an_answer_to_an_earlier_ask_doesnt_stand_for_the_next() {
+        let s = Swarm::new(TASK);
+        s.answered("completed");
+        let ask = format!("{ASK} …");
+        s.threads
+            .record_notice(&s.project, Some("eng"), Some("t2".into()), &ask)
+            .unwrap();
+        assert_eq!(s.look(false).unwrap(), Look::Waiting);
+        assert!(s.calls("clock-out").is_empty());
+    }
+
+    #[test]
+    fn a_stop_during_the_reads_leaves_the_agent_unasked_and_in_place() {
+        for board in [EMPTY, TASK] {
+            let s = Swarm::new(board);
+            // Pressed while the last read before the ticket or the clock-out is out.
+            let stopped = || !s.calls("status").is_empty();
+            let look = s.look_until(false, 120_000, &stopped).unwrap();
+            assert_eq!(look, Look::Waiting);
+            assert!(stopped(), "the read ran");
+            assert!(s.calls("ticket").is_empty());
+            assert!(s.calls("clock-out").is_empty());
+            assert!(s.threads.load(&s.project.id).unwrap().is_empty());
+        }
     }
 
     #[test]
@@ -419,6 +527,7 @@ mod tests {
         for hours in [1, 2, 8] {
             let s = Swarm::new(TASK);
             assert_eq!(s.look(true).unwrap(), Look::Asked);
+            s.answered("completed");
             // Idle again five minutes after the ask, then for the whole delay.
             s.age(hours * 3_600_000 + 300_000);
             let look = s.look_idle(hours >= 2, hours * 3_600_000);
@@ -435,8 +544,8 @@ mod tests {
         let audit = s.rig.bridge.store().dir().join("threads/agent-audit");
         std::fs::create_dir_all(&audit).unwrap();
         let read = |left: bool| {
-            let eng =
-                serde_json::json!({"execution":"e1","ready":true,"baseline":true,"job_left":left});
+            let eng = serde_json::json!({"execution":"e1","ready":true,"baseline":true,"job_left":left,
+                    "handoff":{"ticket":["t1"],"done":true}});
             let checkpoint =
                 serde_json::json!({"kitchen":"i1","cursor":"c.1","roster":{"eng":eng}});
             std::fs::write(
@@ -467,7 +576,7 @@ mod tests {
         std::fs::write(s.rig.dir.path().join("ticket-disconnect"), "").unwrap();
         assert_eq!(s.look(false).unwrap(), Look::Asked);
         std::fs::remove_file(s.rig.dir.path().join("ticket-disconnect")).unwrap();
-        s.heard(AgentActivity::Ticket, &format!("{YOKE_ASKS}{ASK} …"));
+        s.answered("completed");
         assert_eq!(s.look(false).unwrap(), Look::Retired);
         assert_eq!(s.calls("ticket").len(), 1);
     }

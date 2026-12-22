@@ -7669,15 +7669,18 @@ async fn agent_retire(b: State<'_, Bridge>, id: String, cook: String, warned: bo
 async fn agent_retire_finished(
     b: State<'_, Bridge>,
     t: State<'_, Arc<Threads>>,
+    s: State<'_, Arc<stop::Stop>>,
     id: String,
     cook: String,
     waited: bool,
     idle: u64,
 ) -> R<retire_finished::Look> {
     let t = Arc::clone(&t);
+    let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
         let project = b.store().get_project(&id)?;
-        let look = retire_finished::look(b, &t, &project, &cook, waited, idle)?;
+        let stopped = || stop.is_stopped();
+        let look = retire_finished::look(b, &t, &project, &cook, waited, idle, &stopped)?;
         if look == retire_finished::Look::Retired {
             forget_retired(b, &id, &cook);
         }
