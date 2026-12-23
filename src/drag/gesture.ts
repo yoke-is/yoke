@@ -8,6 +8,8 @@ import "./drag.css";
 import { call, selectedProject, state } from "../app";
 import { openViewer } from "../components/attachmentViewer";
 import { pngViewerActions } from "../components/pngViewerActions";
+import { startSelectionVideo } from "../components/selectionVideo";
+import { toast } from "../components/toast";
 import { CONTEXT_ATTR, readContext, type YokeContext } from "../context";
 import { h } from "../dom";
 import type { Project } from "../logic";
@@ -233,7 +235,7 @@ export function installDragToChat(): void {
           if (popover === pop) popover = null;
         }, attachment);
         popover = pop;
-      }, block === null));
+      }, block === null, () => void startSelectionVideo(call, rect, (text) => toast(text))));
     } catch {
       if (capture === rect && stillHere()) captureFailed(outline);
     } finally {

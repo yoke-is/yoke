@@ -180,6 +180,7 @@
 //   sessions-pending    Memory: the local project hasn't allowed agents' terminal sessions yet
 //   settled             a Concierge question its later post marks settled
 //   shared              a second local project, DROdio's
+//   sharedlist=down|once  Settings' Shared projects can't be read at all, or only the first time
 //   shipped=none|slow   the Deploy tab's shipped list is empty, or takes 3 s
 //   shipping=error|unknown  how the project ships can't be read, or isn't known
 //   signedin            starts signed in, as Ana Lee. host_name and the host's own posts, comments and
@@ -193,6 +194,7 @@
 //   slow                kitchen_status takes 1.5 s and add_project 4 s
 //   solo                the first account is the only Claude account (with accounts)
 //   spend=N             this Mac's Claude login has used N% of its monthly spend cap
+//   stopsharing=lost    Stop sharing gets no answer, and doesn't go through
 //   stopped[=unreadable|node]  everything is stopped (by the key, or by an unreadable record;
 //                       node: this Mac's node hasn't confirmed Stop)
 //   streamstops=hang    the relay never confirms a live stream's stop: it stays Stopping…
@@ -218,6 +220,7 @@
 //   worker-low-disk     Worker setup: the worker is low on disk
 //   worker-no-macs      Worker setup finds no other Macs
 //   worker-new-mac      Worker setup: the Mac is new, so its key waits to be trusted and then its password (any)
+//   worker-no-password=proxied|not_own_key  With worker-new-mac: once trusted, the Mac is one Yoke won't send a password to
 //   worker-one-mac      Worker setup finds one other Mac
 //   worker-slow         Worker setup: sign-in answers take 3 s
 //   worker-tailnet-mac  Worker setup also finds a Mac over Tailscale
@@ -370,6 +373,11 @@ if (params.has("members") && params.has("requests"))
     room.held = room.held.filter((m) => m.member !== member);
     void emit("room-changed", id);
   }
+};
+// `__askToAdd("finch")`: with members, an admitted Owner asks to add an agent while the window is open.
+(window as unknown as { __askToAdd: (name: string) => void }).__askToAdd = (name) => {
+  (rooms.get("01SEEDLOCAL") as { held: unknown[] }).held.push({ member: "m0", id: `held-${name}`, text: `Add a Claude agent called ${name}`, hire: { name, backend: "claude" }, held_at: Date.now() });
+  void emit("room-changed", "01SEEDLOCAL");
 };
 const unreachable = params.has("unreachable");
 /** `?restart=`: the local project's kitchen, or with `mac-` the other Mac's, as Yoke starts it again
@@ -1031,6 +1039,8 @@ let lastMove: Record<string, unknown> | null = params.has("moved")
 /** After Move back the watcher holds the moved-back agents, as the core's log says. */
 let movedBack = false;
 const onLiveServer = { relay: "https://yoke.is", test_server: false };
+/** How often `room_owned` was asked, for `?sharedlist=once`. */
+let ownedReads = 0;
 let ownedRooms = [
   { room: "0123456789abcdef0123456789abcdef", created: Date.UTC(2026, 10, 2), project: "p1", name: "Yoke", ...onLiveServer },
   { room: "fedcba9876543210fedcba9876543210", created: Date.UTC(2026, 8, 14), project: null, name: null, ...onLiveServer },
@@ -1872,10 +1882,9 @@ mockIPC(async (cmd, args) => {
       return { issues: 12, github: a.tracker === "beads" ? { pulled: 3, created: 2, updated: 1, pushed: 4, conflicts: 0 } : null };
     case "open_local_web": return null;
     case "change_task_tracker": {
-      const task_tracker = a.selection ? "linear" : "beads";
-      const storage = { ...mockRegistry(a.id).storage, tasks: task_tracker } as Project["storage"];
-      save(load().map(p => p.id === a.id ? { ...p, task_tracker, storage } : p));
-      return task_tracker;
+      const storage = { ...mockRegistry(a.id).storage, tasks: "beads" } as Project["storage"];
+      save(load().map(p => p.id === a.id ? { ...p, task_tracker: "beads", storage } : p));
+      return null;
     }
     case "add_project": {
       if (slow) await new Promise((r) => setTimeout(r, 4000));
@@ -2097,6 +2106,8 @@ mockIPC(async (cmd, args) => {
       if (cmd === "worker_trust" && workerContact === "trust") { workerContact = "login"; workerContactUndo = ["trust"]; }
       if (cmd === "worker_authorize" && workerContact === "login") { workerContact = "ready"; workerContactUndo = [...workerContactUndo, "authorize"]; }
       if (cmd === "worker_contact_undo") { workerContactUndo = workerContactUndo.filter((w) => w !== a.what); workerContact = a.what === "trust" ? "trust" : "login"; }
+      const noPassword = workerContact === "login" ? params.get("worker-no-password") : null;
+      if (noPassword) return { step: "own_key", no_password: noPassword, address: a.host, fingerprint: null, key_type: null, undo: workerContactUndo };
       return { step: workerContact, address: a.host, fingerprint: "SHA256:q2B8m3cT7yVx1LkPz0FhR9wJdA6sNeUoGi4XbM5tKc", key_type: "ssh-ed25519", undo: workerContactUndo };
     }
     case "nearby_macs": await new Promise((r) => setTimeout(r, 400)); return params.has("worker-no-macs") ? [] : params.has("worker-one-mac") ? [{name:"Pool House iMac",host:"Pool-House-iMac.local"}] : [{name:"Pool House iMac",host:"Pool-House-iMac.local"},{name:"Studio Mac mini",host:"Studio-Mac-mini.local"},...(params.has("worker-tailnet-mac") ? [{name:"Office iMac",host:"office-imac.tail1234.ts.net",via:"tailscale"}] : [])];
@@ -2124,6 +2135,8 @@ mockIPC(async (cmd, args) => {
     case "worker_disconnect": return {phase:"blocked",free_gb:0,tools:[],detail:"Worker disconnected. Installed tools and project files were kept.",demo:true};
     case "worker_cancel": return { phase:"blocked",free_gb:39.6,tools:[],detail:"Cancellation requested. Check this Mac to confirm setup stopped. Installed tools and your project files were kept.",demo:true };
     case "chat_history":
+      // `window.__slowHistory = ms`: a chat so long that reading it takes that long.
+      await new Promise((r) => setTimeout(r, (window as unknown as { __slowHistory?: number }).__slowHistory ?? 0));
       // `cursor`: with the cursor the first poll reads on from, as the core answers the host.
       if ((args as { cursor?: unknown }).cursor === true && !guestIn(a.id)) return polled("chat_history", a.id, asRead(a.id, thread(a.id)), undefined);
       return wire("chat_history", referImages(a.id, asRead(a.id, thread(a.id))));
@@ -2329,7 +2342,7 @@ mockIPC(async (cmd, args) => {
     case "notify": {
       const w = window as unknown as { __banners?: unknown[]; __clickBanner?: (i: number) => void };
       (w.__banners ??= []).push(args);
-      w.__clickBanner = (i) => { const b = w.__banners![i] as { thread: string; message?: string }; void emit("attention://open", { thread: b.thread, message: b.message ?? null }); };
+      w.__clickBanner = (i) => { const b = w.__banners![i] as { thread: string; message?: string; inbox?: boolean }; void emit("attention://open", { thread: b.thread, message: b.message ?? null, inbox: !!b.inbox }); };
       return null;
     }
     case "beads_list": {
@@ -2751,8 +2764,11 @@ mockIPC(async (cmd, args) => {
       return null;
     // Your rooms: one for an open project, one opened elsewhere, one on the test server; ?quota=full refuses a new one.
     case "room_owned":
+      if (params.get("sharedlist") === "down" || (params.get("sharedlist") === "once" && ownedReads++ > 0))
+        throw { kind: "failed", message: "Projects shared on Yoke's server aren't listed: Yoke can't reach the sharing service. Check your connection, then try again." };
       return { rooms: ownedRooms, quota: 50, unlisted: [] };
     case "room_delete":
+      if (params.get("stopsharing") === "lost") throw { kind: "failed", message: "Yoke can't reach the sharing service. Check your connection, then try again." };
     {
       const old = ownedRooms.some((r) => r.room === a.room && "old_room" in r);
       ownedRooms = ownedRooms.filter((r) => r.room !== a.room);
@@ -3504,6 +3520,17 @@ mockIPC(async (cmd, args) => {
       // A check holds the recording open with `window.__clipHold`, a promise it settles itself.
       await (window as unknown as { __clipHold?: Promise<void> }).__clipHold;
       return `/tmp/yoke-clips/Yoke-short-${++shots}.mp4`;
+    // A screen video: recording starts at once and Stop answers the saved file; the global Stop
+    // refuses a start as the app's gate does, and a stop after it keeps nothing.
+    case "screen_video_start":
+      if (mockStop.stopped) throw { kind: "stopped", message: "Everything is stopped. Resume to record a video." };
+      return { cap: 180, sound: true };
+    case "screen_video_stop":
+      return mockStop.stopped ? null : { path: `/tmp/yoke-videos/Yoke-video-${++shots}.mp4`, early: false };
+    case "screen_video_recording":
+      return !mockStop.stopped;
+    case "screen_video_reveal":
+      return null;
     case "page_preview_open": {
       const url = new URL(String(a.url));
       if (url.origin !== location.origin) throw {kind:"invalid",message:"The browser mock previews its local fixture only."};

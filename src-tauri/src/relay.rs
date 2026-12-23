@@ -1388,7 +1388,8 @@ fn keep_connected(
             eprintln!("yoke: room connection: {e}");
         }
         let ended = {
-            let h = room.lock().unwrap_or_else(|e| e.into_inner());
+            let mut h = room.lock().unwrap_or_else(|e| e.into_inner());
+            h.lost_track();
             h.is_closed() || h.is_cut_off()
         };
         if online.swap(false, Ordering::Relaxed) || ended {

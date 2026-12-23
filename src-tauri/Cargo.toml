@@ -148,6 +148,19 @@ objc2-av-foundation = { version = "0.3", optional = true, default-features = fal
     "AVCaptureDevice",
     "AVMediaFormat",
 ] }
+# Screen videos (screen_video.rs): Yoke's own windows in the selected area, with the microphone.
+objc2-screen-capture-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "block2",
+    "libc",
+    "objc2-core-foundation",
+    "objc2-core-graphics",
+    "SCShareableContent",
+    "SCStream",
+    "SCRecordingOutput",
+    "SCError",
+] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
 # Natural speech requests must close when Stop or the provider preference cancels them.
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring"], optional = true }

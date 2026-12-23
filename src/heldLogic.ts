@@ -59,3 +59,8 @@ export function denyTip(x: Held, who: string): string {
   if (hireStep(x) === "failed") return `Stop trying to add it; ${who} is told why it didn't start`;
   return `${x.hire ? "Don't add it" : x.offer ? "Don't let it join" : "Don't send it"}; ${who} is told you declined it`;
 }
+
+/** What the host is told when a request from `who` starts to wait for their Approve. */
+export function heldNews(x: Held, who: string): string {
+  return `${who} ${x.hire || x.offer ? "asks to" : "wrote to"} ${heldTo(x)}`;
+}
