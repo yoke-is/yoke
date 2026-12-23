@@ -113,6 +113,12 @@ function readLasts(v: unknown): number | null | undefined | false {
   if (v === null) return null;
   return typeof v === "number" && LINK_LASTS_MS.includes(v) ? v : false;
 }
+/** An `until` from a request body, the exact time a link made again stops, as this relay gave it for
+ *  the link it replaces: undefined when absent, else a time no further off than the longest length. */
+function readUntil(v: unknown, now: number): number | undefined | false {
+  if (v === undefined) return undefined;
+  return Number.isSafeInteger(v) && (v as number) > 0 && (v as number) <= now + Math.max(...LINK_LASTS_MS) ? (v as number) : false;
+}
 /** How long an expired invite is kept, so redeeming it still answers "expired" rather than "unknown". */
 export const INVITE_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 /** Cleanup waits this long past the first item due, so one wake-up removes a batch rather than one row. */
@@ -1005,7 +1011,7 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (pathname === "/invites" && method === "POST") {
       if (control) return error("control_room", 409);
-      const readBody = await jsonWithin<{ role?: unknown; reusable?: unknown; lasts?: unknown }>(request);
+      const readBody = await jsonWithin<{ role?: unknown; reusable?: unknown; lasts?: unknown; until?: unknown }>(request);
       if (readBody instanceof Response) return readBody;
       const body = readBody.body;
       const role = body?.role === undefined ? DEFAULT_ROLE : body.role;
@@ -1015,10 +1021,14 @@ export class Room extends DurableObject<RoomEnv> {
       // Only a reusable link's length is chosen; a single-use invite lasts a week.
       const lasts = readLasts(body?.lasts);
       if (lasts === false || (!reusable && lasts !== undefined)) return error("bad_lasts", 400);
+      const created = Date.now();
+      const until = readUntil(body?.until, created);
+      if (until === false || (until !== undefined && (!reusable || lasts !== undefined))) return error("bad_until", 400);
+      // The link it replaces has run out, so there is nothing to make again.
+      if (until !== undefined && until <= created) return error("ended", 409);
       const id = randomHex(8);
       const secret = randomToken();
-      const created = Date.now();
-      const expires = reusable ? linkExpires(created, lasts ?? null) : created + INVITE_MS;
+      const expires = reusable ? (until ?? linkExpires(created, lasts ?? null)) : created + INVITE_MS;
       this.sql.exec(
         "INSERT INTO invites (id, hash, expires, role, reusable, created) VALUES (?, ?, ?, ?, ?, ?)",
         id, await sha256(secret), expires, role, reusable ? 1 : 0, created,

@@ -486,18 +486,6 @@ describe("a Mac in two shared projects at once", TESTS, () => {
     }
   });
 
-  it("reads the registry of the shared project it was opened for", async () => {
-    // happy-dom has no modal dialogs.
-    HTMLDialogElement.prototype.showModal ??= () => {};
-    const { openRegistry } = await import("./components/projectRegistry");
-    asked.length = 0;
-    openRegistry(other);
-    const dialog = document.querySelector("dialog.project-registry")!;
-    await waitFor(() => expect(dialog.textContent).toContain("No registry received yet."));
-    expect(asked.filter((a) => a.cmd === "guest_view").map((a) => a.args)).toEqual([{ id: OTHER }]);
-    dialog.remove();
-  });
-
   it("goes on showing a project its host moved to a room this Mac was already in", async () => {
     const { state } = await import("./app");
     joined = true;

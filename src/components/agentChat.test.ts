@@ -474,6 +474,35 @@ it("makes a bare pull request number in an agent's line a pill once it is confir
   } finally { app.call.mockImplementation(async () => null); }
 });
 
+it("keeps a pill that arrives in a closed line out of the Tab order until the line opens, and in it when the line is open", async () => {
+  const { chat } = await import("../chat");
+  (await import("./agentChatLogPanel")).dropAgentChatLogs(new Set());
+  const agentChatLogPanel = await logPanel();
+  let answer = () => {};
+  const asked = new Promise<void>((resolve) => { answer = resolve; });
+  app.call.mockImplementation((async (cmd: string, args?: { number: number }) => {
+    if (cmd !== "pull_request") return null;
+    await asked;
+    return { repo: "team/app", url: `https://github.com/team/app/pull/${args!.number}`, state: "open" };
+  }) as never);
+  try {
+    const line = (id: string, at: number, number: number) => ({ type: "agent_chat" as const, id, at, from: { name: "AD", project: "p" }, to: { name: "cook", project: "p" }, text: `Second look at #${number}` });
+    chat.threads.set("p", [line("shut", 1, 971), line("open", 2, 972)]);
+    document.body.replaceChildren(agentChatLogPanel(p as never));
+    const row = (id: string) => document.querySelector<HTMLDetailsElement>(`details[data-msg="${id}"]`)!;
+    const pill = (id: string) => row(id).querySelector<HTMLButtonElement>(":scope > summary .pr-pill");
+    const toggle = (id: string, open: boolean) => { row(id).open = open; row(id).dispatchEvent(new Event("toggle")); };
+    toggle("open", true);
+    expect([pill("shut"), pill("open")]).toEqual([null, null]);
+    answer();
+    await vi.waitFor(() => expect([pill("shut"), pill("open")]).not.toContain(null));
+    expect(pill("shut")!.tabIndex).toBe(-1);
+    expect(pill("open")!.tabIndex).toBe(0);
+    toggle("shut", true);
+    expect(pill("shut")!.tabIndex).toBe(0);
+  } finally { app.call.mockImplementation(async () => null); }
+});
+
 it("puts the keyboard on a settling line that asks something new, drawn as a Needs you row", async () => {
   const { chat } = await import("../chat");
   const { NEEDS_ANSWER_MARKER } = await import("../thread");

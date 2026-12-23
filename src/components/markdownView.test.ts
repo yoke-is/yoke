@@ -1,9 +1,10 @@
 // @vitest-environment happy-dom
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { chatMarkdownCases, chatMarkdownShape } from "../chatMarkdownShape";
 
 const call = vi.fn(async (..._a: unknown[]) => null as unknown);
-vi.mock("../app", () => ({ call }));
+const state = { role: "host", selected: "P", joined: [] as { room: string }[] };
+vi.mock("../app", () => ({ call, state }));
 
 describe("links in chat messages", () => {
   it("make a reply's bare URLs and Markdown links open in the default browser", async () => {
@@ -27,6 +28,100 @@ describe("links in chat messages", () => {
     expect([a?.textContent, a?.dataset.href]).toEqual(["yoke.is", "https://yoke.is"]);
     a?.click();
     expect(call).toHaveBeenLastCalledWith("open_url", { url: "https://yoke.is" });
+  });
+});
+
+describe("links to a document in the project's folder", () => {
+  const PATH = "/Users/ada/site/docs/autonomy-by-role-evaluation.md";
+  const drawn = async (text: string) => {
+    const { markdown } = await import("./markdownView");
+    const at = document.createElement("div");
+    at.append(...markdown(text, undefined, undefined, "", undefined, "P"));
+    document.body.append(at);
+    return at;
+  };
+  const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
+  afterEach(() => {
+    dialog()?.querySelector<HTMLElement>(".doc-close")?.click();
+    document.body.replaceChildren();
+    state.role = "host";
+    state.joined = [];
+    call.mockImplementation(async () => null);
+  });
+
+  it("open the document in Yoke, drawn as Markdown, and give focus back when it closes", async () => {
+    call.mockImplementation(async (cmd) => (cmd === "document_read" ? { name: "autonomy-by-role-evaluation.md", text: "# Verdict\n\n- one\n\n<b>raw</b>" } : null));
+    const at = await drawn(`See [the evaluation](${PATH}).`);
+    expect(at.textContent).toBe("See the evaluation.");
+    const link = at.querySelector<HTMLElement>('[role="link"]')!;
+    expect([link.tabIndex, link.hasAttribute("href")]).toEqual([0, false]);
+    link.focus();
+    link.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    expect(call).toHaveBeenLastCalledWith("document_read", { id: "P", path: PATH });
+    await vi.waitFor(() => expect(dialog()?.querySelector("li")?.textContent).toBe("one"));
+    expect(dialog()!.getAttribute("aria-label")).toBe("autonomy-by-role-evaluation.md");
+    expect(dialog()!.querySelector(".doc-body b")).toBeNull();
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    expect(dialog()).toBeNull();
+    expect(document.activeElement).toBe(link);
+  });
+
+  it("shows a text file's words as written, not as Markdown", async () => {
+    call.mockImplementation(async () => ({ name: "notes.txt", text: "*as is*" }));
+    const at = await drawn("[notes](notes.txt)");
+    at.querySelector<HTMLElement>('[role="link"]')!.click();
+    await vi.waitFor(() => expect(dialog()?.querySelector(".doc-body pre")?.textContent).toBe("*as is*"));
+  });
+
+  it.each([
+    ["docs/plan.md", "docs/details.md"],
+    ["plan.md", "details.md"],
+    ["/Users/ada/site/docs/plan.md", "/Users/ada/site/docs/details.md"],
+  ])("in an opened document (%s) are read from that document's folder", async (opened, nested) => {
+    call.mockImplementation(async (cmd) => (cmd === "document_read" ? { name: "plan.md", text: "[details](details.md) [other](/Users/ada/site/other.md)" } : null));
+    const at = await drawn(`[plan](${opened})`);
+    at.querySelector<HTMLElement>('[role="link"]')!.click();
+    await vi.waitFor(() => expect(dialog()?.querySelectorAll('.doc-body [role="link"]').length).toBe(2));
+    const [details, other] = dialog()!.querySelectorAll<HTMLElement>('.doc-body [role="link"]');
+    details.click();
+    expect(call).toHaveBeenLastCalledWith("document_read", { id: "P", path: nested });
+    other.click();
+    expect(call).toHaveBeenLastCalledWith("document_read", { id: "P", path: "/Users/ada/site/other.md" });
+    for (const close of document.querySelectorAll<HTMLElement>(".doc-close")) close.click();
+  });
+
+  it("say why a document can't be shown, in the core's words", async () => {
+    call.mockImplementation(async (cmd) => {
+      if (cmd === "document_read") throw { kind: "refused", message: "There is no such document in the project's folder." };
+      return null;
+    });
+    const at = await drawn("[gone](docs/gone.md)");
+    at.querySelector<HTMLElement>('[role="link"]')!.click();
+    await vi.waitFor(() => expect(dialog()?.querySelector('[role="alert"]')?.textContent).toBe("There is no such document in the project's folder."));
+  });
+
+  it("show nothing of a document that arrives after its dialog closed", async () => {
+    let answer = (_: unknown) => {};
+    call.mockImplementation(() => new Promise((r) => (answer = r)));
+    const at = await drawn("[plan](docs/plan.md)");
+    at.querySelector<HTMLElement>('[role="link"]')!.click();
+    dialog()!.querySelector<HTMLElement>(".doc-close")!.click();
+    answer({ name: "plan.md", text: "late" });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(dialog()).toBeNull();
+    expect(document.body.textContent).not.toContain("late");
+  });
+
+  it("tell a guest it isn't shared, ask for nothing, and don't show where it is", async () => {
+    state.joined = [{ room: "elsewhere" }, { room: "P" }];
+    call.mockClear();
+    const at = await drawn(`See [the evaluation](${PATH}).`);
+    expect(at.textContent).toBe("See the evaluation (not shared with you).");
+    expect(at.innerHTML).not.toContain("/Users/ada");
+    expect(at.querySelector('[role="link"]')).toBeNull();
+    at.querySelector<HTMLElement>(".doc-unshared")!.click();
+    expect(call).not.toHaveBeenCalled();
+    expect(dialog()).toBeNull();
   });
 });
 
