@@ -442,6 +442,7 @@ async function relabel(p: Project, l: LabelCount, to: string | null) {
   // One a first try changed only in case still has the label: it isn't changed, or counted, twice.
   const todo = toRelabel(l, to);
   let left = todo.length;
+  let moved = false;
   let unfinished: { name: string; to: string | null } | undefined;
   try {
     for (const { item: i, labels } of todo) {
@@ -452,6 +453,8 @@ async function relabel(p: Project, l: LabelCount, to: string | null) {
       left--;
     }
     f.renaming = undefined;
+    // A filter already on the new name isn't the rename's to take back.
+    moved = f.chosen.some((c) => sameLabel(c, l.name)) && !f.chosen.some((c) => to !== null && sameLabel(c, to));
     f.chosen = relabelled(f.chosen, l.name, to);
   } catch (e) {
     unfinished = { name, to };
@@ -460,7 +463,7 @@ async function relabel(p: Project, l: LabelCount, to: string | null) {
   f.saving = false;
   if (edits.length) {
     const on = `${edits.length} ${edits.length === 1 ? "item" : "items"}`;
-    s.edited = { says: to === null ? `Took the label ${name} off ${on}.` : `Renamed the label ${name} to ${to} on ${on}.`, title: `the label ${name}`, edits, unfinished, ...(to === null ? {} : { renamed: { from: name, to } }) };
+    s.edited = { says: to === null ? `Took the label ${name} off ${on}.` : `Renamed the label ${name} to ${to} on ${on}.`, title: `the label ${name}`, edits, unfinished, ...(to !== null && moved ? { renamed: { from: name, to } } : {}) };
   }
   render();
 }

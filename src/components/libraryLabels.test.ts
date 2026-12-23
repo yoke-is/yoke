@@ -153,7 +153,8 @@ it("counts a second try once per item when only a label's case changes, with Und
   expect(shelf.map((i) => i.labels)).toEqual([["launch"], ["Launch"]]);
 });
 
-it("merges a label into one its items already have", async () => {
+it("merges a label into one its items already have, leaving a filter on that one alone", async () => {
+  $('[data-item="a"] .lib-label').click();
   named("Labels").click();
   named("Rename the label Q1").click();
   (named("New name for the label Q1") as HTMLInputElement).value = "Launch";
@@ -163,6 +164,7 @@ it("merges a label into one its items already have", async () => {
   named("Undo").click();
   await settle();
   expect(labelsOn("b")).toEqual(["Image", "Launch", "Q1"]);
+  expect([$(".lib-chosen").textContent, titles()]).toEqual(["LabelledLaunch", ["Plan", "Shot"]]);
 });
 
 it("keeps the rename form and one Undo when the items spell the label differently", async () => {
