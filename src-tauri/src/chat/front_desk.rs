@@ -199,7 +199,8 @@ fn sent_to(cook: Option<&str>, routed: &str) -> bool {
 /// false when the ask didn't go.
 fn ask_lead_to_answer(b: &KitchenBridge, project: &Project, id: &str) -> bool {
     let ask = format!(
-        "no researcher could take msg-{id}, which you handed off. Answer it yourself: write ~/.yoke/replies/{id}.md using a temporary file and atomic rename."
+        "no researcher could take msg-{id}, which you handed off. Answer it yourself: write ~/.yoke/replies/{id}.md using a temporary file and atomic rename.{}",
+        preamble::NAME_THREAD_ASK
     );
     match b.send_yoke_ask(project, CHIEF_OF_STAFF, &ask) {
         Ok(_) => true,
@@ -287,8 +288,8 @@ fn ask_lead_to_follow_up(
     owed.ask_tried = now;
     write_json(&record, &owed)?;
     let ask = format!(
-        "@{}'s findings on msg-{id} now show under it in the project chat, and are in ~/.yoke/replies/shown/{}. The message is still open and yours to answer. Read them, start or queue any work it asks for, then write your answer, with who has the work, to ~/.yoke/replies/{}.md using a temporary file and atomic rename.",
-        owed.label, owed.findings, owed.answer
+        "@{}'s findings on msg-{id} now show under it in the project chat, and are in ~/.yoke/replies/shown/{}. The message is still open and yours to answer. Read them, start or queue any work it asks for, then write your answer, with who has the work, to ~/.yoke/replies/{}.md using a temporary file and atomic rename.{}",
+        owed.label, owed.findings, owed.answer, preamble::NAME_THREAD_ASK
     );
     match b.send_yoke_ask(project, CHIEF_OF_STAFF, &ask) {
         // One that may have gone isn't sent again: the message still shows as waiting for the lead.
@@ -579,7 +580,8 @@ impl Threads {
             helper_reply: Some(reply_id.clone()),
             storage: crate::storage::brief(b.store(), project)?,
             owner: b.asked_by_owner(project, author),
-            names_thread: true,
+            // The lead's own answer names it, once it has the findings.
+            names_thread: !lead,
             ..Scope::default()
         };
         let original = crate::bridge::with_library(b.store().dir(), project, thread, author, text);
@@ -1471,6 +1473,7 @@ mod tests {
             "Yoke, not a person, asks: @researcher-1's findings on msg-",
             id,
             "The message is still open and yours to answer.",
+            "<!-- yoke:thread-name Checkout page crash -->",
             "start or queue any work it asks for",
             &format!("~/.yoke/replies/shown/{file}"),
             &format!("~/.yoke/replies/{answer}.md"),

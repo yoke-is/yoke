@@ -26,7 +26,7 @@ export function threadName(project: string, root: string): ThreadName {
   async function rename(name: string, undoing = false): Promise<string | null> {
     try {
       const before = await renameThread(project, root, name);
-      if (undoing) say();
+      if (undoing || before === name) say();
       else say("Renamed. ", button("Undo", () => void rename(before, true), "link"));
     } catch (e) {
       const why = (e as UiError | null)?.message ?? "Couldn't rename the thread.";

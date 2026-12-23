@@ -727,6 +727,11 @@ pub fn name_thread(
     name: &str,
     by: &str,
 ) -> Result<(View, Option<String>)> {
+    // Any id a reply can quote (`decodeReply` in src/replyLogic.ts), as a thread can hang from it.
+    let known = |c: char| c.is_ascii_alphanumeric() || "_.-".contains(c);
+    if root.is_empty() || root.len() > 128 || !root.chars().all(known) {
+        return Err(BridgeError::Invalid("That thread is gone.".into()));
+    }
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
     if name.chars().count() > MAX_THREAD_NAME {
         return Err(BridgeError::Invalid(format!(
@@ -1296,6 +1301,16 @@ mod tests {
         let why = long.unwrap_err().to_string();
         assert!(why.contains("at most 60 characters"), "{why}");
         name(&"é".repeat(60));
+
+        let (v, _) =
+            name_thread(d.path(), "P", "plow-outbox-ask_ap.md", "Asked AP", "Dan").unwrap();
+        assert_eq!(v.threads["plow-outbox-ask_ap.md"], "Asked AP");
+        for bad in ["", "a b", "a\n", &"a".repeat(129)] {
+            assert!(
+                name_thread(d.path(), "P", bad, "x", "Dan").is_err(),
+                "{bad}"
+            );
+        }
 
         let log = std::fs::read_to_string(d.path().join("channels/P.jsonl")).unwrap();
         let line: serde_json::Value = serde_json::from_str(log.lines().nth(1).unwrap()).unwrap();

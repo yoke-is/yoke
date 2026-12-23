@@ -63,6 +63,9 @@ describe("a thread's name", () => {
 
   it("isn't read from code, which only shows how the mark is written", () => {
     expect(name(sent("a", 1), named("a", 2, "```\n<!-- yoke:thread-name Example -->\n```"))).toBe("");
+    expect(name(sent("a", 1), named("a", 2, "~~~\n<!-- yoke:thread-name Never closed -->"))).toBe("");
+    expect(name(sent("a", 1), named("a", 2, mark("After code").replace("Done.", "```sh\nls\n```")))).toBe("After code");
+    expect(name(sent("a", 1), named("a", 2, mark("Fences").replace("Done.", "Wrap it in ``` or ~~~.")))).toBe("Fences");
   });
 
   it("is one plain line, cut after a whole word when it is long", () => {

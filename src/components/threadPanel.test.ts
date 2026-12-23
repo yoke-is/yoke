@@ -210,6 +210,11 @@ describe("the thread panel", () => {
       await flush();
       expect([heading(), mac.threads, openThread("p")?.root]).toEqual(["Which logo?", {}, "a"]);
       pencil().click();
+      input()!.value = "";
+      press("Enter");
+      await flush();
+      expect([heading(), note().textContent], "nothing to undo").toEqual(["Which logo?", ""]);
+      pencil().click();
       input()!.value = "refused";
       press("Enter");
       await flush();

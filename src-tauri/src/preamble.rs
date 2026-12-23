@@ -252,6 +252,9 @@ const NAME_THREAD: &str =
   <!-- yoke:thread-name Checkout page crash -->
 ";
 
+/// The same, for an ask to the lead for an answer it still owes.
+pub(crate) const NAME_THREAD_ASK: &str = " End the answer with a line that never shows, naming in 2 to 6 plain words what the conversation is about: <!-- yoke:thread-name Checkout page crash -->";
+
 /// Whether `text` was posted in a card's Discussion: it begins "re: epic-…" or
 /// "re: task-…", after any leading @mention.
 fn in_card_discussion(text: &str) -> bool {

@@ -133,7 +133,7 @@ export function privateIds(events: readonly ChatEvent[]): ReadonlySet<string> {
 export const THREAD_NAME_MAX = 60;
 const NAMED = /^[ \t]*<!-- yoke:thread-name (.+?) -->[ \t]*$/m;
 /** A block of code, where the mark is only an example. */
-const CODE = /`{3}[\s\S]*?(?:`{3}|$)|~~~[\s\S]*?(?:~~~|$)/g;
+const CODE = /^[ \t]*(`{3,}|~{3,})[^\n]*(?:\n[\s\S]*?^[ \t]*\1|[\s\S]*)/gm;
 
 /** `text` on one line, in at most `THREAD_NAME_MAX` characters, cut after a whole word if it can be. */
 function short(text: string): string {

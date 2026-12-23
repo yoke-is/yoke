@@ -3502,9 +3502,6 @@ async fn thread_rename(
     message: String,
     name: String,
 ) -> R<serde_json::Value> {
-    if !is_message_id(&message) {
-        return Err(BridgeError::Invalid("That thread is gone.".into()).into());
-    }
     blocking(&b, move |b| {
         b.store().get_project(&id)?;
         let author = b.host_author().name;
