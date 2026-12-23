@@ -575,8 +575,8 @@ impl Store {
     }
 
     /// Adds everything `from` holds to this copy: its conversations, each message once, its read
-    /// marks, and what was deleted there with its day to undo. `from` goes once all of it is here,
-    /// so one that failed can be tried again.
+    /// marks, and what was deleted there with its day to undo. `from` is left as it is, so one
+    /// that failed can be tried again.
     pub fn take_in(&self, from: &Store) -> io::Result<()> {
         let entries = match std::fs::read_dir(&from.dir) {
             Ok(e) => e,
@@ -611,11 +611,21 @@ impl Store {
                 }
             }
         }
-        // All of it is here: a copy left behind is only space.
-        if let Err(e) = std::fs::remove_dir_all(&from.dir) {
-            eprintln!("yoke: couldn't delete the direct messages of a room a project left: {e}");
-        }
         Ok(())
+    }
+
+    /// Deletes everything this Mac keeps here, once another copy has taken it in.
+    pub fn discard(&self) -> io::Result<()> {
+        match std::fs::remove_dir_all(&self.dir) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether this Mac keeps any direct messages of the room.
+    #[cfg(test)]
+    pub fn exists(&self) -> bool {
+        self.dir.exists()
     }
 
     /// Brings back the latest copy of the conversation with `other` deleted within the day at
@@ -624,7 +634,8 @@ impl Store {
         self.file(other)?;
         self.prune(now);
         let changes = self.changes();
-        let Some(del) = changes.iter().rev().find(|c| {
+        // By time, not place: deletes taken in from another copy come after this one's.
+        let left = changes.iter().filter(|c| {
             c.what == "delete"
                 && c.with == other
                 && now.saturating_sub(c.at) < KEEP_DELETED_MS
@@ -632,7 +643,8 @@ impl Store {
                 && !changes
                     .iter()
                     .any(|u| u.undid == Some(c.at) && u.with == other)
-        }) else {
+        });
+        let Some(del) = left.max_by_key(|c| c.at) else {
             return Ok(false);
         };
         let kept = self.kept(other, del.at);
@@ -695,10 +707,29 @@ mod tests {
         assert!(b.wrote_to("me", "cy").unwrap());
         assert!(b.unforget("cy", 7).unwrap());
         assert_eq!(texts("cy"), ["deleted there"]);
-        assert!(!a.dir.exists());
-        // Nothing left to take in changes nothing.
+        // Taking it in again changes nothing.
         b.take_in(&a).unwrap();
         assert_eq!(texts("bo").len(), 3);
+    }
+
+    #[test]
+    fn undo_after_taking_in_another_copy_brings_back_the_latest_delete_first() {
+        let d = tmp();
+        let (a, b) = (Store::new(d.path(), "a"), Store::new(d.path(), "b"));
+        for (store, text, at) in [(&a, "deleted first", 1), (&b, "deleted last", 3)] {
+            let m = compose("me", "bo", text, at).unwrap();
+            store.keep("me", &m, at).unwrap();
+            store.forget("bo", at + 1).unwrap();
+        }
+        b.take_in(&a).unwrap();
+        let texts = || -> Vec<String> {
+            let c = b.conversation("me", "bo").unwrap();
+            c.into_iter().map(|s| s.message.text).collect()
+        };
+        assert!(b.unforget("bo", 5).unwrap());
+        assert_eq!(texts(), ["deleted last"]);
+        assert!(b.unforget("bo", 6).unwrap());
+        assert_eq!(texts().len(), 2);
     }
 
     #[test]

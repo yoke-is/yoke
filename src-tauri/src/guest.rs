@@ -2743,7 +2743,8 @@ enum Beside {
 /// Before `this` moves to the room `to`: if that room is joined already, keep one of the two. A
 /// move keeps the room key, so only the same key makes it the same project: without that, a host
 /// could have what this person wrote to them go to another project. This one goes only once the
-/// other holds its direct messages and unsent messages on disk.
+/// other holds its direct messages and unsent messages on disk. Its lock is held until then, so
+/// what is written to it meanwhile waits, and is refused once it is gone rather than lost with it.
 fn fold(rooms: &Rooms, this: &Arc<Mutex<GuestRoom>>, to: &str) -> Beside {
     let other = rooms
         .lock()
@@ -2754,29 +2755,25 @@ fn fold(rooms: &Rooms, this: &Arc<Mutex<GuestRoom>>, to: &str) -> Beside {
     let Some(other) = other else {
         return Beside::No;
     };
-    let (from, key, member, outbox, dms) = {
-        let r = lock_room(this);
-        let j = &r.j;
-        let (from, key, member) = (j.room.clone(), j.key.clone(), j.member.clone());
-        (from, key, member, j.outbox.clone(), r.dms())
-    };
+    let mut r = lock_room(this);
+    let dms = r.dms();
     {
         let mut o = lock_room(&other);
         if o.j.key.is_empty() || o.left {
             return Beside::NotYet;
         }
-        if o.j.key != key {
+        if o.j.key != r.j.key {
             return Beside::Apart("the new room is another project this Mac joined");
         }
-        if o.j.member == member {
+        if o.j.member == r.j.member {
             if let Err(e) = o.dms().take_in(&dms) {
                 eprintln!("yoke: bringing direct messages along with a move: {e}");
                 return Beside::NotYet;
             }
             let was = o.j.outbox.clone();
-            for p in outbox {
+            for p in &r.j.outbox {
                 if !o.j.outbox.iter().any(|q| q.id == p.id) {
-                    o.j.outbox.push(p);
+                    o.j.outbox.push(p.clone());
                 }
             }
             if let Err(e) = o.save() {
@@ -2784,17 +2781,21 @@ fn fold(rooms: &Rooms, this: &Arc<Mutex<GuestRoom>>, to: &str) -> Beside {
                 o.j.outbox = was;
                 return Beside::NotYet;
             }
-        } else if !outbox.is_empty() {
+            // All of it is there: a copy left behind is only space.
+            if let Err(e) = dms.discard() {
+                eprintln!("yoke: deleting the direct messages of a room a project left: {e}");
+            }
+        } else if !r.j.outbox.is_empty() {
             return Beside::Apart("this Mac joined the new room as another account, and what this one wrote is unsent");
         }
-        o.moved_from.push(from);
+        o.moved_from.push(r.j.room.clone());
     }
     let mut list = rooms.lock().unwrap();
     if let Some(i) = list.iter().position(|l| Arc::ptr_eq(&l.room, this)) {
         list.remove(i).stop.store(true, Ordering::Relaxed);
     }
     drop(list);
-    if let Err(e) = lock_room(this).close() {
+    if let Err(e) = r.close() {
         eprintln!("yoke: forgetting the room a project moved from: {e}");
     }
     Beside::Folded
@@ -11260,6 +11261,7 @@ pub(crate) mod tests {
     fn a_moved_project_stays_as_it_was_until_the_joined_room_has_saved_what_was_unsent() {
         let d = tempfile::tempdir().unwrap();
         let g = moving_beside(d.path(), None);
+        let (old, _) = g.dms(ROOM).unwrap();
         let path = g.with(NEW_ROOM, |r| r.path.clone()).unwrap();
         // A folder in the way of the file it saves through.
         let tmp = path.with_extension("tmp");
@@ -11268,10 +11270,41 @@ pub(crate) mod tests {
         assert_eq!(rooms_of(&g), [ROOM, NEW_ROOM]);
         assert_eq!(outbox(&g, ROOM), ["not gone yet"]);
         assert!(outbox(&g, NEW_ROOM).is_empty());
+        let texts = |id: &str| -> Vec<String> {
+            let c = g.dms(id).unwrap().0.conversation("m1", "host-me").unwrap();
+            c.into_iter().map(|s| s.message.text).collect()
+        };
+        assert_eq!(texts(ROOM), ["before the move"]);
         std::fs::remove_dir(&tmp).unwrap();
         assert!(follow_first(&g, &MoveRelay::default()).is_none());
         assert_eq!(rooms_of(&g), [NEW_ROOM]);
         assert_eq!(outbox(&g, NEW_ROOM), ["not gone yet"]);
+        assert_eq!(texts(NEW_ROOM), ["before the move"]);
+        assert!(!old.exists());
+    }
+
+    #[test]
+    fn a_message_written_while_two_copies_become_one_is_kept_or_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let g = moving_beside(d.path(), None);
+        let new = {
+            let list = g.rooms.lock().unwrap();
+            Arc::clone(&list.iter().find(|l| l.id == NEW_ROOM).unwrap().room)
+        };
+        // The joined room is busy, so the move waits partway.
+        let busy = lock_room(&new);
+        let sent = std::thread::scope(|s| {
+            let moving = s.spawn(|| follow_first(&g, &MoveRelay::default()));
+            std::thread::sleep(Duration::from_millis(200));
+            let send = s.spawn(|| g.with(ROOM, |r| r.queue("written meanwhile", None)));
+            std::thread::sleep(Duration::from_millis(200));
+            drop(busy);
+            assert!(moving.join().unwrap().is_none());
+            send.join().unwrap()
+        });
+        assert_eq!(rooms_of(&g), [NEW_ROOM]);
+        let kept = outbox(&g, NEW_ROOM).contains(&"written meanwhile".to_string());
+        assert_eq!(matches!(sent, Ok(Ok(()))), kept, "{sent:?}");
     }
 
     #[test]
