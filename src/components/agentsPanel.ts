@@ -64,6 +64,13 @@ const BEADS_MS = 60_000;
  *  holds only some of them, those alone. */
 export function agentsPanel(p: Project): HTMLElement {
   if (onServer(p.id)) return serverAgents(p);
+  const panel = swarmAgents(p);
+  const times = limitedChannel(p.id) ? null : replyTimes(p);
+  if (times) panel.append(times);
+  return panel;
+}
+
+function swarmAgents(p: Project): HTMLElement {
   const only = limitedChannel(p.id);
   const st = state.status.get(p.id);
   const problem = remoteProblem(p, st);
@@ -162,7 +169,7 @@ export function agentsPanel(p: Project): HTMLElement {
   // The room never carries what agents say to each other, so a guest's log would always be empty.
   const log = isGuestIn(p.id) ? null : agentChatLogButton(p, AGENT_CHAT_LOG_TITLE, unreadCount(p.id, "agents"));
   const heading = h("h2", {}, `Agents in ${only ? `#${only.name}` : p.name}`);
-  return withHelpAsk(h("aside", { class: "panel" }, h("div", { class: "panel-head" }, heading, log), makeRemoteAgent(p), only ? null : savedFrontDesk(p, st), body, only ? null : ownerAgentsGroup(p), only ? null : nodeAgents(p), only ? null : sessionGroup(p, (name) => openSessionSetup(p.id, name)), only ? null : plowChatsGroup(p), only ? null : replyTimes(p)), heading, "the agents list");
+  return withHelpAsk(h("aside", { class: "panel" }, h("div", { class: "panel-head" }, heading, log), makeRemoteAgent(p), only ? null : savedFrontDesk(p, st), body, only ? null : ownerAgentsGroup(p), only ? null : nodeAgents(p), only ? null : sessionGroup(p, (name) => openSessionSetup(p.id, name)), only ? null : plowChatsGroup(p)), heading, "the agents list");
 }
 
 /** The agents of a project on the server: those that have written in its chat, and whose each is. The
