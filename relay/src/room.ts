@@ -1320,6 +1320,8 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (route === "POST /import/finish") return this.finishImport(author, id, fields);
     if (route === "POST /messages") return this.log.once(author, id, () => this.log.post(author, id as string, fields, canWrite));
+    const message = /^DELETE \/messages\/([\w-]+)$/.exec(route);
+    if (message) return this.log.once(author, id, () => this.log.deleteMessage(author, message[1], fields));
     if (route === "POST /requests/stop") return this.log.once(author, id, () => this.log.stopRequests(author, fields));
     const request = /^PATCH \/requests\/([\w-]+)$/.exec(route);
     if (request) return this.log.once(author, id, () => this.log.setRequest(author, request[1], fields));
