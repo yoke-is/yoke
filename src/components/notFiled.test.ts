@@ -79,7 +79,7 @@ describe("not filed yet", () => {
 
   it("waits for a read of the tasks only on a message with a reply newer than the last one", async () => {
     const { chat } = await import("../chat");
-    const { chatView } = await import("./chatView");
+    const { chatView } = await import("./threadTestHelpers");
     app.state.projects = [p];
     chat.beadIds.set("p", new Set(["yoke-7k2"]));
     const newest = { type: "reply" as const, id: "m2", at: 4, file: "m2.md", seq: null, is_final: true, text: "Done, it is dark now." };
