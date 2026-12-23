@@ -13,7 +13,7 @@ import { chromium, webkit } from 'playwright-core';
 const out = process.argv[2];
 if (out) mkdirSync(out, { recursive: true });
 const PROJECT = '01SEEDLOCAL';
-const CARDS = { task: 'yoke-7k2.4', epic: 'yoke-7k2', blocked: 'yoke-7k2.5' };
+const CARDS = { task: 'yoke-7k2.4', epic: 'yoke-7k2', blocked: 'yoke-7k2.5', needs: 'yoke-7k2.7' };
 const KINDS = ['task', 'epic', 'blocked'];
 const SIZES = [['wide', 1280, 900], ['narrow', 700, 800], ['phone', 390, 760], ['short', 1000, 560]];
 
@@ -265,6 +265,29 @@ async function beside(browser, engine) {
   return `${engine} beside the chat`;
 }
 
+/** Folding ARCI on a card that needs the person never takes its answer buttons, or the heading just
+ *  pressed, out of view. */
+async function needsYou(browser, engine, size) {
+  const name = `${engine} ${size[0]} needs you`;
+  const { page, context, errors } = await open(browser, size, CARDS.needs);
+  const answers = () => page.evaluate(() => {
+    const meta = document.querySelector('.drawer .task-meta').getBoundingClientRect();
+    return [...document.querySelectorAll('.drawer .unblock.needs-you button, .drawer .arci-toggle')]
+      .filter((b) => { const r = b.getBoundingClientRect(); return r.height && r.top >= meta.top - 0.5 && r.bottom <= meta.bottom + 0.5; }).map((b) => b.textContent.trim());
+  });
+  const before = await answers();
+  assert.ok(before.length > 1, `${name}: an answer and ARCI's heading are in view: ${before}`);
+  const toggle = page.locator('.drawer .arci-toggle');
+  await toggle.focus();
+  await page.keyboard.press('Enter');
+  await page.locator('.drawer .arci-row').first().waitFor({ state: 'detached' });
+  assert.deepEqual(await answers(), before, `${name}: they stay in view with ARCI folded`);
+  if (out) await page.screenshot({ path: `${out}/${engine}-${size[0]}-needs-you-folded.png` });
+  assert.deepEqual(errors, [], name);
+  await context.close();
+  return name;
+}
+
 const engines = { chromium, webkit };
 await Promise.all(Object.entries(engines).map(async ([engine, type]) => {
   const browser = await type.launch({ headless: true, ...(type === chromium && process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
@@ -272,6 +295,7 @@ await Promise.all(Object.entries(engines).map(async ([engine, type]) => {
     const jobs = [
       ...SIZES.flatMap((size) => KINDS.map((kind) => () => layout(browser, engine, size, kind))),
       ...SIZES.map((size) => () => states(browser, engine, size)),
+      ...SIZES.slice(0, 2).map((size) => () => needsYou(browser, engine, size)),
       () => redraw(browser, engine),
       () => saved(browser, engine),
       () => beside(browser, engine),
