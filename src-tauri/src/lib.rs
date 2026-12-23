@@ -8514,7 +8514,8 @@ fn request_cap_host(g: &guest::Guest, project: &str) -> Result<(), UiError> {
     })
 }
 
-/// `project`'s limit on requests from other people each agent on the host's own subscription
+/// `project`'s limit on requests from other people each agent on the host's own Claude or
+/// Codex sign-in, or run by Hermes,
 /// takes a day, for Project details.
 #[tauri::command]
 async fn request_cap(

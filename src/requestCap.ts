@@ -12,7 +12,7 @@ export function refreshRequestCap(field: HTMLElement) {
 const reason = (e: unknown) => (e && typeof e === "object" && "message" in e ? String((e as { message: unknown }).message) : String(e));
 
 /** Project details: how many requests from other people each of `project`'s agents on the
- * host's own subscription takes a day, none until the host sets one. Each change saves at once,
+ * host's own Claude or Codex sign-in, or run by Hermes, takes a day, none until the host sets one. Each change saves at once,
  * with Undo. */
 export function requestCapField(call: Call, project: string): HTMLElement {
   const field = document.createElement("div");
