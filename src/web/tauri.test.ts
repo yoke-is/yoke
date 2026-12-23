@@ -4,6 +4,9 @@ import { BrowserStore } from './store';
 import { createGuestBridge } from './tauri';
 import { encode, open, parseKey, seal } from './seal';
 
+/** No test here reaches the real server: opening a project asks it for the project list. */
+const fetch = (async () => { throw new Error('offline'); }) as typeof globalThis.fetch;
+
 async function rosterBridge(access: string, admitted: boolean, send = vi.fn()) {
   const room = 'a'.repeat(32), relay = 'https://yoke.is', person = 'owner';
   const key = new Uint8Array(32).fill(7), host = 'fixture-host';

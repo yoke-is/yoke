@@ -5,6 +5,9 @@ import { askForNotifications, mayAskForNotifications, showBanner, showCount, typ
 import { BrowserStore } from "./store";
 import { createGuestBridge } from "./tauri";
 
+/** No test here reaches the real server: opening a project asks it for the project list. */
+const fetch = (async () => { throw new Error("offline"); }) as typeof globalThis.fetch;
+
 /** A browser's Notification at `permission`, keeping each one shown. */
 function notifications(permission: string) {
   const shown: { title: string; options?: NotificationOptions; onclick: ((ev: Event) => unknown) | null; close: ReturnType<typeof vi.fn> }[] = [];

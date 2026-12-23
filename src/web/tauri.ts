@@ -28,23 +28,29 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
    *  holds up the window for longer than LIST_WAIT: the projects kept in this browser open without it. */
   async function listMine(person: string): Promise<MyProjects & { failed?: boolean }> {
     if (!person) return { projects: [], invites: [] };
-    const kept = () => (mine?.person === person ? mine.list : { projects: [], invites: [] });
-    if (mine?.person === person && env.now() - mine.at < LIST_FRESH) return kept();
+    const asked = askMine(person);
+    if (!asked) return kept(person);
+    const { done, until } = asked;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const ok = await Promise.race([done, new Promise<false>(r => { timer = setTimeout(() => r(false), Math.max(0, until - Date.now())); })]);
+    clearTimeout(timer);
+    return sub() === person ? { ...kept(person), ...((!ok || mine?.list.incomplete) && { failed: true }) } : { projects: [], invites: [] };
+  }
+  const kept = (person: string): MyProjects => (mine?.person === person ? mine.list : { projects: [], invites: [] });
+  /** The request for the list, started or already under way; null while the one held is fresh. */
+  function askMine(person: string) {
+    if (mine?.person === person && env.now() - mine.at < LIST_FRESH) return null;
     if (asking?.person !== person) {
       const ask = asking = { person, until: Date.now() + LIST_WAIT, done: api.mine().then(list => {
         // Asked before a join or a sign-out since: what it says is out of date.
         if (asking !== ask || !Array.isArray(list.projects) || !Array.isArray(list.invites)) return false;
         // A project that couldn't answer keeps the line it had.
-        const had = list.incomplete ? kept().projects.filter(p => !list.projects.some(x => x.project === p.project)) : [];
+        const had = list.incomplete ? kept(person).projects.filter(p => !list.projects.some(x => x.project === p.project)) : [];
         mine = { person, at: env.now(), list: { ...list, projects: [...list.projects, ...had] } };
         return true;
       }).catch(() => false).finally(() => { if (asking === ask) asking = null; }) };
     }
-    const { done, until } = asking;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const ok = await Promise.race([done, new Promise<false>(r => { timer = setTimeout(() => r(false), Math.max(0, until - Date.now())); })]);
-    clearTimeout(timer);
-    return sub() === person ? { ...kept(), ...((!ok || mine?.list.incomplete) && { failed: true }) } : { projects: [], invites: [] };
+    return asking;
   }
   /** The name of the person whose Mac `id` is on: as their Yoke shares it with the agents, else as the
    *  server lists the project, since a Yoke whose swarm isn't open sends no agents. */
@@ -60,11 +66,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
   /** Reads the list again for the owner of a project just opened, and draws it once it is in. */
   const learnOwner = (r: GuestRoom) => {
     if (ownerOf(r.record)) return;
-    void listMine(r.sub).then(async () => {
-      // A slow answer still names the owner when it comes.
-      if (!ownerOf(r.record)) await asking?.done;
-      if (room === r && ownerOf(r.record)) emit('guest-changed');
-    });
+    void askMine(r.sub)?.done.then(() => { if (room === r && ownerOf(r.record)) emit('guest-changed'); });
   };
   let opening = 0;
   async function openServer(listed: Listed, person: string) {

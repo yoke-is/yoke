@@ -6,6 +6,9 @@ import { encode, open, parseKey, seal } from './seal';
 import { BrowserStore } from './store';
 import { createGuestBridge } from './tauri';
 
+/** No test here reaches the real server: opening a project asks it for the project list. */
+const fetch = (async () => { throw new Error('offline'); }) as typeof globalThis.fetch;
+
 const room = 'a'.repeat(32), relay = 'https://yoke.is', person = 'sam', { host, member } = fixture;
 const key = new Uint8Array(32).fill(7);
 const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));

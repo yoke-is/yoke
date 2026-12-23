@@ -26,7 +26,7 @@ async function guest(access = 'viewer', admitted = true) {
     asked.push({ ...part, ask: JSON.parse(atob(part.data).trim()) });
   });
   const socket = { send, close: vi.fn(), readyState: 1 } as unknown as WebSocket;
-  const bridge = createGuestBridge(store, { fetch, token: async () => 'test', socket: () => socket,
+  const bridge = createGuestBridge(store, { fetch: async () => Response.json({ projects: [], invites: [] }), token: async () => 'test', socket: () => socket,
     persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1000 }, () => person, relay, [relay]);
   await bridge.invoke('guest_open', { room });
   const frame = (data: object) => socket.onmessage!({ data: JSON.stringify(data) } as MessageEvent);
