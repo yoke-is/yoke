@@ -93,6 +93,8 @@ async function profile(browser, viewport, uat, { refuse = false, projects = [], 
   return { open, seen, done, context };
 }
 
+// WebKit on Linux reports a request that leaving the page cuts short as an access-control error.
+const settled = page => page.waitForLoadState('networkidle');
 const signedIn = page => page.getByRole('button', { name: 'Sign out', exact: true }).waitFor({ timeout: 15_000 });
 const signedOut = page => page.getByRole('button', { name: 'Sign up or log in', exact: true }).waitFor({ timeout: 15_000 });
 /** Someone else, Margo, has a project in this browser: signing in as Sam asks to remove it. */
@@ -125,6 +127,7 @@ async function check(name, browser, viewport) {
     const box = await note.boundingBox();
     assert.ok(box.x >= 0 && box.x + box.width <= viewport.width, 'the explanation fits the window');
     await page.screenshot({ path: `${out}/${name}-${size}-signed-in-no-projects.png` });
+    await settled(page);
     await page.reload();
     await signedIn(page);
     assert.equal(seen.authorize, 1, 'a reload keeps the sign-in');
@@ -197,8 +200,7 @@ async function check(name, browser, viewport) {
     await page.goto(app);
     await pressContinue(page);
     await page.getByRole('alert').getByText("Sign-in didn't finish. Try signing in again.").waitFor();
-    // WebKit reports a request the reload cuts short as an access-control error.
-    await page.waitForLoadState('networkidle');
+    await settled(page);
     await page.reload();
     await signedOut(page);
     assert.deepEqual([seen.signIn, seen.authorize], [1, 1], 'no loop');
@@ -257,8 +259,10 @@ async function check(name, browser, viewport) {
       if (!refuse) {
         await shot(page, 'invite-after-sign-in');
         // A second invite opened in the same tab, signed in from the start.
+        await settled(page);
         await page.goto(app);
         await signedIn(page);
+        await settled(page);
         await page.goto(invite);
         await signedIn(page);
         await holds(page, `${when}, signed in already`);
