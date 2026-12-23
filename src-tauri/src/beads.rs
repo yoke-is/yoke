@@ -760,14 +760,16 @@ fn held_for_one_reading(b: &Bead, beads: &[Bead]) -> bool {
 
 /// One bead with its comments, for the card detail.
 pub fn show(b: &KitchenBridge, project: &Project, id: &str) -> Result<BeadDetail> {
-    show_checked(b, project, id, || Ok(()))
+    show_checked(b, project, id, None, || Ok(()))
 }
 
-/// Read a bead with a caller check between the detail and comments commands.
+/// Read a bead with a caller check between the detail and comments commands. `comments` already
+/// read for it are used as they are, without the second command.
 pub(crate) fn show_checked(
     b: &KitchenBridge,
     project: &Project,
     id: &str,
+    comments: Option<Vec<Comment>>,
     before_comments: impl FnOnce() -> Result<()>,
 ) -> Result<BeadDetail> {
     check_bead_id(id)?;
@@ -780,7 +782,10 @@ pub(crate) fn show_checked(
         .next()
         .ok_or_else(|| BridgeError::Failed(format!("no bead {id}")))?;
     before_comments()?;
-    let comments = parse_comments(&bd_read(b, project, &["comments", id, "--json"])?)?;
+    let comments = match comments {
+        Some(comments) => comments,
+        None => parse_comments(&bd_read(b, project, &["comments", id, "--json"])?)?,
+    };
     Ok(BeadDetail { bead, comments })
 }
 
@@ -813,7 +818,7 @@ const COMMENT_READS: usize = 4;
 
 /// The most tasks whose comments are read one bd run each. Every run waits its turn on the
 /// store's lock and opens it, so past this one `bd export` costs less than the runs would.
-const READ_ALONE: usize = 2;
+pub(crate) const READ_ALONE: usize = 2;
 
 /// How long one export's comments may answer another read: long enough for the Board's two reads
 /// of one refresh. Until then a comment deleted and another added since, which leaves the count as
