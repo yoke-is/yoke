@@ -33,7 +33,7 @@ try {
   await openProjectMenu(page);
   await page.getByRole('navigation', { name: 'Projects' }).locator('.proj', { has: page.locator('.name', { hasText: 'Launch' }) }).click();
   await page.locator('.app-bar h1', { hasText: 'Launch' }).waitFor();
-  await page.getByRole('button', { name: 'Add agents', exact: true }).first().click();
+  await page.locator('.panel-add-agent').click();
   const dialog = page.locator('.dialog');
   const mine = dialog.locator('form[aria-label="Your own agent"]');
   await mine.waitFor();
@@ -69,7 +69,7 @@ try {
 
   // A Mac with no project of its own says so.
   await open({ mode: 'guest' });
-  await page.getByRole('button', { name: 'Add agents', exact: true }).first().click();
+  await page.locator('.panel-add-agent').click();
   await dialog.getByRole('button', { name: 'Add a project on this Mac' }).waitFor();
   await dialog.screenshot({ path: join(output, `own-agent-no-project-${tag}.png`), animations: 'disabled' });
   assert.deepEqual(errors, []);
