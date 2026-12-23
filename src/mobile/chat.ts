@@ -31,6 +31,8 @@ export interface Chat {
   shown(): void;
   /** The app core reported on a command. */
   command(id: string, c: CommandState | null): void;
+  /** The phone left its Mac: what was on its way there is gone. */
+  forget(): void;
   /** Ask the core about every message on its way: events can be missed while the page sleeps. */
   refresh(): void;
 }
@@ -87,7 +89,7 @@ export function createChat(deps: ChatDeps): Chat {
         // The Mac may have answered before the id came back.
         refreshOne(id);
       },
-      (e) => change(p.n, (q) => ({ ...q, state: "failed", error: typeof e === "string" ? e : "Try again." })),
+      (e) => change(p.n, (q) => ({ ...q, state: "failed", error: `Not sent. ${typeof e === "string" ? e : "Try again."}` })),
     );
   }
 
@@ -111,10 +113,15 @@ export function createChat(deps: ChatDeps): Chat {
     else refreshOne(p.id!);
   }
 
-  function atEnd() {
-    return page.scrollHeight - page.scrollTop - page.clientHeight < NEAR_END;
-  }
+  /** The newest message was in view when the list last moved. The keyboard, or a taller text box,
+   *  shrinks the list without scrolling it: whoever was at the end stays there. */
+  let following = true;
+  page.addEventListener("scroll", () => {
+    following = page.scrollHeight - page.scrollTop - page.clientHeight < NEAR_END;
+  });
+  new ResizeObserver(() => following && toEnd()).observe(page);
   function toEnd() {
+    following = true;
     page.scrollTop = page.scrollHeight;
   }
 
@@ -129,7 +136,6 @@ export function createChat(deps: ChatDeps): Chat {
 
   function drawLines() {
     if (!s) return;
-    const follow = atEnd();
     pending = stillPending(pending, s.project.id, s.events);
     const mac = "mac" in s.link ? s.link.mac : "your Mac";
     const lines = chatLines(s.events);
@@ -141,7 +147,7 @@ export function createChat(deps: ChatDeps): Chat {
     const live = new Set(rows);
     for (const [k, v] of drawn) if (!live.has(v.el)) drawn.delete(k);
     mount(list, rows.length ? rows : [h("li", { class: "chat-none" }, `No messages yet. Write to ${s.project.name} below.`)]);
-    if (follow) toEnd();
+    if (following) toEnd();
   }
 
   function pendingRow(p: Pending, mac: string): HTMLElement {
@@ -167,6 +173,10 @@ export function createChat(deps: ChatDeps): Chat {
       toEnd();
     },
     command,
+    forget() {
+      pending = [];
+      drawLines();
+    },
     refresh: () => pending.forEach((p) => p.id && refreshOne(p.id)),
     update(next) {
       const opened = s?.project.id !== next.project.id;

@@ -43,12 +43,13 @@ describe("a project's chat lines", () => {
 
 describe("a message on its way", () => {
   const start = () => ({ ...newPending(1, "p1", "hi", [sent("old", "hi", 1)]), id: "c1", state: "queued" as const });
+  const gone = () => ({ ...start(), state: "sent" as const });
 
   it("follows the core forward only, and keeps why the Mac refused it", () => {
     const p = afterCommand(start(), { state: "sent" });
     expect(p.state).toBe("sent");
     expect(afterCommand(p, { state: "queued" })).toBe(p);
-    expect(afterCommand(p, null)).toBe(p);
+    expect(pendingLine(afterCommand(p, null), "imac")).toContain("lost track of it");
     expect(afterCommand(p, { state: "acked", ack: { status: "done" } }).state).toBe("delivered");
     const no = afterCommand(p, { state: "acked", ack: { status: "refused", error: "No such project on this Mac." } });
     expect(pendingLine(no, "imac")).toBe("Not sent. No such project on this Mac.");
@@ -56,19 +57,23 @@ describe("a message on its way", () => {
   });
 
   it("goes once the thread has it, not for the same words said earlier", () => {
-    const p = start();
+    const p = gone();
     expect(stillPending([p], "p1", [sent("old", "hi", 1)])).toEqual([p]);
     expect(stillPending([p], "p2", [sent("new", "hi", 2)])).toEqual([p]);
     expect(stillPending([p], "p1", [sent("old", "hi", 1), sent("new", "hi", 2)])).toEqual([]);
   });
 
+  it("stays while it is still on the phone, whatever the Mac says meanwhile", () => {
+    expect(stillPending([start()], "p1", [sent("new", "hi", 2)])).toEqual([start()]);
+  });
+
   it("the same words sent twice take one message each", () => {
-    const [a, b] = [start(), { ...start(), n: 2, id: "c2" }];
+    const [a, b] = [gone(), { ...gone(), n: 2, id: "c2" }];
     expect(stillPending([a, b], "p1", [sent("new", "hi", 2)])).toEqual([b]);
   });
 
   it("goes for one whose words the Mac changed, only once the Mac took it", () => {
-    const p = { ...start(), text: "key sk-1" };
+    const p = { ...gone(), text: "key sk-1" };
     const events = [sent("new", "key [hidden]", 2)];
     expect(stillPending([p], "p1", events)).toEqual([p]);
     expect(stillPending([{ ...p, state: "delivered" }], "p1", events)).toEqual([]);

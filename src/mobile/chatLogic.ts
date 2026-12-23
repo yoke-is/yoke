@@ -61,6 +61,7 @@ export interface Pending {
   /** The app core's id for it, once it has one. */
   id: string | null;
   state: "sending" | Phase | "delivered" | "failed";
+  /** Why it failed, as the person reads it. */
   error?: string;
   /** The person's own messages the thread already had when this one was sent. */
   before: ReadonlySet<string>;
@@ -75,20 +76,21 @@ export function newPending(n: number, project: string, text: string, events: unk
 
 const PHASES: Phase[] = ["queued", "leaving", "sent"];
 
-/** Where the app core says the message is. Null: it no longer knows the command, which says nothing new
- *  (it remembers only the latest answers). */
+/** Where the app core says the message is. Null: it no longer knows the command. It was dropped with
+ *  its pairing, or answered so long ago that the core forgot; it may have gone either way. */
 export function afterCommand(p: Pending, c: CommandState | null): Pending {
-  if (!c || p.state === "delivered" || p.state === "failed") return p;
+  if (p.state === "delivered" || p.state === "failed") return p;
+  if (!c) return { ...p, state: "failed", error: "This phone lost track of it, so check on your Mac before sending it again." };
   if (c.state !== "acked") {
     // Only forward: an older read answered after a newer event is stale.
     return PHASES.indexOf(c.state) > PHASES.indexOf(p.state as Phase) ? { ...p, state: c.state } : p;
   }
   if (c.ack.status === "done" || c.ack.status === "already_handled") return { ...p, state: "delivered" };
-  return { ...p, state: "failed", error: c.ack.error || "The Mac couldn't send it." };
+  return { ...p, state: "failed", error: `Not sent. ${c.ack.error || "The Mac couldn't send it."}` };
 }
 
-/** The messages the thread still lacks. One is there once a message of the person's that came after it
- *  has its words; or, once the Mac took it, any such message, since the Mac hides keys it finds in one. */
+/** The messages the thread still lacks. One that left the phone is there once a message of the person's
+ *  that came after it has its words; or, once the Mac took it, any such message, since the Mac hides keys it finds in one. */
 export function stillPending(pending: Pending[], project: string, events: unknown[]): Pending[] {
   const mine = pending.filter((p) => p.project === project);
   if (!mine.length) return pending;
@@ -101,7 +103,8 @@ export function stillPending(pending: Pending[], project: string, events: unknow
     taken.add(eventKey(e));
     gone.add(p);
   };
-  for (const p of mine) if (p.state !== "failed") claim(p, (text) => text.trim() === p.text.trim());
+  // One still on the phone can't be in the thread: the same words there came from the Mac.
+  for (const p of mine) if (p.state === "leaving" || p.state === "sent" || p.state === "delivered") claim(p, (text) => text.trim() === p.text.trim());
   for (const p of mine) if (p.state === "delivered" && !gone.has(p)) claim(p, () => true);
   return pending.filter((p) => !gone.has(p));
 }
@@ -120,6 +123,6 @@ export function pendingLine(p: Pending, mac: string): string {
     case "delivered":
       return "Delivered";
     case "failed":
-      return `Not sent. ${p.error}`;
+      return p.error ?? "Not sent.";
   }
 }

@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createChat, type ChatState } from "./chat";
+import type { CommandState } from "./stopLogic";
 import { phoneMarkdown } from "./phoneMarkdown";
 
 const flush = async () => {
@@ -15,7 +16,8 @@ const base = (over: Partial<ChatState> = {}): ChatState => ({
 });
 
 function mount(send = vi.fn(async (_p: string, _t: string) => "c1")) {
-  const deps = { send, withdraw: vi.fn(async () => true), read: vi.fn(async () => null), back: vi.fn() };
+  const deps = { send, withdraw: vi.fn(async () => true), read: vi.fn(async (): Promise<CommandState | null> => null), back: vi.fn() };
+  deps.read.mockResolvedValueOnce({ state: "queued" }).mockResolvedValueOnce(null);
   const chat = createChat(deps);
   document.body.replaceChildren(chat.el);
   chat.update(base());
@@ -72,6 +74,25 @@ describe("the phone's chat", () => {
     expect(box.value).toBe("");
     chat.update(base());
     expect(box.value).toBe("half a thou");
+  });
+
+  it("a message the app core dropped can be removed, and unpairing forgets them all", async () => {
+    const { chat, deps, tap, type, lines } = mount();
+    type("hi");
+    tap("Send");
+    await flush();
+    deps.withdraw.mockResolvedValueOnce(false);
+    tap("Don't send");
+    await flush();
+    expect(lines()[0]).toContain("lost track of it");
+    tap("Remove");
+    expect(lines()).toEqual([]);
+    deps.read.mockResolvedValue({ state: "queued" });
+    type("hi");
+    tap("Send");
+    await flush();
+    chat.forget();
+    expect(lines()).toEqual([]);
   });
 
   it("can't send nothing", () => {

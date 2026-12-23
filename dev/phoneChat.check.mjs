@@ -35,7 +35,7 @@ function core() {
     link_state: () => ({ kind: 'connected', mac: 'studio' }),
     control_state: () => structuredClone(mirror),
     send_message: () => `c${window.core.calls.length}`,
-    command_state: () => null,
+    command_state: () => ({ state: 'queued' }),
     'plugin:app|version': () => '0.1.0',
     'plugin:event|listen': ({ event, handler }) => ((on[event] ??= []).push(handler), handler),
   };
@@ -80,11 +80,31 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) {
   const [, args] = await page.evaluate(() => window.core.calls.find(([c]) => c === 'send_message'));
   assert.deepEqual(args, { project: 'p1', text: 'Order the seeds' });
   await shot('sending');
+  const id = await page.evaluate(() => `c${window.core.calls.findIndex(([c]) => c === 'send_message') + 1}`);
+  await page.evaluate((id) => window.core.emit('control-command', { id, state: { state: 'sent' } }), id);
+  await page.getByText("Sent. studio hasn't picked it up yet").waitFor();
   await page.evaluate(() => window.core.say({ type: 'sent', id: 'n1', at: Date.now(), text: 'Order the seeds', to: 'p1', label: 'Garden plan', author: { name: 'Sam', role: 'host' } }));
-  await page.getByText('Waiting to reach studio').waitFor({ state: 'detached' });
+  await page.getByText("Sent. studio hasn't picked it up yet").waitFor({ state: 'detached' });
   assert.equal(await page.getByText('Order the seeds').count(), 1, 'shown once');
 
+  // The keyboard takes about the bottom 336 px. A browser here has none, so the page is told of one.
+  const keyboard = (up) => page.evaluate((up) => {
+    Object.defineProperty(window.visualViewport, 'height', { configurable: true, get: () => window.innerHeight - (up ? 336 : 0) });
+    window.visualViewport.dispatchEvent(new Event('resize'));
+  }, up);
+  await keyboard(true);
+  await page.waitForFunction(() => { const el = document.querySelector('.chat-page'); return el.scrollHeight - el.scrollTop - el.clientHeight < 2; });
+  const above = await box.boundingBox();
+  assert.ok(above.y + above.height <= 844 - 336, 'the text box is above the keyboard');
+  await shot('keyboard');
+  await box.fill('one\ntwo\nthree\nfour\nfive');
+  await page.waitForFunction(() => { const el = document.querySelector('.chat-page'); return el.scrollHeight - el.scrollTop - el.clientHeight < 2; });
+  await box.fill('');
+  await keyboard(false);
+
   await list.evaluate((el) => { el.scrollTop = 0; });
+  // The scroll event comes with the next frame.
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
   await page.evaluate(() => window.core.say({ type: 'posted', id: 'o2', at: Date.now(), file: 'b.md', text: 'One more thing.' }));
   await page.getByText('One more thing.').waitFor({ state: 'attached' });
   assert.equal(await list.evaluate((el) => el.scrollTop), 0, 'someone reading back is left there');

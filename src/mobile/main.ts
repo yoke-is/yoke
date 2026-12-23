@@ -133,6 +133,7 @@ async function unpair() {
     state.pairError = null;
     // The core drops a stop queued for the Mac this phone just left.
     state.stop = { kind: "idle" };
+    chat.forget();
   } catch (e) {
     state.pairError = typeof e === "string" ? e : "The pairing couldn't be forgotten. Try again.";
   } finally {
