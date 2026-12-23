@@ -11,7 +11,7 @@ import { AUTONOMY_LEVELS, autonomyState, autonomyOverrides, instructionsToSave, 
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
 import { plainSentence, plainWords } from "./logic";
 import { autoRetire } from "./agents";
-import { DEFAULT_DELAY_MS, STANDBY_MS, saveAutoRetire, setDelay, shortTime } from "./autoRetire";
+import { DEFAULT_DELAY_MS, STANDBY_MS, optIn, saveAutoRetire, setDelay, shortTime } from "./autoRetire";
 import { openReport } from "./components/reportProblem";
 import { accountsSection, type AccountView } from "./accounts";
 import { macsSection } from "./components/macsSection";
@@ -570,6 +570,17 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       setDelay(autoRetire, Number(delay.value));
       saveAutoRetire(autoRetire);
     };
+    const retireIn = ownProjects().map((p) => {
+      const chosen = optIn(autoRetire, ownProjects());
+      const box = h("input", { type: "checkbox", name: `auto_retire_${p.id}` });
+      box.checked = chosen.has(p.id);
+      box.addEventListener("change", () => {
+        if (box.checked) chosen.add(p.id);
+        else chosen.delete(p.id);
+        saveAutoRetire(autoRetire);
+      });
+      return h("label", { class: "check" }, box, p.kitchen.host === "local" ? p.name : `${p.name}, on ${p.kitchen.host}`);
+    });
     retireBox.addEventListener("change", saveRetire);
     delay.addEventListener("change", saveRetire);
 
@@ -795,8 +806,9 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         "section",
         {},
         h("h2", {}, "Idle agents"),
-        h("label", { class: "check" }, retireBox, "Retire an agent idle with nothing queued after ", delay),
-        settingsHelp(`Its mark gets a thin ring that empties as the time runs out. Open its ⋯ menu and choose Keep to pin it. One with tasks still in progress is asked for a short handoff first. A reviewer, an agent with no set role, or one waiting on a job it left running, stays at least ${shortTime(STANDBY_MS)}. The Concierge is never retired.`),
+        h("label", { class: "check" }, retireBox, "Retire an agent idle with nothing queued after ", delay, " in:"),
+        h("div", { class: "retire-in", role: "group", "aria-label": "Projects whose idle agents are retired" }, ...retireIn),
+        settingsHelp(`Its mark gets a thin ring that empties as the time runs out. Open its ⋯ menu and choose Keep to pin it. An agent with a job still running, a task in progress or an open pull request is kept however long it's idle, and so is one Yoke can't check. A reviewer, or an agent with no set role, stays at least ${shortTime(STANDBY_MS)}. The Concierge is never retired, and hears of each agent that is.`),
         h("label", { class: "check" }, sweepBox, "Review blocked tasks and assign ready work"),
         h("p", { class: "help" }, "Every 15 minutes, Yoke checks projects with Keep improving on and follows your Autonomy settings when it unblocks tasks or helps available agents start work."),
       ),

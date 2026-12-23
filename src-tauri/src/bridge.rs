@@ -59,9 +59,6 @@ pub enum BridgeError {
     Unconfirmed(String),
 }
 
-/// How a ticket Yoke itself writes to an agent starts when it asks for something.
-pub(crate) const YOKE_ASKS: &str = "Yoke, not a person, asks: ";
-
 impl std::fmt::Display for BridgeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -1879,7 +1876,7 @@ impl KitchenBridge {
         agent: &str,
         text: &str,
     ) -> Result<Option<String>> {
-        self.ticket_from_yoke(project, agent, &format!("{YOKE_ASKS}{text}"))
+        self.ticket_from_yoke(project, agent, &format!("Yoke, not a person, asks: {text}"))
     }
 
     fn ticket_from_yoke(

@@ -12,7 +12,7 @@ const app = {
     published.push([id, st]);
     app.state.status.set(id, st);
   },
-  state: { role: "host", projects: [] as { id: string; name?: string; kitchen: { host: string } }[], status: new Map() },
+  state: { role: "host", loaded: true, projects: [] as { id: string; name?: string; kitchen: { host: string } }[], status: new Map() },
 };
 vi.mock("./app", () => app);
 
@@ -50,6 +50,7 @@ describe("ensureBrief", () => {
 describe("auto-retire sweep", () => {
   beforeEach(() => {
     vi.resetModules();
+    localStorage.clear();
     call.mockReset();
     app.showNotice.mockReset();
     app.state.role = "host";
@@ -71,7 +72,7 @@ describe("auto-retire sweep", () => {
     });
     for (let t = 0; t <= autoRetire.delayMs; t += 60_000) await sweepIdle(t);
     const retires = call.mock.calls.filter(([cmd]) => cmd === "agent_retire_finished");
-    expect(retires).toEqual([["agent_retire_finished", { id: "b", cook: "rev", waited: false, idle: 120_000 }]]);
+    expect(retires).toEqual([["agent_retire_finished", { id: "b", cook: "rev", idle: 120_000 }]]);
     expect(app.showNotice).toHaveBeenCalledWith("Retired rev in B, idle 2m");
     expect(published.at(-1)).toEqual(["b", idle]);
   });
@@ -88,14 +89,14 @@ describe("auto-retire sweep", () => {
     });
     for (let t = 0; t <= 3 * autoRetire.delayMs; t += 60_000) await sweepIdle(t);
     // C, without Keep improving, loses its idle improver; B keeps its own.
-    expect(call.mock.calls.filter(([cmd]) => cmd === "agent_retire_finished")).toEqual([["agent_retire_finished", { id: "c", cook: "improver", waited: false, idle: 120_000 }]]);
+    expect(call.mock.calls.filter(([cmd]) => cmd === "agent_retire_finished")).toEqual([["agent_retire_finished", { id: "c", cook: "improver", idle: 120_000 }]]);
     (app.state.projects[0] as { improving?: boolean }).improving = false;
     // Turned off, it gets the whole delay from then, not at once.
     const off = 3 * autoRetire.delayMs + 60_000;
     for (let t = off; t < off + autoRetire.delayMs - 60_000; t += 60_000) await sweepIdle(t);
     expect(call.mock.calls.filter(([cmd]) => cmd === "agent_retire_finished").length).toBe(1);
     await sweepIdle(off + autoRetire.delayMs);
-    expect(call.mock.calls.filter(([cmd]) => cmd === "agent_retire_finished").at(-1)).toEqual(["agent_retire_finished", { id: "b", cook: "improver", waited: false, idle: 180_000 }]);
+    expect(call.mock.calls.filter(([cmd]) => cmd === "agent_retire_finished").at(-1)).toEqual(["agent_retire_finished", { id: "b", cook: "improver", idle: 180_000 }]);
   });
 
   it("stops for a Keep, a switch-off or a new delay made during the sweep, and waits a whole delay after a failed retire", async () => {
@@ -124,33 +125,43 @@ describe("auto-retire sweep", () => {
     }
   });
 
-  it("asks once for a handoff, then retires; leaves one with a job running until 2 hours", async () => {
+  it("looks again every 10 minutes at one the host app keeps, however long it is idle", async () => {
     const { sweepIdle } = await import("./agents");
     app.state.projects = [{ id: "b", name: "B", kitchen: { host: "local" } }];
-    let agents = ["hands", "waits"].map((name) => ({ name, role: "eng", state: "idle" }));
-    let asked = false;
-    call.mockImplementation(async (cmd: string, a: { cook: string; waited: boolean }) => {
+    let agents = [{ name: "waits", role: "eng", state: "idle" }];
+    let finished = false;
+    call.mockImplementation(async (cmd: string) => {
       if (cmd === "kitchen_status") return { agents };
       if (cmd !== "agent_retire_finished") return null;
-      if (a.cook === "waits" && !a.waited) return { state: "waiting" };
-      if (a.cook === "hands" && !asked) return (asked = true), { state: "asked" };
-      agents = agents.filter((x) => x.name !== a.cook);
+      if (!finished) return { state: "waiting" };
+      agents = [];
       return { state: "retired" };
     });
-    const looks = () => call.mock.calls.filter(([cmd]) => cmd === "agent_retire_finished").map(([, a]) => [a.cook, a.waited]);
-    for (let t = 0; t <= 120_000; t += 60_000) await sweepIdle(t);
-    expect(looks()).toEqual([["hands", false], ["waits", false]]);
-    expect(app.showNotice.mock.calls).toEqual([["Asked hands in B for a handoff before it retires"]]);
-    // The asked one gets the whole delay again, so its answer isn't cut short.
-    for (let t = 180_000; t <= 300_000; t += 60_000) await sweepIdle(t);
-    expect(looks()).toHaveLength(3);
-    expect(app.showNotice).toHaveBeenLastCalledWith("Retired hands in B, idle 2m");
-    // One found waiting is looked at again every 10 minutes, as not having waited until 2 hours.
-    for (let t = 360_000; t < 7_200_000; t += 60_000) await sweepIdle(t);
-    expect(looks().slice(3)).toEqual(Array(11).fill(["waits", false]));
-    for (let t = 7_200_000; t <= 7_320_000; t += 60_000) await sweepIdle(t);
-    expect(looks().at(-1)).toEqual(["waits", true]);
-    expect(app.showNotice).toHaveBeenLastCalledWith("Retired waits in B, idle 2h 2m");
+    const looks = () => call.mock.calls.filter(([cmd]) => cmd === "agent_retire_finished").length;
+    for (let t = 0; t <= 182 * 60_000; t += 60_000) await sweepIdle(t);
+    expect(looks()).toBe(19);
+    expect(app.showNotice).not.toHaveBeenCalled();
+    finished = true;
+    for (let t = 183 * 60_000; t <= 192 * 60_000; t += 60_000) await sweepIdle(t);
+    expect(app.showNotice.mock.calls).toEqual([["Retired waits in B, idle 3h 12m"]]);
+  });
+
+  it("retires from no swarm that hasn't opted in: another Mac's, one added later, or any before the list loads", async () => {
+    const { autoRetire, sweepIdle } = await import("./agents");
+    const retiredIn = () => call.mock.calls.filter(([cmd]) => cmd === "agent_retire_finished").map(([, a]) => a.id);
+    call.mockImplementation(async (cmd: string) => (cmd === "kitchen_status" ? { agents: [{ name: "rev", role: "eng", state: "idle" }] } : cmd === "agent_retire_finished" ? { state: "waiting" } : null));
+    app.state.projects = [];
+    app.state.loaded = false;
+    await sweepIdle(0);
+    app.state.loaded = true;
+    app.state.projects = [{ id: "here", name: "Here", kitchen: { host: "local" } }, { id: "away", name: "Away", kitchen: { host: "imac" } }];
+    for (let t = 60_000; t <= 180 * 60_000; t += 60_000) await sweepIdle(t);
+    app.state.projects.push({ id: "later", name: "Later", kitchen: { host: "local" } });
+    for (let t = 181 * 60_000; t <= 360 * 60_000; t += 60_000) await sweepIdle(t);
+    expect(new Set(retiredIn())).toEqual(new Set(["here"]));
+    autoRetire.projects!.add("away");
+    for (let t = 361 * 60_000; t <= 364 * 60_000; t += 60_000) await sweepIdle(t);
+    expect(new Set(retiredIn())).toEqual(new Set(["here", "away"]));
   });
 
   it("redraws after a sweep only when what it read changed on screen", async () => {

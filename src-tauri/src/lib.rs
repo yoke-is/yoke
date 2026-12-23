@@ -7738,7 +7738,6 @@ async fn agent_retire_finished(
     s: State<'_, Arc<stop::Stop>>,
     id: String,
     cook: String,
-    waited: bool,
     idle: u64,
 ) -> R<retire_finished::Look> {
     let t = Arc::clone(&t);
@@ -7746,7 +7745,8 @@ async fn agent_retire_finished(
     blocking(&b, move |b| {
         let project = b.store().get_project(&id)?;
         let stopped = || stop.is_stopped();
-        let look = retire_finished::look(b, &t, &project, &cook, waited, idle, &stopped)?;
+        let prs = &pull_requests::open_in;
+        let look = retire_finished::look(b, &t, &project, &cook, idle, &stopped, prs)?;
         if look == retire_finished::Look::Retired {
             forget_retired(b, &id, &cook);
         }

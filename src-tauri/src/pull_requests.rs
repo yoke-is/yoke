@@ -2,7 +2,8 @@
 //! GitHub CLI.
 use crate::bridge::{BridgeError, KitchenBridge};
 use crate::exec::{self, Output, Spec};
-use serde::Serialize;
+use crate::store::Project;
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::time::Duration;
 
@@ -103,6 +104,107 @@ fn pick(reference: Option<&str>, folder: &str, inside: &[String]) -> Option<Stri
     }
 }
 
+fn run_in(bridge: &KitchenBridge, project: &Project, argv: &[&str]) -> Result<Output, BridgeError> {
+    let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
+    let (host, folder) = (&project.kitchen.host, &project.folder);
+    bridge.run(host, Some(folder), &argv, Duration::from_secs(10))
+}
+
+/// The GitHub repository the project's folder is, if it is one.
+fn own_repo(bridge: &KitchenBridge, project: &Project) -> Result<Option<String>, BridgeError> {
+    let argv = ["/usr/bin/git", "remote", "get-url", "origin"];
+    Ok(origin_repo(&run_in(bridge, project, &argv)?.stdout).ok())
+}
+
+/// The GitHub repositories cloned inside the project's folder.
+fn cloned_inside(bridge: &KitchenBridge, project: &Project) -> Result<Vec<String>, BridgeError> {
+    let clones = run_in(
+        bridge,
+        project,
+        &[
+            "/bin/sh",
+            "-c",
+            r#"for c in */.git/config; do /usr/bin/git config -f "$c" remote.origin.url; done"#,
+        ],
+    )?;
+    Ok(clones
+        .stdout
+        .lines()
+        .filter_map(|origin| origin_repo(origin).ok())
+        .collect())
+}
+
+/// An open pull request, as `gh pr list --json number,headRefName` reports it.
+#[derive(Debug, Clone, Deserialize)]
+pub struct OpenPr {
+    pub number: u64,
+    #[serde(rename = "headRefName")]
+    pub head: String,
+}
+
+/// The most open pull requests read from one repository. A list this long may be cut short, so it
+/// counts as unread.
+const MOST_OPEN: usize = 1000;
+
+/// Every open pull request of the GitHub repositories in the project's folder, or an error when one can't be
+/// read whole. A project with no such repository has none.
+pub fn open_in(bridge: &KitchenBridge, project: &Project) -> Result<Vec<OpenPr>, BridgeError> {
+    let mut open = Vec::new();
+    for repo in &repos_in(bridge, project)? {
+        open.extend(open_lately(repo, open_prs)?);
+    }
+    Ok(open)
+}
+
+/// The project folder's own GitHub repository and the ones cloned inside it, each once.
+fn repos_in(bridge: &KitchenBridge, project: &Project) -> Result<Vec<String>, BridgeError> {
+    let mut repos = cloned_inside(bridge, project)?;
+    repos.extend(own_repo(bridge, project)?);
+    repos.sort_by_key(|r| r.to_lowercase());
+    repos.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    Ok(repos)
+}
+
+fn open_prs(repo: &str) -> Result<Vec<OpenPr>, BridgeError> {
+    let args = ["pr", "list", "--repo", &format!("github.com/{repo}")]
+        .into_iter()
+        .chain(["--state", "open", "--json", "number,headRefName"])
+        .chain(["--limit", &MOST_OPEN.to_string()])
+        .map(String::from)
+        .collect::<Vec<_>>();
+    whole_list(gh(&args).as_deref())
+        .ok_or_else(|| BridgeError::Failed(format!("Couldn't read {repo}'s open pull requests.")))
+}
+
+fn whole_list(json: Option<&str>) -> Option<Vec<OpenPr>> {
+    let list: Vec<OpenPr> = serde_json::from_str(json?).ok()?;
+    (list.len() < MOST_OPEN).then_some(list)
+}
+
+/// A repository's open pull requests, kept a minute so looking at several agents asks GitHub once.
+fn open_lately(
+    repo: &str,
+    read: impl FnOnce(&str) -> Result<Vec<OpenPr>, BridgeError>,
+) -> Result<Vec<OpenPr>, BridgeError> {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::time::Instant;
+    type Read = (Instant, Vec<OpenPr>);
+    static LISTS: Mutex<Option<HashMap<String, Read>>> = Mutex::new(None);
+    // A poisoned lock still holds whole entries: each is written in one insert.
+    let lock = || LISTS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, list)) = lock().get_or_insert_default().get(repo) {
+        if at.elapsed() < Duration::from_secs(60) {
+            return Ok(list.clone());
+        }
+    }
+    let list = read(repo)?;
+    lock()
+        .get_or_insert_default()
+        .insert(repo.into(), (Instant::now(), list.clone()));
+    Ok(list)
+}
+
 /// The repository a reference means in project `id`. A folder of agents' work often isn't a
 /// repository itself but holds clones of the ones they work on; those count when it has no
 /// GitHub origin of its own.
@@ -114,27 +216,15 @@ fn repo_in_project(
     let project = bridge
         .store()
         .get_project(id.ok_or_else(|| BridgeError::Invalid("No project repository".into()))?)?;
-    let run = |argv: &[&str]| -> Result<Output, BridgeError> {
-        let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
-        let (host, folder) = (&project.kitchen.host, &project.folder);
-        bridge.run(host, Some(folder), &argv, Duration::from_secs(10))
-    };
-    let own = run(&["/usr/bin/git", "remote", "get-url", "origin"])?;
-    let none = match origin_repo(&own.stdout) {
-        Ok(origin) => return resolve_repo(reference, Some(&origin)),
-        Err(none) => none,
-    };
-    let clones = run(&[
-        "/bin/sh",
-        "-c",
-        r#"for c in */.git/config; do /usr/bin/git config -f "$c" remote.origin.url; done"#,
-    ])?;
-    let inside: Vec<String> = clones
-        .stdout
-        .lines()
-        .filter_map(|origin| origin_repo(origin).ok())
-        .collect();
-    pick(reference, &project.folder, &inside).ok_or(none)
+    if let Some(own) = own_repo(bridge, &project)? {
+        return resolve_repo(reference, Some(&own));
+    }
+    pick(
+        reference,
+        &project.folder,
+        &cloned_inside(bridge, &project)?,
+    )
+    .ok_or_else(|| BridgeError::Invalid("No GitHub origin for this project".into()))
 }
 
 fn repo_for(
@@ -436,6 +526,49 @@ mod tests {
             ("clone", "https://github.com/someone/app.git"),
         ]);
         assert_eq!(found(LOCAL, &dir, Some("app")), own("someone/app"));
+    }
+
+    #[test]
+    fn a_projects_open_prs_come_from_its_own_repository_and_every_clone_inside() {
+        let dir = folder_with(&[
+            ("", "https://github.com/team/app.git"),
+            ("one", "https://github.com/yoke-is/yoke.git"),
+            ("again", "git@github.com:Yoke-is/Yoke.git"),
+            ("elsewhere", "https://example.com/yoke-is/tools.git"),
+        ]);
+        let rig = Rig::new();
+        for host in [LOCAL, "box"] {
+            let project = rig.project(host, "k", dir.path().join("yoke").to_str().unwrap());
+            let repos = repos_in(&rig.bridge, &project).unwrap();
+            let repos: Vec<_> = repos.iter().map(|r| r.to_lowercase()).collect();
+            assert_eq!(repos, ["team/app", "yoke-is/yoke"], "{host}");
+        }
+        let away = rig.project("down", "k", "/");
+        assert!(repos_in(&rig.bridge, &away).is_err());
+    }
+
+    #[test]
+    fn a_list_of_open_prs_that_may_be_cut_short_counts_as_unread() {
+        let one = r#"{"headRefName":"ph-74/fix-map","number":12}"#;
+        let read = |n: usize| whole_list(Some(&format!("[{}]", vec![one; n].join(","))));
+        let list = read(999).unwrap();
+        assert_eq!((list.len(), list[0].number), (999, 12));
+        assert_eq!(list[0].head, "ph-74/fix-map");
+        assert!(read(1000).is_none());
+        assert!(whole_list(Some("not json")).is_none());
+        assert!(whole_list(None).is_none());
+    }
+
+    #[test]
+    fn open_prs_are_read_once_a_minute_and_a_failed_read_isnt_kept() {
+        let unread = |_: &str| Err(BridgeError::Failed("gh".into()));
+        assert!(open_lately("test/once", unread).is_err());
+        let pr = OpenPr {
+            number: 12,
+            head: "fix".into(),
+        };
+        assert!(open_lately("test/once", |_| Ok(vec![pr])).is_ok());
+        assert_eq!(open_lately("test/once", unread).unwrap()[0].number, 12);
     }
 
     #[test]
