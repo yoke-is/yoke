@@ -249,6 +249,11 @@ fn a_message_that_joins_a_waiting_one_has_no_pickup_time_but_its_answer_is_timed
         names(&second),
         ["sent", "received", "first_words", "answered"]
     );
+    let answered = lines(&app_dir).pop().unwrap();
+    assert_eq!(
+        [&answered["agent"], &answered["model"], &answered["account"]],
+        ["sous", "opus", "work"]
+    );
 }
 
 #[test]
@@ -282,7 +287,8 @@ fn only_the_hosts_own_id_says_when_send_was_pressed() {
 fn a_pickup_is_timed_only_when_the_message_was_seen_waiting_shortly_before() {
     let dir = tempfile::tempdir().unwrap();
     let t = Tracker::default();
-    let sent = |id: &str, ticket: &str| t.sent(dir.path(), "p", "p", id, ticket.into(), NOON);
+    let sent =
+        |id: &str, ticket: &str| t.sent(dir.path(), "p", "p", id, ticket.into(), NOON, false);
     sent("m1", "t1");
     sent("m2", "t2");
     // A read that doesn't name them shows them still waiting.
@@ -315,7 +321,7 @@ fn a_pickup_is_timed_only_when_the_message_was_seen_waiting_shortly_before() {
 fn another_swarms_ticket_or_one_cut_short_is_no_pickup() {
     let dir = tempfile::tempdir().unwrap();
     let t = Tracker::default();
-    t.sent(dir.path(), "p", "p", "m1", "t1".into(), NOON);
+    t.sent(dir.path(), "p", "p", "m1", "t1".into(), NOON, false);
     t.look(dir.path(), "q", NOON, NOON, &[seen("t1", "delivered")]);
     t.look(dir.path(), "p", NOON, NOON, &[seen("t1", "interrupted")]);
     t.look(dir.path(), "p", NOON, NOON, &[seen("t1", "completed")]);
@@ -327,7 +333,7 @@ fn a_pickup_read_before_the_send_returned_still_counts() {
     let dir = tempfile::tempdir().unwrap();
     let t = Tracker::default();
     t.look(dir.path(), "p", NOON, NOON + 5, &[seen("t1", "delivered")]);
-    t.sent(dir.path(), "p", "p", "m1", "t1".into(), NOON + 20);
+    t.sent(dir.path(), "p", "p", "m1", "t1".into(), NOON + 20, false);
     assert_eq!(stages(dir.path(), "m1"), [("picked_up".into(), NOON + 5)]);
 }
 
@@ -335,7 +341,7 @@ fn a_pickup_read_before_the_send_returned_still_counts() {
 fn a_reply_shows_its_agent_has_the_message() {
     let dir = tempfile::tempdir().unwrap();
     let t = Tracker::default();
-    t.sent(dir.path(), "p", "p", "m1", "t1".into(), NOON);
+    t.sent(dir.path(), "p", "p", "m1", "t1".into(), NOON, false);
     t.replied(dir.path(), "p", "m1", NOON + 2_000, false);
     assert_eq!(
         stages(dir.path(), "m1"),
@@ -358,8 +364,8 @@ fn a_lead_turn_that_failed_at_its_start_is_no_pickup() {
         },
         ..seen(ticket, status)
     };
-    t.sent(dir.path(), "p", "p", "m1", "t1".into(), NOON);
-    t.sent(dir.path(), "p", "p", "m2", "t2".into(), NOON);
+    t.sent(dir.path(), "p", "p", "m1", "t1".into(), NOON, false);
+    t.sent(dir.path(), "p", "p", "m2", "t2".into(), NOON, false);
     let changed = [
         held("t1", "completed", "sous"),
         held("t2", "completed", "eng"),

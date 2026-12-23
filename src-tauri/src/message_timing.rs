@@ -174,8 +174,20 @@ impl Tracker {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Message `id` went to `to`'s swarm as `ticket` at `at`.
-    pub fn sent(&self, app_dir: &Path, thread: &str, to: &str, id: &str, ticket: String, at: u64) {
+    /// Message `id` went to `to`'s swarm as `ticket` at `at`. `joined`: the ticket is an earlier
+    /// message's, and its agent reads this one only once it has answered that, so when it is taken
+    /// up isn't known.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sent(
+        &self,
+        app_dir: &Path,
+        thread: &str,
+        to: &str,
+        id: &str,
+        ticket: String,
+        at: u64,
+        joined: bool,
+    ) {
         let mut state = self.state();
         state
             .pending
@@ -185,7 +197,7 @@ impl Tracker {
             to: to.into(),
             ticket,
             waiting: at,
-            settled: false,
+            settled: joined,
             who: Who::default(),
         };
         let key = (pending.to.clone(), pending.ticket.clone());
