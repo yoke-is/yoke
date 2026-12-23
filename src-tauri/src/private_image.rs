@@ -29,8 +29,9 @@ const MARK: &str = ".yoke-image";
 /// The format of the images made here. A later one is refused, not guessed at.
 const FORMAT: u32 = 1;
 
-/// A file beside the data folder's id, there once an image was made in it. Without it, losing both
-/// that id and the images would look like a data folder that never had any.
+/// A second copy of the data folder's id beside it, there once an image was made: a lost id comes
+/// back from it. Without it, losing both that id and the images would look like a data folder that
+/// never had any.
 const MADE: &str = "made";
 
 /// How long one `hdiutil` run may take before it is ended.
@@ -257,6 +258,8 @@ pub enum Step {
     Checked,
     /// The key is saved as the image's own, and read back.
     KeyKept,
+    /// The data folder's id has its second copy.
+    Noted,
     /// The image has its own name: it is made.
     Named,
 }
@@ -376,45 +379,68 @@ fn private_folder(at: &Path) -> Result<(), String> {
 }
 
 /// The id of the data folder `private` is in, made up when it is first needed. It goes with the
-/// folder when that is moved. Lost once an image was made, it isn't made anew: that image's key is
-/// named by it, and the image may come back from a backup.
+/// folder when that is moved. Lost once an image was made, it isn't made anew, since it names that
+/// image's key and the image may come back from a backup: it is put back from its copy ([`MADE`]).
 fn folder_id(private: &Path) -> Result<String, String> {
-    use std::io::Write;
     let file = private.join("id");
-    let failed = |e: std::io::Error| format!("couldn't keep {}: {e}", file.display());
-    // Looked for again after the images: another maker may have made it, and one, in between.
-    let made = || Ok::<_, String>(there(&private.join(MADE))? || any_image(private)?);
-    if !there(&file)? && made()? && !there(&file)? {
-        return Err(format!(
-            "{} is gone, and it names the keys of the images made here",
-            file.display()
-        ));
-    }
     if !there(&file)? {
+        let copy = private.join(MADE);
+        let id = if there(&copy)? {
+            read_id(&copy)?
+        // Looked for again after the images: another maker may have made it, and one, in between.
+        } else if any_image(private)? && !there(&file)? {
+            return Err(format!(
+                "{} is gone, and it names the keys of the images beside it: put it back from a backup",
+                file.display()
+            ));
+        } else {
+            String::from_utf8_lossy(&new_key()?[..32]).into_owned()
+        };
         private_folder(private)?;
-        let mut new = tempfile::NamedTempFile::new_in(private).map_err(failed)?;
-        new.write_all(&new_key()?[..32]).map_err(failed)?;
-        new.as_file().sync_all().map_err(failed)?;
         // Another copy of this code may have made it meanwhile: then that one stands.
-        if let Err(e) = new.persist_noclobber(&file) {
+        if let Err(e) = write_id(private, &id)?.persist_noclobber(&file) {
             if e.error.kind() != std::io::ErrorKind::AlreadyExists {
-                return Err(failed(e.error));
+                return Err(format!("couldn't keep {}: {}", file.display(), e.error));
             }
         }
-        (std::fs::File::open(private).and_then(|f| f.sync_all())).map_err(failed)?;
+        flush_names(private)?;
     }
-    let id = std::fs::read_to_string(&file).map_err(failed)?;
+    read_id(&file)
+}
+
+fn read_id(file: &Path) -> Result<String, String> {
+    let id = std::fs::read_to_string(file)
+        .map_err(|e| format!("couldn't read {}: {e}", file.display()))?;
     match id.len() == 32 && id.chars().all(|c| c.is_ascii_hexdigit()) {
         true => Ok(id),
         false => Err(format!("{} can't be read as an id", file.display())),
     }
 }
 
-/// Notes in `private`, for good, that an image was made there ([`MADE`]).
+/// `id` in a file of its own in `private`, on the disk, to be given its name.
+fn write_id(private: &Path, id: &str) -> Result<tempfile::NamedTempFile, String> {
+    use std::io::Write;
+    tempfile::NamedTempFile::new_in(private)
+        .and_then(|mut new| {
+            new.write_all(id.as_bytes())?;
+            new.as_file().sync_all()?;
+            Ok(new)
+        })
+        .map_err(|e| format!("couldn't write in {}: {e}", private.display()))
+}
+
+/// The names in `folder` are on the disk.
+fn flush_names(folder: &Path) -> Result<(), String> {
+    (std::fs::File::open(folder).and_then(|f| f.sync_all()))
+        .map_err(|e| format!("couldn't flush {}: {e}", folder.display()))
+}
+
+/// Keeps the id's copy ([`MADE`]), for good.
 fn note_made(private: &Path) -> Result<(), String> {
-    (std::fs::File::create(private.join(MADE)).and_then(|f| f.sync_all()))
-        .and_then(|()| std::fs::File::open(private)?.sync_all())
-        .map_err(|e| format!("couldn't note that an image was made: {e}"))
+    let copy = private.join(MADE);
+    (write_id(private, &folder_id(private)?)?.persist(&copy))
+        .map_err(|e| format!("couldn't keep {}: {}", copy.display(), e.error))?;
+    flush_names(private)
 }
 
 /// Whether a made image is in `folder` or below it. One still being made isn't.
@@ -579,6 +605,8 @@ fn steps(
     stop(Step::KeyKept)?;
 
     note_made(&place.private)?;
+    stop(Step::Noted)?;
+
     std::fs::rename(&making, &place.bundle).map_err(|e| e.to_string())?;
     std::fs::File::open(place.bundle.parent().expect("in a folder"))
         .and_then(|folder| folder.sync_all())
