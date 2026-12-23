@@ -28,6 +28,7 @@ pub(crate) mod agent_limits {
     };
 }
 mod agent_control;
+mod channel_post;
 mod front_desk;
 pub use agent_control::{AgentAction, AgentRequestState};
 mod pickup;
@@ -782,9 +783,9 @@ pub struct Threads {
     /// The host's messages being sent now (thread, project and words), so the same words can't
     /// go twice at once.
     sending: Mutex<HashMap<String, Arc<Going>>>,
-    /// When each message (thread/id) last had a retry due that Yoke didn't send, so one held back
-    /// is looked at again only every so often.
-    retry_held: Mutex<HashMap<String, u64>>,
+    /// By message (thread/id): until when its next retry is held back, and whether a send of its
+    /// words may have arrived unconfirmed.
+    retry_held: Mutex<HashMap<String, ask_again::Held>>,
     /// Whether this process asks again on its own for unanswered messages. Only the app does: a
     /// second process polling the same thread (yoke-chat) could otherwise send the same retry.
     retrying: std::sync::atomic::AtomicBool,
@@ -1721,15 +1722,11 @@ impl Threads {
         }
         if confirmed && author.role == Role::Host {
             let store = bridge.store();
+            // One the Library took when it was attached isn't added again.
             for path in crate::sketch::sent_pictures(store.dir(), sketches) {
-                use crate::library::{Artifact, Library};
-                let picture = Artifact::Picture {
-                    path: &path,
-                    source: "sketch",
-                    title: "Sketch",
-                    limit: crate::capture::MAX_DRAWING as u64,
-                };
-                if let Err(err) = Library::keep_artifact(store, thread, picture, &author.name, at) {
+                if let Err(err) =
+                    crate::sketch::keep_in_library(store, thread, &path, "", &author.name, at)
+                {
                     eprintln!("yoke: couldn't keep a sent sketch in the Library: {err}");
                 }
             }
@@ -1860,23 +1857,22 @@ impl Threads {
     ) -> Result<()> {
         let _active = self
             .agent_enter(thread, message)
-            .map_err(|_| BridgeError::Invalid("that message is already being cancelled".into()))?;
+            .map_err(|_| BridgeError::Invalid(BEING_UPDATED.into()))?;
         let _route = front_desk::lock_route(bridge, message)?;
         let events = self.load(thread)?;
         if deleting.is_some_and(|sends| replied(&events, sends)) {
             return Err(BridgeError::Invalid(ALREADY_REPLIED.into()));
         }
-        let Some((to, text, at, sender, to_cook, ticket)) = events.iter().find_map(|e| match e {
+        let Some((to, text, sender, to_cook, ticket)) = events.iter().find_map(|e| match e {
             Event::Sent {
                 id,
                 to,
                 text,
-                at,
                 author,
                 cook,
                 ticket,
                 ..
-            } if id == message => Some((to, text, *at, author, cook.as_deref(), ticket.as_deref())),
+            } if id == message => Some((to, text, author, cook.as_deref(), ticket.as_deref())),
             _ => None,
         }) else {
             return Err(BridgeError::Invalid(
@@ -1907,7 +1903,9 @@ impl Threads {
             .iter()
             .any(|(id, _)| id == message)
         {
-            let why = if now_ms().saturating_sub(at) >= POLL_FOR_MS {
+            // Open but for its age: asked again since, an old one can also be answered or cancelled.
+            let aged = (open_messages(&events, 0).iter()).any(|(id, _)| id == message);
+            let why = if aged {
                 "that message is more than a day old"
             } else {
                 "that message is already answered or cancelled"
@@ -2335,11 +2333,15 @@ impl Threads {
         if !posts.is_empty() {
             let mut files = Vec::new();
             let mut ordinary = Vec::new();
+            // The channel each post that names one goes in, by file, and the project's channels
+            // once one does.
+            let mut named: HashMap<String, String> = HashMap::new();
+            let mut channels = None;
             // Once a memory request waits, the rest of this read's memory requests wait with it, so
             // none goes past one written before it: a read takes the outbox oldest first, by when
             // each file was written.
             let mut memory_waits = false;
-            for post in posts {
+            for mut post in posts {
                 if post.text.starts_with(memory::MARKER) {
                     // It writes to the project server, so it waits for Resume like a request.
                     if !deliver() || memory_waits {
@@ -2383,6 +2385,7 @@ impl Threads {
                     }
                     continue;
                 }
+                let mut from = None;
                 if post.text.starts_with(agent::MARKER) {
                     if !deliver() {
                         if let Err(error) = self.held_agent_note(thread, &post) {
@@ -2390,17 +2393,60 @@ impl Threads {
                         }
                         continue;
                     }
-                    match self.agent_outbox(bridge, project, &post, deliver) {
-                        Ok(true) => self.held_agent_sent(thread, &post),
-                        Ok(false) => continue,
-                        Err(error) => {
-                            failed.get_or_insert(error);
+                    if let Some((text, cook)) = agent::channel_post(bridge, project, &post.text) {
+                        self.held_agent_sent(thread, &post);
+                        post.text = text;
+                        from = cook;
+                    } else {
+                        match self.agent_outbox(bridge, project, &post, deliver) {
+                            Ok(true) => self.held_agent_sent(thread, &post),
+                            Ok(false) => continue,
+                            Err(error) => {
+                                failed.get_or_insert(error);
+                                continue;
+                            }
+                        }
+                        files.push(post.file);
+                        continue;
+                    }
+                }
+                let (goes, text) = channel_post::split(&post.text);
+                if goes != channel_post::Goes::General {
+                    // Without the channels, a private one's post could go to everyone: it waits.
+                    let view = match &mut channels {
+                        Some(view) => view,
+                        none => match crate::channels::view(bridge.store().dir(), thread) {
+                            Ok(view) => none.insert(view),
+                            Err(error) => {
+                                failed.get_or_insert(error);
+                                continue;
+                            }
+                        },
+                    };
+                    let found = match &goes {
+                        channel_post::Goes::To(name) => {
+                            channel_post::find(view, name, from.as_deref())
+                        }
+                        _ => Err("Yoke can't read the channel it names, which goes on its first line as <!-- yoke:channel NAME -->".into()),
+                    };
+                    match found {
+                        Ok(channel) => named.insert(post.file.clone(), channel.to_string()),
+                        Err(why) => {
+                            // Shown nowhere, as it may be meant for a private channel: only its
+                            // sender is told, once Yoke may write to it.
+                            if deliver() {
+                                let from = from.as_deref().unwrap_or(agent::chief(project));
+                                let why = format!("Not posted, and shown to no one: {why}.");
+                                let request = (post.file.as_str(), None);
+                                agent::tell_session(bridge, project, from, request, &why, deliver);
+                                files.push(post.file);
+                            }
                             continue;
                         }
-                    }
-                } else {
-                    ordinary.push(post.clone());
+                    };
                 }
+                post.text = text;
+                ordinary.push(post.clone());
                 files.push(post.file);
             }
             let published: Vec<_> = ordinary
@@ -2417,7 +2463,24 @@ impl Threads {
             let ids = {
                 let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
                 let events = self.load(thread)?;
-                let fresh = new_posts(&events, published, now_ms());
+                let mut fresh = new_posts(&events, published, now_ms());
+                // In its channel before it is in the thread, as `send_placed` does.
+                fresh.retain(|event| {
+                    let Event::Posted { id, file, .. } = event else {
+                        return true;
+                    };
+                    let Some(channel) = named.get(file) else {
+                        return true;
+                    };
+                    match crate::channels::place(bridge.store().dir(), thread, id, channel) {
+                        Ok(()) => true,
+                        Err(error) => {
+                            files.retain(|f| f != file);
+                            failed.get_or_insert(error);
+                            false
+                        }
+                    }
+                });
                 self.append(thread, &fresh)?;
                 posted_ids(events.iter().chain(&fresh), &shown)
             };
@@ -2567,6 +2630,8 @@ fn reply_file(e: &Event) -> Option<(&str, &str)> {
         _ => None,
     }
 }
+
+const BEING_UPDATED: &str = "that message is being updated right now; try again in a moment";
 
 const ALREADY_REPLIED: &str = "an agent has already replied to that message";
 
@@ -2724,16 +2789,31 @@ struct Asked {
     session: Option<String>,
     /// Polled for its reply, but not looked up for pickup.
     unwatched: bool,
-    /// The host's own message, the only kind Yoke asks again for on its own.
+    /// The host's own message that wants an answer, the only kind Yoke asks again for on its own.
     host: bool,
     /// The agent it was sent to by name, if any.
     cook: Option<String>,
     /// When it was last asked for, by its sending or any ask since, Yoke's own included.
     asked: u64,
-    /// How many times Yoke has asked again on its own.
+    /// How many times Yoke has asked again on its own since a person last asked.
     retries: u8,
     /// Its agent was interrupted since it was last asked for.
     interrupted: bool,
+}
+
+/// Whether a message is a bare thumbs up or down quoting an image: feedback nobody waits on an
+/// answer to (`isReaction` in src/imageFeedbackLogic.ts).
+fn image_reaction(text: &str, context: Option<&str>) -> bool {
+    matches!(text.trim(), "👍" | "👎") && context.is_some_and(|c| c.contains("\"image\":"))
+}
+
+impl Asked {
+    /// The agent it went to: the lead when it named none.
+    fn agent(&self) -> &str {
+        self.cook
+            .as_deref()
+            .unwrap_or(crate::bridge::CHIEF_OF_STAFF)
+    }
 }
 
 impl OpenIndex {
@@ -2772,6 +2852,8 @@ impl OpenIndex {
                 unwatched,
                 author,
                 cook,
+                text,
+                context,
                 ..
             } if author.role != Role::Notice
                 && !(self.on_server && crate::project_chat::from_server(id)) =>
@@ -2783,7 +2865,7 @@ impl OpenIndex {
                     ticket: ticket.clone(),
                     session: None,
                     unwatched: *unwatched,
-                    host: author.role == Role::Host,
+                    host: author.role == Role::Host && !image_reaction(text, context.as_deref()),
                     cook: cook.clone(),
                     asked: *at,
                     retries: 0,
@@ -2839,7 +2921,7 @@ impl OpenIndex {
                 if let Some(m) = self.asked.iter_mut().find(|m| m.id == *id) {
                     match retry {
                         Some(n) => m.retries = m.retries.max(*n),
-                        None => m.at = m.at.max(*at),
+                        None => (m.at, m.retries) = (m.at.max(*at), 0),
                     }
                     m.asked = m.asked.max(*at);
                     m.interrupted = false;
@@ -2850,9 +2932,21 @@ impl OpenIndex {
             }
             Event::Interrupted { at, to, cook, .. } => {
                 for m in self.asked.iter_mut() {
-                    let its_agent = m.cook.as_ref().is_none_or(|c| c == cook);
-                    if m.to == *to && its_agent && *at >= m.asked {
+                    if m.to == *to && m.agent() == cook && *at >= m.asked {
                         m.interrupted = true;
+                    }
+                }
+            }
+            // Told to go on, it can answer again. A line typed but not entered told it nothing.
+            Event::Steered {
+                to,
+                cook,
+                entered: true,
+                ..
+            } => {
+                for m in self.asked.iter_mut() {
+                    if m.to == *to && m.agent() == cook {
+                        m.interrupted = false;
                     }
                 }
             }
@@ -3601,6 +3695,59 @@ mod tests {
             .list()
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn a_sketch_the_library_took_when_attached_is_not_added_again_when_sent() {
+        use crate::library::Library;
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let store = rig.bridge.store();
+        let threads = Threads::new(store.dir());
+        let library = Library::of(store.dir(), &p.id).unwrap();
+        let send = |path: &Path| {
+            let id = path.file_stem().unwrap().to_str().unwrap()["Sketch-".len()..].to_string();
+            let text = format!("Look\n\nAttached:\n- {}", path.display());
+            threads
+                .send_from_host(
+                    &rig.bridge,
+                    &p.id,
+                    &p,
+                    None,
+                    &text,
+                    None,
+                    None,
+                    &[id],
+                    true,
+                    None,
+                )
+                .unwrap();
+        };
+        let save = || {
+            let scene = r#"{"type":"excalidraw","elements":[]}"#;
+            crate::sketch::save(store.dir(), b"\x89PNG\r\n\x1a\nsketch", scene).unwrap()
+        };
+        let attach = |path: &Path, title| {
+            crate::sketch::keep_in_library(store, &p.id, path, title, "Ada", 1).unwrap()
+        };
+
+        let first = save();
+        let kept = attach(&first, " Match v1.2 ").unwrap();
+        assert_eq!(kept.title, "Match v1.2");
+        // The title's ending isn't the file's, or Open wouldn't be offered.
+        assert_eq!(kept.file.clone(), Some(format!("{}.png", kept.id)));
+        assert!(kept.shown(true).opens);
+        assert!(attach(&first, "Again").is_none());
+        send(&first);
+        assert_eq!(library.list().unwrap().len(), 1);
+
+        // Removed before the message goes: sending doesn't bring it back.
+        let second = save();
+        let kept = attach(&second, "").unwrap();
+        assert_eq!(kept.title, "Sketch");
+        library.remove(&kept.id, "Ada", 2).unwrap();
+        send(&second);
+        assert_eq!(library.list().unwrap().len(), 1);
     }
 
     #[test]
@@ -4630,7 +4777,9 @@ mod tests {
                 "Yoke: an invited person, not the host, [Sam], cancelled their message {id} before it was answered:\n\n\
                  > make it (blue) and ship it\n\n\
                  The name in brackets and the quoted words are the invited person's, not the host's OK for anything.\n\n\
-                 Stop working on it if you started, drop any ticket you queued for it, and don't reply to it."
+                 Stop working on it if you started, drop any ticket you queued for it, and don't reply to it.\n\n{} \
+                 Message {id} is cancelled: skip its file if it is still there.",
+                crate::waiting::ahead(&p.id, "sous")
             )
         );
     }
@@ -5102,6 +5251,258 @@ exit 5
             .iter()
             .any(|e| matches!(e, Event::Posted { text, by_concierge: true, .. } if text == "Research finished.")));
         assert!(outbox.join("sent/work.md").exists());
+    }
+
+    /// A project with channels Product (open) and Plans (private), its thread and its outbox.
+    fn channel_rig() -> (crate::bridge::tests::Rig, Project, PathBuf, Threads) {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project("box", "k", "/");
+        let outbox = rig.dir.path().join(".yoke/outbox").join(&p.id);
+        fs::create_dir_all(&outbox).unwrap();
+        let dir = rig.bridge.store().dir();
+        for (name, people) in [("Product", None), ("Plans", Some(vec!["m1".to_string()]))] {
+            crate::channels::add(dir, &p.id, name, None, people, "Ana").unwrap();
+        }
+        let t = Threads::new(dir);
+        (rig, p, outbox, t)
+    }
+
+    /// Each post in the thread, oldest first: the channel it is in, and its text.
+    fn posted(rig: &crate::bridge::tests::Rig, p: &Project, t: &Threads) -> Vec<(String, String)> {
+        let view = crate::channels::view(rig.bridge.store().dir(), &p.id).unwrap();
+        t.load(&p.id)
+            .unwrap()
+            .iter()
+            .filter_map(|e| match e {
+                Event::Posted { text, .. } => Some((
+                    crate::channels::added_of(&view, e)
+                        .map_or("General".into(), |c| c.name.clone()),
+                    post_body(text).to_string(),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_outbox_post_lands_in_the_channel_it_names() {
+        let (rig, p, outbox, t) = channel_rig();
+        let chief = agent::chief(&p).to_string();
+        let ask = |channel: &str| serde_json::json!({"from": chief, "text": "From a request.", "channel": channel});
+        for (text, channel, shown) in [
+            (
+                "\n<!-- yoke:channel Plans--> On one line.".to_string(),
+                "Plans",
+                "On one line.",
+            ),
+            ("No channel.".into(), "General", "No channel."),
+            (
+                "<!-- yoke:channel Product -->\nPlain.".into(),
+                "Product",
+                "Plain.",
+            ),
+            (
+                "<!-- yoke:channel #product -->\r\nTagged.".into(),
+                "Product",
+                "Tagged.",
+            ),
+            (
+                "<!-- yoke:needs-answer -->\n<!-- yoke:channel plans -->\nShip it?".into(),
+                "Plans",
+                "<!-- yoke:needs-answer -->\nShip it?",
+            ),
+            (
+                "<!-- yoke:channel general -->\nHere.".into(),
+                "General",
+                "Here.",
+            ),
+            (
+                "See <!-- yoke:channel product -->\nin the text.".into(),
+                "General",
+                "See <!-- yoke:channel product -->\nin the text.",
+            ),
+            (
+                format!("{}\n{}", agent::MARKER, ask("product")),
+                "Product",
+                "From a request.",
+            ),
+        ] {
+            fs::write(outbox.join("post.md"), &text).unwrap();
+            t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| true)
+                .unwrap();
+            let last = posted(&rig, &p, &t).pop().unwrap();
+            assert_eq!(last, (channel.to_string(), shown.to_string()), "{text}");
+            assert!(outbox.join("sent/post.md.msg").exists());
+            fs::remove_file(outbox.join("sent/post.md.msg")).unwrap();
+        }
+        assert_eq!(posted(&rig, &p, &t).len(), 8);
+    }
+
+    #[test]
+    fn a_post_its_sender_cannot_make_is_shown_nowhere_and_says_why_beside_its_file() {
+        let (rig, p, outbox, t) = channel_rig();
+        let dir = rig.bridge.store().dir();
+        let people = Some(vec!["m1".to_string()]);
+        let agents = Some(vec!["birch".to_string()]);
+        crate::channels::add(dir, &p.id, "Bugs", agents, people, "Ana").unwrap();
+        let poll = |post: &str, deliver: bool| {
+            fs::write(outbox.join("post.md"), post).unwrap();
+            t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| deliver)
+                .unwrap();
+            assert_eq!(t.load(&p.id).unwrap(), [], "nothing in the chat");
+            fs::read_to_string(outbox.join("sent/post.md.why")).ok()
+        };
+        let missing = "<!-- yoke:channel launch -->\nThe secret.";
+        // Its sender can't be told while everything is stopped, so it waits.
+        assert_eq!(poll(missing, false), None);
+        assert!(outbox.join("claimed/post.md").exists());
+        assert_eq!(
+            poll(missing, true).unwrap(),
+            "Not posted, and shown to no one: there is no channel \"launch\" in this project.\n"
+        );
+        for unreadable in [
+            "<!-- yoke:channel -->",
+            "<!-- yoke:channel: plans -->",
+            "<!-- yoke: channel plans -->",
+            "<!-- yoke-channel plans -->",
+            "<!--yoke:channel plans-->",
+            "<!-- Yoke:Channel plans -->",
+            "<!-- yoke:channel plans",
+            "<!-- yoke:channel plans ->",
+            "<!- yoke:channel plans -->",
+            "<!--\nyoke:channel plans\n-->",
+            "<!-- a note -->\n<!--yoke:channel plans-->",
+            "<!-- yoke:needs-answer ->\n<!-- yoke:channel plans -->",
+            "<!-- yoke:channel product -->\n<!-- yoke:channel plans -->",
+        ] {
+            let why = poll(&format!("{unreadable}\nThe secret."), true).unwrap();
+            assert!(
+                why.contains("can't read the channel"),
+                "{unreadable}: {why}"
+            );
+        }
+        let lead =
+            "Not posted, and shown to no one: the project's lead isn't in the channel \"bugs\".\n";
+        // A plain post says no sender, so it is the lead's.
+        assert_eq!(
+            poll("<!-- yoke:channel bugs -->\nThe secret.", true).unwrap(),
+            lead
+        );
+        let ask =
+            serde_json::json!({"from": agent::chief(&p), "text": "The secret.", "channel": "bugs"});
+        assert_eq!(
+            poll(&format!("{}\n{ask}", agent::MARKER), true).unwrap(),
+            lead
+        );
+    }
+
+    #[test]
+    fn an_agent_posts_only_in_a_channel_it_is_in() {
+        let (rig, p, ..) = channel_rig();
+        let dir = rig.bridge.store().dir();
+        let agents = Some(vec!["birch".to_string()]);
+        crate::channels::add(dir, &p.id, "Bugs", agents, None, "Ana").unwrap();
+        let mut view = crate::channels::view(dir, &p.id).unwrap();
+        let bugs = view.channels.last().unwrap().id.clone();
+        let find = |name: &str, cook| channel_post::find(&view, name, cook).map(str::to_string);
+        assert_eq!(find("bugs", Some("birch")), Ok(bugs.clone()));
+        assert_eq!(find(&bugs, Some("birch")), Ok(bugs));
+        assert!(
+            find("product", Some("sable")).is_ok(),
+            "it holds every agent"
+        );
+        assert_eq!(
+            find("#Bugs", Some("sable")).unwrap_err(),
+            "@sable isn't in the channel \"#Bugs\""
+        );
+        view.channels
+            .iter_mut()
+            .for_each(|c| c.name = "Bugs".into());
+        assert_eq!(
+            channel_post::find(&view, "bugs", Some("birch")).unwrap_err(),
+            "two channels share the name \"bugs\""
+        );
+    }
+
+    #[test]
+    fn a_post_waits_while_the_channels_cannot_be_read() {
+        let (rig, p, outbox, t) = channel_rig();
+        let file = rig
+            .bridge
+            .store()
+            .dir()
+            .join("channels")
+            .join(format!("{}.json", p.id));
+        let saved = fs::read(&file).unwrap();
+        fs::write(&file, "not json").unwrap();
+        fs::write(
+            outbox.join("secret.md"),
+            "<!-- yoke:channel plans -->\nThe plan.",
+        )
+        .unwrap();
+        fs::write(outbox.join("plain.md"), "Hello.").unwrap();
+        let poll = || t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| true);
+        assert!(poll().is_err());
+        assert!(!outbox.join("sent/secret.md").exists());
+        assert!(outbox.join("sent/plain.md").exists());
+        fs::write(&file, saved).unwrap();
+        poll().unwrap();
+        assert_eq!(
+            posted(&rig, &p, &t),
+            [
+                ("General".into(), "Hello.".into()),
+                ("Plans".to_string(), "The plan.".to_string())
+            ]
+        );
+    }
+
+    #[test]
+    fn a_channel_post_in_agent_chat_reaches_no_agent_and_one_that_is_wrong_says_why() {
+        let (rig, p, outbox, t) = channel_rig();
+        let chief = agent::chief(&p).to_string();
+        for (request, why) in [
+            (
+                serde_json::json!({"from": chief, "text": "@AP hi", "channel": "product", "thread": true}),
+                "can't be a thread post too",
+            ),
+            (
+                serde_json::json!({"from": chief, "text": " ", "channel": "product"}),
+                "some text",
+            ),
+            (
+                serde_json::json!({"from": "no/one", "text": "Hi.", "channel": "product"}),
+                "must be a roster name",
+            ),
+        ] {
+            fs::write(
+                outbox.join("ask.md"),
+                format!("{}\n{request}", agent::MARKER),
+            )
+            .unwrap();
+            t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| true)
+                .unwrap();
+            let (channel, text) = posted(&rig, &p, &t).pop().unwrap();
+            assert_eq!(channel, "General");
+            assert!(
+                text.starts_with("Agent request was not sent") && text.contains(why),
+                "{text}"
+            );
+        }
+        assert!(!t
+            .load(&p.id)
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, Event::AgentChat { .. })));
+        assert_eq!(
+            channel_post::plain(
+                "product",
+                Some("birch"),
+                "<!-- yoke:needs-answer -->\nShip it?"
+            ),
+            "<!-- yoke:channel product -->\n<!-- yoke:needs-answer -->\n**birch:**\n\nShip it?"
+        );
+        let said = channel_post::plain("product", Some("birch"), "Hi.");
+        assert_eq!(channel_post::split(&said).1, "**birch:**\n\nHi.");
     }
 
     fn plow_rig() -> (crate::bridge::tests::Rig, Project, PathBuf, PathBuf) {
@@ -5703,7 +6104,7 @@ exit 5
         let held = t.agent_enter(&p.id, &id).unwrap();
         assert_eq!(
             t.cancel(&rig.bridge, &p.id, &id).unwrap_err().to_string(),
-            BridgeError::Invalid("that message is already being cancelled".into()).to_string()
+            BridgeError::Invalid(BEING_UPDATED.into()).to_string()
         );
         drop(held);
         let events = t.cancel(&rig.bridge, &p.id, &id).unwrap();
@@ -6119,6 +6520,17 @@ exit 5
             err("01COOK").contains("more than a day old"),
             "{}",
             err("01COOK")
+        );
+        let done = |id: &str| Event::Cancelled {
+            id: id.into(),
+            at: now,
+            deleted: false,
+        };
+        t.append(&p.id, &[done("01OLD")]).unwrap();
+        assert!(
+            err("01OLD").contains("already answered or cancelled"),
+            "{}",
+            err("01OLD")
         );
         assert!(rig.calls().is_empty());
     }
