@@ -2,8 +2,8 @@
 // the name and photo a person sets show in their account row, and people's photos show in the
 // project header, on the card of someone waiting to join, in the Share dialog, on the People page
 // and in an Owner guest's list. A guest sees the host's name and photo in that list and on the
-// host's messages. A phone's sideways picture comes out upright, square and without the rest of
-// its file.
+// host's messages, and the initial of someone with no photo on theirs. A phone's sideways picture
+// comes out upright, square and without the rest of its file.
 //   python3 scripts/check-ui.py -- node dev/editProfile.check.mjs OUT_DIR
 // With --base origin/main it also takes the same views before the change.
 import assert from 'node:assert/strict';
@@ -217,7 +217,10 @@ for (const [engine, launcher] of [['chromium', chromium], ['webkit', webkit]]) {
       const hosts = page.locator('.thread [data-msg="01MSGHOST"] .who');
       assert.match(await hosts.textContent(), /^DROdioowner, /);
       await round(hosts, 1);
-      assert.equal(await page.locator('.thread [data-msg="01MSGANA"] .who .member-avatar').count(), 0);
+      // Ana has no photo, so her message carries her initial.
+      const ana = page.locator('.thread [data-msg="01MSGANA"] .who .member-avatar');
+      assert.deepEqual(await ana.allTextContents(), ['A']);
+      assert.equal(await ana.locator('.face').count(), 0);
     }
     await shot('9-owner-guest', facts);
     await shot('10-guest-chat', page.locator('main.chat'));

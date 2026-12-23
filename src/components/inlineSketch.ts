@@ -1,13 +1,13 @@
-import { Library, X } from "lucide";
+import { Library, Maximize2, Minimize2, X } from "lucide";
 import type { CanvasAdapter, CanvasEditor } from "../canvas/adapter";
 import { connectionPauseReason } from "../stopSignal";
 import { button, h } from "../dom";
 import { confirmDialog } from "./confirmDialog";
-import { iconButton } from "./icons";
+import { icon, iconButton } from "./icons";
 import "./inlineSketch.css";
 import { Trash2 } from "lucide";
 
-/** `entry`: the history entry this draft was kept as, so keeping it again updates that one. */
+/** `entry`: the history entry this draft was kept as, so keeping it again updates that one unless it is attached or removed. */
 export interface SketchDraft { scene: string; note: string; entry?: string }
 /** A sketch kept in the project's history: a draft someone kept, or one they attached. */
 export interface SketchHistoryItem { id: string; name: string; kind: "draft" | "attached"; at: number; thumb: string | null }
@@ -15,7 +15,7 @@ export interface SketchHistoryItem { id: string; name: string; kind: "draft" | "
 export type RemovedSketch = Omit<SketchHistoryItem, "thumb">;
 export interface SketchHistory {
   list(): Promise<SketchHistoryItem[]>;
-  /** Keep `scene` as entry `id`, or as a new one when `id` is null; `thumb` is a small PNG of it. */
+  /** Keep `scene` as entry `id`, or as a new one when `id` is null, attached or removed; `thumb` is a small PNG of it. */
   keep(keep: { id: string | null; name: string; kind: SketchHistoryItem["kind"]; scene: string }, thumb: Blob): Promise<{ id: string }>;
   scene(id: string): Promise<string>;
   /** Take an entry out; `restore` brings it back for a day. */
@@ -54,6 +54,8 @@ class Sketch {
   /** What was removed from the history last, with its Undo, or why a Remove or an Undo failed. */
   readonly removed = h("p", { class: "sketch-history-removed", "aria-live": "polite" });
   open = true;
+  /** Drawn over the whole window instead of inline above the composer. */
+  expanded = false;
   disposed = false;
   busy = false;
   /** Deleting its saved draft: no draft write starts meanwhile. */
@@ -86,10 +88,35 @@ class Sketch {
   private queue = Promise.resolve();
   private timer: ReturnType<typeof setTimeout> | undefined;
 
+  /** While expanded, focus that lands behind the sketch comes back to it, so aria-modal stays true.
+   *  What is drawn over it (the emergency-stop confirmation, the canvas's Export image, a picture's
+   *  viewer) keeps its focus. */
+  private readonly keepFocus = (e: FocusEvent) => {
+    const target = e.target as Element;
+    if (this.root.isConnected && !this.root.contains(target) && this.covers(target)) this.takeFocus();
+  };
+  /** Whether the expanded sketch is what shows where `target` is (or, when it is off the window, at
+   *  the nearest edge): asked of the page, since overlays are drawn both above and below it. */
+  private covers(target: Element): boolean {
+    const r = target.getBoundingClientRect();
+    const within = (at: number, size: number) => Math.min(Math.max(at, 0), size - 1);
+    const shown = document.elementFromPoint(within(r.left + r.width / 2, innerWidth), within(r.top + r.height / 2, innerHeight));
+    return !shown || this.root.contains(shown);
+  }
+  /** WebKit keeps a text box's caret when a button is focused, and typing then still goes into the
+   *  box, so the caret goes too. */
+  private takeFocus() {
+    if (!this.root.contains(document.activeElement)) this.expander.focus();
+    const caret = getSelection();
+    if (caret?.anchorNode && !this.root.contains(caret.anchorNode)) caret.removeAllRanges();
+  }
+  private readonly expander = iconButton(Maximize2, "Expand sketch to the whole window", () => this.expand(!this.expanded), "btn sketch-expand");
+
   constructor(readonly id: string, readonly io: SketchIO) {
     const keep = button("Keep draft", () => {
       if (this.discarding) return;
       this.open = false;
+      this.expand(false);
       if (this.editor) {
         const draft = this.draft();
         this.persist(true);
@@ -100,19 +127,46 @@ class Sketch {
     const discard: HTMLButtonElement = iconButton(X, "Discard sketch", () => {
       if (this.busy) return;
       if (this.editor && this.empty && !this.note.value.trim()) { void this.discard(); return; }
-      // Discard deletes the working draft; a copy Keep draft put in the history stays there.
-      const detail = this.items.some(item => item.id === this.entry) ? "Its drawing and note are deleted from this Mac. The copy kept in your sketches below stays." : "Its drawing and note are deleted from this Mac.";
+      // Discard deletes the working draft; a copy kept in the history, as a draft or attached, stays.
+      // Said even when none is known of: the history may not have been read, or a keep may be under way.
+      const detail = "Its drawing and note are deleted from this Mac. Any copy of it in your sketches stays.";
       confirmDialog({ title: "Discard this sketch?", detail, yes: "Discard sketch", from: discard, act: () => void this.discard() });
     }, "sketch-discard");
     this.root = h("section", { class: "inline-sketch", "aria-label": "Sketch feedback", "data-draft": "" },
-      h("header", {}, h("strong", {}, "Sketch a change"), h("span", { class: "inline-sketch-actions" }, keep, discard)), this.host,
+      h("header", {}, h("strong", {}, "Sketch a change"), h("span", { class: "inline-sketch-actions" }, this.expander, keep, discard)), this.host,
       h("label", {}, "Note ", this.note), h("footer", {}, this.status, h("span", { class: "sketch-actions" }, this.snapshot, this.attach)), this.history);
     this.history.hidden = true;
     this.root.append(this.removed);
     this.removed.hidden = true;
     this.attach.disabled = this.snapshot.disabled = this.note.disabled = true;
     this.note.addEventListener("input", () => { this.revision++; this.persist(); });
+    // Escape on the drawing itself stays with the canvas, which cancels its tool or selection there.
+    this.root.addEventListener("keydown", e => {
+      if (e.key !== "Escape" || !this.expanded || e.isComposing || this.host.contains(e.target as Node)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.expand(false);
+      this.expander.focus();
+    });
     void this.start();
+  }
+
+  /** Same section and editor either way, so the drawing, note and draft carry over. */
+  expand(on: boolean) {
+    if (this.expanded === on) return;
+    this.expanded = on;
+    this.root.classList.toggle("expanded", on);
+    if (on) document.addEventListener("focusin", this.keepFocus);
+    else document.removeEventListener("focusin", this.keepFocus);
+    // Over the whole window it is a modal view of its own; inline it is a section of the composer.
+    if (on) { this.root.setAttribute("role", "dialog"); this.root.setAttribute("aria-modal", "true"); }
+    else { this.root.removeAttribute("role"); this.root.removeAttribute("aria-modal"); }
+    const label = on ? "Collapse sketch back above the message box" : "Expand sketch to the whole window";
+    this.expander.replaceChildren(icon(on ? Minimize2 : Maximize2));
+    this.expander.setAttribute("aria-label", label);
+    this.expander.setAttribute("title", label);
+    // WebKit doesn't focus a clicked button, so the message box may still have the focus.
+    if (on) this.takeFocus();
   }
 
   private async start() {
@@ -186,6 +240,8 @@ class Sketch {
     this.history.hidden = false;
     if (!document.activeElement || document.activeElement === document.body) next?.()?.focus();
     this.history.hidden = items.length === 0;
+    // The button pressed to open a sketch was drawn again, and its focus went with it.
+    if (this.expanded && (!document.activeElement || document.activeElement === document.body)) this.takeFocus();
   }
 
   /** Keep `draft` in the history as `kind`: as entry `id`, else as this sketch's own entry once the
@@ -432,6 +488,7 @@ class Sketch {
 
   destroy() {
     this.disposed = true;
+    document.removeEventListener("focusin", this.keepFocus);
     clearTimeout(this.timer);
     this.editor?.destroy();
     this.root.remove();

@@ -135,7 +135,8 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     result
 }
 
-/// What the window asks to keep: entry `id` again when given, else a new one.
+/// What the window asks to keep: entry `id` again when given and neither attached nor removed, else
+/// a new one.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Keep {
@@ -146,8 +147,8 @@ pub struct Keep {
 }
 
 /// Keep a sketch and its thumbnail `thumb` (a PNG) in `project`'s history, replacing what entry
-/// `keep.id` held when given. The newest kept comes first. An entry the person removed isn't written
-/// over: Undo still needs what it held, so the sketch is kept as a new one.
+/// `keep.id` held when given. The newest kept comes first. An attached entry stays as it was sent,
+/// and one the person removed as Undo needs it: a draft that still names either is kept as a new one.
 pub fn put(root: &Path, project: &str, keep: Keep, thumb: &[u8], now: u64) -> Result<Entry> {
     let Keep {
         id,
@@ -173,7 +174,12 @@ pub fn put(root: &Path, project: &str, keep: Keep, thumb: &[u8], now: u64) -> Re
     let dir = folder(root, project)?;
     let _guard = INDEX.lock().unwrap_or_else(|e| e.into_inner());
     let id = match id {
-        Some(id) if still_removed(&dir)?.iter().any(|r| r.entry.id == id) => None,
+        Some(id)
+            if (read_index(&dir)?.iter()).any(|e| e.id == id && e.kind == Kind::Attached)
+                || still_removed(&dir)?.iter().any(|r| r.entry.id == id) =>
+        {
+            None
+        }
         id => id,
     };
     let fresh = id.is_none();
@@ -532,6 +538,30 @@ mod tests {
     }
 
     #[test]
+    fn an_attached_sketch_is_never_written_over() {
+        let root = tempfile::tempdir().unwrap();
+        let p = root.path();
+        let put = |id, kind, drawing: &str, now| {
+            keep(p, "p", id, "Logo", kind, &drawn(drawing), PNG, now).unwrap()
+        };
+        let draft = put(None, Kind::Draft, "a", 1);
+        let sent = put(Some(draft.id.clone()), Kind::Attached, "a", 2);
+        assert_eq!(sent.id, draft.id, "the draft became the attached sketch");
+        // Its draft wasn't cleared, so it still names that entry when the sketch opens again.
+        let later = put(Some(sent.id.clone()), Kind::Draft, "b", 3);
+        assert_ne!(later.id, sent.id);
+        let resent = put(Some(sent.id.clone()), Kind::Attached, "c", 4);
+        assert_eq!(scene(p, "p", &sent.id).unwrap(), drawn("a"));
+        assert_eq!(scene(p, "p", &later.id).unwrap(), drawn("b"));
+        assert_eq!(scene(p, "p", &resent.id).unwrap(), drawn("c"));
+        let listed: Vec<_> = (list(p, "p").unwrap().into_iter())
+            .map(|l| (l.entry.id, l.entry.kind, l.entry.at))
+            .collect();
+        let line = |e: &Entry| (e.id.clone(), e.kind, e.at);
+        assert_eq!(listed, [line(&resent), line(&later), line(&sent)]);
+    }
+
+    #[test]
     fn each_project_has_its_own_history() {
         let root = tempfile::tempdir().unwrap();
         let kept = keep(root.path(), "a", None, "", Kind::Draft, &drawn("a"), PNG, 1).unwrap();
@@ -821,6 +851,35 @@ mod tests {
         assert_eq!(read_removed(&folder(root, "p").unwrap()).unwrap().len(), 1);
         drop_all_expired(root, late);
         assert_eq!(read_removed(&folder(root, "p").unwrap()).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn an_attached_sketch_that_was_removed_and_brought_back_is_still_never_written_over() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let put = |id: Option<&str>, kind, drawing: &str, now| {
+            let id = id.map(String::from);
+            keep(root, "p", id, "Logo", kind, &drawn(drawing), PNG, now).unwrap()
+        };
+        let sent = put(None, Kind::Attached, "sent", 1);
+        remove(root, "p", &sent.id, "Ada", 10).unwrap();
+        let while_removed = put(Some(&sent.id), Kind::Draft, "later", 20);
+        assert_ne!(while_removed.id, sent.id);
+        restore(root, "p", &sent.id, "Ada", 30).unwrap();
+        let once_back = put(Some(&sent.id), Kind::Draft, "last", 40);
+        assert_ne!(once_back.id, sent.id);
+        assert_eq!(scene(root, "p", &sent.id).unwrap(), drawn("sent"));
+        let kinds: Vec<_> = (list(root, "p").unwrap().into_iter())
+            .map(|l| (l.entry.id, l.entry.kind))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                (once_back.id, Kind::Draft),
+                (while_removed.id, Kind::Draft),
+                (sent.id, Kind::Attached)
+            ]
+        );
     }
 
     #[test]

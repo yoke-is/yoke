@@ -179,6 +179,15 @@ step_case() { # step, want condition
 }
 for step in Swatinem/rust-cache@v2 "Rust build" "Install bd" "Rust tests" Clippy; do step_case "$step" matrix.rust; done
 for step in "Release script tests" "Script tests under bash 3.2"; do step_case "$step" matrix.ui; done
+# The tests that mount real disk images run in one step of one leg, and nothing else switches them on.
+step_case "Private image on the real hdiutil" "matrix.ui && matrix.rust"
+switches=$(grep -rn 'YOKE_REAL_HDIUTIL' .github | grep -v '^[^:]*:[0-9]*:[[:space:]]*#')
+if [ "$(grep -c . <<<"$switches")" = 1 ] && grep -q "^.github/workflows/ci.yml:.*YOKE_REAL_HDIUTIL: '1'" <<<"$switches"; then
+  echo "ok   one step switches the real hdiutil tests on"
+else
+  echo "FAIL only ci.yml's hdiutil step may set YOKE_REAL_HDIUTIL, found [$switches]"
+  fail=1
+fi
 # A PR skips the macOS legs, so a Linux job checks Rust formatting on every run, and ci-gate
 # requires it: a fmt slip shows on the PR instead of dropping it from the merge queue.
 fmt_job=$(awk '
