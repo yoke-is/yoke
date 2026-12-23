@@ -1,6 +1,7 @@
 // The chat's Channels panel: General, which every project starts with, the channels the host
 // added, and + to add one. An invited person has the ones they can read, as the host's app shares
 // them (`state.joined.channels`), and can't change them.
+import { settingsUnderTask } from "../settingsFront";
 import { listen } from "@tauri-apps/api/event";
 import { call, render, state, type GuestView } from "../app";
 import { button, h } from "../dom";
@@ -12,7 +13,7 @@ import { icon } from "./icons";
 import { sidePanel } from "./sidePanel";
 import { dmLists, dmName, dmOpen, openDm } from "../dm";
 import { dmRows } from "../dmLogic";
-import { putSettingsBehind, putSettingsInFront, settingsInFront, settingsUnderTask } from "../settingsFront";
+import { putSettingsBehind, putSettingsInFront, settingsInFront } from "../settingsFront";
 
 const views = new Map<string, ChannelsView>();
 const chosen = new Map<string, string>();
