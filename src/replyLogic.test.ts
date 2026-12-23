@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import { quoteText, encodeReply, decodeReply, type ReplyReference } from "./replyLogic";
 const ref: ReplyReference = { id: "01M9MAJBPEPKKS6V7RJBGMYF46", source: "reply|01M9MAJBPEPKKS6V7RJBGMYF46|answer.md", from: "Concierge", text: "The original message\nwith its second line." };
@@ -53,4 +54,10 @@ it("bounds long quotes while retaining the original link identity", () => {
 
 it("quotes a link to a local document by its words, never where the file is", () => {
   expect(quoteText("See [the plan](/Users/ada/site/docs/plan.md)")).toBe("See the plan");
+});
+
+const sharedQuotes = JSON.parse(readFileSync(new URL("../test-fixtures/thread-quotes.json", import.meta.url), "utf8")) as { name: string; stored: string; preview: string }[];
+it.each(sharedQuotes)("quotes $name consistently with agent context", ({ stored, preview }) => {
+  expect(quoteText(stored)).toBe(preview);
+  expect(decodeReply(encodeReply({ ...ref, text: quoteText(stored) }, true))?.text).toBe(preview);
 });

@@ -461,34 +461,82 @@ fn shown_images(text: &str) -> Vec<ShownImage> {
     found
 }
 
-/// A record-derived basis for whole-message quotes: picture labels and code bodies are visible,
-/// while image bytes and fence language tags are not part of the window's selected words.
+/// Record-derived words for common rendered quotes. Unrecognised formatting leaves the recorded
+/// source selected without inventing an excerpt or blocking the person's next message.
 pub(crate) fn quote_basis(text: &str) -> String {
-    static FENCE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let fence = FENCE.get_or_init(|| regex::Regex::new(r"^\s*(`{3,}|~{3,})").unwrap());
+    static RULES: std::sync::OnceLock<(regex::Regex, regex::Regex, regex::Regex, regex::Regex)> =
+        std::sync::OnceLock::new();
+    let (fence, markers, links, numbered) = RULES.get_or_init(|| {
+        (
+            regex::Regex::new(r"^\s*(`{3,}|~{3,})").unwrap(),
+            regex::Regex::new(r"(?s)<!--\s*yoke:.*?-->").unwrap(),
+            regex::Regex::new(
+                r#"\[([^\]\n]+)\]\(\s*([^\s()]+(?:\([^\s()]*\)[^\s()]*)*)(?:\s+"[^"]*")?\s*\)"#,
+            )
+            .unwrap(),
+            regex::Regex::new(r"^\s*(\d{1,9})[.)]\s+(.*)$").unwrap(),
+        )
+    });
+    let text = markers.replace_all(text, "");
     let mut open: Option<&str> = None;
+    let mut next_number = None;
     let mut lines = Vec::new();
     for line in text.lines() {
         let trimmed = line.trim();
         if let Some(marker) = open {
             if trimmed.starts_with(marker) {
                 open = None;
-                continue;
+            } else {
+                lines.push(line.to_string());
             }
-        } else if let Some(c) = fence.captures(line) {
-            open = Some(c.get(1).unwrap().as_str());
             continue;
-        } else if let Some((alt, data)) = image_line(trimmed) {
-            if data.len() <= 6 * 1024 * 1024 {
-                let alt = &trimmed[alt];
-                lines.push(format!(
-                    "[Image: {}]",
-                    if alt.is_empty() { "image" } else { alt }
-                ));
-                continue;
-            }
         }
-        lines.push(line.to_string());
+        if let Some(c) = fence.captures(line) {
+            open = Some(c.get(1).unwrap().as_str());
+            next_number = None;
+            continue;
+        }
+        if let Some((alt, data)) = image_line(trimmed) {
+            next_number = None;
+            let alt = &trimmed[alt];
+            lines.push(if data.len() <= 6 * 1024 * 1024 {
+                format!("[Image: {}]", if alt.is_empty() { "image" } else { alt })
+            } else {
+                "Image too large to display.".into()
+            });
+            continue;
+        }
+        let line = links.replace_all(line, |c: &regex::Captures<'_>| {
+            let (label, dest) = (&c[1], &c[2]);
+            if crate::links::is_web_url(dest) {
+                if label == dest || format!("https://{label}") == dest {
+                    label.to_string()
+                } else {
+                    format!("{label} ({dest})")
+                }
+            } else {
+                let path = dest.split('#').next().unwrap_or(dest).to_ascii_lowercase();
+                if !path.contains(':')
+                    && [".md", ".markdown", ".txt"]
+                        .iter()
+                        .any(|suffix| path.ends_with(suffix))
+                {
+                    label.to_string()
+                } else {
+                    c[0].to_string()
+                }
+            }
+        });
+        if let Some(c) = numbered.captures(&line) {
+            let number = next_number.unwrap_or_else(|| c[1].parse::<u64>().unwrap());
+            next_number = Some(number + 1);
+            lines.push(format!("{number}. {}", &c[2]));
+        } else {
+            if !trimmed.is_empty() {
+                next_number = None;
+            }
+            lines.push(line.into_owned());
+        }
     }
     lines.join("\n")
 }

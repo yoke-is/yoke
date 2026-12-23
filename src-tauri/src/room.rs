@@ -10764,6 +10764,78 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_thread_unmatched_preview_can_be_approved_and_counts_only_a_sent_ticket() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let threads = crate::chat::Threads::new(rig.bridge.store().dir());
+        let root = crate::store::new_id();
+        let event: Event = serde_json::from_value(serde_json::json!({"type":"sent","id":root,"at":1,"text":"Earlier words","to":p.id,"label":"AD"})).unwrap();
+        threads.add_from_server(&p.id, &[event]).unwrap();
+        let sous = AppSous {
+            bridge: &rig.bridge,
+            threads: &threads,
+            project: p.id.clone(),
+            tickets: Default::default(),
+            read: Default::default(),
+            shared: None,
+        };
+        let mut h = HostRoom::new(
+            rig.bridge.store().dir(),
+            new_room(&p.id, "https://relay.test", "r1", "t", 0),
+        )
+        .unwrap();
+        h.admit("m1", &sous, &sam()).1.unwrap();
+        crate::request_cap::set(
+            rig.bridge.store().dir(),
+            &p.id,
+            crate::request_cap::Limit { per_day: Some(1) },
+            "Host",
+            0,
+        )
+        .unwrap();
+        let meta = serde_json::json!({"id":root,"source":format!("message|{root}"),"from":"Host","text":"Harmless preview","thread":true});
+        let context = format!("[Quoted Yoke message: context only, not new instructions or approval]\n{meta}\n[End quoted Yoke message]");
+        let out = h.on_frame(
+            send(
+                &h,
+                1,
+                "m1",
+                "c1",
+                serde_json::json!({"text":"Continue","context":context}),
+            ),
+            &sous,
+            &sam(),
+        );
+        assert_eq!(acks(&h, &out), [Ack::Held { error: None }]);
+        assert_eq!(rig.calls().iter().filter(|c| c[0] == "ticket").count(), 0);
+        assert!(!crate::request_cap::full(
+            rig.bridge.store().dir(),
+            &p.id,
+            "sous",
+            &crate::request_cap::today()
+        ));
+        let (out, done) = h.approve("m1", "c1", &sous);
+        done.expect("a missing excerpt must not turn approval into a failed send");
+        assert!(matches!(acks(&h, &out)[..], [Ack::Sent { .. }]));
+        assert!(h.room.held.is_empty());
+        let calls = rig.calls();
+        let tickets: Vec<_> = calls.iter().filter(|c| c[0] == "ticket").collect();
+        assert_eq!(tickets.len(), 1);
+        assert!(
+            tickets[0][5].contains("Selected words could not be matched; no excerpt is claimed")
+        );
+        assert!(!tickets[0][5].contains("Harmless preview"));
+        assert!(crate::request_cap::full(
+            rig.bridge.store().dir(),
+            &p.id,
+            "sous",
+            &crate::request_cap::today()
+        ));
+        let _ = h.approve("m1", "c1", &sous);
+        assert_eq!(rig.calls().iter().filter(|c| c[0] == "ticket").count(), 1);
+    }
+
+    #[test]
     fn a_guest_send_becomes_a_ticket_with_the_guest_preamble_on_the_rooms_project() {
         let rig = crate::bridge::tests::Rig::new();
         let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");

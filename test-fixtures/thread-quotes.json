@@ -1,0 +1,56 @@
+[
+  {
+    "name": "document label",
+    "stored": "See [task-ex1](docs/plan.md) now",
+    "preview": "See task-ex1 now",
+    "words": "task-ex1"
+  },
+  {
+    "name": "absolute document label",
+    "stored": "See [task-ex1](/Users/ada/site/docs/plan.md) now",
+    "preview": "See task-ex1 now",
+    "words": "task-ex1"
+  },
+  {
+    "name": "domain label",
+    "stored": "Read [yoke.is](https://yoke.is) for task-ex1 now",
+    "preview": "Read yoke.is for task-ex1 now",
+    "words": "task-ex1"
+  },
+  {
+    "name": "URL label",
+    "stored": "Read [https://yoke.is](https://yoke.is) for task-ex1 now",
+    "preview": "Read https://yoke.is for task-ex1 now",
+    "words": "task-ex1"
+  },
+  {
+    "name": "different web label",
+    "stored": "Read [the plan](https://example.com/plan) for task-ex1 now",
+    "preview": "Read the plan (https://example.com/plan) for task-ex1 now",
+    "words": "task-ex1"
+  },
+  {
+    "name": "renumbered list",
+    "stored": "1. task-ex1\n1. task-ex2",
+    "preview": "1. task-ex1\n2. task-ex2",
+    "words": "task-ex2"
+  },
+  {
+    "name": "list with blank lines",
+    "stored": "3. task-ex1\n\n1. task-ex2",
+    "preview": "3. task-ex1\n4. task-ex2",
+    "words": "task-ex2"
+  },
+  {
+    "name": "hidden marker",
+    "stored": "Read <!-- yoke:quiet -->task-ex1 now",
+    "preview": "Read task-ex1 now",
+    "words": "task-ex1"
+  },
+  {
+    "name": "inline code stays literal",
+    "stored": "Use `[task-ex1](docs/plan.md)` now",
+    "preview": "Use [task-ex1](docs/plan.md) now",
+    "words": "task-ex1"
+  }
+]
