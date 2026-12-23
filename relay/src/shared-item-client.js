@@ -24,6 +24,8 @@ let hiddenIds = false;
 const isHidden = id => hiddenIds && /^hidden-[0-9]{1,4}$/.test(id);
 /** The id of the item this page shows: only it can be opened by the page's own link. */
 let ownId = null;
+/** The project's name as the snapshot gives it, or '' when it gives none. */
+let projectName = '';
 
 /** A run of the item's words as the page shows them: placeholders as blurs when the item was
  *  redacted. `redactedParts` is `src/redactedText.ts`, which the relay puts before this script. */
@@ -635,8 +637,8 @@ function showItem(item) {
 }
 
 function showProject(project) {
-  const name = typeof project === 'string' ? project.trim().slice(0, 80) : '';
-  banner.querySelector('.project').replaceChildren(...shown(name));
+  projectName = typeof project === 'string' ? project.trim().slice(0, 80) : '';
+  banner.querySelector('.project').replaceChildren(...shown(projectName));
 }
 
 /** Who this tab is signed in as, by the name the sign-in tab read from their account. */
@@ -818,7 +820,7 @@ function offerSignIn(key, required) {
 }
 
 /** A reply box under the item. A signed-in member's Post sends the reply to the project's chat;
- *  anyone else's explains how to join instead of sending anything, and what they typed stays. */
+ *  anyone else's opens the prompt to join instead of sending anything, and what they typed stays. */
 function offerReply(key, signedIn, member) {
   let reply = document.querySelector('.reply');
   let draft = '';
@@ -974,7 +976,7 @@ function retireReply(note = 'Your draft is kept here to copy.') {
 function askToJoin(key, signedIn) {
   const heading = document.createElement('h2');
   heading.id = 'join-title';
-  heading.textContent = 'Join this project to take part';
+  heading.append('Join ', el('bdi', null, ...shown(projectName || 'this project')), ' to comment');
   const why = document.createElement('p');
   const choices = document.createElement('div');
   choices.className = 'choices';
@@ -995,7 +997,6 @@ function askToJoin(key, signedIn) {
     });
     choices.append(ask);
   } else {
-    why.textContent = 'Only project members can post here. Sign up for Yoke, or log in if you already have an account.';
     const signUp = document.createElement('a');
     signUp.className = 'primary';
     signUp.textContent = 'Sign up';
@@ -1016,18 +1017,19 @@ function askToJoin(key, signedIn) {
   }
   const close = document.createElement('button');
   close.type = 'button';
-  close.className = 'quiet';
-  close.textContent = 'Not now';
+  close.className = 'close';
+  close.setAttribute('aria-label', 'Close');
+  close.append(icon(['M18 6 6 18', 'M6 6l12 12']));
   close.addEventListener('click', () => {
     dismissJoin();
     join.close();
   });
-  choices.append(close);
-  join.replaceChildren(heading, why, choices);
+  // The X is last, so the prompt opens with its first action focused.
+  join.replaceChildren(heading, ...(signedIn ? [why] : []), choices, close);
   join.showModal();
 }
 
-/** The reader turned the prompt down (Not now, or Esc): a request waiting on a fresh sign-in goes
+/** The reader turned the prompt down (its X, or Esc): a request waiting on a fresh sign-in goes
  *  with it. Sign-in closes the prompt too, but that keeps the request. */
 function dismissJoin() {
   asker.retry = false;
