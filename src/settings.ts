@@ -111,6 +111,7 @@ let removeScrollListener: (() => void) | null = null;
 let disposeAi: (() => void) | null = null;
 let cancelTry: (() => void) | null = null;
 let stopMacs: (() => void) | null = null;
+let stopRoomList: (() => void) | null = null;
 
 let requestedSection: string | null = null;
 let revealSection: (() => void) | null = null;
@@ -272,7 +273,9 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   stopMacs = macs.stop;
   const knightwatch = knightwatchSection(call, ownProjects);
   const phone = phoneSection(call);
+  stopRoomList?.();
   const roomList = roomListSection(call);
+  stopRoomList = roomList.stop;
   const onePassword = onePasswordSection(call);
   const blogs = blogSettingsSection(call);
   const yourVoice = voiceprintSection(call);
@@ -685,7 +688,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       ),
       accounts,
       phone,
-      roomList,
+      roomList.el,
       h(
         "section",
         {},
@@ -726,7 +729,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         { class: "integrations" },
         h("h2", {}, "Integrations"),
         h("h3", {}, "Builder Index"),
-        h("p", { class: "help" }, "Share how much you use Claude Code and Codex with the Builder Index on aiworthusing.com."),
+        h("p", { class: "help" }, "Share how much you use Claude Code and Codex with the Builder Index on aiworthusing.com. Its first report covers your last 180 days of token use, and each after it the last 7."),
         h("label", { class: "check" }, builderBox, "Report this Mac's token use to the Builder Index"),
         builderWaiting,
         h("label", { class: "field" }, "Username", builderUser),
@@ -734,7 +737,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         h("p", { class: "help" }, "Reporting needs your Builder Index username and API key. The key is kept in this Mac's Keychain, never in Yoke's files, and Yoke never shows it again."),
         h("div", { class: "row" }, builderSave, builderForget),
         settingsHelp(
-          "About every two hours while this is on, Yoke sends the Builder Index your username, an id for this Mac made from its hardware id and your username, and for each of the last 7 days the input, output and cached tokens of every Claude Code and Codex account it finds on this Mac, totalled per model and marked Claude Code or Codex.",
+          "About every two hours while this is on, Yoke sends the Builder Index your username, an id for this Mac made from its hardware id and your username, and for each of the last 7 days (180 days in its first report) the input, output and cached tokens of every Claude Code and Codex account it finds on this Mac, totalled per model and marked Claude Code or Codex.",
           "It never sends a prompt, a reply, a folder, a file name, a sign-in, a cost or anything else about this Mac, and nothing while this is off, while everything is stopped, or while AI Enabled is off. What it sent stays on the Builder Index: turning this off stops new reports but doesn't delete those. Each report is a line in builder-index.jsonl in Yoke's folder.",
         ),
       ),
@@ -845,6 +848,8 @@ export function closeSettings() {
   cancelTry = null;
   stopMacs?.();
   stopMacs = null;
+  stopRoomList?.();
+  stopRoomList = null;
   requestedSection = null;
   revealSection = null;
   disposeAi?.();

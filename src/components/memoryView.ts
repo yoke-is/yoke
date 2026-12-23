@@ -25,6 +25,7 @@ import { libraryPill, libraryRuns, libraryTitles } from "./libraryPill";
 import { memoryId } from "../memoryIdLogic";
 import { showInChat } from "./chatView";
 import { beadsRead } from "../beadsReads";
+import { signedInPerson } from "../signin";
 
 const KIND: Record<Category, { icon: Icon; word: string }> = {
   decision: { icon: Gavel, word: "Decision" },
@@ -82,12 +83,13 @@ async function writeFeedback(p: Project, moment: string, dismissed: boolean, exp
   feedbackPending.add(p.id);
   feedbackErrors.delete(p.id);
   render();
+  const who = account();
   try {
     const feedback = await call<MomentFeedback[]>("memory_feedback", { id: p.id, moment, dismissed, expected });
     const current = loaded.get(p.id)?.memory;
     if (current && current !== "loading" && current.state === "ready") current.feedback = feedback;
   } catch (error) {
-    feedbackErrors.set(p.id, (error as UiError).message);
+    if (who === account()) feedbackErrors.set(p.id, (error as UiError).message);
   } finally {
     feedbackPending.delete(p.id);
     render();
@@ -127,6 +129,25 @@ let saveError: string | null = null;
 /** Unsaved work stays with its project and memory until saved or explicitly cancelled. */
 const drafts = new Map<string, { text: string; priority: number | null }>();
 const draftKey = (project: string, key: string) => JSON.stringify([project, key]);
+/** Whose unsaved edits `drafts` holds: the person signed in, or nobody for edits typed while signed out. */
+let draftsOf: string | null = null;
+/** A person's edits set aside while they are signed out (an expired session too), for when they sign in again. */
+let parked: { of: string; drafts: Map<string, { text: string; priority: number | null }> } | null = null;
+
+/** Edits are only ever shown to the person who typed them; ones typed while signed out go to whoever signs in next. */
+function settleDrafts() {
+  const who = account();
+  if (who === draftsOf) return;
+  if (who === null) {
+    parked = { of: draftsOf!, drafts: new Map(drafts) };
+    drafts.clear();
+  } else {
+    if (draftsOf !== null) drafts.clear();
+    else if (parked?.of === who) for (const [id, d] of parked.drafts) if (!drafts.has(id)) drafts.set(id, d);
+    parked = null;
+  }
+  draftsOf = who;
+}
 
 /** Bumped each time an editor opens or closes, so a save that lands late knows whether its editor is still the open one. */
 let session = 0;
@@ -158,11 +179,27 @@ export function leaveMemory() {
   edit(null);
 }
 
+/** Finds are kept per account, so what was read for one person never shows for the next, or for nobody. */
+const account = () => signedInPerson()?.user_id ?? null;
+/** The account the reads on hand were made for; undefined before the view first draws. */
+let readFor: string | null | undefined;
+
+function forgetAccountReads(was: string | null) {
+  loaded.clear();
+  feedbackErrors.clear();
+  allowErrors.clear();
+  // What the last person had open on screen closes. A memory asked for while the view was
+  // closed (a pill clicked after the change), or before anyone was signed in, stays asked for.
+  if (shown !== null && was !== null) leaveMemory();
+  else shown = null;
+}
+
 const memoryRevision = new Map<string, number>();
 const provider = (p: Project) => p.storage?.memories ?? "beads";
 
 async function load(p: Project, redraw = true) {
   const revision = memoryRevision.get(p.id);
+  const who = account();
   const was = loaded.get(p.id);
   loaded.set(p.id, { memory: "loading", beads: was?.beads ?? [], saved: was?.saved ?? "loading", failed: was?.failed, deleted: was?.deleted });
   if (redraw) render();
@@ -178,6 +215,8 @@ async function load(p: Project, redraw = true) {
     guest ? Promise.resolve([] as SavedMemory[]) : call<SavedMemory[]>("memories_list", { id: p.id }),
   ]);
   if (revision !== memoryRevision.get(p.id)) return;
+  // An answer read for an earlier account; the next draw reads again for the current one.
+  if (who !== account()) return;
   loaded.set(p.id, {
     failed: loaded.get(p.id)?.failed,
     deleted: loaded.get(p.id)?.deleted,
@@ -195,7 +234,10 @@ async function load(p: Project, redraw = true) {
  *  a save's list reload must not land after a later one's, so a Save clicked last always wins. */
 const saving = new Map<string, Promise<void>>();
 const pendingDrafts = new Map<string, Set<symbol>>();
-export const memoryBlocksRestart = () => drafts.size > 0 || saving.size > 0 || feedbackPending.size > 0;
+export const memoryBlocksRestart = () => {
+  settleDrafts();
+  return drafts.size > 0 || (parked?.drafts.size ?? 0) > 0 || saving.size > 0 || feedbackPending.size > 0;
+};
 
 /** Run `work` after the project's earlier saves, deletes and undos, whichever way they ended. */
 function queue(p: Project, work: () => Promise<void>): Promise<void> {
@@ -216,7 +258,13 @@ function changeProvider(p: Project, apply: () => Promise<void>) {
     if ([...drafts.keys()].some(id => JSON.parse(id)[0] === p.id)) {
       throw new Error("Save or cancel your memory edits before switching storage.");
     }
+    // Set-aside edits were made against the storage being left, wherever they are once it's done.
+    const stale = [...(parked?.drafts ?? [])].filter(([id]) => JSON.parse(id)[0] === p.id);
     await apply();
+    for (const [id, d] of stale) {
+      if (parked?.drafts.get(id) === d) parked.drafts.delete(id);
+      if (drafts.get(id) === d) drafts.delete(id);
+    }
     memoryRevision.set(p.id, (memoryRevision.get(p.id) ?? 0) + 1);
     loaded.delete(p.id);
     forPills.delete(p.id);
@@ -229,7 +277,7 @@ function changeProvider(p: Project, apply: () => Promise<void>) {
 }
 
 /** Read the saved list again after a write; a failed read leaves the old list and says so. */
-async function reloadSaved(p: Project, what: string) {
+async function reloadSaved(p: Project, what: string, who: string | null) {
   try {
     const saved = await call<SavedMemory[]>("memories_list", { id: p.id });
     const got = loaded.get(p.id);
@@ -240,7 +288,8 @@ async function reloadSaved(p: Project, what: string) {
     }
   } catch (e) {
     const got = loaded.get(p.id);
-    if (got) got.stale = `${what}, but couldn't reload the list: ${(e as UiError).message}`;
+    // The list is the project's, for anyone; the note is about the last person's action.
+    if (got && who === account()) got.stale = `${what}, but couldn't reload the list: ${(e as UiError).message}`;
   }
 }
 
@@ -252,9 +301,12 @@ function forget(p: Project, key: string): Promise<void> {
   if (deleting.has(id)) return Promise.resolve();
   deleting.add(id);
   render();
+  // Whose action this is, taken at the click: the queue may run it after the account changed.
+  const who = account();
   return queue(p, async () => {
     // A reload while bd runs replaces the project's entry: always write to the current one.
-    const current = () => loaded.get(p.id);
+    // A reload for another account replaces the entry with that person's: leave it theirs.
+    const current = () => (who === account() ? loaded.get(p.id) : undefined);
     const before = current();
     if (before) delete before.deleteError;
     let memory: SavedMemory;
@@ -269,44 +321,60 @@ function forget(p: Project, key: string): Promise<void> {
       render();
     }
     drafts.delete(id);
+    parked?.drafts.delete(id);
     if (editing === key) edit(null);
     const got = current();
     if (got) {
       got.deleted = { memory };
       got.failed?.delete(key);
     }
-    await reloadSaved(p, "Deleted");
+    await reloadSaved(p, "Deleted", who);
     render();
   });
 }
 
+/** Deleted memories being put back, by project and key, so a second click doesn't restore twice. */
+const restoring = new Set<string>();
+
 function undoForget(p: Project): Promise<void> {
+  const who = account();
+  // Taken at the click: an account change before the queue gets here clears what was read.
+  const memory = loaded.get(p.id)?.deleted?.memory;
+  if (!memory) return Promise.resolve();
+  const id = draftKey(p.id, memory.key);
+  if (restoring.has(id)) return Promise.resolve();
+  restoring.add(id);
+  // The queue skips the work after a storage switch, so release the mark whatever runs.
   return queue(p, async () => {
-    const got = loaded.get(p.id);
-    const memory = got?.deleted?.memory;
-    if (!got || !memory) return;
+    const current = () => (who === account() ? loaded.get(p.id) : undefined);
     try {
       await call("memory_restore", { id: p.id, provider: provider(p), memory });
     } catch (e) {
-      got.deleted = { memory, error: (e as UiError).message };
+      const got = current();
+      // A later delete's Undo stays on screen; this one's failure still shows.
+      if (got && got.deleted && got.deleted.memory.key !== memory.key) got.deleteError = `Couldn't restore mem:${memory.key} ("${memory.text}"): ${(e as UiError).message}`;
+      else if (got) got.deleted = { memory, error: (e as UiError).message };
       render();
       return;
     }
-    delete got.deleted;
-    await reloadSaved(p, "Restored");
+    const got = current();
+    // Another delete may have finished since the click: its Undo stays.
+    if (got?.deleted?.memory.key === memory.key) delete got.deleted;
+    await reloadSaved(p, "Restored", who);
     render();
-  });
+  }).finally(() => restoring.delete(id));
 }
 
 function save(p: Project, key: string, text: string, priority: number | null): Promise<void> {
   const mine = session;
+  const who = account();
   const id = draftKey(p.id, key);
   const pending = pendingDrafts.get(id) ?? new Set<symbol>();
   const request = Symbol();
   pending.add(request);
   pendingDrafts.set(id, pending);
   // One that went wrong still lets the next one through.
-  const next = queue(p, () => write(p, key, text, priority, mine));
+  const next = queue(p, () => write(p, key, text, priority, mine, who));
   const settled = () => {
     pending.delete(request);
     if (!pending.size && pendingDrafts.get(id) === pending) pendingDrafts.delete(id);
@@ -315,10 +383,12 @@ function save(p: Project, key: string, text: string, priority: number | null): P
   return next;
 }
 
-async function write(p: Project, key: string, text: string, priority: number | null, mine: number) {
+async function write(p: Project, key: string, text: string, priority: number | null, mine: number, who: string | null) {
   try {
     await call("memory_save", { id: p.id, provider: provider(p), key, text, priority });
   } catch (e) {
+    // The failure is the last person's, and says what they typed: not for whoever is signed in now.
+    if (who !== account()) { render(); return; }
     // The editor that saved shows its own failure; if the person has moved on, the list says it.
     if (session === mine) saveError = (e as UiError).message;
     else {
@@ -333,9 +403,12 @@ async function write(p: Project, key: string, text: string, priority: number | n
   const unchanged = !current || (current.text === text && current.priority === priority);
   // A completed save must not consume typing done after the person pressed Save.
   if (unchanged) drafts.delete(id);
+  // Its typist may have signed out meanwhile.
+  const aside = parked?.drafts.get(id);
+  if (aside && aside.text === text && aside.priority === priority) parked!.drafts.delete(id);
   if (session === mine && unchanged) edit(null);
   loaded.get(p.id)?.failed?.delete(key);
-  await reloadSaved(p, "Saved");
+  await reloadSaved(p, "Saved", who);
   render();
 }
 
@@ -402,6 +475,10 @@ function destination(p: Project, node: Thought): HTMLElement {
 const toSettings = () => button("Open Settings", () => setMode({ kind: "settings" }), "primary");
 
 export function memoryView(p: Project): HTMLElement {
+  const who = account();
+  settleDrafts();
+  if (readFor !== undefined && readFor !== who) forgetAccountReads(readFor);
+  readFor = who;
   if (shown !== p.id) {
     // Another project, picked while this view was open: what was open here doesn't carry over.
     if (shown !== null) {
@@ -508,10 +585,11 @@ function agentsAsk(p: Project, m: MemoryState | "loading"): HTMLElement | null {
 
 async function allowAgents(p: Project) {
   allowErrors.delete(p.id);
+  const who = account();
   try {
     await call("allow_memory_agents", { id: p.id });
   } catch (e) {
-    allowErrors.set(p.id, (e as UiError).message);
+    if (who === account()) allowErrors.set(p.id, (e as UiError).message);
     render();
     return;
   }
@@ -739,6 +817,11 @@ function timeline(p: Project, items: Item[], selected: string | null, guest: boo
 
 /** For tests. */
 export function resetMemory() {
+  readFor = undefined;
+  draftsOf = null;
+  parked = null;
+  allowErrors.clear();
+  restoring.clear();
   feedbackWrites.clear();
   feedbackPending.clear();
   feedbackErrors.clear();
