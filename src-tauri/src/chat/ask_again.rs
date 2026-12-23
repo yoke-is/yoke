@@ -668,10 +668,40 @@ mod tests {
                 at: s.sent,
                 body: "Fix the login page".into(),
                 resent: false,
+                first: false,
             },
         )
         .unwrap();
         assert_eq!(retries(&s, 0, 120), Vec::<f64>::new());
+    }
+
+    #[test]
+    fn a_first_message_with_a_copy_waiting_is_still_asked_again() {
+        let ask = |copy: bool| {
+            let s = Swarm::on(LOCAL);
+            s.message("m1", "t0");
+            failed(&s);
+            if copy {
+                crate::waiting::keep(
+                    s.rig.bridge.store().dir(),
+                    crate::waiting::Entry {
+                        id: "m1".into(),
+                        thread: s.project.id.clone(),
+                        project: s.project.id.clone(),
+                        agent: "sous".into(),
+                        ticket: "t0".into(),
+                        at: s.sent,
+                        body: "Fix the login page".into(),
+                        resent: false,
+                        first: true,
+                    },
+                )
+                .unwrap();
+            }
+            retries(&s, 0, 120)
+        };
+        assert!(!ask(false).is_empty());
+        assert_eq!(ask(true), ask(false));
     }
 
     #[test]

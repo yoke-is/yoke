@@ -713,7 +713,11 @@ mod tests {
                 "chef".into(),
                 "--".into(),
                 "eng".into(),
-                crate::bridge::notice_body(line),
+                format!(
+                    "{}\n\n{}",
+                    crate::bridge::notice_body(line),
+                    crate::waiting::ahead(&p.id, "eng")
+                ),
             ]]
         );
         assert!(crate::bridge::notice_body(line).ends_with("exactly SILENT."));

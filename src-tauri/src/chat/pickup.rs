@@ -31,6 +31,8 @@ pub(super) struct Looks {
     waits: HashMap<String, Wait>,
     /// Kept waiting messages whose ticket was seen over, and since when.
     over: HashMap<String, u64>,
+    /// When the tickets of people's waiting first messages were last looked up.
+    firsts: u64,
 }
 
 #[derive(Default)]
@@ -503,6 +505,12 @@ impl Threads {
         }) else {
             return;
         };
+        // A first message's copy can stand a while after its ticket starts, so it is looked up
+        // no more often than any waiting message is.
+        let firsts = now.saturating_sub(looks.firsts) >= LOOK_MS;
+        if firsts && kept.iter().any(|e| e.first) {
+            looks.firsts = now;
+        }
         // Messages that joined one ticket share one read of it.
         let mut statuses: HashMap<(String, String), Option<String>> = HashMap::new();
         let note = |e: &waiting::Entry, what: &str| {
@@ -517,7 +525,7 @@ impl Threads {
             let Ok(k) = bridge.kitchen_of(&project) else {
                 continue;
             };
-            if unanswered.contains(&e.project) {
+            if unanswered.contains(&e.project) || (e.first && !answered && !firsts) {
                 continue;
             }
             let live = if answered {
@@ -531,7 +539,11 @@ impl Threads {
                         Err(_) => continue,
                     },
                 };
-                !waiting::is_over(status.as_deref())
+                if e.first {
+                    status.as_deref() == Some(waiting::QUEUED)
+                } else {
+                    !waiting::is_over(status.as_deref())
+                }
             };
             let over_for = if live {
                 looks.over.remove(&e.id);
@@ -1927,7 +1939,8 @@ pub(crate) mod tests {
             .unwrap()
     }
 
-    fn waiting_file(s: &Swarm) -> std::path::PathBuf {
+    /// Message `id`'s file in the Concierge's waiting folder, or a path that isn't there.
+    fn waiting_file_of(s: &Swarm, id: &str) -> std::path::PathBuf {
         let folder = s
             .rig
             .dir
@@ -1936,8 +1949,16 @@ pub(crate) mod tests {
         let files: Vec<_> = fs::read_dir(&folder)
             .map(|d| d.flatten().map(|e| e.path()).collect())
             .unwrap_or_default();
-        assert!(files.len() <= 1, "{files:?}");
-        files.into_iter().next().unwrap_or(folder.join("none"))
+        let mut of: Vec<_> = (files.into_iter())
+            .filter(|f| f.to_string_lossy().ends_with(&format!("-{id}.md")))
+            .collect();
+        assert!(of.len() <= 1, "{of:?}");
+        of.pop().unwrap_or(folder.join("none"))
+    }
+
+    /// The file of `two_sent`'s second message.
+    fn waiting_file(s: &Swarm) -> std::path::PathBuf {
+        waiting_file_of(s, "m2")
     }
 
     fn tickets_sent(s: &Swarm) -> Vec<String> {
@@ -2043,7 +2064,7 @@ pub(crate) mod tests {
         s.threads
             .settle_waiting(&s.rig.bridge, &s.project.id, &HashSet::new(), now_ms());
         assert!(!waiting_file(&s).exists());
-        assert!(crate::waiting::in_thread(s.rig.bridge.store().dir(), &s.project.id).is_empty());
+        assert!(!kept(&s).contains(&"m2".to_string()));
         assert_eq!(tickets_sent(&s).len(), 1);
     }
 
@@ -2077,9 +2098,165 @@ pub(crate) mod tests {
         }
         assert_eq!(tickets_sent(&s).len(), 1);
         assert!(waiting_file(&s).exists());
-        assert_eq!(
-            crate::waiting::in_thread(s.rig.bridge.store().dir(), &s.project.id).len(),
-            1
+        assert!(kept(&s).contains(&"m2".to_string()));
+    }
+
+    /// The ids kept for the project's thread, oldest first.
+    fn kept(s: &Swarm) -> Vec<String> {
+        crate::waiting::in_thread(s.rig.bridge.store().dir(), &s.project.id)
+            .into_iter()
+            .map(|e| e.id)
+            .collect()
+    }
+
+    /// The person's message `id` to the Concierge, sent as ticket t1 which is now `status`.
+    fn first_sent(s: &Swarm, id: &str, status: &str) {
+        s.says(&[("sous", idle())], &[("t1", "sous", status)]);
+        let author = s.rig.bridge.host_author();
+        s.rig
+            .bridge
+            .send_ticket_with_id(&s.project, "sous", "first words", None, &author, id)
+            .unwrap();
+        s.message(id, "t1");
+    }
+
+    #[test]
+    fn a_persons_first_message_waits_where_every_ticket_yoke_sends_says_to_look_first() {
+        let s = Swarm::on("box");
+        let folder = format!("~/.yoke/waiting/{}/sous/", s.project.id);
+        let b = &s.rig.bridge;
+        // Queued before the person writes, so its words can't change once they do.
+        b.send_background_review(&s.project, "r1", "Review the open tasks", &s.threads)
+            .unwrap();
+        first_sent(&s, "m1", "queued");
+        let file = fs::read_to_string(waiting_file_of(&s, "m1")).unwrap();
+        assert!(
+            file.contains("first words") && file.contains("~/.yoke/replies/m1.md"),
+            "{file}"
         );
+        b.send_notice(&s.project, "sous", "A task changed.")
+            .unwrap();
+        b.send_yoke_ask(&s.project, "sous", "answer it.").unwrap();
+        b.cancel_background_review(&s.project, "r1").unwrap();
+        b.cancel_to_sous(&s.project, "m0", "old words", None, None)
+            .unwrap();
+        let agent = Author {
+            role: Role::Agent,
+            name: "eng".into(),
+            ..Author::default()
+        };
+        b.send_ticket_with_id(&s.project, "sous", "My report", None, &agent, "a1")
+            .unwrap();
+        let sent = tickets_sent(&s);
+        assert_eq!(sent.len(), 7);
+        for (i, text) in sent.iter().enumerate() {
+            assert!(text.contains(&folder), "{text}");
+            // The person's own ticket is the only one that isn't told to answer others first.
+            assert_eq!(text.contains(crate::waiting::FIRST), i != 1, "{text}");
+        }
+        // Ahead of the review's own rules, and after the line its message id is read from.
+        assert!(sent[0].starts_with("[Yoke preamble v2 · message r1]\n"));
+        assert!(
+            sent[0].find(crate::waiting::FIRST) < sent[0].find("This message is from"),
+            "{}",
+            sent[0]
+        );
+        // Its own ticket, reached after an earlier turn answered it, doesn't answer it again.
+        assert!(
+            sent[1].contains("already answered this message"),
+            "{}",
+            sent[1]
+        );
+    }
+
+    #[test]
+    fn a_first_message_leaves_the_folder_once_its_ticket_starts_and_never_goes_twice() {
+        for (host, started) in [
+            ("box", "completed"),
+            ("box", "delivered"),
+            ("local", "failed"),
+        ] {
+            let s = Swarm::on(host);
+            first_sent(&s, "m1", "queued");
+            let now = now_ms();
+            let settle = |at| {
+                s.threads
+                    .settle_waiting(&s.rig.bridge, &s.project.id, &HashSet::new(), at)
+            };
+            settle(now);
+            assert!(waiting_file_of(&s, "m1").exists());
+            s.says(&[("sous", idle())], &[("t1", "sous", started)]);
+            settle(now + MINUTE);
+            assert!(!waiting_file_of(&s, "m1").exists(), "{started}");
+            assert!(kept(&s).is_empty());
+            settle(now + 3 * MINUTE);
+            // One that ended unanswered is the pickup check's, as it was.
+            assert_eq!(tickets_sent(&s).len(), 1, "{started}");
+        }
+    }
+
+    #[test]
+    fn a_first_message_answered_in_an_earlier_turn_leaves_the_folder_at_once() {
+        let s = Swarm::on("box");
+        first_sent(&s, "m1", "queued");
+        s.add(Event::Reply {
+            id: "m1".into(),
+            at: s.sent + MINUTE,
+            file: "m1.md".into(),
+            seq: None,
+            is_final: true,
+            from: None,
+            text: "Done".into(),
+        });
+        s.threads
+            .settle_waiting(&s.rig.bridge, &s.project.id, &HashSet::new(), now_ms());
+        assert!(!waiting_file_of(&s, "m1").exists());
+        assert!(kept(&s).is_empty());
+        assert_eq!(tickets_sent(&s).len(), 1);
+    }
+
+    #[test]
+    fn a_message_its_agent_takes_up_at_once_never_reaches_the_folder() {
+        let s = Swarm::on("box");
+        first_sent(&s, "m1", "completed");
+        assert!(!waiting_file_of(&s, "m1").exists());
+        assert!(kept(&s).is_empty());
+    }
+
+    #[test]
+    fn people_are_answered_in_the_order_they_wrote_and_a_message_sent_again_has_one_file() {
+        let s = Swarm::on("box");
+        first_sent(&s, "m9", "queued");
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        let author = s.rig.bridge.host_author();
+        let send = |id: &str, text: &str| {
+            s.rig
+                .bridge
+                .send_ticket_with_id(&s.project, "sous", text, None, &author, id)
+                .unwrap()
+        };
+        send("m2", "second words");
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        // Asked again under its own id, it keeps its place.
+        send("m9", "first words again");
+        let (first, second) = (waiting_file_of(&s, "m9"), waiting_file_of(&s, "m2"));
+        assert!(first.file_name() < second.file_name());
+        assert!(fs::read_to_string(first)
+            .unwrap()
+            .contains("first words again"));
+        assert_eq!(kept(&s), ["m9", "m2"]);
+    }
+
+    #[test]
+    fn a_waiting_first_message_is_looked_up_at_most_every_half_minute() {
+        let s = Swarm::on("box");
+        first_sent(&s, "m1", "queued");
+        let before = s.status_reads();
+        let now = now_ms();
+        for at in [now, now + 1_000, now + 29_000, now + 30_000] {
+            s.threads
+                .settle_waiting(&s.rig.bridge, &s.project.id, &HashSet::new(), at);
+        }
+        assert_eq!(s.status_reads() - before, 2);
     }
 }

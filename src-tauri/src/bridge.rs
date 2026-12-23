@@ -1804,7 +1804,7 @@ impl KitchenBridge {
         check_id(id)?;
         let k = self.kitchen_of(project)?;
         let (_, agent) = chief_of_staff(project);
-        let body = format!("Yoke scheduled review msg-{id} is cancelled automatically because its policy changed or it expired. Stop working on this review and drop its queued work. This is not a message or approval from the host. Do not reply to this notice.");
+        let body = format!("Yoke scheduled review msg-{id} is cancelled automatically because its policy changed or it expired. Stop working on this review and drop its queued work. This is not a message or approval from the host. Do not reply to this notice.\n\n{}", crate::waiting::ahead(&project.id, agent));
         self.kitchen_call(
             &k.host,
             &k.name,
@@ -1889,8 +1889,9 @@ impl KitchenBridge {
     ) -> Result<Option<String>> {
         crate::agents::check_cook(agent)?;
         let k = self.kitchen_of(project)?;
+        let body = format!("{body}\n\n{}", crate::waiting::ahead(&project.id, agent));
         let out = self
-            .kitchen_call(&k.host, &k.name, &["ticket", "--", agent, body])
+            .kitchen_call(&k.host, &k.name, &["ticket", "--", agent, &body])
             .map_err(|error| match error {
                 BridgeError::Failed(detail) if refused_before_queueing(&detail) => {
                     BridgeError::NotDelivered(detail)
@@ -1980,6 +1981,14 @@ impl KitchenBridge {
             crate::chat::now_ms(),
             &crate::risk::for_ticket(self.store.dir()).map_err(BridgeError::Invalid)?,
         );
+        // After the line that names the ticket's own message, ahead of all it asks for.
+        let body = match body.split_once('\n') {
+            Some((top, rest)) if !person => {
+                let ahead = crate::waiting::ahead(&project.id, agent);
+                format!("{top}\n{ahead}\n{rest}")
+            }
+            _ => body,
+        };
         if project.kitchen.host != LOCAL {
             crate::remote_recovery::running(self).map_err(|e| {
                 if author.role == Role::Guest {
@@ -2007,6 +2016,7 @@ impl KitchenBridge {
                             "waiting messages: the last ticket wasn't kept: {e}"
                         ));
                     }
+                    self.wait_in_folder(&k, project, agent, id, &body, thread, &ticket);
                 }
                 sent
             }
@@ -2131,7 +2141,7 @@ impl KitchenBridge {
     ) -> Option<Sent> {
         let dir = self.store.dir();
         let ahead = crate::waiting::last_ticket(dir, &project.id, agent)?;
-        if self.ticket_status(k, &ahead).ok()?.as_deref() != Some("queued") {
+        if self.ticket_status(k, &ahead).ok()?.as_deref() != Some(crate::waiting::QUEUED) {
             return None;
         }
         let entry = crate::waiting::Entry {
@@ -2140,9 +2150,10 @@ impl KitchenBridge {
             project: project.id.clone(),
             agent: agent.into(),
             ticket: ahead.clone(),
-            at: crate::chat::now_ms(),
+            at: crate::waiting::sent_at(dir, id).unwrap_or_else(crate::chat::now_ms),
             body: body.into(),
             resent: false,
+            first: false,
         };
         let at = entry.at;
         crate::waiting::keep(dir, entry).ok()?;
@@ -2157,6 +2168,52 @@ impl KitchenBridge {
             message_id: id.into(),
             ticket: serde_json::json!({ "ticket": ahead }).to_string(),
         })
+    }
+
+    /// While message `id`, just sent as `ticket`, waits behind others, a copy of it is in
+    /// `agent`'s waiting folder, which the tickets Yoke sends say to answer first. The message
+    /// itself went, so a copy that can't be written only leaves it to wait its turn.
+    #[allow(clippy::too_many_arguments)]
+    fn wait_in_folder(
+        &self,
+        k: &KitchenRef,
+        project: &Project,
+        agent: &str,
+        id: &str,
+        body: &str,
+        thread: &str,
+        ticket: &str,
+    ) {
+        if !matches!(self.ticket_status(k, ticket), Ok(Some(s)) if s == crate::waiting::QUEUED) {
+            return;
+        }
+        let dir = self.store.dir();
+        let at = crate::waiting::sent_at(dir, id).unwrap_or_else(crate::chat::now_ms);
+        let kept = crate::waiting::keep(
+            dir,
+            crate::waiting::Entry {
+                id: id.into(),
+                thread: thread.into(),
+                project: project.id.clone(),
+                agent: agent.into(),
+                ticket: ticket.into(),
+                at,
+                body: body.into(),
+                resent: false,
+                first: true,
+            },
+        );
+        // Kept first: a file nothing here knows of would never be deleted. One that may have been
+        // written stays kept, so settling deletes it.
+        let written = kept.map_err(|e| e.to_string()).and_then(|()| {
+            self.write_waiting(k, &project.id, agent, at, id, body)
+                .map_err(|e| e.to_string())
+        });
+        if let Err(e) = written {
+            crate::report::record(&format!(
+                "waiting messages: {id} waits only as its ticket: {e}"
+            ));
+        }
     }
 
     /// A ticket's status in its swarm, or `None` when the swarm has no such ticket.
@@ -2273,7 +2330,11 @@ impl KitchenBridge {
         }
         let k = self.kitchen_of(project)?;
         let (_, agent) = chief_of_staff(project);
-        let body = cancel_notice(message_id, text, cook, guest);
+        let body = format!(
+            "{}\n\n{}",
+            cancel_notice(message_id, text, cook, guest),
+            crate::waiting::ahead(&project.id, agent)
+        );
         self.kitchen_call(
             &k.host,
             &k.name,
@@ -2308,6 +2369,7 @@ impl KitchenBridge {
                 continue;
             };
             let (_, agent) = chief_of_staff(p);
+            let body = format!("{body}\n\n{}", crate::waiting::ahead(&p.id, agent));
             let sent = self.kitchen_of(p).and_then(|k| {
                 self.kitchen_call(
                     &k.host,
