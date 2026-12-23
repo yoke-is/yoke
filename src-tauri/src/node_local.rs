@@ -818,13 +818,27 @@ pub fn own_of(agents: &Value) -> Vec<(String, String)> {
     out
 }
 
-/// The project of the agent [`own_of`] lists as `name`, as the node names it.
-pub fn project_of(agents: &Value, name: &str) -> Option<String> {
-    (agents.as_array()?.iter())
+/// The kind and project of the agent named `name` that may still run: `before`'s own when it is
+/// one of them, else the one [`own_of`] lists.
+pub fn here(
+    agents: &Value,
+    name: &str,
+    before: Option<&crate::owner_status::Here>,
+) -> Option<crate::owner_status::Here> {
+    let all: Vec<_> = (agents.as_array()?.iter())
         .filter(|a| !matches!(a["life"].as_str(), Some("exited" | "stopped")))
-        .filter(|a| a["role"] != "concierge" && a["runtime"].is_string())
-        .find(|a| (a["name"].as_str()).is_some_and(|n| n.eq_ignore_ascii_case(name)))
-        .and_then(|a| Some(a["project"].as_str()?.to_string()))
+        .filter(|a| a["role"] != "concierge")
+        .filter(|a| (a["name"].as_str()).is_some_and(|n| n.eq_ignore_ascii_case(name)))
+        .filter_map(|a| {
+            Some(crate::owner_status::Here {
+                runtime: a["runtime"].as_str()?.into(),
+                project: a["project"].as_str()?.into(),
+            })
+        })
+        .collect();
+    (all.iter().find(|h| Some(*h) == before))
+        .or(all.first())
+        .cloned()
 }
 
 fn shown(agents: &Value, project: &str) -> Vec<Value> {

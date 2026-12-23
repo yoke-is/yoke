@@ -255,7 +255,7 @@ export class GuestRoom {
         }
         if (f.type === 'event' && /^e\d+$/.test(opened.id)) (record.events ??= {})[opened.id] ??= body;
         if (f.type === 'beads') record.beads = body;
-        if (f.type === 'agents') record.agents = body;
+        if (f.type === 'agents') { record.agents = body; this.forgetUnlisted(body); }
         if (f.type === 'ack' && body.id === opened.id) {
           const pending = record.outbox?.find(p => p.id === body.id);
           if (pending) pending.ack = body.ack;
@@ -436,6 +436,13 @@ export class GuestRoom {
       this.ownerWords.set(from, withReport(this.ownerWords.get(from) ?? [], from, agents, now, listed));
       this.env.changed();
     } catch { /* not one this browser can read */ }
+  }
+
+  /** Forget what was said of agents `agents`, the host's new list, no longer has, so it isn't taken
+   *  for word on another added later under the same name. */
+  private forgetUnlisted(agents: { owner_agents?: unknown } | null) {
+    const listed = Array.isArray(agents?.owner_agents) ? agents.owner_agents as SharedOwnerAgent[] : [];
+    for (const [member, words] of this.ownerWords) this.ownerWords.set(member, withReport(words, member, [], 0, listed));
   }
 
   /** What each Owner's Yoke last said of their agents the host lists. */

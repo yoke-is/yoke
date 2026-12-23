@@ -70,13 +70,20 @@ pub struct Word {
     pub at: u64,
 }
 
+/// Which of this Mac's agents its person added, beside its name: as the node listed it then. Kept
+/// on this Mac and never sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Here {
+    pub runtime: String,
+    /// Its project on this Mac, as the node names it.
+    pub project: String,
+}
+
 /// An agent in the project that this person added on this Mac.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mine {
     pub name: String,
-    pub runtime: String,
-    /// Its project on this Mac, as the node names it; None for one added before that was kept.
-    pub project: Option<String>,
+    pub here: Here,
 }
 
 /// Whether `body` is a report, read from its plain id without opening it.
@@ -97,8 +104,8 @@ pub fn lives(mine: &[Mine], node: &serde_json::Value) -> Vec<AgentLife> {
     let is = |a: &serde_json::Value, m: &Mine| {
         a["role"] != "concierge"
             && (a["name"].as_str()).is_some_and(|n| n.eq_ignore_ascii_case(&m.name))
-            && a["runtime"].as_str() == Some(m.runtime.as_str())
-            && (m.project.as_deref()).is_none_or(|p| a["project"].as_str() == Some(p))
+            && a["runtime"].as_str() == Some(m.here.runtime.as_str())
+            && a["project"].as_str() == Some(m.here.project.as_str())
     };
     (mine.iter())
         .filter_map(|m| {
@@ -189,6 +196,14 @@ impl Reports {
         true
     }
 
+    /// Forgets what was said of every agent `listed` (member id, agent name) no longer has, so it
+    /// isn't taken for word on another added later under the same name.
+    pub fn keep_listed(&mut self, listed: &[(String, String)]) {
+        for (member, words) in &mut self.latest {
+            words.retain(|w| has(listed, member, &w.name));
+        }
+    }
+
     /// Forgets what each person `keep` turns down said: they left, were removed, or are no
     /// longer an Owner, so an old report doesn't show if they come back.
     pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
@@ -248,11 +263,13 @@ mod tests {
         }
     }
 
-    fn mine(name: &str, project: Option<&str>) -> Mine {
+    fn mine(name: &str, project: &str) -> Mine {
         Mine {
             name: name.into(),
-            runtime: "claude".into(),
-            project: project.map(String::from),
+            here: Here {
+                runtime: "claude".into(),
+                project: project.into(),
+            },
         }
     }
 
@@ -269,14 +286,14 @@ mod tests {
         let node = serde_json::json!([
             {"name": "finch", "runtime": "claude", "life": "exited", "project": "a"},
             {"name": "Finch", "runtime": "claude", "life": "running", "project": "a"},
-            {"name": "wren", "runtime": "claude", "life": "stopped"},
-            {"name": "owl", "runtime": "claude", "life": "starting"},
-            {"name": "jay", "runtime": "claude", "life": "unconfirmed"},
-            {"name": "kite", "runtime": "claude", "life": "exited"},
-            {"name": "kite", "runtime": "claude", "life": "unconfirmed"},
-            {"name": "lark", "runtime": "claude", "life": "running", "role": "concierge"},
+            {"name": "wren", "runtime": "claude", "life": "stopped", "project": "a"},
+            {"name": "owl", "runtime": "claude", "life": "starting", "project": "a"},
+            {"name": "jay", "runtime": "claude", "life": "unconfirmed", "project": "a"},
+            {"name": "kite", "runtime": "claude", "life": "exited", "project": "a"},
+            {"name": "kite", "runtime": "claude", "life": "unconfirmed", "project": "a"},
+            {"name": "lark", "runtime": "claude", "life": "running", "role": "concierge", "project": "a"},
         ]);
-        let all = ["finch", "wren", "owl", "jay", "kite", "lark", "gone"].map(|n| mine(n, None));
+        let all = ["finch", "wren", "owl", "jay", "kite", "lark", "gone"].map(|n| mine(n, "a"));
         assert_eq!(
             lives(&all, &node),
             vec![run("finch"), ended("wren"), ended("lark"), ended("gone")],
@@ -296,9 +313,9 @@ mod tests {
             {"name": "wren", "runtime": "codex", "life": "running", "project": "garden"},
         ]);
         let said = |m: Mine| lives(&[m], &node);
-        assert_eq!(said(mine("scout", Some("garden"))), [ended("scout")]);
-        assert_eq!(said(mine("scout", Some("shed"))), [run("scout")]);
-        assert_eq!(said(mine("wren", Some("garden"))), [ended("wren")]);
+        assert_eq!(said(mine("scout", "garden")), [ended("scout")]);
+        assert_eq!(said(mine("scout", "shed")), [run("scout")]);
+        assert_eq!(said(mine("wren", "garden")), [ended("wren")]);
     }
 
     #[test]

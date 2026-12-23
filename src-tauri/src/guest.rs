@@ -577,10 +577,10 @@ struct Offer {
     /// agent by itself (`GuestRoom::open`), nor for one known only from the host's list.
     #[serde(default)]
     chosen: bool,
-    /// Its project on this Mac, as the node names it, so another project's agent of the same name
-    /// isn't taken for it. Never sent.
+    /// Which of this Mac's agents it is. None when this Mac can't say: its person didn't add it
+    /// here, or the node didn't list it then. Never sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    project: Option<String>,
+    here: Option<crate::owner_status::Here>,
     /// The ask about it that the host hasn't answered yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ask: Option<OfferAsk>,
@@ -623,6 +623,21 @@ pub enum OfferState {
     /// Approved, but the host's latest list of the project's agents no longer has it: the host
     /// removed it. It isn't offered again until its person says so.
     Removed,
+}
+
+impl OfferState {
+    /// Whether it can be offered again: not while it is in the project or on its way, nor while a
+    /// Withdraw waits for the host.
+    fn is_out(&self) -> bool {
+        !matches!(
+            self,
+            OfferState::Asking
+                | OfferState::Waiting
+                | OfferState::Approved
+                | OfferState::Withdrawing
+                | OfferState::Refused { withdraw: true, .. }
+        )
+    }
 }
 
 /// An offered agent as the person's window shows it.
@@ -1188,11 +1203,12 @@ impl GuestRoom {
             return Vec::new();
         }
         (self.j.offers.iter())
-            .filter(|o| o.chosen && o.state == OfferState::Approved)
-            .map(|o| crate::owner_status::Mine {
-                name: o.name.clone(),
-                runtime: o.runtime.clone(),
-                project: o.project.clone(),
+            .filter(|o| o.state == OfferState::Approved)
+            .filter_map(|o| {
+                Some(crate::owner_status::Mine {
+                    name: o.name.clone(),
+                    here: o.here.clone()?,
+                })
             })
             .collect()
     }
@@ -1273,7 +1289,7 @@ impl GuestRoom {
             runtime: runtime.clone(),
             state: OfferState::Asking,
             chosen: true,
-            project: None,
+            here: None,
             ask: None,
         });
         if let Err(e) = self.send_offer_ask(self.j.offers.len() - 1, false) {
@@ -1286,24 +1302,38 @@ impl GuestRoom {
     }
 
     /// [`GuestRoom::offer`] of one of `node`'s agents, as this Mac's node lists them, keeping which
-    /// of its projects the agent is in now. None when the node didn't answer: one added before
-    /// can still be offered again, with its project unknown.
+    /// one it is. None when the node didn't answer: one added before can still be offered again,
+    /// but which agent it is now isn't known.
     fn offer_from(
         &mut self,
         name: &str,
         node: Option<&serde_json::Value>,
     ) -> Result<Vec<OfferView>, String> {
         let mine = node.map(crate::node_local::own_of).unwrap_or_default();
-        let offers = self.offer(name, &mine)?;
-        let project = node.and_then(|n| crate::node_local::project_of(n, name));
-        if let Ok(at) = self.offer_at(name) {
-            // One that has ended is in no list of those that run: it is where it was.
-            if project.is_some() || node.is_none() {
-                self.j.offers[at].project = project;
-                self.persist();
-            }
+        let known = self.offer_at(name).ok();
+        // One in the project, or on its way, stays the one it is.
+        if known.is_some_and(|at| !self.j.offers[at].state.is_out()) {
+            return self.offer(name, &mine);
         }
-        Ok(offers)
+        let before = known.and_then(|at| self.j.offers[at].here.clone());
+        let live = node.and_then(|n| crate::node_local::here(n, name, before.as_ref()));
+        // The host is told the kind of the one offered now.
+        let was = known.map(|at| self.j.offers[at].runtime.clone());
+        if let (Some(at), Some(h)) = (known, &live) {
+            self.j.offers[at].runtime = h.runtime.clone();
+        }
+        let offered = self.offer(name, &mine);
+        if offered.is_err() {
+            if let (Some(at), Some(was)) = (known, was) {
+                self.j.offers[at].runtime = was;
+            }
+            return offered;
+        }
+        let at = self.offer_at(name)?;
+        // One of ours that has ended is in no list of those that may run: it is the one it was.
+        self.j.offers[at].here = live.or(before.filter(|_| node.is_some()));
+        self.persist();
+        Ok(self.offers())
     }
 
     /// The person's Withdraw of their agent `name`: it leaves the project (a waiting offer is
@@ -1359,15 +1389,7 @@ impl GuestRoom {
     /// as at first, and the host approves it first only if they had removed it.
     pub fn offer_again(&mut self, name: &str) -> Result<Vec<OfferView>, String> {
         let at = self.offer_at(name)?;
-        // Not while it is in the project or on its way, nor while a Withdraw waits for the host.
-        if matches!(
-            self.j.offers[at].state,
-            OfferState::Asking
-                | OfferState::Waiting
-                | OfferState::Approved
-                | OfferState::Withdrawing
-                | OfferState::Refused { withdraw: true, .. }
-        ) {
+        if !self.j.offers[at].state.is_out() {
             return Ok(self.offers());
         }
         if !self.may_offer() {
@@ -1478,7 +1500,7 @@ impl GuestRoom {
                 (OfferState::Removed, true) => OfferState::Approved,
                 _ => continue,
             };
-            o.chosen &= now != OfferState::Approved;
+            o.here = None;
             o.state = now;
             changed = true;
         }
@@ -1507,7 +1529,7 @@ impl GuestRoom {
                     runtime,
                     state: OfferState::Approved,
                     chosen: false,
-                    project: None,
+                    here: None,
                     ask: None,
                 }),
                 Ok(at) => {
@@ -2146,7 +2168,9 @@ impl GuestRoom {
                 if let Some(v) = &opened {
                     self.reconcile_offers(v);
                 }
-                self.j.agents = opened.or(self.j.agents.take())
+                self.j.agents = opened.or(self.j.agents.take());
+                let listed = self.listed_owner_agents();
+                self.owner_heard.keep_listed(&listed);
             }
             "yjs" => match crate::canvas_room::open(&self.key, Sender::Host, &self.j.room, &body) {
                 Ok(p) => {
@@ -9056,7 +9080,7 @@ pub(crate) mod tests {
         };
         let running = |names: &[&str]| -> serde_json::Value {
             (names.iter())
-                .map(|n| serde_json::json!({"name": n, "runtime": "claude", "life": "running"}))
+                .map(|n| serde_json::json!({"name": n, "runtime": "claude", "project": "p", "life": "running"}))
                 .collect()
         };
         // Nothing is said before the host lets Sam in as an Owner.
@@ -9065,14 +9089,14 @@ pub(crate) mod tests {
         h.admit("m1", &sous, &relay).1.unwrap();
         h.admit("m2", &sous, &relay).1.unwrap();
         g.hello(true, None, Some(Owner));
-        let mine = [
-            ("scout".to_string(), "claude".to_string()),
-            ("probe".to_string(), "codex".to_string()),
-        ];
         // The host removed both before, so they wait for their Approve.
         removed_before(&mut h, &["scout", "probe"]);
-        for (name, _) in &mine {
-            g.offer(name, &mine).unwrap();
+        let runs = serde_json::json!([
+            {"name": "scout", "runtime": "claude", "project": "p", "life": "running"},
+            {"name": "probe", "runtime": "codex", "project": "p", "life": "running"},
+        ]);
+        for name in ["scout", "probe"] {
+            g.offer_from(name, Some(&runs)).unwrap();
         }
         trade(&mut h, &mut g, &relay, &mut seq, &sous);
         // Nothing is said of agents still waiting for the host's Approve.
@@ -9102,7 +9126,7 @@ pub(crate) mod tests {
         // Nothing is said of an agent the node can't yet say runs or ended.
         for life in ["starting", "unconfirmed"] {
             g.report_lives(
-                &serde_json::json!([{"name": "scout", "runtime": "claude", "life": life}]),
+                &serde_json::json!([{"name": "scout", "runtime": "claude", "project": "p", "life": life}]),
             );
             assert!(reports(&mut g).is_empty(), "{life}");
         }
@@ -9192,6 +9216,15 @@ pub(crate) mod tests {
         assert_eq!(heard[0]["agents"].as_array().map(Vec::len), Some(1));
         assert_eq!(heard[0]["agents"][0]["name"], "wren");
         assert_eq!(heard[0]["agents"][0]["state"], "running");
+        // The host takes wren out, then lists a new wren: the old word isn't about that one.
+        let all = g.j.agents.clone().unwrap();
+        let without = serde_json::json!({"kitchen_id": "k", "agents": []});
+        let f = h.snapshot("agents", &without).unwrap();
+        for f in relayed(vec![f], HOST, &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        g.j.agents = Some(all);
+        assert!(g.agents().unwrap()["owner_heard"].is_null());
         for f in relayed(vec![kim_says], "m3", &mut seq) {
             g.on_frame(f, Instant::now());
         }
@@ -9255,6 +9288,43 @@ pub(crate) mod tests {
         ])));
         assert!(matches!(g.offers()[0].state, OfferState::Approved));
         assert!(said(&mut g, &serde_json::json!([])).is_none());
+        // Withdrawn and offered again here while this Mac doesn't run it: still not its to say.
+        let mut again = |g: &mut GuestRoom, node: Option<&serde_json::Value>| {
+            g.withdraw_offer("scout").unwrap();
+            trade(&mut h, g, &relay, &mut seq, &sous);
+            g.offer_from("scout", node).unwrap();
+            trade(&mut h, g, &relay, &mut seq, &sous);
+            assert!(matches!(g.offers()[0].state, OfferState::Approved));
+        };
+        let none = serde_json::json!([]);
+        again(&mut g, Some(&none));
+        assert!(said(&mut g, &none).is_none());
+        // An Add of one already in the project changes nothing, so it doesn't claim it either.
+        g.offer_from("scout", Some(&node)).unwrap();
+        assert!(said(&mut g, &node).is_none());
+        // Offered again with the node silent: which one it is now isn't known.
+        again(&mut g, Some(&node));
+        assert_eq!(said(&mut g, &node).unwrap(), "running");
+        again(&mut g, None);
+        assert!(said(&mut g, &node).is_none());
+        // Of two that run, the one added before stays the one, whichever is listed first.
+        again(&mut g, Some(&node));
+        let two = serde_json::json!([
+            {"name": "scout", "runtime": "codex", "project": "garden", "life": "running"},
+            scout("shed", "running"),
+        ]);
+        again(&mut g, Some(&two));
+        assert_eq!(g.offers()[0].runtime, "claude");
+        assert_eq!(
+            said(&mut g, &serde_json::json!([scout("shed", "exited")])).unwrap(),
+            "ended"
+        );
+        // Replaced by one of another kind: the host is told the new kind, and it is the one.
+        let codex = serde_json::json!([two[0]]);
+        again(&mut g, Some(&codex));
+        assert_eq!(g.offers()[0].runtime, "codex");
+        assert_eq!(h.owner_agents()[0].runtime, "codex");
+        assert_eq!(said(&mut g, &codex).unwrap(), "running");
     }
 
     /// Every file under `dir`.

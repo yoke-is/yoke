@@ -3322,6 +3322,12 @@ impl HostRoom {
             && !self.room.revoked.iter().any(|r| r == member)
     }
 
+    /// Forget what was said of agents no longer in the project.
+    fn forget_unlisted(&mut self) {
+        let listed = self.owners_listed();
+        self.owner_heard.keep_listed(&listed);
+    }
+
     /// Whether an Owner's report came in since the last call.
     pub fn took_report(&mut self) -> bool {
         std::mem::take(&mut self.heard_new)
@@ -3439,6 +3445,7 @@ impl HostRoom {
         if waiting.is_none() && approved == self.room.owner_agents.len() {
             return (frames, Err(NO_OFFERED_AGENT.into()));
         }
+        self.forget_unlisted();
         self.persist();
         (frames, Ok(Answer::AgentWithdrawn(name.into())))
     }
@@ -3451,6 +3458,7 @@ impl HostRoom {
             .retain(|a| !(a.member == member && a.name.eq_ignore_ascii_case(name)));
         let removed = before != self.room.owner_agents.len();
         if removed {
+            self.forget_unlisted();
             self.room.removed_agents.push(RemovedAgent {
                 member: member.into(),
                 name: name.into(),
@@ -9857,6 +9865,42 @@ pub(crate) mod tests {
     /// The key token `h` keeps for the invite `id`, if any.
     pub(crate) fn key_token(h: &HostRoom, id: &str) -> Option<String> {
         h.room.key_tokens.get(id).cloned()
+    }
+
+    #[test]
+    fn what_was_said_of_a_removed_agent_isnt_taken_for_word_on_the_next_of_that_name() {
+        use crate::owner_status::{report, AgentLife, Life};
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        let owner = h.room.members.iter_mut().find(|m| m.id == "m1").unwrap();
+        owner.role = RoomRole::Owner;
+        let alive = [AgentLife {
+            name: "scout".into(),
+            state: Life::Running,
+        }];
+        let f = report(&h.key, &h.room.room.clone(), &alive);
+        let add = |h: &mut HostRoom| {
+            h.room.owner_agents.push(OwnerAgent {
+                member: "m1".into(),
+                name: "scout".into(),
+                runtime: "claude".into(),
+                approved_at: 0,
+            })
+        };
+        for withdrawn in [false, true] {
+            add(&mut h);
+            h.on_owner_status("m1", f.body.as_deref().unwrap(), std::time::Instant::now());
+            assert_eq!(h.owner_heard().len(), 1);
+            if withdrawn {
+                h.withdraw_agent("m1", "scout").1.unwrap();
+            } else {
+                assert!(h.remove_owner_agent("m1", "scout"));
+            }
+            add(&mut h);
+            assert!(h.owner_heard().is_empty());
+            h.room.owner_agents.clear();
+        }
     }
 
     #[test]

@@ -114,6 +114,13 @@ it('shows an Owner’s word on their own listed agents only, in memory, and drop
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect((await status()).owner_heard).toEqual([{ member: 'm1', agents: [{ name: 'scout', state: 'running', at: 1000 }] }]);
     expect(f.send).not.toHaveBeenCalled();
+    // The host takes scout out, then lists a new one: the old word isn't about that one.
+    const list = (seq: number, owner_agents: unknown[]) => f.frame({ type: 'agents', from: f.host, seq, body: seal(f.key, 'host', 'agents', f.room, 'agents', bytes({ kitchen_id: 'k', agents: [], owner_agents })) });
+    list(2, []);
+    await vi.waitFor(async () => expect((await status()).owner_agents).toEqual([]));
+    list(3, [{ member: 'm1', owner: 'Sam', name: 'scout', runtime: 'claude' }]);
+    await vi.waitFor(async () => expect((await status()).owner_agents).toHaveLength(1));
+    expect((await status()).owner_heard).toBeUndefined();
     // None of it is kept in the browser's storage.
     const saved = JSON.stringify(await f.store.rooms(f.person));
     expect(saved).not.toContain('owner_heard');
