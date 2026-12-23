@@ -7,7 +7,7 @@ import { verifiedDomains } from "../src/clerk";
 import worker, { type Env } from "../src/index";
 import type { Room } from "../src/room";
 import { connect, nodeKey, pair } from "./nodeFixture";
-import { addresses, clerk, gone, mockClerk, person, project, socket, type Msg, type Someone } from "./projectFixture";
+import { addresses, clerk, gone, joinTeam, mockClerk, person, project, socket, type Msg, type Someone } from "./projectFixture";
 
 const NEXT = "https://clerk.next.test";
 const FIRST = env.CLERK_ISSUER;
@@ -219,6 +219,7 @@ describe("once a member's instance no longer counts", () => {
     const { p, ada } = await member();
     // An org's room asks Clerk for org membership, not for a guest, so only the members row says who was removed.
     await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("DELETE FROM meta WHERE k = 'guest_scope'"));
+    joinTeam("org_t", ada);
     await p.set(undefined);
     await p.stale(ada);
     // Held at the second ask, for their verified addresses, which comes after the room read how they joined.

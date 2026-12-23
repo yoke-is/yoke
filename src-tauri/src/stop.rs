@@ -1169,7 +1169,6 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("item_share_visibility", "change link visibility"),
     ("library_make_memories", "make memories from a Library item"),
     ("library_preview", "draw Library previews"),
-    ("linear_destinations", "load Linear teams and projects"),
     ("machine_pair", "pair a Mac with Yoke's node"),
     ("machine_update", "update Yoke's node on a Mac"),
     ("memory_read", "update Memory"),
@@ -1192,6 +1191,8 @@ pub const REFUSED: &[(&str, &str)] = &[
     // Renewing a link that ran out lets people in again.
     ("room_link_lasts", "invite someone"),
     ("room_move", "move a project's sharing"),
+    ("screen_video_reveal", "show a video in Finder"),
+    ("screen_video_start", "record a video"),
     ("screenshot_take", "take a screenshot"),
     ("set_environment", "change the project environment"),
     ("set_improving", "change Keep improving"),
@@ -1229,6 +1230,9 @@ pub const REFUSED: &[(&str, &str)] = &[
 /// What still runs while stopped: reading, settings, signing in to Yoke, the person's own terminals and
 /// drawings, managing rooms (nothing is deleted on its own), and the stop itself.
 pub const SAFE_WHILE_STOPPED: &[&str] = &[
+    // Stop ends a video at once; these only say whether it still records and how it ended.
+    "screen_video_recording",
+    "screen_video_stop",
     // Reads this Mac's agent history; a look checks the stop between files and starts nothing.
     "agent_sessions",
     "set_agent_sessions",
@@ -1296,7 +1300,10 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "products",
     "starter_ci_state",
     // A live stream's stop and narrowing end exposure, so they go while stopped; its state reads
-    // streams.json alone; widening is refused while stopped.
+    // streams.json alone; widening is refused while stopped. Whether one ended by itself, and
+    // dismissing that, touch only the Mac's own file.
+    "stream_dismiss_ended",
+    "stream_ended",
     "stream_set_visibility",
     "stream_state",
     "stream_stop",
@@ -1347,6 +1354,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "rename_project",
     "set_badge",
     "set_chief",
+    "set_title",
     "team_offer",
     // Writes one line into the project's folder and starts nothing; its Undo works while stopped too.
     "chat_cancel",
