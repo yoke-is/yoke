@@ -804,13 +804,19 @@ function keptOf(before: string, now: string): number {
   return start + end;
 }
 
-/** Add `words` to the end of what is drafted in `place` of project `id`, on screen or kept for later. */
-function addToDraft(id: string, place: string, words: string) {
+/** Add `words`, said in `channel`, to the end of what is drafted in `place` of project `id`, on screen
+ *  or kept for later. */
+function addToDraft(id: string, place: string, channel: string, words: string) {
   const join = (had: string) => (had.trim() ? `${had.trimEnd()} ${words}` : words);
   const held = heldAt(id, place);
+  wroteIn(held, channel);
   if (built && current?.id === id && held === id) {
-    setDraft(built, join(built.text.value));
-    built.text.focus();
+    const b = built;
+    // The channel on screen by now isn't where they were said.
+    puttingBack(() => setDraft(b, join(b.text.value)));
+    showTo(b);
+    b.vc.refresh();
+    b.text.focus();
   } else drafts.set(held, join(drafts.get(held) ?? ""));
 }
 
@@ -877,9 +883,11 @@ function build(): Built {
   const attach = browserGuest ? [] : attachIcons(() => shown);
   // The web app has no speech model and no Library recording: no voice notes there.
   const voiceControl = browserGuest ? null : voiceNoteButton(() => {
-    // The note's words go to the project and thread it was recorded in, whichever is on screen when it's done.
+    // The note's words go to the project and thread it was recorded in, and are for that channel,
+    // whichever is on screen when it's done.
     const [p, place] = [shown, shownPlace];
-    return p ? { key: `chat:${place ? parked(p.id, place) : p.id}`, project: p, insert: (words: string) => addToDraft(p.id, place, words), mayRecord: mayAddToLibrary(p) } : null;
+    const channel = p ? currentChannel(p.id) : "";
+    return p ? { key: `chat:${place ? parked(p.id, place) : p.id}`, project: p, insert: (words: string) => addToDraft(p.id, place, channel, words), mayRecord: mayAddToLibrary(p) } : null;
   }, true);
   const voice = voiceControl ? [voiceControl] : [];
   // What's attached sits in the box above the words.

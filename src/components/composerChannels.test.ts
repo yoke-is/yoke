@@ -4,6 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TextBox } from "../voice/textBox";
 import type { VoiceEvent } from "../voice/backend";
+import { fakeMicrophone } from "../voiceNoteTestHelpers";
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const general = { id: "general", name: "General", at: 0 };
@@ -1415,5 +1416,68 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     expect(asks()).toBe("");
     await enter();
     expect(went()).toEqual([["Our secret", "c1"]]);
+  });
+});
+
+describe("a voice note's words", () => {
+  it.each([["empty", ""], ["holding words", "Our secret"]])("are for the channel it was recorded in, in a box left %s, when the chat moved before they came", async (_box, typed) => {
+    const rest = call.getMockImplementation()!;
+    let heard!: (words: string) => void;
+    call.mockImplementation(async (cmd, a) => cmd === "library_add" ? { id: "NOTE" } : cmd === "voice_transcribe" ? new Promise((done) => (heard = done)) : rest(cmd, a));
+    try {
+      fakeMicrophone();
+      (await import("../stopSignal")).observeStop(false);
+      draw();
+      if (typed) type(typed);
+      document.querySelector<HTMLButtonElement>(".voice-note-mic")!.click();
+      await flush();
+      document.querySelector<HTMLButtonElement>(".voice-note-stop")!.click();
+      await vi.waitFor(() => expect(heard).toBeTypeOf("function"));
+      panel.revealChannel("p", "m9", {});
+      draw();
+      heard("our plan");
+      await flush();
+      expect(box().value).toBe(`${typed} lib-NOTE our plan`.trim());
+      expect(asks()).toContain("You wrote this message for secret.");
+      await enter();
+      expect(went()).toEqual([]);
+      pick("c1");
+      await enter();
+      expect(went()).toEqual([[`${typed} lib-NOTE our plan`.trim(), "c1"]]);
+    } finally {
+      call.mockImplementation(rest);
+    }
+  });
+
+  it("are for that channel too when another project's box was open as they came", async () => {
+    const rest = call.getMockImplementation()!;
+    let heard!: (words: string) => void;
+    call.mockImplementation(async (cmd, a) => cmd === "library_add" ? { id: "NOTE" } : cmd === "voice_transcribe" ? new Promise((done) => (heard = done)) : rest(cmd, a));
+    const q = { ...p, id: "q", name: "Other" };
+    app.state.projects.push(q);
+    try {
+      fakeMicrophone();
+      (await import("../stopSignal")).observeStop(false);
+      draw();
+      document.querySelector<HTMLButtonElement>(".voice-note-mic")!.click();
+      await flush();
+      document.querySelector<HTMLButtonElement>(".voice-note-stop")!.click();
+      await vi.waitFor(() => expect(heard).toBeTypeOf("function"));
+      document.body.replaceChildren(composer.composer(q as never));
+      await flush();
+      heard("our plan");
+      await flush();
+      expect(box().value).toBe("");
+      panel.revealChannel("p", "m9", {});
+      draw();
+      await flush();
+      expect(box().value).toBe("lib-NOTE our plan");
+      expect(asks()).toContain("You wrote this message for secret.");
+      await enter();
+      expect(went()).toEqual([]);
+    } finally {
+      app.state.projects.pop();
+      call.mockImplementation(rest);
+    }
   });
 });

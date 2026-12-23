@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { TextBox } from "../voice/textBox";
 import { encodeReply, decodeReply } from "../replyLogic";
+import { fakeMicrophone } from "../voiceNoteTestHelpers";
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 let next = 0;
@@ -102,29 +103,19 @@ describe("the thread panel", () => {
     expect(box().value).toBe("for the logo");
   });
 
+  const NOTED = "typed there lib-NOTE ship it";
   it.each([
-    ["the channel", null, "", "typed there lib-NOTE ship it"],
-    ["another thread", "z", "", "typed there lib-NOTE ship it"],
-    ["the same thread", "a", "typed there lib-NOTE ship it", "typed there lib-NOTE ship it"],
-  ])("puts a voice note's words in the thread it was recorded in, with %s open when they come", async (_name, open, shown, kept) => {
+    ["a thread", "a", "the channel", null, ""],
+    ["a thread", "a", "another thread", "z", ""],
+    ["a thread", "a", "that thread", "a", NOTED],
+    ["the channel", null, "a thread", "a", ""],
+  ])("puts a voice note recorded in %s (%s) there, with %s open when its words come", async (_in, from, _open, open, shown) => {
     let heard!: (words: string) => void;
     call.mockImplementation(async (cmd) => cmd === "library_add" ? { id: "NOTE" } : cmd === "voice_transcribe" ? new Promise((done) => (heard = done)) : null);
-    vi.stubGlobal("MediaRecorder", class extends EventTarget {
-      state = "inactive";
-      start() { this.state = "recording"; }
-      stop() {
-        this.state = "inactive";
-        this.dispatchEvent(Object.assign(new Event("dataavailable"), { data: new Blob([new Uint8Array(1000)]) }));
-        this.dispatchEvent(new Event("stop"));
-      }
-    });
-    vi.stubGlobal("OfflineAudioContext", class {
-      async decodeAudioData() { return { numberOfChannels: 1, getChannelData: () => new Float32Array(16000).fill(0.2) }; }
-    });
-    Object.defineProperty(navigator, "mediaDevices", { value: { getUserMedia: async () => ({ getTracks: () => [] }) }, configurable: true });
+    fakeMicrophone();
     (await import("../stopSignal")).observeStop(false);
     const { to } = await start();
-    await to("a");
+    await to(from);
     write("typed there");
     document.querySelector<HTMLButtonElement>(".voice-note-mic")!.click();
     await flush();
@@ -134,9 +125,9 @@ describe("the thread panel", () => {
     heard("ship it");
     await flush();
     expect(box().value).toBe(shown);
-    await to("a");
-    expect(box().value).toBe(kept);
-    await to(null);
+    await to(from);
+    expect(box().value).toBe(NOTED);
+    await to(from ? null : "a");
     expect(box().value).toBe("");
   });
 
