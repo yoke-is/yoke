@@ -195,6 +195,13 @@ class MutateTest(unittest.TestCase):
         self.assertIn("named no failing test: a build error is not a caught mutation", out.stdout)
         self.assert_restored()
 
+    def test_a_rust_panic_that_gives_the_thread_number_still_names_its_line(self):
+        report = CARGO_RED.replace("hold_survives_suspend' panicked", "hold_survives_suspend' (47496755) panicked")
+        self.assertIn("' (47496755) panicked at src/stop.rs:412:9:", report)
+        out = self.run_helper("!stopped()", "true", f"cat <<'X'\n{report}X\nexit 101")
+        self.assertIn("mutate: CAUGHT by:\n  stop::tests::hold_survives_suspend  (src/stop.rs:412:9)\n", out.stdout)
+        self.assert_restored()
+
     def test_refuses_when_old_is_missing_or_repeated(self):
         for old, count in (("absent", 0), ("o", 4)):
             out = self.run_helper(old, "x", "true")
