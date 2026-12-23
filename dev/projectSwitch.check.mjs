@@ -130,17 +130,24 @@ try {
   if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}-${process.env.SHOT_TAG ?? 'after'}.png` });
   await page.context().close();
 
-  const first = [];
-  for (let i = 0; i < runs; i++) {
-    const page = await launch(SITE_FIRST);
-    // Every project's chat is read at launch, whichever one is on screen. Its tasks are read once
-    // it's first shown, so its messages come before their task pills here, as they do in the app.
-    await page.waitForFunction(([id, n]) => window.__chat.threads.get(id)?.length === n, [ID, events.length]);
-    assert.ok(!(await page.evaluate((id) => window.__chat.beadIds.has(id), ID)), 'the large project was not shown before');
-    first.push(await timeSwitch(page, '2'));
-    await page.context().close();
+  // The launch asks for every project's tasks while their swarms are being prepared, which refuses
+  // it; the status lights ask again a minute later. So a first switch within that minute shows the
+  // messages before their task pills, and a later one draws both.
+  for (const read of [false, true]) {
+    const first = [];
+    for (let i = 0; i < runs; i++) {
+      const page = await launch(SITE_FIRST);
+      // Every project's chat is read at launch, whichever one is on screen.
+      await page.waitForFunction(([id, n]) => window.__chat.threads.get(id)?.length === n, [ID, events.length]);
+      if (read) {
+        await page.evaluate(async (id) => (await import('/src/chat.ts')).loadBeadIds(id), ID);
+        await tasksRead(page);
+      } else assert.ok(!(await page.evaluate((id) => window.__chat.beadIds.has(id), ID)), 'the large project was not shown before');
+      first.push(await timeSwitch(page, '2'));
+      await page.context().close();
+    }
+    report(`The first switch after a launch, 3,000 chat lines, ${read ? 'its 600 tasks read' : 'tasks not read yet'}`, first);
   }
-  report('The first switch after a launch, 3,000 chat lines, tasks not read yet', first);
   assert.deepEqual(errors, []);
   assert.deepEqual(slow, []);
 } finally {
