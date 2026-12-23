@@ -7,6 +7,7 @@
 //
 // In a build without the `voice` feature the voice modes are disabled and it is a plain composer.
 import "./voice.css";
+import { DRAFT_REPLACED } from "./draftReplaced";
 import { onStop } from "../stopSignal";
 import { tauriVoiceBackend, type VoiceBackend } from "./backend";
 import { MODES, VoiceController, LEVEL_HISTORY, type Prefs, type VoiceView } from "./controller";
@@ -235,6 +236,8 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       text.value = draft;
       text.setSelectionRange(draft.length, draft.length);
       autosize();
+      // No input event comes with it: this tells whoever reads the box's words that they changed.
+      text.dispatchEvent(new Event(DRAFT_REPLACED));
     },
   });
   activeControllers.add(controller);

@@ -234,6 +234,17 @@ function installAdvice(root, folder = "") {
   return `\n${missing}: run \`npm ci\` ${where}, then this again.${link("Or link")}`;
 }
 
+/** Whether Rust here seems unable to build the relay's redactor, which `npm test` in relay/ does first.
+ *  It may ask another compiler than Cargo will use, one set in a Cargo config file, so it only explains
+ *  relay tests that failed and never stops them. rustc is looked for where scripts/cargo-slot.sh looks. */
+function lacksWasmTarget(root) {
+  const env = { ...process.env, PATH: `${process.env.PATH}:${join(process.env.HOME ?? "", ".cargo/bin")}` };
+  const r = spawnSync(process.env.RUSTC || process.env.CARGO_BUILD_RUSTC || "rustc", ["--print", "target-libdir", "--target", "wasm32-unknown-unknown"], { cwd: join(root, "relay"), encoding: "utf8", env });
+  return r.status === 0 && !existsSync(r.stdout.trim());
+}
+
+const WASM_ADVICE = "\nThe relay tests need relay/src/redact.wasm, and Rust's wasm32-unknown-unknown target, which builds it, doesn't seem to be installed. If that is what failed, whoever looks after this computer runs `rustup target add wasm32-unknown-unknown` once; then run this again, which builds the file itself. Until then, CI's relay job runs these tests.";
+
 function main() {
   const { values } = parseArgs({ options: { base: { type: "string", default: "origin/main" }, list: { type: "boolean", default: false } } });
   const root = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
@@ -298,9 +309,10 @@ function main() {
   } else if (ui === "all") run("UI tests", "", "npm", ["--silent", "test"]);
   else if (ui.length) run("UI tests", "", "npm", ["--silent", "test", "--", ...ui]);
   for (const f of shell) run(f, "", "bash", [f]);
-  if (picked.relay && hasPackages(join(root, "relay"))) run("relay tests", "relay", "../scripts/slot.sh", ["--", "npm", "test"]);
+  if (picked.relay && !hasPackages(join(root, "relay"))) cantRun("relay tests", installAdvice(root, "relay/"));
   else if (picked.relay) {
-    cantRun("relay tests", installAdvice(root, "relay/"));
+    run("relay tests", "relay", "../scripts/slot.sh", ["--", "npm", "test"]);
+    if (failed.includes("relay tests") && lacksWasmTarget(root)) advice.push(WASM_ADVICE);
   }
   if (picked.rust === "all") cargo("Rust tests", usual);
   else {

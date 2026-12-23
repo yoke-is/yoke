@@ -170,12 +170,13 @@
   background: #fff; border-radius: 8px; box-shadow: 0 0 0 1px var(--line), 0 8px 24px rgba(21, 20, 15, 0.12);
 }
 .agent-menu button { padding: 6px 10px; border-radius: 4px; text-align: left; white-space: nowrap; }
+.agent-menu button .icon { margin-inline-end: 6px; vertical-align: -2px; }
 .agent-menu button:hover, .agent-menu button:focus-visible { background: rgba(21, 20, 15, 0.06); }
 /* Hints wrap rather than push the menu past the panel's edge. */
 .agent-menu:has(.menu-hint) { max-width: 100%; }
 .agent-menu button:has(.menu-hint) { display: flex; flex-direction: column; gap: 1px; white-space: normal; }
 .agent-menu .menu-hint { font-size: 11px; color: var(--muted); }
-/* The time an idle agent has left, above its actions. */
+/* The time an idle agent has left. */
 .agent-menu .menu-note { padding: 4px 10px 6px; font-size: 11px; color: var(--muted); white-space: nowrap; }
 /* Kitchen's own words for a held agent wrap inside the panel. */
 .agent-menu:has(.held-details) { max-width: 100%; }

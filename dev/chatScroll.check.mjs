@@ -109,6 +109,8 @@ try {
     return { before, after: t.scrollTop, text: drawn() };
   }, ID);
   console.log(`scrolled up during streaming: ${JSON.stringify(duringReply)}`);
+  // By the message, not the scroll position: the rest of a page is drawn above them once they stop.
+  const reading = await place();
   assert.equal(duringReply.text, true);
   assert.equal(duringReply.after, duringReply.before, 'keeps the scroll done before the next scroll event');
   await record({
@@ -117,7 +119,9 @@ try {
   });
   await page.getByText('Final streaming answer, paragraph 12.', { exact: true }).waitFor({ state: 'attached' });
   await settled('after the final reply');
-  assert.equal((await place()).top, duringReply.before);
+  const still = await place();
+  assert.equal(still.text, reading.text);
+  assert.ok(Math.abs(still.offset - reading.offset) <= 1, `moved from ${reading.offset}px to ${still.offset}px`);
   assert.ok((await place()).fromEnd > 1);
   if (out) await page.locator('.thread').screenshot({ path: `${out}/chat-scroll.png` });
   assert.deepEqual(errors, []);
