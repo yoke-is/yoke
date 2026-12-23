@@ -86,10 +86,10 @@ async function readAll() {
         const before = shownStatus(p);
         const publish = statusWriter(p.id);
         try {
-          const st = await call<KitchenStatus>("kitchen_status", { id: p.id });
+          const st = await call<KitchenStatus | UiError>("kitchen_status", { id: p.id });
           timeouts.delete(p.id);
           publish(st);
-          void readPrompts(p, st);
+          if ("agents" in st) void readPrompts(p, st);
         } catch (e) {
           if ((e as UiError).kind === "timeout") timeouts.set(p.id, (timeouts.get(p.id) ?? 0) + 1);
           else timeouts.delete(p.id);

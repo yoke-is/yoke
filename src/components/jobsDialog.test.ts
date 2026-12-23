@@ -97,6 +97,13 @@ describe("the Jobs dialog", () => {
       await settle();
       expect(el.querySelector<HTMLSelectElement>('[aria-label="Marketing lead"]')!.value).toBe("vale");
       expect(el.textContent).not.toContain("not in this project now");
+      const alone = structuredClone(saved);
+      alone.jobs.marketing.workers = [];
+      call.mockImplementation(async (cmd: string) => (cmd === "jobs_list" ? structuredClone(alone) : null));
+      const none = jobsForm(project);
+      await settle();
+      expect(none.textContent).toContain("Agents can't be listed right now.");
+      expect(none.textContent).not.toContain("No other agents to add.");
     } finally {
       state.status.set("p", before!);
     }

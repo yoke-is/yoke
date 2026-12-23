@@ -630,7 +630,7 @@ async function refreshGuest() {
     hostWasOnline = v.host_online;
     void import("./canvas/live").then((m) => m.guestHostOnline(v.host_online));
   }
-  const [thread, status] = await Promise.allSettled([call<ChatEvent[]>("chat_history", { id: v.room }), call<KitchenStatus>("kitchen_status", { id: v.room })]);
+  const [thread, status] = await Promise.allSettled([call<ChatEvent[]>("chat_history", { id: v.room }), call<KitchenStatus | UiError>("kitchen_status", { id: v.room })]);
   if (state.joined?.room !== room || (browserGuest && state.selected !== room)) return;
   if (thread.status === "fulfilled") replaceThread(v.room, thread.value);
   if (status.status === "fulfilled") state.status.set(v.room, status.value);

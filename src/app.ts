@@ -323,7 +323,7 @@ export async function refreshProject(id: string, draw = true) {
   if (!state.status.has(id)) state.status.set(id, "loading");
   if (draw) render();
   const [st, beads] = await Promise.allSettled([
-    call<KitchenStatus>("kitchen_status", { id }),
+    call<KitchenStatus | UiError>("kitchen_status", { id }),
     call<boolean>("has_beads", { id }),
   ]);
   if (refreshSeq.get(id) !== seq) return;

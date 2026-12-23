@@ -158,7 +158,7 @@ export function jobsForm(p: Project): HTMLElement {
       const rules = d.rules ?? (d.rules = []);
       parts.push(
         h("label", { class: "field" }, "Lead", lead),
-        h("div", { class: "field" }, "Workers", ...(workers.length ? workers : [h("p", { class: "help" }, "No other agents to add.")])),
+        h("div", { class: "field" }, "Workers", ...(workers.length ? workers : [h("p", { class: "help" }, known() ? "No other agents to add." : "Agents can't be listed right now.")])),
         h("h4", {}, `Rules${d.version ? `, version ${d.version}` : ""}`),
         ...rules.map((_, i) => ruleFields(rules, i)),
         h("div", { class: "row" }, button("Add rule", () => (rules.push(emptyRule()), draw()), "link")),
