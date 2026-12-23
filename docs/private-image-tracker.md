@@ -56,6 +56,10 @@ refuses links, so copy the resolved directory first and only later install a
 link. Retain the original until the parent move's backup and power-loss checks
 permit retiring it; this probe never deletes an original.
 
+An output or image below a folder containing `.beads` is unsupported. The probe
+resolves both paths through links and refuses them before writing or running `bd`.
+Activation must make the same check, including the home folder, before moving a tracker.
+
 A tracker shared by several projects is **unsupported for a single project's
 automatic move** until its ownership and availability policy is settled. Moving
 it into one project's image would make all its consumers depend on that image.

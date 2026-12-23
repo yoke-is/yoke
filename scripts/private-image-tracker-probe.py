@@ -35,8 +35,12 @@ def main():
     parser.add_argument("--phase", choices=("all", "prepare", "closed", "reopened"), default="all")
     parser.add_argument("--image-root", type=Path)
     args = parser.parse_args()
+    root = args.output.resolve()
+    image = args.image_root.resolve() if args.image_root else root / "image-contents"
+    for path in (root, image):
+        if any(os.path.lexists(parent / ".beads") for parent in path.parents):
+            parser.error(f"unsupported path below an ancestor .beads: {path}")
     bd = Path(shutil.which(str(args.bd)) or args.bd).resolve(strict=True)
-    root = args.output.absolute()
     if args.image_root and args.phase == "all":
         parser.error("an externally managed image requires separate phases")
     if args.phase in ("all", "prepare"):
@@ -86,7 +90,6 @@ def main():
         proc = tracker(cwd, "list", "--json", ok=False, extra=extra)
         return proc.returncode != 0 and "no beads database found" in proc.stdout.lower()
 
-    image = args.image_root.absolute() if args.image_root else root / "image-contents"
     repo, peer, outside = root / "project", root / "worktree", root / "outside-project"
     target, backup = image / "tracker", repo / "original-tracker"
     external = {"BEADS_DIR": str(target)}
