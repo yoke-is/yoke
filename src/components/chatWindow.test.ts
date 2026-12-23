@@ -885,25 +885,39 @@ describe("after a slow redraw", () => {
     const { chat } = await import("../chat");
     const { chatView, dropScrollers } = await import("./chatView");
     const { dropThread } = await import("../threadOpen");
+    const { showChannel } = await import("./channelsPanel");
     dropScrollers(new Set());
     dropThread();
     const general = { id: "general", name: "General" };
-    const joined = (channels: object[], outbox: object[] = []) => ({ room: "w", member: "g1", name: "Sam", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox, channels: { channels, placed: { t1: "c-plans" }, names: {} } });
+    const joined = (channels: object[], placed: Record<string, string>) => ({ room: "w", member: "g1", name: "Sam", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [], channels: { channels, placed, names: {} } });
     const state = app.state as Record<string, unknown>;
     try {
-      state.joined = joined([general, { id: "c-plans", name: "plans", people: ["g1"] }]);
-      chat.threads.set("w", thread(3));
+      // The last message names them, so its channel's row would count it.
+      const said = [...thread(3), { type: "sent" as const, id: "t9", at: Date.now(), to: "w", label: "AD", text: "@Sam the plans?" }];
+      state.joined = joined([general, { id: "c-launch", name: "launch" }], {});
+      chat.threads.set("w", said);
       document.body.replaceChildren(chatView(p as never));
       await Promise.resolve();
       const box = document.querySelector<HTMLElement>(".thread")!;
-      expect(turnIds(box)).toEqual(["t0", "t2"]);
-      // The thread was read before they were taken out, the channels after.
-      state.joined = joined([general]);
-      chatView(p as never);
+      expect(turnIds(box)).toEqual(["t0", "t1", "t2", "t9"]);
+      const generalRow = () => {
+        showChannel("w", "c-launch");
+        const words = chatView(p as never).querySelector('[data-channel="general"]')!.textContent;
+        showChannel("w", "general");
+        chatView(p as never);
+        return words;
+      };
+      expect(generalRow()).toBe("#General@");
       await Promise.resolve();
-      pass(60);
+      // The thread was read before they were taken out of plans, the channels after.
+      state.joined = joined([general, { id: "c-launch", name: "launch" }], { t1: "c-plans", t9: "c-plans" });
+      chatView(p as never);
       expect(turnIds(box)).toEqual(["t0", "t2"]);
+      await Promise.resolve();
+      // From another channel, General's row counts nothing of it either.
+      expect(generalRow()).toBe("#General");
     } finally {
+      showChannel("w", "general");
       state.joined = null;
       dropScrollers(new Set());
     }

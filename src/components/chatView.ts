@@ -23,7 +23,7 @@ import { agentGroupsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMes
 import { controlContext, factsContext, withContext } from "../context";
 import { inCardOnly } from "../cardChatLogic";
 import { isSelectionBlock } from "../drag/selection";
-import { channelTurns, channelsOf, channelsPanel, currentChannel, hasChannels, revealChannel, showChannel, threadTurnsHere } from "./channelsPanel";
+import { channelTurns, channelsOf, channelsPanel, currentChannel, hasChannels, readableTurns, revealChannel, showChannel } from "./channelsPanel";
 import { splitChannelTags } from "../channelsLogic";
 import { button, focusKeyed, h, keepingFocus, mount, type Child } from "../dom";
 import { pressInProgress } from "../pressHold";
@@ -281,11 +281,11 @@ function askWindowOnly(p: Project, now = Date.now()): Set<string> {
  *  here, and what stays in an Ask window. */
 const chatTurns = (p: Project) => {
   const askOnly = askWindowOnly(p);
-  return threadTurns(p.id).filter((t) => !inCardOnly(t) && !askOnly.has(t.id));
+  return readableTurns(p.id, threadTurns(p.id)).filter((t) => !inCardOnly(t) && !askOnly.has(t.id));
 };
 
 /** What the chat shows: the channel on screen. */
-const mainTurns = (p: Project) => threadTurnsHere(p.id, chatTurns(p));
+const mainTurns = (p: Project) => channelTurns(p.id, chatTurns(p));
 
 /** The channel on screen's messages in `p`, in threads. */
 function channelThreads(p: Project, turns = mainTurns(p)) {
@@ -340,7 +340,7 @@ export function chatView(p: Project): HTMLElement {
   const place = switched ? changeChannel(s, left, currentChannel(p.id)) : left;
   // The channel list, drawn with this redraw, takes a message on screen out of this channel.
   const drawn = switched ? [] : [...(s.seen?.ids ?? [])].filter((id) => !id.includes("#")).map((id) => ({ id }));
-  const refiled = threadTurnsHere(p.id, drawn).length < drawn.length;
+  const refiled = channelTurns(p.id, readableTurns(p.id, drawn)).length < drawn.length;
   // What the reader asked for doesn't wait for a scroll before it to end: another channel, a
   // message to go to, what a press in the thread changed. Older messages already waiting for it
   // (`next`) go on waiting.
