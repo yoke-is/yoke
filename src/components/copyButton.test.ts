@@ -33,32 +33,28 @@ describe("copy on hover", () => {
   afterEach(() => vi.useRealTimers());
 
   it.each([
-    { label: "Unreviewed", notice: "Unreviewed: its reviewer is unavailable.", tooltip: "Unreviewed: its reviewer is unavailable." },
-    { label: "Shown before review", notice: "Shown before review.", tooltip: "This message appeared before any review. If a reviewer edits it, the edit will take its place here." },
-  ])("keeps attention and hides $label metadata from the message body", async ({ label, notice, tooltip }) => {
+    { notice: "Unreviewed: its reviewer is unavailable." },
+    { notice: "Unreviewed: reply review is paused." },
+    { notice: "Shown before review." },
+  ])("keeps attention and never shows an earlier version's notice \"$notice\"", async ({ notice }) => {
     const { needsAnswer, waitingOnYou, HOST } = await import("../thread");
     const { quoteText } = await import("../replyLogic");
     const { replyQuote } = await import("./replyQuote");
     const { prepareSpeech } = await import("../speech/prepare");
     const { chat } = await import("../chat");
-    const { reviewBadge } = await import("./reviewBadge");
-    expect(reviewBadge("An ordinary reply.")).toBeNull();
     const text = `_${notice}_\n\n${replyBody}`;
     const el = await view(text);
     expect(needsAnswer(text)).toBe(true);
     expect(waitingOnYou(chat.threads.get("p")!, HOST, new Set())).toBe(1);
     const body = el.querySelector(".reply-body")!;
-    const badge = el.querySelector(".who .review-badge");
-    expect(badge?.textContent).toBe(label);
-    expect(badge?.getAttribute("title")).toBe(tooltip);
     const quote = replyQuote({ id: "m1", source: "reply|m1|m1.md", from: "Concierge", text }, null);
     const copied = await copyFrom(el.querySelector<HTMLButtonElement>(".msg:not(.me) .who button.copy")!);
     const readable = [body.innerHTML, quote.textContent!, quoteText(text), copied, prepareSpeech(body).map(p => p.text).join(" ")];
     for (const surface of [el.textContent!, ...readable]) {
       expect(surface).not.toContain("<!--");
       expect(surface).not.toContain("yoke:");
+      expect(surface).not.toMatch(/review/i);
     }
-    for (const surface of readable) expect(surface).not.toContain(label);
   });
 
   it("shows a reviewer's edit as the reply, with the note and the original on its Reviewed pill", async () => {

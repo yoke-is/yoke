@@ -1,5 +1,4 @@
 import { call, inboxShown, render, select, setMode, setView, state } from "../app";
-import { agentReviewBadge, reviewBadge } from "./reviewBadge";
 import { conciergeName } from "../agentLogic";
 import { beadPriority, beadTitle, chat, savedThread, writableAgents } from "../chat";
 import { button, h } from "../dom";
@@ -12,13 +11,13 @@ import { ownHandles, selfHandles, showAnswerInChat, showInChat } from "./chatVie
 import { browserStore, markOpened, mentionMarks, openedIn, withMentionMarks } from "../mentionMarksLogic";
 import { agentChatLogOpen } from "./agentChatLogPanel";
 import { isGuestIn, ownProjects, viewerIn } from "../role";
+import { markSupportRead, openSupportConversation, unreadSupportMessages } from "../supportDm";
+import { clearForSupport } from "./supportDmPanel";
+import type { SupportInboxItem } from "../supportDmLogic";
 import { landOn, openBead } from "../board";
 import { readTaskNews, seenTaskNews, type TaskNews } from "../taskNews";
 import { dmLists, dmName, openDm, refreshDms } from "../dm";
 import { unreadDms, type DmInboxItem } from "../dmLogic";
-import { markSupportRead, openSupportConversation, unreadSupportMessages } from "../supportDm";
-import { clearForSupport } from "./supportDmPanel";
-import type { SupportInboxItem } from "../supportDmLogic";
 import { handsCount, handsSection, handsTaskIds, markTaskHandled } from "./hands";
 import { mergeAsks, mergeSection, orphanCount, orphanMergeAsks, readMergeAsks, rememberMergeAsks, rereadMergeAsks, type MergeAsk, type Waiting } from "./mergeApprovals";
 import { needsYouTasks } from "./needsYouTasks";
@@ -635,7 +634,6 @@ function section(title: string, all: InboxItem[], now: number, f: InboxFilter, a
         h("span", { class: "inbox-who" }, i.who),
         h("span", { class: "inbox-text" }, inboxLine(i.text, [...names(now), ...handlesIn(i.project)])),
         i.mention ? h("span", { class: "visually-hidden" }, " Mentions you, not opened yet.") : null,
-        i.agent ? agentReviewBadge(i.text) : reviewBadge(i.text),
         h("span", { class: "inbox-ago muted" }, ago(i.at, now)),
       ], () => {
         // Said inside an Inbox card: it is answered there, as the main chat doesn't show it.
