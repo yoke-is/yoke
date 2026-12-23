@@ -129,9 +129,6 @@ pub(crate) struct Listed {
 /// and where each placed message is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct View {
-    /// What of each channel was written in private: for this Mac alone.
-    #[serde(skip)]
-    private: BTreeMap<String, Private>,
     pub channels: Vec<Channel>,
     pub placed: BTreeMap<String, String>,
     /// The channels on the project's server. A private one there can't be opened to everyone again.
@@ -254,7 +251,6 @@ fn general() -> Channel {
 fn view_of(saved: Saved) -> View {
     View {
         channels: std::iter::once(general()).chain(saved.channels).collect(),
-        private: saved.private,
         placed: saved.placed,
         on_server: saved.on_server.into_keys().collect(),
     }
@@ -263,6 +259,21 @@ fn view_of(saved: Saved) -> View {
 /// The project's channels, General first.
 pub fn view(dir: &Path, project: &str) -> Result<View> {
     Ok(view_of(load(dir, project)?))
+}
+
+/// The project's channels, with what of each was written in private.
+pub struct Record {
+    pub view: View,
+    private: BTreeMap<String, Private>,
+}
+
+/// The project's channels and what of each was written in private, as they were at one moment.
+pub fn record(dir: &Path, project: &str) -> Result<Record> {
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    Ok(Record {
+        view: view(dir, project)?,
+        private: load(dir, project)?.private,
+    })
 }
 
 /// A name as it is kept: its words, single-spaced, without a leading `#`.
@@ -886,16 +897,19 @@ pub fn private_of<'a>(view: &'a View, e: &crate::chat::Event) -> Option<&'a Chan
 
 /// The channel whose people alone may read `e`, line `at` of the thread: the private one it is in,
 /// or the one that was private when it was written and is open to everyone now.
-pub fn private_at<'a>(view: &'a View, at: usize, e: &crate::chat::Event) -> Option<&'a Channel> {
-    private_of(view, e).or_else(|| {
-        added_of(view, e).filter(|c| view.private.get(&c.id).is_some_and(|p| p.holds(at, e)))
-    })
+pub fn private_at<'a>(
+    record: &'a Record,
+    at: usize,
+    e: &crate::chat::Event,
+) -> Option<&'a Channel> {
+    let was = |c: &&Channel| record.private.get(&c.id).is_some_and(|p| p.holds(at, e));
+    private_of(&record.view, e).or_else(|| added_of(&record.view, e).filter(was))
 }
 
 /// Who may read what was written in private in channel `c`, besides the host: its people, or once
 /// it is open to everyone those it was for last. None when it never was private.
-pub fn private_people<'a>(view: &'a View, c: &'a Channel) -> Option<&'a [String]> {
-    let was = || view.private.get(&c.id).map(|p| p.people.as_slice());
+pub fn private_people<'a>(record: &'a Record, c: &'a Channel) -> Option<&'a [String]> {
+    let was = || record.private.get(&c.id).map(|p| p.people.as_slice());
     c.people.as_deref().or_else(was)
 }
 
@@ -1066,9 +1080,9 @@ mod tests {
             from: None,
         };
         let private = |at: usize, e: &Event| {
-            let v = view(d.path(), "p1").unwrap();
-            let c = private_at(&v, at, e)?;
-            Some(private_people(&v, c).unwrap().to_vec())
+            let r = record(d.path(), "p1").unwrap();
+            let c = private_at(&r, at, e)?;
+            Some(private_people(&r, c).unwrap().to_vec())
         };
         // A folder where the thread's file goes: it can't be read.
         let thread = d.path().join("threads/p1.jsonl");

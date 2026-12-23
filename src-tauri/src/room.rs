@@ -6001,8 +6001,8 @@ impl HostRoom {
         // Read after `events`: a message sent in a channel is recorded there before it is
         // written to the thread (`chat_send`), so each of `events` is placed by now.
         // Without knowing which messages are private, none is shared; the next round tries again.
-        let view = match crate::channels::view(&self.store_dir, &self.room.project) {
-            Ok(v) => v,
+        let record = match crate::channels::record(&self.store_dir, &self.room.project) {
+            Ok(r) => r,
             Err(e) => {
                 eprintln!(
                     "yoke: the room waits to share the thread: its channels can't be read: {e}"
@@ -6010,12 +6010,13 @@ impl HostRoom {
                 return Vec::new();
             }
         };
+        let view = &record.view;
         let from = self.room.shown.min(events.len());
         if self.room.placed_before.is_none() {
             let placed = (events[..from].iter().rev())
                 .filter_map(|e| Some((crate::channels::message_of(e)?, e)))
                 .filter_map(|(m, e)| {
-                    Some((m.into(), crate::channels::added_of(&view, e)?.id.clone()))
+                    Some((m.into(), crate::channels::added_of(view, e)?.id.clone()))
                 });
             let mut before = BTreeMap::new();
             for (message, channel) in placed {
@@ -6029,11 +6030,11 @@ impl HostRoom {
         // Channels open to everyone now, with lines from when they were private still to go.
         let waiting = (events.iter().enumerate().skip(from))
             .filter(|(_, e)| !crate::chat::stays_on_this_mac(e))
-            .filter_map(|(at, e)| crate::channels::private_at(&view, at, e))
+            .filter_map(|(at, e)| crate::channels::private_at(&record, at, e))
             .filter(|c| c.people.is_none())
             .map(|c| c.id.clone())
             .collect();
-        let mut out = self.channel_keys(&view, &waiting);
+        let mut out = self.channel_keys(&record, &waiting);
         let mut shown = events.len();
         for (i, e) in events[from..].iter().enumerate() {
             if crate::chat::stays_on_this_mac(e) {
@@ -6044,8 +6045,8 @@ impl HostRoom {
                 continue;
             };
             let id = format!("e{}", from + i);
-            let Some(channel) = crate::channels::private_at(&view, from + i, &e) else {
-                let channel = crate::channels::added_of(&view, &e).map(|c| c.id.clone());
+            let Some(channel) = crate::channels::private_at(&record, from + i, &e) else {
+                let channel = crate::channels::added_of(view, &e).map(|c| c.id.clone());
                 out.push(self.out("event", &id, &Placed { event: &e, channel }));
                 continue;
             };
@@ -6085,19 +6086,20 @@ impl HostRoom {
     /// The messages `member` can't read: those in private channels they aren't in, and those with
     /// a line written while their channel, open to everyone now, was private without them.
     fn hidden_from(&self, member: &str) -> crate::bridge::Result<BTreeSet<String>> {
-        let view = crate::channels::view(&self.store_dir, &self.room.project)?;
+        let record = crate::channels::record(&self.store_dir, &self.room.project)?;
+        let view = &record.view;
         let closed =
             |id: &String| (view.channels.iter()).any(|c| &c.id == id && !c.open_to(member));
         let placed = (view.placed.iter()).filter(|(_, channel)| closed(channel));
         let mut hidden: BTreeSet<String> = placed.map(|(message, _)| message.clone()).collect();
         let theirs = |c: &crate::channels::Channel| {
-            crate::channels::private_people(&view, c)
+            crate::channels::private_people(&record, c)
                 .is_some_and(|people| people.iter().any(|p| p == member))
         };
         let events = crate::chat::Threads::new(&self.store_dir).load(&self.room.project)?;
         let private = (events.iter().enumerate())
             .filter(|(at, e)| {
-                crate::channels::private_at(&view, *at, e).is_some_and(|c| !theirs(c))
+                crate::channels::private_at(&record, *at, e).is_some_and(|c| !theirs(c))
             })
             .filter_map(|(_, e)| crate::channels::message_of(e));
         hidden.extend(private.map(String::from));
@@ -6122,16 +6124,17 @@ impl HostRoom {
     /// Persisted by the caller.
     fn channel_keys(
         &mut self,
-        view: &crate::channels::View,
+        record: &crate::channels::Record,
         waiting: &BTreeSet<String>,
     ) -> Vec<Frame> {
+        let view = &record.view;
         (self.room.channel_keys).retain(|id, _| view.channels.iter().any(|c| &c.id == id));
         let mut private: Vec<(String, Vec<String>)> = Vec::new();
         for c in &view.channels {
             if c.people.is_none() && !waiting.contains(&c.id) {
                 continue;
             }
-            if let Some(people) = crate::channels::private_people(view, c) {
+            if let Some(people) = crate::channels::private_people(record, c) {
                 let people = (people.iter())
                     .filter(|p| self.let_in(p))
                     .cloned()
