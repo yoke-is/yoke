@@ -488,6 +488,8 @@ describe('projects on the server', () => {
         `PATCH /api/projects/${made}/name {"name":"Garden plans"}`,
       ]);
       expect(await f.bridge.invoke('list_projects', {})).toMatchObject([{ id: made, name: 'Garden plans' }]);
+      // The window names every project it opens, one on the server too.
+      await expect(f.bridge.invoke('set_title', { title: 'Garden plans' })).resolves.toBeUndefined();
     } finally { f.end(); }
   });
 
