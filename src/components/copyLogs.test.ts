@@ -248,7 +248,7 @@ describe("copy logs", () => {
     expect(pending.log_link_make).toHaveLength(2);
     // Refused again right after signing in: said once, not asked about for ever.
     pending.log_link_make[1].reject({ kind: "auth", message: "signed out; sign in again" });
-    await vi.waitFor(() => expect(text(mod)).toContain("yoke.is didn't accept your sign-in, so no link was made."));
+    await vi.waitFor(() => expect(text(mod)).toContain("Your sign-in wasn't accepted, so no link was made."));
     expect(asked).toBeNull();
     expect(find(mod, "button.copy-logs-make-link")!.disabled).toBe(false);
   });

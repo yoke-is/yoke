@@ -30,7 +30,7 @@ let person: Person | null | undefined;
 /** The action waiting on sign-in, and what it is, for the step's heading. */
 let pending: { what: string; then: () => void } | null = null;
 /** The Sign in step on screen, made once per asking so redraws keep it modal, and what had focus before it. */
-let step: { scrim: HTMLElement; box: HTMLElement; release: (refocus?: boolean) => void } | null = null;
+let step: { scrim: HTMLElement; box: HTMLElement; shown: boolean; release: (refocus?: boolean) => void } | null = null;
 let from: HTMLElement | null = null;
 let waiting = false;
 let error: string | null = null;
@@ -314,6 +314,11 @@ export function signInOverlay(): HTMLElement | null {
     if (step) closeStep(step);
     return null;
   }
+  // Taken off the page meanwhile (the setup screen doesn't draw it), it may no longer be modal: make it anew.
+  if (step?.shown && !step.box.isConnected) {
+    step.release();
+    step = null;
+  }
   const s = (step ??= openStep());
   const close = focusKeyed(closeX(cancel), "sign-in:close");
   const heading = h("h2", {}, title(pending.what));
@@ -324,8 +329,9 @@ export function signInOverlay(): HTMLElement | null {
   }
   // One browser page serves both: it signs in a known email and signs up a new one. The button says which it opens on.
   const go = focusKeyed(button(waiting ? "Waiting for your browser…" : "Sign up", () => void signIn(), "btn primary"), "sign-in:go", "sign-in:close");
-  go.disabled = waiting;
-  const logIn = waiting ? null : focusKeyed(button("Log in", () => void signIn(true), "link"), "sign-in:log-in", "sign-in:close");
+  // It keeps focus while it waits: disabled, it would hand focus to the X, and the next Enter would cancel.
+  if (waiting) go.setAttribute("aria-disabled", "true");
+  const logIn = waiting ? null : focusKeyed(button("Log in", () => void signIn(true), "link"), "sign-in:log-in", "sign-in:go");
   s.box.replaceChildren(
     ...[close, heading, error ? h("p", { class: "error" }, error) : null, h("div", { class: "actions" }, logIn, go)].filter((x) => x !== null),
   );
@@ -335,20 +341,26 @@ export function signInOverlay(): HTMLElement | null {
 function openStep(): NonNullable<typeof step> {
   const box = h("div", { class: "whats-new dialog signin", "aria-label": "Sign up or log in" });
   const scrim = h("div", { class: "whats-new-scrim" }, box);
+  // An Enter held from the press that opened this must not go on to press Sign up.
+  box.addEventListener("keydown", (e) => e.key === "Enter" && e.repeat && e.preventDefault());
+  const s = { scrim, box, shown: false, release: modal(box, { escape: cancel }) };
   // Not on the page yet: focus it once the redraw has mounted it.
   queueMicrotask(() => {
+    s.shown = box.isConnected;
     if (box.isConnected && !box.contains(document.activeElement)) (box.querySelector<HTMLElement>(".actions .primary") ?? box.querySelector("button"))?.focus();
   });
-  return { scrim, box, release: modal(box, { escape: cancel }) };
+  return s;
 }
 
-/** Focus goes back to what had it, or to what a redraw put in its place. */
+/** Focus goes back to what had it, or to what carries its key once the redraw under way has replaced it. */
 function closeStep(s: NonNullable<typeof step>) {
-  step = null;
+  const back = from;
+  step = from = null;
   s.release();
-  const now = document.activeElement;
-  if (from && (!now || now === document.body || s.box.contains(now))) focusAgain(from);
-  from = null;
+  queueMicrotask(() => {
+    const now = document.activeElement;
+    if (back && (!now || now === document.body)) focusAgain(back);
+  });
 }
 
 export async function signOut() {

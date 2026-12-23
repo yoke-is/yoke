@@ -100,6 +100,9 @@ try {
   assert.equal(await at('button.copy-logs-make-link'), true, 'focus goes back to Make a secret link');
   await page.keyboard.press('Enter');
   await step.getByRole('button', { name: 'Log in' }).click();
+  await step.getByRole('button', { name: 'Waiting for your browser…' }).waitFor();
+  assert.equal(await at('.signin'), true, 'focus stays in the Sign in step while the browser is open');
+  await page.screenshot({ path: `${out}/copy-logs-waiting.png` });
   await dialog.locator('li.copy-logs-link').waitFor();
   await step.waitFor({ state: 'detached' });
   await context.close();

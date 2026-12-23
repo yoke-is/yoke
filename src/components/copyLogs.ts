@@ -51,7 +51,7 @@ export const LINK_NOTE =
   "Uploads exactly the text above to yoke.is, where anyone with the link can read it. You need to be signed in: yoke.is keeps which Yoke account made the link, and doesn't show it to people who open it. The link expires in 7 days, and you can delete it sooner.";
 /** What the Sign in step is for, when the press finds no one signed in. */
 const MAKE = "make a secret link";
-const REFUSED = "yoke.is didn't accept your sign-in, so no link was made.";
+const REFUSED = "Your sign-in wasn't accepted, so no link was made.";
 
 const message = (e: unknown, fallback: string) => (typeof e === "string" ? e : ((e as { message?: string } | null)?.message ?? fallback));
 
@@ -277,7 +277,7 @@ export function copyLogsModal(): HTMLElement | null {
   const links = s.links ?? [];
   const was = focused(s.box);
   const parts: (HTMLElement | null)[] = [
-    closeX(close),
+    focusKeyed(closeX(close), "copy-logs:x"),
     h("h2", {}, "Copy logs"),
     h(
       "p",
