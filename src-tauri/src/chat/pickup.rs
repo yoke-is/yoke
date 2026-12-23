@@ -654,15 +654,13 @@ impl Threads {
                         // Not queued: kept as it was, to go again at the next look at its ticket.
                         Err(err @ BridgeError::NotDelivered(_)) => {
                             note(e, &format!("not sent again yet: {err}"));
-                            if crate::bridge::unknown_cook(&err) {
-                                // A move under way names its replacement well before this.
-                                if over_for >= PICKUP_MS {
-                                    self.say_agent_left(thread, &e.id, now);
-                                }
-                                // Its thread no longer waits for it either.
-                                if now.saturating_sub(e.at) >= POLL_FOR_MS {
-                                    let _ = waiting::forget(dir, e);
-                                }
+                            // A move under way names its replacement well before this. From here
+                            // the person sends it elsewhere, so it isn't tried beside that.
+                            if crate::bridge::unknown_cook(&err)
+                                && over_for >= PICKUP_MS
+                                && self.say_agent_left(thread, &e.id, now).is_ok()
+                            {
+                                let _ = waiting::forget(dir, e);
                             }
                             continue;
                         }
@@ -686,20 +684,17 @@ impl Threads {
         }
     }
 
-    /// Adds the note that message `m` isn't known to be picked up, for the person to act on.
     /// Tells the person, once, that the agent kept message `id` is for has left. The ticket it
     /// joined may have ended well, so the pickup check has nothing to say about it.
-    fn say_agent_left(&self, thread: &str, id: &str, now: u64) {
-        let waiting = self.open_index(thread, |index| index.waiting(now));
-        let mut waiting = waiting.unwrap_or_default().into_iter();
-        let Some(m) = waiting.find(|m| m.id == id && !m.noted) else {
-            return;
-        };
-        if let Err(err) = self.not_picked_up(thread, &m, now, Why::Left, true) {
-            crate::report::record(&format!("waiting message {id}: no note: {err}"));
+    fn say_agent_left(&self, thread: &str, id: &str, now: u64) -> Result<()> {
+        let waiting = self.open_index(thread, |index| index.waiting(now))?;
+        match waiting.iter().find(|m| m.id == id && !m.noted) {
+            Some(m) => self.not_picked_up(thread, m, now, Why::Left, true),
+            None => Ok(()),
         }
     }
 
+    /// Adds the note that message `m` isn't known to be picked up, for the person to act on.
     fn not_picked_up(
         &self,
         thread: &str,
@@ -2905,40 +2900,42 @@ pub(crate) mod tests {
         assert_eq!(sent_again(&s).len(), 1);
         settle(&s, now + 2 * MINUTE);
         assert_eq!(sent_again(&s).len(), 2);
-        // The person hears once that the agent is gone, though the ticket it joined ended well.
-        settle(&s, now + 4 * MINUTE);
-        assert!(s.notes().is_empty());
-        settle(&s, now + 5 * MINUTE);
-        settle(&s, now + 6 * MINUTE);
-        let notes = s.notes();
-        assert_eq!(notes.len(), 1, "{notes:?}");
-        assert!(notes[0].contains("has left the swarm"), "{notes:?}");
         // The swarm takes it once a replacement is known.
         eng_moved(&s);
-        settle(&s, now + 7 * MINUTE);
+        settle(&s, now + 3 * MINUTE);
         let again = sent_again(&s);
-        assert_eq!(again.len(), 6);
-        assert_eq!(again[5].0, "eng-2");
+        assert_eq!(again.len(), 3);
+        assert_eq!(again[2].0, "eng-2");
         assert!(crate::waiting::kept(dir, "m2").unwrap().resent);
     }
 
     #[test]
-    fn a_joined_message_for_an_agent_that_is_gone_is_given_up_after_a_day() {
+    fn a_joined_message_whose_agent_is_gone_for_five_minutes_is_left_to_the_person() {
         let s = Swarm::on("box");
         sent_to_eng(&s);
         s.says(&[("sous", idle())], &[("t1", "eng", "completed")]);
         let now = now_ms();
-        settle(&s, now);
-        let day = 24 * 60 * MINUTE;
-        settle(&s, now + day - MINUTE);
+        for minutes in 0..5 {
+            settle(&s, now + minutes * MINUTE);
+        }
+        assert!(s.notes().is_empty());
         let dir = s.rig.bridge.store().dir();
         assert!(crate::waiting::kept(dir, "m2").is_some());
-        settle(&s, now + day);
-        assert!(crate::waiting::kept(dir, "m2").is_none());
-        // Someone new under the old name never gets it.
+        // The person is told, though the ticket it joined ended well.
+        settle(&s, now + 5 * MINUTE);
         let tries = sent_again(&s).len();
-        settle(&s, now + day + MINUTE);
+        // They may have sent it elsewhere, so it goes to nobody after that.
+        eng_moved(&s);
+        settle(&s, now + 6 * MINUTE);
+        settle(&s, now + 8 * MINUTE);
         assert_eq!(sent_again(&s).len(), tries);
+        let notes = s.notes();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(
+            notes[0].contains("has left the swarm")
+                && notes[0].contains("Send it to another agent"),
+            "{notes:?}"
+        );
     }
 
     #[test]
