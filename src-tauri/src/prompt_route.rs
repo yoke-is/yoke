@@ -107,46 +107,40 @@ fn hash(key: &str) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn refusal(label: &str) -> bool {
-    label
-        .to_lowercase()
-        .strip_prefix("no")
-        .is_some_and(|r| !r.starts_with(|c: char| c.is_alphabetic()))
+/// `label` without the key that picks it. Any other words after it stay: they may widen it ("Yes
+/// (for this session)").
+fn bare(label: &str) -> String {
+    let l = label.trim().to_lowercase();
+    let keys = [" (y)", " (enter)", " (esc)", " (esc to cancel)"];
+    let bare = keys.iter().find_map(|k| l.strip_suffix(k)).unwrap_or(&l);
+    bare.to_string()
+}
+
+fn plain_yes(label: &str) -> bool {
+    ["yes", "yes, proceed", "yes, just this once"].contains(&bare(label).as_str())
+}
+
+fn plain_no(label: &str) -> bool {
+    let l = bare(label);
+    l == "no" || (l.starts_with("no, and tell ") && l.ends_with(" what to do differently"))
 }
 
 /// Whether `label` settles only the prompt in front of it. Only wordings known to are: any other
 /// yes or no may also change what the agent may do later ("Yes, and use auto mode", "No, and block
 /// this host in the future").
 fn one_off(label: &str) -> bool {
-    let l = label.to_lowercase();
-    // Only the key that picks it may follow, not words that widen it ("Yes (for this session)").
-    let keys = [" (y)", " (enter)", " (esc)"];
-    let plain = keys
-        .iter()
-        .find_map(|k| l.strip_suffix(k))
-        .unwrap_or(&l)
-        .trim();
-    ["yes", "yes, proceed", "yes, just this once", "no"].contains(&plain)
-        || (plain.starts_with("no, and tell ") && plain.ends_with(" what to do differently"))
+    plain_yes(label) || plain_no(label)
 }
 
-/// Whether `ask` is a permission prompt: a plain yes or a no to one thing. A plan to approve, a
-/// question for the person or an optional tip isn't, nor is trusting a folder, which lasts and
-/// whose no leaves the tool. One cut off above its screen shows no
-/// options, so its question says.
+/// Whether `ask` is a permission prompt the lead can settle: a plain yes and a plain no to one
+/// thing. A plan to approve, a question for the person, an optional tip or trusting a folder isn't.
+/// One cut off above its screen shows no options, so its question says.
 fn permission(ask: &Ask) -> bool {
     if ask.optional || ask.multi_select {
         return false;
     }
-    if ask
-        .options
-        .iter()
-        .any(|o| o.to_lowercase().starts_with("no, exit"))
-    {
-        return false;
-    }
-    let (no, yes): (Vec<_>, Vec<_>) = ask.options.iter().partition(|o| refusal(o));
-    (!no.is_empty() && yes.iter().any(|o| one_off(o)))
+    let has = |plain: fn(&str) -> bool| ask.options.iter().any(|o| plain(o));
+    (has(plain_yes) && has(plain_no))
         || (ask.options.is_empty() && ask.question.to_lowercase().starts_with("do you want to "))
 }
 
@@ -158,7 +152,7 @@ fn ticket(project: &Project, lead: &str, ask: &Ask, key: &str) -> String {
         "Yoke can't press an answer to this one: answer it on that agent's screen, or escalate it."
     } else {
         "To answer, use \"answer\": the option's number, in place of \"escalate\". Yoke refuses an \
-         option that may allow later prompts too."
+         option that may settle later prompts too."
     };
     let json = serde_json::json!({"from": lead, "ask": ask.id, "key": key, "escalate": {
         "doing": "WHAT IT IS TRYING TO DO, IN ONE PLAIN SENTENCE",
@@ -393,7 +387,7 @@ pub(crate) fn settle(
                 return no("That isn't one of the prompt's options.");
             };
             if !one_off(label) {
-                return no("That option may allow later prompts too: pick one that settles only this one, or escalate it.");
+                return no("That option may settle later prompts too: pick one that settles only this one, or escalate it.");
             }
             match agents::answer_prompt(b, project, &agent, &r.ask, n) {
                 Ok(Answered::Pressed) => {}
@@ -660,6 +654,7 @@ mod tests {
             "Yes, proceed (y)",
             "No",
             "No, and tell Claude what to do differently (esc)",
+            "No, and tell Codex what to do differently (esc to cancel)",
         ] {
             assert!(one_off(own), "{own}");
         }
@@ -687,6 +682,7 @@ mod tests {
             ],
             ["Red", "Green", "Blue"],
             ["Yes, proceed", "No, exit", "Help"],
+            ["Yes", "Yes, for this host", "No, and don't ask again"],
         ] {
             let mut lines = vec![
                 "────────────────────".to_string(),
