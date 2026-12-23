@@ -170,6 +170,29 @@ it("merges a label into one its items already have, leaving a filter on that one
   expect([$(".lib-chosen").textContent, titles()]).toEqual(["LabelledLaunch", ["Plan", "Shot"]]);
 });
 
+it.each([
+  ["before the rename, on the old name", "Q1", "launch", null, "LabelledQ1", ["Shot", "Page"]],
+  ["before the rename, on the new name in another case", "Launch", "launch", null, "LabelledLaunch", ["Plan", "Shot"]],
+  ["since the rename, on a name other items keep", null, "launch", "Launch", "LabelledLaunch", ["Plan", "Shot"]],
+  ["since the rename, on a name only it gave", null, "Release", "Release", "LabelledQ1", ["Shot", "Page"]],
+] as const)("puts a filter right on Undo when it was picked %s", async (_when, first, to, then, chip, shown) => {
+  shelf = [shelf[0], shelf[1], file("c", "Page", { labels: ["Q1"] })];
+  view.forgetLibrary("p");
+  draw();
+  await vi.waitFor(() => expect(labelsOn("c")).toEqual(["Q1"]));
+  const pick = (label: string) => [...document.querySelectorAll<HTMLElement>(".lib-item .lib-label")].find((b) => b.textContent === label)!.click();
+  if (first) pick(first);
+  named("Labels").click();
+  named("Rename the label Q1").click();
+  (named("New name for the label Q1") as HTMLInputElement).value = to;
+  named("Save").click();
+  await settle();
+  if (then) pick(then);
+  named("Undo").click();
+  await settle();
+  expect([$(".lib-chosen").textContent, titles()]).toEqual([chip, shown]);
+});
+
 it("keeps the rename form and one Undo when the items spell the label differently", async () => {
   shelf = [file("a", "Plan", { labels: ["launch"] }), file("b", "Shot", { labels: ["Launch"] })];
   view.forgetLibrary("p");

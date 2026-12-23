@@ -45,8 +45,9 @@ interface Shelf {
   /** The item being edited, with its fields, kept across redraws. */
   editing?: Editing;
   /** The change made last, as each item it touched was, for Undo. `says` is what happened;
-   *  `unfinished` is the label change that stopped partway. */
-  edited?: { says: string; title: string; edits: { item: string; edit: UndoEdit }[]; renamed?: { from: string; to: string }; unfinished?: { name: string; to: string | null } };
+   *  `unfinished` is the label change that stopped partway. `renamed` holds the label filter before
+   *  a rename and as the rename left it. */
+  edited?: { says: string; title: string; edits: { item: string; edit: UndoEdit }[]; renamed?: { from: string; to: string; filter: string[]; left: string[] }; unfinished?: { name: string; to: string | null } };
   labels: LabelFilter;
   memoryItem?: LibraryItem;
   finding: Map<string, string>;
@@ -411,9 +412,10 @@ async function undoEdit(p: Project) {
         previews.delete(back.id);
       }
     }
-    // A filter on a name no item has any more follows the label back to its old one.
+    // The filter goes back too. One picked since the rename moves only off a name no item has now.
     const r = was.renamed;
-    if (r && Array.isArray(s.items) && !s.items.some((i) => labelsOf(i).includes(r.to))) s.labels.chosen = relabelled(s.labels.chosen, r.to, r.from);
+    if (r && s.labels.chosen === r.left) s.labels.chosen = r.filter;
+    else if (r && Array.isArray(s.items) && (sameLabel(r.from, r.to) || !s.items.some((i) => labelsOf(i).some((l) => sameLabel(l, r.to))))) s.labels.chosen = relabelled(s.labels.chosen, r.to, r.from);
     s.error = undefined;
   } catch (err) {
     s.edited ??= was;
@@ -443,6 +445,7 @@ async function relabel(p: Project, l: LabelCount, to: string | null) {
   // One a first try changed only in case still has the label: it isn't changed, or counted, twice.
   const todo = toRelabel(l, to);
   let left = todo.length;
+  let filter = f.chosen;
   let unfinished: { name: string; to: string | null } | undefined;
   try {
     for (const { item: i, labels } of todo) {
@@ -453,15 +456,17 @@ async function relabel(p: Project, l: LabelCount, to: string | null) {
       left--;
     }
     f.renaming = undefined;
-    f.chosen = relabelled(f.chosen, l.name, to);
+    filter = f.chosen;
+    f.chosen = relabelled(filter, l.name, to);
   } catch (e) {
+    filter = f.chosen;
     unfinished = { name, to };
     s.error = `Couldn't ${to === null ? "take off" : "rename"} the label ${name}${edits.length ? ` on ${left} of ${left + edits.length} items` : ""}: ${why(e)}`;
   }
   f.saving = false;
   if (edits.length) {
     const on = `${edits.length} ${edits.length === 1 ? "item" : "items"}`;
-    s.edited = { says: to === null ? `Took the label ${name} off ${on}.` : `Renamed the label ${name} to ${to} on ${on}.`, title: `the label ${name}`, edits, unfinished, ...(to === null ? {} : { renamed: { from: name, to } }) };
+    s.edited = { says: to === null ? `Took the label ${name} off ${on}.` : `Renamed the label ${name} to ${to} on ${on}.`, title: `the label ${name}`, edits, unfinished, ...(to === null ? {} : { renamed: { from: name, to, filter, left: f.chosen } }) };
   }
   render();
 }
