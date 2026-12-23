@@ -3563,6 +3563,8 @@ printf %s "$script" | "$(dirname "$0")/real-ssh" "$@"
         very_high.labels.push("risk:very-high".into());
         let mut access = bead("access");
         access.labels.push("needs-access".into());
+        let mut idea = bead("idea");
+        idea.labels.push("yoke:idea".into());
         let mut epic = bead("epic");
         epic.issue_type = "epic".into();
         let mut assigned = bead("assigned");
@@ -3573,7 +3575,7 @@ printf %s "$script" | "$(dirname "$0")/real-ssh" "$@"
                 .unwrap();
         assert_eq!(
             ready(
-                &[good, needs, retro, very_high, access, epic, assigned, blocked],
+                &[good, needs, retro, very_high, access, idea, epic, assigned, blocked],
                 20.0,
                 20.0
             ),

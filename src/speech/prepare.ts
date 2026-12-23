@@ -56,6 +56,8 @@ const SENTENCE_END = /[.!?…:;]$/;
 function skipped(el: Element): boolean {
   // A role="img" element is a picture made of elements (a reaction count): its label is for screen readers.
   if (SKIP.has(el.tagName) || el.getAttribute("aria-hidden") === "true" || el.getAttribute("role") === "img") return true;
+  // Yoke's own note on an image it can't show isn't the reply's words.
+  if (el.classList.contains("media-missing")) return true;
   // Controls (copy buttons, image buttons) aren't the reply's words; a task pill's opener holds its id.
   return el.tagName === "BUTTON" && !el.classList.contains("pill-open");
 }

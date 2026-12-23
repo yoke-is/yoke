@@ -254,6 +254,14 @@ fresh; unit 1 5; replaced 1 9; for i in 2 3 4; do unit $i 5; done; ticking 0 >/d
 expect "a pass with no time left still gets something done" 8 "$(objects)"
 expect "and gives lsof a second" 7 "$(YOKE_CARGO_LSOF="$tmp/bin/quick" YOKE_CARGO_PRUNE_SECONDS=0.1 prune >/dev/null; objects)"
 
+# rustc gives one object several names in an output. Removing one of them makes the others look new.
+fresh; unit 1 5; unit 2 5; unit 3 5; d=$(at 1)
+for i in 1 2 3; do data "$d/out/app.a.$i.rcgu.o"; for more in b c d; do ln "$d/out/app.a.$i.rcgu.o" "$d/out/app.$more.$i.rcgu.o"; done; done
+sleep 0.1; touch "$d/fingerprint/invoked.timestamp"; sleep 0.1; touch "$d/fingerprint/lib-app"
+ticking 0 >/dev/null
+expect "a pass cut off partway leaves no object with only some of its names gone" "8|4 4" "$(objects)|$(find "$d/out" -name '*.rcgu.o' -exec stat -f '%i %l' {} + | sort -u | cut -d' ' -f2 | paste -sd' ' -)"
+expect "so the next, with no build in between, removes the rest" 0 "$(prune >/dev/null; objects)"
+
 # slot.sh gives a slot whose owner can't be read to the next build, so it doesn't count as held.
 over; mkdir -p "$YOKE_CARGO_SLOT_DIR/7"; echo 1 > "$YOKE_CARGO_SLOT_DIR/7/owner"; chmod 000 "$YOKE_CARGO_SLOT_DIR/7/owner"
 expect "a slot whose owner can't be read doesn't stop it" 0 "$(prune >/dev/null; objects)"
