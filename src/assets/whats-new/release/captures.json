@@ -1,0 +1,28 @@
+{
+  "version": "0.1.34",
+  "source": "f46d4e1b0237a8c152b7295712976e9ddb55441b",
+  "images": [
+    {
+      "id": "reply",
+      "file": "reply.png",
+      "alt": "A message and its reply in a thread, open beside the chat",
+      "steps": [
+        {
+          "text": "The message opens here with its replies.",
+          "x": 75,
+          "y": 25.1
+        },
+        {
+          "text": "Write here to answer in the thread.",
+          "x": 75,
+          "y": 89.3
+        },
+        {
+          "text": "Close it, or press Escape, to go back to the channel.",
+          "x": 97.8,
+          "y": 11.9
+        }
+      ]
+    }
+  ]
+}
