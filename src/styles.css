@@ -1070,6 +1070,7 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .chat-start h2 { margin: 0; font-size: 20px; }
 .chat-start p { margin: 0; }
 .chat-start .actions { gap: 10px; margin-top: 6px; }
+.waiting-room .chat-start { max-width: 520px; padding: 0 22px; }
 
 /* Guest mode: the first-launch fork, and messages still on their way to the host */
 .welcome { display: flex; flex-direction: column; align-items: center; gap: 32px; height: 100vh; overflow: auto; box-sizing: border-box; }

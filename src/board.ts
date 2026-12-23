@@ -121,6 +121,7 @@ import { forgetDetail, forgetList, keepList, lastList, keepDetail, lastDetail } 
 import { beadsRead } from "./beadsReads";
 import { KEEP_SHOWN, NEEDS_YOU_HELP, NEEDS_YOU_TITLE, needsDisclosure } from "./components/needsDisclosure";
 import { termHelp } from "./components/termHelp";
+import { onItsWay } from "./components/waitingRoom";
 import { withHelpAsk } from "./components/helpAsk";
 import { liveServerMove, liveServerMoveKey } from "./room";
 
@@ -381,6 +382,8 @@ class Board {
   private drawnStartReason: string | null = null;
   /** The state of the move to the live server the open task's Needs you offers, as drawn; null when it offers none. */
   private drawnMove: string | null = null;
+  /** Whether the drawn "not here yet" said its tasks were on their way. */
+  private drawnOnItsWay = false;
   private stopPillOverflow = () => {};
   private sharedItem: { id: string; kind: "task" | "epic"; onMissing: () => void } | null = null;
 
@@ -2905,6 +2908,8 @@ class Board {
 
   /** The chat may have changed: redraw the open panel if the messages naming its card did. */
   chatChanged() {
+    // The same refusal reads differently once this person is let in, or either end connects or drops.
+    if (this.error?.kind === "not_ready" && this.drawnOnItsWay !== onItsWay(this.project)) return this.render();
     if (this.startReason() !== this.drawnStartReason) {
       this.drawnStartReason = this.startReason();
       if (this.detail) this.render();
@@ -3094,6 +3099,9 @@ class Board {
     }
     const retry = h("button", { type: "button" }, "Try again");
     retry.addEventListener("click", () => this.refresh());
+    // Just let in to someone's project: its tasks are still on their way.
+    this.drawnOnItsWay = onItsWay(this.project);
+    if (e.kind === "not_ready" && this.drawnOnItsWay) return this.state("Loading tasks…", e.message);
     if (isUnreachable(e)) return this.state(`Can't reach ${this.project.kitchen.host}.`, e.message, retry);
     return this.state("Can't read this project's tasks.", e.message, retry);
   }
