@@ -725,17 +725,17 @@ describe("toolbar", () => {
     const parts = [...d.querySelectorAll<HTMLElement>(".add-agent > section")];
     expect(parts.map((s) => s.querySelector("h3")!.textContent)).toEqual(["Connect AI providers", "Connect existing agents"]);
     const labels = (s: HTMLElement) => [...s.querySelectorAll<HTMLButtonElement>(".agent-types .type-tile")].map((t) => [t.querySelector(".label")!.textContent, t.disabled]);
-    expect(labels(parts[0])).toEqual([["Claude", false], ["Codex", false], ["Plow agent", false], ["Grok", false], ["Muse", true], ["Claude account", false]]);
+    expect(labels(parts[0])).toEqual([["Claude", false], ["Codex", false], ["Hermes", false], ["Plow agent", false], ["Grok", false], ["Muse", true], ["Claude account", false]]);
     expect(labels(parts[1])).toEqual([["Session", false]]);
     const tiles = [...d.querySelectorAll<HTMLButtonElement>(".agent-types .type-tile")];
-    expect(tiles[4].textContent).toContain("Planned");
+    expect(tiles[5].textContent).toContain("Planned");
     expect(d.textContent).not.toContain("About");
     expect(d.textContent).not.toContain("Advanced");
     expect(d.textContent).not.toContain(`For ${app.state.projects[0].name}.`);
     expect(tiles[0].getAttribute("aria-description")).toBe("Works in this project");
     expect(tiles.every((t) => t.querySelector(".product-icon svg"))).toBe(true);
     expect(d.querySelector(".glyph")).toBeNull();
-    expect(tiles[5].querySelector(".account-icon .icon")).not.toBeNull();
+    expect(tiles[6].querySelector(".account-icon .icon")).not.toBeNull();
     const advanced = parts[1].querySelector<HTMLDetailsElement>("details.plow-chats")!;
     expect(advanced.open).toBe(false);
     expect(advanced.querySelector("summary")!.textContent).toBe("Plow chats");
@@ -745,7 +745,7 @@ describe("toolbar", () => {
     advanced.open = true;
     advanced.dispatchEvent(new Event("toggle"));
     expect(advanced.querySelector(".bots")).not.toBeNull();
-    tiles[2].click();
+    tiles[3].click();
     advanced.dispatchEvent(new Event("toggle"));
     expect(advanced.open).toBe(true);
     expect(advanced.querySelectorAll(".bots").length).toBe(1);
@@ -1013,6 +1013,18 @@ describe("toolbar", () => {
     pick.value = "claude-default";
     withText(d, "Add")!.click();
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_hire", { id: "p", name: "Cedar", folder: "/y", backend: "claude", account: "claude-default" }));
+  });
+
+  it("starts a Hermes agent with no account, model or effort to pick, and shows how to set Hermes up", async () => {
+    const { d } = await openAddAgent(false);
+    document.body.append(d);
+    withText(d, "Hermes")!.click();
+    const form = d.querySelector<HTMLElement>('form[aria-label="New Hermes agent"]')!;
+    expect([...form.querySelectorAll("select, input")].map((x) => x.getAttribute("aria-label"))).toEqual(["Name", "Working folder"]);
+    expect(form.textContent).toContain("Runs on the model provider you chose in Hermes’s own setup.");
+    expect(call).not.toHaveBeenCalledWith("agent_models", { id: "p", backend: "hermes" });
+    withText(d, "Add")!.click();
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_hire", { id: "p", name: "Atlas", folder: "/y", backend: "hermes" }));
   });
 
   it("offers the runtime's models and efforts, starts on the project's last choice, and hires with the pick", async () => {
@@ -1522,6 +1534,7 @@ describe("toolbar", () => {
     const form = adding.querySelector<HTMLFormElement>('form[aria-label="New agent"]')!;
     expect(form).not.toBeNull();
     expect(adding.querySelector('[name="folder"]')).toBeNull();
+    expect([...adding.querySelectorAll('.type-tile[aria-pressed]')].map((t) => t.textContent)).not.toContain("Hermes");
     withText(adding, "Codex")!.closest("button")!.click();
     form.querySelector<HTMLInputElement>('[name="cook"]')!.value = "helper";
     form.dispatchEvent(new Event("submit", { cancelable: true }));

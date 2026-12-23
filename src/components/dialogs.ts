@@ -15,7 +15,7 @@ import { admittedOwner, isGuestIn, ownProjects } from "../role";
 import { ownerLinks, ownerPeople } from "../guestOwner";
 import { browserGuest } from "../platform";
 import { prepareInvite, roomFacts } from "../room";
-import { AGENT_TYPES, guestHireText, heldHireText, ownAgentHelp, ownAgentStarted, type GuestHire, accountChoices, aliasFor, busyByAccount, andList, listCommand, listProblem, modelLabel, effortLabel, modelText, nextCookName, slugAlias, preselect, reachesPeople, setupFixText, type AgentType, type ChatList, type Hire, type HireBackend, type ModelOffer, type PickableAccount, type PlowChat, type SetupFix } from "../addAgent";
+import { AGENT_TYPES, guestHireText, heldHireText, ownAgentHelp, ownAgentStarted, type GuestHire, accountChoices, aliasFor, busyByAccount, andList, listCommand, listProblem, modelLabel, effortLabel, modelText, nextCookName, slugAlias, preselect, reachesPeople, setupFixText, type AgentType, type ChatList, type Hire, type HireBackend, type Runtime, type ModelOffer, type PickableAccount, type PlowChat, type SetupFix } from "../addAgent";
 import { instructionsCopy, type AgentInstructions } from "../instructionsLogic";
 import { stopOutcome } from "../nodeAgentsLogic";
 import { closeX } from "./closeX";
@@ -387,6 +387,8 @@ function askForAgentForm(p: Project): HTMLElement {
   const tiles = AGENT_TYPES.flatMap((t) => {
     if (t.action.kind !== "hire") return [];
     const runtime = t.action.backend;
+    // The host's app takes these requests for Claude and Codex alone.
+    if (runtime === "hermes") return [];
     const b = button([agentTypeIcon(t.key), h("span", { class: "label" }, t.label)], () => {
       backend = runtime;
       for (const x of tiles) x.setAttribute("aria-pressed", String(x === b));
@@ -631,7 +633,7 @@ function whereAgentsRun(list: HTMLElement): HTMLElement {
 }
 
 /** Name and folder for a new cook, then `agent_hire`: what it came to shows below. */
-function hireForm(p: Project, label: string, backend: HireBackend, reserved: Set<string>, ownApp = true): { el: HTMLElement; startSignin: () => void } {
+function hireForm(p: Project, label: string, backend: Runtime, reserved: Set<string>, ownApp = true): { el: HTMLElement; startSignin: () => void } {
   const st = state.status.get(p.id);
   const roster = st && typeof st === "object" && "agents" in st ? st.agents : [];
   const taken = new Set(roster.flatMap((a) => [a.name, agents.aliases[p.id]?.[a.name] ?? ""]));
@@ -675,8 +677,8 @@ function hireForm(p: Project, label: string, backend: HireBackend, reserved: Set
     return row;
   };
   // Saved accounts live in this Mac's Keychain and folders: a cook on another Mac runs on its own login.
-  const account = p.kitchen.host === "local" ? accountPicker(backend) : null;
-  const model = modelPicker(p, backend);
+  const account = backend !== "hermes" && p.kitchen.host === "local" ? accountPicker(backend) : null;
+  const model = backend === "hermes" ? null : modelPicker(p, backend);
   // A Claude agent in a project on this Mac can run under this Mac's own node.
   const onNode = backend === "claude" && p.kitchen.host === "local" ? h("input", { type: "checkbox", name: "node" }) : null;
   // The node runs agents on this Mac's own Claude login, so no other account is offered with it.
@@ -689,7 +691,7 @@ function hireForm(p: Project, label: string, backend: HireBackend, reserved: Set
     h("label", {}, h("span", {}, "Name"), name),
     h("label", {}, h("span", {}, "Working folder"), h("span", { class: "row" }, folder, pick)),
     account?.el ?? null,
-    model.el,
+    model?.el ?? h("p", { class: "help" }, "Runs on the model provider you chose in Hermes’s own setup."),
     onNode ? h("label", { class: "hire-node" }, onNode, h("span", {}, "Run it on this Mac's Yoke node")) : null,
     h("div", { class: "actions" }, add),
     out,
@@ -707,7 +709,7 @@ function hireForm(p: Project, label: string, backend: HireBackend, reserved: Set
     reserved.add(n);
     out.replaceChildren(h("p", { class: "muted" }, `Adding ${n}…`));
     try {
-      const chosen = model.chosen();
+      const chosen: { model?: string; effort?: string } = model?.chosen() ?? {};
       if (onNode?.checked) {
         const agent = await call<string>("node_agent_start", { id: p.id, name: n, folder: folder.value.trim(), ...chosen });
         taken.add(n);

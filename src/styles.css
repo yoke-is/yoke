@@ -339,6 +339,8 @@ input, select { font: inherit; color: inherit; }
 .dialog .aliases .reaches { margin-left: 8px; color: var(--danger); }
 .dialog .manual .code-chip code { font-size: 12px; }
 .dialog .agent-types { list-style: none; margin: 10px 0 0; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+/* Three tiles don't fit a narrow window. */
+@media (max-width: 480px) { .dialog .agent-types { grid-template-columns: repeat(2, 1fr); } }
 .dialog .agent-types li { display: flex; }
 .dialog .type-tile { flex: 1; display: grid; grid-template-columns: auto 1fr; column-gap: 10px; align-items: center; padding: 10px; text-align: left; border-radius: 8px; box-shadow: inset 0 0 0 1px var(--line); }
 .dialog .type-tile:hover:not(:disabled) { background: rgba(21, 20, 15, 0.04); }
@@ -351,7 +353,7 @@ input, select { font: inherit; color: inherit; }
 .dialog .type-tile .blurb { grid-column: 2; color: var(--muted); font-size: 12px; line-height: 1.3; }
 .dialog .type-tile:disabled { cursor: default; }
 .dialog .type-tile:disabled .product-icon, .dialog .type-tile:disabled .label { color: var(--faint); }
-.dialog .hire { margin-top: 14px; display: grid; gap: 10px; }
+.dialog .hire { margin-top: 14px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
 .dialog .start-chat { margin-top: 14px; display: grid; gap: 8px; }
 .dialog .start-chat h3 { margin: 0; font-size: 12px; font-weight: 600; color: var(--muted); }
 .dialog .start-chat .help { margin: 0; }
@@ -378,7 +380,7 @@ input, select { font: inherit; color: inherit; }
 .dialog .session-setup { min-width: 0; }
 .dialog .session-setup label { display: flex; align-items: center; gap: 8px; }
 .dialog .session-setup select { width: auto; }
-.dialog .session-setup .code-block pre code { white-space: pre-wrap; overflow-wrap: anywhere; }
+.dialog .session-setup .code-block pre code, .dialog .hire-status .code-block pre code { white-space: pre-wrap; overflow-wrap: anywhere; }
 .dialog .open-app { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin: 10px 0 0; }
 .dialog .add-agent > section > h3 { margin: 0; font-size: 13px; font-weight: 600; }
 .dialog .add-existing { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 12px; }

@@ -9,6 +9,7 @@ import claude from "./assets/kinds/claudecode.svg?raw";
 import codex from "./assets/kinds/codex.svg?raw";
 import gemini from "./assets/kinds/gemini.svg?raw";
 import grok from "./assets/kinds/grok.svg?raw";
+import hermes from "./assets/kinds/hermes.svg?raw";
 import muse from "./assets/kinds/muse.svg?raw";
 import plow from "./assets/kinds/plow.svg?raw";
 
@@ -63,7 +64,7 @@ const svgElement = (markup: string) => {
 };
 const bundled = new Map(
   [
-    canvas, exportIcon, memory, shareBox, swarm, helpSquare, antigravity, claude, codex, gemini, grok, muse, plow,
+    canvas, exportIcon, memory, shareBox, swarm, helpSquare, antigravity, claude, codex, gemini, grok, hermes, muse, plow,
     DemoPointer, DemoPen, DemoDrawing, ...Object.values(BANNERS), ...Object.values(SKETCHES).map((s) => s.svg),
   ].map((markup) => [markup, svgElement(markup)]),
 );

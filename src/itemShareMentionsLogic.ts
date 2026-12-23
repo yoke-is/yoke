@@ -26,7 +26,9 @@ export function shareMentionTable(
     table.push(m);
   };
   for (const a of agents) {
-    const agent = kindOf(a.backend)?.key ?? "";
+    const kind = kindOf(a.backend)?.key ?? "";
+    // The shared page has no mark for Hermes, and a name sent with a kind it lacks is left out.
+    const agent = kind === "hermes" ? "" : kind;
     for (const name of a.names) add({ name, agent });
   }
   for (const p of people) add(p.photo ? { name: p.handle, photo: p.photo } : { name: p.handle });

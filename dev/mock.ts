@@ -76,7 +76,7 @@
 //   owneragent          with members: the host approved an admitted Owner's own Codex agent finch, listed under them
 //   myagents            mode=guest&access=owner: this Mac's own agents offered to the project, scout (once removed) waiting, probe in it and ranger removed by the host; the host's Yoke takes a Withdraw out after 1.5 s
 //   myagents=away       as myagents, but the host's Yoke is away, so a Withdraw keeps waiting for it
-//   hire=signedout|missing|error  Add agents → Claude and Codex tiles; default: the agent is hired
+//   hire=signedout|missing|error  Add agents → Claude, Codex and Hermes tiles; default: the agent is hired
 //   hooli               Hooli's tasks and moments replace the sample tasks
 //   instructions=old    app, mock and reviewer can't take changed instructions
 //   invite              the Join form starts with an invite link
@@ -3477,6 +3477,10 @@ mockIPC(async (cmd, args) => {
       if (hireMode === "error") throw { kind: "failed", message: "command failed: kitchen hire on local: no running kitchen" };
       // Like the backend on this Mac: Claude Code's fix is a Host setup step, Codex's is commands.
       const codex = a.backend === "codex";
+      if (a.backend === "hermes" && hireMode === "signedout")
+        return { state: "problem", message: "Hermes has no model provider on this Mac. To choose one, run this in Terminal on this Mac, then click Add again.", commands: ["hermes setup"], setup: null };
+      if (a.backend === "hermes" && hireMode === "missing")
+        return { state: "problem", message: "Yoke can't find Hermes on this Mac. If it isn't installed, run these in Terminal on this Mac, one at a time, to install it and choose its model provider. Then click Add again.", commands: ["curl -fsSL https://hermesagent.com/install.sh | bash", "hermes setup"], setup: null };
       if (hireMode === "signedout")
         return codex
           ? { state: "problem", message: "Codex isn't signed in on this Mac. To sign in, run this in Terminal on this Mac, then click Add again.", commands: ["codex login"], setup: null }
