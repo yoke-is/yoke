@@ -225,7 +225,7 @@
 //   worker-new-mac      Worker setup: the Mac is new, so its key waits to be trusted and then its password (any)
 //   worker-known-key    With worker-new-mac: the key it offers is already trusted here as 100.101.7.12
 //   worker-revoked-key[=login]  With worker-new-mac: a key it offers is marked revoked here, so there is no Trust (or, with =login, no password)
-//   worker-no-password=proxied|not_own_key  With worker-new-mac: once trusted, the Mac is one Yoke won't send a password to
+//   worker-no-password=proxied|not_own_key|cant_check  With worker-new-mac: once trusted, the Mac is one Yoke won't send a password to
 //   worker-one-mac      Worker setup finds one other Mac
 //   worker-slow         Worker setup: sign-in answers take 3 s
 //   worker-tailnet-mac  Worker setup also finds a Mac over Tailscale

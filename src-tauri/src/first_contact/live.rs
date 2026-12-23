@@ -214,6 +214,7 @@ fn login_to(
     let dir = tempfile::Builder::new().prefix("yoke-revoked").tempdir()?;
     let revoked = dir.path().join("known_hosts");
     let lines: String = super::revocations(&target.files())
+        .map_err(|_| failed(super::PASSWORD_CANT_CHECK))?
         .iter()
         .map(|(kind, key)| format!("@revoked * {kind} {key}\n"))
         .collect();
@@ -354,9 +355,6 @@ fn password_login(
     let _ = feeder.join();
     match result? {
         out if out.success() => Ok(out.stdout),
-        out if out.stdout.is_empty() && crate::bridge::host_key_revoked(&out.stderr) => {
-            Err(failed(super::PASSWORD_REVOKED))
-        }
         out if out.stdout.is_empty() && refusal(&out.stderr) == Some(false) => {
             Err(failed(&format!(
                 "{}. Choose I'll set up the key myself.",
@@ -365,6 +363,11 @@ fn password_login(
         }
         // A refused password, with nothing from the script, which prints only once it appended.
         out if out.stdout.is_empty() && refusal(&out.stderr) == Some(true) => Err(failed(&format!("{}{}", super::WRONG_PASSWORD, " for your account on that Mac. If your account name is different there, type its address as name@address."))),
+        // After the refusals: those come only once ssh took the host key, and that Mac's banner,
+        // which ssh prints too, could hold these words.
+        out if out.stdout.is_empty() && crate::bridge::host_key_revoked(&out.stderr) => {
+            Err(failed(super::PASSWORD_REVOKED))
+        }
         _ => Err(failed("Yoke couldn't add this Mac's key on that Mac.")),
     }
 }
@@ -894,45 +897,88 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_banner_that_talks_of_revoked_keys_doesnt_hide_a_wrong_password() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let ssh = dir.path().join("ssh");
+        let banner = "WARNING: REVOKED HOST KEY DETECTED! Host key verification failed.";
+        let said = |end: &str| {
+            let script =
+                format!("#!/bin/sh\ncat >/dev/null\ncat >&2 <<'E'\n{banner}\n{end}\nE\nexit 255\n");
+            std::fs::write(&ssh, script).unwrap();
+            std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let ssh = ssh.display().to_string();
+            match password_login(&ssh, &[], "fake pass", "true\n", &|| false) {
+                Err(BridgeError::Refused(m)) => m,
+                got => panic!("{got:?}"),
+            }
+        };
+        let wrong = said("ana@m: Permission denied (publickey,password).");
+        assert!(wrong.starts_with(super::super::WRONG_PASSWORD), "{wrong}");
+        assert_eq!(said(""), super::super::PASSWORD_REVOKED);
+    }
+
+    #[test]
+    fn no_login_starts_while_a_known_hosts_file_cant_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        // A folder where a file is expected can't be read as one.
+        let mut target = parse_target("hostname mini.local\n").unwrap();
+        target.global_files = vec![dir.path().to_path_buf()];
+        let e = login_to(
+            "/no/ssh",
+            &at(None),
+            &target,
+            "fake pass",
+            "true\n",
+            &|| false,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(e, BridgeError::Refused(ref m) if m == super::super::PASSWORD_CANT_CHECK),
+            "{e:?}"
+        );
+    }
+
     /// The real ssh against a throwaway sshd on this Mac, reached over a pipe, never the network.
     /// The sshd takes no password, so a login that gets past the host key ends in `NO_PASSWORDS`.
     #[test]
     fn ssh_itself_refuses_the_password_login_to_a_key_revoked_under_any_name() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let at = |name: &str| dir.path().join(name);
+        let path = |name: &str| dir.path().join(name);
         let (host, other) = (new_key(dir.path(), "host"), new_key(dir.path(), "other"));
         let options = "UsePAM no\nStrictModes no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n";
-        let config = format!("HostKey \"{}\"\n{options}", at("host").display());
-        std::fs::write(at("sshd_config"), config).unwrap();
-        let ssh = at("ssh");
+        let config = format!("HostKey \"{}\"\n{options}", path("host").display());
+        std::fs::write(path("sshd_config"), config).unwrap();
+        let ssh = path("ssh");
         std::fs::write(
             &ssh,
             format!(
                 "#!/bin/sh\nexec /usr/bin/ssh -o \"ProxyCommand=/usr/sbin/sshd -i -f '{}'\" \"$@\"\n",
-                at("sshd_config").display()
+                path("sshd_config").display()
             ),
         )
         .unwrap();
         std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o700)).unwrap();
         let try_login = |port: u16, own: &str, shared: &str, list: Option<&str>| {
-            std::fs::write(at("known_hosts"), own).unwrap();
-            std::fs::write(at("shared"), shared).unwrap();
+            std::fs::write(path("known_hosts"), own).unwrap();
+            std::fs::write(path("shared"), shared).unwrap();
             let target = Target {
                 user: None,
                 host: "mini.local".into(),
                 port,
                 alias: None,
                 proxied: false,
-                user_files: vec![at("known_hosts")],
-                global_files: vec![at("shared")],
+                user_files: vec![path("known_hosts")],
+                global_files: vec![path("shared")],
                 revoked_list: list.map(|keys| {
-                    std::fs::write(at("list"), keys).unwrap();
-                    at("list")
+                    std::fs::write(path("list"), keys).unwrap();
+                    path("list")
                 }),
             };
             let ssh = ssh.display().to_string();
-            match login_to(&ssh, &at_reach(), &target, "fake pass", "true\n", &|| false) {
+            match login_to(&ssh, &at(None), &target, "fake pass", "true\n", &|| false) {
                 Err(BridgeError::Refused(m)) => m,
                 got => panic!("{got:?}"),
             }
@@ -956,9 +1002,5 @@ mod tests {
         ] {
             assert_eq!(refused, super::super::PASSWORD_REVOKED);
         }
-    }
-
-    fn at_reach() -> WorkerReach {
-        at(None)
     }
 }

@@ -3704,7 +3704,8 @@ pub(crate) fn host_key_unconfirmed_error(e: &BridgeError) -> bool {
 /// ssh's own words that it refused a host key as revoked, by a `@revoked` known_hosts line or the
 /// config's `RevokedHostKeys`.
 pub(crate) fn host_key_revoked(stderr: &str) -> bool {
-    stderr.contains("REVOKED HOST KEY DETECTED") || stderr.contains(" revoked by file ")
+    stderr.contains("Host key verification failed")
+        && (stderr.contains("REVOKED HOST KEY DETECTED") || stderr.contains(" revoked by file "))
 }
 
 /// What to do when ssh refuses a Mac whose key this Mac hasn't saved, or saved differently:

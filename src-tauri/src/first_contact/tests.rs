@@ -1315,3 +1315,29 @@ fn a_mac_whose_keys_cant_be_read_at_the_login_still_gets_the_password_step() {
     );
     assert_eq!((f.batches.get(), f.log_text().as_str()), (0, ""));
 }
+
+#[test]
+fn a_known_hosts_file_that_cant_be_read_stops_the_password_and_says_so() {
+    for file in ["ssh/known_hosts2", "etc/ssh_known_hosts"] {
+        let f = Fake::new(ReachStep::Login);
+        // A folder where a file is expected can't be read as one.
+        std::fs::create_dir_all(f.dir.path().join(file)).unwrap();
+        let c = look(&f, "Mini.local").unwrap();
+        assert_eq!(
+            (c.step, c.no_password),
+            ("own_key", Some(NoPassword::CantCheck)),
+            "{file}"
+        );
+        assert_eq!(
+            serde_json::to_value(&c).unwrap()["no_password"],
+            "cant_check",
+            "the window reads the reason by this name"
+        );
+        let e = authorize(&f, "Mini.local", "hunter2").unwrap_err();
+        assert!(
+            matches!(e, BridgeError::Refused(ref m) if m == PASSWORD_CANT_CHECK),
+            "{file}: {e:?}"
+        );
+        assert!(f.authorized.borrow().is_empty());
+    }
+}

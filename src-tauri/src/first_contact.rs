@@ -47,6 +47,8 @@ pub enum NoPassword {
     Proxied,
     /// No key in the person's own known_hosts files vouches for the Mac.
     NotOwnKey,
+    /// A known_hosts file can't be read, so it might revoke the Mac's key.
+    CantCheck,
 }
 
 impl NoPassword {
@@ -54,6 +56,7 @@ impl NoPassword {
         refused(match self {
             NoPassword::Proxied => PASSWORD_PROXIED,
             NoPassword::NotOwnKey => PASSWORD_NOT_OWN_KEY,
+            NoPassword::CantCheck => PASSWORD_CANT_CHECK,
         })
     }
 }
@@ -66,6 +69,9 @@ fn no_password(
 ) -> Result<Option<NoPassword>> {
     if target.proxied {
         return Ok(Some(NoPassword::Proxied));
+    }
+    if revocations(&target.files()).is_err() {
+        return Ok(Some(NoPassword::CantCheck));
     }
     Ok((!saved_by_person(link, reach, target)?).then_some(NoPassword::NotOwnKey))
 }
@@ -418,11 +424,14 @@ fn pattern_matches(pattern: &str, name: &str) -> bool {
     at(pattern.as_bytes(), name.as_bytes())
 }
 
-/// The type and key of each `@revoked` line in `files`. A file that can't be read is passed over,
-/// as ssh does.
-fn revocations(files: &[PathBuf]) -> Vec<(String, String)> {
+/// The type and key of each `@revoked` line in `files`; an error when one that exists can't be read.
+fn revocations(files: &[PathBuf]) -> std::io::Result<Vec<(String, String)>> {
     let mut found = vec![];
-    for bytes in files.iter().filter_map(|f| std::fs::read(f).ok()) {
+    for file in files {
+        let bytes = match std::fs::read(file) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            read => read?,
+        };
         for entry in String::from_utf8_lossy(&bytes).lines() {
             let fields: Vec<&str> = entry.split_whitespace().collect();
             if let ["@revoked", _, kind, key, ..] = fields[..] {
@@ -430,7 +439,7 @@ fn revocations(files: &[PathBuf]) -> Vec<(String, String)> {
             }
         }
     }
-    found
+    Ok(found)
 }
 
 /// What `files` say about the key in `line` (`name kind key`). A line counts only when its name
@@ -698,14 +707,19 @@ fn unauthorize_script(line: &str) -> String {
     )
 }
 
-/// That Mac turned the password down, so the script never ran there.
+/// That Mac turned the password down, or ssh never sent it, so the script never ran there.
 fn refused_password(e: &BridgeError) -> bool {
-    matches!(e, BridgeError::Refused(m) if m.starts_with(WRONG_PASSWORD) || m.starts_with(NO_PASSWORDS) || m == PASSWORD_REVOKED)
+    matches!(e, BridgeError::Refused(m) if m.starts_with(WRONG_PASSWORD) || m.starts_with(NO_PASSWORDS) || m == PASSWORD_REVOKED || m == PASSWORD_CANT_CHECK)
 }
+
+/// What Yoke says when it is asked for a password login on a Mac whose key is revoked here.
+pub(crate) const PASSWORD_REVOKED: &str = "A key that Mac offers is marked revoked on this Mac, so Yoke won't send it your password. Find out why it was revoked before you connect it.";
+
+/// What Yoke says when a known_hosts file it can't read may mark the Mac's key revoked.
+pub(crate) const PASSWORD_CANT_CHECK: &str = "Yoke can't read one of the known_hosts files ssh uses on this Mac, so it can't tell whether that Mac's key was revoked, and won't send it your password. Choose I'll set up the key myself.";
 
 /// Why the password isn't used for a Mac the ssh config reaches through another machine: the login
 /// follows no proxy from that config, so it would dial some other machine or none.
-pub(crate) const PASSWORD_REVOKED: &str = "A key that Mac offers is marked revoked on this Mac, so Yoke won't send it your password. Find out why it was revoked before you connect it.";
 pub(crate) const PASSWORD_PROXIED: &str = "Your ssh config reaches that Mac through another machine, so Yoke won't use your password there. Choose I'll set up the key myself.";
 
 /// Why the password isn't used for a Mac whose host key only the shared list, or some other
