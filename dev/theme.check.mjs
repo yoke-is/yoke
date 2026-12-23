@@ -60,6 +60,18 @@ const SCREENS = {
   sketch: ['', async (page) => { await view('chat')(page); await page.getByRole('button', { name: 'Draw on a canvas', exact: true }).click(); await page.locator('.inline-sketch .excalidraw').waitFor(); }],
   urgent: ['', async (page) => { await view('board')(page); await page.locator('.board-view .card').first().waitFor(); await page.evaluate(() => { for (const b of document.querySelectorAll('.board-view .prio')) b.style.setProperty('--pc', 'var(--bad, #a61b1b)'); }); }],
   shares: ['', (page) => page.evaluate(async () => { const [m, { render }] = await Promise.all([import('/src/components/allocation.ts'), import('/src/app.ts')]); m.openAllocation(); render(); })],
+  // Words on surfaces that stay white: a card's canvases (a guest's, and one still loading) and an expanded live page.
+  sheets: ['', (page) => page.evaluate(() => {
+    const add = (className, html) => {
+      const el = document.createElement('dialog');
+      el.className = className;
+      el.innerHTML = html;
+      document.body.append(el);
+      el.showModal();
+    };
+    add('page-live-layer', '<p class="page-status">The page stopped.</p><div class="page-live-surface">Page</div>');
+    add('page-deploy-dialog', '<div class="board-view"><div class="drawer"><div class="canvas-thumbs"><button class="canvas-thumb">Canvas 1</button><button class="canvas-thumb"><span class="muted">Loading…</span></button></div></div></div>');
+  })],
   stopping: ['', (page) => page.evaluate(async () => (await import('/src/components/emergencyStop.ts')).confirmEmergencyStop(() => {}))],
   whatsnew: ['updated=1', (page) => page.locator('.whats-new').waitFor()],
   stopped: ['stopped=key', view('chat')],
