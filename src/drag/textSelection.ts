@@ -1,6 +1,7 @@
 // Native selections stay highlighted. Copying is local; asking is a separate, explicit action.
 import { Check, Reply } from "lucide";
 import { icon } from "../components/icons";
+import { topLayer } from "../components/modal";
 import { h } from "../dom";
 import { holdWhileSelecting } from "../pressHold";
 import { isDrag, isResizeHandle, mayStartDrag, pressOnText, type Point, type Rect } from "./selection";
@@ -100,7 +101,7 @@ export function installTextSelection(
     const reply = h("button", { type: "button", class: "yk-quote-reply", "aria-label": "Reply quoting this", title: "Reply quoting this" }, icon(Reply, 14));
     reply.addEventListener("mousedown", (event) => event.preventDefault());
     reply.addEventListener("click", () => { if (shown !== mine) return; dismiss(); answer(); });
-    document.body.append(reply);
+    topLayer().append(reply);
     mine.reply = reply;
     placeReply(mine);
   }
@@ -192,7 +193,7 @@ export function installTextSelection(
     // Clicking the action must not collapse the highlight before the person sees what it applies to.
     el.addEventListener("mousedown", (event) => event.preventDefault());
     button.addEventListener("click", () => { if (shown !== mine) return; dismiss(); ask?.(); });
-    document.body.append(el);
+    topLayer().append(el);
     const mine: Shown = { el, reply: null, origin: started.origin, text, native: Boolean(started.read) };
     shown = mine;
     if (answer) addReply(mine, answer);

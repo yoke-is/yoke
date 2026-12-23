@@ -59,6 +59,24 @@ fn tasks_unread(error: impl std::fmt::Display) -> String {
     TASKS_UNREAD.into()
 }
 
+/// The longest a message's link waits for the task list when Yoke holds none yet.
+const PILLS_WAIT: Duration = Duration::from_secs(2);
+
+/// The project's name and its tasks as Yoke last read them, for a link made while someone waits.
+/// A fresh read takes `bd` seconds, and minutes on a busy Mac. With whether they are known to be
+/// all the project has now.
+fn held_beads(bridge: &KitchenBridge, project: &str) -> Result<(String, Vec<Bead>, bool), String> {
+    let project = bridge.store().get_project(project).map_err(tasks_unread)?;
+    let (beads, current) = match beads::held(bridge, &project) {
+        Some(held) => held,
+        None => {
+            let read = beads::list_within(bridge, &project, PILLS_WAIT).map_err(tasks_unread)?;
+            (read, true)
+        }
+    };
+    Ok((project.name, beads, current))
+}
+
 fn project_beads(bridge: &KitchenBridge, project: &str) -> Result<(String, Vec<Bead>), String> {
     let project = bridge.store().get_project(project).map_err(tasks_unread)?;
     let beads = beads::list(bridge, &project).map_err(tasks_unread)?;
@@ -75,14 +93,29 @@ pub fn project_name(bridge: &KitchenBridge, project: &str) -> Option<String> {
     shown_name(&bridge.store().get_project(project).ok()?.name)
 }
 
+/// A task or epic as Yoke last read it, or read again when that list lacks it. The refresh loop
+/// brings its link up to date.
 pub fn task_snapshot(
     bridge: &KitchenBridge,
     project: &str,
     target: &Target,
 ) -> Result<Snapshot, String> {
-    let (name, beads) = project_beads(bridge, project)?;
-    let mut snapshot = snapshot_from_beads(&beads, target)
-        .ok_or("The selected task or epic could not be found in this project.")?;
+    let held = held_beads(bridge, project)
+        .ok()
+        .and_then(|(name, beads, current)| {
+            let mut snapshot = snapshot_from_beads(&beads, target)?;
+            snapshot.more.ids_incomplete = !current;
+            Some((name, snapshot))
+        });
+    let (name, mut snapshot) = match held {
+        Some(found) => found,
+        None => {
+            let (name, beads) = project_beads(bridge, project)?;
+            let snapshot = snapshot_from_beads(&beads, target)
+                .ok_or("The selected task or epic could not be found in this project.")?;
+            (name, snapshot)
+        }
+    };
     snapshot.more.project = shown_name(&name);
     Ok(snapshot)
 }
@@ -254,7 +287,7 @@ fn message_from_beads(mut snapshot: Snapshot, beads: &[Bead]) -> Snapshot {
 }
 
 /// The displayed message, frozen with its project's name and the pills of the tasks and epics it
-/// names. A project whose tracker can't be read still shares the message, with plain words.
+/// names. A project whose tracker can't be read in time still shares the message, with plain words.
 pub fn shared_message(
     bridge: &KitchenBridge,
     project: &str,
@@ -263,9 +296,10 @@ pub fn shared_message(
     text: String,
 ) -> Result<Snapshot, String> {
     let mut snapshot = message_snapshot(target, title, text)?;
-    match project_beads(bridge, project) {
-        Ok((name, beads)) => {
+    match held_beads(bridge, project) {
+        Ok((name, beads, current)) => {
             snapshot.more.project = shown_name(&name);
+            snapshot.more.ids_incomplete = !current;
             snapshot.more.id_prefixes =
                 crate::item_share_ids::prefixes(beads.iter().map(|b| b.id.as_str()));
             Ok(message_from_beads(snapshot, &beads))
@@ -349,6 +383,7 @@ fn snapshot_from_beads(beads: &[Bead], target: &Target) -> Option<Snapshot> {
             task_counts,
             refs,
             id_prefixes: crate::item_share_ids::prefixes(beads.iter().map(|b| b.id.as_str())),
+            ids_incomplete: false,
         },
     })
 }
@@ -372,6 +407,14 @@ impl Publisher {
         };
         if !may_send() {
             return;
+        }
+        for (project, target) in self.shares.unsent().unwrap_or_default() {
+            if !may_send() {
+                return;
+            }
+            if let Ok(Some((room, api))) = self.rooms.item_share_room(&project, false, may_send) {
+                let _ = (self.shares).send_again(&project, &target, &room, &api, may_send);
+            }
         }
         let Ok(live) = self.shares.live_items() else {
             return;
