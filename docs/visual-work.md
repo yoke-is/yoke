@@ -32,6 +32,8 @@ Draw on a canvas opens the existing editor inline in the conversation. Its norma
 
 Every draft you keep and every sketch you attach also goes into the project's sketch history, a row of named thumbnails under the editor. Click one to open it in the editor and keep editing; what was drawn there before is kept as a draft first. Keeping a reopened draft again updates it; an attached sketch stays as it was attached, and editing it makes a new draft. The history is kept per project under the app's `sketches/history` folder (a small picture, the editable scene and an `index.json` of names). Nothing clears it automatically; forgetting the project deletes it.
 
+The bin on a thumbnail removes that sketch from the history. **Undo** under the row brings it back for a day, also after the editor or Yoke was closed. After that its files are deleted the next time the project’s sketches are shown or Yoke starts. A sketch open in the editor stays there; opening another one then keeps it as a new draft only if you drew on it since it was kept. A message or Library item made from it keeps its own copy. Each Remove and Undo is a line in the folder’s `changes.jsonl`, with who and when but not the sketch’s name.
+
 Attached pictures and editable scenes remain together under the app’s `sketches` folder. Their generated file identity distinguishes revisions. Text-only snippets, agent tickets and Memory exports carry a page reference or image notice instead of encoded picture bytes.
 
 Generated attachment pairs are retained so earlier messages can still open their editable scene, following the existing screenshot attachment policy; removing a pending chip does not delete a source file.

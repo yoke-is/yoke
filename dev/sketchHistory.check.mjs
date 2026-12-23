@@ -1,5 +1,6 @@
 // Headless check of the sketch history strip in the mock: an attached sketch and a kept draft
-// show as named thumbnails under the sketch panel, and clicking one opens it to edit.
+// show as named thumbnails under the sketch panel, clicking one opens it to edit, and one removed
+// comes back with Undo, also after a reload.
 //   python3 scripts/check-ui.py -- node dev/sketchHistory.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -62,6 +63,24 @@ try {
   assert.deepEqual(await names(), ['Open draft sketch Red button', 'Open attached sketch Bigger logo'], 'the draft open before is kept, not doubled');
   assert.equal(await sketch.getByRole('button', { name: 'Attach sketch' }).isEnabled(), true, 'the reopened drawing has strokes');
   await sketch.screenshot({ path: `${out}/2-reopened.png` });
+
+  // Remove one: it leaves the row, Undo is offered, and still is after a reload.
+  const removed = sketch.locator('.sketch-history-removed');
+  const bin = sketch.getByRole('button', { name: 'Remove sketch Red button' });
+  const over = await bin.evaluate((b) => { const r = b.getBoundingClientRect(); return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest('button') === b; });
+  assert.equal(over, true, 'the bin is what a click on it reaches');
+  await bin.click();
+  await removed.getByRole('button', { name: 'Undo' }).waitFor();
+  assert.deepEqual(await names(), ['Open attached sketch Bigger logo']);
+  assert.equal(await removed.textContent(), 'Removed Red button. You can undo this for a day. Undo');
+  await sketch.scrollIntoViewIfNeeded();
+  await sketch.screenshot({ path: `${out}/3-removed.png` });
+  await page.reload();
+  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+  await open();
+  await removed.getByRole('button', { name: 'Undo' }).click();
+  await removed.waitFor({ state: 'hidden' });
+  assert.deepEqual(await names(), ['Open draft sketch Red button', 'Open attached sketch Bigger logo'], 'back where it was');
   assert.deepEqual(errors, []);
   console.log('ok');
 } finally {

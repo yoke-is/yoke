@@ -5,7 +5,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { heldAt, placeOf } from "../threadOpen";
 import { Paperclip, SquareDashed, X } from "lucide";
 import { loadAdapter, type CanvasAdapter, type CanvasEditor } from "../canvas/adapter";
-import { openInlineSketch, discardSketch, draftInProgress, dropSketches, sketchInProgress, type SketchDraft, type SketchHistoryItem } from "./inlineSketch";
+import { openInlineSketch, discardSketch, draftInProgress, dropSketches, sketchInProgress, type RemovedSketch, type SketchDraft, type SketchHistoryItem } from "./inlineSketch";
 import { connectionsRunning } from "../stopSignal";
 import { closeX } from "./closeX";
 import { keepAttachedSketch } from "./keepInLibrary";
@@ -320,6 +320,9 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
         list: () => call<SketchHistoryItem[]>("sketch_history", { id: p.id }),
         keep: async (keep, thumb) => call<{ id: string }>("sketch_history_keep", { id: p.id, keep, thumb: await blobToBase64(thumb) }),
         scene: entry => call<string>("sketch_history_scene", { id: p.id, entry }),
+        remove: entry => call("sketch_history_remove", { id: p.id, entry }),
+        restore: entry => call("sketch_history_restore", { id: p.id, entry }),
+        removed: () => call<RemovedSketch[]>("sketch_history_removed", { id: p.id }),
       },
       // The history doesn't say which channel a past sketch was drawn in.
       reopened: () => drewIn(p.id, UNPLACED),

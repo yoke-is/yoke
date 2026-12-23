@@ -3668,13 +3668,33 @@ mockIPC(async (cmd, args) => {
       const key = `yoke-mock-sketches-${a.id}`;
       const keep = a.keep as unknown as { id: string | null; name: string; kind: string; scene: string };
       const list = JSON.parse(localStorage.getItem(key) ?? "[]") as { id: string; kind: string }[];
-      const id = keep.id && !list.some((e) => e.id === keep.id && e.kind === "attached") ? keep.id : `01MOCK${String(Date.now()).padStart(20, "0")}`;
+      // As the core does, an attached or a removed entry isn't written over: Undo still needs a removed one.
+      const gone = JSON.parse(localStorage.getItem(`yoke-mock-sketches-removed-${a.id}`) ?? "[]") as { id: string }[];
+      const fixed = list.some((e) => e.id === keep.id && e.kind === "attached") || gone.some((e) => e.id === keep.id);
+      const id = keep.id && !fixed ? keep.id : `01MOCK${String(Date.now()).padStart(20, "0")}`;
       const entry = { id, name: keep.name.trim(), kind: keep.kind, at: Date.now() };
       localStorage.setItem(key, JSON.stringify([{ ...entry, scene: keep.scene, thumb: `data:image/png;base64,${a.thumb}` }, ...list.filter((e) => e.id !== id)]));
       return entry;
     }
+    // Removed sketches wait beside the list for Undo; the app deletes them after a day.
+    case "sketch_history_removed":
+      return JSON.parse(localStorage.getItem(`yoke-mock-sketches-removed-${a.id}`) ?? "[]").map(({ scene: _, thumb: __, ...item }: { scene: string; thumb: string }) => item);
+    case "sketch_history_remove":
+    case "sketch_history_restore": {
+      const kept = `yoke-mock-sketches-${a.id}`, gone = `yoke-mock-sketches-removed-${a.id}`;
+      const [from, to] = cmd === "sketch_history_remove" ? [kept, gone] : [gone, kept];
+      const read = (key: string) => JSON.parse(localStorage.getItem(key) ?? "[]") as { id: string; at: number }[];
+      const entry = read(from).find((e) => e.id === a.entry);
+      if (!entry) throw { kind: "invalid", message: cmd === "sketch_history_remove" ? "That sketch isn't in this project's history." : "That sketch can't be brought back any more." };
+      localStorage.setItem(from, JSON.stringify(read(from).filter((e) => e.id !== a.entry)));
+      const list = [entry, ...read(to)];
+      localStorage.setItem(to, JSON.stringify(to === kept ? list.sort((x, y) => y.at - x.at) : list));
+      return null;
+    }
     case "sketch_history_scene": {
-      const found = (JSON.parse(localStorage.getItem(`yoke-mock-sketches-${a.id}`) ?? "[]") as { id: string; scene: string }[]).find((e) => e.id === a.entry);
+      // A removed one's drawing is still there for its day, as in the app.
+      const read = (list: string) => JSON.parse(localStorage.getItem(`yoke-mock-${list}-${a.id}`) ?? "[]") as { id: string; scene: string }[];
+      const found = [...read("sketches"), ...read("sketches-removed")].find((e) => e.id === a.entry);
       if (!found) throw { kind: "invalid", message: "That sketch's drawing isn't on this Mac." };
       return found.scene;
     }

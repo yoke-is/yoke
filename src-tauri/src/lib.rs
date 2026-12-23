@@ -515,6 +515,9 @@ const GUEST_SAFE: &[&str] = &[
     // Kept and attached sketches: this Mac's own copies, in its app folder, as a draft is.
     "sketch_history",
     "sketch_history_keep",
+    "sketch_history_remove",
+    "sketch_history_removed",
+    "sketch_history_restore",
     "sketch_history_scene",
     // A person's own blogs and their keys are on this Mac, whatever their role in a project.
     "blog_connect",
@@ -9258,6 +9261,63 @@ async fn sketch_history_keep(
     .await
 }
 
+/// Take entry `entry` out of project `id`'s sketch history. Undo within a day is
+/// `sketch_history_restore`.
+#[tauri::command]
+async fn sketch_history_remove(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    entry: String,
+) -> R<()> {
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |b| {
+        let project = sketch_project(b.store(), &g, &id)?;
+        let by = b.host_author().name;
+        sketch_history::remove(b.store().dir(), &project, &entry, &by, chat::now_ms())?;
+        Ok(())
+    })
+    .await
+}
+
+/// Undo a removal from project `id`'s sketch history.
+#[tauri::command]
+async fn sketch_history_restore(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    entry: String,
+) -> R<()> {
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |b| {
+        let project = sketch_project(b.store(), &g, &id)?;
+        let by = b.host_author().name;
+        sketch_history::restore(b.store().dir(), &project, &entry, &by, chat::now_ms())?;
+        Ok(())
+    })
+    .await
+}
+
+/// The sketches removed from project `id`'s history that Undo can still bring back, last removed
+/// first.
+#[tauri::command]
+async fn sketch_history_removed(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+) -> R<Vec<sketch_history::Entry>> {
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |b| {
+        let project = sketch_project(b.store(), &g, &id)?;
+        Ok(sketch_history::removed(
+            b.store().dir(),
+            &project,
+            chat::now_ms(),
+        )?)
+    })
+    .await
+}
+
 /// The editable scene of entry `entry` in project `id`'s sketch history.
 #[tauri::command]
 async fn sketch_history_scene(
@@ -9847,6 +9907,11 @@ pub fn run() {
                     accounts::trust_folders(accounts_bridge.store(), &folders);
                 });
             }
+            let sketches = Arc::clone(app.state::<Bridge>().inner());
+            // one-shot: deletes the sketches removed over a day ago, whose Undo has ended
+            std::thread::spawn(move || {
+                sketch_history::drop_all_expired(sketches.store().dir(), chat::now_ms());
+            });
             stop.govern(Arc::clone(&item_share_refresh) as Arc<dyn stop::Halt>);
             item_share_refresh.start();
             stop.govern(Arc::clone(&limit_watch) as Arc<dyn stop::Halt>);
@@ -10330,6 +10395,9 @@ pub fn run() {
             sketch_draft,
             sketch_history,
             sketch_history_keep,
+            sketch_history_remove,
+            sketch_history_removed,
+            sketch_history_restore,
             sketch_history_scene,
             page_preview_open,
             screenshot_open_settings,
@@ -12275,6 +12343,9 @@ mod tests {
                 "sketch_draft",
                 "sketch_history",
                 "sketch_history_keep",
+                "sketch_history_remove",
+                "sketch_history_removed",
+                "sketch_history_restore",
                 "sketch_history_scene",
             ] {
                 let args = tauri::ipc::InvokeBody::Json(json!({ "id": room, "entry": "e" }));
