@@ -48,6 +48,23 @@ it("reads the node again every 5 seconds while it shows, and redraws only on a c
   expect(reads()).toBe(3);
 });
 
+it("draws nothing for a read that leaves the section empty, whether or not the node answered", async () => {
+  const { nodeAgents } = await import("./nodeAgents");
+  // While the project's swarm is being prepared the read fails, then it answers with no agents.
+  app.call.mockImplementationOnce(async () => {
+    throw new Error("being prepared");
+  });
+  document.body.append(nodeAgents(p)!);
+  await settle();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(reads()).toBe(2);
+  expect(app.render).not.toHaveBeenCalled();
+
+  listed.agents = [{ id: "a1", name: "Atlas", life: "running", at: 1 }];
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(app.render).toHaveBeenCalledTimes(1);
+});
+
 it("doesn't keep saying Running once the node stops answering", async () => {
   const { nodeAgents } = await import("./nodeAgents");
   listed.agents = [{ id: "a1", name: "Atlas", life: "running", at: 1 }];

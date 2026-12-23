@@ -5,6 +5,7 @@ import { mkdir, readFile } from 'node:fs/promises';
 import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
 import { openProjectMenu } from './projectMenu.mjs';
+import { closeReplies, openReplies } from './threadFixture.mjs';
 
 const out = process.argv[2] ?? '.';
 const kind = process.argv[3] ?? 'chromium';
@@ -50,8 +51,9 @@ try {
   await page.getByRole('button', { name: 'Join', exact: true }).click();
   await title('Launch');
   assert.deepEqual(await names(), [...own, 'Launch']);
-  await page.getByText('app is writing it now').waitFor();
+  await (await openReplies(page, 'app is writing it now')).getByText('app is writing it now').waitFor();
   await shot('2-joined');
+  await closeReplies(page);
 
   const box = page.getByRole('textbox', { name: 'Message', exact: true });
   await box.fill('I can write the launch page with you');
