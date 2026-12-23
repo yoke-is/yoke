@@ -363,6 +363,40 @@ describe("reading comment times", () => {
       expect(shown(el)).toEqual(["t-2"]);
     });
 
+    it("takes a card's age away and gives it back as its first comment fails to read and then doesn't", async () => {
+      const { el, store, poll } = await reading([task("t-1", old), task("t-2", old)], { "t-2": ago(HOUR) });
+      expect(age(el, "t-1")).toBe("Last update 3 days ago");
+      store.version = "v2";
+      store.answers = { "t-1": null, "t-2": ago(HOUR) };
+      await poll();
+      expect(age(el, "t-1"), "it has a comment newer than that").toBeNull();
+      // The comment was deleted.
+      store.answers = { "t-2": ago(HOUR) };
+      await poll();
+      expect(age(el, "t-1")).toBe("Last update 3 days ago");
+    });
+
+    it("waits for the next poll to ask again, even when one came during the read", async () => {
+      let answer: (v: Record<string, string | null>) => void = () => {};
+      const call = vi.fn(async (cmd: string) => {
+        if (cmd === "beads_list") return { version: "v1", beads: [task("t-1", old), task("t-2", old)] };
+        if (cmd === "bead_activity") return new Promise<Record<string, string | null>>((r) => (answer = r));
+        return null;
+      });
+      const el = boardView(proj, call as never, false);
+      document.body.append(el);
+      const count = (cmd: string) => call.mock.calls.filter(([c]) => c === cmd).length;
+      await vi.waitFor(() => expect(count("bead_activity")).toBe(1));
+      window.dispatchEvent(new Event("focus"));
+      await vi.waitFor(() => expect(count("beads_list")).toBe(2));
+      await new Promise((r) => setTimeout(r));
+      answer({ "t-1": null, "t-2": ago(HOUR) });
+      await vi.waitFor(() => expect(age(el, "t-2")).toBe("Last update 1 hour ago"));
+      expect(count("bead_activity")).toBe(1);
+      window.dispatchEvent(new Event("focus"));
+      await vi.waitFor(() => expect(count("bead_activity")).toBe(2));
+    });
+
     it("says the read failed while no task's could be read", async () => {
       const { el, store, poll } = await reading([task("t-1", old), task("t-2", old)], { "t-1": null, "t-2": null });
       expect(filters().querySelector(".board-stale-reading")?.textContent).toBe("Couldn't read last updates. Trying again…");

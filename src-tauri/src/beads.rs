@@ -1284,7 +1284,12 @@ pub fn last_comments_in(
     let newest = |comments: Vec<Comment>| comments.into_iter().filter_map(|c| c.created_at).max();
     let remote = match TaskStore::for_project(b.store(), &project.id) {
         Ok(store) => store,
-        Err(_) => return Default::default(),
+        Err(_) => {
+            return wanted
+                .into_iter()
+                .map(|(id, _)| (id.clone(), None))
+                .collect()
+        }
     };
     if let Some(store) = remote {
         return wanted
@@ -1441,8 +1446,7 @@ pub fn blocked_comments(
 
 /// The list as a room's snapshot carries it: each in-progress task, not an epic, with
 /// `last_comment`, its newest comment time, or null when it has none, so a guest's Board tells
-/// when it last moved as the host's does (`last_comments`). One whose comments couldn't be read
-/// goes without it, and a guest's Board then gives it no age.
+/// when it last moved as the host's does (`last_comments`).
 pub fn with_last_comments(
     beads: Vec<Bead>,
     last: impl FnOnce(&[Bead], &[String]) -> LastTimes,
@@ -1467,11 +1471,7 @@ pub fn with_last_comments(
         };
         // Null for a task without comments: a guest then knows this host sends the times, and
         // tells its age from `updated_at`; a host that sends none leaves a guest no age at all.
-        let at = match times.get(id) {
-            Some(None) => continue,
-            at => at.cloned().flatten(),
-        };
-        bead["last_comment"] = serde_json::json!(at);
+        bead["last_comment"] = serde_json::json!(times.get(id));
     }
     Ok(v)
 }
@@ -3085,26 +3085,17 @@ mod tests {
         let beads = vec![
             task("a", "in_progress"),
             task("quiet", "in_progress"),
-            task("unread", "in_progress"),
             task("o", "open"),
             epic,
         ];
         let mut asked = Vec::new();
         let v = with_last_comments(beads, |all, ids| {
-            assert_eq!(all.len(), 5, "the list itself is handed on, not read again");
+            assert_eq!(all.len(), 4, "the list itself is handed on, not read again");
             asked = ids.to_vec();
-            [
-                ("a".to_string(), Some("2026-12-18T05:00:00Z".to_string())),
-                ("unread".to_string(), None),
-            ]
-            .into()
+            [("a".to_string(), Some("2026-12-18T05:00:00Z".to_string()))].into()
         })
         .unwrap();
-        assert_eq!(
-            asked,
-            ["a", "quiet", "unread"],
-            "only in-progress tasks, not epics"
-        );
+        assert_eq!(asked, ["a", "quiet"], "only in-progress tasks, not epics");
         let at = |id: &str| {
             v.as_array()
                 .unwrap()
@@ -3120,7 +3111,6 @@ mod tests {
             Some(serde_json::Value::Null),
             "a working task without comments says so"
         );
-        assert_eq!(at("unread"), None, "it isn't said to have no comments");
         assert_eq!(at("o"), None, "only working tasks carry it");
         assert_eq!(at("e"), None);
         // It goes to the room: fitting the list to a frame keeps it.
