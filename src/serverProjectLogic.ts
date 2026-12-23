@@ -35,4 +35,4 @@ export const invitationWords = (i: Invitation) => {
 };
 
 /** Why joining through a domain was refused, naming the domain, as the server's code can't. */
-export const notAtDomain = (domain: string) => `This project is for people at ${domain}. Sign in with your ${domain} email.`;
+export const notAtDomain = (domain: string) => `This project is for people at ${domain}. Log in with your ${domain} email.`;

@@ -472,7 +472,7 @@ impl Port for LivePort<'_> {
             .map_err(BridgeError::Invalid)
     }
     fn tasks(&self, p: &Project) -> Result<Vec<Bead>> {
-        beads::list(&self.live.bridge, p)
+        beads::recent(&self.live.bridge, p, beads::READ_TIMEOUT)
     }
     fn sweep_enabled(&self, project: &str) -> Result<bool> {
         let bridge = &self.live.bridge;
@@ -1727,6 +1727,31 @@ mod roundtrip_tests {
         assert!(!calls.contains("the human cancelled"));
         assert!(calls.contains("cancelled automatically"));
         assert!(calls.contains("not a message or approval from the host"));
+    }
+
+    #[test]
+    fn a_review_doesnt_start_a_bead_list_after_others_writes() {
+        use crate::bridge::tests::{embedded_project, lists_run, shown};
+        let (mut rig, p, manifest) = embedded_project(Duration::from_secs(3600));
+        shown(&rig, &p).unwrap();
+        std::fs::write(&manifest, "root-2").unwrap();
+        let blank = tempfile::tempdir().unwrap();
+        let empty = KitchenBridge::open_unresolved(store::Store::new(blank.path().into()));
+        let bridge = Arc::new(std::mem::replace(&mut rig.bridge, empty));
+        let dir = bridge.store().dir().to_path_buf();
+        let controller = Controller::new(
+            Arc::clone(&bridge),
+            Arc::new(crate::chat::Threads::new(&dir)),
+            Arc::new(guest::Guest::new(dir.clone())),
+            Arc::new(stop::Stop::load(&dir)),
+        )
+        .unwrap();
+        let port = LivePort {
+            live: &controller.live,
+            generation: 0,
+        };
+        assert_eq!(port.tasks(&p).unwrap().len(), 1);
+        assert_eq!(lists_run(&rig), 1);
     }
 
     /// A review of `project` dispatched now by the controller's current generation and policy.

@@ -215,7 +215,7 @@ describe("an Owner guest's people", () => {
       const text = ownerLinks(yoke).textContent ?? "";
       expect(text).toContain("Admin · Create Admin link");
       expect(text).toContain("Collaborator · Create Collaborator link");
-      expect(text).toContain("Viewer · Copy Viewer link · Revoke Viewer link · 2 joined");
+      expect(text).toContain("Viewer · Copy Viewer link · Revoke Viewer link · Never expires · 2 joined");
     });
 
     it("creates a role's link through the host's app and copies it", async () => {
@@ -225,7 +225,7 @@ describe("an Owner guest's people", () => {
       app.call.mockResolvedValueOnce([viewer, owner]);
       click(ownerLinks(yoke), "Create Admin link");
       await settle();
-      expect(app.call).toHaveBeenLastCalledWith("guest_link", { id: "r", name: "Yoke", role: "owner" });
+      expect(app.call).toHaveBeenLastCalledWith("guest_link", { id: "r", name: "Yoke", role: "owner", lasts: null });
       expect(writeText).toHaveBeenCalledWith("https://relay/join/r#k=K&i=O&n=Yoke");
       expect(ownerLinks(yoke).textContent).toContain("Admin link copied.");
     });

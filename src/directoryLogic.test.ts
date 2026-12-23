@@ -237,3 +237,7 @@ describe("directory for an invited person", () => {
     expect(people.filter((p) => p.name === "DROdio")).toHaveLength(1);
   });
 });
+
+it("names a Team lead as every other place does", () => {
+  expect(roleName("lead")).toBe("Team lead");
+});

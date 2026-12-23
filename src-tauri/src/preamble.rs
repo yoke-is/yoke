@@ -202,8 +202,10 @@ const HAND_OFF: &str =
   turn without writing {{id}}.md:
   {{marker}}
   {\"helper\":\"researcher\"}
-  Yoke gives the message to an idle researcher, tells the person who has it,
-  and tells you once it is answered. Answer quick questions yourself.
+  Yoke gives the message to an idle researcher and tells the person who has it.
+  The message stays yours: once the researcher's findings show in the chat, Yoke
+  asks you to answer from them. Answer quick questions, and start or queue work
+  you are asked for, yourself.
 ";
 
 /// Where this project's Library is, for a sous on the Mac that keeps it.
@@ -289,13 +291,13 @@ kitchen ticket improver \"$(printf '%s\\n%s' 'Scheduled check: ready retro beads
 /// one added.
 fn improve_schedule(folder: &str) -> String {
     use crate::quote::sh_quote;
-    format!(
-        "s=$(kitchen schedule ls) && \
-{{ printf %s \"$s\" | jq -e --arg run {check} 'any(.[]; .name == \"improve\" and .when == \"every 10m\" and .command.run == $run)' >/dev/null || \
-{{ {{ ! printf %s \"$s\" | jq -e 'any(.[]; .name == \"improve\")' >/dev/null || kitchen schedule rm improve; }} && \
-kitchen schedule add improve --every 10m --to improver --cwd {folder} --run {check}; }}; }}",
-        folder = sh_quote(folder),
-        check = sh_quote(IMPROVE_CHECK)
+    crate::keep_busy::keep(
+        "kitchen",
+        "improve",
+        "10m",
+        "improver",
+        &sh_quote(folder),
+        &sh_quote(IMPROVE_CHECK),
     )
 }
 
@@ -509,6 +511,15 @@ pub const WORK_ORDER: &str = r#"{ bd list --limit 0 --json; bd ready --unassigne
 pub(crate) const PULL_SKIPS: &str =
     "retro,needs-you,needs-access,risk:very-high,one-reading,discussion,blocked,stalled";
 
+/// The work order a cook's own pull takes from: `WORK_ORDER` without the labels in `PULL_SKIPS`.
+pub(crate) fn pull_order() -> String {
+    WORK_ORDER.replacen(
+        "--exclude-label retro,one-reading",
+        &format!("--exclude-label {PULL_SKIPS}"),
+        1,
+    )
+}
+
 /// What a cook runs when its ticket is done: claim the first task in the work order it can take
 /// and queue that task to itself, so no lead hands it out. It claims only while this Mac has room
 /// (ROOM_OK). A busy reading is often a passing spike (a screen recording, a call), so on "No
@@ -547,11 +558,7 @@ pub(crate) const PULL_SKIPS: &str =
 /// the tracker's own sync. Both say why: the last line that isn't one of bd's `hint:` lines,
 /// which follow the error and name a cause it only guesses at.
 pub fn pull_next() -> String {
-    let order = WORK_ORDER.replacen(
-        "--exclude-label retro,one-reading",
-        &format!("--exclude-label {PULL_SKIPS}"),
-        1,
-    );
+    let order = pull_order();
     format!(
         "( me=\"${{KITCHEN_AGENT:?run this as a kitchen cook}}\"; \
 w=${{YOKE_ROOM_WAIT_S:-60}}; case $w in ''|*[!0-9]*) w=60;; esac; n=1; \
@@ -990,6 +997,10 @@ pub fn render_with_risks(
             ("work_order", WORK_ORDER),
             ("pull_next", &pull_next()),
             ("room_ok", ROOM_OK),
+            (
+                "keep_busy",
+                &crate::keep_busy::keep_line(&project.folder, crate::bridge::CHIEF_OF_STAFF, None),
+            ),
             ("share", &share),
             ("library", &library),
             ("jobs", project.jobs.as_deref().unwrap_or_default()),
@@ -1661,6 +1672,13 @@ mod tests {
         assert!(t.contains(ROOM_OK), "the preamble carries the room check");
         assert!(!t.contains("loadavg"), "the load average is not the gate");
         assert!(t.contains("Start no new agents for this"));
+        // The schedules that keep that true between tickets, for the project's own folder.
+        assert!(
+            t.contains(
+                "Keep this swarm's idle check and backlog drain scheduled by running this script\n  (skip it while the script is missing; it does nothing when both already run):\n  `sh \"$HOME/.yoke/keep-busy/keep.sh\" /work/proj sous`\n"
+            ),
+            "{t}"
+        );
     }
 
     /// The room check's comparison, fed what `sysctl` and `top` print.
@@ -2190,7 +2208,7 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
         assert_eq!(hourly[0], ["schedule", "rm", "improve"]);
         assert_eq!(hourly[1], *args);
         let current = serde_json::json!([
-            {"name": "improve", "when": "every 10m", "command": {"run": IMPROVE_CHECK}}
+            {"name": "improve", "when": "every 10m", "to": "improver", "command": {"cwd": folder, "run": IMPROVE_CHECK}}
         ]);
         assert!(calls(&current.to_string().replace('\'', "'\\''")).is_empty());
         // An older check every 10 minutes gives way too, so a changed check reaches kitchens.
@@ -2205,7 +2223,7 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
             "schedule\0rm\0improve\0\n"
         );
         let off = render("01J", "P", &host("Pat"), "x");
-        assert!(!off.contains("schedule add"));
+        assert!(!off.contains("schedule add improve"));
     }
 
     /// Runs IMPROVE_CHECK with a stub bd printing `ready` for --json and "listed" otherwise, and a
@@ -3039,7 +3057,7 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
     #[test]
     fn the_preamble_stays_within_its_size_budget() {
         const PLAIN: usize = 32 * 1024;
-        const LOADED: usize = 38 * 1024;
+        const LOADED: usize = 39 * 1024;
         let head = |t: String| t.split_once("[End of Yoke preamble").unwrap().0.len();
         let mut s = scope("P");
         let plain = head(render_with("01J", &s, &host("Pat"), "", "hi", 0));

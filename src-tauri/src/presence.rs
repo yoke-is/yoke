@@ -1532,6 +1532,7 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
             at,
             file: format!("{id}.md"),
             text: text.into(),
+            by_concierge: false,
         };
         add(s, &e);
     }
@@ -1721,6 +1722,7 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
                 at: 1,
                 file: "p1.md".into(),
                 text: case.text,
+                by_concierge: true,
             };
             let copied = feedback("p", &[], &post).is_some();
             assert_eq!(copied, case.notifies, "{}", case.name);
@@ -2464,6 +2466,7 @@ mod hands_feedback_tests {
             at: 1,
             file: "quiet.md".into(),
             text: "<!-- yoke:quiet -->\nAdded to your Hands list.".into(),
+            by_concierge: false,
         };
         assert!(feedback("p", &[], &quiet).is_none());
         let urgent = Event::Posted {
@@ -2471,6 +2474,7 @@ mod hands_feedback_tests {
             at: 2,
             file: "urgent.md".into(),
             text: "<!-- yoke:needs-answer -->\nA decision cannot wait.".into(),
+            by_concierge: false,
         };
         assert!(feedback("p", &[], &urgent).is_some());
     }

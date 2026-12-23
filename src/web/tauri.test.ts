@@ -452,7 +452,7 @@ describe('projects on the server', () => {
       f.net.list = async () => ({ projects: [], invites: [open] });
       f.net.join = 403;
       f.net.refusal = 'not_at_domain';
-      await expect(f.bridge.invoke('web_accept_invite', { project: garden.project })).rejects.toThrow('This project is for people at ibm.com. Sign in with your ibm.com email.');
+      await expect(f.bridge.invoke('web_accept_invite', { project: garden.project })).rejects.toThrow('This project is for people at ibm.com. Log in with your ibm.com email.');
       f.net.join = 201;
       await f.bridge.invoke('web_accept_invite', { project: garden.project });
       expect(f.net.asked).toEqual([{ id: expect.any(String), domain: 'ibm.com' }, { id: expect.any(String), domain: 'ibm.com' }]);

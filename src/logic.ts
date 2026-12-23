@@ -111,6 +111,11 @@ export function isRemoteAgent(p: Project): boolean {
   return p.remote_agent ?? PLOW_HOME.test(p.folder);
 }
 
+/** What to call the Mac `p` is on: a Mac kept as one has the person's name for it. */
+export function macName(p: Project): string {
+  return isRemoteAgent(p) ? p.name : p.kitchen.host;
+}
+
 /** "yoke on this Mac" / "pool-house on imac" / "finding kitchen on imac". */
 export function kitchenLabel(p: Project): string {
   const where = p.kitchen.host === LOCAL ? "this Mac" : p.kitchen.host;

@@ -3,7 +3,8 @@
 
 import type { SharedOwnerAgent } from "./ownerAgentsLogic";
 import { listen } from "@tauri-apps/api/event";
-import { approveTip, denyTip, heldTo, heldSince } from "./heldLogic";
+import { tellAboutRequest } from "./attention";
+import { approveTip, denyTip, heldNews, heldTo, heldSince } from "./heldLogic";
 import { call, render, state } from "./app";
 import { replaceThread } from "./chat";
 import { controlContext, withContext } from "./context";
@@ -14,7 +15,7 @@ import type { ChatEvent } from "./thread";
 import { awaitsSignIn, signInAgain, signedIn } from "./signin";
 import { avatarRow, initials } from "./memberAvatarsLogic";
 import { memberAvatar, photoAt } from "./photos";
-import { ASKED_AGAIN, ASKED_AGAIN_CHECK, ROLE_CARDS, inviteMade, inviteState, inviteTitle, joinedText, linkFor, linkOn, personOutcome, revokedAllNote, waitingTitle, type InviteView, type LinkView, type RevokedAll } from "./shareLogic";
+import { ASKED_AGAIN, ASKED_AGAIN_CHECK, LINK_LASTS, ROLE_CARDS, inviteMade, inviteState, inviteTitle, joinedText, lastsChangeable, lastsFrom, lastsValue, linkExpiry, linkFor, liveLinks, linkOn, personOutcome, revokedAllNote, waitingTitle, type InviteView, type LinkView, type RevokedAll } from "./shareLogic";
 import { icon, iconButton } from "./components/icons";
 import { beadLabel } from "./boardLogic";
 import { oldLinks } from "./components/oldLinks";
@@ -104,15 +105,31 @@ function setRoom(id: string, view: RoomView | null) {
   // Any change to the room may be someone joining, leaving or being removed, or an Owner making
   // or revoking a link: the invites are read again the next time Share draws (only it reads them).
   staleInvites.add(id);
-  if (view) return;
+  if (view) return tellOfRequests(id, view);
   edited(id);
   for (const m of [links, history, inviteErrors]) m.delete(id);
   openCards.delete(id);
+}
+/** When this window opened: what was held before then is in the Inbox, and isn't news. */
+const openedAt = Date.now();
+/** The held requests the host was told of, by project, sender and message. */
+const toldOf = new Set<string>();
+/** Tell the host once of each request that came to wait for their Approve since this window opened. */
+function tellOfRequests(id: string, view: RoomView) {
+  for (const x of view.held) {
+    const key = `${id} ${x.member} ${x.id}`;
+    if (x.held_at === undefined || x.held_at < openedAt || toldOf.has(key)) continue;
+    toldOf.add(key);
+    const from = view.members.find((m) => m.id === x.member);
+    tellAboutRequest(id, heldNews(x, from?.name || "Someone who joined"), !!from?.admitted);
+  }
 }
 const notes = new Map<string, string>();
 type RoomAction = () => Promise<RoomView | null | void>;
 const retries = new Map<string, RoomAction>();
 const loading = new Set<string>();
+/** Rooms that changed while they were being read: that read may have missed the change. */
+const changedSince = new Set<string>();
 /** Projects whose "Close room" was clicked once and awaits the second click. */
 const closing = new Set<string>();
 /** Projects with a saved room that can't be read or reopened, so none can be made. */
@@ -159,19 +176,38 @@ async function run(p: Project, f: RoomAction, retry?: () => void) {
 /** A sharing action that needs the person signed in: asks again once if the session stopped working. */
 const runSignedIn = (p: Project, f: RoomAction) => run(p, f, () => void run(p, f));
 
-async function load(id: string) {
-  if (loading.has(id)) return;
+/** `ifNew`: redraw only when the read found something new, as its caller redraws later anyway. */
+async function load(id: string, ifNew = false) {
+  if (loading.has(id)) return void changedSince.add(id);
   loading.add(id);
+  const before = [JSON.stringify(rooms.get(id)), notes.get(id)];
+  // A redraw between two reads may have shown the first one's error.
+  let failed = false;
   try {
-    setRoom(id, await call<RoomView | null>("room_view", { id }));
-    readRecovered(id);
-  } catch (e) {
-    readFailed(id, e);
+    // A change that came during a read is read too, whether that read worked or failed.
+    do {
+      changedSince.delete(id);
+      try {
+        setRoom(id, await call<RoomView | null>("room_view", { id }));
+        readRecovered(id);
+      } catch (e) {
+        // Refused before it was sent: forget the room, so the redraw once the swarm is ready reads it.
+        // No redraw here: an open Share reads an unknown room as it draws, and would be refused again.
+        if (refusedWhilePreparing(e)) return void rooms.delete(id);
+        readFailed(id, e);
+        failed = true;
+      }
+    } while (changedSince.has(id));
   } finally {
     loading.delete(id);
   }
-  render();
+  if (!ifNew || failed || before[0] !== JSON.stringify(rooms.get(id)) || before[1] !== notes.get(id)) render();
 }
+
+/** Room changes so far, and per project the latest one whose chat is shown: a slower, older read
+ *  never replaces a newer one. */
+let changes = 0;
+const chatShown = new Map<string, number>();
 
 /** A guest's message or a room change: show the thread and room as they are now. */
 export function watchRooms() {
@@ -180,8 +216,17 @@ export function watchRooms() {
   void listen<string>("room-canvas", (e) => void import("./canvas/live").then((m) => m.hostTake(e.payload, call)).catch(() => {}));
   void listen<string>("room-changed", async (e) => {
     const id = e.payload;
-    replaceThread(id, await call<ChatEvent[]>("chat_history", { id }));
-    await load(id);
+    const change = ++changes;
+    // The room first: a long chat takes seconds to read, and a request waiting on the host's
+    // Approve can't wait for it, or be lost with it.
+    const room = load(id, true);
+    const events = await call<ChatEvent[]>("chat_history", { id }).catch(() => null);
+    if (events && change > (chatShown.get(id) ?? 0)) {
+      chatShown.set(id, change);
+      replaceThread(id, events);
+    }
+    render();
+    await room;
   });
 }
 
@@ -306,12 +351,14 @@ function inviteHistory(p: Project, members: readonly Member[]): HTMLElement | nu
       { class: `share-invite ${v.status}` },
       h("div", { class: "share-invite-head" }, h("span", { class: "share-invite-title" }, inviteTitle(v)), h("span", { class: "share-invite-state" }, inviteState(v, nameOf))),
       made ? h("div", { class: "share-joined" }, made) : null,
+      lastsChangeable(v) ? changeLastsPicker(p, v) : null,
       people.length
         ? h("ul", { class: "share-invite-people" }, ...people.map((m) => h("li", {}, h("span", { class: "share-person-name" }, m.name), h("span", { class: "share-person-role" }, personOutcome(m)))))
         : null,
     );
   };
-  const open = all.some((v) => v.status === "active");
+  // An expired one too: the relay may still let people in when this Mac's clock is ahead of its.
+  const open = all.some((v) => v.status === "active" || v.status === "expired");
   const fold = h(
     "details",
     { class: "share-card share-history" },
@@ -322,6 +369,44 @@ function inviteHistory(p: Project, members: readonly Member[]): HTMLElement | nu
   fold.open = historyOpen.has(p.id);
   fold.addEventListener("toggle", () => (fold.open ? historyOpen.add(p.id) : historyOpen.delete(p.id)));
   return fold;
+}
+
+/** How long each project's new secret links last, as the host last chose; Never until they do. */
+const newLasts = new Map<string, number | null>();
+
+const lastsOptions = (placeholder?: string) => [
+  ...(placeholder ? [h("option", { value: "" }, placeholder)] : []),
+  ...LINK_LASTS.map((l) => h("option", { value: lastsValue(l.ms) }, l.label)),
+];
+
+/** How long a link made from the role cards lasts. A live link keeps its own length. */
+function lastsPicker(p: Project): HTMLElement {
+  const pick = h("select", { class: "share-lasts", "aria-label": "New links last" }, ...lastsOptions()) as HTMLSelectElement;
+  pick.value = lastsValue(newLasts.get(p.id) ?? null);
+  pick.addEventListener("change", () => newLasts.set(p.id, lastsFrom(pick.value)));
+  return h("label", { class: "share-lasts-row" }, "New links last ", pick);
+}
+
+/** In the history: make a secret link last a new length from now, renewing one that ran out. */
+function changeLastsPicker(p: Project, v: InviteView): HTMLElement {
+  const verb = v.status === "expired" ? "Renew for" : "Change to";
+  const pick = h("select", { class: "share-lasts", "aria-label": `${verb}: ${inviteTitle(v)}` }, ...lastsOptions(`${verb}…`)) as HTMLSelectElement;
+  pick.addEventListener("change", () => {
+    if (pick.value) changeLasts(p, v, lastsFrom(pick.value));
+  });
+  return h("div", { class: "share-invite-lasts" }, pick);
+}
+
+function changeLasts(p: Project, v: InviteView, ms: number | null) {
+  signedIn(sharing(p), () =>
+    void runSignedIn(p, async () => {
+      await call("room_link_lasts", { id: p.id, link: v.id, lasts: ms });
+      edited(p.id);
+      void loadInvites(p);
+      const length = LINK_LASTS.find((l) => l.ms === ms)?.label.toLowerCase();
+      notes.set(p.id, ms === null ? `${inviteTitle(v)} now works until it's revoked.` : `${inviteTitle(v)} now works for ${length} from now.`);
+    }),
+  );
 }
 
 /** How long a role's copy icon shows its check. */
@@ -411,7 +496,7 @@ function createLink(p: Project, role: RoomRole, bead?: string, canvas?: string) 
     void runSignedIn(p, async () => {
       let l: LinkView;
       try {
-        l = await call<LinkView>("room_link", { id: p.id, role, name: p.name });
+        l = await call<LinkView>("room_link", { id: p.id, role, name: p.name, lasts: newLasts.get(p.id) ?? null });
       } catch (e) {
         slot.fail(e);
         throw e;
@@ -464,7 +549,7 @@ function revokeAll(p: Project) {
 
 /** Closed cards offer to create a link or open the link that's already there. */
 function roleCard(p: Project, card: (typeof ROLE_CARDS)[number], at: number, bead?: string, canvas?: string): HTMLElement {
-  const l = linkFor(links.get(p.id), card.role);
+  const l = linkFor(liveLinks(links.get(p.id)), card.role);
   const label = `${card.label} secret link`;
   const open = openCards.get(p.id) === card.role;
   // Until the first read answers, a card can't tell whether its role has a link.
@@ -487,7 +572,7 @@ function roleCard(p: Project, card: (typeof ROLE_CARDS)[number], at: number, bea
               ? h("span", { class: "share-copied", role: "status" }, icon(Check, 14), "Copied")
               : iconButton(Link, `Copy ${label}`, () => copyLink(p, l, bead, canvas), "share-copy"),
           ),
-          h("div", { class: "share-link-acts" }, joined, button("Revoke", () => revokeLink(p, l), "link")),
+          h("div", { class: "share-link-acts" }, joined, h("span", { class: "share-expiry" }, linkExpiry(l)), button("Revoke", () => revokeLink(p, l), "link")),
         ]
       : [focusKeyed(button([icon(Link, 14), "Share secret link"], toggle, "btn share-existing link-action"), `${roleKey}-share`, roleKey), joined];
   return h(
@@ -857,6 +942,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
     section(
       Link,
       "Share a secret link",
+      lastsPicker(p),
       h("div", { class: `share-roles${openCards.has(p.id) ? " has-open" : ""}` }, ...ROLE_CARDS.map((c, i) => roleCard(p, c, i, bead, canvas))),
       linkError ? h("div", { class: "room-note", role: "alert" }, linkError, " ", tryAgain(p)) : null,
     ),

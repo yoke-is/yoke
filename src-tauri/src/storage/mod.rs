@@ -1,4 +1,4 @@
-//! The host picks the providers on creation and can switch an existing Board.
+//! The host picks the providers on creation and can take a Linear Board back to Beads.
 //! Keep credentials in Keychain. Never send stored secrets back to a window.
 use crate::bridge::{BridgeError, Result};
 #[cfg(not(test))]
@@ -14,7 +14,7 @@ mod cloud;
 pub(crate) use cloud::{change_memory, MemoryChoice};
 mod linear;
 mod tracker;
-pub(crate) use tracker::{linear_destinations, switch, verify_selection, Destination, Selection};
+pub(crate) use tracker::switch_to_beads;
 mod memories;
 mod pg;
 mod tasks;
@@ -145,19 +145,14 @@ fn secure_url(s: &str) -> bool {
 
 impl Setup {
     fn validate(&self) -> Result<()> {
+        if self.plan.tasks == Tasks::Linear {
+            return Err(refused(
+                "Yoke no longer connects projects to Linear. Choose Beads or Postgres for tasks.",
+            ));
+        }
         let c = &self.credentials;
         if self.plan.postgres() {
             pg::config(&c.database)?;
-        }
-        if self.plan.tasks == Tasks::Linear
-            && (c.linear.trim().is_empty()
-                || c.team.is_empty()
-                || !c
-                    .team
-                    .chars()
-                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '_'))
-        {
-            return Err(refused("Enter a Linear team key and personal API key."));
         }
         if self.plan.memories == Memories::MemoryCloud {
             cloud::validate(c)?;
@@ -184,15 +179,10 @@ impl Setup {
 
     // Run checks before publishing the project. A credentials failure must
     // never leave a project running with the default providers.
-    pub fn prepare(&mut self, dir: &Path, id: &str) -> Result<()> {
+    pub fn prepare(&self, dir: &Path, id: &str) -> Result<()> {
         self.validate()?;
         if !self.plan.remote() {
             return Ok(());
-        }
-        let c = &self.credentials;
-        if self.plan.tasks == Tasks::Linear {
-            self.credentials.team_id = linear::team(dir, c)?;
-            self.credentials.linear_project = None;
         }
         let c = &self.credentials;
         if self.plan.memories == Memories::MemoryStack {

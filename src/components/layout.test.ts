@@ -362,7 +362,7 @@ describe("toolbar", () => {
     ["add", "chat", "Add project", ""],
     ["view", "library", "Library", "Yoke › "],
     ["view", "memory", "Memory", "Yoke › "],
-  ])("puts a Project › Page (or Yoke › Page) breadcrumb with Here/Away and Stop on every top-level page (%s %s)", async (mode, view, name, project) => {
+  ])("puts a Project › Page (or Yoke › Page) breadcrumb with Here/Away and no Stop on every top-level page (%s %s)", async (mode, view, name, project) => {
     const { stop } = await import("../stop");
     stop.state = { stopped: false, running: [], saved: true, global_key: true };
     app.state.mode = { kind: mode };
@@ -376,7 +376,7 @@ describe("toolbar", () => {
       expect(bar.querySelector("h1")).toBeNull();
       expect(bar.querySelector(".view-toggle")).toBeNull();
       expect(bar.querySelector('[aria-label="Here or Away"], .availability')).not.toBeNull();
-      expect(bar.lastElementChild?.classList.contains("stop-act")).toBe(true);
+      expect(bar.querySelector(".stop-act, [aria-label=\"Stop\"]")).toBeNull();
       crumb.querySelector<HTMLButtonElement>("button")!.click();
       if (mode === "view") {
         expect(app.setView).toHaveBeenCalledWith("chat");
@@ -463,12 +463,12 @@ describe("toolbar", () => {
     expect(bar.querySelector(".view-toggle")).not.toBeNull();
   });
 
-  it("keeps Stop after every host toolbar action", async () => {
+  it("has no Stop in the project's bar: the host's actions end it", async () => {
     const { stop } = await import("../stop");
     stop.state = { stopped: false, running: [], saved: true, global_key: true };
     const bar = (await import("./toolbar")).toolbar();
-    expect(bar.lastElementChild?.classList.contains("stop-act")).toBe(true);
-    expect(bar.querySelector(".bar-acts")?.nextElementSibling).toBe(bar.querySelector(".stop-act"));
+    expect(bar.querySelector(".stop-act, [aria-label=\"Stop\"]")).toBeNull();
+    expect(bar.lastElementChild?.classList.contains("bar-acts")).toBe(true);
     stop.state = null;
   });
 
@@ -478,7 +478,6 @@ describe("toolbar", () => {
     const bar = (await import("./toolbar")).toolbar();
     const names = [...bar.querySelectorAll(".bar-act")].map((b) => [b.getAttribute("aria-label"), b.querySelector(".bar-word")?.textContent]);
     expect(names).toContainEqual(["Add agents", "Add agents"]);
-    expect(names).toContainEqual(["Stop", "Stop"]);
     stop.state = null;
   });
 

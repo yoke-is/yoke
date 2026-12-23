@@ -20,7 +20,7 @@ export interface PersonFacts {
   note: string | null;
 }
 
-/** `members`: the room's people as the host's app (or an invited Owner) knows them, else null.
+/** `members`: the room's people as the host's app knows them, else null.
  *  `host`: the host's name and photo as an invited person's Yoke was given them, else null. */
 export function personFacts(
   who: Author,
