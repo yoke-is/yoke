@@ -419,11 +419,41 @@ it('takes a long backlog in a few writes and draws, so the channels and agents a
   c.g.stop();
 });
 
-it('keeps what opens around a message that does not, and says one could not be opened', async () => {
+it('takes canvas parts mixed into a backlog without splitting it, each part in order', async () => {
   const c = await catchingUp();
+  const partId = (n: number) => String(n).padStart(32, '0');
+  const part = (id: string) => ({ doc: 'task-1/plan', op: 'update', id, part: 0, parts: 1, data: 'AQID' });
+  for (let n = 1; n <= 200; n++) {
+    if (n % 2) c.frame('event', `e${n}`, n, { type: 'sent', id: `s${n}` });
+    else c.frame('yjs', `${partId(n)}-0`, n, part(partId(n)));
+  }
+  c.frame('agents', 'a1', 201, theAgents);
+  await vi.waitFor(() => expect(c.g.record.last_seq).toBe(201));
+  // The first frame is taken alone; every other message is in by the next write.
+  expect(c.writes.mock.calls.filter(([, , change]) => change).length).toBeLessThanOrEqual(3);
+  expect(Object.keys(c.g.record.events!)).toHaveLength(100);
+  const got = () => (c.g as any).canvasParts.map((p: { id: string }) => p.id);
+  await vi.waitFor(() => expect(got()).toHaveLength(100));
+  expect(got()).toEqual(Array.from({ length: 100 }, (_, n) => partId(2 * n + 2)));
+  c.g.stop();
+});
+
+it('splits a backlog too big for one write, and keeps a frame bigger than that by itself', async () => {
+  const c = await catchingUp();
+  const big = 'x'.repeat(1_100_000);
+  for (let n = 1; n <= 6; n++) c.frame('event', `e${n}`, n, { type: 'sent', id: `s${n}`, text: n === 4 ? big.repeat(3) + big : big });
+  await vi.waitFor(() => expect(c.g.record.last_seq).toBe(6), { timeout: 10_000 });
+  expect(Object.keys(c.g.record.events!)).toEqual(['e1', 'e2', 'e3', 'e4', 'e5', 'e6']);
+  expect(c.writes.mock.calls.length).toBeGreaterThan(2);
+  c.g.stop();
+});
+
+it('keeps what opens around a message that does not, and says one could not be opened', async () => {
+  const c = await catchingUp({ outbox: [] });
   c.frame('event', 'e1', 1, { type: 'sent', id: 's1' });
   c.deliver({ type: 'event', from: 'h', seq: 2, body: 'e2.v2.unreadable' });
   c.deliver('not a frame');
+  c.frame('event', 'e9', 2, null);
   c.frame('event', 'e3', 3, { type: 'sent', id: 's3' }); c.frame('agents', 'a1', 4, theAgents);
   await vi.waitFor(() => expect(c.g.record.last_seq).toBe(4));
   expect(Object.keys(c.g.record.events!)).toEqual(['e1', 'e3']); expect(c.g.record.agents).toEqual(theAgents);

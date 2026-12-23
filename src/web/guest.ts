@@ -64,7 +64,7 @@ export function parseLink(link: string, defaultRelay: string, trusted: string[],
 }
 /** The host's frames kept in the stored room. */
 const STORED = ['event', 'beads', 'agents', 'ack', 'registry', 'dm', 'channel'];
-/** The most characters of frames saved in one write, so opening a long backlog never holds the page for long. */
+/** The most characters of frames saved in one write: opening them holds the page, and other tabs' writes, meanwhile. */
 const TOGETHER_CHARS = 4 << 20;
 /** Whether a frame only changes the stored room. A wrapped room key also starts the connection again. */
 const isStored = (f: Record<string, any> | null) => STORED.includes(f?.type) && !isKeywrap(String(f!.body));
@@ -182,24 +182,29 @@ export class GuestRoom {
   }
   /** Takes what has arrived, in order. Frames that only change the stored room go together: a new
    * member's backlog is hundreds of messages with the channels and agents last, and saving and
-   * drawing each by itself keeps those off the screen for minutes. */
+   * drawing each by itself keeps those off the screen for minutes. Canvas parts among them follow
+   * in their own order: they have their own place in the backlog (`canvasSeq`), and each hello asks
+   * for the whole canvas again. */
   private async drain() {
-    const stored: Record<string, any>[] = [];
+    const stored: Record<string, any>[] = [], canvas: Record<string, any>[] = [];
     let size = 0;
     while (this.inbox.length) {
       const { ws, data } = this.inbox[0];
       if (ws !== this.socket) { this.inbox.shift(); continue; }
       let f;
-      try { f = JSON.parse(data); } catch (e) { if (stored.length) break; this.inbox.shift(); throw e; }
+      try { f = JSON.parse(data); } catch (e) { if (stored.length || canvas.length) break; this.inbox.shift(); throw e; }
+      if (f?.type === 'yjs') { this.inbox.shift(); canvas.push(f); continue; }
       if (!isStored(f)) {
-        if (stored.length) break;
+        if (stored.length || canvas.length) break;
         this.inbox.shift();
         return this.onFrame(f);
       }
       if (stored.length && size + data.length > TOGETHER_CHARS) break;
       this.inbox.shift(); stored.push(f); size += data.length;
     }
-    if (stored.length) await this.onStored(stored);
+    const ws = this.socket;
+    try { if (stored.length) await this.onStored(stored); }
+    finally { for (const f of canvas) if (ws === this.socket) await this.onFrame(f); }
   }
   async onFrame(f: Record<string, any>) {
     if (this.stopped) return;
@@ -305,6 +310,7 @@ export class GuestRoom {
         record.registry = body;
         return true;
       }
+      if (f.type === 'event' && (!body || typeof body !== 'object')) throw new Error('Not an event.');
       if (f.type === 'event' && /^e\d+$/.test(opened.id)) (record.events ??= {})[opened.id] ??= body;
       if (f.type === 'beads') record.beads = body;
       if (f.type === 'agents') record.agents = body;
