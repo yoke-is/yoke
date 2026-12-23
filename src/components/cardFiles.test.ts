@@ -118,7 +118,7 @@ describe("a card's Files", () => {
     invited("collaborator");
     library.items = "unread";
     const { addToCard, cardFiles } = await import("./cardFiles");
-    expect(cardFiles(p, "yoke-t1", false)!.querySelector("p.muted")!.textContent).toBe("Files added here are kept in the Library, labelled with this task. Open the Library to see any already here.");
+    expect(cardFiles(p, "yoke-t1", false)!.querySelector(".card-files-unread")!.textContent).toBe("Open the Library to see files already on this task.");
     expect(library.read).toBe(0);
     app.call.mockResolvedValueOnce({ id: "i1", title: "a.png", card: "yoke-t1", added_at: 1 });
     await addToCard(p, "yoke-t1", [file("a.png")]);

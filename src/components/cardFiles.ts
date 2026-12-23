@@ -66,8 +66,8 @@ export function cardFilesKey(p: Project, card: string): string {
   return JSON.stringify([Array.isArray(items) ? cardItems(items, card).map((i) => [i.id, i.title]) : items, adding.get(key) ?? [], why(key)]);
 }
 
-/** The card's Files: a tile for each item added on it, and for whoever may add a way to add more, by
- *  the button or by dropping files on the section. Null when there is nothing to show or do. */
+/** The card's Files: a tile for each item added on it, and for the host a way to add more, by
+ *  the button or by dropping files on the section, as for an invited person who may add. Null when there is nothing to show or do. */
 export function cardFiles(p: Project, card: string, epic: boolean): HTMLElement | null {
   const items = libraryItemsIn(p);
   const mine = Array.isArray(items) ? cardItems(items, card) : [];
@@ -88,11 +88,12 @@ export function cardFiles(p: Project, card: string, epic: boolean): HTMLElement 
   add?.addEventListener("click", () => input.click());
   const status = busy.length ? h("p", { class: "muted card-files-adding", role: "status" }, `Adding ${busy.join(", ")}…`)
     : typeof items === "string" && items !== "loading" && items !== "unread" ? h("p", { class: "error" }, `Couldn't read the Library: ${items}`)
+    : items === "unread" && may ? h("p", { class: "muted card-files-unread" }, `Open the Library to see files already on this ${kind}.`)
     : null;
   const section = h("section", { class: "task-section card-files", "data-task-section": "files" },
     h("h3", {}, mine.length ? `Files (${mine.length})` : "Files"),
     mine.length ? h("div", { class: "card-files-tiles" }, ...mine.map((i) => libraryTile(p, i))) : null,
-    !mine.length && may ? h("p", { class: "muted" }, `Files added here are kept in the Library, labelled with this ${kind}.${items === "unread" ? " Open the Library to see any already here." : ""}`) : null,
+    !mine.length && may ? h("p", { class: "muted" }, `Files added here are kept in the Library, labelled with this ${kind}.`) : null,
     status,
     reason ? h("p", { class: "error card-files-error", role: "alert" }, reason) : null,
     may ? h("div", { class: "card-files-actions" }, add, input) : null);
