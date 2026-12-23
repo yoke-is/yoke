@@ -66,7 +66,7 @@ export function createChat(deps: ChatDeps): Chat {
   const heard = h("div", { class: "chat-heard", role: "status" });
   const el = h("div", { class: "phone chat" }, head, page, h("div", { class: "chat-composer" }, heard, box, h("div", { class: "chat-buttons" }, sendButton, holdButton, speakButton)));
 
-  const talk = createTalk({ voice: deps.voice, send: sendSpoken, changed: drawTalk });
+  const talk = createTalk({ voice: deps.voice, place: () => s?.project.id ?? "", send: sendSpoken, keep: keepSpoken, changed: drawTalk });
   /** Agents' messages already here, or already read, while this chat is open. */
   let known = new Set<string>();
 
@@ -82,15 +82,26 @@ export function createChat(deps: ChatDeps): Chat {
   holdButton.addEventListener("contextmenu", (e) => e.preventDefault());
   for (const b of [holdButton, speakButton]) b.addEventListener("mousedown", (e) => e.preventDefault());
 
-  /** What was said goes after what was typed, as one message. */
-  function sendSpoken(words: string) {
-    if (!s) return;
-    const typed = box.value.trim();
-    box.value = "";
-    drafts.delete(s.project.id);
-    dispatch(s.project.id, typed ? `${typed} ${words}` : words);
+  /** What was typed in `project`'s text box, with `words` after it. */
+  const withDraft = (project: string, words: string) => `${drafts.get(project)?.trim() ?? ""} ${words}`.trim();
+
+  function setDraft(project: string, text: string) {
+    drafts.set(project, text);
+    if (s?.project.id !== project) return;
+    box.value = text;
     fit();
-    toEnd();
+  }
+
+  /** What was said goes after what was typed, as one message. */
+  function sendSpoken(project: string, words: string) {
+    const text = withDraft(project, words);
+    setDraft(project, "");
+    dispatch(project, text);
+    if (s?.project.id === project) toEnd();
+  }
+
+  function keepSpoken(project: string, words: string) {
+    setDraft(project, withDraft(project, words));
   }
 
   function drawTalk() {
@@ -249,6 +260,7 @@ export function createChat(deps: ChatDeps): Chat {
     refresh: () => pending.forEach((p) => p.id && refreshOne(p.id)),
     update(next) {
       const opened = s?.project.id !== next.project.id;
+      if (opened) talk.off();
       s = next;
       head.replaceChildren(
         h("div", { class: "head-row" }, button("Projects", deps.back, "chat-back"), h("h1", {}, next.project.name), ...next.stop.button),
@@ -257,7 +269,6 @@ export function createChat(deps: ChatDeps): Chat {
       );
       if (opened) {
         drawn.clear();
-        talk.off();
         known = new Set(chatLines(next.events).map((l) => l.key));
         box.value = drafts.get(next.project.id) ?? "";
       }

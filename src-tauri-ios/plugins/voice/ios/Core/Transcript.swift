@@ -9,18 +9,22 @@ public struct Transcript {
     private var done = ""
     /// The stretch it is still working on.
     private var current = ""
+    /// Where in the recording the finished stretches end, in seconds; 0 while iOS hasn't said.
+    private var doneAt: TimeInterval = 0
 
     public init() {}
 
     public var text: String { Transcript.join(done, current) }
 
-    /// `heard`: iOS's newest reading. `ends`: it closes a stretch.
-    public mutating func take(_ heard: String, ends: Bool) {
+    /// `heard`: iOS's newest reading. `ends`: it closes a stretch. `from`, `to`: where in the
+    /// recording its words are, in seconds; both 0 in a reading iOS hasn't placed yet.
+    public mutating func take(_ heard: String, ends: Bool, from: TimeInterval = 0, to: TimeInterval = 0) {
         let words = heard.trimmingCharacters(in: .whitespacesAndNewlines)
         // Nothing in a closing report: what was read before it stands.
-        if !words.isEmpty { current = rest(of: words) }
+        if !words.isEmpty { current = doneAt > 0 && from >= doneAt ? words : rest(of: words) }
         if ends {
             done = text
+            doneAt = max(doneAt, to)
             current = ""
         }
     }

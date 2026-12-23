@@ -72,11 +72,10 @@ class VoicePlugin: Plugin, AVSpeechSynthesizerDelegate {
                 do {
                     try self.listen(args.onHeard)
                     invoke.resolve()
-                } catch let e as Unavailable {
-                    invoke.reject(e.message, code: e.code)
                 } catch {
                     self.drop()
-                    invoke.reject(error.localizedDescription, code: "failed")
+                    let why = error as? Unavailable
+                    invoke.reject(why?.message ?? error.localizedDescription, code: why?.code ?? "failed")
                 }
             }
         }
@@ -144,7 +143,10 @@ class VoicePlugin: Plugin, AVSpeechSynthesizerDelegate {
             DispatchQueue.main.async {
                 guard let self = self, let r = r, self.recording === r else { return }
                 if let result = result {
-                    r.transcript.take(result.bestTranscription.formattedString, ends: result.isFinal || result.speechRecognitionMetadata != nil)
+                    let heard = result.bestTranscription
+                    let from = heard.segments.first?.timestamp ?? 0
+                    let to = heard.segments.last.map { $0.timestamp + $0.duration } ?? 0
+                    r.transcript.take(heard.formattedString, ends: result.isFinal || result.speechRecognitionMetadata != nil, from: from, to: to)
                     if r.finish == nil { r.onHeard.send(["kind": "words", "text": r.transcript.text]) }
                 }
                 if error != nil || result?.isFinal == true { self.ended(r) }
@@ -154,11 +156,12 @@ class VoicePlugin: Plugin, AVSpeechSynthesizerDelegate {
 
     /// iOS is done with the recording: hand over its words, or say it ended by itself. Its words
     /// stay for a `stop` that is still to come.
-    private func ended(_ r: Recording) {
+    private func ended(_ r: Recording, interrupted: Bool = false) {
         guard !r.over else { return }
         r.over = true
         closeMic(r)
-        if r.finish != nil { settle(r) } else { r.onHeard.send(["kind": "ended"]) }
+        release()
+        if r.finish != nil { settle(r) } else { r.onHeard.send(["kind": "ended", "interrupted": interrupted]) }
     }
 
     private func settle(_ r: Recording) {
@@ -189,13 +192,18 @@ class VoicePlugin: Plugin, AVSpeechSynthesizerDelegate {
 
     private func interrupted() {
         turn += 1
-        if let r = recording { ended(r) }
-        hushNow()
+        if let r = recording { ended(r, interrupted: true) }
+        if let r = reading {
+            reading = nil
+            synthesizer.stopSpeaking(at: .immediate)
+            r.invoke.reject("the reading was cut off", code: "interrupted")
+            release()
+        }
     }
 
     /// Give the sound back to whatever was playing.
     private func release() {
-        guard recording == nil, reading == nil else { return }
+        guard recording?.over ?? true, reading == nil else { return }
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 

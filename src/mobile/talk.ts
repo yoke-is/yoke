@@ -5,8 +5,9 @@
 export type Heard =
   /** Everything heard so far in this recording. */
   | { kind: "words"; text: string }
-  /** The recording ended by itself: a call came in, or the phone's recognizer gave up. */
-  | { kind: "ended" };
+  /** The recording ended by itself: the phone's recognizer gave up or, `interrupted`, a call came
+   *  in or the app left the screen. */
+  | { kind: "ended"; interrupted?: boolean };
 
 export interface Voice {
   /** Opens the mic, asking for permission the first time. Settles once it is listening. */
@@ -15,7 +16,8 @@ export interface Voice {
   stop(): Promise<string>;
   /** Closes the mic and drops what it heard, including a start still asking for permission. */
   cancel(): Promise<void>;
-  /** Reads `text` aloud; settles when it is read, or was hushed. */
+  /** Reads `text` aloud; settles when it is read, or was hushed. Rejects with the code
+   *  "interrupted" when a call came in or the app left the screen. */
   speak(text: string): Promise<void>;
   hush(): Promise<void>;
 }
@@ -34,7 +36,7 @@ export interface Talk {
   holdStart(): void;
   /** Let go: send what was said. */
   holdEnd(): void;
-  /** The hold was broken off (the system took the touch): send nothing. */
+  /** The hold was broken off (the system took the touch): what was said goes in the text box. */
   holdCancel(): void;
   toggleSpeak(): void;
   /** An agent's new reply, in the pieces it is read in. Read only while Speak is on. */
@@ -52,18 +54,32 @@ export const ENDS_MAX = 3;
 /** each after less than this. A quiet room ends a recording too, but not at once. */
 export const QUICK_END_MS = 3_000;
 
+export interface TalkDeps {
+  voice: Voice;
+  /** The chat that is open, to send to it even once another is. */
+  place(): string;
+  send(place: string, text: string): void;
+  /** Words that were heard but not sent: they go in the text box, for the person to decide. */
+  keep(place: string, text: string): void;
+  changed(): void;
+  now?: () => number;
+}
+
+const INTERRUPTED = "Something else took the sound, so talking stopped. Nothing half said was sent.";
 const HOLD = "Hold the button while you talk, and let go to send.";
 
 /** What to say when the mic didn't open; `code` is the plugin's. */
 export function startProblem(e: unknown): string {
-  const code = typeof e === "object" && e && "code" in e ? e.code : null;
+  const code = codeOf(e);
   if (code === "mic_denied") return "Yoke can't use the microphone. Allow it in the iPhone's Settings, under Yoke.";
   if (code === "speech_denied") return "Yoke can't use speech recognition. Allow it in the iPhone's Settings, under Yoke.";
   if (code === "unsupported") return "This iPhone can't turn speech into words by itself in your language. The keyboard's microphone still works.";
   return "The microphone didn't start. Try again.";
 }
 
-export function createTalk(d: { voice: Voice; send: (text: string) => void; changed: () => void; now?: () => number }): Talk {
+const codeOf = (e: unknown) => (typeof e === "object" && e && "code" in e ? e.code : null);
+
+export function createTalk(d: TalkDeps): Talk {
   const now = d.now ?? Date.now;
   let v: TalkView = { speak: false, phase: "idle", words: "", problem: null };
   /** Goes up whenever what is under way is dropped: an answer to an older turn counts for nothing. */
@@ -79,12 +95,27 @@ export function createTalk(d: { voice: Voice; send: (text: string) => void; chan
   };
   const quiet = () => clearTimeout(pause);
 
-  /** Drop whatever is under way, closing the mic or the voice that has it. */
+  /** End whatever is under way, closing the mic or the voice that has it. What was let go to be
+   *  sent still is: `finish` has it. */
   function drop() {
     turn++;
     quiet();
     if (v.phase === "reading") d.voice.hush().catch(() => {});
-    else if (v.phase !== "idle") d.voice.cancel().catch(() => {});
+    else if (v.phase === "starting" || v.phase === "listening") d.voice.cancel().catch(() => {});
+  }
+
+  function setAside() {
+    const words = v.words.trim();
+    if (v.phase === "listening" && words) d.keep(d.place(), words);
+  }
+
+  /** The mic or the voice was taken away: everything stops, and nothing half said is sent. */
+  function cutOff(problem: string) {
+    setAside();
+    drop();
+    heldAt = null;
+    queue = [];
+    set({ speak: false, phase: "idle", words: "", problem });
   }
 
   async function open(on: (h: Heard) => void): Promise<boolean> {
@@ -105,18 +136,19 @@ export function createTalk(d: { voice: Voice; send: (text: string) => void; chan
     return true;
   }
 
-  /** Close the mic and send what it heard. False when something else took over meanwhile. */
+  /** Close the mic and send what it heard, whatever happens meanwhile. False when something else took over. */
   async function finish(): Promise<boolean> {
     const mine = turn;
+    const place = d.place();
     quiet();
     const seen = v.words;
     set({ phase: "finishing" });
     const words = (await d.voice.stop().catch(() => seen)).trim() || seen.trim();
+    if (words) d.send(place, words);
     if (mine !== turn) return false;
     turn++;
     set({ phase: "idle", words: "" });
-    if (words) d.send(words);
-    else if (!v.speak) set({ problem: "Yoke didn't hear any words." });
+    if (!words && !v.speak) set({ problem: "Yoke didn't hear any words." });
     return true;
   }
 
@@ -127,8 +159,9 @@ export function createTalk(d: { voice: Voice; send: (text: string) => void; chan
     if (text !== undefined) {
       const mine = ++turn;
       set({ phase: "reading", words: "" });
-      await d.voice.speak(text).catch(() => {});
+      const failed = await d.voice.speak(text).then(() => null, codeOf);
       if (mine !== turn) return;
+      if (failed === "interrupted") return cutOff(INTERRUPTED);
       set({ phase: "idle" });
       return next();
     }
@@ -142,6 +175,7 @@ export function createTalk(d: { voice: Voice; send: (text: string) => void; chan
         if (h.text.trim()) pause = setTimeout(sendThenNext, PAUSE_MS);
         return;
       }
+      if (h.interrupted) return cutOff(INTERRUPTED);
       if (v.words.trim()) return sendThenNext();
       quickEnds = now() - from < QUICK_END_MS ? quickEnds + 1 : 0;
       turn++;
@@ -160,12 +194,16 @@ export function createTalk(d: { voice: Voice; send: (text: string) => void; chan
     view: () => v,
     holdStart() {
       if (heldAt !== null) return;
+      setAside();
       drop();
       queue = [];
       heldAt = now();
       v = { ...v, speak: false };
-      // A recording that ends under the finger keeps its words for the release.
-      void open((h) => h.kind === "words" && set({ words: h.text }));
+      void open((h) => {
+        if (h.kind === "words") return set({ words: h.text });
+        // Closed under the finger: what is said from now on isn't heard, so letting go must not send the rest.
+        cutOff(h.interrupted ? INTERRUPTED : v.words.trim() ? "The microphone stopped. What it heard is in the text box." : "The microphone stopped. Try again.");
+      });
     },
     holdEnd() {
       if (heldAt === null) return;
@@ -181,10 +219,12 @@ export function createTalk(d: { voice: Voice; send: (text: string) => void; chan
     holdCancel() {
       if (heldAt === null) return;
       heldAt = null;
+      setAside();
       drop();
       set({ phase: "idle", words: "" });
     },
     toggleSpeak() {
+      setAside();
       drop();
       heldAt = null;
       queue = [];
@@ -204,6 +244,7 @@ export function createTalk(d: { voice: Voice; send: (text: string) => void; chan
       heldAt = null;
       queue = [];
       if (v.phase === "idle" && !v.speak && !v.problem) return;
+      setAside();
       drop();
       set({ speak: false, phase: "idle", words: "", problem: null });
     },

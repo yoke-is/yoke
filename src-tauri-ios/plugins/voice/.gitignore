@@ -1,3 +1,5 @@
 # Copied in by the plugin's build script.
 /ios/.tauri
 /ios/.build
+# Written by the plugin's build script from its list of commands.
+/permissions/

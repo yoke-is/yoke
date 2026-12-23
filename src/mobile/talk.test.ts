@@ -11,6 +11,8 @@ function make(over: { start?: () => Promise<void> } = {}) {
   let read: (() => void) | null = null;
   const log: string[] = [];
   const sent: string[] = [];
+  const kept: string[] = [];
+  const at = { place: "p1" };
   const voice = {
     start: vi.fn((f: (h: Heard) => void) => {
       log.push("start");
@@ -23,11 +25,11 @@ function make(over: { start?: () => Promise<void> } = {}) {
     speak: vi.fn((t: string) => (log.push(`speak ${t}`), new Promise<void>((r) => (read = r)))),
     hush: vi.fn(async () => void log.push("hush")),
   };
-  const talk = createTalk({ voice, send: (t) => sent.push(t), changed: () => {} });
+  const talk = createTalk({ voice, place: () => at.place, send: (p, t) => sent.push(p === "p1" ? t : `${p}: ${t}`), keep: (_p, t) => kept.push(t), changed: () => {} });
   return {
-    talk, voice, log, sent,
+    talk, voice, log, sent, kept, at,
     say: (t: string) => { heard = t; on({ kind: "words", text: t }); },
-    end: () => on({ kind: "ended" }),
+    end: (interrupted = false) => on({ kind: "ended", interrupted }),
     readDone: async () => { read?.(); await flush(); },
   };
 }
@@ -79,16 +81,34 @@ describe("Push to Talk", () => {
     expect(t.talk.view().phase).toBe("idle");
   });
 
-  it("keeps the words of a recording that ended under the finger", async () => {
+  it("a recording that ended under the finger says so, and leaves its words to the person", async () => {
     const t = make();
     t.talk.holdStart();
     await wait(TAP_MS);
     t.say("Ship it");
     t.end();
-    t.voice.stop.mockResolvedValueOnce("");
+    expect(t.talk.view()).toMatchObject({ phase: "idle", problem: expect.stringContaining("microphone stopped") });
     t.talk.holdEnd();
     await flush();
-    expect(t.sent).toEqual(["Ship it"]);
+    expect([t.sent, t.kept]).toEqual([[], ["Ship it"]]);
+  });
+
+  it.each(["hold", "speak", "off"] as const)("what was let go to be sent goes to its own chat, whatever comes next (%s)", async (next) => {
+    const t = make();
+    t.talk.holdStart();
+    await wait(TAP_MS);
+    t.say("Ship it");
+    let words = (_: string) => {};
+    t.voice.stop.mockReturnValueOnce(new Promise((r) => (words = r)));
+    t.talk.holdEnd();
+    if (next === "hold") t.talk.holdStart();
+    if (next === "speak") t.talk.toggleSpeak();
+    if (next === "off") { t.talk.off(); t.at.place = "p2"; }
+    words("Ship it now");
+    await flush();
+    expect(t.sent).toEqual(["Ship it now"]);
+    expect(t.voice.cancel).not.toHaveBeenCalled();
+    expect(t.talk.view().phase).toBe(next === "off" ? "idle" : "listening");
   });
 
   it("says why the mic didn't open, and when nothing was heard", async () => {
@@ -107,6 +127,27 @@ describe("Push to Talk", () => {
 });
 
 describe("Speak", () => {
+  it("a phone call turns it off: nothing half said is sent, and the mic and the voice stay closed", async () => {
+    const t = make();
+    t.talk.toggleSpeak();
+    await flush();
+    t.say("Delete the");
+    t.end(true);
+    await wait(PAUSE_MS * 2);
+    expect([t.sent, t.kept]).toEqual([[], ["Delete the"]]);
+    expect(t.talk.view()).toMatchObject({ speak: false, phase: "idle", problem: expect.stringContaining("took the sound") });
+
+    const r = make();
+    r.voice.speak.mockRejectedValueOnce({ code: "interrupted" });
+    r.talk.toggleSpeak();
+    await flush();
+    r.talk.reply(["One.", "Two."]);
+    await flush();
+    expect(r.voice.speak).toHaveBeenCalledTimes(1);
+    expect(r.voice.start).toHaveBeenCalledTimes(1);
+    expect(r.talk.view().speak).toBe(false);
+  });
+
   it("sends after a pause and listens again, until it is turned off", async () => {
     const t = make();
     t.talk.toggleSpeak();
