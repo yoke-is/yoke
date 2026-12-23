@@ -197,24 +197,29 @@ it("reads a picked product folder again after Resume, keeping the line until the
   stopAll();
   const p = { id: "product-stopped", name: "Yoke", folder: "/code/yoke" } as Project;
   const STOPPED = "Everything is stopped. Resume to check what a folder deploys.";
+  let reads = 0;
   let plan: () => Promise<unknown> = () => Promise.reject({ kind: "stopped", message: STOPPED });
-  vi.mocked(call).mockImplementation((cmd: string) => cmd === "site_product_plan" ? plan() : Promise.resolve({ local: true, site: "dist", live: null, products: [] }));
+  vi.mocked(call).mockImplementation((cmd: string) => cmd === "site_product_plan" ? (reads += 1, plan()) : Promise.resolve({ local: true, site: "dist", live: null, products: [] }));
   const form = () => sitePreview(p)?.querySelector<HTMLFormElement>(".deploy-product-form");
   await vi.waitFor(() => expect(sitePreview(p)?.querySelector(".deploy-add-product")).toBeTruthy());
   sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-add-product")!.click();
+  // A Resume while no folder is picked leaves nothing to read again.
+  resumed();
+  stopAll();
   vi.mocked(open).mockResolvedValueOnce("/code/yoke/apps/web");
   form()!.querySelector<HTMLButtonElement>('[aria-label="Choose folder"]')!.click();
   await vi.waitFor(() => expect(form()!.textContent).toContain(STOPPED));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(reads, "one read for one pick").toBe(1);
   let answer: (v: unknown) => void = () => {};
-  let reads = 0;
-  plan = () => { reads += 1; return new Promise((resolve) => { answer = resolve; }); };
+  plan = () => new Promise((resolve) => { answer = resolve; });
   resumed();
-  await vi.waitFor(() => { form(); expect(reads).toBe(1); });
+  await vi.waitFor(() => { form(); expect(reads).toBe(2); });
   expect(form()!.textContent).toContain(STOPPED);
   answer({ site: "apps/web", worker: null, refused: null, without_worker: null });
   await vi.waitFor(() => expect(form()!.textContent).toContain("Publishes apps/web/."));
   expect(form()!.textContent).not.toContain(STOPPED);
-  expect(reads, "read once for one Resume").toBe(1);
+  expect(reads, "read once for one Resume").toBe(2);
 });
 it("says how many files the deploy skipped, and which", () => {
   const live = { local: true, site: "dist", live: "https://ydp-1.yoke-is.workers.dev" };

@@ -163,6 +163,7 @@ const drafts = new Map<string, Draft>();
 async function readSends(p: Project, draft: Draft, folder: string, keep = false) {
   const asked = (draft.asked ?? 0) + 1;
   draft.asked = asked;
+  draft.stale = false;
   if (!keep) draft.sends = undefined;
   let line: string;
   try { line = sendsLine(await call<Sends>("site_product_plan", { id: p.id, folder })); }
