@@ -3,7 +3,7 @@
 //! and stops them. Each stream has a token made here: it travels only in the link's fragment, and
 //! the server gets only its SHA-256. Starting, changing and stopping go in the action log.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::PathBuf;
@@ -17,6 +17,9 @@ use sha2::{Digest, Sha256};
 use crate::item_shares::Visibility;
 
 pub const FILE: &str = "streams.json";
+/// Each project whose stream the server ended by itself, kept until the host dismisses it or
+/// starts another, so its top bar says it ended rather than nothing.
+pub const ENDED_FILE: &str = "streams-ended.json";
 /// Where a stream's viewers open it: the web app's live view.
 pub const WEB_APP: &str = "https://app.yoke.is";
 /// How often the Mac asks the server how many watch, while a project with a stream is on screen.
@@ -183,6 +186,15 @@ struct Saved {
     ends_at: Option<u64>,
 }
 
+/// A project's stream the server ended by itself, without the host stopping it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ended {
+    pub project: String,
+    /// It ran to the end the server gave it when it started. False when the server ended it
+    /// sooner, as when its room or its creator's account was deleted.
+    pub reached_end: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum StreamState {
@@ -329,6 +341,12 @@ fn may_open(
     Ok(())
 }
 
+fn wall_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
 /// Who it reaches, widest last.
 fn width(visibility: Visibility) -> u8 {
     match visibility {
@@ -376,6 +394,60 @@ impl Streams {
         fs::create_dir_all(&self.dir).map_err(|_| LOCAL_WRITE.to_string())?;
         crate::setup::write_private(&self.dir.join(FILE), &value)
             .map_err(|_| LOCAL_WRITE.to_string())
+    }
+
+    /// The projects whose stream ended by itself. One that can't be read says none did.
+    fn load_ended(&self) -> Vec<Ended> {
+        fs::read(self.dir.join(ENDED_FILE))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    fn save_ended(&self, ended: &[Ended]) -> Result<(), String> {
+        let value = serde_json::to_value(ended).map_err(|_| LOCAL_WRITE.to_string())?;
+        fs::create_dir_all(&self.dir).map_err(|_| LOCAL_WRITE.to_string())?;
+        crate::setup::write_private(&self.dir.join(ENDED_FILE), &value)
+            .map_err(|_| LOCAL_WRITE.to_string())
+    }
+
+    /// Note that each of `gone`, which the server no longer serves, ended by itself; the last
+    /// one of a project is what its top bar says. `now_ms` is the wall clock, in ms since the epoch.
+    fn note_ended(&self, gone: &[Saved], now_ms: u64) {
+        let mut notes = self.load_ended();
+        for s in gone {
+            notes.retain(|n| n.project != s.project);
+            notes.push(Ended {
+                project: s.project.clone(),
+                reached_end: s.ends_at.is_some_and(|at| at <= now_ms),
+            });
+        }
+        if let Err(e) = self.save_ended(&notes) {
+            eprintln!("yoke: noting a live stream that ended: {e}");
+        }
+    }
+
+    fn forget_ended(&self, project: &str) -> Result<(), String> {
+        let mut notes = self.load_ended();
+        let before = notes.len();
+        notes.retain(|n| n.project != project);
+        if notes.len() == before {
+            return Ok(());
+        }
+        self.save_ended(&notes)
+    }
+
+    /// Whether `project`'s stream ended by itself and the host hasn't dismissed that or started
+    /// another since.
+    pub fn ended(&self, project: &str) -> Option<Ended> {
+        let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
+        self.load_ended().into_iter().find(|n| n.project == project)
+    }
+
+    /// The host has seen that `project`'s stream ended.
+    pub fn dismiss_ended(&self, project: &str) -> Result<(), String> {
+        let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
+        self.forget_ended(project)
     }
 
     fn log(&self, stream: &Saved, action: &str, undo: &str) {
@@ -459,6 +531,9 @@ impl Streams {
         streams[at].ends_at = Some(created.ends_at);
         self.save(&streams)?;
         self.log(&streams[at], "stream_start", "stop the stream");
+        if let Err(e) = self.forget_ended(project) {
+            eprintln!("yoke: clearing a live stream that ended: {e}");
+        }
         Ok(streams[at].view(None))
     }
 
@@ -622,9 +697,15 @@ impl Streams {
             }
         }
         if !ended.is_empty() {
-            for s in streams.iter().filter(|s| ended.contains(&s.id)) {
+            let gone: Vec<Saved> = streams
+                .iter()
+                .filter(|s| ended.contains(&s.id))
+                .cloned()
+                .collect();
+            for s in &gone {
                 self.log(s, "stream_ended", "start a new stream, with a new link");
             }
+            self.note_ended(&gone, wall_ms());
             streams.retain(|s| !ended.contains(&s.id));
         }
         if let Err(e) = self.save(&streams) {
@@ -774,27 +855,50 @@ impl Streams {
             .collect())
     }
 
-    /// The project's stream whose server is asked next, when its last ask is `READ_EVERY` old:
-    /// (project, id) of one that runs. None when nothing is due.
-    pub fn due(&self, project: &str, now: Instant) -> Option<(String, String)> {
+    /// The project's streams whose servers are asked next, when the last ask is `READ_EVERY` old:
+    /// the first one that runs in each room. Empty when nothing is due.
+    fn due(&self, project: &str, now: Instant) -> Vec<String> {
         let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
-        let running = self
-            .load()
-            .ok()?
-            .into_iter()
-            .find(|s| s.project == project && s.confirmed && !s.stopping)?;
         let seen = self.viewers.lock().unwrap_or_else(|e| e.into_inner());
-        let fresh = seen
-            .1
-            .get(project)
-            .is_some_and(|at| now.duration_since(*at) < READ_EVERY);
-        (!fresh).then_some((running.project, running.id))
+        let asked = seen.1.get(project);
+        if asked.is_some_and(|at| now.duration_since(*at) < READ_EVERY) {
+            return Vec::new();
+        }
+        let mut rooms = HashSet::new();
+        self.load()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|s| s.project == project && s.confirmed && !s.stopping)
+            .filter(|s| rooms.insert((s.relay.clone(), s.room.clone())))
+            .map(|s| s.id)
+            .collect()
+    }
+
+    /// Read how many watch the project's streams, when that is due, in each room it has them in,
+    /// through the API `api_for(id)` gives for the stream's room. A room that can't be read keeps
+    /// its last counts and holds up no other. Nothing is asked while everything is stopped.
+    pub fn read_due<A: StreamApi>(
+        &self,
+        project: &str,
+        now: Instant,
+        is_stopped: &dyn Fn() -> bool,
+        api_for: impl Fn(&str) -> Result<A, String>,
+    ) {
+        for id in self.due(project, now) {
+            if is_stopped() {
+                return;
+            }
+            let read = api_for(&id).and_then(|api| self.read_viewers(project, &id, &api, now));
+            if let Err(e) = read {
+                eprintln!("yoke: reading live stream viewers: {e}");
+            }
+        }
     }
 
     /// Asks the server of stream `id` how many watch each of `project`'s streams in its room. One
     /// that ran before the ask and isn't listed has reached its end: its token goes, and the log
     /// says so. A stream started while the server was asked, or one in another room, is left alone.
-    pub fn read_viewers(
+    fn read_viewers(
         &self,
         project: &str,
         id: &str,
@@ -836,6 +940,7 @@ impl Streams {
             for s in &ended {
                 self.log(s, "stream_ended", "start a new stream, with a new link");
             }
+            self.note_ended(&ended, wall_ms());
         }
         // What the server holds is what shows, as when a pause this Mac gave up on arrived after a
         // newer resume. After a change made while the list was read, the next read says.
@@ -948,6 +1053,8 @@ mod tests {
         stop_at_sign_in: RefCell<bool>,
         sign_in_fails: RefCell<bool>,
         sign_ins: RefCell<u32>,
+        /// When the server says a stream it makes ends; December 27, 2025 when unset.
+        ends_at: RefCell<Option<u64>>,
     }
 
     impl Fake {
@@ -1034,7 +1141,7 @@ mod tests {
             match self.refuse.borrow().clone() {
                 Some(e) => Err(CreateError::Refused(e)),
                 None => Ok(Created {
-                    ends_at: 1_766_793_600_000,
+                    ends_at: self.ends_at.borrow().unwrap_or(1_766_793_600_000),
                 }),
             }
         }
@@ -1488,7 +1595,7 @@ mod tests {
         let watched = start(&s, &api, Visibility::Anyone);
         let gone = start(&s, &api, Visibility::Members);
         let now = Instant::now();
-        assert_eq!(s.due("p", now), Some(("p".to_string(), watched.id.clone())));
+        assert_eq!(s.due("p", now), std::slice::from_ref(&watched.id));
         *api.listed.borrow_mut() = vec![Listed {
             id: watched.id.clone(),
             viewers: 4,
@@ -1496,8 +1603,8 @@ mod tests {
             visibility: None,
         }];
         s.read_viewers("p", &watched.id, &api, now).unwrap();
-        assert_eq!(s.due("p", now + Duration::from_secs(29)), None);
-        assert!(s.due("p", now + Duration::from_secs(30)).is_some());
+        assert!(s.due("p", now + Duration::from_secs(29)).is_empty());
+        assert_eq!(s.due("p", now + Duration::from_secs(30)).len(), 1);
         let listed = s.list("p").unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(
@@ -1511,6 +1618,57 @@ mod tests {
             (last["action"].as_str(), last["stream"].as_str()),
             (Some("stream_ended"), Some(gone.id.as_str()))
         );
+        // Its end, December 27, 2025, has passed: the project says it ran its course.
+        assert_eq!(
+            s.ended("p"),
+            Some(Ended {
+                project: "p".into(),
+                reached_end: true
+            })
+        );
+    }
+
+    #[test]
+    fn a_stream_the_server_ended_stays_ended_until_dismissed_or_another_starts() {
+        let (dir, s) = streams();
+        let api = Fake::default();
+        // Ends in 2286: the server ended it sooner, as when its room was deleted.
+        *api.ends_at.borrow_mut() = Some(9_999_999_999_999);
+        let first = start(&s, &api, Visibility::Anyone);
+        assert_eq!(s.ended("p"), None);
+        s.read_viewers("p", &first.id, &api, Instant::now())
+            .unwrap();
+        assert!(s.list("p").unwrap().is_empty());
+        let ended = Some(Ended {
+            project: "p".into(),
+            reached_end: false,
+        });
+        assert_eq!(s.ended("p"), ended);
+        assert_eq!(s.ended("other"), None);
+        // Kept on disk for the next launch, with nothing of the stream in it.
+        let again = Streams::new(dir.path().to_path_buf());
+        assert_eq!(again.ended("p"), ended);
+        let kept = fs::read_to_string(dir.path().join(ENDED_FILE)).unwrap();
+        assert!(!kept.contains(&first.id), "{kept}");
+        assert!(!kept.contains("#t="), "{kept}");
+        s.dismiss_ended("p").unwrap();
+        assert_eq!(s.ended("p"), None);
+
+        let second = start(&s, &api, Visibility::Anyone);
+        s.read_viewers("p", &second.id, &api, Instant::now() + READ_EVERY)
+            .unwrap();
+        assert!(s.ended("p").is_some());
+        start(&s, &api, Visibility::Anyone);
+        assert_eq!(s.ended("p"), None);
+    }
+
+    #[test]
+    fn a_stream_the_host_stops_is_not_said_to_have_ended_by_itself() {
+        let (_dir, s) = streams();
+        let api = Fake::default();
+        let live = start(&s, &api, Visibility::Anyone);
+        assert_eq!(s.stop("p", &live.id, &api).unwrap(), None);
+        assert_eq!(s.ended("p"), None);
     }
 
     /// Answers like `Fake`, but the person does something once the server has made its list, before
@@ -1607,6 +1765,45 @@ mod tests {
         }];
         s.read_viewers("p", &here.id, &api, Instant::now()).unwrap();
         assert_eq!(s.list("p").unwrap().len(), 2, "{}", elsewhere.id);
+    }
+
+    #[test]
+    fn each_room_the_projects_streams_are_in_is_read() {
+        let (dir, s) = streams();
+        let (here, there) = (Fake::default(), Fake::default());
+        let first = start(&s, &here, Visibility::Anyone);
+        let place = || Place {
+            relay: PLACE.relay,
+            room: "fedcba9876543210fedcba9876543210",
+        };
+        let other = |hide| {
+            s.create("p", place(), Visibility::Members, hide, &there, &|| true)
+                .unwrap()
+        };
+        let (kept, gone) = (other(true), other(false));
+        *there.listed.borrow_mut() = vec![Listed {
+            id: kept.id.clone(),
+            viewers: 3,
+            state: None,
+            visibility: None,
+        }];
+        let api_for = |id: &str| Ok(if id == first.id { &here } else { &there });
+        let now = Instant::now();
+        s.read_due("p", now, &|| true, api_for);
+        assert!(there.sent.borrow().iter().all(|l| l != "GET"));
+        // The first room can't be read: the second one still is, once.
+        *here.offline.borrow_mut() = true;
+        s.read_due("p", now, &|| false, api_for);
+        let asked = there.sent.borrow().iter().filter(|l| *l == "GET").count();
+        assert_eq!(asked, 1);
+        let listed: Vec<_> = s.list("p").unwrap();
+        let counts: Vec<_> = listed.iter().map(|v| (&v.id, v.viewers)).collect();
+        assert_eq!(counts, [(&first.id, None), (&kept.id, Some(3))]);
+        let last = log(&dir).pop().unwrap();
+        assert_eq!(
+            (last["action"].as_str(), last["stream"].as_str()),
+            (Some("stream_ended"), Some(gone.id.as_str()))
+        );
     }
 
     #[test]
@@ -2035,6 +2232,13 @@ mod tests {
         assert_eq!(
             (last["action"].as_str(), last["stream"].as_str()),
             (Some("stream_ended"), Some(gone.id.as_str()))
+        );
+        assert_eq!(
+            s.ended("p"),
+            Some(Ended {
+                project: "p".into(),
+                reached_end: true
+            })
         );
     }
 

@@ -241,6 +241,10 @@ export class ServerProject {
         return;
       }
       case 'message': if (this.channels.some(c => c.id === e.ref)) this.hear(e); return;
+      case 'message_deleted':
+        this.said.delete(e.data.id);
+        this.sending = this.sending.filter(s => s.id !== e.data.id);
+        return;
       case 'request': this.requests[e.data.id] = { state: e.data.state, reason: e.data.reason }; return;
       case 'channel': case 'channel_left': return this.takeChannels((await this.call('GET', '/channels')).channels);
       case 'member':
