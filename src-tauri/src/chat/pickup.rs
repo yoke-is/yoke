@@ -31,8 +31,6 @@ pub(super) struct Looks {
     waits: HashMap<String, Wait>,
     /// Kept waiting messages whose ticket was seen over, and since when.
     over: HashMap<String, u64>,
-    /// When the tickets of people's waiting first messages were last looked up.
-    firsts: u64,
 }
 
 #[derive(Default)]
@@ -505,12 +503,6 @@ impl Threads {
         }) else {
             return;
         };
-        // A first message's copy can stand a while after its ticket starts, so it is looked up
-        // no more often than any waiting message is.
-        let firsts = now.saturating_sub(looks.firsts) >= LOOK_MS;
-        if firsts && kept.iter().any(|e| e.first) {
-            looks.firsts = now;
-        }
         // Messages that joined one ticket share one read of it.
         let mut statuses: HashMap<(String, String), Option<String>> = HashMap::new();
         let note = |e: &waiting::Entry, what: &str| {
@@ -525,7 +517,7 @@ impl Threads {
             let Ok(k) = bridge.kitchen_of(&project) else {
                 continue;
             };
-            if unanswered.contains(&e.project) || (e.first && !answered && !firsts) {
+            if unanswered.contains(&e.project) {
                 continue;
             }
             let live = if answered {
@@ -2199,7 +2191,6 @@ pub(crate) mod tests {
     fn a_first_message_answered_in_an_earlier_turn_leaves_the_folder_at_once() {
         let s = Swarm::on("box");
         first_sent(&s, "m1", "queued");
-        // Looked up a moment ago: its answer doesn't wait for the next look.
         s.threads
             .settle_waiting(&s.rig.bridge, &s.project.id, &HashSet::new(), now_ms());
         assert!(waiting_file_of(&s, "m1").exists());
@@ -2275,18 +2266,5 @@ pub(crate) mod tests {
         s.threads
             .settle_waiting(&s.rig.bridge, &s.project.id, &HashSet::new(), now_ms());
         assert_eq!(kept(&s), ["m1"]);
-    }
-
-    #[test]
-    fn a_waiting_first_message_is_looked_up_at_most_every_half_minute() {
-        let s = Swarm::on("box");
-        first_sent(&s, "m1", "queued");
-        let before = s.status_reads();
-        let now = now_ms();
-        for at in [now, now + 1_000, now + 29_000, now + 30_000] {
-            s.threads
-                .settle_waiting(&s.rig.bridge, &s.project.id, &HashSet::new(), at);
-        }
-        assert_eq!(s.status_reads() - before, 2);
     }
 }

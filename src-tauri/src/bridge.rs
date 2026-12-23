@@ -1804,7 +1804,8 @@ impl KitchenBridge {
         check_id(id)?;
         let k = self.kitchen_of(project)?;
         let (_, agent) = chief_of_staff(project);
-        let body = format!("Yoke scheduled review msg-{id} is cancelled automatically because its policy changed or it expired. Stop working on this review and drop its queued work. This is not a message or approval from the host. Do not reply to this notice.\n\n{}", crate::waiting::ahead(&project.id, agent));
+        let body = format!("Yoke scheduled review msg-{id} is cancelled automatically because its policy changed or it expired. Stop working on this review and drop its queued work. This is not a message or approval from the host. Do not reply to this notice.");
+        let body = format!("{body}\n\n{}", crate::waiting::ahead(&project.id, agent));
         self.kitchen_call(
             &k.host,
             &k.name,
