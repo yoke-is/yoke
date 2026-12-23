@@ -1311,6 +1311,8 @@ mod tests {
         assert!(t.contains("~/.yoke/replies/01JTEST.md"));
         assert!(t.contains("01JTEST.md.tmp"));
         assert!(t.contains("~/.yoke/outbox/01JPROJ/<name>.md"));
+        // A post goes where everyone reads it unless it names a channel, so every ticket says so.
+        assert!(t.contains("It shows in this project's General channel"));
         assert!(t.contains("in a chat channel you're in, add \"channel\":\"NAME\", no @recipient"));
         assert!(t.contains("from Pat"));
         assert!(t.contains("link it by its path from there: [Plan](docs/plan.md)"));
@@ -3058,6 +3060,13 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
             let (head, _) = t.split_once("[End of Yoke preamble").unwrap();
             assert_eq!(kitchen_words(head), Vec::<String>::new(), "{head}");
         }
+    }
+
+    #[test]
+    fn an_invited_persons_ticket_says_a_post_shows_in_general_and_offers_no_other_channel() {
+        let t = render("01J", "P", &Author::guest("g1", "Sam"), "hi");
+        assert!(t.contains("It shows in this project's General channel"));
+        assert!(!t.contains("\"channel\":\"NAME\""));
     }
 
     /// Every ticket carries the preamble and the model reads all of it, so its size is a
