@@ -96,9 +96,10 @@ fn message(event: Event) -> Option<Value> {
     }
 }
 
-/// The thread without the messages the host deleted, nor their answers, as the app's window shows
-/// it (`turns` in `src/thread.ts`). A message to several agents goes only once every send of it is
-/// deleted. A delete read from a moved project's server is recorded here the same way.
+/// The thread without the messages their writers deleted, as the app's window shows it (`turns` in
+/// `src/thread.ts`): one an agent had answered says "Message deleted" above its answers, and any
+/// other goes with whatever came after. A message to several agents goes only once every send of
+/// it is deleted. A delete read from a moved project's server is recorded here the same way.
 fn undeleted(events: Vec<Event>) -> Vec<Event> {
     let deleted: HashSet<String> = (events.iter())
         .filter_map(|e| match e {
@@ -111,26 +112,10 @@ fn undeleted(events: Vec<Event>) -> Vec<Event> {
     if deleted.is_empty() {
         return events;
     }
-    let kept_groups: HashSet<String> = (events.iter())
-        .filter_map(|e| match e {
-            Event::Sent {
-                id,
-                group_id: Some(g),
-                ..
-            } if !deleted.contains(id) => Some(g.clone()),
-            _ => None,
-        })
-        .collect();
-    let gone: HashSet<String> = (events.iter())
-        .filter_map(|e| match e {
-            Event::Sent { id, group_id, .. } if deleted.contains(id) => {
-                let kept = group_id.as_ref().is_some_and(|g| kept_groups.contains(g));
-                (!kept).then(|| id.clone())
-            }
-            Event::Bot { id, .. } if deleted.contains(id) => Some(id.clone()),
-            _ => None,
-        })
-        .collect();
+    let answered = crate::chat::answered_when_deleted(&events);
+    let whole = crate::chat::deleted_whole(&events);
+    let (blank, gone): (HashSet<String>, HashSet<String>) =
+        whole.into_iter().partition(|id| answered.contains(id));
     let ids: HashSet<&str> = deleted.iter().map(String::as_str).collect();
     (events.into_iter())
         .filter(|e| match e {
@@ -139,7 +124,23 @@ fn undeleted(events: Vec<Event>) -> Vec<Event> {
             }
             Event::Posted { id, text, .. } => !crate::project_chat::post_gone(id, text, &ids),
             Event::Sent { id, .. } | Event::Bot { id, .. } => !gone.contains(id),
+            Event::Steered { id, .. } => !gone.contains(id),
             _ => true,
+        })
+        .map(|mut e| {
+            match &mut e {
+                Event::Sent {
+                    id, text, context, ..
+                } if blank.contains(id) => {
+                    *text = "Message deleted".into();
+                    *context = None;
+                }
+                Event::Bot { id, text, role, .. } if role == "me" && blank.contains(id) => {
+                    *text = "Message deleted".into();
+                }
+                _ => {}
+            }
+            e
         })
         .collect()
 }
@@ -519,15 +520,22 @@ mod tests {
     }
 
     #[test]
-    fn the_page_leaves_out_a_deleted_message_and_its_answers() {
+    fn the_page_leaves_out_a_deleted_message_but_keeps_answers_from_before() {
         let thread = vec![
             sent("m1", "Keep this", None),
             reply("m1", "On it"),
             sent("m2", "Delete this", None),
-            reply("m2", "Starting"),
             gone("m2"),
+            reply("m2", "Dropped it"),
         ];
         assert_eq!(bodies(thread), ["Keep this", "On it"]);
+        // One an agent had answered by then keeps its place and its answer, not its words.
+        let answered = vec![
+            sent("m1", "the secret", None),
+            reply("m1", "On it"),
+            gone("m1"),
+        ];
+        assert_eq!(bodies(answered), ["Message deleted", "On it"]);
     }
 
     #[test]

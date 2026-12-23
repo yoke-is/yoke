@@ -249,6 +249,9 @@ impl<'a> Outgoing<'a> {
                     ..
                 } if to == project && author.role == Role::Host => {
                     said.insert(id.as_str());
+                    if i >= start {
+                        ours.push(vec![(i, id.as_str())]);
+                    }
                 }
                 _ => {}
             }
@@ -341,7 +344,9 @@ impl<'a> Outgoing<'a> {
                     json!({ "text": shared(text), "agent": self.concierge }),
                 ))
             }
-            Event::Steered { id, text, cook, .. } if self.said.contains(id.as_str()) => {
+            Event::Steered { id, text, cook, .. }
+                if self.said.contains(id.as_str()) && !self.deleted.contains(id.as_str()) =>
+            {
                 let text = format!("@{cook} {}", shared(text));
                 Some((id.clone(), json!({ "text": text })))
             }

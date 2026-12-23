@@ -513,9 +513,10 @@ pub struct GuestRoom {
     /// An Owner's asks of the host, until the window takes each answer. Kept in memory only:
     /// the window waits on each, so after a quit nothing is waiting.
     asks: Vec<Asking>,
-    /// Messages the host's app said it cancelled, and when, shown cancelled until its own
-    /// `cancelled` line comes with the next events (seconds later). Kept in memory only.
-    cancelled: Vec<(String, u64)>,
+    /// Messages the host's app said it cancelled, when, and whether it deleted them, shown so
+    /// until its own `cancelled` line comes with the next events (seconds later). Kept in memory
+    /// only.
+    cancelled: Vec<(String, u64, bool)>,
     /// Library asks' parts with their request, until the socket sends them: one per pass,
     /// after everything else, so a big add never holds up chat, canvas, pings or Stop.
     library_out: std::collections::VecDeque<(String, Frame)>,
@@ -679,6 +680,7 @@ const ACCOUNTABLE_UNDO_OLD_HOST: &str =
 /// Why a guest's change of who is Accountable isn't sent while everything is stopped.
 const ACCOUNTABLE_STOPPED: &str = "Everything is stopped. Resume to change who is Accountable.";
 const CANCEL_STOPPED: &str = "Everything is stopped. Resume to cancel it.";
+const DELETE_STOPPED: &str = "Everything is stopped. Resume to delete it.";
 const JOBS_STOPPED: &str = "Everything is stopped. Resume to change the project's jobs.";
 
 /// What the guest says when the host's Yoke predates asking an agent by name and refuses one.
@@ -831,7 +833,10 @@ impl GuestRoom {
                 // Yoke 0.1.24 and earlier saved any refused sign-in as a removal, with no reason
                 // beside it. Connect again: the relay says so if the host did remove them.
                 j.removed = j.revoked || j.deleted || j.left_org;
-                Ok(Some(GuestRoom::open(dir, j)?))
+                let mut g = GuestRoom::open(dir, j)?;
+                // Kept by an earlier Yoke, which only hid them; saved with the next change.
+                g.blank_deleted();
+                Ok(Some(g))
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
@@ -959,7 +964,7 @@ impl GuestRoom {
         }
         use crate::room::RoomRole::{Collaborator, Lead, Owner};
         let may = match ask {
-            OwnerAsk::Accountable { .. } | OwnerAsk::Cancel { .. } => {
+            OwnerAsk::Accountable { .. } | OwnerAsk::Cancel { .. } | OwnerAsk::Delete { .. } => {
                 matches!(self.j.access, Owner | Lead | Collaborator)
             }
             // The host's app checks what a Team lead may invite, remove or revoke.
@@ -981,6 +986,7 @@ impl GuestRoom {
                     "Only an Owner or Collaborator can change who is Accountable."
                 }
                 OwnerAsk::Cancel { .. } => "Only an Owner or Collaborator can cancel a message.",
+                OwnerAsk::Delete { .. } => "Only an Owner or Collaborator can delete a message.",
                 OwnerAsk::Jobs { .. } => "Only an Owner can change the project's jobs.",
                 OwnerAsk::Hire { .. } => "Only an Owner can add agents.",
                 OwnerAsk::OfferAgent { .. } | OwnerAsk::WithdrawAgent { .. } => {
@@ -1615,6 +1621,7 @@ impl GuestRoom {
                         if let Some(channel) = e.channel {
                             self.j.in_channel.insert(n, channel);
                         }
+                        self.blank_deleted();
                     }
                 }
             }
@@ -1678,6 +1685,19 @@ impl GuestRoom {
         self.persist();
     }
 
+    /// Take the words of messages their writers deleted out of this Mac's copy of the thread.
+    fn blank_deleted(&mut self) {
+        let any = (self.j.events.values())
+            .any(|e| matches!(e, Event::Cancelled { deleted, .. } if *deleted));
+        if !any {
+            return;
+        }
+        let (at, mut events): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.j.events).into_iter().unzip();
+        crate::chat::blank_words(&mut events);
+        self.j.events = at.into_iter().zip(events).collect();
+    }
+
     /// Read a private channel's event with the key handed for it, if this person holds one that
     /// opens it. True when it is done with: read, or not a sealed event at all.
     fn open_channel(&mut self, body: &str) -> bool {
@@ -1698,6 +1718,7 @@ impl GuestRoom {
                 (Some(n), Ok(e)) => {
                     self.j.events.entry(n).or_insert(e);
                     self.j.in_channel.insert(n, channel.clone());
+                    self.blank_deleted();
                 }
                 _ => eprintln!("yoke: an unreadable message in a private channel from the host"),
             }
@@ -2194,21 +2215,23 @@ impl GuestRoom {
             (channel.zip(self.j.shared.as_ref()))
                 .is_some_and(|(id, s)| !s.channels.iter().any(|c| &c.id == id))
         };
-        let came = |c: &str| {
-            self.j
-                .events
-                .values()
-                .any(|e| matches!(e, Event::Cancelled { id, .. } if id == c))
+        let came = |c: &str, gone: bool| {
+            (self.j.events.values()).any(
+                |e| matches!(e, Event::Cancelled { id, deleted, .. } if id == c && *deleted >= gone),
+            )
         };
-        let cancelled = self.cancelled.iter().filter(|(id, _)| !came(id));
+        let cancelled = self
+            .cancelled
+            .iter()
+            .filter(|(id, _, deleted)| !came(id, *deleted));
         self.j
             .events
             .values()
             .cloned()
-            .chain(cancelled.map(|(id, at)| Event::Cancelled {
+            .chain(cancelled.map(|(id, at, deleted)| Event::Cancelled {
                 id: id.clone(),
                 at: *at,
-                deleted: false,
+                deleted: *deleted,
             }))
             .filter(|e| !closed(e))
             .map(|mut e| {
@@ -3148,10 +3171,34 @@ impl Guest {
         let ask = OwnerAsk::Cancel {
             message: message.into(),
         };
+        self.ask_cancel(room, message, ask, false)
+    }
+
+    /// Delete `message`, which this Owner or Collaborator sent, answered or not: the host's app
+    /// takes its words out of the thread and tells everyone's. Deleting it again changes nothing,
+    /// so an unanswered ask just says to try again.
+    pub fn delete(&self, room: &str, message: &str) -> Result<(), String> {
+        if self.halted.load(Ordering::SeqCst) {
+            return Err(DELETE_STOPPED.into());
+        }
+        let ask = OwnerAsk::Delete {
+            message: message.into(),
+        };
+        self.ask_cancel(room, message, ask, true)
+    }
+
+    fn ask_cancel(
+        &self,
+        room: &str,
+        message: &str,
+        ask: OwnerAsk,
+        deleted: bool,
+    ) -> Result<(), String> {
         match self.ask_host(room, ask, ASK_WAIT)? {
             Answer::Cancelled => self.with(room, |r| {
                 if !r.withdraw(message) {
-                    r.cancelled.push((message.into(), crate::chat::now_ms()));
+                    let now = crate::chat::now_ms();
+                    r.cancelled.push((message.into(), now, deleted));
                 }
             }),
             _ => Err(OTHER_ANSWER.into()),
@@ -8730,6 +8777,102 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_member_deletes_their_message_through_the_hosts_app_and_a_viewer_cannot() {
+        use crate::room::RoomRole::{Collaborator, Owner, Viewer};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let sous = FakeSous::default();
+        let mut seq = 0;
+        let delete = |message: &str| OwnerAsk::Delete {
+            message: message.into(),
+        };
+        for role in [Owner, crate::room::RoomRole::Lead, Collaborator] {
+            let relay = people(role, Collaborator);
+            h.refresh(&relay).unwrap();
+            h.admit("m1", &sous, &relay).1.unwrap();
+            g.hello(true, None, Some(role));
+            let (id, _) = ask_with(&mut h, &mut g, &relay, delete("01MSG"), &mut seq, &sous);
+            assert_eq!(g.answer(&id), Some(Ok(Answer::Cancelled)), "{role:?}");
+        }
+        assert_eq!(
+            sous.deleted.borrow().clone(),
+            vec![("01MSG".to_string(), "m1".to_string()); 3]
+        );
+        assert!(sous.cancelled.borrow().is_empty());
+        let log = std::fs::read_to_string(d.path().join("host/room-owner-actions.jsonl")).unwrap();
+        assert!(log.contains(r#""do":"delete""#), "{log}");
+        g.hello(true, None, Some(Viewer));
+        assert_eq!(
+            g.ask(delete("01MSG")),
+            Err("Only an Owner or Collaborator can delete a message.".into())
+        );
+        g.hello(true, None, Some(Collaborator));
+        let relay = people(Viewer, Collaborator);
+        h.refresh(&relay).unwrap();
+        let (id, _) = ask_with(&mut h, &mut g, &relay, delete("01MSG"), &mut seq, &sous);
+        assert!(matches!(g.answer(&id), Some(Err(_))));
+        assert_eq!(sous.deleted.borrow().len(), 3);
+        // What the host's app confirmed shows deleted at once, over an earlier cancel of it.
+        let deletes = |g: &GuestRoom| {
+            (g.thread().iter())
+                .filter(|e| matches!(e, Event::Cancelled { deleted: true, .. }))
+                .count()
+        };
+        let line = |deleted| Event::Cancelled {
+            id: "01MSG".into(),
+            at: 6,
+            deleted,
+        };
+        g.j.events.insert(98, line(false));
+        g.cancelled.push(("01MSG".into(), 7, true));
+        assert_eq!(deletes(&g), 1);
+        g.j.events.insert(99, line(true));
+        assert_eq!(deletes(&g), 1);
+    }
+
+    #[test]
+    fn a_deleted_messages_words_leave_this_mac_when_the_delete_comes() {
+        let d = tempfile::tempdir().unwrap();
+        let (h, mut g) = pair(d.path());
+        let sent: Event = serde_json::from_value(serde_json::json!({
+            "type": "sent", "id": "M", "at": 1, "text": "the secret", "to": "P", "label": "AD",
+            "context": "[Selected] secret"
+        }))
+        .unwrap();
+        let reply: Event = serde_json::from_value(serde_json::json!({
+            "type": "reply", "id": "M", "at": 2, "file": "M.md", "is_final": true, "text": "Done"
+        }))
+        .unwrap();
+        let gone = Event::Cancelled {
+            id: "M".into(),
+            at: 3,
+            deleted: true,
+        };
+        let mut seq = 0;
+        let mut hear = |g: &mut GuestRoom, n: usize, e: &Event| {
+            for f in relayed(vec![h.out_event_for_test(n, e)], HOST, &mut seq) {
+                g.on_frame(f, Instant::now());
+            }
+        };
+        hear(&mut g, 0, &sent);
+        hear(&mut g, 1, &reply);
+        let file = g.path.clone();
+        assert!(std::fs::read_to_string(&file).unwrap().contains("secret"));
+        hear(&mut g, 2, &gone);
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("secret"));
+        assert_eq!(g.j.events.len(), 3);
+        assert_eq!(g.j.events[&1], reply);
+        // Kept by a Yoke that only hid it: gone once this one opens the project.
+        g.j.events.insert(0, sent);
+        g.persist();
+        let dir = file.parent().unwrap();
+        let again = GuestRoom::load(dir).unwrap().unwrap();
+        assert!(
+            matches!(&again.j.events[&0], Event::Sent { text, context: None, .. } if text.is_empty())
+        );
+    }
+
+    #[test]
     fn an_owner_or_collaborator_cancels_through_the_hosts_app_and_a_viewer_cannot() {
         use crate::room::RoomRole::{Collaborator, Owner, Viewer};
         let d = tempfile::tempdir().unwrap();
@@ -8802,7 +8945,7 @@ pub(crate) mod tests {
                 .filter(|e| matches!(e, Event::Cancelled { id, .. } if id == "01MSG"))
                 .count()
         };
-        g.cancelled.push(("01MSG".into(), 5));
+        g.cancelled.push(("01MSG".into(), 5, false));
         assert_eq!(cancels(&g), 1);
         let line = Event::Cancelled {
             id: "01MSG".into(),

@@ -3471,9 +3471,9 @@ async fn chat_record(
     .await
 }
 
-/// Cancel unanswered message `message` in project `id`'s thread, or with `delete` delete it while
-/// no agent has replied, so it is gone for everyone; returns the whole thread. In a joined project
-/// the host's app cancels it, if this person sent it; deleting is the host's alone.
+/// Cancel unanswered message `message` in project `id`'s thread, or with `delete` delete it,
+/// answered or not, so its words are gone for everyone; returns the whole thread. In a joined
+/// project the host's app does it, if this person sent it.
 #[tauri::command]
 async fn chat_cancel(
     b: State<'_, Bridge>,
@@ -3484,15 +3484,12 @@ async fn chat_cancel(
     delete: Option<bool>,
 ) -> R<Vec<Event>> {
     if g.mode_in(&id) != guest::Mode::Host {
-        if delete == Some(true) {
-            return Err(UiError {
-                kind: "invalid".into(),
-                message: "Only the project owner can delete a message.".into(),
-            });
-        }
         let g = Arc::clone(g.inner());
         return blocking(&b, move |_| {
-            from_room(g.cancel(&id, &message))?;
+            from_room(match delete {
+                Some(true) => g.delete(&id, &message),
+                _ => g.cancel(&id, &message),
+            })?;
             from_room(g.with(&id, |r| r.thread()))
         })
         .await;
@@ -3500,7 +3497,8 @@ async fn chat_cancel(
     let t = Arc::clone(t.inner());
     blocking(&b, move |b| {
         Ok(if delete == Some(true) {
-            t.delete(b, &id, &message)?
+            t.delete(b, &id, &message, None)?;
+            t.history(&id)?
         } else {
             t.cancel(b, &id, &message)?
         })

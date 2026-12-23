@@ -691,8 +691,8 @@ export async function cancelMessage(p: Project, t: { id: string }) {
   render();
 }
 
-/** Delete the human's message drawn for `group` before any agent replied: each send is
- *  cancelled and the message is gone from this Mac's thread. A moved project's server is asked to
+/** Delete the human's message drawn for `group`: an agent still on it is told to drop it, and its
+ *  words are gone from the thread. A moved project's server is asked to
  *  delete it too, and the thread says when it may still be there. */
 export async function deleteMessage(p: Project, group: readonly Turn[]) {
   const first = group[0];

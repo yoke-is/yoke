@@ -4,6 +4,7 @@ import { BrowserStore, RoomChangedError, takeFallback, type RoomRecord, type Pen
 import { askBody, isKeywrap, unwrap } from './keywrap';
 import { isLibrary, LibraryAsks, LIBRARY_OFFLINE, type LibraryAsk } from './library';
 import { channelRefusal, channelsView, readsDue, readsFrame, takeHandout, takePrivate } from './channels';
+import { blankDeleted } from './blankDeleted';
 import { GENERAL } from '../channelsLogic';
 import type { Member } from '../room';
 import type { Part } from '../canvas/canvasSync';
@@ -250,6 +251,7 @@ export class GuestRoom {
           if (this.memberRequests.has(opened.id)) memberReply = { id: opened.id, ack: body.ack };
         }
       }
+      if (f.type === 'event' || f.type === 'channel') blankDeleted(record.events);
       const shown = new Set(Object.values(record.events ?? {}).map(e => (e as { id?: string }).id));
       if (record.outbox) record.outbox = record.outbox.filter(p => p.ack?.status !== 'sent' || !shown.has(p.ack.message));
       if (typeof f.seq === 'number') record.last_seq = f.seq;

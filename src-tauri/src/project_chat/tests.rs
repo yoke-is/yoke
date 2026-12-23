@@ -1339,7 +1339,7 @@ fn a_message_deleted_after_it_was_posted_doesnt_come_back_when_read_again() {
     place.seq = 0;
     write_json(&path(dir.path(), PROJECT), &place).unwrap();
     sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
-    assert_eq!(texts(&threads), ["my password is hunter-two", "Noted"]);
+    assert_eq!(texts(&threads), ["", "Noted"]);
 }
 
 #[test]
@@ -1580,6 +1580,12 @@ fn what_the_concierge_posts_and_the_host_types_to_an_agent_go_and_yokes_notes_st
     assert!(posted[2].get("agent").is_none());
     // Read back, none of it is shown twice.
     assert_eq!(texts(&threads), ["Hi"]);
+    // What the host typed goes from the server too when they delete it.
+    delete(&threads, "01STEER0000000000000000001");
+    for _ in 0..2 {
+        sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    }
+    assert_eq!(held(&log), ["Hi", "The build is green"]);
 }
 
 fn delete(threads: &Threads, id: &str) {

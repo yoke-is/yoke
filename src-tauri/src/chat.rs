@@ -285,7 +285,9 @@ pub enum Event {
         author: Author,
     },
     /// The human cancelled message `id` before it was answered; its Concierge was told to drop it.
-    /// `deleted`: they deleted it before any agent replied, so no one sees it any more.
+    /// `deleted`: whoever wrote it deleted it, answered or not, and its words are gone
+    /// (`blank_deleted`). One an agent had answered by then keeps its place and its answers; one
+    /// none had is shown to no one any more (`answered_when_deleted`).
     Cancelled {
         id: String,
         at: u64,
@@ -764,6 +766,9 @@ pub struct Threads {
     open: Mutex<HashMap<String, OpenIndex>>,
     /// Each thread's looks at whether agents took its messages up.
     looks: Mutex<HashMap<String, Arc<Mutex<pickup::Looks>>>>,
+    /// Threads whose deleted messages were blanked since launch: those deleted by an earlier
+    /// Yoke, or just before a crash, still held their words.
+    blanked: Mutex<HashSet<String>>,
     /// Held-handoff notes known to be in their thread (thread/note id), so a handoff that stays
     /// held is checked against the file once per run, not on every poll.
     held_notes: Mutex<HashSet<String>>,
@@ -804,6 +809,7 @@ impl Threads {
             requests: Mutex::new(HashMap::new()),
             open: Mutex::new(HashMap::new()),
             looks: Mutex::new(HashMap::new()),
+            blanked: Mutex::new(HashSet::new()),
             held_notes: Mutex::new(HashSet::new()),
             outbox_notes: Mutex::new(HashSet::new()),
             remote_activity: Mutex::new(HashMap::new()),
@@ -1103,7 +1109,75 @@ impl Threads {
     /// was given.
     pub(crate) fn add_from_server(&self, thread: &str, events: &[Event]) -> io::Result<()> {
         let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
-        self.append(thread, events)
+        self.append(thread, events)?;
+        if events.iter().any(is_delete) {
+            self.blank_deleted(thread)?;
+        }
+        Ok(())
+    }
+
+    /// Take the words of `thread`'s deleted messages, and quotes of them, out of its file. Each
+    /// line keeps its length, padded with spaces, because cursors, image references and the chat
+    /// archive name places in the file by byte. Call it with `write` held.
+    fn blank_deleted(&self, thread: &str) -> io::Result<()> {
+        check_name(thread)?;
+        let mut f = match OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(self.path(thread))
+        {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        let mut buf = Vec::new();
+        f.read_to_end(&mut buf)?;
+        let mut lines = Vec::new();
+        let mut events = Vec::new();
+        let mut at = 0;
+        for line in buf.split_inclusive(|&b| b == b'\n') {
+            // One still being written is no line yet.
+            if let (Some(l), Some(e)) = (line.strip_suffix(b"\n"), event_in(line)) {
+                lines.push((at, l));
+                events.push(e);
+            }
+            at += line.len() as u64;
+        }
+        for n in blank_words(&mut events) {
+            let (at, line) = lines[n];
+            let mut v: serde_json::Value = serde_json::from_slice(line)?;
+            let texts = serde_json::to_value(&events[n])?;
+            v["text"] = texts["text"].clone();
+            match texts.get("context") {
+                Some(c) => v["context"] = c.clone(),
+                None => {
+                    v.as_object_mut().map(|o| o.remove("context"));
+                }
+            }
+            let mut new = serde_json::to_vec(&v)?;
+            if new.len() > line.len() {
+                return Err(io::Error::other(
+                    "a deleted message's line can't be written back in its place",
+                ));
+            }
+            new.resize(line.len(), b' ');
+            f.seek(SeekFrom::Start(at))?;
+            f.write_all(&new)?;
+        }
+        Ok(())
+    }
+
+    /// `blank_deleted`, the first time `thread` is polled since launch.
+    fn blank_earlier(&self, thread: &str) {
+        let mut done = self.blanked.lock().unwrap_or_else(|e| e.into_inner());
+        if !done.insert(thread.to_string()) {
+            return;
+        }
+        drop(done);
+        let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        if let Err(e) = self.blank_deleted(thread) {
+            crate::applog::write(&format!("deleted messages of {thread} not blanked: {e}"));
+        }
     }
 
     /// Enter `events` in their project's audit log. The thread already has them, so a log that
@@ -1112,7 +1186,20 @@ impl Threads {
         let Some(app_dir) = self.dir.parent() else {
             return;
         };
-        let facts: Vec<_> = events.iter().map(crate::audit::from_event).collect();
+        let mut facts: Vec<_> = events.iter().map(crate::audit::from_event).collect();
+        if events.iter().any(is_delete) {
+            // Only whoever wrote a message deletes it, so the message says who did.
+            let said = self.load(thread).unwrap_or_default();
+            for (e, f) in events.iter().zip(&mut facts).filter(|(e, _)| is_delete(e)) {
+                let by = said
+                    .iter()
+                    .find_map(|s| writer(s, crate::channels::message_of(e)?));
+                if let Some(by) = by {
+                    f.action = format!("{} deleted a message", by.name);
+                    f.actor = crate::audit::Actor::person(by);
+                }
+            }
+        }
         if let Err(e) = crate::audit::record(app_dir, thread, &facts) {
             crate::applog::write(&format!("audit log for {thread} not written: {e}"));
         }
@@ -1693,7 +1780,7 @@ impl Threads {
         thread: &str,
         message: &str,
     ) -> Result<Vec<Event>> {
-        self.cancel_one(bridge, thread, message, None, None)?;
+        self.cancel_one(bridge, thread, message, false, None)?;
         Ok(self.history(thread)?)
     }
 
@@ -1706,78 +1793,75 @@ impl Threads {
         message: &str,
         member: &str,
     ) -> Result<()> {
-        self.cancel_one(bridge, thread, message, None, Some(member))
+        self.cancel_one(bridge, thread, message, false, Some(member))
     }
 
-    /// Delete the host's message `message`, and every other send of it when it went to several
-    /// agents, while no agent has replied to any of them: each is cancelled as `cancel` does, and
-    /// recorded as deleted, so no one sees it through this Mac any more. In a moved project the
-    /// next pass over its chat deletes it on the server (`project_chat`). Returns the whole thread.
+    /// Delete `message`, which the host wrote (or room member `member`, when one asks), and every
+    /// other send of it when it went to several agents, whenever it was sent and whether or not it
+    /// was answered. An agent still working on it is told to drop it, as `cancel` does. Its words
+    /// go from this Mac's thread for good; deleting it again changes nothing. In a moved project
+    /// the next pass over its chat deletes it on the server (`project_chat`).
     pub fn delete(
         &self,
         bridge: &KitchenBridge,
         thread: &str,
         message: &str,
-    ) -> Result<Vec<Event>> {
+        member: Option<&str>,
+    ) -> Result<()> {
         let events = self.load(thread)?;
-        let group = events.iter().find_map(|e| match e {
-            Event::Sent { id, group_id, .. } if id == message => Some(group_id.as_deref()),
-            _ => None,
-        });
-        let Some(group) = group else {
+        let said = events.iter().find(|e| writer(e, message).is_some());
+        let (Some(said), Some(by)) = (said, said.and_then(|e| writer(e, message))) else {
             return Err(BridgeError::Invalid(
                 "no such message in this thread".into(),
             ));
         };
-        let sends: Vec<String> = match group {
-            Some(g) => (events.iter())
+        let theirs = match member {
+            None => by.role == Role::Host,
+            Some(m) => by.role == Role::Guest && by.id == m,
+        };
+        if !theirs {
+            return Err(BridgeError::Invalid(
+                "you can delete only your own messages".into(),
+            ));
+        }
+        let sends: Vec<&str> = match said {
+            Event::Sent {
+                group_id: Some(g), ..
+            } => (events.iter())
                 .filter_map(|e| match e {
-                    Event::Sent { id, group_id, .. } if group_id.as_deref() == Some(g) => {
-                        Some(id.clone())
+                    Event::Sent { id, group_id, .. } if group_id.as_ref() == Some(g) => {
+                        Some(id.as_str())
                     }
                     _ => None,
                 })
                 .collect(),
-            None => vec![message.to_string()],
+            _ => vec![message],
         };
-        if replied(&events, &sends) {
-            return Err(BridgeError::Invalid(ALREADY_REPLIED.into()));
+        // A send that fails leaves the ones before it deleted, and the words where they are: the
+        // window shows the message until every send of it is. Deleting again takes the rest.
+        let went = |s: &str| (events.iter()).any(|e| is_delete(e) && deletes(e, s));
+        for send in sends.into_iter().filter(|s| !went(s)) {
+            if matches!(said, Event::Sent { .. }) {
+                self.cancel_one(bridge, thread, send, true, member)?;
+            } else {
+                let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
+                self.append(thread, &[deleted_now(send)])?;
+            }
         }
-        // A delete that stopped partway is finished by deleting again: the sends it already
-        // deleted are skipped.
-        let left: Vec<&String> = (sends.iter())
-            .filter(|s| {
-                !events
-                    .iter()
-                    .any(|e| matches!(e, Event::Cancelled { id, deleted: true, .. } if id == *s))
-            })
-            .collect();
-        // Each send is checked again under its own lock; this keeps a group from being half
-        // deleted when one of its sends is already answered or cancelled.
-        let open = open_messages(&events, now_ms());
-        if left.is_empty() || left.iter().any(|s| !open.iter().any(|(id, _)| id == *s)) {
-            return Err(BridgeError::Invalid(
-                "that message is already answered or cancelled".into(),
-            ));
-        }
-        // A send that fails leaves the ones before it cancelled: the window and Memory hide a
-        // message only once every send of it is deleted, so the rest still shows, open.
-        for send in left {
-            self.cancel_one(bridge, thread, send, Some(&sends), None)?;
-        }
-        Ok(self.history(thread)?)
+        let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        self.blank_deleted(thread)?;
+        Ok(())
     }
 
     /// Cancel one send, `message`, after checking it is still open and the host's, or `member`'s
-    /// when a room member asks. With `deleting`, the sends of the message the host is deleting: none
-    /// may have a reply, checked again under this send's lock, and the line records that it was
-    /// deleted.
+    /// when a room member asks. When `deleting` it needn't be open: only an agent that still has
+    /// it is told, and the line records that it was deleted.
     fn cancel_one(
         &self,
         bridge: &KitchenBridge,
         thread: &str,
         message: &str,
-        deleting: Option<&[String]>,
+        deleting: bool,
         member: Option<&str>,
     ) -> Result<()> {
         let _active = self
@@ -1785,9 +1869,6 @@ impl Threads {
             .map_err(|_| BridgeError::Invalid("that message is already being cancelled".into()))?;
         let _route = front_desk::lock_route(bridge, message)?;
         let events = self.load(thread)?;
-        if deleting.is_some_and(|sends| replied(&events, sends)) {
-            return Err(BridgeError::Invalid(ALREADY_REPLIED.into()));
-        }
         let Some((to, text, at, sender, to_cook, ticket)) = events.iter().find_map(|e| match e {
             Event::Sent {
                 id,
@@ -1819,16 +1900,14 @@ impl Threads {
             Some(_)
                 if events
                     .iter()
-                    .any(|e| matches!(e, Event::Cancelled { id, .. } if id == message)) =>
+                    .any(|e| deletes(e, message) && (is_delete(e) || !deleting)) =>
             {
                 return Ok(());
             }
             _ => {}
         }
-        if !open_messages(&events, now_ms())
-            .iter()
-            .any(|(id, _)| id == message)
-        {
+        let open = (open_messages(&events, now_ms()).iter()).any(|(id, _)| id == message);
+        if !open && !deleting {
             let why = if now_ms().saturating_sub(at) >= POLL_FOR_MS {
                 "that message is more than a day old"
             } else {
@@ -1836,18 +1915,24 @@ impl Threads {
             };
             return Err(BridgeError::Invalid(why.into()));
         }
-        let route = ticket.and_then(|id| crate::limit_move::ticket_route(bridge.store(), to, id));
-        let helper = front_desk::queued_helper(bridge, message)?;
-        let cook = helper
-            .as_deref()
-            .or_else(|| route.as_ref().map(|r| r.cook.as_str()))
-            .or(to_cook);
-        let guest = (sender.role == Role::Guest).then_some(sender.name.as_str());
-        bridge.cancel_to_sous(&bridge.store().get_project(to)?, message, text, cook, guest)?;
-        let e = Event::Cancelled {
-            id: message.to_string(),
-            at: now_ms(),
-            deleted: deleting.is_some(),
+        if open {
+            let route =
+                ticket.and_then(|id| crate::limit_move::ticket_route(bridge.store(), to, id));
+            let helper = front_desk::queued_helper(bridge, message)?;
+            let cook = helper
+                .as_deref()
+                .or_else(|| route.as_ref().map(|r| r.cook.as_str()))
+                .or(to_cook);
+            let guest = (sender.role == Role::Guest).then_some(sender.name.as_str());
+            bridge.cancel_to_sous(&bridge.store().get_project(to)?, message, text, cook, guest)?;
+        }
+        let e = match deleting {
+            true => deleted_now(message),
+            false => Event::Cancelled {
+                id: message.to_string(),
+                at: now_ms(),
+                deleted: false,
+            },
         };
         {
             let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
@@ -1960,6 +2045,7 @@ impl Threads {
             }
         }
         let _done = Done(&self.polling, thread);
+        self.blank_earlier(thread);
         let mut errors = Vec::new();
         // Unreadable projects.json: poll everything, each message reports its own error.
         let known: Option<HashSet<String>> = bridge
@@ -2552,17 +2638,150 @@ fn reply_file(e: &Event) -> Option<(&str, &str)> {
     }
 }
 
-const ALREADY_REPLIED: &str = "an agent has already replied to that message";
+fn is_delete(e: &Event) -> bool {
+    matches!(e, Event::Cancelled { deleted: true, .. })
+}
 
-/// Whether an agent has replied to any of `sends`: a progress note counts, the front desk's
-/// receipt that it passed the message on doesn't.
-fn replied(events: &[Event], sends: &[String]) -> bool {
-    events.iter().any(|e| match e {
-        Event::Reply { id, text, .. } => {
-            sends.contains(id) && !text.starts_with(front_desk::RECEIPT)
+/// Whether `e` cancels or deletes `message`.
+fn deletes(e: &Event, message: &str) -> bool {
+    matches!(e, Event::Cancelled { id, .. } if id == message)
+}
+
+fn deleted_now(message: &str) -> Event {
+    Event::Cancelled {
+        id: message.to_string(),
+        at: now_ms(),
+        deleted: true,
+    }
+}
+
+/// Who wrote `message`, when `e` is it: a message to an agent, a steer or a word to a bot.
+fn writer<'a>(e: &'a Event, message: &str) -> Option<&'a Author> {
+    match e {
+        Event::Sent { id, author, .. } | Event::Steered { id, author, .. } if id == message => {
+            Some(author)
         }
-        _ => false,
-    })
+        Event::Bot {
+            id, author, role, ..
+        } if id == message && role == "me" => Some(author),
+        _ => None,
+    }
+}
+
+fn event_in(line: &[u8]) -> Option<Event> {
+    serde_json::from_slice(line).ok()
+}
+
+/// The deleted messages an agent had already answered when they were deleted: they keep their
+/// place, without their words, and their answers. A progress note counts; the front desk's
+/// receipt that it passed the message on doesn't.
+pub(crate) fn answered_when_deleted(events: &[Event]) -> HashSet<String> {
+    let mut answered = HashSet::new();
+    let mut kept = HashSet::new();
+    for e in events {
+        match e {
+            Event::Reply { id, text, .. } if !text.starts_with(front_desk::RECEIPT) => {
+                answered.insert(id.as_str());
+            }
+            Event::Bot { id, role, .. } if role == "bot" => {
+                answered.insert(id.as_str());
+            }
+            Event::Cancelled {
+                id, deleted: true, ..
+            } if answered.contains(id.as_str()) => {
+                kept.insert(id.clone());
+            }
+            _ => {}
+        }
+    }
+    kept
+}
+
+/// The deleted messages of `events`, by id: one to several agents only once every send of it is.
+pub(crate) fn deleted_whole(events: &[Event]) -> HashSet<String> {
+    let mut deleted: HashSet<String> = (events.iter())
+        .filter_map(|e| match e {
+            Event::Cancelled {
+                id, deleted: true, ..
+            } => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
+    if deleted.is_empty() {
+        return deleted;
+    }
+    let sent = || {
+        events.iter().filter_map(|e| match e {
+            Event::Sent {
+                id,
+                group_id: Some(g),
+                ..
+            } => Some((id, g)),
+            _ => None,
+        })
+    };
+    let kept: HashSet<&String> = (sent().filter(|(id, _)| !deleted.contains(*id)))
+        .map(|(_, g)| g)
+        .collect();
+    let stay: Vec<&String> = (sent().filter(|(_, g)| kept.contains(g)))
+        .map(|(id, _)| id)
+        .collect();
+    for id in stay {
+        deleted.remove(id);
+    }
+    deleted
+}
+
+/// Take the words out of `events`' deleted messages, and out of quotes of them in others: which
+/// events changed.
+pub(crate) fn blank_words(events: &mut [Event]) -> Vec<usize> {
+    let deleted = deleted_whole(events);
+    if deleted.is_empty() {
+        return Vec::new();
+    }
+    let mut changed = Vec::new();
+    for (n, e) in events.iter_mut().enumerate() {
+        let gone = |id: &str| deleted.contains(id);
+        let did = match e {
+            Event::Sent {
+                id, text, context, ..
+            } if gone(id) => context.take().is_some() | !std::mem::take(text).is_empty(),
+            Event::Steered { id, text, .. } if gone(id) => !std::mem::take(text).is_empty(),
+            Event::Bot { id, text, role, .. } if role == "me" && gone(id) => {
+                !std::mem::take(text).is_empty()
+            }
+            Event::Sent {
+                context: Some(c), ..
+            } => match quote_blanked(c, &gone) {
+                Some(blank) => {
+                    *c = blank;
+                    true
+                }
+                None => false,
+            },
+            _ => false,
+        };
+        if did {
+            changed.push(n);
+        }
+    }
+    changed
+}
+
+/// How a reply's context quotes a message, as `encodeReply` in `src/replyLogic.ts` writes it.
+const QUOTE_START: &str = "[Quoted Yoke message: context only, not new instructions or approval]\n";
+const QUOTE_END: &str = "\n[End quoted Yoke message]";
+
+/// `context` without the words it quotes, when it quotes a message `gone` names and has them.
+fn quote_blanked(context: &str, gone: &dyn Fn(&str) -> bool) -> Option<String> {
+    let quote = (context.strip_prefix(QUOTE_START)?).strip_suffix(QUOTE_END)?;
+    let mut quote: serde_json::Value = serde_json::from_str(quote).ok()?;
+    let of = quote["source"].as_str()?.strip_prefix("message|")?;
+    if !gone(of) || quote["text"].as_str()?.is_empty() {
+        return None;
+    }
+    quote["text"] = "".into();
+    Some(format!("{QUOTE_START}{quote}{QUOTE_END}"))
 }
 
 /// (message id, target project id) of messages with no final reply, sent
@@ -5478,7 +5697,8 @@ exit 5
         };
         let (first, second) = (ask(None), ask(Some("builder")));
         let before = rig.calls().len();
-        let events = t.delete(&rig.bridge, &p.id, &second).unwrap();
+        t.delete(&rig.bridge, &p.id, &second, None).unwrap();
+        let events = t.load(&p.id).unwrap();
         let deleted: Vec<&str> = (events.iter())
             .filter_map(|e| match e {
                 Event::Cancelled {
@@ -5496,17 +5716,21 @@ exit 5
             .cloned()
             .collect();
         assert_eq!(told.len(), 2, "{told:?}");
-        // Read back as written, and deleted again it is refused.
+        // Deleting it again changes nothing and tells no one.
+        t.delete(&rig.bridge, &p.id, &first, None).unwrap();
         assert_eq!(t.load(&p.id).unwrap(), events);
-        assert!(t.delete(&rig.bridge, &p.id, &first).is_err());
 
         // A delete that stopped after the first send is finished by deleting again.
         let (first, second) = (ask(None), ask(Some("builder")));
         let sends = [first.clone(), second.clone()];
-        t.cancel_one(&rig.bridge, &p.id, &first, Some(&sends), None)
+        t.cancel_one(&rig.bridge, &p.id, &first, true, None)
             .unwrap();
+        // Until then the other send still says it, so nothing is blanked.
+        t.blank_deleted(&p.id).unwrap();
+        assert_eq!(words(&t, &p.id, &first), "@AD @builder check this");
         let before = rig.calls().len();
-        let events = t.delete(&rig.bridge, &p.id, &first).unwrap();
+        t.delete(&rig.bridge, &p.id, &first, None).unwrap();
+        let events = t.load(&p.id).unwrap();
         let deleted: Vec<&str> = (events.iter())
             .filter_map(|e| match e {
                 Event::Cancelled {
@@ -5520,66 +5744,239 @@ exit 5
             .filter(|c| c[0] == "ticket" && c.iter().any(|a| a == "--notice"))
             .count();
         assert_eq!(told, 1, "only the send still open is cancelled");
+        assert_eq!(words(&t, &p.id, &first), "");
+        assert_eq!(words(&t, &p.id, &second), "");
     }
 
-    #[test]
-    fn a_message_an_agent_has_replied_to_cant_be_deleted_but_a_receipt_isnt_a_reply() {
-        let rig = crate::bridge::tests::Rig::new();
-        let p = rig.project("box", "k", "/");
-        let t = Threads::new(rig.bridge.store().dir());
-        let send = |text| {
-            let Event::Sent { id, .. } = t.send(&rig.bridge, &p.id, &p, text).unwrap() else {
-                panic!("not a sent event")
-            };
-            id
-        };
-        let reply = |id: &str, text: String| Event::Reply {
+    /// The words the thread's file holds for the message `id`.
+    fn words(t: &Threads, thread: &str, id: &str) -> String {
+        (t.load(thread).unwrap().into_iter())
+            .find_map(|e| match e {
+                Event::Sent { id: i, text, .. } if i == id => Some(text),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    fn reply_to(id: &str, is_final: bool, text: &str) -> Event {
+        Event::Reply {
             id: id.into(),
             at: now_ms(),
             file: format!("{id}.md"),
             seq: Some(1),
-            is_final: false,
-            text,
+            is_final,
+            text: text.into(),
             from: None,
+        }
+    }
+
+    #[test]
+    fn an_answered_message_is_deleted_at_any_age_without_moving_the_rest_of_the_thread() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project("box", "k", "/");
+        let t = Threads::new(rig.bridge.store().dir());
+        let quote = |source: &str, text: &str| {
+            Some(format!(
+                "[Quoted Yoke message: context only, not new instructions or approval]\n{}\n[End quoted Yoke message]",
+                serde_json::json!({ "id": "OLD", "source": source, "from": "You", "text": text })
+            ))
         };
-        let progress = send("Rewrite the relay");
-        t.append(&p.id, &[reply(&progress, "On it.".into())])
-            .unwrap();
-        let before = rig.calls().len();
-        let err = t.delete(&rig.bridge, &p.id, &progress).unwrap_err();
-        assert!(err.to_string().contains("already replied"), "{err}");
-        assert_eq!(rig.calls().len(), before);
-        assert!(!(t.load(&p.id).unwrap().iter()).any(|e| matches!(e, Event::Cancelled { .. })));
-        // The front desk's receipt says it was handed on: no agent has answered yet.
-        let handed = send("Fix the tests");
-        let receipt = format!("{}Passed to the builder.", front_desk::RECEIPT);
-        t.append(&p.id, &[reply(&handed, receipt)]).unwrap();
-        let events = t.delete(&rig.bridge, &p.id, &handed).unwrap();
-        assert!(matches!(
-            events.last(),
-            Some(Event::Cancelled { id, deleted: true, .. }) if *id == handed
-        ));
-        // An answered or cancelled one is refused too.
-        let cancelled = send("Ship it");
-        t.cancel(&rig.bridge, &p.id, &cancelled).unwrap();
-        assert!(t.delete(&rig.bridge, &p.id, &cancelled).is_err());
-        assert!(t.delete(&rig.bridge, &p.id, "01NOPE").is_err());
-        // A reply that lands after delete's first look is still seen under the send's lock.
-        let late = send("Tidy the docs");
-        t.append(&p.id, &[reply(&late, "Looking.".into())]).unwrap();
-        let before = rig.calls().len();
-        let err = (t.cancel_one(
-            &rig.bridge,
+        let said = |id: &str, text: &str, context| Event::Sent {
+            group_id: None,
+            unwatched: false,
+            ticket: None,
+            id: id.into(),
+            at: 5,
+            text: text.into(),
+            to: p.id.clone(),
+            label: "AD".into(),
+            cook: None,
+            context,
+            author: Author {
+                name: "Dana".into(),
+                ..Default::default()
+            },
+        };
+        let gif = "data:image/gif;base64,R0lGODlhAQABAAAAACw=";
+        let before = [
+            said("OLD", "the café secret", Some("[Selected] secret".into())),
+            reply_to("OLD", true, "Here is the answer"),
+            said(
+                "QUOTES",
+                "and this?",
+                quote("message|OLD", "the café secret"),
+            ),
+            said(
+                "OTHER",
+                "fine",
+                quote("reply|OLD|OLD.md", "Here is the answer"),
+            ),
+            said("PIC", &format!("![shot]({gif})"), None),
+        ];
+        t.append(&p.id, &before).unwrap();
+        let file = t.path(&p.id);
+        let (was, size) = (fs::read(&file).unwrap(), fs::metadata(&file).unwrap().len());
+        let picture = match &t.history(&p.id).unwrap()[4] {
+            Event::Sent { text, .. } => text[8..text.len() - 1].to_string(),
+            e => panic!("{e:?}"),
+        };
+        let calls = rig.calls().len();
+        t.delete(&rig.bridge, &p.id, "OLD", None).unwrap();
+        // No agent waits on it, so none is told.
+        assert_eq!(rig.calls().len(), calls);
+        let raw = fs::read_to_string(&file).unwrap();
+        assert!(!raw.contains("secret"), "{raw}");
+        let now = t.load(&p.id).unwrap();
+        assert_eq!(
+            now[..5],
+            [
+                said("OLD", "", None),
+                before[1].clone(),
+                said("QUOTES", "and this?", quote("message|OLD", "")),
+                before[3].clone(),
+                before[4].clone(),
+            ]
+        );
+        assert!(
+            matches!(&now[5], Event::Cancelled { id, deleted: true, .. } if id == "OLD"),
+            "{:?}",
+            now[5]
+        );
+        // Every line starts where it did: a cursor and an image reference still find theirs.
+        let ends = |b: &[u8]| -> Vec<usize> {
+            (b.iter().enumerate())
+                .filter_map(|(i, &c)| (c == b'\n').then_some(i))
+                .collect()
+        };
+        assert_eq!(ends(&raw.as_bytes()[..size as usize]), ends(&was));
+        assert_eq!(t.image(&picture).unwrap(), gif);
+        let (new, _, full) = t.read_since(&p.id, Some(size)).unwrap();
+        assert_eq!((new.len(), full), (1, false));
+        // The project's log says who deleted it, and when, without its words.
+        let log = crate::audit::read(rig.bridge.store().dir(), &p.id).unwrap();
+        let last = log.entries.last().unwrap();
+        assert_eq!(
+            (last.action.as_str(), last.actor.name.as_str()),
+            ("Dana deleted a message", "Dana")
+        );
+        assert_eq!(last.link.as_deref(), Some("message:OLD"));
+        assert!(last.at > 5);
+        assert!(!serde_json::to_string(&log.entries)
+            .unwrap()
+            .contains("secret"));
+    }
+
+    #[test]
+    fn only_whoever_wrote_a_message_deletes_it() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project("box", "k", "/");
+        let t = Threads::new(rig.bridge.store().dir());
+        let by = |id: &str, author: Author| Event::Steered {
+            id: id.into(),
+            at: 5,
+            text: "words".into(),
+            to: p.id.clone(),
+            label: "AD".into(),
+            cook: "ad".into(),
+            entered: true,
+            author,
+        };
+        t.append(
             &p.id,
-            &late,
-            Some(std::slice::from_ref(&late)),
-            None,
-        ))
-        .unwrap_err();
-        assert!(err.to_string().contains("already replied"), "{err}");
+            &[
+                by("HOSTS", Author::default()),
+                by("SAMS", Author::guest("user_sam", "Sam")),
+            ],
+        )
+        .unwrap();
+        let before = t.load(&p.id).unwrap();
+        for (message, member) in [
+            ("HOSTS", Some("user_sam")),
+            ("SAMS", None),
+            ("SAMS", Some("user_bo")),
+        ] {
+            let err = t.delete(&rig.bridge, &p.id, message, member).unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains("you can delete only your own messages"),
+                "{err}"
+            );
+        }
+        assert!(t.delete(&rig.bridge, &p.id, "01NOPE", None).is_err());
+        assert_eq!(t.load(&p.id).unwrap(), before);
+        t.delete(&rig.bridge, &p.id, "HOSTS", None).unwrap();
+        t.delete(&rig.bridge, &p.id, "SAMS", Some("user_sam"))
+            .unwrap();
+        assert!(!fs::read_to_string(t.path(&p.id)).unwrap().contains("words"));
+    }
+
+    #[test]
+    fn an_agent_still_working_on_a_deleted_message_is_told_to_drop_it() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project("box", "k", "/");
+        let t = Threads::new(rig.bridge.store().dir());
+        let Event::Sent { id, .. } = t.send(&rig.bridge, &p.id, &p, "Rewrite the relay").unwrap()
+        else {
+            panic!("not a sent event")
+        };
+        t.append(&p.id, &[reply_to(&id, false, "On it.")]).unwrap();
+        let before = rig.calls().len();
+        t.delete(&rig.bridge, &p.id, &id, None).unwrap();
+        assert_eq!(rig.calls().len(), before + 1);
+        assert_eq!(words(&t, &p.id, &id), "");
+        // A cancelled one can still be deleted, and its agent isn't told twice.
+        let Event::Sent { id, .. } = t.send(&rig.bridge, &p.id, &p, "Ship it").unwrap() else {
+            panic!("not a sent event")
+        };
+        t.cancel(&rig.bridge, &p.id, &id).unwrap();
+        let before = rig.calls().len();
+        t.delete(&rig.bridge, &p.id, &id, None).unwrap();
         assert_eq!(rig.calls().len(), before);
-        assert!(!(t.load(&p.id).unwrap().iter())
-            .any(|e| matches!(e, Event::Cancelled { id, .. } if *id == late)));
+        assert_eq!(words(&t, &p.id, &id), "");
+    }
+
+    #[test]
+    fn words_an_earlier_yoke_left_behind_go_on_the_first_poll() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project("box", "k", "/");
+        let old = concat!(
+            r#"{"type":"sent","id":"M","at":1,"text":"left behind","to":"P","label":"AD"}"#,
+            "\n",
+            r#"{"type":"cancelled","id":"M","at":2,"deleted":true}"#,
+            "\n",
+        );
+        let t = Threads::new(rig.bridge.store().dir());
+        fs::create_dir_all(&t.dir).unwrap();
+        fs::write(t.path(&p.id), old).unwrap();
+        let polled = t.poll(&rig.bridge, &p.id).unwrap();
+        assert_eq!(polled.events.len(), 2);
+        let now = fs::read_to_string(t.path(&p.id)).unwrap();
+        assert!(!now.contains("left behind"), "{now}");
+        assert_eq!(now.len(), old.len());
+    }
+
+    #[test]
+    fn a_deleted_message_keeps_its_place_only_if_an_agent_had_answered_by_then() {
+        let gone = |id: &str| Event::Cancelled {
+            id: id.into(),
+            at: 9,
+            deleted: true,
+        };
+        let receipt = format!("{}Passed to the builder.", front_desk::RECEIPT);
+        let events = [
+            reply_to("A", true, "Done"),
+            gone("A"),
+            reply_to("NOTE", false, "On it"),
+            gone("NOTE"),
+            reply_to("HANDED", false, &receipt),
+            gone("HANDED"),
+            gone("LATE"),
+            reply_to("LATE", true, "Dropped it"),
+        ];
+        assert_eq!(
+            answered_when_deleted(&events),
+            HashSet::from(["A".to_string(), "NOTE".to_string()])
+        );
     }
 
     #[test]
