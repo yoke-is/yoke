@@ -40,9 +40,12 @@ jobs:
       TAURI_APP_PATH: ${{ github.workspace }}/src-tauri-ios
       TAURI_FRONTEND_PATH: ${{ github.workspace }}
       # Clerk's issuer and OAuth client id are public repository variables, compiled into the app
-      # (src-tauri-ios/src/auth.rs). Without them Settings says sign-in isn't set up.
+      # (src-tauri-ios/src/auth.rs). Without them Settings says sign-in isn't set up. The TAURI_
+      # names are the ones that reach Xcode's Rust step (src-tauri-ios/build.rs).
       YOKE_CLERK_ISSUER: ${{ vars.YOKE_CLERK_ISSUER }}
       YOKE_CLERK_CLIENT_ID: ${{ vars.YOKE_CLERK_CLIENT_ID }}
+      TAURI_YOKE_CLERK_ISSUER: ${{ vars.YOKE_CLERK_ISSUER }}
+      TAURI_YOKE_CLERK_CLIENT_ID: ${{ vars.YOKE_CLERK_CLIENT_ID }}
       # The Apple team signs only from a secret, never the repo. A fork's pull request has none,
       # so it is exported only when set: Tauri reads APPLE_DEVELOPMENT_TEAM at init and at build.
       YOKE_IOS_TEAM: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}

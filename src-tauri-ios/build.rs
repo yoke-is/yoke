@@ -1,6 +1,16 @@
 fn main() {
     // Compiled into auth.rs with option_env!, so a new value must rebuild it.
-    println!("cargo:rerun-if-env-changed=YOKE_CLERK_ISSUER");
-    println!("cargo:rerun-if-env-changed=YOKE_CLERK_CLIENT_ID");
+    //
+    // Xcode's Rust step gets only the variables the Tauri CLI passes on: names starting with
+    // TAURI, WRY, CARGO_ or RUST_ (`env_vars` in tauri-cli 2.13.0's src/mobile/mod.rs). So a build
+    // through `tauri ios build` takes each value from the same name with TAURI_ in front.
+    for name in ["YOKE_CLERK_ISSUER", "YOKE_CLERK_CLIENT_ID"] {
+        let passed = format!("TAURI_{name}");
+        println!("cargo:rerun-if-env-changed={name}");
+        println!("cargo:rerun-if-env-changed={passed}");
+        if let Ok(value) = std::env::var(name).or_else(|_| std::env::var(passed)) {
+            println!("cargo:rustc-env={name}={value}");
+        }
+    }
     tauri_build::build()
 }

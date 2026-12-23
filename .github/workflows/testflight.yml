@@ -32,8 +32,12 @@ jobs:
     env:
       TAURI_APP_PATH: ${{ github.workspace }}/src-tauri-ios
       TAURI_FRONTEND_PATH: ${{ github.workspace }}
+      # Compiled into the app. The TAURI_ names are the ones that reach Xcode's Rust step
+      # (src-tauri-ios/build.rs); scripts/ios-check-sign-in.sh reads the others.
       YOKE_CLERK_ISSUER: ${{ vars.YOKE_CLERK_ISSUER }}
       YOKE_CLERK_CLIENT_ID: ${{ vars.YOKE_CLERK_CLIENT_ID }}
+      TAURI_YOKE_CLERK_ISSUER: ${{ vars.YOKE_CLERK_ISSUER }}
+      TAURI_YOKE_CLERK_CLIENT_ID: ${{ vars.YOKE_CLERK_CLIENT_ID }}
       APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}
       ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
       ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
