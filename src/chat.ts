@@ -28,7 +28,7 @@ import { ALL_AGENTS } from "./groupMentionLogic";
 import { asShown, HOST, answeredCook, authoredMentions, mentionKey, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, routeOf, isBotRoute, turns, waitingSince, type Author, type ChatEvent, type Routes, type SwarmTarget, type Target, type Turn } from "./thread";
 import { forgetList, keepList } from "./beadLists";
 import { decodeReply } from "./replyLogic";
-import { channelName, currentChannel, limitedChannel, placeSent, sendingIn } from "./components/channelsPanel";
+import { channelName, currentChannel, limitedChannel, placeArrivals, placeSent, sendingIn } from "./components/channelsPanel";
 import { GENERAL, channelAgent } from "./channelsLogic";
 
 /** A message on its way, as the chat shows it until the thread has it. `id` is the id it is sent
@@ -1007,6 +1007,7 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
   try {
     const sent = held.get(id);
     const polled = await call<AgentSnapshot>(cmd, sent ? { id, since: sent.cursor } : { id });
+    await placeArrivals(id, polled.events);
     // A project's activity failure travels apart from its messages' errors, under its own key.
     const activityKey = `activity:${id}`;
     const activity = polled.errors.find(([m]) => m === activityKey)?.[1];

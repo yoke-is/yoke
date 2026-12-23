@@ -16,6 +16,7 @@ import { avatarRow, initials } from "./memberAvatarsLogic";
 import { memberAvatar, photoAt } from "./photos";
 import { ASKED_AGAIN, ASKED_AGAIN_CHECK, LINK_LASTS, ROLE_CARDS, inviteMade, inviteState, inviteTitle, joinedText, lastsChangeable, lastsFrom, lastsValue, linkExpiry, linkFor, liveLinks, linkOn, personOutcome, revokedAllNote, waitingTitle, type InviteView, type LinkView, type RevokedAll } from "./shareLogic";
 import { icon, iconButton } from "./components/icons";
+import { placeArrivals } from "./components/channelsPanel";
 import { beadLabel } from "./boardLogic";
 import { oldLinks } from "./components/oldLinks";
 import { domainShare } from "./components/domainShare";
@@ -179,7 +180,11 @@ export function watchRooms() {
   void listen<string>("room-canvas", (e) => void import("./canvas/live").then((m) => m.hostTake(e.payload, call)).catch(() => {}));
   void listen<string>("room-changed", async (e) => {
     const id = e.payload;
-    replaceThread(id, await call<ChatEvent[]>("chat_history", { id }));
+    let events: ChatEvent[];
+    // Read afresh after a wait for the channels, so an older copy never replaces what a poll brought.
+    do events = await call<ChatEvent[]>("chat_history", { id });
+    while (await placeArrivals(id, events ?? []));
+    replaceThread(id, events);
     await load(id);
   });
 }
