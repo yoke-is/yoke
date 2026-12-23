@@ -282,6 +282,13 @@ impl Auth {
         Ok(self.person.clone())
     }
 
+    /// `account` now goes by `name`: what `person` answers from here on, if it is still them.
+    pub fn renamed(&mut self, account: &str, name: &str) {
+        if let Some(p) = self.person.as_mut().filter(|p| p.sub == account) {
+            p.name = name.into();
+        }
+    }
+
     /// Forget the session on this phone. Revoking at Clerk is best effort.
     pub fn sign_out(&mut self) -> Result<(), AuthError> {
         if let Ok(Some(refresh)) = self.refresh() {
@@ -708,6 +715,19 @@ mod tests {
             "You're signed out. Log in again."
         );
         assert!(log.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_new_name_shows_only_for_the_account_it_was_saved_on() {
+        let (cfg, _) = clerk(good);
+        let vault = Memory::default();
+        vault.set(b"rt-0").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault));
+        assert_eq!(auth.person().unwrap().unwrap().name, "Jane Doe");
+        auth.renamed("user_2", "Someone Else");
+        assert_eq!(auth.person().unwrap().unwrap().name, "Jane Doe");
+        auth.renamed("user_1", "Jane Roe");
+        assert_eq!(auth.person().unwrap().unwrap().name, "Jane Roe");
     }
 
     #[test]

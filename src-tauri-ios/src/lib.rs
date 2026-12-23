@@ -1,6 +1,7 @@
 //! Yoke for iPhone. The phone is a thin remote: it shows what the paired Mac
 //! sends and asks the Mac to act; it never runs agents itself.
 
+mod account;
 pub mod auth;
 mod link;
 mod mirror;
@@ -273,6 +274,69 @@ async fn account_state(session: tauri::State<'_, Session>) -> Result<Account, ()
     Ok(account(off_thread(&session, Auth::person).await))
 }
 
+/// The signed-in account's id when Yoke's server says it has no name others can see; `None` when it
+/// has one. An error is not an answer: the page asks for a name only on an id.
+#[tauri::command]
+async fn name_needed(session: tauri::State<'_, Session>) -> Result<Option<String>, String> {
+    name_needed_at(auth::SIGN_IN_RELAY, &session).await
+}
+
+async fn name_needed_at(base: &'static str, session: &Session) -> Result<Option<String>, String> {
+    let (jwt, account) = own_token(session).await?;
+    let needed = blocking(move || account::needs_name(base, &jwt)).await?;
+    Ok(needed.then_some(account))
+}
+
+/// Saves `name` on `account`, the one the page asked, and answers it as kept. Refused once someone
+/// else is signed in.
+#[tauri::command]
+async fn save_name(
+    account: String,
+    name: String,
+    session: tauri::State<'_, Session>,
+) -> Result<String, String> {
+    save_name_at(auth::SIGN_IN_RELAY, &session, account, name).await
+}
+
+async fn save_name_at(
+    base: &'static str,
+    session: &Session,
+    account: String,
+    name: String,
+) -> Result<String, String> {
+    let (jwt, signed_in) = own_token(session).await?;
+    if signed_in != account {
+        return Err("Someone else is signed in now, so nothing was saved.".into());
+    }
+    let kept = blocking(move || account::set_name(base, &jwt, &name)).await?;
+    let shown = kept.clone();
+    // Only what Settings shows: the name is saved whether or not this works.
+    let _ = off_thread(session, move |a| {
+        a.renamed(&account, &shown);
+        Ok(())
+    })
+    .await;
+    Ok(kept)
+}
+
+/// The session's access token and the id of the account it is for. The session isn't held while the
+/// token is used, so a slow server can't keep the link to the Mac waiting for one.
+async fn own_token(session: &Session) -> Result<(String, String), String> {
+    let jwt = off_thread(session, Auth::access_token)
+        .await
+        .map_err(|e| e.to_string())?;
+    let account = push::subject(&jwt).ok_or("Yoke couldn't read your sign-in. Try again.")?;
+    Ok((jwt, account))
+}
+
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|_| "That didn't finish. Try again.".to_string())?
+}
+
 /// Shows Clerk's page in the sign-in sheet and finishes the sign-in from its redirect.
 #[tauri::command]
 async fn sign_in(
@@ -429,6 +493,8 @@ pub fn run() {
             unpair,
             register_push,
             account_state,
+            name_needed,
+            save_name,
             sign_in,
             sign_out,
             link_state,
@@ -462,6 +528,83 @@ mod tests {
             unknown,
             serde_json::json!({"kind": "unknown", "error": "Sign-in didn't finish: couldn't reach Clerk"})
         );
+    }
+
+    /// Signed in as `user_1`: one fake serves both Clerk's token and Yoke's account.
+    fn signed_in(
+        requests: usize,
+        profile: &'static str,
+    ) -> (
+        &'static str,
+        Session,
+        std::thread::JoinHandle<Vec<push::tests::Request>>,
+    ) {
+        let (url, server) = push::tests::fake(requests, move |_, r| {
+            let token = push::tests::jwt("user_1");
+            match r.0.contains("/oauth/token") {
+                true => (
+                    200,
+                    serde_json::json!({"access_token": token, "expires_in": 3600}).to_string(),
+                ),
+                false => (200, profile.into()),
+            }
+        });
+        let vault = store::fake::Memory::default();
+        vault.set(b"rt-1").unwrap();
+        let cfg = Config {
+            issuer: url.clone(),
+            client_id: "client-1".into(),
+        };
+        let auth = Auth::new(cfg, Box::new(vault));
+        (
+            Box::leak(url.into_boxed_str()),
+            Session(Arc::new(Mutex::new(Some(auth)))),
+            server,
+        )
+    }
+
+    #[test]
+    fn a_missing_name_is_told_with_the_account_it_is_missing_from() {
+        let ask = |requests, profile| {
+            let (base, session, server) = signed_in(requests, profile);
+            let said = tauri::async_runtime::block_on(name_needed_at(base, &session));
+            server.join().unwrap();
+            said
+        };
+        assert_eq!(
+            ask(2, r#"{"name":"","needs_name":true}"#),
+            Ok(Some("user_1".into()))
+        );
+        assert_eq!(ask(2, r#"{"name":"Sam"}"#), Ok(None));
+        let out = Session(Arc::new(Mutex::new(None)));
+        assert!(
+            tauri::async_runtime::block_on(name_needed_at("http://127.0.0.1:1", &out)).is_err()
+        );
+    }
+
+    #[test]
+    fn a_name_typed_for_one_account_is_never_saved_on_another() {
+        let save = |requests, account: &str| {
+            let (base, session, server) = signed_in(requests, r#"{"name":"Sam Rivera"}"#);
+            let said = tauri::async_runtime::block_on(save_name_at(
+                base,
+                &session,
+                account.into(),
+                "Sam Rivera".into(),
+            ));
+            (said, server.join().unwrap())
+        };
+        let (said, log) = save(2, "user_1");
+        assert_eq!(said, Ok("Sam Rivera".into()));
+        assert_eq!(log[1].0, "PATCH /api/account HTTP/1.1");
+        assert_eq!(log[1].1, format!("Bearer {}", push::tests::jwt("user_1")));
+        // Only the token is asked for: nothing reaches the account.
+        let (said, log) = save(1, "user_2");
+        assert_eq!(
+            said,
+            Err("Someone else is signed in now, so nothing was saved.".into())
+        );
+        assert_eq!(log.len(), 1);
     }
 
     #[test]

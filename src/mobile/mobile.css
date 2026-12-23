@@ -53,3 +53,14 @@ html.scanning, html.scanning body { background: transparent; }
 .stop-bar.danger p { color: var(--danger); }
 .stop-bar .stop-button { background: var(--danger); }
 .stop-cancel { min-height: 36px; padding: 0 14px; font-weight: 600; font-size: 15px; }
+/* Asking for a name: near the top, so the keyboard doesn't cover it. */
+.name-ask { margin: calc(env(safe-area-inset-top) + 72px) auto auto; padding: 20px; width: calc(100vw - 40px); max-width: 420px; border: 1px solid var(--rule); border-radius: 12px; color: var(--ink); background: var(--white); }
+.name-ask::backdrop { background: #15140f73; }
+.name-ask h2 { margin: 0 0 8px; font-size: 20px; }
+.name-ask p { margin: 0 0 14px; color: var(--muted); font-size: 15px; }
+.name-ask p.error { color: var(--danger); }
+.name-ask label { display: grid; gap: 6px; margin-bottom: 14px; font-size: 15px; }
+.name-ask input { min-height: 44px; padding: 0 12px; border: 1px solid var(--muted); border-radius: 6px; font: inherit; font-size: 17px; color: var(--ink); background: var(--white); }
+.name-actions { display: flex; justify-content: flex-end; gap: 12px; }
+.name-later { min-height: 44px; padding: 0 16px; font-weight: 600; }
+.name-ask .action:disabled { opacity: 0.6; }
