@@ -13,6 +13,7 @@ import { button, h } from "../dom";
 import type { InboxItem } from "../inboxLogic";
 import type { Project } from "../logic";
 import { initials } from "../memberAvatarsLogic";
+import { rosterPhoto } from "../ownerRoster";
 import { personFacts, type PersonFacts } from "../personLogic";
 import { isPersonMention } from "../peopleMentionLogic";
 import { addedBy, asksFor, sentBy } from "../personPanelLogic";
@@ -35,7 +36,10 @@ const ITEMS_SHOWN = 12;
 /** What this window knows of `who` in `p`: name, role, photo, and a note such as not being let in. */
 export function factsIn(p: Project, who: Author): PersonFacts {
   const guest = isGuestIn(p.id);
-  return personFacts(who, guest ? null : roomMembers(p), guest ? joinedIn(p.id)?.host ?? null : null);
+  const facts = personFacts(who, guest ? null : roomMembers(p), guest ? joinedIn(p.id)?.host ?? null : null);
+  // An invited Owner's list is from one moment, so it gives a photo, but not a role or whether
+  // someone is still in the project: those may have changed since.
+  return guest && who.role === "guest" && who.id ? { ...facts, photo: rosterPhoto(p.id, who.id) } : facts;
 }
 
 /** Whether `who` is the person at this window. */

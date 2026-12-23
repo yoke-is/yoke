@@ -845,6 +845,28 @@ describe("agents panel", () => {
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_retire", { id: "p", cook: "app", warned: true }));
   });
 
+  it("reads the same drawn again, even when the clock moves on during a draw", async () => {
+    const { chat } = await import("../chat");
+    const { autoRetire } = await import("../agents");
+    const { readsSame } = await import("../arrivalRedraw");
+    const start = Date.now();
+    chat.threads.set("p", [{ type: "sent", id: "m1", at: start - 60_000, text: "m1", to: "p", label: "Concierge" }]);
+    autoRetire.idleSince.set("p:rev", { since: start - 60_000, seen: start });
+    let step = 0, at = start;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => (at += step));
+    try {
+      const was = await panel();
+      expect(was.querySelector("[data-retires-at]")).not.toBeNull();
+      expect(was.querySelector(".oldest-wait [data-since]")).not.toBeNull();
+      step = 1;
+      expect(readsSame(was, await panel())).toBe(true);
+    } finally {
+      clock.mockRestore();
+      chat.threads.delete("p");
+      autoRetire.idleSince.delete("p:rev");
+    }
+  });
+
   it("shows no retire countdown on the improver of a project that keeps improving", async () => {
     const { agentsPanel } = await import("./agentsPanel");
     const { autoRetire } = await import("../agents");
@@ -1220,6 +1242,26 @@ describe("remote agents", () => {
     // After a Stop every agent is gray, and the counts say stopped, not idle.
     for (const id of ["p", "ph"]) for (const a of app.state.status.get(id)!.agents) Object.assign(a, { state: "stopped", blocked: null });
     expect(agentsPanel(p as never).querySelector(".owner-head .agent-counts")!.getAttribute("aria-label")).toBe("0 working, 5 stopped");
+  });
+
+  it("lists the person once over all their Macs when their agents were recorded under two sign-ins", async () => {
+    const signin = await import("../signin");
+    vi.spyOn(signin, "signedInPerson").mockReturnValue({ user_id: "user_now", name: "DROdio", email: "drodio@example.com", org: null, org_name: null });
+    const by = (user_id: string, name: string) => ({ name, user_id, this_mac: false });
+    app.state.status.set("p", { kitchen_id: "k", agents: [
+      { name: "sous", role: "sous", state: "busy", active: null, owner: by("user_now", "drodio@example.com") },
+      { name: "researcher-1", role: "researcher", state: "idle", active: null, owner: by("user_before", "drodio@example.com") },
+      { name: "eng1", role: "eng", state: "idle", active: null, owner: by("user_before", "DROdio") },
+      { name: "eng2", role: "eng", state: "idle", active: null, owner: { name: "DROdio", this_mac: true } },
+    ] } as never);
+    app.state.status.set("ph", { kitchen_id: "k2", agents: [
+      { name: "sous", role: "sous", state: "busy", active: null, owner: by("user_before", "drodio@example.com") },
+    ] } as never);
+    const { agentsPanel } = await import("./agentsPanel");
+    const panel = agentsPanel(p as never);
+    expect([...panel.querySelectorAll(".owner-head .owner-name")].map((n) => n.textContent)).toEqual(["DROdio"]);
+    expect([...panel.querySelectorAll(".mac-head .name")].map((n) => n.textContent)).toEqual(["This Mac", "Pool House iMac"]);
+    expect(panel.querySelectorAll(".agent.on-mac")).toHaveLength(4);
   });
 
   it("folds the person's row and each Mac's from its caret, keeping its counts, and the rows that need them under the person alone, and keeps the choice", async () => {

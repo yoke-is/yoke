@@ -41,6 +41,7 @@ import { isPersonMention, mentionAuthor, spacedNameRuns, type PersonMention } fr
 import { groupMentions, isGroupMention, reachesAgents, reachesPeople } from "../groupMentionLogic";
 import { browserStore, markOpened, mentionKey, mentionMarks, openedIn } from "../mentionMarksLogic";
 import { initials } from "../memberAvatarsLogic";
+import { photoKey, rosterKey } from "../ownerRoster";
 import { memberAvatar, photoAt } from "../photos";
 import { composer, replyTo, writeDecisionChange } from "./composer";
 import { unblockDecision } from "./unblockDecision";
@@ -52,7 +53,7 @@ import { prText } from "./prPill";
 import { saysPr } from "../prReferenceLogic";
 import { withArci } from "./arciPill";
 import { agentReviewBadge, reviewBadge } from "./reviewBadge";
-import { personPill, repaintPersonPills } from "./personPill";
+import { personPill, pressesPanel, repaintPersonPills } from "./personPill";
 import { factsIn, togglePersonPanel } from "./personPanel";
 import { kindIcon } from "./kindIcon";
 import { foldLabel, foldReplies } from "../chatFoldLogic";
@@ -227,7 +228,7 @@ function personMentionPill(p: Project, m: PersonMention, written: string): HTMLE
   const face = memberAvatar(initials(m.label), m.label, photoAt(m.person.photo), null);
   const who = mentionAuthor(m.person, isGuestIn(p.id));
   if (!who) return h("span", { class: "mention person-mention", title: m.label }, face, written);
-  const pill = button([face, written], () => togglePersonPanel(p, who), "mention person-mention");
+  const pill = pressesPanel(button([face, written], () => togglePersonPanel(p, who), "mention person-mention"), p, who);
   pill.setAttribute("title", m.label);
   return pill;
 }
@@ -600,8 +601,9 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
     canShareSecretItem(p.id),
     // Who the host is, on their messages to a guest; their photo loads after those are first drawn.
     joinedIn(p.id)?.host,
-    // The other people's names and photos, on their messages to the host.
-    isGuestIn(p.id) ? null : (roomMembers(p) ?? []).map((m) => [m.id, m.name, m.photo ?? null]),
+    // The other people's names and photos, on their messages to the host or an invited Owner;
+    // each photo loads after those are first drawn.
+    isGuestIn(p.id) ? rosterKey(p.id) : photoKey(roomMembers(p) ?? []),
     !!photoAt(joinedIn(p.id)?.host?.photo),
   ]);
 }

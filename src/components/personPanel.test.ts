@@ -8,7 +8,7 @@ vi.mock("../room", () => ({ roomMembers: () => room.members, isShared: () => roo
 const dm = vi.hoisted(() => ({ lists: new Map<string, unknown>(), openDm: vi.fn() }));
 vi.mock("../dm", () => ({ dmLists: dm.lists, openDm: dm.openDm }));
 const role = vi.hoisted(() => ({ guest: false }));
-vi.mock("../role", () => ({ joinedIn: (id: string) => (app.state.joined as { room: string }[]).find((v) => v.room === id), isGuestIn: () => role.guest, featuresIn: () => ({ library: true }) }));
+vi.mock("../role", () => ({ admittedOwner: () => null, joinedIn: (id: string) => (app.state.joined as { room: string }[]).find((v) => v.room === id), isGuestIn: () => role.guest, featuresIn: () => ({ library: true }) }));
 const chat = vi.hoisted(() => ({ events: [] as unknown[], turns: [] as unknown[] }));
 vi.mock("../chat", () => ({ chat: { threads: { get: () => chat.events } }, threadTurns: () => chat.turns, writableAgents: () => new Set(["ap"]), beadPriority: () => null }));
 const jump = vi.hoisted(() => ({ showInChat: vi.fn(), showAnswerInChat: vi.fn() }));

@@ -9,6 +9,7 @@ import { availability } from "../availability";
 import { button, h } from "../dom";
 import { directory, roleLabel, type DirMember, type Person, type PersonAgent } from "../directoryLogic";
 import { initials } from "../memberAvatarsLogic";
+import { askMembers } from "../ownerRoster";
 import { memberAvatar, photoAt } from "../photos";
 import { ownPhoto } from "../profile";
 import { openAgent, openPerson, openPersonInbox } from "./directoryOpen";
@@ -38,7 +39,7 @@ async function readPeople() {
       // An Owner's Yoke asks the host's app for the room's people, as Share does.
       hostName = joinedIn(shown.id)?.host?.name.trim() ?? "";
       try {
-        const list = await call<DirMember[]>("guest_members", { id: shown.id, act: "list" });
+        const list = await askMembers(shown.id, "list");
         members.set(shown.id, Array.isArray(list) ? list : []);
         failed.delete(shown.id);
       } catch (e) {

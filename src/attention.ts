@@ -2,7 +2,7 @@
 // Yoke isn't in front. Pure tracking first; the wiring to the window and the backend after.
 
 import { listen } from "@tauri-apps/api/event";
-import { call, select, setMode, setView, showNotice, state } from "./app";
+import { call, inboxShown, select, setMode, setView, showNotice, state } from "./app";
 import { conciergeName } from "./agentLogic";
 import { toast } from "./components/toast";
 import { mentionsAny } from "./peopleMentionLogic";
@@ -216,6 +216,16 @@ export function bannerAboutTask(thread: string, title: string, body: string) {
   if (!inFront()) void call("notify", { thread, title, body }).catch(() => {});
 }
 
+/** Someone's request waits for the host's Approve: a banner that opens the Inbox while Yoke is in
+ *  the background, and a notice in the window while it's in front, unless the Inbox is on screen.
+ *  `admitted`: they're let in, without which Approve can't go. */
+export function tellAboutRequest(thread: string, news: string, admitted: boolean) {
+  const name = state.projects.find((p) => p.id === thread)?.name;
+  const body = admitted ? "Approve or deny it in the Inbox." : "Admit them in Share first, or deny it in the Inbox.";
+  if (!inFront()) void call("notify", { thread, title: name ? `${news} · ${name}` : news, body, inbox: true }).catch(() => {});
+  else if (!inboxShown()) toast(`${news}${name ? ` in ${name}` : ""}. ${body}`, { plain: true });
+}
+
 let said: string | null = null;
 /** The last task news said in the window: shown with its line breaks, one task to a line. */
 export function saidNews(): string | null {
@@ -257,10 +267,15 @@ export function openTaskChatWith(f: (project: string, task: string) => void) {
 }
 
 /** A click on a banner opens its thread, and the message it is about when it names one, or the
- *  chat of the task it names. */
+ *  chat of the task it names; one about a request waiting on the host opens the Inbox. */
 export function watchBanners(threads: () => Iterable<string>) {
-  void listen<{ thread: string; message?: string | null; task?: string | null }>("attention://open", (e) => {
-    const { thread, task } = e.payload;
+  void listen<{ thread: string; message?: string | null; task?: string | null; inbox?: boolean }>("attention://open", (e) => {
+    const { thread, task, inbox } = e.payload;
+    if (inbox) {
+      setMode({ kind: "inbox" });
+      sayUnsaid();
+      return;
+    }
     if (task && state.projects.some((p) => p.id === thread)) {
       openTaskChat(thread, task);
       noteSeen(threads());
