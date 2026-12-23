@@ -4269,10 +4269,17 @@ mod tests {
         };
         // Who the file on the agents' Macs says may have a PR merged now.
         let may_merge = || {
-            let snap = crate::presence::Presence::new(dir.clone()).state(0, false);
-            let file =
-                (rig.bridge).presence_for_agents(&snap.unwrap(), std::slice::from_ref(&p), None);
-            serde_json::from_str::<serde_json::Value>(&file).unwrap()["owner_merges"].clone()
+            let presence = crate::presence::Presence::new(dir.clone());
+            let copies = crate::presence::AgentCopies::default();
+            let (_, wrote) = (rig.bridge)
+                .publish_for_agents(&presence, &copies, || true)
+                .unwrap();
+            assert!(wrote.len() == 1 && wrote[0].1.is_ok(), "{wrote:?}");
+            let file = std::fs::read(rig.dir.path().join(".yoke/presence.json")).unwrap();
+            let file: serde_json::Value = serde_json::from_slice(&file).unwrap();
+            let names = file["owner_merges"].clone();
+            assert_eq!(file["owner_merges_at"].is_u64(), !names.is_null(), "{file}");
+            names
         };
         let owner = serde_json::json!([crate::presence::merge_key(&p.id, "owner")]);
         save(Some(Autonomy::Yolo), None);

@@ -9464,31 +9464,14 @@ pub fn run() {
             if host_work_paused(&s, &g) {
                 return;
             }
-            let read = |at| {
-                let snap = p.state(chat::now_ms(), false).ok()?;
-                let projects = b.store().load_projects().ok()?.unwrap_or_default();
-                Some((b.presence_for_agents(&snap, &projects, at), projects))
-            };
-            let Some((json, projects)) = read(None) else {
+            let go = || !host_work_paused(&s, &g);
+            let Some((hosts, outcomes)) = b.publish_for_agents(&p, &copies, go) else {
                 return;
             };
-            let hosts: Vec<&str> = projects.iter().map(|p| p.kitchen.host.as_str()).collect();
-            let go = || !host_work_paused(&s, &g);
-            let outcomes = copies.publish(
-                &json,
-                hosts.iter().copied(),
-                std::time::Instant::now,
-                go,
-                |h, j| {
-                    b.publish_dated_presence(h, j, |at| {
-                        go().then(|| read(Some(at))).flatten().map(|(json, _)| json)
-                    })
-                },
-            );
             let mut scripts = scripts.lock().unwrap_or_else(|e| e.into_inner());
             for h in &hosts {
                 let done = scripts
-                    .get(*h)
+                    .get(h)
                     .is_some_and(|(ok, at)| *ok || at.elapsed() < presence::AGENT_RETRY);
                 if done || !go() {
                     continue;
@@ -9502,7 +9485,7 @@ pub fn run() {
             // Logged once until that Mac's error changes, it is written again or it leaves the
             // projects, not on every retry.
             let mut logged = logged.lock().unwrap_or_else(|e| e.into_inner());
-            logged.retain(|h, _| hosts.contains(&h.as_str()));
+            logged.retain(|h, _| hosts.contains(h));
             for (host, outcome) in outcomes {
                 match outcome {
                     Ok(()) => {
