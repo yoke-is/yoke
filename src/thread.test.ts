@@ -300,6 +300,19 @@ describe("turns", () => {
       });
     });
 
+    it("drops an earlier version's notice that no reviewer came, and keeps the answer it was about", () => {
+      const gone = "<!-- yoke:quiet -->\nUnreviewed: its reviewer is unavailable.";
+      const shown = turns([
+        sent,
+        reply("A.md", 5, "_Shown before review._\n\nDone."),
+        reply("review-a.md", 6, `${gone}\n\n<!-- yoke:reviews A.md -->`),
+        { type: "posted", id: "P1", at: 7, file: "p.md", text: "_Shown before review._\n\nDeployed." },
+        { type: "posted", id: "reviewp", at: 8, file: "review-p.md", text: `${gone}\n\nReply check for msg-P1.` },
+        { type: "posted", id: "P2", at: 9, file: "q.md", text: "Unreviewed: its reviewer is unavailable. That is the text dana saw." },
+      ]);
+      expect(shown.flatMap((t) => t.replies.map((r) => stripMarkers(r.text)))).toEqual(["Done.", "Deployed.", "Unreviewed: its reviewer is unavailable. That is the text dana saw."]);
+    });
+
     it("folds an edit of a posted message into that message", () => {
       const out = turns([
         { type: "posted", id: "P1", at: 3, file: "p.md", text: "_Shown before review._\n\nDeployed." },
@@ -1078,6 +1091,9 @@ describe("oldestWaiting", () => {
   it("is null when nothing waits, and leaves out a message left a day ago", () => {
     expect(oldestWaiting([], "Y", now)).toBeNull();
     expect(oldestWaiting(turns([sent("old", 0)]), "Y", 25 * 3600_000)).toBeNull();
+    // Asked for again by a person since, it waits once more, as long as it has.
+    const again = { type: "asked_again", id: "old", at: 24.5 * 3600_000, resent: false, ticket: "t1" } as ChatEvent;
+    expect(oldestWaiting(turns([sent("old", 0), again]), "Y", 25 * 3600_000)).toBe(25 * 3600_000);
   });
 });
 
@@ -1116,6 +1132,9 @@ describe("Yoke's notes that a message didn't get through", () => {
     const shown = reply("m0", true, { text: "_Shown before review._\n\nThe tests pass." });
     const edit = reply("m0", true, { file: "edit.md", text: "_Reviewer edit: shorter_\n\nTests pass.\n\n<!-- yoke:reviews m0.true.md -->" });
     expect(waiting(other, sent("m1", "fern"), shown, idle("m1"), edit)).toBe(1);
+    // Nor is an earlier version's notice that no reviewer came.
+    const gone = reply("m0", true, { file: "gone.md", text: "<!-- yoke:quiet -->\nUnreviewed: its reviewer is unavailable.\n\n<!-- yoke:reviews m0.true.md -->" });
+    expect(waiting(other, sent("m1", "fern"), shown, idle("m1"), gone)).toBe(1);
   });
 
   it("keeps a message whose ticket was cut short waiting after its agent answers another", () => {
@@ -1173,5 +1192,28 @@ describe("Yoke's note that an agent request wasn't delivered", () => {
   });
   it("still waits on the person when the person sent it", () => {
     expect(waitingAsks([note({ name: "DROdio", project: "p", person: true })], HOST, new Set()).map((e) => e.id)).toEqual(["not-delivered-r1"]);
+  });
+});
+
+describe("an earlier version's notice that no reviewer came, after the viewer answered", () => {
+  const gone = "<!-- yoke:quiet -->\nUnreviewed: its reviewer is unavailable.";
+  const question = `${NEEDS_ANSWER_MARKER}\n_Shown before review._\n\nMerge it?`;
+  const mine = (id: string, at: number): ChatEvent => ({ type: "sent", id, at, text: "go", to: "p", label: "AD" });
+  it.each<[string, ChatEvent[]]>([
+    ["a reply", [
+      mine("m", 1),
+      { type: "reply", id: "m", at: 2, file: "m.md", seq: null, is_final: true, text: question },
+      mine("yes", 3),
+      { type: "reply", id: "m", at: 4, file: "review-h.md", seq: null, is_final: true, text: `${gone}\n\n<!-- yoke:reviews m.md -->` },
+    ]],
+    ["a post", [
+      { type: "posted", id: "P", at: 2, file: "p.md", text: question },
+      mine("yes", 3),
+      { type: "posted", id: "reviewh", at: 4, file: "review-h.md", text: `${gone}\n\nReply check for msg-P.` },
+    ]],
+  ])("doesn't ask %s's question again", (_, events) => {
+    expect(waitingAsks(events, HOST, new Set())).toEqual([]);
+    // Without the answer it still waits, once.
+    expect(waitingAsks(events.filter((e) => e.id !== "yes"), HOST, new Set())).toHaveLength(1);
   });
 });

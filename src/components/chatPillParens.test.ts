@@ -16,7 +16,7 @@ function prose(el: Element): string {
 
 it("shows a typed id pill in a chat message without the parentheses around it", async () => {
   const { chat, noteBeads } = await import("../chat");
-  const { chatView } = await import("./chatView");
+  const { chatView } = await import("./threadTestHelpers");
   app.state.projects = [p];
   noteBeads(p.id, [{ id: "yoke-kvgl.5", issue_type: "task", title: "Speed", status: "open", priority: 1, labels: [], parent: null, assignee: null, dependencies: [], description: "", created_at: null, updated_at: null, closed_at: null } as Bead]);
   const msg = "01M9SK8ZYHBNEZHJ5F7ZG83GXG";
