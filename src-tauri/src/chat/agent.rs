@@ -111,6 +111,23 @@ pub(super) fn tell_session(
     }
 }
 
+/// The longest reason a sender is given for a failed delivery, in characters.
+const REASON_MAX: usize = 400;
+
+/// What the sender is told when its message didn't reach `to`, on one line. `error` can quote what
+/// a command on the other Mac printed, so it goes only to the sender, never into the chat.
+fn undelivered_why(to: &str, error: &BridgeError) -> String {
+    let reason = crate::secrets::redact(&error.to_string())
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(REASON_MAX)
+        .collect::<String>();
+    let reason = reason.trim_end_matches('.');
+    format!("Agent message was not delivered to {to}: {reason}. It was not resent automatically; check before submitting it again.")
+}
+
 fn invalid(message: &str) -> BridgeError {
     BridgeError::Invalid(message.into())
 }
@@ -741,7 +758,7 @@ impl Threads {
                 if matches!(error, BridgeError::NotDelivered(_)) {
                     self.not_delivered_note(&source.id, &id, deliver())?;
                     if message.from.session {
-                        let why = format!("Agent message was not delivered to {}. It was not resent automatically; check before submitting it again.", message.to.name);
+                        let why = undelivered_why(&message.to.name, &error);
                         // A host's resend names the file the session wrote for the original.
                         let written = resend_of
                             .as_ref()
@@ -762,6 +779,15 @@ impl Threads {
                             &message.from.name,
                             (written, Some(&message.text)),
                             &why,
+                            deliver,
+                        );
+                    } else if !message.from.person {
+                        tell_session(
+                            bridge,
+                            source,
+                            &message.from.name,
+                            (&post.file, None),
+                            &undelivered_why(&message.to.name, &error),
                             deliver,
                         );
                     }

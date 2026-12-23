@@ -397,7 +397,7 @@ YOKE_AGENT_JSON
   and posts in it too. After 6 agent posts in a row with no word from the
   host, Yoke holds the next until the host writes. Yoke moves each file it
   reads into claimed/, then into sent/. While it holds one, claimed/FILE.held
-  says why; when it sends none of one, sent/FILE.why says why.
+  says why; when one doesn't reach an agent, sent/FILE.why says why.
   To post for people in a chat channel you're in, add \"channel\":\"NAME\", no @recipient.
 ";
 

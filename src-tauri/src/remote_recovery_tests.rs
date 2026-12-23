@@ -303,6 +303,13 @@ fn agent_recovery_failure_is_definite_terminal_and_not_resent() {
     assert!(text.contains("was not delivered"));
     assert!(!text.contains("could not confirm delivery"));
     assert!(crate::chat::open_messages(&first, crate::chat::now_ms()).is_empty());
+    // The sender is a Concierge, not a connected session: its outbox says why, the chat doesn't.
+    let why = fs::read_to_string(outbox.join("sent/request.md.why")).unwrap();
+    assert!(
+        why.starts_with("Agent message was not delivered to AP: The remote agent is blocked and its prompt is not recognized."),
+        "{why}"
+    );
+    assert!(!text.contains("prompt is not recognized"), "{text}");
     let request = first
         .iter()
         .find_map(|event| match event {
