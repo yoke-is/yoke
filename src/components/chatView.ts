@@ -1988,8 +1988,11 @@ function facts(p: Project): HTMLElement {
   details.open = saved.factsOpen || beads === false || (beads !== undefined && typeof beads === "object");
   details.addEventListener("toggle", () => { if (details.isConnected) saved.factsOpen = details.open; });
   // Opened by the person (a redraw that rebuilds it open fires toggle too, so not on toggle): the
-  // limit is read again, so one changed elsewhere shows as it is now.
-  details.querySelector("summary")?.addEventListener("click", () => {
+  // limit is read again, so one changed elsewhere shows as it is now. The press is kept at once, as
+  // updatesFold does: a redraw held during it comes before the toggle event and rebuilds this.
+  details.querySelector("summary")?.addEventListener("click", (e) => {
+    if (e.defaultPrevented) return;
+    saved.factsOpen = !details.open;
     const cap = requestCaps.get(p.id);
     if (!details.open && cap) refreshRequestCap(cap);
   });
