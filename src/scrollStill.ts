@@ -45,3 +45,19 @@ export function whenStill(el: Element, busy: () => boolean, then: () => void): (
     cancelAnimationFrame(frame);
   };
 }
+
+/** How long after the reader's last wheel step, touch or scroll key a box counts as theirs to scroll:
+ *  a trackpad glide keeps sending wheel steps, and a scroll key's animation runs about this long. */
+export const READER_MS = 250;
+
+/** Run `then` at each wheel step, touch or scroll key of the reader's in `el`. */
+export function onReaderScroll(el: HTMLElement, then: () => void) {
+  el.addEventListener("wheel", then, { passive: true });
+  el.addEventListener("touchmove", then, { passive: true });
+  el.addEventListener("keydown", (e) => {
+    // In a field these keys type or move the caret, and Space presses a button.
+    const on = e.target as Element | null;
+    if (on?.closest?.("input, textarea, select, [contenteditable]") || (e.key === " " && on?.closest?.("button, summary"))) return;
+    if (/^(Arrow(Up|Down)|Page(Up|Down)|Home|End| )$/.test(e.key)) then();
+  });
+}
