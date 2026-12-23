@@ -48,6 +48,8 @@ const MORE: &str = "guest-rooms";
 /// The folder for older copies of a joined room, from when it couldn't be opened and was joined
 /// again. Nothing opens these; leaving the project deletes them.
 const UNOPENED: &str = "guest-unopened";
+/// Where hosting puts a first room that couldn't be opened (`Guest::choose_host`).
+const UNREADABLE: &str = "guest.unreadable.json";
 const PING_EVERY: Duration = Duration::from_secs(20);
 const DEAD_AFTER: Duration = Duration::from_secs(60);
 const BACKOFF_MAX: Duration = Duration::from_secs(30);
@@ -137,7 +139,8 @@ fn set_copies_aside(dir: &Path, id: &str, open: &[Live]) {
 /// its rooms the copy is from.
 fn delete_copies(dir: &Path, left: &Named, open: &[Live]) {
     let aside = std::fs::read_dir(dir.join(UNOPENED));
-    let aside = aside.into_iter().flatten().flatten().map(|e| e.path());
+    let aside = (aside.into_iter().flatten().flatten().map(|e| e.path()))
+        .chain(std::iter::once(dir.join(UNREADABLE)));
     for p in unopened(dir, open).into_iter().chain(aside) {
         let same = |n: Named| n.room == left.room || (!n.key.is_empty() && n.key == left.key);
         if named(&p).is_some_and(same) {
@@ -673,6 +676,27 @@ struct Offer {
     ask: Option<OfferAsk>,
 }
 
+impl Offer {
+    /// It waits for the host's answer, though nobody is known to have picked the agent.
+    fn unpicked(&self) -> bool {
+        !self.chosen && self.ask.as_ref().is_some_and(|a| !a.withdraw)
+    }
+
+    /// Its unanswered ask, as saved.
+    fn asking(&self) -> Option<Asking> {
+        let a = self.ask.as_ref()?;
+        Some(Asking {
+            id: a.id.clone(),
+            frame: a.frame.clone(),
+            reply: RoomKey::decode(&a.reply)?,
+            answer: None,
+            held: self.unpicked(),
+            quiet: self.unpicked(),
+            hire: None,
+        })
+    }
+}
+
 /// An offer's or a Withdraw's ask, as sent: sent again as it is after a restart, so the host
 /// answers it from its own record of that ask rather than taking it as a new one.
 #[derive(Clone, Serialize, Deserialize)]
@@ -1005,27 +1029,13 @@ impl GuestRoom {
         // doesn't hear of an agent its person didn't add. One the host said it holds stays
         // listed, to be withdrawn, and its ask only waits for the host's answer. A Withdraw was
         // always pressed, so it goes on.
-        let unpicked = |o: &Offer| !o.chosen && o.ask.as_ref().is_some_and(|a| !a.withdraw);
         g.j.offers
-            .retain(|o| !unpicked(o) || o.state != OfferState::Asking);
+            .retain(|o| !o.unpicked() || o.state != OfferState::Asking);
         // An agent of theirs the host has, by its last list, though no answer reached here.
         let listed = g.listed_as_theirs(g.j.agents.as_ref().unwrap_or(&serde_json::Value::Null));
         g.show_listed(listed);
         // The asks about offered agents the host hadn't answered, so its answer can be opened.
-        g.asks = (g.j.offers.iter())
-            .filter_map(|o| Some((o.ask.as_ref()?, unpicked(o))))
-            .filter_map(|(a, quiet)| {
-                Some(Asking {
-                    id: a.id.clone(),
-                    frame: a.frame.clone(),
-                    reply: RoomKey::decode(&a.reply)?,
-                    answer: None,
-                    held: quiet,
-                    quiet,
-                    hire: None,
-                })
-            })
-            .collect();
+        g.asks = g.j.offers.iter().filter_map(Offer::asking).collect();
         Ok(g)
     }
 
@@ -1391,6 +1401,25 @@ impl GuestRoom {
         self.log_offer("offer_again", &n, &r);
         self.persist();
         Ok(self.offers())
+    }
+
+    /// This room's offers with those of `from`, another copy of the project, and the asks that come
+    /// with them. For an agent in both, what its person did here counts; one known here only from
+    /// the host's list gives way.
+    fn with_offers(&self, from: &[Offer]) -> (Vec<Offer>, Vec<Asking>) {
+        let (mut offers, mut asks) = (self.j.offers.clone(), Vec::new());
+        for f in from {
+            match offers
+                .iter_mut()
+                .find(|o| o.name.eq_ignore_ascii_case(&f.name))
+            {
+                Some(o) if o.chosen || o.ask.is_some() => continue,
+                Some(o) => *o = f.clone(),
+                None => offers.push(f.clone()),
+            }
+            asks.extend(f.asking());
+        }
+        (offers, asks)
     }
 
     fn offer_at(&self, name: &str) -> Result<usize, String> {
@@ -3219,7 +3248,7 @@ enum Beside {
 /// Before `this` moves to the room `to`: if that room is joined already, keep one of the two. A
 /// move keeps the room key, so only the same key makes it the same project: without that, a host
 /// could have what this person wrote to them go to another project. This one goes only once the
-/// other holds its direct messages and unsent messages on disk. Its lock is held until then, so
+/// other holds its direct messages, unsent messages and offered agents on disk. Its lock is held until then, so
 /// what is written to it meanwhile waits, and is refused once it is gone rather than lost with it.
 fn fold(rooms: &Rooms, this: &Arc<Mutex<GuestRoom>>, to: &str) -> Beside {
     let other = rooms
@@ -3252,11 +3281,15 @@ fn fold(rooms: &Rooms, this: &Arc<Mutex<GuestRoom>>, to: &str) -> Beside {
                     o.j.outbox.push(p.clone());
                 }
             }
+            let (offers, asks) = o.with_offers(&r.j.offers);
+            let had = std::mem::replace(&mut o.j.offers, offers);
             if let Err(e) = o.save() {
                 eprintln!("yoke: bringing unsent messages along with a move: {e}");
                 o.j.outbox = was;
+                o.j.offers = had;
                 return Beside::NotYet;
             }
+            o.asks.extend(asks);
             // All of it is there: a copy left behind is only space.
             if let Err(e) = dms.discard() {
                 eprintln!("yoke: deleting the direct messages of a room a project left: {e}");
@@ -3390,8 +3423,7 @@ impl Guest {
     pub fn choose_host(&self) -> Result<(), String> {
         let saved = self.dir.join(FILE);
         if !self.keeps(&saved) && saved.exists() {
-            std::fs::rename(&saved, self.dir.join("guest.unreadable.json"))
-                .map_err(|e| e.to_string())?;
+            std::fs::rename(&saved, self.dir.join(UNREADABLE)).map_err(|e| e.to_string())?;
         }
         choose_host(&self.dir).map_err(|e| e.to_string())?;
         *self.mode.lock().unwrap() = Mode::Host;
@@ -3603,21 +3635,23 @@ impl Guest {
         let live = {
             let mut list = self.rooms.lock().unwrap();
             let at = list.iter().position(|l| l.id == id).ok_or(NOT_JOINED)?;
-            let live = list.remove(at);
-            // With the list's lock, so a join of this same project can't have saved its file yet.
-            let left = named(&live.path).unwrap_or(Named {
-                room: id.into(),
-                key: String::new(),
-            });
-            delete_copies(&self.dir, &left, &list);
-            live
+            list.remove(at)
         };
         live.stop.store(true, Ordering::Relaxed);
-        let relay = {
+        let left = named(&live.path).unwrap_or(Named {
+            room: id.into(),
+            key: String::new(),
+        });
+        let (closed, relay) = {
             let mut r = lock_room(&live.room);
-            r.close().map_err(|e| e.to_string())?;
-            r.j.relay.clone()
+            (r.close(), r.j.relay.clone())
         };
+        {
+            // After a join under way, whose new file may be the same project's and isn't open yet.
+            let _one = self.joining.lock().unwrap_or_else(|e| e.into_inner());
+            delete_copies(&self.dir, &left, &self.rooms.lock().unwrap());
+        }
+        closed.map_err(|e| e.to_string())?;
         if !self.halted.load(Ordering::SeqCst) {
             // one-shot: one request to the relay, ended by its 15 s timeout.
             std::thread::spawn(move || {
@@ -8775,13 +8809,45 @@ pub(crate) mod tests {
         )
         .unwrap();
         std::fs::write(dir.join(FILE), format!(r#"{{"room":"{ROOM}","v":9}}"#)).unwrap();
+        // And one from when this Mac started hosting.
+        std::fs::write(dir.join(UNREADABLE), &text).unwrap();
         g.leave_with(ROOM, tokens()).unwrap();
         assert!(!aside.exists(), "its key is forgotten with it");
+        assert!(!dir.join(UNREADABLE).exists());
         assert!(!dir.join(FILE).exists());
         assert!(other.exists());
         let again = opened(&dir);
         again.connect_saved();
         assert_eq!(rooms_of(&again), [SECOND]);
+    }
+
+    #[test]
+    fn leaving_keeps_the_file_of_the_same_project_being_joined_meanwhile() {
+        let d = tempfile::tempdir().unwrap();
+        let g = in_two(d.path());
+        let more = d.path().join("guest").join(MORE);
+        let (was, new) = (
+            more.join(format!("{SECOND}.json")),
+            more.join("joining.json"),
+        );
+        // The project's new room, joined by its new link: saved, and not open yet.
+        let joining = g.joining.lock().unwrap();
+        let text = std::fs::read_to_string(&was).unwrap();
+        std::fs::write(&new, text.replace(SECOND, NEW_ROOM)).unwrap();
+        std::thread::scope(|s| {
+            let leaving = s.spawn(|| g.leave_with(SECOND, tokens()));
+            while was.exists() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(new.exists());
+            let room = GuestRoom::load(&d.path().join("guest"), &new).unwrap();
+            g.put(room.unwrap());
+            drop(joining);
+            leaving.join().unwrap().unwrap();
+        });
+        assert!(new.exists());
+        assert_eq!(rooms_of(&g), [ROOM, NEW_ROOM]);
     }
 
     #[test]
@@ -12498,6 +12564,51 @@ pub(crate) mod tests {
         assert_eq!(outbox(&g, NEW_ROOM), ["not gone yet"]);
         assert_eq!(texts(NEW_ROOM), ["before the move"]);
         assert!(!old.exists());
+    }
+
+    #[test]
+    fn offered_agents_and_an_unanswered_withdraw_come_along_when_two_copies_become_one() {
+        let d = tempfile::tempdir().unwrap();
+        let g = moving_beside(d.path(), None);
+        let mine = ["scout", "probe", "ranger"].map(|n| (n.to_string(), "claude".to_string()));
+        let asked = g.with(ROOM, |r| {
+            r.j.admitted = true;
+            r.j.access = crate::room::RoomRole::Owner;
+            for (n, _) in &mine {
+                r.offer(n, &mine).unwrap();
+            }
+            r.withdraw_offer("scout").unwrap();
+            r.j.offers[1].state = OfferState::Waiting;
+            r.asks.iter().map(|a| a.id.clone()).collect::<Vec<_>>()
+        });
+        // The new room knows one from the host's list alone, and its person withdrew another there.
+        g.with(NEW_ROOM, |r| {
+            r.show_listed(vec![mine[0].clone()]);
+            r.show_listed(vec![mine[2].clone()]);
+            r.j.offers[1].state = OfferState::Withdrawn;
+            r.j.offers[1].chosen = true;
+        })
+        .unwrap();
+        assert!(follow_first(&g, &MoveRelay::default()).is_none());
+        let stands = |r: &mut GuestRoom| {
+            let ids: HashSet<String> = r.asks.iter().map(|a| a.id.clone()).collect();
+            let offers = r.offers().into_iter().map(|o| (o.name, o.state));
+            (offers.collect::<Vec<_>>(), ids)
+        };
+        let (offers, asks) = g.with(NEW_ROOM, stands).unwrap();
+        let at = |name: &str| offers.iter().find(|(n, _)| n == name).unwrap().1.clone();
+        assert_eq!(at("scout"), OfferState::Withdrawing);
+        assert_eq!(at("probe"), OfferState::Waiting);
+        assert_eq!(at("ranger"), OfferState::Withdrawn);
+        assert_eq!(offers.len(), 3);
+        // The Withdraw and the waiting offer still wait for the host; the third's ask is dropped.
+        assert_eq!(asks.len(), 2);
+        assert!(asks.iter().all(|a| asked.as_ref().unwrap().contains(a)));
+        let path = g.with(NEW_ROOM, |r| r.path.clone()).unwrap();
+        let mut again = GuestRoom::load(&d.path().join("guest"), &path)
+            .unwrap()
+            .unwrap();
+        assert_eq!(stands(&mut again), (offers, asks), "after a restart too");
     }
 
     #[test]
