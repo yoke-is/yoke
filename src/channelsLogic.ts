@@ -42,16 +42,15 @@ export function readChannels(x: unknown): ChannelsView | null {
   return { channels, placed, ...(there.length ? { on_server: there } : {}) };
 }
 
-/** The channel a message is in: the one it was sent in, or General. Something posted unasked, and
- *  a message the file doesn't place, is in General; a reply goes with the message it answers. */
-export function channelOf(t: { id: string; posted?: boolean }, view: ChannelsView): string {
-  if (t.posted) return GENERAL;
+/** The channel a message is in: the one it was sent or posted in, or General when the file doesn't
+ *  place it; a reply goes with the message it answers. */
+export function channelOf(t: { id: string }, view: ChannelsView): string {
   const placed = view.placed[t.id];
   return placed && view.channels.some((c) => c.id === placed) ? placed : GENERAL;
 }
 
 /** The messages `channel` shows, in thread order. */
-export function inChannel<T extends { id: string; posted?: boolean }>(turns: readonly T[], view: ChannelsView, channel: string): T[] {
+export function inChannel<T extends { id: string }>(turns: readonly T[], view: ChannelsView, channel: string): T[] {
   return turns.filter((t) => channelOf(t, view) === channel);
 }
 
@@ -85,7 +84,7 @@ export function splitChannelTags(text: string, channels: readonly Channel[]): { 
 
 /** How many of `keys` (messages waiting on the person) each channel holds, so a channel not on
  *  screen still says it has one. */
-export function waitingByChannel(turns: readonly { id: string; posted?: boolean }[], view: ChannelsView, keys: ReadonlySet<string>): Map<string, number> {
+export function waitingByChannel(turns: readonly { id: string }[], view: ChannelsView, keys: ReadonlySet<string>): Map<string, number> {
   const counts = new Map<string, number>();
   for (const t of turns) {
     if (!keys.has(t.id)) continue;

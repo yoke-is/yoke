@@ -255,7 +255,7 @@ export function limitedChannel(project: string, current = currentChannel(project
 }
 
 /** The messages the chat shows for the channel on screen. */
-export function channelTurns<T extends { id: string; posted?: boolean }>(project: string, turns: readonly T[]): T[] {
+export function channelTurns<T extends { id: string }>(project: string, turns: readonly T[]): T[] {
   return inChannel(turns, channelsOf(project), currentChannel(project));
 }
 
@@ -418,7 +418,7 @@ async function undoChange(project: string, last: Change) {
  *  messages that @-mention the person, not opened yet) gives each such channel a blue count. `cooks`
  *  are the agents a channel can hold, and `people` those admitted to the project's room, whom it
  *  can be for. An invited person only reads it: adding a channel and changing one are the host's. */
-export function channelsPanel(p: Project, turns: readonly { id: string; posted?: boolean }[], waiting: ReadonlySet<string>, cooks: Cooks = [], people: People = [], mentioned: ReadonlySet<string> = new Set()): HTMLElement {
+export function channelsPanel(p: Project, turns: readonly { id: string }[], waiting: ReadonlySet<string>, cooks: Cooks = [], people: People = [], mentioned: ReadonlySet<string> = new Set()): HTMLElement {
   const view = channelsOf(p.id);
   const invited = isGuestIn(p.id);
   if (invited) people = guestShared(p.id)?.people ?? [];

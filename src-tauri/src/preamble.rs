@@ -396,6 +396,8 @@ YOKE_AGENT_JSON
   host, Yoke holds the next until the host writes. Yoke moves each file it
   reads into claimed/, then into sent/. While it holds one, claimed/FILE.held
   says why; when it sends none of one, sent/FILE.why says why.
+  To post in a channel of this project's chat instead, for people to read, add
+  \"channel\":\"product\". It needs no @recipient and reaches no agent.
 ";
 
 /// The preamble's lines on who asked for the work a message names. Facts only: whether two
@@ -1283,6 +1285,8 @@ mod tests {
         assert!(t.contains("~/.yoke/replies/01JTEST.md"));
         assert!(t.contains("01JTEST.md.tmp"));
         assert!(t.contains("~/.yoke/outbox/01JPROJ/<name>.md"));
+        assert!(t.contains("start it with\n  <!-- yoke:channel NAME -->"));
+        assert!(t.contains("add\n  \"channel\":\"product\". It needs no @recipient"));
         assert!(t.contains("from Pat"));
         assert!(t.ends_with("hello\n"));
     }

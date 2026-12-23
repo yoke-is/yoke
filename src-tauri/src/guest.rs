@@ -10804,6 +10804,32 @@ pub(crate) mod tests {
         assert_eq!(g.problem, None);
     }
 
+    #[test]
+    fn what_an_agent_posts_in_a_private_channel_reaches_only_its_people() {
+        for (people, read) in [(["m2"], 0), (["m1"], 1)] {
+            let d = tempfile::tempdir().unwrap();
+            let (mut h, mut g, plans) = private_channel(d.path(), &people);
+            crate::channels::place(&d.path().join("host"), "P", "p1", &plans).unwrap();
+            let out = h.broadcast(&[Event::Posted {
+                id: "p1".into(),
+                at: 1,
+                file: "a.md".into(),
+                text: "the launch slips a week".into(),
+                by_concierge: true,
+            }]);
+            assert!(
+                !out.iter().any(|f| f.kind == "event"),
+                "never as everyone's"
+            );
+            for f in delivered_to(out, "m1", &mut 0) {
+                g.on_frame(f, Instant::now());
+            }
+            let posts = g.thread().into_iter();
+            let posts = posts.filter(|e| matches!(e, Event::Posted { .. }));
+            assert_eq!(posts.count(), read, "{people:?}");
+        }
+    }
+
     /// The names of the channels `g`'s window lists.
     fn channel_names(g: &GuestRoom) -> Vec<String> {
         let shared = g.view(Instant::now()).channels.unwrap();

@@ -785,9 +785,16 @@ pub fn place(dir: &Path, project: &str, message: &str, channel: &str) -> Result<
     save(dir, project, &saved)
 }
 
+/// Record `message` in the channel `of` is in, before it is written to the thread.
+pub fn place_beside(dir: &Path, project: &str, message: &str, of: &str) -> Result<()> {
+    match view(dir, project)?.placed.get(of) {
+        Some(channel) => place(dir, project, message, channel),
+        None => Ok(()),
+    }
+}
+
 /// The private channel (one for chosen people) thread event `e` is in, if any: by the message
-/// it belongs to, as `channelOf` in `src/channelsLogic.ts` places it. What was posted unasked is
-/// in General.
+/// it belongs to, as `channelOf` in `src/channelsLogic.ts` places it.
 pub fn private_of<'a>(view: &'a View, e: &crate::chat::Event) -> Option<&'a Channel> {
     added_of(view, e).filter(|c| c.people.is_some())
 }
@@ -798,7 +805,7 @@ pub fn added_of<'a>(view: &'a View, e: &crate::chat::Event) -> Option<&'a Channe
     (view.channels.iter()).find(|c| &c.id == placed)
 }
 
-/// The message thread event `e` belongs to; none for something posted unasked.
+/// The message thread event `e` belongs to; something posted unasked is its own.
 pub fn message_of(e: &crate::chat::Event) -> Option<&str> {
     use crate::chat::Event;
     match e {
@@ -810,8 +817,8 @@ pub fn message_of(e: &crate::chat::Event) -> Option<&str> {
         | Event::Cancelled { id, .. }
         | Event::Reaction { id, .. }
         | Event::AskedAgain { id, .. }
-        | Event::AgentChat { id, .. } => Some(id),
-        Event::Posted { .. } => None,
+        | Event::AgentChat { id, .. }
+        | Event::Posted { id, .. } => Some(id),
     }
 }
 
@@ -1109,7 +1116,7 @@ mod tests {
     }
 
     #[test]
-    fn a_message_its_replies_and_its_cancel_are_in_its_private_channel_and_a_post_is_not() {
+    fn a_message_its_replies_and_its_cancel_and_a_post_are_in_their_private_channel() {
         use crate::chat::Event;
         let d = tempfile::tempdir().unwrap();
         let (private, _) = add(
@@ -1139,8 +1146,8 @@ mod tests {
             at: 0,
             deleted: false,
         };
-        let post = Event::Posted {
-            id: "m1".into(),
+        let post = |id: &str| Event::Posted {
+            id: id.into(),
             at: 0,
             file: "f".into(),
             text: "unasked".into(),
@@ -1151,7 +1158,11 @@ mod tests {
             Some(&private.id)
         );
         assert_eq!(private_of(&v, &cancel).map(|c| &c.id), Some(&private.id));
-        assert_eq!(private_of(&v, &post), None, "posted unasked: General");
+        assert_eq!(
+            private_of(&v, &post("m1")).map(|c| &c.id),
+            Some(&private.id)
+        );
+        assert_eq!(private_of(&v, &post("p1")), None, "names none: General");
         assert_eq!(private_of(&v, &reply("m2")), None, "a channel for everyone");
         assert_eq!(private_of(&v, &reply("m3")), None, "not placed: General");
     }

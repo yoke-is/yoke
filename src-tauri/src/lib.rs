@@ -3765,6 +3765,13 @@ async fn chat_outbox(
             .outbox_holding(b, &id, !may(), &|| !stop.is_stopped() && may(), since)?
             .refer_images(&id);
         polled.errors.extend(t.activity_error(&id));
+        // The window read the channels before this post was placed in one.
+        let placed = channels::view(b.store().dir(), &id)
+            .is_ok_and(|view| chat::any_placed(&view, &polled.events));
+        if placed {
+            use tauri::Emitter as _;
+            drop(app.emit("channels-changed", &id));
+        }
         Ok(polled)
     })
     .await;
