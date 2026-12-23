@@ -17,7 +17,7 @@ import { inviteOffer } from "./inviteOffer";
 import { memberAvatars, type Member } from "../room";
 import { personPanelOpen, togglePersonPanel } from "./personPanel";
 import type { Author } from "../thread";
-import { admittedOwner, featuresIn, guestHere } from "../role";
+import { admittedOwner, featuresIn, guestHere, guestShutOut } from "../role";
 import { shownPerson } from "./directoryView";
 
 /** A project's bar: the Discuss | Build | Ship | Use tabs in its middle, "Project › Section" before
@@ -205,8 +205,8 @@ export function buildBar(p: Project): HTMLElement {
   return h("div", { class: "sub-bar build-bar" },
     h("div", { class: "sub-seg discuss-views", role: "group", "aria-label": "Discuss views" },
       withShortcut(tab(ChatIcon, "Chat", `Show the chat with ${conciergeName(p)}`, !sketching, () => showChat(p)), "chat"),
-      // A Viewer can't attach a sketch.
-      viewing(p.id) ? null : tab(SketchIcon, "Sketch", "Draw a sketch for your next message", sketching, () => void openSketch(p))));
+      // A Viewer can't attach a sketch, and someone shut out has no message box to draw over.
+      viewing(p.id) || guestShutOut(p.id) ? null : tab(SketchIcon, "Sketch", "Draw a sketch for your next message", sketching, () => void openSketch(p))));
 }
 
 /** Discuss's Sketch: the drawing canvas over `p`'s message box, whose Attach puts it in the next message. */

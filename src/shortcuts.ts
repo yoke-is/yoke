@@ -8,6 +8,7 @@ import { browserGuest } from "./platform";
 import { openDialog } from "./components/dialogs";
 import { confirmEmergencyStop } from "./components/emergencyStop";
 import { closeX } from "./components/closeX";
+import { keepInlineSketch } from "./components/inlineSketch";
 import { screenshot } from "./components/attachments";
 import { closeCommandPalette } from "./commandPalette";
 import { escapeReport } from "./components/reportProblem";
@@ -81,7 +82,12 @@ const ACTIONS: Record<string, () => boolean> = {
   back: goBack,
   "previous-project": () => step(-1),
   "next-project": () => step(1),
-  chat: () => show("chat"),
+  // As the Chat tab does: an open sketch closes with its drawing kept.
+  chat: () => {
+    const shown = show("chat");
+    if (shown) keepInlineSketch(state.selected!);
+    return shown;
+  },
   board: () => show("board"),
   memory: () => show("memory"),
   deploy: () => show("deploy"),

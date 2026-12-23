@@ -64,6 +64,8 @@ try {
           buildLabel: [...bar.querySelectorAll('.view-toggle button')].map((b) => b.getAttribute('aria-label')).find((l) => l?.startsWith('Build')),
           // How far the tabs' middle is from the bar's.
           off: ((t, b) => Math.abs((t.left + t.right) / 2 - (b.left + b.right) / 2))(bar.querySelector('.view-toggle').getBoundingClientRect(), bar.getBoundingClientRect()),
+          // How far a control on either side reaches over the tabs: the sides can't grow, so what doesn't fit spills there.
+          over: ((t) => Math.max(0, ...[...bar.querySelectorAll('.bar-side:not(.bar-end) > *')].map((c) => c.getBoundingClientRect()).filter((c) => c.width > 1).map((c) => c.right - t.left), ...[...bar.querySelectorAll('.bar-end > *')].map((c) => c.getBoundingClientRect()).filter((c) => c.width > 1).map((c) => t.right - c.left)))(bar.querySelector('.view-toggle').getBoundingClientRect()),
           active: ((b) => b && getComputedStyle(b).backgroundColor)(bar.querySelector('.view-toggle button[aria-pressed="true"]')),
           barCounts: bar.querySelectorAll('.badge').length,
           sub: ((b) => b && { scroll: b.scrollWidth, client: b.clientWidth })(document.querySelector('.build-bar')),
@@ -92,6 +94,7 @@ try {
       assert.ok(m.scroll <= m.client, `${at}: app bar content is ${m.scroll}px in ${m.client}px`);
       assert.ok(m.tabs.every(Boolean), `${at}: a view tab has no name`);
       assert.deepEqual(m.tabs.map((t) => t.split(',')[0]), ['Discuss', 'Build', 'Ship', 'Use'], `${at}: the tabs`);
+      assert.ok(m.over <= 0.5, `${at}: a control covers ${m.over}px of the tabs`);
       if (width >= 1200) assert.ok(m.off <= 1, `${at}: the tabs' middle is ${m.off}px from the bar's`);
       assert.equal(m.active, 'rgb(255, 178, 0)', `${at}: the open tab isn't amber`);
       assert.deepEqual(m.modes, ['Here', 'Away'], `${at}: a Here/Away choice has no name`);

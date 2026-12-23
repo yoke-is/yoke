@@ -20,6 +20,7 @@ import { openProjectTask } from "./components/chatTaskPanel";
 import { openDialog } from "./components/dialogs";
 import { openLive } from "./components/liveView";
 import { AGENT_CHAT_LOG_TITLE, openAgentChatLog } from "./components/agentChatLogPanel";
+import { keepInlineSketch } from "./components/inlineSketch";
 import { hasAgentTalk, searchInbox, unreadCount } from "./components/inboxView";
 import { openReport } from "./components/reportProblem";
 import { openShortClip } from "./components/shortClip";
@@ -209,7 +210,7 @@ function activate(entry: PaletteEntry) {
   else if (t.kind === "inbox") searchInbox(t.query);
   else {
     const p = selectedProject();
-    if (["chat", "board", "library", "memory"].includes(t.action)) { setMode({ kind: "view" }); setView(t.action as "chat" | "board" | "library" | "memory"); }
+    if (["chat", "board", "library", "memory"].includes(t.action)) { setMode({ kind: "view" }); setView(t.action as "chat" | "board" | "library" | "memory"); if (p && t.action === "chat") keepInlineSketch(p.id); }
     else if (t.action === "settings") setMode({ kind: "settings" });
     else if (t.action === "add-project") setMode({ kind: "add" });
     else if (t.action === "report") openReport();

@@ -516,6 +516,37 @@ describe("toolbar", () => {
     app.state.joined = { room: p.id, member: "m", name: "Mary", access: "viewer", admitted: true, removed: false, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [] };
     const { buildBar } = await import("./toolbar");
     expect([...buildBar(p).querySelectorAll(".sub-seg button")].map((b) => b.textContent)).toEqual(["Chat"]);
+    // Nor someone taken out of the project, who has no message box.
+    app.state.joined = { ...(app.state.joined as unknown as object), access: "collaborator" } as never;
+    expect([...buildBar(p).querySelectorAll(".sub-seg button")].map((b) => b.textContent)).toEqual(["Chat", "Sketch"]);
+    app.state.joined = { ...(app.state.joined as object), removed: true } as never;
+    expect([...buildBar(p).querySelectorAll(".sub-seg button")].map((b) => b.textContent)).toEqual(["Chat"]);
+  });
+
+  it("opens the sketch from Sketch, and Chat closes it with its drawing kept", async () => {
+    const { buildBar } = await import("./toolbar");
+    const inline = await import("./inlineSketch");
+    const box = document.createElement("div");
+    box.className = "composer-wrap";
+    document.body.append(box);
+    const pressed = () => [...buildBar(p).querySelectorAll(".sub-seg button")].map((b) => b.getAttribute("aria-pressed"));
+    const press = (word: string) => withText(buildBar(p), word)!.click();
+    try {
+      app.state.view = "deploy";
+      press("Sketch");
+      expect(app.setView).toHaveBeenLastCalledWith("chat");
+      app.state.view = "chat";
+      await vi.waitFor(() => expect(pressed()).toEqual(["false", "true"]));
+      const sketch = inline.inlineSketch(p.id)!;
+      press("Chat");
+      expect([pressed(), inline.inlineSketch(p.id)]).toEqual([["true", "false"], null]);
+      press("Sketch");
+      expect(inline.inlineSketch(p.id), "the same sketch, not a new one").toBe(sketch);
+    } finally {
+      inline.discardSketch(p.id);
+      box.remove();
+      app.state.view = "chat";
+    }
   });
 
   it("puts the shown board's filters in Build's bar, and none in Discuss's", async () => {

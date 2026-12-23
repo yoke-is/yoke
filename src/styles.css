@@ -272,7 +272,8 @@ input, select { font: inherit; color: inherit; }
 .app-bar h1 { font: 600 15px/1 var(--display); margin: 0; white-space: nowrap; flex-shrink: 0; max-width: 28%; overflow: hidden; text-overflow: ellipsis; }
 /* The tabs keep the bar's middle: what is before and after them shares the rest evenly. */
 .app-bar .bar-side { display: flex; align-items: center; gap: 10px; flex: 1 1 0; min-width: 0; }
-.app-bar .bar-end { justify-content: flex-end; }
+/* In a narrow bar the right side keeps room for its controls, and the tabs give up the middle for it. */
+.app-bar .bar-end { justify-content: flex-end; min-width: min-content; }
 .app-bar .bar-side h1 { max-width: 100%; flex-shrink: 1; }
 .app-bar .meta { color: var(--faint); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .app-bar .spacer { flex: 1; }
