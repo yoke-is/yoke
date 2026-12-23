@@ -883,7 +883,7 @@ function offerSignIn(key, required) {
 }
 
 /** A reply box under the item. A signed-in member's Post sends the reply to the project's chat;
- *  anyone else's explains how to join instead of sending anything, and what they typed stays. */
+ *  anyone else's opens the prompt to join instead of sending anything, and what they typed stays. */
 function offerReply(key, signedIn, member) {
   let reply = document.querySelector('.reply');
   let draft = '';
@@ -1039,7 +1039,7 @@ function retireReply(note = 'Your draft is kept here to copy.') {
 function askToJoin(key, signedIn) {
   const heading = document.createElement('h2');
   heading.id = 'join-title';
-  heading.append('Join ', ...shown(projectName || 'this project'), ' to comment');
+  heading.append('Join ', el('bdi', null, ...shown(projectName || 'this project')), ' to comment');
   const why = document.createElement('p');
   const choices = document.createElement('div');
   choices.className = 'choices';

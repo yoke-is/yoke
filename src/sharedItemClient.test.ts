@@ -212,6 +212,8 @@ it("names the project in the join prompt, which closes with the X in its corner 
   expect(prompt.open).toBe(true);
   expect(prompt.querySelector("h2")!.textContent).toBe("Join Garden planner to comment");
   expect(prompt.textContent).toBe("Join Garden planner to commentSign upLog in");
+  // Set apart, so a name written right to left can't reorder the words around it.
+  expect(prompt.querySelector("h2 bdi")!.textContent).toBe("Garden planner");
   expect(button("Not now")).toBeUndefined();
   closeButton()!.click();
   expect(prompt.open).toBe(false);

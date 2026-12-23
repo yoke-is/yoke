@@ -230,6 +230,22 @@ try {
   await anonymous.emulateMedia({ colorScheme: "light" });
   await named.getByRole("button", { name: "Close" }).click();
   await named.waitFor({ state: "hidden" });
+  // A blur has no place to break, so on a narrow phone the longest one must not push the X off screen.
+  const blurredName = { ...updated, level: "floor", project: "\uE000u48\uE001" };
+  await request(publicShare.path, 204, { method: "PUT", token: host, body: { level: "floor", sealed: await publicShare.refresh(blurredName) } });
+  await anonymous.setViewportSize({ width: 320, height: 640 });
+  await anonymous.reload();
+  const narrow = await pressPost(anonymous, "Count me in", "Join Hidden link to comment");
+  const [edge, blur] = await Promise.all([narrow.getByRole("button", { name: "Close" }), narrow.locator(".redacted")].map((l) => l.boundingBox()));
+  assert(edge.x + edge.width <= 320, `the X ends at ${edge.x + edge.width} on a 320 px screen`);
+  assert(blur.x + blur.width <= edge.x, "the blur stops before the X");
+  await anonymous.screenshot({ path: join(directory, "join-long-blur-narrow.png") });
+  await narrow.getByRole("button", { name: "Close" }).click();
+  await narrow.waitFor({ state: "hidden" });
+  await request(publicShare.path, 204, { method: "PUT", token: host, body: { level: "floor", sealed: await publicShare.refresh(updated) } });
+  await anonymous.setViewportSize({ width: 390, height: 820 });
+  await anonymous.reload();
+  await anonymous.getByText(updated.text).waitFor();
 
   const memberPage = await (await browserAs(browser, browserGuest)).newPage();
   await memberPage.goto(privateShare.url.href);
