@@ -83,19 +83,21 @@ try {
   const badge = guest.locator('[data-channel="general"] .channel-mentions');
   assert.equal(await badge.count(), 0, 'nothing mentions them yet');
   await guest.evaluate(async () => {
-    const { render, state } = await import('/src/app.ts');
-    const { chat } = await import('/src/chat.ts');
+    const { state } = await import('/src/app.ts');
     const room = state.joined.room;
     const hello = { type: 'sent', id: 'hello-1', at: Date.now(), text: '@Sam hello', to: room, label: 'Shared project', author: { name: 'DROdio', role: 'host' } };
-    chat.threads.set(room, [...(chat.threads.get(room) ?? []), hello]);
-    render();
+    // In the mock's saved thread, so it is still there when the window reads the thread again.
+    const key = `yoke-mock-thread-${room}`;
+    localStorage.setItem(key, JSON.stringify([...JSON.parse(localStorage.getItem(key) ?? '[]'), hello]));
   });
-  await badge.waitFor({ timeout: 5000 });
+  await badge.waitFor({ timeout: 15000 });
   assert.equal(await badge.getAttribute('aria-label'), '1 message mentions you, not opened yet');
   await guest.locator('.msg', { hasText: 'hello' }).waitFor({ timeout: 5000 });
   await guest.screenshot({ path: `${out}/mention-unread${tag}-guest.png` });
   await guest.evaluate(() => { window.__front = true; window.dispatchEvent(new Event('focus')); });
   await badge.waitFor({ state: 'detached', timeout: 5000 });
+  assert.ok(await guest.locator('.msg', { hasText: 'hello' }).isVisible(), 'read, not gone');
+  assert.ok(await guest.evaluate(() => Object.values(localStorage).some((v) => v.includes('hello-1') && !v.includes('@Sam'))), 'kept as opened');
   assert.deepEqual(errors, []);
   console.log('ok', { out });
 } finally {
