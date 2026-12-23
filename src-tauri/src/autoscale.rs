@@ -1218,12 +1218,11 @@ case "$u" in *github.com*) gh auth status >/dev/null 2>&1 ;; *) exit 0 ;; esac"#
 impl Live<'_> {
     /// Those of `agents`, read just now, that are idle while a person's message waits for them.
     fn holding(&self, p: &Project, agents: &[AgentState]) -> BTreeSet<String> {
-        let dir = self.b.store().dir();
-        let threads = crate::chat::Threads::new(dir);
+        let threads = crate::chat::Threads::new(self.b.store().dir());
         agents
             .iter()
             .filter(|a| idle_for(a, a.role == "reviewer"))
-            .filter(|a| threads.holds_message(dir, &p.id, &a.name))
+            .filter(|a| threads.holds_message(self.b, p, &a.name))
             .map(|a| a.name.clone())
             .collect()
     }
@@ -1599,8 +1598,7 @@ impl Live<'_> {
         if current.kept.contains(&format!("{}:{}", p.id, c.name)) {
             return Err("That agent is kept".into());
         }
-        let dir = self.b.store().dir();
-        if crate::chat::Threads::new(dir).holds_message(dir, &p.id, &c.name) {
+        if crate::chat::Threads::new(self.b.store().dir()).holds_message(self.b, p, &c.name) {
             return Err("A person's message still waits for that agent".into());
         }
         // Kitchen checks for active and queued work again immediately before the

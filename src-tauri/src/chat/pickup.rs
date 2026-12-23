@@ -346,6 +346,26 @@ fn record(bridge: &KitchenBridge, project: &Project, mut tickets: Vec<String>) -
     Ok(Record::default())
 }
 
+/// Whether the project `other` runs in `project`'s swarm, which one may name by its id and the
+/// other by its name. One that can't be asked may.
+fn in_swarm_of(bridge: &KitchenBridge, project: &Project, other: &str) -> bool {
+    if other == project.id {
+        return true;
+    }
+    // Removed from Yoke: its messages go nowhere any more.
+    let Ok(other) = bridge.store().get_project(other) else {
+        return false;
+    };
+    if other.kitchen.host != project.kitchen.host {
+        return false;
+    }
+    other.kitchen == project.kitchen
+        || match (bridge.status(&other), bridge.status(project)) {
+            (Ok(theirs), Ok(ours)) => theirs.kitchen_id == ours.kitchen_id,
+            _ => true,
+        }
+}
+
 impl Threads {
     /// Looks up the thread's messages that nobody seems to be on, and says so in the thread when
     /// that has lasted. `unanswered`: projects whose Mac didn't answer this poll already, so it
@@ -587,28 +607,41 @@ impl Threads {
         }
     }
 
-    /// Whether a person's message kept for `cook` ([`crate::waiting`]) still waits for its answer.
-    /// The swarm shows no ticket for one that joined another, so an agent it calls idle can hold
-    /// one. Asked after the swarm says the agent is idle: a message joins only a queued ticket, so
-    /// none can join after that. What is kept can outlast the wait, since only a poll clears it, so
-    /// the thread says whether it is over; so does its age, once Yoke no longer looks for a reply.
-    pub(crate) fn holds_message(&self, dir: &Path, project: &str, cook: &str) -> bool {
-        let kept = match crate::waiting::for_agent(dir, project, cook) {
+    /// Whether a person's message kept for `cook` of `project`'s swarm ([`crate::waiting`]) still
+    /// waits for its answer, sent from this project or another that shares the swarm. The swarm
+    /// shows no ticket for one that joined another, so an agent it calls idle can hold one. Asked
+    /// after the swarm says the agent is idle: a message joins only a queued ticket, so none can
+    /// join after that. What is kept can outlast the wait, since only a poll clears it, so the
+    /// thread says whether it is over; so does its age, once Yoke no longer looks for a reply.
+    pub(crate) fn holds_message(
+        &self,
+        bridge: &KitchenBridge,
+        project: &Project,
+        cook: &str,
+    ) -> bool {
+        let kept = match crate::waiting::for_agent(bridge.store().dir(), cook) {
             Ok(kept) => kept,
             Err(e) => {
-                crate::report::record(&format!("waiting messages for {cook} can't be read: {e}"));
+                // Every look at an idle agent comes here, so it is said once.
+                static SAID: std::sync::Once = std::sync::Once::new();
+                SAID.call_once(|| {
+                    crate::report::record(&format!(
+                        "waiting messages can't be read, so no idle agent is retired: {e}"
+                    ))
+                });
                 return true;
             }
         };
         let now = now_ms();
-        kept.iter().any(|e| {
+        let waits = |e: &crate::waiting::Entry| {
             self.open_index(&e.thread, |index| {
                 let asked = index.asked.iter().find(|m| m.id == e.id);
                 let at = asked.map_or(e.at, |m| m.at);
                 !index.answered.contains(&e.id) && now.saturating_sub(at) < POLL_FOR_MS
             })
             .unwrap_or(true)
-        })
+        };
+        (kept.iter()).any(|e| waits(e) && in_swarm_of(bridge, project, &e.project))
     }
 
     /// Adds the note that message `m` isn't known to be picked up, for the person to act on.

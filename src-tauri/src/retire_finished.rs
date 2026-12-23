@@ -19,7 +19,8 @@ pub enum Look {
     Retired,
     /// Asked for a handoff: it is retired after it has answered.
     Asked,
-    /// Left alone until it has been idle for the long wait.
+    /// Left alone until it has been idle for the long wait, or a person's message that waits for
+    /// it is over.
     Waiting,
 }
 
@@ -259,7 +260,7 @@ pub fn look(
         if !mine.is_empty() {
             // Never a ticket on top of work it picked up since the window's read.
             crate::agents::check_idle(b, project, cook)?;
-            if threads.holds_message(b.store().dir(), &project.id, cook) || stopped() {
+            if threads.holds_message(b, project, cook) || stopped() {
                 return Ok(Look::Waiting);
             }
             let text = ask(&mine);
@@ -280,7 +281,7 @@ pub fn look(
         }
     }
     crate::agents::check_idle(b, project, cook)?;
-    if threads.holds_message(b.store().dir(), &project.id, cook) || stopped() {
+    if threads.holds_message(b, project, cook) || stopped() {
         return Ok(Look::Waiting);
     }
     crate::agents::clock_out_checked(b, project, cook)?;
@@ -810,10 +811,34 @@ mod tests {
         const DAY: u64 = 24 * 3_600_000;
         let s = Swarm::new(EMPTY);
         joined(&s, "m2", &s.project.id, "qa", 60_000);
-        joined(&s, "m3", "another-project", "eng", 60_000);
+        joined(&s, "m3", "a-removed-project", "eng", 60_000);
         // Yoke stops looking for a reply after a day, so nothing would ever end this one's wait.
         joined(&s, "m4", &s.project.id, "eng", DAY + 60_000);
         assert_eq!(s.look(false).unwrap(), Look::Retired);
+    }
+
+    #[test]
+    fn a_message_from_another_project_keeps_an_agent_only_in_the_swarm_they_share() {
+        // The rig's swarm answers as "i1" by any name but "other", and "gone" doesn't answer.
+        const STATUS: &str = r#"  status) case "$*" in
+    *other*) echo '{"kitchen_id":"i2","agents":[]}' ;;
+    *gone*) echo "no running kitchen" >&2; exit 1 ;;
+    *) exit 99 ;;
+  esac ;;"#;
+        for (host, swarm, expected) in [
+            (LOCAL, "chef", Look::Waiting),
+            // The same swarm by its id.
+            (LOCAL, "i1", Look::Waiting),
+            (LOCAL, "gone", Look::Waiting),
+            (LOCAL, "other", Look::Retired),
+            ("box", "chef", Look::Retired),
+        ] {
+            let s = Swarm::new(EMPTY);
+            s.rig.kitchen_cases(STATUS);
+            let other = s.rig.project(host, swarm, "/work/other");
+            joined(&s, "m2", &other.id, "eng", 60_000);
+            assert_eq!(s.look(false).unwrap(), expected, "{host} {swarm}");
+        }
     }
 
     #[test]
