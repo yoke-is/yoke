@@ -364,6 +364,7 @@ describe("the thread panel", () => {
 
   it("stays on its newest message as the message box takes room, unless the reader is further up or scrolling", async () => {
     const watched = new Map<Element, () => void>();
+    const real = globalThis.ResizeObserver;
     vi.stubGlobal("ResizeObserver", class { constructor(private cb: () => void) {} observe(el: Element) { watched.set(el, this.cb); } disconnect() {} });
     try {
       const { to } = await start();
@@ -387,7 +388,7 @@ describe("the thread panel", () => {
       sized(437);
       expect(list.scrollTop).toBe(900);
     } finally {
-      vi.unstubAllGlobals();
+      vi.stubGlobal("ResizeObserver", real);
     }
   });
 });
