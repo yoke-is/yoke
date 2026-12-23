@@ -51,6 +51,9 @@ export default {
       response = new Response("Web app configuration unavailable", { status: 503 });
     } else if (request.method !== "GET" && request.method !== "HEAD") {
       response = new Response("Method not allowed", { status: 405, headers: { Allow: "GET, HEAD" } });
+    } else if (url.pathname === "/health.json") {
+      // The commit this was deployed from, which the deploy command sets (package.json). scripts/ci/web-live.mjs reads it.
+      response = Response.json({ service: "yoke-web", commit: env.BUILD_COMMIT ?? null }, { headers: { "Cache-Control": "no-store" } });
     } else if (url.pathname === "/web-config.json") {
       response = Response.json(config, { headers: { "Cache-Control": "no-store" } });
     } else {
