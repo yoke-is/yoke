@@ -1,0 +1,123 @@
+# Ship board: pull requests, and their tasks, through to delivery
+
+Status: proposed, for review before any code.
+
+Sources: DROdio's messages msg-01MAG2D9FAAR7C48XMH7F40F6Z (with the Ship capture, e0ac438f) and msg-01MAG3GQTD303D5EMXXPT9WVRB. The later message wins where they differ. Mockup: [ship-board.png](../../mockups/ship-board.png), drawn from the sketch in the capture.
+
+## 1. What DROdio asked for
+
+- "A view of which tasks are in which pull request and a status of which ones are open, merged, and then delivered out to production."
+- Pills for the PRs, which expand to show their tasks, and a click through to the PR on GitHub.
+- "The tasks can basically flow from the build page through the ship page to show how those tasks are getting out to production."
+- "The ship page will probably look different for each project depending on what shipping it means. To the extent that we can learn and understand what shipping means for any given project and then show that, that would be ideal."
+
+The sketch has three columns, PR headings in each, and the Board's own task cards hanging under each PR. So the unit that moves is the PR, and what you read is its tasks.
+
+## 2. The screen
+
+Ship (the `deploy` view today, renamed by the header work) gets a switch: **Board** and **Deploys**. Deploys is today's page, unchanged: preview deploys, access, history, the deployment note, Knightwatch, CI and shipping stats. Board is the default for a project with a GitHub repository. A project without one opens on Deploys and shows no switch.
+
+Three columns, named as DROdio did:
+
+| Column | Holds |
+|---|---|
+| **Open pull request** | Every open PR, drafts included and marked Draft |
+| **Merged pull request** | Merged PRs not known to be delivered |
+| **Delivered to production** | The latest 100 PRs whose code is in what the project last shipped |
+
+- **PR heading:** the existing PR pill (`src/components/prPill.ts`) and the PR's title. The pill opens GitHub. The arrow folds the PR, which then shows its task count.
+- **Tasks:** the Board's task pill, title and status under the PR. A click opens the task's panel, as on the Board. Only status is shown, never "done" because a PR merged.
+- **Open by default**, so tasks are visible as they move. Collapse all and each fold are remembered per project on the Mac.
+- **A task in several PRs** shows under each, and says so: "1 of its 2 PRs is merged".
+- **A PR that names no task** stays on the board and says "No task named in this PR".
+- **Closed without merging:** not shown.
+- Order: newest change first. A column draws 50 PRs and then Show more, with the full count in its heading. Nothing here waits on the person, so this hides no action.
+- At phone width the columns stack, as the Board's do.
+
+Read-only: no dragging, because a card's column is a fact read from GitHub.
+
+## 3. Which tasks a PR carries
+
+Read from the PR's commit messages, then its branch name and description, keeping only ids that exist in the project's tracker. A done task whose close reason names the PR counts too (`shippedIn` in `src/shipStageLogic.ts`).
+
+Measured on this repository on 2026-12-22, commits are where the link is:
+
+| PRs | Name a real task in a commit | In the description |
+|---|---|---|
+| 261 open | 238 | 3 |
+| Latest 200 merged | 188 | 6 |
+
+42 of the open PRs name more than one task, and 26 tasks are in more than one open PR, so both directions are ordinary.
+
+A commit that only mentions a task links it too. That is the cost of not guessing at intent, and the pill's hover says where the id was found.
+
+## 4. What Delivered means
+
+Merged is not delivered. A PR is delivered only when its merge commit is in what the project last shipped.
+
+**Which shipment.** In order:
+
+1. The host's choice for the project, once made.
+2. The newest successful deployment to an environment GitHub marks as production, or that is named `production`.
+3. The latest published release that isn't a prerelease.
+4. None: unknown.
+
+Rule 3 changes today's `shipped_point` (`src-tauri/src/pull_requests.rs`), which answers "unknown" as soon as a repository has deployments but none to production. This repository is that case: it records staging deployments and ships releases, so today no PR here can ever read as delivered. The old rule guarded against claiming a site is live because a release exists. Naming the evidence guards that instead: the column's second line always says what was read, "In release v0.1.33" or "In the production deployment of Dec 22".
+
+Rule 2 walks back past failed and unfinished deployments to the newest successful one, because a failed deploy leaves the earlier one live. Today's code stops at the newest.
+
+**Change** beside that line lists the environments and releases found, and None. The choice is saved on the Mac in `ship-target.json`, each change a line in `ship-target.jsonl` with who, when, before and after, and Undo.
+
+**The check.** One comparison, `compare/<shipped>...<default branch>`, lists the commits not shipped yet. A merged PR whose merge commit is in that list isn't delivered; one merged into the default branch and not in the list is. Tried here against v0.1.33: it found 14 PRs not in the release, agreed with a separate comparison for each of 12 PRs, and caught 2 that merged before the release was published but aren't in it, which comparing dates would have got wrong.
+
+**Unknown is said, not guessed.** Each of these leaves a merged PR under Merged, with the reason in the column's second line or on the PR:
+
+- Nothing shipped was found, or GitHub couldn't be read: "Can't tell what's in production".
+- The comparison is cut short (GitHub lists commits in pages; Yoke reads up to 1,000).
+- The PR merged into a branch other than the default: "Merged into another branch".
+
+A rollback to an older deployment moves PRs back to Merged, which is true.
+
+**Limit.** One repository can ship several things: this one has an app, a server and a web app. The board follows one shipment, and its second line names which. Following several is left out until someone needs it (§8).
+
+## 5. Learning what shipping means
+
+The order in §4 is the learning: production deployments, else releases. Deploys already lists the same evidence and lets the Concierge write `.yoke/deploy.md`. That note is prose, so the board doesn't parse it. The column names stay the same in every project; the second line changes with the evidence.
+
+A project with no pull requests has no Ship board in this version. Its tasks have no commit to follow, so any column would be a guess.
+
+## 6. Reading GitHub
+
+- One new command, `ship_board`, read through the `gh` sign-in and repository lookup that PR pills use (`repo_for`), which also finds the repository cloned inside a project folder. Deploy discovery reads only the folder's own origin, so it finds none for such a project.
+- One GraphQL query a page, 50 PRs each, for number, title, state, draft, branch, base, times, merge commit and commit messages. Measured here: 261 open PRs is 6 pages at 1 point each, from an allowance of 5,000 an hour.
+- Merged PRs are read newest first until each unshipped commit in the comparison (§4) has its PR and 100 delivered ones are found, at most 500. The Merged heading says when that limit was reached. A window in days wouldn't do: this repository merged 2,276 PRs in its last 30.
+- Read when Ship's Board opens, then every 2 minutes while it is on screen, and on Refresh. Never while everything is stopped. The last answer stays up with its age; a failed read says so and keeps it.
+- The Mac keeps the last answer in memory only.
+- The host's window only, as Deploy is today. An invited person's Ship is a separate piece of work, because it decides what of the repository they see.
+- The build updates "GitHub PR state" under What leaves the Mac in `AGENTS.md`: the repository's name, the shipped tag or commit, and nothing else goes with these reads.
+
+The done-task line on the Board (`pull_request_stage`) uses the same rule for what shipped, so the two can't disagree.
+
+## 7. Verification
+
+- **Rust:** each rule in §4 with recorded GitHub answers, including staging-only deployments with releases, a failed deployment after a good one, a cut-short comparison, another base branch and a rollback.
+- **TypeScript:** ids that aren't in the tracker are dropped; a task in two PRs; a PR with none; counts match the cards.
+- **Headless check in the mock:** the three columns, folding, the task panel, Change with Undo, Stop, a failed read, and 300 open PRs.
+- **Column overflow:** DROdio reported that some Board columns scroll sideways. `.lane-cards` sets only `overflow-y`, which lets the browser scroll the other way too. The check asserts that no column on Board or Ship is wider inside than out, with a long unbroken title, at 1280, 900 and 700 px, in Chromium and WebKit.
+- **On this repository:** the numbers on the board against `gh` for the same minute.
+
+## 8. Build order
+
+1. The Board's sideways column scroll. Independent, small, first.
+2. What shipped: the order in §4, with the done-task line using it.
+3. `ship_board`: PRs, their tasks and their column.
+4. The Board screen in Ship, with the switch. Waits for the header work that renames Deploy.
+5. Change, its log and Undo.
+
+Left out: invited people's Ship board, several shipments in one project, projects without pull requests, and starting a merge or release from the board.
+
+## 9. Choices for review
+
+- **PRs open by default.** DROdio showed them open and said they expand. Open shows tasks moving, which is the larger goal.
+- **Releases count as production** when no production deployment exists, with the release named on screen.
+- **Any mention in a commit links a task.** Stricter rules would drop real links for projects that write ids differently.
