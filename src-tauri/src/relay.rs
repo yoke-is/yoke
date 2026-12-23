@@ -538,15 +538,18 @@ impl Api {
 
     /// Ask the relay to email `link` to `to`, naming `project`. True once the relay has sent it.
     /// False when it couldn't (the email service failing, a send limit, or no sign-in), or when
-    /// `link` isn't one the relay may see: then nothing goes to it.
-    pub fn email_invite(&self, to: &str, link: &str, project: &str) -> bool {
+    /// `link` isn't one the relay may see: then nothing goes to it. `admit`: the relay is to say
+    /// when whoever uses the link owns `to`, so the host's app can let them in.
+    pub fn email_invite(&self, to: &str, link: &str, project: &str, admit: bool) -> bool {
         let (true, Ok(auth)) = (emailable(link), bearer(&self.token)) else {
             return false;
         };
         agent()
             .post(&format!("{}/invite-email", self.url))
             .set("Authorization", &auth)
-            .send_json(serde_json::json!({ "to": to, "link": link, "project": project }))
+            .send_json(
+                serde_json::json!({ "to": to, "link": link, "project": project, "admit": admit }),
+            )
             .ok()
             .and_then(|r| r.into_json::<serde_json::Value>().ok())
             .is_some_and(|v| v["sent"] == true)
@@ -2473,7 +2476,7 @@ mod tests {
             let (base, rx) = reply_once(reply.clone());
             let api = Api::with_token(&room(&base), tokens());
             assert_eq!(
-                api.email_invite("ada@example.com", KEYLESS, "Site"),
+                api.email_invite("ada@example.com", KEYLESS, "Site", true),
                 sent,
                 "{reply}"
             );
@@ -2484,7 +2487,7 @@ mod tests {
         }
         let no_sign_in: Token = std::sync::Arc::new(|| Err("signed out".into()));
         assert!(!Api::with_token(&room("http://127.0.0.1:9"), no_sign_in)
-            .email_invite("a@b.co", KEYLESS, "p"));
+            .email_invite("a@b.co", KEYLESS, "p", true));
     }
 
     const KEYLESS: &str = "https://yoke.is/join/r1#i=b&w=t&r=viewer&n=Site";
@@ -2507,7 +2510,7 @@ mod tests {
             KEYLESS.replace('#', ""),
         ] {
             assert!(
-                !api.email_invite("ada@example.com", &keyed, "Site"),
+                !api.email_invite("ada@example.com", &keyed, "Site", true),
                 "{keyed}"
             );
             // Nobody called: there is no connection to take.

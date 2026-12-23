@@ -169,5 +169,8 @@ describe("invite email", () => {
     expect(unnamed.subject).toBe("Someone invited you to a Yoke project on Yoke");
     expect(unnamed.text).toContain("as Collaborator.");
     expect(inviteMail({ inviter: "Hal", project: "Site", role: "lead", link: "L" }).text).toContain("as Team lead.");
+    expect(inviteMail({ inviter: "Hal", project: "Site", role: "viewer", link: "L", to: "ada@example.com" }).text).toBe(
+      "Hal invited you to Site on Yoke as Viewer.\n\nOpen this on your Mac (works once, within 7 days):\nL\n\nTo join without waiting, sign in with ada@example.com. Anyone else who opens it uses it up, so don't forward it.\nNot expecting this? You can ignore it.\n",
+    );
   });
 });

@@ -1161,7 +1161,8 @@ impl Rooms {
 
     /// `invite`, with its link emailed to `to` by the relay. The address goes to the relay only
     /// once it has said it can email, and not when everything was `stopped` by then. Asking it is
-    /// logged, with whether it said the email went.
+    /// logged, with whether it said the email went. Whoever owns the address is let in when they use
+    /// the link, with no Admit.
     #[allow(clippy::too_many_arguments)]
     pub fn invite_by_email(
         &self,
@@ -1175,8 +1176,12 @@ impl Rooms {
     ) -> Result<EmailInvite, String> {
         let (mut i, mailer) = self.new_invite(project, bead, canvas, role, name)?;
         if let Some(api) = mailer.filter(|_| !stopped()) {
+            self.with(project, |h, _, _| {
+                h.lets_addressee_in(&i.id);
+                (Ok(()), Vec::new())
+            })?;
             // Off the room's lock, which a slow send would hold.
-            i.sent = api.email_invite(to, &i.link, name);
+            i.sent = api.email_invite(to, &i.link, name, true);
             let done = if i.sent { "email" } else { "email_unconfirmed" };
             self.log_link(project, done, &i.id, Some(role), "withdraw the invite");
         }
@@ -1339,7 +1344,8 @@ impl Rooms {
         let mut sent = false;
         if let Some(api) = mailer.filter(|_| !stopped()) {
             // Off the room's lock, which a slow send would hold.
-            sent = api.email_invite(&made.email, &made.link, name);
+            // For the person who asked, whoever owns the address: `admit_requester` lets them in.
+            sent = api.email_invite(&made.email, &made.link, name, false);
             let done = if sent { "email" } else { "email_unconfirmed" };
             let role = Some(room::RoomRole::Viewer);
             self.log_link(project, done, &made.id, role, "withdraw the invite");
@@ -3436,7 +3442,7 @@ mod tests {
         drop(cleanup);
     }
 
-    /// A relay stand-in that makes invite `i1`, answering `email` with it, and answers being asked
+    /// A relay stand-in that makes invite `i1` of the role asked, answering `email` with it, and answers being asked
     /// to email it with `sent`. Its address, and each request it got, whole.
     fn mailing_relay(
         email: serde_json::Value,
@@ -3451,7 +3457,9 @@ mod tests {
                 let mut tcp = tcp.unwrap();
                 let request = read_whole(&mut tcp);
                 let reply = if request.contains("/invites HTTP") {
-                    let made = serde_json::json!({"id": "i1", "secret": "s3cret", "role": "owner", "email": email});
+                    let viewer = request.contains(r#""role":"viewer""#);
+                    let role = if viewer { "viewer" } else { "owner" };
+                    let made = serde_json::json!({"id": "i1", "secret": "s3cret", "role": role, "email": email});
                     json_reply("201 Created", &made.to_string())
                 } else {
                     json_reply(sent, &format!(r#"{{"sent":{}}}"#, sent == SENT))
@@ -3501,6 +3509,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!((i.id.as_str(), i.sent), ("i1", true));
+        assert_eq!(room::tests::addressed_on_disk(d.path(), "p"), ["i1"]);
         let asked = asked.lock().unwrap();
         assert_eq!(asked.len(), 2);
         assert!(asked[0].starts_with(&format!("POST /api/rooms/{ROOM}/invites HTTP")));
@@ -3513,7 +3522,7 @@ mod tests {
             serde_json::from_str(asked[1].split_once("\r\n\r\n").unwrap().1).unwrap();
         assert_eq!(
             body,
-            serde_json::json!({"to": ADA, "link": i.link, "project": "Site"})
+            serde_json::json!({"to": ADA, "link": i.link, "project": "Site", "admit": true})
         );
         let key = r
             .with("p", |h, _, _| (Ok(h.room.key.clone()), Vec::new()))
@@ -3536,6 +3545,26 @@ mod tests {
     }
 
     #[test]
+    fn admit_on_a_request_emails_an_invite_for_who_asked_not_for_who_owns_the_address() {
+        let d = tempfile::tempdir().unwrap();
+        let (base, asked) = mailing_relay(true.into(), SENT);
+        let r = hosting(d.path(), &base);
+        r.with("p", |h, _, _| {
+            h.set_requests(vec![room::tests::request("user_ada")], h.answers());
+            (Ok(()), Vec::new())
+        })
+        .unwrap();
+        let (made, email) = r.admit_request("p", "user_ada", "Site", || false).unwrap();
+        assert_eq!((made.sent, email.as_str()), (true, ADA));
+        let asked = asked.lock().unwrap();
+        let email = asked.iter().find(|a| a.contains("/invite-email HTTP"));
+        let body = email.unwrap().split_once("\r\n\r\n").unwrap().1;
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!((&body["to"], &body["admit"]), (&ADA.into(), &false.into()));
+        assert!(room::tests::addressed_on_disk(d.path(), "p").is_empty());
+    }
+
+    #[test]
     fn no_address_goes_to_a_relay_that_cant_email_or_once_everything_stopped() {
         for (email, stopped) in [
             (false.into(), false),
@@ -3551,6 +3580,7 @@ mod tests {
                 .unwrap();
             assert!(!i.sent && i.link.contains("i=s3cret"));
             assert_eq!(asked.lock().unwrap().len(), 1, "only the invite");
+            assert!(room::tests::addressed_on_disk(d.path(), "p").is_empty());
             assert!(link_log(d.path()).0.is_empty(), "nothing was sent");
         }
     }
@@ -3565,6 +3595,8 @@ mod tests {
             .unwrap();
         assert!(!i.sent && i.link.contains("i=s3cret"));
         assert_eq!(asked.lock().unwrap().len(), 2);
+        // The host's mail app sends the same link to the same address, which the relay knows by now.
+        assert_eq!(room::tests::addressed_on_disk(d.path(), "p"), ["i1"]);
         let lines = link_log(d.path()).0;
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0]["action"], "email_unconfirmed");

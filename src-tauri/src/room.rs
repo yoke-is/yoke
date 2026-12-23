@@ -241,7 +241,8 @@ pub struct Member {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub photo: Option<String>,
     /// Set by the host's own Admit (D13), or by the relay's word only where the host's own act
-    /// stands behind it: a live link of theirs (`link_admits`) or an email invite (`by` an address).
+    /// stands behind it: a live link of theirs (`link_admits`), an email invite (`by` an address), or
+    /// an invite emailed to an address the relay says is this member's (`admit_addressee`).
     #[serde(default)]
     pub admitted: bool,
     /// What the relay says this member may do; a room saved before roles reads as Collaborator.
@@ -256,6 +257,10 @@ pub struct Member {
     /// new ask takes Admit away and cleared by Admit: no relay frame or list sets it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub asked_again: bool,
+    /// From the relay's member list: the invite they last joined by, when it was emailed to an
+    /// address Clerk says is theirs. Never kept with the room.
+    #[serde(default, skip_serializing)]
+    pub addressed: Option<String>,
 }
 
 /// Someone a domain let in whom the relay took out once their mailbox there was no longer verified.
@@ -540,6 +545,10 @@ pub struct Room {
     /// ask for the room key under it admits them with no second press; anyone else's waits.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     join_invites: BTreeMap<String, String>,
+    /// The invites the host had emailed to let their address's owner in, by invite id, until one is
+    /// used or withdrawn. That person's own ask for the room key under it admits them.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    emailed_invites: BTreeSet<String>,
     /// The room's keys after its first, one per key change, newest last: the newest seals.
     /// `key` stays the first one, epoch 0.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -682,6 +691,7 @@ impl Room {
         r.key_tokens.clear();
         r.key_asks.clear();
         r.join_invites.clear();
+        r.emailed_invites.clear();
         r.revoked_links.clear();
         r.snapshots.clear();
         r.epoch_told.clear();
@@ -1921,6 +1931,8 @@ impl HostRoom {
     /// again after leaving, or for a second Mac), and uses up the token. The room key goes to it
     /// only when the host presses Admit after that, so someone already let in waits for Admit
     /// again: a relay that has seen an invite's link (as one it emails) could ask in their name.
+    /// `admit_requester` and `admit_addressee` press it for the host, for the one person an invite
+    /// was made for, on the relay's word for who they are.
     /// The same ask later, from a guest who missed the answer, is answered again. Also the invite
     /// whose token this ask used up, if it used one.
     fn on_key_ask(
@@ -2360,6 +2372,7 @@ impl HostRoom {
                 // A removed person's return waits for the host's own Admit, request or not.
                 if let Some(id) = spent {
                     self.room.join_invites.remove(&id);
+                    self.room.emailed_invites.remove(&id);
                     self.persist();
                 }
                 return Vec::new();
@@ -2368,6 +2381,9 @@ impl HostRoom {
         if let Some(ask) = ask {
             let (frames, spent) = self.on_key_ask(member, ask);
             return match spent {
+                Some(id) if self.room.emailed_invites.remove(&id) => {
+                    self.admit_addressee(member, &id, frames, sous, members)
+                }
                 Some(id) => self.admit_requester(member, &id, frames, sous, members),
                 None => frames,
             };
@@ -4405,10 +4421,12 @@ impl HostRoom {
         self.room
             .invites
             .retain(|id| !gone.iter().any(|l| &l.id == id));
-        let makers = self.room.invited_by.len() + self.room.join_invites.len();
+        let kept = |r: &Room| r.invited_by.len() + r.join_invites.len() + r.emailed_invites.len();
+        let makers = kept(&self.room);
         self.room.invited_by.retain(|id, _| held(id));
         self.room.join_invites.retain(|id, _| held(id));
-        if !gone.is_empty() || self.room.invited_by.len() + self.room.join_invites.len() != makers {
+        self.room.emailed_invites.retain(|id| held(id));
+        if !gone.is_empty() || kept(&self.room) != makers {
             for l in &gone {
                 self.keep_revoked(l, None, None);
             }
@@ -4511,6 +4529,7 @@ impl HostRoom {
         members.drop_invite(id)?;
         self.room.invites.retain(|x| x != id);
         self.room.join_invites.remove(id);
+        self.room.emailed_invites.remove(id);
         let used = self.room.key_tokens.remove(id).is_none();
         self.persist();
         Ok(Some(used))
@@ -4678,6 +4697,7 @@ impl HostRoom {
                 role,
                 returning: false,
                 asked_again: false,
+                addressed: None,
             }),
         }
         // Someone the relay now gives another role than Owner brings no agents of their own.
@@ -4824,11 +4844,57 @@ impl HostRoom {
             return frames;
         }
         let (more, done) = self.admit(member, sous, members);
-        let error = done.as_ref().err().cloned();
-        if let Err(e) = &done {
-            eprintln!("yoke: admitting {member:?}, who asked to join: {e}");
+        self.log_admitted(member, id, &done);
+        frames.extend(more);
+        frames
+    }
+
+    /// The invite `id`, about to be emailed, lets in whoever owns the address it goes to. Kept before
+    /// it is sent, so their ask can't come first.
+    pub fn lets_addressee_in(&mut self, id: &str) {
+        self.room.emailed_invites.insert(id.into());
+        self.persist();
+    }
+
+    /// The invite `id`, which the host had emailed to let its address's owner in, was used up by
+    /// `member`'s ask for the room key. They are admitted now when the relay's member list, read
+    /// now, says they joined by this invite and that Clerk verified its address as theirs. Anyone
+    /// else waits for the host's Admit, as does a returnee, and everyone when it can't be read.
+    fn admit_addressee(
+        &mut self,
+        member: &str,
+        id: &str,
+        mut frames: Vec<Frame>,
+        sous: &dyn Sous,
+        members: &dyn Members,
+    ) -> Vec<Frame> {
+        self.persist();
+        let list = match members.list() {
+            Ok(list) => list,
+            Err(e) => {
+                eprintln!("yoke: checking who used an emailed invite: {e}");
+                return frames;
+            }
+        };
+        let theirs = (list.iter()).any(|m| m.id == member && m.addressed.as_deref() == Some(id));
+        // Marks whoever the relay says the host removed before as returned.
+        self.merge(list);
+        if !theirs || self.room.returned.iter().any(|r| r == member) {
+            return frames;
         }
-        if let Some(dir) = self.path.parent().and_then(Path::parent) {
+        let (more, done) = self.admit(member, sous, members);
+        self.log_admitted(member, id, &done);
+        frames.extend(more);
+        frames
+    }
+
+    /// Log that `member` was let in, or why not, as they used the invite `id`.
+    fn log_admitted(&self, member: &str, id: &str, done: &Result<(), String>) {
+        let error = done.as_ref().err().map(String::as_str);
+        if let Some(e) = error {
+            eprintln!("yoke: admitting {member:?} by their invite: {e}");
+        }
+        if let Some(dir) = self.rooms_parent() {
             crate::rooms::log_request(
                 dir,
                 &self.room.project,
@@ -4837,12 +4903,10 @@ impl HostRoom {
                     member,
                     invite: Some(id),
                     undo: "Remove them",
-                    error: error.as_deref(),
+                    error,
                 },
             );
         }
-        frames.extend(more);
-        frames
     }
 
     /// The requests to join, as last read.
@@ -6983,6 +7047,7 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         key_tokens: BTreeMap::new(),
         key_asks: BTreeMap::new(),
         join_invites: BTreeMap::new(),
+        emailed_invites: BTreeSet::new(),
         keys: Vec::new(),
         announcement: None,
         epoch_told: BTreeMap::new(),
@@ -9545,6 +9610,12 @@ pub(crate) mod tests {
         h.room.key_tokens.len()
     }
 
+    /// The emailed invites kept in the room's file under `dir` as letting their address in.
+    pub(crate) fn addressed_on_disk(dir: &Path, project: &str) -> Vec<String> {
+        let h = HostRoom::load(dir, project).unwrap().unwrap();
+        h.room.emailed_invites.into_iter().collect()
+    }
+
     /// The key token `h` keeps for the invite `id`, if any.
     pub(crate) fn key_token(h: &HostRoom, id: &str) -> Option<String> {
         h.room.key_tokens.get(id).cloned()
@@ -11755,6 +11826,7 @@ pub(crate) mod tests {
             name: "Sam".into(),
             returning: true,
             asked_again: false,
+            addressed: None,
             ..Default::default()
         }])
     }
@@ -12234,6 +12306,7 @@ pub(crate) mod tests {
             role: RoomRole::Owner,
             returning: true,
             asked_again: false,
+            addressed: None,
             ..Default::default()
         }]);
         h.on_frame(
@@ -12308,6 +12381,7 @@ pub(crate) mod tests {
             role: RoomRole::Owner,
             returning: true,
             asked_again: false,
+            addressed: None,
             ..Default::default()
         }]);
         h.refresh(&owner).unwrap();
@@ -13538,6 +13612,18 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_emailed_invite_is_forgotten_once_the_relay_no_longer_lists_it() {
+        let d = tempfile::tempdir().unwrap();
+        let relay = FakeLinks::default();
+        let mut h = host_room(d.path());
+        h.lets_addressee_in("i1");
+        h.lets_addressee_in("i2");
+        relay.held.borrow_mut().push(single_use("i2", 1, 10, false));
+        h.sharing(&relay, 0).unwrap();
+        assert_eq!(addressed_on_disk(d.path(), "P"), ["i2"]);
+    }
+
+    #[test]
     fn a_link_the_relay_dropped_stays_in_the_history_revoked_by_no_one_known() {
         let d = tempfile::tempdir().unwrap();
         let relay = FakeLinks::default();
@@ -14184,6 +14270,192 @@ pub(crate) mod tests {
         // An ordinary invite used by its own guest isn't admitted by itself either.
         let plain = link_token(&mut h);
         let (_, ask) = key_ask(&h, 2, "m1", &plain);
+        h.on_frame(ask, &sous, &relay);
+        assert!(!h.member("m1").is_some_and(|m| m.admitted));
+    }
+
+    /// A relay whose list is `members`, or that can't be read.
+    struct Vouching(Option<serde_json::Value>);
+
+    impl Members for Vouching {
+        fn list(&self) -> Result<Vec<Member>, String> {
+            let list = self.0.clone().ok_or("down")?;
+            Ok(serde_json::from_value(list).unwrap())
+        }
+        fn admit(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn revoke(&self, _: &str) -> Result<bool, String> {
+            Ok(true)
+        }
+        fn drop_invite(&self, _: &str) -> Result<bool, String> {
+            Ok(false)
+        }
+        fn invite(&self, _: RoomRole) -> Result<(String, String), String> {
+            unreachable!()
+        }
+        fn join_requests(&self) -> Result<Vec<JoinRequest>, String> {
+            unreachable!()
+        }
+    }
+
+    /// The relay's list with Ada on it, waiting, and `more` fields.
+    fn vouching(more: serde_json::Value) -> Vouching {
+        let mut ada = serde_json::json!({"id": "m1", "name": "Ada", "role": "viewer", "admitted": false, "returning": false});
+        let fields = ada.as_object_mut().unwrap();
+        fields.extend(more.as_object().unwrap().clone());
+        Vouching(Some(serde_json::json!([ada])))
+    }
+
+    /// An invite the host had emailed to let its address in: its token.
+    fn emailed_token(h: &mut HostRoom) -> String {
+        let token = link_token(h);
+        h.lets_addressee_in("inv-2");
+        token
+    }
+
+    #[test]
+    fn an_emailed_invite_lets_its_addresss_owner_in_on_their_own_ask() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let relay = vouching(serde_json::json!({"addressed": "inv-2"}));
+        let mut h = linked_room(d.path());
+        let token = emailed_token(&mut h);
+        // The app quits and opens again before they use the link.
+        let mut h = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        let (secret, ask) = key_ask(&h, 1, "m1", &token);
+        let out = h.on_frame(ask, &sous, &relay);
+        assert!(h.member("m1").is_some_and(|m| m.admitted), "no press");
+        assert!(hands_key(&h, &out, &secret, &token));
+        let log = request_log(d.path());
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0]["action"], "admitted");
+        assert_eq!(log[0]["member"], "m1");
+        assert_eq!(log[0]["invite"], "inv-2");
+        assert_eq!(log[0]["undo"], "Remove them");
+        let saved = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        assert!(saved.room.emailed_invites.is_empty(), "used up");
+        assert!(saved.member("m1").is_some_and(|m| m.admitted));
+        // A second ask with the spent token, from another key, gets nothing.
+        let (other, again) = key_ask(&h, 2, "m1", &token);
+        let out = h.on_frame(again, &sous, &relay);
+        assert!(!hands_key(&h, &out, &other, &token));
+    }
+
+    #[test]
+    fn an_emailed_invite_raises_the_role_of_someone_already_in() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = linked_room(d.path());
+        h.joined("m1", "Ada", None, RoomRole::Viewer);
+        h.admitted_now("m1", &sous).1.unwrap();
+        let token = emailed_token(&mut h);
+        let relay = vouching(serde_json::json!({"addressed": "inv-2", "role": "owner"}));
+        let (secret, ask) = key_ask(&h, 1, "m1", &token);
+        let out = h.on_frame(ask, &sous, &relay);
+        let ada = h.member("m1").unwrap();
+        assert!(ada.admitted && ada.role == RoomRole::Owner && !ada.asked_again);
+        assert!(hands_key(&h, &out, &secret, &token));
+    }
+
+    #[test]
+    fn anyone_the_relay_doesnt_vouch_for_waits_for_the_hosts_admit() {
+        let vouched = serde_json::json!({"addressed": "inv-2"});
+        for (case, relay) in [
+            (
+                "another account",
+                vouching(serde_json::json!({"addressed": null})),
+            ),
+            ("an older relay", vouching(serde_json::json!({}))),
+            (
+                "an earlier invite",
+                vouching(serde_json::json!({"addressed": "inv-1"})),
+            ),
+            (
+                "removed before",
+                vouching(serde_json::json!({"addressed": "inv-2", "returning": true})),
+            ),
+            (
+                "someone else's address",
+                Vouching(Some(serde_json::json!([
+                    {"id": "m1", "name": "Eve", "role": "viewer", "admitted": false},
+                    {"id": "m2", "name": "Ada", "role": "viewer", "admitted": false, "addressed": "inv-2"},
+                ]))),
+            ),
+            ("a list that can't be read", Vouching(None)),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let sous = FakeSous::default();
+            let mut h = linked_room(d.path());
+            h.joined("m1", "Eve", None, RoomRole::Viewer);
+            let token = emailed_token(&mut h);
+            let (secret, ask) = key_ask(&h, 1, "m1", &token);
+            let out = h.on_frame(ask, &sous, &relay);
+            assert!(!h.member("m1").unwrap().admitted, "{case}");
+            assert!(!hands_key(&h, &out, &secret, &token), "{case}");
+            assert!(request_log(d.path()).is_empty(), "{case}");
+            assert!(h.room.emailed_invites.is_empty(), "{case}: spent");
+            // The host can still let them in, and they get the key then.
+            let (out, done) = h.admit("m1", &sous, &vouching(vouched.clone()));
+            done.unwrap();
+            assert!(hands_key(&h, &out, &secret, &token), "{case}");
+        }
+    }
+
+    #[test]
+    fn an_invite_not_emailed_to_let_its_address_in_waits_whatever_the_relay_says() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let relay = vouching(serde_json::json!({"addressed": "inv-2"}));
+        let mut h = linked_room(d.path());
+        let token = link_token(&mut h);
+        let (_, ask) = key_ask(&h, 1, "m1", &token);
+        h.on_frame(ask, &sous, &relay);
+        assert!(!h.member("m1").is_some_and(|m| m.admitted));
+    }
+
+    #[test]
+    fn a_withdrawn_emailed_invite_lets_nobody_in_even_once_redeemed() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let relay = vouching(serde_json::json!({"addressed": "inv-2"}));
+        let mut h = linked_room(d.path());
+        let token = emailed_token(&mut h);
+        assert_eq!(h.withdraw("inv-2", &relay), Ok(Some(false)));
+        assert!(h.room.emailed_invites.is_empty());
+        let (secret, ask) = key_ask(&h, 1, "m1", &token);
+        let out = h.on_frame(ask, &sous, &relay);
+        assert!(!h.member("m1").is_some_and(|m| m.admitted));
+        assert!(!hands_key(&h, &out, &secret, &token));
+    }
+
+    #[test]
+    fn someone_the_host_removed_isnt_let_back_in_by_an_emailed_invite() {
+        for returning in [true, false] {
+            let d = tempfile::tempdir().unwrap();
+            let sous = FakeSous::default();
+            let mut h = linked_room(d.path());
+            h.room.revoked.push("m1".into());
+            h.room.recorded.push("m1".into());
+            let token = emailed_token(&mut h);
+            let relay = vouching(serde_json::json!({"addressed": "inv-2", "returning": returning}));
+            let (secret, ask) = key_ask(&h, 1, "m1", &token);
+            let out = h.on_frame(ask, &sous, &relay);
+            assert!(!h.member("m1").is_some_and(|m| m.admitted), "{returning}");
+            assert!(!hands_key(&h, &out, &secret, &token), "{returning}");
+            assert!(h.room.emailed_invites.is_empty(), "{returning}");
+        }
+    }
+
+    #[test]
+    fn a_returnee_the_host_already_knows_of_waits_whatever_the_list_says_now() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = linked_room(d.path());
+        h.room.returned.push("m1".into());
+        let token = emailed_token(&mut h);
+        let (_, ask) = key_ask(&h, 1, "m1", &token);
+        let relay = vouching(serde_json::json!({"addressed": "inv-2"}));
         h.on_frame(ask, &sous, &relay);
         assert!(!h.member("m1").is_some_and(|m| m.admitted));
     }

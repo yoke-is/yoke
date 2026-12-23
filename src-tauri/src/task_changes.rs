@@ -461,6 +461,7 @@ mod tests {
             role,
             returning: false,
             asked_again: false,
+            addressed: None,
         }
     }
 
