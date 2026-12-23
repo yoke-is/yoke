@@ -1108,10 +1108,12 @@ const record = (id: string, e: ChatEvent) => {
   else localStorage.setItem(threadKey(id), JSON.stringify([...thread(id), e]));
   if (!params.has("nopush")) void emit("thread-changed", id);
 };
-// window.__agentMentions(project, text): Sam asks something and the agent Dragon answers with
-// `text`, which can @-mention the host, as a check of mention banners needs.
-(window as unknown as { __agentMentions?: (project: string, text: string) => string }).__agentMentions = (project, text) => {
+// window.__agentMentions(project, text, channel?): Sam asks something and the agent Dragon answers with
+// `text`, which can @-mention the host, as a check of mention banners needs. With `channel`, both
+// are in it.
+(window as unknown as { __agentMentions?: (project: string, text: string, channel?: string) => string }).__agentMentions = (project, text, channel) => {
   const id = `01MENTION${Date.now()}`;
+  if (channel) placeInChannel(project, id, channel);
   record(project, { type: "sent", id, at: Date.now(), text: "Who should check the launch copy?", to: project, label: "Dragon", cook: "Dragon", author: { id: "user_sam", name: "Sam", role: "guest" } });
   record(project, { type: "reply", id, at: Date.now() + 1, file: `${id}.md`, seq: null, is_final: true, from: "Dragon", text });
   return id;

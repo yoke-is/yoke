@@ -4,6 +4,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { call, inboxShown, select, setMode, setView, showNotice, state } from "./app";
 import { conciergeName } from "./agentLogic";
+import { GENERAL } from "./channelsLogic";
 import { toast } from "./components/toast";
 import { mentionsAny } from "./peopleMentionLogic";
 import type { Project } from "./logic";
@@ -101,9 +102,12 @@ export function firstLine(text: string, max = 140): string {
 /** At most one banner per thread in this long; what arrives meanwhile still counts on the badge. */
 export const QUIET_MS = 30_000;
 
+/** Whether the chat on screen shows the channel this item is in; undefined when not known yet. */
+type OnScreen = (i: Item) => boolean | undefined;
+
 export class Attention {
   private seen = new Map<string, Set<string>>();
-  private unread = new Map<string, Set<string>>();
+  private unread = new Map<string, Map<string, Item>>();
   private bannerAt = new Map<string, number>();
 
   /**
@@ -113,19 +117,29 @@ export class Attention {
    * the person gets a banner however recent the last, and is the one it names. A message that
    * @-mentions the viewer (`me`, their handles) gets its own banner, however recent the last, and
    * while Yoke is in front, showing something else, a notice in the window (`inApp`) instead.
+   * Looking at the thread shows one channel of it: `onScreen` says whether a mention is in that
+   * one, and a mention in another is told as one elsewhere is. While it answers undefined (not
+   * known yet) the mention stays new, for the next look.
    */
-  observe(thread: string, events: ChatEvent[], viewer: Author, o: { looking: boolean; inFront: boolean; now: number; concierge?: string; me?: readonly string[] }): Banner | null {
+  observe(thread: string, events: ChatEvent[], viewer: Author, o: { looking: boolean; inFront: boolean; now: number; concierge?: string; me?: readonly string[]; onScreen?: OnScreen }): Banner | null {
     const items = itemsIn(events, viewer, o.concierge, o.me);
     const seen = this.seen.get(thread);
     if (!seen) {
       this.seen.set(thread, new Set(items.map((i) => i.key)));
       return null;
     }
-    const fresh = items.filter((i) => !seen.has(i.key));
-    for (const i of fresh) seen.add(i.key);
-    if (!fresh.length || o.looking) return null;
-    const unread = this.unread.get(thread) ?? new Set<string>();
-    for (const i of fresh) unread.add(i.key);
+    const fresh: Item[] = [];
+    for (const i of items) {
+      if (seen.has(i.key)) continue;
+      const inChannel = !i.mentionsYou || !o.onScreen || o.onScreen(i);
+      if (o.looking && inChannel === undefined) continue;
+      const shown = o.looking && inChannel;
+      seen.add(i.key);
+      if (!shown) fresh.push(i);
+    }
+    if (!fresh.length) return null;
+    const unread = this.unread.get(thread) ?? new Map<string, Item>();
+    for (const i of fresh) unread.set(i.key, i);
     this.unread.set(thread, unread);
     const mentions = fresh.filter((i) => i.mentionsYou);
     const mention = mentions.at(-1);
@@ -146,8 +160,13 @@ export class Attention {
     return { thread, title: `${last.who}${more}`, body: firstLine(last.text) };
   }
 
-  read(thread: string) {
-    this.unread.delete(thread);
+  /** The thread was looked at: what is new in it is read, but for a mention `onScreen` says is in
+   *  a channel that isn't showing. */
+  read(thread: string, onScreen?: OnScreen) {
+    const unread = this.unread.get(thread);
+    if (!unread) return;
+    for (const [key, i] of unread) if (!i.mentionsYou || !onScreen || onScreen(i)) unread.delete(key);
+    if (!unread.size) this.unread.delete(thread);
   }
 
   /** Forget threads no longer shown (a removed project, a room left). */
@@ -185,13 +204,88 @@ export function mentionHandlesFrom(f: (p: Project) => string[]) {
   ownHandles = f;
 }
 
+/** What the chat knows of a project's channels, which it says when it loads. */
+export interface Channels {
+  /** The channel message `id` is in; undefined when no channel is recorded for it, as for one in
+   *  General or one that came since the channels were read. */
+  of(project: string, id: string): string | undefined;
+  /** The channel on screen; null when the chat shows the whole thread. */
+  shown(project: string): string | null;
+  name(project: string, channel: string): string;
+  /** Read the channels again. */
+  refresh(project: string): Promise<void>;
+}
+let channels: Channels | null = null;
+export function channelsFrom(c: Channels) {
+  channels = c;
+}
+
+const idOf = (i: Item) => (i.message ?? "").split("#")[0];
+
+/** Mentions whose project's channels were read since they came, so one with none recorded is in General. */
+const settled = new Set<string>();
+
+/** Which channel an item is in; undefined when that isn't known yet. */
+function placeOf(thread: string, i: Item): string | undefined {
+  // Something posted unasked is always in General.
+  if (i.key.startsWith("posted|")) return GENERAL;
+  return channels?.of(thread, idOf(i)) ?? (settled.has(`${thread}|${idOf(i)}`) ? GENERAL : undefined);
+}
+const onScreen = (thread: string): OnScreen => (i) => {
+  const shown = channels?.shown(thread) ?? null;
+  if (shown === null) return true;
+  const place = placeOf(thread, i);
+  return place === undefined ? undefined : place === shown;
+};
+
+/** Each thread whose channels are being read: the messages that read is for, those that came since
+ *  it started, which need another, and the thread's newest events. */
+const asking = new Map<string, { reading: Set<string>; next: Set<string>; events: ChatEvent[]; viewer: Author }>();
+
+/** Read a thread's channels again for `ids`, then look at its newest events once more. */
+async function askChannels(thread: string, ids: Set<string>, events: ChatEvent[], viewer: Author) {
+  const had = asking.get(thread);
+  if (had) {
+    Object.assign(had, { events, viewer });
+    for (const id of ids) if (!had.reading.has(id)) had.next.add(id);
+    return;
+  }
+  const ask = { reading: ids, next: new Set<string>(), events, viewer };
+  asking.set(thread, ask);
+  while (ask.reading.size || ask.next.size) {
+    await channels?.refresh(thread).catch(() => {});
+    for (const id of ask.reading) settled.add(`${thread}|${id}`);
+    ask.reading = ask.next;
+    ask.next = new Set();
+    noteThread(thread, ask.events, ask.viewer);
+    readShown();
+  }
+  asking.delete(thread);
+}
+
 /** A thread's events, after any load or poll. */
 export function noteThread(thread: string, events: ChatEvent[], viewer: Author) {
   const project = state.projects.find((p) => p.id === thread);
   const concierge = project ? conciergeName(project) : undefined;
   const me = project ? ownHandles(project) : [];
-  const banner = attention.observe(thread, events, viewer, { looking: looking(thread), inFront: inFront(), now: Date.now(), concierge, me });
-  if (banner?.inApp) toast(`${banner.title}${project ? ` in ${project.name}` : ""}: ${banner.body}`, { plain: true });
+  const looks = looking(thread);
+  const unplaced = new Set<string>();
+  let place: string | undefined;
+  const sees = onScreen(thread);
+  const banner = attention.observe(thread, events, viewer, { looking: looks, inFront: inFront(), now: Date.now(), concierge, me, onScreen: (i) => {
+    const shown = sees(i);
+    // Told from elsewhere, it is asked for even while the chat has no channels, which may come before it is opened.
+    if (shown === undefined || (!looks && channels && placeOf(thread, i) === undefined)) unplaced.add(idOf(i));
+    else if (!shown) place = placeOf(thread, i);
+    return shown;
+  } });
+  const ask = asking.get(thread);
+  if (ask) Object.assign(ask, { events, viewer });
+  // For one told from elsewhere too: opening it has to find its channel.
+  if (unplaced.size) void askChannels(thread, unplaced, events, viewer);
+  // In the project already, the channel says where; elsewhere in Yoke, the project does.
+  const where = looks && place && channels ? `#${channels.name(thread, place)}` : project?.name;
+  if (banner?.inApp) toast(`${banner.title}${where ? ` in ${where}` : ""}: ${banner.body}`, { plain: true });
   else if (banner) void call("notify", { ...banner, title: project ? `${banner.title} · ${project.name}` : banner.title }).catch(() => {});
   showBadge();
 }
@@ -249,8 +343,13 @@ function sayUnsaid() {
 /** The viewer is looking at the selected thread (after a render, or when the window comes to the front). */
 export function noteSeen(threads: Iterable<string>) {
   attention.keepOnly(new Set(threads));
+  readShown();
+}
+
+/** What the chat on screen shows is read. */
+function readShown() {
   const shown = state.role === "guest" ? state.joined?.room : state.selected;
-  if (shown && looking(shown)) attention.read(shown);
+  if (shown && looking(shown)) attention.read(shown, onScreen(shown));
   showBadge();
 }
 
