@@ -139,6 +139,7 @@ function readRecovered(id: string) {
   if (failedReads.delete(id)) { notes.delete(id); unreadable.delete(id); }
 }
 function readFailed(id: string, error: unknown) {
+  unsent.delete(id);
   failedReads.add(id);
   notes.set(id, "Could not read this project's sharing state. Try again.");
   if ((error as UiError)?.kind === "unreadable_room") unreadable.add(id);
@@ -429,6 +430,7 @@ function showCopied(p: Project, role: RoomRole) {
   render();
 }
 function copyFailed(p: Project) {
+  unsent.delete(p.id);
   notes.set(p.id, COPY_FAILED);
   render();
 }
@@ -614,17 +616,18 @@ function withdrawEmailed(p: Project, x: Emailed) {
 /** Who an invite that couldn't be emailed was for, and what it opened on. */
 type Unsent = { email: string; role: RoomRole; bead?: string; canvas?: string };
 /** Per project, the invite its note says couldn't be emailed, which the note offers as a link to copy. */
-const unsent = new Map<string, Unsent & { note: string }>();
+const unsent = new Map<string, Unsent>();
 /** Rethrows a send's error, offering `x` as a link to copy when the invite couldn't be emailed. */
 const orCopyLink = (p: Project, x: Unsent) => (e: UiError): never => {
-  if (e.kind === "invite_not_emailed") unsent.set(p.id, { ...x, note: e.message });
+  if (e.kind === "invite_not_emailed") unsent.set(p.id, x);
   throw e;
 };
 
 /** Make a new invite like the one that couldn't be emailed, and copy its link for the host to send. */
-function copyUnsent(p: Project, x: Unsent & { note: string }) {
+function copyUnsent(p: Project, x: Unsent) {
   // A second press while the first makes its invite would make another.
   if (unsent.get(p.id) !== x) return;
+  const why = notes.get(p.id) ?? "";
   const slot = clipboardSlot();
   signedIn(sharing(p), () =>
     void runSignedIn(p, async () => {
@@ -636,11 +639,10 @@ function copyUnsent(p: Project, x: Unsent & { note: string }) {
         made = await call<{ id: string; link: string }>("room_invite", { id: p.id, name: p.name, role: x.role, ...(bead ? { bead } : {}), ...(bead && canvas ? { canvas } : {}) });
       } catch (e) {
         slot.fail(e);
-        // The offer stays, under what went wrong this time; a sign-in that has to run again shows
-        // no error of its own, so the last one stays too.
-        const note = (e as UiError).kind === "auth" ? x.note : (e as UiError).message;
-        notes.set(p.id, note);
-        unsent.set(p.id, { ...x, note });
+        // The offer stays, under the note `run` sets for this error, or, when it opens the Sign in
+        // step instead, under the one before.
+        notes.set(p.id, why);
+        unsent.set(p.id, x);
         throw e;
       }
       edited(p.id);
@@ -927,7 +929,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
   }), "link") : null;
   const retryControl = retryButton ? tag(retryButton, "Retry sharing this project") : null;
   const missed = unsent.get(p.id);
-  const copyInvite = missed && note === missed.note
+  const copyInvite = missed
     ? tag(button("Copy invite link", () => copyUnsent(p, missed), "link"), `Copy a new single-use ${roleLabel(missed.role)} invite link to send to ${missed.email} yourself`)
     : null;
   const noteAttrs: Record<string, string> = retry || copyInvite ? { class: "room-note", role: "alert" } : { class: "room-note" };

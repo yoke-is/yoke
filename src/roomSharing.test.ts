@@ -8,9 +8,15 @@ const events = vi.hoisted(() => ({ listen: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => events);
 vi.mock("./chat", () => ({ replaceThread: vi.fn() }));
 vi.mock("./context", () => ({ controlContext: vi.fn(), withContext: (el: HTMLElement) => el }));
+/** Runs what waits on the Sign in step, as signing in again does. */
+let signedInAgain: () => void = () => {};
 vi.mock("./signin", () => ({
   signedIn: (_purpose: string, action: () => void) => action(),
-  signInAgain: (e: unknown) => (e as { kind?: string })?.kind === "auth",
+  signInAgain: (e: unknown, _what: string, then: () => void) => {
+    if ((e as { kind?: string })?.kind !== "auth") return false;
+    signedInAgain = then;
+    return true;
+  },
   awaitsSignIn: () => false,
 }));
 const { roomFacts, prepareInvite, watchRooms, COPIED_MS } = await import("./room");
@@ -535,6 +541,10 @@ it("keeps offering the invite link when making it fails, and shows a link the cl
   // The Sign in step comes up: cancelling it leaves the offer as it was.
   await vi.waitFor(() => expect(copyInvite()).toBeDefined());
   expect(note()?.textContent).toContain("Yoke couldn't email the invite,");
+  // Signed in again and refused the same way: the error shows, with the offer still there.
+  signedInAgain();
+  await vi.waitFor(() => expect(note()?.textContent).toContain("Sign in again."));
+  expect(copyInvite()).toBeDefined();
   refused = { kind: "failed", message: "Yoke can't reach the sharing service." };
   copyInvite()!.click();
   await vi.waitFor(() => expect(note()?.textContent).toContain("Yoke can't reach the sharing service."));
@@ -542,6 +552,38 @@ it("keeps offering the invite link when making it fails, and shows a link the cl
   copyInvite()!.click();
   await vi.waitFor(() => expect(note()?.textContent).toContain("Couldn't copy the invite link. Select it here instead: https://example.test/join/r#i=once"));
   expect(invited()).toEqual([["bo@example.com", "Collaborator", "Link made", ""]]);
+});
+
+it("takes the invite link offer away once another error takes its note's place", async () => {
+  vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn(async () => { throw new Error("refused"); }) } });
+  let down = false;
+  answers.mockImplementation(async (cmd: string) => {
+    if (cmd === "room_view" && down) throw { kind: "failed", message: "gone" };
+    if (cmd === "room_view") return openRoom;
+    if (cmd === "room_links") return [link("owner")];
+    if (cmd === "room_invite_email") throw notEmailed;
+    return null;
+  });
+  const p = project("sharing-offer-replaced");
+  mount(p);
+  const fail = async () => {
+    await vi.waitFor(() => expect(sendButton()?.disabled).toBe(false));
+    document.querySelector<HTMLInputElement>("input.room-email")!.value = "bo@example.com";
+    sendButton().click();
+    await vi.waitFor(() => expect(copyInvite()).toBeDefined());
+  };
+  await fail();
+  openCard("Owner");
+  inCard("Owner", "Copy Owner secret link")!.click();
+  await vi.waitFor(() => expect(note()?.textContent).toContain("Couldn't copy. Select the link and copy it."));
+  expect(copyInvite()).toBeUndefined();
+  await fail();
+  down = true;
+  watchRooms();
+  const changed = events.listen.mock.calls.filter(([name]) => name === "room-changed").at(-1)![1] as (e: { payload: string }) => Promise<void>;
+  await changed({ payload: p.id });
+  await vi.waitFor(() => expect(note()?.textContent).toContain("Could not read this project's sharing state."));
+  expect(copyInvite()).toBeUndefined();
 });
 
 it("makes one invite link however often Copy invite link is pressed while it is made", async () => {
