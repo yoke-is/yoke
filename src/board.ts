@@ -157,6 +157,8 @@ export interface ChatLinks {
   cardFiles?: (id: string, epic: boolean) => HTMLElement | null;
   /** What that section shows, so an open card redraws when it changes. */
   cardFilesKey?: (id: string) => string;
+  /** A tile for each file added on a task or epic, to list them on another card. */
+  cardTiles?: (id: string) => HTMLElement[];
 }
 const NO_LINKS: ChatLinks = { mentions: () => [], show: () => {} };
 
@@ -1313,20 +1315,23 @@ class Board {
 
   /**
    * What a card takes from the epic it sits under, on the card itself: the epic, a link to its
-   * Discussion (on the epic's card, where it is posted to) and its canvases, each opening as the
-   * epic's. A card under a task takes nothing. The epic's comments, which name its canvases, are
-   * read with the card (`readEpicOf`), never by a redraw.
+   * Discussion (on the epic's card, where it is posted to), its canvases, each opening as the
+   * epic's, and the files added on it. A card under a task takes nothing. The epic's comments,
+   * which name its canvases, are read with the card (`readEpicOf`), never by a redraw.
    */
   private inheritedSection(epic: Bead | undefined, byId: Map<string, Bead>): HTMLElement | null {
     if (!epic || !isEpic(epic)) return null;
     const discussion = button("Its Discussion", () => void this.open(epic.id), "link epic-discussion-open");
     const ids = this.epicCanvases(epic.id);
     this.drawnEpicCanvases = { epic: epic.id, key: JSON.stringify(ids) };
+    const files = this.links.cardTiles?.(epic.id) ?? [];
     return h("section", { class: "task-section from-epic", "data-task-section": "from-epic" },
       h("h3", {}, "From its epic"),
       h("p", {}, this.identityPill(epic, byId), " ", epic.title, " · ", discussion),
       ids.length ? h("p", { class: "muted from-epic-canvases" }, `Its canvases (${ids.length})`) : null,
-      ids.length ? this.canvasThumbs(epic.id, ids) : null);
+      ids.length ? this.canvasThumbs(epic.id, ids) : null,
+      files.length ? h("p", { class: "muted from-epic-files" }, `Its files (${files.length})`) : null,
+      files.length ? h("div", { class: "card-files-tiles" }, ...files) : null);
   }
 
   /** The canvases of `epic` as last read. */
@@ -2938,8 +2943,14 @@ class Board {
   }
 
   private filesSection(b: Bead): HTMLElement | null {
-    this.drawnFiles = this.links.cardFilesKey?.(b.id) ?? "";
+    this.drawnFiles = this.filesKey(b.id);
     return this.links.cardFiles?.(b.id, isEpic(b)) ?? null;
+  }
+
+  /** What the files on card `id` show, its own and those it takes from its epic. */
+  private filesKey(id: string): string {
+    const parent = this.beads?.find((b) => b.id === id)?.parent;
+    return [id, ...(parent ? [parent] : [])].map((card) => this.links.cardFilesKey?.(card) ?? "").join("\n");
   }
 
   /** The chat may have changed: redraw the open panel if the messages naming its card did. */
@@ -2965,7 +2976,7 @@ class Board {
     const data = this.snapshot ? this.shared(id) : this.detail?.data;
     const media = data && !("kind" in data) ? this.mediaFor(data) : [];
     const sameMedia = media.length === this.drawnMedia.length && media.every((image, i) => Object.keys(image).length === Object.keys(this.drawnMedia[i]).length && Object.entries(image).every(([key, value]) => key === "source" ? JSON.stringify(value) === JSON.stringify(this.drawnMedia[i].source) : value === this.drawnMedia[i][key as keyof TaskMedia]));
-    const sameFiles = (this.links.cardFilesKey?.(id) ?? "") === this.drawnFiles;
+    const sameFiles = this.filesKey(id) === this.drawnFiles;
     if (sameMedia && sameFiles && discussionSignature(this.links.discussion?.(id) ?? []) === this.drawnDiscussion) return;
     const focused = document.activeElement as HTMLElement | null;
     const onPill = focused?.closest(".discussion-list") ? focused.dataset.msg : undefined;
