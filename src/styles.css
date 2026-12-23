@@ -608,7 +608,7 @@ input, select { font: inherit; color: inherit; }
 .person-row:hover { background: var(--side); }
 .person-row > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .person-when { flex: none; font-size: 12px; }
-.person-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; }
+.person-tiles, .card-files-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; }
 .lib-tile { display: flex; flex-direction: column; gap: 4px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .lib-tile .lib-preview { display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 4px; height: 72px; overflow: hidden; border: 1px solid var(--rule); border-radius: var(--radius-chip); background: var(--side); color: var(--muted); font-size: 11px; }
 .lib-tile .lib-preview img { width: 100%; height: 100%; object-fit: cover; }
@@ -1208,10 +1208,16 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .message-image img { display: block; max-width: 100%; width: auto; max-height: 240px; object-fit: contain; }
 .message-image.loading img, .message-image.missing img { background: var(--rule); }
 .message-image:not(.sized).loading img, .message-image:not(.sized).missing img { width: 240px; height: 160px; }
+/* A box that can't show its image is drawn blank: the note under it says why, and its button's name says so to screen readers. */
+.message-image.missing { cursor: default; background: var(--rule); }
+.message-image.missing img { visibility: hidden; }
+.media-missing { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; }
 /* Feedback on an image: its toolbar sits over the image's top corner, shown on hover or keyboard focus. */
 .message-media:has(> .image-feedback) { position: relative; width: fit-content; max-width: 100%; }
 .image-tools { position: absolute; top: 6px; right: 6px; display: flex; gap: 2px; padding: 2px; border: 1px solid var(--rule); border-radius: 6px; background: var(--white); opacity: 0; pointer-events: none; }
 .message-media:hover .image-tools, .image-tools:focus-within { opacity: 1; pointer-events: auto; }
+/* Reacting to or annotating a picture that can't be shown means nothing; its earlier reactions stay. */
+.message-media:has(> .message-image.missing) .image-tools { display: none; }
 .image-tool { display: inline-grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--ink); cursor: pointer; }
 .image-tool:hover { background: var(--side-hover); }
 .image-tool[aria-pressed="true"] { background: var(--amber); }
