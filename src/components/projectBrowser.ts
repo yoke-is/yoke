@@ -19,6 +19,9 @@ export interface BrowserParts {
   /** The rename form for `p`; `end` runs once it is saved or left. */
   rename: (p: Project, end: () => void) => HTMLElement;
   add: () => void;
+  /** What the last action said, such as why a rename or Forget failed: this window covers the
+   *  page's own line. */
+  notice: () => HTMLElement | null;
   /** Whether a project is still in Yoke, listed here or not: an agent on another Mac isn't. */
   exists: (id: string | null) => boolean;
   /** The project and page on screen: the window closes when the person moves to another, but not
@@ -47,6 +50,7 @@ export function openProjectBrowser(parts: BrowserParts, from: HTMLElement | null
   const input = h("input", { type: "search", placeholder: "Search projects", "aria-label": "Search projects", spellcheck: "false", autocomplete: "off" });
   const list = h("ul", { class: "projects" });
   const none = h("div", { class: "none", role: "status" });
+  const said = h("div", { class: "said", role: "status" });
   let form: HTMLElement | null = null;
 
   const close = (focus = true) => {
@@ -88,6 +92,8 @@ export function openProjectBrowser(parts: BrowserParts, from: HTMLElement | null
       if (now.page !== was.page || (now.project !== was.project && parts.exists(was.project))) return close(false);
       shown.at = now;
     }
+    const note = parts.notice();
+    if ((note?.outerHTML ?? "") !== said.innerHTML) said.replaceChildren(...(note ? [note] : []));
     if (renaming && !all.some((p) => p.id === renaming)) renaming = form = null;
     // Moving a form with the keyboard in it would save it half typed.
     if (form?.isConnected) return;
@@ -148,6 +154,7 @@ export function openProjectBrowser(parts: BrowserParts, from: HTMLElement | null
     closeX(() => close()),
     h("h2", { id: "project-browser-title" }, "All projects"),
     h("div", { class: "find" }, icon(Search, 14), input),
+    said,
     list,
     none,
   ));

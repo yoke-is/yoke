@@ -24,6 +24,7 @@ import { closeOnPressOutside } from "./pressOutside";
 import { openDialog } from "./dialogs";
 import { closeProjectBrowser, openProjectBrowser, refreshProjectBrowser } from "./projectBrowser";
 import { inviteOffer } from "./inviteOffer";
+import { noticeLine } from "./status";
 
 type Navigate = (go: () => void) => void;
 
@@ -210,6 +211,7 @@ function browseProjects(navigate: Navigate, renaming: string | null = null): voi
     mayRename: (p) => !isGuestIn(p.id),
     rename: (p, end) => renameForm(p, true, end),
     add: () => navigate(() => setMode({ kind: "add" })),
+    notice: noticeLine,
     // An agent on another Mac can be what is open, and isn't listed.
     exists: (id) => state.projects.some((p) => p.id === id),
     where: () => ({ project: state.selected, page: state.mode.kind }),

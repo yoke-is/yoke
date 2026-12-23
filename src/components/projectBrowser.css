@@ -5,6 +5,8 @@
 .project-browser .find { position: relative; flex: none; margin: 0 6px 10px; }
 .project-browser .find > .icon { position: absolute; top: 50%; left: 9px; transform: translateY(-50%); color: var(--faint); pointer-events: none; }
 .project-browser .find input { box-sizing: border-box; width: 100%; padding: 7px 9px 7px 29px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); font: inherit; }
+.project-browser .said { flex: none; }
+.project-browser .said .notice { margin: 0 6px 10px; overflow-wrap: anywhere; }
 /* Room for the rows' focus rings, which the scrolling list would cut off. */
 .project-browser .projects { min-height: 0; overflow-y: auto; padding: 3px; }
 .project-browser .projects li { display: flex; align-items: center; gap: 2px; border-radius: var(--radius-control); }

@@ -4,7 +4,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 type P = { id: string; name: string; subtitle?: string; folder?: string; kitchen: { host: string; name: string } };
 const project = (id: string, name: string, subtitle?: string): P => ({ id, name, subtitle, folder: `/${id}`, kitchen: { host: "local", name: id } });
 const app = vi.hoisted(() => ({
-  state: { role: "host", projects: [] as unknown[], mode: { kind: "view" }, view: "chat", selected: "a", loadError: null, swarmFailures: new Set<string>() },
+  state: { role: "host", projects: [] as unknown[], mode: { kind: "view" }, view: "chat", selected: "a", loadError: null, notice: null as string | null, swarmFailures: new Set<string>() },
   call: vi.fn(async () => null), render: vi.fn(), select: vi.fn(), setMode: vi.fn(), setView: vi.fn(), loadProjects: vi.fn(), removeProject: vi.fn(), renameProject: vi.fn(),
   selectedProject: () => undefined,
 }));
@@ -43,6 +43,7 @@ beforeEach(() => {
   app.select.mockImplementation((id: string) => { app.state.selected = id; draw(); });
   app.state.mode = { kind: "view" };
   app.state.selected = "a";
+  app.state.notice = null;
   app.state.swarmFailures.clear();
   app.state.projects = [project("a", "Yoke", "Building Yoke"), project("b", "Recipes", "A cookbook"), project("c", "Market"), project("d", "Field notes"), project("e", "Photo booth", "Before and after"), project("f", "Site", "yoke.is")];
   inbox.counts = {};
@@ -194,6 +195,22 @@ it("asks before forgetting a project, and keeps the window up to date with the l
   app.state.projects = app.state.projects.filter((p) => (p as P).id !== "c");
   draw();
   expect(names(".project-browser")).not.toContain("Market");
+});
+
+it("says in the window why a rename or Forget failed, and drops it once the notice goes", () => {
+  openWindow();
+  const said = () => $(".project-browser .said")!.textContent;
+  expect(said()).toBe("");
+  $<HTMLButtonElement>('[aria-label="Remove Market"]')!.click();
+  app.removeProject.mockImplementation(() => { app.state.notice = "Couldn't forget Market: its folder is busy."; draw(); });
+  $<HTMLButtonElement>(".confirm-dialog-yes")!.click();
+  expect([said(), names(".project-browser").includes("Market")]).toEqual(["Couldn't forget Market: its folder is busy.", true]);
+  const line = $(".project-browser .said .notice");
+  draw();
+  expect($(".project-browser .said .notice")).toBe(line);
+  app.state.notice = null;
+  draw();
+  expect(said()).toBe("");
 });
 
 it("stays open when the project on screen is forgotten, and closes when the person moves to another", () => {

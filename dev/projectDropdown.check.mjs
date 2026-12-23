@@ -110,6 +110,22 @@ async function six1280() {
   await page.keyboard.press('Enter');
   await win.locator('.proj', { hasText: 'Field journal' }).waitFor();
   assert.equal(await win.locator('.proj', { hasText: 'Field journal' }).locator('.sub').innerText(), 'Walks and birds');
+  // One that fails says why in the window, which covers the page's own line.
+  await page.evaluate(() => {
+    const internals = window.__TAURI_INTERNALS__, invoke = internals.invoke;
+    internals.invoke = (cmd, ...rest) => (cmd === 'rename_project' ? Promise.reject({ kind: 'invalid', message: 'The name could not be saved: the disk is full.' }) : invoke(cmd, ...rest));
+  });
+  await win.locator('.proj', { hasText: 'Field journal' }).focus();
+  await page.keyboard.press('F2');
+  await win.getByLabel('Project name').fill('Field diary');
+  await page.keyboard.press('Enter');
+  const why = win.getByText('The name could not be saved: the disk is full.');
+  await why.waitFor();
+  assert.ok(await why.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+  }), 'the reason is on top');
+  await page.screenshot({ path: `${out}/3-rename-failed.png` });
   await win.getByRole('button', { name: 'Close' }).click();
 
   // A press elsewhere closes the menu, whichever button it was.
