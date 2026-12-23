@@ -218,13 +218,19 @@ async function run(engine) {
     await away();
     await page.setViewportSize({ width: 1280, height: 800 });
 
-    // A press opens the whole thread, which counts as reading it.
+    // A press opens the whole thread, which counts as reading it, though a reply comes in the middle.
     await put('few', 0.5);
     await bar('few').hover();
     await card.waitFor();
-    const box = await card.boundingBox();
-    await page.mouse.move(box.x + 40, box.y + box.height / 2, { steps: 8 });
+    const words = await card.locator('p').last().boundingBox();
+    await page.mouse.move(words.x + 20, words.y + words.height / 2, { steps: 8 });
     await page.mouse.down();
+    await page.evaluate(async ([id, e]) => {
+      const { chat, replaceThread } = await import('/src/chat.ts');
+      replaceThread(id, [...chat.threads.get(id), e]);
+      (await import('/src/app.ts')).render();
+    }, [ID, answer('few2', soon + 9, 'And in the menu.')]);
+    await page.waitForTimeout(120);
     await page.mouse.up();
     await page.locator('.thread-panel [data-msg="few2#0"]').waitFor();
     await card.waitFor({ state: 'detached' });

@@ -337,6 +337,35 @@ describe("the preview of a thread", () => {
     expect(card(), "scrolled from under the pointer").toBeNull();
   });
 
+  it("opens for a line partly scrolled out, by the part still in view", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return this.matches(".thread-bar") ? new DOMRect(0, -6, 100, 28) : new DOMRect(0, 0, 800, 600);
+    });
+    await start();
+    pointer("pointermove", bar(), { clientX: 10, clientY: 10 });
+    await wait(600);
+    expect(card()).not.toBeNull();
+  });
+
+  it("keeps what is being pressed when a reply comes, so the press still opens the thread", async () => {
+    const { installPressHold, pressInProgress } = await import("../pressHold");
+    installPressHold(document);
+    const t = await start();
+    await rest();
+    const pressed = card()!.querySelector("p")!;
+    pointer("pointerdown", pressed, { button: 0, buttons: 1, isPrimary: true });
+    expect(pressInProgress(), "redraws wait for it").toBe(true);
+    t.chat.threads.set("p", [...base, answer("b", later + 1, "One more.")] as never);
+    t.draw();
+    await wait(50);
+    expect(pressed.isConnected).toBe(true);
+    pointer("pointerup", pressed, { button: 0, isPrimary: true });
+    await wait(50);
+    expect(rows().at(-1), "once the press has ended without a click").toEqual(["AD", "One more."]);
+    card()!.querySelector("p")!.click();
+    expect(t.openThread("p")).toMatchObject({ root: "a" });
+  });
+
   it("opens nothing under a press held on the line", async () => {
     await start();
     pointer("pointerenter", bar());

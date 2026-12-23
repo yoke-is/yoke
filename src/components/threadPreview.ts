@@ -2,6 +2,7 @@
 // lies over the window, outside the chat, so the chat doesn't move for it, and looking at it doesn't
 // mark the thread read.
 import { h } from "../dom";
+import { pressInProgress } from "../pressHold";
 import { repliesLabel } from "../threadLogic";
 
 export interface PreviewRow { who: string; when: string; text: string; /** Said on the way to an answer, so not a reply yet. */ progress: boolean }
@@ -56,11 +57,11 @@ const covered = (line: HTMLElement) => !!line.closest("[inert]") || !!document.q
 /** The line on the page now for `key`. */
 const lineFor = (key: string) => [...document.querySelectorAll<HTMLElement>(".thread .thread-bar")].find((line) => line.dataset.focusKey === key);
 
-/** Whether `line` is in the chat's view, not scrolled out of it. */
+/** Whether any of `line` is in the chat's view, not scrolled out of it. */
 function inView(line: HTMLElement): boolean {
-  const { top } = line.getBoundingClientRect();
+  const at = line.getBoundingClientRect();
   const view = line.closest(".thread")?.getBoundingClientRect();
-  return !!view && top >= view.top && top <= view.bottom;
+  return !!view && at.bottom >= view.top && at.top <= view.bottom;
 }
 
 /** Whether the pointer or focus is on `line`. A browser may not say that the pointer is on a line that
@@ -153,11 +154,18 @@ function show(line: HTMLElement, source: PreviewSource, by: Open["by"]) {
   window.addEventListener("resize", close, { signal: end.signal });
   document.addEventListener("scroll", (e) => { if (e.target instanceof Node && e.target.contains(o.line)) follow(o); }, on);
   let due = false;
-  const seen = new MutationObserver(() => {
+  const soon = () => {
     if (due) return;
     due = true;
-    requestAnimationFrame(() => { due = false; if (open === o) update(o); });
-  });
+    requestAnimationFrame(() => {
+      due = false;
+      if (open !== o) return;
+      // Replacing what is being pressed would lose the click.
+      if (pressInProgress()) soon();
+      else update(o);
+    });
+  };
+  const seen = new MutationObserver(soon);
   seen.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["inert", "aria-modal"] });
   end.signal.addEventListener("abort", () => seen.disconnect());
 }
