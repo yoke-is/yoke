@@ -545,12 +545,21 @@ pub(crate) fn pull_order() -> String {
     )
 }
 
+/// The name a claim goes under (`$as`) and the folder bd runs in (`$d`), as the swarm set them in
+/// `~/.yoke/claims/SWARM` on the Mac the agent runs on: a prefix for the agent's name on the first
+/// line, the tracker's folder on the second, either one empty. Swarms on several Macs can share a
+/// tracker, where a bare agent name doesn't say whose agent it is, and a swarm's repo may hold no
+/// tracker. A file that can't be read claims nothing. Two plain lines, not JSON, since this goes in
+/// every lead's preamble, which has a size budget.
+const CLAIM_AS: &str = r#"p=; d=; c=~/.yoke/claims/$KITCHEN_NAME; [ ! -f "$c" ] || { read -r p; read -r d; :; } <"$c" || exit 2; as=$p$me; "#;
+
 /// What a cook runs when its ticket is done: claim the first task in the work order it can take
 /// and queue that task to itself, so no lead hands it out. It claims only while this Mac has room
 /// (ROOM_OK). A busy reading is often a passing spike (a screen recording, a call), so on "No
 /// room:" it checks again up to twice, `YOKE_ROOM_WAIT_S` (60) seconds apart, before giving up;
 /// a reading it couldn't get (a sandbox refusing sysctl or top) won't change, so that gives up
-/// at once. It never claims a needs-you, needs-access, very-high, one-reading, discussion,
+/// at once. It claims under the name and in the folder the swarm set, if any (`CLAIM_AS`).
+/// It never claims a needs-you, needs-access, very-high, one-reading, discussion,
 /// blocked or stalled task, and skips a task another agent claimed first.
 /// bd's claim is atomic; a refused claim counts as lost only when the task now names another
 /// assignee, so no wording of bd's error is relied on. A task it claimed but couldn't queue is
@@ -585,46 +594,47 @@ pub(crate) fn pull_order() -> String {
 pub fn pull_next() -> String {
     let order = pull_order();
     format!(
-        "( me=\"${{KITCHEN_AGENT:?run this as a kitchen cook}}\"; \
+        "( me=\"${{KITCHEN_AGENT:?run this as a kitchen cook}}\"; {CLAIM_AS}\
 w=${{YOKE_ROOM_WAIT_S:-60}}; case $w in ''|*[!0-9]*) w=60;; esac; n=1; \
 while ! said=$({ROOM_OK}); do \
 case $said in 'No room:'*) ;; *) printf '%s\\n' \"$said\" 'No task was claimed: the room check did not pass.'; exit 0;; esac; \
 if [ $n -ge 3 ]; then printf '%s\\n' \"$said\" \"No task was claimed: no room in 3 checks, ${{w}} s apart.\"; exit 0; fi; \
 printf '%s Checking again in %s s.\\n' \"$said\" \"$w\"; sleep \"$w\"; n=$((n + 1)); done; \
+cd \"${{d:-.}}\" || exit 2; \
 t=${{YOKE_SYNC_S:-150}}; case $t in ''|0|*[!0-9]*) t=150;; esac; \
 limited() {{ \"$@\" & s=$!; \
 ( i=0; while [ $i -lt $t ] && kill -0 $s 2>/dev/null; do sleep 1; i=$((i + 1)); done; \
 kill -0 $s 2>/dev/null || exit 0; c=$(pgrep -P $s); kill $s $c; sleep 2; for k in $s $c; do kill -0 $k && kill -9 $k; done ) >/dev/null 2>&1 & \
 wait $s; }}; tracker_sync() {{ limited bd dolt \"$1\" --remote origin; }}; \
-f=$(mktemp 2>/dev/null) || f=''; [ -z \"$f\" ] || trap 'rm -f \"$f\"' EXIT; \
-sync_or_why() {{ tracker_sync \"$1\" >\"${{f:-/dev/null}}\" 2>&1; r=$?; \
-case $r in 0|137|143) ;; *) sleep 2; [ \"$1\" = pull ] || tracker_sync pull >/dev/null 2>&1; tracker_sync \"$1\" >\"${{f:-/dev/null}}\" 2>&1; r=$?;; esac; \
+f=$(mktemp 2>/dev/null) && trap 'rm -f \"$f\"' EXIT || f=/dev/null; \
+sync_or_why() {{ tracker_sync \"$1\" >\"$f\" 2>&1; r=$?; \
+case $r in 0|137|143) ;; *) sleep 2; [ \"$1\" = pull ] || tracker_sync pull >/dev/null 2>&1; tracker_sync \"$1\" >\"$f\" 2>&1; r=$?;; esac; \
 [ $r -ne 0 ] || return 0; \
-case $r in 137|143) why=\"no answer in ${{t}}s\";; *) why=$(awk 'NF && !/^hint:/ {{ l = $0 }} END {{ print l }}' \"${{f:-/dev/null}}\");; esac; why=${{why:-exit $r}}; return 1; }}; \
+case $r in 137|143) why=\"no answer in ${{t}}s\";; *) why=$(awk 'NF && !/^hint:/ {{ l = $0 }} END {{ print l }}' \"$f\");; esac; why=${{why:-exit $r}}; return 1; }}; \
 gave_up() {{ command -v dolt >/dev/null 2>&1 || return 1; b=$(bd where 2>/dev/null | head -n 1); \
 db=\"$b/embeddeddolt/$(jq -r '.dolt_database // empty' \"$b/metadata.json\" 2>/dev/null)\"; [ -d \"$db\" ] || return 1; \
 owner=$(cd \"$db\" && limited dolt fetch origin >/dev/null 2>&1 && dolt sql -r csv -q \"SELECT assignee FROM issues AS OF 'origin/main' WHERE id = '$1'\" 2>/dev/null | sed -n 2p); \
-[ -n \"$owner\" ] && [ \"$owner\" != \"$me\" ] || return 1; \
-c=$(cd \"$db\" && dolt log --oneline origin/main..main 2>/dev/null | awk -v m=\"bd: update (auto-commit) by $me [$1]\" '{{ gsub(/\\033\\[[0-9;]*m/, \"\") }} substr($0, index($0, \" \") + 1) == m {{ print $1; exit }}'); \
+[ -n \"$owner\" ] && [ \"$owner\" != \"$as\" ] || return 1; \
+c=$(cd \"$db\" && dolt log --oneline origin/main..main 2>/dev/null | awk -v m=\"bd: update (auto-commit) by $as [$1]\" '{{ gsub(/\\033\\[[0-9;]*m/, \"\") }} substr($0, index($0, \" \") + 1) == m {{ print $1; exit }}'); \
 synced=''; [ -n \"$c\" ] && (cd \"$db\" && dolt revert \"$c\" >/dev/null 2>&1) && sync_or_why pull && sync_or_why push && synced=1; return 0; }}; \
 if ! sync_or_why pull; then \
 if ! o=$(limited bd dolt remote list 2>/dev/null) || printf '%s\\n' \"$o\" | grep -q '^origin '; then \
 printf 'No task was claimed: could not pull the tracker (%s), so a task another Mac has could look free here. Run this again later; if it still fails, tell the lead.\\n' \"$why\" >&2; exit 2; fi; fi; \
 order=$({order}) || exit 2; \
 for id in $(printf '%s\\n' \"$order\" | awk '{{print $1}}'); do \
-if ! out=$(bd --actor \"$me\" update \"$id\" --claim 2>&1); then \
+if ! out=$(bd --actor \"$as\" update \"$id\" --claim 2>&1); then \
 j=$(bd show \"$id\" --json) || {{ printf '%s\\n' \"$out\" \"Couldn't read who has $id.\" >&2; exit 2; }}; \
-who=$(printf '%s' \"$j\" | jq -r 'if type == \"array\" then .[0] else . end | .assignee // empty') || exit 2; \
-[ -n \"$who\" ] && [ \"$who\" != \"$me\" ] && continue; \
+who=$(printf '%s' \"$j\" | jq -r '[.] | flatten[0].assignee // empty') || exit 2; \
+[ -n \"$who\" ] && [ \"$who\" != \"$as\" ] && continue; \
 printf '%s\\n' \"$out\" >&2; exit 2; fi; \
 line=$(printf '%s\\n' \"$order\" | awk -v id=\"$id\" '$1 == id {{ sub(/^[^ ]+  P[^ ]*  /, \"\"); print id \": \" $0; exit }}'); \
 if ! sync_or_why push; then \
-if gave_up \"$id\"; then echo \"$id went to $owner first, so this takes the next task.\" >&2; [ -n \"$synced\" ] || echo \"This Mac's copy of the tracker may still name $me on $id. Leave it: $owner holds it on the shared tracker.\" >&2; continue; fi; \
+if gave_up \"$id\"; then echo \"$id went to $owner first, so this takes the next task.\" >&2; [ -n \"$synced\" ] || echo \"This Mac's copy of the tracker may still name $as on $id. Leave it: $owner holds it on the shared tracker.\" >&2; continue; fi; \
 printf 'Could not send the claim on yet (%s); the next tracker sync will. Another Mac may claim it until then: run bd show %s again before you open a pull request.\\n' \"$why\" \"$id\" >&2; fi; \
 if kitchen ticket \"$me\" \"$line (claimed from the work order)\"; then echo \"Claimed $id\"; exit 0; fi; \
-if bd --actor \"$me\" update \"$id\" --assignee '' --status open >&2; \
-then if sync_or_why push; then echo \"Couldn't queue $id, so it is released.\" >&2; else printf 'Couldn\\047t queue %s, so it is released here but not sent on yet (%s): run bd show %s, and release it again if it still names %s.\\n' \"$id\" \"$why\" \"$id\" \"$me\" >&2; fi; \
-else echo \"Couldn't queue $id, and couldn't release it: it is still claimed by $me.\" >&2; fi; exit 2; \
+if bd --actor \"$as\" update \"$id\" --assignee '' --status open >&2; \
+then if sync_or_why push; then echo \"Couldn't queue $id, so it is released.\" >&2; else printf 'Couldn\\047t queue %s, so it is released here but not sent on yet (%s): run bd show %s, and release it again if it still names %s.\\n' \"$id\" \"$why\" \"$id\" \"$as\" >&2; fi; \
+else echo \"Couldn't queue $id, and couldn't release it: it is still claimed by $as.\" >&2; fi; exit 2; \
 done; echo 'Nothing in the work order to take.' )"
     )
 }
@@ -2358,14 +2368,38 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
         ticket_fails: bool,
         busy_checks: u32,
     ) -> (i32, String) {
+        pull_with_claims(ready, taken, broken, ticket_fails, busy_checks, None)
+    }
+
+    /// `pull_busy_for`, in a swarm called `poolhouse` on a Mac with `claims` as the swarm's
+    /// `~/.yoke/claims` file, if any, and one there for another swarm. In `claims`, `HOME` stands
+    /// for the Mac's home folder, which holds a folder `my tasks`. A bd call that ran there is
+    /// logged with `in tasks: ` before it.
+    fn pull_with_claims(
+        ready: &str,
+        taken: &str,
+        broken: &str,
+        ticket_fails: bool,
+        busy_checks: u32,
+        claims: Option<&str>,
+    ) -> (i32, String) {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join("my tasks")).unwrap();
+        let set = home.path().join(".yoke/claims");
+        std::fs::create_dir_all(&set).unwrap();
+        std::fs::write(set.join("other"), "x-\n/no/such/folder\n").unwrap();
+        if let Some(claims) = claims {
+            let claims = claims.replace("HOME", &home.path().to_string_lossy());
+            std::fs::write(set.join("poolhouse"), claims).unwrap();
+        }
         let stubs = format!(
             "sysctl() {{ echo 80; }}; \
 top() {{ c=$(cat \"$TOP_N\"); echo $((c + 1)) > \"$TOP_N\"; idle=90.0%; [ $c -lt {busy_checks} ] && idle=5.0%; \
 for _ in 1 2 3; do echo \"CPU usage: 5.0% user, 5.0% sys, $idle idle\"; done; }}; \
 df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \"/dev/disk3s5 1 1 ${{DF_KIB:-104857600}} 84% /\"; }}; \
-bd() {{ case \"$1 $2\" in 'list --limit') echo '[]'; return;; 'ready --unassigned') echo \"ready $*\" >&2; printf '%s' '{ready}' | jq -c --arg x \"$4\" '($x | split(\",\")) as $s | map(select(any(.labels[]?; IN($s[])) | not))'; return;; \
+bd() {{ here=; [ \"${{PWD##*/}}\" != 'my tasks' ] || here='in tasks: '; case \"$1 $2\" in 'list --limit') echo '[]'; return;; 'ready --unassigned') echo \"${{here}}ready $*\" >&2; printf '%s' '{ready}' | jq -c --arg x \"$4\" '($x | split(\",\")) as $s | map(select(any(.labels[]?; IN($s[])) | not))'; return;; \
 'where ') return 1;; 'dolt remote') case '{broken}' in alone) echo 'No remotes configured.';; unlisted) return 1;; *) echo 'origin               file:///tracker';; esac; return;; show\\ *) [ '{broken}' = show ] && return 1; case \" {taken} \" in *\" $2 \"*) echo '{{\"assignee\":\"wren\"}}';; *) echo '[{{}}]';; esac; return;; esac; \
-echo \"bd $*\" >> \"$BD_LOG\"; [ \"$1\" = dolt ] && [ '{broken}' = slow ] && sleep {hang}; \
+echo \"${{here}}bd $*\" >> \"$BD_LOG\"; [ \"$1\" = dolt ] && [ '{broken}' = slow ] && sleep {hang}; \
 [ \"$1\" = dolt ] && [ '{broken}' = \"once $2\" ] && [ $(grep -c \"^bd dolt $2\" \"$BD_LOG\") = 1 ] && {{ echo 'database is locked by another dolt process' >&2; return 1; }}; \
 [ \"$1\" = dolt ] && case '{broken}' in hint|\"hint $2\") true;; *) false;; esac && {{ printf 'Error: push rejected: non-fast-forward\\nhint: ensure non-interactive auth is configured for GCM\\n\\n' >&2; return 1; }}; [ \"$1\" = dolt ] && case '{broken}' in dolt|alone|unlisted|\"dolt $2\") true;; *) false;; esac && {{ echo 'merge conflicts in issues require operator resolution' >&2; return 1; }}; case \" {taken} \" in *\" $4 \"*) [ \"$5\" = --claim ] && {{ echo 'refused'; return 1; }};; esac; \
 [ \"$4\" = '{broken}' ] && [ \"$5\" = --claim ] && {{ echo 'database locked'; return 1; }}; \
@@ -2381,6 +2415,8 @@ kitchen() {{ echo kitchen-ticket >> \"$BD_LOG\"; {ticket}; }}",
             .arg("-c")
             .arg(format!("{stubs}\n{}", pull_next()))
             .env("KITCHEN_AGENT", "nova")
+            .env("KITCHEN_NAME", "poolhouse")
+            .env("HOME", home.path())
             .env("YOKE_SYNC_S", "1")
             .env("YOKE_ROOM_WAIT_S", "0")
             .env("TOP_N", tops.path())
@@ -2414,6 +2450,55 @@ kitchen() {{ echo kitchen-ticket >> \"$BD_LOG\"; {ticket}; }}",
             ),
             "{out}"
         );
+    }
+
+    #[test]
+    fn a_swarm_can_set_the_name_it_claims_under_and_the_folder_it_runs_bd_in() {
+        let set = |file: &str| pull_with_claims(READY, "", "", false, 0, Some(file));
+        let (code, out) = set("imac-\nHOME/my tasks\n");
+        assert_eq!(code, 0, "{out}");
+        // The ticket still goes to the agent by the name its own swarm knows.
+        assert!(out.contains("<ticket><nova><x-1: First (claimed"), "{out}");
+        assert!(out.contains("in tasks: ready ready --unassigned"), "{out}");
+        assert!(
+            out.ends_with(
+                "in tasks: bd dolt pull --remote origin\nin tasks: bd --actor imac-nova update x-1 --claim\n\
+in tasks: bd dolt push --remote origin\nkitchen-ticket\n"
+            ),
+            "{out}"
+        );
+        // Either one alone, with or without a last line break.
+        for file in ["imac-\n", "imac-"] {
+            let (_, out) = set(file);
+            assert!(
+                out.contains("\nbd --actor imac-nova update x-1 --claim"),
+                "{out}"
+            );
+        }
+        let (_, out) = set("\nHOME/my tasks");
+        assert!(
+            out.contains("in tasks: bd --actor nova update x-1 --claim"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_claim_under_a_set_name_is_released_under_it_too() {
+        let (code, out) = pull_with_claims(READY, "", "", true, 0, Some("imac-\n"));
+        assert_eq!(code, 2, "{out}");
+        assert!(
+            out.contains("bd --actor imac-nova update x-1 --assignee  --status open"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_tracker_folder_that_cant_be_opened_claims_nothing_and_is_named() {
+        let (code, out) =
+            pull_with_claims(READY, "", "", false, 0, Some("imac-\n/no/such/folder\n"));
+        assert_eq!(code, 2, "{out}");
+        assert!(out.contains("/no/such/folder"), "{out}");
+        assert!(!out.contains("bd "), "{out}");
     }
 
     /// Another Mac's claim reaches this one only by sync, so a pull takes the tracker's latest
