@@ -77,6 +77,25 @@ describe("not filed yet", () => {
     expect(marks[0].previousElementSibling?.textContent).toContain("Done, it pages now.");
   });
 
+  it("waits for a read of the tasks only on a message with a reply newer than the last one", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    chat.beadIds.set("p", new Set(["yoke-7k2"]));
+    const newest = { type: "reply" as const, id: "m2", at: 4, file: "m2.md", seq: null, is_final: true, text: "Done, it is dark now." };
+    chat.threads.set("p", [
+      { type: "sent", id: "m1", at: 1, text: "Make the board load faster please", to: "p", label: "Concierge" },
+      { type: "reply", id: "m1", at: 2, file: "m1.md", seq: null, is_final: true, text: "Done, it pages now." },
+      { type: "sent", id: "m2", at: 3, text: "Add a dark mode to the app", to: "p", label: "Concierge" },
+      newest,
+    ]);
+    chat.beadsUnread.set("p", new Map([["m2", newest]]));
+    const marks = [...chatView(p as never).querySelectorAll(".not-filed")];
+    expect(marks.map((m) => m.previousElementSibling?.textContent)).toEqual([expect.stringContaining("Done, it pages now.")]);
+    chat.beadsUnread.clear();
+    expect(chatView(p as never).querySelectorAll(".not-filed").length).toBe(2);
+  });
+
   it("draws each bead in a reply as a pill: status dot, priority chiclet, id", async () => {
     const { chat, noteBeads } = await import("../chat");
     const { chatView } = await import("./chatView");

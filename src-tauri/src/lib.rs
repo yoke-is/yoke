@@ -3051,7 +3051,7 @@ async fn bd_init(b: State<'_, Bridge>, id: String) -> R<String> {
 }
 
 /// `chat_history`'s answer: the events alone, or with `cursor` asked for, with the cursor the
-/// first poll reads on from (a joined room's thread has none, and comes as the events alone).
+/// next read goes on from (a joined room's thread has none, and comes as the events alone).
 #[derive(Serialize)]
 #[serde(untagged)]
 enum History {
@@ -3059,7 +3059,8 @@ enum History {
     From(Polled),
 }
 
-/// The project's thread as recorded, without polling.
+/// The project's thread as recorded, without polling; with `cursor` and `since`, only what was
+/// recorded after cursor `since`.
 #[tauri::command]
 async fn chat_history(
     b: State<'_, Bridge>,
@@ -3067,13 +3068,14 @@ async fn chat_history(
     g: GuestState<'_>,
     id: String,
     cursor: Option<bool>,
+    since: Option<u64>,
 ) -> R<History> {
     if g.mode_in(&id) != guest::Mode::Host {
         return from_room(g.with(&id, |r| r.thread())).map(History::Events);
     }
     let t = Arc::clone(t.inner());
     if cursor == Some(true) {
-        return blocking(&b, move |_| Ok(t.history_from(&id)?))
+        return blocking(&b, move |_| Ok(t.history_from(&id, since)?))
             .await
             .map(History::From);
     }
@@ -9508,6 +9510,9 @@ pub fn run() {
             let app = app.handle().clone();
             let told = app.clone();
             stop.watch(move || drop(told.emit("stop-changed", "")));
+            let told = app.clone();
+            app.state::<Arc<Threads>>()
+                .on_change(move |thread| drop(told.emit("thread-changed", thread)));
             let told = app.clone();
             readings::start(
                 Arc::clone(app.state::<Bridge>().inner()),

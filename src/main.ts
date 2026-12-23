@@ -30,7 +30,7 @@ import { watchMentionsRead } from "./components/mentionReading";
 import { composerShown, dropComposers } from "./components/composer";
 import { startAvailability } from "./availability";
 import { readsSame, shows } from "./arrivalRedraw";
-import { chat, dropReviewStatus, loadBots, noteDraw, startPolling, threadTurns } from "./chat";
+import { chat, dropReviewStatus, loadBots, noteDraw, startPolling, threadTurns, watchThreads } from "./chat";
 import { noteSeen, openTaskChatWith, watchBanners } from "./attention";
 import { chatAboutTask } from "./components/taskAsks";
 import { chatTaskPanel, chatTaskRequest, clearChatTask } from "./components/chatTaskPanel";
@@ -443,6 +443,7 @@ async function boot() {
   void startUpdates(updateSafety);
   watchStop();
   watchChannels();
+  watchThreads();
   const person = loadPerson();
   void watchSharedItemLinks(Promise.allSettled([projects, person]));
   watchRelay();
