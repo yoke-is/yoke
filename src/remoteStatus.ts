@@ -1,4 +1,5 @@
 import { isRemote, macName, isUnreachable, problemDetail, SSH_KEY_PROBLEM, SSH_LOGIN_REFUSED, type KitchenStatus, type Project, type UiError } from "./logic";
+import { redactSecrets } from "./secretRedaction";
 
 const KEY = "yoke.remote-last-seen";
 const seen = new Map<string, number>();
@@ -30,6 +31,18 @@ export function lastSeenRemote(p: Project): number | undefined {
 /** Inline `code` in an error: a command the person can copy (\x60 is a backtick). */
 const HAS_CODE = /\x60[^\x60\n]+\x60/;
 
+/** A path under someone's home, a mounted disk or a private temp folder: quoted, or up to a colon,
+ *  going past a space only when a later part of the path follows it ("Application Support/x"). */
+const PRIVATE_ROOT = String.raw`(?:~[\w.-]*|/(?:Users|home|root|private|var/folders|Volumes))/`;
+const PRIVATE_PATH = new RegExp(String.raw`(["'\x60])${PRIVATE_ROOT}[^\n]*?\1|${PRIVATE_ROOT}(?:[^\s:"'\x60,)]| (?=[^:\n"'\x60]{0,200}/))*`, "gi");
+const CAUSE_MAX = 200;
+
+/** A tool's own error text, safe to show: no keys or private paths, on one line, cut to a few lines' length. */
+function causeWords(message: string): string {
+  const words = [...redactSecrets(message.replace(PRIVATE_PATH, "[private path]")).replace(/\s+/g, " ").trim()];
+  return words.length > CAUSE_MAX ? `${words.slice(0, CAUSE_MAX - 1).join("").trimEnd()}…` : words.join("");
+}
+
 export type RemoteAccessHelp = "identity" | "local" | "login" | "access";
 /** `detail`: the error's own words, when they carry a command to run (drawn with its copy button) or
  *  when the label alone doesn't name the cause.
@@ -58,7 +71,7 @@ export function remoteProblem(p: Project, st: KitchenStatus | UiError | "loading
       if (/no route to host|host is down|network is unreachable/i.test(st.message)) return { label: "Offline · Mac unreachable", action: `Check that ${where} is awake and online.` };
       return { label: "Connection unavailable", action: `Check SSH access from this Mac to ${where}.`, help: "access" };
     }
-    const cause = { detail: st.message.trim(), statusFailed: true };
+    const cause = { detail: causeWords(st.message), statusFailed: true };
     if (st.kind === "missing_tool" || /swarm|kitchen|socket/i.test(st.message)) return { label: "Swarm unavailable", action: `Check the swarm on ${where}.`, ...cause };
     return { label: "Status unavailable", action: `Check Yoke on ${where}.`, ...cause };
   }

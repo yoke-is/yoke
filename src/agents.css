@@ -187,8 +187,8 @@
 .remote-problem-label .icon { width: 14px; height: 14px; flex: none; }
 .remote-problem time, .remote-problem > span:not(.remote-problem-label) { color: var(--muted); font-size: 11px; }
 .remote-problem .remote-action { margin: 0; color: var(--ink); }
-/* An error's own words, which can be a long path or several lines. */
-.remote-problem .remote-detail { min-width: 0; margin: 0; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+/* An error's own words, which can hold one long word. */
+.remote-problem .remote-detail { min-width: 0; margin: 0; color: var(--muted); overflow-wrap: anywhere; }
 
 .agent.disconnected .now { color: var(--muted); font-style: normal; }
 .remote-problem.connected .remote-problem-label { color: var(--ink); }

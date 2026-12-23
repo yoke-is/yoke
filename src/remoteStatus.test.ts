@@ -93,6 +93,22 @@ it.each([
   expect(draw().textContent).not.toMatch(/seen/i);
 });
 
+it.each([
+  ["a token", "command failed: kitchen status on imac: bad key gh\u0070_abcdefghij0123456789", "command failed: kitchen status on imac: bad key [REDACTED SECRET]"],
+  ["a home path", "tool not found: kitchen: /Users/someone/acme/bin/kitchen: No such file", "tool not found: kitchen: [private path]: No such file"],
+  ["a home path with spaces", "command failed: kitchen: open /Users/someone/My Secret Client/k.sock: refused", "command failed: kitchen: open [private path]: refused"],
+  ["a quoted path", "command failed: kitchen: can't open '/Volumes/Acme Disk/Old Client' (os error 2)", "command failed: kitchen: can't open [private path] (os error 2)"],
+  ["~ and a temp path", "command failed: kitchen: ~/acme/k.sock\n/private/var/folders/x1/T/k.log", "command failed: kitchen: [private path] [private path]"],
+  ["a system path, kept", "command failed: kitchen: /opt/homebrew/bin/kitchen: not found", "command failed: kitchen: /opt/homebrew/bin/kitchen: not found"],
+  ["a very long error", `command failed: kitchen: ${"retry ".repeat(5000)}`, `command failed: kitchen: ${"retry ".repeat(28)}retry…`],
+])("shows a tool's error without what shouldn't be on screen: %s", async (_what, message, shown) => {
+  const { remoteProblem } = await import("./remoteStatus");
+  const { remoteProblemNote } = await import("./components/remoteProblem");
+  const note = remoteProblemNote(p, remoteProblem(p, { kind: "failed", message })!);
+  expect(note.querySelector(".remote-detail")?.textContent).toBe(shown);
+  expect(shown.length).toBeLessThanOrEqual(200);
+});
+
 it("says when a Mac that can't be reached was last seen, with no error text of ssh's", async () => {
   const { rememberRemote, remoteProblem } = await import("./remoteStatus");
   const { remoteProblemNote } = await import("./components/remoteProblem");
