@@ -7,7 +7,7 @@ import { conciergeName } from "./agentLogic";
 import { toast } from "./components/toast";
 import { mentionsAny } from "./peopleMentionLogic";
 import type { Project } from "./logic";
-import { reviewed } from "./thread";
+import { drawnPlaces } from "./thread";
 import { readingMarker } from "./readingLogic";
 import { readOnce } from "./readOnce";
 import { authorName, eventAsks, eventKey, isMine, isRoomConversation, needsAnswer, isQuiet, isUrgent, markerLines, readPart, stripMarkers, talkIn, turns, type Author, type ChatEvent } from "./thread";
@@ -58,20 +58,20 @@ export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concie
   const names = `names ${JSON.stringify(me)}`;
   const namesMe = (text: string) => mentionsAny(text, me);
   const mention = (named: boolean, message: string) => ({ message, ...(named ? { mentionsYou: true } : {}) });
-  /** Where an agent's answer sits in its turn, as `showInChat` names it: the chat draws quiet
-   *  answers too, so they count. */
-  const drawn = whole === events ? byId : new Map(turns(whole).map((t) => [t.id, t]));
-  const replyAt = (t: (typeof all)[number], e: ChatEvent) => {
-    const { replies } = drawn.get(t.id) ?? t;
-    let n = replies.findIndex((r) => r.key === eventKey(e));
-    // A reviewer's edit is drawn in place of the answer it names.
-    const edits = n < 0 && e.type === "reply" ? reviewed(e, e.text)?.file : undefined;
-    if (edits) n = replies.findIndex((r) => r.key === `reply|${t.id}|${edits}`);
-    return n < 0 ? t.id : `${t.id}#${n}`;
+  let spots: Map<string, string> | undefined;
+  /** Where the chat draws the reply with event key `key`, as `showInChat` names it. The chat draws
+   *  quiet replies too, so they count, and an edit in place of the reply it corrects. */
+  const spot = (key: string, missing: string) => {
+    if (!spots) {
+      const drawn = new Map(turns(whole).flatMap((t) => t.replies.map((r, n) => [r.key, `${t.id}#${n}`] as const)));
+      spots = new Map(drawn);
+      drawnPlaces(whole).forEach((d, i) => { if (drawn.has(d.key)) spots!.set(eventKey(whole[i]), drawn.get(d.key)!); });
+    }
+    return spots.get(key) ?? missing;
   };
   const out: Item[] = all
     .filter((t) => !isMine(t, viewer) && (!t.posted || (t.replies[0] && (readPart(t.replies[0], "forPerson", (s) => needsPerson(s) || asksUnmarked(s)) || readPart(t.replies[0], names, namesMe)))))
-    .map((t) => (t.posted ? { key: `posted|${t.id}`, who: concierge, text: t.replies[0]?.text ?? "", ...mention(!!t.replies[0] && readPart(t.replies[0], names, namesMe), `${t.id}#0`) } : { key: `sent|${t.id}`, who: authorName(t.author), text: t.text, ...mention(readPart(t, names, namesMe), t.id) }));
+    .map((t) => (t.posted ? { key: `posted|${t.id}`, who: concierge, text: t.replies[0]?.text ?? "", ...mention(!!t.replies[0] && readPart(t.replies[0], names, namesMe), spot(t.replies[0]?.key ?? "", `${t.id}#0`)) } : { key: `sent|${t.id}`, who: authorName(t.author), text: t.text, ...mention(readPart(t, names, namesMe), t.id) }));
   for (const e of events) {
     if (e.type === "agent_chat" && (eventAsks(e, e.text) || isUrgent(e.text))) out.push({ key: `agent_chat|${e.id}`, who: e.from.name, text: e.text, ...(eventAsks(e, e.text) ? { message: e.id } : {}) });
     const t = byId.get(e.id);
@@ -80,12 +80,12 @@ export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concie
     // answers. A mention names the agent that wrote it; any other answer, the one it was sent to.
     const ours = mine.has(e.id);
     if (e.type === "reply" && e.is_final) {
-      const at = replyAt(t, e);
+      const at = spot(eventKey(e), t.id);
       const named = mention(readOnce(e, e.text, names, namesMe), at);
       if (named.mentionsYou || (ours && (isUrgent(e.text) || eventAsks(e, e.text) || !readOnce(e, e.text, "room", isRoomConversation)))) out.push({ key: `reply|${e.id}|${e.file}`, who: ours && !named.mentionsYou ? t.label : e.from || t.label, text: e.text, ...named });
     }
     if (e.type === "bot" && e.role === "bot") {
-      const named = mention(readOnce(e, e.text, names, namesMe), replyAt(t, e));
+      const named = mention(readOnce(e, e.text, names, namesMe), spot(eventKey(e), t.id));
       if (ours || named.mentionsYou) out.push({ key: `bot|${e.id}|${e.at}`, who: e.from || t.label, text: e.text, ...named });
     }
   }

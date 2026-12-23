@@ -313,6 +313,12 @@ describe("Attention", () => {
     expect(itemsIn(events, HOST).map((i) => i.message)).toEqual(["a#0", "a#0"]);
   });
 
+  it("names the quiet post an edit replaced, which the chat draws there", () => {
+    const events = [posted("p", "<!-- yoke:quiet -->\n_Shown before review._\n\nThe release is ready."), posted("e", "<!-- yoke:needs-answer -->\n_Reviewer edit: asks first_\n\nShip it?\n\nReply check for msg-p.")];
+    expect(turns(events).map((t) => [t.id, t.replies[0].text])).toEqual([["p", "<!-- yoke:needs-answer -->\nShip it?"]]);
+    expect(itemsIn(events, HOST).map((i) => i.message)).toEqual(["p#0"]);
+  });
+
   it("names an agent's line only when it waits on the person, as the chat draws no other", () => {
     const line = (text: string): ChatEvent => ({ type: "agent_chat", id: "l", at: 1, from: { name: "AP", project: "Y" }, to: { name: "eng", project: "Y" }, text, is_final: true } as ChatEvent);
     expect(itemsIn([line("<!-- yoke:needs-answer -->\nWhich region?")], HOST)[0].message).toBe("l");

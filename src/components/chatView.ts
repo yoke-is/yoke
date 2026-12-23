@@ -334,8 +334,9 @@ export function chatView(p: Project): HTMLElement {
   rememberScroll(s, true);
   const left = pendingRestore ?? placeNow(s);
   const known = knownMentions(p, "host");
-  // A message asked for from elsewhere opens the channel it is in.
-  const channelsRead = jump?.project !== p.id || revealChannel(p.id, jump.key, jump);
+  // A message asked for from elsewhere opens the channel it is in. An agent's line that waits on the
+  // person is in every one.
+  const channelsRead = jump?.project !== p.id || (chat.threads.get(p.id) ?? []).some((e) => e.type === "agent_chat" && e.id === jump?.key) || revealChannel(p.id, jump.key, jump);
   const switched = !!s.seen && s.seen.channel !== currentChannel(p.id);
   const place = switched ? changeChannel(s, left, currentChannel(p.id)) : left;
   // What the reader asked for doesn't wait for a scroll before it to end: another channel, a

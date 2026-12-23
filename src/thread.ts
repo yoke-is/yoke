@@ -795,7 +795,7 @@ const postedEdit = (e: object, text: string) => readOnce(e, text, "postedEdit", 
 });
 
 /** The reply file `text` corrects, and the words before the mark that names it. */
-export const reviewed = (e: object, text: string) => readOnce(e, text, "reviewed", (s) => {
+const reviewed = (e: object, text: string) => readOnce(e, text, "reviewed", (s) => {
   const m = REVIEWS.exec(s);
   return m && { words: s.slice(0, m.index), file: m[1] };
 });
