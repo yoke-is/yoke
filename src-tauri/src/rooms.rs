@@ -1160,7 +1160,7 @@ impl Rooms {
         role: crate::room::RoomRole,
         name: Option<&str>,
     ) -> Result<String, String> {
-        self.new_invite(project, bead, canvas, role, name.unwrap_or_default())
+        self.new_invite(project, bead, canvas, role, name.unwrap_or_default(), false)
             .map(|(i, _)| i.link)
     }
 
@@ -1179,12 +1179,9 @@ impl Rooms {
         name: &str,
         stopped: impl Fn() -> bool,
     ) -> Result<EmailInvite, String> {
-        let (mut i, mailer) = self.new_invite(project, bead, canvas, role, name)?;
-        if let Some(api) = mailer.filter(|_| !stopped()) {
-            self.with(project, |h, _, _| {
-                h.lets_addressee_in(&i.id, role);
-                (Ok(()), Vec::new())
-            })?;
+        let go = !stopped();
+        let (mut i, mailer) = self.new_invite(project, bead, canvas, role, name, go)?;
+        if let Some(api) = mailer.filter(|_| go && !stopped()) {
             // Off the room's lock, which a slow send would hold.
             i.sent = api.email_invite(to, &i.link, name, true);
             let done = if i.sent { "email" } else { "email_unconfirmed" };
@@ -1212,7 +1209,9 @@ impl Rooms {
         opened
     }
 
-    /// A single-use invite, not sent yet, and the room's relay when it says it can email it.
+    /// A single-use invite, not sent yet, and the room's relay when it says it can email it. One it
+    /// can email is recorded `to_addressee` under the lock that makes it, so a removal at any time
+    /// after ends that.
     fn new_invite(
         &self,
         project: &str,
@@ -1220,6 +1219,7 @@ impl Rooms {
         canvas: Option<&str>,
         role: crate::room::RoomRole,
         name: &str,
+        to_addressee: bool,
     ) -> Result<(EmailInvite, Option<Api>), String> {
         if let Some(b) = bead {
             crate::beads::check_bead_id(b).map_err(|e| e.to_string())?;
@@ -1228,6 +1228,9 @@ impl Rooms {
             let made = api.new_invite(role).and_then(|(id, secret, emails)| {
                 let link = keyless_link(h, &id, &secret, bead, canvas, role, name)?;
                 let sent = false;
+                if emails && to_addressee {
+                    h.lets_addressee_in(&id, role);
+                }
                 Ok((EmailInvite { id, link, sent }, emails.then(|| api.clone())))
             });
             (made, Vec::new())
@@ -3680,6 +3683,45 @@ mod tests {
             assert!(room::tests::addressed_on_disk(d.path(), "p").is_empty());
             assert!(link_log(d.path()).0.is_empty(), "nothing was sent");
         }
+    }
+
+    #[test]
+    fn a_removal_right_after_an_emailed_invite_is_made_ends_its_direct_entry() {
+        let d = tempfile::tempdir().unwrap();
+        let (base, asked) = mailing_relay(true.into(), SENT);
+        let r = hosting(d.path(), &base);
+        r.with("p", |h, _, _| {
+            h.room.members.push(room::Member {
+                id: "user_ada".into(),
+                name: "Ada".into(),
+                admitted: true,
+                ..Default::default()
+            });
+            (Ok(()), Vec::new())
+        })
+        .unwrap();
+        // The Stop check runs between the invite being made and its email.
+        let removed = std::cell::Cell::new(false);
+        let remove_once_made = || {
+            if !asked.lock().unwrap().is_empty() && !removed.replace(true) {
+                r.with("p", |h, _, api| (h.revoke("user_ada", api), Vec::new()))
+                    .unwrap();
+            }
+            false
+        };
+        let i = r
+            .invite_by_email(
+                "p",
+                ADA,
+                None,
+                None,
+                RoomRole::Owner,
+                "Site",
+                remove_once_made,
+            )
+            .unwrap();
+        assert!(i.sent && removed.get());
+        assert!(room::tests::addressed_on_disk(d.path(), "p").is_empty());
     }
 
     #[test]
