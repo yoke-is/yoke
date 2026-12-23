@@ -25,6 +25,7 @@ const NOTHING_COPIED: &str = "Copy the logs first: a link holds only what was co
 const UNREACHABLE: &str = "Couldn't reach yoke.is, so no link was made. Try again.";
 const UNCHECKED: &str = "Couldn't check your sign-in, so no link was made. Try again.";
 const NO_SIGN_IN: &str = "This copy of Yoke can't sign in, and making a link takes a Yoke account.";
+const STOPPED: &str = "Everything was stopped, so no link was made.";
 const NOT_ALLOWED: &str = "This Yoke account can't make log links.";
 /// The limit is the account's, so the links may have been made on another Mac.
 const TOO_MANY: &str =
@@ -166,10 +167,12 @@ impl LogLinks {
 
     /// Upload exactly the text the last copy produced, as the person `sign_in` gives a token for,
     /// and keep the link and its delete token. With no sign-in, or one yoke.is refuses, the error
-    /// is `auth::SIGNED_OUT`, which the window answers with the Sign in step.
+    /// is `auth::SIGNED_OUT`, which the window answers with the Sign in step. Renewing the sign-in
+    /// can take seconds, so `may_send` is asked after it: a Stop pressed meanwhile sends nothing.
     pub fn make(
         &self,
         sign_in: impl FnOnce() -> Result<String, AuthError>,
+        may_send: impl Fn() -> bool,
     ) -> Result<LinkView, String> {
         let text = self
             .copied
@@ -184,6 +187,9 @@ impl LogLinks {
             AuthError::NotConfigured(_) => NO_SIGN_IN.to_string(),
             _ => UNCHECKED.to_string(),
         })?;
+        if !may_send() {
+            return Err(STOPPED.into());
+        }
         let answer = ureq::post(&format!("{}/api/logs", self.site))
             .timeout(std::time::Duration::from_secs(20))
             .set("authorization", &format!("Bearer {token}"))
@@ -343,10 +349,10 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         // Nothing listens here: a request would fail as unreachable, not as nothing copied.
         let links = LogLinks::at(d.path().to_path_buf(), "http://127.0.0.1:9");
-        assert_eq!(links.make(ann).unwrap_err(), NOTHING_COPIED);
+        assert_eq!(links.make(ann, || true).unwrap_err(), NOTHING_COPIED);
         links.copy(|| Ok("Yoke 1\nyoke: ok".into())).unwrap();
         links.copy(|| Err("Couldn't clean".into())).unwrap_err();
-        assert_eq!(links.make(ann).unwrap_err(), NOTHING_COPIED);
+        assert_eq!(links.make(ann, || true).unwrap_err(), NOTHING_COPIED);
         assert!(!d.path().join(FILE).exists() && !d.path().join(LOG).exists());
     }
 
@@ -360,7 +366,7 @@ mod tests {
         let links = LogLinks::at(d.path().to_path_buf(), &base);
         let copy = "Yoke 1\nmac\n\nyoke: project-1 said \"[quoted]\"";
         links.copy(|| Ok(copy.into())).unwrap();
-        let link = links.make(ann).unwrap();
+        let link = links.make(ann, || true).unwrap();
         assert_eq!(link.url, format!("{base}/logs/{}", "a".repeat(48)));
         assert_eq!(links.list().unwrap(), std::slice::from_ref(&link));
         let saved = std::fs::read_to_string(d.path().join(FILE)).unwrap();
@@ -439,10 +445,10 @@ mod tests {
         );
         let links = LogLinks::at(d.path().to_path_buf(), &base);
         links.copy(|| Ok("Yoke 1".into())).unwrap();
-        let link = links.make(ann).unwrap();
+        let link = links.make(ann, || true).unwrap();
         assert_eq!(links.delete(&link.url).unwrap(), Deleted::AlreadyGone);
         assert!(links.list().unwrap().is_empty());
-        assert!(links.make(ann).is_err());
+        assert!(links.make(ann, || true).is_err());
         assert!(links.list().unwrap().is_empty());
         server.join().unwrap();
     }
@@ -473,7 +479,7 @@ mod tests {
         let links = LogLinks::at(d.path().to_path_buf(), &base);
         links.copy(|| Ok("Yoke 1".into())).unwrap();
         for (_, error, says) in cases {
-            assert_eq!(links.make(ann).unwrap_err(), says, "{error}");
+            assert_eq!(links.make(ann, || true).unwrap_err(), says, "{error}");
         }
         assert!(links.list().unwrap().is_empty() && !d.path().join(LOG).exists());
         server.join().unwrap();
@@ -485,15 +491,25 @@ mod tests {
         // Nothing listens here: a request would fail as unreachable.
         let links = LogLinks::at(d.path().to_path_buf(), "http://127.0.0.1:9");
         // With nothing copied, the sign-in isn't even asked for.
-        assert_eq!(links.make(|| panic!("asked")).unwrap_err(), NOTHING_COPIED);
+        assert_eq!(
+            links.make(|| panic!("asked"), || true).unwrap_err(),
+            NOTHING_COPIED
+        );
         links.copy(|| Ok("Yoke 1".into())).unwrap();
         for (why, says) in [
             (AuthError::SignedOut, SIGNED_OUT),
             (AuthError::NotConfigured("no client id".into()), NO_SIGN_IN),
             (AuthError::Failed("offline".into()), UNCHECKED),
         ] {
-            assert_eq!(links.make(|| Err(why)).unwrap_err(), says);
+            assert_eq!(links.make(|| Err(why), || true).unwrap_err(), says);
         }
+        // A Stop pressed while the sign-in is renewed.
+        let running = std::cell::Cell::new(true);
+        let renewed = || {
+            running.set(false);
+            ann()
+        };
+        assert_eq!(links.make(renewed, || running.get()).unwrap_err(), STOPPED);
     }
 
     #[test]
@@ -521,7 +537,7 @@ mod tests {
         // While a copy cleans, there is nothing to make a link of.
         links
             .copy(|| {
-                assert_eq!(links.make(ann).unwrap_err(), NOTHING_COPIED);
+                assert_eq!(links.make(ann, || true).unwrap_err(), NOTHING_COPIED);
                 Ok("C".into())
             })
             .unwrap();
@@ -538,7 +554,7 @@ mod tests {
         )
         .unwrap();
         links.copy(|| Ok("Yoke 1".into())).unwrap();
-        assert_eq!(links.make(ann).unwrap_err(), UNREADABLE);
+        assert_eq!(links.make(ann, || true).unwrap_err(), UNREADABLE);
         assert!(std::fs::read_to_string(d.path().join(FILE))
             .unwrap()
             .contains("OLDTOKEN"));

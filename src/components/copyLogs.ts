@@ -6,8 +6,8 @@
 // signed in to Yoke: signed out, the press asks for that first. The Mac keeps each link so it can be
 // deleted.
 import { call, render } from "../app";
-import { button, h } from "../dom";
-import { awaitsSignIn, signedIn, signInAgain } from "../signin";
+import { button, focusKeyed, h } from "../dom";
+import { awaitsSignIn, dropSignIn, signedIn, signInAgain } from "../signin";
 import { closeX } from "./closeX";
 import { writeClipboard } from "./copyButton";
 import { modal } from "./modal";
@@ -51,6 +51,7 @@ export const LINK_NOTE =
   "Uploads exactly the text above to yoke.is, where anyone with the link can read it. You need to be signed in: yoke.is keeps which Yoke account made the link, and doesn't show it to people who open it. The link expires in 7 days, and you can delete it sooner.";
 /** What the Sign in step is for, when the press finds no one signed in. */
 const MAKE = "make a secret link";
+const REFUSED = "yoke.is didn't accept your sign-in, so no link was made.";
 
 const message = (e: unknown, fallback: string) => (typeof e === "string" ? e : ((e as { message?: string } | null)?.message ?? fallback));
 
@@ -97,6 +98,7 @@ export function openCopyLogs() {
 function close() {
   state?.release();
   state = null;
+  dropSignIn(MAKE);
   render();
 }
 
@@ -154,8 +156,9 @@ export function makeLink() {
 
 const canMake = (s: State) => s.copied && !s.making && !s.cleaning;
 
-/** The text must have been copied; the Mac refuses when it has none. */
-function upload(s: State) {
+/** The text must have been copied; the Mac refuses when it has none. `again`: this follows a sign-in
+ *  that yoke.is asked for, so another refusal is said rather than asked about once more. */
+function upload(s: State, again = false) {
   if (state !== s || !canMake(s)) return;
   s.making = true;
   s.error = "";
@@ -170,8 +173,9 @@ function upload(s: State) {
     (e: unknown) => {
       s.making = false;
       if (state !== s) return;
-      // The saved sign-in no longer works: the Sign in step says so, and then goes on with the link.
-      if (!signInAgain(e, MAKE, () => upload(s))) s.error = message(e, "Couldn't make the link. Try again.");
+      // The saved sign-in no longer works: the Sign in step comes up, and then goes on with the link.
+      if (again && (e as { kind?: string } | null)?.kind === "auth") s.error = REFUSED;
+      else if (!signInAgain(e, MAKE, () => upload(s, true))) s.error = message(e, "Couldn't make the link. Try again.");
       if (state === s) render();
     },
   );
@@ -291,8 +295,8 @@ export function copyLogsModal(): HTMLElement | null {
     h(
       "div",
       { class: "actions" },
-      button("Close", close, "btn copy-logs-close"),
-      s.copied ? Object.assign(button("Make a secret link", makeLink, "btn copy-logs-make-link"), { disabled: s.making || awaitsSignIn(MAKE) }) : null,
+      focusKeyed(button("Close", close, "btn copy-logs-close"), "copy-logs:close"),
+      s.copied ? focusKeyed(Object.assign(button("Make a secret link", makeLink, "btn copy-logs-make-link"), { disabled: s.making || awaitsSignIn(MAKE) }), "copy-logs:make", "copy-logs:close") : null,
       s.text === null && !s.cleaning
         ? Object.assign(button("Try again", clean, "btn primary copy-logs-clean"), { disabled: s.making })
         : Object.assign(button(s.copied ? "Copy again" : "Copy logs", copyLogs, "btn primary copy-logs-copy"), { disabled: s.cleaning }),

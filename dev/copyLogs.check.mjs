@@ -85,7 +85,20 @@ try {
   await step.getByRole('button', { name: 'Close' }).click();
   await step.waitFor({ state: 'detached' });
   assert.equal(await dialog.locator('li.copy-logs-link').count(), 0, 'no link without a sign-in');
-  await dialog.locator('button.copy-logs-make-link').click();
+  // By keyboard: focus moves into the step and stays there, Escape closes only it, and focus goes back.
+  const at = (sel) => page.evaluate((s) => !!document.activeElement?.closest(s), sel);
+  await dialog.locator('button.copy-logs-make-link').focus();
+  await page.keyboard.press('Enter');
+  await step.waitFor();
+  for (let i = 0; i < 5; i++) {
+    assert.equal(await at('.signin'), true, `focus is in the Sign in step after ${i} Tabs`);
+    await page.keyboard.press('Tab');
+  }
+  await page.keyboard.press('Escape');
+  await step.waitFor({ state: 'detached' });
+  assert.equal(await dialog.count(), 1, 'Escape leaves Copy logs open');
+  assert.equal(await at('button.copy-logs-make-link'), true, 'focus goes back to Make a secret link');
+  await page.keyboard.press('Enter');
   await step.getByRole('button', { name: 'Log in' }).click();
   await dialog.locator('li.copy-logs-link').waitFor();
   await step.waitFor({ state: 'detached' });

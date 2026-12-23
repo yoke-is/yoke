@@ -4015,10 +4015,14 @@ async fn log_copy_text<R: tauri::Runtime>(
 
 /// Put the text the last Copy logs showed behind a secret link on yoke.is, as the signed-in person.
 #[tauri::command]
-async fn log_link_make(links: State<'_, Arc<log_link::LogLinks>>) -> R<log_link::LinkView> {
+async fn log_link_make(
+    links: State<'_, Arc<log_link::LogLinks>>,
+    stop: State<'_, Arc<stop::Stop>>,
+) -> R<log_link::LinkView> {
     let links = Arc::clone(links.inner());
+    let unstopped = stop.unstopped_since();
     // one-shot: the upload the person pressed
-    tauri::async_runtime::spawn_blocking(move || links.make(auth::access_token))
+    tauri::async_runtime::spawn_blocking(move || links.make(auth::access_token, unstopped))
         .await
         .unwrap_or_else(|_| Err("Couldn't make the link. Try again.".into()))
         .map_err(|message| UiError {

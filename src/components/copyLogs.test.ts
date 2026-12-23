@@ -25,6 +25,7 @@ vi.mock("../signin", () => {
   return {
     signedIn,
     awaitsSignIn: (what: string) => asked?.what === what,
+    dropSignIn: (what: string) => void (asked?.what === what && (asked = null)),
     signInAgain: (e: { kind?: string }, what: string, then: () => void) => {
       if (e?.kind !== "auth") return false;
       person = false;
@@ -229,9 +230,11 @@ describe("copy logs", () => {
     person = false;
     const mod = await copied();
     find(mod, "button.copy-logs-make-link")!.click();
+    const waited = asked!.then;
     mod.escapeCopyLogs();
+    expect(asked).toBeNull();
     mod.openCopyLogs();
-    signIn();
+    waited();
     expect(call).not.toHaveBeenCalledWith("log_link_make");
   });
 
@@ -243,6 +246,11 @@ describe("copy logs", () => {
     expect(text(mod)).not.toContain("signed out; sign in again");
     signIn();
     expect(pending.log_link_make).toHaveLength(2);
+    // Refused again right after signing in: said once, not asked about for ever.
+    pending.log_link_make[1].reject({ kind: "auth", message: "signed out; sign in again" });
+    await vi.waitFor(() => expect(text(mod)).toContain("yoke.is didn't accept your sign-in, so no link was made."));
+    expect(asked).toBeNull();
+    expect(find(mod, "button.copy-logs-make-link")!.disabled).toBe(false);
   });
 
   it("closed while a refused sign-in is on its way back, asks for nothing", async () => {
