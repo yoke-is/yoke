@@ -5887,7 +5887,7 @@ async fn memory_read(
     .await
 }
 
-/// `memory_read` for whoever `signed_in` names, paid for by what `credential` gives for a number
+/// `memory_read` for whoever `signed_in` names, paid for by what `authorize` gives for a number
 /// of seconds while the check it is handed allows it. Every way out of the read passes the one
 /// check at the end, so finds kept for someone who has left are never shown to who came next.
 fn memory_read_for(
