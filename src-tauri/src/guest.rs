@@ -3678,25 +3678,36 @@ impl Guest {
     }
 
     fn leave_with(&self, id: &str, token: crate::relay::Token) -> Result<(), String> {
+        let (path, asked) = {
+            let list = self.rooms.lock().unwrap();
+            let l = list.iter().find(|l| l.id == id).ok_or(NOT_JOINED)?;
+            (l.path.clone(), Arc::clone(&l.room))
+        };
+        let joined_at = lock_room(&asked).j.joined_at;
+        // After a join or a move under way: a rejoin is saved in this same file, and a new file
+        // may be the same project's and not open yet.
+        let _one = self.joining.lock().unwrap_or_else(|e| e.into_inner());
+        let now = self.open_rooms().into_iter().find(|(p, _)| *p == path);
+        let (_, room) = now.ok_or(NOT_JOINED)?;
+        if lock_room(&room).j.joined_at != joined_at {
+            // Joined again meanwhile, in place of the one to leave.
+            return Ok(());
+        }
         let live = {
             let mut list = self.rooms.lock().unwrap();
-            let at = list.iter().position(|l| l.id == id).ok_or(NOT_JOINED)?;
-            list.remove(at)
+            let at = list.iter().position(|l| l.path == path);
+            list.remove(at.ok_or(NOT_JOINED)?)
         };
         live.stop.store(true, Ordering::Relaxed);
         let left = named(&live.path).unwrap_or(Named {
-            room: id.into(),
+            room: live.id.clone(),
             key: String::new(),
         });
         let (closed, relay) = {
             let mut r = lock_room(&live.room);
             (r.close(), r.j.relay.clone())
         };
-        {
-            // After a join under way, whose new file may be the same project's and isn't open yet.
-            let _one = self.joining.lock().unwrap_or_else(|e| e.into_inner());
-            delete_copies(&self.dir, &left, &self.rooms.lock().unwrap());
-        }
+        delete_copies(&self.dir, &left, &self.rooms.lock().unwrap());
         closed.map_err(|e| e.to_string())?;
         if !self.halted.load(Ordering::SeqCst) {
             // one-shot: one request to the relay, ended by its 15 s timeout.
@@ -4270,6 +4281,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::room::tests::{host_room, sam, FakeSous};
     use crate::room::{invite_link, secret_link, HostRoom, RoomRole};
+    use std::sync::mpsc;
 
     /// A pick by name among `people`, as a window from before ids makes it.
     fn set_by_name(
@@ -7673,6 +7685,17 @@ pub(crate) mod tests {
         }
     }
 
+    /// Says it was asked, then answers as `Invites` does only when let go.
+    struct Held(mpsc::Sender<()>, Mutex<mpsc::Receiver<()>>, Invites);
+
+    impl Redeem for Held {
+        fn redeem(&self, i: &Invite, name: &str, t: &str) -> Result<(String, String), String> {
+            self.0.send(()).unwrap();
+            self.1.lock().unwrap().recv().unwrap();
+            self.2.redeem(i, name, t)
+        }
+    }
+
     /// The app's guest, everything stopped so nothing dials, in a room that did `shut` to it.
     fn shut_out(dir: &Path, shut: impl Fn(&mut GuestRoom)) -> Guest {
         let (_, mut r) = pair(dir);
@@ -7723,16 +7746,6 @@ pub(crate) mod tests {
 
     #[test]
     fn a_second_rejoin_during_a_redeem_waits_and_then_needs_a_leave() {
-        use std::sync::mpsc;
-        /// Says it was asked, then answers only when let go.
-        struct Held(mpsc::Sender<()>, Mutex<mpsc::Receiver<()>>);
-        impl Redeem for Held {
-            fn redeem(&self, _: &Invite, name: &str, _: &str) -> Result<(String, String), String> {
-                self.0.send(()).unwrap();
-                self.1.lock().unwrap().recv().unwrap();
-                Ok(("m1".into(), name.into()))
-            }
-        }
         let d = tempfile::tempdir().unwrap();
         let g = shut_out(d.path(), GuestRoom::revoked);
         let room = g.view("").unwrap().room;
@@ -7743,7 +7756,7 @@ pub(crate) mod tests {
         let second_done = AtomicBool::new(false);
         std::thread::scope(|s| {
             let a = s.spawn(|| {
-                let held = Held(asked_tx, Mutex::new(go_rx));
+                let held = Held(asked_tx, Mutex::new(go_rx), Invites(true));
                 g.join_with(&link(&first), "Sam", &held, &tokens())
             });
             asked.recv().unwrap();
@@ -7767,16 +7780,6 @@ pub(crate) mod tests {
 
     #[test]
     fn a_sign_in_during_a_rejoin_waits_and_leaves_the_new_join_saved() {
-        use std::sync::mpsc;
-        /// Says it was asked, then answers only when let go.
-        struct Held(mpsc::Sender<()>, Mutex<mpsc::Receiver<()>>);
-        impl Redeem for Held {
-            fn redeem(&self, _: &Invite, name: &str, _: &str) -> Result<(String, String), String> {
-                self.0.send(()).unwrap();
-                self.1.lock().unwrap().recv().unwrap();
-                Ok(("m1".into(), name.into()))
-            }
-        }
         let d = tempfile::tempdir().unwrap();
         let g = shut_out(d.path(), GuestRoom::revoked);
         let key = RoomKey::random().encode();
@@ -7786,7 +7789,7 @@ pub(crate) mod tests {
         let signed_in = AtomicBool::new(false);
         std::thread::scope(|s| {
             let a = s.spawn(|| {
-                let held = Held(asked_tx, Mutex::new(go_rx));
+                let held = Held(asked_tx, Mutex::new(go_rx), Invites(true));
                 g.join_with(&link, "Sam", &held, &tokens())
             });
             asked.recv().unwrap();
@@ -8868,6 +8871,53 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn leaving_while_the_same_room_is_joined_again_keeps_the_new_join() {
+        for works in [true, false] {
+            let d = tempfile::tempdir().unwrap();
+            let g = in_two(d.path());
+            g.with(SECOND, |r| r.revoked()).unwrap();
+            let (path, old) = g.open_rooms().pop().unwrap();
+            let key = RoomKey::random().encode();
+            let link = format!("yoke://join/{SECOND}#k={key}&i=s");
+            let (asked_tx, asked) = mpsc::channel();
+            let (go, go_rx) = mpsc::channel();
+            std::thread::scope(|s| {
+                let joining = s.spawn(|| {
+                    let held = Held(asked_tx, Mutex::new(go_rx), Invites(works));
+                    g.join_with(&link, "Sam", &held, &tokens())
+                });
+                asked.recv().unwrap();
+                // Leave has begun and gets no further than the old room until the join is saved.
+                let busy = old.lock().unwrap();
+                let leaving = s.spawn(|| g.leave_with(SECOND, tokens()));
+                std::thread::sleep(Duration::from_millis(300));
+                go.send(()).unwrap();
+                if works {
+                    assert!(joining.join().unwrap().is_ok());
+                    drop(busy);
+                } else {
+                    // The join that failed puts the old room back first.
+                    drop(busy);
+                    assert!(joining.join().unwrap().is_err());
+                }
+                leaving.join().unwrap().unwrap();
+            });
+            assert_eq!(path.exists(), works, "works: {works}");
+            let again = opened(&g.dir);
+            again.connect_saved();
+            for g in [&g, &again] {
+                if works {
+                    assert_eq!(rooms_of(g), [ROOM, SECOND]);
+                    let saved = g.with(SECOND, |r| (r.j.key.clone(), r.j.removed));
+                    assert_eq!(saved.unwrap(), (key.clone(), false));
+                } else {
+                    assert_eq!(rooms_of(g), [ROOM]);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn leaving_keeps_the_file_of_the_same_project_being_joined_meanwhile() {
         let d = tempfile::tempdir().unwrap();
         let g = in_two(d.path());
@@ -8882,17 +8932,14 @@ pub(crate) mod tests {
         std::fs::write(&new, text.replace(SECOND, NEW_ROOM)).unwrap();
         std::thread::scope(|s| {
             let leaving = s.spawn(|| g.leave_with(SECOND, tokens()));
-            while was.exists() {
-                std::thread::sleep(Duration::from_millis(5));
-            }
             std::thread::sleep(Duration::from_millis(200));
-            assert!(new.exists());
+            assert!(was.exists() && new.exists(), "Leave waits for the join");
             let room = GuestRoom::load(&d.path().join("guest"), &new).unwrap();
             g.put(room.unwrap());
             drop(joining);
             leaving.join().unwrap().unwrap();
         });
-        assert!(new.exists());
+        assert!(new.exists() && !was.exists());
         assert_eq!(rooms_of(&g), [ROOM, NEW_ROOM]);
     }
 
