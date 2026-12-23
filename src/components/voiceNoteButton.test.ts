@@ -119,6 +119,26 @@ describe("the voice note control", () => {
     expect(voiceOutcome("card:P1:yoke-1")).toBe("Recording stopped when its message box closed. The note was kept.");
   });
 
+  it("keeps the same Stop button, and the focus on it, while the clock runs", async () => {
+    const chat = voiceNoteButton(() => box("chat:P1", site), true);
+    document.body.append(chat);
+    named(chat, "Record a voice note")!.click();
+    await settle();
+    const stop = named(chat, "Stop")!;
+    stop.focus();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(chat.querySelector('[role="timer"]')?.textContent).toBe("0:03 / 30:00");
+    expect(named(chat, "Stop")).toBe(stop);
+    expect(document.activeElement).toBe(stop);
+    cancelVoiceNote();
+    await settle();
+    // The next note's row starts its own clock.
+    named(chat, "Record a voice note")!.click();
+    await settle();
+    expect(chat.querySelector('[role="timer"]')?.textContent).toBe("0:00 / 30:00");
+    cancelVoiceNote();
+  });
+
   it("keeps drawing the chat's box after it was off the page", async () => {
     const chat = voiceNoteButton(() => box("chat:P1", site), true);
     const card = voiceNoteButton(() => box("card:P1:yoke-1", site));

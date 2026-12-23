@@ -215,6 +215,20 @@ describe("a voice note", () => {
     await startVoiceNote(KEY, project, vi.fn());
     expect(track.stop).toHaveBeenCalled();
     expect(voiceNote()).toBeNull();
+    // macOS did allow the microphone: the box doesn't send the person to System Settings.
+    expect(voiceOutcome(KEY)).toBe("Yoke couldn't start recording. Try again.");
+  });
+
+  it("stops the microphone when a recorder it made won't start", async () => {
+    vi.stubGlobal("MediaRecorder", class extends FakeRecorder {
+      start() {
+        throw new Error("InvalidStateError");
+      }
+    });
+    await startVoiceNote(KEY, project, vi.fn());
+    expect(track.stop).toHaveBeenCalled();
+    expect(voiceNote()).toBeNull();
+    expect(voiceOutcome(KEY)).toBe("Yoke couldn't start recording. Try again.");
   });
 
   it("records one at a time", async () => {

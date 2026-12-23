@@ -33,6 +33,8 @@ export interface VoiceOutcome {
 const BITS_PER_SECOND = 64_000;
 const MIC_DENIED = "Yoke couldn't use the microphone. Allow it in System Settings → Privacy & Security → Microphone.";
 
+const NO_RECORDER = "Yoke couldn't start recording. Try again.";
+
 interface Live {
   key: string;
   project: Project;
@@ -98,15 +100,15 @@ export async function startVoiceNote(key: string, p: Project, insert: (text: str
   let recorder: MediaRecorder;
   try {
     recorder = new MediaRecorder(stream, { audioBitsPerSecond: BITS_PER_SECOND });
+    recorder.start(1000);
   } catch {
-    return finish(l, MIC_DENIED);
+    return finish(l, NO_RECORDER);
   }
   l.recorder = recorder;
   recorder.addEventListener("dataavailable", (e) => e.data.size && l.chunks.push(e.data));
   recorder.addEventListener("stop", () => void save(l, recorder.mimeType || "audio/mp4"));
   const started = Date.now();
   l.phase = { kind: "recording", started };
-  recorder.start(1000);
   l.timer = window.setInterval(() => {
     if (atCap(started, Date.now())) {
       stopVoiceNote(`Recording stopped at the ${Math.round(VOICE_NOTE_MAX_MS / 60_000)}-minute limit.`);

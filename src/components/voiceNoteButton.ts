@@ -34,7 +34,14 @@ function draw(el: HTMLElement, said: HTMLElement, target: () => VoiceTarget | nu
   const elsewhere = !!n && n.key !== t?.key;
   el.classList.toggle("elsewhere", elsewhere && (ph?.kind === "recording" || ph?.kind === "asking"));
   const cancel = () => iconButton(X, elsewhere ? "Cancel the voice note recording for another box" : "Cancel the voice note", cancelVoiceNote, "voice-note-cancel");
+  const row = el.dataset.recording;
+  delete el.dataset.recording;
   if (ph?.kind === "recording") {
+    // The same recording's row stays as it is but for its clock, so a click or the focus on Stop
+    // isn't lost each second.
+    const drawn = JSON.stringify([n?.key, ph.started, t?.key]);
+    el.dataset.recording = drawn;
+    if (row === drawn) return void el.querySelector(".voice-note-clock")?.replaceChildren(`${clockText(Date.now() - ph.started)} / ${LIMIT}`);
     const clock = h("span", { class: "voice-note-clock", role: "timer", "aria-label": elsewhere ? "Recording a voice note for another box" : "Recording" }, `${clockText(Date.now() - ph.started)} / ${LIMIT}`);
     if (elsewhere) clock.title = "Recording a voice note for another message box. Its words go there.";
     // Said in words too: a clock in this box would otherwise read as this box's own note.
