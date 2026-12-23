@@ -579,7 +579,6 @@ describe("a press that finds its prompt gone", () => {
     world(answer, [next]);
     promptCards(p as never)[0].querySelector("button")!.click();
     await settle();
-    // A prompt kitchen itself found gone had one miss already, so this one read closes it.
     expect(prompts.open.get("p")!.map((x) => x.id)).toEqual(["pnext"]);
     const shown = promptCards(p as never);
     expect(shown.map((e) => e.querySelector(".question")?.textContent ?? e.textContent)).toEqual(["Do you want to make this edit?", missed]);
@@ -770,6 +769,33 @@ describe("a press that finds its prompt gone", () => {
     expect(livePrompts(p as never, "sous").map((e) => e.textContent)).toEqual([missed]);
     expect(livePrompts(p as never, "bea")).toEqual([]);
   });
+});
+
+it("leaves only the note when a press on an optional tip comes too late", async () => {
+  const { prompts } = await import("../agentPrompts");
+  const { promptCards } = await import("./promptCard");
+  prompts.open.set("p", [{ ...ask, optional: true, options: ["Yes", "Not now"] } as never]);
+  app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? [] : "gone"));
+  promptCards(p as never)[0].querySelector("button")!.click();
+  await settle();
+  expect(prompts.closed.has("p")).toBe(false);
+  expect(promptCards(p as never).map((e) => e.className)).toEqual(["prompt-note"]);
+});
+
+it("takes a card that a late press closed away after a minute", async () => {
+  const { answerPrompt, listsPrompts, prompts } = await import("../agentPrompts");
+  vi.useFakeTimers();
+  try {
+    prompts.open.set("p", [ask]);
+    app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? [] : "gone"));
+    await answerPrompt(p as never, ask, 1);
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(listsPrompts("p")).toBe(true);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(listsPrompts("p")).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("stops saying what was pressed after a moment", async () => {
