@@ -158,6 +158,8 @@
 //   bareprs             an agent's reply names pull requests by bare number, in bold and in list items
 //   quota=full          sharing a project fails: 50 are shared already
 //   realthread          the local thread is read from dev/thread.local.jsonl
+//   bigthread=N         the local thread is N made-up events (asks, progress notes and long
+//                       answers, about 3.5 KB each on average), held in memory
 //   relay=up            the relay answers, so Share and Invite people show
 //   release=VERSION     What's new shows the bundled release notes for VERSION
 //   revoked[=deleted]   the relay said the host removed the guest (mode=guest or joined), or the
@@ -1032,6 +1034,27 @@ if (params.has("realthread")) {
   const r = await fetch("/dev/thread.local.jsonl").catch(() => null);
   const lines = r?.ok ? (await r.text()).split("\n").filter(Boolean) : [];
   heldThreads.set(seed[0].id, lines.map((l) => JSON.parse(l) as ChatEvent));
+}
+// `?bigthread=N`: a thread as long as a busy project's after months, but all questions and answers,
+// the heaviest kind for the chat (a real one is mostly agents' tickets and reports): each turn is
+// an ask, two progress notes and a final answer of several paragraphs, all answered, and an hour
+// apart from the next turn back from now.
+if (params.has("bigthread")) {
+  const n = Math.max(4, Number(params.get("bigthread")) || 30_000);
+  const turns = Math.floor(n / 4);
+  const paragraph = (i: number, k: number) => `Paragraph ${k} of answer ${i}. ${"The change is in, the tests pass, and the next step is written down on the task. ".repeat(8)}`;
+  const events: ChatEvent[] = [];
+  for (let i = 0; i < turns; i++) {
+    const at = Date.now() - (turns - i) * 3_600_000;
+    const id = `big${i}`;
+    events.push(
+      { type: "sent", id, at, to: seed[0].id, label: "Concierge", text: `Question ${i}: ${"what changed, and what is left? ".repeat(3)}` },
+      { type: "reply", id, at: at + 1_000, file: `${id}.p1.md`, seq: 1, is_final: false, text: `Looking into question ${i}.` },
+      { type: "reply", id, at: at + 2_000, file: `${id}.p2.md`, seq: 2, is_final: false, text: `Still on question ${i}: reading the code.` },
+      { type: "reply", id, at: at + 3_000, file: `${id}.md`, seq: null, is_final: true, text: [1, 2, 3, 4, 5].map((k) => paragraph(i, k)).join("\n\n") },
+    );
+  }
+  heldThreads.set(seed[0].id, events);
 }
 const thread = (id: string): ChatEvent[] => heldThreads.get(id)?.slice() ?? JSON.parse(localStorage.getItem(threadKey(id)) ?? "[]");
 const record = (id: string, e: ChatEvent) => {
