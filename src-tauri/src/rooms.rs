@@ -189,6 +189,8 @@ struct Live {
     online: Arc<AtomicBool>,
     /// What the room's links room last listed, shared by its poll and the host's answers.
     links_seen: LinksSeen,
+    /// Shares the connection the room's loop keeps for its reads, so signing out can drop it.
+    reads: Api,
 }
 
 /// A single-use invite the host asked Yoke to email.
@@ -404,8 +406,9 @@ impl Rooms {
         let url = relay::socket_url(&h.room);
         let token = relay::clerk_token();
         let links_seen = LinksSeen::default();
+        let reads = Api::new(&h.room);
         let api = JoinRooms::new(
-            Api::new(&h.room),
+            reads.clone(),
             &self.dir,
             &project,
             &self.relay,
@@ -419,6 +422,7 @@ impl Rooms {
             stop: Arc::default(),
             online: Arc::default(),
             links_seen,
+            reads,
         };
         let (room, stop, online) = (
             Arc::clone(&live.room),
@@ -853,8 +857,8 @@ impl Rooms {
     /// Stop sharing through the host's room `room` on `server` for good (its guests are cut off
     /// and its links stop working), then forget it here: its project can open a new room. For a
     /// moved project, either of its rooms ends both, the old one first, so nothing still lets
-    /// people in when the new one can't be deleted. What ended: only the old one when that
-    /// was asked for and the server keeps the project in the new one.
+    /// people in when the new one can't be deleted. What ended: only the old one when the server
+    /// keeps the project in the new one.
     pub fn delete(&self, room: &str, server: &str) -> Result<Ended, String> {
         if !self.trusts(server) {
             return Err("That project is shared on a server Yoke doesn't know.".into());
@@ -881,16 +885,17 @@ impl Rooms {
         if !same_relay(&on, server) || !self.trusts(&relay) {
             return Err("That project is no longer shared on that server.".into());
         }
-        if let Some(f) = from.as_ref().filter(|f| self.trusts(&f.relay)) {
+        let old = from.as_ref().filter(|f| self.trusts(&f.relay));
+        if let Some(f) = old {
             relay::delete_room(&f.relay, &self.token, &f.room).map_err(|e| {
                 eprintln!("yoke: deleting the room a project moved from: {e}");
                 OLD_ROOM_KEPT.to_string()
             })?;
         }
         match relay::delete_room(&relay, &self.token, &now) {
-            Err(e) if e == relay::KEPT_ON_SERVER && now != room => {
+            Err(e) if e == relay::KEPT_ON_SERVER && old.is_some() => {
                 return Ok(Ended {
-                    rooms: vec![room.to_string()],
+                    rooms: old.map(|f| f.room.clone()).into_iter().collect(),
                     still_shared: true,
                 });
             }
@@ -1391,6 +1396,16 @@ impl Rooms {
             self.token.clone(),
             seen,
         )
+    }
+
+    /// Run `leave`, which signs this Mac out, then drop the connection each room keeps to the
+    /// relay. Also when it fails: the sign-in can be gone here though the server never heard.
+    pub fn signing_out<T>(&self, leave: impl FnOnce() -> T) -> T {
+        let left = leave();
+        for l in self.live.lock().unwrap().values() {
+            room::Members::fresh_connection(&l.reads);
+        }
+        left
     }
 
     /// The live room's record of its links room's requests. Read before taking the room's lock:
@@ -2634,6 +2649,30 @@ mod tests {
     }
 
     #[test]
+    fn stop_sharing_a_server_kept_project_says_its_old_room_ended() {
+        let d = tempfile::tempdir().unwrap();
+        let (own, seen) = relay_routes(|line| {
+            if line.starts_with("GET /api/rooms ") {
+                let body = format!(
+                    r#"{{"rooms":[{{"room":"{ROOM}","org":"o","kind":"project","created":9,"on_server":true}}],"quota":50}}"#
+                );
+                return json_reply("200 OK", &body);
+            }
+            json_reply("409 Conflict", r#"{"error":"tasks_on_server"}"#)
+        });
+        std::thread::spawn(move || seen.into_iter().for_each(drop));
+        let (test, test_held) = server(&[OLD_ROOM], &Arc::default());
+        let r = on_servers(d.path(), &own, &test);
+        let old = room::new_room("Moved", &test, OLD_ROOM, "org_1", 0);
+        HostRoom::new(d.path(), old.moved_to(&own, ROOM, "org_1", "host", 0)).unwrap();
+
+        // The new room was listed before the server kept the project, so it still had the button.
+        assert_eq!(r.delete(ROOM, &own).unwrap(), ended(&[OLD_ROOM], true));
+        assert!(test_held.lock().unwrap().is_empty());
+        assert!(room::path(d.path(), "Moved").exists());
+    }
+
+    #[test]
     fn stop_sharing_a_project_on_the_test_server_deletes_it_there() {
         let d = tempfile::tempdir().unwrap();
         let up = Arc::default();
@@ -2781,6 +2820,64 @@ mod tests {
         members.fresh_connection();
         assert_eq!(members.join_requests(), Ok(Vec::new()));
         assert_eq!(opened.load(Ordering::SeqCst), 2);
+    }
+
+    /// A stand-in relay that answers one request, keeps the connection open, and says when the
+    /// other end closes it.
+    fn relay_that_hears_the_close() -> (String, mpsc::Receiver<()>) {
+        use std::io::{BufRead, BufReader, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let (tx, closed) = mpsc::channel();
+        // one-shot: one connection of a test's stand-in relay
+        std::thread::spawn(move || {
+            let (mut conn, _) = l.accept().unwrap();
+            let mut lines = BufReader::new(conn.try_clone().unwrap());
+            let mut line = String::new();
+            while lines.read_line(&mut line).unwrap_or(0) > 0 && line != "\r\n" {
+                line.clear();
+            }
+            let body = r#"{"requests":[]}"#;
+            write!(
+                conn,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            line.clear();
+            if lines.read_line(&mut line).unwrap_or(0) == 0 {
+                let _ = tx.send(());
+            }
+        });
+        (base, closed)
+    }
+
+    #[test]
+    fn signing_out_closes_each_rooms_kept_connection_even_when_it_reports_an_error() {
+        for left in [Ok(()), Err("the server couldn't be reached")] {
+            let (base, closed) = relay_that_hears_the_close();
+            let d = tempfile::tempdir().unwrap();
+            let r = rooms(d.path());
+            let room = room::new_room("p", &base, ROOM, "org_1", 0);
+            // Halted, so the room's own loop makes no reads: this one stands in, over its connection.
+            r.halted.store(true, Ordering::SeqCst);
+            r.start(HostRoom::new(d.path(), room.clone()).unwrap());
+            let token: relay::Token = Arc::new(|_| Ok("host-token".into()));
+            let reads = r.live.lock().unwrap()["p"].reads.alongside(&room, token);
+            assert_eq!(room::Members::join_requests(&reads), Ok(Vec::new()));
+            assert!(
+                closed
+                    .recv_timeout(std::time::Duration::from_millis(200))
+                    .is_err(),
+                "the connection is kept after a read"
+            );
+            assert_eq!(r.signing_out(|| left), left);
+            assert_eq!(
+                closed.recv_timeout(std::time::Duration::from_secs(5)),
+                Ok(()),
+                "signing out left the connection open"
+            );
+        }
     }
 
     #[test]

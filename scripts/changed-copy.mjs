@@ -3,7 +3,7 @@
 //
 //   node scripts/changed-copy.mjs v0.1.25 v0.1.26 [DOCS_FOLDER]
 //
-// With a docs folder (yoke-site's public/docs, say) it also lists where the old text still stands.
+// With a docs folder (yoke-website's public/docs, say) it also lists where the old text still stands.
 // It reads this repo's git objects and that folder, and writes and fetches nothing.
 //
 // It reads the strings in src/ and in the relay's pages, and leaves out the ones used as code: class
