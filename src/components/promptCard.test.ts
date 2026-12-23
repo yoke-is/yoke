@@ -610,6 +610,32 @@ describe("a press that finds its prompt gone", () => {
     expect(promptCards(p as never).map((e) => e.textContent)).toEqual([missed]);
   });
 
+  it.each([
+    ["before the press", () => "gone"],
+    ["at the press", () => { throw { kind: "failed", message: "kitchen press: expected text not found" }; }],
+  ])("puts that agent's next question where the gone one was, above another agent's, even a read later (%s)", async (_when, answer) => {
+    const { prompts, readPrompts } = await import("../agentPrompts");
+    const { promptCards } = await import("./promptCard");
+    const bea = { ...ask, id: "pbea", agent: "bea" };
+    const shown = () => promptCards(p as never).map((e) => e.dataset.ask).filter(Boolean);
+    for (const between of [false, true]) {
+      prompts.open.clear();
+      prompts.order.clear();
+      world(answer, [ask, bea]);
+      await readPrompts(p as never, busySous as never);
+      expect(shown()).toEqual(["pabc", "pbea"]);
+      world(answer, between ? [bea] : [bea, next]);
+      promptCards(p as never)[0].querySelector("button")!.click();
+      await settle();
+      if (between) {
+        expect(shown()).toEqual(["pbea"]);
+        world(answer, [bea, next]);
+        await readPrompts(p as never, busySous as never);
+      }
+      expect(shown()).toEqual(["pnext", "pbea"]);
+    }
+  });
+
   it("waits for a read still out, which it makes stale, then reads again", async () => {
     const { prompts, readPrompts } = await import("../agentPrompts");
     const { promptCards } = await import("./promptCard");

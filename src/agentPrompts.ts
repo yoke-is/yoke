@@ -19,8 +19,8 @@ export const prompts = {
   about: new Map<string, string[]>(),
   /** The agent whose prompt a press just found gone, by project, and when. The note saying nothing
    *  was pressed stays until a read finds what that agent asks now, for `ANSWERED_MS` at most: a
-   *  screen caught mid-redraw shows nothing yet. */
-  late: new Map<string, { agent: string; at: number }>(),
+   *  screen caught mid-redraw shows nothing yet. That question takes `place`, the gone one's in `order`. */
+  late: new Map<string, { agent: string; at: number; place?: number }>(),
   /** The answer last pressed in each project, for `ANSWERED_MS`: what the person sees it did. */
   pressed: new Map<string, { agent: string; text: string }>(),
   /** Real prompts the last read of their project didn't show, by id: one more miss closes them. */
@@ -118,7 +118,8 @@ export async function readPrompts(p: Project, st: KitchenStatus) {
   for (const x of found) {
     if (prompts.order.has(x.id)) continue;
     const last = before.find((b) => b.agent === x.agent);
-    prompts.order.set(x.id, (last && prompts.order.get(last.id)) ?? ++firstSeen);
+    const place = last ? prompts.order.get(last.id) : x.agent === late ? missed?.place : undefined;
+    prompts.order.set(x.id, place ?? ++firstSeen);
   }
   if (found.length) prompts.open.set(p.id, found);
   else prompts.open.delete(p.id);
@@ -216,6 +217,7 @@ export async function answerPrompt(p: Project, ask: AgentPrompt, n: number) {
   prompts.late.delete(p.id);
   render();
   let late = false;
+  const place = prompts.order.get(ask.id);
   try {
     const r = await call<"pressed" | "gone">("agent_answer", { id: p.id, cook: ask.agent, ask: ask.id, option: n });
     bump(p.id);
@@ -245,7 +247,7 @@ export async function answerPrompt(p: Project, ask: AgentPrompt, n: number) {
     if (late) prompts.missed.add(ask.id);
   } finally {
     prompts.sending.delete(ask.id);
-    if (late) prompts.late.set(p.id, { agent: ask.agent, at: Date.now() });
+    if (late) prompts.late.set(p.id, { agent: ask.agent, at: Date.now(), place });
     render();
     // Whatever that agent's screen asks now takes the old card's place at once.
     if (late) void rereadPrompts(p);
