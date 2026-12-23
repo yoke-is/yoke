@@ -1701,6 +1701,12 @@ export class Room extends DurableObject<RoomEnv> {
     }
   }
 
+  /** From now on `user`'s nodes are told of changes here, until their hub says none is concerned. */
+  private tellNodesOf(user: string) {
+    this.sql.exec("CREATE TABLE IF NOT EXISTS node_subs (user TEXT PRIMARY KEY, gen INTEGER NOT NULL)");
+    this.sql.exec("INSERT INTO node_subs (user, gen) VALUES (?, 1) ON CONFLICT (user) DO UPDATE SET gen = gen + 1", user);
+  }
+
   /** What `user`, whose node asks, may do here. Refused for anyone no longer let in, or gone from Clerk.
    *  `unread` when the server can't judge them now (the instance that let them in no longer counts
    *  here): the node asks again later, and gets nothing meanwhile. */
@@ -1723,16 +1729,16 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   /** A page of the log for `user`'s node, which then follows the project and is poked as it changes,
-   *  with the Stops that node hasn't answered. Whoever `nodeRole` refuses is unfollowed. */
+   *  with the Stops that node hasn't answered. Someone no longer let in is unfollowed. */
   async nodeSince(user: string, since: number, node: string): Promise<{ page: Page; stops: Pick<Lease, "task" | "fence">[] } | { error: string }> {
     const may = await this.nodeRole(user);
-    if ("error" in may && may.error === "no_project") return may;
-    this.sql.exec("CREATE TABLE IF NOT EXISTS node_subs (user TEXT PRIMARY KEY, gen INTEGER NOT NULL)");
+    // Someone the server can't judge goes on being told: a node of theirs may have a Stop to answer.
+    if ("error" in may && may.error !== "not_member") return may;
     if ("error" in may) {
-      this.sql.exec("DELETE FROM node_subs WHERE user = ?", user);
+      if (this.nodeFollowers().length) this.sql.exec("DELETE FROM node_subs WHERE user = ?", user);
       return may;
     }
-    this.sql.exec("INSERT INTO node_subs (user, gen) VALUES (?, 1) ON CONFLICT (user) DO UPDATE SET gen = gen + 1", user);
+    this.tellNodesOf(user);
     this.log.expire(Date.now());
     return { page: this.log.since(user, since), stops: this.log.stops({ user, node }) };
   }
@@ -1747,6 +1753,7 @@ export class Room extends DurableObject<RoomEnv> {
       if (may.role === "viewer" && type !== "stopped") throw new Refused("viewer", 403);
       this.log.expire(Date.now());
       const answer = this.log.nodeWork({ user, node }, type, id, fields);
+      if (type === "take" && answer.status === 200) this.tellNodesOf(user);
       await this.schedule();
       return answer;
     } catch (e) {
@@ -1762,6 +1769,22 @@ export class Room extends DurableObject<RoomEnv> {
     const lost = held.map((h) => h.task);
     if (!log || "error" in may) return { lost, stops: [] };
     return may.role === "viewer" ? { lost, stops: log.stops({ user, node }) } : log.renew({ user, node }, held);
+  }
+
+  /** The Stops `user`'s `node`, which doesn't follow the project, hasn't answered, and whether it has
+   *  anything left here to be told of. While the server can't judge `user` it may have, so the hub
+   *  asks again at the next change. */
+  async nodeLeft(user: string, node: string): Promise<{ stops: Pick<Lease, "task" | "fence">[]; holding: boolean }> {
+    const may = await this.nodeRole(user);
+    if ("error" in may && may.error === "unread") {
+      this.tellNodesOf(user);
+      return { holding: true, stops: [] };
+    }
+    const log = "error" in may ? undefined : this.openLog();
+    const by = { user, node };
+    if (!log?.holding(by)) return { holding: false, stops: [] };
+    this.tellNodesOf(user);
+    return { holding: true, stops: log.stops(by) };
   }
 
   /** `user`'s `node` was revoked and will never answer for what it took here. */

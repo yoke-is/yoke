@@ -32,7 +32,7 @@ import { beadsLabel, kitchenLabel, type KitchenStatus, type Project, type UiErro
 import { conciergeName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
-import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, canDelete, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { sendingTurns } from "./sendingTurns";
 import { projectAccountableHost } from "./projectAccountable";
@@ -1512,6 +1512,9 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
   const unsure = !picked && pickupUnsure(chat.threads.get(p.id) ?? [], t.id);
   // A guest sees what their message waits behind, when the thread shows it.
   const ahead = !picked && !unsure && isGuestIn(p.id) && mine && target ? queuedBehind(threadTurns(target.id), t, viewerIn(p.id), Date.now(), isReaction) : null;
+  // The host's own message is a ticket in the lead's queue; a guest's may still wait for the host.
+  const readAt = target ? state.statusReadAt?.get(target.id) : undefined;
+  const queued = readAt !== undefined && readAt >= t.at ? sous?.queued : null;
   const lead = confirmed && !long
     ? `${name} is working on it`
     : ahead
@@ -1519,7 +1522,7 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
       : !sous || doubted || picked || unsure || long && sous.state !== "busy"
         ? `Waiting for ${name}`
         : sous.state === "busy"
-          ? `Waiting for ${name}, who is busy`
+          ? isGuestIn(p.id) ? `Waiting for ${name}, who is busy` : busyLeadLine(name, queued)
           : `Waiting for ${name} to pick it up`;
   const err = chat.pollError.get(t.id);
   return waitingLine(lead, waitingSince(t), err ? ` · can't check for a reply right now (${err})` : null, cancel);

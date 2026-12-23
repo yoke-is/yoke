@@ -311,7 +311,7 @@ fn migrated(dir: &std::path::Path, relay: &Relay, dev: &Kc, kc: &Kc) -> HostRoom
     h.on_frame(hello(), &FakeSous::default(), relay);
     assert_eq!((h.key.epoch(), relay.rows.borrow().len()), (1, 3));
     relay.rows.borrow_mut().clear();
-    h.merge_read(relay.list().unwrap(), h.removals());
+    h.merge_read(relay.list().unwrap(), h.changes());
     h
 }
 
@@ -385,7 +385,7 @@ fn someone_who_leaves_by_themselves_changes_no_key_and_keeps_their_devices() {
     let mut h = migrated(d.path(), &relay, &dev, &kc);
     relay.take_out(BO);
     // The host's app was away: the member list comes before the frame that says Bo left.
-    h.merge_read(relay.list().unwrap(), h.removals());
+    h.merge_read(relay.list().unwrap(), h.changes());
     // Too soon to say Bo was taken out: the frame may be next.
     h.retry_key_change(&relay).unwrap();
     assert_eq!(h.key.epoch(), 1);
@@ -413,7 +413,7 @@ fn a_take_out_the_host_never_heard_of_changes_the_key_once() {
     // Bo's frame aged out of the backlog while the host's app was away.
     relay.take_out(BO);
     for _ in 0..2 {
-        h.merge_read(relay.list().unwrap(), h.removals());
+        h.merge_read(relay.list().unwrap(), h.changes());
         a_minute_later(&mut h);
         h.retry_key_change(&relay).unwrap();
         assert_eq!(h.key.epoch(), 2);
@@ -433,14 +433,37 @@ fn someone_waiting_again_after_a_take_out_the_host_never_heard_of_loses_their_de
         admitted: false,
         ..member(BO, "Bo")
     });
-    h.merge_read(relay.list().unwrap(), h.removals());
+    h.merge_read(relay.list().unwrap(), h.changes());
     assert!(h.member(BO).is_some_and(|m| !m.admitted));
     // Yoke quits before that is settled, then reads the list again.
     drop(h);
     let mut h = HostRoom::load(d.path(), "P").unwrap().unwrap();
     h.use_device_keys(keys(&dev, &kc), 2);
     h.on_frame(hello(), &FakeSous::default(), &relay);
-    h.merge_read(relay.list().unwrap(), h.removals());
+    h.merge_read(relay.list().unwrap(), h.changes());
+    a_minute_later(&mut h);
+    h.retry_key_change(&relay).unwrap();
+    assert_eq!(h.key.epoch(), 2);
+    assert!(!h.room.chains.as_ref().unwrap().members.contains_key(BO));
+}
+
+#[test]
+fn someone_who_stops_waiting_after_a_take_out_the_host_never_heard_of_still_changes_the_key() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let (dev, kc) = (Kc::default(), Kc::default());
+    let mut h = migrated(d.path(), &relay, &dev, &kc);
+    relay.take_out(BO);
+    relay.members.borrow_mut().push(Member {
+        admitted: false,
+        ..member(BO, "Bo")
+    });
+    h.merge_read(relay.list().unwrap(), h.changes());
+    assert!(h.member(BO).is_some_and(|m| !m.admitted));
+    // Bo stops waiting before that is settled, and the host misses that frame too.
+    relay.take_out(BO);
+    h.merge_read(relay.list().unwrap(), h.changes());
+    assert!(h.member(BO).is_none());
     a_minute_later(&mut h);
     h.retry_key_change(&relay).unwrap();
     assert_eq!(h.key.epoch(), 2);
@@ -465,7 +488,7 @@ fn someone_back_through_a_link_gets_no_key_until_the_host_admits_them() {
     set(true);
     // A change already under way has a row for Bo: it isn't stored.
     h.start_key_change(Why::Remove(CY.into()), 1).unwrap();
-    h.merge_read(relay.list().unwrap(), h.removals());
+    h.merge_read(relay.list().unwrap(), h.changes());
     h.retry_key_change(&relay).unwrap();
     assert_eq!(h.key.epoch(), 2);
     a_minute_later(&mut h);
@@ -475,16 +498,16 @@ fn someone_back_through_a_link_gets_no_key_until_the_host_admits_them() {
     assert!(!h.room.chains.as_ref().unwrap().members.contains_key(BO));
     // Still waiting for the host, at every read of the list: nothing more to change.
     for _ in 0..2 {
-        h.merge_read(relay.list().unwrap(), h.removals());
+        h.merge_read(relay.list().unwrap(), h.changes());
     }
     a_minute_later(&mut h);
     h.retry_key_change(&relay).unwrap();
     assert_eq!(h.key.epoch(), 3);
     // Admitted, they count as let in again: going missing after that is noticed.
     set(false);
-    h.merge_read(relay.list().unwrap(), h.removals());
+    h.merge_read(relay.list().unwrap(), h.changes());
     relay.take_out(BO);
-    h.merge_read(relay.list().unwrap(), h.removals());
+    h.merge_read(relay.list().unwrap(), h.changes());
     a_minute_later(&mut h);
     h.retry_key_change(&relay).unwrap();
     assert_eq!(h.key.epoch(), 4);
@@ -519,7 +542,7 @@ fn nobody_is_taken_out_for_not_having_come_to_a_moved_room_yet() {
     let mut h = migrated(d.path(), &relay, &dev, &kc);
     h.room = (h.room).moved_to("https://other.test", "r1", "org_1", HOST_ID, 0);
     relay.members.borrow_mut().clear();
-    h.merge_read(relay.list().unwrap(), h.removals());
+    h.merge_read(relay.list().unwrap(), h.changes());
     a_minute_later(&mut h);
     h.retry_key_change(&relay).unwrap();
     assert_eq!(h.key.epoch(), 1);

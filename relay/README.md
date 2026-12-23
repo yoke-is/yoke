@@ -778,15 +778,15 @@ so it misses nothing, a Stop included, and its other projects go on.
 
 **Work.** `{"type":"take","project","id","task","agent"}` takes a task for one of the person's agents;
 `{"type":"finish","project","id","task","fence"}` says it is done; `{"type":"stopped","project","id","task","fence","outcome"}`
-says how its Stop ended. Each is answered `{"type":"answer","id","project","status","body"}`, the status and body a route
+says how its Stop ended. A finish that comes after a Stop is taken, and answered `{task, stopped: true}`: end the agent. Each is answered `{"type":"answer","id","project","status","body"}`, the status and body a route
 would give (a project that isn't a room id is `refused`, `bad_project`). A take's body is `{task, fence, expires}`, or 409 `leased`, `stopping`, `stopped`, `done`, `not_open`, or `not_live` until the project it is in is live on this connection. The `id` runs once, as a
-write's does: with no answer, or 503 `unavailable`, send the same one again; after 503 `unread`, send it again once the project is live again. A `take` sent again after its task was stopped,
+write's does: with no answer, or 503 `unavailable`, send the same one again; after 503 `unread`, send it again once the project is live again or, in one the node no longer follows, after a wait (Yoke's node waits 30 seconds either way). A `take` sent again after its task was stopped,
 taken over or finished is 409, `stopping` or `stale_lease`: start nothing for it. A Viewer's node may only send `stopped`.
 
 Name what the node holds in each ping, `"held":[{"project","task","fence"}]` (at most 200: a ping naming more is `refused`, `bad_held`, and renews nothing), to renew it. Each project
-answers `{"type":"leases","project","lost","stops"}`: end the agents of the tasks in `lost`, and stop those in `stops`, each
-`{task, fence}`. No answer means nothing was renewed. The same message comes when a followed project has Stops the node hasn't
-answered, before its events and `live`, so after connecting run nothing in a project until it is live.
+answers `{"type":"leases","project","lost","stops"}`, with `"ping"` the ping's `"id"` when it gave a whole number as one: end the agents of the tasks in `lost`, and stop those in `stops`, each
+`{task, fence}`. No answer means nothing was renewed. The same message, with no `ping`, renews nothing and comes when a followed project has Stops the node hasn't
+answered, before its events and `live`, and, for a project it took work in and no longer follows, when it connects or that project changes, so after connecting run nothing in a project until it is live.
 
 One connection per node: a new one closes the one before with 4009. Revoking closes it with 4003; a node
 told 4003 pairs again with a new key rather than reconnecting. Connecting is limited per address (`ROOMS_RL`), apart from data connections.
