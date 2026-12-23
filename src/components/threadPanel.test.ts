@@ -176,7 +176,8 @@ describe("the thread panel", () => {
     document.querySelector<HTMLButtonElement>(".vc-send")!.click();
     await flush();
     expect(sends().map((s) => s.text)).toEqual(["Make it blue"]);
-    expect(decodeReply(sends()[0].context)).toMatchObject({ id: "b", source: "reply|b|b.md" });
+    // Marked as the thread's own: nobody chose to answer AD.
+    expect(decodeReply(sends()[0].context)).toMatchObject({ id: "b", source: "reply|b|b.md", thread: true });
     expect(box().value).toBe("");
     await to(null);
     expect(box().value).toBe("for the channel");
@@ -242,6 +243,7 @@ describe("the thread panel", () => {
     document.querySelector<HTMLButtonElement>(".vc-send")!.click();
     await flush();
     expect(decodeReply(sends()[0].context)).toMatchObject({ id: "a", source: "reply|a|a.md" });
+    expect(decodeReply(sends()[0].context)).not.toHaveProperty("thread");
   });
 
   it("answers whichever message was picked last, and the newest again once that is taken back", async () => {

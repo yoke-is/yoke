@@ -308,7 +308,7 @@ export function openThreadOf(p: Project, id: string, show?: string): boolean {
 }
 
 /** What a message written in the thread under `root` answers: the newest answer there, so it goes to
- *  whoever gave it, else the message the thread hangs from. */
+ *  whoever gave it, else the message the thread hangs from. Marked as the thread's own choice. */
 export function threadReply(p: Project, root: string): ReplyReference | null {
   const { groups, threads } = channelThreads(p);
   const top = groups.find(([first]) => first.id === root);
@@ -318,7 +318,8 @@ export function threadReply(p: Project, root: string): ReplyReference | null {
     if (answersInThread(t)) t.replies.forEach((r, n) => { if (r.isFinal && !r.note && r.at >= newest.at) newest = { at: r.at, key: `${t.id}#${n}` }; });
   }
   const events = chat.threads.get(p.id) ?? [];
-  return sourceAt(events, newest.key) ?? sourceAt(events, topKey(top, root));
+  const ref = sourceAt(events, newest.key) ?? sourceAt(events, topKey(top, root));
+  return ref && { ...ref, thread: true };
 }
 
 /** Mockup A's centred column: the thread, then the composer. */

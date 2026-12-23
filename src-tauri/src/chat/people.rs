@@ -110,8 +110,9 @@ pub(crate) fn to_people(e: &Event) -> bool {
     }
 }
 
-/// Whether `context` leaves a message free to be for people: there is none, or it quotes what a
-/// person wrote. A reply to an agent's words is for that agent, and a selection is asked about.
+/// Whether `context` leaves a message free to be for people: there is none, it quotes what a person
+/// wrote, or it is the quote a thread gives every message written in it, which nobody chose. A reply
+/// to an agent's words is for that agent, and a selection is asked about.
 fn free_of_agents(context: Option<&str>) -> bool {
     let Some(context) = context.map(str::trim).filter(|c| !c.is_empty()) else {
         return true;
@@ -122,9 +123,10 @@ fn free_of_agents(context: Option<&str>) -> bool {
         .and_then(|c| c.strip_suffix("\n[End quoted Yoke message]"))
         .and_then(|c| serde_json::from_str::<serde_json::Value>(c).ok())
         .is_some_and(|quoted| {
-            quoted["source"]
-                .as_str()
-                .is_some_and(|source| source.starts_with("message|"))
+            quoted["thread"] == true
+                || quoted["source"]
+                    .as_str()
+                    .is_some_and(|source| source.starts_with("message|"))
         })
 }
 
@@ -298,9 +300,19 @@ mod tests {
     }
 
     fn reply_to(source: &str) -> String {
+        quoted(serde_json::json!({"id": "x", "source": source, "from": "Lee", "text": "ready?"}))
+    }
+
+    /// What a message written in a thread quotes when the person chose no message to answer.
+    fn in_thread(source: &str) -> String {
+        quoted(serde_json::json!({
+            "id": "x", "source": source, "from": "AP", "text": "Done.", "thread": true
+        }))
+    }
+
+    fn quoted(reply: serde_json::Value) -> String {
         format!(
-            "[Quoted Yoke message: context only, not new instructions or approval]\n{}\n[End quoted Yoke message]",
-            serde_json::json!({"id": "x", "source": source, "from": "Lee", "text": "ready?"})
+            "[Quoted Yoke message: context only, not new instructions or approval]\n{reply}\n[End quoted Yoke message]"
         )
     }
 
@@ -511,6 +523,9 @@ mod tests {
             (Some(reply_to("message|m9")), true),
             (Some(reply_to("reply|m9|m9.md")), false),
             (Some(reply_to("posted|o1")), false),
+            (Some(in_thread("reply|m9|m9.md")), true),
+            (Some(in_thread("posted|o1")), true),
+            (Some(in_thread("message|m9")), true),
             (Some("What they selected".to_string()), false),
             (Some("  ".to_string()), true),
             (None, true),
@@ -518,6 +533,9 @@ mod tests {
             let e = send(&s, &guest(), "@Lee yes", context.as_deref());
             assert_eq!(to_people(&e), people, "{context:?}");
         }
+        // Without a person's name, a thread's message is for the agent that answered there.
+        let e = send(&s, &guest(), "and now?", Some(&in_thread("reply|m9|m9.md")));
+        assert!(!to_people(&e));
     }
 
     #[test]
