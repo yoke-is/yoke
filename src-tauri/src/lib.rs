@@ -54,6 +54,7 @@ pub mod fleet;
 pub mod front_facts;
 pub mod guest;
 pub mod hands;
+mod help_tickets;
 pub mod hired_on;
 pub mod ideas;
 pub mod instruction_scan;
@@ -215,6 +216,7 @@ const HOST_ONLY: &[&str] = &[
     "hands_list",
     "hands_refresh",
     "hands_set_done",
+    "help_tickets",
     "idea_create",
     "idea_reopen",
     "idea_set_aside",
@@ -10472,6 +10474,7 @@ pub fn run() {
             agent_sessions,
             set_agent_sessions,
             updater::app_version,
+            report::help_tickets,
             report::report_preview,
             log_copy_text,
             log_link_delete,

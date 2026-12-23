@@ -955,7 +955,15 @@ impl GuestRoom {
                 // Yoke 0.1.24 and earlier saved any refused sign-in as a removal, with no reason
                 // beside it. Connect again: the relay says so if the host did remove them.
                 j.removed = j.revoked || j.deleted || j.left_org;
-                Ok(Some(GuestRoom::open(dir, j)?))
+                let mut cleaned = false;
+                for e in j.events.values_mut() {
+                    cleaned |= crate::help_tickets::clean(e);
+                }
+                let g = GuestRoom::open(dir, j)?;
+                if cleaned {
+                    g.persist();
+                }
+                Ok(Some(g))
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
@@ -2051,8 +2059,9 @@ impl GuestRoom {
             }
             "event" => {
                 let opened = self.open_body::<crate::room::Placed<Event>>("event", &body, f.seq);
-                if let Some((id, e)) = opened {
+                if let Some((id, mut e)) = opened {
                     if let Some(n) = id.strip_prefix('e').and_then(|n| n.parse().ok()) {
+                        crate::help_tickets::clean(&mut e.event);
                         self.j.events.entry(n).or_insert(e.event);
                         if let Some(channel) = e.channel {
                             self.j.in_channel.insert(n, channel);
@@ -2142,7 +2151,8 @@ impl GuestRoom {
             };
             let n = id.strip_prefix('e').and_then(|n| n.parse::<u64>().ok());
             match (n, serde_json::from_slice::<Event>(&plain)) {
-                (Some(n), Ok(e)) => {
+                (Some(n), Ok(mut e)) => {
+                    crate::help_tickets::clean(&mut e);
                     self.j.events.entry(n).or_insert(e);
                     self.j.in_channel.insert(n, channel.clone());
                 }
@@ -9867,6 +9877,75 @@ pub(crate) mod tests {
             Err(super::HIRE_UNANSWERED.to_string())
         );
         crate::stop::Halt::halt(&g);
+    }
+
+    #[test]
+    fn a_help_tickets_link_from_an_older_host_is_neither_shown_nor_saved() {
+        let d = tempfile::tempdir().unwrap();
+        let (_h, mut g) = pair(d.path());
+        let line = |id: &str| {
+            serde_json::to_vec(&serde_json::json!({
+                "type": "bot", "id": id, "at": 1, "alias": "help", "role": "bot", "from": "Help",
+                "text": format!("{id}: Your ticket is at https://yoke.is/support/t/#0123456789abcdef."),
+            }))
+            .unwrap()
+        };
+        let own = RoomKey::random();
+        g.j.channel_keys.insert("c1".into(), vec![own.encode()]);
+        let room = g.j.room.clone();
+        let open = (g.key).seal(Sender::Host, "event", &room, "e7", &line("open"));
+        let private = own.seal(
+            Sender::Host,
+            crate::room::CHANNEL,
+            &room,
+            "e8",
+            &line("private"),
+        );
+        for (kind, body, seq) in [("event", open, 7), (crate::room::CHANNEL, private, 8)] {
+            let frame = Frame {
+                kind: kind.into(),
+                from: Some(HOST.into()),
+                body: Some(body),
+                seq: Some(seq),
+                ..Default::default()
+            };
+            g.on_frame(frame, Instant::now());
+        }
+        g.persist();
+        let shown = serde_json::to_string(&g.j.events).unwrap();
+        for id in ["open", "private"] {
+            let line = format!("{id}: Your ticket is at a private link.");
+            assert!(shown.contains(&line), "{shown}");
+        }
+        let saved = std::fs::read_to_string(d.path().join("guest").join(FILE)).unwrap();
+        assert!(!saved.contains("support/t/"));
+    }
+
+    #[test]
+    fn a_help_tickets_link_a_guest_was_sent_before_is_gone_from_the_saved_room() {
+        let d = tempfile::tempdir().unwrap();
+        let (_h, mut g) = pair(d.path());
+        let link = "https://yoke.is/support/t/#0123456789abcdef0123456789abcdef0123456789abcdef";
+        g.j.events.insert(
+            99,
+            Event::Bot {
+                id: "m1".into(),
+                at: 1,
+                alias: "help".into(),
+                role: "bot".into(),
+                from: "Help".into(),
+                text: format!("Filed. Your ticket is at {link}. The Yoke team replies by email."),
+                author: Default::default(),
+            },
+        );
+        g.persist();
+        let saved = || std::fs::read_to_string(d.path().join("guest").join(FILE)).unwrap();
+        assert!(saved().contains("support/t/"));
+        let g = GuestRoom::load(&d.path().join("guest")).unwrap().unwrap();
+        let shown = serde_json::to_string(&g.thread()).unwrap();
+        assert!(shown.contains("Your ticket is at a private link."));
+        assert!(!shown.contains("support/t/"));
+        assert!(!saved().contains("support/t/"));
     }
 
     #[test]
