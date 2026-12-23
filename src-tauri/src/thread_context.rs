@@ -549,7 +549,7 @@ pub(crate) fn conversation(
                 reference(context).map(|v| v["id"].as_str().unwrap().to_string())
             },
             group,
-            channel: if posted { GENERAL } else { channel(id) },
+            channel: channel(id),
         });
     }
     messages.sort_by_key(|m| m.at);
@@ -853,6 +853,47 @@ mod tests {
         view.channels[1].people = Some(vec!["sam".into()]);
         let (_, data) = conversation(&events, &view, "b", "next", &guest).unwrap();
         assert_eq!(texts(&data), ["Private"]);
+    }
+
+    fn channel_post() -> (Vec<Event>, View) {
+        let post = serde_json::from_value(serde_json::json!({
+            "type":"posted","id":"p","at":1,"text":"The plan","file":"p.md","by_concierge":true
+        }))
+        .unwrap();
+        let mut view = view();
+        view.channels.push(
+            serde_json::from_value(serde_json::json!({
+                "id":"design","name":"Design","at":1,"people":["sam"]
+            }))
+            .unwrap(),
+        );
+        for id in ["p", "next"] {
+            view.placed.insert(id.into(), "design".into());
+        }
+        (vec![post], view)
+    }
+
+    #[test]
+    fn posted_turns_follow_their_recorded_channel() {
+        let (events, mut view) = channel_post();
+        for author in [Author::default(), Author::guest("sam", "Sam")] {
+            let (root, data) = conversation(&events, &view, "p", "next", &author).unwrap();
+            assert_eq!(root, "p");
+            assert_eq!(texts(&data), ["The plan"]);
+            assert_eq!(data["messages"][0]["source"], "posted|p");
+        }
+        view.placed.clear();
+        assert!(conversation(&events, &view, "p", "next", &Author::default()).is_ok());
+    }
+
+    #[test]
+    fn posted_turns_observe_channel_membership() {
+        let (events, mut view) = channel_post();
+        let author = Author::guest("robin", "Robin");
+        view.placed.remove("next");
+        assert!(conversation(&events, &view, "p", "next", &author).is_err());
+        view.placed.insert("next".into(), "design".into());
+        assert!(conversation(&events, &view, "p", "next", &author).is_err());
     }
 
     #[test]
