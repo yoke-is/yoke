@@ -27,7 +27,7 @@ import { channelTurns, channelsOf, channelsPanel, currentChannel, hasChannels, r
 import { splitChannelTags } from "../channelsLogic";
 import { button, focusKeyed, h, keepingFocus, mount, type Child } from "../dom";
 import { pressInProgress } from "../pressHold";
-import { STILL, whenStill } from "../scrollStill";
+import { onReaderScroll, READER_MS, STILL, whenStill } from "../scrollStill";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project, type UiError } from "../logic";
 import { conciergeName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
@@ -114,8 +114,8 @@ const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: 
 // Only the newest turns are drawn (see `listWindow`): a redraw costs about as much as the rows it draws.
 /** `pinned`: the scrollTop of the latest jump to the end, while the view follows the end (until
  *  the reader scrolls elsewhere or the view is put somewhere else). `anchor`: the reader's place
- *  further up, until they scroll. `grown` watches the drawn thread's size, so the view follows
- *  growth the redraw didn't cause (an image's size arriving), at the end or at the anchor.
+ *  further up, until they scroll. `grown` watches the drawn thread's size and the view's, so the view follows
+ *  growth the redraw didn't cause (an image's size arriving, a line more in the message box), at the end or at the anchor.
  *  `seen`: the messages (turns and replies, by id) of the channel on screen at the last draw, drawn
  *  or beyond the window. `unseen`: one not among them came while the reader wasn't at the end,
  *  which the `pill` offers to go to. `main` and `box` hold the thread on the page across redraws
@@ -149,9 +149,6 @@ const scrollers = new Map<string, Scroller>();
 const AT_END_PX = 1;
 /** How long the thread is still before the reader's place is read again after a scroll. */
 const SETTLED_MS = 150;
-/** How long after the reader's last wheel step, touch or scroll key the thread counts as theirs:
- *  a trackpad glide keeps sending wheel steps, and a scroll key's animation runs about this long. */
-const READER_MS = 250;
 /** Whether the reader is scrolling the thread now. Nothing here writes the scroll position then: a
  *  write would stop a glide. The browser's own scroll anchoring stays off (`overflow-anchor: none` in styles.css):
  *  WebKit's moves the reader by the height of what is added below them. */
@@ -332,6 +329,8 @@ export function chatView(p: Project): HTMLElement {
   const pendingRestore = s.restore;
   // A reply can redraw the thread before the browser dispatches the user's scroll event.
   rememberScroll(s, true);
+  // Read here, before anything changes, so it lays nothing out.
+  const wasAt = s.el.scrollTop;
   const left = pendingRestore ?? placeNow(s);
   const known = knownMentions(p, "host");
   // A message asked for from elsewhere opens the channel it is in.
@@ -413,6 +412,8 @@ export function chatView(p: Project): HTMLElement {
     if (s.el.firstChild !== col || s.el.childNodes.length !== 1) s.el.replaceChildren(col);
     s.grown?.disconnect();
     s.grown?.observe(col);
+    // The view too: a message box that grows takes its room.
+    s.grown?.observe(s.el);
     noteUnseen(s, seen);
     s.seen = seen;
     const rail = s.rail;
@@ -480,6 +481,10 @@ export function chatView(p: Project): HTMLElement {
     s.next = { show, refocus: refocus || !!s.next?.refocus };
     // After the rest of the window is drawn, so the time that takes counts as this redraw's.
     queueMicrotask(() => {
+      // WebKit's layout after a redraw of the message box can move a reader near the end up. Left so,
+      // it would read as their own scroll.
+      const lost = wasAt - s.el.scrollTop;
+      if (lost >= 1 && !readerScrolling(s)) s.el.scrollBy({ top: lost, behavior: "instant" });
       if (tookLong(s, began) || !asked) waitToStep(s);
       else step(s);
     });
@@ -1223,15 +1228,7 @@ function scroller(id: string): Scroller {
     const el = h("div", { class: "thread", "data-scroll-managed": "true" });
     const made: Scroller = { el, rail: promptRail(el, []), top: 0, win: listWindow(CHAT_PAGE, CHAT_OPENING), places: new Map(), fromBottom: null, factsOpen: false, pinned: null, anchor: null, below: null, restore: null, back: null, unseen: false };
     let still: ReturnType<typeof setTimeout> | undefined;
-    const reading = () => { made.inputAt = performance.now(); };
-    el.addEventListener("wheel", reading, { passive: true });
-    el.addEventListener("touchmove", reading, { passive: true });
-    el.addEventListener("keydown", (e) => {
-      // In a field these keys type or move the caret, and Space presses a button.
-      const on = e.target as Element | null;
-      if (on?.closest?.("input, textarea, select, [contenteditable]") || (e.key === " " && on?.closest?.("button, summary"))) return;
-      if (/^(Arrow(Up|Down)|Page(Up|Down)|Home|End| )$/.test(e.key)) reading();
-    });
+    onReaderScroll(el, () => { made.inputAt = performance.now(); });
     el.addEventListener("click", () => pressing(made), true);
     el.addEventListener("scroll", () => {
       if (made.restore) return;
