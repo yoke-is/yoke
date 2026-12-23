@@ -252,11 +252,10 @@ describe("a card's Canvas button", () => {
     close();
     await vi.waitFor(() => expect(leave()).toBe("Close"));
     draw("drawn more");
-    expect(leave()).toBe("Close without saving");
+    expect(leave()).toBeUndefined();
     expect(status()).toContain("What you drew since it was saved isn't kept yet.");
-    // Drawn back to what was saved, nothing is lost by closing.
-    draw("drawn");
-    expect(leave()).toBe("Close");
+    close();
+    await vi.waitFor(() => expect(leave()).toBe("Close without saving"));
     draw("");
     expect(leave()).toBeUndefined();
     expect(status()).toBe("It was saved before you erased it, and the task may link to it.");

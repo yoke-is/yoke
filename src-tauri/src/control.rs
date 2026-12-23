@@ -1282,7 +1282,7 @@ fn unwritten(e: BridgeError) -> String {
 /// Why a comment sent from the phone wasn't added, or may have been.
 fn uncommented(e: BridgeError) -> String {
     match e {
-        BridgeError::Unconfirmed(_) => "Yoke can't tell whether that comment was added, so no agent was told. Look at the task's comments before sending it again.".into(),
+        BridgeError::Unconfirmed(_) | BridgeError::Timeout(_) => "Yoke can't tell whether that comment was added, so no agent was told. Look at the task's comments before sending it again.".into(),
         e => unwritten(e),
     }
 }
@@ -1956,6 +1956,10 @@ mod tests {
         assert_eq!(
             uncommented(BridgeError::Unconfirmed("The answer couldn't be read.".into())),
             "Yoke can't tell whether that comment was added, so no agent was told. Look at the task's comments before sending it again."
+        );
+        assert_eq!(
+            uncommented(BridgeError::Timeout("bd".into())),
+            uncommented(BridgeError::Unconfirmed("bd".into()))
         );
         let refused = BridgeError::Refused("Viewers can't change this project's tasks.".into());
         assert_eq!(
