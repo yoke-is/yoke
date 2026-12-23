@@ -285,8 +285,6 @@ const HOST_ONLY: &[&str] = &[
     "pdf_pages",
     "reveal_file",
     "short_clip_record",
-    // Reactions are recorded in the host's thread file; a room doesn't carry them yet.
-    "chat_react",
     // Reads an image out of the host's thread file; a guest's room sends its images inline.
     "chat_agent_action",
     // The host posts into the agent thread as themself; a guest reads it only.
@@ -558,6 +556,8 @@ const GUEST_SAFE: &[&str] = &[
     "app_mode",
     "choose_host",
     "guest_dismiss",
+    // In a joined project the host's app checks the asker's role and records it.
+    "chat_react",
     "guest_join",
     "guest_leave",
     "guest_view",
@@ -3502,16 +3502,22 @@ fn unwatched_refusal(mode: guest::Mode, unwatched: bool, steer: bool, cook: Opti
     unwatched && (mode != guest::Mode::Host || steer || cook != Some("sous"))
 }
 
-/// Put the host's `emoji` on message `target` in project `id`'s thread, or take it back.
+/// Put this person's `emoji` on message `target` in project `id`'s thread, or take it back. In a
+/// joined project the host's app records it.
 #[tauri::command]
 async fn chat_react(
     b: State<'_, Bridge>,
     t: State<'_, Arc<Threads>>,
+    g: GuestState<'_>,
     id: String,
     target: String,
     emoji: String,
     on: bool,
 ) -> R<Event> {
+    if g.mode_in(&id) != guest::Mode::Host {
+        let g = Arc::clone(g.inner());
+        return blocking(&b, move |_| from_room(g.react(&id, &target, &emoji, on))).await;
+    }
     let t = Arc::clone(t.inner());
     blocking(&b, move |b| {
         Ok(t.react(&id, &target, &emoji, on, b.host_author())?)

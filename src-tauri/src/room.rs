@@ -1073,6 +1073,16 @@ pub trait Sous {
     fn cancel(&self, _message: &str, _member: &str) -> Result<(), String> {
         Err("The project owner's Yoke can't cancel messages".into())
     }
+    /// Record `author`'s `emoji` on the message at `target`, or take it back.
+    fn react(
+        &self,
+        _target: &str,
+        _emoji: &str,
+        _on: bool,
+        _author: Author,
+    ) -> Result<Event, String> {
+        Err("The project owner's Yoke can't save reactions".into())
+    }
     /// A new `backend` agent called `name`, started in the project's folder on the host's Mac
     /// under the host's own agent login, as the host's Add agents starts one. Whether the asker
     /// may is the room's check, made before this.
@@ -1262,6 +1272,13 @@ pub enum OwnerAsk {
     Cancel {
         message: String,
     },
+    /// Put `emoji` on the message at reply source `target` (`Event::Reaction`), or take the
+    /// asker's back. An Owner's or a Collaborator's; asking for what stands changes nothing.
+    React {
+        target: String,
+        emoji: String,
+        on: bool,
+    },
     /// Make `name` Accountable for `bead` (empty: back to the default). An Owner's or a
     /// Collaborator's, unlike the rest; setting the same name twice changes nothing.
     Accountable {
@@ -1415,6 +1432,8 @@ pub enum Answer {
     Steered(Box<Event>),
     /// The message is cancelled; the thread's `cancelled` line reaches the room as usual.
     Cancelled,
+    /// The reaction as the host recorded it in the thread, which also reaches the room as usual.
+    Reacted(Box<Event>),
     /// The host's Accountable picks after a change: what a host from before `AccountableChange`
     /// answers, and what a host answers a guest from before it.
     Accountable(BTreeMap<String, String>),
@@ -1535,6 +1554,15 @@ pub const NO_TASKS_YET: &str = "The host's Yoke can't read its task list right n
 /// Why the host turns down a cancel from anyone but an admitted Owner or Collaborator.
 pub const CANCEL_ROLE: &str =
     "Only an Owner or Collaborator who has been let in can cancel a message";
+/// Why the host turns down a reaction from anyone but an admitted Owner or Collaborator.
+pub const REACT_ROLE: &str = "Only an Owner or Collaborator who has been let in can react";
+/// Why a reaction isn't saved: no such message, or one the asker can't read. It says neither which.
+pub const REACT_GONE: &str = "That message isn't in this project's chat any more";
+/// Why a reaction with an emoji Yoke doesn't offer isn't saved.
+const REACT_UNKNOWN: &str = "Yoke doesn't offer that reaction";
+/// Why a reaction isn't saved in a project whose chat is on the project server.
+const REACT_MOVED: &str =
+    "This project's chat moved to Yoke on the web, so reactions can't be saved here";
 /// What a guest is told when their request couldn't be entered in the project's audit log.
 const NOT_LOGGED: &str =
     "The host's Yoke couldn't record this in the project's audit log, so it didn't go to the agent. Send it again";
@@ -2693,6 +2721,7 @@ impl HostRoom {
         }
         let accountable = matches!(a.ask, OwnerAsk::Accountable { .. });
         let cancel = matches!(a.ask, OwnerAsk::Cancel { .. });
+        let react = matches!(a.ask, OwnerAsk::React { .. });
         let people = matches!(
             a.ask,
             OwnerAsk::Invite { .. }
@@ -2704,13 +2733,13 @@ impl HostRoom {
                 | OwnerAsk::RevokeLink { .. }
         );
         // Who is Accountable is a Collaborator's (or Team lead's) to change too, and so is
-        // cancelling their own message; inviting, admitting and removing people is a Team
+        // cancelling their own message and reacting; inviting, admitting and removing people is a Team
         // lead's too, within the checks below; every other ask is an Owner's.
         let allowed = |h: &HostRoom| {
             h.member(member).is_some_and(|m| {
                 m.admitted
                     && (m.role == RoomRole::Owner
-                        || ((accountable || cancel)
+                        || ((accountable || cancel || react)
                             && matches!(m.role, RoomRole::Lead | RoomRole::Collaborator))
                         || (people && m.role == RoomRole::Lead))
             })
@@ -2738,6 +2767,8 @@ impl HostRoom {
                 ACCOUNTABLE_ROLE
             } else if cancel {
                 CANCEL_ROLE
+            } else if react {
+                REACT_ROLE
             } else if steer {
                 OWNERS_STEER
             } else if jobs {
@@ -2891,6 +2922,30 @@ impl HostRoom {
                     (Vec::new(), done.map(|e| Answer::Steered(Box::new(e))))
                 }
                 OwnerAsk::Cancel { message } => self.cancel_send(member, message, sous),
+                OwnerAsk::React { .. } if sous.on_server() => (Vec::new(), Err(REACT_MOVED.into())),
+                // Before the message is looked at: refused after, it would tell someone whether
+                // the message is in a channel they can't read.
+                OwnerAsk::React { emoji, .. }
+                    if !crate::chat::REACTIONS.contains(&emoji.as_str()) =>
+                {
+                    (Vec::new(), Err(REACT_UNKNOWN.into()))
+                }
+                OwnerAsk::React { target, emoji, on } => {
+                    let done = (self.hidden_from(member))
+                        .map_err(|e| {
+                            eprintln!("yoke: a member's reaction waits on the channels: {e}");
+                            CHANNELS_UNREAD.to_string()
+                        })
+                        .and_then(|hidden| {
+                            let message = crate::channels::message_in(target);
+                            if message.is_some_and(|m| hidden.contains(m)) {
+                                return Err(REACT_GONE.into());
+                            }
+                            let author = Author::guest(member, &self.name_of(member));
+                            sous.react(target, emoji, *on, author)
+                        });
+                    (Vec::new(), done.map(|e| Answer::Reacted(Box::new(e))))
+                }
                 // The host's own record of who is in the room says who may be Accountable, and
                 // the change is made and logged under the asker's name, never a name they sent.
                 // Only a task from the host's own last list: the pick is kept on the host's Mac.
@@ -6889,6 +6944,19 @@ impl Sous for AppSous<'_> {
                 }
             })
     }
+    fn react(&self, target: &str, emoji: &str, on: bool, author: Author) -> Result<Event, String> {
+        use std::io::ErrorKind::{InvalidInput, NotFound};
+        (self.threads)
+            .react(&self.project, target, emoji, on, author)
+            .map_err(|e| match e.kind() {
+                NotFound => REACT_GONE.into(),
+                InvalidInput => REACT_UNKNOWN.into(),
+                _ => {
+                    eprintln!("yoke: a member's reaction failed: {e}");
+                    "The project owner's Yoke couldn't save it right now; try again".into()
+                }
+            })
+    }
     fn hire(&self, name: &str, backend: &str) -> Result<(), String> {
         hire_on(self.bridge, &self.project, name, backend)
     }
@@ -7452,6 +7520,8 @@ pub(crate) mod tests {
         pub steered: RefCell<Vec<(String, String, Author)>>,
         /// Each cancel: the message and the member who asked.
         pub cancelled: RefCell<Vec<(String, String)>>,
+        /// Each reaction: its target, emoji, whether it was put on, and who asked.
+        pub reacted: RefCell<Vec<(String, String, bool, Author)>>,
         /// Each new agent: its name and runtime.
         pub hired: RefCell<Vec<(String, String)>>,
         /// Set: new agents' starts are held here, unfinished, for the test to finish.
@@ -7550,6 +7620,24 @@ pub(crate) mod tests {
                 .borrow_mut()
                 .push((message.into(), member.into()));
             Ok(())
+        }
+        fn react(
+            &self,
+            target: &str,
+            emoji: &str,
+            on: bool,
+            author: Author,
+        ) -> Result<Event, String> {
+            let mut reacted = self.reacted.borrow_mut();
+            reacted.push((target.into(), emoji.into(), on, author.clone()));
+            Ok(Event::Reaction {
+                id: format!("x{}", reacted.len()),
+                at: 1,
+                target: target.into(),
+                emoji: emoji.into(),
+                on,
+                author,
+            })
         }
         fn set_job(
             &self,

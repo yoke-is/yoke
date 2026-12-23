@@ -2287,12 +2287,15 @@ mockIPC(async (cmd, args) => {
       record(a.id, e);
       return e;
     }
-    // As chat::reaction's react: the host's, an offered emoji, on a message in the thread.
+    // As chat::reaction's react: an offered emoji, on a message in the thread. In a joined project
+    // the host's app records it, for an Owner or Collaborator.
     case "chat_react": {
-      if (guestIn(a.id)) throw { kind: "invalid", message: "Only the project owner can react here." };
+      const guest = guestIn(a.id);
+      if (guest && cutOff) throw CUT_OFF;
+      if (guest && params.get("access") === "viewer") throw { kind: "invalid", message: "Only an Owner or Collaborator who has been let in can react." };
       const { target, emoji, on } = args as { target: string; emoji: string; on: boolean };
       if (!(REACTIONS as readonly string[]).includes(emoji)) throw { kind: "invalid", message: "not a reaction Yoke offers" };
-      const e: ChatEvent = { type: "reaction", id: `01REACT${Date.now()}`, at: Date.now(), target, emoji, on };
+      const e: ChatEvent = { type: "reaction", id: `01REACT${Date.now()}`, at: Date.now(), target, emoji, on, ...(guest ? { author: { id: "user_sam", name: "Sam", role: "guest" as const } } : {}) };
       record(a.id, e);
       return e;
     }

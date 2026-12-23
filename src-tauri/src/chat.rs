@@ -97,13 +97,11 @@ impl Author {
 }
 
 /// Whether `e` stays on this Mac, sent neither to the room nor to a paired phone: agents'
-/// coordination, reactions, and Yoke's notices to agents. Readers built before these can't
-/// decode them either.
+/// coordination, and Yoke's notices to agents. Readers built before these can't decode them
+/// either.
 pub(crate) fn stays_on_this_mac(e: &Event) -> bool {
-    matches!(
-        e,
-        Event::AgentChat { .. } | Event::Reaction { .. } | Event::AskedAgain { .. }
-    ) || matches!(e, Event::Sent { author, .. } if author.role == Role::Notice)
+    matches!(e, Event::AgentChat { .. } | Event::AskedAgain { .. })
+        || matches!(e, Event::Sent { author, .. } if author.role == Role::Notice)
 }
 
 /// Controls, blank fillers, tag, zero-width and bidi marks: characters that show nothing, or
