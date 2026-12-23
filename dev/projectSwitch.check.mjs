@@ -60,6 +60,9 @@ async function launch(projects) {
 /** What the project on screen read has landed. */
 const statusRead = (page) => page.waitForFunction(async () => { const { state } = await import('/src/app.ts'); return typeof state.status.get(state.selected) === 'object'; });
 
+/** The large project's task list has been read: its replies name tasks by their pills. */
+const tasksRead = (page) => page.waitForFunction(async (id) => (await import('/src/chat.ts')).chat.beadIds.get(id)?.size === 600, ID);
+
 /** From Site, press ⌘`digit` for the large project, with every read held: how long until it shows. */
 async function timeSwitch(page, digit) {
   await page.locator('.project-switch .name-text').getByText('Site', { exact: true }).waitFor();
@@ -113,8 +116,7 @@ function report(what, times) {
 try {
   const page = await launch();
   await page.locator('.thread').getByText(LAST).waitFor();
-  // Its task list has been read too: its replies name tasks by their pills.
-  await page.waitForFunction(async (id) => (await import('/src/chat.ts')).chat.beadIds.get(id)?.size === 600, ID);
+  await tasksRead(page);
   const back = [];
   for (let i = 0; i < runs; i++) {
     await page.keyboard.press('Meta+2');
@@ -128,8 +130,9 @@ try {
   const first = [];
   for (let i = 0; i < runs; i++) {
     const page = await launch(SITE_FIRST);
-    // Every project's chat is read at launch, whichever one is on screen.
+    // Every project's chat and tasks are read at launch, whichever one is on screen.
     await page.waitForFunction(async ([id, n]) => (await import('/src/chat.ts')).chat.threads.get(id)?.length === n, [ID, events.length]);
+    await tasksRead(page);
     first.push(await timeSwitch(page, '2'));
     await page.context().close();
   }
