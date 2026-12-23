@@ -632,7 +632,7 @@ function participantFace(p: Project, who: ThreadSummary["who"][number]): HTMLEle
   const agent = agentFor(target ?? p, turn, who.agent || undefined);
   const name = who.agent && who.agent !== turn.cook ? who.agent : turn.bot || turn.cook || !target ? turn.label : conciergeName(target);
   const kind = kindOf(agent?.backend);
-  if (!kind) return memberAvatar(initials(name), name, null, null);
+  if (!kind) return memberAvatar(initials(name), name);
   return h("span", { class: "thread-agent" }, kindIcon(kind, name));
 }
 
