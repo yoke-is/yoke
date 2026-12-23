@@ -62,6 +62,12 @@ export function parseLink(link: string, defaultRelay: string, trusted: string[],
   projectName = projectName.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').trim().slice(0, 120);
   return { room, relay, key, secret, ...(keyless ? { key_token: token } : {}), ...(projectName ? { projectName } : {}) };
 }
+/** The host's frames kept in the stored room. */
+const STORED = ['event', 'beads', 'agents', 'ack', 'registry', 'dm', 'channel'];
+/** The most characters of frames saved in one write, so opening a long backlog never holds the page for long. */
+const TOGETHER_CHARS = 4 << 20;
+/** Whether a frame only changes the stored room. A wrapped room key also starts the connection again. */
+const isStored = (f: Record<string, any> | null) => STORED.includes(f?.type) && !isKeywrap(String(f!.body));
 const ASK_EVERY = 2 * 60 * 60 * 1000;
 export function takeFragment(location: Pick<Location, 'href' | 'hash'>, history: Pick<History, 'replaceState'>) {
   if (!location.hash) return null;
@@ -80,7 +86,7 @@ export class GuestRoom {
   removed = false; deleted = false; left_org = false; problem: string | null = null;
   private stopped = false; private backoff = 1000; private timer?: ReturnType<typeof setTimeout>;
   private heartbeat?: ReturnType<typeof setInterval>; private heard = 0; private sent = new Set<string>();
-  private frames = Promise.resolve(); private rejoin = false; private recovered = false;
+  private frames = Promise.resolve(); private inbox: { ws: WebSocket; data: string }[] = []; private rejoin = false; private recovered = false;
   private memberRequests = new Map<string, { key: Uint8Array; finish: (result: Member[] | Error) => void }>();
   private library = new LibraryAsks();
   private dmRelay = false; private readsLost = false;
@@ -135,7 +141,11 @@ export class GuestRoom {
       this.socket = ws; this.heard = this.env.now(); this.sent.clear();
       ws.onopen = () => ws.send(JSON.stringify({ type: 'auth', token, since: this.record.last_seq ?? 0 }));
       // A frame left over from a socket given up for the key's rejoin waits for the relay's replay.
-      ws.onmessage = e => { if (ws === this.socket) this.heard = this.env.now(); this.frames = this.frames.then(() => ws === this.socket ? this.onFrame(JSON.parse(String(e.data))) : undefined).catch(() => { if (!this.stopped) { this.problem = 'Messages could not be opened. Ask the host for a new link.'; this.env.changed(); } }); };
+      ws.onmessage = e => {
+        if (ws === this.socket) this.heard = this.env.now();
+        this.inbox.push({ ws, data: String(e.data) });
+        this.frames = this.frames.then(() => this.drain()).catch(() => { if (!this.stopped) { this.problem = 'Messages could not be opened. Ask the host for a new link.'; this.env.changed(); } });
+      };
       const ended = (code: number, reason = '') => { ws.onclose = null; this.socket = null; this.connected = false; clearInterval(this.heartbeat); void this.closed(code, reason); };
       ws.onclose = e => ended(e.code, e.reason);
       ws.onerror = () => ws.close();
@@ -169,6 +179,27 @@ export class GuestRoom {
       this.library.stop(); this.removed = true; this.deleted = code === 4005; this.left_org = code === 4004; this.env.changed(); return;
     }
     this.retry(code === 4002 || code === 4013);
+  }
+  /** Takes what has arrived, in order. Frames that only change the stored room go together: a new
+   * member's backlog is hundreds of messages with the channels and agents last, and saving and
+   * drawing each by itself keeps those off the screen for minutes. */
+  private async drain() {
+    const stored: Record<string, any>[] = [];
+    let size = 0;
+    while (this.inbox.length) {
+      const { ws, data } = this.inbox[0];
+      if (ws !== this.socket) { this.inbox.shift(); continue; }
+      let f;
+      try { f = JSON.parse(data); } catch (e) { if (stored.length) break; this.inbox.shift(); throw e; }
+      if (!isStored(f)) {
+        if (stored.length) break;
+        this.inbox.shift();
+        return this.onFrame(f);
+      }
+      if (stored.length && size + data.length > TOGETHER_CHARS) break;
+      this.inbox.shift(); stored.push(f); size += data.length;
+    }
+    if (stored.length) await this.onStored(stored);
   }
   async onFrame(f: Record<string, any>) {
     if (this.stopped) return;
@@ -205,15 +236,8 @@ export class GuestRoom {
     }
     if (!this.host || f.from !== this.host) return;
     if (f.type === 'yjs') { await this.onCanvasPart(f.body, f.seq); return; }
-    if (f.seq !== undefined && f.seq <= (this.record.last_seq ?? 0)) {
-      // An ack this tab already has, from storage, can still be the last one a recovery waited for.
-      if (f.type === 'ack' && this.recovered && !this.stopped && await this.save()) this.settle();
-      // Another tab stored it, and a read of the store since brought it here.
-      this.env.changed();
-      return;
-    }
-    if (!['event', 'beads', 'agents', 'presence', 'ack', 'registry', 'dm', 'channel'].includes(f.type)) return;
-    if (isKeywrap(String(f.body))) { await this.onKey(String(f.body), f.seq); return; }
+    if (isStored(f) || (STORED.includes(f.type) && this.isOld(f))) return this.onStored([f]);
+    if (STORED.includes(f.type)) { await this.onKey(String(f.body), f.seq); return; }
     if (f.type === 'presence') {
       if (!this.waiting()) {
         const key = parseKey(this.record.key)!;
@@ -224,45 +248,74 @@ export class GuestRoom {
       }
       this.hearHost(); this.env.changed(); return;
     }
-    let applied = false;
-    let memberReply: { id: string; ack: MemberAck } | undefined;
-    // Merge each frame with the stored row so another tab's queued text is never replaced.
+  }
+  private isOld(f: Record<string, any>) { return f.seq !== undefined && f.seq <= (this.record.last_seq ?? 0); }
+  /** Saves these frames of the host's in one write and draws once. */
+  private async onStored(all: Record<string, any>[]) {
+    if (this.stopped || !this.host) return;
+    const frames = all.filter(f => f.from === this.host);
+    if (!frames.length) return;
+    const fresh = frames.filter(f => !this.isOld(f));
+    if (!fresh.length) {
+      // An ack this tab already has, from storage, can still be the last one a recovery waited for.
+      if (frames.some(f => f.type === 'ack') && this.recovered && await this.save()) this.settle();
+      // Another tab stored them, and a read of the store since brought them here.
+      this.env.changed();
+      return;
+    }
+    let heard = false, unread: { error: unknown } | null = null;
+    const memberReplies: { id: string; ack: MemberAck }[] = [];
+    // Merge the frames with the stored row so another tab's queued text is never replaced.
     const saved = await this.save(record => {
-      // Not readable yet. The relay replays from last_seq after the key comes.
-      if (record.key_ask || (f.seq !== undefined && f.seq <= (record.last_seq ?? 0))) return;
-      if (f.type === 'dm') {
-        if (!record.admitted || !takeHandout(record, this.host!, String(f.body))) return;
-      } else if (f.type === 'channel') takePrivate(record, String(f.body));
-      else {
-        const opened = open(parseKey(record.key)!, 'host', f.type, record.room, f.body);
-        const body = JSON.parse(new TextDecoder().decode(opened.plain));
-        if (f.type === 'registry') {
-          // Replay on every admission, independently of the chat cursor and host heartbeat.
-          if (record.admitted && !this.removed) { record.registry = body; applied = true; }
-          return;
-        }
-        if (f.type === 'event' && /^e\d+$/.test(opened.id)) (record.events ??= {})[opened.id] ??= body;
-        if (f.type === 'beads') record.beads = body;
-        if (f.type === 'agents') record.agents = body;
-        if (f.type === 'ack' && body.id === opened.id) {
-          const pending = record.outbox?.find(p => p.id === body.id);
-          if (pending) pending.ack = body.ack;
-          if (this.memberRequests.has(opened.id)) memberReply = { id: opened.id, ack: body.ack };
-        }
+      let kept = false;
+      for (const f of fresh) {
+        // One that doesn't open leaves the others to be kept.
+        try {
+          if (!this.keep(record, f, memberReplies)) continue;
+          if (f.type !== 'registry') kept = true;
+          if (f.type !== 'registry' && f.type !== 'dm') heard = true;
+        } catch (error) { unread ??= { error }; }
       }
+      if (!kept || !record.outbox) return;
       const shown = new Set(Object.values(record.events ?? {}).map(e => (e as { id?: string }).id));
-      if (record.outbox) record.outbox = record.outbox.filter(p => p.ack?.status !== 'sent' || !shown.has(p.ack.message));
-      if (typeof f.seq === 'number') record.last_seq = f.seq;
-      applied = true;
+      record.outbox = record.outbox.filter(p => p.ack?.status !== 'sent' || !shown.has(p.ack.message));
     });
+    if (!saved) return;
     // Another tab may have stored this ack already.
-    if (saved && f.type === 'ack') this.settle();
-    // Another tab stored it first: the save brought it here, and this tab still has to show it.
-    if (saved && !applied) this.env.changed();
-    if (!saved || !applied) return;
-    if (memberReply) this.receiveMemberReply(memberReply.id, memberReply.ack);
-    if (f.type !== 'registry' && f.type !== 'dm') this.hearHost();
+    if (frames.some(f => f.type === 'ack')) this.settle();
+    for (const { id, ack } of memberReplies) this.receiveMemberReply(id, ack);
+    if (heard) this.hearHost();
+    // Drawn even when another tab stored them first: the save brought them here.
     this.env.changed();
+    if (unread) throw (unread as { error: unknown }).error;
+  }
+  /** Puts one frame into the stored room; false when it is held back or already there. */
+  private keep(record: RoomRecord, f: Record<string, any>, memberReplies: { id: string; ack: MemberAck }[]) {
+    // Not readable yet. The relay replays from last_seq after the key comes.
+    if (record.key_ask || (f.seq !== undefined && f.seq <= (record.last_seq ?? 0))) return false;
+    if (f.type === 'dm') {
+      if (!record.admitted || !takeHandout(record, this.host!, String(f.body))) return false;
+    } else if (f.type === 'channel') takePrivate(record, String(f.body));
+    else {
+      const opened = open(parseKey(record.key)!, 'host', f.type, record.room, f.body);
+      const body = JSON.parse(new TextDecoder().decode(opened.plain));
+      if (f.type === 'registry') {
+        // Replay on every admission, independently of the chat cursor and host heartbeat.
+        if (!record.admitted || this.removed) return false;
+        record.registry = body;
+        return true;
+      }
+      if (f.type === 'event' && /^e\d+$/.test(opened.id)) (record.events ??= {})[opened.id] ??= body;
+      if (f.type === 'beads') record.beads = body;
+      if (f.type === 'agents') record.agents = body;
+      if (f.type === 'ack' && body.id === opened.id) {
+        const pending = record.outbox?.find(p => p.id === body.id);
+        if (pending) pending.ack = body.ack;
+        if (this.memberRequests.has(opened.id)) memberReplies.push({ id: opened.id, ack: body.ack });
+      }
+    }
+    if (typeof f.seq === 'number') record.last_seq = f.seq;
+    return true;
   }
   /** Tells the bridge a join this connection finished needs it no longer: the key came and every
    * queued message reached the relay. The bridge stops this room, so a later call does nothing. */

@@ -388,6 +388,63 @@ it('shows at once a host message that another tab stored first', async () => {
   for (const tab of tabs) tab.stop();
 });
 
+/** A joined room connected through a stand-in socket, counting its writes and draws. */
+async function catchingUp(record: object = {}) {
+  const store = await BrowserStore.open(new IDBFactory()); await store.signIn({ sub: 'A', name: 'A', signedIn: true });
+  const sockets: any[] = [], count = { draws: 0 };
+  const env = { fetch, token: async () => 'test', socket: () => { const s = { send: () => {}, close: vi.fn(), readyState: 1 }; sockets.push(s); return s as unknown as WebSocket; }, persist: async () => {}, stale: () => {}, now: () => 1000, changed: () => { count.draws++; } };
+  const g = new GuestRoom(store, 'A', { room, relay, key: encode(key), name: 'A', member: 'm', ...record }, env);
+  await store.write('A', g.record); await g.connect();
+  const deliver = (f: object | string) => sockets.at(-1).onmessage({ data: typeof f === 'string' ? f : JSON.stringify(f) });
+  const frame = (type: string, id: string, seq: number, value: unknown) => deliver({ type, from: 'h', seq, body: seal(key, 'host', type, room, id, new TextEncoder().encode(JSON.stringify(value))) });
+  deliver({ type: 'hello', host: 'h', member: 'm', admitted: true, access: 'viewer', dm: true });
+  await vi.waitFor(() => expect(g.connected && count.draws).toBeGreaterThan(0));
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const writes = vi.spyOn(store, 'updateRoom'); count.draws = 0;
+  return { store, g, sockets, count, writes, deliver, frame };
+}
+const channelList = { kind: 'channels', from: 'h', to: 'm', keys: {}, shared: { channels: [{ id: 'c1', name: 'Design', at: 1 }], names: {}, placed: {} } };
+const theAgents = { kitchen_id: 'k', agents: [{ name: 'robin' }] };
+
+it('takes a long backlog in a few writes and draws, so the channels and agents at its end are not kept waiting', async () => {
+  const c = await catchingUp();
+  for (let n = 1; n <= 400; n++) c.frame('event', `e${n}`, n, { type: 'sent', id: `s${n}` });
+  c.frame('dm', 'dk-1', 401, channelList); c.frame('agents', 'a1', 402, theAgents);
+  await vi.waitFor(() => expect(c.g.record.last_seq).toBe(402));
+  await vi.waitFor(() => expect(c.count.draws).toBeGreaterThan(0));
+  expect(Object.keys(c.g.record.events!)).toHaveLength(400);
+  expect(c.g.view()).toMatchObject({ channels: { channels: [{ id: 'general' }, { id: 'c1' }] }, agents: theAgents });
+  expect((await c.store.rooms('A'))[0]).toMatchObject({ last_seq: 402, agents: theAgents });
+  expect(c.writes.mock.calls.length).toBeLessThanOrEqual(3); expect(c.count.draws).toBeLessThanOrEqual(3);
+  c.g.stop();
+});
+
+it('keeps what opens around a message that does not, and says one could not be opened', async () => {
+  const c = await catchingUp();
+  c.frame('event', 'e1', 1, { type: 'sent', id: 's1' });
+  c.deliver({ type: 'event', from: 'h', seq: 2, body: 'e2.v2.unreadable' });
+  c.deliver('not a frame');
+  c.frame('event', 'e3', 3, { type: 'sent', id: 's3' }); c.frame('agents', 'a1', 4, theAgents);
+  await vi.waitFor(() => expect(c.g.record.last_seq).toBe(4));
+  expect(Object.keys(c.g.record.events!)).toEqual(['e1', 'e3']); expect(c.g.record.agents).toEqual(theAgents);
+  await vi.waitFor(() => expect(c.g.problem).toMatch('could not be opened'));
+  c.g.stop();
+});
+
+it('takes a hello between messages in the order it came: another host, and this person no longer let in', async () => {
+  const c = await catchingUp();
+  c.frame('event', 'e1', 1, { type: 'sent', id: 's1' });
+  c.deliver({ type: 'hello', host: 'h2', member: 'm', admitted: false, access: 'viewer' });
+  // From the last host, and a channel list for someone who isn't let in now.
+  c.frame('event', 'e2', 2, { type: 'sent', id: 's2' });
+  c.deliver({ type: 'event', from: 'h2', seq: 3, body: seal(key, 'host', 'event', room, 'e3', new TextEncoder().encode('{"type":"sent","id":"s3"}')) });
+  c.deliver({ type: 'dm', from: 'h2', seq: 4, body: seal(key, 'host', 'dm', room, 'dk', new TextEncoder().encode(JSON.stringify({ ...channelList, from: 'h2' }))) });
+  await vi.waitFor(() => expect(c.g.record.last_seq).toBe(3));
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect(Object.keys(c.g.record.events!)).toEqual(['e1', 'e3']); expect(c.g.view().channels).toBeNull();
+  c.g.stop();
+});
+
 for (const entry of links) it(`shared native parse vector: ${entry.link}`, () => {
   const link = entry.link.replace('{room}', room).replace('{key}', encode(key));
   if (entry.relay) expect(parseLink(link, relay, [relay, 'https://relay-staging.yoke.is']).relay).toBe(entry.relay);
