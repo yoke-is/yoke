@@ -78,14 +78,13 @@ try {
   await page.evaluate(() => { window.__naturalSpeech = () => new Promise((resolve) => { window.__finishNatural = resolve; }); });
   await reply.getByRole("button", { name: "Listen", exact: true }).click();
   await page.waitForFunction(() => !!window.__finishNatural);
-  await page.locator(".stop-act").click();
-  await page.getByRole("button", { name: "Stop everything", exact: true }).click();
+  await page.keyboard.press("Meta+Period");
   await page.getByRole("button", { name: "Resume", exact: true }).waitFor();
   await page.evaluate(() => window.__finishNatural({ status: "fallback" }));
   await reply.getByRole("button", { name: "Listen", exact: true }).waitFor();
   assert.equal((await log("tts_speak")).length, 0);
   await page.getByRole("button", { name: "Resume", exact: true }).click();
-  await page.locator(".stop-act").waitFor();
+  await page.getByRole("button", { name: "Resume", exact: true }).waitFor({ state: "detached" });
   await page.evaluate(() => { window.__naturalSpeech = () => ({ status: "fallback" }); });
   await reply.getByRole("button", { name: "Listen", exact: true }).click();
   await page.getByRole("status").filter({ hasText: /Reading with your Mac’s voice/ }).first().waitFor();

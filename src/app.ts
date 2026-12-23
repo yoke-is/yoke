@@ -6,7 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { rememberRemote } from "./remoteStatus";
 import type { View } from "./context";
 import { ensureBeadIds, loadThreads } from "./chat";
-import { SOON, SOON_BATCH } from "./renderSoon";
+import { Arrival, SOON, SOON_BATCH } from "./renderSoon";
 import { noteLatest } from "./components/team";
 import { toast } from "./components/toast";
 import { isGuestIn } from "./role";
@@ -105,20 +105,32 @@ export const state = {
   beads: new Map<string, boolean | UiError>(),
 };
 
-let renderFn: () => void = () => {};
-export function onRender(fn: () => void) {
+type Draw = (arrived?: ReadonlySet<string>) => void;
+let renderFn: Draw = () => {};
+/** `fn` draws the window; given `arrived`, all that changed since its last draw is what came to
+ *  those projects' threads. */
+export function onRender(fn: Draw) {
   renderFn = fn;
+  whole = true;
 }
+/** Something other than an arrival asked for the next draw, so it can't be told what changed. */
+let whole = true;
+const arrived = new Set<string>();
 let soonFrame = 0;
 let soonTimer: ReturnType<typeof setTimeout> | 0 = 0;
 let drewAt = -Infinity;
 
-/** With SOON, waits for the next frame and, after a recent redraw, for the rest of SOON_BATCH
+/** With SOON or an Arrival, waits for the next frame and, after a recent redraw, for the rest of SOON_BATCH
  *  (see renderSoon.ts); any render() before then does the redraw, and the waiting one is dropped. */
 export function render(when?: unknown) {
   // Dev only, for dev/benchThread.mjs --why: who asked for this render. Not in production builds.
-  if (import.meta.env.DEV) (globalThis as { __renderWhy?: (soon: boolean) => void }).__renderWhy?.(when === SOON);
-  if (when === SOON) {
+  if (import.meta.env.DEV) (globalThis as { __renderWhy?: (soon: boolean) => void }).__renderWhy?.(when === SOON || when instanceof Arrival);
+  if (when instanceof Arrival) arrived.add(when.project);
+  else whole = true;
+  // A hidden window has no frames. What arrives there is drawn at once, so that on the way back it
+  // isn't all new, and read aloud (readAloudSwitch.ts).
+  if (when === SOON || (when instanceof Arrival && !document.hidden)) {
+    if (when !== SOON) document.addEventListener("visibilitychange", drawBeforeHidden);
     if (soonFrame || soonTimer) return;
     const nextFrame = () => {
       soonFrame = requestAnimationFrame(() => {
@@ -137,6 +149,11 @@ export function render(when?: unknown) {
   draw();
 }
 
+/** What arrived and still waits for a frame is drawn as the window is hidden, for the same reason. */
+function drawBeforeHidden() {
+  if (document.hidden && arrived.size) draw();
+}
+
 /** Clears what waits and stamps the time before drawing, so a draw that throws still counts
  *  as one and no read stays stuck waiting. */
 function draw() {
@@ -149,7 +166,16 @@ function draw() {
   // Dev only, for dev/pressRedraw.check.mjs: each redraw that actually draws.
   if (import.meta.env.DEV) (globalThis as { __drew?: () => void }).__drew?.();
   drewAt = performance.now();
-  renderFn();
+  const only = whole ? undefined : new Set(arrived);
+  whole = false;
+  arrived.clear();
+  try {
+    renderFn(only);
+  } catch (e) {
+    // What this draw left undone is unknown.
+    whole = true;
+    throw e;
+  }
 }
 
 export function selectedProject(): Project | undefined {
@@ -289,12 +315,13 @@ export function statusWriter(id: string) {
   };
 }
 
-export async function refreshProject(id: string) {
+/** Read a project's status again. `draw` is false for a caller that redraws right after. */
+export async function refreshProject(id: string, draw = true) {
   if (!isGuestIn(id) && (state.swarmFailures.has(id) || swarmPreparing(id))) return;
   const seq = (refreshSeq.get(id) ?? 0) + 1;
   refreshSeq.set(id, seq);
   if (!state.status.has(id)) state.status.set(id, "loading");
-  render();
+  if (draw) render();
   const [st, beads] = await Promise.allSettled([
     call<KitchenStatus>("kitchen_status", { id }),
     call<boolean>("has_beads", { id }),
@@ -313,8 +340,12 @@ export function select(id: string) {
   state.selected = id;
   state.mode = { kind: "view" };
   state.notice = null;
+  // Started, not waited for, and before the draw: it marks an unread status as loading, so the
+  // switch is drawn once. A second redraw of a long chat would keep the first off the screen.
+  void refreshProject(id, false);
   render();
-  refreshProject(id);
+  // After the draw: it holds the task list as empty until it's read, and a draw then would call
+  // every answered ask not filed yet.
   ensureBeadIds(id);
 }
 
