@@ -124,10 +124,14 @@ try {
       const who = bar.querySelector('.bar-end .meta');
       const [all, tabs] = [box(bar), box(bar.querySelector('.view-toggle'))];
       const right = [...bar.querySelectorAll('.bar-end > *')].map(box).filter((r) => r.width > 1);
-      return { who: who.textContent, name: box(who.querySelector('.meta-name')).width, off: Math.abs((tabs.left + tabs.right) / 2 - (all.left + all.right) / 2), over: Math.max(0, ...right.map((r) => tabs.right - r.left)), past: Math.max(0, ...right.map((r) => r.right - all.right)) };
+      const role = document.createRange();
+      role.selectNodeContents(who.lastChild);
+      const [said, room] = [box(role), box(who)];
+      return { role: said.width > 10 && said.left >= room.left - 0.5 && said.right <= room.right + 0.5, who: who.textContent, name: box(who.querySelector('.meta-name')).width, off: Math.abs((tabs.left + tabs.right) / 2 - (all.left + all.right) / 2), over: Math.max(0, ...right.map((r) => tabs.right - r.left)), past: Math.max(0, ...right.map((r) => r.right - all.right)) };
     });
     assert.ok(m.over <= 0.5 && m.past <= 0.5, `${at}: a long name pushes the bar's controls (${JSON.stringify(m)})`);
     assert.match(m.who, /Featherstonehaugh/, `${at}: the long name went before it was measured`);
+    assert.ok(m.role, `${at}: the role is cut off`);
     if (width >= 1280) assert.ok(m.name > 40, `${at}: ${m.name}px of the name shows`);
     if (width >= 1280) assert.ok(m.off <= 1, `${at}: a long name moves the tabs ${m.off}px off the middle`);
     console.log(`${at}: a long name fits`);
