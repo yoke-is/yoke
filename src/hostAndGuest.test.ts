@@ -484,3 +484,17 @@ describe("a Mac that hosts a project, removed from someone else's", TESTS, () =>
     expect(document.querySelector(".toast")?.textContent ?? "").not.toContain("before joining another project");
   });
 });
+
+describe("a Mac joined to someone else's project as a Team lead", TESTS, () => {
+  beforeAll(async () => {
+    Object.assign(room, { access: "lead" });
+    joined = true;
+    await launch();
+  }, 60_000);
+  afterAll(() => void Object.assign(room, { access: "owner" }));
+
+  it("names the role in full at the top of the project", async () => {
+    await open("Rocket");
+    expect(texts(".app-bar .meta")).toEqual(["You're Ana Lee, Team lead"]);
+  });
+});

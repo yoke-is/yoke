@@ -124,6 +124,7 @@ describe("preview access", () => {
     const fresh = await scriptName(owner, "fresh");
     const freshMeter = env.DEPLOY_METERS.get(env.DEPLOY_METERS.idFromName(fresh));
     const account = env.CREDITS.get(env.CREDITS.idFromName(owner));
+    await account.open(true);
     const before = (await account.account()).balance_units;
     expect(await freshMeter.beforeDeploy(owner, "fresh", fresh, Date.now(), "f".repeat(32))).toEqual({ ok: false, error: "not_project_owner" });
     expect((await account.account()).balance_units).toBe(before);

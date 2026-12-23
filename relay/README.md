@@ -36,11 +36,11 @@ npm run typecheck
 npm run test:workerd   # the project server on plain workerd, with its data in a folder
 npm run package:selfhost  # dist-selfhost/yoke-server-<version>.tar.gz: the server to run yourself (selfhost/)
 npm run test:selfhost  # that download unpacked and run: its safe defaults, and two people across a restart
-npm run test:node      # the Mac's real node against that server (a Mac with Rust; not run in CI)
+npm run test:node      # the Mac's real node against that server, an agent's output included (a Mac with Rust; not run in CI)
 npm run deploy:staging # https://relay-staging.yoke.is; never yoke.is itself
 npm run deploy:production              # yoke.is/api/rooms*, /api/projects*, /api/nodes*, /api/orgs/*, /api/memory/*, /api/speech/*, /api/account,
                                        # /api/account/photo, /api/account/projects, /api/credits*, /api/health, /s/*, /m/*, /sign-in*, /sign-up*,
-                                       # /signed-in*, /auth-logo.svg, /preview/*, /preview-open/*, /api/preview-*, /api/deploys and /api/deploys/* (see wrangler.toml)
+                                       # /signed-in*, /auth-logo.svg, /.well-known/apple-app-site-association, /preview/*, /preview-open/*, /api/preview-*, /api/deploys and /api/deploys/* (see wrangler.toml)
 ```
 
 Both relay Workers, `yoke-relay` and `yoke-relay-staging`, are in one Cloudflare account. It isn't the
@@ -377,6 +377,12 @@ for 50 minutes, or replaced sooner (but not within 20 minutes) when APNs
 refuses it. Alerts for one room replace each other on the phone
 (`apns-collapse-id`), and APNs keeps trying an offline phone for 24 hours.
 
+`GET /.well-known/apple-app-site-association` names the same team and app under
+`webcredentials`, which is how Apple lets the iPhone app claim an https address on
+this host for its sign-in. It answers 404 until `APNS_TEAM_ID` and `APNS_TOPIC`
+are set. That address is `/signed-in/iphone`: iOS hands it to the app, so its page
+shows only when that didn't happen, and asks the person to log in again.
+
 ## WebSocket `GET /api/rooms/<room>/ws`
 
 1. Within 5 s, send `{"type":"auth","token":"<Clerk access token>","since":<lastSeq>}`,
@@ -600,8 +606,8 @@ invite stands and `emailed` is false. Sent again with the same `id`, it makes an
 The creator can open a project on the server to everyone who signs in with an email at a domain, at one role:
 `POST /api/projects/<room>/domains` `{domain, role?}` (201 `{domain, role, created}`; the role defaults to Collaborator),
 `GET /api/projects/<room>/domains` (`{domains: [{domain, role, created, joined}]}`, `joined` counting the members it let in)
-and `DELETE /api/projects/<room>/domains/<domain>` (200 `{domain, removed}`). These are the creator's alone (403 `host_only`),
-and only for a project whose tasks are here (409 `tasks_not_here`). The domain is stored trimmed, lower case and in its
+and `DELETE /api/projects/<room>/domains/<domain>` (200 `{domain, removed}`). These are the creator's alone (403 `host_only`).
+Adding one is only for a project whose tasks are here (409 `tasks_not_here`); listing and removing aren't. The domain is stored trimmed, lower case and in its
 `xn--` form; 400 `bad_domain` for one that isn't a host name of two or more labels, 400 `free_domain` for a free-mail or
 disposable one (`src/emailDomain.ts`, with the vendored lists' licenses in `LICENSES/`). Up to 10 (409 `too_many_domains`).
 Where no sign-in counts for domains (`CLERK_DOMAIN_ISSUERS`, below), adding one is refused (409 `domains_not_set_up`) and the
@@ -621,11 +627,13 @@ A member let in by a domain is checked again at each membership refresh (every 5
 no longer has a verified mailbox of theirs there, they are taken out, and the creator's app gets a `member` frame with
 `left: true` and `left_domain`. While Clerk can't be asked they stay, as they do (with 503 `identity_unavailable`) when they come with a sign-in that
 doesn't count for domains or isn't from the instance that knew them here, and then their open sockets close with 4013.
+So it goes when the second Clerk instance (`CLERK_ALT_*`) is taken out of the settings: those who joined through it are
+refused, but stay members and count in `joined` until the creator removes them or their domain, and are back in if it returns.
 Their Macs' nodes are then told `detached` with reason `unread` and sent nothing there: what a node holds there is lost,
 and what it writes is 503 `unread`. They attach again after a wait, so they follow the project again once the server can
 judge them. Removing the domain takes out everyone it let in
-(those who came another way stay) as Remove does: each gets a `member` frame with `left: true`, and comes back only
-through the creator's Admit, even if the domain is added again.
+(those who came another way stay) as Remove does: the creator's app gets a `member` frame with `left: true` and
+`taken_out: true` for each, and they come back only through the creator's Admit, even if the domain is added again.
 
 Each person's `Directory` notes which rooms they joined, and one named for each invited address notes which rooms invited it. These only say
 which rooms to ask, as one named for each domain notes which rooms are open to it. Each room then answers from its own members, invites and domains, and a line whose room says no is dropped. Someone who
@@ -1050,6 +1058,15 @@ Do not set the partner secret until that upstream contract and migration are dep
   Reusing a settled operation refuses. Callers cannot supply a price, usage count,
   member, scope or expiration. Requested content seconds can only lower the
   funded ceiling; authoritative counts determine the actual charge.
+- Before `authorize` answers, the relay puts Yoke's enabled moments
+  ([docs/moment-catalog.md](../docs/moment-catalog.md)) in the member's organization, once
+  per catalog version. It uses a separate key that permits only custom-moment
+  view/create/edit, expires in a minute, is never returned, stored or logged, and is
+  revoked afterwards. Twelve seconds after `authorize` began it stops,
+  apart from revoking that key, and a failure never fails the read: the relay logs which moments are still
+  missing (no person, organization or key), and the first `authorize` ten minutes or
+  more later goes on from there. Set the var `SPARKLE_MOMENTS` to `dry-run` to log what each
+  organization needs and write nothing.
 - `POST /api/memory/settle` takes the same operation. It closes the upstream ceiling
   and revokes keys before releasing unused credit. Ledger reservation and settlement
   entries together equal Sparkle's authoritative incremental seconds. An uncertain
@@ -1105,17 +1122,21 @@ Production routes `yoke.is/api/account/photo` and `yoke.is/api/account/projects`
 ### Account deletion
 
 Production routes `yoke.is/api/account` to the relay (since 2026-12-14). Until
-`SPARKLE_PARTNER_KEY` and `CLERK_SECRET_KEY` are both set on the production Worker
-(`npx wrangler secret list --env production` names the ones that are), a signed-in
-request gets 503 `account_deletion_unavailable` and nothing is deleted; without a
-token it gets 401. The desktop app's default relay is `https://yoke.is`, so
+`CLERK_SECRET_KEY` is set on the production Worker (`npx wrangler secret list --env
+production` names the secrets that are), a signed-in request gets 503
+`account_deletion_unavailable` and nothing is deleted; without a token it gets 401. The desktop app's default relay is `https://yoke.is`, so
 production's secrets decide what people on the current release see.
 
 `DELETE /api/account` deletes the caller's Yoke account and cannot be undone. It
 requires a valid Clerk OAuth bearer token; the verified subject is the account,
 and any id in the URL or body is ignored. Requests are rate-limited per person.
-Both the `SPARKLE_PARTNER_KEY` and `CLERK_SECRET_KEY` Worker secrets are required;
-without either the route answers 503 `account_deletion_unavailable` and calls no one.
+The `CLERK_SECRET_KEY` Worker secret is required; without it the route answers 503
+`account_deletion_unavailable` and calls no one. Without `SPARKLE_PARTNER_KEY` the relay
+can't purge a Sparkle member, so it reads the person's credit ledger first: if Memory was
+ever funded (a `memory_reserve` entry, made before the first request to Sparkle), the answer
+is the same 503 and nothing is deleted; if it never was, Yoke made no member for them, and
+the deletion goes on without step 1. Before removing a partner key that has been in use, note
+that keys issued before the ledger (the retired `POST /api/memory/keys`) left no entry.
 
 Deleting an account erases the [project log](#project-server) of every project the person created, for
 everyone in it, so the app warns first. `GET /api/account/projects` answers `{projects: [{project, name,
@@ -1124,9 +1145,11 @@ the ones the person was shown, `{"erases": ["<project>", …]}`. If any is missi
 `projects_not_confirmed` and nothing is deleted, so an older app, or a project begun since, can't skip the
 warning. When a room can't answer, both routes give 503 `projects_unavailable` and nothing is deleted. A
 room made before rooms were listed in its creator's directory is listed there at the first write to its log.
+The domains such a project was [open to](#sharing-by-domain) stay stored with its room but let no one in, and every project route,
+theirs included, answers 404 `project_erased`.
 To keep a copy, its creator reads the project through `/events`, `/tasks`, `/channels` and `/members`.
 
-1. The person's Memory is purged first, through their `CreditAccount` (the same path
+1. With the partner key set, the person's Memory is purged first, through their `CreditAccount` (the same path
    as `DELETE /api/memory/member`). If that fails the answer is 502
    `memory_purge_failed` and Clerk is not touched, so the same token can retry.
 2. Next, every preview the person has live is taken down and what the relay kept for

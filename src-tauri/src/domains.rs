@@ -58,7 +58,7 @@ fn said(r: Refusal, domain: &str) -> String {
             "Free email domains like gmail.com can't be added. Invite people by email instead."
                 .into()
         }
-        Some("bad_role") => "Pick Owner, Collaborator or Viewer for the domain.".into(),
+        Some("bad_role") => "Pick Owner, Team lead, Collaborator or Viewer for the domain.".into(),
         Some("domain_exists") => format!(
             "{domain} is already shared at another role. Remove it, then add it again to change its role."
         ),
@@ -268,6 +268,15 @@ mod tests {
         assert_eq!(
             e,
             "This project is shared with 10 domains already. Remove one to add another."
+        );
+        let server = FakeServer {
+            refuse: Some("bad_role"),
+            ..Default::default()
+        };
+        let e = add(d.path(), "P", &server, "ibm.com", RoomRole::Lead, &|| true).unwrap_err();
+        assert_eq!(
+            e,
+            "Pick Owner, Team lead, Collaborator or Viewer for the domain."
         );
         assert!(log(d.path()).is_empty());
     }
