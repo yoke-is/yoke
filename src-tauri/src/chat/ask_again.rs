@@ -13,9 +13,9 @@
 //! swarm says their delivery failed, or a pause cut off the turn on them, and the agent is free to
 //! take them now. It sends nothing while delivery isn't known, the agent is paused, held or was
 //! interrupted, or a helper has the message. An interrupted one waits for a person's Ask again. A
-//! retry whose own send fails is tried again after the gap that follows. When that send may have
-//! arrived all the same, its words say from then on that they may be a second copy (known limit:
-//! not after Yoke restarts, which forgets it).
+//! retry whose own send fails is tried again after the gap that follows. Once a copy of the words
+//! arrived before a pause cut it off, or may have arrived, they say from then on that they may be a
+//! second copy (known limit: not after Yoke restarts, which forgets it).
 
 use super::*;
 
@@ -317,8 +317,8 @@ impl Threads {
         if retry.is_some() && !crate::remote_recovery::at_no_prompt(bridge, &project, &agent) {
             return Ok(None);
         }
-        // Not known to have failed, the copy that went before may be with the agent.
-        if holding == pickup::Holding::Unknown {
+        // Not known to have failed, the copy that went before may be with the agent, or was.
+        if matches!(holding, pickup::Holding::Unknown | pickup::Holding::CutOff) {
             self.may_have_arrived(thread, message);
         }
         let maybe_sent = {
@@ -1024,6 +1024,12 @@ mod tests {
         failed(&s);
         ask(&s).unwrap();
         assert!(!tickets(&s)[0].contains(MAYBE_SENT));
+        // A pause cut it off: the agent had the words, though it is free now.
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t0");
+        s.says(&[("sous", idle())], &[("t0", "sous", "paused")]);
+        ask(&s).unwrap();
+        assert!(tickets(&s)[0].contains(MAYBE_SENT));
         // The swarm doesn't know the ticket, so it can't say whether the words arrived.
         let s = Swarm::on(LOCAL);
         s.message("m1", "t0");
@@ -1198,6 +1204,8 @@ mod tests {
             let sent = tickets(&s);
             assert!(sent[0].contains("Fix the login page"), "{}", sent[0]);
             assert!(!sent[0].contains("Reminder:"), "{}", sent[0]);
+            // It had them once, and may have done some of the work.
+            assert!(sent[0].contains(MAYBE_SENT), "{}", sent[0]);
             assert_eq!(retry_lines(&s), vec![1]);
         }
         // Its agent left the swarm: nothing shows who would take the words.
