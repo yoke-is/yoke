@@ -54,10 +54,14 @@ sandbox off, so ours is the only wall. Cloudflare's advice is that code can use
 [everything placed in its sandbox](https://developers.cloudflare.com/sandbox/concepts/security/), so:
 - **No key goes in.** Internet access stays off. An outbound handler in the Worker adds each credential
   after a request has left the sandbox.
-- **Two ways out only:** the model API, for the models and calls the pipeline uses, and GitHub, to
-  read the one repository under review with a token for it alone. All else is refused.
-- **Posting happens outside.** The sandbox returns text. The Worker checks its format and size, removes
-  anything shaped like a key, and posts it.
+- **Two ways out only:** the model API, and GitHub, to read the one repository under review with a token
+  for it alone. All else is refused.
+- **The handler reads each model request**, because the model API can itself reach the internet. It passes
+  only the models and fields the pipeline uses, and refuses the provider's own tools (web search, remote
+  tool servers) and links to fetch. The image turns web search off too.
+- **Posting happens outside.** The sandbox returns text. The Worker checks its format and size and makes
+  it inert before posting: no images, links only to the repository itself, no mentions, no commands
+  another bot would obey, nothing shaped like a key. The service ignores comments written by bots.
 - **The pull request's code isn't run** in the first version. The fleet's `just test` step stays off.
 
 A pull request can still try to talk the reviewer into approving it. So a verdict is advice.
@@ -65,13 +69,13 @@ A pull request can still try to talk the reviewer into approving it. So a verdic
 ### Pull requests from forks
 The sandbox makes it safe to review one. It doesn't make it free: on a public repository, a stranger
 could spend the payer's credits by opening pull requests. So a fork's pull request is reviewed only
-when someone with write access asks, each time.
+when someone the payer allows asks, each time.
 
 This covers reviews on the server only. The reviewer that Yoke runs on a person's Mac has no sandbox,
 so its own refusal of forks (yoke-f8m9o.2, #2705) is still needed.
 
 ## Asking for a review and posting it
-1. Someone with write access asks, from Yoke or by a comment on the pull request. Automatic review of
+1. Someone the payer allows asks, from Yoke or by a comment on the pull request. Automatic review of
    every push comes later, and stays off until the payer turns it on.
 2. The instance reads the pull request's head, `H`, and its base branch, and holds the credits.
 3. The sandbox checks out `H` and runs the pipeline.
@@ -80,8 +84,11 @@ so its own refusal of forks (yoke-f8m9o.2, #2705) is still needed.
 
 A verdict counts for `H` and no other commit. A push needs a new review; main moving on doesn't.
 
-Each review and post is a line in the payer's history, with its cost. Undo deletes the comment. Stop
-in Yoke ends the payer's running reviews and starts none until Resume.
+Each review and post is a line in the payer's history, with its cost. Undo deletes the comment.
+
+Stop is kept in the instance, on the server, so it holds when every Mac is off. The payer's Stop, or an
+Owner's of that team, ends its running reviews and starts none until one of them resumes. Yoke retries
+until the server confirms, and says so while it hasn't.
 
 ### Posting as Yoke
 The GitHub App exists: `yoke-knightwatch`, owned by yoke-is, made on 2026-12-16 for #1007. It can
@@ -126,13 +133,21 @@ these with measured numbers before anyone is charged.
 ### Metering, as Memory does it
 Memory holds credits before any use, takes the count from the provider, then charges that and returns
 the rest (`relay/src/credits.ts`). A review does the same:
-1. **Hold** the review's maximum, shown to the person first. Too few credits: nothing starts.
-2. **Count** in the outbound handler, from the usage in each model reply. The sandbox never reports its
-   own usage. A call that could pass what is left of the hold is refused, and the review ends.
+1. **Hold** the review's maximum. Too few credits: nothing starts.
+2. **Reserve, then count**, in the outbound handler. Before each model call it sets aside that call's
+   worst cost, with a capped reply length, in one step, so four calls at once can't overspend together.
+   A call that doesn't fit is refused and the review ends. The usage in the reply then replaces the
+   reservation. The handler reads the reply to its end even if the sandbox hangs up; if no usage
+   arrives, the reservation stands. The sandbox never reports its own usage.
 3. **Settle once**, under the review's own id, so a retry can't charge twice. Then release the rest.
 
-A review with no verdict is free, unless the payer stopped it: then they pay for what it used. We pay
-for our own failures and for a reply that is cut off before its usage arrives.
+**Who pays when there is no verdict:** the payer pays for what was used if they stopped it, or if it
+reached its maximum, its time limit or an unusable answer, since a hostile pull request could cause those
+again and again. Yoke pays when our service or the provider failed, with one free retry for a commit.
+
+**The payer's own limits.** When turning it on, the payer approves a maximum for one review, a limit for
+the month, and who may ask. A request in Yoke shows the maximum again first. One made by a comment, or
+an automatic one, runs under that approval, and is refused past either limit.
 
 Memory's code allows one hold at a time for each person. Reviews need several, so this adds a hold of
 its own beside it. Credits belong to a person, and there is no team balance: a team's instance names
@@ -158,8 +173,10 @@ want to use their own sign-ins and pay no credits.
 ## Steps
 Each one stops if the one before doesn't earn it.
 1. **Measure.** After yes 1 and 2: the image and sandbox on staging, run by hand on five of our own
-   pull requests, once with each model choice, posting nothing. Record tokens, cost, time and which
-   findings were right, beside a vendor's own review of the same five. It ends with real prices.
+   pull requests, posting nothing: three small, one of middle size and one large, smallest first. All five
+   run on `gpt-6.2-sol`, and all but the large one on KnightWatch's models too. By the estimates that is
+   under $90; it stops at $100 whatever is left. Record tokens, cost, time and which findings were
+   right, beside a vendor's own review of the same five. Test that the refusals above hold.
 2. **Our repository.** After yes 3: on request on yoke-is/yoke, posted by the App. Yoke pays.
 3. **Credits.** After yes 4: the hold, count and settle above, charged to our own accounts first.
 4. **Other people.** After yes 5: the public App, turning it on from the Deploy tab, automatic review.
@@ -170,7 +187,7 @@ Each one stops if the one before doesn't earn it.
 | 1 | A new hosted service that reads code from GitHub on Yoke's server and sends it to OpenAI | About $0.02 a review; about $22 for a thousand a month | 1 |
 | 2 | An OpenAI API account for it, paid by Yoke | Up to $100 for step 1, then stop | 1 |
 | 3 | Turning on the existing GitHub App's events, using it on yoke-is/yoke, and a monthly limit for our own reviews | Set from step 1's numbers | 2 |
-| 4 | The price: twice our model cost, in credits, with the maximum shown first | 200 credits for each $1 of model use | 3 |
+| 4 | The price: twice our model cost, in credits, within limits the payer approves | 200 credits for each $1 of model use | 3 |
 | 5 | Opening it to other people: a public App, a daily ceiling on our spend, and credits people can buy | The ceiling, set from step 1's numbers | 4 |
 
 No new App needs creating. Calling a paid service KnightWatch needs its authors' agreement: their
