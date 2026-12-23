@@ -76,7 +76,18 @@ it('names the project’s people from its tasks, before and after the host’s o
     // Someone else with the Mac's name is still in the project.
     say('beads', accountable(['Dana Mac', { id: 'm2', name: 'Dana Mac' }, { id: 'm1', name: 'Kim' }]));
     await vi.waitFor(async () => expect(await people()).toEqual(['Dana Mac', 'Kim']));
-    // An older Yoke sends no one with the tasks.
+    // In other letters too: the host's list of names merges the two.
+    say('beads', accountable(['Dana Mac', { id: 'm2', name: 'dana mac' }]));
+    await vi.waitFor(async () => expect(await people()).toEqual(['dana mac']));
+    // This person's own new name isn't someone else.
+    say('beads', accountable(['Dana Mac', { id: 'me', name: 'Owner Newname' }, { id: 'm1', name: 'Kim' }]));
+    await vi.waitFor(async () => expect(await people()).toEqual(['Kim']));
+    // A Yoke from before the choices sends names alone.
+    say('beads', accountable());
+    await vi.waitFor(async () => expect(await people()).toEqual(['Kim']));
+    say('beads', accountable([null, 7, {}, { id: 'm1' }] as unknown[]));
+    await vi.waitFor(async () => expect(await people()).toEqual([]));
+    // An older one still sends no one with the tasks.
     say('beads', { beads: [], omitted: 0 });
     await vi.waitFor(async () => expect(await people()).toEqual([]));
   } finally { f.bridge.dispose(); f.store.db.close(); }

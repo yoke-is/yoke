@@ -41,6 +41,8 @@ const openLive = vi.hoisted(() => vi.fn());
 vi.mock("./liveView", async (actual) => ({ ...(await actual<typeof import("./liveView")>()), openLive }));
 const openAgentPanel = vi.hoisted(() => vi.fn());
 vi.mock("./agentPanel", async (actual) => ({ ...(await actual<typeof import("./agentPanel")>()), openAgentPanel }));
+const signedIn = vi.hoisted(() => ({ person: null as { user_id: string; name: string } | null }));
+vi.mock("../signin", async (actual) => ({ ...(await actual<typeof import("../signin")>()), signedInPerson: () => signedIn.person }));
 const store = new Map<string, string>();
 vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k), clear: () => store.clear() });
 
@@ -73,6 +75,7 @@ describe("@-mentioning the project's people", () => {
     document.body.replaceChildren();
     app.state.role = "host";
     app.state.joined = null;
+    signedIn.person = null;
     app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }, { name: "marble", role: "eng" }] });
   });
 
@@ -310,10 +313,27 @@ describe("@-mentioning the project's people", () => {
     expect(call.mock.calls.filter(([cmd]) => cmd === "room_accountable")).toEqual([]);
   });
 
+  it("marks a mention of the host by their Mac's account name as theirs too, unless a member has that name", async () => {
+    signedIn.person = { user_id: "u1", name: "Dana" };
+    const { type, rows } = await composerOn();
+    const { ownHandles, selfHandles } = await import("./chatView");
+    expect(selfHandles(p as never)).toEqual(["Dana", "Ana", "Ana-Lee"]);
+    expect(ownHandles(p as never)).toEqual(expect.arrayContaining(["Dana", "Ana", "Ana-Lee"]));
+    // Offered once, by the name they go by.
+    await type("@");
+    expect(rows().filter((r) => r!.endsWith("You"))).toEqual(["Dana You"]);
+    members.push({ id: "m4", name: "Ana Lee", admitted: true, role: "collaborator" });
+    try {
+      expect(selfHandles(p as never)).toEqual(["Dana"]);
+    } finally {
+      members.splice(3);
+    }
+  });
+
   it("offers everyone let in to a project on the server, whatever their role", async () => {
     app.state.role = "guest";
     const person = (id: string, name: string, role: string, admitted = true) => ({ id, name, photo: null, role, admitted, online: false });
-    const people = [person("u1", "Ana Lee", "owner"), person("m9", "Sam", "collaborator"), person("u2", "Mary", "viewer"), person("u3", "Wren Ito", "viewer", false)];
+    const people = [person("u1", "Ana Lee", "owner"), person("m9", "Sam", "collaborator"), person("u2", "Mary", "viewer"), person("u3", "Wren Ito", "viewer", false), person("u4", "Someone with no name", "viewer")];
     app.state.joined = { room: "p", member: "m9", name: "Sam", host: null, server: { requests: {}, mine: false, people }, access: "collaborator", admitted: true };
     const { type } = await composerOn();
     await type("hi @");

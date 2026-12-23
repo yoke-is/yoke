@@ -13,6 +13,9 @@ import { signedInPerson } from "./signin";
 /** How often a guest's window asks the host's app again who is in the room. */
 const GUEST_READ_MS = 60_000;
 
+/** What a person without a name is called; it names no one, so it is never offered. */
+const NO_NAME = "Someone with no name";
+
 const HOST_RETRY_MS = 30_000;
 let hostName: string | null = null;
 let askingHost = false;
@@ -64,11 +67,11 @@ export function projectPeople(p: Project): Person[] {
     if (!room || room.room !== p.id) return [];
     const self = { name: room.name, self: true };
     if (room.server) {
-      const others = room.server.people.filter((m) => m.admitted && m.id !== room.member);
+      const others = room.server.people.filter((m) => m.admitted && m.id !== room.member && m.name !== NO_NAME);
       return [self, ...others.map((m) => ({ id: m.id, name: m.name, photo: m.photo }))];
     }
     const host = room.host?.name.trim() ? [{ name: room.host.name, photo: room.host.photo }] : [];
-    return [...host, self, ...(room.people ?? roomNames(p)).map((name) => ({ name }))];
+    return [...host, self, ...(room.people ?? roomNames(p)).filter((name) => name !== NO_NAME).map((name) => ({ name }))];
   }
   const members = admittedMembers(p).map((m) => ({ id: m.id, name: m.name, photo: m.photo }));
   // Without a room there is no one else to mention.
@@ -81,4 +84,11 @@ export function peopleMentions(p: Project, taken: Iterable<string>): PersonMenti
   const people = projectPeople(p);
   if (people.length || isGuestIn(p.id) || !ownName()) return personMentions(p.id, people, taken);
   return personMentions(p.id, [{ name: ownName(), self: true }], taken);
+}
+
+/** The host's handles by their Mac's account name, while they go by another: a member's window knows
+ *  them by it until their agents arrive, so a mention by it is of them too. Clear of `taken`. */
+export function accountHandles(p: Project, taken: Iterable<string>): string[] {
+  if (isGuestIn(p.id) || !hostName || hostName === ownName()) return [];
+  return personMentions(p.id, [{ name: hostName, self: true }], taken).map((m) => m.handle);
 }
