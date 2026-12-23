@@ -21,10 +21,11 @@ const where = (project: string) => {
   return p ? projectLabel(p, state.projects) : "";
 };
 
-/** A question waiting on the person. The same words from the same agent are the same question. */
+/** A question waiting on the person. The same words from the same agent are the same question, whatever
+ *  the agent is called now. Yoke's own notes can read the same for two messages, so theirs say which. */
 export function questionItem(i: InboxItem): DismissItem {
   const said = stripMarkers(i.text);
-  return { key: itemKey("ask", i.project, i.who, fingerprint(said)), ask: "", title: `${i.who}: ${firstLine(said, TITLE)}`, where: i.projectName, logged: `A question in ${i.projectName}` };
+  return { key: itemKey("ask", i.project, i.asker ?? "", fingerprint(said), ...(i.about ? [i.about] : [])), ask: "", title: `${i.who}: ${firstLine(said, TITLE)}`, where: i.projectName, logged: `A question in ${i.projectName}` };
 }
 
 /** A mention of the person, or a reply in their thread. */

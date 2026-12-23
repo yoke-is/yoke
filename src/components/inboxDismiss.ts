@@ -17,6 +17,15 @@ export function dismissItem(item: DismissItem) {
   queueMicrotask(() => document.querySelector<HTMLButtonElement>(".inbox-dismissed-note button")?.focus({ preventScroll: true }));
 }
 
+/** Put `item` back, and move to its row, or to `next` when that is on the page. */
+function restore(item: DismissItem, next?: string) {
+  putBack(item);
+  queueMicrotask(() => {
+    const at = (key: string) => document.querySelector<HTMLElement>(`[data-focus-key="${CSS.escape(key)}"]`);
+    ((next && at(next)) || at(`inbox-dismiss ${item.key}`))?.focus();
+  });
+}
+
 /** The note after a dismissal, kept while it says the same so it is announced once. */
 let note: { from: string; el: HTMLElement } | null = null;
 
@@ -25,7 +34,7 @@ export function dismissedNote(): HTMLElement | null {
   if (!latest && !problem) return (note = null);
   const from = JSON.stringify([latest?.key, latest?.title, problem]);
   if (note?.from === from) return note.el;
-  const undo = latest ? focusKeyed(button("Undo", () => putBack(latest), "link"), "inbox-dismiss-undo") : null;
+  const undo = latest ? focusKeyed(button("Undo", () => restore(latest), "link"), "inbox-dismiss-undo") : null;
   const el = h("p", { class: "inbox-dismissed-note", role: "status" }, problem || `Dismissed “${latest!.title}”.`, undo ? " " : null, undo);
   note = { from, el };
   return el;
@@ -36,8 +45,9 @@ let listOpen = false;
 /** What is dismissed and still waiting, each with Put back; null when there is none. */
 export function dismissedSection(items: readonly DismissItem[]): HTMLElement | null {
   if (!items.length) return null;
-  const list = h("ul", { class: "inbox-items" }, ...items.map((item) => {
-    const back = focusKeyed(button("Put back", () => putBack(item), "link inbox-put-back"), `inbox-put-back ${item.key}`);
+  const list = h("ul", { class: "inbox-items" }, ...items.map((item, n) => {
+    const next = items[n + 1] ?? items[n - 1];
+    const back = focusKeyed(button("Put back", () => restore(item, next && `inbox-put-back ${next.key}`), "link inbox-put-back"), `inbox-put-back ${item.key}`);
     back.setAttribute("aria-label", `Put back ${item.title}`);
     return h("li", { class: "inbox-dismissed-row" }, h("span", { class: "inbox-project" }, item.where), h("span", { class: "inbox-text" }, item.title), back);
   }));

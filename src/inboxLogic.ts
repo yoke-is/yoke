@@ -3,7 +3,7 @@
  *  project, kept for each person on this Mac: the key of the last event seen. What comes after it in
  *  the thread is new. Thread order decides, not timestamps, which come from more than one clock; the
  *  threads given are the backend's saved copies, which only grow. */
-import { drawnPlaces, eventKey, isQuiet, isRoomConversation, talkIn, waitingAsksAt, type Author, type ChatEvent } from "./thread";
+import { drawnPlaces, eventKey, isQuiet, isRoomConversation, talkIn, waitingAsksAt, yokeNoteOn, type Author, type ChatEvent } from "./thread";
 import { isSelectionBlock } from "./drag/selection";
 
 export interface InboxItem {
@@ -20,6 +20,8 @@ export interface InboxItem {
   mention?: string;
   /** Who to @-name to answer a question: the agent or bot that asked; none for the Concierge. */
   asker?: string;
+  /** For a note of Yoke's own: the message it is about. Two about different messages can read the same. */
+  about?: string;
   /** A question waiting on the viewer that came after their read cursor, so they haven't seen it.
    *  Mentions and replies are listed only when they came after it, so they need no mark. */
   fresh?: true;
@@ -181,7 +183,8 @@ export function inboxOf(
     for (const { ask: e, at } of waitingAsksAt(talk, viewer, p.reachable)) {
       if (!("text" in e)) continue;
       const by = asker(e);
-      add(out.answer, { ...item(e, who(e) ?? ""), ...(by ? { asker: by } : {}), ...(unseen.has(drawn[at].key) ? { fresh: true as const } : {}) });
+      const about = yokeNoteOn(e);
+      add(out.answer, { ...item(e, who(e) ?? ""), ...(by ? { asker: by } : {}), ...(about ? { about } : {}), ...(unseen.has(drawn[at].key) ? { fresh: true as const } : {}) });
     }
     if (!(p.id in read)) continue;
     // Newest first, so of several answers to one message the latest is the one listed.

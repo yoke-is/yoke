@@ -58,7 +58,8 @@ vi.mock("./beadChip", () => ({ beadChip: (id: string) => id }));
 vi.mock("./markdownView", () => ({ markdown: (text: string) => [text] }));
 vi.mock("./prPill", () => ({ prPill: () => null }));
 vi.mock("./needsYouTasks", () => ({ needsYouTasks: (p: string) => [...(chat.beadNeedsYou.get(p) ?? [])] }));
-vi.mock("./chatView", () => ({ showInChat: vi.fn(), showAnswerInChat: vi.fn(), ownHandles: () => [], selfHandles: () => [] }));
+const handles = vi.hoisted(() => ({ own: [] as string[] }));
+vi.mock("./chatView", () => ({ showInChat: vi.fn(), showAnswerInChat: vi.fn(), ownHandles: () => handles.own, selfHandles: () => [] }));
 vi.mock("./agentChatLogPanel", () => ({ agentChatLogOpen: () => false }));
 vi.mock("./liveView", () => ({ liveCook: () => null, openLive: vi.fn() }));
 vi.mock("../attention", async (original) => ({ ...(await original<object>()), tellAboutTask: vi.fn() }));
@@ -106,6 +107,7 @@ beforeEach(() => {
   outside.light = null;
   outside.facts = [];
   outside.unread = [];
+  handles.own = [];
   outside.held = [];
   live.read.clear();
   live.open.clear();
@@ -529,4 +531,42 @@ it("what the core keeps names the item without anyone's words", async () => {
   dismissButtons()[0].click();
   await w.settle();
   expect([...core.items.values()].map((d: Dismissed) => d.title)).toEqual(["A question in Yoke"]);
+});
+
+const undelivered = (about: string, at: number): ChatEvent => ({ type: "agent_chat", id: `not-delivered-${about}`, at, from: { name: "Yoke", project: "p" }, to: { name: "AP", project: "p" }, text: `${NEEDS_ANSWER_MARKER}\nAgent message was not delivered. Check AP's live screen before submitting a new request.`, reply_to: about, is_final: true });
+
+it("Yoke's notes about two messages are two items, though they read the same", async () => {
+  chat.threads.set("p", [undelivered("r1", 10)]);
+  const w = await open();
+  expect(w.badge()).toBe(1);
+  dismissButtons()[0].click();
+  await w.settle();
+  expect(w.badge()).toBe(0);
+  chat.threads.set("p", [undelivered("r1", 10), undelivered("r2", 20)]);
+  await w.settle();
+  expect(w.badge()).toBe(1);
+  expect(dismissButtons()).toHaveLength(1);
+});
+
+it("a dismissed question stays dismissed when the Concierge is renamed", async () => {
+  kinds.question.wait();
+  const w = await open();
+  dismissButtons()[0].click();
+  await w.settle();
+  app.state.projects = [{ ...PROJECT, chief: "Robin" }];
+  await w.settle();
+  expect(w.badge()).toBe(0);
+  expect(core.items.size).toBe(1);
+});
+
+it("a dismissed mention leaves the unread count and its project's blue mark", async () => {
+  read("sent|s1");
+  handles.own = ["ana"];
+  chat.threads.set("p", [SENT, { type: "sent", id: "m1", at: Date.now(), text: "@ana can you check the copy?", to: "p", label: "AD", author: { id: "m0", name: "Priya Nair", role: "guest" } }]);
+  const w = await open();
+  const { inboxUnreadCount, mentionCounts } = await import("./inboxView");
+  expect([inboxUnreadCount(), mentionCounts().get("p")]).toEqual([1, 1]);
+  dismissButtons()[0].click();
+  await w.settle();
+  expect([inboxUnreadCount(), mentionCounts().get("p")]).toEqual([0, undefined]);
 });

@@ -847,6 +847,9 @@ export function waitingOnYou(events: ChatEvent[], viewer: Author, reachable: Rea
 /** The message a line of Yoke's own is about. An agent's lines on a message come from a file. */
 const yokeLineOn = (e: ChatEvent): string | undefined => (e.type === "agent_chat" && !e.file ? e.reply_to : undefined);
 
+/** For a note of Yoke's own, the message it is about, or the note itself when it is about none. */
+export const yokeNoteOn = (e: ChatEvent): string | undefined => yokeLineOn(e) ?? (e.type === "agent_chat" && !e.file && e.from.name === YOKE ? e.id : undefined);
+
 /** Whether its agent is known to be on message `id`: the latest word on it (read as
  *  [`pickupDoubted`] reads it) is a progress reply, the agent's own line about it, or Yoke's line
  *  that the agent picked it up. */

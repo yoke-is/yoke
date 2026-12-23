@@ -752,7 +752,8 @@ export function inboxView(): HTMLElement {
     markSeen(savedThreads());
     for (const i of inbox.mentions) if (i.mention) markOpened(browserStore(), i.project, i.mention);
     // Done news isn't listed, but it is this Mac's news too: it goes with the rest.
-    // What was dismissed isn't on this page, so it stays as it was.
+    // A dismissed task's news isn't on this page, so it stays. Messages are read up to a point in
+    // the chat, so dismissed ones are read with the rest.
     seenTaskNews(listed(newsHere(), newsItem));
     for (const d of dms) void call("dm_read", { id: d.project, with: d.with, at: d.at }).then(() => refreshDms(), () => {});
     render();

@@ -143,6 +143,38 @@ async function cardAndReturn() {
   await context.close();
 }
 
+/** Dismissing a row far down keeps Undo in sight, and Undo and Put back leave the keyboard on the list. */
+async function farDown() {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 300 } });
+  const page = await context.newPage();
+  page.setDefaultTimeout(10_000);
+  await page.goto(`${process.env.YOKE_MOCK_URL}?asks&needs=8&merge=49&silent`);
+  await openInbox(page);
+  const last = page.locator('.inbox .inbox-dismiss').last();
+  await last.waitFor({ state: 'attached' });
+  const label = await last.getAttribute('aria-label');
+  const focused = () => page.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.textContent);
+  await last.focus();
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(300);
+  const seen = await page.locator('.inbox-dismissed-note button').evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    return { top: r.top, bottom: r.bottom, hit: document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2) === el, scrolled: [...document.querySelectorAll('*')].some((x) => x.scrollTop > 250) };
+  });
+  assert.ok(seen.scrolled && seen.top >= 0 && seen.bottom <= 300 && seen.hit, `Undo is in sight: ${JSON.stringify(seen)}`);
+  await page.screenshot({ path: `${out}/far-down.png` });
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(100);
+  assert.equal(await focused(), label, 'Undo moves to the row it put back');
+  await page.keyboard.press('Enter');
+  await page.locator('.inbox-dismissed-toggle').click();
+  await page.locator('.inbox-put-back').focus();
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(100);
+  assert.equal(await focused(), label, 'Put back moves to the row');
+  await context.close();
+}
+
 /** With no pointer to hover, Dismiss always shows. */
 async function touch() {
   const context = await browser.newContext({ viewport: { width: 760, height: 900 }, hasTouch: true, isMobile: true });
@@ -157,7 +189,7 @@ async function touch() {
 
 try {
   const main = 'asks&needs=2&merge=49&hands&silent';
-  await Promise.all([eachKind(main, 1280), eachKind('members=3&held=1&relay=up', 1280), eachKind('notpickedup', 1280), cardAndReturn(), touch()]);
+  await Promise.all([eachKind(main, 1280), eachKind('members=3&held=1&relay=up', 1280), eachKind('notpickedup', 1280), cardAndReturn(), farDown(), touch()]);
   await Promise.all([
     eachKind(main, 760),
     eachKind('prompt&silent', 1280, '.inbox .agent-prompt .inbox-dismiss'),
