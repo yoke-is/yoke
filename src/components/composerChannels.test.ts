@@ -409,6 +409,46 @@ describe("spoken words, when their channel goes", () => {
   });
 });
 
+describe("spoken words edited with no beforeinput", () => {
+  // An edit that fires input with no beforeinput first, as some input tools do, after the voice
+  // composer replaced the box's words.
+  const bare = (text: string) => {
+    box().value = text;
+    box().dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    vi.resetModules();
+    document.hasFocus = () => true;
+    composer = await import("./composer");
+    panel = await import("./channelsPanel");
+    draw();
+    composer.composerShown();
+    await vi.advanceTimersByTimeAsync(10);
+    panel.choose("p", "c1");
+    document.querySelector<HTMLButtonElement>('[data-mode="speak"]')!.click();
+    await vi.advanceTimersByTimeAsync(10);
+  });
+  it("said in a private channel, then edited in General, they still wait for a choice", async () => {
+    hear!({ type: "speaking", speaking: true } as VoiceEvent);
+    hear!({ type: "partial", text: "Our secret" } as VoiceEvent);
+    hear!({ type: "speaking", speaking: false } as VoiceEvent);
+    hear!({ type: "speech-end" } as VoiceEvent);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(box().value).toBe("Our secret");
+    panel.revealChannel("p", "m9", {});
+    draw();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(asks()).toContain("for secret");
+    bare("Our secret!");
+    await vi.advanceTimersByTimeAsync(20_000);
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(went()).toEqual([]);
+    expect(asks()).toContain("for secret");
+  });
+});
+
 describe("words when the chat moves to another channel by itself", () => {
   it("a jump to a message in General leaves them for their channel until the person chooses", async () => {
     type("Our secret");
@@ -436,6 +476,19 @@ describe("words when the chat moves to another channel by itself", () => {
     expect(asks()).toBe("");
     await enter();
     expect(went()).toEqual([["Hello all", "general"]]);
+  });
+
+  it("words whose every letter changes case, as a Make Upper Case tool does, are still for their channel", async () => {
+    type("our secret");
+    panel.revealChannel("p", "m9", {});
+    draw();
+    expect(asks()).toContain("for secret");
+    box().dispatchEvent(new InputEvent("beforeinput", { inputType: "insertReplacementText", bubbles: true, cancelable: true }));
+    box().value = "OUR SECRET";
+    box().dispatchEvent(new InputEvent("input", { inputType: "insertReplacementText", bubbles: true }));
+    await enter();
+    expect(went()).toEqual([]);
+    expect(asks()).toBe("You wrote this message for secret. Choose where it goes:");
   });
 
   it("a channel the person chooses takes them, as before", async () => {
@@ -749,6 +802,27 @@ describe("content written in more than one channel, or after the chat moved", ()
     await flush();
     expect(went()).toEqual([["First", "c1"], ["Second", "c1"]]);
     expect(box().value).toContain("First");
+  });
+
+  it("refused while a later message waits for it, words changed with no key pressed first still ask where they go", async () => {
+    let refuse!: (e: unknown) => void;
+    answer = () => new Promise((_, no) => (refuse = no));
+    type("First");
+    await enter();
+    await lendOut();
+    type("Second");
+    await enter();
+    answer = async () => null;
+    refuse({ kind: "failed", message: "no" });
+    await flush();
+    await flush();
+    expect(went()).toEqual([["First", "c1"], ["Second", "c1"]]);
+    expect(box().value).toBe("First");
+    jump("m9");
+    type("First!");
+    await enter();
+    expect(went()).toHaveLength(2);
+    expect(asks()).toBe("You wrote this message for secret. Choose where it goes:");
   });
 
   it("words waiting for an earlier message hold up an update", async () => {

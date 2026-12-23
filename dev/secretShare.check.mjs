@@ -82,7 +82,8 @@ try {
   };
 
   await dialog.waitFor();
-  assert.equal(await visibility.inputValue(), 'anyone');
+  assert.equal(await visibility.inputValue(), 'members', 'A new link is for project members');
+  await visibility.selectOption('anyone');
   assert.deepEqual(await calls(), [], 'Opening a share dialog does not create a link');
   await control('Create link').click();
   await waitForCall('create');

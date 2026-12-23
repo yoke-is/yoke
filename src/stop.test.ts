@@ -6,7 +6,7 @@ const reload = vi.fn();
 vi.mock("./app", () => ({ call: (...a: unknown[]) => call(...a), render: vi.fn(), loadProjects: (...a: unknown[]) => reload(...a) }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 
-const { loadStop, stop, stopAll, stopBar } = await import("./stop");
+const { loadStop, stop, stopAll, stopBar, watchStop } = await import("./stop");
 const { onStop } = await import("./stopSignal");
 const running = { stopped: false, running: ["Terminals"], saved: true, global_key: true };
 
@@ -119,4 +119,25 @@ it("retries deferred project swarm setup once after Resume", async () => {
   call.mockReset();reload.mockClear();stop.state={...running,stopped:true};call.mockResolvedValue(running);
   await loadStop();expect(reload).toHaveBeenCalledTimes(1);
   await loadStop();expect(reload).toHaveBeenCalledTimes(1);
+});
+
+describe("⌘. in the window", () => {
+  it("stops everything at once, even from a focused field, with no confirmation", async () => {
+    call.mockReset();
+    call.mockImplementation(async (cmd: string) => (cmd === "stop_all" ? { ...running, stopped: true } : running));
+    stop.state = running;
+    watchStop();
+    const field = document.createElement("input");
+    document.body.append(field);
+    field.focus();
+    const swallowed = vi.fn((e: Event) => e.stopPropagation());
+    field.addEventListener("keydown", swallowed);
+    const press = new KeyboardEvent("keydown", { key: ".", metaKey: true, bubbles: true, cancelable: true });
+    field.dispatchEvent(press);
+    expect(call).toHaveBeenCalledWith("stop_all", { by: "key" });
+    expect(press.defaultPrevented).toBe(true);
+    expect(swallowed).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(stop.state?.stopped).toBe(true));
+    field.remove();
+  });
 });
