@@ -249,10 +249,10 @@ static LABELLED: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         ),
         // `curl -u name:password`.
         &format!(
-            r#"(?i)(?:^|\s){user}(?P<n>(?:[^\s:"'+$()`]|\+[^\s:"'%])[^\s:"']*):(?:{quoted}|(?P<y>(?:[^\s"'`/]|/[^\s/])\S*))"#
+            r#"(?i)(?:^|\s){user}(?P<n>(?:[^\s:"'+)]|\+[0-9])[^\s:"']*):(?:{quoted}|(?P<y>(?:[^\s"'`/]|/[^\s/])\S*))"#
         ),
         &format!(
-            r#"(?i)(?:^|\s){user}(?:"(?P<n>(?:[^\s:"+]|\+[^\s:"%])[^\s:"]*):(?P<v>(?:\\.|[^"\\\n])+)|'(?P<m>(?:[^\s:'+]|\+[^\s:'%])[^\s:']*):(?P<w>[^'\n]+))"#
+            r#"(?i)(?:^|\s){user}(?:"(?P<n>(?:[^\s:"+]|\+[0-9])[^\s:"]*):(?P<v>(?:\\.|[^"\\\n])+)|'(?P<m>(?:[^\s:'+]|\+[0-9])[^\s:']*):(?P<w>[^'\n]+))"#
         ),
         r"(?i)\b(?:authorization\s*:\s*)?(?:bearer|basic)\s+(?P<v>[A-Za-z0-9._~+/=-]{16,})",
         r"(?i)\b(?:set-)?cookie\s*:\s*(?P<v>[^\s=:;,]+=[^\n]+)",
@@ -337,7 +337,7 @@ pub fn redact_for_memory(text: &str) -> String {
                 .is_some_and(|(n, v)| {
                     let closing = ['`', '"', '\'', '.', ',', ';', ')', ']'];
                     let (n, v) = (n.as_str(), v.as_str().trim_end_matches(closing));
-                    n == v || (number(n) && number(v))
+                    n == v || (number(n) && number(v)) || (n.starts_with('$') && v.starts_with('$'))
                 })
             {
                 continue;
@@ -533,6 +533,9 @@ mod tests {
             "curl -u me+ci@example.com:hunter2 host",
             "curl -fsSu me:hunter2 host",
             "curl -u 12345:hunter2 host",
+            "curl -u $USER:hunter2 host",
+            "curl -u `whoami`:hunter2 host",
+            "curl -u 'me:two hunter2' host",
             "curl -u +15551234567:hunter2 host",
             r#"curl -u "+15551234567:hunter2" host"#,
             r#"curl -u 12345:"two hunter2" host"#,
@@ -596,7 +599,8 @@ mod tests {
             "date -u +%Y-%m-%dT%H:%M:%SZ and docker run -u 1000:1000 app",
             r#"date -u "+%Y-%m-%dT%H:%M:%SZ" and docker run -u node:node app"#,
             r#"`docker run -u 1000:1000`, (docker run -u 1000:1000) or -u "node:node"."#,
-            "docker run -u $(id -u):$(id -g) app",
+            "docker run -u $(id -u):$(id -g) app, -u $UID:$GID or -u 'node:node'",
+            "date -u +[%H:%M:%S] or date -u +T%H:%M",
             "use cookie::Cookie; then the cookie: the banner that asks",
             "the --token option, or --password for a prompt",
             "`--token option`, the --token option? and the --secret parameter;",
