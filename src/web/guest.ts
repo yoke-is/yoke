@@ -208,6 +208,7 @@ export class GuestRoom {
     if (!this.host || f.from !== this.host) return;
     if (f.type === 'yjs') { await this.onCanvasPart(f.body, f.seq); return; }
     if (f.seq !== undefined && f.seq <= (this.record.last_seq ?? 0)) {
+      this.takeAnswer(f);
       // An ack this tab already has, from storage, can still be the last one a recovery waited for.
       if (f.type === 'ack' && this.recovered && !this.stopped && await this.save()) this.settle();
       // Another tab stored it, and a read of the store since brought it here.
@@ -227,7 +228,6 @@ export class GuestRoom {
       this.hearHost(); this.env.changed(); return;
     }
     let applied = false;
-    let answer: { id: string; ack: AskAck } | undefined;
     // Merge each frame with the stored row so another tab's queued text is never replaced.
     const saved = await this.save(record => {
       // Not readable yet. The relay replays from last_seq after the key comes.
@@ -249,7 +249,6 @@ export class GuestRoom {
         if (f.type === 'ack' && body.id === opened.id) {
           const pending = record.outbox?.find(p => p.id === body.id);
           if (pending) pending.ack = body.ack;
-          if (this.asks.has(opened.id)) answer = { id: opened.id, ack: body.ack };
         }
       }
       const shown = new Set(Object.values(record.events ?? {}).map(e => (e as { id?: string }).id));
@@ -258,13 +257,27 @@ export class GuestRoom {
       applied = true;
     });
     // Another tab may have stored this ack already.
-    if (saved && f.type === 'ack') this.settle();
+    if (saved && f.type === 'ack') { this.takeAnswer(f); this.settle(); }
     // Another tab stored it first: the save brought it here, and this tab still has to show it.
     if (saved && !applied) this.env.changed();
     if (!saved || !applied) return;
-    if (answer) this.asks.get(answer.id)?.answered(answer.ack);
     if (f.type !== 'registry' && f.type !== 'dm') this.hearHost();
     this.env.changed();
+  }
+  /** Gives an ack to the ask of this tab's it answers. Only this tab knows of the ask, so it counts
+   * even when another tab stored the frame first. */
+  private takeAnswer(f: Record<string, any>) {
+    if (f.type !== 'ack' || !this.asks.size) return;
+    const key = parseKey(this.record.key);
+    if (!key) return;
+    let id: string, ack: AskAck;
+    try {
+      const opened = open(key, 'host', 'ack', this.record.room, String(f.body));
+      const body = JSON.parse(new TextDecoder().decode(opened.plain));
+      if (body.id !== opened.id) return;
+      id = opened.id; ack = body.ack;
+    } catch { return; }
+    this.asks.get(id)?.answered(ack);
   }
   /** Tells the bridge a join this connection finished needs it no longer: the key came and every
    * queued message reached the relay. The bridge stops this room, so a later call does nothing. */
@@ -364,7 +377,8 @@ export class GuestRoom {
       return Array.isArray(members) && members.every(m =>
         m && typeof m.id === 'string' && typeof m.name === 'string' && typeof m.admitted === 'boolean'
         && (m.role === undefined || ['owner', 'lead', 'collaborator', 'viewer'].includes(m.role))) ? members as Member[] : undefined;
-    }, { owner: true, failed: "The host's Yoke couldn't list the people in this project. Try again.",
+    }, { owner: true, tooOld: "The host's Yoke needs an update before an Owner can do this.",
+      failed: "The host's Yoke couldn't list the people in this project. Try again.",
       unreadable: "The host's Yoke didn't send a readable member list. Try again." });
   }
 
@@ -374,14 +388,15 @@ export class GuestRoom {
     if (this.record.access === 'viewer') throw new Error("A Viewer can read every public channel, but can't join or leave one.");
     const joined = await this.askHost({ do: join ? 'join_channel' : 'leave_channel', channel },
       answer => answer?.channel?.channel === channel && typeof answer.channel.joined === 'boolean' ? answer.channel.joined as boolean : undefined,
-      { failed: "The host's Yoke couldn't change who is in that channel. Try again.",
+      { tooOld: "The host's Yoke needs an update before you can join or leave a channel.",
+        failed: "The host's Yoke couldn't change who is in that channel. Try again.",
         unreadable: 'The host answered with something else; try again.' });
     if (await this.save(record => noteJoined(record, channel, joined))) this.env.changed();
   }
 
   /** Asks the host's app to do `ask` for this person and gives what `read` makes of its answer,
    *  sealed with a key only the two hold. `owner`: the host does it only for an Owner. */
-  private async askHost<T>(ask: object, read: (answer: any) => T | undefined, { owner = false, failed, unreadable }: { owner?: boolean; failed: string; unreadable: string }): Promise<T> {
+  private async askHost<T>(ask: object, read: (answer: any) => T | undefined, { owner = false, tooOld, failed, unreadable }: { owner?: boolean; tooOld: string; failed: string; unreadable: string }): Promise<T> {
     if (!await this.save() || this.stopped) throw new RoomChangedError();
     if (owner && this.record.access !== 'owner') throw new Error(MEMBER_OWNER_ONLY);
     const key = parseKey(this.record.key);
@@ -400,7 +415,7 @@ export class GuestRoom {
         if (ack?.status === 'refused' || ack?.status === 'failed') {
           const reason = typeof ack.error === 'string' ? ack.error : '';
           return fail(new Error(reason.startsWith('not a message')
-            ? "The host's Yoke needs an update before an Owner can do this."
+            ? tooOld
             : reason || failed));
         }
         if (ack?.status !== 'answered') return;

@@ -550,6 +550,8 @@ struct Asking {
     held: bool,
     /// The new agent's name, for an Owner's ask to add one.
     hire: Option<String>,
+    /// What to say when the host's Yoke predates this ask.
+    too_old: &'static str,
 }
 
 /// What an Owner's ask to add an agent came to.
@@ -687,6 +689,10 @@ pub const HOST_TOO_OLD_FOR_AGENTS: &str =
 
 /// What the guest says when the host's Yoke predates Owners' asks and refuses one.
 pub const HOST_TOO_OLD: &str = "The host's Yoke needs an update before an Owner can do this.";
+
+/// The same for joining and leaving a channel, which a Collaborator can do too.
+const HOST_TOO_OLD_FOR_CHANNELS: &str =
+    "The host's Yoke needs an update before you can join or leave a channel.";
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -1010,6 +1016,12 @@ impl GuestRoom {
             OwnerAsk::Hire { name, .. } => Some(name.clone()),
             _ => None,
         };
+        let too_old = match &ask {
+            OwnerAsk::JoinChannel { .. } | OwnerAsk::LeaveChannel { .. } => {
+                HOST_TOO_OLD_FOR_CHANNELS
+            }
+            _ => HOST_TOO_OLD,
+        };
         let (id, reply) = (new_id(), RoomKey::random());
         let body = GuestAsk {
             ask,
@@ -1035,6 +1047,7 @@ impl GuestRoom {
             answer: None,
             held: false,
             hire,
+            too_old,
         });
         Ok(id)
     }
@@ -1083,7 +1096,7 @@ impl GuestRoom {
             ),
             // A host that predates asks reads one as a message it can't parse.
             Ack::Refused { error } if error.starts_with(NOT_A_MESSAGE) => {
-                Some(Err(HOST_TOO_OLD.into()))
+                Some(Err(a.too_old.into()))
             }
             Ack::Refused { error } | Ack::Failed { error } => Some(Err(sentence(error))),
             // Kept for the host's Approve: the answer comes when they give it.
@@ -10512,6 +10525,29 @@ pub(crate) mod tests {
         let mut seq = 0;
         g.on_frame(relayed(vec![old], HOST, &mut seq).remove(0), Instant::now());
         assert_eq!(g.answer(&id), Some(Err(HOST_TOO_OLD.into())));
+        // A Collaborator joins and leaves channels, so that answer isn't about Owners.
+        g.hello(true, None, Some(Collaborator));
+        let channel = || "c-eng".to_string();
+        for ask in [
+            OwnerAsk::JoinChannel { channel: channel() },
+            OwnerAsk::LeaveChannel { channel: channel() },
+        ] {
+            let id = g.ask(ask).unwrap();
+            let old = h.ack(
+                &id,
+                &Ack::Refused {
+                    error: "not a message: unknown variant `join_channel`".into(),
+                },
+            );
+            g.on_frame(relayed(vec![old], HOST, &mut seq).remove(0), Instant::now());
+            assert_eq!(
+                g.answer(&id),
+                Some(Err(
+                    "The host's Yoke needs an update before you can join or leave a channel."
+                        .into()
+                ))
+            );
+        }
         g.removed();
         assert!(g.ask(OwnerAsk::Members).is_err());
     }

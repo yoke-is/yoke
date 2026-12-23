@@ -95,6 +95,39 @@ it('joins and leaves a public channel in the browser through the host’s sealed
   } finally { f.bridge.dispose(); f.store.db.close(); }
 });
 
+it.each([['before', false], ['while', true]])('joins a channel when another tab stored the host’s answer %s this tab took it', async (_when, during) => {
+  const f = await rosterBridge('collaborator', true);
+  const bytes = (data: unknown) => new TextEncoder().encode(JSON.stringify(data));
+  const stored = () => f.store.rooms(f.person).then(([saved]) => f.store.updateRoom(f.person, saved, record => { record.last_seq = 5; }));
+  f.send.mockImplementation(async text => {
+    const { id, plain } = open(f.key, 'guest', 'send', f.room, JSON.parse(text).body);
+    const { ask, reply } = JSON.parse(new TextDecoder().decode(plain));
+    const answer = seal(parseKey(reply)!, 'host', 'answer', f.room, id, bytes({ channel: { channel: ask.channel, joined: true } }));
+    await stored();
+    // This tab has read the other's row before the frame comes, or reads it only as it saves the frame.
+    if (!during) f.frame({ type: 'hello', host: f.host, member: 'me', admitted: true, access: 'collaborator' });
+    f.frame({ type: 'ack', from: f.host, seq: 5, body: seal(f.key, 'host', 'ack', f.room, id, bytes({ id, ack: { status: 'answered', reply: answer } })) });
+  });
+  try {
+    await expect(f.bridge.invoke('guest_channel_join', { id: f.room, channel: 'c-eng', join: true })).resolves.toBeNull();
+  } finally { f.bridge.dispose(); f.store.db.close(); }
+});
+
+it.each([
+  ['owner', 'guest_members', { act: 'list' }, 'before an Owner can do this.'],
+  ['collaborator', 'guest_channel_join', { channel: 'c-eng', join: true }, 'before you can join or leave a channel.'],
+])('says what an outdated host needs updating for: %s, %s', async (access, command, args, said) => {
+  const f = await rosterBridge(access, true);
+  const bytes = (data: unknown) => new TextEncoder().encode(JSON.stringify(data));
+  f.send.mockImplementation(text => {
+    const { id } = open(f.key, 'guest', 'send', f.room, JSON.parse(text).body);
+    f.frame({ type: 'ack', from: f.host, seq: 1, body: seal(f.key, 'host', 'ack', f.room, id, bytes({ id, ack: { status: 'refused', error: 'not a message: unknown field `ask`' } })) });
+  });
+  try {
+    await expect(f.bridge.invoke(command, { id: f.room, ...args })).rejects.toThrow(`The host's Yoke needs an update ${said}`);
+  } finally { f.bridge.dispose(); f.store.db.close(); }
+});
+
 it('refuses a roster that names a role this browser doesn’t know', async () => {
   const f = await rosterBridge('owner', true);
   f.send.mockImplementation(text => {
