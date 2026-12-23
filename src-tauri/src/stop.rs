@@ -1279,6 +1279,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "hands_set_done",
     // Add agent's model list reads a local file and starts nothing.
     "agent_models",
+    // Which saved Codex accounts it can offer: files on this Mac, and kitchen's own list and help.
+    "codex_accounts",
     // The Library is files on this Mac; adding a link fetches nothing.
     "library_add",
     "library_add_attachment",

@@ -138,6 +138,10 @@ describe("Add agent's account picker", () => {
       ["codex-default", null],
       ["cx2", "not yet usable by agents"],
     ]);
+    const cx2 = (codex: { supported: boolean; sign_in_again: string[] }) => accountChoices(accounts, "codex", now, codex).find((c) => c.id === "cx2")!.disabled;
+    expect(cx2({ supported: false, sign_in_again: [] })).toBe("not yet usable by agents");
+    expect(cx2({ supported: true, sign_in_again: ["cx2"] })).toBe("sign in to it again to use it");
+    expect(cx2({ supported: true, sign_in_again: [] })).toBeNull();
   });
 
   it("starts on the usable account with the most headroom, never a signed-out one", () => {
@@ -250,6 +254,7 @@ describe("Add agent's account picker", () => {
     expect(signinText({ state: "failed", provider: "claude", message: "It timed out." })).toBe("It timed out.");
     expect(signinText({ state: "saved", account: { id: "1", provider: "claude", label: "w@x.com" } })).toBe("Saved w@x.com. New agents can use it from now on.");
     expect(signinText({ state: "saved", account: { id: "2", provider: "codex", label: "Second" } })).toContain("once multiple Codex accounts are supported");
+    expect(signinText({ state: "saved", account: { id: "2", provider: "codex", label: "Second" } }, true)).toBe("Saved Second. New agents can use it from now on.");
   });
 });
 
