@@ -27,13 +27,17 @@ pub enum Callback {
 
 impl Callback {
     /// `built`: this build's `HTTPS_CALLBACK`. `supported`: whether this iOS takes an https
-    /// callback, asked only of a build that would use one.
-    pub fn pick(built: Option<&str>, supported: impl FnOnce() -> bool) -> Callback {
-        if built == Some("1") && supported() {
+    /// callback, asked only of a build that would use one. An iOS that can't say fails the sign-in
+    /// rather than ending it at the scheme.
+    pub fn pick<E>(
+        built: Option<&str>,
+        supported: impl FnOnce() -> Result<bool, E>,
+    ) -> Result<Callback, E> {
+        Ok(if built == Some("1") && supported()? {
             Callback::Https
         } else {
             Callback::Scheme
-        }
+        })
     }
 
     pub fn url(self) -> &'static str {
@@ -572,11 +576,13 @@ mod tests {
 
     #[test]
     fn only_a_build_made_for_it_on_an_ios_that_takes_it_ends_on_yoke_is() {
-        assert_eq!(Callback::pick(Some("1"), || true), Callback::Https);
-        assert_eq!(Callback::pick(Some("1"), || false), Callback::Scheme);
+        let pick = |answer: Result<bool, &'static str>| Callback::pick(Some("1"), || answer);
+        assert_eq!(pick(Ok(true)), Ok(Callback::Https));
+        assert_eq!(pick(Ok(false)), Ok(Callback::Scheme));
+        assert_eq!(pick(Err("no answer")), Err("no answer"));
         for built in [None, Some(""), Some("0")] {
-            let asked = || panic!("this build never asks iOS");
-            assert_eq!(Callback::pick(built, asked), Callback::Scheme);
+            let asked = || -> Result<bool, &str> { panic!("this build never asks iOS") };
+            assert_eq!(Callback::pick(built, asked), Ok(Callback::Scheme));
         }
     }
 

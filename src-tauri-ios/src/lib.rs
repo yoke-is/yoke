@@ -296,7 +296,11 @@ async fn sign_in_with(app: tauri::AppHandle, session: &Session) -> Result<Accoun
         Callback::pick(auth::HTTPS_CALLBACK, || sheet.web_auth().takes_https())
     })
     .await
-    .unwrap_or(Callback::Scheme);
+    .map_err(|_| AuthError::Failed("the sign-in sheet stopped".into()).to_string())?
+    .map_err(|e| match e {
+        WebAuthError::Cancelled => AuthError::Cancelled.to_string(),
+        WebAuthError::Failed(why) => AuthError::Failed(why).to_string(),
+    })?;
     let attempt = Attempt::new(callback);
     let url = with(
         session,

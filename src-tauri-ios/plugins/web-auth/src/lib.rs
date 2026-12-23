@@ -26,7 +26,7 @@ pub struct WebAuth<R: Runtime> {
 impl<R: Runtime> WebAuth<R> {
     /// Whether this iOS can end a sign-in on an https address (17.4 or newer). Blocks: call it off
     /// the main thread.
-    pub fn takes_https(&self) -> bool {
+    pub fn takes_https(&self) -> Result<bool, WebAuthError> {
         #[cfg(target_os = "ios")]
         {
             #[derive(serde::Deserialize)]
@@ -35,10 +35,11 @@ impl<R: Runtime> WebAuth<R> {
             }
             self.handle
                 .run_mobile_plugin::<Answer>("takesHttps", ())
-                .is_ok_and(|a| a.supported)
+                .map(|a| a.supported)
+                .map_err(|e| WebAuthError::Failed(e.to_string()))
         }
         #[cfg(not(target_os = "ios"))]
-        false
+        Ok(false)
     }
 
     /// Shows `url` and waits for its redirect to `callback`: an address at the app's own scheme,
