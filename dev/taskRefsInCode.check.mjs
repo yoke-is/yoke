@@ -12,7 +12,7 @@ try {
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   for (const [who, query] of [['host', ''], ['guest', '&mode=guest']]) {
-    await page.goto(`${process.env.YOKE_MOCK_URL}?taskrefs&silent&update=none${query}`);
+    await page.goto(`${process.env.YOKE_MOCK_URL}?taskrefs&nopush&silent&update=none${query}`);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
     const reply = page.locator('[data-msg="01TASKREFS#0"]');
     await reply.waitFor();
