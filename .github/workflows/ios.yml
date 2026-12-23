@@ -14,6 +14,7 @@ on:
       - "src/mobile/**"
       - "scripts/ios-project.sh"
       - "scripts/ios-check-signing.sh"
+      - "scripts/ios-xcode.sh"
       - "src/dom.ts"
       - "mobile.html"
       - "vite.mobile.config.ts"
@@ -46,6 +47,10 @@ jobs:
       YOKE_IOS_TEAM: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}
     steps:
       - uses: actions/checkout@v4
+      # App Store Connect takes only apps built with the iOS 26 SDK or later, which the image's
+      # default Xcode is too old for: every later step builds with the Xcode named here.
+      - name: Xcode 26.3
+        run: scripts/ios-xcode.sh 26.3
       - uses: actions/setup-node@v4
         with:
           node-version: 22

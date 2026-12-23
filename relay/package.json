@@ -3,11 +3,16 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build:redact": "../scripts/cargo-slot.sh build --release --target wasm32-unknown-unknown --manifest-path redact-wasm/Cargo.toml && cp redact-wasm/target/wasm32-unknown-unknown/release/yoke_redact_wasm.wasm src/redact.wasm",
+    "build:redact": "../scripts/cargo-slot.sh build --release --locked --target wasm32-unknown-unknown --manifest-path redact-wasm/Cargo.toml --target-dir redact-wasm/target && cp redact-wasm/target/wasm32-unknown-unknown/release/yoke_redact_wasm.wasm src/redact.wasm",
     "pretest": "npm run build:redact",
     "test": "vitest run",
     "pretest:workerd": "npm run build:redact",
     "test:workerd": "node scripts/workerd-local.mjs",
+    "pretest:selfhost": "npm run build:redact",
+    "test:selfhost": "node scripts/selfhost-local.mjs",
+    "prepackage:selfhost": "npm run build:redact",
+    "package:selfhost": "node scripts/package-selfhost.mjs",
+    "pretest:node": "npm run build:redact",
     "test:node": "node scripts/node-local.mjs",
     "test:preview-access": "node scripts/preview-access-local.mjs",
     "test:shared-item": "../scripts/slot.sh -- node scripts/shared-item-local.mjs",
@@ -21,6 +26,7 @@
     "deploy:staging": "wrangler deploy --env=\"\" --var BUILD_COMMIT:$(git rev-parse HEAD)$(git diff --quiet HEAD || echo -dirty)",
     "predeploy:production": "npm run build:redact",
     "deploy:production": "wrangler deploy --env production --var BUILD_COMMIT:$(git rev-parse HEAD)$(git diff --quiet HEAD || echo -dirty)",
+    "check:release-compat": "node scripts/release-compat.mjs",
     "check:production-access": "CI=1 wrangler deployments list --env production > /dev/null && echo 'Production relay reachable (read access only; deploy rights not checked).'"
   },
   "devDependencies": {

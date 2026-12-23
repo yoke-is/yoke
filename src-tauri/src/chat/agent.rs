@@ -916,6 +916,7 @@ impl Threads {
                 at: now_ms(),
                 file: file.into(),
                 text: text.into(),
+                by_concierge: false,
             }],
         )?;
         Ok(())
@@ -2046,6 +2047,36 @@ mod tests {
         t.outbox(&rig.bridge, &source.id).unwrap();
         assert_eq!(tickets(&rig).len(), 2 * MAX_AGENT_POSTS_IN_A_ROW);
         assert_eq!(paused(&t), 2);
+    }
+
+    #[test]
+    fn a_long_backlog_goes_out_six_posts_for_each_word_from_the_person() {
+        let (rig, source) = five_engineers();
+        let t = Threads::new(rig.bridge.store().dir());
+        let backlog = 2 * MAX_AGENT_POSTS_IN_A_ROW + 2;
+        for n in 0..backlog {
+            let text = format!("@eng1 point {n:02}");
+            thread_post(&rig, &source, &format!("p{n:02}.md"), "AD", &text);
+        }
+        let notes = || {
+            let events = t.load(&source.id).unwrap();
+            events
+                .iter()
+                .filter(|e| matches!(e, Event::Posted { file, .. } if file.starts_with("agent-thread-paused-")))
+                .count()
+        };
+        let sweep = || {
+            // A second read sends nothing more.
+            for _ in 0..2 {
+                t.outbox(&rig.bridge, &source.id).unwrap();
+            }
+            (tickets(&rig).len(), notes())
+        };
+        assert_eq!(sweep(), (6, 1));
+        person_says(&t, &source, "first", false);
+        assert_eq!(sweep(), (12, 2), "six more, then a note of its own");
+        person_says(&t, &source, "second", false);
+        assert_eq!(sweep(), (14, 2), "the rest, with nothing left to hold");
     }
 
     #[test]

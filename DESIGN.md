@@ -18,7 +18,9 @@ Give each person an autonomy dial: an explicit choice of how much agents may do 
 - **Blue:** another person @-mentioned you, such as a blue mark on the chat's scroll rail, until you open the message. The rail's ticks for other messages, shown while the pointer is on it, are a lighter blue than that mark. A message that also waits on your answer stays red.
 - **Gray:** idle or inactive. When status is unknown, say so instead of suggesting progress or completion.
 
-Colour carries status, not decoration; use words or icons too. The exceptions are the Memory map, whose groups may use distinct accessible colours to tell categories apart, and the ARCI letters in chat (A purple, R blue, C green, I yellow), which always show their letter and name their role on hover. Navigation motion settles and respects reduced motion. Keep counts consistent. Queued and done are different states. Never hide something a person must act on behind a “+N more” count.
+Colour carries status, not decoration; use words or icons too. There are three exceptions. Two are the Memory map, whose groups may use distinct accessible colours to tell categories apart, and the ARCI letters in chat (A purple, R blue, C green, I yellow), which always show their letter and name their role on hover. The third, which the host asked for (msg-01MADQTHXVTZV6469905F58PJ6) and chose the colour of (msg-01MADZS17JACS242XWNH85HRWD), is an epic's card on the Board: a mist blue, so it reads apart from the white task cards beside it. There the blue means an epic, not an @-mention; the card's EPIC line says the same in words, and its status is in its own badge. Navigation motion settles and respects reduced motion. Keep counts consistent. Queued and done are different states. Never hide something a person must act on behind a “+N more” count.
+
+An ask that names a new shape for a mark that already exists (a red dot where a red bar is) adds the new shape and keeps the old one, unless the ask says to drop it. Say in the PR which reading you took.
 
 ## References are controls
 
@@ -34,7 +36,7 @@ Use familiar words and short, direct copy. Remove text that does not help the pe
 
 Use **swarm** for a team of agents in the app, site, docs and replies, with software-factory language. “Kitchen” remains an internal CLI and implementation term.
 
-Everything on screen must be true. Do not claim a capability the code does not have. Keep branch names and raw errors out of user-facing copy; explain the useful next step. Preserve a person's selected settings.
+Everything on screen must be true. Do not claim a capability the code does not have. Say whose activity a number counts: on a Mac where agents run under the person's login, their sessions, commits and GitHub activity are the agents' too, so a count that includes them says "you and your agents" or "on this Mac", not "your". Keep branch names and raw errors out of user-facing copy; explain the useful next step. Preserve a person's selected settings.
 
 ## Small corners, clear type
 

@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -257,6 +257,58 @@ describe("on a real checkout", () => {
     expect(bad.status).toBe(1);
   }, 60_000);
 
+  it("doesn't take a node_modules link to a file for installed packages", () => {
+    const dir = checkout({ "package.json": '{"scripts":{"test":"echo ui:"}}', "helper/node-modules": "#!/bin/sh\n" });
+    symlinkSync(join(dir, "helper/node-modules"), join(dir, "node_modules"));
+    symlinkSync(join(dir, "helper/node-modules"), join(dir, "relay/node_modules"));
+    write(dir, { "src/price.ts": "export const price = 3;", "relay/src/room.ts": "export const room = 2;" });
+    const { stdout, status } = spawnSync("node", [script, "--base", "main"], { cwd: dir, encoding: "utf8", env: gitFixtureEnv() });
+    expect(stdout).not.toContain("ui:");
+    const helper = realpathSync(join(dir, "helper/node-modules"));
+    expect(stdout).toContain(`\nnode_modules is there but isn't a folder of packages (it leads to ${helper}), so the UI tests can't load. Remove it (rm node_modules)`);
+    expect(stdout).toContain(`relay/node_modules is there but isn't a folder of packages (it leads to ${helper}), so the relay tests can't load. Remove it (rm relay/node_modules)`);
+    expect(stdout).toContain("Failed: UI tests, relay tests");
+    expect(status).toBe(1);
+  }, 60_000);
+
+  it("runs the relay tests, and when they fail without the target that builds redact.wasm, says how to get it", () => {
+    const dir = checkout({ "package.json": '{"scripts":{"test":"echo ui:"}}', "scripts/slot.sh": '#!/bin/sh\necho "slot: $*"\nexit "${SLOT_STATUS:-0}"\n' });
+    // Rust only where rustup puts it, which this shell doesn't have on its PATH.
+    const home = `${dir}-home`, bin = join(home, ".cargo/bin"), node = join(home, "node"), other = join(home, "other");
+    made.push(home);
+    write(bin, { rustc: '#!/bin/sh\necho "$*" > "$(dirname "$0")/asked"\necho "$(dirname "$0")/wasm-libs"\n' });
+    write(other, { rustc: '#!/bin/sh\necho "$(dirname "$0")"\n' });
+    for (const at of [bin, other]) chmodSync(join(at, "rustc"), 0o755);
+    mkdirSync(node);
+    for (const tool of ["node", "npm"]) symlinkSync(realpathSync(join(dirname(process.execPath), tool)), join(node, tool));
+    for (const folder of ["node_modules", "relay/node_modules"]) mkdirSync(join(dir, folder));
+    write(dir, { "relay/src/room.ts": "export const room = 2;" });
+    /** What the run says under its verdict. The relay tests run each time. */
+    const verdict = (env = {}) => {
+      const { stdout, status } = spawnSync("node", [script, "--base", "main"], { cwd: dir, encoding: "utf8", env: gitFixtureEnv({ HOME: home, PATH: `${node}:/usr/bin:/bin`, RUSTC: "", CARGO_BUILD_RUSTC: "", ...env }) });
+      expect(stdout).toContain("\nslot: -- npm test\n");
+      return { status, said: stdout.slice(Math.max(stdout.lastIndexOf("\nFailed:"), stdout.lastIndexOf("\nEverything picked"))) };
+    };
+    const fails = { SLOT_STATUS: "1" }, plain = { status: 1, said: "\nFailed: relay tests\n" };
+    const without = verdict(fails);
+    expect(readFileSync(join(bin, "asked"), "utf8")).toContain("--target wasm32-unknown-unknown");
+    expect(without.said).toContain("\nFailed: relay tests\n");
+    expect(without.said).toContain("`rustup target add wasm32-unknown-unknown`");
+    expect(without.status).toBe(1);
+
+    // Cargo is set to use a Rust that has the target, though the usual one doesn't: the tests can pass.
+    write(home, { ".cargo/config.toml": `[build]\nrustc = "${join(other, "rustc")}"\n` });
+    expect(verdict()).toEqual({ status: 0, said: "\nEverything picked passed.\n" });
+
+    // Tests that fail for another reason get no advice about the target.
+    expect(verdict({ ...fails, RUSTC: join(other, "rustc"), CARGO_BUILD_RUSTC: join(bin, "rustc") })).toEqual(plain);
+    expect(verdict({ ...fails, CARGO_BUILD_RUSTC: join(other, "rustc") })).toEqual(plain);
+    mkdirSync(join(bin, "wasm-libs"));
+    expect(verdict(fails)).toEqual(plain);
+    write(bin, { rustc: "#!/bin/sh\nexit 1\n" });
+    expect(verdict(fails)).toEqual(plain);
+  }, 60_000);
+
   it("names this repository's integration tests with the features each needs, those that share a build together", () => {
     const dir = checkout({ "src-tauri/Cargo.toml": readFileSync(fileURLToPath(new URL("../src-tauri/Cargo.toml", import.meta.url)), "utf8") });
     const named = (...tests: string[]) => {
@@ -303,6 +355,12 @@ describe("on a real checkout", () => {
     const bare = run();
     expect(bare.stdout).toContain("run `npm ci` in relay/, then this again");
     expect(bare.stdout).not.toContain("ln -s");
+    // A twin whose relay/node_modules is a link to a file has no packages to share.
+    const filed = `${dir}-filed`;
+    made.push(filed);
+    git(dir, "worktree", "add", "-q", "--detach", filed, "main");
+    symlinkSync(join(filed, "package.json"), join(filed, "relay/node_modules"));
+    expect(run().stdout).not.toContain("ln -s");
 
     git(dir, "worktree", "add", "-q", "--detach", twin, "main");
     mkdirSync(shared);
@@ -312,6 +370,11 @@ describe("on a real checkout", () => {
     expect(linked.stdout).toContain("\nFailed: relay tests\n");
     expect(linked.stdout.slice(linked.stdout.lastIndexOf("\nFailed:"))).toContain(`ln -s '${realpathSync(shared)}' relay/node_modules`);
     expect(linked.status).toBe(1);
+
+    // With a node_modules of its own that is a link to a file, the twin link comes after removing it.
+    symlinkSync(join(dir, "package.json"), join(dir, "relay/node_modules"));
+    const filedHere = run();
+    expect(filedHere.stdout).toContain(`Remove it (rm relay/node_modules), then run \`npm ci\` in relay/ and this again. Or, once it's removed, link the packages of a worktree with the same package-lock.json, and remove the link before you commit: ln -s '${realpathSync(shared)}' relay/node_modules`);
   }, 60_000);
 
   it("says to install the packages, or link a twin worktree's, instead of running UI tests without them", () => {

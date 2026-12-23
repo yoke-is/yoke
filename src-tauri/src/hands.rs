@@ -993,7 +993,7 @@ fn sync_tasks_at(
         if stopped() {
             return read(bridge);
         }
-        let tasks = match crate::beads::list(bridge, &project) {
+        let tasks = match crate::beads::list_in_turn(bridge, &project) {
             Ok(tasks) => tasks,
             Err(_) => {
                 incomplete = true;
@@ -1002,11 +1002,12 @@ fn sync_tasks_at(
         };
         let mut wanted = BTreeSet::new();
         let mut unknown = BTreeSet::new();
-        for task in tasks.into_iter().filter(|b| {
+        let asks = |b: &crate::beads::Bead| {
             b.status != "closed"
                 && b.issue_type != "epic"
                 && b.labels.iter().any(|l| l == "needs-you")
-        }) {
+        };
+        for task in tasks.into_iter().filter(asks) {
             if stopped() {
                 return read(bridge);
             }
@@ -1066,6 +1067,10 @@ fn sync_tasks_at(
                     continue;
                 }
             };
+            // Closed, or its label taken off, since the list was read: a sweep can take a while.
+            if !asks(&detail.bead) {
+                continue;
+            }
             let candidate = task_candidate(&detail);
             let hash = crate::reply_review::key(&project.id, &source, &candidate, &policy);
             // Asked before the review is read: a verdict, once written, stays, so this outcome
@@ -1311,6 +1316,17 @@ mod task_intake_tests {
     }
 
     #[test]
+    fn hands_task_intake_waits_for_a_running_bead_list_then_reads_its_own() {
+        use crate::bridge::tests::{embedded_project, reads_in_turn};
+        let _sweep = lock_task_sweeps();
+        let (rig, p, manifest) = embedded_project(Duration::from_secs(3600));
+        rig.review_replies();
+        reads_in_turn(&rig, &p, &manifest, || {
+            sync_tasks_at(&rig.bridge, &|| true, Instant::now()).unwrap();
+        });
+    }
+
+    #[test]
     fn hands_task_intake_skips_disabled_review_or_ai() {
         let _sweep = lock_task_sweeps();
         for ai_off in [false, true] {
@@ -1404,6 +1420,28 @@ mod task_intake_tests {
         fs::write(rig.dir.path().join("list.json"), "[]").unwrap();
         sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(122)).unwrap();
         assert!(!read(&rig.bridge).unwrap().items[0].active);
+    }
+
+    #[test]
+    fn a_task_that_stopped_asking_since_the_list_was_read_is_not_reviewed() {
+        let _sweep = lock_task_sweeps();
+        for (change, reviewed) in [("", true), ("closed", false), ("label", false)] {
+            let (rig, _) = sign_in_task();
+            let show = rig.dir.path().join("bead.json");
+            let mut task: serde_json::Value =
+                serde_json::from_slice(&fs::read(&show).unwrap()).unwrap();
+            match change {
+                "closed" => task[0]["status"] = "closed".into(),
+                "label" => task[0]["labels"] = serde_json::json!([]),
+                _ => {}
+            }
+            fs::write(&show, task.to_string()).unwrap();
+            sync_tasks_at(&rig.bridge, &|| true, Instant::now()).unwrap();
+            let asked =
+                |what: &str| (rig.calls().iter()).any(|c| c.first().is_some_and(|a| a == what));
+            assert!(asked("show"), "{change}: it read the task");
+            assert_eq!(asked("ticket"), reviewed, "{change}");
+        }
     }
 
     /// The asks Yoke ticketed to agents: who to, and what.
@@ -1689,6 +1727,30 @@ mod task_intake_tests {
                 assert!(swept.problem.is_none(), "{what}");
                 assert_eq!(swept.items.iter().filter(|i| i.active).count(), 1, "{what}");
             }
+        }
+    }
+
+    /// The Board's cases (`src/boardAudit.test.ts`): a note the Board files in the audit log is
+    /// one the review skips, and a comment the Board keeps in Comments is one it reads.
+    #[test]
+    fn a_log_note_is_what_the_board_files_in_the_audit_log() {
+        for text in [
+            "Log: Tests pass at 78a7916a.",
+            "log : Handoff to iris.\n\nBranch pushed.",
+        ] {
+            assert!(is_log_note(text), "{text:?}");
+        }
+        for text in [
+            "Tests pass.\n\nUnblock: approve the staging deployment.",
+            "Unblock : approve the staging deployment.",
+            "Please choose blue or green.",
+            "PR #966 queued at 78a7916a.",
+            "The log: it's empty.",
+            "Log: Tests pass.\n\nUnblock: approve the staging deployment.",
+            "Log: checked it again. Unblock: approve the staging deployment.",
+            "Log: Tests pass. Should the chip read High risk?",
+        ] {
+            assert!(!is_log_note(text), "{text:?}");
         }
     }
 
