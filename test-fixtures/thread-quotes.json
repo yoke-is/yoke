@@ -52,5 +52,17 @@
     "stored": "Use `[task-ex1](docs/plan.md)` now",
     "preview": "Use [task-ex1](docs/plan.md) now",
     "words": "task-ex1"
+  },
+  {
+    "name": "continued numbered item",
+    "stored": "1. task-ex1\n   more detail\n1. task-ex2",
+    "preview": "1. task-ex1 more detail\n2. task-ex2",
+    "words": "task-ex2"
+  },
+  {
+    "name": "literal and rendered document links",
+    "stored": "Use `[literal](docs/literal.md)` and [task-ex1](docs/plan.md) now",
+    "preview": "Use [literal](docs/literal.md) and task-ex1 now",
+    "words": "task-ex1"
   }
 ]

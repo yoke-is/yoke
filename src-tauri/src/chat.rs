@@ -461,12 +461,17 @@ fn shown_images(text: &str) -> Vec<ShownImage> {
     found
 }
 
-/// Record-derived words for common rendered quotes. Unrecognised formatting leaves the recorded
-/// source selected without inventing an excerpt or blocking the person's next message.
+/// Record-derived words for common rendered quotes. An unmatched preview lets callers supply
+/// history without claiming a confirmed selection or blocking the person's next message.
 pub(crate) fn quote_basis(text: &str) -> String {
-    static RULES: std::sync::OnceLock<(regex::Regex, regex::Regex, regex::Regex, regex::Regex)> =
-        std::sync::OnceLock::new();
-    let (fence, markers, links, numbered) = RULES.get_or_init(|| {
+    static RULES: std::sync::OnceLock<(
+        regex::Regex,
+        regex::Regex,
+        regex::Regex,
+        regex::Regex,
+        regex::Regex,
+    )> = std::sync::OnceLock::new();
+    let (fence, markers, links, numbered, ticks) = RULES.get_or_init(|| {
         (
             regex::Regex::new(r"^\s*(`{3,}|~{3,})").unwrap(),
             regex::Regex::new(r"(?s)<!--\s*yoke:.*?-->").unwrap(),
@@ -474,7 +479,8 @@ pub(crate) fn quote_basis(text: &str) -> String {
                 r#"\[([^\]\n]+)\]\(\s*([^\s()]+(?:\([^\s()]*\)[^\s()]*)*)(?:\s+"[^"]*")?\s*\)"#,
             )
             .unwrap(),
-            regex::Regex::new(r"^\s*(\d{1,9})[.)]\s+(.*)$").unwrap(),
+            regex::Regex::new(r"^\s*([0-9]{1,9})[.)]\s+(.*)$").unwrap(),
+            regex::Regex::new(r"`+").unwrap(),
         )
     });
     let text = markers.replace_all(text, "");
@@ -506,36 +512,52 @@ pub(crate) fn quote_basis(text: &str) -> String {
             });
             continue;
         }
-        let line = links.replace_all(line, |c: &regex::Captures<'_>| {
-            let (label, dest) = (&c[1], &c[2]);
-            if crate::links::is_web_url(dest) {
-                if label == dest || format!("https://{label}") == dest {
-                    label.to_string()
-                } else {
-                    format!("{label} ({dest})")
-                }
-            } else {
-                let path = dest.split('#').next().unwrap_or(dest).to_ascii_lowercase();
-                if !path.contains(':')
-                    && [".md", ".markdown", ".txt"]
-                        .iter()
-                        .any(|suffix| path.ends_with(suffix))
-                {
-                    label.to_string()
-                } else {
-                    c[0].to_string()
-                }
+        let replace_links = |part: &str| {
+            links
+                .replace_all(part, |c: &regex::Captures<'_>| {
+                    let (label, dest) = (&c[1], &c[2]);
+                    if crate::links::is_web_url(dest) {
+                        if label == dest || format!("https://{label}") == dest {
+                            label.to_string()
+                        } else {
+                            format!("{label} ({dest})")
+                        }
+                    } else {
+                        let path = dest.split('#').next().unwrap_or(dest).to_ascii_lowercase();
+                        if !path.contains(':')
+                            && [".md", ".markdown", ".txt"]
+                                .iter()
+                                .any(|suffix| path.ends_with(suffix))
+                        {
+                            label.to_string()
+                        } else {
+                            c[0].to_string()
+                        }
+                    }
+                })
+                .into_owned()
+        };
+        let mut rendered = String::new();
+        let mut from = 0;
+        let mut runs = ticks.find_iter(line);
+        while let Some(open) = runs.next() {
+            if let Some(close) = runs.find(|close| close.len() == open.len()) {
+                rendered.push_str(&replace_links(&line[from..open.start()]));
+                rendered.push_str(&line[open.start()..close.end()]);
+                from = close.end();
             }
-        });
+        }
+        rendered.push_str(&replace_links(&line[from..]));
+        let line = rendered;
         if let Some(c) = numbered.captures(&line) {
             let number = next_number.unwrap_or_else(|| c[1].parse::<u64>().unwrap());
             next_number = Some(number + 1);
             lines.push(format!("{number}. {}", &c[2]));
         } else {
-            if !trimmed.is_empty() {
+            if !trimmed.is_empty() && !line.starts_with(char::is_whitespace) {
                 next_number = None;
             }
-            lines.push(line.into_owned());
+            lines.push(line);
         }
     }
     lines.join("\n")

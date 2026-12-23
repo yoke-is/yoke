@@ -372,13 +372,17 @@ pub(crate) fn select(
         .as_str()
         .ok_or_else(unavailable)?
         .to_string();
-    let mut selected = serde_json::json!({ "id": id, "source": source, "from": rows[row_index]["from"], "excerpt": quote, "preview_matched": preview_matched });
-    if let (Some(image), Some(alt)) = (image, alt) {
-        selected["image"] = serde_json::json!(image);
-        selected["alt"] = Value::String(screened(alt));
+    if preview_matched {
+        let mut selected = serde_json::json!({ "id": id, "source": source, "from": rows[row_index]["from"], "excerpt": quote, "preview_matched": true });
+        if let (Some(image), Some(alt)) = (image, alt) {
+            selected["image"] = serde_json::json!(image);
+            selected["alt"] = Value::String(screened(alt));
+        }
+        data["messages"][row_index]["selected"] = Value::Bool(true);
+        data["selection"] = selected;
+    } else {
+        data["selection"] = serde_json::json!({ "preview_matched": false });
     }
-    data["messages"][row_index]["selected"] = Value::Bool(true);
-    data["selection"] = selected;
     // Local file positions resolve the record but reveal nothing about other channel events.
     for row in data["messages"].as_array_mut().unwrap() {
         row.as_object_mut().unwrap().remove("event_index");
