@@ -1651,7 +1651,7 @@ class Board {
 
   /** The last read got no task's comments, and some card has no age for want of them. */
   private agesFailed(): boolean {
-    return this.commentsFailed && (this.readingAges() || this.ageUnknown.size > 0);
+    return this.commentsFailed && (this.readingAges() || (this.beads ?? []).some((b) => b.status === "in_progress" && this.ageUnknown.has(b.id)));
   }
 
   /** The list changed since its comment times were read; a list without a version always has. */
@@ -1741,9 +1741,10 @@ class Board {
     if (this.stopped || gen !== this.generation) return;
     const unread = got ? ids.filter((id) => got[id] === null) : [];
     const said = this.agesFailed();
-    // A task with no comments isn't in the answer, so only those with some to read count.
+    // A task with no comments, or none with a time, isn't in the answer, so it doesn't count.
     this.commentsFailed = !got || (unread.length > 0 && Object.values(got).every((at) => at === null));
-    if (!got) {
+    // Until something is known of some task, every age stays unread: one that appears meanwhile too.
+    if (!got || (this.readingAges() && unread.length > 0 && unread.length === ids.length)) {
       if (said !== this.agesFailed()) this.render();
     } else {
       const first = this.readingAges();
