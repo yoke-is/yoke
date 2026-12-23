@@ -6,7 +6,7 @@ import { answersIn, readingsVersion } from "../readings";
 import { agentChatLog, agentChatMac, agentChatMacs, agentPreview, interleaveByTime, logRow, projectChatEvents, type AgentChat } from "../agentChatLogic";
 import { chatPreferencePerson } from "../agentChatPreference";
 import { agentPill, agentReferences, pillWords, repaintAgentPills } from "./agentReference";
-import { mentionedAgent, type MentionWorld } from "../agentMentionLogic";
+import { mentionedAgent, seenAgents, type MentionWorld } from "../agentMentionLogic";
 import { agents, autoRetire } from "../agents";
 import { openLive } from "./liveView";
 import { openAgentPanel } from "./agentPanel";
@@ -256,12 +256,22 @@ export function mentionWorld(p: Project): MentionWorld {
   };
 }
 
+/** The agents `p` has had whose names nothing in `known` or its roster has now. Their names are
+ *  drawn, never offered: a message can't go to one. */
+function leftAgents(p: Project, known: readonly Mentionable[]): Mentionable[] {
+  const taken = new Set([...known.map((m) => m.handle), ...rosterOf(p).map((a) => a.name)].map(handleKey));
+  return [...seenAgents(p.id, chat.threads.get(p.id) ?? [])].filter((name) => !taken.has(handleKey(name))).map((name) => ({ handle: name, project: p.id, label: name }));
+}
+
 /** The pill of the agent named by `written` (its @name), or null when it names no agent: one of
- *  `p`'s, another project's Concierge or agent, or a Plow chat's. Every agent's pill looks alike:
+ *  `p`'s, one it had that has left, another project's Concierge or agent, or a Plow chat's. Every agent's pill looks alike:
  *  its runtime's icon and its name, the name it goes by in whatever case it was typed. */
 function agentMentionPill(p: Project, written: string): HTMLElement | null {
   const found = mentionedAgent(p, written, mentionWorld(p));
-  if (!found) return null;
+  if (!found) {
+    const gone = leftAgents(p, knownMentions(p)).find((m) => handleKey(m.handle) === handleKey(written.slice(1)));
+    return gone ? h("span", { class: "chip agent-pill", title: gone.handle }, ...pillWords(null, `@${gone.handle}`)) : null;
+  }
   const said = `@${found.name}`;
   const project = state.projects.find((x) => x.id === found.project);
   if (found.agent && project) return agentPill(project, found.agent, said, openAgentPanel);
@@ -1300,7 +1310,7 @@ export function sentWords(p: Project, body: string, roster: Mentionable[], scope
   let marker = "\uE000";
   for (let suffix = 0; body.includes(marker); suffix++) marker = `\uE000${suffix}\uE001`;
   const handles: string[] = [];
-  const marked = splitMentions(body, roster).map((run) => {
+  const marked = splitMentions(body, body.includes("@") ? [...roster, ...leftAgents(p, roster)] : roster).map((run) => {
     if (!run.mention) return run.text;
     return `${marker}${handles.push(run.text) - 1}${marker}`;
   }).join("");
@@ -1413,7 +1423,8 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   const sharedName = grouped && group.some((other) => other !== t && other.label === t.label);
   const name = sharedName ? `${label} (${t.cook ? `@${t.cook}` : target?.name ?? t.to})` : label;
   const replyNodes = (n: number, r: ReplyPart): Node[] => {
-    if (r.note) return [h("div", { class: "working note" }, r.text)];
+    // One span: the line is a flex row, which would set each pill apart from the words around it.
+    if (r.note) return [h("div", { class: "working note" }, h("span", {}, ...agentRuns(p, mentionRuns(p, [r.text], () => knownMentions(p)))))];
     const out: Node[] = [];
     const who = r.from || name;
     const replyKey = `${t.id}#${n}`;
@@ -1763,7 +1774,7 @@ function mentionRuns(p: Project, runs: (Node | string)[], known: () => Mentionab
     const people = known().filter(isPersonMention);
     return spacedNameRuns(run, people).flatMap((spaced) => {
       if (typeof spaced !== "string") return [personMentionPill(p, spaced.mention, spaced.text)];
-      return splitMentions(spaced, known()).map(({ text, mention }) => {
+      return splitMentions(spaced, [...known(), ...leftAgents(p, known())]).map(({ text, mention }) => {
         if (!mention) return text;
         const handle = text.slice(1);
         const person = people.find((k) => handleKey(k.handle) === handleKey(handle));
