@@ -8,6 +8,7 @@ const app = {
   render: vi.fn(),
   showNotice: vi.fn(),
   refreshProject: vi.fn(),
+  swarmPreparing: () => false,
   statusWriter: (id: string) => (st: unknown) => {
     published.push([id, st]);
     app.state.status.set(id, st);

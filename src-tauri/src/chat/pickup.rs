@@ -265,7 +265,10 @@ pub(super) enum Holding {
     Has,
     /// The swarm says its delivery failed, and its agent is there and neither blocked nor paused.
     Failed,
-    /// Anything else: interrupted, paused, held, gone, its agent left, or the swarm can't be read
+    /// The swarm says a pause cut off its turn, and its agent is there and neither blocked nor
+    /// paused now. The agent had it, and may have done some of it; the swarm won't hand it out again.
+    CutOff,
+    /// Anything else: interrupted, held, gone, its agent paused or left, or the swarm can't be read
     /// or doesn't say. It may have arrived, or its agent may be held, so nothing goes on its own.
     Unknown,
 }
@@ -282,17 +285,16 @@ pub(super) fn holding(bridge: &KitchenBridge, project: &Project, ticket: &str) -
     if held(&pickup) {
         return Holding::Has;
     }
-    let failed = record.tickets.iter().any(|t| {
+    let ended = record.tickets.iter().find(|t| {
         t.id == ticket
-            && t.status == "failed"
             && (record.agents.iter()).any(|v| {
                 v.agent.name == t.cook && v.agent.blocked.is_none() && v.agent.paused.is_none()
             })
     });
-    if failed {
-        Holding::Failed
-    } else {
-        Holding::Unknown
+    match ended.map(|t| t.status.as_str()) {
+        Some("failed") => Holding::Failed,
+        Some("paused") => Holding::CutOff,
+        _ => Holding::Unknown,
     }
 }
 
@@ -645,6 +647,8 @@ impl Threads {
                             None
                         }
                     };
+                    // The thread doesn't record this copy, so any later one has to say so.
+                    self.may_have_arrived(thread, &e.id);
                     let again = waiting::Entry {
                         ticket: ticket.unwrap_or_else(|| e.ticket.clone()),
                         resent: true,
