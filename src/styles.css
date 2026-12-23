@@ -250,6 +250,9 @@ input, select { font: inherit; color: inherit; }
 .dialog-x:hover { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
 .whats-new .notes { overflow-y: auto; line-height: 1.5; }
 .whats-new .notes ul { padding-left: 20px; }
+.whats-new .credit { margin: 14px 0 0; font-size: 12px; color: var(--muted); }
+.whats-new .credit a { text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.whats-new .credit a:hover, .whats-new .credit a:focus-visible { color: var(--ink); }
 .whats-new .actions { display: flex; justify-content: flex-end; margin-top: 14px; }
 
 /* Toolbar: a project's bar on Chat, Board, Deploy and Shipped (with "Project › Deploy" or "› Shipped"); a "Project › Page" (or "Yoke › Page") breadcrumb on every other page */
