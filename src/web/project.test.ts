@@ -211,6 +211,15 @@ it('adds a task once, whole when its event comes', async () => {
   await vi.waitFor(() => expect(f.p.beads().filter(b => b.id === 't2')).toMatchObject([{ created_at: '2026-12-18T00:00:00Z' }]));
 });
 
+it('leaves ideas out of the tasks, so the Board counts the same with and without them', async () => {
+  const f = fixture(); await f.start();
+  const before = f.p.beads();
+  expect(before.map(b => b.id)).toEqual(['t1']);
+  f.say({ type: 'event', seq: 9, at: 9, by: ME, kind: 'task', ref: 'i1', data: { title: 'Pocket', status: 'open', labels: ['yoke:idea', 'discussion'] } });
+  f.say({ type: 'event', seq: 10, at: 10, by: ME, kind: 'task', ref: 't2', data: { title: 'Water', status: 'open', labels: ['idea'] } });
+  await vi.waitFor(() => expect(f.p.beads().map(b => b.id)).toEqual(['t1', 't2']));
+});
+
 it('says a new task may have been added unless the server refused it', async () => {
   const f = fixture(); await f.start();
   const maybe = { kind: 'unconfirmed' };

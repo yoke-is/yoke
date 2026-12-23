@@ -15,6 +15,27 @@ pub fn priority(server: &dyn Server, id: &str, priority: u8) -> Result<(), Strin
     patch(server, id, json!({ "priority": priority }))
 }
 
+/// Adds an open task with `labels` on it from the start; returns the id the server gave it. An ask
+/// the server didn't refuse in so many words may have been taken, so it is `Unconfirmed`.
+pub fn add_labelled(
+    server: &dyn Server,
+    title: &str,
+    words: &str,
+    labels: &[&str],
+) -> Result<String, BridgeError> {
+    let body = json!({ "title": title, "description": words, "labels": labels });
+    let made = server.ask("POST", "/tasks", Some(body)).map_err(|r| {
+        if r.code.is_some() || r.why == super::SIGN_IN_AGAIN {
+            BridgeError::Refused(self::words(r))
+        } else {
+            BridgeError::Unconfirmed(r.why)
+        }
+    })?;
+    made["id"].as_str().map(str::to_string).ok_or_else(|| {
+        BridgeError::Unconfirmed("the project server didn't say what it added".into())
+    })
+}
+
 /// Adds an open task or epic called `title`; returns the id the server gave it. An ask whose
 /// answer never came is `Unconfirmed`: a second one carries a new request id, so it could add two.
 pub fn create(server: &dyn Server, kind: NewKind, title: &str) -> Result<String, BridgeError> {

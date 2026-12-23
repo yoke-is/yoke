@@ -474,7 +474,7 @@ pub(crate) fn tracker() -> Option<(tempfile::TempDir, Bd)> {
     ])
 }
 
-fn tracker_with(made: &[&[&str]]) -> Option<(tempfile::TempDir, Bd)> {
+pub(crate) fn tracker_with(made: &[&[&str]]) -> Option<(tempfile::TempDir, Bd)> {
     let Some(tool) = std::env::var("PATH").ok().and_then(|p| {
         std::env::split_paths(&p)
             .map(|d| d.join("bd"))
