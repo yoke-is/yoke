@@ -82,7 +82,7 @@ export function inviteMail(i: { inviter: string; project: string; role: string; 
       `${inviter} invited you to ${project} on Yoke as ${role}.\n\n` +
       `Open this on your Mac (works once, within 7 days):\n${i.link}\n\n` +
       (i.to
-        ? `To join without waiting, sign in with ${i.to}. Anyone else who opens it uses it up, so don't forward it.\n`
+        ? `Sign in with ${i.to}, the address this went to: with any other account you wait to be let in. It works for whoever opens it first, so don't forward it.\n`
         : `Whoever opens it first can join, so don't forward it.\n`) +
       `Not expecting this? You can ignore it.\n`,
   };

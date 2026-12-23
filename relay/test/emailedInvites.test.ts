@@ -157,7 +157,7 @@ it("doesn't vouch for an address only another sign-in provider says is theirs", 
   expect(await listed(p, eve)).toMatchObject({ admitted: false, addressed: null });
 });
 
-it("promises nothing in a room that goes by its organization, where it can't vouch", async () => {
+it("names no address in a room that goes by its organization, where it can't vouch", async () => {
   const p = await project();
   await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("DELETE FROM meta WHERE k = 'guest_scope'"));
   await emailed(p, "ada@home.example");
@@ -165,7 +165,7 @@ it("promises nothing in a room that goes by its organization, where it can't vou
   expect(await fingerprints(p)).toEqual([null]);
 });
 
-it.each([["none", undefined], ["only another one", "https://clerk.next.test"]])("promises nothing and vouches for nobody on a relay where %s of the sign-ins counts", async (_, issuers) => {
+it.each([["no sign-in", undefined], ["only a sign-in it doesn't take", "https://clerk.next.test"]])("names no address and vouches for nobody on a relay that counts %s", async (_, issuers) => {
   const p = await project();
   const ada = await person("ada");
   const set = (value: string | undefined) => runInDurableObject(p.stub, (room) => {
@@ -178,10 +178,8 @@ it.each([["none", undefined], ["only another one", "https://clerk.next.test"]])(
   await redeem(p, ada, before.secret);
   expect(await listed(p, ada)).toMatchObject({ admitted: false, addressed: null });
   const after = await emailed(p, mail(ada));
-  if (issuers === undefined) {
-    expect(sent.at(-1)!.text).toContain("Whoever opens it first can join");
-    expect((await fingerprints(p)).at(-1)).toBeNull();
-  }
+  expect(sent.at(-1)!.text).toContain("Whoever opens it first can join");
+  expect((await fingerprints(p)).at(-1)).toBeNull();
   await redeem(p, ada, after.secret);
   expect((await listed(p, ada)).addressed).toBeNull();
 });
@@ -205,7 +203,7 @@ it("says in the email which address to sign in with", async () => {
   const p = await project();
   const i = await emailed(p, "ada@home.example");
   expect(sent.at(-1)!.text).toContain(i.link);
-  expect(sent.at(-1)!.text).toContain("To join without waiting, sign in with ada@home.example.");
+  expect(sent.at(-1)!.text).toContain("Sign in with ada@home.example, the address this went to: with any other account you wait to be let in.");
   expect(sent.at(-1)!.text).not.toContain("Whoever opens it first can join");
 });
 
