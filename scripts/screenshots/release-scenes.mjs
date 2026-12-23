@@ -148,10 +148,10 @@ export const SCENES = {
     },
   },
   reply: {
-    alt: 'Replying to one message: the composer quotes it',
+    alt: 'Replying to one message: its thread opens beside the chat',
     steps: [
-      { text: 'Your reply quotes the message you chose.', at: 'main.chat .reply-quote-text' },
-      { text: 'Write your answer, then press Send.', at: 'main.chat .vc-send' },
+      { text: 'The message opens here with its replies, and a message box for yours.', at: '.thread-panel .thread-list .msg' },
+      { text: 'Close it, or press Escape, to go back to the channel.', at: '.thread-panel .side-panel-head button' },
     ],
     run: async ({ page }) => {
       await view(page, 'chat');
@@ -159,7 +159,8 @@ export const SCENES = {
       await message.hover();
       await message.locator('.msg-menu .more').click();
       await message.locator('.message-reply').click();
-      return { selector: 'main.chat .composer-wrap' };
+      await page.locator('.thread-panel .vc-send').waitFor();
+      return { selector: '.window', pad: 0 };
     },
   },
   'needs-you': {
@@ -289,6 +290,7 @@ export const SCENES = {
     run: async ({ page }) => {
       const reply = page.locator('[data-msg="01REACT#0"]');
       const picked = reply.getByRole('button', { name: 'React 🎉' });
+      await page.locator('.thread-bar[data-thread="01REACT"]').click();
       // The thread's first polls redraw it, replacing this reply's node and closing a menu opened in it.
       // Open the picker until it stays open, and start again when a redraw takes the node mid-action.
       for (let tries = 0; tries <= 10 && !(await picked.isVisible()); tries++) {
@@ -899,15 +901,16 @@ export const SCENES = {
     alt: 'An agent’s reply with a coloured letter beside each person it names',
     query: 'arci',
     steps: [
-      { text: 'Each letter says why that person is named: here, A for Accountable.', at: 'main.chat .arci' },
-      { text: 'Point at a letter to read what it stands for.', at: 'main.chat .arci[title="Informed"]' },
+      { text: 'Each letter says why that person is named: here, A for Accountable.', at: '.thread-panel .arci' },
+      { text: 'Point at a letter to read what it stands for.', at: '.thread-panel .arci[title="Informed"]' },
     ],
     run: async ({ page }) => {
       await view(page, 'chat');
-      const reply = page.locator('main.chat .msg:has(.arci)').last();
+      await page.locator('.thread-bar[data-thread="01ARCI"]').click();
+      const reply = page.locator('.thread-panel .msg:has(.arci)').last();
       await reply.waitFor();
       await bring(reply);
-      return { selector: 'main.chat .msg:has(.arci)', pad: 60 };
+      return { selector: '.thread-panel .msg:has(.arci)', pad: 60 };
     },
   },
   'not-picked-up': {
@@ -1570,8 +1573,7 @@ export const SCENES = {
       await page.evaluate(() => {
         const id = '01SEEDLOCAL';
         const events = Array.from({ length: 40 }, (_, i) => [
-          { type: 'sent', id: `rq${i}`, at: 1_000 + i * 10, to: id, label: 'Concierge', text: `Can you check step ${i + 1} of the launch list?` },
-          { type: 'reply', id: `rq${i}`, at: 1_001 + i * 10, file: `rq${i}.md`, seq: null, is_final: true, text: `Step ${i + 1} is done.\n\nI checked it against the plan and left a note on the task.` },
+          { type: 'posted', id: `rq${i}`, at: 1_001 + i * 10, file: `rq${i}.md`, text: `Step ${i + 1} is done.\n\nI checked it against the plan and left a note on the task.` },
         ]).flat();
         events.push({ type: 'sent', id: 'rwait', at: Date.now(), to: id, label: 'Concierge', text: 'Is the new build up?' });
         localStorage.setItem(`yoke-mock-thread-${id}`, JSON.stringify(events));
@@ -1590,7 +1592,7 @@ export const SCENES = {
       await page.waitForTimeout(500);
       await page.evaluate(async () => {
         const { call } = await import('/src/app.ts');
-        await call('chat_record', { id: '01SEEDLOCAL', event: { type: 'reply', id: 'rwait', at: Date.now(), file: 'rwait.md', seq: null, is_final: true, text: 'Yes: the new build is up.' } });
+        await call('chat_record', { id: '01SEEDLOCAL', event: { type: 'posted', id: 'rnew', at: Date.now(), file: 'rnew.md', text: 'Yes: the new build is up.' } });
       });
       await page.locator('.chat-new-messages').waitFor({ timeout: 10_000 });
       return { selector: '.chat-new-messages', pad: 220 };
@@ -1632,6 +1634,7 @@ export const SCENES = {
       { text: 'So do the agents it names.', at: '.reply-body:has-text("screenshots") .agent-pill' },
     ],
     run: async ({ page }) => {
+      await page.locator('.thread-bar[data-thread="01REPLYMENTIONS"]').click();
       const reply = page.locator('.reply-body', { hasText: 'screenshots' });
       await reply.locator('.person-mention').first().waitFor();
       await settled(page, '.reply-body .person-mention');
