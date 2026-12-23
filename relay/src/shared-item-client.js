@@ -185,6 +185,7 @@ const COLOR = { backlog: '#807e77', blocked: '#b05e00', in_progress: '#2a8f52', 
 const NEEDS_YOU = '#a61b1b';
 /** The app's priority chiclets (PRIORITIES in src/boardLogic.ts); P4 is outlined. */
 const PRIORITY = [['Urgent', '#a61b1b'], ['High', '#7c3aed'], ['Medium', '#2563eb'], ['Low', '#6f6d66'], ['Someday', null]];
+// Lucide's layers and message-square icons (ISC, LICENSES/ISC-lucide.txt).
 const LAYERS = ['M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z',
   'M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12', 'M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17'];
 const MESSAGE = ['M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z'];
