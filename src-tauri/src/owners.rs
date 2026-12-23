@@ -643,25 +643,34 @@ mod tests {
         );
         retired(&s, "old", "gone").unwrap();
         add("p", "before", signed_in_as("DROdio", "user_before"));
+        // Another, known only by an agent it still has.
+        add(
+            "p",
+            "running",
+            signed_in_as("dro@example.com", "user_running"),
+        );
         edit(&s, |all| all.accounts.clear()).unwrap();
         add("p", "now", signed_in_as("dro@example.com", "user_1"));
         add("p", "mac", mac("DROdio"));
         // Someone else who signed in here, under the same shown name; and another address.
         add("p", "namesake", signed_in_as("DROdio", "user_other"));
         add("p", "near", signed_in_as("dro@example.org", "user_near"));
-        let cooks = ["before", "now", "mac", "namesake", "near"];
+        let cooks = ["before", "running", "now", "mac", "namesake", "near"];
 
         let me = person("DROdio", "dro@example.com");
         let yours = Some("user_1".to_string());
-        assert_eq!(marked(&s, &cooks, &me), [yours, None, None, None, None]);
+        assert_eq!(
+            marked(&s, &cooks, &me),
+            [yours.clone(), yours, None, None, None, None]
+        );
         // Unverified, anyone could have typed the address; with none there is nothing to match.
         // Neither replaces the verified one kept.
         let unverified = Person {
             email_verified: false,
             ..me.clone()
         };
-        assert_eq!(marked(&s, &cooks, &unverified), vec![None::<String>; 5]);
-        assert_eq!(marked(&s, &cooks, &person("DROdio", "")), vec![None; 5]);
+        assert_eq!(marked(&s, &cooks, &unverified), vec![None::<String>; 6]);
+        assert_eq!(marked(&s, &cooks, &person("DROdio", "")), vec![None; 6]);
         assert_eq!(load(&s).unwrap().accounts["user_1"], "dro@example.com");
         // The record itself still says which account it was.
         let kept = &load(&s).unwrap().projects["p"]["before"].who;
