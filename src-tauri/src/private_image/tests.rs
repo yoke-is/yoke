@@ -858,6 +858,41 @@ mod real {
 
     #[test]
     #[ignore = "mounts throwaway disk images: runs only in ci.yml's macOS job"]
+    fn hdiutil_keeps_a_linked_tracker_readable_only_while_open() {
+        asked();
+        let d = tempfile::tempdir().unwrap();
+        let (keys, p) = (FakeKeys::default(), place(d.path()));
+        let _guard = Opened(&p);
+        let probe = |phase: &str| {
+            let output = std::process::Command::new("python3")
+                .arg("-I")
+                .arg(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../scripts/private-image-tracker-probe.py"
+                ))
+                .arg("--output")
+                .arg(d.path().join("tracker-probe"))
+                .arg("--image-root")
+                .arg(&p.at)
+                .args(["--bd", "bd", "--phase", phase])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+        };
+        make(&p, &keys, &Hdiutil).unwrap();
+        open(&p, &keys, &Hdiutil).unwrap();
+        probe("prepare");
+        close(&p, &Hdiutil, false).unwrap();
+        probe("closed");
+        std::fs::set_permissions(&p.at, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .unwrap();
+        open(&p, &keys, &Hdiutil).unwrap();
+        probe("reopened");
+        close(&p, &Hdiutil, false).unwrap();
+    }
+
+    #[test]
+    #[ignore = "mounts throwaway disk images: runs only in ci.yml's macOS job"]
     fn hdiutil_makes_opens_and_closes_an_image_that_hides_its_text_and_refuses_a_wrong_key() {
         asked();
         let d = tempfile::tempdir().unwrap();
