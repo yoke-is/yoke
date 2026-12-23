@@ -205,15 +205,15 @@ export const SCENES = {
     alt: 'Share the project, with an email invite and someone waiting to be admitted',
     query: 'relay=up',
     steps: [
-      { text: 'Choose a role and enter the person’s email address.', at: '[data-release-frame] input.room-email' },
-      { text: 'Select Email invite to prepare the single-use invitation.', at: '[data-release-frame] button:text-is("Email invite")' },
-      { text: 'When the person joins, admitting them sends the project key.', at: '[data-release-frame] button:text-is("Admit Sam")' },
+      { text: 'Choose a role and enter the person’s email address.', at: '[aria-label^="Share the "] input.room-email' },
+      { text: 'Select Email invite to prepare the single-use invitation.', at: '[aria-label^="Share the "] button:text-is("Email invite")' },
+      { text: 'When the person joins, admitting them sends the project key.', at: '[aria-label^="Share the "] button:text-is("Admit Sam")' },
     ],
     run: async ({ page }) => {
       await page.locator('.side button.people-invite').click();
-      const dialog = page.locator('[role="dialog"][aria-label^="Share the "]');
-      await dialog.locator('select.room-role').selectOption('viewer');
-      return { selector: await frame(dialog) };
+      const dialog = '[role="dialog"][aria-label^="Share the "]';
+      await page.locator(`${dialog} select.room-role`).selectOption('viewer');
+      return { selector: dialog };
     },
   },
   'edit-profile': {
@@ -244,7 +244,7 @@ export const SCENES = {
       const form = dialog.getByRole('form', { name: 'Connect a session' });
       await form.getByRole('textbox', { name: 'Name' }).fill('editor');
       await form.getByRole('button', { name: 'Connect', exact: true }).click();
-      await form.locator('.session-setup code').scrollIntoViewIfNeeded();
+      await bring(form.locator('.session-setup code'));
       return { selector: '.session-setup', pad: 30 };
     },
   },
@@ -599,7 +599,7 @@ export const SCENES = {
     ],
     run: async ({ page }) => {
       const account = (await settings(page, 'Accounts')).locator('.account').first();
-      await account.scrollIntoViewIfNeeded();
+      await bring(account);
       return { selector: await frame(account) };
     },
   },
@@ -669,7 +669,7 @@ export const SCENES = {
       await settings(page, 'Autonomy');
       const text = page.locator('textarea[name="autonomy-instructions"]');
       await text.waitFor();
-      await text.scrollIntoViewIfNeeded();
+      await bring(text);
       return { selector: 'section.autonomy', pad: 0 };
     },
   },
@@ -1065,7 +1065,7 @@ export const SCENES = {
     run: async ({ page }) => {
       const group = page.locator('aside.panel .remote-cooks');
       await group.locator('.remote-cook').first().waitFor();
-      await group.scrollIntoViewIfNeeded();
+      await bring(group);
       await group.locator('.remote-cook.agent-child.busy button.agent-pill').first().click();
       await group.locator('.remote-cook span.agent-pill').first().waitFor();
       return { selector: 'aside.panel .remote-cooks', pad: 16 };
@@ -1509,16 +1509,17 @@ export const SCENES = {
     },
   },
   'local-web': {
-    alt: 'The Project registry, with Local web’s Open Yoke and Open Plow',
+    alt: 'Project details, with Local web’s Open Yoke and Open Plow',
     steps: [
-      { text: 'Open this Mac’s projects in your browser.', at: '.project-registry .registry-actions button:has-text("Open Yoke")' },
-      { text: 'Label the project Local, Staging or Prod.', at: '.project-registry select[aria-label="Environment"]' },
+      { text: 'Open this Mac’s projects in your browser.', at: '.project-facts button.local-web-yoke' },
+      { text: 'Copy the project’s ID for an agent.', at: '.project-facts button.copy[aria-label="Copy the project ID"]' },
     ],
     run: async ({ page }) => {
       await view(page, 'chat');
-      await page.getByRole('button', { name: 'Project registry', exact: true }).click();
-      await page.locator('.project-registry').getByText('Local web').waitFor();
-      return { selector: '.project-registry', pad: 24 };
+      const details = page.locator('details.project-facts');
+      if (!(await details.evaluate((d) => d.open))) await details.locator('summary').click();
+      await details.locator('button.local-web-yoke').waitFor();
+      return { selector: 'details.project-facts', pad: 24 };
     },
   },
   'autonomy-from-settings': {

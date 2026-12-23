@@ -94,6 +94,16 @@ it('keeps a refused message with the reason until it is dismissed', async () => 
   await expect(fixture({ role: 'viewer' }).p.send('hi')).rejects.toThrow('Viewers can read');
 });
 
+it('drops a message its writer deleted, also one sent from here whose own event never came', async () => {
+  const f = fixture(); await f.start();
+  await f.p.send('oops');
+  expect(f.p.view().outbox).toMatchObject([{ text: 'oops', ack: { status: 'sent' } }]);
+  f.say({ type: 'event', seq: 7, at: 7, by: ME, kind: 'message_deleted', ref: 'general', data: { id: f.writes[0].body.id } });
+  f.say({ type: 'event', seq: 8, at: 8, by: 'user_hana', kind: 'message_deleted', ref: 'general', data: { id: 'm1' } });
+  await vi.waitFor(() => expect(f.texts()).toEqual(['hush']));
+  expect(f.p.view().outbox).toEqual([]);
+});
+
 it('drops what was said in a channel the person is taken out of', async () => {
   const f = fixture(); await f.start();
   f.answers['/channels'] = { channels: [f.answers['/channels'].channels[0]], seq: 9 };
@@ -199,6 +209,15 @@ it('adds a task once, whole when its event comes', async () => {
   expect(f.writes.at(-1)).toMatchObject({ path: '/tasks', body: { title: 'Water' } });
   f.say({ type: 'event', seq: 9, at: 9, by: ME, kind: 'task', ref: 't2', data: { title: 'Water', status: 'open', created_at: '2026-12-18T00:00:00Z' } });
   await vi.waitFor(() => expect(f.p.beads().filter(b => b.id === 't2')).toMatchObject([{ created_at: '2026-12-18T00:00:00Z' }]));
+});
+
+it('leaves ideas out of the tasks, so the Board counts the same with and without them', async () => {
+  const f = fixture(); await f.start();
+  const before = f.p.beads();
+  expect(before.map(b => b.id)).toEqual(['t1']);
+  f.say({ type: 'event', seq: 9, at: 9, by: ME, kind: 'task', ref: 'i1', data: { title: 'Pocket', status: 'open', labels: ['yoke:idea', 'discussion'] } });
+  f.say({ type: 'event', seq: 10, at: 10, by: ME, kind: 'task', ref: 't2', data: { title: 'Water', status: 'open', labels: ['idea'] } });
+  await vi.waitFor(() => expect(f.p.beads().map(b => b.id)).toEqual(['t1', 't2']));
 });
 
 it("keeps the server's own fields when a new task's event beats the answer", async () => {
