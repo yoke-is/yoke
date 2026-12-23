@@ -17,6 +17,25 @@ const to = (...a: Parameters<typeof route>) => {
 /** Which agents asksByAsker names as waiting on the person. */
 const askers = (events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>) => new Set(asksByAsker(events, viewer, reachable).keys());
 
+describe("messages to people", () => {
+  const dana = (more = {}) => turns([{ type: "sent", id: "m1", at: 0, text: "@Dana hi", to: "Y", label: "AD", unwatched: true, ...more }])[0];
+  const guest: Author = { id: "g", name: "Lee", role: "guest" };
+  it("are the ones Yoke saves unwatched that a person wrote", () => {
+    expect(dana().toPeople).toBe(true);
+    expect(dana({ author: guest }).toPeople).toBe(true);
+    expect(dana({ unwatched: undefined }).toPeople).toBeUndefined();
+    expect(dana({ text: "Keep improving is on." }).toPeople).toBeUndefined();
+    expect(dana({ author: { id: "", name: "Yoke", role: "notice" } }).toPeople).toBeUndefined();
+  });
+  it("aren't in the Concierge's queue, and put nobody else's message behind them", () => {
+    expect(oldestWaiting([dana()], "Y", 5000)).toBeNull();
+    expect(oldestWaiting([dana({ unwatched: undefined })], "Y", 5000)).toBe(5000);
+    const mine = { id: "m2", at: 10, to: "Y" };
+    expect(queuedBehind([dana()], mine, guest, 20)).toBeNull();
+    expect(queuedBehind([dana({ unwatched: undefined })], mine, guest, 20)?.id).toBe("m1");
+  });
+});
+
 describe("route", () => {
   it("sends to the thread's own chief of staff by default", () => {
     expect(route("hello", yoke, all)).toEqual({ kind: "kitchen", project: "Y", label: "AD" });
@@ -808,7 +827,8 @@ describe("messages that wait on the person's answer", () => {
     const box: ChatEvent = { type: "agent_chat", id: "h1", at: 4, from: { name: "Ana", project: "p", person: true }, to: { name: "AD", project: "p" }, text: "@AD go on" };
     const steer: ChatEvent = { type: "steered", id: "s1", at: 4, text: "go on", to: "p", label: "app", cook: "app", entered: true };
     const toBot: ChatEvent = { type: "bot", id: "b1", at: 4, alias: "grok", role: "me", from: "", text: "go on" };
-    for (const e of [sent("n", 4), box, steer, toBot]) expect([e.type, agentsPaused([paused, e])]).toEqual([e.type, false]);
+    const toPerson = { ...sent("d", 4), text: "@Dana look at this", unwatched: true } as ChatEvent;
+    for (const e of [sent("n", 4), box, steer, toBot, toPerson]) expect([e.type, agentsPaused([paused, e])]).toEqual([e.type, false]);
     // Not by a guest, an agent, a bot, Yoke's own setup message or its handoff to Plow for the Concierge.
     const guest: Author = { id: "g", name: "Guest", role: "guest" };
     const still: ChatEvent[] = [settled, sent("g", 4, guest), { ...steer, author: guest }, { ...toBot, author: guest }, { ...toBot, role: "bot" }, { ...box, from: { name: "AD", project: "p" } }, { ...sent("u", 4), unwatched: true } as ChatEvent, { ...toBot, id: "plow-outbox-1.md" }];

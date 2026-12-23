@@ -71,6 +71,7 @@ impl OpenIndex {
                 (PICKUP_MS - LOOK_MS..POLL_FOR_MS).contains(&age)
                     && !self.answered.contains(&m.id)
                     && !self.settled.contains(&m.id)
+                    && !m.to_people
             })
             .map(|m| Waiting {
                 id: m.id.clone(),
@@ -942,7 +943,7 @@ pub(crate) mod tests {
         }
 
         /// A look every 30 s from `from` through `to` seconds after the message was sent.
-        fn looks(&self, from: u64, to: u64) {
+        pub(crate) fn looks(&self, from: u64, to: u64) {
             (from..=to).step_by(30).for_each(|s| self.look(s));
         }
 
@@ -951,7 +952,7 @@ pub(crate) mod tests {
         }
 
         /// The text of each line Yoke itself added, oldest first.
-        fn notes(&self) -> Vec<String> {
+        pub(crate) fn notes(&self) -> Vec<String> {
             self.threads
                 .load(&self.project.id)
                 .unwrap()

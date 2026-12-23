@@ -75,7 +75,7 @@ export type ChatEvent =
   | AgentChat
   /** `context`: what the user had selected in the window, sent ahead of `text`. */
   /** `cook`: the cook in `to`'s kitchen it went to. `group_id` ties one message's deliveries together.
-   *  `unwatched`: Yoke's own setup message, sent as the host's. */
+   *  `unwatched`: Yoke's own setup message, sent as the host's, or a message to people (`toPeople`). */
   | { type: "sent"; id: string; at: number; text: string; to: string; label: string; context?: string; author?: Author; cook?: string; group_id?: string; unwatched?: boolean }
   | { type: "reply"; id: string; at: number; file: string; seq: number | null; is_final: boolean; text: string; from?: string }
   /** A message the Concierge posted unasked, from its outbox. */
@@ -118,9 +118,20 @@ export interface Review {
   original: string;
 }
 
+/** Whether `e` is a message a person wrote to other people, naming no agent: `to_people` in
+ *  src-tauri/src/chat/people.rs, which decides it as the message is sent. Yoke's own setup
+ *  message is unwatched too, but is always the host's and mentions no one. */
+function toPeople(e: ChatEvent): boolean {
+  if (e.type !== "sent" || !e.unwatched) return false;
+  const role = (e.author ?? HOST).role;
+  return role === "guest" || (role === "host" && authoredMentions(e.text).length > 0);
+}
+
 /** One message from the human and what came back for it. */
 export interface Turn {
   id: string;
+  /** Written to people, not to an agent: no agent's answer is awaited, though one may come. */
+  toPeople?: boolean;
   /** Shared by deliveries of one message. Each delivery keeps its own id for actions and replies. */
   group_id?: string;
   at: number;
@@ -185,7 +196,7 @@ export function authorPlace(a: Author): string {
  */
 export function queuedBehind(all: Turn[], mine: { id?: string; at: number; to?: string; cook?: string }, viewer: Author, now: number, answerless: (t: Turn) => boolean = () => false): Turn | null {
   if (mine.to === undefined) return null;
-  const sameAgent = (t: Turn) => !t.bot && !t.posted && !answerless(t) && t.to === mine.to && (t.cook ?? "") === (mine.cook ?? "");
+  const sameAgent = (t: Turn) => !t.bot && !t.posted && !t.toPeople && !answerless(t) && t.to === mine.to && (t.cook ?? "") === (mine.cook ?? "");
   const before = all.filter((t) => t.id !== mine.id && t.at <= mine.at && sameAgent(t));
   return before.find((t, i) =>
     !t.answered && !t.cancelled && !t.handedOff && (t.foundAt ?? 0) <= mine.at && !isMine(t, viewer) && now - Math.max(t.at, t.foundAt ?? 0) < SLOW_MS
@@ -222,6 +233,7 @@ function buildTurns(events: ChatEvent[]): Turn[] {
       if (e.context) t.context = e.context;
       if (e.cook) t.cook = e.cook;
       if (e.group_id) t.group_id = e.group_id;
+      if (toPeople(e)) t.toPeople = true;
       byId.set(e.id, t);
       out.push(part(e, t));
     } else if (e.type === "bot" && e.role === "me") {
@@ -320,6 +332,8 @@ export const AUTO_RETRIES = 6;
 export function waitState(t: Turn, now: number): "answered" | "cancelled" | "working" | "slow" {
   if (t.answered) return "answered";
   if (t.cancelled) return "cancelled";
+  // An answer may come, but nobody waits on one.
+  if (t.toPeople) return "answered";
   return now - waitingSince(t) >= SLOW_MS ? "slow" : "working";
 }
 
@@ -335,7 +349,7 @@ const WAIT_COUNTED_MS = 24 * 3600 * 1000;
  *  null when none waits. Messages to one of its agents by name, steers and Yoke's notices aren't
  *  in its queue. */
 export function oldestWaiting(all: readonly Turn[], project: string, now: number): number | null {
-  const open = all.filter((t) => t.to === project && !t.cook && !t.bot && !t.posted && !t.steered && !t.interrupted && !t.handedOff && t.author.role !== "notice" && !t.answered && !t.cancelled && !t.deleted && now - t.at < WAIT_COUNTED_MS);
+  const open = all.filter((t) => t.to === project && !t.cook && !t.bot && !t.posted && !t.steered && !t.interrupted && !t.handedOff && !t.toPeople && t.author.role !== "notice" && !t.answered && !t.cancelled && !t.deleted && now - t.at < WAIT_COUNTED_MS);
   return open.length ? now - Math.min(...open.map((t) => t.at)) : null;
 }
 
@@ -1198,7 +1212,7 @@ function hostSpoke(e: ChatEvent): boolean {
  *  setup message (src/components/keepImproving.ts) or the Concierge's handoff to a Plow chat
  *  (`plow-outbox-` in src-tauri/src/chat.rs). */
 function yokeSentAsHost(e: ChatEvent): boolean {
-  return (e.type === "sent" && !!e.unwatched) || (e.type === "bot" && e.role === "me" && e.id.startsWith("plow-outbox-"));
+  return (e.type === "sent" && !!e.unwatched && !toPeople(e)) || (e.type === "bot" && e.role === "me" && e.id.startsWith("plow-outbox-"));
 }
 
 /** Whether Yoke holds the project's agents' thread: its note is in the chat, and the host hasn't
@@ -1391,7 +1405,7 @@ function bareOk(text: string): boolean {
  * and replies still coming.
  */
 export function notFiled(t: Turn, known: Iterable<string>, filed: readonly string[] = []): boolean {
-  if (!t.answered || t.bot || filed.length) return false;
+  if (!t.answered || t.bot || t.toPeople || filed.length) return false;
   const text = t.text.trim();
   const words = text.split(/\s+/).filter(Boolean).length;
   if (words < MIN_ASK_WORDS || text.endsWith("?") || text === OPENING_QUESTION || bareOk(text)) return false;

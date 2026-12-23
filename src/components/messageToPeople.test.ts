@@ -1,0 +1,54 @@
+// @vitest-environment happy-dom
+import { describe, expect, it, vi } from "vitest";
+
+const app = { call: vi.fn(async () => []), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
+vi.mock("../app", () => app);
+
+const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
+const MINUTES = 60_000;
+/** The host's message `m1` to Dana, as the backend saves one that names only people. */
+const toDana = (ago = 0, more = {}) => ({ type: "sent", id: "m1", at: Date.now() - ago, text: "@Dana can you look at the new header before we ship it today", to: "p", label: "Concierge", unwatched: true, ...more });
+const answer = { type: "reply", id: "m1", at: Date.now(), file: "m1.md", seq: null, is_final: true, text: "I can help too." };
+
+async function view(...events: unknown[]) {
+  const { chat } = await import("../chat");
+  const { chatView } = await import("./chatView");
+  app.state.projects = [p];
+  chat.beadIds.set("p", new Set(["yoke-7k2"]));
+  chat.threads.set("p", events as never);
+  return chatView(p as never);
+}
+async function under(...events: unknown[]) {
+  const after: string[] = [];
+  for (let n = (await view(...events)).querySelector('[data-msg="m1"]')!.nextElementSibling; n && !n.hasAttribute("data-msg"); n = n.nextElementSibling) after.push(n.textContent ?? "");
+  return after.join(" | ");
+}
+
+describe("a message to people waits on no agent", () => {
+  it("shows no wait, fresh or old", async () => {
+    expect(await under(toDana())).toBe("");
+    expect(await under(toDana(11 * MINUTES))).toBe("");
+  });
+
+  it("shows no wait on an invited person's message", async () => {
+    expect(await under(toDana(0, { author: { id: "g", name: "Lee", role: "guest" } }))).toBe("");
+  });
+
+  it("shows what the Concierge says to it, and never calls it unfiled", async () => {
+    expect((await view(toDana(), answer)).textContent).toContain("I can help too.");
+    expect(await under(toDana(), answer)).not.toContain("Not filed yet");
+  });
+
+  it("says when it was cancelled", async () => {
+    expect(await under(toDana(), { type: "cancelled", id: "m1", at: Date.now() })).toBe("Cancelled");
+  });
+
+  it("still waits on the Concierge for one that is to it", async () => {
+    expect(await under(toDana(0, { unwatched: undefined }))).toContain("Waiting for");
+    expect(await under(toDana(11 * MINUTES, { unwatched: undefined }))).toContain("No answer");
+  });
+
+  it("still waits on Yoke's own setup message", async () => {
+    expect(await under(toDana(0, { text: "Keep improving is now on." }))).toContain("Waiting for");
+  });
+});
