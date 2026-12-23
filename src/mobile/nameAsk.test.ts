@@ -88,6 +88,18 @@ describe("when Projects opens", () => {
     await settle();
     expect(sheet()).toBeNull();
   });
+
+  it("waits when their projects are gone by the time the answer comes, and asks once they are back", async () => {
+    const late = deferred<string | null>();
+    needed.mockReturnValueOnce(late.promise);
+    ask.see("u1");
+    ask.see(null);
+    late.resolve("u1");
+    await settle();
+    expect(sheet()).toBeNull();
+    await asked();
+    expect(needed).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe("saving", () => {

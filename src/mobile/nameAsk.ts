@@ -26,6 +26,8 @@ export function createNameAsk(d: NameAskDeps): NameAsk {
   /** Bumped when a visit to Projects ends, so a late answer can't ask. */
   let visit = 0;
   let looked = false;
+  /** Whose projects are on screen now. */
+  let shown: string | null = null;
   /** Saves under way: the server may still say there is no name, so nothing is looked up. */
   let saving = 0;
   let close: (() => void) | null = null;
@@ -55,12 +57,16 @@ export function createNameAsk(d: NameAskDeps): NameAsk {
 
   return {
     see(account) {
+      shown = account;
       if (!account || looked || saving || close) return;
       looked = true;
       const at = visit;
       d.needed().then(
         (nameless) => {
-          if (at === visit && nameless === account) open(account);
+          if (at !== visit || nameless !== account) return;
+          if (shown === account) open(account);
+          // The Mac went offline meanwhile, say: look again once their projects are back.
+          else looked = false;
         },
         () => {},
       );
