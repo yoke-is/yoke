@@ -1135,6 +1135,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("product_links", "read a product's links"),
     ("room_canvas_send_for", "send a canvas to agents"),
     ("session_connect", "connect a session"),
+    ("ship_board", "read pull requests from GitHub"),
     ("site_access_set", "change preview access"),
     ("site_deploy", "deploy a preview"),
     ("site_preview_open", "open a preview"),

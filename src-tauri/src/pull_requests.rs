@@ -2,6 +2,7 @@
 //! GitHub CLI.
 use crate::bridge::{BridgeError, KitchenBridge};
 use crate::exec::{self, Output, Spec};
+use crate::store::Project;
 use serde::Serialize;
 use std::path::Path;
 use std::time::Duration;
@@ -114,27 +115,45 @@ fn repo_in_project(
     let project = bridge
         .store()
         .get_project(id.ok_or_else(|| BridgeError::Invalid("No project repository".into()))?)?;
-    let run = |argv: &[&str]| -> Result<Output, BridgeError> {
-        let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
-        let (host, folder) = (&project.kitchen.host, &project.folder);
-        bridge.run(host, Some(folder), &argv, Duration::from_secs(10))
-    };
-    let own = run(&["/usr/bin/git", "remote", "get-url", "origin"])?;
-    let none = match origin_repo(&own.stdout) {
+    let none = match own_repo(bridge, &project)? {
         Ok(origin) => return resolve_repo(reference, Some(&origin)),
         Err(none) => none,
     };
-    let clones = run(&[
-        "/bin/sh",
-        "-c",
-        r#"for c in */.git/config; do /usr/bin/git config -f "$c" remote.origin.url; done"#,
-    ])?;
-    let inside: Vec<String> = clones
-        .stdout
-        .lines()
-        .filter_map(|origin| origin_repo(origin).ok())
-        .collect();
-    pick(reference, &project.folder, &inside).ok_or(none)
+    pick(reference, &project.folder, &clones_in(bridge, &project)?).ok_or(none)
+}
+
+fn in_folder(
+    bridge: &KitchenBridge,
+    project: &Project,
+    argv: &[&str],
+) -> Result<Output, BridgeError> {
+    let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
+    let (host, folder) = (&project.kitchen.host, &project.folder);
+    bridge.run(host, Some(folder), &argv, Duration::from_secs(10))
+}
+
+/// The project folder's own GitHub repository; the inner error when it has none.
+fn own_repo(
+    bridge: &KitchenBridge,
+    project: &Project,
+) -> Result<Result<String, BridgeError>, BridgeError> {
+    let argv = ["/usr/bin/git", "remote", "get-url", "origin"];
+    Ok(origin_repo(&in_folder(bridge, project, &argv)?.stdout))
+}
+
+/// The GitHub repositories cloned directly inside the project folder.
+fn clones_in(bridge: &KitchenBridge, project: &Project) -> Result<Vec<String>, BridgeError> {
+    let clones = in_folder(
+        bridge,
+        project,
+        &[
+            "/bin/sh",
+            "-c",
+            r#"for c in */.git/config; do /usr/bin/git config -f "$c" remote.origin.url; done"#,
+        ],
+    )?;
+    let origins = clones.stdout.lines();
+    Ok(origins.filter_map(|o| origin_repo(o).ok()).collect())
 }
 
 fn repo_for(
@@ -162,6 +181,8 @@ pub fn read(
     let repo = repo_for(bridge, id, repo, number)?;
     Ok(lookup(repo, number, destination_only, gh_state))
 }
+
+pub mod ship_board;
 
 /// How far a pull request has shipped: its GitHub state and, once merged, where it is live.
 #[derive(Debug, Serialize, PartialEq)]
@@ -271,18 +292,21 @@ fn shipped_point(repo: &str, gh: Gh) -> Option<Point> {
     }
     let tag = gh(&api(format!("repos/{repo}/releases/latest"), ".tag_name"))?;
     let tag = tag.trim();
-    // Only a tag that goes into the compare path as it is; another (`release/1.0`, `v1+b`) leaves
-    // the stage at Merged, which stays true.
-    let plain = !tag.is_empty()
+    // Another tag leaves the stage at Merged, which stays true.
+    plain_tag(tag).then(|| Point {
+        at: tag.into(),
+        words: format!("release {tag}"),
+    })
+}
+
+/// Whether a tag goes into a request's path as it is; `release/1.0` and `v1+b` don't.
+fn plain_tag(tag: &str) -> bool {
+    !tag.is_empty()
         && !tag.starts_with(['-', '.'])
         && !tag.contains("..")
         && tag
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
-    plain.then(|| Point {
-        at: tag.into(),
-        words: format!("release {tag}"),
-    })
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
 fn stage_with(
