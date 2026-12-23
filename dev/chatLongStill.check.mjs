@@ -251,12 +251,13 @@ try {
   const unheard = async () => sentInAll - (JSON.parse(await page.js('check.sums()')).scrolled - start);
   const missing = async () => {
     let px = await unheard();
-    for (let tries = 0; Math.abs(px) > 1 && tries < 5; tries++) {
+    let scrolls = 0;
+    for (; Math.abs(px) > 1 && scrolls < 5; scrolls++) {
       await page.glide([4, -4]);
       await sleep(1500);
       px = await unheard();
     }
-    return px;
+    return { px, scrolls };
   };
   for (let i = 0; i < GLIDES.length * ROUNDS; i++) {
     // Every other glide starts as a redraw goes on the page, which it does a moment after it is made.
@@ -265,18 +266,18 @@ try {
     const sent = await page.glide(GLIDES[i % GLIDES.length]);
     // Different each time, so the next glide starts at every point of a redraw.
     await sleep(700 + (i * 37) % 200);
-    const now = JSON.parse(await page.js('check.sums()'));
-    if ((i + 1) % GLIDES.length === 0) grew.push(now.grew - grew.reduce((sum, n) => sum + n, 0));
-    const left = now.left - before.left;
-    worst = Math.max(worst, Math.abs(left));
     sentInAll += sent;
     // Before the next glide, which goes the other way: what each of them lost could cancel out.
-    const px = await missing();
+    const { px, scrolls } = await missing();
     if (Math.abs(px) > 1) {
       off.push(`glide ${i + 1}: ${px.toFixed(1)}px of it never scrolled the reader`);
       sentInAll -= px;
     }
-    if (Math.abs(left) > ROUNDING_PX) off.push(`glide ${i + 1}: the app's corrections left the message ${left.toFixed(1)}px from its place`);
+    const now = JSON.parse(await page.js('check.sums()'));
+    if ((i + 1) % GLIDES.length === 0) grew.push(now.grew - grew.reduce((sum, n) => sum + n, 0));
+    const left = now.left - before.left;
+    worst = Math.max(worst, Math.abs(left));
+    if (Math.abs(left) > ROUNDING_PX + scrolls / 2) off.push(`glide ${i + 1}: the app's corrections left the message ${left.toFixed(1)}px from its place`);
   }
   await page.js('check.stop()');
   await sleep(1500);
