@@ -51,8 +51,14 @@ describe("what is said of the latest move", () => {
     const late = jump("out", { at: NOW - 3_600_000 });
     expect(line(late, without)?.text).toContain("#129 is out of the merge queue");
     expect(line(late)).toBeNull();
-    expect(line(jump("unsure"), without)?.text).toContain("couldn't confirm");
     expect(line(jump("out", { at: NOW - 25 * 3_600_000 }), without)).toBeNull();
+  });
+
+  it("says to check the queue when the move wasn't confirmed, naming a pull request whose row is gone", () => {
+    const without = queue.filter(q => q.number !== 129);
+    expect(line(jump("unsure"))?.text).toBe("Couldn't confirm the move. Check the queue.");
+    expect(line(jump("unsure"), without)?.text).toBe("#129: Couldn't confirm the move. Check the queue.");
+    expect(line(jump("unsure", { at: NOW - 23 * 3_600_000 }), without)).not.toBeNull();
   });
 
   it("drops an old outcome, and one whose pull request has merged", () => {

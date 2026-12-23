@@ -83,6 +83,7 @@ async function stopped() {
 try {
   await Promise.all([
     host(), stopped(), outcome("refused", "#129 wasn't moved. It has new commits"), outcome("out", "#129 is out of the merge queue"),
+    outcome("unsure", "#129: Couldn't confirm the move. Check the queue."),
     shared("owner", 2), shared("collaborator", 0), shared("viewer", 0), shared("lead", 0),
   ]);
   console.log("Deploy: the merge queue, Jump queue, Undo and its outcomes, and who gets the button passed.");

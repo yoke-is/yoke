@@ -154,7 +154,8 @@ impl Hub {
                     "mergeQueueEntry": entry}}}})
             }
             "dequeue" => {
-                queue.retain(|p| p.number != of(id));
+                let i = queue.iter().position(|p| p.number == of(id));
+                queue.remove(i.ok_or("not in the queue")?);
                 json!({"data": {"dequeuePullRequest": {"mergeQueueEntry": null}}})
             }
             _ => {
@@ -659,14 +660,15 @@ fn each_half_done_or_lost_step_says_where_the_pull_request_ended_up() {
         (k.act(), k.hub.order())
     };
     let lost = true;
-    // Taking it out: refused, or done with its answer lost.
+    // Taking it out: refused, or done with its answer lost, which looks the same as someone else
+    // taking it out.
     assert_eq!(
         run(&[("dequeue", false)]),
         ((Step::Refused, Some(DEQUEUE_REFUSED)), vec![1, 3, 4])
     );
     assert_eq!(
         run(&[("dequeue", lost)]),
-        ((Step::Front, None), vec![3, 1, 4])
+        ((Step::Unsure, None), vec![1, 4])
     );
     // Adding it at the front: refused, then added at the end; or done with its answer lost.
     assert_eq!(run(&[("jump", false)]), ((Step::Back, None), vec![1, 4, 3]));
@@ -683,6 +685,21 @@ fn each_half_done_or_lost_step_says_where_the_pull_request_ended_up() {
         run(&[("jump", false), ("add", lost)]),
         ((Step::Back, None), vec![1, 4, 3])
     );
+}
+
+#[test]
+fn one_someone_else_takes_out_after_the_last_check_stays_out() {
+    let k = kitchen(&[1, 3], 0);
+    let gh = |args: &[&str]| {
+        if args.contains(&format!("query={DEQUEUE}").as_str()) {
+            k.hub.queue.lock().unwrap().retain(|p| p.number != 3);
+        }
+        (k.gh)(args)
+    };
+    let done = act(&gh, 3, "head3", "Andi", &|| None, &|| Ok(()));
+    assert_eq!(k.hub.order(), [1], "and is never put back");
+    assert_eq!(done, (Step::Unsure, None));
+    assert_eq!(k.hub.changes()[1..], ["dequeue"]);
 }
 
 #[test]
