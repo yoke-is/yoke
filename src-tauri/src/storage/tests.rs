@@ -43,9 +43,90 @@ fn a_missing_credential_never_changes_the_selected_backend() {
     let input: Setup =
         serde_json::from_str(r#"{"tasks":"postgres","memories":"beads","chat":"jsonl"}"#).unwrap();
     assert!(input.validate().is_err());
-    let input: Setup =
-        serde_json::from_str(r#"{"tasks":"linear","memories":"beads","chat":"jsonl"}"#).unwrap();
-    assert!(input.validate().is_err());
+}
+
+#[test]
+fn a_new_project_cannot_be_put_on_linear() {
+    let input: Setup = serde_json::from_str(
+        r#"{"tasks":"linear","memories":"beads","chat":"jsonl","credentials":{"linear":"key","team":"ENG"}}"#,
+    )
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let err = input.prepare(dir.path(), "new").unwrap_err();
+    assert!(err
+        .to_string()
+        .contains("no longer connects projects to Linear"));
+    assert!(keychain::get(SERVICE, "new").unwrap().is_none());
+}
+
+thread_local! { static LINEAR: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) }; }
+/// Where this test's Linear is: a local stand-in, never the real one.
+pub(super) fn linear_api() -> String {
+    LINEAR.with_borrow(Clone::clone)
+}
+
+#[test]
+fn a_project_already_on_linear_loads_edits_syncs_and_switches_back() {
+    use crate::{
+        beads::{self, Write},
+        bridge::KitchenBridge,
+    };
+    const ISSUE: &str = r#"{"id":"u1","identifier":"ENG-2","title":"Plan","priority":1,"team":{"id":"t"},"project":{"id":"p"},"state":{"type":"started","name":"Doing"},"labels":{"nodes":[],"pageInfo":{"hasNextPage":false}}}"#;
+    fn reply(data: String) -> (&'static str, &'static str) {
+        (
+            "200 OK",
+            Box::leak(format!(r#"{{"data":{data}}}"#).into_boxed_str()),
+        )
+    }
+    let list = || {
+        reply(format!(
+            r#"{{"team":{{"issues":{{"nodes":[{ISSUE}],"pageInfo":{{"hasNextPage":false}}}}}}}}"#
+        ))
+    };
+    let (api, rx) = responses(vec![
+        list(),
+        reply(format!(r#"{{"issue":{ISSUE}}}"#)),
+        reply(r#"{"issueUpdate":{"success":true}}"#.into()),
+        list(),
+    ]);
+    LINEAR.set(api);
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::new(tmp.path().into());
+    let kitchen = KitchenRef {
+        host: "local".into(),
+        name: "example".into(),
+    };
+    let id = store.add_project("Old", "/example", kitchen).unwrap().id;
+    // As an earlier version saved it: the plan in the projects file, the key in the Keychain.
+    let file = tmp.path().join("projects.json");
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    saved["storage"][&id] = serde_json::json!({"environment":"local","tasks":"linear","memories":"markdown","chat":"jsonl"});
+    std::fs::write(&file, saved.to_string()).unwrap();
+    keychain::set(SERVICE, &id, br#"{"database":"","linear":"key","team":"ENG","team_id":"t","linear_project":"p","endpoint":"","memorystack":"","memorycloud":"","archive":"","username":"","password":""}"#).unwrap();
+
+    let b = KitchenBridge::open_unresolved(Store::new(tmp.path().into()));
+    let p = b.store().get_project(&id).unwrap();
+    assert!(brief(b.store(), &p)
+        .unwrap()
+        .tasks
+        .unwrap()
+        .contains("Linear team ENG"));
+    assert_eq!(beads::list(&b, &p).unwrap()[0].title, "Plan");
+    let title = Write::Title {
+        title: "New plan".into(),
+    };
+    beads::write(&b, &p, "ENG-2", &title, "Sam").unwrap();
+    let synced = beads::sync_project(&b, &id, Tasks::Linear).unwrap();
+    assert_eq!((synced.issues, synced.github.is_some()), (1, false));
+    let sent: Vec<_> = rx.try_iter().collect();
+    assert_eq!(sent.len(), 4);
+    assert!(sent.iter().all(|r| r.contains("Authorization: key")));
+    assert!(sent[2].contains("issueUpdate") && sent[2].contains("New plan"));
+
+    switch_to_beads(b.store(), &id).unwrap();
+    assert_eq!(b.store().storage(&id).unwrap().tasks, Tasks::Beads);
+    assert!(keychain::get(SERVICE, &id).unwrap().is_none());
 }
 
 // Keep every test (including the opt-in database test) out of the user's Keychain.
@@ -65,7 +146,7 @@ pub(super) mod keychain {
     }
 }
 
-fn project(store: &Store, mut input: Setup) -> crate::store::Project {
+fn project(store: &Store, input: Setup) -> crate::store::Project {
     let id = crate::store::new_id();
     input.prepare(store.dir(), &id).unwrap();
     store
@@ -218,6 +299,31 @@ fn postgres_round_trip() {
     store.remove_project(id).unwrap();
     assert!(keychain::get(SERVICE, id).unwrap().is_none());
     assert_eq!(store.storage(id).unwrap(), Plan::default());
+}
+
+#[test]
+fn forgetting_a_project_unasked_removes_its_own_keychain_entry_only() {
+    let rig = crate::bridge::tests::Rig::new();
+    let b = &rig.bridge;
+    let plan = Plan {
+        chat: Chat::WebDav,
+        ..Plan::default()
+    };
+    // As an add leaves them once `prepare` has saved the credentials.
+    for id in ["NEW", "OTHER"] {
+        let kitchen = KitchenRef {
+            host: "local".into(),
+            name: "example".into(),
+        };
+        b.store()
+            .add_with_storage(id.into(), id, &format!("/{id}"), kitchen, plan)
+            .unwrap();
+        keychain::set(SERVICE, id, b"{}").unwrap();
+    }
+    // What an add that can't be logged runs.
+    crate::project_forget::remove_unasked(b, "NEW").unwrap();
+    assert!(keychain::get(SERVICE, "NEW").unwrap().is_none());
+    assert!(keychain::get(SERVICE, "OTHER").unwrap().is_some());
 }
 
 fn responses(

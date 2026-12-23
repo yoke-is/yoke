@@ -5,6 +5,7 @@
 //! loses nothing. It reconnects with backoff; a revoked key doesn't, until it is paired again.
 //! Stop closes it, and only Resume opens it again.
 
+use super::agents::Agent;
 use super::key::NodeKey;
 use super::pairing::{connecting, Paired};
 use super::Shared;
@@ -32,6 +33,22 @@ pub struct Follow {
     /// even when a later change follows them again first.
     #[serde(skip)]
     pub dropped: BTreeSet<String>,
+    /// The pairing `output` was begun in: another account, or a new pairing, begins again.
+    #[serde(default)]
+    to: Option<Paired>,
+    /// For each project's room, whose agents' output goes there and from where.
+    #[serde(default)]
+    output: BTreeMap<String, Output>,
+}
+
+/// The agents whose output goes to a room.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Output {
+    /// The project as the app that starts its agents names it.
+    project: String,
+    /// The tag of each agent it had when the node began to follow it, and how long the agent's
+    /// output was: that much never goes.
+    before: BTreeMap<String, (Option<String>, u64)>,
 }
 
 impl Follow {
@@ -51,11 +68,39 @@ impl Follow {
         super::pairing::write_atomic(dir, FOLLOW_FILE, &serde_json::to_vec(self)?)
     }
 
-    /// `node.follow {projects}`: follow exactly these, keeping the number each already had.
-    pub fn set(&mut self, dir: &Path, projects: &[String]) -> Result<(), String> {
+    /// `node.follow {projects, project_ids}`: follow exactly these, keeping the number each already
+    /// had. One not followed until now goes on after the last event kept of it, if it was followed
+    /// before, so none is kept twice. `ids` holds the app's own id of the project each room is; one it doesn't name goes by
+    /// its room id. `to` is the pairing now, and `agents` every agent the node has with how long
+    /// its output is.
+    pub fn set(
+        &mut self,
+        dir: &Path,
+        projects: &[String],
+        ids: &BTreeMap<String, String>,
+        to: Option<Paired>,
+        agents: &[(&Agent, u64)],
+    ) -> Result<(), String> {
         if let Some(bad) = projects.iter().find(|p| !valid_project(p)) {
             return Err(format!("{bad:?} isn't a project's room id"));
         }
+        let output = projects
+            .iter()
+            .map(|room| {
+                let project = ids.get(room).unwrap_or(room);
+                // Followed already, in this pairing, for the same project: its place is kept.
+                let same = (self.output.get(room))
+                    .filter(|o| self.to == to && o.project == *project)
+                    .filter(|_| self.projects.contains_key(room));
+                let begun = || Output {
+                    project: project.clone(),
+                    before: (agents.iter().filter(|(a, _)| a.project == *project))
+                        .map(|(a, len)| (a.id.clone(), (a.tag.clone(), *len)))
+                        .collect(),
+                };
+                (room.clone(), same.cloned().unwrap_or_else(begun))
+            })
+            .collect();
         let mut dropped = self.dropped.clone();
         dropped.extend(
             (self.projects.keys())
@@ -63,9 +108,14 @@ impl Follow {
                 .cloned(),
         );
         let next = Follow {
+            to,
+            output,
             projects: projects
                 .iter()
-                .map(|p| (p.clone(), self.projects.get(p).copied().unwrap_or(0)))
+                .map(|p| {
+                    let had = self.projects.get(p).copied();
+                    (p.clone(), had.unwrap_or_else(|| last_kept(dir, p)))
+                })
                 .collect(),
             dropped,
         };
@@ -74,12 +124,62 @@ impl Follow {
         *self = next;
         Ok(())
     }
+
+    /// The followed room that is `project`, as the app names it.
+    pub fn room(&self, project: &str) -> Option<&str> {
+        (self.output.iter())
+            .find(|(room, o)| o.project == project && self.projects.contains_key(*room))
+            .map(|(room, _)| room.as_str())
+    }
+
+    /// The room `agent`'s output goes to in the pairing `to`, and from where in it.
+    pub fn output(&self, to: &Paired, agent: &Agent) -> Option<(&str, u64)> {
+        let room = self
+            .room(&agent.project)
+            .filter(|_| self.to.as_ref() == Some(to))?;
+        let before = self.output[room].before.get(&agent.id);
+        // One with another tag is an earlier agent that had this id.
+        let from = before.filter(|(tag, _)| *tag == agent.tag);
+        Some((room, from.map_or(0, |(_, len)| *len)))
+    }
 }
 
 fn valid_project(p: &str) -> bool {
     p.len() == 32
         && p.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// How much of a project's kept events is read first to find the last one.
+const TAIL: u64 = 64 * 1024;
+
+/// The number of the last event [`keep`] kept of `project`, or 0 when it kept none that can be
+/// read: then the server sends them all again, which loses nothing. Read from the end of the file,
+/// since the node's server lock is held. A line cut short is passed over, so the server sends its
+/// event again.
+fn last_kept(dir: &Path, project: &str) -> u64 {
+    use std::io::{Read, Seek, SeekFrom};
+    let path = dir.join("projects").join(format!("{project}.jsonl"));
+    let read = || -> std::io::Result<u64> {
+        let mut f = std::fs::File::open(&path)?;
+        let len = f.metadata()?.len();
+        let mut size = TAIL;
+        loop {
+            let from = len.saturating_sub(size);
+            f.seek(SeekFrom::Start(from))?;
+            let mut tail = Vec::new();
+            (&mut f).take(len - from).read_to_end(&mut tail)?;
+            // The first line may have begun before what was read: it isn't JSON then.
+            let last = (tail.rsplit(|b| *b == b'\n'))
+                .find_map(|l| serde_json::from_slice::<Value>(l).ok()?["seq"].as_u64());
+            match last {
+                Some(n) => return Ok(n),
+                None if from == 0 => return Ok(0),
+                None => size *= 2,
+            }
+        }
+    };
+    read().unwrap_or(0)
 }
 
 /// How long the uplink waits.
@@ -362,9 +462,11 @@ fn session(
         let ping = ms("ping_ms", 15_000).clamp(Duration::from_millis(50), Duration::from_secs(60));
         let dead = ms("offline_ms", 45_000).max(ping * 2);
         set_state(shared, "online", None);
+        shared.lock().live = Some((p.clone(), BTreeSet::new()));
         follow_loop(shared, dir, &mut ws, (ping, dead), &over, unread)
     };
     let end = run().unwrap_or_else(|e| e);
+    shared.lock().live = None;
     if up.is_some_and(|t| t.elapsed() >= steady) {
         backoff.reset();
     }
@@ -375,7 +477,7 @@ fn session(
 /// the server sent it. An event is kept there before its number is saved as had, so attaching
 /// again never skips one the node didn't keep.
 fn keep(dir: &Path, project: &str, event: &Value) -> std::io::Result<()> {
-    use std::io::Write;
+    use std::io::{Read, Seek, SeekFrom, Write};
     if !valid_project(project) {
         return Err(std::io::Error::other("not a room id"));
     }
@@ -384,7 +486,17 @@ fn keep(dir: &Path, project: &str, event: &Value) -> std::io::Result<()> {
     let mut f = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
+        .read(true)
         .open(folder.join(format!("{project}.jsonl")))?;
+    // After a line cut short, on a line of its own.
+    let mut last = *b"\n";
+    if f.metadata()?.len() > 0 {
+        f.seek(SeekFrom::End(-1))?;
+        f.read_exact(&mut last)?;
+    }
+    if last != *b"\n" {
+        writeln!(f)?;
+    }
     writeln!(f, "{event}")?;
     f.sync_data()
 }
@@ -536,6 +648,11 @@ fn publish(shared: &Shared, attached: &BTreeMap<String, bool>) {
         })
         .collect();
     s.uplink["projects"] = projects.into();
+    if let Some((_, live)) = &mut s.live {
+        *live = (attached.iter().filter(|(_, l)| **l))
+            .map(|(k, _)| k.clone())
+            .collect();
+    }
 }
 
 #[cfg(test)]
@@ -565,13 +682,17 @@ mod tests {
     fn following_keeps_each_projects_number_and_refuses_what_isnt_a_room() {
         let dir = tempfile::tempdir().unwrap();
         let (a, b) = ("a".repeat(32), "b".repeat(32));
-        let mut f = Follow::default();
-        f.set(dir.path(), std::slice::from_ref(&a)).unwrap();
+        let (mut f, none) = (Follow::default(), BTreeMap::new());
+        f.set(dir.path(), std::slice::from_ref(&a), &none, None, &[])
+            .unwrap();
         f.projects.insert(a.clone(), 7);
-        f.set(dir.path(), &[a.clone(), b.clone()]).unwrap();
+        f.set(dir.path(), &[a.clone(), b.clone()], &none, None, &[])
+            .unwrap();
         assert_eq!(f.projects[&a], 7, "kept");
         assert_eq!(f.projects[&b], 0, "new from the start");
-        assert!(f.set(dir.path(), &["../x".into()]).is_err());
+        assert!(f
+            .set(dir.path(), &["../x".into()], &none, None, &[])
+            .is_err());
         assert_eq!(
             Follow::read(dir.path()),
             f,
@@ -580,14 +701,61 @@ mod tests {
     }
 
     #[test]
+    fn the_last_event_kept_is_found_past_a_line_cut_short_and_a_long_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = "a".repeat(32);
+        assert_eq!(last_kept(dir.path(), &a), 0, "none kept yet");
+        let file = dir.path().join(format!("projects/{a}.jsonl"));
+        let event = |seq: u64, text: &str| json!({"type": "event", "seq": seq, "text": text});
+        keep(dir.path(), &a, &event(3, "")).unwrap();
+        assert_eq!(last_kept(dir.path(), &a), 3);
+        // Longer than the first read, so that begins inside it.
+        keep(dir.path(), &a, &event(7, &"x".repeat(3 * TAIL as usize))).unwrap();
+        assert_eq!(last_kept(dir.path(), &a), 7);
+        // Cut short, in the middle of a letter too.
+        let mut bytes = std::fs::read(&file).unwrap();
+        bytes.extend(b"{\"type\":\"event\",\"seq\":8,\"text\":\"caf\xc3");
+        std::fs::write(&file, &bytes).unwrap();
+        assert_eq!(last_kept(dir.path(), &a), 7);
+        std::fs::write(&file, "not an event\n").unwrap();
+        assert_eq!(last_kept(dir.path(), &a), 0);
+    }
+
+    #[test]
+    fn an_event_after_a_line_cut_short_is_kept_on_a_line_of_its_own() {
+        let a = "a".repeat(32);
+        let event = |seq: u64| json!({"type": "event", "seq": seq});
+        // Cut in the middle of event 8, which the server sends again, and just before its newline.
+        for (cut, again) in [("{\"type\":\"event\",\"se", 8), (&*event(8).to_string(), 9)] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join(format!("projects/{a}.jsonl"));
+            keep(dir.path(), &a, &event(7)).unwrap();
+            let kept = std::fs::read_to_string(&file).unwrap();
+            std::fs::write(&file, kept + cut).unwrap();
+            assert_eq!(last_kept(dir.path(), &a) + 1, again);
+            for seq in again..=10 {
+                keep(dir.path(), &a, &event(seq)).unwrap();
+            }
+            let kept: Vec<u64> = (std::fs::read_to_string(&file).unwrap().lines())
+                .filter_map(|l| serde_json::from_str::<Value>(l).ok()?["seq"].as_u64())
+                .collect();
+            assert_eq!(kept, [7, 8, 9, 10], "after {cut}");
+        }
+    }
+
+    #[test]
     fn a_project_unfollowed_stays_dropped_when_followed_again_before_the_connection_looks() {
         let dir = tempfile::tempdir().unwrap();
         let (a, b) = ("a".repeat(32), "b".repeat(32));
         let mut f = Follow::default();
-        f.set(dir.path(), &[a.clone(), b.clone()]).unwrap();
+        let none = BTreeMap::new();
+        f.set(dir.path(), &[a.clone(), b.clone()], &none, None, &[])
+            .unwrap();
         assert!(f.dropped.is_empty());
-        f.set(dir.path(), std::slice::from_ref(&b)).unwrap();
-        f.set(dir.path(), &[a.clone(), b.clone()]).unwrap();
+        f.set(dir.path(), std::slice::from_ref(&b), &none, None, &[])
+            .unwrap();
+        f.set(dir.path(), &[a.clone(), b.clone()], &none, None, &[])
+            .unwrap();
         assert_eq!(f.dropped, BTreeSet::from([a.clone()]));
         // Only the connection's own record: the saved file has the projects alone.
         let saved = Follow::read(dir.path());
