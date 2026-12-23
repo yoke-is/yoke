@@ -382,6 +382,24 @@ it("keeps a sketch already in progress instead of replacing it with a picture to
  }finally{at.resetAttachments();}
 });
 
+it("annotates the picture without the old refusal once the sketch in the way is discarded",async()=>{
+ const {composer}=await import("./composer");const at=await import("./attachments");const {observeStop}=await import("../stopSignal");observeStop(false);
+ const saved=JSON.stringify({type:"excalidraw",elements:[{id:"stroke"}],files:{}});const picture=JSON.stringify({type:"excalidraw",elements:[{id:"picture"}],files:{}});
+ let disk:unknown={scene:saved,note:"half done"};
+ at.useCanvasAdapter(async()=>({mount:(_host,first)=>({destroy:vi.fn(),toScene:()=>first??saved,toPng:async()=>new Blob(["picture"])}),preview:async()=>new Blob(["picture"])}));
+ call.mockImplementation(async(cmd:string,args?:Record<string,unknown>)=>{if(cmd!=="sketch_draft")return null;if(args?.clear)disk=null;return disk;});
+ const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
+ const problem=()=>document.querySelector(".inline-sketch > .sketch-problem")!.textContent;
+ try{
+  expect(await at.draw(p as never,picture)).toBe(false);await flush();expect(problem()).toContain("Attach or clear the sketch you started first");
+  document.querySelector<HTMLButtonElement>(".sketch-discard")!.click();
+  [...document.querySelectorAll<HTMLButtonElement>("button")].find(b=>b.textContent==="Discard sketch")!.click();await flush();
+  expect(document.querySelector(".inline-sketch")).toBeNull();
+  expect(await at.draw(p as never,picture)).toBe(true);await flush();
+  expect(problem()).toBe("");expect(at.attachmentNote(p as never)).toBeNull();
+ }finally{at.resetAttachments();}
+});
+
 it("keeps a saved sketch it couldn't read rather than annotating over it",async()=>{
  const {composer}=await import("./composer");const at=await import("./attachments");const {observeStop}=await import("../stopSignal");observeStop(false);
  const initial:(string|null)[]=[];

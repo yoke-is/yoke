@@ -250,6 +250,8 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
     return false;
   }
   if (document.querySelector(".composer-wrap")) {
+    // The sketch shows an error noted while it is open, not one from before it.
+    if (notes.get(p.id)?.kind === "error") notes.delete(p.id);
     // `image` is kept once attached, so a retry after the editable half failed attaches only that half.
     let frozen: { key: string; path: string; image?: Attachment } | null = null;
     const load = () => call<SketchDraft | null>("sketch_draft", { id: p.id, draft: null, clear: false });
