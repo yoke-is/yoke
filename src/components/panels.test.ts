@@ -182,7 +182,7 @@ describe("agents panel", () => {
     // The host, not signed in, sees its own agents with no header.
     expect((await panel()).querySelector(".owner-head")).toBeNull();
   });
-  it("puts Add agents beside the viewer's own name only: the host's, and an admitted Owner's row on top before they have agents", async () => {
+  it("puts Add agents in the panel's header for whoever may add agents, and on no person's row", async () => {
     const signin = await import("../signin");
     const who = vi.spyOn(signin, "signedInPerson").mockReturnValue({ user_id: "user_dro", name: "DROdio", email: "dro@example.com", org: null, org_name: null });
     const dialogs = await import("./dialogs");
@@ -191,38 +191,39 @@ describe("agents panel", () => {
     const mark = { name: "Mark", user_id: "user_mark", this_mac: false };
     const owners: Record<string, typeof dro> = { sous: dro, app: dro, rev: mark, ops: mark };
     for (const a of app.state.status.get("p").agents) a.owner = owners[a.name];
-    const heads = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>("ul.agents > .owner-head")]
-      .map((li) => `${li.querySelector(".owner-name")!.textContent} ${li.querySelector("button.owner-add-agent")?.getAttribute("aria-label") ?? "-"}`);
+    // The header's Add agents, then each person's row, which never has one.
+    const heads = (el: HTMLElement) => [el.querySelector(".panel-head button.panel-add-agent")?.getAttribute("aria-label") ?? "-",
+      ...[...el.querySelectorAll<HTMLElement>("ul.agents > .owner-head")].map((li) => `${li.querySelector(".owner-name")!.textContent}${li.querySelector('button[aria-label^="Add agents"]') ? " +add" : ""}`)];
     const { role, joined } = app.state as { role: string; joined?: unknown };
     const st = app.state.status.get("p");
     const roster = st.agents;
     try {
       const host = await panel();
-      expect(heads(host)).toEqual(["DROdio Add agents to Yoke", "Mark -"]);
-      (host.querySelector("button.owner-add-agent") as HTMLButtonElement).click();
+      expect(heads(host)).toEqual(["Add agents to Yoke", "DROdio", "Mark"]);
+      (host.querySelector(".panel-head button.panel-add-agent") as HTMLButtonElement).click();
       expect(open).toHaveBeenCalledWith("bots", "p");
       // Mark joined DROdio's project as an admitted Owner and has no agents in it yet.
       who.mockReturnValue({ user_id: "user_mark", name: "Mark", email: "mark@example.com", org: null, org_name: null });
       for (const a of app.state.status.get("p").agents) a.owner = dro;
       Object.assign(app.state, { role: "guest", joined: { room: "p", access: "owner", admitted: true } });
-      expect(heads(await panel())).toEqual(["Mark Add agents to Yoke", "DROdio -"]);
-      // In a project with no agents at all, the Owner's row is still there to add from.
+      expect(heads(await panel())).toEqual(["Add agents to Yoke", "Mark", "DROdio"]);
+      // In a project with no agents at all, the Owner can still add from the header.
       st.agents = [];
-      expect(heads(await panel())).toEqual(["Mark Add agents to Yoke"]);
+      expect(heads(await panel())).toEqual(["Add agents to Yoke", "Mark"]);
       st.agents = roster;
       // A channel's panel lists only the channel's agents, and adds no row of the Owner's own.
       const channels = await import("./channelsPanel");
       const channel = vi.spyOn(channels, "limitedChannel").mockReturnValue({ name: "design", agents: ["sous", "app"] } as never);
       try {
-        expect(heads(await panel())).toEqual([]);
+        expect(heads(await panel())).toEqual(["Add agents to Yoke"]);
       } finally {
         channel.mockRestore();
       }
-      // A Collaborator can't add agents: their own row on top has no button.
+      // A Collaborator can't add agents: the header has no button.
       Object.assign(app.state, { joined: { room: "p", access: "collaborator", admitted: true } });
-      expect(heads(await panel())).toEqual(["Mark -", "DROdio -"]);
+      expect(heads(await panel())).toEqual(["-", "Mark", "DROdio"]);
       roster.find((a: { name: string }) => a.name === "rev").owner = { name: "Mark", user_id: "user_mark", this_mac: false };
-      expect(heads(await panel())).toEqual(["Mark -", "DROdio -"]);
+      expect(heads(await panel())).toEqual(["-", "Mark", "DROdio"]);
     } finally {
       st.agents = roster;
       Object.assign(app.state, { role, joined });
@@ -552,7 +553,7 @@ describe("agents panel", () => {
     }
   });
 
-  it("says a red agent waits on your answer, opens the chat at the oldest question, and says so where the person types to it", async () => {
+  it("leaves a red agent's questions off its row, and says so where the person types to it", async () => {
     const { chat } = await import("../chat");
     const ask = (q: string) => `<!-- yoke:needs-answer -->\n${q}`;
     const longAgo = new Date(2025, 5, 1, 3, 45).getTime();
@@ -562,17 +563,9 @@ describe("agents panel", () => {
     ]);
     try {
       const el = await panel();
-      const line = row(el, "Concierge").querySelector<HTMLButtonElement>(".agent-asks")!;
-      expect(line.textContent).toBe(`Waiting on your answer · 2 questions since ${new Date(longAgo).toLocaleDateString([], { month: "short", day: "numeric" })}`);
-      // Only the agent it's red for says so.
-      expect(row(el, "app").querySelector(".agent-asks")).toBeNull();
-      app.select.mockClear();
-      app.setMode.mockClear();
-      app.setView.mockClear();
-      line.click();
-      expect(app.select).toHaveBeenCalledWith("p");
-      expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
-      expect(app.setView).toHaveBeenCalledWith("chat");
+      // Red for its questions, which the sidebar and the Inbox list: the row adds no line for them.
+      expect(row(el, "Concierge").classList.contains("mark-red")).toBe(true);
+      expect(row(el, "Concierge").textContent).not.toContain("Waiting on your answer");
       // Typing in the agent's own session view answers nothing: once the person types, it says where the questions are.
       const lv = await import("./liveView");
       lv.openLive(p as never, "sous");
@@ -1104,7 +1097,7 @@ describe("remote agents", () => {
     Object.assign(app.state, { joined: null });
   });
 
-  it("counts working and idle agents on each Mac's row, and all of them on the person's row, as their rows are drawn", async () => {
+  it("counts working and idle agents on each Mac's row, and all of them in the panel's header, as their rows are drawn", async () => {
     app.state.status.set("p", { kitchen_id: "k", agents: [
       { name: "sous", role: "sous", state: "busy", active: null, owner: { name: "DROdio", this_mac: true } },
       { name: "eng1", role: "eng", state: "idle", active: null, owner: { name: "DROdio", this_mac: true } },
@@ -1120,8 +1113,10 @@ describe("remote agents", () => {
     const here = [...panel.querySelectorAll(".mac-head:not(.agent)")].find((x) => x.textContent?.startsWith("This Mac"))!;
     expect(counts(here)).toEqual(["green 1", "gray 2"]);
     expect(counts(panel.querySelector(".remote-mac"))).toEqual(["green 2", "gray 0"]);
-    expect(counts(panel.querySelector(".owner-head"))).toEqual(["green 3", "gray 2"]);
-    expect(panel.querySelector(".owner-head .agent-counts")!.getAttribute("aria-label")).toBe("3 working, 2 idle");
+    expect(counts(panel.querySelector(".panel-head"))).toEqual(["green 3", "gray 2"]);
+    expect(panel.querySelector(".panel-head .agent-counts")!.getAttribute("aria-label")).toBe("3 working, 2 idle");
+    // With one person listed, their row doesn't repeat the header's total.
+    expect(panel.querySelector(".owner-head .agent-counts")).toBeNull();
     // The counts are the rows' own squares: as many as the rows drawn in each colour.
     const marked = (color: string) => panel.querySelectorAll(`li.agent.mark-${color}:not(.remote-mac)`).length;
     expect([marked("green"), marked("gray")]).toEqual([3, 2]);
@@ -1129,10 +1124,124 @@ describe("remote agents", () => {
     app.state.status.get("ph")!.agents[1].blocked = "Waiting for you";
     const again = agentsPanel(p as never);
     expect(counts(again.querySelector(".remote-mac"))).toEqual(["green 1", "gray 0", "red 1"]);
-    expect(counts(again.querySelector(".owner-head"))).toEqual(["green 2", "gray 2", "red 1"]);
+    expect(counts(again.querySelector(".panel-head"))).toEqual(["green 2", "gray 2", "red 1"]);
     // After a Stop every agent is gray, and the counts say stopped, not idle.
     for (const id of ["p", "ph"]) for (const a of app.state.status.get(id)!.agents) Object.assign(a, { state: "stopped", blocked: null });
-    expect(agentsPanel(p as never).querySelector(".owner-head .agent-counts")!.getAttribute("aria-label")).toBe("0 working, 5 stopped");
+    expect(agentsPanel(p as never).querySelector(".panel-head .agent-counts")!.getAttribute("aria-label")).toBe("0 working, 5 stopped");
+  });
+
+  it("folds a project on the server's agents panel away from its header too", async () => {
+    const { joined } = app.state as { joined?: unknown };
+    Object.assign(app.state, { joined: { room: "p", server: "https://yoke.is" } });
+    try {
+      const { agentsPanel } = await import("./agentsPanel");
+      const panel = agentsPanel(p as never);
+      expect([panel.querySelector(".server-agents, .note") !== null, panel.querySelector(".panel-head button.agents-collapse")?.getAttribute("aria-label")]).toEqual([true, "Collapse the agents panel"]);
+    } finally {
+      Object.assign(app.state, { joined });
+    }
+  });
+
+  it("opens a folded agents panel from a button that keeps its total, and says when a Mac's agents can't be read", async () => {
+    app.state.status.set("p", { kitchen_id: "k", agents: [
+      { name: "sous", role: "sous", state: "busy", active: null, owner: { name: "DROdio", this_mac: true } },
+      { name: "eng1", role: "eng", state: "idle", active: null, owner: { name: "DROdio", this_mac: true }, blocked: "Waiting for you" },
+    ] } as never);
+    app.state.status.set("ph", { kitchen_id: "k2", agents: [{ name: "ph-1", role: "eng", state: "busy", active: null }] } as never);
+    const { agentsPanel, agentsPanelOpener } = await import("./agentsPanel");
+    const panes = await import("./panes");
+    const counts = (el: Element | null) => [...(el?.querySelectorAll(".agent-counts > .agent-count") ?? [])].map((c) => `${c.className.replace("agent-count count-", "")} ${c.textContent}`);
+    // The header's total and the button's are one count: this Mac's two and the other Mac's one.
+    expect(counts(agentsPanel(p as never).querySelector(".panel-head"))).toEqual(["green 2", "gray 0", "red 1"]);
+    panes.setAgentsPanelCollapsed(true);
+    const button = agentsPanelOpener(p as never);
+    expect([button.getAttribute("aria-label"), counts(button), button.querySelector(".agents-unread-mark")]).toEqual(["Open the agents panel: 2 working, 0 idle, 1 needs you", ["green 2", "gray 0", "red 1"], null]);
+    // A Mac whose agents can't be read is named, with a mark, while its agents go uncounted.
+    app.state.status.set("ph", { kind: "unreachable", message: "ssh: connect to host imac: timed out" } as never);
+    const unread = agentsPanelOpener(p as never);
+    expect([unread.getAttribute("aria-label"), !!unread.querySelector(".agents-unread-mark")]).toEqual(["Open the agents panel: 1 working, 0 idle, 1 needs you; another Mac's agents can't be read", true]);
+    // Why each Mac's agents aren't listed, as it is: starting again needs nothing from the person,
+    // so it has no mark; a failed restart does.
+    const label = () => { const b = agentsPanelOpener(p as never); return [b.getAttribute("aria-label"), !!b.querySelector(".agents-unread-mark")]; };
+    app.state.status.set("ph", { kind: "restarting", message: "" } as never);
+    expect(label()).toEqual(["Open the agents panel: 1 working, 0 idle, 1 needs you; another Mac's agents starting again", false]);
+    app.state.status.set("ph", { kind: "restart_failed", message: "kitchen: exit 1" } as never);
+    expect(label()).toEqual(["Open the agents panel: 1 working, 0 idle, 1 needs you; another Mac's agents couldn't start again", true]);
+    const roster = app.state.status.get("p");
+    app.state.status.set("ph", { kitchen_id: "k2", agents: [] } as never);
+    app.state.status.set("p", { kind: "restarting", message: "" } as never);
+    expect(label()).toEqual(["Open the agents panel: this project's agents starting again", false]);
+    app.state.status.set("p", { kind: "restart_failed", message: "kitchen: exit 1" } as never);
+    expect(label()).toEqual(["Open the agents panel: this project's agents couldn't start again", true]);
+    app.state.status.set("p", { kind: "unreachable", message: "ssh: timed out" } as never);
+    expect(label()).toEqual(["Open the agents panel: this project's agents can't be read", true]);
+    // Both at once: each said, and another Mac's problem keeps the mark while this one only restarts.
+    app.state.status.set("p", { kind: "restarting", message: "" } as never);
+    app.state.status.set("ph", { kind: "unreachable", message: "ssh: timed out" } as never);
+    expect(label()).toEqual(["Open the agents panel: this project's agents starting again; another Mac's agents can't be read", true]);
+    // Other Macs are grouped by why, and counted.
+    const studio = { id: "st", name: "Studio", folder: "/Users/me/Plow/agents/studio", kitchen: { host: "studio", name: "studio" } };
+    const mini = { id: "mi", name: "Mini", folder: "/Users/me/Plow/agents/mini", kitchen: { host: "mini", name: "mini" } };
+    const projects = app.state.projects;
+    app.state.projects = [...projects, studio, mini];
+    app.state.status.set("st", { kind: "unreachable", message: "ssh: timed out" } as never);
+    app.state.status.set("mi", { kind: "restarting", message: "" } as never);
+    app.state.status.set("p", roster);
+    expect(label()).toEqual(["Open the agents panel: 1 working, 0 idle, 1 needs you; 2 other Macs' agents can't be read; another Mac's agents starting again", true]);
+    app.state.projects = projects;
+    app.state.status.delete("st");
+    app.state.status.delete("mi");
+    app.state.status.set("ph", { kitchen_id: "k2", agents: [] } as never);
+    app.render.mockClear();
+    unread.click();
+    expect(panes.agentsPanelCollapsed()).toBe(false);
+    expect(app.render).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads each Mac's tickets for the folded panel's count, and this project's bead ids again as they change, since a row is red for its ticket's task", async () => {
+    app.state.status.set("p", { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "busy", active: null }] } as never);
+    app.state.status.set("ph", { kitchen_id: "k2", agents: [{ name: "ph-1", role: "eng", state: "busy", active: null }] } as never);
+    const agentsMod = await import("../agents");
+    const chatMod = await import("../chat");
+    const brief = vi.spyOn(agentsMod, "ensureBrief").mockImplementation(() => {});
+    const beads = vi.spyOn(chatMod, "ensureBeadIds").mockImplementation(() => {});
+    const reread = vi.spyOn(chatMod, "loadBeadIds").mockImplementation(async () => {});
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    try {
+      const { agentsPanelOpener } = await import("./agentsPanel");
+      agentsPanelOpener(p as never);
+      expect([brief.mock.calls.map((c) => c[0]), beads.mock.calls.map((c) => c[0])]).toEqual([["p", "ph"], ["p", "ph"]]);
+      // Folded as open, a ticket that names a bead filed since the last read reads the ids again,
+      // as the panel would: the same tickets don't.
+      agentsMod.agents.briefs.set("p", { tickets: { sous: "Fix yoke-ab1" } } as never);
+      agentsPanelOpener(p as never);
+      agentsPanelOpener(p as never);
+      expect(reread.mock.calls.map((c) => c[0])).toEqual(["p"]);
+      agentsMod.agents.briefs.set("p", { tickets: { sous: "Fix yoke-ab2" } } as never);
+      agentsPanelOpener(p as never);
+      expect(reread.mock.calls.map((c) => c[0])).toEqual(["p", "p"]);
+      // A guest's window reads neither: the host's tickets stay the host's. It reads the room's
+      // bead ids once a minute instead.
+      brief.mockClear();
+      beads.mockClear();
+      reread.mockClear();
+      now.mockReturnValue(1_000_000 + 60_000);
+      const { joined } = app.state as { joined?: unknown };
+      Object.assign(app.state, { joined: { room: "p" } });
+      try {
+        agentsPanelOpener(p as never);
+        agentsPanelOpener(p as never);
+      } finally {
+        Object.assign(app.state, { joined });
+      }
+      expect([brief.mock.calls.length, beads.mock.calls.length, reread.mock.calls.map((c) => c[0])]).toEqual([0, 0, ["p"]]);
+    } finally {
+      agentsMod.agents.briefs.delete("p");
+      brief.mockRestore();
+      beads.mockRestore();
+      reread.mockRestore();
+      now.mockRestore();
+    }
   });
 
   it("folds the person's row and each Mac's from its caret, keeping its counts, and the rows that need them under the person alone, and keeps the choice", async () => {
@@ -1178,11 +1287,13 @@ describe("remote agents", () => {
     app.state.status.get("ph")!.agents[0].blocked = "Waiting for you";
     expect(lines(agentsPanel(p as never))).toEqual(["# DROdio", "@ This Mac", "@ Pool House iMac"]);
     delete app.state.status.get("ph")!.agents[0].blocked;
-    // Under a folded person too, a folded Mac's agents stay hidden, and the person's count is red.
+    // Under a folded person too, a folded Mac's agents stay hidden, and the count is red. With one
+    // person listed, their total is the panel header's, so their own row has none.
     click(caret(agentsPanel(p as never), "DROdio"));
     panel = agentsPanel(p as never);
     expect(lines(panel)).toEqual(["# DROdio"]);
-    expect(counts(panel.querySelector(".owner-head"))).toContain("red 1");
+    expect(counts(panel.querySelector(".owner-head"))).toEqual([]);
+    expect(counts(panel.querySelector(".panel-head"))).toContain("red 1");
     click(caret(panel, "DROdio"));
     // Folding the person leaves their row and counts, and only what needs them under it.
     click(caret(agentsPanel(p as never), "Pool House iMac"));
@@ -1190,7 +1301,7 @@ describe("remote agents", () => {
     click(caret(agentsPanel(p as never), "DROdio"));
     panel = agentsPanel(p as never);
     expect(lines(panel)).toEqual(["# DROdio", "@ This Mac", "eng1"]);
-    expect(counts(panel.querySelector(".owner-head"))).toEqual(["green 3", "gray 1", "red 1"]);
+    expect(counts(panel.querySelector(".panel-head"))).toEqual(["green 3", "gray 1", "red 1"]);
     // A Mac still being read shows nothing under the folded person.
     app.state.status.set("ph", "loading" as never);
     expect(lines(agentsPanel(p as never))).toEqual(["# DROdio", "@ This Mac", "eng1"]);
@@ -1215,21 +1326,19 @@ describe("remote agents", () => {
     const { agentsPanel } = await import("./agentsPanel");
     const logs = (heading: string) => {
       const head = [...agentsPanel(p as never).querySelectorAll(".panel-head")].find((h) => h.querySelector("h2")?.textContent === heading)!;
-      return [...head.querySelectorAll<HTMLButtonElement>("button:not(.help-ask)")].map((b) => b.title);
+      return [...head.querySelectorAll<HTMLButtonElement>("button.agent-log-button")].map((b) => b.title);
     };
     const line = { type: "agent_chat", id: "x", at: 1, from: { name: "AP", project: "ph" }, to: { name: "ph-1", project: "ph" }, text: "Build it" } as const;
     expect(logs("Agents in Yoke")).toEqual(["Agent-to-agent chat log"]);
     const panel = agentsPanel(p as never);
     expect([panel.classList.contains("help-ask-host"), panel.querySelector(".panel-head h2 > button.help-ask")?.getAttribute("aria-label")], "the heading's ? asks about the whole panel").toEqual([true, "Ask about the agents list"]);
-    // What's new between the agents shows on it, as it did on the sidebar's Agent conversations row.
-    const inbox = await import("./inboxView");
-    const unread = vi.spyOn(inbox, "unreadCount").mockImplementation((id, kind) => (id === "p" && kind === "agents" ? 3 : 0));
+    // The header reads, in order: fold it away, its name, the log, Add agents, then the total.
     const head = agentsPanel(p as never).querySelector(".panel-head")!;
-    expect([logs("Agents in Yoke"), head.querySelector(".agent-log-button .unread-badge")?.textContent]).toEqual([["Agent-to-agent chat log, 3 new"], "3"]);
-    unread.mockImplementation((id, kind) => (id === "p" && kind === "agents" ? 120 : 0));
-    expect(agentsPanel(p as never).querySelector(".panel-head .agent-log-button .unread-badge")?.textContent).toBe("99+");
-    unread.mockReturnValue(0);
-    expect([logs("Agents in Yoke"), agentsPanel(p as never).querySelector(".panel-head .agent-log-button .unread-badge")]).toEqual([["Agent-to-agent chat log"], null]);
+    expect([...head.children].flatMap((c) => (c.classList.contains("panel-title") ? [...c.children] : [c])).map((c) => c.getAttribute("aria-label") ?? c.tagName)).toEqual(["Collapse the agents panel", "H2", "Agent-to-agent chat log", "Add agents to Yoke", "1 working, 1 idle"]);
+    // Lines the agents wrote since the person last looked put no count on it.
+    const inbox = await import("./inboxView");
+    const unread = vi.spyOn(inbox, "unreadCount").mockImplementation((id, kind) => (id === "p" && kind === "agents" ? 120 : 0));
+    expect([logs("Agents in Yoke"), agentsPanel(p as never).querySelector(".panel-head .unread-badge")]).toEqual([["Agent-to-agent chat log"], null]);
     unread.mockRestore();
     const macLogs = () => [...agentsPanel(p as never).querySelectorAll<HTMLElement>(".remote-mac .acts button.agent-log-button")].map((b) => b.title);
     saved.mockReturnValue([{ ...line, activity: "hired" }]);

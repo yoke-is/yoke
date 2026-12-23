@@ -12,18 +12,18 @@ import { agentsPaused, elapsed, oldestWaiting } from "../thread";
 import { connectionsRunning } from "../stopSignal";
 import { beadChip } from "./beadChip";
 import { agentContext, controlContext, withContext } from "../context";
-import { button, h } from "../dom";
+import { button, focusKeyed, h } from "../dom";
 import { agentRow, isUnreachable, orderAgents, type AgentState, type Project } from "../logic";
 import { ownerGroups, rowOwnerLine, ownerTitle, withViewerFirst, type OwnerGroup } from "../ownerLogic";
 import { modelText } from "../addAgent";
 import { shownName, signedInPerson } from "../signin";
 import { featuresIn, isGuestIn, onServer } from "../role";
-import { BotPlus, ChevronRight, Monitor, Pencil } from "lucide";
+import { BotPlus, ChevronRight, Monitor, PanelRightClose, PanelRightOpen, Pencil } from "lucide";
 import { isFolded, isOpen, setFolded, setOpen } from "../agentOpen";
 import { icon, iconButton } from "./icons";
 import { kindIcon } from "./kindIcon";
 import { macRows, makeRemoteAgent, otherMacs, thisMacHead, type MacFold } from "./remoteAgents";
-import { addCounts, countMarks, type MarkCounts } from "../agentCountsLogic";
+import { addCounts, countMarks, countsLabel, type MarkCounts } from "../agentCountsLogic";
 import { countsBadge } from "./agentCounts";
 import { avatar } from "../photos";
 import { ownPhoto } from "../profile";
@@ -34,7 +34,7 @@ import { ownerAgentsGroup } from "./ownerAgents";
 import { liveCook, openLive } from "./liveView";
 import { trashButton } from "./trash";
 import { markColor } from "./agentColor";
-import { questionsLink } from "./agentQuestions";
+import { setAgentsPanelCollapsed } from "./panes";
 import { atTip } from "../agentPrompts";
 import type { LightColor } from "../agentLogic";
 import { limitedChannel } from "./channelsPanel";
@@ -43,7 +43,6 @@ import { browserGuest } from "../platform";
 import { agentPreview, previewFailing, previewOf } from "./agentPreview";
 import { AGENT_CHAT_LOG_TITLE, agentChatLogButton } from "./agentChatLogPanel";
 import { leadsList } from "./leadsView";
-import { unreadCount } from "./inboxView";
 import { menuItem, menuNote, rowMenu } from "./rowMenu";
 import { keptPaused, setKeptPaused } from "./limitBanner";
 import { withHelpAsk } from "./helpAsk";
@@ -74,27 +73,7 @@ export function agentsPanel(p: Project): HTMLElement {
   else if (restartOf(st)) body = restartNote(p, restartOf(st)!);
   else if ("kind" in st) body = h("p", { class: "note" }, isUnreachable(st) ? `Can't reach ${p.kitchen.host}.` : st.message);
   else {
-    if (isGuestIn(p.id)) {
-      // The host's tickets stay the host's: the room's agents name each task by its bead,
-      // and the Board the room shares has the bead's title.
-      const last = beadsReadFor.get(p.id);
-      if (!last || Date.now() - last.at >= BEADS_MS) {
-        beadsReadFor.set(p.id, { key: "", at: Date.now() });
-        void loadBeadIds(p.id);
-      }
-    } else {
-      ensureBrief(p.id, st.agents);
-      ensureBeadIds(p.id);
-      // New tickets may name a bead filed since the ids were read, and claims change: read
-      // again when the tickets change or the last read is a minute old (a failed one too).
-      const tickets = agents.briefs.get(p.id)?.tickets;
-      const key = tickets ? JSON.stringify(tickets) : "";
-      const last = beadsReadFor.get(p.id);
-      if (tickets && (last?.key !== key || Date.now() - last.at >= BEADS_MS)) {
-        beadsReadFor.set(p.id, { key, at: Date.now() });
-        void loadBeadIds(p.id);
-      }
-    }
+    readRowInputs(p, st.agents);
     const ordered = orderAgents(only ? st.agents.filter((a) => only.agents.includes(a.name)) : st.agents);
     const everyone = () => {
       const ul = h("ul", { class: "agents" });
@@ -140,7 +119,8 @@ export function agentsPanel(p: Project): HTMLElement {
         const counts = agentCounts(p, g.agents);
         const here = countsBadge(counts);
         if (mac && here) mac.append(here);
-        const all = countsBadge([...macCount.values()].reduce(addCounts, counts));
+        // With one person listed, the header's total is theirs, so their row doesn't repeat it.
+        const all = groups.length > 1 ? countsBadge([...macCount.values()].reduce(addCounts, counts)) : null;
         if (person && all) person.append(all);
       }
       return ul;
@@ -159,9 +139,124 @@ export function agentsPanel(p: Project): HTMLElement {
   const macsAlone = listed || only ? [] : macRows(p, (r, a) => remoteAgentRow(r, a, p.id), (r) => countsBadge(macCounts(r, p.id)), macFold(p, false));
   if (macsAlone.length) body = h("div", {}, body, h("ul", { class: "agents" }, ...macsAlone));
   // The room never carries what agents say to each other, so a guest's log would always be empty.
-  const log = isGuestIn(p.id) ? null : agentChatLogButton(p, AGENT_CHAT_LOG_TITLE, unreadCount(p.id, "agents"));
-  const heading = h("h2", {}, `Agents in ${only ? `#${only.name}` : p.name}`);
-  return withHelpAsk(h("aside", { class: "panel" }, h("div", { class: "panel-head" }, heading, log), makeRemoteAgent(p), only ? null : savedFrontDesk(p, st), body, only ? null : ownerAgentsGroup(p), only ? null : nodeAgents(p), only ? null : sessionGroup(p, (name) => openSessionSetup(p.id, name)), only ? null : plowChatsGroup(p)), heading, "the agents list");
+  const log = isGuestIn(p.id) ? null : agentChatLogButton(p, AGENT_CHAT_LOG_TITLE);
+  const { heading, head } = panelHead(`Agents in ${only ? `#${only.name}` : p.name}`);
+  const add = canAddAgents(p) ? iconButton(BotPlus, `Add agents to ${p.name}`, () => openDialog("bots", p.id), "panel-add-agent") : null;
+  head.firstElementChild!.append(...[log, add].filter((x) => x !== null));
+  const total = agentsTotal(p);
+  const counts = total ? countsBadge(total) : null;
+  if (counts) head.append(counts);
+  return withHelpAsk(h("aside", { class: "panel" }, head, makeRemoteAgent(p), only ? null : savedFrontDesk(p, st), body, only ? null : ownerAgentsGroup(p), only ? null : nodeAgents(p), only ? null : sessionGroup(p, (name) => openSessionSetup(p.id, name)), only ? null : plowChatsGroup(p)), heading, "the agents list");
+}
+
+/** The agents panel's band: its fold button and heading on one line, which the panel's own buttons
+ *  join; its total goes after them, on a line of its own when it doesn't fit beside them. */
+function panelHead(named: string): { heading: HTMLElement; head: HTMLElement } {
+  // The band shortens a long name: the title still says it whole.
+  const heading = h("h2", { title: named }, h("span", { class: "panel-name" }, named));
+  // Each of the two buttons goes with the press, so the keyboard goes on from the other.
+  const collapse = focusKeyed(iconButton(PanelRightClose, "Collapse the agents panel", () => {
+    setAgentsPanelCollapsed(true);
+    render();
+  }, "agents-collapse"), "agents-collapse", "agents-panel-open");
+  return { heading, head: h("div", { class: "panel-head" }, h("div", { class: "panel-title" }, collapse, heading)) };
+}
+
+/** The swarm's agents the agents panel lists for `p`, this Mac's and the person's other Macs',
+ *  counted by its mark: its header's total, and what the button that opens it again shows while it
+ *  is folded away. Owners' agents, node agents and sessions have groups of their own. */
+export function agentsTotal(p: Project): MarkCounts | null {
+  if (onServer(p.id)) return null;
+  const only = limitedChannel(p.id);
+  // Another Mac's agents are the project's, never a channel's.
+  const macs = (only ? [] : otherMacs(p)).map((r) => macCounts(r, p.id));
+  const st = state.status.get(p.id);
+  const problem = remoteProblem(p, st);
+  if (!(problem && !problem.connected) && st && st !== "loading" && !restartOf(st) && !("kind" in st)) {
+    return macs.reduce(addCounts, agentCounts(p, only ? st.agents.filter((a) => only.agents.includes(a.name)) : st.agents));
+  }
+  return macs.length ? macs.reduce(addCounts) : null;
+}
+
+/** Read what this project's rows are drawn from: the tickets' brief and the bead ids they name,
+ *  again as those change. The panel and its folded button both count from them. */
+function readRowInputs(p: Project, list: AgentState[]) {
+  if (isGuestIn(p.id)) {
+    // The host's tickets stay the host's: the room's agents name each task by its bead,
+    // and the Board the room shares has the bead's title.
+    const last = beadsReadFor.get(p.id);
+    if (!last || Date.now() - last.at >= BEADS_MS) {
+      beadsReadFor.set(p.id, { key: "", at: Date.now() });
+      void loadBeadIds(p.id);
+    }
+    return;
+  }
+  ensureBrief(p.id, list);
+  ensureBeadIds(p.id);
+  // New tickets may name a bead filed since the ids were read, and claims change: read
+  // again when the tickets change or the last read is a minute old (a failed one too).
+  const tickets = agents.briefs.get(p.id)?.tickets;
+  const key = tickets ? JSON.stringify(tickets) : "";
+  const last = beadsReadFor.get(p.id);
+  if (tickets && (last?.key !== key || Date.now() - last.at >= BEADS_MS)) {
+    beadsReadFor.set(p.id, { key, at: Date.now() });
+    void loadBeadIds(p.id);
+  }
+}
+
+/** The app bar's button that opens the agents panel again, while it is folded away. It carries the
+ *  panel's total, so an agent that needs the person still shows red, and says why the agents of
+ *  this project or another of the person's Macs aren't listed. */
+export function agentsPanelOpener(p: Project): HTMLElement {
+  const macs = [p, ...(limitedChannel(p.id) ? [] : otherMacs(p))];
+  // A row is red for its ticket's task only once the brief and the bead ids are read, which the
+  // panel does as it draws its rows: folded, the button reads them for its count.
+  const shown = state.status.get(p.id);
+  if (shown && typeof shown === "object" && "agents" in shown) readRowInputs(p, shown.agents);
+  if (!isGuestIn(p.id)) {
+    for (const r of macs.slice(1)) {
+      const st = state.status.get(r.id);
+      if (st && typeof st === "object" && "agents" in st) {
+        ensureBrief(r.id, st.agents);
+        ensureBeadIds(r.id);
+      }
+    }
+  }
+  const total = agentsTotal(p);
+  // Each Mac's agents that aren't listed, by why: starting again needs nothing from the person;
+  // a failed restart, or agents that can't be read, do.
+  const why = (r: Project): "starting" | "failed" | "unread" | null => {
+    const st = state.status.get(r.id);
+    if (!st || typeof st !== "object" || !("kind" in st)) return null;
+    return restartOf(st)?.state ?? "unread";
+  };
+  const own = why(p);
+  const others = macs.slice(1).map(why);
+  const ofOthers = (w: string) => others.filter((x) => x === w).length;
+  const says = { starting: "starting again", failed: "couldn't start again", unread: "can't be read" } as const;
+  const said = [
+    total && countsLabel(total),
+    own ? `this project's agents ${says[own]}` : null,
+    ...(["unread", "failed", "starting"] as const).map((w) => {
+      const n = ofOthers(w);
+      return n ? `${n === 1 ? "another Mac's agents" : `${n} other Macs' agents`} ${says[w]}` : null;
+    }),
+  ].filter(Boolean).join("; ");
+  const needs = [own, ...others].some((w) => w === "unread" || w === "failed");
+  const b = focusKeyed(iconButton(PanelRightOpen, said ? `Open the agents panel: ${said}` : "Open the agents panel", () => {
+    setAgentsPanelCollapsed(false);
+    render();
+  }, "agents-panel-open"), "agents-panel-open", "agents-collapse");
+  const counts = total ? countsBadge(total) : null;
+  if (counts) {
+    // The button's own name says the counts.
+    counts.removeAttribute("role");
+    counts.removeAttribute("aria-label");
+    counts.setAttribute("aria-hidden", "true");
+    b.append(counts);
+  }
+  if (needs) b.append(h("span", { class: "agents-unread-mark", "aria-hidden": "true" }));
+  return b;
 }
 
 /** The agents of a project on the server: those that have written in its chat, and whose each is. The
@@ -169,7 +264,7 @@ export function agentsPanel(p: Project): HTMLElement {
 function serverAgents(p: Project): HTMLElement {
   const st = state.status.get(p.id);
   const list = st && typeof st === "object" && "agents" in st ? st.agents : [];
-  return h("aside", { class: "panel" }, h("div", { class: "panel-head" }, h("h2", {}, `Agents in ${p.name}`)),
+  return h("aside", { class: "panel" }, panelHead(`Agents in ${p.name}`).head,
     list.length
       ? h("ul", { class: "agents server-agents" }, ...list.map((a) => h("li", {}, h("span", { class: "name" }, a.name), a.owner?.name ? h("span", { class: "note" }, ` · ${a.owner.name}'s`) : null)))
       : h("p", { class: "note" }, "An agent shows here once it has written in the chat."));
@@ -181,8 +276,7 @@ function canAddAgents(p: Project): boolean {
 }
 
 /** A person's header: their avatar and name. The viewer's own shows their sign-in's name and photo,
- *  whichever names their agents were recorded under, and, when they may add agents, a button to the
- *  right of the name that opens Add agents. */
+ *  whichever names their agents were recorded under. */
 function personHead(p: Project, g: OwnerGroup<AgentState>): HTMLElement {
   const guest = isGuestIn(p.id);
   const me = g.you ? signedInPerson() : null;
@@ -195,8 +289,7 @@ function personHead(p: Project, g: OwnerGroup<AgentState>): HTMLElement {
   const taken = !g.you && !!viewer && local.toLowerCase() === shownName(viewer).toLowerCase();
   const name = signedIn || (taken ? recorded : local) || (g.you ? "You" : "Owner unknown");
   const title: Record<string, string> = me ? { title: signedIn ? `Your agents, signed in to Yoke as ${signedIn}` : "Your agents" } : g.owner ? { title: ownerTitle(g.owner, guest) } : {};
-  const add = g.you && canAddAgents(p) ? iconButton(BotPlus, `Add agents to ${p.name}`, () => openDialog("bots", p.id), "owner-add-agent") : null;
-  return h("li", { class: "owner-head", ...title }, g.owner || g.you ? avatar(name, me ? ownPhoto() : null) : null, foldCaret(p, `person:${g.key}`, g.you ? "your agents" : `${name}'s agents`), h("span", { class: "owner-name" }, name), add);
+  return h("li", { class: "owner-head", ...title }, g.owner || g.you ? avatar(name, me ? ownPhoto() : null) : null, foldCaret(p, `person:${g.key}`, g.you ? "your agents" : `${name}'s agents`), h("span", { class: "owner-name" }, name));
 }
 
 /** Folds a group of the panel's rows, or shows it again; the choice is kept. Inside a folded `parent`
@@ -348,8 +441,6 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const { color, why } = agentMark(p, a, task);
   const mark = kind ? kindIcon(kind) : h("span", { class: "kind" });
   mark.setAttribute("title", `${kind ? `${kind.label}, ` : ""}${why}`);
-  // Red for questions in the chat: the row says so, and opens the chat at the oldest one.
-  const asks = color === "red" ? questionsLink(p, a, "agent-asks") : null;
   // Retiring is the host's (D9) and never the Concierge's. An idle agent goes at once; a working
   // agent's question says what it loses, on a line of its own.
   const host = !guest && !sous;
@@ -412,7 +503,6 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
     owner,
     peek,
     paused,
-    asks,
     retireLine,
     // Retire's question takes a line of its own.
     asking ? retire : null,

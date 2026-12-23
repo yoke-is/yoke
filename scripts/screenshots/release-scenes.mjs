@@ -762,16 +762,16 @@ export const SCENES = {
     },
   },
   'sidebar-unread': {
-    alt: 'The Agents panel, counting what’s new between a project’s agents',
+    alt: 'The Agents panel, with the agent-to-agent chat log by its heading',
     query: 'agentactivity',
     steps: [
       { text: 'The button by Agents opens what the project’s agents said to each other.', at: 'aside.panel > .panel-head .agent-log-button' },
-      { text: 'Its count is what’s new between them since you last looked.', at: 'aside.panel > .panel-head .agent-log-button .unread-badge' },
+      { text: 'Beside it, the count of the project’s agents, working and idle.', at: 'aside.panel > .panel-head > .agent-counts' },
     ],
     run: async ({ page }) => {
       await view(page, 'chat');
       await unread(page);
-      await page.locator('aside.panel > .panel-head .agent-log-button .unread-badge').waitFor();
+      await page.locator('aside.panel > .panel-head > .agent-counts').waitFor();
       return { selector: '.window', pad: 0 };
     },
   },
