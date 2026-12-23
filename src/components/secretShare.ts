@@ -31,8 +31,6 @@ export type SecretShareItem = {
   textBlock?: string;
   headers?: string;
   link?: SecretShareLink;
-  /** The link's card, when pasted, shows who sent the item and its first words: a message's does. */
-  cardPreview?: boolean;
   /** The project's links live in a room only its owner is in (its own room is on another relay,
    *  such as the test server), so a members-only link opens for the owner alone. */
   membersApart?: boolean;
@@ -75,10 +73,6 @@ function rememberVisibility(visibility: SecretLinkVisibility, version: number) {
  *  true once that address is on the clipboard. */
 export type SecretShareOpening = { create?: boolean; made?: (url: string | null) => void; copied?: Promise<boolean> };
 
-/** A message link's pasted card isn't encrypted: said in one line, with the whole of it on hover. */
-export const CARD_PREVIEW_NOTE = "Its pasted preview card, showing the sender and up to 140 characters of the message with sensitive data hidden, isn't encrypted: anyone who sees the link can read it.";
-export const CARD_PREVIEW_DETAIL =
-  "Pasted, the link shows a card with who sent this and up to 140 characters of the message, with sensitive data hidden. Yoke's server keeps those unencrypted, and anyone who sees the link can read them, whatever its visibility.";
 export const MADE_BEFORE_HIDE = "Made before Hide sensitive data. This link still shows the original text: revoke it to stop that.";
 
 /** An action that ended well and has already said so in the status line. */
@@ -168,8 +162,9 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
   const options = [
     item.textBlock === undefined ? null
       : option(item.textBlock, AlignLeft, "Share text block", "Copy text block", "Text block copied.", "No text in this item."),
-    item.headers === undefined ? null
-      : option(item.headers, List, "Copy all headers", "Copy headers", "Headers copied.", "No headers in this item."),
+    // Most messages have no headers: no row then, rather than one with nothing to copy.
+    item.headers
+      ? option(item.headers, List, "Copy all headers", "Copy headers", "Headers copied.", "") : null,
   ].filter(o => o !== null);
   const copies = options.length ? h("section", { class: "secret-share-copies" }, ...options.map(o => o.row)) : null;
   const emailLink = actions.emailLink?.bind(actions);
@@ -225,8 +220,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
       h("section", { class: "secret-share-section" },
         h("h3", { class: "secret-share-label" }, icon(Link), item.stream ? "Live stream link" : "Share secret link"),
         h("div", { class: "secret-share-field-row" }, h("div", {}, address, noLink), linkButton),
-        opens,
-        item.cardPreview ? h("p", { class: "secret-share-muted secret-share-card-note", title: CARD_PREVIEW_DETAIL }, CARD_PREVIEW_NOTE) : null),
+        opens),
       copies,
       emailLink ? h("section", { class: "secret-share-section" },
         h("h3", { class: "secret-share-label" }, icon(Mail), "Share link via email"), form) : null),
