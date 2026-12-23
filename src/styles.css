@@ -1085,6 +1085,10 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 /* A sketch in the message box gives way as in the channel, keeping a few lines of the thread. */
 .thread-panel:has(.composer-wrap.sketching) .thread-list { min-height: 64px; }
 @media (max-height: 540px) { .thread-panel:has(.composer-wrap.sketching) .thread-list { min-height: 24px; } }
+/* The panel has none of the chat's edges to keep clear of, so its message box fills it, 10px in, with
+   a sketch open too. */
+.thread-panel .composer-wrap { padding: 10px; }
+.window .thread-panel .composer-wrap > .col { width: 100%; }
 .thread-box-slot { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .thread-panel .thread-list:focus-visible { outline-offset: -2px; }
 .thread-count { display: flex; align-items: center; gap: 10px; margin: 14px 0; color: var(--muted); font-size: 12.5px; }
