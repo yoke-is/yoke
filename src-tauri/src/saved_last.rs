@@ -31,6 +31,8 @@ fn changes() -> MutexGuard<'static, BTreeMap<PathBuf, u64>> {
 /// Make a change to the project's saved memories. Whether or not it says it worked, the kept
 /// list may now show what was deleted, and so may one still being read: neither is kept.
 pub fn change<T>(store: &Store, project: &str, work: impl FnOnce() -> T) -> T {
+    // Before too, so Yoke quitting partway leaves no list from before the change.
+    forget(store.dir(), project);
     let done = work();
     let at = path(store.dir(), project);
     let mut changes = changes();
@@ -140,7 +142,10 @@ mod tests {
         let (_tmp, store) = project();
         read(&store, "P", || Ok(cap())).unwrap();
         // One that says it failed may still have reached storage.
-        let failed: std::result::Result<(), ()> = change(&store, "P", || Err(()));
+        let failed: std::result::Result<(), ()> = change(&store, "P", || {
+            assert_eq!(last(&store, "P"), None);
+            Err(())
+        });
         assert_eq!((failed, last(&store, "P")), (Err(()), None));
         read(&store, "P", || {
             let before = cap();
