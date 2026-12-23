@@ -4,6 +4,8 @@ import io
 import copy
 import json
 import os
+import shutil
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -482,7 +484,7 @@ class ProjectTest(unittest.TestCase):
         self.repo = self.home / "code"
         for path in (self.folder, self.repo, self.folder / ".beads"):
             path.mkdir(parents=True)
-        self.env = patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull,
+        self.env = patch.dict(os.environ, {"HOME": str(self.home), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull,
                                            "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
                                            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"})
         self.env.start()
@@ -498,7 +500,7 @@ class ProjectTest(unittest.TestCase):
                                             {"id": "app-epic", "status": "closed", "issue_type": "epic"}]}
         self.prs = []
         self.agents = [{"agent": {"name": "a", "cwd": str(self.repo)}}]
-        self.tickets = []
+        self.tickets, self.waiting = [], []
         self.open_paths = []
         self.asked = []
         self.real_run = cleanup.run
@@ -526,7 +528,7 @@ class ProjectTest(unittest.TestCase):
                 raise subprocess.CalledProcessError(1, args)
             return json.dumps(rows)
         if args[:2] == ["kitchen", "status"]:
-            return json.dumps({"agents": self.agents} if "--full" in args else {"tickets": self.tickets})
+            return json.dumps({"agents": self.agents, "tickets": self.waiting} if "--full" in args else {"tickets": self.tickets})
         if args[0] == "gh":
             return json.dumps(self.prs)
         raise AssertionError(args)
@@ -548,7 +550,8 @@ class ProjectTest(unittest.TestCase):
         return cleanup.project(self.folder)
 
     def reasons(self, report=None):
-        return {Path(row["worktree"]).name: row.get("reason", row["action"]) for row in (report or self.look())["items"]}
+        return {Path(row["worktree"]).name: row.get("reason", row["action"]) for row in (report or self.look())["items"]
+                if row.get("reason") != "main, shared cache, or indirect path" or "wt" in row["worktree"] or ".build-cache" in row["worktree"]}
 
     def test_a_worktree_is_finished_when_every_task_its_commits_cite_is_closed(self):
         self.worktree("done", "Fix it\n\nTask: app-a1b.2.")
@@ -577,26 +580,192 @@ class ProjectTest(unittest.TestCase):
         self.prs[0]["baseRefName"] = None
         self.assertEqual(self.reasons()["stacked"], "the merged PR's base branch is unknown")
 
-    def test_a_task_in_a_tracker_beside_the_project_counts_and_an_unreadable_one_only_keeps(self):
+    def test_a_tracker_beside_the_project_counts_and_an_unreadable_one_keeps_everything(self):
         self.worktree("beside", "lib-x9")
+        self.worktree("both", "app-a1b and lib-x9")
         beside = self.folder.parent / "lib"
         (beside / ".beads").mkdir(parents=True)
-        self.assertEqual(self.reasons()["beside"], "its commits cite no task")
+        report = self.look()
+        self.assertEqual(report["items"], [])
+        self.assertIn("lib", report["failed"][0])
         self.trackers[str(beside)] = [{"id": "lib-x9", "status": "closed", "issue_type": "task"}]
         self.assertEqual(self.reasons()["beside"], "would-remove")
-        # The same task open in either tracker keeps it.
-        self.trackers[str(self.folder)].append({"id": "lib-x9", "status": "open", "issue_type": "task"})
-        self.assertEqual(self.reasons()["beside"], "work is not a closed task")
+        self.assertIn(["bd", "--readonly"], [args[:2] for args in self.asked])
+        # The same task open in either tracker keeps it, whichever is read last.
+        closed, still = {"id": "lib-x9", "status": "closed", "issue_type": "task"}, {"id": "lib-x9", "status": "open", "issue_type": "task"}
+        own = list(self.trackers[str(self.folder)])
+        for here, there in (([still], [closed]), ([closed], [still]), ([still, closed], [])):
+            self.trackers[str(self.folder)], self.trackers[str(beside)] = own + here, there
+            self.assertEqual(self.reasons()["beside"], "work is not a closed task")
 
-    def test_the_projects_own_tracker_or_swarm_unreadable_refuses_the_run(self):
+    def test_the_projects_own_tracker_or_swarm_unreadable_keeps_everything(self):
         self.worktree("done", "app-a1b")
         del self.trackers[str(self.folder)]
-        with self.assertRaises(subprocess.CalledProcessError):
-            self.look()
-        self.trackers[str(self.folder)] = []
-        self.agents = None
+        report = self.look()
+        self.assertEqual((report["items"], len(report["failed"])), ([], 1))
+        self.trackers[str(self.folder)] = [{"no": "id"}]
+        self.assertEqual(self.look()["items"], [])
+        for agents in (None, ["x"], "x"):
+            self.agents = agents
+            with self.assertRaises(ValueError):
+                self.look()
+
+    def test_a_citation_counts_however_it_is_written(self):
+        self.trackers[str(self.folder)] += [{"id": "app-Mixed_1", "status": "open", "issue_type": "task"}]
+        for n, cite in enumerate(("APP-OPEN", "App-open", "app-open-fix", "_app-open_", "(app-open).", "x/app-open.", "app-mixed_1", "app-nosuch-thing")):
+            with self.subTest(cite):
+                self.worktree(f"w{n}", f"app-a1b and {cite}")
+                self.assertNotEqual(self.reasons()[f"w{n}"], "would-remove")
+        self.worktree("fine", "APP-A1B-notes, snapp-er and app-a1b.2.")
+        self.assertEqual(self.reasons()["fine"], "would-remove")
+
+    def test_a_history_cut_short_keeps_the_worktree(self):
+        self.worktree("done", "app-a1b")
+        (self.repo / ".git" / "shallow").write_text(self.git("rev-parse", "main") + "\n")
+        self.assertEqual(self.reasons()["done"], "its history is cut short")
+
+    def test_a_checkout_inside_a_build_folder_keeps_it(self):
+        path = self.worktree("done", "app-a1b")
+        inner = path / "src-tauri" / "target" / "inner"
+        self.git("worktree", "add", "-q", "-b", "inner", str(inner), "main")
+        (inner / "unsaved.txt").write_text("work")
+        report = cleanup.project(self.folder, apply=True, only=str(path), manifest=self.home / "m.jsonl")
+        self.assertEqual(self.reasons(report)["done"], "a checkout is inside it")
+        self.assertTrue((inner / "unsaved.txt").exists())
+
+    def test_a_folder_another_worktree_links_to_is_kept_even_when_the_link_comes_late(self):
+        path = self.worktree("done", "app-a1b")
+        other = self.worktree("other", "app-open", merged=False)
+        shutil.rmtree(other / "src-tauri" / "target")
+        link = other / "src-tauri" / "target"
+        link.symlink_to(path / "src-tauri" / "target")
+        self.assertEqual(self.reasons()["done"], "another worktree uses it")
+        link.unlink()
+        self.assertEqual(self.reasons()["done"], "would-remove")
+        lists = [0]
+        def late(args, cwd):
+            if args[0] == "gh":
+                lists[0] += 1
+                if lists[0] == when:
+                    link.symlink_to(path / "src-tauri" / "target")
+            return self.fake_run(args, cwd)
+        for when in (2, 3):
+            lists[0] = 0
+            with patch.object(cleanup, "run", side_effect=late):
+                report = cleanup.project(self.folder, apply=True, only=str(path), manifest=self.home / "m.jsonl")
+            self.assertTrue(link.is_symlink())
+            self.assertNotIn("removed", [row["action"] for row in report["items"]])
+            self.assertTrue((path / "src-tauri" / "target" / "big").exists())
+            link.unlink()
+
+    def test_a_waiting_ticket_or_an_agents_folder_that_names_it_keeps_it(self):
+        path = self.worktree("finished-one", "app-a1b")
+        for text in (f"Look at {path}", "Go on in finished-one", "More on APP-A1B please"):
+            self.waiting = [{"status": "queued", "text": text}]
+            self.assertEqual(self.reasons()["finished-one"], "a waiting ticket names it")
+            self.waiting[0]["status"] = "completed"
+            self.assertEqual(self.reasons()["finished-one"], "would-remove")
+        self.waiting = [{"status": "queued"}]
         with self.assertRaises(ValueError):
             self.look()
+        self.waiting = []
+        self.agents.append({"agent": {"name": "b", "cwd": str(path / "src-tauri")}})
+        self.assertEqual(self.reasons()["finished-one"], "an agent's folder is in it")
+
+    def test_a_shared_cache_is_never_a_candidate_wherever_the_project_is(self):
+        self.worktree("done", "app-a1b")
+        inside = self.repo / "agents" / "app"
+        (inside / ".build-cache").mkdir(parents=True)
+        self.trackers[str(inside)] = self.trackers[str(self.folder)]
+        self.git("worktree", "move", str(self.repo / "wt" / "done"), str(inside / ".build-cache" / "seed"))
+        self.folder = inside
+        self.assertEqual(self.reasons()["seed"], "main, shared cache, or indirect path")
+
+    def test_a_worktree_in_the_projects_own_folder_is_looked_at(self):
+        self.worktree("done", "app-a1b")
+        self.git("worktree", "move", str(self.repo / "wt" / "done"), str(self.folder / "done"))
+        self.assertEqual(self.reasons()["done"], "would-remove")
+
+    def test_a_folder_name_the_process_list_writes_differently_is_kept(self):
+        self.worktree("done", "app-a1b")
+        self.git("worktree", "move", str(self.repo / "wt" / "done"), str(self.repo / "wt" / "a\\b"))
+        self.assertEqual(self.reasons()["a\\b"], "its path can't be matched to processes")
+
+    def second_repo(self):
+        first, self.repo = self.repo, self.home / "second"
+        self.repo.mkdir()
+        self.git("init", "-q", "-b", "main")
+        (self.repo / ".gitignore").write_text("target\n")
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "start")
+        self.git("remote", "add", "origin", "git@github.com:acme/second.git")
+        self.git("update-ref", "refs/remotes/origin/main", "main")
+        self.agents.append({"agent": {"name": "b", "cwd": str(self.repo)}})
+        self.worktree("later", "app-a1b")
+        self.repo = first
+
+    def test_one_repo_that_cannot_be_read_holds_up_no_other_and_is_reported(self):
+        self.worktree("done", "app-a1b")
+        self.second_repo()
+        def refuse(args, cwd):
+            if args[0] == "gh" and "acme/app" in args:
+                raise subprocess.CalledProcessError(1, args)
+            return self.fake_run(args, cwd)
+        with patch.object(cleanup, "run", side_effect=refuse):
+            report = self.look()
+        self.assertEqual(self.reasons(report), {"later": "would-remove"})
+        self.assertEqual(len(report["failed"]), 1)
+        self.assertIn("acme/app", report["failed"][0])
+
+    def test_the_limit_is_for_all_repos_together(self):
+        self.worktree("done", "app-a1b")
+        self.second_repo()
+        self.assertEqual(self.reasons(cleanup.project(self.folder, most=1)), {"done": "would-remove"})
+        self.assertEqual(self.reasons(), {"done": "would-remove", "later": "would-remove"})
+
+    def test_a_pr_not_merged_or_from_another_branch_keeps_the_worktree(self):
+        self.worktree("done", "app-a1b")
+        self.prs[0]["mergedAt"] = None
+        self.assertEqual(self.reasons()["done"], "checkout does not match a merged PR")
+        self.prs[0].update(mergedAt="y", headRefName="someone-elses")
+        self.assertEqual(self.reasons()["done"], "checkout does not match a merged PR")
+
+    def test_a_claim_a_killed_run_left_is_put_back_and_cleared_later(self):
+        path = self.worktree("done", "app-a1b")
+        target = path / "src-tauri" / "target"
+        (target / "CACHEDIR.TAG").unlink()
+        target.rename(target.parent / ".yoke-cleanup-abc")
+        self.assertEqual(self.reasons()["done"], "would-remove")
+        self.assertTrue((target / "big").exists())
+        # A folder built since is left as it is, and so is the leftover.
+        (target.parent / ".yoke-cleanup-abc").mkdir()
+        (target.parent / ".yoke-cleanup-abc" / "old").touch()
+        self.assertEqual(self.reasons()["done"], "dirty checkout")
+        self.assertTrue((target / "big").exists())
+
+    def test_two_runs_at_once_on_one_mac_are_refused(self):
+        self.worktree("done", "app-a1b")
+        with cleanup.alone(), self.assertRaisesRegex(RuntimeError, "already"):
+            self.look()
+        self.assertEqual(self.reasons()["done"], "would-remove")
+
+    def test_a_run_told_to_end_mid_removal_puts_the_rest_back(self):
+        path = self.worktree("done", "app-a1b")
+        def told(_path):
+            os.kill(os.getpid(), signal.SIGTERM)
+        old = signal.getsignal(signal.SIGTERM)
+        self.addCleanup(signal.signal, signal.SIGTERM, old)
+        cleanup.end_cleanly()
+        told.avoids_symlink_attacks = True
+        with patch.object(cleanup.shutil, "rmtree", told), self.assertRaises(SystemExit):
+            cleanup.project(self.folder, apply=True, only=str(path), manifest=self.home / "m.jsonl")
+        self.assertTrue((path / "src-tauri" / "target" / "big").exists())
+        self.assertEqual(self.git("status", "--porcelain", at=path), "")
+
+    def test_project_flags_need_a_project(self):
+        for flags in (["--swarm", "x"], ["--only", "/x"]):
+            with contextlib.redirect_stderr(io.StringIO()), patch.object(sys, "argv", ["x", "--root", "/r", *flags]), self.assertRaises(SystemExit):
+                cleanup.main()
 
     def test_a_repo_elsewhere_than_github_is_left_alone(self):
         self.worktree("done", "app-a1b")

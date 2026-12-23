@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::Path;
+use std::sync::{Mutex, TryLockError};
 use std::time::Duration;
 
 /// How often the app asks whether a Mac is due.
@@ -224,6 +225,9 @@ struct Report {
     stopped: Option<String>,
     #[serde(default)]
     reason: Option<String>,
+    /// Checkouts that couldn't be checked, and why. The others were.
+    #[serde(default)]
+    failed: Vec<String>,
 }
 #[derive(Deserialize)]
 struct Item {
@@ -240,22 +244,34 @@ struct Free {
     after: u64,
 }
 
-fn report(out: &Output, mode: &str) -> Result<Report> {
+/// Why there is no report of what was asked.
+enum NoReport {
+    /// It was refused before it touched anything.
+    Refused(String),
+    /// It may have run.
+    Lost(String),
+}
+
+fn report(out: &Output, mode: &str) -> std::result::Result<Report, NoReport> {
     if out.code == Some(NO_PYTHON) {
-        return Err("that Mac has no Python to check with".into());
+        return Err(NoReport::Refused(
+            "that Mac has no Python to check with".into(),
+        ));
     }
     let r: Report = serde_json::from_str(&out.stdout).map_err(|_| {
-        format!(
+        NoReport::Lost(format!(
             "the check ended without a report: {}",
             out.stderr
                 .trim()
                 .lines()
                 .last()
                 .unwrap_or("no reason given")
-        )
+        ))
     })?;
     if r.mode != mode {
-        return Err(r.reason.unwrap_or_else(|| "the check was refused".into()));
+        return Err(NoReport::Refused(
+            r.reason.unwrap_or_else(|| "the check was refused".into()),
+        ));
     }
     Ok(r)
 }
@@ -300,11 +316,11 @@ fn clean(
     let look = match world.run(&t.host, &script(t, None), LOOK, paused) {
         Ok(None) => return Ok(None),
         Ok(Some(out)) => report(&out, "dry-run"),
-        Err(e) => Err(e),
+        Err(e) => Err(NoReport::Lost(e)),
     };
     let look = match look {
         Ok(look) => look,
-        Err(e) => return failed(run, e),
+        Err(NoReport::Refused(e) | NoReport::Lost(e)) => return failed(run, e),
     };
     let mut found: BTreeMap<String, Vec<Cleared>> = BTreeMap::new();
     for i in look.items.iter().filter(|i| i.action == "would-remove") {
@@ -313,10 +329,10 @@ fn clean(
             .or_default()
             .push(cleared(&i.worktree, &i.artifact));
     }
-    for (worktree, folders) in found {
+    for (n, (worktree, folders)) in found.into_iter().enumerate() {
         if paused() {
             run.outcome = Outcome::Stopped;
-            return Ok((!run.cleared.is_empty()).then_some(run));
+            return Ok((n > 0).then_some(run));
         }
         append(
             dir,
@@ -329,10 +345,13 @@ fn clean(
         )?;
         let removed = world
             .run(&t.host, &script(t, Some(&worktree)), REMOVE, &|| false)
-            .and_then(|out| report(&out.ok_or("the removal was cut off")?, "apply"));
+            .and_then(|out| out.ok_or_else(|| "the removal was cut off".into()))
+            .map_err(NoReport::Lost)
+            .and_then(|out| report(&out, "apply"));
         let removed = match removed {
             Ok(removed) => removed,
-            Err(e) => {
+            Err(NoReport::Refused(e)) => return failed(run, e),
+            Err(NoReport::Lost(e)) => {
                 run.unconfirmed = Some(worktree);
                 return failed(run, e);
             }
@@ -349,18 +368,34 @@ fn clean(
             }
         }
         let error = removed.items.into_iter().find(|i| i.action == "error");
-        if let Some(why) = removed.stopped.or(error.map(|i| {
+        let why = removed.stopped.or(error.map(|i| {
             i.reason
                 .unwrap_or_else(|| "a folder couldn't be removed".into())
-        })) {
+        }));
+        if let Some(why) = why.or(removed.failed.into_iter().next()) {
             return failed(run, why);
         }
+    }
+    if !look.failed.is_empty() {
+        return failed(run, look.failed.join("; "));
     }
     Ok(Some(run))
 }
 
-/// Cleans up every folder that is due, one after another.
-pub fn tick(world: &dyn World, dir: &Path, now: i64, paused: &dyn Fn() -> bool) -> Result<()> {
+/// Cleans up every folder that is due, one after another. `busy` keeps it to one at a time: a
+/// removal can outlast a Stop and the Resume after it, which starts another loop.
+pub fn tick(
+    busy: &Mutex<()>,
+    world: &dyn World,
+    dir: &Path,
+    now: i64,
+    paused: &dyn Fn() -> bool,
+) -> Result<()> {
+    let _one = match busy.try_lock() {
+        Ok(one) => one,
+        Err(TryLockError::Poisoned(one)) => one.into_inner(),
+        Err(TryLockError::WouldBlock) => return Ok(()),
+    };
     if paused() {
         return Ok(());
     }
@@ -467,7 +502,7 @@ mod tests {
             self.calls.borrow().len() >= self.pause_after.get()
         }
         fn tick(&self, dir: &Path, now: i64) -> Result<()> {
-            tick(self, dir, now, &|| self.paused())
+            tick(&Mutex::new(()), self, dir, now, &|| self.paused())
         }
         fn calls(&self) -> Vec<String> {
             self.calls.borrow().clone()
@@ -613,6 +648,44 @@ mod tests {
     }
 
     #[test]
+    fn a_run_stopped_after_a_removal_was_refused_is_logged_too() {
+        let d = tempfile::tempdir().unwrap();
+        let mut w = fake(&["/a", "/b"]);
+        w.answer = Some(Ok(
+            r#"{"mode":"apply","items":[{"worktree":"/a","action":"skip","reason":"busy"}]}"#
+                .into(),
+        ));
+        w.pause_after.set(2);
+        w.tick(d.path(), 1000).unwrap();
+        assert_eq!(run_of(d.path()).outcome, Outcome::Stopped);
+    }
+
+    #[test]
+    fn a_loop_started_beside_a_run_under_way_leaves_it_alone() {
+        let d = tempfile::tempdir().unwrap();
+        let w = fake(&["/a"]);
+        let busy = Mutex::new(());
+        let one = busy.lock().unwrap();
+        tick(&busy, &w, d.path(), 1000, &|| false).unwrap();
+        assert!(w.calls().is_empty());
+        drop(one);
+        tick(&busy, &w, d.path(), 1000, &|| false).unwrap();
+        assert_eq!(w.calls().len(), 2);
+    }
+
+    #[test]
+    fn a_checkout_that_cannot_be_checked_leaves_the_others_cleared_and_the_run_unfinished() {
+        let d = tempfile::tempdir().unwrap();
+        let mut w = fake(&["/a"]);
+        w.look = Some(Ok(r#"{"mode":"dry-run","items":[{"worktree":"/a","artifact":"node_modules","action":"would-remove"}],"failed":["acme/app: no answer"]}"#.into()));
+        w.tick(d.path(), 1000).unwrap();
+        let run = run_of(d.path());
+        assert_eq!((run.outcome, run.cleared.len()), (Outcome::Failed, 1));
+        assert_eq!(run.problem.as_deref(), Some("acme/app: no answer"));
+        assert_eq!(run.unconfirmed, None);
+    }
+
+    #[test]
     fn stop_before_or_during_the_look_removes_and_logs_nothing() {
         for after in [0, 1] {
             let d = tempfile::tempdir().unwrap();
@@ -637,6 +710,8 @@ mod tests {
                 Ok(r#"{"mode":"apply","items":[],"stopped":"the manifest can't be written"}"#.into()),
                 None,
             ),
+            (Ok(r#"{"mode":"refused","reason":"another cleanup is running"}"#.into()), None),
+            (Ok(r#"{"mode":"apply","items":[],"failed":["acme/app: no answer"]}"#.into()), None),
         ] {
             let d = tempfile::tempdir().unwrap();
             let mut w = fake(&["/a", "/b"]);
@@ -755,7 +830,7 @@ mod tests {
             let targets = live.targets().unwrap();
             assert_eq!(targets.len(), 1);
             let dir = rig.dir.path().join("log");
-            tick(&live, &dir, 1000, &|| false).unwrap();
+            tick(&Mutex::new(()), &live, &dir, 1000, &|| false).unwrap();
             let run = run_of(&dir);
             assert_eq!((run.outcome, run.problem), (Outcome::Done, None), "{host}");
             assert_eq!(

@@ -35,7 +35,7 @@ export function runLine(r: CleanupRun, nowMs: number): string {
   const n = r.cleared.length;
   const cleared = `cleared ${n} folder${n === 1 ? "" : "s"}`;
   const what = r.outcome === "failed"
-    ? `${n ? `${cleared}, then ` : ""}couldn't finish. Yoke tries again later.`
+    ? `${n ? `${cleared}, but ` : ""}couldn't check everything. Yoke tries again later.`
     : r.outcome === "stopped" ? `${cleared}, then stopped.`
     : n ? `${cleared}.` : "nothing to clear.";
   // What the disk itself reports, so it can be less than the folders' size.

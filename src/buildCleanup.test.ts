@@ -18,10 +18,10 @@ describe("what a cleanup did", () => {
   it("never reads as done when it wasn't", () => {
     const one = [run().cleared[0]];
     expect(runLine(run({ cleared: [] }), NOW)).toBe("App on this Mac, 3 h ago: nothing to clear.");
-    expect(runLine(run({ cleared: [], outcome: "failed" }), NOW)).toBe("App on this Mac, 3 h ago: couldn't finish. Yoke tries again later.");
+    expect(runLine(run({ cleared: [], outcome: "failed" }), NOW)).toBe("App on this Mac, 3 h ago: couldn't check everything. Yoke tries again later.");
     expect(runLine(run({ cleared: one, outcome: "stopped" }), NOW)).toContain("cleared 1 folder, then stopped.");
     expect(runLine(run({ cleared: one, outcome: "failed", unconfirmed: "/a/two" }), NOW))
-      .toBe("App on this Mac, 3 h ago: cleared 1 folder, then couldn't finish. Yoke tries again later. Free disk went from 15.2 GB to 23.1 GB. Yoke couldn't confirm the removal in two.");
+      .toBe("App on this Mac, 3 h ago: cleared 1 folder, but couldn't check everything. Yoke tries again later. Free disk went from 15.2 GB to 23.1 GB. Yoke couldn't confirm the removal in two.");
   });
   it("says why nothing is cleared", () => {
     expect(cleanupStatus({ pause: "autonomy", runs: [run()] })).toBe("Off: Autonomy asks before high-risk actions.");

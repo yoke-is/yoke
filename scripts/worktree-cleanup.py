@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import fcntl
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -178,10 +180,36 @@ def swarm_status(swarm, how):
 
 def tracked(folder):
     """A folder's tasks, read without changing its tracker."""
-    rows = json.loads(run(["bd", "--readonly", "list", "--all", "--limit", "0", "--json"], folder))
+    try:
+        rows = json.loads(run(["bd", "--readonly", "list", "--all", "--limit", "0", "--json"], folder))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise ValueError(f"the tasks in {folder.name} can't be read") from None
     if not isinstance(rows, list) or any(not isinstance(row, dict) or not isinstance(row.get("id"), str) for row in rows):
-        raise ValueError("issue identities are unavailable")
+        raise ValueError(f"the tasks in {folder.name} can't be read")
     return rows
+
+
+def swarm(folder, name):
+    """The folders a project's agents run in, and the words of the tickets that aren't over."""
+    said = json.loads(run(swarm_status(name, "--full"), folder))
+    agents, tickets = (said.get("agents"), said.get("tickets")) if isinstance(said, dict) else (None, None)
+    if not isinstance(agents, list) or not isinstance(tickets, list):
+        raise ValueError("the swarm's agents and tickets are unavailable")
+    folders, waiting = [], []
+    for row in agents:
+        agent = row.get("agent") if isinstance(row, dict) else None
+        if not isinstance(agent, dict):
+            raise ValueError("the swarm's agents are unreadable")
+        if isinstance(agent.get("cwd"), str) and agent["cwd"].startswith("/"):
+            folders.append(agent["cwd"])
+    for ticket in tickets:
+        if not isinstance(ticket, dict):
+            raise ValueError("the swarm's tickets are unreadable")
+        if ticket.get("status") not in ("completed", "interrupted"):
+            if not isinstance(ticket.get("text"), str):
+                raise ValueError("a waiting ticket's words are unavailable")
+            waiting.append(ticket["text"].lower())
+    return folders, waiting
 
 
 class ProjectReader(Reader):
@@ -193,19 +221,20 @@ class ProjectReader(Reader):
         self.managed, self.disk, self.swarm = (repo, folder), repo, swarm
 
     def issues(self):
-        # A Mac's agents can work on tasks whose tracker sits beside their own project's folder.
-        rows = {row["id"]: row for row in tracked(self.root)}
-        for beside in sorted(self.root.parent.iterdir()):
-            if beside == self.root or not (beside / ".beads").is_dir():
+        # A Mac's agents can work on tasks whose tracker sits beside their own project's folder. One
+        # that can't be read stops the run: what it would say is open can't be told from other words.
+        rows = {}
+        for folder in [self.root] + sorted(self.root.parent.iterdir()):
+            if folder == self.root and rows or folder != self.root and not (folder / ".beads").is_dir():
                 continue
-            try:
-                found = tracked(beside)
-            except (OSError, ValueError, subprocess.SubprocessError):
-                continue  # Its tasks stay unknown, which keeps what cites them.
-            for row in found:
+            for row in tracked(folder):
                 if row["id"] not in rows or rows[row["id"]].get("status") == "closed":
                     rows[row["id"]] = row
         return list(rows.values())
+
+    def snapshot(self):
+        folders, waiting = swarm(self.root, self.swarm)
+        return {**super().snapshot(), "agents": folders, "waiting": waiting}
 
     def cited(self, snapshot, tree):
         pr = merged_pr(snapshot, tree)
@@ -214,18 +243,46 @@ class ProjectReader(Reader):
         base = pr.get("baseRefName")
         if not isinstance(base, str) or not base:
             raise ValueError("the merged PR's base branch is unknown")
-        text = run(["git", "-C", str(self.repo), "log", "--format=%B", tree["head"], "--not", f"refs/remotes/origin/{base}", "--"], self.root)
-        prefixes = sorted({key.rpartition("-")[0] for key in snapshot["issues"]} - {""}, key=len, reverse=True)
-        if not prefixes:
+        git = ["git", "-C", str(self.repo)]
+        if run([*git, "rev-parse", "--is-shallow-repository"], self.root).strip() != "false":
+            raise ValueError("its history is cut short")
+        text = run([*git, "log", "--format=%B", tree["head"], "--not", f"refs/remotes/origin/{base}", "--"], self.root)
+        # People write ids in any case, and run them into other words: app-a1-notes is app-a1.
+        ids = {}
+        for key in snapshot["issues"]:
+            ids.setdefault(key.lower(), []).append(key)
+        prefixes = sorted({key.rpartition("-")[0] for key in ids} - {""}, key=len, reverse=True)
+        shaped = r"(?<![a-z0-9])(?:" + "|".join(map(re.escape, prefixes)) + r")-[a-z0-9][\w-]*(?:\.\d+)*" if prefixes else r"(?!)"
+        cited = set()
+        for word in re.findall(shaped, text.lower()):
+            known = next((word[:end] for end in range(len(word), 0, -1)
+                          if word[:end] in ids and not re.match(r"[a-z0-9]|\.\d", word[end:])), None)
+            # Anything shaped like a task counts as one: it may be open where this Mac can't look.
+            if known is None:
+                raise ValueError("its commits cite a task no tracker here has")
+            cited.update(ids[known])
+        if not cited:
             raise ValueError("its commits cite no task")
-        found = set(re.findall(r"(?<![\w.-])(?:" + "|".join(map(re.escape, prefixes)) + r")-[a-z0-9]+(?:\.\d+)*(?![\w-])", text))
-        known = found & snapshot["issues"].keys()
-        if not known:
-            raise ValueError("its commits cite no task")
-        # Anything shaped like a task counts as one: it may be open where this Mac can't look.
-        if found != known:
-            raise ValueError("its commits cite a task no tracker here has")
-        return sorted(known)
+        path = tree["path"]
+        names = {Path(path).name.lower(), *(key.lower() for key in cited), *([tree["branch"].lower()] if tree["branch"] else [])}
+        if any(re.search(r"(?<![a-z0-9])" + re.escape(name) + r"(?![a-z0-9])", words) for name in names for words in snapshot["waiting"]):
+            raise ValueError("a waiting ticket names it")
+        if any(under(folder, path) for folder in snapshot["agents"]):
+            raise ValueError("an agent's folder is in it")
+        # The process list writes these characters its own way, so a process there wouldn't be seen.
+        if re.search(r"[\\\x00-\x1f\x7f]", path):
+            raise ValueError("its path can't be matched to processes")
+        return sorted(cited)
+
+
+def used_elsewhere(snapshot, artifact):
+    """Whether another worktree's build folder is a link to this one or into it."""
+    for tree in snapshot["worktrees"]:
+        for name in ARTIFACTS:
+            path = os.path.join(tree["path"], name)
+            if path != str(artifact) and under(os.path.realpath(path), str(artifact)):
+                return True
+    return False
 
 
 def reason(reader, snapshot, tree, now, idle_seconds):
@@ -234,7 +291,7 @@ def reason(reader, snapshot, tree, now, idle_seconds):
     if root is None:
         return "outside managed root"
     relative = path.relative_to(root)
-    if not relative.parts or relative.parts[0] == ".build-cache" or path.is_symlink() or path.resolve() != path:
+    if not relative.parts or ".build-cache" in relative.parts or path.is_symlink() or path.resolve() != path:
         return "main, shared cache, or indirect path"
     if tree.get("main"):
         return "main checkout"
@@ -287,6 +344,8 @@ def artifact_info(path):
         nonlocal latest, size
         with os.scandir(folder) as entries:
             for entry in entries:
+                if entry.name == ".git":
+                    raise ValueError("a checkout is inside it")
                 info = entry.stat(follow_symlinks=False)
                 latest = max(latest, info.st_mtime, info.st_ctime)
                 if stat.S_ISDIR(info.st_mode):
@@ -414,6 +473,8 @@ def clean(reader, apply=False, idle_seconds=2 * DAY, now=None, most=MOST, manife
                     source_reason = reason(reader, snapshot, tree, now, inactivity)
                     if source_reason:
                         item["reason"] = source_reason
+                    elif used_elsewhere(snapshot, artifact):
+                        item["reason"] = "another worktree uses it"
                     elif not reproducible(artifact, name):
                         item["reason"] = f"no {MADE_BY[name]}: not known to be rebuildable"
                     elif now - info["latest"] < inactivity:
@@ -426,7 +487,7 @@ def clean(reader, apply=False, idle_seconds=2 * DAY, now=None, most=MOST, manife
                     else:
                         fresh = reader.snapshot()
                         current = next((row for row in fresh["worktrees"] if row["path"] == str(path)), None)
-                        if not current or current != tree or reason(reader, fresh, current, time.time(), inactivity):
+                        if not current or current != tree or reason(reader, fresh, current, time.time(), inactivity) or used_elsewhere(fresh, artifact):
                             raise ValueError("ownership or live activity changed")
                         again = artifact_info(artifact)
                         if (again["inode"] != info["inode"] or again["latest"] != info["latest"] or
@@ -437,7 +498,7 @@ def clean(reader, apply=False, idle_seconds=2 * DAY, now=None, most=MOST, manife
                             try:
                                 latest = reader.snapshot()
                                 row = next((row for row in latest["worktrees"] if row["path"] == str(path)), None)
-                                return row == tree and not reason(reader, latest, row, time.time(), inactivity)
+                                return row == tree and not reason(reader, latest, row, time.time(), inactivity) and not used_elsewhere(latest, artifact)
                             finally:
                                 reader._quarantine = None
                         # Written first: a run cut off here still says what it was removing.
@@ -467,19 +528,11 @@ def clean(reader, apply=False, idle_seconds=2 * DAY, now=None, most=MOST, manife
     return measured(report)
 
 
-def checkouts(folder, swarm):
+def checkouts(folder, name):
     """(main checkout, GitHub repo) of each repo with worktrees that the project's folder or one of
     its agents' folders is in. A repo hosted elsewhere is left out: its merged PRs can't be read."""
-    agents = json.loads(run(swarm_status(swarm, "--full"), folder)).get("agents")
-    if not isinstance(agents, list):
-        raise ValueError("the swarm's agents are unavailable")
-    folders = [str(folder)]
-    for agent in agents:
-        cwd = (agent.get("agent") or {}).get("cwd") if isinstance(agent, dict) else None
-        if isinstance(cwd, str) and cwd.startswith("/") and cwd not in folders:
-            folders.append(cwd)
     found = {}
-    for one in folders:
+    for one in dict.fromkeys([str(folder), *swarm(folder, name)[0]]):
         try:
             rows = worktrees(run(["git", "-C", one, "worktree", "list", "--porcelain", "-z"], folder))
             if len(rows) < 2 or rows[0]["path"] in found:
@@ -491,7 +544,40 @@ def checkouts(folder, swarm):
         match = re.fullmatch(r"(?:https://(?:[^@/]+@)?github\.com/|(?:ssh://)?git@github\.com[:/])([\w.-]+/[\w.-]+?)(?:\.git)?/?", address)
         if match:
             found[rows[0]["path"]] = match.group(1)
-    return [(Path(path), name) for path, name in found.items()]
+    return [(Path(path), repo) for path, repo in found.items()]
+
+
+@contextlib.contextmanager
+def alone():
+    """One cleanup at a time on this Mac. The lock goes with the process, however that ends."""
+    folder = Path.home() / ".yoke"
+    folder.mkdir(exist_ok=True)
+    with open(folder / "build-cleanup.lock", "w", encoding="utf-8") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise RuntimeError("another cleanup is already running on this Mac") from None
+        yield
+
+
+def end_cleanly():
+    """Told to end, unwind as after any error, which puts a claimed folder back under its name."""
+    for one in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(one, lambda *_: sys.exit(1))
+
+
+def put_back(repo):
+    """A run that was killed, or a Mac that lost power, leaves a folder under its claimed name, which
+    makes the checkout look changed for good. Only call this inside alone(): it could be in use."""
+    for tree in worktrees(run(["git", "-C", str(repo), "worktree", "list", "--porcelain", "-z"], repo))[1:]:
+        for name in ARTIFACTS:
+            artifact = Path(tree["path"]) / name
+            for left in artifact.parent.glob(".yoke-cleanup-*"):
+                if left.is_symlink() or artifact.parent.is_symlink() or not left.is_dir() or os.path.lexists(artifact):
+                    continue
+                with contextlib.suppress(OSError):
+                    (left / MADE_BY[name]).touch()
+                    left.rename(artifact)
 
 
 def project(folder, swarm=None, apply=False, only=None, most=MOST, manifest=None):
@@ -499,15 +585,21 @@ def project(folder, swarm=None, apply=False, only=None, most=MOST, manifest=None
     time, so whoever asked can stop between two."""
     if apply and (only is None or manifest is None):
         raise ValueError("removing needs one worktree and a manifest")
-    report = {"mode": "apply" if apply else "dry-run", "items": []}
-    for repo, name in checkouts(folder, swarm):
-        part = clean(ProjectReader(folder, repo, name, swarm), apply, most=most, manifest=manifest, only=only)
-        most -= sum(row["action"] in ("would-remove", "removed") for row in part["items"])
-        report["items"] += part["items"]
-        if part["items"] or "stopped" in part:
-            report.update({key: part[key] for key in ("free_bytes", "stopped") if key in part})
-        if "stopped" in part or most < 1:
-            break
+    report = {"mode": "apply" if apply else "dry-run", "items": [], "failed": []}
+    with alone():
+        for repo, name in checkouts(folder, swarm):
+            try:
+                put_back(repo)
+                part = clean(ProjectReader(folder, repo, name, swarm), apply, most=most, manifest=manifest, only=only)
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                report["failed"].append(f"{name}: {error}")
+                continue
+            most -= sum(row["action"] in ("would-remove", "removed") for row in part["items"])
+            report["items"] += part["items"]
+            if part["items"] or "stopped" in part:
+                report.update({key: part[key] for key in ("free_bytes", "stopped") if key in part})
+            if "stopped" in part or most < 1:
+                break
     return report
 
 
@@ -536,6 +628,7 @@ def main():
         parser.error("--repo and --retired-worktree go with --root")
     try:
         if args.project is not None:
+            end_cleanly()
             report = project(args.project.resolve(), args.swarm, args.apply, args.only, args.most, args.manifest)
         else:
             repo = args.repo or Path(__file__).resolve().parent.parent

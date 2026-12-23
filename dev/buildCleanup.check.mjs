@@ -20,7 +20,7 @@ try {
   assert.deepEqual(await section.locator('.cleanup-runs li').allTextContents(), [
     'Yoke on this Mac, 3 h ago: cleared 4 folders. Free disk went from 15.2 GB to 23.1 GB.',
     'Yoke on studio.local, 5 h ago: nothing to clear.',
-    "Garden on offline.local, 1 h ago: couldn't finish. Yoke tries again later.",
+    "Garden on offline.local, 1 h ago: couldn't check everything. Yoke tries again later.",
   ]);
   await section.scrollIntoViewIfNeeded();
   await section.screenshot({ path: `${out}/build-cleanup.png` });

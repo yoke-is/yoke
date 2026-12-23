@@ -10,7 +10,8 @@ Deleting counts as a high-risk action, so it runs only while Autonomy lets those
 at Senior and YOLO, unless **Ask before other actions at** is set to High or lower. It never runs on
 a Mac that has joined someone else's project as a guest, or for a project whose tasks aren't in bd.
 The app must be open; other Macs are reached over the connection the app already uses for them. A Mac
-that was asleep, or whose check failed, is tried again after six hours.
+that was asleep, or whose check failed, is tried again after six hours. One checkout that can't be
+checked doesn't hold up the project's others.
 
 Stop ends it. A look under way ends at once on this Mac; on another Mac its read-only commands may
 finish. A removal under way finishes the one worktree it is on, and nothing more is removed until
@@ -24,14 +25,20 @@ only when all of this holds:
 - the worktree is inside the checkout an agent works in, or inside the project's folder;
 - its latest commit is exactly the head of a merged GitHub PR;
 - the commits it adds to that PR's base branch cite at least one task, and every task they cite is
-  closed, in the project's tracker or one in a folder beside it;
+  closed, in the project's tracker or one in a folder beside it (if one of those can't be read, nothing
+  goes; a word that looks like a task they don't have keeps the worktree; a task from any other tracker
+  isn't recognised);
 - it has no uncommitted or untracked files and isn't locked;
-- no process works in it or has a file in it open, and no waiting ticket names it;
+- no process of yours works in it or has a file in it open, no agent of the project's swarm was started
+  in it, and none of that swarm's waiting tickets names it, its branch or its tasks;
+- no other worktree links to the folder, and no checkout is inside it;
 - for `node_modules`, neither it nor the checkout changed in the last two days.
 
 Anything that can't be checked is kept. A run first looks and removes nothing, then takes one worktree
-at a time, checking all of it again right before each removal. One run takes at most 20 folders. Source
-files, branches and the worktrees themselves stay.
+at a time, checking all of it again right before each removal and once more after setting the folder
+aside. An agent that starts there in the instant after that can find its build output gone; the next
+build makes it again. One run takes at most 20 folders. Source files, branches and the worktrees
+themselves stay.
 
 ## The record
 
