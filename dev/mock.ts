@@ -2412,6 +2412,12 @@ mockIPC(async (cmd, args) => {
         });
         return version === null ? list : { version, beads: list };
       })();
+      // As the host's Mac answers: when each block began, known for task-7k2.7 alone.
+      if (!guestIn(a.id) && !Array.isArray(listed)) {
+        const held = ((await beads()) as { id: string; status: string; labels?: string[] }[])
+          .filter((b) => b.status === "blocked" || (b.status !== "closed" && b.labels?.some((l) => l === "needs-you" || l === "one-reading")));
+        return { ...listed, blocked_since: Object.fromEntries(held.map((b) => [b.id, b.id === "yoke-7k2.7" ? Date.now() - 3.5 * 3_600_000 : null])) };
+      }
       // A guest's list is the host's snapshot: each in-progress task carries its newest comment time.
       if (!guestIn(a.id)) return listed;
       if (Array.isArray(listed)) return withLastComments(listed as Record<string, unknown>[]);

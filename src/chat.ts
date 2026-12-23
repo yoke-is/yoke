@@ -1,5 +1,6 @@
 // Chat state and actions: each project's thread, sending, and polling for replies.
 
+import { noteBlockStarts } from "./blockedFor";
 import { call, refreshProject, render, state, type GuestView } from "./app";
 import { noteTaskNews, tellArci } from "./arciTell";
 import { pruneAsks } from "./mergeAskStore";
@@ -219,8 +220,10 @@ export async function loadBeadIds(projectId: string, needsVerdict = false) {
   try {
     const known = heldBeads.get(projectId)?.version ?? null;
     const read = beadsRead();
-    const answer = readBeadsAnswer(await call<BeadsAnswer>("beads_list", { id: projectId, known: known ?? "" }), known);
+    const came = await call<BeadsAnswer>("beads_list", { id: projectId, known: known ?? "" });
+    const answer = readBeadsAnswer(came, known);
     if (revision !== trackerRevision.get(projectId)) return;
+    noteBlockStarts(projectId, came);
     const beads = answer.beads ?? heldBeads.get(projectId)?.beads;
     if (!beads) throw new Error("The task list came back without its tasks.");
     heldBeads.set(projectId, { version: answer.version, beads });
