@@ -114,6 +114,8 @@ describe("lookup", () => {
   it("never asks about a number GitHub can't take", async () => {
     const asked = [];
     await lookup([byPr], "t", github(commit(person), pull([{ ...commit(person), message: "Import ticket (#4294967296)" }]), asked), lists);
+    const [direct] = await lookup([{ ...byPr, pr: 4294967296 }], "t", github(commit(person), null, asked), lists);
+    expect(ids(...direct)).toEqual(["gh-11"]);
     expect(asked.join()).not.toContain("4294967296");
   });
   it("takes a commit or an author GitHub leaves out as nobody", async () => {

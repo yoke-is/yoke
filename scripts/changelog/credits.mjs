@@ -84,7 +84,8 @@ const writtenIn = (pull, named = new Map()) => (pull?.mergedAt ? pull.commits.no
   .filter((c) => c.parents.totalCount < 2 && !carried(c, pull, named)).map((c) => ({ authors: c.authors ?? { nodes: [c.author] } }));
 
 // The commits written for each entry ({ sha, pr }), in the order given; none when GitHub can't show any.
-export async function lookup(entries, token, fetcher = fetch, { shared, agents } = LISTS) {
+export async function lookup(asked, token, fetcher = fetch, { shared, agents } = LISTS) {
+  const entries = asked.map(({ sha, pr }) => ({ sha, pr: pr < 1e9 ? pr : null }));   // as in squashOf
   const first = await ask(entries.flatMap(({ sha, pr }, i) => [
     `c${i}: object(oid: "${sha}") { ... on Commit { parents { totalCount } authors(first: 50) { nodes { ${USER} } } } }`,
     ...(pr ? [`p${i}: ${commitsOf(pr, ONE)}`] : []),
