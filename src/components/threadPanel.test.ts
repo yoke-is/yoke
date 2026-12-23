@@ -103,12 +103,13 @@ describe("the thread panel", () => {
 
     it("keeps the first message first, and what one leaves open away from the next", async () => {
       const { open } = await shared([
-        sent("a", 50, "The question"), ...["Run:\n```\nnpm test", "Done <!-- yoke:ticket", "The end"].map((text, i) => ({ ...answer("a", 2 + i, text), file: `a-${i}.md` })),
+        sent("a", 50, "The question"), ...["Run:\n- this\n    ```\n    npm test", "```\nls\n``` x", "Done <!-- yoke:note", "The end"].map((text, i) => ({ ...answer("a", 2 + i, text), file: `a-${i}.md` })),
       ]);
       link()!.click();
       const { text } = open.mock.calls[0][0] as { text: string };
       expect(text).toMatch(/^The question\n\n---\n/);
       expect(text).toContain("npm test\n```\n\n---");
+      expect(text, "closed already, as the page reads it").toContain("ls\n``` x\n\n---");
       expect(text).toMatch(/Done\n\n---\n\n[^\n]*\n\nThe end$/);
     });
 

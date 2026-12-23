@@ -138,17 +138,17 @@ export const threadTime = (at: number): string =>
 function closed(text: string): string {
   const words = text.replace(/<!--\s*yoke:[\s\S]*$/, "").trim();
   let fence = "";
-  for (const line of words.split("\n")) {
-    const run = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-    if (!run) continue;
-    if (!fence) fence = run[1];
-    else if (run[1].startsWith(fence) && !run[2].trim()) fence = "";
+  // As the link's page reads them (`formatted` in relay/src/shared-item-client.js).
+  for (const line of words.split(/\r\n?|\n/)) {
+    if (!fence) fence = /^\s*(`{3,}|~{3,})/.exec(line)?.[1] ?? "";
+    else if (line.trimStart().startsWith(fence)) fence = "";
   }
   return fence ? `${words}\n${fence}` : words;
 }
 
 /** A thread as its link's page reads it: every message in turn, under who wrote it and when. The
- *  link's title says that of the first, so its card starts with the first's words. */
+ *  link's title says that of the first, so its card starts with the first's words; the
+ *  card stops at the first line between messages (`first_message` in item_share_preview.rs). */
 export function threadText(rows: readonly { who: string; at: number; text: string }[]): string {
   return rows.map((r, i) => `${i ? `**${r.who}** · ${threadTime(r.at)}\n\n` : ""}${closed(r.text)}`).join("\n\n---\n\n");
 }
