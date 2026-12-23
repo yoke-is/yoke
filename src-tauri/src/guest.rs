@@ -657,6 +657,18 @@ pub enum HireState {
     Refused { error: String },
 }
 
+/// A refusal as the guest shows it: a decline comes in the words apps send each other.
+fn in_words(error: String) -> String {
+    if error
+        .trim_end_matches('.')
+        .eq_ignore_ascii_case(crate::room::DECLINED_SENT)
+    {
+        crate::room::DECLINED.into()
+    } else {
+        error
+    }
+}
+
 /// `s` ending in a full stop, as the window shows errors.
 fn sentence(s: String) -> String {
     if s.ends_with(['.', '!', '?']) {
@@ -1487,7 +1499,7 @@ impl GuestRoom {
             Ack::Refused { error } if error.starts_with(NOT_A_MESSAGE) => {
                 Some(Err(HOST_TOO_OLD.into()))
             }
-            Ack::Refused { error } | Ack::Failed { error } => Some(Err(sentence(error))),
+            Ack::Refused { error } | Ack::Failed { error } => Some(Err(sentence(in_words(error)))),
             // Kept for the host's Approve: the answer comes when they give it.
             Ack::Held { .. } => {
                 a.held = true;
@@ -2074,6 +2086,9 @@ impl GuestRoom {
                                     error: HOST_TOO_OLD_FOR_AGENTS.into(),
                                 }
                             }
+                            Ack::Refused { error } => Ack::Refused {
+                                error: in_words(error),
+                            },
                             ack => ack,
                         });
                     }

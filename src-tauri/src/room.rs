@@ -1568,6 +1568,8 @@ pub const HIRE_BUSY: &str =
 pub const HIRE_LOST: &str = "The owner's Mac couldn't start the agent. Try again";
 /// What a guest is told when the host denies their message.
 pub const DECLINED: &str = "the owner declined it";
+/// What the host's app sends for `DECLINED`: released apps recognise a decline by these words.
+pub const DECLINED_SENT: &str = "the host declined it";
 /// Deny on a message that isn't held any more.
 const NO_LONGER_WAITING: &str = "That message is no longer waiting.";
 /// What a guest's window shows of a held message they cancelled, if it missed the answer.
@@ -5636,7 +5638,7 @@ impl HostRoom {
             };
             self.log_ask(member, &ask, &Err(DECLINED.into()));
         }
-        let error = DECLINED.into();
+        let error = DECLINED_SENT.into();
         let out = vec![self.finish(member, id, Ack::Refused { error })];
         self.persist();
         (out, Ok(()))
@@ -10782,8 +10784,9 @@ pub(crate) mod tests {
         assert_eq!(
             acks(&h, &out),
             [Ack::Refused {
-                error: DECLINED.into()
-            }]
+                error: "the host declined it".into()
+            }],
+            "the words released apps recognise"
         );
         assert!(rig.calls().is_empty());
         let (out, done) = h.approve("m1", "c1", &sous);
