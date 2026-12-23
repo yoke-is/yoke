@@ -60,9 +60,15 @@ export function sentWith(id: string, { sent, note }: Outgoing) {
   else files.delete(id);
 }
 
+/** For the message box, which has attachments of its own in each thread. */
+export function swapAttachments(swap: <T>(map: Map<string, T>) => void) {
+  swap(files);
+  swap(notes);
+}
+
 export function dropAttachments(keep: Set<string>) {
   dropSketches(keep);
-  for (const id of files.keys()) if (!keep.has(id)) files.delete(id);
+  for (const id of files.keys()) if (!keep.has(id.split("\0")[0])) files.delete(id);
   for (const id of notes.keys()) if (!keep.has(id)) notes.delete(id);
 }
 

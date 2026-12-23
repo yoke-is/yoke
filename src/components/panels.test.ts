@@ -912,7 +912,7 @@ describe("agents panel", () => {
     expect(css).toMatch(/\.agent \.who \{ grid-row: 1; grid-column: 1 \/ 3;/);
     expect(css).toMatch(/\.agent \.mark \.count \{[^}]*display: none/);
     // Kept current each second between renders; seconds in the last minute.
-    const { tickClocks } = await import("./chatView");
+    const { tickClocks } = await import("./threadTestHelpers");
     const n = row(el, "rev").querySelector<HTMLElement>(".mark [data-retires-at]")!;
     const time = row(el, "rev").querySelector<HTMLElement>(".agent-menu [data-retires-at]")!;
     document.body.append(el);
@@ -1548,7 +1548,7 @@ describe("sidebar", () => {
 describe("chat", () => {
   it("never shows the room-conversation marker in an answer", async () => {
     const { chat } = await import("../chat");
-    const { chatView } = await import("./chatView");
+    const { chatView } = await import("./threadTestHelpers");
     const { ROOM_MARKER } = await import("../thread");
     app.state.projects = [p];
     Object.assign(app.state, { beads: new Map(), rooms: new Map() });

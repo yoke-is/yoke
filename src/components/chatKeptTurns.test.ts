@@ -13,7 +13,7 @@ afterEach(async () => {
   chat.threads.delete("p"); chat.beadIds.delete("p"); chat.beadColumns.delete("p"); chat.live.clear();
 });
 // The chat view pulls in most of the app: load it once, outside any one test's time limit.
-beforeAll(async () => { await import("./chatView"); }, 60_000);
+beforeAll(async () => { await import("./threadTestHelpers"); }, 60_000);
 const project = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const agent = (state: "idle" | "busy" | "blocked") => ({ name: "cx-g", role: "cook" as const, backend: "codex", state, active: null });
 const asked = (id: string, at: number, text: string) => ({ type: "sent", id, at, text, to: "p", label: "AD" });
@@ -21,7 +21,7 @@ const answer = (id: string, at: number, text: string) => ({ type: "reply", id, a
 
 async function setup(events: unknown[]) {
   const { chat } = await import("../chat");
-  const { chatView } = await import("./chatView");
+  const { chatView } = await import("./threadTestHelpers");
   app.state.projects = [project];
   app.state.status.set("p", { kitchen_id: "k", agents: [agent("idle")] });
   chat.threads.set("p", events as never);
@@ -75,7 +75,7 @@ it("puts the host's photo on their messages to a guest, also on ones drawn befor
 });
 
 it("repaints a kept turn's agent pill when the agent's state changes", async () => {
-  const { msg } = await setup([asked("a", 1, "Ask cx-g"), answer("a", 2, "cx-g is on it")]);
+  const { msg } = await setup([{ type: "posted", id: "a", at: 1, file: "a.md", text: "cx-g is on it" }]);
   const pill = msg("a#0")!.querySelector<HTMLElement>(".agent-pill")!;
   const before = [...pill.classList].find((c) => c.startsWith("mark-"));
   app.state.status.set("p", { kitchen_id: "k", agents: [agent("blocked")] });
@@ -132,8 +132,8 @@ it("still gives the prompt rail and read-aloud every kept turn on each draw", as
   const { msg } = await setup([asked("a", 1, "First ask"), answer("a", 2, "Done"), asked("b", 3, "Second ask"), answer("b", 4, "Also done")]);
   railUpdates.length = 0;
   readNewReply.mockClear();
-  const first = msg("b#0");
-  const second = msg("b#0");
+  const first = msg("b");
+  const second = msg("b");
   expect(second).toBe(first);
   expect(railUpdates.at(-1)!.map((x) => x.text).sort()).toEqual(["First ask", "Second ask"]);
   const drawn = readNewReply.mock.calls.map((c) => c[2] as string);

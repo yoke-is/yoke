@@ -63,10 +63,10 @@ async function open(engine, query, waiting) {
   page.on('pageerror', (e) => errors.push(e.message));
   // Keep the mock microphone quiet: only the reply playback speaks.
   await page.route('**/dev/voice-events.json*', (route) => route.fulfill({ contentType: 'application/javascript', body: 'export default [];' }));
-  await seedThread(page, waiting);
+  await seedThread(page, waiting, { answered: true });
   await page.goto(`${process.env.YOKE_MOCK_URL}?${query}&signedin=1&update=none`);
   await page.locator('html[data-mock-ready]').waitFor();
-  await page.locator('.thread [data-msg="q149"]').waitFor({ state: 'attached' });
+  await page.locator('.thread [data-msg="q149#0"]').waitFor({ state: 'attached' });
   return { browser, page, errors };
 }
 

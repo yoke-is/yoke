@@ -923,11 +923,11 @@ function ackLine(p: Pending, v: GuestView): string {
 export const notSent = (m: Pending) => m.ack?.status === "refused" || m.ack?.status === "failed";
 
 /** Messages still in the outbox, drawn as the guest's own with where each stands. */
-export function pendingTurns(p: Project): HTMLElement[] {
+export function pendingTurns(p: Project, here: (context: string | undefined) => boolean = () => true): HTMLElement[] {
   const v = state.joined;
   if (!v || !isGuestIn(p.id)) return [];
   // One that didn't go shows in its channel, which the Channels panel marks.
-  return channelTurns(p.id, v.outbox).map((m) => {
+  return channelTurns(p.id, v.outbox).filter((m) => here(m.context)).map((m) => {
     const done = notSent(m);
     // Its channel is gone, so it shows in General: say it wasn't written, or sent, there.
     const was = m.channel && channelGone(p.id, m.channel) ? `Written for ${channelName(p.id, m.channel)}, not for this channel. ` : null;

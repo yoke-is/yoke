@@ -21,6 +21,8 @@ const names = new Map<string, Map<string, string>>();
 /** The channels what a project's message box holds was written in: noted as each piece is written,
  *  said or attached, never worked out later from the channel on screen. */
 const written = new Map<string, string[]>();
+/** For the message box, whose words in a thread are its own. */
+export const swapWritten = (swap: (map: Map<string, string[]>) => void) => swap(written);
 /** Told before the chat shows another channel, or the person says where their words go: a send
  *  asked for but not started stops, so only a new press sends. */
 let leaving: (project: string) => void = () => {};

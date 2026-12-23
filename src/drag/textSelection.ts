@@ -72,7 +72,7 @@ export function installTextSelection(
     const selection = window.getSelection();
     const lines = selection?.rangeCount && selection.toString() === mine.text ? selection.getRangeAt(0).getClientRects() : null;
     const end = lines?.length ? lines[lines.length - 1]! : null;
-    const thread = mine.origin.isConnected ? mine.origin.closest(".thread")?.getBoundingClientRect() : null;
+    const thread = mine.origin.isConnected ? mine.origin.closest(".thread, .thread-list")?.getBoundingClientRect() : null;
     // 8px in from the thread's edges, clear of its scrollbar, and from the window's.
     const clip = {
       left: Math.max(0, thread?.left ?? 0) + 8, right: Math.min(window.innerWidth, thread?.right ?? window.innerWidth) - 8,

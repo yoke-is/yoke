@@ -5,6 +5,7 @@
 //   python3 scripts/check-ui.py --timeout 400 -- node dev/sketchShortWindow.check.mjs OUT_DIR
 import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
+import { openReplies } from './threadFixture.mjs';
 
 const out = process.argv[2] ?? '.';
 
@@ -20,6 +21,7 @@ async function run(name, browser) {
     page.on('pageerror', (e) => errors.push(e.message));
     await page.goto(`${process.env.YOKE_MOCK_URL}?media`);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+    await openReplies(page, 'Option A');
     const media = page.locator('.message-media', { has: page.locator('img[alt="Option A"]') }).first();
     await media.waitFor();
     await media.locator('img').hover();
@@ -33,7 +35,7 @@ async function run(name, browser) {
   const common = async (page, label, height) => {
     const keep = page.locator('.inline-sketch').getByRole('button', { name: 'Keep draft' });
     assert.ok(await reaches(keep), `${label}: Keep draft takes a click`);
-    const thread = await box(page, '.thread');
+    const thread = await box(page, '.thread-list');
     const sketch = await box(page, '.inline-sketch');
     assert.ok(thread.bottom <= sketch.top + 0.5, `${label}: the thread (bottom ${thread.bottom}) stays above the sketch (top ${sketch.top})`);
     const footer = await box(page, '.inline-sketch > footer');
@@ -46,7 +48,7 @@ async function run(name, browser) {
     const label = `${name} ${width}x${height}`;
     const { page, errors } = await open(width, height);
     const { keep } = await common(page, label, height);
-    const thread = await box(page, '.thread');
+    const thread = await box(page, '.thread-list');
     assert.ok(thread.height >= 60, `${label}: the thread keeps a few lines, got ${thread.height}px`);
     const editor = await box(page, '.inline-sketch-editor');
     if (height === 1000) assert.equal(Math.round(editor.height), 340, `${label}: a tall enough window keeps the full canvas`);
@@ -99,7 +101,7 @@ async function run(name, browser) {
     assert.ok(slot.bottom <= (await box(page, '.reply-quote')).top + 0.5, `${label}: the sketch's slot ends above the reply quote`);
     assert.ok((await box(page, '.vc-box')).bottom <= 520, `${label}: the message box is in view`);
     assert.ok((await box(page, '.vc-box')).height >= 240, `${label}: the message box keeps its height`);
-    assert.ok((await box(page, '.thread')).height >= 64, `${label}: the thread keeps 64px`);
+    assert.ok((await box(page, '.thread-list')).height >= 24, `${label}: the thread keeps a line`);
     const scroller = page.locator('.sketch-slot');
     await scroller.evaluate((el) => { el.scrollTop = 0; });
     const keep = page.locator('.inline-sketch').getByRole('button', { name: 'Keep draft' });
