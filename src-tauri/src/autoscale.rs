@@ -2368,8 +2368,16 @@ script=$(cat; echo .); script=${script%.}
 case "$script" in *iostat*) printf '8\n34359738368\n75\n60\n15 20\n'; exit 0 ;; esac
 printf %s "$script" | "$(dirname "$0")/real-ssh" "$@"
 "#;
-        std::fs::write(&ssh, fake).unwrap();
-        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Sign-in checks run too, and must not reach this Mac's own logins.
+        for (name, body) in [
+            ("ssh", fake),
+            ("codex", "#!/bin/sh\nexit 1\n"),
+            ("claude", "#!/bin/sh\nexit 1\n"),
+        ] {
+            let path = rig.dir.path().join(name);
+            std::fs::write(&path, body).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         let tasks = r#"[{"id":"docs","status":"open","issue_type":"task","labels":["disk:light"]},{"id":"rust","status":"open","issue_type":"task"}]"#;
         rig.kitchen_cases(&format!("  ready|list) echo '{tasks}' ;;"));
         rig.project("box", "chef", rig.dir.path().to_str().unwrap());
