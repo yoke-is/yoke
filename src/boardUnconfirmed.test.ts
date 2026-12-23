@@ -3,6 +3,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { boardView, stopBoard } from "./board";
 import { APPROVED, type Bead } from "./boardLogic";
+import { optionTexts, peopleBox, selectPerson, selectedPerson } from "./boardPeopleTestHelpers";
 import { beads, hostProject } from "./boardTestFixtures";
 
 afterEach(() => {
@@ -14,17 +15,15 @@ const unread = { kind: "unconfirmed", message: "not confirmed: Yoke couldn't rea
 const task = (over: Partial<Bead> = {}): Bead => ({ ...beads[0], id: "yoke-1", title: "Water", priority: 2, ...over });
 
 /** A board whose writes are made when `makes`, and never answered in a way Yoke can read. While
- *  `hold.lists` is set, a read of the list waits until it is released. */
+ *  `hold.lists` is set, each read of the list or a task waits until it is released. */
 const board = async (all: Bead[], makes = true, comments: { author: string; text: string; created_at: string }[] = []) => {
   const store = all.map((b) => ({ ...b }));
   const hold: { lists: (() => void)[] | null } = { lists: null };
   const wrote: string[] = [];
   const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
     const b = store.find((x) => x.id === args?.bead);
-    if (cmd === "beads_list") {
-      if (hold.lists) await new Promise<void>((r) => hold.lists!.push(r));
-      return store.map((x) => ({ ...x }));
-    }
+    if (hold.lists && (cmd === "beads_list" || cmd === "bead_show")) await new Promise<void>((r) => hold.lists!.push(r));
+    if (cmd === "beads_list") return store.map((x) => ({ ...x }));
     if (cmd === "bead_show") return { bead: { ...b }, comments: comments.map((c) => ({ ...c })) };
     if (cmd === "host_name") return "Pat";
     if (cmd === "bead_set_priority") {
@@ -94,18 +93,15 @@ it("a task that may have moved is read again, and says no agent was told", async
 it("an assignee the server may have taken isn't put back before the next read", async () => {
   const { el, hold } = await board([task()]);
   el.querySelector<HTMLElement>(".card .t")!.click();
-  const row = () => el.querySelector<HTMLElement>(".drawer .task-assignee")!;
-  await vi.waitFor(() => expect(row()?.querySelector("input")).not.toBeNull());
-  const box = row().querySelector<HTMLInputElement>("input")!;
-  box.focus();
-  box.click();
-  await vi.waitFor(() => expect(row().querySelector('[role="option"]')).not.toBeNull());
+  const row = () => el.querySelector<HTMLElement>(".drawer .arci-row-r");
+  await vi.waitFor(() => expect(optionTexts(row())).toContain("Pat"));
   hold.lists = [];
-  const option = [...row().querySelectorAll<HTMLElement>('[role="option"]')].find((o) => o.textContent?.includes("Pat"))!;
-  option.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
-  option.click();
+  selectPerson(row(), "Pat");
   await vi.waitFor(() => expect(toast(el)).toBe("Yoke can't tell whether that change to task-1 was made."));
-  expect(row().textContent).toContain("Pat");
+  // The save has ended, and no read has: the picker can be used again and still shows the pick.
+  await vi.waitFor(() => expect(row()!.querySelector<HTMLButtonElement>('button[aria-label^="Remove Pat"]')?.disabled).toBe(false));
+  expect(selectedPerson(row())).toBe("Pat");
+  expect(peopleBox(row())).toBeNull();
   expect(el.textContent).not.toContain("Couldn't change");
 });
 
