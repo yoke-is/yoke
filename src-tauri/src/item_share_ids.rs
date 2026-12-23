@@ -157,7 +157,7 @@ impl Ids {
         }
         out.push_str(&text[at..]);
         // Again, for a number that only follows a mask: the `#34` of `PR #12#34`.
-        numbers(&out)
+        chained(&numbers(&out))
     }
 
     /// Each id `text` spells, in order, with what it becomes.
@@ -246,6 +246,31 @@ fn numbers(text: &str) -> String {
             .replace_all(&text, format!("${{1}}{MASK}"))
             .into_owned()
     })
+}
+
+/// `text`, its ids and numbers hidden, with each number that goes straight on from one masked too,
+/// though it has a single digit: the `#2` of `a/b#1/c#2`, or the `#4` of `yoke-7k2.5#4`.
+fn chained(text: &str) -> String {
+    static NEXT: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"((?:/[\w.-]+)?#)([0-9]+)\b").unwrap());
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for found in NEXT.captures_iter(text) {
+        let (link, digits) = (found.get(1).unwrap(), found.get(2).unwrap());
+        out.push_str(&text[at..link.start()]);
+        let hidden = ends_hidden(&out);
+        out.push_str(link.as_str());
+        out.push_str(if hidden { MASK } else { digits.as_str() });
+        at = digits.end();
+    }
+    out.push_str(&text[at..]);
+    out
+}
+
+/// Whether `text` ends with a mask or a pill's alias.
+fn ends_hidden(text: &str) -> bool {
+    let name = text.trim_end_matches(|c: char| c.is_ascii_digit());
+    text.ends_with(MASK) || name.len() < text.len() && name.ends_with("hidden-")
 }
 
 /// Where the digits of each PR or issue number in `text` are; one that two shapes find comes twice.
@@ -472,7 +497,30 @@ mod tests {
     }
 
     #[test]
+    fn each_number_in_a_chain_of_repos_is_masked() {
+        for (text, want) in [
+            ("a/b#1/c#2", "a/b#•••/c#•••"),
+            ("a/b#1/c#2/d#3, a/b#4#5", "a/b#•••/c#•••/d#•••, a/b#•••#•••"),
+            ("PR #1#2#34", "PR #•••#•••#•••"),
+        ] {
+            assert_eq!(ids().text(text), want);
+            assert_eq!(ids().masked(text), want);
+        }
+    }
+
+    #[test]
+    fn a_number_right_after_a_hidden_id_is_masked() {
+        for ids in [Ids::new([], []), Ids::new([], ["yoke"])] {
+            assert_eq!(ids.or_any(true).text("pr-ab1cd.12#4"), "task-•••#•••");
+        }
+        assert_eq!(ids().text("yoke-0cajl.5#4"), "hidden-1#•••");
+        assert_eq!(ids().masked("yoke-0cajl.5#4"), "task-•••#•••");
+    }
+
+    #[test]
     fn a_single_digit_after_a_hash_and_entities_stay() {
         assert_eq!(ids().text("#1 priority, &#39;"), "#1 priority, &#39;");
+        let after = "PR #12, #1 priority; yoke-0cajl.5 is #2";
+        assert_eq!(ids().text(after), "PR #•••, #1 priority; hidden-1 is #2");
     }
 }
