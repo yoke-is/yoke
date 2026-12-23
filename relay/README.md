@@ -1244,6 +1244,8 @@ To keep a copy, its creator reads the project through `/events`, `/tasks`, `/cha
    to them, and their sockets), drops their own request to join, tells the room they left (a
    `member` frame with `left: true` and their id, as a leave sends) and deletes the name from their
    member events in the [project log](#project-server). What they wrote stays, under their user id.
+   A room they left before, which keeps their device chain until then, is reached too: their directory
+   remembers it when their project list drops it.
    A room never takes out its own creator this way. Each room leaves the list once done; if one
    fails the answer is 502 `joined_projects_failed`, nothing else goes, and a retry goes on from
    that room. Known limits: a room someone joined before rooms listed themselves (2026-12-19), and

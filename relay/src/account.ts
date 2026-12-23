@@ -100,10 +100,10 @@ export async function deleteAccount(request: Request, env: Env): Promise<Respons
   }
   try {
     // Out of the projects they joined, read from the list each room adds them to (rooms from before
-    // that list, which they haven't opened since, aren't in it). Before the marker below clears the
-    // list, so a failed room stays on it for the retry.
+    // that list, which they haven't opened since, aren't in it), and out of those they left that keep
+    // their device chain. Before the marker below clears the list, so a failed room stays on it for the retry.
     const directory = env.DIRECTORY.get(env.DIRECTORY.idFromName(person.user));
-    for (const { room } of await directory.notedProjects()) {
+    for (const room of await directory.joinedRooms()) {
       await env.ROOMS.get(env.ROOMS.idFromName(room)).forgetJoined(person.user);
       // Off the list once done, so a retry after a failure goes on from there.
       await directory.forgetProject(room);
