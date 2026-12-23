@@ -66,6 +66,7 @@ pub mod keywrap;
 pub mod kitchen_revive;
 pub mod kitchens;
 pub mod knightwatch;
+pub mod knightwatch_post;
 pub mod knightwatch_reviews;
 pub mod knightwatch_runner;
 pub mod knightwatch_setup;

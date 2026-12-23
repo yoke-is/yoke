@@ -30,7 +30,7 @@ it("offers a review only where the current commit has no finished verdict, and a
   ], a)!;
   expect([1, 2, 3, 4, 5, 6].map(n => label(el, n))).toEqual(["No verdict", "Approved", "Stale", "Review failed", "Reviewing", "Review failed"]);
   expect([1, 2, 3, 4, 5, 6].map(n => go(el, n)?.textContent)).toEqual(["Review now", undefined, "Review again", "Review again", undefined, "Review again"]);
-  expect(el.textContent).toContain("cost not measured. Nothing is posted to GitHub.");
+  expect(el.textContent).toContain("cost not measured. Configured GitHub Apps can publish completed reviews.");
   go(el, 3)!.click();
   expect(a.review).toHaveBeenCalledWith(3);
 });
@@ -104,4 +104,11 @@ it("stops looking once the tab is closed, and shows a refusal in its own words",
   const reads = vi.mocked(call).mock.calls.length;
   await vi.advanceTimersByTimeAsync(POLL_MS * 4);
   expect(vi.mocked(call).mock.calls.length).toBe(reads);
+});
+
+it("distinguishes completed local review from unconfirmed App posting", () => {
+  const el = knightwatchSection([], ask([pull(91, { review: "post-failed" as Pull["review"] })]))!;
+  expect(label(el, 91)).toBe("Review complete; GitHub posting unconfirmed");
+  expect(el.textContent).not.toContain("Nothing is posted to GitHub.");
+  expect(el.textContent).toContain("Configured GitHub Apps can publish completed reviews.");
 });

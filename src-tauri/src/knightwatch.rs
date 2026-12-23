@@ -85,7 +85,7 @@ pub struct Job {
     pub pr: u64,
     pub head: String,
     pub base: String,
-    /// Reviews stay local (`--no-post`) until a posting account is set up.
+    /// Legacy CLI flag. The live runner forces --no-post and uses its separate App poster.
     pub post: bool,
 }
 
@@ -110,6 +110,7 @@ pub enum State {
     Running,
     Done,
     Failed,
+    PostFailed,
 }
 
 /// Jobs this Mac has seen, so a head is reviewed once.
