@@ -582,6 +582,12 @@ describe("following the end", () => {
     expect(pill().hidden).toBe(false);
     expect(await show("c-launch")).toBe(900);
     expect(pill().hidden).toBe(true);
+    // Each channel has its own New messages, and one left at its very top opens there.
+    read(0);
+    expect(await show("general")).toBe(400);
+    expect(pill().hidden).toBe(false);
+    expect(await show("c-launch")).toBe(0);
+    expect(pill().hidden).toBe(true);
     app.call.mockImplementation(async () => null);
   });
 
@@ -937,6 +943,33 @@ describe("after a slow redraw", () => {
       vi.advanceTimersByTime(50);
     }
     expect(box.scrollTop).toBe(400);
+    pass(50);
+    expect(box.scrollTop).toBe(600);
+  });
+
+  it("waits before it puts right a picture that grew above the reader just after a slow switch back to their channel", async () => {
+    const { chatView } = await import("./chatView");
+    const { choose } = await import("./channelsPanel");
+    const { box, reader } = await shown();
+    let picture = 0;
+    layOut(box, () => picture);
+    reader(400);
+    box.dispatchEvent(new Event("scroll"));
+    pass(200);
+    const show = async (channel: string) => {
+      app.render.mockImplementationOnce(() => { chatView(p as never); now += 1500; });
+      choose(p.id, channel);
+      await Promise.resolve();
+    };
+    await show("c-launch");
+    expect(turnIds(box)).toEqual([]);
+    await show("general");
+    expect(box.scrollTop).toBe(400);
+    // The page was too busy to hear whether the reader scrolls: it pauses to find out first.
+    picture = 200;
+    box.dispatchEvent(new Event("load"));
+    expect(box.scrollTop).toBe(400);
+    pass(50);
     pass(50);
     expect(box.scrollTop).toBe(600);
   });
