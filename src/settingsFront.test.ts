@@ -258,6 +258,22 @@ it("brings a conversation back at its newest message once the settings over it c
   expect(body().scrollTop).toBe(900);
 });
 
+it("brings a support ticket back at its newest message once the settings over it close", async () => {
+  room.roomForTicket("p");
+  tickets.startTicket(p, "I need support for...");
+  expect(draw()).toBe("ticket");
+  await flush();
+  const body = () => document.querySelector<HTMLElement>(".ticket-panel .side-panel-body")!;
+  Object.defineProperty(body(), "scrollHeight", { value: 900 });
+  settings();
+  expect(draw()).toBe("channel-settings");
+  close();
+  expect(draw()).toBe("ticket");
+  body().scrollTop = 0;
+  await flush();
+  expect(body().scrollTop).toBe(900);
+});
+
 it("gives a task opened after the settings the column, and keeps their choices for when it closes", () => {
   channels.channelsPanel(p, [], new Set(), [], [{ id: "m1", label: "Mark" }]);
   const isPrivate = () => document.querySelector(".channel-access-private")!.getAttribute("aria-pressed");

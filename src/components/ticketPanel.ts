@@ -146,8 +146,9 @@ export function ticketPanel(p: Project): HTMLElement | null {
     : "Your draft is still here. To start over, close this panel.";
   d.error.textContent = error ?? "";
   d.error.hidden = !error;
-  // Only a new message scrolls to the newest, so a redraw never pulls someone reading back down.
-  if (messages.length !== d.count) {
+  // Only a new message scrolls to the newest, so a redraw never pulls someone reading back down. So
+  // does coming back to the page, where taking the panel off it left the list at its oldest.
+  if (messages.length !== d.count || !d.panel.isConnected) {
     d.count = messages.length;
     queueMicrotask(() => {
       const body = d.list.parentElement;
