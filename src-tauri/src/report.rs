@@ -284,15 +284,24 @@ pub struct ReportError {
     message: String,
 }
 
+/// A ticket yoke.is took.
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Sent {
+    /// The ticket's secret link.
+    url: String,
+    /// yoke.is kept the message but had no room for the diagnostics sent with it.
+    diagnostics_dropped: bool,
+}
+
 #[tauri::command]
 pub async fn report_send<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     report: Report,
-) -> Result<String, ReportError> {
+) -> Result<Sent, ReportError> {
     let version = app.package_info().version.to_string();
     let body = ticket_body(&report, &version, &os_line());
     // one-shot: sends the report the person pressed Send on
-    tauri::async_runtime::spawn_blocking(move || post_ticket(body))
+    tauri::async_runtime::spawn_blocking(move || post_ticket(TICKETS_URL, body))
         .await
         .map_err(|e| ReportError {
             kind: "network".into(),
@@ -300,13 +309,13 @@ pub async fn report_send<R: tauri::Runtime>(
         })?
 }
 
-/// POST the ticket; Ok is the ticket's secret link. A refusal carries the API's error code as its kind.
-fn post_ticket(body: serde_json::Value) -> Result<String, ReportError> {
+/// POST the ticket. A refusal carries the API's error code as its kind.
+fn post_ticket(to: &str, body: serde_json::Value) -> Result<Sent, ReportError> {
     let fail = |kind: &str, message: String| ReportError {
         kind: kind.into(),
         message,
     };
-    match ureq::post(TICKETS_URL)
+    match ureq::post(to)
         .timeout(std::time::Duration::from_secs(20))
         .send_json(body)
     {
@@ -314,10 +323,13 @@ fn post_ticket(body: serde_json::Value) -> Result<String, ReportError> {
             let v: serde_json::Value = res
                 .into_json()
                 .map_err(|e| fail("network", e.to_string()))?;
-            v["url"]
+            let url = v["url"]
                 .as_str()
-                .map(str::to_string)
-                .ok_or_else(|| fail("rejected", "yoke.is didn't return a ticket link".into()))
+                .ok_or_else(|| fail("rejected", "yoke.is didn't return a ticket link".into()))?;
+            Ok(Sent {
+                url: url.into(),
+                diagnostics_dropped: v["diagnostics_dropped"] == true,
+            })
         }
         Err(ureq::Error::Status(code, res)) => {
             let error = res
@@ -478,7 +490,9 @@ mod tests {
             message: "Live check of Report a problem. Safe to resolve.".into(),
             diagnostics: Some(d),
         };
-        let url = post_ticket(ticket_body(&r, "0.1.3", &os_line())).expect("ticket accepted");
+        let url = post_ticket(TICKETS_URL, ticket_body(&r, "0.1.3", &os_line()))
+            .expect("ticket accepted")
+            .url;
         assert!(url.starts_with("https://yoke.is/support/t/#"), "{url}");
         println!("ticket landed");
     }
@@ -504,5 +518,33 @@ mod tests {
             ticket_body(&with, "0.1.3", "macos")["diagnostics"],
             "shown text"
         );
+    }
+
+    #[test]
+    fn a_ticket_kept_without_its_diagnostics_says_so() {
+        let (base, _asked) = crate::support_api::tests::site(vec![
+            (200, r#"{"ok":true,"url":"BASE/t/#1"}"#),
+            (
+                200,
+                r#"{"ok":true,"url":"BASE/t/#2","diagnostics_dropped":true}"#,
+            ),
+        ]);
+        let post = || post_ticket(&base, serde_json::json!({})).unwrap();
+        let sent = |url: &str, diagnostics_dropped| Sent {
+            url: format!("{base}{url}"),
+            diagnostics_dropped,
+        };
+        assert_eq!(post(), sent("/t/#1", false));
+        assert_eq!(post(), sent("/t/#2", true));
+    }
+
+    #[test]
+    fn a_refusal_for_full_storage_keeps_its_own_kind() {
+        let (base, _asked) = crate::support_api::tests::site(vec![(
+            503,
+            r#"{"ok":false,"error":"tickets_full","email":"hello@yoke.is"}"#,
+        )]);
+        let e = post_ticket(&base, serde_json::json!({})).unwrap_err();
+        assert_eq!(e.kind, "tickets_full");
     }
 }

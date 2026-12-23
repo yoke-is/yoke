@@ -275,7 +275,7 @@ pub fn team(base: &str, token: Option<&str>) -> Result<Vec<Member>, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
@@ -284,7 +284,7 @@ mod tests {
     /// A stand-in yoke.is that answers each request in turn with `(status, body)`, `BASE` in a body
     /// standing for its own address, and reports each request: its first line, its Authorization
     /// and x-ticket-token headers, and its body.
-    fn site(answers: Vec<(u16, &'static str)>) -> (String, mpsc::Receiver<String>) {
+    pub(crate) fn site(answers: Vec<(u16, &'static str)>) -> (String, mpsc::Receiver<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let (tx, rx) = mpsc::channel();

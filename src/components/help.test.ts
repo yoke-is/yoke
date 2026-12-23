@@ -2,9 +2,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const preview = { version: "0.1.3", os: "macos 15.1 aarch64", diagnostics: "Yoke 0.1.3\nmacos 15.1 aarch64\n\nRecent log (1 lines, secrets removed):\nyoke: token «redacted»" };
+/** Whether yoke.is had no room for the ticket's diagnostics. */
+let dropped = false;
 const call = vi.fn(async (cmd: string, _a?: unknown): Promise<unknown> => {
   if (cmd === "report_preview") return preview;
-  if (cmd === "report_send") return "https://yoke.is/support/t/#abc";
+  if (cmd === "report_send") return { url: "https://yoke.is/support/t/#abc", diagnostics_dropped: dropped };
   if (cmd === "chat_send") return { type: "sent", id: "m1", at: 1, text: (_a as { text: string }).text, to: "p", label: "Concierge" };
   return null;
 });
@@ -52,6 +54,7 @@ describe("@help in chat", () => {
   beforeEach(() => {
     vi.resetModules();
     call.mockClear();
+    dropped = false;
     store.clear();
     app.state.role = "host";
     app.state.projects = [p];
@@ -192,6 +195,14 @@ describe("@help in chat", () => {
     const after = m.el();
     expect(after.querySelector(".help-card")).toBeNull();
     expect([...after.querySelectorAll(".msg")].at(-1)!.querySelector("a")!.getAttribute("data-href")).toBe("https://yoke.is/support/t/#abc");
+  });
+
+  it("Help says when the ticket was kept without its diagnostics", async () => {
+    dropped = true;
+    const m = await withTicket();
+    [...m.el().querySelectorAll<HTMLButtonElement>(".help-card button")].find((b) => b.textContent === "File")!.click();
+    await vi.waitFor(() => expect(recorded()).toHaveLength(1));
+    expect(recorded()[0].text).toBe("Filed. Your ticket is at https://yoke.is/support/t/#abc. The Yoke team replies by email and on that page. There was no room for the diagnostics, so only your message was kept.");
   });
 
   it("unticking diagnostics previews and sends none", async () => {

@@ -34,13 +34,13 @@ describe("report a problem", () => {
     vi.resetModules();
     call.mockClear();
     localStorage.clear();
-    sendResult = async () => "https://yoke.is/support/t/#abc";
+    sendResult = async () => ({ url: "https://yoke.is/support/t/#abc", diagnostics_dropped: false });
   });
 
   it("sends exactly the previewed diagnostics, then links to the ticket", async () => {
     const { mod, el } = await open();
     submit(el);
-    await vi.waitFor(() => expect(mod.reportModal()!.querySelector(".status")!.textContent).toContain("Sent."));
+    await vi.waitFor(() => expect(mod.reportModal()!.querySelector(".status")!.textContent).toBe("Sent. We'll reply by email and on your ticket's page."));
     expect(sent()).toEqual({ email: "pat@example.com", subject: "Crash", message: "It crashed.", diagnostics: preview.diagnostics });
     expect(localStorage.getItem("yoke.report.email")).toBe("pat@example.com");
     el.querySelector<HTMLButtonElement>(".status .link")!.click();
@@ -66,8 +66,24 @@ describe("report a problem", () => {
     expect(el.querySelector<HTMLButtonElement>("button[type=submit]")!.disabled).toBe(false);
   });
 
+  it("gives the email address when yoke.is has no room for tickets", async () => {
+    sendResult = async () => Promise.reject({ kind: "tickets_full", message: "yoke.is answered 503" });
+    const { mod, el } = await open();
+    submit(el);
+    await vi.waitFor(() => expect(mod.reportModal()!.querySelector(".status")!.textContent).toBe("yoke.is can't take reports right now. Email hello@yoke.is instead."));
+  });
+
+  it("says when the message went but its diagnostics weren't kept", async () => {
+    sendResult = async () => ({ url: "https://yoke.is/support/t/#abc", diagnostics_dropped: true });
+    const { mod, el } = await open();
+    submit(el);
+    await vi.waitFor(() =>
+      expect(mod.reportModal()!.querySelector(".status")!.textContent).toBe("Sent. We'll reply by email and on your ticket's page. There was no room for the diagnostics, so only your message was kept."),
+    );
+  });
+
   it("can't be closed while sending, so the result still shows", async () => {
-    let finish!: (url: string) => void;
+    let finish!: (sent: unknown) => void;
     sendResult = () => new Promise((r) => (finish = r));
     const { mod, el } = await open();
     submit(el);
@@ -75,7 +91,7 @@ describe("report a problem", () => {
     expect(mod.escapeReport()).toBe(true);
     el.dispatchEvent(new MouseEvent("click"));
     expect(mod.reportModal()).toBe(el);
-    finish("https://yoke.is/support/t/#abc");
+    finish({ url: "https://yoke.is/support/t/#abc", diagnostics_dropped: false });
     await vi.waitFor(() => expect(mod.reportModal()!.querySelector(".status")!.textContent).toContain("Sent."));
   });
 

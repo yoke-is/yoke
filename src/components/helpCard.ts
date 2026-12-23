@@ -9,7 +9,7 @@ import { ASK_ANYTHING, GREETING, HELP, readyHelpOffers, type Ticket } from "../h
 import type { Project } from "../logic";
 import type { Turn } from "../thread";
 import { icon } from "./icons";
-import { EMAIL_KEY, errorText } from "./reportProblem";
+import { droppedText, EMAIL_KEY, errorText, type Sent } from "./reportProblem";
 
 type Preview = { diagnostics: string };
 type Card = { email: HTMLInputElement; include: boolean; preview: Preview | null | "failed"; sending: boolean; error: string };
@@ -63,9 +63,9 @@ async function file(p: Project, t: Turn, ticket: Ticket, c: Card) {
   render();
   const diagnostics = c.include && c.preview && c.preview !== "failed" ? c.preview.diagnostics : null;
   try {
-    const url = await call<string>("report_send", { report: { email: c.email.value.trim(), subject: ticket.subject, message: ticket.summary, diagnostics } });
+    const sent = await call<Sent>("report_send", { report: { email: c.email.value.trim(), subject: ticket.subject, message: ticket.summary, diagnostics } });
     localStorage.setItem(EMAIL_KEY, c.email.value.trim());
-    await record(p, helpLine(t.id, `Filed. Your ticket is at ${url}. The Yoke team replies by email and on that page.`));
+    await record(p, helpLine(t.id, `Filed. Your ticket is at ${sent.url}. The Yoke team replies by email and on that page.${droppedText(sent)}`));
   } catch (e) {
     c.error = errorText(e);
   }

@@ -6,7 +6,9 @@ import { closeX } from "./closeX";
 import { browserGuest } from "../platform";
 
 type Preview = { version: string; os: string; diagnostics: string };
-type State = { el: HTMLElement; preview: Preview | null | "failed"; sending: boolean; url: string | null; error: string };
+/** A ticket yoke.is took: its link, and whether there was no room for the diagnostics sent with it. */
+export type Sent = { url: string; diagnostics_dropped: boolean };
+type State = { el: HTMLElement; preview: Preview | null | "failed"; sending: boolean; sent: Sent | null; error: string };
 
 export const EMAIL_KEY = "yoke.report.email";
 export const SUPPORT_URL = "https://yoke.is/support/";
@@ -15,12 +17,16 @@ const ERRORS: Record<string, string> = {
   subject_and_message_required: "Add a subject and say what happened.",
   message_too_long: "That message is too long (8,000 characters at most).",
   rate_limited: "Too many reports just now. Wait a minute and try again.",
+  tickets_full: "yoke.is can't take reports right now. Email hello@yoke.is instead.",
   network: "Couldn't reach yoke.is. Check your connection and try again.",
 };
 export const errorText = (e: unknown) => {
   const kind = e && typeof e === "object" && "kind" in e ? String((e as { kind: unknown }).kind) : "";
   return ERRORS[kind] ?? "That didn't go through. Please try again in a few minutes.";
 };
+
+/** What follows the news that a ticket was sent, when its diagnostics weren't kept. */
+export const droppedText = (sent: Sent) => (sent.diagnostics_dropped ? " There was no room for the diagnostics, so only your message was kept." : "");
 
 let state: State | null = null;
 
@@ -30,7 +36,7 @@ let state: State | null = null;
 export function openReport() {
   if (browserGuest) return void window.open(SUPPORT_URL, "_blank", "noopener,noreferrer");
   if (state) return;
-  const s: State = { el: build(), preview: null, sending: false, url: null, error: "" };
+  const s: State = { el: build(), preview: null, sending: false, sent: null, error: "" };
   state = s;
   render();
   // Results from a dialog that was closed (and maybe reopened) since are dropped.
@@ -84,7 +90,7 @@ function build(): HTMLElement {
 
 function draw() {
   if (!state) return;
-  const { el, preview, sending, url, error } = state;
+  const { el, preview, sending, sent, error } = state;
   const include = el.querySelector<HTMLInputElement>("input[name=include]")!;
   const pre = el.querySelector("pre")!;
   // Besides the form, this box is everything sent: the version always, the rest only when ticked.
@@ -94,11 +100,11 @@ function draw() {
   }
   pre.textContent = !preview ? "Collecting…" : preview === "failed" ? "(no diagnostics)" : include.checked ? preview.diagnostics : `Yoke ${preview.version} (no diagnostics)`;
   // Sending waits for the preview, so what goes is what the box showed.
-  el.querySelector<HTMLButtonElement>("button[type=submit]")!.disabled = !preview || sending || !!url;
+  el.querySelector<HTMLButtonElement>("button[type=submit]")!.disabled = !preview || sending || !!sent;
   const status = el.querySelector(".status")!;
   status.className = `status${error ? " error" : ""}`;
   status.replaceChildren(
-    url ? h("span", {}, "Sent. We'll reply by email and on ", button("your ticket's page", () => void call("open_url", { url }), "link"), ".") : error || (sending ? "Sending…" : ""),
+    sent ? h("span", {}, "Sent. We'll reply by email and on ", button("your ticket's page", () => void call("open_url", { url: sent.url }), "link"), ".", droppedText(sent)) : error || (sending ? "Sending…" : ""),
   );
 }
 
@@ -110,9 +116,9 @@ async function send(email: string, subject: string, message: string, include: bo
   draw();
   const diagnostics = include && s.preview && s.preview !== "failed" ? s.preview.diagnostics : null;
   try {
-    const url = await call<string>("report_send", { report: { email, subject, message, diagnostics } });
+    const sent = await call<Sent>("report_send", { report: { email, subject, message, diagnostics } });
     localStorage.setItem(EMAIL_KEY, email);
-    s.url = url;
+    s.sent = sent;
   } catch (e) {
     s.error = errorText(e);
   }
