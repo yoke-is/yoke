@@ -774,6 +774,16 @@ mod tests {
         assert_eq!(went(&s, [10]), Vec::<u64>::new());
         s.threads.poll(&s.rig.bridge, &s.project.id).unwrap();
         assert!(!to.join(format!("{id}.1.md")).exists());
+        // Written again, as if Yoke quit before its receipt reached the thread, it is still read.
+        let thread = s.threads.path(&s.project.id);
+        let all = fs::read_to_string(&thread).unwrap();
+        let unread: String = (all.split_inclusive('\n').filter(|l| !l.contains(".1.md"))).collect();
+        assert_ne!(unread, all);
+        fs::write(&thread, unread).unwrap();
+        hand_on(1);
+        assert_eq!(went(&s, [3650]), Vec::<u64>::new());
+        s.threads.poll(&s.rig.bridge, &s.project.id).unwrap();
+        assert!(!to.join(format!("{id}.1.md")).exists());
         hand_on(2);
         s.threads.poll(&s.rig.bridge, &s.project.id).unwrap();
         assert!(to.join(format!("{id}.2.md")).exists());
