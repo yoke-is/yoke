@@ -5051,23 +5051,21 @@ fn a_stop_goes_by_what_another_stop_recorded_meanwhile() {
 
 #[test]
 fn global_stop_names_the_agents_it_didnt_end() {
-    let said = |stopped, still: &[&str], may: &[&str]| {
-        super::stopped_text("Suspended 1 kitchens.".into(), stopped, still, may)
-    };
+    let said =
+        |stopped, left: &[&str]| super::stopped_text("Suspended 1 kitchens.".into(), stopped, left);
     assert_eq!(
-        said(2, &[], &[]),
+        said(2, &[]),
         (true, "Suspended 1 kitchens. Stopped 2 agents.".into())
     );
     assert_eq!(
-        said(1, &["Atlas", "Birch"], &["Cedar"]),
+        said(1, &["Atlas", "Birch"]),
         (
             false,
-            "Suspended 1 kitchens. Still running: Atlas, Birch. May still be running: Cedar."
-                .into()
+            "Suspended 1 kitchens. May still be running: Atlas, Birch.".into()
         )
     );
     assert_eq!(
-        super::stopped_text(String::new(), 0, &[], &["Cedar"]),
+        super::stopped_text(String::new(), 0, &["Cedar"]),
         (false, "May still be running: Cedar.".into())
     );
 }
@@ -6011,6 +6009,27 @@ fn a_failed_listing_at_start_up_keeps_a_running_agent_running() {
     super::tree::end(pid, None, Duration::ZERO);
     assert_eq!(after.list()[0].life, Life::Exited);
     assert!(after.running_listed().unwrap().is_empty());
+}
+
+#[test]
+fn a_listing_that_skipped_a_running_agent_at_start_up_keeps_it_running() {
+    use super::agents::Agents;
+    let home = tempfile::tempdir().unwrap();
+    let pid = survivor(home.path(), "sleep 60\n");
+    let _end = EndSession(pid);
+    let dir = home.path().join("yoked");
+    Agents::open_listing(&dir, listed_only_this).unwrap();
+    let saved: Value =
+        serde_json::from_slice(&fs::read(dir.join("agents/agents.json")).unwrap()).unwrap();
+    assert_eq!(saved["a1"]["life"], "running");
+    // So the node opened next still counts it, and isn't replaced under it.
+    let n = node(
+        home.path(),
+        Arc::new(StandInKitchen::default()),
+        Timing::default(),
+    );
+    let r = Client::connected(&n).ask("u1", "node.replace", json!({}));
+    assert_eq!(body(&r)["replacing"], false, "{r:?}");
 }
 
 #[test]

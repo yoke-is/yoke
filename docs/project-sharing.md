@@ -8,11 +8,11 @@ Invite people continues directly into the Share dialog after authorization. It o
 
 New invite links include the project and offered role in the address, as in `/join/arcanist/editor/<room>` for a Collaborator invite. The join server receives that path. The invite secret stays in the fragment after `#`. The fragment names a relay only when it differs from the link's host. The relay grants the role stored for the invite secret, and existing links still open.
 
-## Project registry
+## Project details
 
-Select a project and open **Project registry** in the sidebar. The host can use **Edit repositories** to list up to 64 GitHub repositories, one `owner/repo` per line. **Undo last change** restores the previous list. The list starts empty so sharing a folder never automatically publishes its Git remotes. The other fields come from [project storage](project-storage.md). JSONL stays on the host Mac even when chat is also archived.
+When a project is shared, Yoke sends the people invited to it, and its agents' tickets, the project's ID, the GitHub repositories listed for it and which storage it uses ([project storage](project-storage.md)). The repository list starts empty, so sharing a folder never publishes its Git remotes. JSONL stays on the host Mac even when chat is also archived.
 
-Share the project through **Invite people**. Opening the same checkout separately creates a separate Yoke project. To check a connection, compare both the **Project ID** and **Room ID**. The project ID identifies the host’s project and scopes storage. The room ID identifies the current shared space and changes if the host recreates or moves it. A matching name or GitHub repository alone cannot confirm a match. Have a teammate choose **Copy for an agent** and paste their details into **Compare with a teammate**. Yoke checks both IDs and the copied settings locally.
+Share the project through **Invite people**. Opening the same checkout separately creates a separate Yoke project. The host finds the project's ID under **Project details** in its chat, with a button to copy it. The ID identifies the host's project and scopes storage; a matching name or GitHub repository alone doesn't confirm two people are in the same project.
 
 The host’s Yoke includes project details in new agent tickets. Guests send work to that same swarm. **Copy for an agent** gives a separate assistant the IDs, repos and provider names for comparison. The copy does not join a room or grant access to GitHub or a storage provider. Use your own authorized accounts.
 

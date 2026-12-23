@@ -29,6 +29,8 @@ export interface SketchIO {
   seeded?: boolean;
   /** Where kept and attached sketches are listed, to reopen one. */
   history?: SketchHistory;
+  /** One of them has just taken the place of the sketch that was open; its draft is saved next. */
+  reopened?(): void;
 }
 
 /** The longer side of a history thumbnail, in pixels. */
@@ -277,6 +279,7 @@ class Sketch {
     this.empty = !hasDrawing({ scene, note: item.name });
     this.attach.disabled = this.snapshot.disabled = this.empty;
     this.revision++;
+    this.io.reopened?.();
     this.persist(true, { scene, note: item.name, ...(this.entry ? { entry: this.entry } : {}) });
     void this.showHistory();
   }
