@@ -3527,8 +3527,11 @@ mod tests {
         };
 
         let first = save();
-        let kept = attach(&first, " Move the logo ").unwrap();
-        assert_eq!(kept.title, "Move the logo");
+        let kept = attach(&first, " Match v1.2 ").unwrap();
+        assert_eq!(kept.title, "Match v1.2");
+        // The title's ending isn't the file's, or Open wouldn't be offered.
+        assert_eq!(kept.file.clone(), Some(format!("{}.png", kept.id)));
+        assert!(kept.shown(true).opens);
         assert!(attach(&first, "Again").is_none());
         send(&first);
         assert_eq!(library.list().unwrap().len(), 1);

@@ -532,7 +532,8 @@ impl Library {
                 bytes
             }
         };
-        self.write_item_file(&mut item, &bytes)?;
+        let ext = extension(item.kind, &item.title, &item.mime);
+        self.write_item_file(&mut item, &bytes, &ext)?;
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let staged = item.file.as_deref().and_then(|f| self.file_path(f));
         if !still().inspect_err(|_| self.drop_file(&item))? || staged.is_some_and(|p| !p.exists()) {
@@ -624,13 +625,13 @@ impl Library {
                 (item, bytes)
             }
         };
-        library.write_item_file(&mut item, &bytes)?;
+        // A picture is a PNG, checked above, whatever its title ends in ("Match v1.2").
+        library.write_item_file(&mut item, &bytes, "png")?;
         library.write_added(index, item, true).map(Some)
     }
 
-    fn write_item_file(&self, item: &mut Item, bytes: &[u8]) -> io::Result<()> {
+    fn write_item_file(&self, item: &mut Item, bytes: &[u8], ext: &str) -> io::Result<()> {
         if item.kind != Kind::Url {
-            let ext = extension(item.kind, &item.title, &item.mime);
             let name = format!("{}.{ext}", item.id);
             fs::create_dir_all(self.files())?;
             write_new(&self.files().join(&name), bytes)?;
