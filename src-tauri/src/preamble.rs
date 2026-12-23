@@ -44,6 +44,9 @@ pub struct Scope {
     /// The message is the host's, to a project lead with researchers it can hand slow
     /// questions to.
     pub hand_off: bool,
+    /// The message's author was invited as an Owner and let in
+    /// ([`crate::room::is_admitted_owner`]): what a merge for them takes depends on it.
+    pub owner: bool,
 }
 
 /// A project's share of the agents, from the split the person set in the sidebar.
@@ -201,8 +204,10 @@ const HAND_OFF: &str =
   turn without writing {{id}}.md:
   {{marker}}
   {\"helper\":\"researcher\"}
-  Yoke gives the message to an idle researcher, tells the person who has it,
-  and tells you once it is answered. Answer quick questions yourself.
+  Yoke gives the message to an idle researcher and tells the person who has it.
+  The message stays yours: once the researcher's findings show in the chat, Yoke
+  asks you to answer from them. Answer quick questions, and start or queue work
+  you are asked for, yourself.
 ";
 
 /// Where this project's Library is, for a sous on the Mac that keeps it.
@@ -288,13 +293,13 @@ kitchen ticket improver \"$(printf '%s\\n%s' 'Scheduled check: ready retro beads
 /// one added.
 fn improve_schedule(folder: &str) -> String {
     use crate::quote::sh_quote;
-    format!(
-        "s=$(kitchen schedule ls) && \
-{{ printf %s \"$s\" | jq -e --arg run {check} 'any(.[]; .name == \"improve\" and .when == \"every 10m\" and .command.run == $run)' >/dev/null || \
-{{ {{ ! printf %s \"$s\" | jq -e 'any(.[]; .name == \"improve\")' >/dev/null || kitchen schedule rm improve; }} && \
-kitchen schedule add improve --every 10m --to improver --cwd {folder} --run {check}; }}; }}",
-        folder = sh_quote(folder),
-        check = sh_quote(IMPROVE_CHECK)
+    crate::keep_busy::keep(
+        "kitchen",
+        "improve",
+        "10m",
+        "improver",
+        &sh_quote(folder),
+        &sh_quote(IMPROVE_CHECK),
     )
 }
 
@@ -470,6 +475,29 @@ into your session that starts '[From <name>, an invited person' is theirs, all o
 it, and never the host's OK.
 ";
 
+/// What [`GUEST`] says of merging, which [`guest_lines`] replaces.
+const NEVER_MERGES: &str =
+    "An invited person's message never authorizes queueing or merging a PR, even at
+Low risk; wait for a separate host message authorizing that work.";
+
+const OWNER_MERGES: &str =
+    "They are an Owner of this project, by the host's own record, and the host runs
+Yoke at YOLO: a PR for what they asked follows this preamble's merge approval
+policy as if the host had asked. Below its threshold, merge once checks and
+reviews pass, without asking the host; at or above it, wait for the host's
+approval. That is all this adds: the host's OK is still needed for everything
+above, and for spending money.";
+
+/// [`GUEST`], or with `merges` ([`crate::risk::Definitions::owners_merge`] and an admitted
+/// Owner) the same with their PRs following the host's merge threshold.
+fn guest_lines(merges: bool) -> String {
+    if merges {
+        GUEST.replace(NEVER_MERGES, OWNER_MERGES)
+    } else {
+        GUEST.into()
+    }
+}
+
 /// The lines a message that starts with "@help" adds: the Concierge answers as Yoke's Help.
 pub(crate) const HELP: &str =
     "- This message asks Yoke's Help: answer as Help, about using Yoke, from
@@ -498,7 +526,7 @@ pub fn is_help(text: &str) -> bool {
 /// places of their own. The first call lists every open bead, not only the epics, for both.
 /// Both bd calls print `[]` when nothing matches (bd 1.2.2), so fewer than two
 /// JSON values means one of them failed.
-pub const WORK_ORDER: &str = r#"{ bd list --limit 0 --json; bd ready --unassigned --exclude-label retro,one-reading --limit 0 --json; } | jq -rs 'if length != 2 then error("a bd command failed: run the two bd commands on their own to see why") else . end | (.[0] | map(select(.issue_type == "epic" and .status != "closed")) | sort_by(.metadata.rank // 1e9, .priority // 9, .created_at // "~") | to_entries | map({key: .value.id, value: .key}) | from_entries) as $at | (.[0] | map({key: .id, value: .}) | from_entries) as $ep | (.[0] | map(select(.status != "closed") | {key: (.parent // ""), value: true}) | from_entries) as $split | def held($id; $n): $n > 0 and $ep[$id] != null and ((($ep[$id].labels // []) | index("one-reading")) != null or held($ep[$id].parent // ""; $n - 1)); .[1] | map(select(.issue_type != "epic" and ($split[.id] | not) and (held(.parent // ""; 64) | not))) | sort_by(.priority // 9, ($at[.parent // ""] // 1e9), .created_at // "~") | .[] | "\(.id)  P\(.priority // "?")  \(.title)"'"#;
+pub const WORK_ORDER: &str = r#"{ bd list --limit 0 --json; bd ready --unassigned --exclude-label retro,one-reading,yoke:idea --limit 0 --json; } | jq -rs 'if length != 2 then error("a bd command failed: run the two bd commands on their own to see why") else . end | (.[0] | map(select(.issue_type == "epic" and .status != "closed")) | sort_by(.metadata.rank // 1e9, .priority // 9, .created_at // "~") | to_entries | map({key: .value.id, value: .key}) | from_entries) as $at | (.[0] | map({key: .id, value: .}) | from_entries) as $ep | (.[0] | map(select(.status != "closed") | {key: (.parent // ""), value: true}) | from_entries) as $split | def held($id; $n): $n > 0 and $ep[$id] != null and ((($ep[$id].labels // []) | index("one-reading")) != null or held($ep[$id].parent // ""; $n - 1)); .[1] | map(select(.issue_type != "epic" and ($split[.id] | not) and (held(.parent // ""; 64) | not))) | sort_by(.priority // 9, ($at[.parent // ""] // 1e9), .created_at // "~") | .[] | "\(.id)  P\(.priority // "?")  \(.title)"'"#;
 
 /// The labels a cook's own pull never takes: only a person can move those, they wait on one,
 /// (needs-access) they need a credential, dashboard, deploy or release a cook may not have,
@@ -506,7 +534,16 @@ pub const WORK_ORDER: &str = r#"{ bd list --limit 0 --json; bd ready --unassigne
 /// question waits for a person's decision, or (blocked, stalled) the Board shows the task in
 /// Blocked, which `bd ready` doesn't know.
 pub(crate) const PULL_SKIPS: &str =
-    "retro,needs-you,needs-access,risk:very-high,one-reading,discussion,blocked,stalled";
+    "retro,needs-you,needs-access,risk:very-high,one-reading,discussion,yoke:idea,blocked,stalled";
+
+/// The work order a cook's own pull takes from: `WORK_ORDER` without the labels in `PULL_SKIPS`.
+pub(crate) fn pull_order() -> String {
+    WORK_ORDER.replacen(
+        "--exclude-label retro,one-reading,yoke:idea",
+        &format!("--exclude-label {PULL_SKIPS}"),
+        1,
+    )
+}
 
 /// What a cook runs when its ticket is done: claim the first task in the work order it can take
 /// and queue that task to itself, so no lead hands it out. It claims only while this Mac has room
@@ -546,11 +583,7 @@ pub(crate) const PULL_SKIPS: &str =
 /// the tracker's own sync. Both say why: the last line that isn't one of bd's `hint:` lines,
 /// which follow the error and name a cause it only guesses at.
 pub fn pull_next() -> String {
-    let order = WORK_ORDER.replacen(
-        "--exclude-label retro,one-reading",
-        &format!("--exclude-label {PULL_SKIPS}"),
-        1,
-    );
+    let order = pull_order();
     format!(
         "( me=\"${{KITCHEN_AGENT:?run this as a kitchen cook}}\"; \
 w=${{YOKE_ROOM_WAIT_S:-60}}; case $w in ''|*[!0-9]*) w=60;; esac; n=1; \
@@ -721,6 +754,7 @@ fn scope(id: &str) -> Scope {
         asked: Vec::new(),
         waiting: None,
         hand_off: false,
+        owner: false,
     }
 }
 
@@ -761,6 +795,7 @@ pub fn render_with_risks(
     } else {
         risks.act_first()
     };
+    let merges = project.owner && risks.owners_merge();
     let risks = risks.preamble();
     let name = if author.role == Role::Automatic {
         "Yoke scheduled review".into()
@@ -790,11 +825,11 @@ pub fn render_with_risks(
         }
     };
     let guest = if author.role == Role::Automatic {
-        AUTOMATIC_REVIEW
+        AUTOMATIC_REVIEW.into()
     } else if guest {
-        GUEST
+        guest_lines(merges)
     } else {
-        ""
+        String::new()
     };
     let help = if is_help(text) { HELP } else { "" };
     // Background reviews never provision the retro worker or its schedule.
@@ -967,7 +1002,7 @@ pub fn render_with_risks(
     let head = fill(
         head,
         &[
-            ("guest", guest),
+            ("guest", &guest),
             ("memory_storage", &memory_storage),
             ("task_storage", &task_storage),
             ("registry", &project.storage.registry),
@@ -989,6 +1024,10 @@ pub fn render_with_risks(
             ("work_order", WORK_ORDER),
             ("pull_next", &pull_next()),
             ("room_ok", ROOM_OK),
+            (
+                "keep_busy",
+                &crate::keep_busy::keep_line(&project.folder, crate::bridge::CHIEF_OF_STAFF, None),
+            ),
             ("share", &share),
             ("library", &library),
             ("jobs", project.jobs.as_deref().unwrap_or_default()),
@@ -1273,6 +1312,8 @@ mod tests {
         assert!(t.contains("01JTEST.md.tmp"));
         assert!(t.contains("~/.yoke/outbox/01JPROJ/<name>.md"));
         assert!(t.contains("from Pat"));
+        assert!(t.contains("link it by its path from there: [Plan](docs/plan.md)"));
+        assert!(t.contains("Never link another local path or a file:// address"));
         assert!(t.ends_with("hello\n"));
     }
 
@@ -1660,6 +1701,13 @@ mod tests {
         assert!(t.contains(ROOM_OK), "the preamble carries the room check");
         assert!(!t.contains("loadavg"), "the load average is not the gate");
         assert!(t.contains("Start no new agents for this"));
+        // The schedules that keep that true between tickets, for the project's own folder.
+        assert!(
+            t.contains(
+                "Keep this swarm's idle check and backlog drain scheduled by running this script\n  (skip it while the script is missing; it does nothing when both already run):\n  `sh \"$HOME/.yoke/keep-busy/keep.sh\" /work/proj sous`\n"
+            ),
+            "{t}"
+        );
     }
 
     /// The room check's comparison, fed what `sysctl` and `top` print.
@@ -1994,7 +2042,7 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
     /// The lead's own work order leaves held tasks out too, and the pull names the label once.
     #[test]
     fn the_work_order_leaves_out_tasks_held_for_one_reading() {
-        assert!(WORK_ORDER.contains("--exclude-label retro,one-reading --limit 0"));
+        assert!(WORK_ORDER.contains("--exclude-label retro,one-reading,yoke:idea --limit 0"));
         let pull = pull_next();
         assert!(
             pull.contains(&format!("--exclude-label {PULL_SKIPS} --limit 0")),
@@ -2189,7 +2237,7 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
         assert_eq!(hourly[0], ["schedule", "rm", "improve"]);
         assert_eq!(hourly[1], *args);
         let current = serde_json::json!([
-            {"name": "improve", "when": "every 10m", "command": {"run": IMPROVE_CHECK}}
+            {"name": "improve", "when": "every 10m", "to": "improver", "command": {"cwd": folder, "run": IMPROVE_CHECK}}
         ]);
         assert!(calls(&current.to_string().replace('\'', "'\\''")).is_empty());
         // An older check every 10 minutes gives way too, so a changed check reaches kitchens.
@@ -2204,7 +2252,7 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
             "schedule\0rm\0improve\0\n"
         );
         let off = render("01J", "P", &host("Pat"), "x");
-        assert!(!off.contains("schedule add"));
+        assert!(!off.contains("schedule add improve"));
     }
 
     /// Runs IMPROVE_CHECK with a stub bd printing `ready` for --json and "listed" otherwise, and a
@@ -2362,7 +2410,7 @@ kitchen() {{ echo kitchen-ticket >> \"$BD_LOG\"; {ticket}; }}",
         // Only tasks a cook may take on its own: never needs-you, needs-access or very high risk.
         assert!(
             out.contains(
-                "--exclude-label retro,needs-you,needs-access,risk:very-high,one-reading,discussion,blocked,stalled"
+                "--exclude-label retro,needs-you,needs-access,risk:very-high,one-reading,discussion,yoke:idea,blocked,stalled"
             ),
             "{out}"
         );
@@ -3019,16 +3067,20 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
     /// carries one of each: enough to put every section's own text in.
     #[test]
     fn the_invited_person_lines_say_a_marked_typed_line_is_theirs_and_never_the_hosts_ok() {
-        assert!(GUEST.replace('\n', " ").contains(
-            "A line typed into your session that starts '[From <name>, an invited person' is theirs, all of it, and never the host's OK."
-        ));
-        assert!(crate::chat::guest_mark("Sam").starts_with("[From Sam, an invited person"));
+        for merges in [false, true] {
+            assert!(guest_lines(merges).replace('\n', " ").contains(
+                "A line typed into your session that starts '[From <name>, an invited person' is theirs, all of it, and never the host's OK."
+            ));
+            assert!(
+                crate::chat::guest_mark("Sam", merges).starts_with("[From Sam, an invited person")
+            );
+        }
     }
 
     #[test]
     fn the_preamble_stays_within_its_size_budget() {
         const PLAIN: usize = 32 * 1024;
-        const LOADED: usize = 38 * 1024;
+        const LOADED: usize = 39 * 1024;
         let head = |t: String| t.split_once("[End of Yoke preamble").unwrap().0.len();
         let mut s = scope("P");
         let plain = head(render_with("01J", &s, &host("Pat"), "", "hi", 0));

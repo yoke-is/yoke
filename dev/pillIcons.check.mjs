@@ -1,7 +1,8 @@
 // python3 scripts/check-ui.py --base origin/main -- node dev/pillIcons.check.mjs [OUT_DIR]
 // Every reference pill in a chat message (task, epic, message, memory, pull request, agent, person,
 // group) and in Memory: the icon's ink sits centred on the label's lowercase letters, and the gap
-// between them is the same across kinds. Prints each pill's numbers; asserts only with SHOT_TAG=after.
+// between them is the same across kinds. Prints each pill's numbers and asserts on every run, the
+// before run of --base included, so main's own result is read, not skipped.
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
@@ -30,7 +31,8 @@ function measure([root, selector]) {
     const icon = pill.querySelector('svg, i.dot, img, .avatar, .initials');
     const walker = document.createTreeWalker(pill, NodeFilter.SHOW_TEXT);
     let node;
-    while ((node = walker.nextNode()) && (!node.data.trim() || (icon && icon.contains(node)) || (icon && icon.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_PRECEDING)));
+    // The label is the first text after the icon that is drawn: an agent pill keeps its @ at no size.
+    while ((node = walker.nextNode()) && (!node.data.trim() || parseFloat(getComputedStyle(node.parentElement).fontSize) === 0 || (icon && icon.contains(node)) || (icon && icon.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_PRECEDING)));
     if (!icon || !node) return null;
     const style = getComputedStyle(node.parentElement);
     ctx.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
@@ -80,10 +82,8 @@ try {
   for (const kind of ['msg-pill', 'mem-pill']) await bubble.locator(`.${kind}`).screenshot({ path: `${out}/pill-${kind}-${tag}.png` });
   const chat = await page.evaluate(measure, [await bubble.elementHandle(), '.chip, .mention, .person-mention, .chat-agent-pill']);
   console.log(JSON.stringify({ tag, surface: 'chat', pills: chat }, null, 1));
-  if (tag === 'after') {
-    const kinds = chat.map((p) => p.kind).join(' ');
-    for (const k of ['msg-pill', 'mem-pill', 'pr-pill', 'task-id-pill']) assert.ok(kinds.includes(k), `chat shows a ${k}`);
-  }
+  const kinds = chat.map((p) => p.kind).join(' ');
+  for (const k of ['msg-pill', 'mem-pill', 'pr-pill', 'task-id-pill']) assert.ok(kinds.includes(k), `chat shows a ${k}`);
   await page.evaluate(async () => (await import('/src/app.ts')).setView('memory'));
   const memory = page.locator('main.memory');
   await memory.waitFor();
@@ -91,19 +91,17 @@ try {
   await memory.screenshot({ path: `${out}/pills-memory-${tag}.png` });
   const kept = await page.evaluate(measure, [null, 'main.memory :is(.mem-pill, .msg-pill, .bead-pill)']);
   console.log(JSON.stringify({ tag, surface: 'memory', pills: kept }, null, 1));
-  if (tag === 'after') {
-    assert.ok(kept.some((p) => p.kind.includes('mem-pill')), 'Memory shows memory pills');
-    for (const p of [...chat, ...kept]) {
-      // Centred in the pill's box, and on the label's lowercase letters within a pixel and a half
-      // (a sans label's taller x-height leaves the PR icon about that far up).
-      assert.ok(Math.abs(p.box) <= 0.75, `${p.label}: icon off the pill's middle by ${p.box}px`);
-      assert.ok(Math.abs(p.offset) <= 1.5, `${p.label}: icon off the letters' middle by ${p.offset}px`);
-    }
-    const all = [...chat, ...kept];
-    const gaps = all.map((p) => p.gap);
-    const list = all.map((p) => `${p.label} ${p.gap}`).join(', ');
-    assert.ok(Math.min(...gaps) >= 4.5 && Math.max(...gaps) - Math.min(...gaps) <= 1.5, `icon-to-label gaps uneven: ${list}`);
+  assert.ok(kept.some((p) => p.kind.includes('mem-pill')), 'Memory shows memory pills');
+  for (const p of [...chat, ...kept]) {
+    // Centred in the pill's box, and on the label's lowercase letters within a pixel and a half
+    // (a sans label's taller x-height leaves the PR icon about that far up).
+    assert.ok(Math.abs(p.box) <= 0.75, `${p.label}: icon off the pill's middle by ${p.box}px`);
+    assert.ok(Math.abs(p.offset) <= 1.5, `${p.label}: icon off the letters' middle by ${p.offset}px`);
   }
+  const all = [...chat, ...kept];
+  const gaps = all.map((p) => p.gap);
+  const list = all.map((p) => `${p.label} ${p.gap}`).join(', ');
+  assert.ok(Math.min(...gaps) >= 4.5 && Math.max(...gaps) - Math.min(...gaps) <= 1.5, `icon-to-label gaps uneven: ${list}`);
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

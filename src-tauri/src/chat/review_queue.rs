@@ -67,6 +67,7 @@ impl Anchor {
                 at: now_ms(),
                 file,
                 text: format!("{text}\n\nReply check for msg-{id}."),
+                by_concierge: true,
             },
         }
     }

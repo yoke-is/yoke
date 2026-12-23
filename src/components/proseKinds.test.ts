@@ -13,7 +13,7 @@ afterEach(async () => {
 });
 it("renders kind aliases as clickable task pills in bold and lists without duplicating Filed as", async () => {
   const { chat, noteBeads } = await import("../chat");
-  const { chatView } = await import("./chatView");
+  const { chatView } = await import("./threadTestHelpers");
   const { chatTask } = await import("./chatTaskPanel");
   app.state.projects = [p];
   const kinds = ["bug", "feature", "chore"];

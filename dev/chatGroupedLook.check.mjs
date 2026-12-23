@@ -1,7 +1,7 @@
 // Headless check of how the main chat's grouped view looks in a shared project: other people's words
-// at 15 px with no bubble, the viewer's own still in one, each answer's agent kind beside its name,
-// agents' lines in the column of the person's words, and a rule where a person starts the next
-// conversation. All fixture data. SHOT_TAG=before skips the asserts and only takes the pictures.
+// at 15 px with no bubble, the viewer's own still in one, thread and status lines in the column of the
+// person's words, a rule where a person starts the next conversation, and in each open thread the
+// answer's agent kind beside its name. All fixture data. SHOT_TAG=before skips the asserts and only takes the pictures.
 //   python3 scripts/check-ui.py --timeout 600 --base origin/main -- node dev/chatGroupedLook.check.mjs [OUT_DIR]
 import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -47,7 +47,7 @@ async function run(engine, view, width, height) {
     await page.addInitScript(([key, list]) => localStorage.setItem(key, JSON.stringify(list)), [`yoke-mock-thread-${ID}`, events(Date.now())]);
     await page.goto(`${process.env.YOKE_MOCK_URL}?silent&agentnames&signedin=1&update=none&members=3${view === 'guest' ? '&mode=guest' : ''}`);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
-    await page.locator('.thread [data-msg="demo#2"]').waitFor({ state: 'attached' });
+    await page.locator('.thread [data-msg="demo"]').waitFor({ state: 'attached' });
     // Only this check's conversation: the flag's own sample messages go.
     await page.evaluate(async ([id, keep]) => {
       const { chat } = await import('/src/chat.ts');
@@ -57,6 +57,19 @@ async function run(engine, view, width, height) {
     }, [ID, ['pause', 'stop', 'build', 'demo']]);
     await page.waitForTimeout(800);
     if (out) await page.locator('.thread-box').screenshot({ path: `${out}/look-${name}${tag}.png` });
+    const openThread = async (key) => {
+      await page.locator(`.thread .thread-bar[data-thread="${key}"]`).click();
+      await page.locator(`.thread-list [data-msg^="${key}#"]:not(.progress)`).waitFor();
+    };
+    const closeThread = async () => {
+      await page.locator('.thread-panel .side-panel-close').click();
+      await page.locator('.thread-panel').waitFor({ state: 'detached' });
+    };
+    if (out) {
+      await openThread('pause');
+      await page.locator('.thread-panel').screenshot({ path: `${out}/look-${name}-thread${tag}.png` });
+      await closeThread();
+    }
     if (process.env.SHOT_TAG === 'before') return;
     // Then the rows the picture leaves out: a review badge, a post nobody asked for, a cancelled ask.
     await page.evaluate(async (id) => {
@@ -81,24 +94,42 @@ async function run(engine, view, width, height) {
         size: getComputedStyle(words).fontSize,
         bubbles: ['pause', 'stop', 'build', 'demo', 'late'].filter((k) => getComputedStyle(q(k, ' .bubble')).backgroundColor !== clear),
         mine,
-        kinds: [...document.querySelectorAll('.thread .under-ask:not(.progress) > .who > .kind')].map((k) => k.getAttribute('aria-label')),
         rules: ['pause', 'build', 'demo', 'late'].filter((k) => !mine.includes(k) && getComputedStyle(q(k)).borderTopWidth !== '0px'),
-        column: [left(words) - document.querySelector('.thread details.chat-fold').getBoundingClientRect().left, left(words) - q('pause#2', ' > .who').getBoundingClientRect().left].map(Math.round),
-        // The name over its own words, with and without a review badge in the row.
-        names: ['pause#2', 'build#1'].map((k) => Math.round(left(q(k, ' > .who > b')) - left(q(k, ' > .reply-body p')))),
-        badge: q('build#1', ' > .who > .review-badge') !== null,
+        // The line for each person's thread, from its first face.
+        bars: [...document.querySelectorAll('.thread .msg.them + .thread-bar .thread-faces')].map((f) => Math.round(f.getBoundingClientRect().left - left(words))),
         // Every line on how an ask is going, measured against the words of the message it is about.
         status: [...document.querySelectorAll('.thread .working')].map((w) => Math.round(w.getBoundingClientRect().left - left(words))),
         overflow: document.querySelector('.thread').scrollWidth - document.querySelector('.thread').clientWidth,
       };
     });
-    console.log(`${name}: ${JSON.stringify(got)}`);
+    const threads = [];
+    for (const key of ['pause', 'stop', 'build', 'demo']) {
+      await openThread(key);
+      threads.push(await page.evaluate((k) => {
+        const left = (el) => { const r = document.createRange(); r.selectNodeContents(el); return Math.round(r.getBoundingClientRect().left); };
+        const answer = document.querySelector(`.thread-list [data-msg^="${k}#"]:not(.progress)`);
+        const list = document.querySelector('.thread-list');
+        const words = list.querySelector('.msg.them .bubble p');
+        return {
+          kind: answer.querySelector(':scope > .who > .kind')?.getAttribute('aria-label'),
+          // The name over its own words, with and without a review badge in the row.
+          name: left(answer.querySelector(':scope > .who > b')) - left(answer.querySelector(':scope > .reply-body p')),
+          badge: answer.querySelector(':scope > .who > .review-badge') !== null,
+          asked: words && [getComputedStyle(words).fontSize, getComputedStyle(words.closest('.bubble')).backgroundColor],
+          overflow: list.scrollWidth - list.clientWidth,
+        };
+      }, key));
+      await closeThread();
+    }
+    console.log(`${name}: ${JSON.stringify({ ...got, threads })}`);
     assert.equal(got.size, '15px', `${name}: another person's words`);
     assert.deepEqual(got.bubbles, got.mine, `${name}: only the viewer's own messages sit in a bubble`);
-    assert.deepEqual(got.kinds, ['Claude Code', 'Codex', 'Claude Code', 'Claude Code'], `${name}: each answer's agent kind`);
+    assert.deepEqual(threads.map((t) => t.kind), ['Claude Code', 'Codex', 'Claude Code', 'Claude Code'], `${name}: each answer's agent kind`);
     assert.deepEqual(got.rules, ['build', 'demo', 'late'].filter((k) => !got.mine.includes(k)), `${name}: a rule above each later conversation, none above the first`);
-    assert.deepEqual(got.column, [0, 0], `${name}: agents' lines start where the person's words do`);
-    assert.deepEqual([got.names, got.badge], [[0, 0], true], `${name}: each name starts where its words do`);
+    assert.ok(got.bars.length > 0 && got.bars.every((x) => x === 0), `${name}: thread lines start where the person's words do`);
+    assert.deepEqual([threads.map((t) => t.name), threads.map((t) => t.badge)], [[0, 0, 0, 0], [false, false, true, false]], `${name}: each name starts where its words do`);
+    assert.deepEqual(threads.map((t) => t.asked).filter(Boolean), Array(4 - got.mine.length).fill(['15px', 'rgba(0, 0, 0, 0)']), `${name}: another person's words in their thread`);
+    assert.ok(threads.every((t) => t.overflow === 0), `${name}: no sideways scroll in a thread`);
     assert.ok(got.status.length > 0 && got.status.every((x) => x === 0), `${name}: status lines start in the same column`);
     assert.equal(got.overflow, 0, `${name}: no sideways scroll`);
     assert.deepEqual(errors, []);

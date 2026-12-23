@@ -8,7 +8,7 @@ export function verifyEmail(flow: {kind: string; attempt: any}, code: string, op
 export function errorCode(error: unknown): string;
 export function resumeParam(search: string): string | null;
 export function resumeUrl(value: string | null, issuer: string, client: string, mac?: string, web?: string): string | null;
-export function mountEmailPage(clerk: any, config: {issuer: string; client: string; mac?: string; web?: string; home: string}, root?: Document): void;
+export function mountEmailPage(clerk: any, config: {issuer: string; client: string; mac?: string; web?: string; homeClient?: string; home: string}, root?: Document): void;
 
 export function ensureOrganization(clerk: any): Promise<string | undefined>;
-export function mountExistingSession(clerk: any, config: {issuer: string; client: string; mac?: string; web?: string; home: string}, root?: Document): void;
+export function mountExistingSession(clerk: any, config: {issuer: string; client: string; mac?: string; web?: string; homeClient?: string; home: string}, root?: Document): void;

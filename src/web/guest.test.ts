@@ -342,6 +342,52 @@ it('detects a silent socket at 60s and reconnects with backoff and token refresh
   } finally { g.stop(); vi.useRealTimers(); }
 });
 
+it('reconnects at 60s of silence without waiting for the browser to finish closing the socket', async () => {
+  const store = await BrowserStore.open(new IDBFactory()); await store.signIn({ sub: 'A', name: 'A', signedIn: true });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+  const sockets: WebSocket[] = [];
+  // On a dead network close() waits for the relay's answer: Chrome reports the end a minute later.
+  const g = new GuestRoom(store, 'A', { room, relay, key: encode(key), name: 'A', member: 'm', last_seq: 7 }, { fetch, token: async () => 'test', socket: () => {
+    const socket = { send: vi.fn(), close: vi.fn(), onclose: null } as unknown as WebSocket; sockets.push(socket); return socket;
+  }, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => Date.now() });
+  const settled = (done: () => boolean) => new Promise<void>(resolve => { let left = 200; const tick = () => done() || !left-- ? resolve() : setImmediate(tick); tick(); });
+  try {
+    await store.write('A', g.record); await g.connect();
+    await vi.advanceTimersByTimeAsync(61000); await settled(() => sockets.length > 1);
+    expect(sockets).toHaveLength(2);
+    sockets[1].onopen!({} as Event);
+    expect(JSON.parse(vi.mocked(sockets[1].send).mock.calls[0][0] as string)).toEqual({ type: 'auth', token: 'test', since: 7 });
+    // What the given-up socket still says neither ends the new one nor counts as hearing from it.
+    sockets[0].onclose?.({ code: 1006, reason: '' } as CloseEvent); await vi.advanceTimersByTimeAsync(5000);
+    expect(sockets).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(45000);
+    sockets[0].onmessage!({ data: '{"type":"presence"}' } as MessageEvent);
+    await vi.advanceTimersByTimeAsync(14000); await settled(() => sockets.length > 2);
+    expect(sockets).toHaveLength(3);
+  } finally { g.stop(); vi.useRealTimers(); }
+});
+
+it('shows at once a host message that another tab stored first', async () => {
+  const store = await BrowserStore.open(new IDBFactory()); await store.signIn({ sub: 'A', name: 'A', signedIn: true });
+  await store.write('A', { room, relay, key: encode(key), name: 'A', member: 'm', admitted: true, access: 'collaborator' });
+  const shown: string[][] = [[], []];
+  const tabs = (await Promise.all([store.rooms('A'), store.rooms('A')])).map(([saved], i): GuestRoom => {
+    const tab: GuestRoom = new GuestRoom(store, 'A', saved, { fetch, token: async () => 'test', socket: () => { throw Error('unused'); }, persist: async () => {}, stale: () => {}, now: () => 1000, changed: () => { shown[i] = Object.keys(tab.record.events ?? {}); } });
+    return tab;
+  });
+  const event = (id: string, seq: number) => ({ type: 'event', from: 'host-id', seq, body: seal(key, 'host', 'event', room, id, new TextEncoder().encode(JSON.stringify({ text: id }))) });
+  for (const tab of tabs) await tab.onFrame({ type: 'hello', host: 'host-id', member: 'm', admitted: true, access: 'collaborator' });
+  await tabs[0].onFrame(event('e1', 1));
+  await tabs[1].onFrame(event('e1', 1));
+  expect(shown).toEqual([['e1'], ['e1']]);
+  // The second tab reads the store for something else before the frame reaches it.
+  await tabs[0].onFrame(event('e2', 2));
+  await tabs[1].flush();
+  await tabs[1].onFrame(event('e2', 2));
+  expect(shown[1]).toEqual(['e1', 'e2']);
+  for (const tab of tabs) tab.stop();
+});
+
 for (const entry of links) it(`shared native parse vector: ${entry.link}`, () => {
   const link = entry.link.replace('{room}', room).replace('{key}', encode(key));
   if (entry.relay) expect(parseLink(link, relay, [relay, 'https://relay-staging.yoke.is']).relay).toBe(entry.relay);

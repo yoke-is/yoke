@@ -80,7 +80,7 @@ describe("Ask again", () => {
     // The same message, still the only one: nothing new was sent.
     const after = m.draw();
     expect(after.querySelectorAll("[data-msg]").length).toBe(1);
-    expect(lines(after, "m1")).toEqual(["Asked again at 2:05 PM", "Waiting for Dragon, who is busy, 3 s"]);
+    expect(lines(after, "m1")).toEqual(["Asked again at 2:05 PM", "Dragon has it and is busy, 3 s"]);
     expect(after.querySelector(".asked-again")!.getAttribute("title")).toBe("Dragon still had it, so it was reminded of it");
     vi.useRealTimers();
   });
@@ -95,6 +95,21 @@ describe("Ask again", () => {
     const note = m.draw().querySelector(".asked-again")!;
     expect(note.textContent).toMatch(/^Asked again at /);
     expect(note.getAttribute("title")).toBe("Dragon no longer had it, so it was sent again");
+  });
+
+  it("says which of Yoke's own retries it is on, and how it asked", async () => {
+    const m = await load();
+    const askedAt = new Date(2026, 11, 21, 14, 7).getTime();
+    vi.setSystemTime(askedAt + 30_000);
+    m.chat.threads.set("p", [
+      { type: "sent", id: "m1", at: askedAt - 3 * MINUTE, text: "Ship the fix", to: "p", label: "Dragon" },
+      { type: "asked_again", id: "m1", at: askedAt - 2 * MINUTE, resent: true, ticket: "t2", retry: 1 },
+      { type: "asked_again", id: "m1", at: askedAt, resent: false, ticket: "t3", retry: 2 },
+    ]);
+    const note = m.draw().querySelector(".asked-again")!;
+    expect(note.textContent).toBe("Retry 2 of 6 at 2:07 PM");
+    expect(note.getAttribute("title")).toBe("Yoke asked again on its own: Dragon still had it, so it was reminded of it");
+    vi.useRealTimers();
   });
 
   it("isn't offered to an invited person, whose Yoke can't have the agent reminded instead of sent a second copy", async () => {

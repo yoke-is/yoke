@@ -7,7 +7,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 vi.mock("./chat", () => ({ replaceThread: vi.fn() }));
 vi.mock("./context", () => ({ controlContext: vi.fn(), withContext: (el: HTMLElement) => el }));
 
-const auth = vi.hoisted(() => ({ signedIn: vi.fn((_what: string, then: () => void) => then()) }));
+const auth = vi.hoisted(() => ({ signedIn: vi.fn((_what: string, then: () => void) => then()), awaitsSignIn: () => false }));
 vi.mock("./signin", () => auth);
 
 const { watchRelay, prepareInvite, roomFacts, memberAvatars, waitingCards, liveServerMove, liveServerMoveKey, PEEK_RETRY_MS } = await import("./room");
@@ -219,7 +219,7 @@ describe("member avatars in the project header", () => {
         { id: "a", name: "Sam Ortiz", admitted: true, photo: "https://img.clerk.com/sam" }, { id: "b", name: "Wren Ito", admitted: false, photo: "https://img.clerk.com/wren" },
         { id: "c", name: "Priya Nair", admitted: true, photo: "https://img.clerk.com/gone" }, { id: "d", name: "Bo Chen", admitted: true, photo: null },
       ] };
-      return [];
+      return cmd === "room_domains" ? null : [];
     });
     app.state.relayUp = true;
     const q = { id: "photos", name: "Site" } as Parameters<typeof memberAvatars>[0];

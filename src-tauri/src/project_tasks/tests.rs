@@ -270,6 +270,12 @@ impl Server for Fake {
                 self.change(id, body);
                 Ok(json!({ "id": id, "seq": self.task(id)["seq"] }))
             }
+            // As relay/src/projectLog.ts addTask.
+            ("POST", "/tasks") => {
+                let id = format!("t-{}", self.tasks.borrow().len());
+                self.change(&id, body.unwrap());
+                Ok(json!({ "id": id, "seq": self.events.borrow().len() }))
+            }
             ("POST", one) if one.starts_with("/tasks/") && one.ends_with("/comments") => {
                 let id = &one["/tasks/".len()..one.len() - "/comments".len()];
                 if self.task(id).is_null() {
@@ -468,7 +474,7 @@ pub(crate) fn tracker() -> Option<(tempfile::TempDir, Bd)> {
     ])
 }
 
-fn tracker_with(made: &[&[&str]]) -> Option<(tempfile::TempDir, Bd)> {
+pub(crate) fn tracker_with(made: &[&[&str]]) -> Option<(tempfile::TempDir, Bd)> {
     let Some(tool) = std::env::var("PATH").ok().and_then(|p| {
         std::env::split_paths(&p)
             .map(|d| d.join("bd"))
@@ -960,6 +966,40 @@ fn a_whole_tracker_moves_to_a_live_server() {
     assert!(again.contains("tasks_on_server"), "{again}");
     let refused = bd.run(&["create", "x"], None).unwrap_err();
     assert!(refused.contains("read-only"), "{refused}");
+}
+
+#[test]
+fn an_answer_the_app_cant_read_is_said_in_its_own_words() {
+    use crate::site_deploy::tests::{relay, token};
+    for body in ["<html>not json</html>", ""] {
+        let (url, _) = relay(vec![("200 OK", body)]);
+        let server = Project::new(&url, "r1", token());
+        assert_eq!(
+            board::priority(&server, "p-1", 1),
+            Err("Yoke couldn't read the project server's answer, so it can't tell whether that change was made.".to_string()),
+            "{body:?}"
+        );
+        // A memory says so too, and is still worth asking again: the write's id is run once.
+        let (url, _) = relay(vec![("200 OK", body)]);
+        let server = Project::new(&url, "r1", token());
+        let r = remember(&server, "w-1", None, "k", Some("t")).unwrap_err();
+        assert_eq!(r.code, None);
+        assert_eq!(
+            r.why,
+            "Yoke couldn't read the project server's answer, so it can't tell whether that change was made."
+        );
+        // A read changes nothing, so it says only that the answer couldn't be read.
+        let (url, _) = relay(vec![("200 OK", body)]);
+        let server = Project::new(&url, "r1", token());
+        let r = server.ask("GET", "/memories", None).unwrap_err();
+        assert_eq!(
+            (r.code, r.why.as_str()),
+            (
+                None,
+                "Yoke couldn't read the project server's answer. Try again in a moment."
+            )
+        );
+    }
 }
 
 #[test]

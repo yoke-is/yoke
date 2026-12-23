@@ -9,8 +9,9 @@
 use crate::chat::{AgentPeer, Event};
 use crate::store::{read_json, write_json};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 /// Lines of the last read kept per agent, to find where the next read's new lines start.
 const MAX_SEEN: usize = 400;
@@ -142,19 +143,44 @@ pub fn new_lines(seen: &[String], screen: &[String]) -> Vec<String> {
     fresh
 }
 
-/// Whether a project's screens may be read again: `MIN_GAP_MS` after the last read. Not while
-/// its log can't be read at all (one that doesn't parse is started again by `capture`), since
-/// what is read couldn't be kept.
-pub fn due(dir: &Path, project: &str, now: u64) -> bool {
-    match read_json::<Log>(&path(dir, project)) {
-        Ok(log) => log.is_none_or(|log| now.saturating_sub(log.read_at) >= MIN_GAP_MS),
-        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => true,
-        Err(e) => {
-            crate::applog::write(&format!(
-                "Memory: {project}'s session log can't be read, so no screen is read: {e}"
-            ));
-            false
-        }
+/// A project's log can't be read, so what its screens show couldn't be kept.
+#[derive(Debug, PartialEq)]
+pub struct CantKeep;
+
+/// Whether a project's screens may be read again: `MIN_GAP_MS` after the last read. An error
+/// while its log can't be read at all (one that doesn't parse is started again by `capture`);
+/// the app log gets the reason once, not on every look at Memory.
+pub fn due(dir: &Path, project: &str, now: u64) -> Result<bool, CantKeep> {
+    let file = path(dir, project);
+    let read = read_json::<Log>(&file);
+    let broken = match &read {
+        Err(e) if e.kind() != std::io::ErrorKind::InvalidData => Some(e),
+        _ => None,
+    };
+    if newly_broken(&file, broken.is_some()) {
+        crate::applog::write(&format!(
+            "Memory: {project}'s session log can't be read, so no screen is read: {}",
+            broken.map(ToString::to_string).unwrap_or_default()
+        ));
+    }
+    if broken.is_some() {
+        return Err(CantKeep);
+    }
+    Ok(match read {
+        Ok(Some(log)) => now.saturating_sub(log.read_at) >= MIN_GAP_MS,
+        Ok(None) | Err(_) => true,
+    })
+}
+
+/// Whether log `file` has just become unreadable: true once, until it has been readable again.
+fn newly_broken(file: &Path, broken: bool) -> bool {
+    static BROKEN: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+    let mut known = BROKEN.lock().unwrap_or_else(|e| e.into_inner());
+    if broken {
+        known.insert(file.to_path_buf())
+    } else {
+        known.remove(file);
+        false
     }
 }
 
@@ -324,6 +350,27 @@ mod tests {
         );
         assert_eq!(clean("╭──────────╮"), None);
         assert_eq!(clean("   \u{1b}[2K  "), None);
+    }
+
+    #[test]
+    fn a_log_that_cant_be_read_is_told_once_until_it_can_be_read_again() {
+        let d = tempfile::tempdir().unwrap();
+        let file = path(d.path(), "p1");
+        std::fs::create_dir_all(&file).unwrap();
+        assert_eq!(due(d.path(), "p1", 1_000), Err(CantKeep));
+        assert!(!newly_broken(&file, true), "due has told the app log");
+        // Another project's log is its own news.
+        assert!(newly_broken(&path(d.path(), "p2"), true));
+        // Readable again, whatever it holds: the next failure is news.
+        std::fs::remove_dir(&file).unwrap();
+        for text in [None, Some("not json"), Some("{}")] {
+            if let Some(text) = text {
+                std::fs::write(&file, text).unwrap();
+            }
+            newly_broken(&file, true);
+            assert_eq!(due(d.path(), "p1", MIN_GAP_MS), Ok(true), "{text:?}");
+            assert!(newly_broken(&file, true), "{text:?}");
+        }
     }
 
     #[test]
@@ -513,7 +560,7 @@ mod tests {
     fn a_log_that_cant_be_read_at_all_is_left_as_it_is_and_no_screen_is_read() {
         let d = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(path(d.path(), "P")).unwrap();
-        assert!(!due(d.path(), "P", 1));
+        assert_eq!(due(d.path(), "P", 1), Err(CantKeep));
         assert!(capture(d.path(), "P", Vec::new(), 1).is_err());
         assert!(path(d.path(), "P").is_dir());
     }
@@ -521,10 +568,10 @@ mod tests {
     #[test]
     fn screens_are_read_again_only_a_minute_after_the_last_read() {
         let d = tempfile::tempdir().unwrap();
-        assert!(due(d.path(), "P", 5));
+        assert_eq!(due(d.path(), "P", 5), Ok(true));
         capture(d.path(), "P", Vec::new(), 1_000).unwrap();
-        assert!(!due(d.path(), "P", 1_000 + MIN_GAP_MS - 1));
-        assert!(due(d.path(), "P", 1_000 + MIN_GAP_MS));
+        assert_eq!(due(d.path(), "P", 1_000 + MIN_GAP_MS - 1), Ok(false));
+        assert_eq!(due(d.path(), "P", 1_000 + MIN_GAP_MS), Ok(true));
     }
 
     #[test]

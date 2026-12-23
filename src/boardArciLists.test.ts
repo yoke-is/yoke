@@ -257,3 +257,11 @@ it("picking the last person left closes the box, with no + as nobody is left to 
   expect(list("informed")!.querySelector("input")).toBeNull();
   expect(list("informed")!.querySelector(".task-people-add")).toBeNull();
 });
+
+it("names a Team lead's role in full in Consulted and Informed too", async () => {
+  const people = [{ id: "user_2x1111", name: "Sam", admitted: true, role: "lead" }, { id: "user_2x2222", name: "Sam", admitted: true, role: "viewer" }];
+  const { consulted, informedRow } = await setup(false, false, [], "task", people);
+  for (const row of [consulted, informedRow]) {
+    expect(addChoices(row).filter((t) => t.startsWith("Sam"))).toEqual(["Sam (Team lead)", "Sam (Viewer)"]);
+  }
+});
