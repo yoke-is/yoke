@@ -781,7 +781,7 @@ pub struct Threads {
     activity_errors: Mutex<HashMap<String, String>>,
     /// The host's messages being sent now (thread, project and words), so the same words can't
     /// go twice at once.
-    sending: Mutex<HashSet<String>>,
+    sending: Mutex<HashMap<String, Arc<Going>>>,
     /// When each message (thread/id) last had a retry due that Yoke didn't send, so one held back
     /// is looked at again only every so often.
     retry_held: Mutex<HashMap<String, u64>>,
@@ -814,7 +814,7 @@ impl Threads {
             closed_swarms: Mutex::new(HashMap::new()),
             desk_swept: Mutex::new(HashMap::new()),
             activity_errors: Mutex::new(HashMap::new()),
-            sending: Mutex::new(HashSet::new()),
+            sending: Mutex::new(HashMap::new()),
             retry_held: Mutex::new(HashMap::new()),
             retrying: Default::default(),
             changed: Default::default(),
@@ -823,9 +823,11 @@ impl Threads {
         }
     }
 
-    /// Send the host's message once: `send` runs only when no message `id` is in the thread yet
-    /// (a retry of a send that went answers with it), and no message with the same words to the
-    /// same project is being sent or still waits for an answer there.
+    /// Send the host's message once: `send` runs only when no message `id` is in the thread yet,
+    /// and no message with the same words to the same agent in the same `channel` (General when
+    /// `None`) went under a minute ago and still waits for an answer. Otherwise the answer is the
+    /// message that already went: a second copy is dropped and logged, never refused. One pressed
+    /// while the first is still being sent waits for it and shares its result, a failure too.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn send_host_once(
         &self,
@@ -834,39 +836,75 @@ impl Threads {
         cook: Option<&str>,
         text: &str,
         context: Option<&str>,
+        channel: Option<&str>,
         id: Option<&str>,
         send: impl FnOnce() -> Result<Event>,
     ) -> Result<Event> {
         let context = context.map(str::trim).unwrap_or_default();
+        let channel = channel.filter(|c| *c != crate::channels::GENERAL);
         let key = format!(
-            "{thread}\0{to}\0{}\0{}\0{context}",
+            "{thread}\0{to}\0{}\0{}\0{}\0{context}",
             cook.unwrap_or_default(),
+            channel.unwrap_or_default(),
             text.trim()
         );
-        if !self
-            .sending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(key.clone())
-        {
-            return Err(BridgeError::Refused(
-                "The same message is still being sent.".into(),
-            ));
+        let (going, first) = {
+            let mut sending = self.sending.lock().unwrap_or_else(|e| e.into_inner());
+            match sending.get(&key) {
+                Some(going) => (Arc::clone(going), false),
+                None => {
+                    let going = Arc::new(Going::default());
+                    sending.insert(key.clone(), Arc::clone(&going));
+                    (going, true)
+                }
+            }
+        };
+        if !first {
+            eprintln!("yoke: dropped a second copy of a message still being sent in {thread}");
+            return going.result();
         }
-        let _sending = Sending(&self.sending, key);
+        let mut sending = Sending {
+            all: &self.sending,
+            key,
+            going,
+            result: None,
+        };
+        let result = self.send_unless_sent(thread, to, cook, text, context, channel, id, send);
+        sending.result = Some(result.clone());
+        result
+    }
+
+    /// `send_host_once`, while no other copy is being sent.
+    #[allow(clippy::too_many_arguments)]
+    fn send_unless_sent(
+        &self,
+        thread: &str,
+        to: &str,
+        cook: Option<&str>,
+        text: &str,
+        context: &str,
+        channel: Option<&str>,
+        id: Option<&str>,
+        send: impl FnOnce() -> Result<Event>,
+    ) -> Result<Event> {
         let events = self.load(thread)?;
         if let Some(sent) = id.and_then(|id| sent_with_id(&events, id)) {
             return Ok(sent.clone());
         }
+        let placed = match self.dir.parent() {
+            Some(app) => crate::channels::view(app, thread)?.placed,
+            None => Default::default(),
+        };
         let open: HashSet<String> = self
             .open_messages(thread)?
             .into_iter()
             .map(|(id, _)| id)
+            .filter(|id| placed.get(id).map(String::as_str) == channel)
             .collect();
-        if let Some(earlier) = same_just_sent(&events, &open, to, cook, text, context, now_ms()) {
-            return Err(BridgeError::Refused(format!(
-                "The same message went less than a minute ago and is still waiting for an answer: msg-{earlier}."
-            )));
+        let same = same_just_sent(&events, &open, to, cook, text, context, now_ms());
+        if let Some(earlier) = same.and_then(|earlier| sent_with_id(&events, earlier)) {
+            eprintln!("yoke: dropped a second copy of a message that still waits for an answer in {thread}");
+            return Ok(earlier.clone());
         }
         send()
     }
@@ -2613,15 +2651,47 @@ pub fn open_messages(events: &[Event], now: u64) -> Vec<(String, String)> {
     index.open(now)
 }
 
-/// Takes a message's words out of `Threads::sending` once its send is over, however it ended.
-struct Sending<'a>(&'a Mutex<HashSet<String>>, String);
+/// A message being sent: its result once there is one, for the copies that wait on it.
+#[derive(Default)]
+struct Going {
+    done: Mutex<Option<Result<Event>>>,
+    changed: std::sync::Condvar,
+}
+
+impl Going {
+    fn result(&self) -> Result<Event> {
+        let mut done = self.done.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(result) = &*done {
+                return result.clone();
+            }
+            done = self.changed.wait(done).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
+/// The send that others of the same words wait on; however it ends, they are told and the words
+/// can go again.
+struct Sending<'a> {
+    all: &'a Mutex<HashMap<String, Arc<Going>>>,
+    key: String,
+    going: Arc<Going>,
+    result: Option<Result<Event>>,
+}
 
 impl Drop for Sending<'_> {
     fn drop(&mut self) {
-        self.0
+        self.all
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .remove(&self.1);
+            .remove(&self.key);
+        let result = self.result.take().unwrap_or_else(|| {
+            Err(BridgeError::Failed(
+                "the send stopped before it finished".into(),
+            ))
+        });
+        *self.going.done.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+        self.going.changed.notify_all();
     }
 }
 
@@ -3136,32 +3206,86 @@ mod tests {
         let t = Threads::new(d.path());
         t.append("P", events).unwrap();
         let mut sends = 0;
-        let r = t.send_host_once("P", "P", None, text, None, id, || {
+        let r = t.send_host_once("P", "P", None, text, None, None, id, || {
             sends += 1;
             Ok(sent("NEW", now_ms()))
         });
         (r, sends)
     }
 
+    /// The id of the message a send answered with.
+    fn sent_id(r: Result<Event>) -> String {
+        match r.unwrap() {
+            Event::Sent { id, .. } => id,
+            other => panic!("not a sent message: {other:?}"),
+        }
+    }
+
     #[test]
     fn a_retry_under_the_same_id_answers_with_the_message_it_already_sent() {
         let (r, sends) = send_once(&[sent("FIRST", now_ms())], "hi", Some("FIRST"));
-        assert!(matches!(r, Ok(Event::Sent { id, .. }) if id == "FIRST"));
+        assert_eq!(sent_id(r), "FIRST");
         assert_eq!(sends, 0);
     }
 
     #[test]
     fn the_same_words_are_not_sent_again_while_the_first_still_waits() {
         let (r, sends) = send_once(&[sent("FIRST", now_ms())], " hi ", None);
-        assert_eq!(
-            r.unwrap_err().to_string(),
-            "The same message went less than a minute ago and is still waiting for an answer: msg-FIRST."
-        );
+        assert_eq!(sent_id(r), "FIRST");
         assert_eq!(sends, 0);
         // 59 s after it, still held back.
         let (r, sends) = send_once(&[sent("FIRST", now_ms() - 59_000)], "hi", None);
-        assert!(r.is_err(), "{r:?}");
+        assert_eq!(sent_id(r), "FIRST");
         assert_eq!(sends, 0);
+    }
+
+    #[test]
+    fn a_message_handed_to_a_researcher_twice_goes_once_without_an_error() {
+        // The lead's copy went to the researcher; the copy that names the researcher follows.
+        let mut first = sent("FIRST", now_ms());
+        if let Event::Sent { cook, .. } = &mut first {
+            *cook = Some("researcher-1".into());
+        }
+        let d = tempfile::tempdir().unwrap();
+        let t = Threads::new(d.path());
+        t.append("P", &[first]).unwrap();
+        let again = t.send_host_once(
+            "P",
+            "P",
+            Some("researcher-1"),
+            "hi",
+            None,
+            None,
+            None,
+            || panic!("sent twice"),
+        );
+        assert_eq!(sent_id(again), "FIRST");
+        assert_eq!(t.load("P").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_same_words_in_another_channel_are_another_message() {
+        let d = tempfile::tempdir().unwrap();
+        let app = d.path();
+        let (design, _) = crate::channels::add(app, "P", "design", None, None, "host").unwrap();
+        let design = design.id;
+        let t = Threads::new(app);
+        t.append("P", &[sent("FIRST", now_ms())]).unwrap();
+        let send = |channel: Option<&str>, id: &str| {
+            sent_id(
+                t.send_host_once("P", "P", None, "hi", None, channel, None, || {
+                    if let Some(c) = channel {
+                        crate::channels::place(app, "P", id, c)?;
+                    }
+                    let e = sent(id, now_ms());
+                    t.append("P", std::slice::from_ref(&e))?;
+                    Ok(e)
+                }),
+            )
+        };
+        assert_eq!(send(Some(&design), "SECOND"), "SECOND");
+        assert_eq!(send(Some(&design), "THIRD"), "SECOND");
+        assert_eq!(send(None, "FOURTH"), "FIRST");
     }
 
     #[test]
@@ -3200,18 +3324,15 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let t = Threads::new(d.path());
         t.append("P", &[to_cook]).unwrap();
-        let again = t.send_host_once("P", "P", Some("codex-1"), "hi", None, None, || {
+        let again = t.send_host_once("P", "P", Some("codex-1"), "hi", None, None, None, || {
             panic!("sent twice")
         });
-        assert!(again
-            .unwrap_err()
-            .to_string()
-            .starts_with("The same message went less than a minute ago"));
+        assert_eq!(sent_id(again), "FIRST");
         // A waiting copy to the lead doesn't hold back one to an agent.
         let d = tempfile::tempdir().unwrap();
         let t = Threads::new(d.path());
         t.append("P", &[sent("FIRST", now_ms())]).unwrap();
-        let r = t.send_host_once("P", "P", Some("codex-1"), "hi", None, None, || {
+        let r = t.send_host_once("P", "P", Some("codex-1"), "hi", None, None, None, || {
             Ok(sent("NEW", now_ms()))
         });
         assert!(r.is_ok(), "{r:?}");
@@ -3230,34 +3351,59 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let t = Threads::new(d.path());
         t.append("P", &[sent("FIRST", now_ms())]).unwrap();
-        let r = t.send_host_once("P", "P", None, "hi", Some("reply|other"), None, || {
-            Ok(sent("NEW", now_ms()))
-        });
+        let r = t.send_host_once(
+            "P",
+            "P",
+            None,
+            "hi",
+            Some("reply|other"),
+            None,
+            None,
+            || Ok(sent("NEW", now_ms())),
+        );
         assert!(r.is_ok(), "{r:?}");
     }
 
     #[test]
-    fn the_same_words_pressed_again_while_the_first_is_being_sent_send_nothing() {
-        let d = tempfile::tempdir().unwrap();
-        let t = Threads::new(d.path());
-        let mut inner = None;
-        let first = t.send_host_once("P", "P", None, "hi", None, None, || {
-            inner =
-                Some(t.send_host_once("P", "P", None, "hi", None, None, || panic!("sent twice")));
-            Ok(sent("FIRST", now_ms()))
-        });
-        assert!(first.is_ok());
-        assert_eq!(
-            inner.unwrap().unwrap_err().to_string(),
-            "The same message is still being sent."
-        );
-        // Once that send is over, the words can go again (it isn't recorded in this thread).
-        assert!(t
-            .send_host_once("P", "P", None, "hi", None, None, || Ok(sent(
-                "NEXT",
-                now_ms()
-            )))
-            .is_ok());
+    fn a_copy_pressed_while_the_first_is_being_sent_shares_its_result() {
+        let failed = BridgeError::Unreachable("imac".into());
+        for outcome in [Ok(sent("FIRST", now_ms())), Err(failed)] {
+            let d = tempfile::tempdir().unwrap();
+            let t = Threads::new(d.path());
+            let (first, second) = std::thread::scope(|s| {
+                let mut second = None;
+                let first = t.send_host_once("P", "P", None, "hi", None, None, None, || {
+                    second = Some(s.spawn(|| {
+                        t.send_host_once("P", "P", None, "hi", None, None, None, || {
+                            panic!("sent twice")
+                        })
+                    }));
+                    // Sent only once the second copy holds the first's result to wait on: the map,
+                    // the first send and the second each have one.
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                    while t
+                        .sending
+                        .lock()
+                        .unwrap()
+                        .values()
+                        .all(|g| Arc::strong_count(g) < 3)
+                    {
+                        assert!(std::time::Instant::now() < deadline, "no second copy waits");
+                        std::thread::yield_now();
+                    }
+                    outcome.clone()
+                });
+                (first, second.unwrap().join().unwrap())
+            });
+            let said = |r: &Result<Event>| format!("{r:?}");
+            assert_eq!(said(&first), said(&outcome));
+            assert_eq!(said(&second), said(&outcome));
+            // Once that send is over, the words can go again (it isn't recorded in this thread).
+            let next = t.send_host_once("P", "P", None, "hi", None, None, None, || {
+                Ok(sent("NEXT", now_ms()))
+            });
+            assert_eq!(sent_id(next), "NEXT");
+        }
     }
 
     #[test]
