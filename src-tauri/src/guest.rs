@@ -11988,6 +11988,190 @@ pub(crate) mod tests {
         assert_eq!(texts(&g), ["hello all"]);
     }
 
+    /// `h`'s next round over its whole thread, kept in `host_dir`, once `new` is written there, with what Sam's Yoke
+    /// makes of it: the kinds of the frames that carry a line of the thread.
+    fn round(
+        host_dir: &Path,
+        h: &mut HostRoom,
+        g: &mut GuestRoom,
+        seq: &mut u64,
+        new: &[Event],
+    ) -> Vec<String> {
+        let threads = crate::chat::Threads::new(host_dir);
+        threads.add_from_server("P", new).unwrap();
+        let out = h.broadcast(&threads.load("P").unwrap());
+        let kinds = (out.iter().map(|f| f.kind.clone()))
+            .filter(|k| k == "event" || k == crate::room::CHANNEL)
+            .collect();
+        for f in delivered_to(out, "m1", seq) {
+            g.on_frame(f, Instant::now());
+        }
+        kinds
+    }
+
+    fn replied(id: &str, text: &str) -> Event {
+        Event::Reply {
+            id: id.into(),
+            at: 2,
+            file: format!("{text}.md"),
+            seq: None,
+            is_final: true,
+            text: text.into(),
+            from: None,
+        }
+    }
+
+    /// Every line of the thread Sam's window shows.
+    fn lines(g: &GuestRoom) -> Vec<String> {
+        (g.thread().into_iter())
+            .filter_map(|e| match e {
+                Event::Sent { text, .. } | Event::Reply { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn what_waited_in_a_private_channel_stays_its_peoples_once_it_is_opened() {
+        const SEALED: &str = crate::room::CHANNEL;
+        for (people, reads) in [(["m2"], false), (["m1"], true)] {
+            let d = tempfile::tempdir().unwrap();
+            let (mut h, mut g, plans) = private_channel(d.path(), &people);
+            let host_dir = d.path().join("host");
+            let mut seq = 0;
+            // Written while nothing goes out, then the channel is opened to everyone.
+            crate::channels::place(&host_dir, "P", "s1", &plans).unwrap();
+            let waited = [said("s1", "the plan"), replied("s1", "a private answer")];
+            crate::chat::Threads::new(&host_dir)
+                .add_from_server("P", &waited)
+                .unwrap();
+            // One being sent as it is opened isn't in the thread yet.
+            crate::channels::place(&host_dir, "P", "s2", &plans).unwrap();
+            crate::channels::set_people(&host_dir, "P", &plans, None, "Dan").unwrap();
+
+            assert_eq!(
+                round(&host_dir, &mut h, &mut g, &mut seq, &[]),
+                [SEALED, SEALED]
+            );
+            let read = |shown: &[&'static str]| -> Vec<&'static str> {
+                if reads {
+                    shown.to_vec()
+                } else {
+                    Vec::new()
+                }
+            };
+            assert_eq!(lines(&g), read(&["the plan", "a private answer"]));
+            // Nothing waits, so no one is handed its key any more.
+            round(&host_dir, &mut h, &mut g, &mut seq, &[]);
+            assert!(g.j.channel_keys.is_empty());
+            assert_eq!(
+                round(
+                    &host_dir,
+                    &mut h,
+                    &mut g,
+                    &mut seq,
+                    &[said("s2", "on its way")]
+                ),
+                [SEALED]
+            );
+            let before = read(&["the plan", "a private answer", "on its way"]);
+            assert_eq!(lines(&g), before);
+
+            // What is said there from now on is everyone's.
+            crate::channels::place(&host_dir, "P", "s3", &plans).unwrap();
+            let after = [said("s3", "hello all"), replied("s1", "an open answer")];
+            assert_eq!(
+                round(&host_dir, &mut h, &mut g, &mut seq, &after),
+                ["event", "event"]
+            );
+            assert_eq!(
+                lines(&g),
+                [before, vec!["hello all", "an open answer"]].concat()
+            );
+            assert_eq!(channel_names(&g), ["General", "Plans"]);
+        }
+    }
+
+    #[test]
+    fn what_waited_in_an_open_channel_stays_everyones_through_a_private_spell() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g, plans) = private_channel(d.path(), &["m2"]);
+        let host_dir = d.path().join("host");
+        let set = |people| {
+            crate::channels::set_people(&host_dir, "P", &plans, people, "Dan").unwrap();
+        };
+        set(None);
+        crate::channels::place(&host_dir, "P", "s1", &plans).unwrap();
+        crate::chat::Threads::new(&host_dir)
+            .add_from_server("P", &[said("s1", "hello all")])
+            .unwrap();
+        set(Some(vec!["m2".into()]));
+        crate::channels::place(&host_dir, "P", "s2", &plans).unwrap();
+        crate::chat::Threads::new(&host_dir)
+            .add_from_server("P", &[said("s2", "just us")])
+            .unwrap();
+        set(None);
+        let kinds = round(&host_dir, &mut h, &mut g, &mut 0, &[]);
+        assert_eq!(kinds, ["event", crate::room::CHANNEL]);
+        assert_eq!(lines(&g), ["hello all"]);
+    }
+
+    #[test]
+    fn an_answer_that_waited_in_a_private_channel_stays_its_peoples_though_its_message_was_open() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g, plans) = private_channel(d.path(), &["m2"]);
+        let host_dir = d.path().join("host");
+        let set = |people| {
+            crate::channels::set_people(&host_dir, "P", &plans, people, "Dan").unwrap();
+        };
+        let mut seq = 0;
+        set(None);
+        crate::channels::place(&host_dir, "P", "s1", &plans).unwrap();
+        assert_eq!(
+            round(
+                &host_dir,
+                &mut h,
+                &mut g,
+                &mut seq,
+                &[said("s1", "hello all")]
+            ),
+            ["event"]
+        );
+        set(Some(vec!["m2".into()]));
+        crate::chat::Threads::new(&host_dir)
+            .add_from_server("P", &[replied("s1", "a private answer")])
+            .unwrap();
+        set(None);
+        assert_eq!(
+            round(&host_dir, &mut h, &mut g, &mut seq, &[]),
+            [crate::room::CHANNEL]
+        );
+        assert_eq!(lines(&g), ["hello all"]);
+    }
+
+    #[test]
+    fn what_waited_in_a_channel_private_since_an_older_yoke_stays_its_peoples() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g, plans) = private_channel(d.path(), &["m2"]);
+        let host_dir = d.path().join("host");
+        crate::channels::place(&host_dir, "P", "s1", &plans).unwrap();
+        crate::chat::Threads::new(&host_dir)
+            .add_from_server("P", &[said("s1", "the plan")])
+            .unwrap();
+        // As such a Yoke left the file: nothing says since when the channel is private.
+        let file = host_dir.join("channels/P.json");
+        let mut saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        saved.as_object_mut().unwrap().remove("private");
+        std::fs::write(&file, saved.to_string()).unwrap();
+        crate::channels::set_people(&host_dir, "P", &plans, None, "Dan").unwrap();
+        assert_eq!(
+            round(&host_dir, &mut h, &mut g, &mut 0, &[]),
+            [crate::room::CHANNEL]
+        );
+        assert!(lines(&g).is_empty());
+    }
+
     #[test]
     fn messages_sent_before_each_said_its_channel_are_placed_by_the_list() {
         let d = tempfile::tempdir().unwrap();

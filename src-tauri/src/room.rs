@@ -6005,7 +6005,14 @@ impl HostRoom {
             }
             self.room.placed_before = Some(before);
         }
-        let mut out = self.channel_keys(&view);
+        // Channels open to everyone now, with lines from when they were private still to go.
+        let waiting = (events.iter().enumerate().skip(from))
+            .filter(|(_, e)| !crate::chat::stays_on_this_mac(e))
+            .filter_map(|(at, e)| crate::channels::private_at(&view, at, e))
+            .filter(|c| c.people.is_none())
+            .map(|c| c.id.clone())
+            .collect();
+        let mut out = self.channel_keys(&view, &waiting);
         let mut shown = events.len();
         for (i, e) in events[from..].iter().enumerate() {
             if crate::chat::stays_on_this_mac(e) {
@@ -6016,7 +6023,7 @@ impl HostRoom {
                 continue;
             };
             let id = format!("e{}", from + i);
-            let Some(channel) = crate::channels::private_of(&view, &e) else {
+            let Some(channel) = crate::channels::private_at(&view, from + i, &e) else {
                 let channel = crate::channels::added_of(&view, &e).map(|c| c.id.clone());
                 out.push(self.out("event", &id, &Placed { event: &e, channel }));
                 continue;
@@ -6054,13 +6061,26 @@ impl HostRoom {
         self.room.placed_before = None;
     }
 
-    /// The messages `member` can't read: those in private channels they aren't in.
+    /// The messages `member` can't read: those in private channels they aren't in, and those with
+    /// a line written while their channel, open to everyone now, was private without them.
     fn hidden_from(&self, member: &str) -> crate::bridge::Result<BTreeSet<String>> {
         let view = crate::channels::view(&self.store_dir, &self.room.project)?;
         let closed =
             |id: &String| (view.channels.iter()).any(|c| &c.id == id && !c.open_to(member));
         let placed = (view.placed.iter()).filter(|(_, channel)| closed(channel));
-        Ok(placed.map(|(message, _)| message.clone()).collect())
+        let mut hidden: BTreeSet<String> = placed.map(|(message, _)| message.clone()).collect();
+        let theirs = |c: &crate::channels::Channel| {
+            crate::channels::private_people(&view, c)
+                .is_some_and(|people| people.iter().any(|p| p == member))
+        };
+        let events = crate::chat::Threads::new(&self.store_dir).load(&self.room.project)?;
+        let private = (events.iter().enumerate())
+            .filter(|(at, e)| {
+                crate::channels::private_at(&view, *at, e).is_some_and(|c| !theirs(c))
+            })
+            .filter_map(|(_, e)| crate::channels::message_of(e));
+        hidden.extend(private.map(String::from));
+        Ok(hidden)
     }
 
     /// The key a private channel's messages are sealed with now: its newest. Always at epoch 0: a
@@ -6076,12 +6096,21 @@ impl HostRoom {
     /// becomes private; removing someone from it, or from the room, starts a new key that only
     /// those still in it are handed, so they alone can open what comes after. Someone added is
     /// handed all of the channel's keys. Each member's set goes as one `dm` frame, routed to them
-    /// alone, when it changes and again each day it is unchanged. Persisted by the caller.
-    fn channel_keys(&mut self, view: &crate::channels::View) -> Vec<Frame> {
+    /// alone, when it changes and again each day it is unchanged. A channel in `waiting` is open to
+    /// everyone now, and those it was for keep its keys until its private lines have gone.
+    /// Persisted by the caller.
+    fn channel_keys(
+        &mut self,
+        view: &crate::channels::View,
+        waiting: &BTreeSet<String>,
+    ) -> Vec<Frame> {
         (self.room.channel_keys).retain(|id, _| view.channels.iter().any(|c| &c.id == id));
         let mut private: Vec<(String, Vec<String>)> = Vec::new();
         for c in &view.channels {
-            if let Some(people) = &c.people {
+            if c.people.is_none() && !waiting.contains(&c.id) {
+                continue;
+            }
+            if let Some(people) = crate::channels::private_people(view, c) {
                 let people = (people.iter())
                     .filter(|p| self.let_in(p))
                     .cloned()
@@ -10440,6 +10469,24 @@ pub(crate) mod tests {
         ]});
         let file = dir.path().join("memory").join(format!("{project}.json"));
         std::fs::write(file, cache.to_string()).unwrap();
+        let Some(Reply::Memory { moments }) = memory_answer(&mut h, &owner) else {
+            panic!("an admitted Owner gets the host's Memory");
+        };
+        let got: Vec<_> = moments.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(got, ["general", "sams", "open", "another-id"]);
+
+        // Opened to everyone, what was said in it before is still only its people's.
+        let line = |id: &str| Event::Cancelled {
+            id: id.into(),
+            at: 1,
+            deleted: false,
+        };
+        crate::chat::Threads::new(dir.path())
+            .add_from_server(&project, &["s2", "s3", "s4"].map(line))
+            .unwrap();
+        for channel in [&theirs, &sams] {
+            crate::channels::set_people(dir.path(), &project, channel, None, "Dan").unwrap();
+        }
         let Some(Reply::Memory { moments }) = memory_answer(&mut h, &owner) else {
             panic!("an admitted Owner gets the host's Memory");
         };

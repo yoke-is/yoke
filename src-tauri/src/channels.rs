@@ -16,7 +16,8 @@
 //! everyone in it (`set_people`, whose Undo sets the earlier list back). The room seals such a
 //! private channel's messages with that channel's own key, which only its people are handed
 //! (`HostRoom::broadcast` in `room.rs`): everyone else invited still receives them, and can't
-//! open them.
+//! open them. What was written while it was private stays its people's once it is opened to
+//! everyone (`Private`), however late the room sends it.
 //!
 //! Once the project has moved to its server, the channels are the server's (`project_channels.rs`):
 //! each change is made there first, then recorded here. A channel added before the move keeps its
@@ -83,6 +84,36 @@ struct Saved {
     /// Channels the server won't take, which aren't asked about again.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     refused: BTreeSet<String>,
+    /// Channel id → what of it was written in private, for each one that is private or was.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    private: BTreeMap<String, Private>,
+}
+
+/// What of a channel was written while it was for chosen people, by place in the project's
+/// thread. Kept up by `save`.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Private {
+    /// Where the thread was when it became private, until where it was opened is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    since: Option<usize>,
+    /// The earlier times it was private: where in the thread each began, and where it ended.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ended: Vec<(usize, usize)>,
+    /// Messages placed in it that weren't in the thread yet when it was opened.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    coming: BTreeSet<String>,
+    /// Who it is for, or was for last.
+    #[serde(default)]
+    people: Vec<String>,
+}
+
+impl Private {
+    /// Whether `e`, line `at` of the thread, was written in private.
+    fn holds(&self, at: usize, e: &crate::chat::Event) -> bool {
+        self.since.is_some_and(|since| at >= since)
+            || (self.ended.iter()).any(|(from, to)| (*from..*to).contains(&at))
+            || says(e).is_some_and(|m| self.coming.contains(m))
+    }
 }
 
 /// A channel as the project's server lists it.
@@ -98,6 +129,9 @@ pub(crate) struct Listed {
 /// and where each placed message is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct View {
+    /// What of each channel was written in private: for this Mac alone.
+    #[serde(skip)]
+    private: BTreeMap<String, Private>,
     pub channels: Vec<Channel>,
     pub placed: BTreeMap<String, String>,
     /// The channels on the project's server. A private one there can't be opened to everyone again.
@@ -146,8 +180,65 @@ fn load(dir: &Path, project: &str) -> Result<Saved> {
     Ok(read_json(&file(dir, project)?)?.unwrap_or_default())
 }
 
+/// Keep `saved`, noting what is written in private as its channels' people change. Runs with
+/// `WRITING` held.
 fn save(dir: &Path, project: &str, saved: &Saved) -> Result<()> {
-    Ok(write_json(&file(dir, project)?, saved)?)
+    let path = file(dir, project)?;
+    let before = load(dir, project)?;
+    let mut saved = saved.clone();
+    let thread = || crate::chat::Threads::new(dir).load(project);
+    for c in &before.channels {
+        // One private since before this was noted: from the start, as when it was isn't known.
+        if let Some(people) = &c.people {
+            let p = saved.private.entry(c.id.clone()).or_default();
+            p.since.get_or_insert(0);
+            p.people.clone_from(people);
+        }
+    }
+    for c in &saved.channels {
+        if let Some(people) = &c.people {
+            let p = saved.private.entry(c.id.clone()).or_default();
+            if p.since.is_none() {
+                let was_open = before.channels.iter().any(|b| b.id == c.id);
+                // Unread, all of it counts as private.
+                let len = || thread().map_or(0, |t| t.len());
+                p.since = Some(if was_open { len() } else { 0 });
+            }
+            p.people.clone_from(people);
+        }
+    }
+    let channels = &saved.channels;
+    (saved.private).retain(|id, _| channels.iter().any(|c| &c.id == id));
+    write_json(&path, &saved)?;
+
+    let opened: Vec<String> = (saved.channels.iter())
+        .filter(|c| c.people.is_none())
+        .filter(|c| saved.private.get(&c.id).is_some_and(|p| p.since.is_some()))
+        .map(|c| c.id.clone())
+        .collect();
+    if opened.is_empty() {
+        return Ok(());
+    }
+    // Read only now that it is saved as opened: a line written meanwhile counts as private. The
+    // change stands if this fails, with all that follows private too, until the next save.
+    let noted = thread().and_then(|events| {
+        let there: BTreeSet<&str> = events.iter().filter_map(says).collect();
+        for id in &opened {
+            let coming = (before.placed.iter())
+                .filter(|(m, c)| *c == id && !there.contains(m.as_str()))
+                .map(|(m, _)| m.clone());
+            let p = saved.private.entry(id.clone()).or_default();
+            if let Some(since) = p.since.take() {
+                p.ended.push((since, events.len()));
+            }
+            p.coming.extend(coming);
+        }
+        write_json(&path, &saved)
+    });
+    if let Err(e) = noted {
+        eprintln!("yoke: where a channel was opened isn't noted yet: {e}");
+    }
+    Ok(())
 }
 
 fn general() -> Channel {
@@ -163,6 +254,7 @@ fn general() -> Channel {
 fn view_of(saved: Saved) -> View {
     View {
         channels: std::iter::once(general()).chain(saved.channels).collect(),
+        private: saved.private,
         placed: saved.placed,
         on_server: saved.on_server.into_keys().collect(),
     }
@@ -792,6 +884,33 @@ pub fn private_of<'a>(view: &'a View, e: &crate::chat::Event) -> Option<&'a Chan
     added_of(view, e).filter(|c| c.people.is_some())
 }
 
+/// The channel whose people alone may read `e`, line `at` of the thread: the private one it is in,
+/// or the one that was private when it was written and is open to everyone now.
+pub fn private_at<'a>(view: &'a View, at: usize, e: &crate::chat::Event) -> Option<&'a Channel> {
+    private_of(view, e).or_else(|| {
+        added_of(view, e).filter(|c| view.private.get(&c.id).is_some_and(|p| p.holds(at, e)))
+    })
+}
+
+/// Who may read what was written in private in channel `c`, besides the host: its people, or once
+/// it is open to everyone those it was for last. None when it never was private.
+pub fn private_people<'a>(view: &'a View, c: &'a Channel) -> Option<&'a [String]> {
+    let was = || view.private.get(&c.id).map(|p| p.people.as_slice());
+    c.people.as_deref().or_else(was)
+}
+
+/// The message `e` is the words of; none for an answer to one, or a change of one.
+fn says(e: &crate::chat::Event) -> Option<&str> {
+    use crate::chat::Event;
+    match e {
+        Event::Reply { .. }
+        | Event::Cancelled { .. }
+        | Event::Reaction { .. }
+        | Event::AskedAgain { .. } => None,
+        _ => message_of(e),
+    }
+}
+
 /// The added channel thread event `e` is in; none for General.
 pub fn added_of<'a>(view: &'a View, e: &crate::chat::Event) -> Option<&'a Channel> {
     let placed = view.placed.get(message_of(e)?)?;
@@ -909,6 +1028,45 @@ mod tests {
         assert_eq!(v.placed.get("m2"), None, "General needs no record");
         assert!(place(d.path(), "p1", "m3", "nope").is_err());
         assert!(has(d.path(), "p1", &c.id).unwrap() && has(d.path(), "p1", GENERAL).unwrap());
+    }
+
+    #[test]
+    fn a_channel_opened_while_the_thread_cant_be_read_keeps_its_lines_private_until_it_can() {
+        use crate::chat::Event;
+        let d = tempfile::tempdir().unwrap();
+        let ana = Some(vec!["m1".to_string()]);
+        let (c, _) = add(d.path(), "p1", "Plans", None, ana, "Ana").unwrap();
+        place(d.path(), "p1", "m1", &c.id).unwrap();
+        let answer = |id: &str| Event::Reply {
+            id: id.into(),
+            at: 0,
+            file: "f".into(),
+            seq: None,
+            is_final: true,
+            text: String::new(),
+            from: None,
+        };
+        let private = |at: usize, e: &Event| {
+            let v = view(d.path(), "p1").unwrap();
+            let c = private_at(&v, at, e)?;
+            Some(private_people(&v, c).unwrap().to_vec())
+        };
+        // A folder where the thread's file goes: it can't be read.
+        let thread = d.path().join("threads/p1.jsonl");
+        std::fs::create_dir_all(&thread).unwrap();
+        set_people(d.path(), "p1", &c.id, None, "Ana").unwrap();
+        assert_eq!(view(d.path(), "p1").unwrap().channels[1].people, None);
+        assert_eq!(private(7, &answer("m1")), Some(vec!["m1".to_string()]));
+
+        // The next change to the channels notes it: what was there by then stays private.
+        std::fs::remove_dir(&thread).unwrap();
+        crate::chat::Threads::new(d.path())
+            .add_from_server("p1", &[answer("m1")])
+            .unwrap();
+        place(d.path(), "p1", "m2", &c.id).unwrap();
+        assert!(private(0, &answer("m1")).is_some());
+        assert_eq!(private(1, &answer("m1")), None);
+        assert_eq!(private(2, &answer("m2")), None);
     }
 
     #[test]
