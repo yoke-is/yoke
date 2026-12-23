@@ -116,6 +116,18 @@ try {
   assert.equal(await reopen.count(), 0, 'with the log open, the bar has no button for the agents panel');
   await host.page.keyboard.press('Escape');
   await reopen.waitFor();
+  // A support ticket takes the same place.
+  await host.page.evaluate(async () => {
+    const [{ startTicket }, { selectedProject }] = await Promise.all([import('/src/supportTicket.ts'), import('/src/app.ts')]);
+    startTicket(selectedProject(), 'I need support for...');
+  });
+  const ticket = host.page.locator('aside.ticket-panel');
+  await ticket.waitFor();
+  assert.equal(await reopen.count(), 0, 'with a ticket open, the bar has no button for the agents panel');
+  await host.page.screenshot({ path: `${out}/2-folded-ticket-${tag}.png` });
+  await ticket.locator('.side-panel-close').click();
+  await ticket.waitFor({ state: 'detached' });
+  await reopen.waitFor();
   await reopen.click();
   await host.page.locator('aside.panel li.agent').first().waitFor();
   assert.equal(await reopen.count(), 0, 'open, the bar has no button for it');

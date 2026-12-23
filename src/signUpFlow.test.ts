@@ -71,6 +71,15 @@ describe('hosted email sign-in', () => {
     for (const url of [ios.replace('is.yoke.ios', 'is.yoke.evil'), ios.replace('oauth%2Fcallback', 'other'), ios.replace('oauth%2Fcallback', 'evil.test%2Foauth%2Fcallback'), ios.replace('%3A%2F%2F', '%3A%2F')])
       expect(() => resumeUrl(url, issuer, 'desktop'), url).toThrow('invalid_resume');
   });
+  it("resumes the iPhone app's sign-in back to the yoke.is address only it can claim, for the client it shares alone", () => {
+    const issuer = 'https://clerk.yoke.is';
+    const at = (client: string, redirect: string) => `${issuer}/oauth/authorize?client_id=${client}&response_type=code&redirect_uri=${encodeURIComponent(redirect)}`;
+    const callback = 'https://yoke.is/signed-in/iphone';
+    expect(resumeUrl(at('desktop', callback), issuer, 'desktop', 'mac', 'web')).toBe(at('desktop', callback));
+    for (const client of ['mac', 'web']) expect(() => resumeUrl(at(client, callback), issuer, 'desktop', 'mac', 'web'), client).toThrow('invalid_resume');
+    for (const other of ['http://yoke.is/signed-in/iphone', 'https://yoke.is/signed-in', 'https://yoke.is/signed-in/iphone/x', 'https://yoke.is/signed-in/iphone?next=x', 'https://yoke.is:444/signed-in/iphone', 'https://yoke.is.evil.test/signed-in/iphone', 'https://app.yoke.is/signed-in/iphone'])
+      expect(() => resumeUrl(at('desktop', other), issuer, 'desktop', 'mac', 'web'), other).toThrow('invalid_resume');
+  });
   it("resumes the page address the iPhone app opens for every sign-in", () => {
     // The address src-tauri-ios/src/auth.rs's every_sign_in_opens_the_relays_sign_in_page_first builds.
     const page = new URL('https://yoke.is/sign-in?resume=https%3A%2F%2Fclerk.yoke.is%2Foauth%2Fauthorize%3Fresponse_type%3Dcode%26client_id%3Dabc%26redirect_uri%3Dis.yoke.ios%253A%252F%252Foauth%252Fcallback%26scope%3Dopenid%2520profile%2520email%2520offline_access%2520user%253Aorg%253Aread%26code_challenge%3DxTYRBLTDt1gS3-rw_3FBVafZ0iNg9bZYBbG8fRPvkEs%26code_challenge_method%3DS256%26state%3Dstate-1');
@@ -80,11 +89,12 @@ describe('hosted email sign-in', () => {
   it('resumes the redirect each app that shares the client id actually sends', () => {
     // Read from the apps' own source, so a changed redirect fails here instead of at sign-in.
     const source = (path: string) => readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', path), 'utf8');
-    const ios = /pub const REDIRECT: &str = "([^"]+)";/.exec(source('src-tauri-ios/src/auth.rs'))?.[1];
+    const phone = source('src-tauri-ios/src/auth.rs');
+    const ios = /Callback::Scheme => "([^"]+)"/.exec(phone)?.[1], claimed = /Callback::Https => "([^"]+)"/.exec(phone)?.[1];
     const desktop = /let redirect = format!\("([^"]+)"\);/.exec(source('src-tauri/src/auth.rs'))?.[1]?.replace('{port}', '50999');
-    expect([ios, desktop]).toEqual(['is.yoke.ios://oauth/callback', 'http://127.0.0.1:50999/callback']);
+    expect([ios, claimed, desktop]).toEqual(['is.yoke.ios://oauth/callback', 'https://yoke.is/signed-in/iphone', 'http://127.0.0.1:50999/callback']);
     const issuer = 'https://accepted-rattler-8017.clerk.accounts.dev';
-    for (const redirect of [ios!, desktop!]) {
+    for (const redirect of [ios!, claimed!, desktop!]) {
       const url = `${issuer}/oauth/authorize?client_id=desktop&response_type=code&redirect_uri=${encodeURIComponent(redirect)}`;
       expect(resumeUrl(url, issuer, 'desktop'), redirect).toBe(url);
     }

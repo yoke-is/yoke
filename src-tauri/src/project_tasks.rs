@@ -102,6 +102,17 @@ impl Project {
     }
 }
 
+/// What the person is told when the server answered and its answer couldn't be read. A write may
+/// have been made, so these words don't say it failed; a caller that shows them may put its own
+/// words first (the Board's "Couldn't change …").
+fn unreadable(method: &str) -> &'static str {
+    if method == "GET" {
+        "Yoke couldn't read the project server's answer. Try again in a moment."
+    } else {
+        "Yoke couldn't read the project server's answer, so it can't tell whether that change was made."
+    }
+}
+
 /// A 4xx that says "ask again later" (a timeout, too early, too many requests) rather than no.
 fn retried(status: u16) -> bool {
     matches!(status, 408 | 425 | 429)
@@ -131,7 +142,14 @@ impl Server for Project {
                 None => request.call(),
             };
             let failed = match answer {
-                Ok(r) => return r.into_json().map_err(|e| unasked(e.to_string())),
+                Ok(r) => {
+                    return r.into_json().map_err(|e| {
+                        crate::applog::write(&format!(
+                            "the project server's answer to {method} {path} couldn't be read: {e}"
+                        ));
+                        unasked(unreadable(method).into())
+                    })
+                }
                 // The sign-in wasn't taken: like being signed out, the server wasn't asked.
                 Err(ureq::Error::Status(401, _)) => {
                     return Err(unasked(SIGN_IN_AGAIN.into()));

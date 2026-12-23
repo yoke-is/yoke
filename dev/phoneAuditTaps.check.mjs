@@ -11,6 +11,8 @@ const cases = `
   <div class="col"><button id="edge" class="grown">See</button><p>next row</p></div>
   <div><button id="tab">Board</button><button id="badge">1</button></div>
   <div><p class="lid"><button id="lidded">x</button></p></div>
+  <div><a id="wrapped" href="#">long words<br>x<br>long words</a></div>
+  <div><section class="veil"><a id="veiled" href="#">long words<br>x<br>long words</a></section></div>
   <div inert><button id="boxed">x</button></div><div><button id="inert" inert>x</button></div><div><button id="through" style="pointer-events:none">x</button></div>
   <div><button id="child">${cover}</button></div>
   <div><input id="labelled" type="checkbox"><label for="labelled">${cover}</label></div>
@@ -25,6 +27,7 @@ const url = (body) => `data:text/html,${encodeURIComponent(`<!doctype html><meta
   body { margin: 0; display: flex; flex-wrap: wrap; gap: 8px } div { position: relative; width: 110px; height: 60px }
   button, input { width: 44px; height: 44px; margin: 0; padding: 0; border: 0 } p { margin: 0; background: #ddd }
   .col { display: flex; flex-direction: column } .grown { box-sizing: content-box; height: 19.8px; border: 12px solid transparent; margin: -12px 0 }
+  .veil { position: relative } .veil::after { content: ""; position: absolute; inset: 0 }
   .lid { position: relative; height: 44px } .lid::after { content: ""; position: absolute; inset: 40px 0 0 } #badge { position: relative; width: 20px; height: 20px } #badge::after { content: ""; position: absolute; inset: -12px }
 </style>${body}`)}`;
 const out = mkdtempSync(`${tmpdir()}/phone-audit-`);
@@ -38,6 +41,7 @@ assert.deepEqual(results.map((r) => r.failed ?? r.coveredTaps), results.map((r) 
   'button#edge.grown "See": bottom taken by p "next row"',
   'button#tab "Board": right taken by button#badge "1"',
   'button#lidded "x": bottom taken by p.lid "x"',
+  'a#veiled "long wordsxlong words": top taken by section.veil "long wordsxlong words", bottom taken by section.veil "long wordsxlong words"',
 ]));
 assert.equal(results.length, 6);
 console.log('phone audit taps check passed');
