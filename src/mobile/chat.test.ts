@@ -140,7 +140,7 @@ describe("talking in the phone's chat", () => {
   });
 
   it("words cut off by opening another project wait in their own, and only a tap sends them", async () => {
-    const { chat, deps, box, tap } = mount();
+    const { chat, deps, box, tap, type } = mount();
     const hears = (text: string) => deps.voice.start.mock.lastCall![0]({ kind: "words", text });
     tap("Speak");
     await flush();
@@ -150,6 +150,7 @@ describe("talking in the phone's chat", () => {
     chat.update(base());
     expect(box.value).toBe("Delete the");
     expect(deps.send).not.toHaveBeenCalled();
+    type("Delete these");
     vi.useFakeTimers();
     tap("Speak");
     await flush();
@@ -157,9 +158,9 @@ describe("talking in the phone's chat", () => {
     await vi.advanceTimersByTimeAsync(3_000);
     vi.useRealTimers();
     expect(deps.send.mock.calls).toEqual([["p1", "Status?"]]);
-    expect(box.value).toBe("Delete the");
+    expect(box.value).toBe("Delete these");
     tap("Send");
-    expect(deps.send).toHaveBeenLastCalledWith("p1", "Delete the");
+    expect(deps.send).toHaveBeenLastCalledWith("p1", "Delete these");
   });
 
   it("what was let go to be sent goes to the project it was said in, once another is open", async () => {

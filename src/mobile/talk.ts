@@ -89,7 +89,7 @@ export function createTalk(d: TalkDeps): Talk {
   let pause: ReturnType<typeof setTimeout> | undefined;
   let queue: string[] = [];
   let quickEnds = 0;
-  /** A recording being read to its end. A new start would cut it short, so it waits. */
+  /** A recording being read to its end. A new start, or a reply read aloud, would cut it short, so they wait. */
   let stopping: Promise<unknown> | null = null;
   /** The mic was asked for, so it has to be closed. */
   let asked = false;
@@ -179,6 +179,8 @@ export function createTalk(d: TalkDeps): Talk {
     if (text !== undefined) {
       const mine = ++turn;
       set({ phase: "reading", words: "" });
+      await stopping;
+      if (mine !== turn) return;
       const failed = await d.voice.speak(text).then(() => null, codeOf);
       if (mine !== turn) return;
       if (failed === "interrupted") return cutOff(INTERRUPTED);

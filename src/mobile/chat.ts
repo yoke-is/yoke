@@ -129,7 +129,7 @@ export function createChat(deps: ChatDeps): Chat {
   box.addEventListener("input", () => {
     if (s) {
       drafts.set(s.project.id, box.value);
-      unsure.delete(s.project.id);
+      if (!box.value.trim()) unsure.delete(s.project.id);
     }
     fit();
   });

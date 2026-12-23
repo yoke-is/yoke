@@ -132,6 +132,24 @@ describe("Push to Talk", () => {
     expect(t.log).toEqual(["start"]);
   });
 
+  it("a reply isn't read until the last message is read to its end", async () => {
+    const t = make();
+    t.talk.holdStart();
+    await wait(TAP_MS);
+    t.say("Ship it, but");
+    let words = (_: { text: string; interrupted: boolean }) => {};
+    t.voice.stop.mockReturnValueOnce(new Promise((r) => (words = r)));
+    t.talk.holdEnd();
+    t.talk.toggleSpeak();
+    t.talk.reply(["Done."]);
+    await flush();
+    expect(t.voice.speak).not.toHaveBeenCalled();
+    words({ text: "Ship it, but not main", interrupted: false });
+    await flush();
+    expect(t.sent).toEqual(["Ship it, but not main"]);
+    expect(t.voice.speak).toHaveBeenCalledWith("Done.");
+  });
+
   it("says why the mic didn't open, and when nothing was heard", async () => {
     const t = make({ start: () => Promise.reject({ code: "mic_denied" }) });
     t.talk.holdStart();
