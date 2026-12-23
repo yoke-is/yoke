@@ -64,9 +64,10 @@ class MutateTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def run_helper(self, old, new, shell):
-        """Run the helper with a command that first copies the file as the test saw it."""
-        command = f'cp "{self.file}" "{self.seen}"; {shell}'
+    def run_helper(self, old, new, shell, unmutated="exit 0"):
+        """Run the helper with a command that first copies the file as the test saw it, then runs
+        `shell`, or `unmutated` when the file is as it was."""
+        command = f'if grep -q "!stopped()" "{self.file}"; then {unmutated}\nfi\ncp "{self.file}" "{self.seen}"; {shell}'
         return subprocess.run([sys.executable, str(SCRIPT), str(self.file), old, new, "--", "sh", "-c", command],
                               capture_output=True, text=True, env=self.env, timeout=30)
 
@@ -79,6 +80,59 @@ class MutateTest(unittest.TestCase):
         self.assertEqual(out.returncode, 101)
         self.assertEqual(self.seen.read_text(), "fn allowed() -> bool {\n    true\n}\n")
         self.assertIn("mutate: CAUGHT by:\n  stop::tests::hold_survives_suspend  (src/stop.rs:412:9)\n", out.stdout)
+        self.assert_restored()
+
+    def test_a_test_that_fails_without_the_mutation_too_is_not_a_catch(self):
+        for report, name in ((CARGO_RED, "stop::tests::hold_survives_suspend  (src/stop.rs:412:9)"),
+                             ("FAIL: test_refuses (test_mutate.MutateTest)\n", "test_mutate.MutateTest.test_refuses")):
+            red = f"cat <<'X'\n{report}X\nexit 101"
+            out = self.run_helper("!stopped()", "true", red, unmutated=red)
+            self.assertEqual(out.returncode, 4)
+            self.assertEqual(out.stdout.count(report), 1, "only the first run's output is shown")
+            self.assertNotIn("CAUGHT", out.stdout)
+            self.assertTrue(out.stdout.endswith(
+                f"mutate: NOT PROVEN: these fail without the mutation too, so they say nothing about it:\n  {name}\n"), out.stdout)
+            self.assert_restored()
+
+    def test_a_catch_is_told_apart_from_a_test_that_was_red_already(self):
+        # The one red already fails at another line without the mutation, and is still the same test.
+        before = VITEST_RED.split(" FAIL ")[0] + " FAIL " + VITEST_RED.split(" FAIL ")[2].replace(":16:63", ":15:2")
+        out = self.run_helper("!stopped()", "true", f"cat <<'X'\n{VITEST_RED}X\nexit 1", unmutated=f"cat <<'X'\n{before}X\nexit 1")
+        self.assertEqual(out.returncode, 1)
+        self.assertTrue(out.stdout.endswith(
+            "mutate: CAUGHT by:\n"
+            "  src/heldLogic.test.ts > heldSince > says how long ago it was held  (src/heldLogic.test.ts:8:64)\n"
+            "mutate: NOT PROVEN: these fail without the mutation too, so they say nothing about it:\n"
+            "  src/heldLogic.test.ts > heldSince > reads a time ahead as just now  (src/heldLogic.test.ts:16:63)\n"), out.stdout)
+        self.assert_restored()
+
+    def test_a_command_that_fails_without_the_mutation_and_names_no_test_proves_nothing(self):
+        out = self.run_helper("!stopped()", "true", f"cat <<'X'\n{CARGO_RED}X\nexit 101", unmutated="echo 'error: no space left'; exit 101")
+        self.assertEqual(out.returncode, 4)
+        self.assertNotIn("CAUGHT", out.stdout)
+        self.assertIn("mutate: NOT PROVEN: the command fails without the mutation too (exit 101), and names no test:\nerror: no space left\n", out.stdout)
+        self.assert_restored()
+
+    def test_the_command_runs_again_only_to_confirm_a_catch(self):
+        again = self.dir / "again"
+        for shell, runs in (("exit 0", False), ("echo 'error[E0425]'; exit 101", False), (f"cat <<'X'\n{CARGO_RED}X\nexit 101", True)):
+            self.run_helper("!stopped()", "true", shell, unmutated=f'touch "{again}"; exit 0')
+            self.assertEqual(again.exists(), runs, shell)
+
+    def test_sigterm_while_confirming_ends_it_without_a_verdict(self):
+        waits = self.dir / "waits"
+        command = f"""if grep -q '!stopped()' "{self.file}"; then touch "{waits}"; sleep 20; fi; cat <<'X'\n{CARGO_RED}X\nexit 101"""
+        proc = subprocess.Popen([sys.executable, str(SCRIPT), str(self.file), "!stopped()", "true", "--", "sh", "-c", command],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env)
+        deadline = time.monotonic() + 10
+        while not waits.exists() and proc.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(waits.exists(), "it never ran again")
+        proc.send_signal(signal.SIGTERM)
+        out, _ = proc.communicate(timeout=10)
+        self.assertEqual(proc.returncode, 143)
+        self.assertNotIn("CAUGHT", out)
+        self.assertNotIn("NOT PROVEN", out)
         self.assert_restored()
 
     def test_vitest_failures_are_named_once_each_with_their_own_line(self):
@@ -109,6 +163,23 @@ class MutateTest(unittest.TestCase):
         out = self.run_helper("!stopped()", "true", f"printf '{report}'; exit 1")
         self.assertIn("mutate: CAUGHT by:\n  test_mutate.MutateTest.test_refuses\n"
                       "  test_mutate.MutateTest.test_waits\n", out.stdout)
+        self.assert_restored()
+
+    def test_a_same_length_mutation_of_an_imported_python_module_is_caught(self):
+        module = self.dir / "subject.py"
+        module.write_text("value = 1\n")
+        (self.dir / "test_subject.py").write_text(
+            "import unittest\nimport subject\n\n\nclass SubjectTest(unittest.TestCase):\n"
+            "    def test_value(self):\n        self.assertEqual(subject.value, 1)\n")
+        # Both runs see the same mtime, as they do when they start within one second.
+        command = f'cd "{self.dir}" && touch -t 202601010000 subject.py && "{sys.executable}" -m unittest test_subject'
+        env = {k: v for k, v in self.env.items() if k not in ("PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX")}
+        out = subprocess.run([sys.executable, str(SCRIPT), str(module), "value = 1", "value = 2", "--", "sh", "-c", command],
+                             capture_output=True, text=True, env=env, timeout=30)
+        self.assertIn("mutate: CAUGHT by:\n  test_subject.SubjectTest", out.stdout)
+        self.assertNotIn("NOT PROVEN", out.stdout)
+        self.assertEqual(out.returncode, 1)
+        self.assertEqual(module.read_text(), "value = 1\n")
         self.assert_restored()
 
     def test_survived_mutation_exits_zero_and_says_so(self):
