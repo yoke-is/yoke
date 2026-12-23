@@ -36,11 +36,11 @@ npm run typecheck
 npm run test:workerd   # the project server on plain workerd, with its data in a folder
 npm run package:selfhost  # dist-selfhost/yoke-server-<version>.tar.gz: the server to run yourself (selfhost/)
 npm run test:selfhost  # that download unpacked and run: its safe defaults, and two people across a restart
-npm run test:node      # the Mac's real node against that server (a Mac with Rust; not run in CI)
+npm run test:node      # the Mac's real node against that server, an agent's output included (a Mac with Rust; not run in CI)
 npm run deploy:staging # https://relay-staging.yoke.is; never yoke.is itself
 npm run deploy:production              # yoke.is/api/rooms*, /api/projects*, /api/nodes*, /api/orgs/*, /api/memory/*, /api/speech/*, /api/account,
                                        # /api/account/photo, /api/account/projects, /api/credits*, /api/health, /s/*, /m/*, /sign-in*, /sign-up*,
-                                       # /signed-in*, /auth-logo.svg, /preview/*, /preview-open/*, /api/preview-*, /api/deploys and /api/deploys/* (see wrangler.toml)
+                                       # /signed-in*, /auth-logo.svg, /.well-known/apple-app-site-association, /preview/*, /preview-open/*, /api/preview-*, /api/deploys and /api/deploys/* (see wrangler.toml)
 ```
 
 Both relay Workers, `yoke-relay` and `yoke-relay-staging`, are in one Cloudflare account. It isn't the
@@ -281,7 +281,7 @@ with a token that has under 30 s left, keeping the fresh one only for the same a
 (`freshSession` in `relay/src/shared-item-client.js`). Once that tab closes and the
 token runs out, the reader signs in again. The page sends the token as a bearer only on this
 section's routes that take a browser session: the member read (GET), Request to join and the reply post.
-Every route that changes the room still needs the desktop app's OAuth token. The link's key never
+Every other route in this section still needs the desktop app's OAuth token. The link's key never
 reaches the relay: the host's Mac keeps each link's key in `item-shares.json`, and the page reads
 it from the fragment.
 
@@ -376,6 +376,12 @@ unset, nothing is pushed. The provider token is signed with ES256 and reused
 for 50 minutes, or replaced sooner (but not within 20 minutes) when APNs
 refuses it. Alerts for one room replace each other on the phone
 (`apns-collapse-id`), and APNs keeps trying an offline phone for 24 hours.
+
+`GET /.well-known/apple-app-site-association` names the same team and app under
+`webcredentials`, which is how Apple lets the iPhone app claim an https address on
+this host for its sign-in. It answers 404 until `APNS_TEAM_ID` and `APNS_TOPIC`
+are set. That address is `/signed-in/iphone`: iOS hands it to the app, so its page
+shows only when that didn't happen, and asks the person to log in again.
 
 ## WebSocket `GET /api/rooms/<room>/ws`
 
@@ -549,7 +555,7 @@ deleted room (404 `no_room`).
 | `GET /channels/<id>/messages?before=<seq>` | `{messages, more}`: the newest 100 before `before`, as events, oldest first |
 | `POST /messages` | 201 `{id, seq}`. Takes `text`, `channel` (default `general`), `re`, the id of the message it answers, and `to`, `{member, agent}`, to ask an agent of that member's ([Mailbox](#mailbox)). The message's id is the request's |
 | `GET /requests` | `{requests, seq}`: those the caller sent or whose agent is theirs, each `{id, seq, channel, by, to, at, state, text}`, with `expires` while it waits and `reason` when it has one |
-| `PATCH /requests/<id>` | Takes `state`: `taken` or `done` from the agent's owner, or `cancelled`, while it waits, from them or whoever sent it. 403 `not_yours`; 409 `request_<state>` when it is past that |
+| `PATCH /requests/<id>` | Takes `state`: `taken` or `done` from the agent's owner, or `cancelled` from them, or from whoever sent it while it waits. 403 `not_yours`; 409 `request_<state>` when it is past that |
 | `POST /requests/stop` | `{expired}`: the ids of the caller's agents' waiting requests, which now never run; with `name`, that agent's alone |
 | `POST /channels`, `PATCH /channels/<id>` | An Owner only (403 `owner_only`). Takes `name`, `agents` (null for every agent) and `people` (null for everyone, else member ids; 409 `private` to open a private one to everyone). At most 50 |
 | `DELETE /channels/<id>` | `{id, seq}`. An Owner only, with a JSON body holding the request's own `id`. Removes a channel nothing was said in, which undoes adding it; 409 `channel_used` once it holds a message. Everyone who could read it gets `channel_left` |
@@ -624,8 +630,8 @@ doesn't count for domains or isn't from the instance that knew them here, and th
 Their Macs' nodes are then told `detached` with reason `unread` and sent nothing there: what a node holds there is lost,
 and what it writes is 503 `unread`. They attach again after a wait, so they follow the project again once the server can
 judge them. Removing the domain takes out everyone it let in
-(those who came another way stay) as Remove does: each gets a `member` frame with `left: true`, and comes back only
-through the creator's Admit, even if the domain is added again.
+(those who came another way stay) as Remove does: the creator's app gets a `member` frame with `left: true` and
+`taken_out: true` for each, and they come back only through the creator's Admit, even if the domain is added again.
 
 Each person's `Directory` notes which rooms they joined, and one named for each invited address notes which rooms invited it. These only say
 which rooms to ask, as one named for each domain notes which rooms are open to it. Each room then answers from its own members, invites and domains, and a line whose room says no is dropped. Someone who
@@ -638,7 +644,7 @@ off. Its state starts at `waiting` and each change is a `request` event, `data` 
 everyone who can read the channel gets:
 
 - `taken`, then `done`: from the agent's owner. Only one take succeeds, so two Macs never both run it.
-- `cancelled`: by whoever sent it or the agent's owner, or (`reason` `removed`) because whoever sent it was removed
+- `cancelled`: by whoever sent it while it waits, or by the agent's owner, even once taken (part of it may have run), or (`reason` `removed`) because whoever sent it was removed
   from the project.
 - `expired`: it never ran and never will. `reason` `time`: it waited `PROJECT_REQUEST_DAYS` (default 7); `stopped`:
   the owner stopped the agent; `removed`: the owner was removed from the project.
@@ -1050,6 +1056,15 @@ Do not set the partner secret until that upstream contract and migration are dep
   Reusing a settled operation refuses. Callers cannot supply a price, usage count,
   member, scope or expiration. Requested content seconds can only lower the
   funded ceiling; authoritative counts determine the actual charge.
+- Before `authorize` answers, the relay puts Yoke's enabled moments
+  ([docs/moment-catalog.md](../docs/moment-catalog.md)) in the member's organization, once
+  per catalog version. It uses a separate key that permits only custom-moment
+  view/create/edit, expires in a minute, is never returned, stored or logged, and is
+  revoked afterwards. Twelve seconds after `authorize` began it stops,
+  apart from revoking that key, and a failure never fails the read: the relay logs which moments are still
+  missing (no person, organization or key), and the first `authorize` ten minutes or
+  more later goes on from there. Set the var `SPARKLE_MOMENTS` to `dry-run` to log what each
+  organization needs and write nothing.
 - `POST /api/memory/settle` takes the same operation. It closes the upstream ceiling
   and revokes keys before releasing unused credit. Ledger reservation and settlement
   entries together equal Sparkle's authoritative incremental seconds. An uncertain

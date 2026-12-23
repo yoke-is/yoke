@@ -94,6 +94,18 @@ it("a new message shows in what was kept at once", async () => {
   expect(answers()).toEqual(answers([...events()]));
 });
 
+it("the inbox's copy is the thread the chat shows, after a new message too, until a line is only shown here", async () => {
+  const { chat, events, arrive } = await launched();
+  expect(chat.savedThread("p")).toBe(events());
+  await arrive({ type: "sent", id: "m1", at: 2, text: "Staging.", to: "p", label: "AD" });
+  expect(events().map((e) => e.id)).toEqual(["o1", "m1"]);
+  expect(chat.savedThread("p")).toBe(events());
+  chat.chat.threads.set("p", [...events(), { type: "bot", id: "b1", at: 3, alias: "x", role: "bot", from: "x", text: "Shown, never saved" }]);
+  await arrive({ type: "sent", id: "m2", at: 4, text: "And prod.", to: "p", label: "AD" });
+  expect(events().map((e) => e.id)).toEqual(["o1", "m1", "m2", "b1"]);
+  expect(chat.savedThread("p")!.map((e) => e.id)).toEqual(["o1", "m1", "m2"]);
+});
+
 it("a reviewer's edit shows in what was kept at once", async () => {
   const { answers, arrive, events } = await launched();
   // A post shown before review that asks nothing, then the reviewer's edit that makes it ask.
