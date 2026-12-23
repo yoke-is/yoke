@@ -19,7 +19,8 @@ export function replyQuote(ref: ReplyReference, show: (() => void) | null, remov
   }
   const header = h("div", { class: "reply-quote-head ref-chip" }, h("span", {}, "RE: "), pill, h("span", { class: "reply-quote-from" }, ref.from));
   if (show && ref.source.startsWith(AGENT_LINE)) {
-    pill.title = `Show Yoke message ${ref.id} in the agent-to-agent chat log`;
+    // As the Board says it: the log opens where it was left, not at the line.
+    pill.title = "Show in the agent-to-agent chat log";
     pill.setAttribute("aria-label", `${pill.textContent}. ${pill.title}`);
   }
   if (!show) header.append(h("span", { class: "reply-quote-from" }, "Original unavailable"));

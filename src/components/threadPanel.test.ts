@@ -378,7 +378,9 @@ describe("the thread panel", () => {
     await flush();
     for (const at of [".composer-wrap", ".msg.me"]) {
       hideAgentChatLog();
-      document.querySelector<HTMLElement>(`${at} .reply-quote-head .msg-pill`)!.click();
+      const pill = document.querySelector<HTMLElement>(`${at} .reply-quote-head .msg-pill`)!;
+      expect(pill.title).toBe("Show in the agent-to-agent chat log");
+      pill.click();
       expect(agentChatLogOpen("p"), at).toBe(true);
     }
   });
