@@ -155,6 +155,14 @@ fn as_it_is(dir: &Path, project: &str, id: &str) -> Result<Option<Channel>> {
     Ok(all.into_iter().find(|c| c.id == id))
 }
 
+/// `project`'s channels, read from `server` first when the project moved to it.
+pub fn latest(dir: &Path, project: &str, server: Option<&dyn Server>) -> Result<View> {
+    if let Some(server) = server {
+        refresh(dir, project, server, &|| true).map_err(BridgeError::Refused)?;
+    }
+    channels::view(dir, project)
+}
+
 /// Why the server didn't change a channel, in words for the host.
 fn refused(code: &str, why: String) -> BridgeError {
     BridgeError::Refused(match code {

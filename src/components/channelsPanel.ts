@@ -47,8 +47,12 @@ const change = (channel: string, by: 1 | -1) => {
   if (n) changing.set(channel, n);
   else changing.delete(channel);
 };
-/** After a removal: a read of the channels begun before it may still list the channel, so read again. */
-const rereadAfter = (project: string) => void (loading.has(project) && again.add(project));
+/** Take what a change made here answers. A read begun before it may answer after it, without the
+ *  change, so the channels are read again. */
+function settle(project: string, view: ChannelsView | null) {
+  take(project, view);
+  if (loading.has(project)) again.add(project);
+}
 /** Whether `channel` is being changed, saved or removed, so removing it has to wait. */
 const inUse = (channel: string) => goingOut.has(channel) || changing.has(channel) || [...saving].some((s) => s.channel === channel);
 /** A choice of every one, or only those ticked: the ticks are kept while every one is chosen. */
@@ -391,7 +395,7 @@ async function add(project: string) {
     const agents = chosenOf(form.agents);
     const people = chosenOf(form.people);
     const r = await call<{ channel: Channel; view: unknown }>("channel_add", { id: project, name, ...(agents ? { agents } : {}), ...(people ? { people } : {}) });
-    take(project, readChannels(r.view));
+    settle(project, readChannels(r.view));
     added.set(project, r.channel.id);
     moveTo(project, r.channel.id);
     adding = null;
@@ -407,8 +411,7 @@ async function undo(project: string, channel: string) {
   problems.delete(project);
   render();
   try {
-    take(project, readChannels(await call<unknown>("channel_remove", { id: project, channel })));
-    rereadAfter(project);
+    settle(project, readChannels(await call<unknown>("channel_remove", { id: project, channel })));
     added.delete(project);
     if (currentChannel(project) === channel) moveTo(project, GENERAL);
   } catch (e) {
@@ -428,11 +431,12 @@ async function removeChannel(project: string, channel: Channel) {
   if (settings) delete settings.error;
   render();
   try {
+    // From its server when the project moved to one: another Owner may have changed who is in it.
+    settle(project, readChannels(await call<unknown>("channels_latest", { id: project })));
     const left = readChannels(await call<unknown>("channel_remove", { id: project, channel: channel.id }));
     // As last read: someone else may have changed it since the button was drawn.
     removed.set(project, views.get(project)?.channels.find((c) => c.id === channel.id) ?? channel);
-    take(project, left);
-    rereadAfter(project);
+    settle(project, left);
     if (added.get(project) === channel.id) added.delete(project);
     if (currentChannel(project) === channel.id) moveTo(project, GENERAL);
   } catch (e) {
@@ -448,12 +452,13 @@ async function removeChannel(project: string, channel: Channel) {
 /** Undo of `removeChannel`: add it again as it was. It gets a new id, which the words written
  *  for it follow; a sketch drawn for it asks where it goes. */
 async function putBack(project: string, was: Channel) {
+  if (removed.get(project) !== was) return;
   problems.delete(project);
   removed.delete(project);
   render();
   try {
     const r = await call<{ channel: Channel; view: unknown }>("channel_add", { id: project, name: was.name, ...(was.agents ? { agents: was.agents } : {}), ...(was.people ? { people: was.people } : {}) });
-    take(project, readChannels(r.view));
+    settle(project, readChannels(r.view));
     for (const [box, words] of written) if (box === project || box.startsWith(parked(project, ""))) written.set(box, words.map((c) => (c === was.id ? r.channel.id : c)));
     moveTo(project, r.channel.id);
   } catch (e) {
@@ -506,7 +511,7 @@ async function setPart(project: string, channel: string, part: Part, list: strin
   render();
   try {
     const r = await call<{ view: unknown; before?: string[] | null }>(part === "agents" ? "channel_agents" : "channel_people", { id: project, channel, ...(list ? { [part]: list } : {}) }).finally(() => change(channel, -1));
-    take(project, readChannels(r.view));
+    settle(project, readChannels(r.view));
     // Made private on the project's server, it stays so: there is no way back to offer.
     const stays = part === "people" && !r.before && !!list && onServer(project, channel);
     if (stays) changed.delete(project);

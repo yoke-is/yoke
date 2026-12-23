@@ -6,7 +6,7 @@ const general = { id: "general", name: "General", at: 0 };
 let saved = { channels: [general, launch], placed: { m2: launch.id } as Record<string, string> };
 const app = {
   call: vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> => {
-    if (cmd === "channels_list") return saved;
+    if (cmd === "channels_list" || cmd === "channels_latest") return saved;
     if (cmd === "channel_add") {
       const channel = { id: `c-${String(a!.name)}`, name: String(a!.name), at: 3, ...(a!.agents ? { agents: a!.agents as string[] } : {}), ...(a!.people ? { people: a!.people as string[] } : {}) };
       saved = { ...saved, channels: [...saved.channels, channel] };
@@ -1562,6 +1562,98 @@ describe("removing a channel from its settings", () => {
     await flush();
     drawBoth();
     expect([shown().includes("ideas"), !!undo()]).toEqual([false, true]);
+  });
+
+  it("asks the project's server who is in it just before removing it, so Undo doesn't let back in someone another Owner took out", async () => {
+    await start();
+    const real = app.call.getMockImplementation()!;
+    app.call.mockImplementation(async (cmd, a) => {
+      // Changed on the server since this window last read it.
+      if (cmd === "channels_latest") saved = { ...saved, channels: saved.channels.map((c) => (c.id === ideas.id ? { ...ideas, people: ["m2"] } : c)) };
+      return real(cmd, a);
+    });
+    try {
+      await press(remove());
+    } finally {
+      app.call.mockImplementation(real);
+    }
+    expect(app.call.mock.calls.map(([c]) => c).filter((c) => c.startsWith("channel"))).toEqual(["channels_latest", "channel_remove"]);
+    await press(undo());
+    expect(ran("channel_add")).toEqual([{ id: "p", name: "ideas", agents: ["ana"], people: ["m2"] }]);
+  });
+
+  it("removes nothing when the project's server can't be asked, and says why", async () => {
+    await start();
+    const real = app.call.getMockImplementation()!;
+    app.call.mockImplementation(async (cmd, a) => {
+      if (cmd === "channels_latest") throw { kind: "refused", message: "The server can't be reached." };
+      return real(cmd, a);
+    });
+    try {
+      await press(remove());
+    } finally {
+      app.call.mockImplementation(real);
+    }
+    expect(ran("channel_remove")).toEqual([]);
+    expect(document.querySelector(".channel-settings-panel .channel-error")?.textContent).toBe("The server can't be reached.");
+    expect(remove()!.disabled).toBe(false);
+  });
+
+  it("adds it back once however often Undo is pressed", async () => {
+    await start();
+    await press(remove());
+    const b = undo()!;
+    b.click();
+    b.click();
+    await flush();
+    expect(ran("channel_add")).toHaveLength(1);
+    drawBoth();
+    expect(document.querySelector(".channel-error")).toBeNull();
+  });
+
+  it("reads the channels again when a read was under way as its people changed or it was added back", async () => {
+    await start();
+    const real = app.call.getMockImplementation()!;
+    // A read begun before `act` answers after it, with the channels as they were.
+    const during = async (act: () => void) => {
+      const old = saved;
+      let answer = () => {};
+      let first = true;
+      app.call.mockImplementation(async (cmd, a) => {
+        if (cmd !== "channels_list" || !first) return real(cmd, a);
+        first = false;
+        await new Promise<void>((go) => { answer = go; });
+        return old;
+      });
+      try {
+        told({ payload: "p" });
+        act();
+        await flush();
+        answer();
+        await flush();
+      } finally {
+        app.call.mockImplementation(real);
+      }
+      drawBoth();
+    };
+    await during(() => {
+      find(".channel-access-public")!.click();
+      find(".channel-settings-save")!.click();
+    });
+    expect(panel.channelsOf("p").channels.find((c) => c.id === ideas.id)?.people).toBeUndefined();
+    panel.openChannelSettings("p", ideas.id);
+    drawBoth();
+    await press(remove());
+    await during(() => undo()!.click());
+    expect(shown()).toContain("ideas");
+    // So for a channel added from the form.
+    find(".channel-add")!.click();
+    drawBoth();
+    const name = document.querySelector<HTMLInputElement>(".channel-input")!;
+    name.value = "fresh";
+    name.dispatchEvent(new Event("input"));
+    await during(() => find(".channel-form .btn.primary")!.click());
+    expect(shown()).toContain("fresh");
   });
 
   it.each(["Remove", "a new channel's Undo"])("reads the channels again when a read was under way as %s took one out", async (how) => {

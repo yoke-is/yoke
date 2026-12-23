@@ -2193,6 +2193,7 @@ mockIPC(async (cmd, args) => {
     }
     // As channels.rs: General first, then the channels the host added; the host's alone.
     case "channels_list":
+    case "channels_latest":
       return channelsView(a.id);
     case "channel_add": {
       const name = String((args as { name: string }).name ?? "").trim().replace(/^#+/, "").split(/\s+/).filter(Boolean).join(" ");

@@ -651,6 +651,31 @@ fn a_removal_read_back_first_is_done_and_logged() {
 }
 
 #[test]
+fn the_latest_channels_are_the_servers_when_someone_else_changed_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    moved(d);
+    let log = Log::new();
+    let (c, _) = add(
+        d,
+        PROJECT,
+        Some(&log),
+        "Plans",
+        None,
+        some(&["user_web"]),
+        "Hana",
+    )
+    .unwrap();
+    log.channels.borrow_mut()[0]["people"] = json!(["user_eve"]);
+    assert_eq!(here(d)[0].people, some(&["user_web"]));
+    let now = latest(d, PROJECT, Some(&log)).unwrap();
+    let theirs = now.channels.iter().find(|n| n.id == c.id).unwrap();
+    assert_eq!(theirs.people, some(&["user_eve"]));
+    // With no server, those on this Mac.
+    assert_eq!(latest(d, PROJECT, None).unwrap().channels.len(), 2);
+}
+
+#[test]
 fn a_channel_put_on_the_server_meanwhile_isnt_changed_here_alone() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
