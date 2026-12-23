@@ -310,6 +310,9 @@ impl Queues {
         by: &Asker,
     ) -> Result<View, String> {
         let stop = self.stop.get().ok_or(NOT_READY)?;
+        // Before the first look at Stop, and until the move ends: no jump goes on after a Stop has
+        // finished.
+        let under_way = stop.under_way();
         if stop.is_stopped() {
             return Err(STOPPED.into());
         }
@@ -353,6 +356,7 @@ impl Queues {
             let (me, at, gh) = (Arc::clone(self), Arc::clone(at), Arc::clone(gh));
             // one-shot: waits `WAIT`, then moves one pull request; an Undo or a Stop ends the wait.
             crate::stop::spawn("merge-queue-jump", move || {
+                let _counted = under_way;
                 me.wait_then_move(&at, &gh, turn, &head, &go, member.as_deref())
             });
         }

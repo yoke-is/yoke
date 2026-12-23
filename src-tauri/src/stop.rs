@@ -206,6 +206,19 @@ impl Drop for Passing<'_> {
     }
 }
 
+/// Work a stop can't call back once it has begun, counted until dropped: a stop isn't settled, and
+/// Resume waits, while any is held.
+pub struct UnderWay(Arc<Stop>);
+
+impl Drop for UnderWay {
+    fn drop(&mut self) {
+        self.0.passing.fetch_sub(1, Ordering::SeqCst);
+        if self.0.is_stopped() {
+            self.0.changed();
+        }
+    }
+}
+
 impl Turn {
     fn hold(&self) -> Held<'_> {
         self.take();
@@ -242,7 +255,7 @@ pub struct Stop {
     kitchens: OnceLock<Arc<dyn Kitchens>>,
     kitchen_turn: Turn,
     cleanup: OnceLock<Watcher>,
-    /// Suspend passes and local cleanup still running. Resume waits for both.
+    /// Suspend passes, local cleanup and `UnderWay` work still running. Resume waits for them all.
     passing: AtomicUsize,
     /// Kitchens a Resume suspended and hasn't reopened yet, as `REOPEN_FILE` holds them: no
     /// problem while a reopen is under way, the reason once one failed.
@@ -422,6 +435,13 @@ impl Stop {
     pub fn unstopped_since(self: &Arc<Self>) -> impl Fn() -> bool {
         let (me, before) = (Arc::clone(self), self.stops.load(Ordering::SeqCst));
         move || !me.is_stopped() && me.stops.load(Ordering::SeqCst) == before
+    }
+
+    /// Count work as under way. Take it before asking whether anything is stopped: then either
+    /// the answer is yes, or a stop that comes later isn't settled until this is dropped.
+    pub fn under_way(self: &Arc<Self>) -> UnderWay {
+        self.passing.fetch_add(1, Ordering::SeqCst);
+        UnderWay(Arc::clone(self))
     }
 
     pub fn state(&self) -> StopState {

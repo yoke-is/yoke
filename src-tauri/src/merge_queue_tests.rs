@@ -221,6 +221,16 @@ fn kitchen(numbers: &[u64], wait_ms: u64) -> Kitchen {
     }
 }
 
+fn until(what: &str, done: impl Fn() -> bool) {
+    for _ in 0..500 {
+        if done() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("never: {what}");
+}
+
 impl Kitchen {
     fn jump(&self, number: u64) -> Result<View, String> {
         self.jump_by(number, None)
@@ -432,9 +442,11 @@ fn a_stop_ends_the_wait_even_when_resumed_before_it_would_have_gone() {
     let k = kitchen(&[1, 3], 300);
     k.jump(3).unwrap();
     k.stop.stop("test");
-    let _ = k.stop.resume(&[]);
-    let j = k.settled();
+    assert!(k.stop.resume(&[]).is_err(), "Stop still waits for the jump");
+    until("Stop finished", || k.stop.state().settled);
+    let j = k.queues.with(&k.at, |b| b.jump.clone()).unwrap();
     assert_eq!((j.step, j.why.as_deref()), (Step::Refused, Some(STOPPED)));
+    k.stop.resume(&[]).unwrap();
     std::thread::sleep(Duration::from_millis(400));
     assert!(k.hub.changes().is_empty());
 }
@@ -451,6 +463,54 @@ fn a_stop_between_the_comment_and_the_move_leaves_the_queue_alone_but_one_after_
     let go = move || (!hub.order().contains(&3)).then_some(STOPPED);
     let done = act(&*k.gh, 3, "head3", "Andi", &go, &|| Ok(()));
     assert_eq!(done, (Step::Front, None));
+}
+
+/// Stop comes after the last check before a call and before GitHub acts on it: too late to call
+/// back, so it may not say it has finished until the move has.
+#[test]
+fn a_stop_just_after_the_last_check_isnt_finished_until_the_move_is() {
+    for during in ["comment", "dequeue"] {
+        let mut k = kitchen(&[1, 3], 0);
+        let (inner, stop) = (Arc::clone(&k.gh), Arc::clone(&k.stop));
+        let finished = Arc::new(Mutex::new(Vec::new()));
+        let (seen, told) = (Arc::clone(&finished), Arc::new(AtomicUsize::new(0)));
+        k.gh = Arc::new(move |args| {
+            let query = format!("query={DEQUEUE}");
+            let call = match during {
+                "comment" => args.contains(&"POST"),
+                _ => args.contains(&query.as_str()),
+            };
+            if call {
+                stop.stop("test");
+            }
+            if stop.is_stopped() {
+                seen.lock().unwrap().push(stop.state().settled);
+            }
+            inner(args)
+        });
+        let (stop, count) = (Arc::downgrade(&k.stop), Arc::clone(&told));
+        k.stop.watch(move || {
+            if stop.upgrade().is_some_and(|s| s.state().settled) {
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        k.jump(3).unwrap();
+        let j = k.settled();
+        let seen = finished.lock().unwrap().clone();
+        assert!(
+            !seen.is_empty() && !seen.contains(&true),
+            "{during}: {seen:?}"
+        );
+        // Out of the queue already, it goes back in; before that, nothing more is done.
+        let (step, order) = match during {
+            "comment" => (Step::Refused, [1, 3]),
+            _ => (Step::Front, [3, 1]),
+        };
+        assert_eq!((j.step, k.hub.order()), (step, order.to_vec()), "{during}");
+        until("Stop finished", || k.stop.state().settled);
+        until("the bar was told", || told.load(Ordering::SeqCst) > 0);
+        k.stop.resume(&[]).unwrap();
+    }
 }
 
 #[test]
