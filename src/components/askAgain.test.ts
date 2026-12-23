@@ -199,6 +199,23 @@ describe("Ask again", () => {
     }
   });
 
+  it("says nothing of it under a message answered or cancelled after five tries, also a day later", async () => {
+    const ends = [
+      { type: "reply", id: "m1", file: "m1.md", seq: null, is_final: true, text: "Shipped" },
+      { type: "cancelled", id: "m1" },
+    ];
+    for (const end of ends)
+      for (const after of [2 * MINUTE, 25 * 60 * MINUTE]) {
+        const m = await retried(5, after);
+        const events = m.chat.threads.get("p")! as { at: number }[];
+        m.chat.threads.set("p", [...events, { ...end, at: events.at(-1)!.at + MINUTE }] as never);
+        const text = m.draw().textContent;
+        expect(text).not.toContain("answered");
+        expect(text).not.toContain("Ask again");
+      }
+    vi.useRealTimers();
+  });
+
   it("counts as many retries as the core makes", async () => {
     const { AUTO_RETRIES } = await import("../thread");
     const core = readFileSync("src-tauri/src/chat/ask_again.rs", "utf8");

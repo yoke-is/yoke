@@ -1283,7 +1283,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   // Shown above the wait it restarted, so the person sees their press took.
   const again = wait === "working" || wait === "slow" ? askedAgainNote(t, name, grouped) : [];
   // After a few of Yoke's own tries, in that line's place: that there is still no answer.
-  const none = noAnswerYet(t, Date.now());
+  const none = wait === "working" || wait === "slow" ? noAnswerYet(t, Date.now()) : null;
   const told = none && !isAskingAgain(t.id) ? triesLine(p, t, none, mine, name, grouped) : null;
   if (server) {
     // Only a message to an agent waits on anything; what people write to each other doesn't.
