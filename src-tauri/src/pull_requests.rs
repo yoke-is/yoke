@@ -116,8 +116,9 @@ fn own_origin(bridge: &KitchenBridge, project: &Project) -> Result<Output, Bridg
     run_in(bridge, project, &argv)
 }
 
-/// The origins of the repositories cloned inside the project's folder, one a line. It fails when
-/// git does, other than on a clone with no origin (its exit 1).
+/// The origins of the repositories cloned inside the project's folder, one a line. It exits 1 when
+/// git failed on any of them, other than one with no origin (git's exit 1), and still lists the
+/// rest.
 fn inner_origins(bridge: &KitchenBridge, project: &Project) -> Result<Output, BridgeError> {
     run_in(
         bridge,
@@ -125,7 +126,7 @@ fn inner_origins(bridge: &KitchenBridge, project: &Project) -> Result<Output, Br
         &[
             "/bin/sh",
             "-c",
-            r#"for c in */.git/config; do [ ! -e "$c" ] || /usr/bin/git config -f "$c" remote.origin.url || [ $? -eq 1 ] || exit 1; done"#,
+            r#"bad=0; for c in */.git/config; do [ ! -e "$c" ] || /usr/bin/git config -f "$c" remote.origin.url || [ $? -eq 1 ] || bad=1; done; exit $bad"#,
         ],
     )
 }
@@ -584,6 +585,16 @@ mod tests {
             let project = rig.project(LOCAL, "k", dir.path().join("yoke").to_str().unwrap());
             assert!(repos_in(&rig.bridge, &project).is_err(), "{broken}");
         }
+        // A reference to a clone that can be read still finds it.
+        let dir = folder_with(&[
+            ("a-broken", "https://github.com/team/app.git"),
+            ("tools", "https://github.com/team/tools.git"),
+        ]);
+        let config = dir.path().join("yoke/a-broken/.git/config");
+        std::fs::write(config, "[remote \"origin\nurl").unwrap();
+        let project = rig.project(LOCAL, "k", dir.path().join("yoke").to_str().unwrap());
+        let inside = github_repos(&inner_origins(&rig.bridge, &project).unwrap());
+        assert_eq!(inside, ["team/tools"]);
     }
 
     #[test]

@@ -578,6 +578,20 @@ mod tests {
     }
 
     #[test]
+    fn a_board_that_couldnt_be_read_is_tried_again_at_once_only_on_the_agents_own_mac() {
+        let rig = Rig::new();
+        let folder = rig.dir.path().join("far");
+        std::fs::create_dir_all(&folder).unwrap();
+        for (timeout, again) in [(None, true), (Some(AWAY_TIMEOUT), false)] {
+            let p = rig.project("box", "k", folder.to_str().unwrap());
+            rig.kitchen_cases("  list) exit 3 ;;");
+            assert!(board(&rig.bridge, &p, timeout).is_none());
+            rig.kitchen_cases("  list) echo '[]' ;;");
+            assert_eq!(board(&rig.bridge, &p, timeout).is_some(), again);
+        }
+    }
+
+    #[test]
     fn a_pull_request_named_in_an_answer_to_a_person_keeps_the_agent() {
         for (cook, look) in [("ph-74", Look::Waiting), ("qa-ph-74", Look::Retired)] {
             let s = Swarm::new(EMPTY);
