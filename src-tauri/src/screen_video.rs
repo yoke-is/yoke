@@ -74,10 +74,14 @@ pub struct Saved {
     pub early: bool,
 }
 
-/// What a start tells the window: the cap in seconds, and whether the video has sound.
+/// What a start tells the window: the cap in seconds, whether the video has sound, and where the
+/// page was.
 #[derive(Debug, Serialize)]
 pub struct Started {
     pub cap: u64,
+    /// Where the page's top left was on the screen, in points, when the area was fixed there.
+    pub x: f64,
+    pub y: f64,
     pub sound: bool,
 }
 

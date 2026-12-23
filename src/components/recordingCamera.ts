@@ -26,8 +26,9 @@ export interface RecordingCamera {
   note: HTMLElement;
   /** Settles once the camera shows or won't, so the video doesn't open on an empty bubble. */
   ready: Promise<void>;
-  /** The recording started: keep the bubble in its area as the window moves. */
-  follow(): Promise<void>;
+  /** The recording started with the page's top left at `from` on the screen: keep the bubble in
+   *  its area as the window moves. */
+  follow(from: Point): Promise<void>;
   /** The recording ended: the camera goes off and stays off. */
   close(): void;
 }
@@ -58,9 +59,7 @@ export function recordingCamera(area: Area): RecordingCamera {
     toggle,
     note,
     ready: show(),
-    async follow() {
-      const from = await pageAt();
-      if (!from || closed) return;
+    async follow(from) {
       let asked = 0;
       const moved = async () => {
         const mine = ++asked;
@@ -79,6 +78,8 @@ export function recordingCamera(area: Area): RecordingCamera {
       try {
         off = await getCurrentWindow().onMoved(moved);
         if (closed) off();
+        // It may have moved while the recording started.
+        else await moved();
       } catch {
         /* without move events the bubble stays where it is in the window */
       }

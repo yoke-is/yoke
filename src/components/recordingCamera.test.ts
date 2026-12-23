@@ -29,9 +29,13 @@ let answer: () => Promise<unknown>;
 let save: () => Promise<unknown>;
 let start: () => Promise<unknown>;
 let recording: boolean;
+/** Whether the camera sends its first picture as soon as it is allowed. */
+let pictures: boolean;
+const firstPicture = () => bubble()?.querySelector("video")!.dispatchEvent(new Event("loadeddata"));
 const grant = async () => {
   const track = { stop: vi.fn() };
   cameras.push(track);
+  if (pictures) queueMicrotask(() => queueMicrotask(() => queueMicrotask(() => queueMicrotask(firstPicture))));
   return Object.assign(Object.create(MediaStream.prototype), { getTracks: () => [track] });
 };
 const call = vi.fn(async (cmd: string) => cmd === "screen_video_start" ? start() : cmd === "screen_video_stop" ? save() : cmd === "screen_video_recording" ? recording : null);
@@ -46,7 +50,8 @@ beforeEach(() => {
   cameras = [];
   answer = grant;
   save = async () => ({ path: "/tmp/v.mp4", early: false });
-  start = async () => ({ cap: 180, sound: true });
+  start = async () => ({ cap: 180, sound: true, x: 100, y: 50 });
+  pictures = true;
   recording = true;
   win.at = { x: 200, y: 100 };
   win.moved = null;
@@ -88,6 +93,37 @@ it("records only once the camera has answered", async () => {
   await going;
   expect(starts()).toBe(1);
   expect(bubble()).not.toBeNull();
+});
+
+it("waits for the camera's first picture, but not for one that never comes", async () => {
+  pictures = false;
+  const going = record();
+  await flush();
+  expect(cameras).toHaveLength(1);
+  expect(starts()).toBe(0);
+  firstPicture();
+  await going;
+  expect(starts()).toBe(1);
+  pressStop();
+  await flush();
+
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const blank = record();
+  await vi.advanceTimersByTimeAsync(2_900);
+  expect(starts()).toBe(1);
+  await vi.advanceTimersByTimeAsync(200);
+  await blank;
+  expect(starts()).toBe(2);
+});
+
+it("moves to the recorded area when the window moved while the recording started", async () => {
+  start = async () => {
+    win.at = { x: 260, y: 120 };
+    return { cap: 180, sound: true, x: 100, y: 50 };
+  };
+  await record();
+  await flush();
+  expect(place()).toEqual(["26px", "244px"]);
 });
 
 it("records without the bubble when × is pressed while macOS still asks", async () => {

@@ -57,6 +57,14 @@ try {
   const small = (Date.now() - filmed) / 1000;
   await page.waitForTimeout(600);
 
+  // What the person opens while recording goes under the bubble, not over it.
+  await page.keyboard.press("Meta+k");
+  await page.locator(".command-scrim").waitFor();
+  const onTop = await page.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest(".camera-bubble"), { x: corner.left + 80, y: corner.bottom - 80 });
+  assert.equal(onTop, true, "the bubble stays over the command palette");
+  await page.keyboard.press("Escape");
+  await page.locator(".command-scrim").waitFor({ state: "detached" });
+
   const camera = bar.getByRole("checkbox", { name: "Camera", exact: true });
   await camera.uncheck();
   assert.equal(await bubble.count(), 0);

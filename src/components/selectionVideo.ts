@@ -55,9 +55,10 @@ export async function startSelectionVideo(call: Call, rect: PageRect, say: (text
   const camera = recordingCamera({ left: rect.left, top: rect.top, width: rect.right - rect.left, height: rect.bottom - rect.top });
   let cap: number;
   let sound: boolean;
+  let at: { x: number; y: number };
   try {
     await camera.ready;
-    ({ cap, sound } = await call<{ cap: number; sound: boolean }>("screen_video_start", { rect }));
+    ({ cap, sound, ...at } = await call<{ cap: number; sound: boolean; x: number; y: number }>("screen_video_start", { rect }));
   } catch (e) {
     camera.close();
     bar.remove();
@@ -65,7 +66,7 @@ export async function startSelectionVideo(call: Call, rect: PageRect, say: (text
     say(startRefusal(e));
     return;
   }
-  void camera.follow();
+  void camera.follow(at);
   const began = Date.now();
   const time = h("span", { class: "screen-video-time" }, `0:00 of ${clockText(cap)}`);
   const stop = button("Stop", () => void end(), "btn primary screen-video-stop");

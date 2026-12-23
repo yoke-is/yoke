@@ -8617,6 +8617,8 @@ async fn screen_video_start(
     .map_err(|e| BridgeError::Failed(format!("screen video: {e}")))??;
     Ok(screen_video::Started {
         cap: screen_video::MAX_SECS,
+        x: at.x,
+        y: at.y,
         sound,
     })
 }

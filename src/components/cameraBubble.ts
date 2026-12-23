@@ -6,11 +6,13 @@ import { connectionsRunning, onStop } from "../stopSignal";
 import { type Area, BUBBLE_STEP, type BubblePrefs, bubbleBox, clampSize, readPrefs, resized } from "./cameraBubbleLogic";
 
 const KEY = "yoke.cameraBubble";
+/** How long an allowed camera gets to send its first picture before it counts as on anyway. */
+const FIRST_PICTURE_MS = 3000;
 export const CAMERA_DENIED = "Yoke couldn't use the camera. Allow it in System Settings → Privacy & Security → Camera.";
 
 export type CameraBubble = {
   el: HTMLElement;
-  /** Settles once the camera shows, macOS refused it, or the bubble was closed first. */
+  /** Settles once the camera's first picture shows, macOS refused it, or the bubble was closed first. */
   ready: Promise<"on" | "refused" | "closed">;
   /** Move it to the bottom-left of a new area (the recorded area changed or the window resized). */
   place(area: Area): void;
@@ -146,8 +148,9 @@ export function showCameraBubble(host: HTMLElement, area: Area, media: MediaDevi
         // Closed, turned off or stopped while macOS asked: the camera doesn't stay on.
         if (closed) return stopTracks(got);
         stream = got;
+        video.addEventListener("loadeddata", () => settle("on"), { once: true });
+        setTimeout(() => settle("on"), FIRST_PICTURE_MS);
         video.srcObject = got;
-        settle("on");
       },
       () => {
         if (closed) return;

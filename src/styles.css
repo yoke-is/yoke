@@ -1703,9 +1703,9 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 
 /* Whether a screen video shows the camera: beside Video in the viewer, and in the recording bar. */
 .camera-toggle { display: flex; align-items: center; flex: none; gap: 5px; padding: 0 6px; color: var(--ink); font-size: 13px; cursor: pointer; }
-/* Camera bubble over a screen video's area. Its controls are recorded with it, so they show only
+/* Camera bubble over a screen video's area, above whatever the person opens while recording. Its controls are recorded with it, so they show only
    while the pointer or focus is on the bubble. */
-.camera-bubble { position: absolute; z-index: 30; width: 160px; height: 160px; border-radius: 50%; background: var(--side); box-shadow: 0 2px 12px rgb(0 0 0 / 0.35), 0 0 0 3px var(--white); }
+.camera-bubble { position: absolute; z-index: 10001; width: 160px; height: 160px; border-radius: 50%; background: var(--side); box-shadow: 0 2px 12px rgb(0 0 0 / 0.35), 0 0 0 3px var(--white); }
 .camera-bubble-video { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; transform: scaleX(-1); display: block; }
 .camera-bubble-note { position: absolute; inset: 12%; margin: 0; display: none; align-items: center; justify-content: center; text-align: center; font-size: 11px; line-height: 1.3; color: var(--muted); }
 .camera-bubble.failed .camera-bubble-video { display: none; }
