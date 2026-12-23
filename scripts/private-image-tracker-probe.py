@@ -37,10 +37,10 @@ def main():
     args = parser.parse_args()
     bd = Path(shutil.which(str(args.bd)) or args.bd).resolve(strict=True)
     root = args.output.absolute()
-    if args.phase in ("all", "prepare"):
-        root.mkdir(parents=True, exist_ok=False)
     if args.image_root and args.phase == "all":
         parser.error("an externally managed image requires separate phases")
+    if args.phase in ("all", "prepare"):
+        root.mkdir(parents=True, exist_ok=False)
     home = root / "home"
     home.mkdir(exist_ok=args.phase not in ("all", "prepare"))
     env = {
@@ -73,7 +73,8 @@ def main():
 
     def check(name, condition):
         if not condition:
-            raise RuntimeError(f"failed: {name}; see {log}")
+            tail = "\n".join(log.read_text().splitlines()[-3:]) if log.exists() else "no commands ran"
+            raise RuntimeError(f"failed: {name}; last commands:\n{tail}\nfull log: {log}")
         results.append(name)
         print(f"PASS {name}", flush=True)
 
@@ -93,11 +94,11 @@ def main():
     def finish_closed():
         for cwd, extra in ((repo, None), (peer, None), (outside, external), (outside, None)):
             check(f"{cwd.name} {bool(extra)} refuses an unavailable image", closed(cwd, extra))
-        calls = (root / "hook-calls").read_text()
+        calls = (root / "hook-calls").read_text().count("image-called\n")
         proc = run(repo, ["git", "commit", "--allow-empty", "-m", "Synthetic closed-image hook probe"], ok=False)
         observations["closed_image_hooks"] = {
             "commit_code": proc.returncode,
-            "hook_ran": (root / "hook-calls").read_text() != calls,
+            "hook_ran": (root / "hook-calls").read_text().count("image-called\n") != calls,
         }
 
     def finish_reopened(state):
@@ -149,27 +150,29 @@ def main():
 
     hooks = repo / ".git" / "hooks"
     hook = hooks / "pre-commit"
-    hook.write_text('#!/bin/sh\nprintf "called\\n" >> "$PROBE_HOOK_LOG"\n')
+    hook.write_text('#!/bin/sh\nprintf "git-called\\n" >> "$PROBE_HOOK_LOG"\n')
     hook.chmod(0o755)
     tracker(repo, "hooks", "install", "--chain")
     tracker(repo, "hooks", "list")
     for cwd in (repo, peer):
         run(cwd, ["git", "commit", "--allow-empty", "-m", "Synthetic hook probe"])
-    check("installed hooks run from main and worktree", (root / "hook-calls").read_text() == "called\ncalled\n")
+    check("installed hooks run from main and worktree", (root / "hook-calls").read_text() == "git-called\ngit-called\n")
 
     # Hooks kept with the tracker have different path semantics from .git/hooks.
     image_hooks = source / "hooks"
     image_hooks.mkdir(exist_ok=True)
-    (image_hooks / "pre-commit").write_text('#!/bin/sh\nprintf "called\\n" >> "$PROBE_HOOK_LOG"\n')
+    (image_hooks / "pre-commit").write_text('#!/bin/sh\nprintf "image-called\\n" >> "$PROBE_HOOK_LOG"\n')
     (image_hooks / "pre-commit").chmod(0o755)
     tracker(repo, "hooks", "install", "--beads", "--chain")
     observations["image_hooks_path"] = run(repo, ["git", "config", "--get", "core.hooksPath"]).stdout.strip()
+    check("Git resolves image hooks inside the copied tracker",
+          Path(observations["image_hooks_path"]).resolve() == (target / "hooks").resolve())
     for cwd in (repo, peer):
-        calls = (root / "hook-calls").read_text().count("called\n")
+        calls = (root / "hook-calls").read_text().count("image-called\n")
         proc = run(cwd, ["git", "commit", "--allow-empty", "-m", "Synthetic image hook probe"], ok=False)
         observations[f"image_hooks_{cwd.name}"] = {
             "commit_code": proc.returncode,
-            "hook_ran": (root / "hook-calls").read_text().count("called\n") == calls + 1,
+            "hook_ran": (root / "hook-calls").read_text().count("image-called\n") == calls + 1,
         }
     check("image hooks run from main and worktree while available", all(
         observations[f"image_hooks_{cwd.name}"] == {"commit_code": 0, "hook_ran": True}

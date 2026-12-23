@@ -878,14 +878,13 @@ mod real {
                 .output()
                 .unwrap();
             assert!(output.status.success(), "{output:?}");
+            println!("{phase}: {}", String::from_utf8_lossy(&output.stdout));
         };
         make(&p, &keys, &Hdiutil).unwrap();
         open(&p, &keys, &Hdiutil).unwrap();
         probe("prepare");
         close(&p, &Hdiutil, false).unwrap();
         probe("closed");
-        std::fs::set_permissions(&p.at, std::os::unix::fs::PermissionsExt::from_mode(0o700))
-            .unwrap();
         open(&p, &keys, &Hdiutil).unwrap();
         probe("reopened");
         close(&p, &Hdiutil, false).unwrap();

@@ -64,6 +64,9 @@ A task is not done until you have run the checks for what you touched and pasted
 - After a `git revert`, check that `git diff REVIEWED_SHA HEAD` shows only what you meant before you amend or push: a revert refused for a bad flag runs nothing, and an `--amend` chained after it relabels your fix commit.
 - A feature that reads an existing record type from a second source (another room, a cache, an older node) lists each field and asks whether that source can know it, and reuses the existing predicate instead of writing a new one (`let_in` in `src-tauri/src/room.rs` says whether a member is admitted and not revoked).
 
+The macOS Rust legs also run when `scripts/private-image-tracker-probe.py` changes:
+the real-image tracker test executes that script.
+
 ## How we work
 - Brainstorm, plan, test first, implement, review.
 - A change that departs from a rule in this file or REVIEW.md edits that rule's text in the same PR: a reviewer judges against the rule as written, not against a reason in the PR body. When the host asked for the exception, cite their message id in the new text; when no one did, stop and ask (an agent reports NEEDS_CONTEXT) before building on it.

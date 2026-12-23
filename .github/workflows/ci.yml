@@ -597,7 +597,7 @@ jobs:
         run: |
           set -o pipefail
           log="$RUNNER_TEMP/real-hdiutil.log"
-          cargo test --locked ${{ matrix.features }} --lib private_image::tests::real -- --ignored 2>&1 | tee "$log"
+          cargo test --locked ${{ matrix.features }} --lib private_image::tests::real -- --ignored --show-output 2>&1 | tee "$log"
           grep -q '^test result: ok\. 4 passed; 0 failed' "$log" || { echo "expected all four real hdiutil tests to run"; exit 1; }
       - name: Clippy
         if: matrix.rust
