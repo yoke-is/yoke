@@ -197,6 +197,14 @@ pub fn is_over(status: Option<&str>) -> bool {
     )
 }
 
+/// The messages kept for `agent` of `project`, whichever thread they were sent in.
+pub fn for_agent(dir: &Path, project: &str, agent: &str) -> io::Result<Vec<Entry>> {
+    let _one = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut entries = read(dir)?.entries;
+    entries.retain(|e| e.project == project && e.agent == agent);
+    Ok(entries)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

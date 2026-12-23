@@ -587,6 +587,30 @@ impl Threads {
         }
     }
 
+    /// Whether a person's message kept for `cook` ([`crate::waiting`]) still waits for its answer.
+    /// The swarm shows no ticket for one that joined another, so an agent it calls idle can hold
+    /// one. Asked after the swarm says the agent is idle: a message joins only a queued ticket, so
+    /// none can join after that. What is kept can outlast the wait, since only a poll clears it, so
+    /// the thread says whether it is over; so does its age, once Yoke no longer looks for a reply.
+    pub(crate) fn holds_message(&self, dir: &Path, project: &str, cook: &str) -> bool {
+        let kept = match crate::waiting::for_agent(dir, project, cook) {
+            Ok(kept) => kept,
+            Err(e) => {
+                crate::report::record(&format!("waiting messages for {cook} can't be read: {e}"));
+                return true;
+            }
+        };
+        let now = now_ms();
+        kept.iter().any(|e| {
+            self.open_index(&e.thread, |index| {
+                let asked = index.asked.iter().find(|m| m.id == e.id);
+                let at = asked.map_or(e.at, |m| m.at);
+                !index.answered.contains(&e.id) && now.saturating_sub(at) < POLL_FOR_MS
+            })
+            .unwrap_or(true)
+        })
+    }
+
     /// Adds the note that message `m` isn't known to be picked up, for the person to act on.
     fn not_picked_up(
         &self,

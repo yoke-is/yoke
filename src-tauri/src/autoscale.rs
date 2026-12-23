@@ -1578,6 +1578,10 @@ impl Live<'_> {
         if current.kept.contains(&format!("{}:{}", p.id, c.name)) {
             return Err("That agent is kept".into());
         }
+        let dir = self.b.store().dir();
+        if crate::chat::Threads::new(dir).holds_message(dir, &p.id, &c.name) {
+            return Err("A person's message still waits for that agent".into());
+        }
         // Kitchen checks for active and queued work again immediately before the
         // command. A separate Kitchen client can still enqueue during that gap.
         crate::agents::clock_out(self.b, p, &c.name, false).map_err(action_error)?;
@@ -2031,6 +2035,50 @@ mod tests {
             .calls()
             .iter()
             .any(|args| args.iter().any(|arg| arg == "clock-out")));
+    }
+    #[test]
+    fn staffing_keeps_an_idle_agent_whose_joined_message_still_waits() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"Atlas","role":"eng","state":"idle","queued":0,"backend":"claude"}]}"#,
+        );
+        let p = rig.project("box", "chef", "/work/chef");
+        let dir = rig.bridge.store().dir();
+        crate::owners::hired(
+            rig.bridge.store(),
+            &p.id,
+            "Atlas",
+            crate::owners::current(&rig.bridge),
+        )
+        .unwrap();
+        let since = crate::owners::load(rig.bridge.store()).unwrap().projects[&p.id]["Atlas"].since;
+        let c = Change {
+            project: p.id.clone(),
+            host: "box".into(),
+            name: "Atlas".into(),
+            backend: "claude".into(),
+            hire: false,
+            work: false,
+            reviewer: false,
+            researcher: false,
+            owner_since: Some(since),
+            at: 1000,
+        };
+        let live = Live {
+            b: &rig.bridge,
+            paused: &|| false,
+        };
+        let entry = serde_json::from_value(serde_json::json!({
+            "id": "m2", "thread": p.id, "project": p.id, "agent": "Atlas", "ticket": "t0",
+            "at": crate::chat::now_ms(), "body": "Fix the map"
+        }));
+        crate::waiting::keep(dir, entry.unwrap()).unwrap();
+        assert!(
+            matches!(live.apply(&c), Err(ApplyError::Refused(reason)) if reason == "A person's message still waits for that agent")
+        );
+        assert!(!rig.calls().iter().any(|args| args[0] == "clock-out"));
+        std::fs::remove_file(dir.join("waiting-messages.json")).unwrap();
+        assert!(live.apply(&c).is_ok());
+        assert!(rig.calls().iter().any(|args| args[0] == "clock-out"));
     }
     #[test]
     fn switching_off_does_not_wait_for_a_remote_snapshot() {

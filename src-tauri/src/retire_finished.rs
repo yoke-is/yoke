@@ -201,6 +201,7 @@ fn ask(tasks: &[&beads::Bead]) -> String {
 /// Retire `cook`, idle for `idle` ms, if it is finished. `waited`: it has been idle for the long
 /// wait too, so a job still running, or a Board that can't be read, no longer keeps it. Such a
 /// Board still keeps one that was ever asked for a handoff, unless its answer to that ask counts.
+/// A person's message that still waits for its answer keeps it past the long wait too.
 /// Nothing is asked or retired once `stopped`, however long the reads before it took.
 pub fn look(
     b: &KitchenBridge,
@@ -258,7 +259,7 @@ pub fn look(
         if !mine.is_empty() {
             // Never a ticket on top of work it picked up since the window's read.
             crate::agents::check_idle(b, project, cook)?;
-            if stopped() {
+            if threads.holds_message(b.store().dir(), &project.id, cook) || stopped() {
                 return Ok(Look::Waiting);
             }
             let text = ask(&mine);
@@ -279,7 +280,7 @@ pub fn look(
         }
     }
     crate::agents::check_idle(b, project, cook)?;
-    if stopped() {
+    if threads.holds_message(b.store().dir(), &project.id, cook) || stopped() {
         return Ok(Look::Waiting);
     }
     crate::agents::clock_out_checked(b, project, cook)?;
@@ -756,6 +757,73 @@ mod tests {
             s.write(&again("m2"));
             assert_eq!(s.look(false).unwrap(), Look::Retired);
         }
+    }
+
+    /// A person's message to `agent`, sent `ago` ms ago, that joined a ticket which is over, so
+    /// the swarm shows nothing queued for it.
+    fn joined(s: &Swarm, id: &str, project: &str, agent: &str, ago: u64) {
+        let at = crate::chat::now_ms() - ago;
+        s.write(
+            &serde_json::from_value(serde_json::json!({
+                "type": "sent", "id": id, "at": at, "text": "Fix the map",
+                "to": project, "label": agent, "cook": agent, "ticket": "t0"
+            }))
+            .unwrap(),
+        );
+        let entry = serde_json::from_value(serde_json::json!({
+            "id": id, "thread": s.project.id, "project": project, "agent": agent,
+            "ticket": "t0", "at": at, "body": "Fix the map"
+        }));
+        crate::waiting::keep(s.rig.bridge.store().dir(), entry.unwrap()).unwrap();
+    }
+
+    #[test]
+    fn an_agent_is_kept_while_a_message_that_joined_another_ticket_waits() {
+        let ends = [
+            serde_json::json!({"type": "reply", "id": "m2", "at": 1, "file": "m2.md", "is_final": true, "text": "Done"}),
+            serde_json::json!({"type": "cancelled", "id": "m2", "at": 1}),
+        ];
+        for end in ends {
+            // With a task in progress it isn't asked for a handoff either: the message is first.
+            for board in [EMPTY, TASK] {
+                let s = Swarm::new(board);
+                joined(&s, "m2", &s.project.id, "eng", 60_000);
+                for waited in [false, true] {
+                    assert_eq!(s.look(waited).unwrap(), Look::Waiting, "{end}");
+                }
+                assert!(s.calls("clock-out").is_empty());
+                assert!(s.calls("ticket").is_empty());
+                // Over once the thread says so, though what was kept of it isn't cleared yet.
+                s.write(&serde_json::from_value(end.clone()).unwrap());
+                let next = if board == EMPTY {
+                    Look::Retired
+                } else {
+                    Look::Asked
+                };
+                assert_eq!(s.look(false).unwrap(), next, "{end}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_its_own_message_that_can_still_be_answered_keeps_an_agent() {
+        const DAY: u64 = 24 * 3_600_000;
+        let s = Swarm::new(EMPTY);
+        joined(&s, "m2", &s.project.id, "qa", 60_000);
+        joined(&s, "m3", "another-project", "eng", 60_000);
+        // Yoke stops looking for a reply after a day, so nothing would ever end this one's wait.
+        joined(&s, "m4", &s.project.id, "eng", DAY + 60_000);
+        assert_eq!(s.look(false).unwrap(), Look::Retired);
+    }
+
+    #[test]
+    fn an_agent_is_kept_while_the_waiting_messages_cant_be_read() {
+        let s = Swarm::new(EMPTY);
+        let kept = s.rig.bridge.store().dir().join("waiting-messages.json");
+        std::fs::write(&kept, "not json").unwrap();
+        assert_eq!(s.look(true).unwrap(), Look::Waiting);
+        std::fs::remove_file(kept).unwrap();
+        assert_eq!(s.look(true).unwrap(), Look::Retired);
     }
 
     #[test]
