@@ -133,8 +133,18 @@ describe("Ask again", () => {
 
     // The gaps grow past ten minutes: the wait, and its Cancel, last as long as Yoke keeps asking.
     const late = (await retried(5, 10 * MINUTE)).draw();
-    expect(lines(late, "m1")).toEqual([told, "Dragon has it and is busy, 10 min 0 s"]);
+    // By then the lead may have ended its turn on it with no word, so nothing says it has it.
+    const waits = [told, "Waiting for Dragon, who is busy, 10 min 0 s"];
+    expect(lines(late, "m1")).toEqual(waits);
     expect(late.querySelector(".working .cancel")).not.toBeNull();
+    // Nor does a fresh count of the tickets behind its turn.
+    const counted = await retried(5, 10 * MINUTE);
+    const was = app.state.status;
+    app.state.status = new Map([["p", { ...status, agents: [{ ...status.agents[0], queued: 1 }] }]]);
+    Object.assign(app.state, { statusReadAt: new Map([["p", Date.now()]]) });
+    expect(lines(counted.draw(), "m1")).toEqual(waits);
+    app.state.status = was;
+    Object.assign(app.state, { statusReadAt: undefined });
 
     const m = await retried(5, 1000);
     const el = m.draw();

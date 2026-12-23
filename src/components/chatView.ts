@@ -1486,7 +1486,7 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
   // Only this person's own messages; in a joined project the project owner's app drops it for them.
   const cancel = mine && mayCancel(roleIn(p.id), isGuestIn(p.id) ? state.joined : null, browserGuest) ? withContext(iconButton(Trash2, grouped ? `Cancel message to ${name}` : "Cancel this message", () => void cancelMessage(p, t), "cancel"), controlContext(`Cancel this message to ${name}`, p)) : null;
   if (cancel && isCancelling(t.id)) (cancel as HTMLButtonElement).disabled = true;
-  // After this long, neither "to pick it up" nor "working on it" is still known: an agent can take a
+  // After this long, none of "to pick it up", "has it" and "working on it" is still known: an agent can take a
   // message and end its turn with no word, or be busy with another by now.
   const long = waitState(t, Date.now()) === "slow";
   if (t.cook) {
@@ -1522,7 +1522,7 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
       : !sous || doubted || picked || unsure || long && sous.state !== "busy"
         ? `Waiting for ${name}`
         : sous.state === "busy"
-          ? isGuestIn(p.id) ? `Waiting for ${name}, who is busy` : busyLeadLine(name, queued)
+          ? isGuestIn(p.id) || long ? `Waiting for ${name}, who is busy` : busyLeadLine(name, queued)
           : `Waiting for ${name} to pick it up`;
   const err = chat.pollError.get(t.id);
   return waitingLine(lead, waitingSince(t), err ? ` · can't check for a reply right now (${err})` : null, cancel);
