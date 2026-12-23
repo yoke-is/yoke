@@ -388,6 +388,28 @@ it('shows at once a host message that another tab stored first', async () => {
   for (const tab of tabs) tab.stop();
 });
 
+it('forgets what was said of a removed agent in every tab, whichever stored the list', async () => {
+  const store = await BrowserStore.open(new IDBFactory()); await store.signIn({ sub: 'A', name: 'A', signedIn: true });
+  await store.write('A', { room, relay, key: encode(key), name: 'A', member: 'm', admitted: true, access: 'collaborator' });
+  const tabs = (await Promise.all([store.rooms('A'), store.rooms('A')])).map(([saved]) =>
+    new GuestRoom(store, 'A', saved, { fetch, token: async () => 'test', socket: () => { throw Error('unused'); }, persist: async () => {}, stale: () => {}, now: () => 1000, changed: () => {} }));
+  const bytes = (v: unknown) => new TextEncoder().encode(JSON.stringify(v));
+  const list = (seq: number, owner_agents: unknown[]) => ({ type: 'agents', from: 'host-id', seq, body: seal(key, 'host', 'agents', room, 'agents', bytes({ agents: [], owner_agents })) });
+  const scout = { member: 'm1', owner: 'Sam', name: 'scout', runtime: 'claude' };
+  const both = async (frame: { type: string }) => { for (const tab of tabs) await tab.onFrame(frame as Parameters<GuestRoom['onFrame']>[0]); };
+  await both({ type: 'hello', host: 'host-id', member: 'm', admitted: true, access: 'collaborator' } as { type: string });
+  await both(list(1, [scout]));
+  await tabs[1].flush();
+  await both({ type: 'presence', from: 'm1', body: seal(key, 'guest', 'presence', room, 'owner-agents', bytes({ v: 1, agents: [{ name: 'scout', state: 'running' }] })) } as { type: string });
+  expect(tabs.map(tab => tab.ownerHeard().length)).toEqual([1, 1]);
+  // The first tab has stored both lists before the second gets either.
+  const lists = [list(2, []), list(3, [scout])];
+  for (const tab of tabs) for (const frame of lists) await tab.onFrame(frame as Parameters<GuestRoom['onFrame']>[0]);
+  await tabs[1].flush();
+  expect(tabs.map(tab => tab.ownerHeard())).toEqual([[], []]);
+  for (const tab of tabs) tab.stop();
+});
+
 for (const entry of links) it(`shared native parse vector: ${entry.link}`, () => {
   const link = entry.link.replace('{room}', room).replace('{key}', encode(key));
   if (entry.relay) expect(parseLink(link, relay, [relay, 'https://relay-staging.yoke.is']).relay).toBe(entry.relay);
