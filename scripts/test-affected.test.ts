@@ -52,6 +52,7 @@ const REPO: Record<string, string> = {
   "src-tauri/src/speech.rs": "use crate::store;",
   "src-tauri/src/bin/probe.rs": "fn main() {}",
   "src-tauri-ios/src/store.rs": "use crate::chat;",
+  "src-tauri-ios/src/lib.rs": '// #[path = "../../src-tauri/src/team.rs"]\n#[path = "../../src-tauri/src/seal.rs"]\nmod seal;\nmod store;',
 };
 const read = (f: string) => REPO[f] ?? "";
 const picked = (...changed: string[]) => pick([...new Set([...Object.keys(REPO), ...changed])].sort(), read, changed);
@@ -134,6 +135,9 @@ it("tells apart the relay, the binaries and the phone", () => {
   expect(picked("hosting/gate.ts")).toMatchObject({ relay: true, untested: [] });
   expect(picked("src-tauri/src/bin/probe.rs")).toMatchObject({ rust: [], relay: false, binaries: true });
   expect(picked("src-tauri-ios/src/store.rs")).toMatchObject({ rust: [], phone: true });
+  // The phone's crate compiles this file of the Mac's too.
+  expect(picked("src-tauri/src/seal.rs")).toMatchObject({ rust: ["chat", "lib", "rooms", "seal"], phone: true });
+  expect(picked("src-tauri/src/team.rs").phone).toBe(false);
 });
 
 it("names the changed files it found no test for", () => {
