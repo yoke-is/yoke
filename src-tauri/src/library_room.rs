@@ -221,13 +221,20 @@ pub fn add_ask(new: crate::library::NewItem) -> Result<(Ask, Vec<u8>), String> {
     Ok((ask, payload))
 }
 
-/// What the window says when the host's app refused an add on a card: an older host can't read
-/// the card at all, which its parser's own words would only confuse.
-pub fn card_refusal(error: String) -> String {
-    if is_not_an_ask(&error) {
-        return CARD_HOST_UPDATE.into();
+/// Adds `new` to the host's Library through `send`, which gives the host's answer. An older host
+/// can't read an add on a card at all, which its parser's own words would only confuse.
+pub fn add(
+    new: crate::library::NewItem,
+    send: impl FnOnce(&Ask, &[u8]) -> Result<(Reply, Vec<u8>), String>,
+) -> Result<crate::library::Item, String> {
+    let on_card = new.card.is_some();
+    let (ask, payload) = add_ask(new)?;
+    match send(&ask, &payload) {
+        Ok((Reply::Added { item }, _)) => Ok(item),
+        Ok(_) => Err(OTHER_REPLY.into()),
+        Err(e) if on_card && is_not_an_ask(&e) => Err(CARD_HOST_UPDATE.into()),
+        Err(e) => Err(e),
     }
-    error
 }
 
 /// What the window says when the host's Yoke predates adding on a card over the room.
@@ -596,6 +603,24 @@ mod tests {
         assert_eq!(header(Some("yoke-t1"))["card"], "yoke-t1");
         // A host from before cards refuses a field it doesn't know, even an empty one.
         assert!(header(None).get("card").is_none());
+    }
+
+    #[test]
+    fn only_an_add_on_a_card_says_an_older_host_needs_an_update() {
+        let refused = |card: Option<&str>, error: &str| {
+            let new = crate::library::NewItem {
+                kind: Some(crate::library::Kind::Text),
+                text: Some("words".into()),
+                card: card.map(str::to_owned),
+                ..Default::default()
+            };
+            add(new, |_, _| Err(error.into())).unwrap_err()
+        };
+        // As a guest's app hands on the host's words: with a capital and a full stop.
+        let unread = "Not a Library ask: unknown field `card`.";
+        assert_eq!(refused(Some("yoke-t1"), unread), CARD_HOST_UPDATE);
+        assert_eq!(refused(None, unread), unread);
+        assert_eq!(refused(Some("yoke-t1"), TOO_MUCH), TOO_MUCH);
     }
 
     #[test]

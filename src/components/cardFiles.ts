@@ -43,10 +43,8 @@ export async function addToCard(p: Project, card: string, files: readonly File[]
     try {
       const item = await call<LibraryItem>("library_add", { id: p.id, item: { kind: "file", title: f.name, mime: f.type, data: await blobToBase64(f), card } });
       keptInLibrary(p.id, item);
-      // A Library whose read failed holds no list to put it in: read it again, so it shows.
-      const items = libraryItemsIn(p);
-      if (items === "unread") readLibrary(p);
-      else if (!Array.isArray(items)) libraryItemsIn(p, true);
+      // A Library not read yet, or whose read failed, holds no list to put it in: read it, so it shows.
+      if (!Array.isArray(libraryItemsIn(p))) readLibrary(p);
     } catch (e) {
       reasons.set(f.name, `Couldn't add ${f.name}: ${plainWords(call, e, { from: "Yoke", failed: "something went wrong." })}`);
     } finally {
@@ -67,7 +65,8 @@ export function cardFilesKey(p: Project, card: string): string {
 }
 
 /** The card's Files: a tile for each item added on it, and for the host a way to add more, by
- *  the button or by dropping files on the section, as for an invited person who may add. Null when there is nothing to show or do. */
+ *  the button or by dropping files on the section; an invited person who `mayAdd` gets it too.
+ *  Null when there is nothing to show or do. */
 export function cardFiles(p: Project, card: string, epic: boolean): HTMLElement | null {
   const items = libraryItemsIn(p);
   const mine = Array.isArray(items) ? cardItems(items, card) : [];

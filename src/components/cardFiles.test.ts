@@ -8,11 +8,11 @@ vi.mock("../role", () => ({ roleIn: () => role.is, featuresIn: () => ({ library:
 const platform = vi.hoisted(() => ({ browserGuest: false }));
 vi.mock("../platform", () => platform);
 type Item = { id: string; title: string; card?: string; added_at: number };
-const library = vi.hoisted(() => ({ items: [] as Item[] | string, kept: [] as Item[], fresh: 0, read: 0 }));
+const library = vi.hoisted(() => ({ items: [] as Item[] | string, kept: [] as Item[], read: 0 }));
 vi.mock("./libraryView", async () => {
   const { h } = await import("../dom");
   return {
-    libraryItemsIn: (_p: unknown, fresh?: boolean) => (fresh && library.fresh++, library.items),
+    libraryItemsIn: () => library.items,
     libraryTile: (_p: unknown, i: Item) => h("button", { class: "lib-tile", "data-item": i.id }, i.title),
     readLibrary: () => library.read++,
     keptInLibrary: (_p: string, i: Item) => {
@@ -42,7 +42,6 @@ beforeEach(() => {
   platform.browserGuest = false;
   library.items = [];
   library.kept = [];
-  library.fresh = 0;
   library.read = 0;
 });
 
@@ -58,6 +57,7 @@ describe("a card's Files", () => {
     expect(empty.querySelector("h3")!.textContent).toBe("Files");
     expect(empty.querySelector("p.muted")!.textContent).toBe("Files added here are kept in the Library, labelled with this epic.");
     expect(empty.querySelector("button.card-files-add")!.textContent).toBe("Add files");
+    expect(empty.querySelector(".card-files-unread")).toBeNull();
     const out = held<Item>();
     app.call.mockReturnValueOnce(out.promise);
     const going = addToCard(p, "yoke-e1", [file("plan.png")]);
@@ -114,6 +114,15 @@ describe("a card's Files", () => {
     expect(cardFiles(p, "yoke-t1", false)!.querySelector(".lib-tile")!.textContent).toBe("a.png");
   });
 
+  it("an invited person whose Library read failed has it read again after their add", async () => {
+    invited("collaborator");
+    library.items = "The host didn't answer.";
+    const { addToCard } = await import("./cardFiles");
+    app.call.mockResolvedValueOnce({ id: "i1", title: "a.png", card: "yoke-t1", added_at: 1 });
+    await addToCard(p, "yoke-t1", [file("a.png")]);
+    expect(library.read).toBe(1);
+  });
+
   it("an invited person's Library not opened yet is read once after their add, so the file shows", async () => {
     invited("collaborator");
     library.items = "unread";
@@ -164,7 +173,7 @@ describe("a card's Files", () => {
     const { addToCard } = await import("./cardFiles");
     app.call.mockResolvedValueOnce({ id: "i1", title: "a.png", card: "yoke-t1", added_at: 1 });
     await addToCard(p, "yoke-t1", [file("a.png")]);
-    expect(library.fresh).toBe(1);
+    expect(library.read).toBe(1);
   });
 
   it("a failure from one add is kept while another add to the same card is still going", async () => {

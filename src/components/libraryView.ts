@@ -1030,8 +1030,8 @@ export function libraryItemsIn(p: Project, fresh = false): LibraryItem[] | "load
   return Array.isArray(s.items) || s.items === "loading" ? s.items : s.items.message;
 }
 
-/** Read the list once for an invited person whose Library hasn't been opened, so what they just
- *  added elsewhere shows: `libraryItemsIn` never asks the host for them. */
+/** Read the list once, so what was just added elsewhere shows. For an invited person too, whose
+ *  host `libraryItemsIn` never asks. */
 export function readLibrary(p: Project): void {
   void load(p, true);
 }

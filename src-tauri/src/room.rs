@@ -10268,8 +10268,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_card_add_an_older_host_cant_read_is_refused_in_words_and_keeps_nothing() {
-        use crate::library_room::{card_refusal, seal, Reply, CARD_HOST_UPDATE};
+    fn an_add_with_a_field_the_host_cant_read_is_refused_and_keeps_nothing() {
+        use crate::library_room::{seal, Reply, NOT_AN_ASK};
         let dir = tempfile::tempdir().unwrap();
         let mut h = admitted(dir.path(), &FakeSous::default());
         crate::store::keep_test_project(dir.path(), &h.room.project);
@@ -10283,8 +10283,7 @@ pub(crate) mod tests {
         let Some(Reply::Refused { error }) = answer_to(&mut h, ask, &sam()) else {
             panic!("an add with an unknown field is refused");
         };
-        assert_eq!(card_refusal(error), CARD_HOST_UPDATE);
-        assert_eq!(card_refusal(VIEWER_ONLY.into()), VIEWER_ONLY);
+        assert!(error.starts_with(NOT_AN_ASK), "{error}");
         let lib = crate::library::Library::of(dir.path(), &h.room.project).unwrap();
         assert!(lib.list().unwrap().is_empty());
     }
