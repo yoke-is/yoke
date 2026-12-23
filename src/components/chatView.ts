@@ -1300,8 +1300,8 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     }
   }
   else if ((wait === "working" || wait === "slow") && t.cook && stoppedSince(chat.threads.get(p.id) ?? [], t)) f.append(...again, interruptedWait(p, t, name, wait === "slow" && mine, grouped));
-  else if (told && none?.stopped) f.append(told);
-  // While Yoke keeps asking, the wait goes on, with its Cancel.
+  else if (told && none?.over) f.append(told);
+  // While Yoke looks for the answer, the wait goes on, with its Cancel.
   else if (wait === "working" || (wait === "slow" && none)) f.append(...(told ? [told] : again), working(p, t, target, mine, name, grouped));
   else if (wait === "slow") {
     f.append(

@@ -175,6 +175,30 @@ describe("Ask again", () => {
     vi.useRealTimers();
   });
 
+  it("doesn't take a researcher's findings for the lead's own words", async () => {
+    const found = (at: number) => [{ type: "reply", id: "m1", at: at - MINUTE, file: "found.md", seq: null, is_final: false, text: "A test timed out.", from: "researcher-1" }];
+    const el = (await retried(5, 1000, found)).draw();
+    expect(el.textContent).toContain("Dragon hasn't answered. Yoke has asked again 5 times");
+    vi.useRealTimers();
+  });
+
+  it("says only what is known of a named agent once a wait has lasted ten minutes", async () => {
+    status.agents.push({ name: "eng1", role: "eng", state: "idle", active: null });
+    try {
+      const wait = async (after: number) => {
+        const m = await retried(6, after);
+        const [sent, ...rest] = m.chat.threads.get("p")!;
+        m.chat.threads.set("p", [{ ...sent, cook: "eng1" }, ...rest] as never);
+        return [...m.draw().querySelectorAll(".working")].at(-1)!.textContent;
+      };
+      expect(await wait(1000)).toBe("Waiting for Dragon to pick it up, 1 s");
+      expect(await wait(11 * MINUTE)).toBe("Waiting for Dragon, 11 min 0 s");
+    } finally {
+      status.agents.pop();
+      vi.useRealTimers();
+    }
+  });
+
   it("counts as many retries as the core makes", async () => {
     const { AUTO_RETRIES } = await import("../thread");
     const core = readFileSync("src-tauri/src/chat/ask_again.rs", "utf8");
@@ -189,7 +213,9 @@ describe("Ask again", () => {
 
   it("says Yoke has stopped after its last try, and a day after the message when tries came late", async () => {
     const last = await retried(13, 1000);
-    expect(lines(last.draw(), "m1")).toEqual(["Dragon hadn't answered when Yoke stopped asking. It asked again 13 times.Ask again"]);
+    // Its answer is looked for until the day is over, and it can still be taken back till then.
+    expect(lines(last.draw(), "m1")).toEqual(["Dragon hadn't answered when Yoke stopped asking. It asked again 13 times.Ask again", "Waiting for Dragon, who is busy, 1 s"]);
+    expect(last.draw().querySelector(".working .cancel")).not.toBeNull();
     const day = 24 * 60 * MINUTE;
     const before = await retried(5, day - 311_000);
     expect(lines(before.draw(), "m1")[0]).toBe(told);

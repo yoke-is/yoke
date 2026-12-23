@@ -324,12 +324,13 @@ export const AUTO_RETRIES = 13;
 const TELL_AFTER = 5;
 
 /** What the thread says of a message Yoke has asked for again on its own often enough with no final
- *  answer; else null. `started`: its agent has written something on it. Yoke stops after its last try,
- *  or a day after the message was sent or a person last asked. */
-export function noAnswerYet(t: Turn, now: number): { tries: number; at: number; started: boolean; stopped: boolean } | null {
+ *  answer; else null. `started`: its agent has written something on it. `stopped`: Yoke asks no more,
+ *  after its last try or once it no longer looks for the answer (`over`). */
+export function noAnswerYet(t: Turn, now: number): { tries: number; at: number; started: boolean; stopped: boolean; over: boolean } | null {
   const { retry, at } = t.askedAgain ?? {};
   if (!retry || !at || retry < TELL_AFTER) return null;
-  return { tries: retry, at, started: t.replies.some((r) => !r.note), stopped: retry >= AUTO_RETRIES || !lookedFor(t, now) };
+  const over = !lookedFor(t, now);
+  return { tries: retry, at, started: t.replies.some((r) => !r.note && !r.from), stopped: over || retry >= AUTO_RETRIES, over };
 }
 
 export function waitState(t: Turn, now: number): "answered" | "cancelled" | "working" | "slow" {

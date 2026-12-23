@@ -130,7 +130,7 @@ impl Threads {
     }
 
     /// A send of `message`'s words may have arrived, though nothing shows it did.
-    fn may_have_arrived(&self, thread: &str, message: &str) {
+    pub(super) fn may_have_arrived(&self, thread: &str, message: &str) {
         let mut all = self.retry_held.lock().unwrap_or_else(|e| e.into_inner());
         all.entry(format!("{thread}/{message}"))
             .or_default()
@@ -389,7 +389,7 @@ impl Threads {
 }
 
 /// Whether the latest reminder of `message` still waits in its agent's queue, queued or being
-/// delivered. A swarm that can't be read doesn't hold a retry back.
+/// delivered, or may: a swarm that can't be read doesn't say.
 fn reminder_waits(
     bridge: &KitchenBridge,
     project: &Project,
@@ -407,10 +407,16 @@ fn reminder_waits(
     }) else {
         return false;
     };
+    // A move off a usage limit gives it to another agent as a new ticket.
+    let ticket = crate::limit_move::ticket_route(bridge.store(), &project.id, &ticket)
+        .map_or(ticket, |route| route.ticket);
     let status = bridge
         .kitchen_of(project)
         .and_then(|k| bridge.ticket_status(&k, &ticket));
-    matches!(status, Ok(Some(s)) if s == "queued" || s == "delivering")
+    match status {
+        Ok(status) => matches!(status.as_deref(), Some("queued" | "delivering")),
+        Err(_) => true,
+    }
 }
 
 /// The ticket `message`'s words last went with when they were sent again.
@@ -747,10 +753,73 @@ mod tests {
     }
 
     #[test]
-    fn a_message_that_joined_a_queued_one_is_left_to_the_waiting_list() {
+    fn a_reminder_waits_behind_one_moved_to_another_agent_and_while_the_swarm_cant_be_read() {
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t0");
+        s.says(&[("sous", idle())], &[("t0", "sous", "delivered")]);
+        assert_eq!(retries(&s, 0, 10), vec![10]);
+        // A move off a usage limit put the reminder, t1, in another agent's queue as t5.
+        fs::write(
+            s.rig.bridge.store().dir().join("limit-move-tickets.json"),
+            serde_json::json!({&s.project.id: {"t1": {"ticket": "t5", "cook": "basil", "at": 1}}})
+                .to_string(),
+        )
+        .unwrap();
+        let queued = |status: &str| {
+            s.says(
+                &[("sous", idle()), ("basil", idle())],
+                &[
+                    ("t0", "sous", "delivered"),
+                    ("t1", "sous", "interrupted"),
+                    ("t5", "basil", status),
+                ],
+            )
+        };
+        queued("queued");
+        assert_eq!(retries(&s, 40, 80), Vec::<u64>::new());
+        queued("completed");
+        // A progress note shows its agent has it without a read, but not whether t5 still waits.
+        s.add(Event::Reply {
+            id: "m1".into(),
+            at: s.sent + 85_000,
+            file: "m1.1.md".into(),
+            seq: Some(1),
+            is_final: false,
+            from: None,
+            text: "Looking into it".into(),
+        });
+        s.unreadable(true);
+        assert_eq!(retries(&s, 110, 140), Vec::<u64>::new());
+        s.unreadable(false);
+        assert_eq!(retries(&s, 170, 170), vec![170]);
+    }
+
+    #[test]
+    fn words_the_waiting_list_sent_again_say_so_when_they_go_once_more() {
         let s = Swarm::on(LOCAL);
         s.message("m1", "t0");
         failed(&s);
+        joined(&s);
+        let settle = |minute: u64| {
+            let at = s.sent + minute * 60_000;
+            (s.threads).settle_waiting(&s.rig.bridge, &s.project.id, &HashSet::new(), at);
+        };
+        settle(1);
+        settle(2);
+        assert_eq!(tickets(&s).len(), 1);
+        // The lead took that copy, and the list lets go of it. The thread knows only t0.
+        s.says(
+            &[("sous", idle())],
+            &[("t0", "sous", "failed"), ("t1", "sous", "completed")],
+        );
+        settle(3);
+        settle(5);
+        assert_eq!(retries(&s, 300, 300), vec![300]);
+        assert!(tickets(&s)[1].contains(MAYBE_SENT));
+    }
+
+    /// `m1` is with the waiting list, having joined the queued ticket t0.
+    fn joined(s: &Swarm) {
         crate::waiting::keep(
             s.rig.bridge.store().dir(),
             crate::waiting::Entry {
@@ -765,6 +834,14 @@ mod tests {
             },
         )
         .unwrap();
+    }
+
+    #[test]
+    fn a_message_that_joined_a_queued_one_is_left_to_the_waiting_list() {
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t0");
+        failed(&s);
+        joined(&s);
         assert_eq!(retries(&s, 0, 7200), Vec::<u64>::new());
     }
 

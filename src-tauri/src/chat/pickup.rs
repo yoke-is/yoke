@@ -573,6 +573,8 @@ impl Threads {
                             None
                         }
                     };
+                    // The thread doesn't record this copy, so any later one has to say so.
+                    self.may_have_arrived(thread, &e.id);
                     let again = waiting::Entry {
                         ticket: ticket.unwrap_or_else(|| e.ticket.clone()),
                         resent: true,
