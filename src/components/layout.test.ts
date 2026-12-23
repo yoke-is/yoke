@@ -542,6 +542,10 @@ describe("toolbar", () => {
       expect([pressed(), inline.inlineSketch(p.id)]).toEqual([["true", "false"], null]);
       press("Sketch");
       expect(inline.inlineSketch(p.id), "the same sketch, not a new one").toBe(sketch);
+      // Taken out of the project with it open: the chat, which says so, is what shows.
+      app.state.role = "guest";
+      app.state.joined = { room: p.id, member: "m", name: "Mary", access: "collaborator", admitted: true, removed: true, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [] };
+      expect(pressed()).toEqual(["true"]);
     } finally {
       inline.discardSketch(p.id);
       box.remove();

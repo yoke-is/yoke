@@ -195,7 +195,9 @@ function projectView(): "chat" | "board" | null {
 /** The bar under the app bar: Chat | Sketch on Discuss, the board's filters on Build. */
 export function buildBar(p: Project): HTMLElement {
   if (projectView() === "board") return h("div", { class: "sub-bar build-bar" }, boardFilters(p.id));
-  const sketching = !!inlineSketch(p.id);
+  // A Viewer can't attach a sketch, and someone shut out has no message box to draw over.
+  const canSketch = !viewing(p.id) && !guestShutOut(p.id);
+  const sketching = canSketch && !!inlineSketch(p.id);
   const tab = (glyph: Icon, word: string, says: string, pressed: boolean, go: () => void) => {
     const b = button([icon(glyph, 14), word], go, "");
     b.setAttribute("title", word);
@@ -205,8 +207,7 @@ export function buildBar(p: Project): HTMLElement {
   return h("div", { class: "sub-bar build-bar" },
     h("div", { class: "sub-seg discuss-views", role: "group", "aria-label": "Discuss views" },
       withShortcut(tab(ChatIcon, "Chat", `Show the chat with ${conciergeName(p)}`, !sketching, () => showChat(p)), "chat"),
-      // A Viewer can't attach a sketch, and someone shut out has no message box to draw over.
-      viewing(p.id) || guestShutOut(p.id) ? null : tab(SketchIcon, "Sketch", "Draw a sketch for your next message", sketching, () => void openSketch(p))));
+      canSketch ? tab(SketchIcon, "Sketch", "Draw a sketch for your next message", sketching, () => void openSketch(p)) : null));
 }
 
 /** Discuss's Sketch: the drawing canvas over `p`'s message box, whose Attach puts it in the next message. */
