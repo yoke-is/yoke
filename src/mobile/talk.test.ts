@@ -20,7 +20,7 @@ function make(over: { start?: () => Promise<void> } = {}) {
       on = f;
       return over.start?.() ?? Promise.resolve();
     }),
-    stop: vi.fn(async () => (log.push("stop"), heard)),
+    stop: vi.fn(async () => (log.push("stop"), { text: heard, interrupted: false })),
     cancel: vi.fn(async () => void log.push("cancel")),
     speak: vi.fn((t: string) => (log.push(`speak ${t}`), new Promise<void>((r) => (read = r)))),
     hush: vi.fn(async () => void log.push("hush")),
@@ -98,17 +98,38 @@ describe("Push to Talk", () => {
     t.talk.holdStart();
     await wait(TAP_MS);
     t.say("Ship it");
-    let words = (_: string) => {};
+    let words = (_: { text: string; interrupted: boolean }) => {};
     t.voice.stop.mockReturnValueOnce(new Promise((r) => (words = r)));
     t.talk.holdEnd();
     if (next === "hold") t.talk.holdStart();
     if (next === "speak") t.talk.toggleSpeak();
     if (next === "off") { t.talk.off(); t.at.place = "p2"; }
-    words("Ship it now");
+    await flush();
+    expect(t.voice.start).toHaveBeenCalledTimes(1);
+    words({ text: "Ship it now", interrupted: false });
     await flush();
     expect(t.sent).toEqual(["Ship it now"]);
     expect(t.voice.cancel).not.toHaveBeenCalled();
     expect(t.talk.view().phase).toBe(next === "off" ? "idle" : "listening");
+  });
+
+  it("letting go of a hold that still waits for the last message doesn't cut that message short", async () => {
+    const t = make();
+    t.talk.holdStart();
+    await wait(TAP_MS);
+    t.say("Ship it, but");
+    let words = (_: { text: string; interrupted: boolean }) => {};
+    t.voice.stop.mockReturnValueOnce(new Promise((r) => (words = r)));
+    t.talk.holdEnd();
+    t.talk.holdStart();
+    await wait(TAP_MS);
+    t.talk.holdEnd();
+    t.talk.toggleSpeak();
+    t.talk.off();
+    words({ text: "Ship it, but not main", interrupted: false });
+    await flush();
+    expect(t.sent).toEqual(["Ship it, but not main"]);
+    expect(t.log).toEqual(["start"]);
   });
 
   it("says why the mic didn't open, and when nothing was heard", async () => {
@@ -136,6 +157,16 @@ describe("Speak", () => {
     await wait(PAUSE_MS * 2);
     expect([t.sent, t.kept]).toEqual([[], ["Delete the"]]);
     expect(t.talk.view()).toMatchObject({ speak: false, phase: "idle", problem: expect.stringContaining("took the sound") });
+
+    const s = make();
+    s.talk.toggleSpeak();
+    await flush();
+    s.say("Ship it");
+    s.voice.stop.mockResolvedValueOnce({ text: "Ship it", interrupted: true });
+    await wait(PAUSE_MS);
+    expect(s.sent).toEqual(["Ship it"]);
+    expect(s.talk.view()).toMatchObject({ speak: false, phase: "idle", problem: expect.stringContaining("Speak is off") });
+    expect(s.voice.start).toHaveBeenCalledTimes(1);
 
     const r = make();
     r.voice.speak.mockRejectedValueOnce({ code: "interrupted" });

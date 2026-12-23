@@ -52,6 +52,8 @@ export function createChat(deps: ChatDeps): Chat {
   let pending: Pending[] = [];
   let count = 0;
   const drafts = new Map<string, string>();
+  /** Projects whose text box holds words that were heard but cut off, which only a tap sends. */
+  const unsure = new Set<string>();
   const drawn = new Map<string, { sig: string; el: HTMLElement }>();
 
   const head = h("header", { class: "phone-head chat-head" });
@@ -92,16 +94,17 @@ export function createChat(deps: ChatDeps): Chat {
     fit();
   }
 
-  /** What was said goes after what was typed, as one message. */
+  /** What was said goes after what was typed, as one message; words cut off earlier stay behind. */
   function sendSpoken(project: string, words: string) {
-    const text = withDraft(project, words);
-    setDraft(project, "");
+    const text = unsure.has(project) ? words : withDraft(project, words);
+    if (!unsure.has(project)) setDraft(project, "");
     dispatch(project, text);
     if (s?.project.id === project) toEnd();
   }
 
   function keepSpoken(project: string, words: string) {
     setDraft(project, withDraft(project, words));
+    unsure.add(project);
   }
 
   function drawTalk() {
@@ -124,7 +127,10 @@ export function createChat(deps: ChatDeps): Chat {
   }
 
   box.addEventListener("input", () => {
-    if (s) drafts.set(s.project.id, box.value);
+    if (s) {
+      drafts.set(s.project.id, box.value);
+      unsure.delete(s.project.id);
+    }
     fit();
   });
 
@@ -141,6 +147,7 @@ export function createChat(deps: ChatDeps): Chat {
     const text = box.value.trim();
     box.value = "";
     drafts.delete(s.project.id);
+    unsure.delete(s.project.id);
     dispatch(s.project.id, text);
     fit();
     toEnd();

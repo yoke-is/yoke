@@ -40,7 +40,7 @@ function core() {
       window.core.hear = (text) => { window.core.heard = text; onHeard.onmessage({ kind: 'words', text }); };
       window.core.heard = '';
     },
-    'plugin:yoke-voice|stop': () => ({ text: window.core.heard }),
+    'plugin:yoke-voice|stop': () => ({ text: window.core.heard, interrupted: false }),
     'plugin:yoke-voice|speak': () => new Promise((r) => { window.core.readDone = r; }),
     'plugin:app|version': () => '0.1.0',
     'plugin:event|listen': ({ event, handler }) => ((on[event] ??= []).push(handler), handler),

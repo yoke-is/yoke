@@ -12,8 +12,9 @@ export type Heard =
 export interface Voice {
   /** Opens the mic, asking for permission the first time. Settles once it is listening. */
   start(on: (h: Heard) => void): Promise<void>;
-  /** Closes the mic; everything heard. */
-  stop(): Promise<string>;
+  /** Closes the mic; everything heard, once the phone has read the last of it. `interrupted`: a call
+   *  came in, or the app left the screen, meanwhile. */
+  stop(): Promise<{ text: string; interrupted: boolean }>;
   /** Closes the mic and drops what it heard, including a start still asking for permission. */
   cancel(): Promise<void>;
   /** Reads `text` aloud; settles when it is read, or was hushed. Rejects with the code
@@ -88,6 +89,10 @@ export function createTalk(d: TalkDeps): Talk {
   let pause: ReturnType<typeof setTimeout> | undefined;
   let queue: string[] = [];
   let quickEnds = 0;
+  /** A recording being read to its end. A new start would cut it short, so it waits. */
+  let stopping: Promise<unknown> | null = null;
+  /** The mic was asked for, so it has to be closed. */
+  let asked = false;
 
   const set = (over: Partial<TalkView>) => {
     v = { ...v, ...over };
@@ -101,7 +106,8 @@ export function createTalk(d: TalkDeps): Talk {
     turn++;
     quiet();
     if (v.phase === "reading") d.voice.hush().catch(() => {});
-    else if (v.phase === "starting" || v.phase === "listening") d.voice.cancel().catch(() => {});
+    else if (asked) d.voice.cancel().catch(() => {});
+    asked = false;
   }
 
   function setAside() {
@@ -121,10 +127,14 @@ export function createTalk(d: TalkDeps): Talk {
   async function open(on: (h: Heard) => void): Promise<boolean> {
     const mine = ++turn;
     set({ phase: "starting", words: "", problem: null });
+    await stopping;
+    if (mine !== turn) return false;
+    asked = true;
     try {
       await d.voice.start((h) => mine === turn && on(h));
     } catch (e) {
       if (mine === turn) {
+        asked = false;
         heldAt = null;
         queue = [];
         set({ speak: false, phase: "idle", problem: startProblem(e) });
@@ -143,10 +153,20 @@ export function createTalk(d: TalkDeps): Talk {
     quiet();
     const seen = v.words;
     set({ phase: "finishing" });
-    const words = (await d.voice.stop().catch(() => seen)).trim() || seen.trim();
+    asked = false;
+    const stop = d.voice.stop().catch(() => ({ text: seen, interrupted: false }));
+    stopping = stop;
+    const { text, interrupted } = await stop;
+    if (stopping === stop) stopping = null;
+    const words = text.trim() || seen.trim();
     if (words) d.send(place, words);
     if (mine !== turn) return false;
     turn++;
+    if (interrupted && v.speak) {
+      queue = [];
+      set({ speak: false, phase: "idle", words: "", problem: "Something else took the sound, so Speak is off." });
+      return false;
+    }
     set({ phase: "idle", words: "" });
     if (!words && !v.speak) set({ problem: "Yoke didn't hear any words." });
     return true;

@@ -27,6 +27,7 @@ class VoicePlugin: Plugin, AVSpeechSynthesizerDelegate {
         /// Set by `stop`: takes the words once iOS has read the last of the audio.
         var finish: ((String) -> Void)?
         var over = false
+        var interrupted = false
         init(onHeard: Channel) { self.onHeard = onHeard }
     }
 
@@ -84,8 +85,8 @@ class VoicePlugin: Plugin, AVSpeechSynthesizerDelegate {
     @objc public func stop(_ invoke: Invoke) {
         DispatchQueue.main.async {
             self.turn += 1
-            guard let r = self.recording else { return invoke.resolve(["text": ""]) }
-            r.finish = { invoke.resolve(["text": $0]) }
+            guard let r = self.recording else { return invoke.resolve(["text": "", "interrupted": false]) }
+            r.finish = { [unowned r] text in invoke.resolve(["text": text, "interrupted": r.interrupted]) }
             self.closeMic(r)
             if r.over { return self.settle(r) }
             r.request.endAudio()
@@ -159,6 +160,7 @@ class VoicePlugin: Plugin, AVSpeechSynthesizerDelegate {
     private func ended(_ r: Recording, interrupted: Bool = false) {
         guard !r.over else { return }
         r.over = true
+        r.interrupted = interrupted
         closeMic(r)
         release()
         if r.finish != nil { settle(r) } else { r.onHeard.send(["kind": "ended", "interrupted": interrupted]) }

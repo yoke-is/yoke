@@ -17,7 +17,7 @@ const base = (over: Partial<ChatState> = {}): ChatState => ({
 });
 
 function fakeVoice() {
-  return { start: vi.fn(async (_on: (h: Heard) => void) => {}), stop: vi.fn(async () => ""), cancel: vi.fn(async () => {}), speak: vi.fn(async (_t: string) => {}), hush: vi.fn(async () => {}) };
+  return { start: vi.fn(async (_on: (h: Heard) => void) => {}), stop: vi.fn(async () => ({ text: "", interrupted: false })), cancel: vi.fn(async () => {}), speak: vi.fn(async (_t: string) => {}), hush: vi.fn(async () => {}) };
 }
 
 function mount(send = vi.fn(async (_p: string, _t: string) => "c1")) {
@@ -132,11 +132,56 @@ describe("talking in the phone's chat", () => {
     expect(deps.voice.speak.mock.calls.map(([t]) => t)).toEqual(["See the PR.", "Done."]);
     vi.useFakeTimers();
     type("@eng1");
-    deps.voice.stop.mockResolvedValueOnce("ship it");
+    deps.voice.stop.mockResolvedValueOnce({ text: "ship it", interrupted: false });
     deps.voice.start.mock.lastCall![0]({ kind: "words", text: "ship it" });
     await vi.advanceTimersByTimeAsync(3_000);
     vi.useRealTimers();
     expect(deps.send).toHaveBeenCalledWith("p1", "@eng1 ship it");
+  });
+
+  it("words cut off by opening another project wait in their own, and only a tap sends them", async () => {
+    const { chat, deps, box, tap } = mount();
+    const hears = (text: string) => deps.voice.start.mock.lastCall![0]({ kind: "words", text });
+    tap("Speak");
+    await flush();
+    hears("Delete the");
+    chat.update(base({ project: { id: "p2", name: "site" } }));
+    expect(box.value).toBe("");
+    chat.update(base());
+    expect(box.value).toBe("Delete the");
+    expect(deps.send).not.toHaveBeenCalled();
+    vi.useFakeTimers();
+    tap("Speak");
+    await flush();
+    hears("Status?");
+    await vi.advanceTimersByTimeAsync(3_000);
+    vi.useRealTimers();
+    expect(deps.send.mock.calls).toEqual([["p1", "Status?"]]);
+    expect(box.value).toBe("Delete the");
+    tap("Send");
+    expect(deps.send).toHaveBeenLastCalledWith("p1", "Delete the");
+  });
+
+  it("what was let go to be sent goes to the project it was said in, once another is open", async () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
+    const { chat, deps, type } = mount();
+    type("@eng1");
+    const hold = [...chat.el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Push to Talk")!;
+    hold.setPointerCapture = () => {};
+    hold.dispatchEvent(new PointerEvent("pointerdown", { button: 0 }));
+    await flush();
+    deps.voice.start.mock.lastCall![0]({ kind: "words", text: "ship it" });
+    now.mockReturnValue(2_000);
+    let words = (_: { text: string; interrupted: boolean }) => {};
+    deps.voice.stop.mockReturnValueOnce(new Promise((r) => (words = r)));
+    hold.dispatchEvent(new PointerEvent("pointerup", { button: 0 }));
+    chat.update(base({ project: { id: "p2", name: "site" } }));
+    words({ text: "ship it", interrupted: false });
+    await flush();
+    now.mockRestore();
+    expect(deps.send.mock.calls).toEqual([["p1", "@eng1 ship it"]]);
+    chat.update(base());
+    expect(chat.el.querySelector("textarea")!.value).toBe("");
   });
 
   it("leaving the chat turns it off", async () => {
