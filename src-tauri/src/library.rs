@@ -160,7 +160,7 @@ impl Item {
     }
 }
 
-/// The [`Artifact::Picture`] source of a sketch sent with a message.
+/// The [`Artifact::Picture`] source of a sketch attached to a message.
 pub(crate) const SKETCHES: &str = "sketch";
 
 /// An artifact from a successful action on this Mac.
@@ -576,7 +576,8 @@ impl Library {
                 bytes
             }
         };
-        self.write_item_file(&mut item, &bytes)?;
+        let ext = extension(item.kind, &item.title, &item.mime);
+        self.write_item_file(&mut item, &bytes, &ext)?;
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let staged = item.file.as_deref().and_then(|f| self.file_path(f));
         if !still().inspect_err(|_| self.drop_file(&item))? || staged.is_some_and(|p| !p.exists()) {
@@ -601,12 +602,12 @@ impl Library {
         artifact: Artifact<'_>,
         by: &str,
         now: u64,
-    ) -> io::Result<()> {
+    ) -> io::Result<Option<Item>> {
         let library = Self::of(store.dir(), project)?;
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         match store.get_project(project) {
             Ok(_) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e),
         }
         let mut index = library.read()?;
@@ -631,7 +632,7 @@ impl Library {
                         now.saturating_sub(removed.at) < KEEP_REMOVED_MS && same(&removed.item)
                     })
                 {
-                    return Ok(());
+                    return Ok(None);
                 }
                 let mut item = Item::new(Kind::Url, title, by, now, false);
                 item.set_url(url);
@@ -648,7 +649,7 @@ impl Library {
                     .and_then(|name| name.to_str())
                     .ok_or_else(|| invalid("That picture has no name."))?;
                 if !index.kept_pictures.insert(format!("{source}/{name}")) {
-                    return Ok(());
+                    return Ok(None);
                 }
                 let limit = limit.min(MAX_BYTES as u64);
                 let file = fs::OpenOptions::new()
@@ -669,14 +670,13 @@ impl Library {
                 (item, bytes)
             }
         };
-        library.write_item_file(&mut item, &bytes)?;
-        library.write_added(index, item, true)?;
-        Ok(())
+        // A picture is a PNG, checked above, whatever its title ends in ("Match v1.2").
+        library.write_item_file(&mut item, &bytes, "png")?;
+        library.write_added(index, item, true).map(Some)
     }
 
-    fn write_item_file(&self, item: &mut Item, bytes: &[u8]) -> io::Result<()> {
+    fn write_item_file(&self, item: &mut Item, bytes: &[u8], ext: &str) -> io::Result<()> {
         if item.kind != Kind::Url {
-            let ext = extension(item.kind, &item.title, &item.mime);
             let name = format!("{}.{ext}", item.id);
             fs::create_dir_all(self.files())?;
             write_new(&self.files().join(&name), bytes)?;

@@ -27,6 +27,7 @@ beforeEach(async () => {
   prompts.note.clear();
   prompts.answered.clear();
   prompts.missed.clear();
+  prompts.closed?.clear();
   app.call.mockReset();
   app.state.role = "host";
   app.state.status.set("p", busySous);
@@ -154,9 +155,10 @@ describe("an agent waiting at a prompt", () => {
     expect(prompts.open.has("p")).toBe(false);
   });
 
-  it("stays up through every read that still shows it, then leaves a note saying why it closed", async () => {
-    const { prompts, readPrompts } = await import("../agentPrompts");
+  it("stays up through every read that still shows it, then stays in place with its question, no buttons and no claim that it was answered", async () => {
+    const { prompts, readPrompts, listsPrompts } = await import("../agentPrompts");
     const { promptCards } = await import("./promptCard");
+    expect(listsPrompts("p")).toBe(false);
     app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? [ask] : null));
     for (let i = 0; i < 3; i++) await readPrompts(p as never, busySous as never);
     expect(promptCards(p as never).map((c) => c.querySelector("h3")?.textContent)).toEqual(["Concierge is waiting on you"]);
@@ -167,8 +169,19 @@ describe("an agent waiting at a prompt", () => {
     expect(prompts.note.has("p")).toBe(false);
     await readPrompts(p as never, busySous as never);
     expect(prompts.open.has("p")).toBe(false);
-    const cards = promptCards(p as never);
-    expect(cards.map((c) => c.textContent)).toEqual(["Concierge's question closed without an answer from here: it was answered in its terminal, or is no longer needed."]);
+    expect(listsPrompts("p")).toBe(true);
+    for (let draw = 0; draw < 2; draw++) {
+      const cards = promptCards(p as never);
+      expect(cards).toHaveLength(1);
+      expect(cards[0].querySelector('[role="status"]')!.textContent).toBe("Concierge stopped asking.");
+      expect(cards[0].querySelector(".about")!.textContent).toBe("Bash command\ngit push origin main");
+      expect(cards[0].querySelector(".question")!.textContent).toBe("Do you want to proceed?");
+      expect(cards[0].querySelectorAll("button")).toHaveLength(0);
+      // The source line is there for its height alone; dev/closedPromptPlace.check.mjs sees that it's hidden.
+      cards[0].querySelector(".source")!.remove();
+      expect(cards[0].textContent).not.toMatch(/answer|waiting/i);
+    }
+    expect(prompts.note.has("p")).toBe(false);
   });
 
   it("keeps the card when a read misses it once and the next shows it again", async () => {
@@ -185,22 +198,124 @@ describe("an agent waiting at a prompt", () => {
     expect(prompts.note.has("p")).toBe(false);
   });
 
-  it("keeps a closing note when the prompt left standing comes back in another place", async () => {
+  it("keeps a closed card when the prompt left standing comes back in another place", async () => {
     const { prompts, readPrompts } = await import("../agentPrompts");
     const other = { ...ask, id: "pother", agent: "ops" };
     const third = { ...ask, id: "pthird", agent: "app" };
     app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? [ask, other, third] : null));
     await readPrompts(p as never, busySous as never);
-    // ask is missed once, then twice: it closes with its note.
+    // ask is missed once, then twice: it closes.
     app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? [other, third] : null));
     await readPrompts(p as never, busySous as never);
     await readPrompts(p as never, busySous as never);
-    expect(prompts.note.get("p")).toContain("question closed without an answer from here");
-    // other is missed once and kept: the set is unchanged, so the note stays.
+    expect(prompts.closed.get("p")).toEqual([ask]);
+    // other is missed once and kept: the set is unchanged.
     app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? [third] : null));
     await readPrompts(p as never, busySous as never);
     expect(prompts.open.get("p")?.map((x) => x.id).sort()).toEqual(["pother", "pthird"]);
-    expect(prompts.note.get("p")).toContain("question closed without an answer from here");
+    expect(prompts.closed.get("p")).toEqual([ask]);
+    // Missed again, other closes too, and each closed card stays its own.
+    await readPrompts(p as never, busySous as never);
+    expect(prompts.closed.get("p")).toEqual([ask, other]);
+  });
+
+  it("keeps each card's place as others are missed and close", async () => {
+    const { readPrompts } = await import("../agentPrompts");
+    const { promptCards } = await import("./promptCard");
+    const other = { ...ask, id: "pother", agent: "ops" };
+    const placed = (cards: HTMLElement[]) => cards.map((c) => [c.dataset.ask, c.querySelectorAll("button").length]);
+    let screens = [ask, other];
+    app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? screens : null));
+    await readPrompts(p as never, busySous as never);
+    expect(placed(promptCards(p as never))).toEqual([["pabc", 3], ["pother", 3]]);
+    // A read that lists them the other way round moves nothing.
+    screens = [other, ask];
+    await readPrompts(p as never, busySous as never);
+    expect(placed(promptCards(p as never))).toEqual([["pabc", 3], ["pother", 3]]);
+    screens = [other];
+    await readPrompts(p as never, busySous as never);
+    expect(placed(promptCards(p as never))).toEqual([["pabc", 3], ["pother", 3]]);
+    await readPrompts(p as never, busySous as never);
+    expect(placed(promptCards(p as never))).toEqual([["pabc", 0], ["pother", 3]]);
+    app.state.role = "guest";
+    expect(promptCards(p as never)).toEqual([]);
+  });
+
+  it("gives its closed card's place to what that agent asks next, the same question included", async () => {
+    const { prompts, readPrompts } = await import("../agentPrompts");
+    const { promptCards } = await import("./promptCard");
+    for (const next of [ask, { ...ask, id: "pnext", question: "Overwrite it?" }]) {
+      prompts.closed.clear();
+      prompts.open.set("p", [ask]);
+      app.call.mockImplementation(async () => []);
+      await readPrompts(p as never, busySous as never);
+      await readPrompts(p as never, busySous as never);
+      expect(prompts.closed.get("p")).toEqual([ask]);
+      app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? [next] : null));
+      await readPrompts(p as never, busySous as never);
+      const cards = promptCards(p as never);
+      expect(cards.map((c) => [c.querySelector(".question")!.textContent, c.querySelectorAll("button").length])).toEqual([[next.question, 3]]);
+    }
+  });
+
+  it("puts an agent's next question where its last one was, above the other agents' cards", async () => {
+    const { prompts, readPrompts } = await import("../agentPrompts");
+    const { promptCards } = await import("./promptCard");
+    const other = { ...ask, id: "pother", agent: "ops" };
+    const next = { ...ask, id: "pnext" };
+    const placed = () => promptCards(p as never).map((c) => [c.dataset.ask, c.querySelectorAll("button").length]);
+    let screens = [ask, other];
+    app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? screens : null));
+    // Straight from one question to the next: its one screen asks only the new one.
+    await readPrompts(p as never, busySous as never);
+    screens = [other, next];
+    await readPrompts(p as never, busySous as never);
+    expect(placed()).toEqual([["pnext", 3], ["pother", 3]]);
+    // After the last one closed on its own.
+    screens = [other];
+    await readPrompts(p as never, busySous as never);
+    await readPrompts(p as never, busySous as never);
+    expect(placed()).toEqual([["pnext", 0], ["pother", 3]]);
+    screens = [other, ask];
+    await readPrompts(p as never, busySous as never);
+    expect(placed()).toEqual([["pabc", 3], ["pother", 3]]);
+    expect([...prompts.order.keys()].sort()).toEqual(["pabc", "pother"]);
+  });
+
+  it("closes with no card of its own when that agent already asks something else", async () => {
+    const { prompts, readPrompts } = await import("../agentPrompts");
+    prompts.open.set("p", [ask]);
+    app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? [{ ...ask, id: "pnext" }] : null));
+    await readPrompts(p as never, busySous as never);
+    expect(prompts.open.get("p")?.map((x) => x.id)).toEqual(["pnext"]);
+    expect(prompts.closed.has("p")).toBe(false);
+  });
+
+  it("takes a closed card away after a minute, each on its own time", async () => {
+    vi.useFakeTimers();
+    try {
+      const { prompts, readPrompts } = await import("../agentPrompts");
+      const other = { ...ask, id: "pother", agent: "ops" };
+      prompts.open.set("p", [ask, other]);
+      app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? [other] : null));
+      await readPrompts(p as never, busySous as never);
+      await readPrompts(p as never, busySous as never);
+      await vi.advanceTimersByTimeAsync(40_000);
+      app.call.mockImplementation(async () => []);
+      await readPrompts(p as never, busySous as never);
+      await readPrompts(p as never, busySous as never);
+      expect(prompts.closed.get("p")).toEqual([ask, other]);
+      await vi.advanceTimersByTimeAsync(19_000);
+      expect(prompts.closed.get("p")).toEqual([ask, other]);
+      app.render.mockClear();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(prompts.closed.get("p")).toEqual([other]);
+      expect(app.render).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(40_000);
+      expect(prompts.closed.has("p")).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("forgets a miss once the prompt is answered from here", async () => {
@@ -215,13 +330,15 @@ describe("an agent waiting at a prompt", () => {
     expect(prompts.missed.size).toBe(0);
   });
 
-  it("leaves no closing note for a prompt answered from here", async () => {
+  it("leaves no closed card for a prompt answered from here", async () => {
     const { prompts, readPrompts, answerPrompt } = await import("../agentPrompts");
     app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? [ask] : "pressed"));
     await readPrompts(p as never, busySous as never);
     await answerPrompt(p as never, ask, 1);
     app.call.mockImplementation(async () => []);
     await readPrompts(p as never, busySous as never);
+    await readPrompts(p as never, busySous as never);
+    expect(prompts.closed.has("p")).toBe(false);
     expect(prompts.note.has("p")).toBe(false);
   });
 });
@@ -243,11 +360,10 @@ describe("an agent whose screen can't be read", () => {
     expect(shown()).toEqual(["pabc", "pbea"]);
     await readPrompts(p as never, all as never);
     expect(shown()).toEqual(["pabc"]);
-    expect(prompts.note.get("p")).toBe("bea's question closed without an answer from here: it was answered in its terminal, or is no longer needed.");
-    prompts.note.clear();
+    expect(prompts.closed.get("p")).toEqual([bea]);
     for (let i = 0; i < 5; i++) await readPrompts(p as never, all as never);
     expect(shown()).toEqual(["pabc"]);
-    expect(prompts.note.has("p")).toBe(false);
+    expect(prompts.closed.get("p")).toEqual([bea]);
     // Readable again and gone: two misses close it, none of them from before.
     read([], []);
     await readPrompts(p as never, all as never);
@@ -342,12 +458,14 @@ describe("an optional offer on an agent's screen", () => {
     expect(tipAgents(p as never)).toEqual([]);
   });
 
-  it("closes without a note", async () => {
+  it("closes without a card or a note", async () => {
     const { prompts, readPrompts } = await import("../agentPrompts");
     app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? [offer] : null));
     await readPrompts(p as never, busySous as never);
     app.call.mockImplementation(async () => []);
     await readPrompts(p as never, busySous as never);
+    await readPrompts(p as never, busySous as never);
+    expect(prompts.closed.has("p")).toBe(false);
     expect(prompts.note.has("p")).toBe(false);
   });
 });

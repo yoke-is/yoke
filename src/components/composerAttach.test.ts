@@ -281,6 +281,35 @@ it("adds a snapshot of the sketch to the Library under its name, attaching nothi
  }finally{at.resetAttachments();}
 });
 
+it("puts an attached sketch in the Library before its message is sent, and keeps it attached when that fails",async()=>{
+ const {composer}=await import("./composer");const at=await import("./attachments");const {observeStop}=await import("../stopSignal");observeStop(false);
+ const scene=JSON.stringify({type:"excalidraw",elements:[{id:"stroke"}],files:{}});let change:(value:{text:string;empty:boolean})=>void=()=>{};
+ at.useCanvasAdapter(async()=>({mount:(_host,_initial,onChange)=>{change=onChange;return{destroy:vi.fn(),toScene:()=>scene,toPng:async()=>new Blob(["picture"])};},preview:async()=>new Blob(["picture"])}));
+ let saves=0;let fail=false;
+ call.mockImplementation(async(cmd:string,args?:Record<string,unknown>)=>{
+  if(cmd==="drawing_save")return `/tmp/Sketch-0${++saves}.png`;
+  if(cmd==="chat_attach"){const path=String(args?.path);return{path,name:path.split("/").pop(),...(path.endsWith(".png")?{image:"data:image/png;base64,YQ=="}:{})};}
+  if(cmd==="library_add_sketch"){if(fail)throw{kind:"io",message:"The disk is full."};return{id:"01K",kind:"file",title:String(args?.title)};}
+  return null;
+ });
+ call.mockClear();
+ const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
+ const attachOne=async(words:string)=>{
+  document.querySelector<HTMLButtonElement>('[aria-label="Draw on a canvas"]')!.click();await flush();change({text:scene,empty:false});
+  const note=document.querySelector<HTMLInputElement>('.inline-sketch input')!;note.value=words;note.dispatchEvent(new Event("input"));
+  document.querySelector<HTMLButtonElement>('.inline-sketch .primary')!.click();await flush();
+ };
+ const kept=()=>call.mock.calls.filter(([cmd])=>cmd==="library_add_sketch").map(([,args])=>args);
+ try{
+  await attachOne("Move the logo");
+  expect(kept()).toEqual([{id:"p",sketch:"01",title:"Move the logo"}]);
+  expect(call.mock.calls.some(([cmd])=>cmd==="chat_send")).toBe(false);
+  fail=true;draw();await attachOne("Second look");
+  expect(kept()).toHaveLength(2);
+  expect(at.messageFor(p.id,"").message).toContain("![Second look]");
+ }finally{at.resetAttachments();}
+});
+
 it("retries only the editable half when the picture attached and the sketch file didn't",async()=>{
  const {composer}=await import("./composer");const at=await import("./attachments");const {observeStop}=await import("../stopSignal");observeStop(false);
  const scene=JSON.stringify({type:"excalidraw",elements:[{id:"stroke"}],files:{}});let change:(value:{text:string;empty:boolean})=>void=()=>{};
@@ -350,6 +379,7 @@ it("attaches an invited person's sketch as its picture alone, inside the message
   expect(attached).toEqual(["/tmp/Sketch-1.png"]);
   expect(at.messageFor(p.id,"").sent.map(f=>f.path)).toEqual([undefined]);
   expect(at.messageFor(p.id,"").message).toBe("![Sketch feedback](data:image/png;base64,CCCC)");
+  expect(call.mock.calls.some(([cmd])=>String(cmd).startsWith("library_"))).toBe(false);
  }finally{Object.assign(app.state,{role:"host",joined:undefined});at.resetAttachments();}
 });
 

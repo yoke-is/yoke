@@ -25,6 +25,8 @@ try {
   const dialog = owner.locator('.dialog[aria-label="Add agents to Yoke"]');
   await dialog.waitFor();
   await owner.screenshot({ path: `${out}/${tag}-1-owner-add-agents.png` });
+  // The host's Mac is the second choice, after the Owner's own.
+  await dialog.locator(".agent-there summary").click();
   await dialog.locator("button.type-tile", { hasText: "Codex" }).click();
   await dialog.locator('input[name="cook"]').fill("helper");
   await dialog.locator('button[type="submit"]').click();
