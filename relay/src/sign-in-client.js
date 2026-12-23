@@ -233,7 +233,8 @@ export function invitedTo(hash) {
   if (said === undefined) return null;
   let name = '';
   try { name = decodeURIComponent(said.slice(mark.length)).replace(/[\p{Cc}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu, '').trim(); } catch { /* unreadable: no name */ }
-  const letters = [...name];
+  const letters = [...name], seen = /[^\p{C}\p{Z}\p{M}\p{Default_Ignorable_Code_Point}\u2800]/u;
+  if (!seen.test(letters.slice(0, 60).join(''))) return ''; // nothing in it to see
   return letters.length > 60 ? `${letters.slice(0, 60).join('')}…` : name;
 }
 

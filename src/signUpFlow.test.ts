@@ -313,6 +313,7 @@ describe('which way the page opens', () => {
   it('shows an invite\'s name as plain words, whatever the address holds', () => {
     expect(invitedTo('#log-in')).toBeNull();
     expect(invitedTo('#invited=%E0%A4%A')).toBe('');
+    for (const unseen of ['%E2%80%8B', '%E2%80%8D', '%C2%AD%20%E2%81%A0', '%EF%B8%8F', '%E3%85%A4', '%E2%A0%80', `${'%E2%80%8B'.repeat(60)}Garden`]) expect(invitedTo(`#invited=${unseen}`), unseen).toBe('');
     expect(invitedTo(`#invited=${encodeURIComponent('Gar\u202eden\n')}`)).toBe('Garden');
     expect(invitedTo(`#invited=${encodeURIComponent('👨‍👩‍👧 می‌خواهم')}`)).toBe('👨‍👩‍👧 می‌خواهم');
     expect(invitedTo(`#invited=${'x'.repeat(70)}`)).toBe(`${'x'.repeat(60)}…`);
