@@ -249,10 +249,10 @@ static LABELLED: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         ),
         // `curl -u name:password`.
         &format!(
-            r#"(?i)(?:^|\s){user}(?P<n>[^\s:"'+][^\s:"']*):(?:{quoted}|(?P<y>(?:[^\s"'`/]|/[^\s/])\S*))"#
+            r#"(?i)(?:^|\s){user}(?P<n>(?:[^\s:"'+$()`]|\+[^\s:"'%])[^\s:"']*):(?:{quoted}|(?P<y>(?:[^\s"'`/]|/[^\s/])\S*))"#
         ),
         &format!(
-            r#"(?i)(?:^|\s){user}(?:"[^\s:"+][^\s:"]*:(?P<v>(?:\\.|[^"\\\n])+)|'[^\s:'+][^\s:']*:(?P<w>[^'\n]+))"#
+            r#"(?i)(?:^|\s){user}(?:"(?P<n>(?:[^\s:"+]|\+[^\s:"%])[^\s:"]*):(?P<v>(?:\\.|[^"\\\n])+)|'(?P<m>(?:[^\s:'+]|\+[^\s:'%])[^\s:']*):(?P<w>[^'\n]+))"#
         ),
         r"(?i)\b(?:authorization\s*:\s*)?(?:bearer|basic)\s+(?P<v>[A-Za-z0-9._~+/=-]{16,})",
         r"(?i)\b(?:set-)?cookie\s*:\s*(?P<v>[^\s=:;,]+=[^\n]+)",
@@ -331,10 +331,15 @@ pub fn redact_for_memory(text: &str) -> String {
             }
             // `docker run -u 1000:1000` and `-u node:node` name a user and a group.
             let number = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
-            if c.name("n").zip(value).is_some_and(|(n, v)| {
-                let (n, v) = (n.as_str(), v.as_str());
-                n == v || (number(n) && number(v))
-            }) {
+            if c.name("n")
+                .or(c.name("m"))
+                .zip(value)
+                .is_some_and(|(n, v)| {
+                    let closing = ['`', '"', '\'', '.', ',', ';', ')', ']'];
+                    let (n, v) = (n.as_str(), v.as_str().trim_end_matches(closing));
+                    n == v || (number(n) && number(v))
+                })
+            {
                 continue;
             }
             hide.push(value.or_else(|| c.get(0)).expect("a match").range());
@@ -528,6 +533,8 @@ mod tests {
             "curl -u me+ci@example.com:hunter2 host",
             "curl -fsSu me:hunter2 host",
             "curl -u 12345:hunter2 host",
+            "curl -u +15551234567:hunter2 host",
+            r#"curl -u "+15551234567:hunter2" host"#,
             r#"curl -u 12345:"two hunter2" host"#,
             "curl https://api.test/v1/items\n    -u me:hunter2",
             r#"curl -u me:"two hunter2" host"#,
@@ -588,6 +595,8 @@ mod tests {
             "yoke/canvas/b-1/sends/19700101T000000Z-c1",
             "date -u +%Y-%m-%dT%H:%M:%SZ and docker run -u 1000:1000 app",
             r#"date -u "+%Y-%m-%dT%H:%M:%SZ" and docker run -u node:node app"#,
+            r#"`docker run -u 1000:1000`, (docker run -u 1000:1000) or -u "node:node"."#,
+            "docker run -u $(id -u):$(id -g) app",
             "use cookie::Cookie; then the cookie: the banner that asks",
             "the --token option, or --password for a prompt",
             "`--token option`, the --token option? and the --secret parameter;",
