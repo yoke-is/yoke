@@ -630,37 +630,32 @@ fn cleanup_detail(b: &KitchenBridge, target: &Target) -> Option<&'static str> {
     }
 }
 /// Forgets the project a disconnected connection made, as [`crate::project_forget`] does for any
-/// removal that doesn't ask. When it is kept instead, what it has that only Remove, which asks
-/// first, deletes ([`crate::project_forget::held`]).
-fn forget_created(b: &KitchenBridge, c: &Connection) -> Result<Option<&'static str>> {
-    if !c.created_project
-        || !b
-            .store()
-            .load_projects()?
-            .unwrap_or_default()
-            .iter()
-            .any(|p| p.id == c.project)
-    {
+/// removal that doesn't ask. When it is kept instead, for what only a removal that asks first
+/// deletes ([`crate::project_forget::held`]), what to tell the person.
+fn forget_created(b: &KitchenBridge, c: &Connection) -> Result<Option<String>> {
+    if !c.created_project {
         return Ok(None);
     }
-    let kept = crate::project_forget::held(b, &c.project)?;
-    if kept.is_none() {
+    let projects = b.store().load_projects()?.unwrap_or_default();
+    let Some(p) = projects.iter().find(|p| p.id == c.project) else {
+        return Ok(None);
+    };
+    let Some(what) = crate::project_forget::held(b, &c.project)? else {
         crate::project_forget::remove_unasked(b, &c.project)?;
-    }
-    Ok(kept)
+        return Ok(None);
+    };
+    // The sidebar doesn't list a Mac: it is removed from the agents panel or Settings.
+    Ok(Some(if p.remote_agent == Some(true) {
+        format!("Yoke still lists this Mac, because it has {what}: choose Forget this Mac to delete them.")
+    } else {
+        format!("Its project was kept too, because it has {what}: remove it from the sidebar to delete them.")
+    }))
 }
 
-/// What a finished Disconnect says, with what its project was `kept` for ([`forget_created`]).
-fn disconnected(kept: Option<&str>) -> String {
-    let project = kept.map(|what| {
-        format!(
-            ", and so was its project, which has {what}: remove it from the sidebar to delete them"
-        )
-    });
-    format!(
-        "Worker disconnected. Installed tools and project files were kept{}.",
-        project.unwrap_or_default()
-    )
+/// What a finished Disconnect says, with why its project was `kept`, if it was ([`forget_created`]).
+fn disconnected(kept: Option<String>) -> String {
+    let done = "Worker disconnected. Installed tools and project files were kept.";
+    kept.map_or(done.into(), |why| format!("{done} {why}"))
 }
 
 fn clear_cleanup(b: &KitchenBridge, target: &Target) -> Result<()> {
@@ -4950,7 +4945,7 @@ echo wrong-kitchen >> {}
     }
     #[test]
     fn disconnecting_forgets_the_project_it_made_as_remove_would_unless_its_library_has_items() {
-        use crate::project_forget::tests::{assert_forgotten, assert_kept, seed};
+        use crate::project_forget::tests::{assert_forgotten, assert_kept, seed, seed_sketch};
         let rig = crate::bridge::tests::Rig::new();
         let b = &rig.bridge;
         let made = b
@@ -4986,6 +4981,7 @@ echo wrong-kitchen >> {}
         };
         seed(b, &made.id, false);
         seed(b, &mine.id, false);
+        seed_sketch(b, &mine.id);
         // A project the person had before the connection is never forgotten with it.
         assert_eq!(
             forget_created(b, &connection(&mine.id, false)).unwrap(),
@@ -5015,15 +5011,16 @@ echo wrong-kitchen >> {}
             )
             .unwrap();
         seed(b, &held.id, true);
+        seed_sketch(b, &held.id);
         let kept = forget_created(b, &connection(&held.id, true)).unwrap();
-        assert_eq!(kept, Some("items in its Library"));
+        assert_eq!(disconnected(kept), "Worker disconnected. Installed tools and project files were kept. Its project was kept too, because it has items in its Library and past sketches: remove it from the sidebar to delete them.");
         assert!(b.store().get_project(&held.id).is_ok());
         assert_kept(b, &held.id, true);
     }
 
     #[test]
     fn disconnecting_keeps_the_project_it_made_while_it_has_past_sketches() {
-        use crate::project_forget::tests::{assert_kept, assert_sketch_kept, seed, seed_sketch};
+        use crate::project_forget::tests::{assert_kept, seed, seed_sketch};
         let rig = crate::bridge::tests::Rig::new();
         let b = &rig.bridge;
         let swarm = KitchenRef {
@@ -5032,7 +5029,7 @@ echo wrong-kitchen >> {}
         };
         let made = b
             .store()
-            .add_project("Made", "/Users/test/made", swarm)
+            .add_mac("Made", "/Users/test/made", swarm)
             .unwrap();
         seed(b, &made.id, false);
         seed_sketch(b, &made.id);
@@ -5046,11 +5043,9 @@ echo wrong-kitchen >> {}
             created_engine: true,
         };
         let kept = forget_created(b, &connection).unwrap();
-        assert_eq!(kept, Some("past sketches"));
         assert!(b.store().get_project(&made.id).is_ok());
         assert_kept(b, &made.id, false);
-        assert_sketch_kept(b, &made.id);
-        assert_eq!(disconnected(kept), "Worker disconnected. Installed tools and project files were kept, and so was its project, which has past sketches: remove it from the sidebar to delete them.");
+        assert_eq!(disconnected(kept), "Worker disconnected. Installed tools and project files were kept. Yoke still lists this Mac, because it has past sketches: choose Forget this Mac to delete them.");
         assert_eq!(
             disconnected(None),
             "Worker disconnected. Installed tools and project files were kept."

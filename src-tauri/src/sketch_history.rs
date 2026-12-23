@@ -210,10 +210,7 @@ pub fn forget_project(root: &Path, project: &str) -> Result<()> {
 /// Whether `project`'s history lists a sketch or has a drawing in its folder, so forgetting the
 /// project would leave the only copy where nothing opens it. Makes no folder.
 pub fn held(root: &Path, project: &str) -> Result<bool> {
-    let dir = root
-        .join("sketches")
-        .join("history")
-        .join(crate::canvas::scene_sha(project));
+    let dir = kept_in(root, project);
     let _guard = INDEX.lock().unwrap_or_else(|e| e.into_inner());
     let files = match fs::read_dir(&dir) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),

@@ -263,6 +263,7 @@ pub(crate) mod tests {
         seed(b, &held.id, true);
         seed_sketch(b, &held.id);
         seed(b, &other.id, true);
+        seed_sketch(b, &other.id);
 
         super::remove_unasked(b, &empty.id).unwrap();
         assert!(b.store().get_project(&empty.id).is_err());
@@ -288,7 +289,39 @@ pub(crate) mod tests {
         assert_kept(b, &other.id, true);
     }
 
-    /// Everything [`seed`] gave project `id` is still there.
+    #[test]
+    fn what_a_project_holds_is_named_for_a_library_sketches_or_both() {
+        let rig = crate::bridge::tests::Rig::new();
+        let b = &rig.bridge;
+        let swarm = crate::store::KitchenRef {
+            host: "local".into(),
+            name: "k".into(),
+        };
+        for (name, library, sketch, words) in [
+            ("neither", false, false, None),
+            ("library", true, false, Some("items in its Library")),
+            ("sketch", false, true, Some("past sketches")),
+            (
+                "both",
+                true,
+                true,
+                Some("items in its Library and past sketches"),
+            ),
+        ] {
+            let id = b
+                .store()
+                .add_project(name, &format!("/w/{name}"), swarm.clone())
+                .unwrap()
+                .id;
+            seed(b, &id, library);
+            if sketch {
+                seed_sketch(b, &id);
+            }
+            assert_eq!(super::held(b, &id).unwrap(), words, "{name}");
+        }
+    }
+
+    /// Everything [`seed`] and [`seed_sketch`] gave project `id` is still there.
     pub(crate) fn assert_kept(b: &KitchenBridge, id: &str, held: bool) {
         assert!(
             b.config().sparkle_projects.iter().any(|p| p == id),
@@ -309,5 +342,6 @@ pub(crate) mod tests {
         assert_eq!(items.len(), usize::from(held), "{id}'s Library");
         assert!(library(b, id).join("items.json").exists());
         assert_eq!(records(b, id).len(), 9, "{id}: {:?}", records(b, id));
+        assert_sketch_kept(b, id);
     }
 }
