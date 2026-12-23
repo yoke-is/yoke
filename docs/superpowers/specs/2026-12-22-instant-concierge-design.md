@@ -543,7 +543,7 @@ One function, `authorize(scope, target, act)`, is called for each of `infer`, `h
 - **Changed access.** `authorize` always checks access as it is now. Epochs only decide which sessions may go on, so a message held for Admit goes once its author is admitted, whatever its scope's epochs say. Each person has an epoch per project. It goes up when they are removed or leave, their role or admission changes, or approval for them is withdrawn. Each channel, General included, has one too. It goes up when its readers or agents change either way, so someone let in ends the sessions that knew what only the earlier readers might see, the host's included. A leave that can't be checked counts as lost until it is.
   - The new epoch is saved first. Then every session bound to an old one is ended, and its output is thrown away.
   - `authorize(publish)` runs before each piece of streamed text and before the final reply. If it fails, nothing more is shown, and the partial text is removed.
-  - A handoff nobody has taken is withdrawn (section 16.5). One already taken is `ended` for them: nothing more is shown to them. The agent isn't told to stop, and the host sees the work and can cancel it.
+  - A handoff nobody has taken is withdrawn (section 16.5). One already taken is `ended` too, but its agent isn't told to stop, and nothing more is shown to that person.
 - **Facts are filtered for the readers, not only the writer.** Everyone in a channel sees the reply. So a snapshot holds only what every reader of that channel may see, and this covers task titles, numbers, agents' current tasks, handoffs and notes as well as chat. Numbers are counted from the filtered list. An item no rule covers is left out.
 
 ### 16.3 Sessions and accounts
@@ -583,24 +583,24 @@ Each message has one record, `front-line/<message id>.json`. It is changed only 
 | The author can no longer read the channel | None; the partial text goes |
 | The app restarts with no final text | As if the winner had failed, or as if Yoke had decided when the decision is still `open` |
 
-**Handoff**, one at a time:
+**Handoff**, one at a time. Besides the steps in the table, any state but `answered` can go to `ended`:
 
 | State | Meaning | Next |
 |---|---|---|
-| `saved` | Recorded; the reply can show. It waits here while Stop is on, or while the swarm or the agent's Mac can't be reached | `sending`, `held`, `ended` |
-| `held` | A new target didn't pass section 16.2 | `saved` once it does, `ended` |
+| `saved` | Recorded; the reply can show. It waits here while Stop is on, or while the swarm or the agent's Mac can't be reached | `sending`, `held` |
+| `held` | A new target didn't pass section 16.2 | `saved` once it does |
 | `sending` | Saved just before the ticket is asked for | `queued`, `unconfirmed`, `refused`, or back to `saved` when it certainly didn't go (`BridgeError::NotDelivered`) |
 | `queued` | Kitchen gave a ticket id | `taken`, `withdrawn`; for words in the ticket, `findings in` or `answered` |
 | `unconfirmed` | It may have gone out | As `queued` |
 | `refused` | Kitchen said no, so nothing went out | `saved` for the lead, once; else it needs the person |
-| `taken` | The agent has it | `findings in` (a researcher), `answered`; once the agent is known to have stopped, back to `saved` with the same `<n>`, or `withdrawn` (section 16.5) |
+| `taken` | The agent has it | `findings in` (a researcher), `answered`; `withdrawn` once the agent is known to have stopped (section 16.5) |
 | `findings in` | The lead owes the answer | `answered` |
-| `withdrawn` | Confirmed: no agent has it or can take it | `saved` for a new target, `ended` |
+| `withdrawn` | Confirmed: no agent has it or can take it | `saved` with the next `<n>`, for the same target or a new one |
 | `answered`, `ended` | The end. `ended` is a cancel, the host's no, or an author who lost access | – |
 
 - **An uncertain send is never repeated.** `sending` found after a restart becomes `unconfirmed`. This keeps today's rule in `src-tauri/src/chat/front_desk.rs`, where only `Refused` is a certain no. The thread shows it's unconfirmed, and it moves on only when the agent takes it or Yoke withdraws it. Ask again withdraws it first and then saves a new handoff; if it can't be withdrawn, Yoke says so and sends nothing.
 - **Who owns the retry.** A message with this record is retried only by these rules. The timed resend and the older waiting list skip it.
-- **Cancel, the host's no, and an author who lost access** end a handoff from any state but `answered`. One that wasn't sent just ends. One nobody has taken is withdrawn first. For any other, words in the ticket included, a cancel tells the agent to stop, as today, and the handoff is `ended` at once; an answer that still comes isn't shown. Follow-up looks only at handoffs that are neither `answered` nor `ended`.
+- **Ending.** A cancel, the host's no, or an author who lost access ends a handoff at once in the record, and follow-up stops. Withdrawing or deleting its file, and after a cancel or a no telling its agent to stop, are then done, and tried again until they succeed if the Mac can't be reached. If the agent took the file meanwhile, it is told to stop. After a cancel or the host's no, a late answer isn't shown. After lost access, an answer is shown to the readers who are left, and the host can still cancel the work.
 
 ### 16.5 Taking, withdrawing and steering
 
@@ -614,16 +614,15 @@ Kitchen can't cancel, reorder or change a queued ticket. So the ticket holds no 
 
 `<n>` counts the handoffs of one message. The file is on the agent's Mac and is written before the ticket. The ticket gives one command, `take`, a small script Yoke keeps beside these folders. It moves the file from the agent's `waiting` folder to its `taken` folder and prints it. If there is no file to move, it says the message is in hand or isn't theirs, and the agent carries on with what it was doing or ends the turn. It never prints a file twice.
 
-A move happens once, so exactly one side gets the file, and an agent that skips the command has nothing to act on. **Only Yoke ever puts a file back,** and only once it knows the taker's turn is over with no answer and no findings:
+A move happens once, so exactly one side gets the file, and an agent that skips the command has nothing to act on. **A file is never put back.** Whenever a handoff has to go out again, Yoke moves the file of attempt `<n>` to `withdrawn`, from `waiting` or `taken`, and saves a new attempt `<n+1>` with its own file and ticket, through `sending` like any other. An old ticket names a file that is gone, so it prints no words whenever it runs. This one step covers:
 
-- **The turn was interrupted** (a usage limit, a restart): Yoke moves the file from `taken` back to `waiting`. The handoff is `saved` again, with the same `<n>`, and a new ticket goes through `sending` like any other.
-- **The agent was replaced:** the same, into the new agent's `waiting` folder. Files the old agent never took move there too, before the new agent gets any ticket, and their handoffs name the new agent.
-- **It goes to another target, or to nobody:** Yoke moves the file from `taken` to `withdrawn` first. A later run of the old ticket finds nothing.
-- If Yoke can't tell whether the turn is over, it moves nothing, and the 15-minute step in section 7.3 marks the handoff as needing attention.
+- **an interrupted turn** (a usage limit, a restart), for the same agent;
+- **a replaced agent,** for the new one, whether or not the old one had taken it;
+- **a new target.**
 
-These rules are the only resend for such a handoff. Today's resends after a usage limit or a replacement skip its ticket; if one is moved anyway, it prints words at most once.
+A file in `taken` is withdrawn only once Yoke knows that turn is over with no answer and no findings. If it can't tell, it moves nothing, and the 15-minute step in section 7.3 marks the handoff as needing attention. Today's resends after a usage limit or a replacement leave these handoffs to this step. If they move an old ticket anyway, it prints words at most once.
 
-Yoke deletes a handoff's files when it is `answered` or `ended`, and never keeps the person's words there longer.
+Yoke deletes a handoff's files once it is `answered` or `ended`.
 
 - **Agents the node runs** may not be allowed to touch these folders or run a script. They get `take` as a node tool, over their own connection, and the node makes the same move. This works at every autonomy level, and task 8 tests each.
 - **An agent that can't take** (a runtime with no tools, a connected session) gets the words in the ticket, as today. The record says so, and that handoff is never withdrawn, steered or moved. Its answer or findings end it straight from `queued` or `unconfirmed`. Ask again sends a reminder that names the message, as today, and Cancel tells the agent to stop.
@@ -636,7 +635,6 @@ Yoke deletes a handoff's files when it is `answered` or `ended`, and never keeps
   4. It counts as delivered only when the file is in `taken`. A line typed without Enter, or an error, leaves the queued ticket standing.
 
   The queued ticket and the typed line ask for one file, so whichever runs second gets no words, answered or not. That is the confirmed withdrawal of the queued copy.
-- **Moving to another agent** needs `withdrawn` first, then a new `saved` with the next `<n>`.
 - Messages sent on today's path have their words in the ticket. They can't be withdrawn, so they are never steered or moved.
 
 ### 16.6 Examples
@@ -666,8 +664,8 @@ Each is a test. `>` separates saved states.
 | 10 | Sam names an agent that lets them through, and no session is free | A handoff to that agent, not the lead; one count, against that agent |
 | 11 | Sam is removed while the reply streams | The text stops and goes; the session ends; a handoff nobody has taken is `withdrawn` |
 | 12 | Sam is made a Viewer while a handoff is `queued`, and 60 s pass | `authorize(steer)` refuses; the handoff is `withdrawn` |
-| 13 | A usage limit stops the agent after `taken`, and its ticket is sent again | Yoke puts the file back, then sends the ticket; one answer |
-| 14 | The agent is replaced after `taken` | The file goes to the new agent's `waiting` folder, and it answers once; the old agent's ticket prints no words |
+| 13 | A usage limit stops the agent after `taken`, and its ticket is sent again | Attempt 1 is `withdrawn`; attempt 2 goes out with a new ticket; one answer |
+| 14 | The agent is replaced after `taken` | Attempt 2 goes to the new agent, which answers once; the old agent's ticket prints no words |
 | 15 | The swarm is down when the handoff is saved | It stays `saved`, and goes once when the swarm is back |
 | 16 | The host approves Sam's message, then its handoff is steered | Not held again; no second count |
 | 17 | The host asks in General while alone there, then admits Sam | The host's session ends; the next reply holds nothing only the host could see |
@@ -678,7 +676,10 @@ Each is a test. `>` separates saved states.
 | 22 | An agent with the words in its ticket answers | `queued` > `answered` |
 | 23 | Sam's message waits for Admit, and the host admits Sam | `made` by Yoke, one handoff, though both epochs went up |
 | 24 | Someone else is admitted while the host's reply streams | That session ends; the host gets one reply, a fixed line with a handoff |
-| 25 | The agent is replaced while the handoff is `queued` | The file moves to the new agent's `waiting` folder first; the new agent answers once |
-| 26 | The app stops after putting a file back and before the new ticket | `saved` after restart; one new ticket |
+| 25 | The agent is replaced while the handoff is `queued` | Attempt 1 is `withdrawn`; attempt 2 goes to the new agent, which answers once |
+| 26 | The app stops after attempt 1 is `withdrawn` and before attempt 2 has a ticket | Attempt 2 goes out once |
 | 27 | A cancel in `findings in`, and one for words in a ticket | `ended` at once; no more follow-up; a late answer isn't shown |
 | 28 | Any handoff reaches `answered` or `ended` | None of its files is left on the agent's Mac |
+| 29 | The lead takes the file through a steer and is interrupted, with the first ticket still queued | That ticket prints no words; attempt 2 is answered once |
+| 30 | A cancel while the agent's Mac can't be reached | `ended` at once, no follow-up; when the Mac is back the file is withdrawn, or the agent that took it is told to stop |
+| 31 | Sam is removed after the lead took the handoff | Nothing more for Sam; the others see the answer; the host can cancel |
