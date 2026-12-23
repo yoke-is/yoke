@@ -258,7 +258,8 @@ export async function agentMock(cmd: string, a: Record<string, string>): Promise
         const route = routed === "lead" ? { at: "lead" } : { at: "escalated", doing: "Buy the domain garden.example for the new site.", why: "It costs $12 a year.", recommendation: "Say yes: you asked for this name on Monday." };
         return { prompts: promptAnswered || !cooks.length ? [] : [{ ...PROMPT, agent: cooks.find((c) => c !== "sous") ?? cooks[0], id: "pmock1", project: a.id, route }], unread: [] };
       }
-      return { prompts: conciergeAtPrompt() && cooks.includes("sous") ? [{ ...PROMPT, id: "pmock1", project: a.id, ...(params.get("prompt") === "cut" ? { options: undefined } : {}), ...(params.get("prompt") === "multi" ? MULTI : {}), ...(params.get("prompt") === "offer" ? OFFER : {}) }] : [], unread: [] };
+      const second = params.get("prompt") === "two" && cooks.includes("ops") ? [{ ...PROMPT, agent: "ops", id: "pmock2", project: a.id, subject: "Bash command\nnpm test\nRun the tests\nDo you want to proceed?" }] : [];
+      return { prompts: [...(conciergeAtPrompt() && cooks.includes("sous") ? [{ ...PROMPT, id: "pmock1", project: a.id, ...(params.get("prompt") === "cut" ? { options: undefined } : {}), ...(params.get("prompt") === "multi" ? MULTI : {}), ...(params.get("prompt") === "offer" ? OFFER : {}) }] : []), ...second], unread: [] };
     }
     case "agent_answer":
       if (!conciergeAtPrompt() || a.ask !== "pmock1") return "gone";

@@ -25,6 +25,25 @@ try {
   assert.ok(!text.includes('Push the branch for review'), "the agent's screen is folded away");
   await card.locator('summary').click();
   assert.ok((await card.innerText()).includes('Push the branch for review'), 'and opens');
+  // It stays open when the card is drawn again, and when its question closes on its own, so nothing under it moves.
+  const height = () => card.evaluate((e) => e.getBoundingClientRect().height);
+  const tall = await height();
+  await page.evaluate(async () => {
+    const { render, state } = await import('/src/app.ts');
+    render();
+    const { prompts, readPrompts } = await import('/src/agentPrompts.ts');
+    window.__promptLeaves();
+    for (let i = 0; i < 40 && prompts.open.size; i++) {
+      for (const p of state.projects) if (prompts.open.has(p.id)) await readPrompts(p, state.status.get(p.id));
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  });
+  await card.getByText('stopped asking.').waitFor({ timeout: 5000 });
+  assert.equal(await card.locator('details').evaluate((d) => d.open), true, 'the fold is still open');
+  assert.equal(await height(), tall, 'the closed card is as tall as the open one');
+  assert.equal(await card.locator('button').count(), 0);
+  for (const gone of ['.why', '.recommends']) assert.equal(await card.locator(gone).isVisible(), false, `${gone} asks nothing of the person any more`);
+  await card.screenshot({ path: `${out}/prompt-escalated-closed-${tag}.png` });
 
   // The same agent's prompt, once it has been read, while the lead has it.
   const lead = await open('lead');

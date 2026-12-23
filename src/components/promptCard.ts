@@ -1,7 +1,7 @@
 // A card at the end of the thread for each agent stopped at a numbered choice
 // on its screen: what it asks, what about, and one button per option.
 
-import { answerPrompt, prompts } from "../agentPrompts";
+import { answerPrompt, inOrder, prompts, shownName } from "../agentPrompts";
 import { agentName } from "../agentLogic";
 import { agents } from "../agents";
 import { state } from "../app";
@@ -11,11 +11,29 @@ import { forPerson, type AgentPrompt } from "../promptLogic";
 import { liveCook, openLive } from "./liveView";
 import { isGuestIn } from "../role";
 
+/** Prompts whose agent's screen the person folded open, by id: it stays open when its card is drawn again or closes. */
+const unfolded = new Set<string>();
+
+/** `What willow's screen shows`, folded away under the lead's own words. */
+function screenFold(id: string, who: string, screen: (HTMLElement | null)[]): HTMLElement {
+  const fold = h("details", {}, h("summary", {}, `What ${who}'s screen shows`), ...screen) as HTMLDetailsElement;
+  fold.open = unfolded.has(id);
+  fold.addEventListener("toggle", () => {
+    if (!fold.isConnected) return;
+    if (fold.open) unfolded.add(id);
+    else unfolded.delete(id);
+  });
+  return fold;
+}
+
+/** The project's prompts, the same in every view. One that just closed on its own keeps its place
+ *  (class `closed`, no buttons), so the others don't move; it no longer waits on anyone, so no count has it. */
 export function promptCards(p: Project, beforeOpenLive?: () => void): HTMLElement[] {
   if (isGuestIn(p.id)) return [];
-  const list = (prompts.open.get(p.id) ?? []).filter((x) => x.optional || forPerson(x));
+  const closed = prompts.closed.get(p.id) ?? [];
+  const open = (prompts.open.get(p.id) ?? []).filter((x) => x.optional || forPerson(x));
   const note = prompts.note.get(p.id);
-  const cards = list.map((ask) => card(p, ask, beforeOpenLive));
+  const cards = inOrder([...open, ...closed]).map((ask) => (closed.includes(ask) ? closedCard(p, ask) : card(p, ask, beforeOpenLive)));
   return note ? [...cards, h("p", { class: "prompt-note", role: "status" }, note)] : cards;
 }
 
@@ -24,6 +42,21 @@ function dismissal(options: string[]): number {
   const norm = options.map((o) => o.replace(/\u2019/g, "'").trim().toLowerCase());
   const i = norm.indexOf("not now");
   return (i >= 0 ? i : norm.indexOf("don't show again")) + 1;
+}
+
+/** A question that left the agent's screen with no answer from here. How it ended isn't known, so it doesn't say.
+ *  Its old heading and options keep their space, so it keeps its height and no button below moves under the pointer. */
+function closedCard(p: Project, ask: AgentPrompt): HTMLElement {
+  const who = shownName(p, ask.agent);
+  const el = card(p, ask);
+  el.classList.add("closed");
+  el.setAttribute("aria-label", `${who}'s closed question`);
+  // Shorter than the open heading, whose words the stylesheet still lays out unseen, for the lines a long name wraps to.
+  const heading = el.querySelector("h3")!;
+  heading.dataset.was = heading.textContent;
+  heading.replaceChildren(h("span", { role: "status" }, `${who} stopped asking.`));
+  for (const b of el.querySelectorAll("button")) b.replaceWith(h("span", { class: b.className }, b.textContent));
+  return el;
 }
 
 function card(p: Project, ask: AgentPrompt, beforeOpenLive?: () => void): HTMLElement {
@@ -63,7 +96,7 @@ function card(p: Project, ask: AgentPrompt, beforeOpenLive?: () => void): HTMLEl
     ask.route?.at === "unanswered" ? h("p", { class: "why" }, `${leadName} answers these first, but hasn't answered this one.`) : null,
     // Says the program on that agent's screen asks this, so it isn't read as a message to another agent.
     said ? null : h("p", { class: "source" }, ask.options?.length ? `Asked on ${who}'s terminal. Pick an answer here and Yoke presses it there.` : `Asked on ${who}'s terminal.`),
-    ...(said ? [h("details", {}, h("summary", {}, `What ${who}'s screen shows`), ...screen)] : screen),
+    ...(said ? [screenFold(ask.id, who, screen)] : screen),
     ask.options?.length ? h(
       "div",
       { class: "options" },
