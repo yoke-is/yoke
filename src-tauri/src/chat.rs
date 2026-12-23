@@ -240,6 +240,9 @@ pub enum Event {
         at: u64,
         file: String,
         text: String,
+        /// The Concierge wrote it. Yoke's own notes are recorded as posts too, without this.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        by_concierge: bool,
     },
     /// One line of an @-bot exchange over Plow, recorded by the UI as it
     /// happens. `role`: "me" (the message, `id` = its own), "bot" (a reply to
@@ -1609,6 +1612,7 @@ impl Threads {
                         crate::reply_review::URGENT_MARKER,
                         unconfirmed_note(&label)
                     ),
+                    by_concierge: false,
                 })
             }
             Err(e) if desk.is_some() && crate::bridge::unknown_cook(&e) => {
@@ -1942,6 +1946,7 @@ impl Threads {
             id,
             at: now_ms(),
             text,
+            by_concierge: false,
         };
         self.append(thread, std::slice::from_ref(&event))?;
         Ok(event)
@@ -2295,8 +2300,10 @@ impl Threads {
                         let brief = crate::storage::brief(bridge.store(), project)
                             .map_err(|e| memory::Unsaved::NoAnswer(e.to_string()))?;
                         let server = memory::server_of(bridge.store().dir(), &project.id, &brief)?;
-                        crate::project_tasks::remember(&server, id, Some(agent), key, text)
-                            .map_err(memory::unsaved)
+                        crate::saved_last::change(bridge.store(), &project.id, || {
+                            crate::project_tasks::remember(&server, id, Some(agent), key, text)
+                        })
+                        .map_err(memory::unsaved)
                     };
                     match self.agent_memory(thread, &project.id, &post, &known, &save) {
                         Ok(()) => files.push(post.file),
@@ -2936,6 +2943,7 @@ pub fn new_posts(events: &[Event], posts: Vec<Outgoing>, now: u64) -> Vec<Event>
             at: now,
             file: p.file,
             text: p.text,
+            by_concierge: true,
         })
         .collect()
 }
@@ -4899,7 +4907,7 @@ exit 5
         assert!(events.iter().any(|e| matches!(e, Event::Bot { text, .. } if text.starts_with("Not sent: only the Concierge"))));
         assert!(events
             .iter()
-            .any(|e| matches!(e, Event::Posted { text, .. } if text == "Research finished.")));
+            .any(|e| matches!(e, Event::Posted { text, by_concierge: true, .. } if text == "Research finished.")));
         assert!(outbox.join("sent/work.md").exists());
     }
 
@@ -5160,8 +5168,7 @@ exit 5
                     id: "01PLAIN".into(),
                     at: 1,
                     file: "a.md".into(),
-                    text: "No pictures here.".into(),
-                },
+                    text: "No pictures here.".into(), by_concierge: false, },
                 Event::Sent {
                     ticket: None,
                     group_id: None,
@@ -5326,6 +5333,7 @@ exit 5
                 at: 1,
                 file: "a.md".into(),
                 text: format!("![wide]({image})"),
+                by_concierge: false,
             }],
         )
         .unwrap();
@@ -5387,6 +5395,7 @@ exit 5
                 at: 1,
                 file: "shot.md".into(),
                 text: image,
+                by_concierge: false,
             }],
         )
         .unwrap();
@@ -5705,6 +5714,7 @@ exit 5
                 at: 1,
                 file: "shot.md".into(),
                 text: image,
+                by_concierge: false,
             }],
         )
         .unwrap();
@@ -5750,6 +5760,7 @@ exit 5
                 at: 1,
                 file: "shot.md".into(),
                 text: image,
+                by_concierge: false,
             }],
         )
         .unwrap();

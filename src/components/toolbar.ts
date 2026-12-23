@@ -1,4 +1,5 @@
 import { availabilityControl } from "./availability";
+import { roleLabel } from "../directoryLogic";
 import { boardFilters } from "../board";
 import { lastBuildView, selectedProject, setMode, setView, state } from "../app";
 import { controlContext, withContext } from "../context";
@@ -78,7 +79,7 @@ export function toolbar(): HTMLElement {
       open: (m) => togglePersonPanel(p, memberAuthor(m)),
       pressed: (m) => personPanelOpen(p.id, memberAuthor(m)),
     }),
-    h("span", { class: "meta", ...(guest ? {} : { title: `${conciergeName(p)} · ${kitchenLabel(p)}` }) }, guest ? `${onServer(p.id) ? "" : `The project owner's ${conciergeName(p)}`}${state.joined ? `${onServer(p.id) ? "You're" : " · you're"} ${state.joined.name}${state.joined.access ? `, ${state.joined.access[0].toUpperCase()}${state.joined.access.slice(1)}` : ""}` : ""}` : conciergeName(p)),
+    h("span", { class: "meta", ...(guest ? {} : { title: `${conciergeName(p)} · ${kitchenLabel(p)}` }) }, guest ? `${onServer(p.id) ? "" : `The project owner's ${conciergeName(p)}`}${state.joined ? `${onServer(p.id) ? "You're" : " · you're"} ${state.joined.name}${state.joined.access ? `, ${roleLabel(state.joined.access)}` : ""}` : ""}` : conciergeName(p)),
     h("span", { class: "spacer" }),
     availability(),
     can.invite ? h("span", { class: "bar-acts" },

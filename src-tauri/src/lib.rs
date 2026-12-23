@@ -5664,11 +5664,9 @@ async fn library_make_memories(
 #[tauri::command]
 async fn memories_list(b: State<'_, Bridge>, id: String) -> R<Vec<beads::SavedMemory>> {
     blocking(&b, move |b| {
-        let provider = b.store().storage(&id)?.memories;
-        let marked = saved_last::mark(b.store(), &id);
-        let saved = beads::memories(b, &b.store().get_project(&id)?)?;
-        saved_last::keep(b.store(), &id, provider, &saved, marked);
-        Ok(saved)
+        Ok(saved_last::read(b.store(), &id, || {
+            beads::memories(b, &b.store().get_project(&id)?)
+        })?)
     })
     .await
 }
@@ -5693,17 +5691,17 @@ async fn memory_save(
     blocking(&b, move |b| {
         let actor = b.host_author().name;
         Ok(b.store().with_memory(&id, provider, || {
-            let done = beads::remember(
-                b,
-                &b.store().get_project(&id)?,
-                &key,
-                &text,
-                priority,
-                &actor,
-                chat::now_ms(),
-            );
-            saved_last::changed(b.store(), &id);
-            done
+            saved_last::change(b.store(), &id, || {
+                beads::remember(
+                    b,
+                    &b.store().get_project(&id)?,
+                    &key,
+                    &text,
+                    priority,
+                    &actor,
+                    chat::now_ms(),
+                )
+            })
         })?)
     })
     .await
@@ -5746,9 +5744,9 @@ async fn memory_forget(
     blocking(&b, move |b| {
         let actor = b.host_author().name;
         Ok(b.store().with_memory(&id, provider, || {
-            let done = beads::forget(b, &b.store().get_project(&id)?, &key, &actor);
-            saved_last::changed(b.store(), &id);
-            done
+            saved_last::change(b.store(), &id, || {
+                beads::forget(b, &b.store().get_project(&id)?, &key, &actor)
+            })
         })?)
     })
     .await
@@ -5765,9 +5763,9 @@ async fn memory_restore(
     blocking(&b, move |b| {
         let actor = b.host_author().name;
         Ok(b.store().with_memory(&id, provider, || {
-            let done = beads::restore(b, &b.store().get_project(&id)?, &memory, &actor);
-            saved_last::changed(b.store(), &id);
-            done
+            saved_last::change(b.store(), &id, || {
+                beads::restore(b, &b.store().get_project(&id)?, &memory, &actor)
+            })
         })?)
     })
     .await
@@ -6408,13 +6406,14 @@ async fn session_members(b: State<'_, Bridge>, id: String) -> R<Vec<session_memb
 
 /// The command that starts session `name` of `project` as a stdio MCP server on this Mac. The
 /// helper ships beside the running executable, including in a moved app bundle; for a project on
-/// another Mac it runs there, over ssh.
+/// another Mac it runs there, over ssh, or straight from a session `there`, on that Mac.
 #[tauri::command]
 async fn session_launch(
     b: State<'_, Bridge>,
     s: State<'_, Arc<stop::Stop>>,
     project: String,
     name: String,
+    there: Option<bool>,
 ) -> R<String> {
     let s = Arc::clone(s.inner());
     blocking(&b, move |b| {
@@ -6435,6 +6434,7 @@ async fn session_launch(
             &name,
             &helper,
             s.is_stopped(),
+            there.unwrap_or(false),
         )?)
     })
     .await
@@ -7310,6 +7310,7 @@ fn item_share_snapshot(
     let refs = &snapshot.more.refs;
     let prefixes = snapshot.more.id_prefixes.iter().map(String::as_str);
     let ids = item_share_ids::Ids::new(refs.iter().map(|r| r.id.as_str()), prefixes)
+        .or_any(snapshot.more.ids_incomplete)
         .with_epics(refs.iter().filter(|r| r.epic).map(|r| r.id.as_str()));
     snapshot.preview = match target.kind {
         item_shares::Kind::Message => {
@@ -7330,6 +7331,8 @@ fn share_host_name(bridge: &KitchenBridge) -> String {
         .unwrap_or_else(|| "Owner".into())
 }
 
+/// Make the link to an item. With `address`, only its address, saved on this Mac before the relay
+/// has the item, so the window can show and copy it at once; it calls again without to send it.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn item_share_create(
@@ -7347,6 +7350,7 @@ async fn item_share_create(
     who: Option<Vec<item_shares::Mention>>,
     author: Option<String>,
     people: Option<Vec<String>>,
+    address: Option<bool>,
 ) -> R<item_shares::LinkView> {
     let (shares, bridge) = (Arc::clone(shares.inner()), Arc::clone(b.inner()));
     let (stop, guest) = (Arc::clone(s.inner()), Arc::clone(g.inner()));
@@ -7368,6 +7372,11 @@ async fn item_share_create(
             .ok_or("This project’s sharing is unavailable.")?;
         // Hidden unless the host says otherwise: a missing choice never shows more.
         let hide = hide.unwrap_or(true);
+        if address == Some(true) {
+            return shares.address(
+                &id, &target, &snapshot, visibility, hide, &room, &api, &may_send,
+            );
+        }
         shares.create(
             &id, &target, &snapshot, visibility, hide, &room, &api, &may_send,
         )
