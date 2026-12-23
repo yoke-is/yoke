@@ -3176,6 +3176,77 @@ mod tests {
     }
 
     #[test]
+    fn the_window_is_told_when_a_queued_new_agent_starts() {
+        let d = tempfile::tempdir().unwrap();
+        // Its start never answers, so nothing goes to the room when it begins.
+        let sous = FakeSous::default();
+        *sous.later.borrow_mut() = Some(Vec::new());
+        let owner = crate::room::tests::FakeMembers(vec![Member {
+            id: "m1".into(),
+            name: "Mark".into(),
+            role: crate::room::RoomRole::Owner,
+            admitted: true,
+            ..Default::default()
+        }]);
+        let mut h = host_room(d.path());
+        h.admit("m1", &sous, &owner).1.unwrap();
+        let approved = crate::audit::Approval::ApprovedBy { name: "Dan".into() };
+        let queued = serde_json::json!({
+            "member": "m1", "id": "a1", "text": "Add a Claude agent called finch", "logged": true,
+            "hire": {"name": "finch", "backend": "claude", "reply": crate::seal::RoomKey::random().encode()},
+            "approved": approved,
+        });
+        h.room.held.push(serde_json::from_value(queued).unwrap());
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut room = h.room.clone();
+        room.relay = format!("http://{}", l.local_addr().unwrap());
+        let url = socket_url(&room);
+        let room = Mutex::new(h);
+        let (_tx, rx) = mpsc::channel();
+        let (stop, online) = (AtomicBool::new(false), AtomicBool::new(false));
+        let told = AtomicBool::new(false);
+        let changed = || {
+            let h = room.lock().unwrap();
+            let start = h.room.held[0].hire.as_ref().unwrap().start.clone();
+            // Not the last call, made as the connection ends.
+            let live = !stop.load(Ordering::Relaxed);
+            if live && start == Some(crate::room::HireStart::Starting) {
+                told.store(true, Ordering::Relaxed);
+                stop.store(true, Ordering::Relaxed);
+            }
+        };
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let (tcp, _) = l.accept().unwrap();
+                let mut ws = tungstenite::accept(tcp).unwrap();
+                ws.read().unwrap();
+                let hello = r#"{"v":1,"type":"hello","member":"host","role":"host","admitted":true,"seq":99}"#;
+                ws.send(Message::text(hello)).unwrap();
+                // Longer than a round of the room's polling: untold by then, it never will be.
+                let until = Instant::now() + 3 * TICK;
+                while Instant::now() < until && !stop.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                stop.store(true, Ordering::Relaxed);
+            });
+            run(
+                &room,
+                &sous,
+                None,
+                &owner,
+                &tokens(),
+                &url,
+                &rx,
+                &stop,
+                &online,
+                &changed,
+            );
+        });
+        assert!(told.load(Ordering::Relaxed));
+        assert_eq!(sous.hired.borrow().len(), 1);
+    }
+
+    #[test]
     fn a_waiting_guest_let_in_by_the_hosts_link_hears_their_message_went() {
         use crate::room::tests::FakeLinks;
         let d = tempfile::tempdir().unwrap();
