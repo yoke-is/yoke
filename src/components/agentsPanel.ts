@@ -334,7 +334,7 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const paused = sous && !guest && connectionsRunning() && agentsPaused(chat.threads.get(p.id) ?? [])
     ? h("span", { class: "now thread-paused" }, `Agents' thread paused. Write in ${remote ? `${p.name}'s` : "this"} chat to resume it.`)
     : null;
-  const tone = heldTone(a, tip);
+  const tone = heldTone(a, tip || leadAgents(p).includes(a.name));
   const roleLine = (opened ? [r.role, model] : closedPill ? [] : [r.role]).filter(Boolean).join(" · ");
   // A closed row on a task is its mark, arrow and pill alone: the mark's colour says its state.
   const status = !opened && !closedPill && tone === "ok"

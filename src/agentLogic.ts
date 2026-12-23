@@ -330,21 +330,23 @@ export interface TaskFacts {
   asked?: boolean;
   /** Its only open prompt is an optional tip of its tool, which kitchen reports as blocked. */
   tip?: boolean;
+  /** The project's lead has its permission prompt. */
+  lead?: boolean;
 }
 
-/** `agentTone`, but an agent kitchen holds only at an optional tip (`tip`) waits rather than is blocked on the person. */
-export function heldTone(a: Pick<AgentState, "state" | "blocked">, tip: boolean): Tone {
+/** `agentTone`, but an agent kitchen holds only at an optional tip or at a prompt the lead has (`aside`) waits rather than is blocked on the person. */
+export function heldTone(a: Pick<AgentState, "state" | "blocked">, aside: boolean): Tone {
   const tone = agentTone(a);
-  return tip && tone === "blocked" ? "problem" : tone;
+  return aside && tone === "blocked" ? "problem" : tone;
 }
 
 const tipHeld = (a: Pick<AgentState, "state" | "blocked">, task: TaskFacts) => !!task.tip && agentTone(a) === "blocked";
-const ownColor = (a: Pick<AgentState, "state" | "blocked">, task: TaskFacts): LightColor => toneColor(heldTone(a, !!task.tip));
+const ownColor = (a: Pick<AgentState, "state" | "blocked">, task: TaskFacts): LightColor => toneColor(heldTone(a, !!task.tip || !!task.lead));
 
 /**
  * An agent's mark colour, as a project's square: red when kitchen holds it or its person must
  * act (its question in the thread waits on an answer, or its task needs you), amber when it
- * waits otherwise (its task is blocked, kitchen can't run it, or it is held at an optional tip), else green working and gray
+ * waits otherwise (its task is blocked, kitchen can't run it, or it is held at an optional tip or a prompt the lead has), else green working and gray
  * idle. Stopped by the global stop: gray, whatever its task says.
  */
 export function agentColor(a: Pick<AgentState, "state" | "blocked">, task: TaskFacts = {}): LightColor {
@@ -369,7 +371,7 @@ export function waitingOnYouLine(asked: readonly { at: number }[], now = Date.no
 /** The mark's tooltip words: the agent's state, and why its task colours it when that does. */
 export function colorWhy(a: AgentState, task: TaskFacts = {}): string {
   const own = ownColor(a, task);
-  const word = tipHeld(a, task) ? "at an optional tip" : stateWord(a);
+  const word = tipHeld(a, task) ? "at an optional tip" : task.lead && agentTone(a) === "blocked" ? "waiting on the lead's answer" : stateWord(a);
   if (own !== "red" && task.asked) return `${word}, waiting on your answer`;
   if (own !== "red" && task.needsYou) return `${word}, its task needs you`;
   if (own !== "red" && own !== "amber" && task.column === "blocked") return `${word}, its task is blocked`;

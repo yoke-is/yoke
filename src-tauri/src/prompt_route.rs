@@ -25,6 +25,9 @@ pub(crate) const EVERY: Duration = Duration::from_secs(30);
 const LEAD_MS: u64 = 10 * 60_000;
 /// How long an answered prompt may stay on its screen before it counts as asked again.
 const REDRAW_MS: u64 = 30_000;
+/// How long a prompt must be off its screen, over two reads, before it is over: the window and the
+/// loop both read, so two reads can catch the same redraw.
+const GONE_MS: u64 = 3_000;
 /// The most of each of the lead's sentences a card shows.
 const SAID: usize = 400;
 
@@ -55,11 +58,11 @@ struct Kept {
     project: String,
     agent: String,
     since: u64,
-    /// Told only to the lead, in its ticket: an answer must carry it.
+    /// The SHA-256 of the key told only to the lead, in its ticket: an answer must carry the key.
     key: String,
-    /// The last read of its agent didn't show it: one more miss and it is gone.
+    /// Since when reads of its agent haven't shown it.
     #[serde(default)]
-    missed: bool,
+    missed: Option<u64>,
     route: Route,
 }
 
@@ -98,6 +101,12 @@ fn log(b: &KitchenBridge, project: &str, agent: &str, actor: Actor, action: Stri
     }
 }
 
+fn hash(key: &str) -> String {
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(key.as_bytes());
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 fn refusal(label: &str) -> bool {
     label
         .to_lowercase()
@@ -109,15 +118,29 @@ fn refusal(label: &str) -> bool {
 /// yes may also change what the agent may do later ("Yes, and use auto mode").
 fn one_off(label: &str) -> bool {
     let l = label.to_lowercase();
-    let plain = l.split(" (").next().unwrap_or_default().trim();
+    // Only the key that picks it may follow, not words that widen it ("Yes (for this session)").
+    let keys = [" (y)", " (enter)", " (esc)"];
+    let plain = keys
+        .iter()
+        .find_map(|k| l.strip_suffix(k))
+        .unwrap_or(&l)
+        .trim();
     ["yes", "yes, proceed", "yes, just this once"].contains(&plain) || refusal(label)
 }
 
 /// Whether `ask` is a permission prompt: a plain yes or a no to one thing. A plan to approve, a
-/// question for the person or an optional tip isn't. One cut off above its screen shows no
+/// question for the person or an optional tip isn't, nor is trusting a folder, which lasts and
+/// whose no leaves the tool. One cut off above its screen shows no
 /// options, so its question says.
 fn permission(ask: &Ask) -> bool {
     if ask.optional || ask.multi_select {
+        return false;
+    }
+    if ask
+        .options
+        .iter()
+        .any(|o| o.to_lowercase().starts_with("no, exit"))
+    {
         return false;
     }
     let (no, yes): (Vec<_>, Vec<_>) = ask.options.iter().partition(|o| refusal(o));
@@ -213,9 +236,9 @@ fn end_gone(
             let over = if up {
                 k.route == Route::Answered && waited > REDRAW_MS
             } else {
-                k.missed
+                k.missed.is_some_and(|at| now.saturating_sub(at) >= GONE_MS)
             };
-            k.missed = !up;
+            k.missed = if up { None } else { k.missed.or(Some(now)) };
             if k.route == Route::Lead && waited > LEAD_MS && !stopped {
                 k.route = Route::Unanswered;
             }
@@ -263,8 +286,8 @@ fn route(
             project: project.id.clone(),
             agent: ask.agent.clone(),
             since: crate::chat::now_ms(),
-            key: key.clone(),
-            missed: false,
+            key: hash(&key),
+            missed: None,
             route: Route::Lead,
         };
         // Kept before it goes, so neither a crash nor another read at the same time sends it twice.
@@ -339,7 +362,7 @@ pub(crate) fn settle(
     let Some(kept) = kept.filter(|k| k.project == project.id) else {
         return no(gone);
     };
-    if kept.key != r.key {
+    if kept.key != hash(&r.key) {
         return no("That isn't the key from Yoke's ticket about this prompt.");
     }
     let agent = kept.agent;
@@ -444,11 +467,25 @@ mod tests {
         let path = rig.bridge.store().dir().join(FILE);
         read_json(&path).unwrap().unwrap_or_default()
     }
+    /// The key in the newest ticket to the lead.
+    fn key(rig: &Rig) -> String {
+        let body = calls(rig, "ticket").pop().unwrap().pop().unwrap();
+        let from = body.split("\"key\":\"").nth(1).unwrap();
+        from.split('"').next().unwrap().to_string()
+    }
+    /// Let `ms` pass for the prompts missing from their screens.
+    fn missing_for(rig: &Rig, ms: u64) {
+        let mut kept = routes(rig);
+        for k in kept.values_mut() {
+            k.missed = k.missed.map(|at| at - ms);
+        }
+        write_json(&rig.bridge.store().dir().join(FILE), &kept).unwrap();
+    }
     fn calls(rig: &Rig, what: &str) -> Vec<Vec<String>> {
         rig.calls().into_iter().filter(|c| c[0] == what).collect()
     }
     fn say(rig: &Rig, p: &Project, from: &str, id: &str, rest: &str) -> Option<String> {
-        let key = routes(rig).get(id).map_or(String::new(), |k| k.key.clone());
+        let key = key(rig);
         let text = format!(
             "{MARKER}\n{{\"from\":\"{from}\",\"ask\":\"{id}\",\"key\":\"{key}\",{rest}}}\n"
         );
@@ -514,9 +551,16 @@ mod tests {
         assert_eq!(look(&rig, &p)[0].route, Some(Route::Escalated(said)));
         let taken = say(&rig, &p, "sous", &id, r#""answer":1"#).unwrap();
         assert!(taken.contains("theirs to answer") && calls(&rig, "press").is_empty());
-        // Two reads without it end it: the same prompt later is the lead's again.
+        // Reads that catch one redraw don't end it, and it keeps the lead's words.
         show(&rig, &["done"]);
         look(&rig, &p);
+        look(&rig, &p);
+        show(&rig, UP);
+        assert!(matches!(look(&rig, &p)[0].route, Some(Route::Escalated(_))));
+        // Gone for longer ends it: the same prompt later is the lead's again.
+        show(&rig, &["done"]);
+        look(&rig, &p);
+        missing_for(&rig, GONE_MS);
         look(&rig, &p);
         show(&rig, UP);
         assert_eq!(look(&rig, &p)[0].route, Some(Route::Lead));
@@ -557,7 +601,7 @@ mod tests {
         let out = rig.dir.path().join(".yoke/outbox").join(&p.id);
         std::fs::create_dir_all(&out).unwrap();
         let id = look(&rig, &p)[0].id.clone();
-        let key = routes(&rig)[&id].key.clone();
+        let key = key(&rig);
         let put = |file: &str, option: usize| {
             let body = serde_json::json!({"from": "sous", "ask": id, "key": key, "answer": option});
             std::fs::write(out.join(file), format!("{MARKER}\n{body}\n")).unwrap();
@@ -598,9 +642,9 @@ mod tests {
         let (rig, p) = rig(BOTH);
         look(&rig, &p);
         show(&rig, &["working"]);
-        for _ in 0..2 {
-            read(&rig.bridge, &p, &[], &|| false).unwrap();
-        }
+        read(&rig.bridge, &p, &[], &|| false).unwrap();
+        missing_for(&rig, GONE_MS);
+        read(&rig.bridge, &p, &[], &|| false).unwrap();
         assert!(routes(&rig).is_empty());
         show(&rig, UP);
         assert_eq!(look(&rig, &p)[0].route, Some(Route::Lead));
@@ -625,6 +669,7 @@ mod tests {
             "Yes, allow all edits during this session",
             "Yes, and bypass permissions",
             "Yes, and auto-accept edits",
+            "Yes (for this session)",
             "November",
         ] {
             assert!(!one_off(more), "{more}");
@@ -637,6 +682,7 @@ mod tests {
                 "Tell Claude what to change",
             ],
             ["Red", "Green", "Blue"],
+            ["Yes, proceed", "No, exit", "Help"],
         ] {
             let mut lines = vec![
                 "────────────────────".to_string(),
@@ -670,7 +716,9 @@ mod tests {
     fn a_wrong_key_settles_nothing() {
         let (rig, p) = rig(BOTH);
         let id = look(&rig, &p)[0].id.clone();
-        let body = serde_json::json!({"from": "sous", "ask": id, "key": "guess", "answer": 1});
+        // Not even what is kept on disk, which another agent could read.
+        let kept = routes(&rig)[&id].key.clone();
+        let body = serde_json::json!({"from": "sous", "ask": id, "key": kept, "answer": 1});
         let post = Outgoing {
             file: "prompt.a.md".into(),
             text: format!("{MARKER}\n{body}"),
