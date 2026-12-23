@@ -1,11 +1,12 @@
 // An attachment or a message's image, shown large over the window. A PDF opens on the picture
 // of its first page and fills in the rest, a few pages at a time, as the person scrolls.
-import { Copy, Download, MessageSquare } from "lucide";
+import { Copy, Download, MessageSquare, Video } from "lucide";
 import { button, h } from "../dom";
 import { browserGuest } from "../platform";
 import { writeClipboard } from "./copyButton";
 import { blogShare } from "./blogShare";
 import { CanvasIcon, iconButton, ShareBoxIcon } from "./icons";
+import { topLayer } from "./modal";
 import { copyDisplayedImage, isShareableImage } from "./imageClipboard";
 import { createViewerAnnotation } from "./viewerAnnotation";
 
@@ -27,6 +28,8 @@ export interface ViewerActions {
   /** Opens Chat after the image viewer closes. */
   chat: (picture: string) => void;
   requiresAnnotationToChat?: boolean;
+  /** Records the area this image was taken from as a video, once the viewer has closed. */
+  video?: () => void;
 }
 
 /** Pages drawn per request; the next ones come as the person scrolls near the end. */
@@ -147,7 +150,7 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
     }
   });
   document.addEventListener("keydown", key, true);
-  document.body.append(scrim);
+  topLayer().append(scrim);
   close.focus();
   if (v.pdf) void showPages(v, body, detail, note, () => scrim.isConnected, (w) => (watcher = w));
   return scrim;
@@ -193,7 +196,12 @@ function imageActions(actions: ViewerActions, image: HTMLImageElement, note: HTM
     note.textContent = available ? "" : explanation;
   };
   updateChat();
-  const buttons = [copy, download, annotate, ...(share ? [share] : []), chat];
+  const video = actions.video && iconButton(Video, "Video", () => {
+    if (busy) return;
+    close();
+    actions.video?.();
+  }, "viewer-action viewer-video");
+  const buttons = [copy, download, annotate, ...(video ? [video] : []), ...(share ? [share] : []), chat];
   return { bar: h("div", { class: "viewer-actions", role: "group", "aria-label": "Image actions" }, ...buttons), buttons, annotate, updateChat };
 }
 

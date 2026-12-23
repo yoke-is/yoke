@@ -105,8 +105,7 @@ export const itemSharePublisher = {
           // The notice of links made before Hide sensitive data reads what the Mac holds after it.
           return call<T>(command, { ...item, ...extra }).finally(() => void rereadMadeBefore());
         };
-        // A message's link is made with a card preview of its sender and first words; the Mac redacts and cuts them.
-        const copies = kind === "message" ? { textBlock: text, headers: headersIn(text), cardPreview: true } : {};
+        const copies = kind === "message" ? { textBlock: text, headers: headersIn(text) } : {};
         // What the Mac seals the item from: a message's own words and sender, and the names the project
         // answers to, so Hide sensitive data shows the host and agents and hides the project's people.
         const words = () => {

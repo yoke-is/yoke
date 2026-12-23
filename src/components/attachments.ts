@@ -2,11 +2,13 @@
 // the message box, images as thumbnails), and the notes above the box about attaching. Each
 // project keeps its own, like its draft.
 import { open } from "@tauri-apps/plugin-dialog";
+import { heldAt, placeOf } from "../threadOpen";
 import { Paperclip, SquareDashed, X } from "lucide";
 import { loadAdapter, type CanvasAdapter, type CanvasEditor } from "../canvas/adapter";
 import { openInlineSketch, discardSketch, draftInProgress, dropSketches, sketchInProgress, type SketchDraft, type SketchHistoryItem } from "./inlineSketch";
 import { connectionsRunning } from "../stopSignal";
 import { closeX } from "./closeX";
+import { keepAttachedSketch } from "./keepInLibrary";
 import { call, render, state } from "../app";
 import { adding, withAttachments, type Attachment, type DraftAttachment, type RoomPicture } from "../attachLogic";
 import { blobToBase64, PNG_URL, toBase64 } from "../base64";
@@ -14,7 +16,7 @@ import { button, h } from "../dom";
 import { plainWords, type Project, type UiError } from "../logic";
 import { CanvasIcon, iconButton } from "./icons";
 import { attachmentTile } from "./attachmentTile";
-import { currentChannel, wroteIn } from "./channelsPanel";
+import { UNPLACED, currentChannel, trackUnplaced, wroteIn } from "./channelsPanel";
 import { keepSketchSnapshot } from "./keepInLibrary";
 import { isGuestIn } from "../role";
 import { fitRoomImages, ROOM_PICTURES, TOO_MANY_PICTURES } from "../roomImage";
@@ -34,6 +36,12 @@ const attached = (id: string) => files.get(id) ?? [];
  *  as, so a message sent before that paste still clears it. */
 const firstAttached = new WeakMap<DraftAttachment, DraftAttachment>();
 const first = (f: DraftAttachment) => firstAttached.get(f) ?? f;
+/** Attached sketches whose channel nobody knows: an older kept draft, or one from the history. */
+const unplaced = new WeakSet<DraftAttachment>();
+const unplacedTracker = {
+  attached: (id: string) => attached(id).some((f) => unplaced.has(first(f))),
+  place: (id: string) => attached(id).forEach((f) => unplaced.delete(first(f))),
+};
 
 /** What `id`'s next message carries: the words, then what's attached, and the attachments it took. */
 export function messageFor(id: string, text: string): Outgoing {
@@ -60,52 +68,69 @@ export function sentWith(id: string, { sent, note }: Outgoing) {
   else files.delete(id);
 }
 
-export function dropAttachments(keep: Set<string>) {
-  dropSketches(keep);
-  for (const id of files.keys()) if (!keep.has(id)) files.delete(id);
-  for (const id of notes.keys()) if (!keep.has(id)) notes.delete(id);
+/** For the message box, which has attachments of its own in each thread. */
+export function swapAttachments(swap: <T>(map: Map<string, T>) => void) {
+  swap(files);
+  swap(notes);
 }
 
-/** Attach `path` to the project's next message; throws when it can't be. In a joined project
- *  the picture goes inside the message, as a pasted one does. `channel` is the one on screen when
- *  the person asked for it: attaching takes a while, and the chat can show another by then. */
-async function attach(p: Project, path: string, channel: string, name?: string, onPasteChain = false) {
+export function dropAttachments(keep: Set<string>) {
+  dropSketches(keep);
+  for (const id of files.keys()) if (!keep.has(id.split("\0")[0])) files.delete(id);
+  for (const id of notes.keys()) if (!keep.has(id.split("\0")[0])) notes.delete(id);
+}
+
+/** The channel on screen, and the thread the box writes in, when the person asked for something:
+ *  attaching takes a while, and the chat can show another by then. */
+interface Spot { channel: string; thread: string }
+const here = (p: Project): Spot => ({ channel: currentChannel(p.id), thread: placeOf(p.id) });
+/** Where the box at `to` keeps what is attached, which is about to change. */
+function holding(p: Project, to: Spot): string {
+  const id = heldAt(p.id, to.thread);
+  wroteIn(id, to.channel);
+  return id;
+}
+
+/** Attach `path` to the project's next message from `to`; throws when it can't be. In a joined
+ *  project the picture goes inside the message, as a pasted one does. */
+async function attach(p: Project, path: string, to: Spot, name?: string, onPasteChain = false, unknownChannel = false) {
   const a = await call<Attachment>("chat_attach", { id: p.id, path });
-  if (isGuestIn(p.id)) return keepInRoom(p, a, name ?? a.name, channel, onPasteChain);
-  keepAttachment(p, name ? { ...a, name } : a, channel);
+  if (isGuestIn(p.id)) return keepInRoom(p, a, name ?? a.name, to, onPasteChain, unknownChannel);
+  keepAttachment(p, name ? { ...a, name } : a, to);
 }
 
 /** Attach `a`'s picture as it travels in a joined project's room: inside the message, fitted with
  *  the others to one room message, as a pasted one is. Nothing is attached once the project is
  *  gone or this window no longer joins it. */
-async function keepInRoom(p: Project, a: Pick<Attachment, "image">, name: string, channel: string, onPasteChain = false) {
+async function keepInRoom(p: Project, a: Pick<Attachment, "image">, name: string, to: Spot, onPasteChain = false, unknownChannel = false) {
   if (!a.image) throw new Error("Only pictures can be attached in a project you joined.");
   const picture = { name, thumb: "", image: "", source: a.image };
+  if (unknownChannel) unplaced.add(picture);
   const still = () => state.projects.some(({ id }) => id === p.id) && isGuestIn(p.id);
   // Pictures from a paste and from here are fitted one batch at a time, on the paste chain; a call
   // already running on it fits now, as waiting on the chain would wait on itself.
-  if (onPasteChain) return keepRoomPictures(p, [picture], still, channel);
-  pasting = pasting.catch(() => {}).then(() => keepRoomPictures(p, [picture], still, channel));
+  if (onPasteChain) return keepRoomPictures(p, [picture], still, to);
+  pasting = pasting.catch(() => {}).then(() => keepRoomPictures(p, [picture], still, to));
   return pasting;
 }
 
-function keepAttachment(p: Project, attachment: DraftAttachment, channel: string) {
-  wroteIn(p.id, channel);
-  files.set(p.id, adding(attached(p.id), attachment));
-  notes.delete(p.id);
+function keepAttachment(p: Project, attachment: DraftAttachment, to: Spot) {
+  const id = holding(p, to);
+  files.set(id, adding(attached(id), attachment));
+  notes.delete(id);
   render();
 }
 
-function attachError(p: Project, error: unknown) {
-  notes.set(p.id, { kind: "error", text: `Couldn't attach that: ${why(error)}` });
+function attachError(p: Project, error: unknown, to: Spot) {
+  notes.set(heldAt(p.id, to.thread), { kind: "error", text: `Couldn't attach that: ${why(error)}` });
   render();
 }
 
-async function add(p: Project, path: string, channel: string) {
+async function add(p: Project, path: string, to: Spot) {
   try {
-    await attach(p, path, channel);
+    await attach(p, path, to);
   } catch (e) {
-    attachError(p, e);
+    attachError(p, e, to);
   }
 }
 
@@ -115,12 +140,12 @@ const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
  *  One paste at a time: an invited member's pictures are fitted again together on each. */
 let pasting = Promise.resolve();
 export function attachPngFiles(p: Project, picked: File[]): Promise<void> {
-  const channel = currentChannel(p.id);
-  pasting = pasting.catch(() => {}).then(() => attachPngFilesNow(p, picked, channel));
+  const to = here(p);
+  pasting = pasting.catch(() => {}).then(() => attachPngFilesNow(p, picked, to));
   return pasting;
 }
 
-async function attachPngFilesNow(p: Project, picked: File[], channel: string) {
+async function attachPngFilesNow(p: Project, picked: File[], to: Spot) {
   const guest = isGuestIn(p.id);
   const stillInProject = () => state.projects.some(({ id }) => id === p.id) && isGuestIn(p.id) === guest;
   let failed: { error: unknown } | undefined;
@@ -139,7 +164,7 @@ async function attachPngFilesNow(p: Project, picked: File[], channel: string) {
       else {
         const path = await call<string>("drawing_save", { png });
         if (!stillInProject()) return;
-        await attach(p, path, channel, name, true);
+        await attach(p, path, to, name, true);
       }
     } catch (e) {
       failed = { error: e };
@@ -147,19 +172,19 @@ async function attachPngFilesNow(p: Project, picked: File[], channel: string) {
   }
   if (added.length && stillInProject()) {
     try {
-      await keepRoomPictures(p, added, stillInProject, channel);
+      await keepRoomPictures(p, added, stillInProject, to);
     } catch (e) {
       // One note at a time: a file that couldn't be read is named over the five-picture limit.
       failed ??= { error: e };
     }
   }
-  if (failed && stillInProject()) attachError(p, failed.error);
+  if (failed && stillInProject()) attachError(p, failed.error, to);
 }
 
 /** Every picture goes in the one room message, so all of an invited member's, kept and `added`,
  *  are fitted again to their share of it, once per paste. Past ROOM_PICTURES the rest are refused. */
-async function keepRoomPictures(p: Project, added: RoomPicture[], stillInProject: () => boolean, channel: string) {
-  const kept = attached(p.id).filter((f): f is RoomPicture => f.path === undefined);
+async function keepRoomPictures(p: Project, added: RoomPicture[], stillInProject: () => boolean, to: Spot) {
+  const kept = attached(heldAt(p.id, to.thread)).filter((f): f is RoomPicture => f.path === undefined);
   const taken = added.slice(0, Math.max(0, ROOM_PICTURES - kept.length));
   const pictures = [...kept, ...taken];
   if (taken.length) {
@@ -170,24 +195,24 @@ async function keepRoomPictures(p: Project, added: RoomPicture[], stillInProject
       firstAttached.set(again, first(f));
       return [f, again];
     }));
-    wroteIn(p.id, channel);
+    const id = holding(p, to);
     // One removed while fitting stays removed.
-    files.set(p.id, [...attached(p.id).map((f) => (f.path === undefined && refit.get(f)) || f), ...taken.map((f) => refit.get(f)!)]);
-    notes.delete(p.id);
+    files.set(id, [...attached(id).map((f) => (f.path === undefined && refit.get(f)) || f), ...taken.map((f) => refit.get(f)!)]);
+    notes.delete(id);
     render();
   }
   if (taken.length < added.length) throw new Error(TOO_MANY_PICTURES);
 }
 
 export async function attachFile(p: Project) {
-  const channel = currentChannel(p.id);
+  const to = here(p);
   if (notes.get(p.id)?.kind === "error") {
     notes.delete(p.id);
     render();
   }
   const picked = await open({ multiple: true, directory: false });
   const paths = picked === null ? [] : Array.isArray(picked) ? picked : [picked];
-  for (const path of paths) await add(p, path, channel);
+  for (const path of paths) await add(p, path, to);
 }
 
 /** Take a screenshot of any app for `p`. Without Screen Recording, macOS is asked for it (which
@@ -197,30 +222,30 @@ export async function screenshot(p: Project) {
   // One crosshair at a time: ⌘⇧2 or the button pressed again while dragging does nothing.
   if (capturing) return;
   capturing = true;
-  const channel = currentChannel(p.id);
+  const to = here(p);
   try {
     const access = await call<string>("screenshot_access").catch(() => "unavailable");
-    if (access !== "not_granted") return await capture(p, channel);
+    if (access !== "not_granted") return await capture(p, to);
     const asked = await call<string>("screenshot_request_access").catch(() => "not_granted");
-    if (asked !== "not_granted") return await capture(p, channel);
-    notes.set(p.id, { kind: "denied", text: DENIED });
+    if (asked !== "not_granted") return await capture(p, to);
+    notes.set(heldAt(p.id, to.thread), { kind: "denied", text: DENIED });
     render();
   } finally {
     capturing = false;
   }
 }
 
-async function capture(p: Project, channel: string) {
+async function capture(p: Project, to: Spot) {
   notes.delete(p.id);
   try {
     const path = await call<string | null>("screenshot_take");
-    if (path) await add(p, path, channel);
+    if (path) await add(p, path, to);
     else render();
   } catch (e) {
     const err = e as UiError;
     // Without the permission macOS hands back the desktop picture; the backend threw it away.
     notes.set(
-      p.id,
+      heldAt(p.id, to.thread),
       err.kind === "screen-denied" ? { kind: "denied", text: DENIED } : { kind: "error", text: err.kind === "stopped" ? err.message : `Couldn't take a screenshot: ${why(err)}` },
     );
     render();
@@ -229,8 +254,18 @@ async function capture(p: Project, channel: string) {
 
 /** What a sketch without a note is called. */
 const UNNAMED = "Sketch feedback";
-/** The channel each project's open sketch was started in. */
-const sketchedIn = new Map<string, string>();
+/** A sketch's draft as this Mac keeps it, with the chat channel it was drawn in. */
+type KeptDraft = SketchDraft & { channel?: string };
+/** Where each project's open sketch was started. */
+const sketchedIn = new Map<string, Spot>();
+/** The thread whose message box shows project `id`'s sketch. */
+export const sketchPlace = (id: string) => sketchedIn.get(id)?.thread ?? "";
+/** `channel` is the one `id`'s sketch was drawn in, wherever the box that shows it is. */
+const drewIn = (id: string, channel: string) => void sketchedIn.set(id, { channel, thread: sketchPlace(id) });
+export function moveSketch(id: string, thread: string) {
+  const at = sketchedIn.get(id);
+  if (at) sketchedIn.set(id, { ...at, thread });
+}
 /** What a sketch is called, attached or kept in the Library. */
 const sketchName = (draft: SketchDraft) => draft.note.trim() || UNNAMED;
 
@@ -240,15 +275,18 @@ export function useCanvasAdapter(a: () => Promise<CanvasAdapter>) {
   canvasAdapter = a;
 }
 
+/** Whether `f` is the picture or the drawing of sketch `sketch`. */
+const isSketch = (f: DraftAttachment, sketch: string) => !!f.path?.includes(`Sketch-${sketch}.`);
+
 /** Open the attached sketch `sketch` in the editor again, with its drawing and its note (`name`).
  *  Attaching the new version takes the place of the old one when that is still in the composer. */
 export async function editSketch(p: Project, sketch: string, name: string) {
-  const channel = currentChannel(p.id);
+  const { channel, thread } = here(p);
   try {
     const scene = await call<string>("sketch_scene", { id: p.id, sketch });
-    await draw(p, scene, channel, { sketch, note: name === UNNAMED ? "" : name });
+    await draw(p, scene, channel, { sketch, note: name === UNNAMED ? "" : name, thread });
   } catch (e) {
-    notes.set(p.id, { kind: "error", text: `Couldn't open that sketch: ${why(e)}` });
+    notes.set(heldAt(p.id, thread), { kind: "error", text: `Couldn't open that sketch: ${why(e)}` });
     render();
   }
 }
@@ -257,8 +295,9 @@ export async function editSketch(p: Project, sketch: string, name: string) {
  *  `start` is a scene to draw over (a picture to annotate) in place of a blank canvas; a sketch
  *  already under way is kept and shown instead. True when the canvas is opening on `start` (the inline
  *  sketch reports a later failure to load in its own status line). `from`: the attached sketch
- *  `start` is the drawing of, and its note. */
-export async function draw(p: Project, start?: string, channel = currentChannel(p.id), from?: { sketch: string; note: string }): Promise<boolean> {
+ *  `start` is the drawing of, its note, and the thread whose box it was opened in. */
+export async function draw(p: Project, start?: string, channel = currentChannel(p.id), from?: { sketch: string; note: string; thread: string }): Promise<boolean> {
+  const to = { channel, thread: from?.thread ?? placeOf(p.id) };
   if (viewing(p.id)) {
     notes.set(p.id, { kind: "error", text: "Viewers can't attach sketches." });
     render();
@@ -267,9 +306,18 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
   if (document.querySelector(".composer-wrap")) {
     // `image` is kept once attached, so a retry after the editable half failed attaches only that half.
     let frozen: { key: string; path: string; image?: Attachment } | null = null;
-    const load = () => call<SketchDraft | null>("sketch_draft", { id: p.id, draft: null, clear: false });
+    // Told on the canvas's first use: only a sketch reopened here can be one whose channel nobody knows.
+    trackUnplaced(unplacedTracker);
+    const load = () => call<KeptDraft | null>("sketch_draft", { id: p.id, draft: null, clear: false });
+    // A draft reopened from this Mac is for the channel it was drawn in, wherever the chat is now.
+    const reopen = () => load().then((saved) => {
+      if (draftInProgress(saved)) drewIn(p.id, saved!.channel ?? UNPLACED);
+      return saved;
+    });
     // A sketch already under way stays the channel's it was started in.
-    if (!sketchInProgress(p.id) || !sketchedIn.has(p.id)) sketchedIn.set(p.id, channel);
+    if (!sketchInProgress(p.id) || !sketchedIn.has(p.id)) sketchedIn.set(p.id, to);
+    // The one sketch comes to the box it was asked for in.
+    else moveSketch(p.id, to.thread);
     let seed: SketchDraft | null = null;
     if (start !== undefined) {
       // A saved draft this window can't read is still someone's sketch: keep it.
@@ -278,19 +326,29 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
       if (!kept) discardSketch(p.id);
       if (kept) notes.set(p.id, { kind: "error", text: `Attach the sketch you started first, or clear it and its note, then ${from ? "edit this one" : "annotate the image"}.` });
       else seed = { scene: start, note: from?.note ?? "" };
+      // A new version of a sketch whose channel nobody knows is one too.
+      if (seed && from && attached(heldAt(p.id, to.thread)).some((f) => isSketch(f, from.sketch) && unplaced.has(first(f)))) drewIn(p.id, UNPLACED);
     }
     /** The attached sketch the next Attach takes the place of: only the one this editor opened on. */
     let replaces = seed ? from?.sketch : undefined;
     openInlineSketch(p.id, {
-      load: () => (seed ? Promise.resolve(seed) : load()),
+      load: () => (seed ? Promise.resolve(seed) : reopen()),
       seeded: !!seed,
-      save: draft => call("sketch_draft", { id: p.id, draft, clear: draft === null }),
+      save: draft => {
+        const drawnIn = sketchedIn.get(p.id)?.channel;
+        const kept: KeptDraft | null = draft && drawnIn && drawnIn !== UNPLACED ? { ...draft, channel: drawnIn } : draft;
+        return call("sketch_draft", { id: p.id, draft: kept, clear: draft === null });
+      },
       history: {
         list: () => call<SketchHistoryItem[]>("sketch_history", { id: p.id }),
         keep: async (keep, thumb) => call<{ id: string }>("sketch_history_keep", { id: p.id, keep, thumb: await blobToBase64(thumb) }),
         scene: entry => call<string>("sketch_history_scene", { id: p.id, entry }),
       },
-      switched: () => { replaces = undefined; },
+      reopened: () => {
+        replaces = undefined;
+        // The history doesn't say which channel a past sketch was drawn in.
+        drewIn(p.id, UNPLACED);
+      },
       snapshot: (draft, png) => keepSketchSnapshot(p.id, sketchName(draft), png),
       adapter: () => canvasAdapter(),
       changed: render,
@@ -301,19 +359,26 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
         if (frozen?.key !== key) frozen = { key, path: await call<string>("drawing_save", { png: await blobToBase64(png), scene: draft.scene }) };
         if (!connectionsRunning()) throw new Error("stopped");
         // A joined project takes the picture alone, inside the message; the editable sketch stays on this Mac.
-        if (isGuestIn(p.id)) return await attach(p, frozen.path, sketchedIn.get(p.id) ?? channel, sketchName(draft));
+        const drawnIn = sketchedIn.get(p.id) ?? to;
+        const unknown = drawnIn.channel === UNPLACED;
+        // One whose channel nobody knows counts as written in the channel on screen as it is
+        // attached, and Send asks where it goes.
+        const writtenIn = () => (unknown ? { ...drawnIn, channel: currentChannel(p.id) } : drawnIn);
+        if (isGuestIn(p.id)) return await attach(p, frozen.path, writtenIn(), sketchName(draft), false, unknown);
         const image = frozen.image ??= await call<Attachment>("chat_attach", { id: p.id, path: frozen.path });
         if (!connectionsRunning()) throw new Error("stopped");
         const editable = await call<Attachment>("chat_attach", { id: p.id, path: frozen.path.replace(/\.png$/, ".excalidraw") });
         image.name = sketchName(draft);
         image.sketch = /Sketch-([^/]+)\.png$/.exec(frozen.path)?.[1];
-        wroteIn(p.id, sketchedIn.get(p.id) ?? channel);
-        const old = (f: { path?: string }) => !!replaces && !!f.path?.includes(`Sketch-${replaces}.`);
-        const at = attached(p.id).findIndex(old);
-        const kept = attached(p.id).filter((f) => !old(f));
-        files.set(p.id, at < 0 ? adding(adding(kept, image), editable) : [...kept.slice(0, at), image, editable, ...kept.slice(at)]);
-        notes.delete(p.id);
+        if (unknown) [image, editable].forEach((f) => unplaced.add(f));
+        const id = holding(p, { ...writtenIn(), thread: sketchPlace(p.id) });
+        const old = (f: DraftAttachment) => !!replaces && isSketch(f, replaces);
+        const at = attached(id).findIndex(old);
+        const kept = attached(id).filter((f) => !old(f));
+        files.set(id, at < 0 ? adding(adding(kept, image), editable) : [...kept.slice(0, at), image, editable, ...kept.slice(at)]);
+        notes.delete(id);
         render();
+        if (image.sketch) keepAttachedSketch(p.id, image.sketch, image.name);
       },
     });
     return !!seed;
@@ -391,7 +456,7 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
         if (edits === at) saved = path;
       }
       // The drawing stays open until it is attached: a project on another Mac can fail to take it.
-      await attach(p, path, channel);
+      await attach(p, path, to);
       busy = false;
       if (edits === at) return close();
       // Drawn on while it was being attached: what went is the drawing as Done found it, and the

@@ -11,7 +11,8 @@ import { encodeReply } from "../replyLogic";
 import { sourceAt } from "../replySources";
 import { turns, type ChatEvent, type Turn } from "../thread";
 import { roleIn, viewerIn } from "../role";
-import { draw } from "./attachments";
+import { openThread } from "../threadOpen";
+import { draw, moveSketch } from "./attachments";
 import { currentChannel } from "./channelsPanel";
 import { replyTo } from "./composer";
 import { CanvasIcon, icon, iconButton } from "./icons";
@@ -81,7 +82,11 @@ async function annotateImage(p: Project, ref: Parameters<typeof replyTo>[1], src
     const data = imageRef(src) ? await imageData(src, p.id) : src;
     const size = img.naturalWidth ? { width: img.naturalWidth, height: img.naturalHeight } : imageRef(src)?.size ?? await naturalSize(data);
     // Quoted only once the canvas opens on it: a sketch already under way keeps the composer as it was.
-    if (await draw(p, annotationScene(data, size.width, size.height), channel)) replyTo(p, ref, channel);
+    if (!(await draw(p, annotationScene(data, size.width, size.height), channel))) return;
+    replyTo(p, ref, channel);
+    // The quote is in the image's thread, so the sketch goes there with it.
+    moveSketch(p.id, openThread(p.id)?.root ?? "");
+    render();
   } catch (e) {
     chat.sendError.set(p.id, "Couldn't open that image to annotate. Try again once it has loaded.");
     console.error("annotate failed", e);
