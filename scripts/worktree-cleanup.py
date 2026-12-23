@@ -319,8 +319,8 @@ def used_elsewhere(snapshot, artifact):
     for folder in snapshot.get("sharing") or [tree["path"] for tree in snapshot["worktrees"]]:
         for name in ARTIFACTS:
             path = os.path.join(folder, name)
-            there(path)  # raises for a folder that can't be looked in, which realpath doesn't
             real = os.path.realpath(path)
+            there(real)  # raises where it leads through a folder that can't be looked in; realpath just ends there
             if path != str(artifact) and (under(real, str(artifact)) or under(str(artifact), real)):
                 return True
     return False
@@ -700,8 +700,8 @@ def project(folder, swarm=None, apply=False, only=None, most=MOST, manifest=None
                 break
     if apply and not report["items"] and not report["failed"] and "stopped" not in report:
         # Said, so an answer that names nothing can only be a broken one.
-        there = any(os.path.lexists(os.path.join(only, name)) for name in artifacts)
-        report["items"].append({"worktree": only, "action": "skip", "reason": "no longer a worktree this project can clear" if there else "nothing to clear there any more"})
+        remains = any(os.path.lexists(os.path.join(only, name)) for name in artifacts)
+        report["items"].append({"worktree": only, "action": "skip", "reason": "no longer a worktree this project can clear" if remains else "nothing to clear there any more"})
     return report
 
 

@@ -861,7 +861,14 @@ class ProjectTest(unittest.TestCase):
         self.agents.append({"agent": {"name": "c", "cwd": str(plain)}})
         self.assertEqual(self.reasons()["done"], "would-remove")
         lstat = os.lstat
-        for place in (beside / ".beads", plain / ".git", self.repo / "node_modules", plain):
+        # A link to it by way of a folder that can't be looked in.
+        hop = self.home / "closed" / "hop"
+        hop.parent.mkdir()
+        hop.symlink_to(path / "src-tauri" / "target")
+        (plain / "node_modules").symlink_to(hop)
+        for place in (hop, beside / ".beads", plain / ".git", self.repo / "node_modules", plain):
+            if place != hop:
+                (plain / "node_modules").unlink(missing_ok=True)
             def hidden(one, **more):
                 if str(one) == str(place):
                     raise PermissionError(13, "no", str(one))
