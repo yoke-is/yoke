@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { gitFixtureEnv } from "./git-fixture-env";
-import { checkCommand, knownFlakes, pick, rustFilters } from "./test-affected.mjs";
+import { checkCommand, knownFlakes, onlyWorkerTimedOut, pick, rustFilters } from "./test-affected.mjs";
 
 // Put together here, because a test with either of them in its text counts as reading folders, and always runs.
 const READ_FOLDER = `${"readdir"}Sync`, SHELL_TESTS = `${"scripts/tests"}/*.test.sh`;
@@ -57,6 +57,28 @@ const read = (f: string) => REPO[f] ?? "";
 const picked = (...changed: string[]) => pick([...new Set([...Object.keys(REPO), ...changed])].sort(), read, changed);
 /** The UI tests picked besides the one that reads folders, which always is. */
 const ui = (...changed: string[]) => (picked(...changed).ui as string[]).filter((f) => f !== "src/colors.test.ts");
+
+// What Vitest 3.2 prints when its worker's call to a busy main process times out, on stderr and then stdout.
+const WORKER_TIMEOUT = `⎯⎯⎯⎯⎯⎯ Unhandled Errors ⎯⎯⎯⎯⎯⎯
+
+Vitest caught 1 unhandled error during the test run.
+This might cause false positive tests. Resolve unhandled errors to make sure your tests are not affected.
+
+⎯⎯⎯⎯⎯⎯ Unhandled Error ⎯⎯⎯⎯⎯⎯⎯
+Error: [vitest-worker]: Timeout calling "snapshotSaved"
+ ❯ Object.onTimeoutError node_modules/vitest/dist/chunks/rpc.-pEldfrD.js:53:10
+`;
+const vitestSummary = (tests: string, errors: number) => `\n Test Files  ${tests.replace(/\d+/g, "1")}\n      Tests  ${tests}\n${errors ? `     Errors  ${errors} error${errors > 1 ? "s" : ""}\n` : ""}   Start at  04:35:58\n`;
+
+it("knows a run where only Vitest's worker timed out", () => {
+  const passed = vitestSummary("4285 passed | 1 skipped (4286)", 1);
+  expect(onlyWorkerTimedOut(WORKER_TIMEOUT + passed)).toBe(true);
+  expect(onlyWorkerTimedOut((WORKER_TIMEOUT + passed).replace("     Errors  1 error", "\x1b[2m     Errors \x1b[22m \x1b[1m\x1b[31m1 error\x1b[39m\x1b[22m"))).toBe(true);
+  expect(onlyWorkerTimedOut(WORKER_TIMEOUT + vitestSummary("1 failed | 4284 passed (4285)", 1))).toBe(false);
+  expect(onlyWorkerTimedOut(`${WORKER_TIMEOUT}\nTypeError: x is not a function\n${vitestSummary("2 passed (2)", 2)}`)).toBe(false);
+  expect(onlyWorkerTimedOut(vitestSummary("2 passed (2)", 0))).toBe(false);
+  expect(onlyWorkerTimedOut("npm error Missing script: test")).toBe(false);
+});
 
 describe("the UI tests a change can break", () => {
   it("are the changed one, and those up to two uses away", () => {
@@ -255,6 +277,23 @@ describe("on a real checkout", () => {
     expect(bad.stdout).toContain("run `npm ci` in relay/");
     expect(bad.stdout).toContain("\nFailed: scripts/tests/notary.test.sh, relay tests, Rust tests, voice build's tests\n");
     expect(bad.status).toBe(1);
+  }, 60_000);
+
+  it("tells a UI run whose worker timed out from one with a failed test, and runs only the UI tests with --ui", () => {
+    const dir = checkout({ "package.json": '{"scripts":{"test":"cat ui.txt; cat ui.err >&2; exit 1 #"}}', "scripts/cargo-slot.sh": '#!/bin/sh\necho "cargo: $*"\n' });
+    const run = (...args: string[]) => spawnSync("node", [script, "--base", "main", ...args], { cwd: dir, encoding: "utf8", env: gitFixtureEnv() });
+    write(dir, { "src/price.ts": "export const price = 3;", "src-tauri/src/links.rs": "fn open() {}", "ui.txt": vitestSummary("2 passed (2)", 1), "ui.err": WORKER_TIMEOUT });
+    mkdirSync(join(dir, "node_modules"));
+    const slow = run();
+    expect(slow.status).toBe(1);
+    expect(slow.stdout).toContain("\nFailed: UI tests (every test passed, but Vitest's worker timed out)\n");
+    expect(slow.stdout).toContain("npm run test:affected -- --ui --base main\n");
+    expect(slow.stdout).toContain("\ncargo: test");
+    write(dir, { "ui.txt": vitestSummary("1 failed | 1 passed (2)", 1) });
+    const bad = run("--ui");
+    expect(bad.status).toBe(1);
+    expect(bad.stdout).toContain("\nFailed: UI tests\n");
+    expect(bad.stdout).not.toContain("cargo: test");
   }, 60_000);
 
   it("doesn't take a node_modules link to a file for installed packages", () => {
