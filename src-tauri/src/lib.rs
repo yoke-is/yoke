@@ -1771,6 +1771,9 @@ async fn remove_project(
         if let Err(e) = agent_models::forget_project(b.store(), &id) {
             eprintln!("yoke: couldn't forget the removed project's model choices: {e}");
         }
+        if let Err(e) = inbox_dismissed::forget_project(b, &id) {
+            eprintln!("yoke: couldn't forget what was dismissed of the removed project: {e}");
+        }
         close_removed_project(r, shares, live_streams, stop_streams, id);
         Ok(library)
     })

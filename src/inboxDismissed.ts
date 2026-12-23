@@ -42,12 +42,12 @@ const take = (got: unknown) => {
 };
 
 function send(item: DismissItem, dismissed: boolean) {
-  const change = { to: dismissed ? { key: item.key, ask: item.ask ?? null, at: Date.now(), title: item.title } : null };
+  const change = { to: dismissed ? { key: item.key, ask: item.ask ?? null, at: Date.now(), title: item.logged } : null };
   sending.set(item.key, change);
   problem = "";
   last = last.then(async () => {
     try {
-      take(await call<Dismissed[]>("inbox_dismiss", { item: { key: item.key, ask: item.ask ?? null, title: item.title }, dismissed }));
+      take(await call<Dismissed[]>("inbox_dismiss", { item: { key: item.key, ask: item.ask ?? null, title: item.logged }, dismissed }));
       loaded = true;
     } catch {
       problem = dismissed ? `“${item.title}” wasn't dismissed. Try again.` : `“${item.title}” wasn't put back. Try again.`;
@@ -89,16 +89,19 @@ export function settleDismissed(waiting: readonly DismissItem[], ended: (key: st
 export async function loadDismissed() {
   if (loaded || loading || state.role !== "host") return;
   loading = true;
-  try {
-    take(await call<Dismissed[]>("inbox_dismissed"));
-    loaded = true;
-    problem = "";
-  } catch {
-    if (!loaded) problem = UNREAD;
-  } finally {
+  // In line with the changes, so a slow read never replaces what a later one saved.
+  last = last.then(async () => {
+    try {
+      take(await call<Dismissed[]>("inbox_dismissed"));
+      loaded = true;
+      problem = "";
+    } catch {
+      if (!loaded) problem = UNREAD;
+    }
     loading = false;
-  }
-  render();
+    render();
+  });
+  await last;
 }
 
 export function startDismissed() {

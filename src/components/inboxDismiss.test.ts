@@ -57,11 +57,11 @@ vi.mock("./chatView", () => ({ showInChat: vi.fn(), showAnswerInChat: vi.fn(), o
 vi.mock("./agentChatLogPanel", () => ({ agentChatLogOpen: () => false }));
 vi.mock("./liveView", () => ({ liveCook: () => null, openLive: vi.fn() }));
 vi.mock("../attention", async (original) => ({ ...(await original<object>()), tellAboutTask: vi.fn() }));
-const outside = vi.hoisted(() => ({ light: null as { color: string; why: string } | null, held: [] as object[] }));
-vi.mock("../statusLights", () => ({ lightOf: () => null, lightBesidesInbox: () => outside.light }));
+const outside = vi.hoisted(() => ({ light: null as { color: string; why: string } | null, facts: [] as string[], held: [] as object[] }));
+vi.mock("../statusLights", () => ({ BLOCK: "agent ", redFacts: () => outside.facts, lightOf: () => null, lightBesidesInbox: () => outside.light }));
 vi.mock("../room", () => ({ heldRequests: () => outside.held, answerHeld: vi.fn(async () => null) }));
 
-const live = vi.hoisted(() => ({ open: new Map<string, { id: string; agent: string; question: string; options: string[]; optional?: boolean }[]>(), sending: new Set<string>(), note: new Map<string, string>() }));
+const live = vi.hoisted(() => ({ read: new Set<string>(), open: new Map<string, { id: string; agent: string; question: string; options: string[]; optional?: boolean }[]>(), sending: new Set<string>(), note: new Map<string, string>() }));
 vi.mock("../agentPrompts", () => ({ prompts: live, answerPrompt: vi.fn(), realPrompts: (id: string) => (live.open.get(id) ?? []).filter((x) => !x.optional) }));
 const dms = vi.hoisted(() => new Map<string, object>());
 vi.mock("../dm", () => ({ dmLists: dms, dmName: () => "Bea", openDm: vi.fn(), refreshDms: vi.fn() }));
@@ -99,7 +99,9 @@ beforeEach(() => {
   chat.threads = new Map([["p", []]]);
   chat.beadNeedsYou = new Map([["p", new Set()]]);
   outside.light = null;
+  outside.facts = [];
   outside.held = [];
+  live.read.clear();
   live.open.clear();
   dms.clear();
 });
@@ -221,7 +223,7 @@ it("a project row stays dismissed when a restart first reads only part of why it
   let w = await open();
   dismissButtons()[0].click();
   await w.settle();
-  // Its agents are read before its room is.
+  // An agent at a prompt reads as blocked until its screen is read.
   outside.light = { color: "red", why: "2 agents are blocked" };
   w = await open();
   outside.light = { color: "red", why: "Wren is waiting to join" };
@@ -321,10 +323,110 @@ it("a search doesn't match the Dismiss button's own word", async () => {
   expect(inboxView().querySelector(".inbox-search-note")?.textContent).toContain("Nothing in the Inbox matches");
 });
 
-it("a dismissal kept by the core has the item's words", async () => {
+const blocked = (...facts: string[]) => {
+  outside.facts = facts.map((f) => `agent ${f}`);
+  outside.light = facts.length ? { color: "red", why: facts.length === 1 ? "1 agent is blocked" : `${facts.length} agents are blocked` } : null;
+};
+
+it("another agent's block isn't taken for the one dismissed, though both read '1 agent is blocked'", async () => {
+  blocked("ant");
+  let w = await open();
+  dismissButtons()[0].click();
+  await w.settle();
+  blocked("ant", "bee");
+  await w.settle();
+  expect(w.badge()).toBe(1);
+  blocked("ant");
+  await w.settle();
+  expect(w.badge()).toBe(0);
+  blocked("bee");
+  await w.settle();
+  expect(w.badge()).toBe(1);
+  // The swap happened while Yoke was closed.
+  w = await open();
+  expect(w.badge()).toBe(1);
+});
+
+it("one of two dismissed blocks clearing stays quiet, and the same agent blocking again is new", async () => {
+  blocked("ant", "bee");
+  let w = await open();
+  dismissButtons()[0].click();
+  await w.settle();
+  blocked("bee");
+  await w.settle();
+  expect(w.badge()).toBe(0);
+  w = await open();
+  expect(w.badge()).toBe(0);
+  blocked("ant", "bee");
+  await w.settle();
+  expect(w.badge()).toBe(1);
+});
+
+it("the same on-screen choice asked again after a restart is new once the screens are read", async () => {
+  kinds["on-screen choice"].wait();
+  const asked = live.open.get("p")!;
+  let w = await open();
+  dismissButtons()[0].click();
+  await w.settle();
+  live.open.clear();
+  w = await open();
+  // Not read yet: it may still be there.
+  expect(core.items.size).toBe(1);
+  live.read.add("p");
+  await w.settle();
+  expect(core.items.size).toBe(0);
+  live.open.set("p", asked);
+  expect(w.badge()).toBe(1);
+});
+
+it("a dismissal made while the first read is out isn't undone by it", async () => {
+  kinds["project row"].wait();
+  vi.resetModules();
+  const { loadDismissed, dismiss, isDismissed } = await import("../inboxDismissed");
+  const { projectItem } = await import("./inboxItems");
+  const item = projectItem({ project: "p", name: "Yoke", why: "AD is blocked" });
+  let go = () => {};
+  // The read is answered as things stood when it was asked, and arrives late.
+  app.call.mockImplementationOnce(() => new Promise((r) => (go = () => r([]))));
+  const read = loadDismissed();
+  await new Promise((r) => setTimeout(r));
+  dismiss(item);
+  await new Promise((r) => setTimeout(r));
+  go();
+  await read;
+  for (let i = 0; i < 3; i++) await new Promise((r) => setTimeout(r));
+  expect(isDismissed(item)).toBe(true);
+});
+
+it("a running window with the Inbox closed redraws when a dismissed task's notes are due", async () => {
+  kinds["labelled task"].wait();
+  const w = await open();
+  dismissButtons()[0].click();
+  await w.settle();
+  app.state.mode = { kind: "view" };
+  expect(w.badge()).toBe(0);
+  vi.useFakeTimers({ now: Date.now() });
+  try {
+    // The notes read before are a minute old: this draw reads them, and sets the next redraw.
+    vi.setSystemTime(Date.now() + 61_000);
+    w.badge();
+    await vi.advanceTimersByTimeAsync(0);
+    kinds["labelled task"].anew!();
+    app.render.mockClear();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(app.render).toHaveBeenCalled();
+    w.badge();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.badge()).toBe(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("what the core keeps names the item without anyone's words", async () => {
   kinds.question.wait();
   const w = await open();
   dismissButtons()[0].click();
   await w.settle();
-  expect([...core.items.values()].map((d: Dismissed) => d.title)).toEqual([expect.stringMatching(/: Deploy now\?$/)]);
+  expect([...core.items.values()].map((d: Dismissed) => d.title)).toEqual(["A question in Yoke"]);
 });

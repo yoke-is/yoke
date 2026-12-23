@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { fingerprint, hides, itemKey, kindOf, overNow, type DismissItem, type Dismissed } from "./inboxDismissLogic";
 
-const item = (over: Partial<DismissItem> = {}): DismissItem => ({ key: "task|p|t-1", title: "Approve", where: "Yoke", ...over });
+const item = (over: Partial<DismissItem> = {}): DismissItem => ({ key: "task|p|t-1", title: "Approve", where: "Yoke", logged: "Task t-1", ...over });
 const gone = (ask: string | null, at = 100): Dismissed => ({ key: "task|p|t-1", ask, at, title: "Approve" });
 
 describe("hides", () => {
@@ -9,6 +9,8 @@ describe("hides", () => {
     ["nothing dismissed", null, { ask: "a" }, false],
     ["the same ask", gone("a"), { ask: "a" }, true],
     ["the same ask posted again later", gone("a"), { ask: "a", askAt: 500 }, true],
+    ["fewer of the things asked then", gone("a b"), { ask: "b" }, true],
+    ["one more thing than was asked then", gone("a b"), { ask: "a b c" }, false],
     ["a new ask", gone("a"), { ask: "b", askAt: 500 }, false],
     ["a first ask where there was none", gone(""), { ask: "b", askAt: 500 }, false],
     ["an ask not read yet", gone("a"), {}, true],

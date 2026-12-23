@@ -445,7 +445,7 @@ export function statusLight(agents: (Pick<AgentState, "state" | "blocked"> & { n
   const count = (n: number, what: string) => `${n === 1 ? "1 agent is" : `${n} agents are`} ${what}${where}`;
   const held = new Set(facts.waitingAgents ?? []);
   const tipSet = new Set(facts.tipAgents ?? []);
-  const stuck = agents.filter((a) => agentTone(a) === "blocked" && !held.has(a.name ?? ""));
+  const stuck = stuckAgents(agents, held);
   // An agent held only at an optional tip isn't blocked on the person, but it isn't working either.
   const tips = stuck.filter((a) => tipSet.has(a.name ?? "")).length;
   const blocked = stuck.length - tips;
@@ -457,6 +457,9 @@ export function statusLight(agents: (Pick<AgentState, "state" | "blocked"> & { n
   const color = needsYou || blocked ? "red" : tips ? "amber" : (beadColor ?? agentColor);
   return light(color, lead ? `${lead}; ${line[0].toLowerCase()}${line.slice(1)}` : line, !!blockedLead || blocked > 0);
 }
+
+/** The agents that are blocked, but for those `held` at a prompt, which are said by name. */
+export const stuckAgents = <T extends Pick<AgentState, "state" | "blocked"> & { name?: string }>(agents: readonly T[], held: ReadonlySet<string>): T[] => agents.filter((a) => agentTone(a) === "blocked" && !held.has(a.name ?? ""));
 
 function andList(xs: string[]): string {
   return xs.length < 2 ? (xs[0] ?? "") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`;

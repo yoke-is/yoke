@@ -11,9 +11,12 @@ use std::collections::BTreeMap;
 
 const MAX_KEY: usize = 1_000;
 const MAX_TITLE: usize = 400;
+/// The newest dismissals and log lines kept, so the file stays small.
+const MAX_ITEMS: usize = 500;
+const MAX_CHANGES: usize = 2_000;
 
 /// One dismissed item: which it is, what it asked then (none when that hadn't been read yet), and
-/// the words it was listed by.
+/// what to call it: its kind and project, never what someone wrote.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Dismissed {
     pub key: String,
@@ -62,6 +65,34 @@ const OVER: &str = "It stopped waiting, or asks something new.";
 
 fn path(bridge: &KitchenBridge) -> std::path::PathBuf {
     bridge.store().dir().join("inbox-dismissed.json")
+}
+
+fn write(bridge: &KitchenBridge, saved: &mut Saved) -> Result<()> {
+    while saved.items.len() > MAX_ITEMS {
+        let Some(oldest) = saved.items.values().min_by_key(|d| d.at) else {
+            break;
+        };
+        let key = oldest.key.clone();
+        saved.items.remove(&key);
+    }
+    let old = saved.changes.len().saturating_sub(MAX_CHANGES);
+    saved.changes.drain(..old);
+    Ok(store::write_json(&path(bridge), saved)?)
+}
+
+/// Drop what was kept about a removed project's items, the log included. The window's keys name
+/// the project second (`itemKey` in `src/inboxDismissLogic.ts`).
+pub fn forget_project(bridge: &KitchenBridge, project: &str) -> Result<()> {
+    let _lock = bridge.store().lock();
+    let mut saved = load(bridge)?;
+    let before = saved.items.len() + saved.changes.len();
+    let theirs = |key: &str| key.split('|').nth(1) == Some(project);
+    saved.items.retain(|key, _| !theirs(key));
+    saved.changes.retain(|c| !theirs(&c.key));
+    if saved.items.len() + saved.changes.len() != before {
+        write(bridge, &mut saved)?;
+    }
+    Ok(())
 }
 
 fn load(bridge: &KitchenBridge) -> Result<Saved> {
@@ -120,7 +151,7 @@ fn save(bridge: &KitchenBridge, item: Item, dismissed: bool) -> Result<Vec<Dismi
             who: bridge.host_author().name,
             reason: None,
         });
-        store::write_json(&path(bridge), &saved)?;
+        write(bridge, &mut saved)?;
     }
     Ok(saved.items.into_values().collect())
 }
@@ -147,7 +178,7 @@ pub fn end(bridge: &KitchenBridge, over: Vec<Over>) -> Result<Vec<Dismissed>> {
         }
     }
     if saved.items.len() != before {
-        store::write_json(&path(bridge), &saved)?;
+        write(bridge, &mut saved)?;
     }
     Ok(saved.items.into_values().collect())
 }
@@ -226,6 +257,60 @@ mod tests {
         assert!(read(&rig.bridge).is_err());
         assert!(set(&rig.bridge, item("a", None), true).is_err());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "not json");
+    }
+
+    #[test]
+    fn a_removed_projects_items_and_log_lines_go_and_the_others_stay() {
+        let rig = Rig::new();
+        for key in ["dm|p|u-1", "task|p|t-1", "task|p2|p", "project|p2"] {
+            set(&rig.bridge, item(key, None), true).unwrap();
+        }
+        forget_project(&rig.bridge, "p").unwrap();
+        let kept: Vec<_> = read(&rig.bridge)
+            .unwrap()
+            .into_iter()
+            .map(|d| d.key)
+            .collect();
+        assert_eq!(kept, ["project|p2", "task|p2|p"]);
+        let logged: Vec<_> = log(&rig).into_iter().map(|(key, _, _)| key).collect();
+        assert_eq!(logged, ["task|p2|p", "project|p2"]);
+    }
+
+    #[test]
+    fn only_the_newest_dismissals_and_log_lines_are_kept() {
+        let rig = Rig::new();
+        let mut saved = Saved::default();
+        for n in 0..MAX_ITEMS as u64 {
+            let key = format!("msg|p|{n}");
+            saved.items.insert(
+                key.clone(),
+                Dismissed {
+                    key,
+                    ask: None,
+                    at: n + 1,
+                    title: String::new(),
+                },
+            );
+        }
+        for at in 0..MAX_CHANGES as u64 {
+            saved.changes.push(Change {
+                key: format!("old {at}"),
+                title: String::new(),
+                dismissed: true,
+                at,
+                who: String::new(),
+                reason: None,
+            });
+        }
+        write(&rig.bridge, &mut saved).unwrap();
+        assert_eq!(read(&rig.bridge).unwrap().len(), MAX_ITEMS);
+        let kept = set(&rig.bridge, item("new", None), true).unwrap();
+        assert_eq!(kept.len(), MAX_ITEMS);
+        assert!(kept.iter().any(|d| d.key == "new"));
+        assert!(!kept.iter().any(|d| d.key == "msg|p|0"));
+        let log = log(&rig);
+        assert_eq!((log.len(), log[0].0.as_str()), (MAX_CHANGES, "old 1"));
+        assert_eq!(log[MAX_CHANGES - 1].0, "new");
     }
 
     #[test]

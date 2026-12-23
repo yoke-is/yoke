@@ -4,7 +4,7 @@ import type { Bead, Comment } from "../boardLogic";
 
 const project = (id: string, name: string, subtitle = "") => ({ id, name, subtitle, folder: `/${id}`, chief: "AD", kitchen: { host: "local", name: id } });
 const app = vi.hoisted(() => ({
-  state: { role: "host", loaded: true, loadError: null as unknown, projects: [] as unknown[], mode: { kind: "inbox" }, view: "chat", selected: null as string | null },
+  state: { status: new Map<string, unknown>(), role: "host", loaded: true, loadError: null as unknown, projects: [] as unknown[], mode: { kind: "inbox" }, view: "chat", selected: null as string | null },
   call: vi.fn(),
   render: vi.fn(),
   select: vi.fn(),
@@ -30,7 +30,7 @@ vi.mock("./chatView", () => ({ showInChat: vi.fn(), showAnswerInChat: vi.fn(), o
 const card = vi.hoisted(() => ({ openInboxCard: vi.fn() }));
 vi.mock("./inboxCard", () => card);
 vi.mock("./agentChatLogPanel", () => ({ agentChatLogOpen: () => false }));
-vi.mock("../statusLights", () => ({ lightOf: () => null, lightBesidesInbox: () => null }));
+vi.mock("../statusLights", () => ({ BLOCK: "agent ", redFacts: () => [], lightOf: () => null, lightBesidesInbox: () => null }));
 vi.mock("../room", () => ({ heldRequests: () => [], answerHeld: vi.fn() }));
 
 const bead = (id: string, title: string, priority = 2): Bead => ({ id, title, description: "", status: "blocked", issue_type: "task", priority, assignee: null, labels: ["needs-you"], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null });

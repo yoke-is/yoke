@@ -11,6 +11,8 @@ import { isGuestIn } from "./role";
 export const prompts = {
   /** Each project's prompts, as last read. */
   open: new Map<string, AgentPrompt[]>(),
+  /** Projects whose agents' screens have all been read since launch: what isn't open there isn't asked. */
+  read: new Set<string>(),
   /** Prompts whose answer is on its way, by id. */
   sending: new Set<string>(),
   /** What answering a project's last prompt said, when it wasn't simply pressed. */
@@ -73,6 +75,7 @@ export async function readPrompts(p: Project, st: KitchenStatus) {
   for (const x of closed) prompts.missed.delete(x.id);
   for (const x of gone) if (!closed.includes(x)) prompts.missed.add(x.id);
   found = [...found, ...kept, ...gone.filter((x) => !closed.includes(x))];
+  if (!unread.length) prompts.read.add(p.id);
   if (found.length) prompts.open.set(p.id, found);
   else prompts.open.delete(p.id);
   // A miss counts only toward the next read of a prompt still shown, in any project.

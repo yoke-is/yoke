@@ -5,8 +5,8 @@
 export interface DismissItem {
   /** The same item each time it is listed, whichever section lists it. */
   key: string;
-  /** What it asks, as a fingerprint: "" when it says nothing more than its key, and undefined until
-   *  what it asks has been read. */
+  /** What it asks, as a fingerprint, or several with spaces between when it asks several things: ""
+   *  when it says nothing more than its key, and undefined until what it asks has been read. */
   ask?: string;
   /** When what it asks was written, when that is known. */
   askAt?: number;
@@ -16,6 +16,8 @@ export interface DismissItem {
   title: string;
   /** The project it is in, as listed. */
   where: string;
+  /** What the core's log calls it: never what someone wrote, which would outlive its message. */
+  logged: string;
 }
 
 /** A dismissal as the core keeps it (src-tauri/src/inbox_dismissed.rs). */
@@ -56,12 +58,15 @@ export function hides(d: Dismissed | null | undefined, item: DismissItem): boole
   if (!item.ask) return true;
   // Dismissed before what it asked was read: only something written since is new.
   if (d.ask === null) return item.askAt === undefined || item.askAt <= d.at;
-  return d.ask === item.ask;
+  // Fewer things asked than then is nothing new.
+  const asked = new Set(d.ask.split(" "));
+  return item.ask.split(" ").every((one) => asked.has(one));
 }
 
 /** The dismissals that are over: the item asks something new, or `ended` says it stopped waiting.
- *  Why a project needs the person is put together from several reads, so after a launch it says only
- *  part of it at first: such a row shows while it differs, and its dismissal ends once it stops. */
+ *  Why a project needs the person is put together from several reads, and after a launch an agent at a
+ *  prompt reads as blocked at first: such a row shows while it asks more, and its dismissal ends
+ *  only once it stops. */
 export function overNow(dismissed: Iterable<Dismissed>, waiting: readonly DismissItem[], ended: (key: string) => boolean): Dismissed[] {
   const now = new Map<string, DismissItem[]>();
   for (const i of waiting) now.set(i.key, [...(now.get(i.key) ?? []), i]);

@@ -4,9 +4,9 @@
 // the project on screen).
 
 import { call, render, state, statusWriter } from "./app";
-import { statusLight, type Light, type LightFacts } from "./agentLogic";
+import { statusLight, stuckAgents, type Light, type LightFacts } from "./agentLogic";
 import { chat, loadBeadIds, writableAgents } from "./chat";
-import { waitingOnYou } from "./thread";
+import { eventKey, waitingAsks, waitingOnYou } from "./thread";
 import { readPrompts, tipAgents, waitingAgents, waitingNames } from "./agentPrompts";
 import { isRemote, isRemoteAgent, isUnreachable, type KitchenStatus, type Project, type UiError } from "./logic";
 import { lastSeenRemote, remoteProblem } from "./remoteStatus";
@@ -39,6 +39,32 @@ export function lightOf(p: Project): Light | null {
 export function lightBesidesInbox(p: Project): Light | null {
   return lightFrom(p, [], {});
 }
+
+/** Whether `p`'s Mac can't be reached: one slow answer is a wait, not that. */
+const unreachable = (p: Project, st: ReturnType<typeof state.status.get>) => !!st && typeof st === "object" && "kind" in st && isUnreachable(st) && !(st.kind === "timeout" && (timeouts.get(p.id) ?? 0) < SLOW_LIMIT);
+
+/** Each thing that makes `p`'s Inbox row red, one by one: its words only count them, so one agent's
+ *  block would read as another's. `whole` for a joined project, whose row stands for its tasks,
+ *  questions and prompts too. */
+export function redFacts(p: Project, whole: boolean): string[] {
+  const st = state.status.get(p.id);
+  const answered = !!st && typeof st === "object" && "agents" in st;
+  const tips = new Set(tipAgents(p));
+  return [
+    ...(answered ? stuckAgents(st.agents, new Set(waitingAgents(p))).filter((a) => !tips.has(a.name)).map((a) => `${BLOCK}${a.name} ${JSON.stringify(a.blocked)}`) : []),
+    ...(unreachable(p, st) ? [`unreachable ${p.kitchen.host}`] : []),
+    ...waitingToJoin(p).map((m) => `joining ${m.id}`),
+    ...askingToJoin(p).map((name) => `asking ${name}`),
+    ...(whole ? [
+      ...waitingAgents(p).map((name) => `prompt ${name}`),
+      ...[...(chat.beadNeedsYou.get(p.id) ?? [])].map((id) => `task ${id}`),
+      ...waitingAsks(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p)).map((e) => `question ${eventKey(e)}`),
+    ] : []),
+  ];
+}
+
+/** How a blocked agent's line in `redFacts` starts. */
+export const BLOCK = "agent ";
 
 function lightFrom(p: Project, prompted: string[], work: Pick<LightFacts, "blockedTasks" | "blockedForYou" | "needsYou" | "questions" | "inProgress">): Light | null {
   const facts = {

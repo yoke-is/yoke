@@ -47,6 +47,18 @@ describe("an agent waiting at a prompt", () => {
     expect([...card.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["1. Yes", "2. Yes, and don't ask again", "3. No"]);
   });
 
+  it("knows a project's screens are read only once none of them failed", async () => {
+    const { prompts, readPrompts } = await import("../agentPrompts");
+    prompts.read.clear();
+    const held = { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "blocked", active: null, blocked: { reason: "prompt" } }] } as never;
+    app.call.mockResolvedValueOnce({ prompts: [], unread: ["sous"] });
+    await readPrompts(p as never, held);
+    expect(prompts.read.has("p")).toBe(false);
+    app.call.mockResolvedValueOnce({ prompts: [], unread: [] });
+    await readPrompts(p as never, held);
+    expect(prompts.read.has("p")).toBe(true);
+  });
+
   it("presses the chosen number for that prompt once, then drops the card", async () => {
     const { prompts } = await import("../agentPrompts");
     const { promptCards } = await import("./promptCard");
