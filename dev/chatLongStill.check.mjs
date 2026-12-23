@@ -163,7 +163,7 @@ function inPage(ID, TURNS, WAITING_AFTER) {
     },
     /** Everything a busy project sends, one kind after another, until `stop`. */
     busy: () => {
-      const [{ call, render, showNotice, state }, { chat }] = app;
+      const [{ call, render, showNotice, state }, { chat, forgetThread }] = app;
       const record = (event) => void call('chat_record', { id: ID, event: { at: Date.now(), ...event } });
       const waiting = WAITING_AFTER.map((i) => `w${i}`);
       const nearby = WAITING_AFTER.map((i) => `q${i}`);
@@ -191,8 +191,13 @@ function inPage(ID, TURNS, WAITING_AFTER) {
           const history = JSON.parse(localStorage.getItem(key));
           const i = history.findIndex((e) => e.id === near);
           localStorage.setItem(key, JSON.stringify(history.toSpliced(i + 1, 0, { type: 'posted', id: `picture${n}`, at: history[i].at, file: `picture${n}.md`, text: `![Picture](${picture(200)})` })));
-          pictures.push(`picture${n}#0`);
-          void call('chat_history', { id: ID }).then((events) => { chat.threads.set(ID, events); render(); });
+          pictures.push({ id: `picture${n}#0`, next: history[i + 1].type === 'posted' ? `${history[i + 1].id}#0` : history[i + 1].id });
+          void call('chat_history', { id: ID }).then((events) => {
+            // Read whole again: the chat's own copy would put the picture after everything it has.
+            forgetThread(ID);
+            chat.threads.set(ID, events);
+            render();
+          });
           return true;
         },
         note: () => { const i = BOTS[n % BOTS.length]; record({ type: 'bot', id: `bot${i}`, alias: 'helper', role: 'note', from: '', text: `helper stopped listening ${n}` }); return true; },
@@ -213,7 +218,10 @@ function inPage(ID, TURNS, WAITING_AFTER) {
     stop: () => { window.check.stopped = true; },
     /** So far: how far the reader scrolled, what the app's corrections left over, and how many there were. */
     sums: () => JSON.stringify({ scrolled, left, grew: grewAbove }),
-    result: () => JSON.stringify({ frames, grewAbove, clamped, blind, strays, arrived, above, broke, missing: [...answered.filter((id) => !/1 reply/.test(thread().querySelector(`.thread-bar[data-thread="${id}"]`)?.textContent)), ...pictures.filter((id) => !thread().querySelector(`[data-msg="${id}"] .message-image img`))] }),
+    result: () => JSON.stringify({ frames, grewAbove, clamped, blind, strays, arrived, above, broke, missing: [...answered.filter((id) => !/1 reply/.test(thread().querySelector(`.thread-bar[data-thread="${id}"]`)?.textContent)), ...pictures.filter(({ id, next }) => {
+      const all = [...thread().querySelectorAll('[data-msg]')].map((m) => m.dataset.msg);
+      return all.slice(all.indexOf(id)).find((m) => !m.startsWith('picture')) !== next || !thread().querySelector(`[data-msg="${id}"] .message-image:not(.missing) img`);
+    }).map(({ id }) => id)] }),
   };
 }
 
@@ -269,7 +277,7 @@ try {
   await page.js('check.stop()');
   await sleep(1500);
   const r = JSON.parse(await page.js('check.result()'));
-  console.log(`${r.frames} frames, ${GLIDES.length * ROUNDS} glides, the app made up for growth above in ${grew.join(' and ')} frames of its two rounds; arrived: ${Object.entries(r.arrived).map(([k, n]) => `${n} ${k}${r.above[k] ? ` (${r.above[k]} above)` : ''}`).join(', ')}; not drawn: ${r.missing.join(', ') || 'none'}; at an end in ${r.clamped} frames, no message followed in ${r.blind.length}; at most ${worst.toFixed(1)}px of rounding in a glide`);
+  console.log(`${r.frames} frames, ${GLIDES.length * ROUNDS} glides, the app made up for growth above in ${grew.join(' and ')} frames of its two rounds; arrived: ${Object.entries(r.arrived).map(([k, n]) => `${n} ${k}${r.above[k] ? ` (${r.above[k]} above)` : ''}`).join(', ')}; not drawn in place: ${r.missing.join(', ') || 'none'}; at an end in ${r.clamped} frames, no message followed in ${r.blind.length}; at most ${worst.toFixed(1)}px of rounding in a glide`);
   for (const line of off) console.log(`FAIL ${line}`);
   for (const s of r.strays.slice(0, process.env.TRACE ? 99 : 5)) console.log(`FAIL ${s.key} moved ${s.px}px by itself at ${s.at} ms (the reader ${s.reader}px, the app ${s.app}px) after ${s.after}`);
   failed = off.length + r.strays.length;
