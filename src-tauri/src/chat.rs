@@ -784,9 +784,9 @@ pub struct Threads {
     /// The host's messages being sent now (thread, project and words), so the same words can't
     /// go twice at once.
     sending: Mutex<HashMap<String, Arc<Going>>>,
-    /// When each message (thread/id) last had a retry due that Yoke didn't send, so one held back
-    /// is looked at again only every so often.
-    retry_held: Mutex<HashMap<String, u64>>,
+    /// By message (thread/id): until when its next retry is held back, and whether a send of its
+    /// words may have arrived unconfirmed.
+    retry_held: Mutex<HashMap<String, ask_again::Held>>,
     /// Whether this process asks again on its own for unanswered messages. Only the app does: a
     /// second process polling the same thread (yoke-chat) could otherwise send the same retry.
     retrying: std::sync::atomic::AtomicBool,
@@ -1865,17 +1865,16 @@ impl Threads {
         if deleting.is_some_and(|sends| replied(&events, sends)) {
             return Err(BridgeError::Invalid(ALREADY_REPLIED.into()));
         }
-        let Some((to, text, at, sender, to_cook, ticket)) = events.iter().find_map(|e| match e {
+        let Some((to, text, sender, to_cook, ticket)) = events.iter().find_map(|e| match e {
             Event::Sent {
                 id,
                 to,
                 text,
-                at,
                 author,
                 cook,
                 ticket,
                 ..
-            } if id == message => Some((to, text, *at, author, cook.as_deref(), ticket.as_deref())),
+            } if id == message => Some((to, text, author, cook.as_deref(), ticket.as_deref())),
             _ => None,
         }) else {
             return Err(BridgeError::Invalid(
@@ -1906,7 +1905,9 @@ impl Threads {
             .iter()
             .any(|(id, _)| id == message)
         {
-            let why = if now_ms().saturating_sub(at) >= POLL_FOR_MS {
+            // Open but for its age: asked again since, an old one can also be answered or cancelled.
+            let aged = (open_messages(&events, 0).iter()).any(|(id, _)| id == message);
+            let why = if aged {
                 "that message is more than a day old"
             } else {
                 "that message is already answered or cancelled"
@@ -2787,16 +2788,31 @@ struct Asked {
     session: Option<String>,
     /// Polled for its reply, but not looked up for pickup.
     unwatched: bool,
-    /// The host's own message, the only kind Yoke asks again for on its own.
+    /// The host's own message that wants an answer, the only kind Yoke asks again for on its own.
     host: bool,
     /// The agent it was sent to by name, if any.
     cook: Option<String>,
     /// When it was last asked for, by its sending or any ask since, Yoke's own included.
     asked: u64,
-    /// How many times Yoke has asked again on its own.
+    /// How many times Yoke has asked again on its own since a person last asked.
     retries: u8,
     /// Its agent was interrupted since it was last asked for.
     interrupted: bool,
+}
+
+/// Whether a message is a bare thumbs up or down quoting an image: feedback nobody waits on an
+/// answer to (`isReaction` in src/imageFeedbackLogic.ts).
+fn image_reaction(text: &str, context: Option<&str>) -> bool {
+    matches!(text.trim(), "👍" | "👎") && context.is_some_and(|c| c.contains("\"image\":"))
+}
+
+impl Asked {
+    /// The agent it went to: the lead when it named none.
+    fn agent(&self) -> &str {
+        self.cook
+            .as_deref()
+            .unwrap_or(crate::bridge::CHIEF_OF_STAFF)
+    }
 }
 
 impl OpenIndex {
@@ -2835,6 +2851,8 @@ impl OpenIndex {
                 unwatched,
                 author,
                 cook,
+                text,
+                context,
                 ..
             } if author.role != Role::Notice
                 && !(self.on_server && crate::project_chat::from_server(id)) =>
@@ -2846,7 +2864,7 @@ impl OpenIndex {
                     ticket: ticket.clone(),
                     session: None,
                     unwatched: *unwatched,
-                    host: author.role == Role::Host,
+                    host: author.role == Role::Host && !image_reaction(text, context.as_deref()),
                     cook: cook.clone(),
                     asked: *at,
                     retries: 0,
@@ -2902,7 +2920,7 @@ impl OpenIndex {
                 if let Some(m) = self.asked.iter_mut().find(|m| m.id == *id) {
                     match retry {
                         Some(n) => m.retries = m.retries.max(*n),
-                        None => m.at = m.at.max(*at),
+                        None => (m.at, m.retries) = (m.at.max(*at), 0),
                     }
                     m.asked = m.asked.max(*at);
                     m.interrupted = false;
@@ -2913,9 +2931,21 @@ impl OpenIndex {
             }
             Event::Interrupted { at, to, cook, .. } => {
                 for m in self.asked.iter_mut() {
-                    let its_agent = m.cook.as_ref().is_none_or(|c| c == cook);
-                    if m.to == *to && its_agent && *at >= m.asked {
+                    if m.to == *to && m.agent() == cook && *at >= m.asked {
                         m.interrupted = true;
+                    }
+                }
+            }
+            // Told to go on, it can answer again. A line typed but not entered told it nothing.
+            Event::Steered {
+                to,
+                cook,
+                entered: true,
+                ..
+            } => {
+                for m in self.asked.iter_mut() {
+                    if m.to == *to && m.agent() == cook {
+                        m.interrupted = false;
                     }
                 }
             }
@@ -6216,6 +6246,17 @@ exit 5
             err("01COOK").contains("more than a day old"),
             "{}",
             err("01COOK")
+        );
+        let done = |id: &str| Event::Cancelled {
+            id: id.into(),
+            at: now,
+            deleted: false,
+        };
+        t.append(&p.id, &[done("01OLD")]).unwrap();
+        assert!(
+            err("01OLD").contains("already answered or cancelled"),
+            "{}",
+            err("01OLD")
         );
         assert!(rig.calls().is_empty());
     }

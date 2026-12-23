@@ -55,7 +55,7 @@ pub enum BridgeError {
     /// A refusal worded for the person; the UI may show it as is.
     Refused(String),
     /// `kitchen ticket` ran but didn't confirm: it may have queued the message, so it must
-    /// not be sent again without checking.
+    /// not be sent again without checking, or saying it may be a second copy.
     Unconfirmed(String),
 }
 
