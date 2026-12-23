@@ -15,11 +15,19 @@ vi.mock("./scrollStill", (real) => real());
 STILL.ms = 0;
 // The real one: a file can end with its timers still faked.
 const later = setTimeout;
-/** What the page had by name when the file ended; none of it is there once the page is torn down. */
-let page = new Set<string>();
+/** The names a browser page brings that a late redraw may look for. One missing here fails the run: add it. */
+const PAGE_NAMES = new Set([
+  "document", "window", "navigator", "location", "history", "localStorage", "sessionStorage",
+  "requestAnimationFrame", "cancelAnimationFrame", "getComputedStyle", "getSelection", "matchMedia", "CSS",
+  "Node", "NodeFilter", "Element", "HTMLElement", "HTMLButtonElement", "HTMLInputElement", "HTMLTextAreaElement",
+  "HTMLSelectElement", "HTMLDetailsElement", "HTMLImageElement", "SVGElement", "Image", "DOMParser",
+  "CustomEvent", "KeyboardEvent", "MouseEvent", "PointerEvent", "InputEvent", "FocusEvent",
+  "MutationObserver", "ResizeObserver", "IntersectionObserver",
+]);
 const pageIsGone = (error: unknown) => {
-  const name = error instanceof ReferenceError && /^(\w+) is not defined$/.exec(error.message)?.[1];
-  return !!name && page.has(name) && !(name in globalThis);
+  if (typeof document !== "undefined" || !(error instanceof ReferenceError)) return false;
+  const name = /^(\w+) is not defined$/.exec(error.message)?.[1];
+  return !!name && PAGE_NAMES.has(name);
 };
 // A timer can outlive its file. Looking for a page that is gone then isn't a failure; anything else
 // it throws still is. Not told apart: a late assertion that itself reads the page.
@@ -40,7 +48,6 @@ for (const name of ["setTimeout", "setInterval"] as const) {
 // looking for a DOM that has been torn down.
 afterAll(async () => {
   if (typeof document === "undefined") return;
-  page = new Set(Object.getOwnPropertyNames(globalThis));
   document.body?.replaceChildren();
   await new Promise((done) => later(done, 20));
 });
