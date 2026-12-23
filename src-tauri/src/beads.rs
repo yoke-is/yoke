@@ -816,7 +816,8 @@ const COMMENT_READS: usize = 4;
 const READ_ALONE: usize = 2;
 
 /// How long one export's comments may answer another read: long enough for the Board's two reads
-/// of one refresh, short enough that a comment deleted and another added soon shows.
+/// of one refresh. Until then a comment deleted and another added since, which leaves the count as
+/// it was, can answer with the earlier words, as a task already held does.
 const EXPORT_SHARED_FOR: Duration = Duration::from_secs(30);
 
 /// A project's last export: when it finished, and each open task's comments. None before one.
@@ -833,8 +834,10 @@ static EXPORTS: std::sync::Mutex<
 
 /// The comments of each `due` task, read at the comment count beside it: a task or two with a bd
 /// run each, more with one export for them all. A task the export leaves out (closed since it was
-/// listed) is read alone. A task that can't be read is left out. A failed export reads none, and
-/// its error comes too: a run for each task would only queue them on the store that just failed.
+/// listed) is read alone. A task that can't be read is left out. After a failed
+/// export only the first `READ_ALONE` are read, and its error comes too: a run for each would queue
+/// them all on the store that just failed, and none would leave a project whose export always
+/// fails (a slow link to another Mac) without its comments for good.
 fn read_due(
     b: &KitchenBridge,
     project: &Project,
@@ -842,6 +845,7 @@ fn read_due(
 ) -> (Vec<(String, (u64, Vec<Comment>))>, Option<BridgeError>) {
     let mut got = Vec::new();
     let mut alone = due.to_vec();
+    let mut failed = None;
     if due.len() > READ_ALONE {
         match exported_comments(b, project, due) {
             Ok(mut all) => alone.retain(|(id, count)| match all.remove(*id) {
@@ -853,7 +857,8 @@ fn read_due(
             }),
             Err(e) => {
                 eprintln!("yoke: reading {} tasks' comments: {e}", due.len());
-                return (got, Some(e));
+                alone.truncate(READ_ALONE);
+                failed = Some(e);
             }
         }
     }
@@ -880,7 +885,7 @@ fn read_due(
             got.extend(r.join().unwrap_or_default());
         }
     });
-    (got, None)
+    (got, failed)
 }
 
 /// The comments of those `due` tasks that `bd export` prints any for, from the project's last
@@ -922,7 +927,7 @@ fn exported_comments(
 
 /// Every open task's comments, for those that have any, in one bd run. Closed tasks are most of
 /// what it prints and nobody asks for theirs, so they are dropped unparsed. A quote inside a JSON
-/// string is escaped, so no task's words match.
+/// string is escaped, so no task's words match; one whose metadata does is read alone.
 fn export_open(
     b: &KitchenBridge,
     project: &Project,
@@ -2926,7 +2931,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_read_of_many_tasks_keeps_the_comments_held_and_tries_no_task_alone() {
+    fn a_failed_read_of_many_tasks_keeps_the_comments_held_and_reads_only_two_alone() {
         let rig = crate::bridge::tests::Rig::new();
         let root = rig.dir.path();
         let p = commented(&rig, crate::store::LOCAL);
@@ -2938,36 +2943,65 @@ mod tests {
         set_comments(root, &[2, 2, 2, 1], "second");
         std::fs::write(root.join("export-fails"), "").unwrap();
         let said = blocked_comments(&rig.bridge, &p, &ids).unwrap();
-        assert_eq!(said["p-0"], None, "not the old comments as if current");
+        assert_eq!(lines(root, "comments.log"), 2);
+        assert_eq!(newest(&said["p-1"]), "second 1");
+        assert_eq!(said["p-2"], None, "not the old comments as if current");
         assert_eq!(newest(&said["p-3"]), "first 3");
+        // The next look goes on from there, so an export that never works still gets them all.
+        let said = blocked_comments(&rig.bridge, &p, &ids).unwrap();
+        assert_eq!(newest(&said["p-2"]), "second 2");
+
         let failed = last_comments(&rig.bridge, &p, &ids).unwrap_err();
         assert!(
             failed.to_string().contains("database is locked"),
             "the Board is told, so it asks again: {failed}"
         );
-        let listed = list(&rig.bridge, &p).unwrap();
-        let times = last_comments_in(&rig.bridge, &p, &listed, &ids);
-        assert_eq!(times.keys().collect::<Vec<_>>(), ["p-3"]);
-        assert_eq!(lines(root, "comments.log"), 0);
-
         // The same list, once the store answers.
         std::fs::remove_file(root.join("export-fails")).unwrap();
         let times = last_comments(&rig.bridge, &p, &ids).unwrap();
-        assert_eq!(times["p-0"], "2026-12-17T02:00:00Z");
+        assert_eq!(times["p-2"], "2026-12-17T02:02:00Z");
 
-        // Back at the count they were last read at, the ones held answer with no read at all.
+        // A room's snapshot takes the times there are.
         std::fs::write(root.join("export-fails"), "").unwrap();
         set_comments(root, &[3, 3, 3, 1], "third");
-        last_comments(&rig.bridge, &p, &ids).unwrap_err();
+        let listed = list(&rig.bridge, &p).unwrap();
+        let times = last_comments_in(&rig.bridge, &p, &listed, &ids);
+        assert_eq!(times.keys().collect::<Vec<_>>(), ["p-0", "p-1", "p-3"]);
+
+        // Back at the count it was last read at, one that wasn't read answers from what is held.
+        set_comments(root, &[3, 3, 2, 1], "unread");
+        let runs = (lines(root, "exports.log"), lines(root, "comments.log"));
+        let times = last_comments(&rig.bridge, &p, &ids).unwrap();
+        assert_eq!(times["p-2"], "2026-12-17T02:02:00Z");
+        assert_eq!(
+            (lines(root, "exports.log"), lines(root, "comments.log")),
+            runs
+        );
+    }
+
+    #[test]
+    fn one_read_of_many_tasks_answers_others_for_half_a_minute() {
+        let rig = crate::bridge::tests::Rig::new();
+        let root = rig.dir.path();
+        let p = commented(&rig, crate::store::LOCAL);
+        let ids: Vec<String> = (0..3).map(|n| format!("p-{n}")).collect();
+        let age = |by: u64| {
+            let mut all = EXPORTS.lock().unwrap();
+            let key = format!("{}\n{}\n{}", p.id, p.kitchen.host, p.folder);
+            let slot = all.as_mut().unwrap().get_mut(&key).unwrap();
+            let mut last = slot.lock().unwrap();
+            last.as_mut().unwrap().0 -= Duration::from_secs(by);
+        };
+        set_comments(root, &[1, 1, 1], "first");
         blocked_comments(&rig.bridge, &p, &ids).unwrap();
-        set_comments(root, &[1, 1, 1, 1], "unread");
-        let runs = lines(root, "exports.log");
-        let said = blocked_comments(&rig.bridge, &p, &ids).unwrap();
-        assert_eq!(newest(&said["p-0"]), "first 0");
-        set_comments(root, &[2, 2, 2, 1], "unread");
-        assert_eq!(last_comments(&rig.bridge, &p, &ids).unwrap().len(), 4);
-        assert_eq!(lines(root, "exports.log"), runs);
-        assert_eq!(lines(root, "comments.log"), 0);
+        age(20);
+        last_comments(&rig.bridge, &p, &ids).unwrap();
+        assert_eq!(lines(root, "exports.log"), 1);
+        forget_comment_times(&p.id);
+        std::fs::remove_dir_all(rig.bridge.store().dir().join("comment-times")).unwrap();
+        age(11);
+        last_comments(&rig.bridge, &p, &ids).unwrap();
+        assert_eq!(lines(root, "exports.log"), 2);
     }
 
     #[test]
@@ -3042,6 +3076,8 @@ mod tests {
             !root.join("comments-alone").exists(),
             "each task's comments were read while another's were"
         );
+        assert_eq!(lines(root, "comments.log"), 2);
+        assert_eq!(lines(root, "exports.log"), 0, "two tasks don't need one");
     }
 
     #[test]
