@@ -223,6 +223,7 @@ describe("the preview of a thread", () => {
     const dialog = document.createElement("div");
     dialog.setAttribute("aria-modal", "true");
     document.body.append(dialog);
+    expect(key("Escape").defaultPrevented, "its first Escape too, before the preview has gone").toBe(false);
     await wait(50);
     expect(card()).toBeNull();
     expect(key("Escape").defaultPrevented).toBe(false);

@@ -104,6 +104,8 @@ function show(line: HTMLElement, source: PreviewSource, by: Open["by"]) {
   // On the window, ahead of what else Escape closes.
   window.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || e.isComposing) return;
+    // A dialog that has just opened over it has the key.
+    if (covered(o.line)) return close();
     e.preventDefault();
     e.stopImmediatePropagation();
     dismissed = { key: source.key, by };

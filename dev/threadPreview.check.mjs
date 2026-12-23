@@ -110,6 +110,21 @@ async function run(engine) {
     await card.waitFor({ state: 'detached' });
     await away();
 
+    // The line is replaced while the pointer rests on it: the preview still opens, with no other move.
+    await page.waitForTimeout(500);
+    await bar('few').evaluate((el) => { window.oldLine = el; });
+    await bar('few').hover();
+    await page.evaluate(async ([id, e]) => {
+      const { chat, replaceThread } = await import('/src/chat.ts');
+      replaceThread(id, [...chat.threads.get(id), e]);
+      (await import('/src/app.ts')).render();
+    }, [ID, answer('few2', soon + 2, 'And on the phone.')]);
+    await card.getByText('And on the phone.').waitFor();
+    assert.ok(await page.evaluate(() => !window.oldLine.isConnected), 'the line was replaced');
+    await page.keyboard.press('Escape');
+    await card.waitFor({ state: 'detached' });
+    await away();
+
     // From the keyboard. WebKit's Tab goes to buttons only with Option held.
     const tab = name === 'webkit' ? 'Alt+Tab' : 'Tab';
     await page.evaluate(() => { const bars = [...document.querySelectorAll('.thread button, .thread summary, .thread a')]; const i = bars.findIndex((b) => b.matches('[data-thread="few"]')); bars.slice(0, i).filter((b) => b.checkVisibility()).at(-1).focus({ preventScroll: true }); });
