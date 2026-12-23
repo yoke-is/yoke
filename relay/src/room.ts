@@ -502,7 +502,7 @@ export class Room extends DurableObject<RoomEnv> {
          photo = CASE WHEN ?2 = '' THEN photo ELSE ?6 END, issuer = ?7, addresses = coalesce(?8, addresses)`,
       user, p?.role ?? "", personName(p?.name ?? ""), p?.email ?? "", Date.now(), p?.photo ?? null, p?.issuer ?? asked ?? "",
       // Only a project on the server invites addresses, so only it needs them.
-      p?.verified && this.meta("tasks_on_server") ? JSON.stringify(p.verified) : null,
+      p?.addresses && this.meta("tasks_on_server") ? JSON.stringify(p.addresses) : null,
       personName(had?.name ?? ""),
     );
     const name = personName(p?.name ?? "") || personName(had?.name ?? "");
@@ -1459,13 +1459,15 @@ export class Room extends DurableObject<RoomEnv> {
     if (wanted !== undefined && typeof wanted !== "string") return error("bad_domain", 400);
     let person: Person | null;
     let addresses: string[];
+    let every: string[];
     let domains: string[];
     try {
       person = await profile(this.env, token.user, token.issuer);
       addresses = person?.verified ?? [];
+      every = person?.addresses ?? [];
       domains = person?.domains ?? [];
       if (person && this.meta("guest_scope") !== "project") person = await membership(this.env, this.meta("org")!, token.user, token.issuer);
-      if (person) person = { ...person, verified: addresses, domains };
+      if (person) person = { ...person, verified: addresses, addresses: every, domains };
     } catch (e) {
       if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
       throw e;
@@ -1477,7 +1479,7 @@ export class Room extends DurableObject<RoomEnv> {
     const invite = this.addressInvites().find((i) => addresses.includes(i.address));
     if (!invite) return error("not_invited", 403);
     // Every invite to them ends here: an older one left waiting could raise their role later.
-    const ended = addresses.filter((address) => this.sql.exec("DELETE FROM address_invites WHERE address = ?", address).rowsWritten);
+    const ended = every.filter((address) => this.sql.exec("DELETE FROM address_invites WHERE address = ?", address).rowsWritten);
     try {
       return await this.letIn(token.user, person, invite, "address");
     } finally {
@@ -1701,6 +1703,12 @@ export class Room extends DurableObject<RoomEnv> {
     }
   }
 
+  /** From now on `user`'s nodes are told of changes here, until their hub says none is concerned. */
+  private tellNodesOf(user: string) {
+    this.sql.exec("CREATE TABLE IF NOT EXISTS node_subs (user TEXT PRIMARY KEY, gen INTEGER NOT NULL)");
+    this.sql.exec("INSERT INTO node_subs (user, gen) VALUES (?, 1) ON CONFLICT (user) DO UPDATE SET gen = gen + 1", user);
+  }
+
   /** What `user`, whose node asks, may do here. Refused for anyone no longer let in, or gone from Clerk.
    *  `unread` when the server can't judge them now (the instance that let them in no longer counts
    *  here): the node asks again later, and gets nothing meanwhile. */
@@ -1723,16 +1731,16 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   /** A page of the log for `user`'s node, which then follows the project and is poked as it changes,
-   *  with the Stops that node hasn't answered. Whoever `nodeRole` refuses is unfollowed. */
+   *  with the Stops that node hasn't answered. Someone no longer let in is unfollowed. */
   async nodeSince(user: string, since: number, node: string): Promise<{ page: Page; stops: Pick<Lease, "task" | "fence">[] } | { error: string }> {
     const may = await this.nodeRole(user);
-    if ("error" in may && may.error === "no_project") return may;
-    this.sql.exec("CREATE TABLE IF NOT EXISTS node_subs (user TEXT PRIMARY KEY, gen INTEGER NOT NULL)");
+    // Someone the server can't judge goes on being told: a node of theirs may have a Stop to answer.
+    if ("error" in may && may.error !== "not_member") return may;
     if ("error" in may) {
-      this.sql.exec("DELETE FROM node_subs WHERE user = ?", user);
+      if (this.nodeFollowers().length) this.sql.exec("DELETE FROM node_subs WHERE user = ?", user);
       return may;
     }
-    this.sql.exec("INSERT INTO node_subs (user, gen) VALUES (?, 1) ON CONFLICT (user) DO UPDATE SET gen = gen + 1", user);
+    this.tellNodesOf(user);
     this.log.expire(Date.now());
     return { page: this.log.since(user, since), stops: this.log.stops({ user, node }) };
   }
@@ -1747,6 +1755,7 @@ export class Room extends DurableObject<RoomEnv> {
       if (may.role === "viewer" && type !== "stopped") throw new Refused("viewer", 403);
       this.log.expire(Date.now());
       const answer = this.log.nodeWork({ user, node }, type, id, fields);
+      if (type === "take" && answer.status === 200) this.tellNodesOf(user);
       await this.schedule();
       return answer;
     } catch (e) {
@@ -1762,6 +1771,22 @@ export class Room extends DurableObject<RoomEnv> {
     const lost = held.map((h) => h.task);
     if (!log || "error" in may) return { lost, stops: [] };
     return may.role === "viewer" ? { lost, stops: log.stops({ user, node }) } : log.renew({ user, node }, held);
+  }
+
+  /** The Stops `user`'s `node`, which doesn't follow the project, hasn't answered, and whether it has
+   *  anything left here to be told of. While the server can't judge `user` it may have, so the hub
+   *  asks again at the next change. */
+  async nodeLeft(user: string, node: string): Promise<{ stops: Pick<Lease, "task" | "fence">[]; holding: boolean }> {
+    const may = await this.nodeRole(user);
+    if ("error" in may && may.error === "unread") {
+      this.tellNodesOf(user);
+      return { holding: true, stops: [] };
+    }
+    const log = "error" in may ? undefined : this.openLog();
+    const by = { user, node };
+    if (!log?.holding(by)) return { holding: false, stops: [] };
+    this.tellNodesOf(user);
+    return { holding: true, stops: log.stops(by) };
   }
 
   /** `user`'s `node` was revoked and will never answer for what it took here. */
