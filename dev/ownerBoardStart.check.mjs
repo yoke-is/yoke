@@ -20,6 +20,8 @@ try {
         await page.waitForFunction(() => document.querySelector('.drawer .start-task')?.disabled === false);
         await start.click();
         await page.locator('.board-toast', { hasText: 'Asked the Concierge to start task-7k2.6' }).waitFor();
+        assert.equal(await start.isDisabled(), true);
+        assert.equal(await start.textContent(), 'Start requested');
         assert.equal(await page.locator('[data-column="backlog"] [data-bead="yoke-7k2.6"]').count(), 1);
       } else assert.equal(await start.isDisabled(), true);
       await page.locator('.drawer .arci-rows').screenshot({ path: `${out}/${access}.png`, animations: 'disabled' });

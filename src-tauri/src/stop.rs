@@ -1118,6 +1118,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("deploy_note_save", "write the deployment note"),
     ("fleet_read", "read your Macs' agents"),
     ("guest_canvas_ask", "send a canvas to agents"),
+    ("guest_start_task", "start a task"),
     ("idea_create", "add an idea"),
     ("idea_reopen", "reopen an idea"),
     ("idea_set_aside", "set an idea aside"),

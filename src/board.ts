@@ -482,6 +482,7 @@ class Board {
       // card shows that can change while the list doesn't needs its key here or a `tickAges` read.
       const changed = !same || this.stale || this.error !== null || workersKey(this.workers()) !== this.onCardsKey || deferredKey(beads) !== this.drawnDeferred || (!!this.detail && this.startReason() !== this.drawnStartReason);
       this.beads = beads;
+      for (const id of this.requestedStarts) if (!beads.some((b) => b.id === id && b.status === "open")) this.requestedStarts.delete(id);
       if (!this.room) keepList(this.project, beads);
       this.stale = false;
       this.error = null;
@@ -2449,6 +2450,7 @@ class Board {
 
   /** Tasks whose Start request is in flight, so a second press waits for the first. */
   private readonly starting = new Set<string>();
+  private readonly requestedStarts = new Set<string>();
   private roomOwner = false;
 
   /** Who has the task, and for an unassigned one a way to start it. */
@@ -2477,11 +2479,11 @@ class Board {
   /** The host starts an assigned task; an invited Owner asks the host's Concierge to start it. */
   private startRow(b: Bead): Node {
     const why = this.room ? (this.roomOwner ? "" : "Only an Owner can start this task.") : b.assignee?.trim() ? "" : "Pick who is Responsible to start it.";
-    const start = h("button", { type: "button", class: "start-task btn primary" }, "Start now");
-    start.disabled = !!why || this.starting.has(b.id);
+    const start = h("button", { type: "button", class: "start-task btn primary" }, this.requestedStarts.has(b.id) ? "Start requested" : "Start now");
+    start.disabled = !!why || this.starting.has(b.id) || this.requestedStarts.has(b.id);
     if (why) start.title = why;
     start.addEventListener("click", async () => {
-      if (this.starting.has(b.id)) return;
+      if (this.starting.has(b.id) || this.requestedStarts.has(b.id)) return;
       const byId = new Map((this.beads ?? []).map((x) => [x.id, x]));
       if (columnOf(b, byId) === "blocked") {
         this.toast(`Can't start ${this.label(b)}: ${blockedWhy(b, byId)}.`);
@@ -2493,6 +2495,7 @@ class Board {
       try {
         if (this.room) {
           await this.call("guest_start_task", { id: this.project.id, bead: b.id });
+          this.requestedStarts.add(b.id);
           this.toast(`Asked the Concierge to start ${this.label(b)}. It shows In progress once its work starts.`);
         } else await this.move(b, "in_progress");
       } catch (e) {

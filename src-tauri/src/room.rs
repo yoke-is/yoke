@@ -13646,6 +13646,58 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn a_board_start_uses_the_concierges_daily_request_limit() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        *sous.beads.borrow_mut() =
+            serde_json::json!([{"id": "b-1", "title": "A task", "status": "open"}]);
+        h.tick(&sous, true);
+        h.backlog_until = Some(0);
+        let mut relay = sam();
+        relay.0[0].role = RoomRole::Owner;
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &sous, &relay).1.unwrap();
+        assert!(h.member("m1").unwrap().admitted);
+        assert!(h.shared.as_ref().is_some_and(|tasks| tasks.contains("b-1")));
+        sous.backends
+            .borrow_mut()
+            .insert("sous".into(), "claude".into());
+        crate::request_cap::set(
+            d.path(),
+            "P",
+            crate::request_cap::Limit { per_day: Some(1) },
+            "Dan",
+            0,
+        )
+        .unwrap();
+        for n in 1..=3 {
+            if n == 3 {
+                *sous.day.borrow_mut() = Some("2026-12-21".into());
+            }
+            let request = send(
+                &h,
+                n,
+                "m1",
+                &format!("daily{n}"),
+                serde_json::json!({
+                    "ask": {"do": "start_task", "bead": "b-1"}, "reply": RoomKey::random().encode(),
+                }),
+            );
+            let out = h.on_frame(request, &sous, &relay);
+            if n == 2 {
+                assert!(
+                    matches!(&acks(&h, &out)[..], [Ack::Refused { error }] if error.contains("The Concierge has taken 1 request"))
+                );
+                assert_eq!(sous.sent.borrow().len(), 1);
+            } else {
+                assert!(matches!(acks(&h, &out)[..], [Ack::Answered { .. }]));
+                assert_eq!(sous.sent.borrow().len(), if n == 1 { 1 } else { 2 });
+            }
+        }
+    }
+
     /// A room whose admitted guest Sam can see bead b-1.
     fn with_board(dir: &Path, sous: &FakeSous) -> HostRoom {
         let mut h = admitted(dir, sous);
