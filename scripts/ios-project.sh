@@ -32,6 +32,8 @@ fi
 for name in YOKE_CLERK_ISSUER YOKE_CLERK_CLIENT_ID YOKE_IOS_HTTPS_CALLBACK; do
   [ -z "${!name:-}" ] || printf '%s=%s\n' "$name" "${!name}"
 done > "$apple/sign-in.env"
+# A build made before the file existed doesn't watch it: a newer build.rs makes cargo read it.
+touch "$apple/../../build.rs"
 command -v xcodegen >/dev/null || { echo "xcodegen is missing: brew install xcodegen" >&2; exit 1; }
 (cd "$apple" && xcodegen --quiet)
 grep -q 'YOKE_APNS_ENVIRONMENT = production;' "$apple/yoke-ios.xcodeproj/project.pbxproj" &&

@@ -36,6 +36,7 @@ fresh() {
   rm -rf "$tmp/repo/src-tauri-ios" "$XCODEGEN_LOG"
   mkdir -p "$apple"
   echo 'name: yoke-ios' > "$apple/project.yml"
+  touch -t 202001010000 "$apple/../../build.rs"
   PATH="$tmp/bin:$PATH" bash "$tmp/repo/scripts/ios-project.sh" "$@" 2>&1
 }
 aps() { "$pb" -c 'Print :aps-environment' "$apple/yoke-ios_iOS/yoke-ios_iOS.entitlements" 2>&1; }
@@ -59,6 +60,8 @@ YOKE_CLERK_ISSUER=https://clerk.test YOKE_CLERK_CLIENT_ID=client-1 YOKE_IOS_HTTP
 check "the sign-in settings are left for the Rust build inside Xcode" \
   "YOKE_CLERK_ISSUER=https://clerk.test YOKE_CLERK_CLIENT_ID=client-1 YOKE_IOS_HTTPS_CALLBACK=1" \
   "$(paste -sd ' ' "$apple/sign-in.env")"
+check "and cargo sees build.rs as changed, so it reads them" yes \
+  "$([ "$apple/../../build.rs" -nt scripts/ios-project.sh ] && echo yes)"
 fresh >/dev/null
 check "and none when there are none" "" "$(cat "$apple/sign-in.env")"
 check "and one made without it for a build that needs it" \
