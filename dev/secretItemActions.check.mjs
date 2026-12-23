@@ -57,8 +57,9 @@ try {
     const { registerSecretItemPublisher } = await import('/src/components/secretLinkButton.ts');
     registerSecretItemPublisher({ canShare: () => false, open() {} });
   });
+  // The chat draws its rows again a moment after the publisher changes.
+  await share(own).waitFor({ state: 'detached' });
   await own.hover();
-  assert.equal(await share(own).count(), 0, 'No Secret link without a publisher');
   const plain = await lefts([more(own), replyTo(own), copy(own)]);
   assert.ok(ascending(plain), 'More, Reply, Copy without a Secret link');
   const bubble = await own.locator('.bubble').boundingBox();
@@ -89,6 +90,7 @@ try {
       },
     });
   }, project);
+  await share(own).waitFor({ state: 'attached' });
 
   const dialog = page.getByRole('dialog', { name: 'Share a secret link', exact: true });
   const lastTarget = () => page.evaluate(() => window.secretItems.targets.at(-1));
