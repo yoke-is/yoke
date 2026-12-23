@@ -31,8 +31,10 @@ export function lastSeenRemote(p: Project): number | undefined {
 const HAS_CODE = /\x60[^\x60\n]+\x60/;
 
 export type RemoteAccessHelp = "identity" | "local" | "login" | "access";
-/** `detail`: the error's own words when they carry a command to run, drawn with its copy button. */
-export interface RemoteProblem { label: string; action: string; connected?: boolean; help?: RemoteAccessHelp; detail?: string }
+/** `detail`: the error's own words, when they carry a command to run (drawn with its copy button) or
+ *  when the label alone doesn't name the cause.
+ *  `statusFailed`: reading the agents' status failed, so the time shown is when that last worked. */
+export interface RemoteProblem { label: string; action: string; connected?: boolean; help?: RemoteAccessHelp; detail?: string; statusFailed?: boolean }
 
 export function remoteProblem(p: Project, st: KitchenStatus | UiError | "loading" | undefined): RemoteProblem | null {
   if (!isRemote(p.kitchen.host) || !st || st === "loading") return null;
@@ -56,8 +58,9 @@ export function remoteProblem(p: Project, st: KitchenStatus | UiError | "loading
       if (/no route to host|host is down|network is unreachable/i.test(st.message)) return { label: "Offline · Mac unreachable", action: `Check that ${where} is awake and online.` };
       return { label: "Connection unavailable", action: `Check SSH access from this Mac to ${where}.`, help: "access" };
     }
-    if (st.kind === "missing_tool" || /swarm|kitchen|socket/i.test(st.message)) return { label: "Swarm unavailable", action: `Check the swarm on ${where}.` };
-    return { label: "Status unavailable", action: `Check Yoke on ${where}.` };
+    const cause = { detail: st.message.trim(), statusFailed: true };
+    if (st.kind === "missing_tool" || /swarm|kitchen|socket/i.test(st.message)) return { label: "Swarm unavailable", action: `Check the swarm on ${where}.`, ...cause };
+    return { label: "Status unavailable", action: `Check Yoke on ${where}.`, ...cause };
   }
   if (!st.agents.length) return { label: "No agents in swarm", connected: true, action: `Check the swarm on ${where}.` };
   return null;
