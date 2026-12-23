@@ -10333,6 +10333,7 @@ pub(crate) mod tests {
             ..Default::default()
         };
         h.room.members.extend([
+            viewer("m0", &"Endless ".repeat(2500), true),
             viewer("m3", " Lee Park ", true),
             viewer("m4", "Waiting", false),
             viewer("m5", "ann@example.com", true),
@@ -10356,12 +10357,13 @@ pub(crate) mod tests {
         assert!(h.tick(&sous, true).iter().all(|f| f.kind != "beads"));
 
         // A crowd of them never costs people the tasks they come with.
-        let long = "n".repeat(120);
+        let long = "n".repeat(4000);
         h.room.members.extend(
             (0..4000).map(|i| viewer(&format!("user_{i:028}"), &format!("{long} {i}"), true)),
         );
         let crowd = sent(&mut h);
-        assert_eq!(crowd.as_array().unwrap().len(), 200);
+        assert_eq!(crowd.as_array().unwrap().len(), 4, "Lee and three more");
+        assert!(crowd.to_string().len() <= 16_000);
         assert_eq!(crowd[1]["id"], format!("user_{:028}", 0), "first come");
     }
 

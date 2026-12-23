@@ -4079,9 +4079,11 @@ impl HostRoom {
     }
 
     /// Each Viewer let in, by id and name, for the project's other people to @mention. One whose
-    /// name is an email address, or who has none, is left out: an address goes to no one. The
-    /// first `VIEWERS_SENT` go, so a crowd of them never takes the frame's room from the tasks.
+    /// name is an email address, or who has none, is left out: an address goes to no one. They
+    /// take at most `VIEWERS_BYTES` of the frame, whatever their names' length: the rest of it is
+    /// the tasks'. One that doesn't fit is skipped, so an endless name hides no one else.
     fn viewer_names(&self) -> Vec<Entry> {
+        let mut left = VIEWERS_BYTES;
         (self.room.members.iter())
             .filter(|m| m.role == RoomRole::Viewer && self.let_in(&m.id))
             .map(|m| (m, m.name.trim()))
@@ -4090,7 +4092,14 @@ impl HostRoom {
                 id: m.id.clone(),
                 name: name.into(),
             })
-            .take(VIEWERS_SENT)
+            .filter(|e| {
+                let size = serde_json::to_string(e).map_or(usize::MAX, |s| s.len() + 1);
+                let fits = size <= left;
+                if fits {
+                    left -= size;
+                }
+                fits
+            })
             .collect()
     }
 
@@ -7095,8 +7104,8 @@ pub struct SharedHost {
     pub user: Option<String>,
 }
 
-/// How many Viewers' names go with the tasks.
-const VIEWERS_SENT: usize = 200;
+/// The most the Viewers' names take of the frame they share with the tasks: about 200 of them.
+const VIEWERS_BYTES: usize = 16_000;
 
 /// What guests are told for a person whose only name is an email address.
 const NO_NAME: &str = "Someone with no name";
