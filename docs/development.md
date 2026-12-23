@@ -56,7 +56,9 @@ interrupt is ended after 2 seconds), keeps a copy of the original
 in a temp folder until the restore is confirmed, and ends by naming the tests that went
 red with their failing file:line (cargo, Vitest and Python unittest output), or by saying
 the mutation survived, or that the command failed without naming a test, as a build error
-does. It exits with the command's status. Apply one mutation per run.
+does. Before it says CAUGHT it runs the command once more on the restored file: a test that
+is red there too is listed as NOT PROVEN instead. It exits with the command's status, or with
+4 when nothing was proven. Apply one mutation per run.
 
 UI without the backend: `npm run dev`, then open http://localhost:1420/dev/mock.html.
 
