@@ -2074,7 +2074,7 @@ export class Room extends DurableObject<RoomEnv> {
     const token = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], this.env);
     if (!token) return error("unauthorized", 401);
     const member = token.user;
-    if (this.holdsProject() && member !== this.meta("owner") && this.access(member)) return this.leaveProject(member);
+    if (this.meta("tasks_on_server") && member !== this.meta("owner") && this.access(member)) return this.leaveProject(member);
     if (!this.sql.exec("DELETE FROM members WHERE id = ? AND admitted = 0", member).rowsWritten) return new Response(null, { status: 204 });
     this.sql.exec("DELETE FROM people WHERE id = ?", member);
     this.openLog()?.forget(member);

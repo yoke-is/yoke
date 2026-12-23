@@ -272,6 +272,16 @@ it("ends the membership of someone let in who leaves a moved project from the Ma
   expect((await p.api(p.host, "GET", "/tasks")).status).toBe(200);
 });
 
+it("still takes them out once the creator's account deletion erased the project", async () => {
+  const p = await project();
+  const ada = await p.member("ada");
+  await p.stub.closeItemShares(p.host.user);
+  expect((await call(ada, "POST", `/api/rooms/${p.room}/leave`)).status).toBe(204);
+  const kept = await runInDurableObject(p.stub, (_, state) =>
+    ["members", "people"].map((t) => state.storage.sql.exec(`SELECT count(*) AS c FROM ${t} WHERE id = ?`, ada.user).one().c));
+  expect(kept).toEqual([0, 0]);
+});
+
 it("leaves someone let in on the list when they leave a project still on a Mac", async () => {
   const p = await project({ moved: false });
   const ada = await p.member("ada");
