@@ -251,6 +251,7 @@ static LABELLED: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     let opened = r#"\\"(?P<u>(?:\\\\(?:\\.)?|[^"\\\s])(?:\\\\(?:\\.)?|[^"\\\n])*)|"(?P<v>(?:\\.|[^"\\\s])(?:\\.|[^"\\\n])*)|'(?P<w>(?:\\.|[^'\\\s])(?:\\.|[^'\\\n])*)|`(?P<x>[^`\s][^`\n]*)"#;
     let said =
         r"(?i)\b(?:password|passcode|passphrase|api key|secret key|access token)\s+(?:is|was)\b";
+    let filler = r"(?:now|still|currently|just|set\s+to|changed\s+to|reset\s+to)";
     let bare = r#"(?:[^\s"'`*]|\*+[^\s"'`*])+(?:["'`][^\s"'`*,;]+)*"#;
     let value = &format!(r#"(?:{quoted}|(?P<y>[^\s"'`,;]+(?:["'`][^\s"'`,;]+)*))"#);
     let user = r"(?:-[a-z]{0,6}u|--user)[\s=]*";
@@ -261,11 +262,13 @@ static LABELLED: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         r#"(?i)(?:\b|_)pwd["']?\s*(?::=|=>|=|:)\s*["']?(?P<v>[^\s"'/~=>][^\s"']*)"#,
         // `the password is x`, `the API key was changed to x`.
         &format!(
-            r#"{said}\s*(?:(?:now|still|currently|just|set\s+to|changed\s+to|reset\s+to)\s+)*\**(?:{opened}|["'`*]*(?P<p>{bare}))"#
+            r#"{said}\s*(?:{filler}\s+)*\**(?:{opened}|["'`*]*(?P<p>{bare}))"#
         ),
-        // `the password is: x`, `the password is as follows: x`: a colon names the value.
+        // `the password is: x`, `the password is as follows: x`: a colon names the value,
+        // even where it hides a word of an ordinary sentence. After other words the colon needs a
+        // space, or it is a link's or a time's.
         &format!(
-            r#"{said}(?:[\s*_]*:|(?:[ \t*_]+[^\s:"'`.,;!?]+){{1,5}}[ \t*_]*:[*_]*\s)[\s*_]*(?:{opened}|["'`*]*(?P<y>{bare}))"#
+            r#"{said}(?:(?:[\s*_]+{filler})*[\s*_]*:|(?:[ \t*_]+[^\s:"'`.,;!?]+){{1,5}}[ \t*_]*:[*_]*\s)[\s*_]*(?:{opened}|["'`*]*(?P<y>{bare}))"#
         ),
         &format!(
             r#"(?i)--(?:password|passwd|token|secret|api-?key)\s+(?:{quoted}|(?P<o>[^\s"'`-]\S*))"#
@@ -593,6 +596,9 @@ mod tests {
             "the password was changed to swordfish",
             "the password was changed to: swordfish",
             "the password is set to: swordfish",
+            "the password is set to:swordfish",
+            "the password was changed to:swordfish",
+            "the password is kept in the vault: swordfish",
             "**The password is:** swordfish",
             "**The password is now:** swordfish",
             "The password is here: swordfish",
