@@ -6,12 +6,13 @@ import { call, render, state, type GuestView } from "../app";
 import { button, h } from "../dom";
 import { refusedWhilePreparing, type Project, type UiError } from "../logic";
 import { GENERAL, ONLY_GENERAL, channelAgentsLine, channelGoneLine, channelOf, channelOldLine, channelPeopleLine, cleanChannelName, goneAgents, guestChannels, inChannel, readChannels, waitingByChannel, type Channel, type ChannelsView } from "../channelsLogic";
-import { isGuestIn, shutOut } from "../role";
+import { isGuestIn } from "../role";
 import { Settings, Lock, Hash } from "lucide";
 import { icon } from "./icons";
 import { sidePanel } from "./sidePanel";
 import { dmLists, dmName, dmOpen, openDm } from "../dm";
 import { dmRows } from "../dmLogic";
+import { shutOut } from "../role";
 import { putSettingsBehind, putSettingsInFront, settingsInFront } from "../settingsFront";
 
 const views = new Map<string, ChannelsView>();
