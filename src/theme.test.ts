@@ -77,7 +77,7 @@ describe("the theme", () => {
 const css = (f: string) => readFileSync(f, "utf8").replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, "")).replace(/^@import.*$/gm, "");
 const lightRoots = ["src/theme.css", "src/styles.css", "src/agents.css"].flatMap((f) => [...css(f).matchAll(/^:root \{([\s\S]*?)\}/gm)]).map((m) => m[1]!);
 const tokens = new Set(lightRoots.flatMap((body) => [...body.matchAll(/(--[\w-]+):/g)].map((m) => m[1]!)));
-const LITERAL = /#[0-9a-fA-F]{3,8}\b|rgba?\(\s*\d+/;
+const LITERAL = /#[0-9a-fA-F]{3,8}\b|rgba?\(\s*\d+|(?<![\w-])(?:white|black)(?![\w-])/;
 
 describe("the stylesheets", () => {
   it("name no colour in a rule, so both themes follow", () => {
