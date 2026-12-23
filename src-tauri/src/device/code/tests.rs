@@ -33,10 +33,10 @@ impl Vault for &Stub {
 }
 
 /// One whole exchange, each side's messages passed on unchanged: the codes both screens show.
-fn exchange(new: &DeviceKey, old: &DeviceKey, count: &dyn Count) -> (Compared, Shown) {
+fn exchange(new: &DeviceKey, old: &DeviceKey, count: &dyn Count) -> (Shown, Shown) {
     let (n, commit) = Newcomer::start(CTX, new.public());
     let (a, answer) = Answerer::answer(CTX, ANN, &commit, old.public(), count, T0).unwrap();
-    let (reveal, mine) = n.answered(&answer).unwrap();
+    let (reveal, mine) = n.answered(&answer, ANN).unwrap();
     (mine, a.revealed(&reveal).unwrap())
 }
 
@@ -44,7 +44,8 @@ fn exchange(new: &DeviceKey, old: &DeviceKey, count: &dyn Count) -> (Compared, S
 fn both_screens_show_one_six_digit_code_over_both_devices_keys() {
     let (new, old) = (DeviceKey::random(), DeviceKey::random());
     let (mine, theirs) = exchange(&new, &old, &Mismatches::default());
-    assert_eq!(mine.code, theirs.code());
+    assert_eq!(mine.code(), theirs.code());
+    let mine = mine.confirmed(&Mismatches::default(), T0).unwrap();
     assert_eq!(mine.code.len(), 6);
     assert!(mine.code.bytes().all(|b| b.is_ascii_digit()));
     assert_eq!(mine.new, new.public());
@@ -53,7 +54,12 @@ fn both_screens_show_one_six_digit_code_over_both_devices_keys() {
     assert_eq!(theirs.compared.other, old.public());
     // A second exchange between the same two devices has fresh nonces, so another code.
     let codes: BTreeSet<String> = (0..8)
-        .map(|_| exchange(&new, &old, &Mismatches::default()).0.code)
+        .map(|_| {
+            exchange(&new, &old, &Mismatches::default())
+                .0
+                .code()
+                .to_string()
+        })
         .collect();
     assert!(codes.len() > 1);
 }
@@ -69,9 +75,9 @@ fn a_relay_that_swaps_the_old_devices_key_gets_another_code() {
     let (a, mut answer) =
         Answerer::answer(CTX, ANN, &commit, old.public(), &Mismatches::default(), T0).unwrap();
     answer.keys = relay.public();
-    let (reveal, mine) = n.answered(&answer).unwrap();
+    let (reveal, mine) = n.answered(&answer, ANN).unwrap();
     let theirs = a.revealed(&reveal).unwrap();
-    assert_ne!(mine.code, theirs.code());
+    assert_ne!(mine.code(), theirs.code());
 }
 
 #[test]
@@ -99,11 +105,11 @@ fn a_relay_in_the_middle_with_keys_and_nonces_of_its_own_gets_other_codes() {
         T0,
     )
     .unwrap();
-    let (reveal, mine) = n.answered(&fake_answer).unwrap();
-    let (fake_reveal, _) = fake_n.answered(&answer).unwrap();
+    let (reveal, mine) = n.answered(&fake_answer, ANN).unwrap();
+    let (fake_reveal, _) = fake_n.answered(&answer, ANN).unwrap();
     let theirs = a.revealed(&fake_reveal).unwrap();
     assert!(fake_a.revealed(&reveal).is_ok());
-    assert_ne!(mine.code, theirs.code());
+    assert_ne!(mine.code(), theirs.code());
     // What the old device would sign in is the relay's key, never the new device's: the code
     // that would have to match covers it.
     assert_eq!(theirs.compared.new, relay_new.public());
@@ -120,7 +126,7 @@ fn a_reveal_that_isnt_what_was_committed_is_refused() {
     let (n, commit) = Newcomer::start(CTX, new.public());
     let answer_for = || Answerer::answer(CTX, ANN, &commit, old.public(), &count, T0).unwrap();
     let (a, answer) = answer_for();
-    let (reveal, _) = n.answered(&answer).unwrap();
+    let (reveal, _) = n.answered(&answer, ANN).unwrap();
 
     // Other keys, revealed after the nonce was seen.
     let keys = Reveal {
@@ -168,7 +174,7 @@ fn keys_or_nonces_that_dont_decode_are_refused() {
         nonce: B64.encode([1u8; 16]),
         ..answer.clone()
     };
-    assert_eq!(n.answered(&short).err(), Some(Refused::Malformed));
+    assert_eq!(n.answered(&short, ANN).err(), Some(Refused::Malformed));
     let (n, _) = Newcomer::start(CTX, new.public());
     let keys = Answer {
         keys: DevicePublic {
@@ -177,7 +183,7 @@ fn keys_or_nonces_that_dont_decode_are_refused() {
         },
         ..answer
     };
-    assert_eq!(n.answered(&keys).err(), Some(Refused::Malformed));
+    assert_eq!(n.answered(&keys, ANN).err(), Some(Refused::Malformed));
 }
 
 /// Answers a commit for `subject` at `now`, as the old device would.
@@ -206,7 +212,7 @@ fn mismatch(count: &mut dyn Count, subject: &str, now: u64) {
         now,
     )
     .unwrap();
-    let (reveal, _) = n.answered(&answer).unwrap();
+    let (reveal, _) = n.answered(&answer, ANN).unwrap();
     a.revealed(&reveal).unwrap().mismatched(count, now).unwrap();
 }
 
@@ -301,7 +307,7 @@ fn a_mismatch_that_couldnt_be_saved_still_counts_until_it_is() {
         T0 + 2 * MIN,
     )
     .unwrap();
-    let (reveal, _) = n.answered(&answer).unwrap();
+    let (reveal, _) = n.answered(&answer, ANN).unwrap();
     let shown = a.revealed(&reveal).unwrap();
     assert!(matches!(
         shown.mismatched(&mut count, T0 + 2 * MIN),
