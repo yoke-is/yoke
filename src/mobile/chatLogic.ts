@@ -1,0 +1,125 @@
+// A project's chat on the phone: the Mac's thread as lines to draw, and the phone's own messages
+// until the Mac's thread has them.
+
+import { authorName, eventKey, isRoomConversation, stripMarkers, turns, type ChatEvent, type Turn } from "../thread";
+import type { CommandState, Phase } from "./stopLogic";
+
+/** One bubble in the chat. */
+export interface Line {
+  /** Stays the same across redraws. */
+  key: string;
+  who: string;
+  /** The person holding the phone wrote it. */
+  mine: boolean;
+  /** An agent wrote it. */
+  agent: boolean;
+  text: string;
+  /** Milliseconds, by the Mac's clock. */
+  at: number;
+  cancelled?: boolean;
+}
+
+/** The thread as the Mac sent it, each event once: a Mac that lost its place sends its latest again. */
+function once(events: unknown[]): ChatEvent[] {
+  const seen = new Set<string>();
+  return (events as ChatEvent[]).filter((e) => {
+    const key = eventKey(e);
+    return !seen.has(key) && !!seen.add(key);
+  });
+}
+
+const agentName = (t: Turn) => (t.cook ? t.label || t.cook : t.bot ? t.label : "Concierge");
+
+/** The chat's lines, oldest first. */
+export function chatLines(events: unknown[]): Line[] {
+  const out: Line[] = [];
+  const groups = new Set<string>();
+  for (const t of turns(once(events))) {
+    // A message to several agents is one turn for each: its words show once.
+    const repeat = !!t.group_id && groups.has(t.group_id);
+    if (t.group_id) groups.add(t.group_id);
+    if (!t.posted && !t.interrupted && !repeat && t.text.trim()) {
+      const mine = t.author.role === "host";
+      out.push({ key: `turn|${t.id}`, who: mine ? "You" : authorName(t.author), mine, agent: false, text: t.text, at: t.at, ...(t.cancelled ? { cancelled: true } : {}) });
+    }
+    for (const r of t.replies) {
+      if (isRoomConversation(r.text)) continue;
+      const text = stripMarkers(r.text);
+      if (text) out.push({ key: r.key, who: r.from ?? agentName(t), mine: false, agent: true, text, at: r.at });
+    }
+  }
+  // Array.sort is stable, so lines of the same moment keep the thread's order.
+  return out.sort((a, b) => a.at - b.at);
+}
+
+/** A message sent from this phone that the Mac's thread doesn't show yet. */
+export interface Pending {
+  /** This page's own number for it. */
+  n: number;
+  project: string;
+  text: string;
+  /** The app core's id for it, once it has one. */
+  id: string | null;
+  state: "sending" | Phase | "delivered" | "failed";
+  error?: string;
+  /** The person's own messages the thread already had when this one was sent. */
+  before: ReadonlySet<string>;
+}
+
+const sentKeys = (events: unknown[]) =>
+  once(events).filter((e): e is Extract<ChatEvent, { type: "sent" }> => e.type === "sent" && (e.author?.role ?? "host") === "host");
+
+export function newPending(n: number, project: string, text: string, events: unknown[]): Pending {
+  return { n, project, text, id: null, state: "sending", before: new Set(sentKeys(events).map(eventKey)) };
+}
+
+const PHASES: Phase[] = ["queued", "leaving", "sent"];
+
+/** Where the app core says the message is. Null: it no longer knows the command, which says nothing new
+ *  (it remembers only the latest answers). */
+export function afterCommand(p: Pending, c: CommandState | null): Pending {
+  if (!c || p.state === "delivered" || p.state === "failed") return p;
+  if (c.state !== "acked") {
+    // Only forward: an older read answered after a newer event is stale.
+    return PHASES.indexOf(c.state) > PHASES.indexOf(p.state as Phase) ? { ...p, state: c.state } : p;
+  }
+  if (c.ack.status === "done" || c.ack.status === "already_handled") return { ...p, state: "delivered" };
+  return { ...p, state: "failed", error: c.ack.error || "The Mac couldn't send it." };
+}
+
+/** The messages the thread still lacks. One is there once a message of the person's that came after it
+ *  has its words; or, once the Mac took it, any such message, since the Mac hides keys it finds in one. */
+export function stillPending(pending: Pending[], project: string, events: unknown[]): Pending[] {
+  const mine = pending.filter((p) => p.project === project);
+  if (!mine.length) return pending;
+  const taken = new Set<string>();
+  const sent = sentKeys(events);
+  const gone = new Set<Pending>();
+  const claim = (p: Pending, ok: (text: string) => boolean) => {
+    const e = sent.find((e) => !p.before.has(eventKey(e)) && !taken.has(eventKey(e)) && ok(e.text));
+    if (!e) return;
+    taken.add(eventKey(e));
+    gone.add(p);
+  };
+  for (const p of mine) if (p.state !== "failed") claim(p, (text) => text.trim() === p.text.trim());
+  for (const p of mine) if (p.state === "delivered" && !gone.has(p)) claim(p, () => true);
+  return pending.filter((p) => !gone.has(p));
+}
+
+/** What is said under a message on its way. */
+export function pendingLine(p: Pending, mac: string): string {
+  switch (p.state) {
+    case "sending":
+      return "Sending…";
+    case "queued":
+      return `Waiting to reach ${mac}`;
+    case "leaving":
+      return "Sending…";
+    case "sent":
+      return `Sent. ${mac} hasn't picked it up yet`;
+    case "delivered":
+      return "Delivered";
+    case "failed":
+      return `Not sent. ${p.error}`;
+  }
+}

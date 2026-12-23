@@ -1,0 +1,76 @@
+import { describe, expect, it } from "vitest";
+import { afterCommand, chatLines, newPending, pendingLine, stillPending } from "./chatLogic";
+
+const sent = (id: string, text: string, at: number, over = {}) => ({ type: "sent", id, at, text, to: "p1", label: "yoke", author: { name: "Sam", role: "host" }, ...over });
+const reply = (id: string, text: string, at: number, over = {}) => ({ type: "reply", id, at, file: `${id}.1.md`, seq: 1, is_final: true, text, ...over });
+const shown = (events: unknown[]) => chatLines(events).map((l) => [l.who, l.text]);
+
+describe("a project's chat lines", () => {
+  it("shows who said what, in time order", () => {
+    expect(
+      shown([
+        sent("m1", "Ship it?", 1),
+        sent("m2", "Me too", 2, { author: { id: "u2", name: "Ann", role: "guest" } }),
+        reply("m1", "Shipped.", 3),
+        { type: "posted", id: "o1", at: 4, file: "a.md", text: "Main is green." },
+        sent("m3", "Status?", 5, { cook: "eng1", label: "eng1" }),
+        reply("m3", "Testing.", 6),
+      ]),
+    ).toEqual([["You", "Ship it?"], ["Ann", "Me too"], ["Concierge", "Shipped."], ["Concierge", "Main is green."], ["You", "Status?"], ["eng1", "Testing."]]);
+  });
+
+  it("shows an event the Mac sent twice once, and a message to several agents once with each answer", () => {
+    const a = sent("m1", "All of you: status", 1, { cook: "eng1", label: "eng1", group_id: "g" });
+    const b = sent("m2", "All of you: status", 1, { cook: "eng2", label: "eng2", group_id: "g" });
+    expect(shown([a, b, a, reply("m1", "Fine", 2), reply("m2", "Busy", 3), reply("m1", "Fine", 2)])).toEqual([["You", "All of you: status"], ["eng1", "Fine"], ["eng2", "Busy"]]);
+  });
+
+  it("hides Yoke's marks, room chatter and deleted messages, and marks a cancelled one", () => {
+    const lines = chatLines([
+      sent("m1", "One", 1),
+      reply("m1", "<!-- yoke:needs-answer -->\nWhich one?", 2),
+      sent("m2", "Two", 3),
+      reply("m2", "<!-- yoke:room-conversation -->", 4),
+      sent("m3", "Three", 5),
+      { type: "cancelled", id: "m3", at: 6 },
+      sent("m4", "Four", 7),
+      { type: "cancelled", id: "m4", at: 8, deleted: true },
+    ]);
+    expect(lines.map((l) => l.text)).toEqual(["One", "Which one?", "Two", "Three"]);
+    expect(lines[3].cancelled).toBe(true);
+  });
+});
+
+describe("a message on its way", () => {
+  const start = () => ({ ...newPending(1, "p1", "hi", [sent("old", "hi", 1)]), id: "c1", state: "queued" as const });
+
+  it("follows the core forward only, and keeps why the Mac refused it", () => {
+    const p = afterCommand(start(), { state: "sent" });
+    expect(p.state).toBe("sent");
+    expect(afterCommand(p, { state: "queued" })).toBe(p);
+    expect(afterCommand(p, null)).toBe(p);
+    expect(afterCommand(p, { state: "acked", ack: { status: "done" } }).state).toBe("delivered");
+    const no = afterCommand(p, { state: "acked", ack: { status: "refused", error: "No such project on this Mac." } });
+    expect(pendingLine(no, "imac")).toBe("Not sent. No such project on this Mac.");
+    expect(pendingLine(start(), "imac")).toBe("Waiting to reach imac");
+  });
+
+  it("goes once the thread has it, not for the same words said earlier", () => {
+    const p = start();
+    expect(stillPending([p], "p1", [sent("old", "hi", 1)])).toEqual([p]);
+    expect(stillPending([p], "p2", [sent("new", "hi", 2)])).toEqual([p]);
+    expect(stillPending([p], "p1", [sent("old", "hi", 1), sent("new", "hi", 2)])).toEqual([]);
+  });
+
+  it("the same words sent twice take one message each", () => {
+    const [a, b] = [start(), { ...start(), n: 2, id: "c2" }];
+    expect(stillPending([a, b], "p1", [sent("new", "hi", 2)])).toEqual([b]);
+  });
+
+  it("goes for one whose words the Mac changed, only once the Mac took it", () => {
+    const p = { ...start(), text: "key sk-1" };
+    const events = [sent("new", "key [hidden]", 2)];
+    expect(stillPending([p], "p1", events)).toEqual([p]);
+    expect(stillPending([{ ...p, state: "delivered" }], "p1", events)).toEqual([]);
+  });
+});

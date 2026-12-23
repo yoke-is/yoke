@@ -53,3 +53,39 @@ html.scanning, html.scanning body { background: transparent; }
 .stop-bar.danger p { color: var(--danger); }
 .stop-bar .stop-button { background: var(--danger); }
 .stop-cancel { min-height: 36px; padding: 0 14px; font-weight: 600; font-size: 15px; }
+/* A project opens its chat. */
+.rows .row-open { display: flex; flex-direction: column; gap: 2px; width: 100%; min-height: 44px; text-align: left; }
+.chat-head .head-row { justify-content: flex-start; }
+.chat-head h1 { flex: 1; min-width: 0; font-size: 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-back { min-height: 44px; font-size: 15px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+.chat-page { padding: 12px 16px; }
+.chat-lines { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 14px; }
+.chat-none { padding-top: 18vh; text-align: center; color: var(--muted); }
+.line { display: flex; flex-direction: column; align-items: flex-start; }
+.line.mine { align-items: flex-end; }
+.line-who { display: flex; gap: 8px; align-items: baseline; margin-bottom: 3px; font-size: 13px; color: var(--muted); }
+.line-who .who { font-weight: 600; color: var(--ink); }
+.bubble { max-width: 100%; overflow-wrap: anywhere; }
+.line.mine .bubble { max-width: 86%; padding: 8px 12px; border-radius: 6px; background: var(--side); }
+.line.pending .bubble { opacity: 0.65; }
+.line-state { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 0 14px; margin-top: 3px; font-size: 13px; color: var(--muted); }
+.line.failed .line-state { color: var(--danger); }
+.line-state button { min-height: 44px; font-weight: 600; color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
+.md > * { margin: 0 0 8px; }
+.md > :last-child { margin-bottom: 0; }
+.md ul, .md ol { padding-left: 22px; }
+.md ul { list-style: disc; }
+.md code { font: 14px/1.4 ui-monospace, Menlo, monospace; }
+.md pre, .md-table { overflow-x: auto; }
+.md pre { padding: 8px 10px; border: 1px solid var(--rule); border-radius: 6px; }
+.md blockquote { margin-left: 0; padding: 6px 10px; border-radius: 6px; background: var(--side); color: var(--muted); }
+.md table { border-collapse: collapse; font-size: 14px; }
+.md th, .md td { padding: 4px 8px; border: 1px solid var(--rule); text-align: left; }
+.md-href, .md-image { color: var(--muted); }
+.chat-composer { display: flex; align-items: flex-end; gap: 8px; padding: 8px 12px calc(env(safe-area-inset-bottom) + 8px); border-top: 1px solid var(--rule); background: var(--white); }
+.chat-box { flex: 1; min-width: 0; max-height: 132px; padding: 10px 12px; border: 1px solid var(--rule); border-radius: 6px; background: var(--white); color: inherit; font: inherit; resize: none; }
+.chat-send { min-height: 44px; padding: 0 16px; border-radius: 6px; background: var(--ink); color: var(--white); font-weight: 600; }
+.chat-send:disabled { background: var(--rule); color: var(--muted); }
+/* The keyboard covers the page rather than shrinking it: main.ts says how much is left to see. */
+.phone.chat { height: var(--seen, 100%); }
+html.keyboard .chat-composer { padding-bottom: 8px; }
