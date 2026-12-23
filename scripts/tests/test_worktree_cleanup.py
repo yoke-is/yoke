@@ -438,6 +438,12 @@ class ReaderTest(unittest.TestCase):
                 result.stdout = odd
                 with self.assertRaisesRegex(ValueError, "open files"):
                     reader.snapshot()
+            for odd in ("tREG\nn", "tREG\nnsource.ts", "tDIR\nn", "n", "n(unknown)"):
+                result.stdout = f"p424242\nfcwd\ntDIR\nn/work\nf3\n{odd}\n"
+                with self.assertRaisesRegex(ValueError, "path is unknown"):
+                    reader.snapshot()
+            result.stdout = "p424242\nfcwd\ntDIR\nn/work\nf3\ntIPv4\nn127.0.0.1:80\nf4\ntPIPE\nn\nf5\nn(revoked)\n"
+            self.assertEqual(reader.snapshot()["paths"], ["/work"])
             result.stdout = "p424242\nfcwd\nn/work/a\u2028b\n"
             self.assertEqual(reader.snapshot()["paths"], ["/work/a\u2028b"])
             result.stderr = "permission denied"

@@ -62,29 +62,34 @@ def process_rows(text):
 
 def process_paths(text):
     rows = {}
-    pid = descriptor = None
+    pid = descriptor = kind = None
     cwd = set()
     # Not splitlines: a path may hold one of the other characters that ends a line there.
     for line in text.removesuffix("\n").split("\n") if text else ():
         if line.startswith("p"):
             pid = int(line[1:])
             rows.setdefault(pid, [])
-            descriptor = None
-        elif pid is None or line[:1] not in ("f", "n"):
+            descriptor = kind = None
+        elif pid is None or line[:1] not in ("f", "t", "n"):
             raise ValueError("unreadable list of open files")
         elif line.startswith("f"):
-            descriptor = line[1:]
+            descriptor, kind = line[1:], None
+        elif line.startswith("t"):
+            kind = line[1:]
         elif line[1:].startswith("/"):
             rows[pid].append(line[1:])
             if descriptor == "cwd":
                 cwd.add(pid)
+        elif kind in (None, "", "REG", "DIR", "LINK") and line != "n(revoked)":
+            # A socket or a pipe has no path. A file always has: one not given can't be placed.
+            raise ValueError("a process has a file open whose path is unknown")
     return rows, cwd
 
 
 def activity(cwd):
     """Every path a live process of this user has open or works in."""
     before = process_rows(run(["ps", "-ax", "-o", "pid=,ppid=,uid=,stat=,comm="], cwd))
-    result = subprocess.run(["lsof", "-nP", "-a", "-u", str(os.getuid()), "-Fpfn"],
+    result = subprocess.run(["lsof", "-nP", "-a", "-u", str(os.getuid()), "-Fpftn"],
                             cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
     if result.returncode or result.stderr.strip():
         raise RuntimeError("process-file visibility is incomplete")

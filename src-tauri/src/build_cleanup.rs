@@ -269,12 +269,12 @@ fn report(out: &Output, mode: &str) -> std::result::Result<Report, NoReport> {
                 .unwrap_or("no reason given")
         ))
     })?;
-    if r.mode != mode {
+    if r.mode == "refused" {
         return Err(NoReport::Refused(
             r.reason.unwrap_or_else(|| "the check was refused".into()),
         ));
     }
-    if r.items.is_none() {
+    if r.mode != mode || r.items.is_none() {
         return Err(NoReport::Lost("the check's report is incomplete".into()));
     }
     Ok(r)
@@ -716,6 +716,7 @@ mod tests {
             (Err("timed out".to_string()), Some("/a")),
             (Ok("not a report".into()), Some("/a")),
             (Ok(r#"{"mode":"apply"}"#.into()), Some("/a")),
+            (Ok(r#"{"mode":"dry-run","items":[]}"#.into()), Some("/a")),
             (
                 Ok(r#"{"mode":"apply","items":[{"worktree":"/a","artifact":"node_modules","action":"error","reason":"disk"}]}"#.into()),
                 Some("/a"),
