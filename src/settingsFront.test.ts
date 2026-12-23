@@ -265,6 +265,11 @@ it("brings a support ticket back at its newest message once the settings over it
   await flush();
   const body = () => document.querySelector<HTMLElement>(".ticket-panel .side-panel-body")!;
   Object.defineProperty(body(), "scrollHeight", { value: 900 });
+  // Someone reading back stays where they are across a redraw.
+  body().scrollTop = 200;
+  draw();
+  await flush();
+  expect(body().scrollTop).toBe(200);
   settings();
   expect(draw()).toBe("channel-settings");
   close();
