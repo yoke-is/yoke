@@ -177,6 +177,16 @@ pub fn tag_of(pid: i32) -> Option<String> {
     ARGS.with(|buf| tag_of_with(pid, &mut buf.borrow_mut()))
 }
 
+#[cfg(test)]
+type Listing = fn() -> Option<Vec<Proc>>;
+
+#[cfg(test)]
+thread_local! {
+    /// What [`listed`] answers on this test's thread, when set.
+    pub(super) static LISTING: std::cell::Cell<Option<Listing>> =
+        const { std::cell::Cell::new(None) };
+}
+
 /// Every process this account can see; nothing when the kernel won't list them.
 pub fn snapshot() -> Vec<Proc> {
     listed().unwrap_or_default()
@@ -184,6 +194,10 @@ pub fn snapshot() -> Vec<Proc> {
 
 /// Every process this account can see, or None when the kernel won't list them.
 pub fn listed() -> Option<Vec<Proc>> {
+    #[cfg(test)]
+    if let Some(listed) = LISTING.get() {
+        return listed();
+    }
     listing(pids()?.into_iter().filter_map(info).collect())
 }
 

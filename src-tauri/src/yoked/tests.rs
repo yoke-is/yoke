@@ -6231,6 +6231,42 @@ fn global_stop_fails_and_ends_no_agent_when_the_processes_cant_be_listed() {
 }
 
 #[test]
+fn the_apps_own_stop_gets_in_and_is_recorded_while_the_processes_cant_be_listed() {
+    use super::tree::LISTING;
+    let home = tempfile::tempdir().unwrap();
+    let pid = survivor(home.path(), "sleep 60\n");
+    let _end = EndSession(pid);
+    let n = node(home.path(), Arc::default(), Timing::default());
+    n.shared.lock().agents.set_listing(unlisted);
+    // With no agent running the socket has nothing to tell the app's process from.
+    assert_eq!(n.shared.lock().agents.running().len(), 1);
+    // The node's socket, served on this thread so that the check of who calls fails to list too.
+    let l = call::listen(&n.dir).unwrap();
+    let dir = n.dir.clone();
+    // one-shot: the app's one request, joined below.
+    let app = std::thread::spawn(move || {
+        crate::node_local::ask(&dir, "stop", json!({"agents_only": true}))
+    });
+    let (conn, _) = l.accept().unwrap();
+    LISTING.set(Some(unlisted));
+    assert!(super::tree::listed().is_none());
+    call::serve_one(conn, &n.shared, Timing::default());
+    LISTING.set(None);
+    // The node's own answer to the Stop, not a closed connection.
+    assert_eq!(
+        app.join().unwrap().unwrap_err(),
+        format!(
+            "This Mac's Yoke node refused: {}",
+            super::agents::UNLISTED_ALL
+        )
+    );
+    assert!(
+        n.dir.join("stopped.json").exists(),
+        "the Stop wasn't recorded"
+    );
+}
+
+#[test]
 fn global_stop_ends_no_agent_that_may_not_have_started_when_the_processes_cant_be_listed() {
     let home = tempfile::tempdir().unwrap();
     // One saved as running, so the listing is read, beside one that may not have started.
