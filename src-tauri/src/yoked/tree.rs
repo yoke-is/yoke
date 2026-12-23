@@ -247,8 +247,9 @@ fn pids() -> Option<Vec<i32>> {
     Some(pids)
 }
 
+/// `pid` as a listing holds it, or None when it has gone or can't be read.
 #[cfg(target_os = "macos")]
-fn info(pid: i32) -> Option<Proc> {
+pub fn info(pid: i32) -> Option<Proc> {
     // SAFETY: a zeroed proc_bsdinfo is valid plain data, and proc_pidinfo writes at most its size.
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
@@ -337,7 +338,7 @@ fn pids() -> Option<Vec<i32>> {
 /// From `/proc/<pid>/stat`: after the name come state, ppid, pgrp and session, and the start
 /// time is the 20th field after it.
 #[cfg(not(target_os = "macos"))]
-fn info(pid: i32) -> Option<Proc> {
+pub fn info(pid: i32) -> Option<Proc> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let rest = &stat[stat.rfind(')')? + 1..];
     let f: Vec<&str> = rest.split_whitespace().collect();
