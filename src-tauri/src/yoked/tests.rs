@@ -6744,6 +6744,71 @@ fn once_paired_the_app_has_the_node_follow_the_projects_this_mac_hosts_there() {
 }
 
 #[test]
+fn a_follow_the_node_didnt_get_is_sent_again_to_the_same_node() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let home = tempfile::tempdir().unwrap();
+    let n = node(
+        &home.path().join(".yoke"),
+        Arc::new(StandInKitchen::default()),
+        Timing::default(),
+    );
+    let key = Arc::new(super::key::for_test());
+    n.shared.lock().node_key = super::server::KeyState::Ready(key.clone());
+    let app = crate::store::installed_dir(home.path());
+    fs::create_dir_all(app.join("rooms")).unwrap();
+    let mut c = Client::connected(&n);
+    pair_with(&mut c, "p1", "https://yoke.is", &key.id());
+
+    let (owed, quit, tells) = (
+        AtomicBool::new(false),
+        AtomicBool::new(false),
+        AtomicUsize::new(0),
+    );
+    let dir = super::contract::dir(home.path());
+    let socket = dir.join(super::contract::CALL_SOCKET);
+    let aside = dir.join("call.aside");
+    let room = "d".repeat(32);
+    let follows = || n.shared.lock().follow.projects.contains_key(&room);
+    let within = |done: &dyn Fn() -> bool| {
+        let until = Instant::now() + Duration::from_secs(20);
+        while !done() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        done()
+    };
+    // one-shot: ends when the test sets quit.
+    let (told_first, failed, was_owed, again) = std::thread::scope(|s| {
+        s.spawn(|| {
+            let owes = || owed.load(Ordering::SeqCst);
+            crate::node_server::tell_each_node(&dir, Duration::from_millis(10), &quit, owes, || {
+                let told = crate::node_server::follow_owing(&app, home.path(), &owed).is_ok();
+                tells.fetch_add(1, Ordering::SeqCst);
+                told
+            })
+        });
+        let told_first = within(&|| tells.load(Ordering::SeqCst) == 1);
+        // Sharing starts while the node can't be reached. It is the same node after, on the same
+        // socket, so only the failed follow gives a reason to ask it again.
+        fs::rename(&socket, &aside).unwrap();
+        fs::write(
+            app.join("rooms").join("p1.json"),
+            json!({"project": "p1", "relay": "https://yoke.is", "room": room}).to_string(),
+        )
+        .unwrap();
+        let failed = crate::node_server::follow_owing(&app, home.path(), &owed).is_err();
+        let was_owed = owed.load(Ordering::SeqCst) && !follows();
+        fs::rename(&aside, &socket).unwrap();
+        let again = within(&|| follows() && !owed.load(Ordering::SeqCst));
+        quit.store(true, Ordering::SeqCst);
+        (told_first, failed, was_owed, again)
+    });
+    assert!(told_first, "the node the app opened with is told");
+    assert!(failed, "the node can't be reached");
+    assert!(was_owed, "so it is owed that follow");
+    assert!(again, "and gets it once it can be, which settles it");
+}
+
+#[test]
 fn a_start_reusing_a_forgotten_id_of_an_agent_that_may_still_run_is_refused() {
     let home = tempfile::tempdir().unwrap();
     let n = agent_node(home.path());

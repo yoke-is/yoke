@@ -236,7 +236,7 @@ static OWED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(
 /// Every `every` until `quit`, call `tell` for a node in `dir` that wasn't told yet: one whose
 /// socket is new (each node binds its own), the first one seen, or any while `owed`. One `tell`
 /// didn't reach is asked again at the next look.
-fn tell_each_node(
+pub(crate) fn tell_each_node(
     dir: &std::path::Path,
     every: std::time::Duration,
     quit: &std::sync::atomic::AtomicBool,
@@ -269,6 +269,16 @@ pub fn told(app_dir: &std::path::Path) -> usize {
 /// never arrives after a newer one. Only the installed app's own folder counts: a dev build, or a
 /// copy with its own `YOKE_DATA_DIR`, shares the node, and its set would replace the app's.
 pub fn follow(app_dir: &std::path::Path, home: &std::path::Path) -> Result<(), String> {
+    follow_owing(app_dir, home, &OWED)
+}
+
+/// [`follow`], noting in `owed` whether the node is still to be told: a test passes its own, so
+/// tests that run beside it don't change it.
+pub(crate) fn follow_owing(
+    app_dir: &std::path::Path,
+    home: &std::path::Path,
+    owed: &std::sync::atomic::AtomicBool,
+) -> Result<(), String> {
     if app_dir != crate::store::installed_dir(home) {
         return Ok(());
     }
@@ -276,7 +286,7 @@ pub fn follow(app_dir: &std::path::Path, home: &std::path::Path) -> Result<(), S
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let dir = crate::yoked::contract::dir(home);
     let Some(paired) = crate::yoked::pairing::Paired::unverified(&dir) else {
-        OWED.store(false, std::sync::atomic::Ordering::SeqCst);
+        owed.store(false, std::sync::atomic::Ordering::SeqCst);
         return Ok(());
     };
     let projects = hosted_rooms(app_dir, &paired.server);
@@ -287,7 +297,7 @@ pub fn follow(app_dir: &std::path::Path, home: &std::path::Path) -> Result<(), S
         json!({ "projects": projects, "project_ids": ids }),
     )
     .map(|_| ());
-    OWED.store(told.is_err(), std::sync::atomic::Ordering::SeqCst);
+    owed.store(told.is_err(), std::sync::atomic::Ordering::SeqCst);
     told
 }
 
