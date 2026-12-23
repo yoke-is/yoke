@@ -106,7 +106,7 @@ export function contactStep(c: WorkerContact, mac: string): { title: string; say
   };
   if (c.step === "revoked") return {
     title: `${mac}'s key is revoked on this Mac`,
-    say: `A key ${mac} (${c.address}) offers is marked revoked in this Mac's known_hosts, which means someone took it out of trust, for example after it leaked. Yoke won't trust that Mac's keys. Find out why it was revoked before you connect it.`,
+    say: `A key ${mac} (${c.address}) offers is marked revoked on this Mac, which means someone took it out of trust, for example after it leaked. Yoke won't trust that Mac's keys or send it your password. Find out why it was revoked before you connect it.`,
   };
   if (c.step === "proxied") return {
     title: `Connect to ${mac} once yourself`,

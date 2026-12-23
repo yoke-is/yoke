@@ -224,7 +224,7 @@
 //   worker-no-macs      Worker setup finds no other Macs
 //   worker-new-mac      Worker setup: the Mac is new, so its key waits to be trusted and then its password (any)
 //   worker-known-key    With worker-new-mac: the key it offers is already trusted here as 100.101.7.12
-//   worker-revoked-key  With worker-new-mac: a key it offers is marked revoked here, so there is no Trust
+//   worker-revoked-key[=login]  With worker-new-mac: a key it offers is marked revoked here, so there is no Trust (or, with =login, no password)
 //   worker-no-password=proxied|not_own_key  With worker-new-mac: once trusted, the Mac is one Yoke won't send a password to
 //   worker-one-mac      Worker setup finds one other Mac
 //   worker-slow         Worker setup: sign-in answers take 3 s
@@ -2103,9 +2103,10 @@ mockIPC(async (cmd, args) => {
       if (cmd === "worker_trust" && workerContact === "trust") { workerContact = "login"; workerContactUndo = ["trust"]; }
       if (cmd === "worker_authorize" && workerContact === "login") { workerContact = "ready"; workerContactUndo = [...workerContactUndo, "authorize"]; }
       if (cmd === "worker_contact_undo") { workerContactUndo = workerContactUndo.filter((w) => w !== a.what); workerContact = a.what === "trust" ? "trust" : "login"; }
-      const noPassword = workerContact === "login" ? params.get("worker-no-password") : null;
-      if (noPassword) return { step: "own_key", no_password: noPassword, address: a.host, fingerprint: null, key_type: null, undo: workerContactUndo };
-      return { step: params.has("worker-revoked-key") && workerContact === "trust" ? "revoked" : workerContact, address: a.host, fingerprint: "SHA256:q2B8m3cT7yVx1LkPz0FhR9wJdA6sNeUoGi4XbM5tKc", key_type: "ssh-ed25519", known_key: params.has("worker-known-key"), known_as: params.has("worker-known-key") ? "100.101.7.12" : null, undo: workerContactUndo };
+      const revoked = params.has("worker-revoked-key") && workerContact === (params.get("worker-revoked-key") || "trust");
+      const noPassword = workerContact === "login" && !revoked ? params.get("worker-no-password") : null;
+      const trust = workerContact === "trust" && !revoked, known = trust && params.has("worker-known-key");
+      return { step: revoked ? "revoked" : noPassword ? "own_key" : workerContact, no_password: noPassword, address: a.host, fingerprint: trust ? "SHA256:q2B8m3cT7yVx1LkPz0FhR9wJdA6sNeUoGi4XbM5tKc" : null, key_type: trust ? "ssh-ed25519" : null, known_key: known, known_as: known ? "100.101.7.12" : null, undo: workerContactUndo };
     }
     case "nearby_macs": await new Promise((r) => setTimeout(r, 400)); return params.has("worker-no-macs") ? [] : params.has("worker-one-mac") ? [{name:"Pool House iMac",host:"Pool-House-iMac.local"}] : [{name:"Pool House iMac",host:"Pool-House-iMac.local"},{name:"Studio Mac mini",host:"Studio-Mac-mini.local"},...(params.has("worker-tailnet-mac") ? [{name:"Office iMac",host:"office-imac.tail1234.ts.net",via:"tailscale"}] : [])];
     // Addresses that turn ssh away, for seeing worker setup's words: off.local has Remote Login off,

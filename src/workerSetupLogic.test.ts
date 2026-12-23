@@ -61,7 +61,7 @@ it("names the one-time step a new worker Mac needs, by the name it was picked by
   expect(contactStep(contact("changed"), "Studio Mac mini")?.say).toContain("won't connect");
   expect(contactStep(contact("revoked"), "Studio Mac mini")).toEqual({
     title: "Studio Mac mini's key is revoked on this Mac",
-    say: "A key Studio Mac mini (Mini.local) offers is marked revoked in this Mac's known_hosts, which means someone took it out of trust, for example after it leaked. Yoke won't trust that Mac's keys. Find out why it was revoked before you connect it.",
+    say: "A key Studio Mac mini (Mini.local) offers is marked revoked on this Mac, which means someone took it out of trust, for example after it leaked. Yoke won't trust that Mac's keys or send it your password. Find out why it was revoked before you connect it.",
   });
   expect(contactStep(contact("login"), "Studio Mac mini")?.say).toContain("isn't saved");
   expect([contactStep(contact("ready"), "x"), contactStep(contact("unreachable"), "x")]).toEqual([null, null]);

@@ -69,12 +69,32 @@ try {
   console.log(JSON.stringify(told));
   assert.deepEqual(told, {
     title: "Pool House iMac's key is revoked on this Mac",
-    say: "A key Pool House iMac (Pool-House-iMac.local) offers is marked revoked in this Mac's known_hosts, which means someone took it out of trust, for example after it leaked. Yoke won't trust that Mac's keys. Find out why it was revoked before you connect it.",
+    say: "A key Pool House iMac (Pool-House-iMac.local) offers is marked revoked on this Mac, which means someone took it out of trust, for example after it leaked. Yoke won't trust that Mac's keys or send it your password. Find out why it was revoked before you connect it.",
     trust: 0,
     fingerprint: 0,
   });
   assert.deepEqual(errors, []);
   console.log('ok revoked key');
+
+  // A trusted Mac whose key is revoked under another name: no password step, and Forget stays.
+  const login = await browser.newPage({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 2 });
+  login.on('pageerror', (e) => errors.push(e.message));
+  await login.goto(`${process.env.YOKE_MOCK_URL}?worker-new-mac&worker-revoked-key=login&worker-one-mac&update=none`);
+  await login.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+  await openSettings(login);
+  await login.locator('section.macs-section').getByRole('button', { name: 'Add a Mac' }).click();
+  const setup3 = login.locator('section.worker-setup');
+  await setup3.locator('.worker-mac input:checked').waitFor();
+  await setup3.getByLabel('Project folder on that Mac').fill('/Users/ana/projects/app');
+  await setup3.getByRole('button', { name: 'Check this Mac' }).click();
+  await setup3.getByRole('button', { name: 'Trust this Mac' }).click();
+  await setup3.locator('h4', { hasText: "Pool House iMac's key is revoked on this Mac" }).waitFor();
+  assert.equal(await setup3.getByLabel('Password on that Mac').count(), 0);
+  assert.equal(await setup3.getByRole('button', { name: "I'll set up the key myself" }).count(), 0);
+  assert.equal(await setup3.getByRole('button', { name: "Forget this Mac's key" }).count(), 1);
+  await setup3.locator('.worker-contact-step').screenshot({ path: `${out}/revoked-login-${tag}.png` });
+  assert.deepEqual(errors, []);
+  console.log('ok revoked key at the password step');
 } finally {
   await browser.close();
 }
