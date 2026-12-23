@@ -148,7 +148,7 @@ export async function loadBots() {
 
 /** Load the project's bead ids once, when it's first shown. */
 export function ensureBeadIds(projectId: string) {
-  if (chat.beadIds.has(projectId)) return;
+  if (chat.beadIds.has(projectId) || loadingBeads.has(projectId)) return;
   // Marked before loading: a failure isn't retried on every select (a poll
   // with new replies tries again).
   chat.beadIds.set(projectId, new Set());
