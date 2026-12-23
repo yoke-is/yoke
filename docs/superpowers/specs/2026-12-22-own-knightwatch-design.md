@@ -49,7 +49,7 @@ GitHub App ──▶ review Worker ──▶ one instance per person or team ─
   at most. The clone, prompts and working files exist only there, and it is destroyed when the review
   ends, whatever the result. The instance keeps the sandbox's name and an alarm from before it starts,
   so after a crash it refuses the review's further model calls, marks it "didn't finish", settles it once
-  the calls in flight are counted, and keeps trying until the sandbox is confirmed gone.
+  the calls in flight are counted or, after a minute, stand at their reservations, and keeps trying until the sandbox is confirmed gone.
 
 ### Keeping a review's code harmless
 A pull request's code and text are untrusted, a teammate's included. KnightWatch runs Codex with its own
@@ -165,7 +165,9 @@ the rest (`relay/src/credits.ts`). A review does the same:
 
 **When there is no verdict**, the payer is charged for what was used, whatever the cause, because a hostile
 pull request could cause it again and again. Where the fault was ours, a person at Yoke gives the credits
-back. Step 1 shows how often that happens, and so whether it needs a rule.
+back, which also frees them in the month's limit. Step 1 shows how often that happens, and so whether it
+needs a rule. The ledger can't give credits back today, so step 3 adds a logged entry for it, once per
+review, and each unfinished review keeps its failed step and cause and has a way to report it.
 
 **The payer's own limits.** When turning it on, the payer approves a maximum for one review, a limit for
 the month, and who may ask. A request in Yoke shows the maximum again first. One made by a comment, or
@@ -203,7 +205,7 @@ Each one stops if the one before doesn't earn it.
    hold, that a review with one step made to fail is marked "didn't finish" with that step named, and that
    the instance's alarm cleans up after a crash.
 2. **Our repository.** After yes 3: on request on yoke-is/yoke, posted by the App. Yoke pays.
-3. **Credits.** After yes 4: the hold, count and settle above, charged to our own accounts first.
+3. **Credits.** After yes 4: the hold, count, settle and give-back above, charged to our own accounts first.
 4. **Other people.** After yes 5: the public App, turning it on from the Deploy tab, automatic review.
 
 ## Needs the host's yes
