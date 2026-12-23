@@ -1273,14 +1273,13 @@ mod tests {
     fn a_design_answer_leads_with_a_labelled_picture_and_other_answers_need_none() {
         let t = render("01JTEST", "P", &host("Pat"), "Make epics stand out").replace("\n  ", " ");
         for line in [
-            "Answer a question about UI or design, or report a UI change, picture first, then a short explanation and your recommendation.",
-            "Its label says concept or actual.",
-            "actual before and after pictures at the same window size",
-            "a recording of mock data, never their real screen",
-            "Before the rename, run perl ~/.yoke/check-pictures.pl FILE and fix what it lists.",
-            "Draw a concept from the app's real parts and status colors.",
-            "If you'd depart from a look they named, show them options before you build it.",
-            "Other answers need no picture.",
+            "Lead UI or design answers and UI change reports with a picture labelled concept or actual, then briefly explain and recommend.",
+            "Show finished changes before and after at one window size",
+            "interactions as a prototype or mock-data recording, never their screen.",
+            "Before the rename, fix what perl ~/.yoke/check-pictures.pl FILE lists.",
+            "Draw concepts from the app's real parts and status colors.",
+            "Show options before departing from a look they named.",
+            "Other answers need none.",
         ] {
             assert!(t.contains(line), "{line}");
         }
