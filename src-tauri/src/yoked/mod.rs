@@ -615,7 +615,9 @@ fn begin_start(
         by.is_none() && !s.confirmed.cover(&scope, level)
     };
     if ask {
-        let reason = confirm::start_reason(start, level);
+        let node = shared.lock().dir().to_path_buf();
+        let name = confirm::project_name(&node, &start.project);
+        let reason = confirm::start_reason(start, level, name.as_deref());
         let wanted = || not_stopped(&shared.lock(), id).is_ok();
         let answer = shared.confirm.confirm_while(&reason, &wanted);
         // A Stop takes the prompt away: the start says so, not that they didn't confirm.

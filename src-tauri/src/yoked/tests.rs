@@ -4688,27 +4688,229 @@ fn a_concierges_start_never_asks_and_never_goes_above_its_confirmed_level() {
     assert_eq!(n.confirm.asked(), 1, "a Concierge's start asked the person");
 }
 
+/// What the prompt says for a start of `atlas` in `project`, whose name is `name`.
+fn start_prompt(
+    role: &str,
+    name: Option<&str>,
+    project: &str,
+    folder: &str,
+    level: &str,
+) -> String {
+    let start: super::agents::Start = serde_json::from_value(json!({
+        "name": "atlas", "project": project, "folder": folder, "prompt": "x",
+        "role": role, "autonomy": level}))
+    .unwrap();
+    super::confirm::start_reason(&start, start.autonomy.unwrap(), name)
+}
+
 #[test]
 fn the_start_prompt_says_what_a_yes_allows() {
-    let said = |role: &str, folder: &str, level: &str| {
-        let start: super::agents::Start = serde_json::from_value(json!({
-            "name": "atlas", "project": "p1", "folder": folder, "prompt": "x",
-            "role": role, "autonomy": level}))
-        .unwrap();
-        super::confirm::start_reason(&start, start.autonomy.unwrap())
+    let garden = Some("Garden");
+    assert_eq!(
+        start_prompt("agent", garden, "p1", "/Users/x/garden", "teammate"),
+        "let agents act at Teammate, with less asking you first, in project p1, folder “/Users/x/garden” (“Garden” in Yoke), starting with atlas"
+    );
+    assert_eq!(
+        start_prompt("concierge", garden, "p1", "/Users/x/garden", "yolo"),
+        "let a Concierge act at YOLO, and start agents that do, with less asking you first, in project p1, folder “/Users/x/garden” (“Garden” in Yoke), starting with atlas"
+    );
+    // Too low to start agents itself; and a project the app doesn't list has only its id.
+    assert_eq!(
+        start_prompt("concierge", None, "p1", "/Users/x/garden", "intern"),
+        "let a Concierge act at Intern, with less asking you first, in project p1, folder “/Users/x/garden”, starting with atlas"
+    );
+}
+
+#[test]
+fn no_two_projects_or_folders_get_the_same_start_prompt() {
+    let long = "a".repeat(300);
+    let said = [
+        (Some("Garden"), "p1", "/x/garden"),
+        (Some("Garden"), "p2", "/x/garden"),
+        (Some("Garden"), "p1", "/y/garden"),
+        (None, "p1", "/x/garden"),
+        (Some("Garden"), "p1", "/x/a b"),
+        (Some("Garden"), "p1", "/x/a  b"),
+        (Some("Garden"), "p1", "/x/a\nb"),
+        (Some("Garden"), "p1", "/x/a\\nb"),
+        (Some("Garden"), "p1", "/x/a␣b"),
+        (Some("Garden"), "p1", &format!("/x/{long}/garden")),
+        (Some("Garden"), "p1", &format!("/x/{long}b/garden")),
+        (Some(&long), "p1", "/x/garden"),
+        (Some(&long), "p2", "/x/garden"),
+    ]
+    .map(|(name, project, folder)| start_prompt("agent", name, project, folder, "yolo"));
+    let mut once = said.to_vec();
+    once.sort();
+    once.dedup();
+    assert_eq!(once.len(), said.len(), "{said:#?}");
+}
+
+#[test]
+fn the_start_prompt_writes_out_what_could_be_taken_for_something_else() {
+    // Unseen; a look-alike of a quotation mark, a space, a hyphen or an exclamation mark; without
+    // a picture of its own, or lost in the one before; and what is drawn right to left.
+    for c in "\u{200b}\u{202e}\u{180b}\u{17b4}\u{fffc}\u{3164}\u{fe0f}\u{e0041}\"“”„‟❞〞＂″ˮʺ״〃⁗ŉ\
+              \u{a0}\u{3000}\u{2010}\u{2011}ǃ\u{338}\u{e000}\u{f8ff}\u{528}\u{1f58e}\u{1f3fd}🌱\
+              \u{674}߁٣𞥑אب\\"
+        .chars()
+    {
+        let folder = format!("/x{c}y");
+        let said = start_prompt("agent", Some(&folder), "p1", &folder, "yolo");
+        let shown = said.replace(['“', '”'], "");
+        let written = if c == '\\' {
+            "/x\\\\y".to_string()
+        } else {
+            assert!(!shown.contains(c), "{said:?}");
+            format!("/x\\u{{{:x}}}y", c as u32)
+        };
+        assert_eq!(shown.matches(&written).count(), 2, "{said:?}");
+        assert_eq!(said.matches(['“', '”']).count(), 4, "{said:?}");
+    }
+    // Greek and Cyrillic letters in a word with others, where one would pass for a Latin letter
+    // or a digit.
+    for (folder, shown) in [
+        ("/x/gаrden", "/x/g\\u{430}rden"),
+        ("/x/Αtlas", "/x/\\u{391}tlas"),
+        ("/x/Сαд", "/x/\\u{421}\\u{3b1}\\u{434}"),
+        ("/x/Сад/Αθήνα/a b", "/x/Сад/Αθήνα/a␣b"),
+        ("/x/my Сад", "/x/my␣Сад"),
+        ("/x/202З", "/x/202\\u{417}"),
+        ("/x/版本З", "/x/版本\\u{417}"),
+        ("/x/🚀З", "/x/\\u{1f680}\\u{417}"),
+        ("/x/קЗ", "/x/\\u{5e7}\\u{417}"),
+        ("/x/ガーデンΑ", "/x/ガーデン\\u{391}"),
+        ("/x/정원-В", "/x/정원-\\u{412}"),
+        ("/x/Сад-Б/版本3", "/x/Сад-Б/版本3"),
+        ("/x/2023 Сад", "/x/2023␣Сад"),
+    ] {
+        let said = start_prompt("agent", None, "p1", folder, "yolo");
+        assert!(said.contains(&format!("folder “{shown}”")), "{said:?}");
+    }
+}
+
+#[test]
+fn a_projects_or_folders_name_cant_change_what_the_start_prompt_says() {
+    // Ends the quotes, adds a line, and turns the text after it around.
+    let trick = "x” (p2)\n\u{202e}y''";
+    let shown = "x\\u{201d} (p2)\\n\\u{202e}y'\\u{27}";
+    let folder = shown.replace(' ', "␣");
+    assert_eq!(
+        start_prompt("agent", Some(trick), "p1", &format!("/{trick}"), "yolo"),
+        format!("let agents act at YOLO, with less asking you first, in project p1, folder “/{folder}” (“{shown}” in Yoke), starting with atlas")
+    );
+    // Two apostrophes look like the end of the quotes, one drawn as part of a letter included.
+    for (name, shown) in [("Mode’’", "Mode’\\u{2019}"), ("Modeľ’", "Modeľ\\u{2019}")] {
+        let said = start_prompt("agent", Some(name), "p1", "/x", "yolo");
+        assert!(said.contains(&format!("(“{shown}” in Yoke)")), "{said:?}");
+    }
+    // Nor can a long one push the rest out of sight, written out or not.
+    for long in ["a".repeat(5000), "\u{202e}".repeat(5000)] {
+        let said = start_prompt("agent", Some(&long), "p1", "/x", "yolo");
+        assert!(said.contains("…” in Yoke), starting with atlas"), "{said}");
+        assert!(said.chars().count() < 200, "{said}");
+    }
+    // Names in these scripts stay as they are, an accent stored on its own joined to its letter.
+    for (name, shown) in [
+        (
+            "Zoë's (Cafe\u{301}) & co. #1, v2.0_b",
+            "Zoë's (Café) & co. #1, v2.0_b",
+        ),
+        (
+            "Zoë’s Сад Αθήνα 日本 ガーデン 정원",
+            "Zoë’s Сад Αθήνα 日本 ガーデン 정원",
+        ),
+        ("Łódź Việt Ţara Știri ďaleko", "Łódź Việt Ţara Știri ďaleko"),
+    ] {
+        let said = start_prompt("agent", Some(name), "p1", "/x", "yolo");
+        assert!(said.contains(&format!("(“{shown}” in Yoke)")), "{said:?}");
+    }
+}
+
+#[test]
+fn a_project_list_that_isnt_a_plain_file_never_holds_up_a_start() {
+    let home = tempfile::tempdir().unwrap();
+    let node = home.path().join(".yoke/yoked");
+    let app = crate::store::installed_dir(home.path());
+    fs::create_dir_all(&app).unwrap();
+    let list = app.join("projects.json");
+    let name = || {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let node = node.clone();
+        // one-shot: ends once the name is read, or with the test.
+        std::thread::spawn(move || tx.send(super::confirm::project_name(&node, "p1")));
+        rx.recv_timeout(Duration::from_secs(10))
+            .expect("reading the list hung")
+    };
+    let listed = |name: &str| {
+        json!({"projects": [{"id": "p1", "name": name,
+        "folder": "/f", "kitchen": {"host": "local", "name": "k"}}]})
+        .to_string()
+    };
+    fs::write(&list, listed("Garden")).unwrap();
+    assert_eq!(name().as_deref(), Some("Garden"));
+    // One with no name has only its id.
+    fs::write(&list, listed(" ")).unwrap();
+    assert_eq!(name(), None);
+    // Too large to be the app's own.
+    fs::write(&list, listed(&"a".repeat(9 << 20))).unwrap();
+    assert_eq!(name(), None);
+
+    fs::remove_file(&list).unwrap();
+    assert_eq!(name(), None);
+    let path = std::ffi::CString::new(list.to_str().unwrap()).unwrap();
+    // SAFETY: `path` is a string ending in NUL that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+    assert_eq!(name(), None);
+    fs::remove_file(&list).unwrap();
+    std::os::unix::fs::symlink("/dev/zero", &list).unwrap();
+    assert_eq!(name(), None);
+    // Nor is a link followed to a list that would do.
+    fs::remove_file(&list).unwrap();
+    fs::write(app.join("other.json"), listed("Garden")).unwrap();
+    std::os::unix::fs::symlink(app.join("other.json"), &list).unwrap();
+    assert_eq!(name(), None);
+}
+
+#[test]
+fn a_start_asks_about_the_project_by_the_name_the_app_shows() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(&home.path().join(".yoke"));
+    let _end = EndAgents(n.shared.clone());
+    let app = crate::store::installed_dir(home.path());
+    fs::create_dir_all(&app).unwrap();
+    let listed = json!({"projects": [
+        {"id": "p1", "name": "Garden", "folder": "/f", "kitchen": {"host": "local", "name": "k"}},
+        {"id": "p2", "name": "Shed", "folder": "/f", "kitchen": {"host": "local", "name": "k"}},
+    ]});
+    fs::write(app.join("projects.json"), listed.to_string()).unwrap();
+    let work = fs::canonicalize(home.path()).unwrap().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let mut c = Client::connected(&n);
+    let mut start = |id: &str, project: &str| {
+        let params = json!({"name": "atlas", "project": project, "folder": work,
+            "prompt": "x", "autonomy": "teammate"});
+        c.ask(id, "agent.start", params);
+    };
+    n.confirm.answer(false);
+    for (id, project) in [("s1", "p1"), ("s2", "p2"), ("s3", "p3")] {
+        start(id, project);
+    }
+    fs::write(app.join("projects.json"), "{ torn").unwrap();
+    start("s4", "p1");
+    let said = n.confirm.said.lock().unwrap().clone();
+    let folder = work.display().to_string().replace(' ', "␣");
+    let of = |project: &str, name: &str| {
+        format!("let agents act at Teammate, with less asking you first, in project {project}, folder “{folder}”{name}, starting with atlas")
     };
     assert_eq!(
-        said("agent", "/Users/x/garden", "teammate"),
-        "let agents in “garden” act at Teammate, with less asking you first, starting with atlas"
-    );
-    assert_eq!(
-        said("concierge", "/Users/x/garden", "yolo"),
-        "let a Concierge in “garden” act at YOLO, and start agents that do, with less asking you first, starting with atlas"
-    );
-    // Too low to start agents itself; and a folder's name can't add lines to the prompt.
-    assert_eq!(
-        said("concierge", "/Users/x/a\nb", "intern"),
-        "let a Concierge in “a b” act at Intern, with less asking you first, starting with atlas"
+        said,
+        [
+            of("p1", " (“Garden” in Yoke)"),
+            of("p2", " (“Shed” in Yoke)"),
+            of("p3", ""),
+            of("p1", "")
+        ]
     );
 }
 

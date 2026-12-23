@@ -8,6 +8,7 @@ use crate::risk::Autonomy;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use unicode_normalization::UnicodeNormalization;
 
 /// How long the person has to answer: inside the app's 60 s wait for the node.
 pub const WAIT: Duration = Duration::from_secs(50);
@@ -93,35 +94,133 @@ impl Levels {
 }
 
 /// What the prompt for `start` at `level` says after "Yoke wants to". A yes covers later starts
-/// too, so it says so, and names the folder they work in.
-pub fn start_reason(start: &Start, level: Autonomy) -> String {
-    let folder: String = Path::new(&start.folder)
-        .file_name()
-        .map_or(start.folder.clone(), |f| f.to_string_lossy().into_owned())
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .take(60)
-        .collect();
-    let what = match start.role {
-        Role::Agent => format!(
-            "let agents in \u{201c}{folder}\u{201d} act at {}",
-            level.name()
-        ),
-        Role::Concierge if agents::may_start(Some(level)) => format!(
-            "let a Concierge in \u{201c}{folder}\u{201d} act at {}, and start agents that do",
-            level.name()
-        ),
-        Role::Concierge => {
+/// too, so it says so, and names all of the [`Scope`] it covers. `name` is the project's name in
+/// the app ([`project_name`]). Any agent could write the file it comes from, so it follows the id
+/// and the folder, which a yes covers, and a long one is cut short. Each space in the folder shows
+/// as `\u{2423}`, since one where a line ends would not be seen.
+pub fn start_reason(start: &Start, level: Autonomy, name: Option<&str>) -> String {
+    let who = match start.role {
+        Role::Agent => format!("agents act at {}", level.name()),
+        Role::Concierge if agents::may_start(Some(level)) => {
             format!(
-                "let a Concierge in \u{201c}{folder}\u{201d} act at {}",
+                "a Concierge act at {}, and start agents that do",
                 level.name()
             )
         }
+        Role::Concierge => format!("a Concierge act at {}", level.name()),
     };
+    let name = name.map(|n| format!(" ({} in Yoke)", quoted(n, 60, ' ')));
     format!(
-        "{what}, with less asking you first, starting with {}",
+        "let {who}, with less asking you first, in project {}, folder {}{}, starting with {}",
+        start.project,
+        quoted(&start.folder, usize::MAX, '\u{2423}'),
+        name.unwrap_or_default(),
         start.name
     )
+}
+
+/// `text` in curly quotes, cut to `most` characters as shown, with `space` for each space. Only
+/// what [`script`] knows is shown as it is; the rest is written out (`\u{202e}`), so nothing can end
+/// the quotes, hide, or move the text around it. An accent stored on its own is joined to its
+/// letter first: a Mac's disk takes both for one name.
+fn quoted(text: &str, most: usize, space: char) -> String {
+    let text: String = text.nfc().collect();
+    let (mut out, mut shown, mut before) = (String::from("\u{201c}"), 0, ' ');
+    for word in text.split_inclusive([' ', '/']) {
+        // Beside a letter of another script, or a digit, one of these can pass for one of those.
+        // What `script` doesn't know counts too: it is written out, and the letter stays beside it.
+        let mut kinds: Vec<_> = word.trim_end_matches(' ').chars().map(script).collect();
+        kinds.retain(|s| *s != Some(Script::Punctuation));
+        let mixed = kinds.windows(2).any(|two| two[0] != two[1]);
+        for c in word.chars() {
+            // Two apostrophes look like the end of the quotes; these letters are drawn with one.
+            let twice = matches!(c, '\'' | '\u{2019}')
+                && matches!(before, '\'' | '\u{2019}' | 'ď' | 'Ľ' | 'ľ' | 'ť');
+            let plain = match script(c) {
+                None => false,
+                Some(Script::Greek | Script::Cyrillic) => !mixed,
+                Some(Script::Punctuation) => !twice,
+                Some(_) => true,
+            };
+            let written = match c {
+                ' ' => space.to_string(),
+                '\\' | '\n' | '\t' | '\r' => c.escape_default().to_string(),
+                _ if plain => c.to_string(),
+                _ => c.escape_unicode().to_string(),
+            };
+            shown += written.chars().count();
+            if shown > most {
+                return out + "\u{2026}\u{201d}";
+            }
+            out.push_str(&written);
+            before = c;
+        }
+    }
+    out + "\u{201d}"
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Script {
+    Latin,
+    Greek,
+    Cyrillic,
+    EastAsian,
+    Digit,
+    Punctuation,
+}
+
+/// The script of a character that is always seen, keeps its place and can't be taken for a
+/// quotation mark; none for any other. A list of what to show, since any list of what to hide
+/// misses some. Emoji and letters written right to left aren't on it: some emoji have no picture
+/// or vanish into the one before, and a line that wraps can put such letters out of order.
+fn script(c: char) -> Option<Script> {
+    match c {
+        '"' | '\\' | '\u{149}' => None,
+        'a'..='z' | 'A'..='Z' => Some(Script::Latin),
+        '0'..='9' => Some(Script::Digit),
+        '!'..='~' | '\u{2019}' => Some(Script::Punctuation),
+        '\u{c0}'..='\u{17f}'
+        | '\u{1a0}'
+        | '\u{1a1}'
+        | '\u{1af}'
+        | '\u{1b0}'
+        | '\u{218}'..='\u{21b}'
+        | '\u{1ea0}'..='\u{1ef9}' => c.is_alphabetic().then_some(Script::Latin),
+        '\u{386}'..='\u{3ce}' => c.is_alphabetic().then_some(Script::Greek),
+        '\u{400}'..='\u{45f}' | '\u{490}' | '\u{491}' => Some(Script::Cyrillic),
+        // Kana, Chinese characters, Hangul.
+        '\u{3041}'..='\u{3096}'
+        | '\u{30a1}'..='\u{30fa}'
+        | '\u{30fc}'
+        | '\u{4e00}'..='\u{9fff}'
+        | '\u{ac00}'..='\u{d7a3}' => Some(Script::EastAsian),
+        _ => None,
+    }
+}
+
+/// The app's list of projects, as far as it is read here.
+#[derive(serde::Deserialize)]
+struct Listed {
+    projects: Vec<ListedProject>,
+}
+
+#[derive(serde::Deserialize)]
+struct ListedProject {
+    id: String,
+    name: String,
+}
+
+/// The name the installed app shows for `project`, none when it has none there or the app's list
+/// can't be read. `node` is the node's own folder, `~/.yoke/yoked`. Any agent could put a pipe or
+/// an endless file in the list's place, so the read never waits and stops at a sensible size.
+pub fn project_name(node: &Path, project: &str) -> Option<String> {
+    let list = crate::store::installed_dir(node.parent()?.parent()?).join("projects.json");
+    let bytes = crate::sketch_history::read_capped(&list, 8 << 20).ok()?;
+    let listed: Listed = serde_json::from_slice(&bytes).ok()?;
+    let name = (listed.projects.into_iter())
+        .find(|p| p.id == project)?
+        .name;
+    (!name.trim().is_empty()).then_some(name)
 }
 
 /// Whether this build refuses to ask: any but a release.
@@ -218,6 +317,8 @@ mod imp {
 pub struct StandIn {
     pub yes: std::sync::atomic::AtomicBool,
     pub asked: std::sync::atomic::AtomicUsize,
+    /// What each prompt said.
+    pub said: std::sync::Mutex<Vec<String>>,
     /// Run once, as if while the person's prompt is open, before the answer.
     pub during: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// While set, the prompt stays open, as when nobody answers it.
@@ -230,6 +331,7 @@ impl StandIn {
         StandIn {
             yes: yes.into(),
             asked: Default::default(),
+            said: Default::default(),
             during: Default::default(),
             open: Default::default(),
         }
@@ -252,7 +354,8 @@ impl StandIn {
 
 #[cfg(test)]
 impl Confirm for StandIn {
-    fn confirm_while(&self, _: &str, wanted: &dyn Fn() -> bool) -> Result<(), String> {
+    fn confirm_while(&self, reason: &str, wanted: &dyn Fn() -> bool) -> Result<(), String> {
+        self.said.lock().unwrap().push(reason.into());
         self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if let Some(during) = self.during.lock().unwrap().take() {
             during();
