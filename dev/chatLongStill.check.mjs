@@ -63,6 +63,7 @@ function inPage(ID, TURNS, WAITING_AFTER) {
   const noted = (what, value) => { log.push([Math.round(performance.now()), what, value]); if (log.length > 3000) log.shift(); };
   addEventListener('wheel', (e) => noted('wheel', -e.deltaY), { capture: true, passive: true });
   addEventListener('scroll', (e) => { if (e.target === thread()) noted('scroll', top.get.call(e.target)); }, { capture: true, passive: true });
+  const lines = (some) => some.map((l) => l.join(' ')).join('\n');
   const near = (at) => [...at].filter(([, m]) => m.bottom > -400 && m.top < 1000).map(([key, m]) => `${key} ${Math.round(m.top)}..${Math.round(m.bottom)}`).join(', ');
   const counted = (el, move) => {
     if (mine || !(el instanceof Element) || !el.closest('.thread')) return move();
@@ -137,7 +138,7 @@ function inPage(ID, TURNS, WAITING_AFTER) {
         const stray = to.top - from.top - reader;
         left += stray;
         if (Math.abs(appMoved) >= 1) grewAbove++;
-        if (Math.abs(stray) > 1) strays.push({ at: Math.round(performance.now()), key, px: Math.round(stray * 10) / 10, reader: Math.round(reader), app: Math.round(appMoved), after: recent.slice(-4).join(', '), was: near(was.at), now: near(at) });
+        if (Math.abs(stray) > 1) strays.push({ at: Math.round(performance.now()), key, px: Math.round(stray * 10) / 10, reader: Math.round(reader), app: Math.round(appMoved), after: recent.slice(-4).join(', '), was: near(was.at), now: near(at), log: strays.length < 2 ? lines(log.slice(-300)) : '' });
       }
     }
     if (scrollTop <= 0 || scrollTop >= t.scrollHeight - t.clientHeight - 1) clamped++;
@@ -232,8 +233,8 @@ function inPage(ID, TURNS, WAITING_AFTER) {
     stop: () => { window.check.stopped = true; },
     /** So far: how far the reader scrolled, what the app's corrections left over, and how many there were. */
     sums: () => JSON.stringify({ scrolled, left, grew: grewAbove }),
-    /** What happened from `from` to `to` ms, a line each. */
-    log: (from, to) => log.filter(([ms]) => ms >= from && ms <= to).map((l) => l.join(' ')).join('\n'),
+    /** What happened from `from` ms on, a line each. */
+    log: (from) => lines(log.filter(([ms]) => ms >= from)),
     result: () => JSON.stringify({ frames, grewAbove, clamped, blind, strays, arrived, above, broke, missing: [...answered.filter((id) => !/1 reply/.test(thread().querySelector(`.thread-bar[data-thread="${id}"]`)?.textContent)), ...pictures.filter(({ id, next }) => {
       const all = [...thread().querySelectorAll('[data-msg]')].map((m) => m.dataset.msg);
       return all.slice(all.indexOf(id)).find((m) => !m.startsWith('picture')) !== next || !thread().querySelector(`[data-msg="${id}"] .message-image:not(.missing) img`);
@@ -292,14 +293,14 @@ try {
     if (Math.abs(went - sent) > 1) off.push(`glide ${i + 1} sent ${sent}px and scrolled ${went.toFixed(1)}px`);
     if (Math.abs(left) > ROUNDING_PX) off.push(`glide ${i + 1}: the app's corrections left the message ${left.toFixed(1)}px from its place`);
     // The first two are enough to go by, and each is long.
-    if (off.length > wrong && told.length < 2) told.push(`glide ${i + 1}, ms by ms:\n${await page.js(`check.log(${began - 300}, Infinity)`)}`);
+    if (off.length > wrong && told.length < 2) told.push(`glide ${i + 1}, ms by ms:\n${await page.js(`check.log(${began - 300})`)}`);
   }
   await page.js('check.stop()');
   await sleep(1500);
   const r = JSON.parse(await page.js('check.result()'));
   console.log(`${r.frames} frames, ${GLIDES.length * ROUNDS} glides, the app made up for growth above in ${grew.join(' and ')} frames of its two rounds; arrived: ${Object.entries(r.arrived).map(([k, n]) => `${n} ${k}${r.above[k] ? ` (${r.above[k]} above)` : ''}`).join(', ')}; not drawn in place: ${r.missing.join(', ') || 'none'}; at an end in ${r.clamped} frames, no message followed in ${r.blind.length}; at most ${worst.toFixed(1)}px of rounding in a glide`);
   for (const line of off) console.log(`FAIL ${line}`);
-  for (const s of r.strays.slice(0, process.env.TRACE ? 99 : 5)) console.log(`FAIL ${s.key} moved ${s.px}px by itself at ${s.at} ms (the reader ${s.reader}px, the app ${s.app}px) after ${s.after}\n  before: ${s.was}\n  after: ${s.now}`);
+  for (const s of r.strays.slice(0, process.env.TRACE ? 99 : 5)) console.log(`FAIL ${s.key} moved ${s.px}px by itself at ${s.at} ms (the reader ${s.reader}px, the app ${s.app}px) after ${s.after}\n  before: ${s.was}\n  after: ${s.now}${s.log && `\nms by ms until then:\n${s.log}`}`);
   for (const line of told) console.log(line);
   // First, since it is also why a message above the reader would grow.
   assert.deepEqual(r.unshown, [], 'every picture could be shown');
