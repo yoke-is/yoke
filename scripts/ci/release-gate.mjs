@@ -6,12 +6,14 @@
 //
 // It reads the commits since the last release tag (TAG, default the newest v* tag). A commit
 // is user-visible unless the changelog's own rule calls it a chore (choreReason). With any
-// user-visible commit, three things must have happened since that tag:
+// user-visible commit, three things must have happened since that tag, and be live on yoke.is.
+// Merging to yoke-website deploys nothing, so the site is read at the yoke-website commit
+// yoke.is/deployed-sha.txt names, not at main; the report says when main is ahead of it:
 //   docs       a yoke-is/yoke-website commit touching a docs page (public/docs/). A site-wide nav
 //              edit touches every page and counts too; the report lists each commit so the
 //              person cutting the release can tell
 //   features   a yoke-website commit touching the Features page (public/features*), checked only
-//              once the page exists on yoke-website's main
+//              once yoke.is has the page
 // yoke.is ships from yoke-website since 2026-12-21; yoke-site only deploys it. yoke-website's first
 // commit copied the whole site in, so it is no docs or Features change and never counts. With a
 // --since from before the move, docs work done on yoke-site then isn't seen, and shows as a gap.
@@ -47,6 +49,7 @@ export const SITE_REPO = "yoke-is/yoke-website";
 const APP_REPO = "yoke-is/yoke";
 const CHANGELOG_URL = "https://yoke.is/changelog";
 const HANDLED_URL = "https://yoke.is/changelog/handled.json";
+const DEPLOYED_PATH = "/deployed-sha.txt";
 export const DOCS_PATHS = ["public/docs"];
 export const DOCS_PAGE = "public/docs.html";
 export const FEATURES_PATHS = ["public/features.html", "public/features.css", "public/features.js", "public/features-demo.css"];
@@ -90,6 +93,16 @@ export function readHandled(json) {
     throw new Error(`${HANDLED_URL}: not a list of full commit shas`);
   }
   return new Set(shas.map((s) => s.toLowerCase()));
+}
+
+// The yoke-website commit yoke.is serves, from GET's answer for deployed-sha.txt. Anything but one
+// full sha is refused: the gate can't say what is live without it.
+export async function readDeployed(get) {
+  const { status, body } = await get(DEPLOYED_PATH);
+  if (status !== 200) throw new Error(`https://yoke.is${DEPLOYED_PATH}: HTTP ${status}`);
+  const sha = body.trim();
+  if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error(`https://yoke.is${DEPLOYED_PATH}: not a full commit sha`);
+  return sha;
 }
 
 // The release the docs page says it covers, or null when it no longer says.
@@ -186,7 +199,7 @@ export function parseWaivers(values) {
 
 // The decision, from facts already gathered. Returns the gaps (each covered by a waiver, a
 // warning, or blocking), the report text, and whether the release is blocked.
-export function evaluate({ since, release, docsRelease: covers, commits, docsCommits, featuresExists, featuresCommits, changelogHtml, changelogStrict, changelogHandled = new Set(), relay = null, switchCommits = [], switchVars = [], missingRoutes = [], waivers = new Map() }) {
+export function evaluate({ since, release, siteLive, siteMain, docsRelease: covers, commits, docsCommits, featuresExists, featuresCommits, changelogHtml, changelogStrict, changelogHandled = new Set(), relay = null, switchCommits = [], switchVars = [], missingRoutes = [], waivers = new Map() }) {
   const visible = commits.filter((c) => !choreReason(c));
   const switched = switchCommits.length + switchVars.length;
   const switches = [`Production switches changed since ${since} (${switched}):`,
@@ -204,11 +217,15 @@ export function evaluate({ since, release, docsRelease: covers, commits, docsCom
       ...gapLines(gaps, waivers), "", blocked ? "RELEASE BLOCKED by the gaps above." : "Release gate passed."].join("\n");
     return { gaps, blocked, report };
   }
-  if (!docsCommits.length) gaps.push({ key: "docs", what: `no docs change on ${SITE_REPO} since ${since}`, strict: true });
-  if (covers !== release) gaps.push({ key: "docs-release", strict: true, what: covers
+  // A change that is merged but not deployed closes no gap, so each of the site's gaps says so.
+  const undeployed = siteLive !== siteMain;
+  const siteGap = (key, what) => gaps.push({ key, what, strict: true, ...(undeployed && {
+    how: `If the fix is already merged to ${SITE_REPO}, deploy it to yoke.is. Otherwise fix it, or rerun with --waive ${key}="why this release needs none"` }) });
+  if (!docsCommits.length) siteGap("docs", `no docs change live on yoke.is since ${since}`);
+  if (covers !== release) siteGap("docs-release", covers
     ? `yoke.is/docs says it covers v${covers}, but this release is v${release}`
-    : "yoke.is/docs no longer says which release it covers (\"These docs cover the current release, vX.Y.Z\")" });
-  if (featuresExists && !featuresCommits.length) gaps.push({ key: "features", what: `no Features page change on ${SITE_REPO} since ${since}`, strict: true });
+    : "yoke.is/docs no longer says which release it covers (\"These docs cover the current release, vX.Y.Z\")");
+  if (featuresExists && !featuresCommits.length) siteGap("features", `no Features page change live on yoke.is since ${since}`);
   if (missingRoutes.length) gaps.push({ key: "relay-routes", strict: true, what: `the relay live on yoke.is lacks ${missingRoutes.join(", ")}`,
     how: "Deploy the relay to production first, or rerun with --waive relay-routes=\"why this release doesn't need them\"" });
   const skipped = [];
@@ -222,10 +239,11 @@ export function evaluate({ since, release, docsRelease: covers, commits, docsCom
 
   const lines = [`Release gate: changes since ${since}`, ""];
   lines.push(`User-visible commits (${visible.length}):`, ...(visible.length ? visible.map((c) => `  ${c.sha.slice(0, 7)} ${c.subject}`) : ["  none"]), "");
-  lines.push(`Docs changes on ${SITE_REPO} (${docsCommits.length}):`, ...(docsCommits.length ? docsCommits.map((c) => `  ${c}`) : ["  none"]), "");
+  lines.push(`yoke.is serves ${SITE_REPO} at ${siteLive.slice(0, 7)}${undeployed ? `. Its main is at ${siteMain.slice(0, 7)}, which isn't deployed: what is only there doesn't count below` : ", its main"}`, "");
+  lines.push(`Docs changes live on yoke.is (${docsCommits.length}):`, ...(docsCommits.length ? docsCommits.map((c) => `  ${c}`) : ["  none"]), "");
   lines.push(`Docs page: says it covers ${covers ? `v${covers}` : "no release"}; this release is v${release}`, "");
-  if (featuresExists) lines.push(`Features page changes on ${SITE_REPO} (${featuresCommits.length}):`, ...(featuresCommits.length ? featuresCommits.map((c) => `  ${c}`) : ["  none"]), "");
-  else lines.push(`Features page: NOT CHECKED: public/features.html is not on ${SITE_REPO}'s main`, "");
+  if (featuresExists) lines.push(`Features page changes live on yoke.is (${featuresCommits.length}):`, ...(featuresCommits.length ? featuresCommits.map((c) => `  ${c}`) : ["  none"]), "");
+  else lines.push(`Features page: NOT CHECKED: yoke.is doesn't have public/features.html yet`, "");
   lines.push(`Changelog: ${changelogStrict ? "checked strictly (changelog-sync's last run on main succeeded)" : "WARNING ONLY: changelog-sync's last run on main did not succeed, so missing entries can't be expected"}`, "");
   if (skipped.length) lines.push(`Judged not user-facing by changelog-sync (${skipped.length}):`, ...skipped.map((c) => `  ${c.sha.slice(0, 7)} ${c.subject}`), "");
   lines.push(`Relay routes live on yoke.is: ${missingRoutes.length ? `MISSING ${missingRoutes.join(", ")}` : "all of relay/wrangler.toml's"}`, "");
@@ -251,13 +269,13 @@ function gapLines(gaps, waivers) {
 const run = (cmd, args) => execFileSync(cmd, args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"], timeout: 60_000 });
 const gh = (args) => run("gh", args);
 
-// The site's commits on main since DATE touching any of PATHS, as "sha7 subject", newest first,
+// The site's commits in SHA's history since DATE touching any of PATHS, as "sha7 subject", newest first,
 // asked through `gh` (gh's arguments in, its output out). A commit with no parent, the copy that
 // started the repository, isn't counted.
-export function readSiteCommits(gh, since, paths) {
+export function readSiteCommits(gh, sha, since, paths) {
   const seen = new Map();
   for (const p of paths) {
-    const out = gh(["api", "--paginate", `repos/${SITE_REPO}/commits?sha=main&since=${encodeURIComponent(since)}&path=${encodeURIComponent(p)}&per_page=100`,
+    const out = gh(["api", "--paginate", `repos/${SITE_REPO}/commits?sha=${sha}&since=${encodeURIComponent(since)}&path=${encodeURIComponent(p)}&per_page=100`,
       "--jq", '.[] | "\\(.sha[0:7]) \\(.parents | length) \\(.commit.committer.date) \\(.commit.message | split("\\n")[0])"']);
     for (const line of out.split("\n").filter(Boolean)) {
       const [sha, parents, date, ...subject] = line.split(" ");
@@ -267,18 +285,17 @@ export function readSiteCommits(gh, since, paths) {
   }
   return [...seen.values()].sort((a, b) => b.date.localeCompare(a.date)).map((c) => c.text);
 }
-const siteCommits = (since, paths) => readSiteCommits(gh, since, paths);
 
-// A file on the site's main, or null when it isn't there.
-function siteFile(path) {
-  try { return gh(["api", "-H", "Accept: application/vnd.github.raw", `repos/${SITE_REPO}/contents/${path}?ref=main`]); } catch (err) {
+// A file of the site at SHA, or null when it isn't there.
+function siteFile(sha, path) {
+  try { return gh(["api", "-H", "Accept: application/vnd.github.raw", `repos/${SITE_REPO}/contents/${path}?ref=${sha}`]); } catch (err) {
     if (/HTTP 404/.test(String(err.stderr))) return null;
     throw new Error(`could not read ${path} on ${SITE_REPO}: ${String(err.stderr || err.message).trim()}`);
   }
 }
 
-function featuresOnSite() {
-  try { gh(["api", `repos/${SITE_REPO}/contents/public/features.html?ref=main`, "--jq", ".path"]); return true; } catch (err) {
+function featuresOnSite(sha) {
+  try { gh(["api", `repos/${SITE_REPO}/contents/public/features.html?ref=${sha}`, "--jq", ".path"]); return true; } catch (err) {
     if (/HTTP 404/.test(String(err.stderr))) return false;
     throw new Error(`could not check for the Features page: ${String(err.stderr || err.message).trim()}`);
   }
@@ -340,14 +357,16 @@ async function main(argv) {
   // The changelog follows redirects, as a browser would; the relay-routes check reads them as answers.
   const changelogHtml = await readChangelog((path) => getYoke(path, "follow"));
   const changelogHandled = readHandled(await fetchJson(HANDLED_URL));
-  const featuresExists = featuresOnSite();
+  const siteLive = await readDeployed(getYoke);
+  const siteMain = gh(["api", `repos/${SITE_REPO}/commits/main`, "--jq", ".sha"]).trim();
+  const featuresExists = featuresOnSite(siteLive);
   const result = evaluate({
-    since, commits, waivers, featuresExists, ...switchFacts,
+    since, commits, waivers, siteLive, siteMain, featuresExists, ...switchFacts,
     release: readRelease(),
     // A docs page that moved names no release: a gap, not a crash.
-    docsRelease: docsRelease(siteFile(DOCS_PAGE) ?? ""),
-    docsCommits: siteCommits(sinceDate, DOCS_PATHS),
-    featuresCommits: featuresExists ? siteCommits(sinceDate, FEATURES_PATHS) : [],
+    docsRelease: docsRelease(siteFile(siteLive, DOCS_PAGE) ?? ""),
+    docsCommits: readSiteCommits(gh, siteLive, sinceDate, DOCS_PATHS),
+    featuresCommits: featuresExists ? readSiteCommits(gh, siteLive, sinceDate, FEATURES_PATHS) : [],
     changelogHtml,
     changelogHandled,
     changelogStrict: changelogSyncGreen(),
