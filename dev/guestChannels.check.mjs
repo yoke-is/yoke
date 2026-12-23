@@ -80,39 +80,10 @@ try {
   await page.getByText("Only @mock can be asked in build.").first().waitFor();
   await page.evaluate(() => localStorage.clear());
 
-  // A public channel he hasn't joined has Join by its name; Leave, once he opens it, undoes it.
-  for (const colorScheme of ["light", "dark"]) {
-    await page.emulateMedia({ colorScheme });
-    await page.evaluate(() => localStorage.clear());
-    await open("mode=guest&joinchannel");
-    const join = panel.getByRole("button", { name: "Join engineering", exact: true });
-    await join.waitFor();
-    assert.equal(await panel.locator(".channel-join").count(), 1, "only the one he isn't in");
-    const [name, at] = [await panel.locator('[data-channel="c-engineering"] .channel-name').boundingBox(), await join.boundingBox()];
-    assert.ok(at.x >= name.x + 40 && Math.abs(at.y + at.height / 2 - name.y - name.height / 2) < 4, `Join isn't right of the name: ${JSON.stringify([name, at])}`);
-    const look = await join.evaluate((b) => { const s = getComputedStyle(b); return [s.borderColor, s.color, s.backgroundColor]; });
-    assert.deepEqual(look, ["rgb(255, 178, 0)", "rgb(21, 20, 15)", "rgb(255, 255, 255)"], "amber stroke, black text, white background");
-    await shot(page, `guest-join-${colorScheme}`);
-    await join.click();
-    await join.waitFor({ state: "detached" });
-    await panel.locator('[data-channel="c-engineering"]').click();
-    const leave = panel.getByRole("button", { name: "Leave engineering", exact: true });
-    await leave.waitFor();
-    await shot(page, `guest-joined-${colorScheme}`);
-    await leave.click();
-    await join.waitFor();
-  }
-  await page.setViewportSize({ width: 400, height: 800 });
-  await page.locator(".window.compact-guest").waitFor();
-  await panel.getByRole("button", { name: "Join engineering", exact: true }).scrollIntoViewIfNeeded();
-  await shot(page, "guest-join-narrow");
-  await page.setViewportSize({ width: 1280, height: 800 });
-  await page.evaluate(() => localStorage.clear());
-
   await open("mode=guest&oldhost");
   await page.locator(".thread").getByText("Launch is Thursday").waitFor();
   assert.equal(await panel.count(), 0, "an older host shares no channels");
-  console.log("Guest channels: General, launch and design listed, hiring never named, a message sent in launch stays there, build lists and writes to its one agent, engineering is joined and left, and no panel with an older host.");
+  console.log("Guest channels: General, launch and design listed, hiring never named, a message sent in launch stays there, build lists and writes to its one agent, and no panel with an older host.");
 } finally {
   await browser.close();
 }

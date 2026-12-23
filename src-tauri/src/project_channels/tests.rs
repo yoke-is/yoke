@@ -802,57 +802,6 @@ impl Server for NeverReached<'_> {
 }
 
 #[test]
-fn a_change_that_never_reached_the_server_isnt_said_to_be_made() {
-    let dir = tempfile::tempdir().unwrap();
-    let d = dir.path();
-    moved(d);
-    let log = Log::new();
-    let both = some(&["user_web", "user_eve"]);
-    let agents = some(&["ada", "bo"]);
-    let (c, _) = add(d, PROJECT, Some(&log), "Secret", agents, both, "Hana").unwrap();
-    let web = |method: &str, path: &str, body: Value| {
-        log.ask(method, path, Some(body)).unwrap();
-    };
-    let nothing = || {};
-    // Someone else's channel of the same name, open to everyone, isn't the one asked for.
-    let open = || web("POST", "/channels", json!({"name": "Plans"}));
-    // Nor is someone else's change this one: who was to be taken out is still in.
-    let more = || {
-        web(
-            "PATCH",
-            "/channels/c-0",
-            json!({"agents": ["ada", "bo", "cy"]}),
-        )
-    };
-    let server = |meanwhile| NeverReached(&log, meanwhile, std::cell::Cell::new(false));
-    add(
-        d,
-        PROJECT,
-        Some(&server(&open)),
-        "Plans",
-        None,
-        some(&["user_web"]),
-        "Hana",
-    )
-    .unwrap_err();
-    set_agents(
-        d,
-        PROJECT,
-        Some(&server(&more)),
-        &c.id,
-        some(&["ada"]),
-        "Hana",
-    )
-    .unwrap_err();
-    let only = some(&["user_web"]);
-    set_people(d, PROJECT, Some(&server(&nothing)), &c.id, only, "Hana").unwrap_err();
-    remove(d, PROJECT, Some(&server(&nothing)), &c.id, "Hana").unwrap_err();
-    assert_eq!(done(d), ["\"channel_add\""]);
-    assert_eq!(here(d)[0].agents, some(&["ada", "bo", "cy"]));
-    assert_eq!(here(d)[0].people, some(&["user_web", "user_eve"]));
-}
-
-#[test]
 fn a_channel_someone_removed_there_goes_back_when_messages_here_are_in_it() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
@@ -1194,54 +1143,52 @@ fn a_late_answer_to_an_earlier_adding_doesnt_move_a_channel_added_anew() {
 }
 
 #[test]
-fn a_channel_put_back_on_the_server_keeps_who_joined_it() {
+fn a_change_that_never_reached_the_server_isnt_said_to_be_made() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
     moved(d);
     let log = Log::new();
-    let (c, _) = add(d, PROJECT, Some(&log), "Plans", None, None, "Hana").unwrap();
-    channels::join(d, PROJECT, &c.id, "user_web", "Wes").unwrap();
-    channels::place(d, PROJECT, "01OLD", &c.id).unwrap();
-    log.ask("DELETE", "/channels/c-0", Some(json!({}))).unwrap();
-    refresh(d, PROJECT, &log, &always).unwrap();
-    assert_eq!(log.channels.borrow().len(), 1);
-    assert!(done(d).contains(&"\"channel_add_again\"".to_string()));
-    let now = &here(d)[0];
-    assert_eq!(
-        (&now.id, &now.joined, &now.people),
-        (&c.id, &some(&["user_web"]), &None)
-    );
-}
-
-/// Someone joins the channel while the server's list is on its way, the first time it is asked for.
-struct JoinedMeanwhile<'a>(&'a Log, &'a Path, &'a str, std::cell::Cell<bool>);
-
-impl Server for JoinedMeanwhile<'_> {
-    fn ask(&self, m: &str, p: &str, b: Option<Value>) -> std::result::Result<Value, Refusal> {
-        let said = self.0.ask(m, p, b);
-        if (m, p) == ("GET", "/channels") && !self.3.replace(true) {
-            channels::join(self.1, PROJECT, self.2, "user_web", "Wes").unwrap();
-        }
-        said
-    }
-}
-
-#[test]
-fn someone_who_joins_while_the_servers_list_is_read_stays_in() {
-    let dir = tempfile::tempdir().unwrap();
-    let d = dir.path();
-    moved(d);
-    let log = Log::new();
-    let (c, _) = add(d, PROJECT, Some(&log), "Plans", None, None, "Hana").unwrap();
-    let agents = json!({"agents": ["ada"]});
-    log.ask("PATCH", "/channels/c-0", Some(agents)).unwrap();
-    let server = JoinedMeanwhile(&log, d, &c.id, Default::default());
-    refresh(d, PROJECT, &server, &always).unwrap();
-    let now = &here(d)[0];
-    assert_eq!(now.joined, some(&["user_web"]));
-    assert_eq!(
-        now.agents,
+    let both = some(&["user_web", "user_eve"]);
+    let agents = some(&["ada", "bo"]);
+    let (c, _) = add(d, PROJECT, Some(&log), "Secret", agents, both, "Hana").unwrap();
+    let web = |method: &str, path: &str, body: Value| {
+        log.ask(method, path, Some(body)).unwrap();
+    };
+    let nothing = || {};
+    // Someone else's channel of the same name, open to everyone, isn't the one asked for.
+    let open = || web("POST", "/channels", json!({"name": "Plans"}));
+    // Nor is someone else's change this one: who was to be taken out is still in.
+    let more = || {
+        web(
+            "PATCH",
+            "/channels/c-0",
+            json!({"agents": ["ada", "bo", "cy"]}),
+        )
+    };
+    let server = |meanwhile| NeverReached(&log, meanwhile, std::cell::Cell::new(false));
+    add(
+        d,
+        PROJECT,
+        Some(&server(&open)),
+        "Plans",
+        None,
+        some(&["user_web"]),
+        "Hana",
+    )
+    .unwrap_err();
+    set_agents(
+        d,
+        PROJECT,
+        Some(&server(&more)),
+        &c.id,
         some(&["ada"]),
-        "and the server's change is here"
-    );
+        "Hana",
+    )
+    .unwrap_err();
+    let only = some(&["user_web"]);
+    set_people(d, PROJECT, Some(&server(&nothing)), &c.id, only, "Hana").unwrap_err();
+    remove(d, PROJECT, Some(&server(&nothing)), &c.id, "Hana").unwrap_err();
+    assert_eq!(done(d), ["\"channel_add\""]);
+    assert_eq!(here(d)[0].agents, some(&["ada", "bo", "cy"]));
+    assert_eq!(here(d)[0].people, some(&["user_web", "user_eve"]));
 }

@@ -11,9 +11,6 @@ export interface Channel {
   agents?: string[];
   /** The room members it is for, by member id; absent for everyone in the project. */
   people?: string[];
-  /** Of a public channel, the room members who joined it, by member id; absent when everyone in the
-   *  project is in it. An invited person is told only of themselves. */
-  joined?: string[];
 }
 
 /** What `channels_list` answers: General first, then the added channels, and where each placed message is. */
@@ -34,11 +31,10 @@ export function readChannels(x: unknown): ChannelsView | null {
   const seen = new Set<string>();
   const channels = v.channels
     .filter((c): c is Channel => !!c && typeof c.id === "string" && typeof c.name === "string" && !seen.has(c.id) && !!seen.add(c.id))
-    .map(({ agents, people, joined, ...c }) => ({
+    .map(({ agents, people, ...c }) => ({
       ...c,
       ...(Array.isArray(agents) ? { agents: agents.filter((a): a is string => typeof a === "string") } : {}),
       ...(Array.isArray(people) ? { people: people.filter((a): a is string => typeof a === "string") } : {}),
-      ...(Array.isArray(joined) ? { joined: joined.filter((a): a is string => typeof a === "string") } : {}),
     }));
   if (!channels.some((c) => c.id === GENERAL)) return null;
   const placed = Object.fromEntries(Object.entries(v.placed).filter((e): e is [string, string] => typeof e[1] === "string"));
@@ -122,12 +118,6 @@ export function channelPeopleLine(c: Channel, people: readonly { id: string; lab
   const all = ["you", ...names];
   const full = all.length < 2 ? all[0] : `${all.slice(0, -1).join(", ")} and ${all[all.length - 1]}`;
   return { short: names.length ? `for you + ${names.length}` : "for you", full };
-}
-
-/** Whether the member `me` joined public channel `c`; null for one no one joins or leaves: a private
- *  one, or one everyone in the project is in. */
-export function joinedIn(c: Channel, me: string): boolean | null {
-  return c.people || !c.joined ? null : c.joined.includes(me);
 }
 
 /** An invited person's channels as the panel draws them, or null when the host hasn't shared any.

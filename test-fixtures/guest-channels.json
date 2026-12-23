@@ -101,10 +101,7 @@
         {
          "id": "c-launch",
          "name": "Launch",
-         "at": 5,
-         "joined": [
-          "m1"
-         ]
+         "at": 5
         },
         {
          "id": "c-plans",
@@ -173,10 +170,7 @@
      {
       "id": "c-launch",
       "name": "Launch",
-      "at": 5,
-      "joined": [
-       "m1"
-      ]
+      "at": 5
      },
      {
       "id": "c-plans",
@@ -226,10 +220,7 @@
         {
          "id": "c-launch",
          "name": "Launch",
-         "at": 5,
-         "joined": [
-          "m1"
-         ]
+         "at": 5
         }
        ],
        "names": {
@@ -270,10 +261,7 @@
      {
       "id": "c-launch",
       "name": "Launch",
-      "at": 5,
-      "joined": [
-       "m1"
-      ]
+      "at": 5
      }
     ],
     "placed": {
