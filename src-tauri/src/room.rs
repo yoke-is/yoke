@@ -1525,6 +1525,8 @@ pub const CANCEL_ROLE: &str =
 pub const REACT_ROLE: &str = "Only an Owner or Collaborator who has been let in can react";
 /// Why a reaction isn't saved: no such message, or one the asker can't read. It says neither which.
 pub const REACT_GONE: &str = "That message isn't in this project's chat any more";
+/// Why a reaction with an emoji Yoke doesn't offer isn't saved.
+const REACT_UNKNOWN: &str = "Yoke doesn't offer that reaction";
 /// Why a reaction isn't saved in a project whose chat is on the project server.
 const REACT_MOVED: &str =
     "This project's chat moved to Yoke on the web, so reactions can't be saved here";
@@ -2816,6 +2818,13 @@ impl HostRoom {
                 }
                 OwnerAsk::Cancel { message } => self.cancel_send(member, message, sous),
                 OwnerAsk::React { .. } if sous.on_server() => (Vec::new(), Err(REACT_MOVED.into())),
+                // Before the message is looked at: refused after, it would tell someone whether
+                // the message is in a channel they can't read.
+                OwnerAsk::React { emoji, .. }
+                    if !crate::chat::REACTIONS.contains(&emoji.as_str()) =>
+                {
+                    (Vec::new(), Err(REACT_UNKNOWN.into()))
+                }
                 OwnerAsk::React { target, emoji, on } => {
                     let done = (self.hidden_from(member))
                         .map_err(|e| {
@@ -6734,7 +6743,7 @@ impl Sous for AppSous<'_> {
             .react(&self.project, target, emoji, on, author)
             .map_err(|e| match e.kind() {
                 NotFound => REACT_GONE.into(),
-                InvalidInput => "Yoke doesn't offer that reaction".into(),
+                InvalidInput => REACT_UNKNOWN.into(),
                 _ => {
                     eprintln!("yoke: a member's reaction failed: {e}");
                     "The project owner's Yoke couldn't save it right now; try again".into()

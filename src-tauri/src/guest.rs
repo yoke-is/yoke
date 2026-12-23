@@ -11227,10 +11227,20 @@ pub(crate) mod tests {
         );
         h.refresh(&relay).unwrap();
         let mut seq = 100;
-        for target in ["message|s1", "reply|s1|s1.md"] {
+        // The same words as for a message that doesn't exist: it isn't confirmed to be there.
+        let gone = "That message isn't in this project's chat any more.";
+        // Nor by an emoji Yoke doesn't offer, refused alike wherever the message is.
+        let unknown = "Yoke doesn't offer that reaction.";
+        for (target, emoji, refused) in [
+            ("message|s1", "👍", gone),
+            ("reply|s1|s1.md", "👍", gone),
+            ("message|s1", "🦄", unknown),
+            ("reply|s1|s1.md", "🦄", unknown),
+            ("message|nowhere", "🦄", unknown),
+        ] {
             let ask = OwnerAsk::React {
                 target: target.into(),
-                emoji: "👍".into(),
+                emoji: emoji.into(),
                 on: true,
             };
             let id = g.ask(ask).unwrap();
@@ -11243,14 +11253,7 @@ pub(crate) mod tests {
                     g.on_frame(back, Instant::now());
                 }
             }
-            // The same words as for a message that doesn't exist: it isn't confirmed to be there.
-            assert_eq!(
-                g.answer(&id),
-                Some(Err(
-                    "That message isn't in this project's chat any more.".into()
-                )),
-                "{target}"
-            );
+            assert_eq!(g.answer(&id), Some(Err(refused.into())), "{target} {emoji}");
         }
         assert!(sous.reacted.borrow().is_empty());
     }
