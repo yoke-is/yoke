@@ -126,6 +126,6 @@ describe("audit log links", () => {
       .toEqual(["Megan", "Dana", "Omar", "DROdio", "Zoe"]);
     expect(peopleIn(entry({ approval: { mode: "yolo", by: "Ana" } }))).toEqual(["DROdio", "Ana"]);
     expect(peopleIn(entry({ actor: { name: "dragon", kind: "agent" }, agent: "dragon", requester: "dragon" }))).toEqual([]);
-    expect(peopleIn(entry({ kind: "notice", action: "Yoke told fern in p", actor: { name: "Yoke", kind: "person" }, agent: "fern", requester: "Yoke" }))).toEqual([]);
+    expect(peopleIn(entry({ kind: "notice", action: "Yoke told fern in p", actor: { name: "Yoke", kind: "yoke" }, agent: "fern" }))).toEqual([]);
   });
 });

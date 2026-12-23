@@ -214,12 +214,11 @@ export function sharedLog(log: AuditLog, rows: AuditRow[], channel: (r: AuditRow
 }
 
 /** The people an entry names, who may have left the project since: Hide sensitive data hides only
- *  the names it is given. An agent asks other agents in its own name, so that isn't one, and nor is
- *  Yoke, whose notices the log files under a person. */
+ *  the names it is given. An agent asks other agents in its own name, so that isn't one. */
 export function peopleIn(e: AuditEntry): string[] {
   const a = e.approval;
   const by = !a ? "" : a.mode === "yolo" || a.mode === "rule" ? a.by : "name" in a ? a.name : "";
-  const actor = e.actor.kind === "person" && e.kind !== "notice" ? e.actor.name : "";
+  const actor = e.actor.kind === "person" ? e.actor.name : "";
   const requester = e.requester === e.agent || (!actor && e.requester === e.actor.name) ? "" : e.requester;
   return [...new Set([actor, e.agent_owner?.name, requester, e.accountable, by].filter((n): n is string => !!n))];
 }
