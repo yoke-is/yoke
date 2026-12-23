@@ -482,7 +482,10 @@ describe("a Mac that hosts a project, waiting to be let in to someone else's", T
     window.dispatchEvent(new Event("focus"));
     await new Promise((r) => setTimeout(r, 50));
     expect(ownReads()).toBe(after);
-    app.setView("chat");
+    for (const view of ["library", "chat"] as const) {
+      app.setView(view);
+      await waitFor(() => expect(root().querySelector(view === "chat" ? "main.chat" : "main.waiting-room")?.textContent, view).toContain("Waiting to be let in"));
+    }
   });
 });
 

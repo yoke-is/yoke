@@ -298,7 +298,8 @@ async function joinRoom(invite: string, joined: () => void, failed: (error: UiEr
   }
 }
 
-/** The sign-in callback hands this tab the invitation it was opening. Keep it through a retry. */
+/** Join with the invite this tab was opened with, or was opening when it went to sign in. One that
+ *  fails goes in the Join form with its reason, or over an open project stays here for a retry. */
 export function resumeBrowserJoin(root: HTMLElement, invite: string, joined: () => void) {
   const status = h("p", { role: "status" }, "Opening your project…");
   const fallback = button("Open Yoke", () => void open(), "btn primary");
@@ -311,7 +312,11 @@ export function resumeBrowserJoin(root: HTMLElement, invite: string, joined: () 
       notice.remove();
       joined();
     }, (error) => {
-      status.textContent = error.message;
+      if (state.role !== "fresh") return void (status.textContent = error.message);
+      notice.remove();
+      linkField().value = invite;
+      joinError = error.message;
+      webStep = "join";
     });
     fallback.disabled = false;
   }

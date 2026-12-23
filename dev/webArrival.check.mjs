@@ -39,10 +39,10 @@ const clerk = `window.Clerk = {
 };`;
 
 /** A browser profile whose yoke.is sign-in is `uat` old (0 is signed out, null never visited). */
-async function profile(browser, viewport, uat, { refuse = false, projects = [], invites = [], decline = false } = {}) {
+async function profile(browser, viewport, uat, { refuse = false, projects = [], invites = [], decline = false, redeem = null, nobody = false } = {}) {
   const context = await browser.newContext({ viewport });
   if (uat !== null) await context.addCookies([{ name: '__client_uat', value: String(uat), domain: '.yoke.is', path: '/', secure: true, sameSite: 'Lax' }]);
-  const seen = { signIn: 0, authorize: 0, token: 0, unexpected: [], errors: [], sent: [], decline };
+  const seen = { signIn: 0, authorize: 0, token: 0, unexpected: [], errors: [], sent: [], redeem: [], decline };
   const cors = { 'access-control-allow-origin': app, 'access-control-allow-headers': 'authorization, content-type', 'access-control-allow-methods': 'GET, POST, OPTIONS' };
   const send = async (route, response) => route.fulfill({ status: response.status, headers: Object.fromEntries(response.headers), body: Buffer.from(await response.arrayBuffer()) });
   await context.route('**/*', async (route) => {
@@ -57,8 +57,14 @@ async function profile(browser, viewport, uat, { refuse = false, projects = [], 
     }
     if (url.origin === relay && url.pathname === '/auth-logo.svg') return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg"/>' });
     if (url.origin === relay && url.pathname === '/api/projects') return route.fulfill({ headers: cors, json: { projects, invites } });
+    if (redeem && url.origin === relay && url.pathname === `/api/rooms/${'a'.repeat(32)}/redeem`) {
+      seen.redeem.push(JSON.parse(request.postData()).invite);
+      return redeem === 'ok'
+        ? route.fulfill({ headers: cors, json: { member: 'arrival-member', name: person.name, role: 'viewer', admitted: false } })
+        : route.fulfill({ status: 403, headers: cors, json: { error: 'invite_used_or_unknown' } });
+    }
     if (url.origin === relay && url.pathname === '/api/health') return route.fulfill({ headers: cors, json: { protocol: 2 } });
-    if (url.origin === issuer && url.pathname.startsWith('/npm/')) return route.fulfill({ headers: { 'access-control-allow-origin': '*' }, contentType: 'text/javascript', body: clerk });
+    if (url.origin === issuer && url.pathname.startsWith('/npm/')) return route.fulfill({ headers: { 'access-control-allow-origin': '*' }, contentType: 'text/javascript', body: nobody ? clerk.replace(/user: \{[^}]*\},/, '') : clerk });
     if (url.origin === issuer && url.pathname === '/oauth/authorize') {
       seen.authorize++;
       const back = new URL(url.searchParams.get('redirect_uri'));
@@ -77,9 +83,13 @@ async function profile(browser, viewport, uat, { refuse = false, projects = [], 
     seen.unexpected.push(url.origin + url.pathname);
     return route.abort();
   });
+  if (redeem) await context.routeWebSocket(`${relay.replace(/^http/, 'ws')}/api/rooms/${'a'.repeat(32)}/ws`, socket => socket.onMessage(message => {
+    if (JSON.parse(String(message)).type === 'auth') socket.send(JSON.stringify({ type: 'hello', member: 'arrival-member', host: 'arrival-host', admitted: false, access: 'viewer' }));
+  }));
   const open = async () => {
     const page = await context.newPage();
-    page.on('pageerror', error => seen.errors.push(error.message));
+    // A browser says this when a resize is told a frame late, which a busy machine brings on by itself.
+    page.on('pageerror', error => { if (error.message !== 'ResizeObserver loop completed with undelivered notifications.') seen.errors.push(error.message); });
     page.on('console', message => seen.sent.push(message.text()));
     page.on('dialog', dialog => void (seen.decline ? dialog.dismiss() : dialog.accept()));
     return page;
@@ -214,15 +224,16 @@ async function check(name, browser, viewport) {
     await done();
   }
   {
-    // An invite link keeps its own Join step, signed out, through each sign-in and signed in.
-    // Its key and secret stay in this browser.
+    // An invite's address goes straight on: to sign-in when signed out, then into the project. A
+    // link that fails, or that the person came back to, waits in the Join form. Its key stays in
+    // this browser, and its secret goes only to the relay's redeem.
     const key = randomBytes(32).toString('base64url'), secret = randomBytes(16).toString('hex');
-    const invite = `${app}/join/${'a'.repeat(32)}#k=${key}&i=${secret}&relay=${relay}`;
+    const invite = `${app}/join/${'a'.repeat(32)}#k=${key}&i=${secret}&relay=${relay}&r=viewer&n=${encodeURIComponent("Dana's Garden")}`;
     const box = page => page.getByLabel(/invite link/i);
     const holds = async (page, when) => {
       await box(page).waitFor({ timeout: 15_000 }).catch(() => assert.fail(`${when}: no Join form`));
       const value = await box(page).inputValue();
-      assert.ok(value.includes('/join/' + 'a'.repeat(32)) && value.includes(key) && value.includes(secret), `${when}: the link is in the box`);
+      assert.ok(value.includes('a'.repeat(32) + '#') && value.includes(key) && value.includes(secret), `${when}: the link is in the box`);
       assert.ok(!page.url().includes(key) && !page.url().includes(secret), `${when}: the address bar has no secret`);
       const bounds = await box(page).boundingBox();
       assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= viewport.width, `${when}: the box fits the window`);
@@ -240,11 +251,97 @@ async function check(name, browser, viewport) {
       assert.equal(await box(page).count(), 0, when);
     };
     const kept = (seen, when) => assert.ok(!seen.sent.some(text => text.includes(key) || text.includes(secret)), `${when}: the secret left the page`);
-    for (const refuse of [false, true]) for (const pick of ['.web-invited button', '.web-welcome > button']) {
-      const when = `invite, ${pick}${refuse ? ', refused' : ''}`;
-      const { open, seen, done } = await profile(browser, viewport, 1797500000, { refuse });
+    /** The link typed into the box at the app's own address. */
+    const paste = async (page, link = invite) => {
+      await page.goto(app);
+      await page.getByRole('button', { name: /^Join project/ }).click();
+      await box(page).fill(link);
+    };
+    const invited = page => page.locator('.invited');
+    const fits = async (page, what, when) => {
+      const bounds = await what.boundingBox();
+      assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= viewport.width, `${when}: it fits the window`);
+    };
+    for (const uat of [null, 1797500000]) {
+      const when = `invite opened, yoke.is sign-in ${uat}`;
+      const { open, seen, done } = await profile(browser, viewport, uat, { redeem: 'ok' });
       const page = await open();
       await page.goto(invite);
+      await page.getByRole('heading', { name: 'Continue as Sam' }).waitFor({ timeout: 15_000 });
+      assert.equal(await invited(page).innerText(), "You're invited to Dana's Garden. Continue to join it with this account.");
+      await fits(page, invited(page), when);
+      await page.screenshot({ path: `${out}/${name}-${size}-invite-sign-in.png` });
+      assert.equal(seen.redeem.length, 0, `${when}: nothing joined before the sign-in`);
+      await pressContinue(page);
+      const opened = () => page.locator('main.chat').getByText('Waiting to be let in').waitFor({ timeout: 15_000 });
+      await opened();
+      assert.equal(await box(page).count(), 0, `${when}: no form`);
+      assert.deepEqual(seen.redeem, [secret], `${when}: joined once`);
+      await page.screenshot({ path: `${out}/${name}-${size}-invite-joined.png` });
+      await page.reload();
+      await page.locator('main').first().waitFor();
+      await page.waitForLoadState('networkidle');
+      assert.deepEqual(seen.redeem, [secret], `${when}: a reload doesn't join again`);
+      // Signed in from the start, the same address opens the project, with no second join.
+      await page.goto(app);
+      await page.waitForLoadState('networkidle'); // leaving mid-request is an error in WebKit
+      await page.goto(invite);
+      await opened();
+      assert.equal(await box(page).count(), 0, `${when}: no form the second time`);
+      assert.deepEqual([seen.redeem.length, seen.signIn], [1, 1], `${when}: one join, one sign-in`);
+      assert.ok(!seen.sent.some(text => text.includes(key)), `${when}: the key left the page`);
+      await done();
+    }
+    {
+      // Nobody is signed in on yoke.is: the page says that either way in works.
+      const { open, done } = await profile(browser, viewport, null, { nobody: true });
+      const page = await open();
+      await page.goto(invite);
+      await page.getByRole('heading', { name: 'Sign up or log in' }).waitFor({ timeout: 15_000 });
+      assert.equal(await invited(page).innerText(), "You're invited to Dana's Garden. Sign up or log in to join: use your email address, whether or not you have an account.");
+      await fits(page, invited(page), 'invite, nobody signed in');
+      await page.screenshot({ path: `${out}/${name}-${size}-invite-sign-up.png` });
+      await page.goto(`${relay}/sign-in`);
+      await page.getByRole('heading', { name: 'Sign up or log in' }).waitFor();
+      assert.equal(await invited(page).isVisible(), false, 'a sign-in with no invite says nothing of one');
+      await done();
+    }
+    {
+      // A used or expired link says so, with the form to paste another.
+      const when = 'invite, used';
+      const { open, seen, done } = await profile(browser, viewport, null, { redeem: 'used' });
+      const page = await open();
+      await page.goto(invite);
+      await pressContinue(page);
+      await holds(page, when);
+      const why = page.locator('.web-start-join .error');
+      assert.match(await why.innerText(), /invite/i, `${when}: says why`);
+      await shot(page, 'invite-used');
+      assert.equal(seen.redeem.length, 1, `${when}: tried once`);
+      await done();
+    }
+    {
+      // Back can show the page as it was left. The sign-in page never answers here, so this one stays.
+      const when = 'invite, page restored';
+      const { open, seen, done, context } = await profile(browser, viewport, null);
+      await context.route(`${relay}/sign-in?*`, route => route.fulfill({ status: 204 }));
+      const page = await open();
+      const asked = page.waitForRequest(request => request.url().startsWith(`${relay}/sign-in?`));
+      await page.goto(invite);
+      await page.getByText('Opening sign-in…').waitFor();
+      await asked;
+      await page.evaluate(() => dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+      await holds(page, when);
+      assert.equal(await page.getByText('Opening sign-in…').count(), 0, `${when}: the notice goes`);
+      assert.equal(await page.evaluate(() => Object.values(sessionStorage).some(v => v.includes('/join/'))), false, `${when}: nothing stays in the tab`);
+      kept(seen, when);
+      await done();
+    }
+    for (const refuse of [false, true]) for (const pick of ['.web-invited button', '.web-welcome > button']) {
+      const when = `invite, ${pick}${refuse ? ', refused' : ''}`;
+      const { open, seen, done } = await profile(browser, viewport, null, { refuse });
+      const page = await open();
+      await paste(page);
       await holds(page, `${when}, signed out`);
       assert.equal(seen.signIn, 0);
       if (!refuse) await shot(page, 'invite-signed-out');
@@ -256,12 +353,6 @@ async function check(name, browser, viewport) {
       await holds(page, `${when}, after signing in`);
       if (!refuse) {
         await shot(page, 'invite-after-sign-in');
-        // A second invite opened in the same tab, signed in from the start.
-        await page.goto(app);
-        await signedIn(page);
-        await page.goto(invite);
-        await signedIn(page);
-        await holds(page, `${when}, signed in already`);
         assert.equal(await page.evaluate(() => Object.values(sessionStorage).some(v => v.includes('/join/'))), false, 'the link is taken from the tab once read');
       }
       kept(seen, when);
@@ -271,9 +362,9 @@ async function check(name, browser, viewport) {
     // signed out, are told, and still have the link.
     for (const pick of ['.web-start-join form button[type=submit]', '.web-invited button']) {
       const when = `invite, ${pick}, account switch declined`;
-      const { open, seen, done } = await profile(browser, viewport, 1797500000, { decline: true });
+      const { open, seen, done } = await profile(browser, viewport, null, { decline: true });
       const page = await open();
-      await page.goto(invite);
+      await paste(page);
       await holds(page, when);
       await margosProjects(page);
       await page.locator(pick).click();
@@ -296,6 +387,8 @@ async function check(name, browser, viewport) {
       const page = await open();
       await page.goto(invite.replace(`relay=${relay}`, 'relay=https://elsewhere.example'));
       await holds(page, when);
+      await page.locator('.web-start-join .error').getByText('This invite names an untrusted server. Ask the host for a new link.').waitFor();
+      assert.equal(seen.signIn, 0, `${when}: no sign-in for a link that can't work`);
       await page.locator('.web-invited button').click();
       await page.getByText('To sign in without it, clear the box.').waitFor();
       assert.equal(await page.locator('.dialog.signin').count(), 0, `${when}: no sign-in step`);
@@ -308,18 +401,17 @@ async function check(name, browser, viewport) {
     // and whoever signs in next in this tab gets nothing of it.
     // `uat` is the yoke.is sign-in: with none, the app waits for a press instead of signing in itself.
     // `pasted`: the link was typed into the box at the app's own address.
-    for (const pick of ['.web-start-join form button[type=submit]', '.web-invited button']) for (const [back, uat, pasted] of [[true, 1797500000], [true, null, true], [false, 1797500000], [false, 0], [false, null]]) {
+    for (const pick of ['.web-start-join form button[type=submit]', '.web-invited button']) for (const [back, uat, pasted] of [[true, 1797500000], [true, null, true], [false, 1797500000], [false, 0], [false, null, true]]) {
+      if (!pasted && pick === '.web-invited button') continue; // only a pasted link is there to press
       const when = `invite${pasted ? ' pasted' : ''}, ${pick}, ${back ? 'Back' : 'left'}, yoke.is sign-in ${uat}`;
       const { open, seen, done, context } = await profile(browser, viewport, uat);
       const page = await open();
       if (pasted) {
-        await page.goto(app);
-        await page.getByRole('button', { name: /^Join project/ }).click();
-        await box(page).fill(invite);
+        await paste(page);
+        await holds(page, when);
+        await page.locator(pick).click();
+        await page.locator('.dialog.signin').getByRole('button', { name: 'Log in' }).click();
       } else await page.goto(invite);
-      await holds(page, when);
-      await page.locator(pick).click();
-      await page.locator('.dialog.signin').getByRole('button', { name: 'Log in' }).click();
       await page.getByRole('heading', { name: 'Continue as Sam' }).waitFor();
       if (back) {
         // They signed in on that page before going back.
@@ -348,9 +440,6 @@ async function check(name, browser, viewport) {
       const { open, seen, done, context } = await profile(browser, viewport, null);
       const page = await open();
       await page.goto(invite);
-      await holds(page, when);
-      await page.locator('.web-start-join form button[type=submit]').click();
-      await page.locator('.dialog.signin').getByRole('button', { name: 'Log in' }).click();
       await page.getByRole('heading', { name: 'Continue as Sam' }).waitFor();
       await context.route(`${app}/web-config.json`, route => route.fulfill({ status: 503 }));
       await page.goto(app);

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { beginEmail, resumeParam, resumeUrl, verifyEmail, ensureOrganization, errorCode, mountEmailPage, mountExistingSession, passProtectCheck, fitTurnstile } from '../relay/src/sign-in-client.js';
+import { beginEmail, resumeParam, resumeUrl, verifyEmail, ensureOrganization, errorCode, mountEmailPage, mountExistingSession, invitedTo, passProtectCheck, fitTurnstile } from '../relay/src/sign-in-client.js';
 
 describe('hosted email sign-in', () => {
   it('sends a code for an existing account without creating another account', async () => {
@@ -287,6 +287,35 @@ describe('which way the page opens', () => {
     }
     document.querySelector<HTMLAnchorElement>('.switch')!.click();
     expect(document.querySelector('button')!.textContent).toBe('Log in');
+  });
+  it('names the project an invite is for, and says either way in works', async () => {
+    const said = () => { const line = document.querySelector<HTMLElement>('.invited')!; return line.hidden ? null : line.textContent; };
+    const invited = page.replace('</h1>', '</h1><p class="invited" hidden></p>');
+    const attempt = { supportedFirstFactors: [{ strategy: 'email_code', emailAddressId: 'e' }], prepareFirstFactor: vi.fn() };
+    const open = (hash: string) => { location.hash = hash; document.body.innerHTML = invited; mountEmailPage({ client: { signIn: { create: vi.fn().mockResolvedValue(attempt) } } } as any, config); };
+    open("#invited=Dana's%20Garden");
+    expect(said()).toBe("You're invited to Dana's Garden. Sign up or log in to join: use your email address, whether or not you have an account.");
+    // On the code step the email address is behind them.
+    document.querySelector<HTMLInputElement>('input')!.value = 'dana@example.test';
+    document.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    await vi.waitFor(() => expect(document.querySelector('input[name="code"]')).not.toBeNull());
+    expect(said()).toBeNull();
+    open('');
+    expect(said()).toBeNull();
+    location.hash = '#invited=';
+    document.body.innerHTML = invited;
+    mountExistingSession({ user: { firstName: 'Sam' }, session: { id: 's' } }, config);
+    expect(said()).toBe("You're invited to a project. Continue to join it with this account.");
+  });
+  it('shows an invite\'s name as plain words, whatever the address holds', () => {
+    expect(invitedTo('#log-in')).toBeNull();
+    expect(invitedTo('#invited=%E0%A4%A')).toBe('');
+    expect(invitedTo(`#invited=${encodeURIComponent('Gar\u202eden\n')}`)).toBe('Garden');
+    expect(invitedTo(`#invited=${'x'.repeat(70)}`)).toBe(`${'x'.repeat(60)}…`);
+    location.hash = `#invited=${encodeURIComponent('<b>Bold</b>')}`;
+    document.body.innerHTML = page.replace('</h1>', '</h1><p class="invited" hidden></p>');
+    mountEmailPage({ client: {} } as any, config);
+    expect(document.querySelector('.invited b')).toBeNull();
   });
   it('heads the page Log in for someone who pressed Log in, and goes back to the plain heading on Sign up', () => {
     location.hash = '#log-in';

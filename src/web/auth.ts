@@ -179,13 +179,15 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
   }
 
   /** Start a sign-in: the tab leaves for the relay's hosted page and comes back to the callback.
-   *  The page opens on Sign up unless its address ends in #log-in. */
-  async function beginSignIn(logIn = false): Promise<void> {
+   *  The page opens on Sign up unless its address ends in #log-in. `invited`: the project an invite
+   *  is for ("" when the link doesn't name it), said on that page. It goes in the fragment, which no
+   *  server is sent. */
+  async function beginSignIn(logIn = false, invited?: string): Promise<void> {
     const verifier = random(32), state = random(16);
     env.session.setItem(PENDING, JSON.stringify({ verifier, state }));
     const q = new URLSearchParams({ response_type: "code", client_id: cfg.clientId, redirect_uri: cfg.redirect, scope: SCOPES, code_challenge: await challenge(verifier), code_challenge_method: "S256", state });
     const authorize = `${cfg.issuer}/oauth/authorize?${q}`;
-    env.navigate(`${cfg.relay.replace(/\/$/, "")}/sign-in?resume=${encodeURIComponent(authorize)}${logIn ? "#log-in" : ""}`);
+    env.navigate(`${cfg.relay.replace(/\/$/, "")}/sign-in?resume=${encodeURIComponent(authorize)}${invited !== undefined ? `#invited=${encodeURIComponent(invited)}` : logIn ? "#log-in" : ""}`);
   }
 
   /** The callback: the `state` must be the one this tab sent, then the code is exchanged. */
@@ -300,7 +302,7 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
       case "auth_available": return true;
       case "auth_person": return whoIs();
       // The tab navigates away, so this never answers; the callback finishes the sign-in.
-      case "auth_sign_in": await beginSignIn(args.logIn === true); return new Promise(() => {});
+      case "auth_sign_in": await beginSignIn(args.logIn === true, typeof args.invited === "string" ? args.invited : undefined); return new Promise(() => {});
       case "auth_cancel_sign_in": return;
       case "auth_sign_out": await signOut(); return;
       case "auth_delete_account": return deleteAccount(String(args.expectedUser), args.erases);

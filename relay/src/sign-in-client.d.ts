@@ -12,3 +12,4 @@ export function mountEmailPage(clerk: any, config: {issuer: string; client: stri
 
 export function ensureOrganization(clerk: any): Promise<string | undefined>;
 export function mountExistingSession(clerk: any, config: {issuer: string; client: string; mac?: string; web?: string; homeClient?: string; home: string}, root?: Document): void;
+export function invitedTo(hash: string): string | null;

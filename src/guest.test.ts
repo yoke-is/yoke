@@ -308,6 +308,9 @@ describe("a project waiting to let this person in", () => {
   it("tells someone who may write that a message can wait, only where the message box is", async () => {
     expect(await said({ access: "collaborator" })).toBe("Waiting to be let inYou've joined Rocket. The person who shared it still has to let you in. Its chat and Board show here once they do. You can write a message now: it goes once they let you in.");
     expect(await said({ access: "collaborator" }, "board")).toBe(words);
+    // The web app refuses to send until then, so it doesn't promise it.
+    platform.browser = true;
+    expect(await said({ access: "collaborator" })).toBe(words);
   });
   it("leaves what they already have, with the notice above it", async () => {
     const { chat } = await import("./chat");
@@ -326,7 +329,9 @@ describe("a project waiting to let this person in", () => {
   });
   it("says the chat is loading once they are let in, until the project's first word", async () => {
     expect(await said({ admitted: true })).toBe("Loading the chat…");
-    expect(await said({ admitted: true, host_online: false })).toBeNull();
+    for (const over of [{ host_online: false }, { connected: false }, { problem: "Expired" }, { removed: true }, { deleted: true }, { left_org: true }]) {
+      expect(await said({ admitted: true, ...over }), JSON.stringify(over)).toBeNull();
+    }
     app.state.status.set("r", { kitchen_id: "k", agents: [] } as never);
     expect(await said({ admitted: true })).toBeNull();
   });

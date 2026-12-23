@@ -44,7 +44,7 @@ export async function createWebClient(config: WebAuthConfig, authEnv: WebAuthEnv
     }
   }
   let joinLink = initialInvite === undefined && typeof location !== 'undefined' ? takeFragment(location, history) : initialInvite ?? null;
-  let selectedInvite: { link: string; join: boolean } | null = null;
+  let selectedInvite: { link: string; join: boolean; invited: string } | null = null;
   const invoke = async <T = unknown>(cmd: string, args: Record<string, unknown> = {}): Promise<T> => {
     if (cmd === 'take_join_link') { const link = joinLink; joinLink = null; return link as T; }
     // An invite link being opened comes before the project last open here.
@@ -52,8 +52,9 @@ export async function createWebClient(config: WebAuthConfig, authEnv: WebAuthEnv
     if (cmd === 'web_prepare_invite') {
       selectedInvite = null;
       const link = String(args.link).trim();
-      parseLink(link, config.relay, trusted, true);
-      selectedInvite = { link, join: args.join !== false };
+      const { projectName = '' } = parseLink(link, config.relay, trusted, true);
+      // A name cut in the middle of a character has half of one left, which no address can hold.
+      selectedInvite = { link, join: args.join !== false, invited: projectName.replace(/\p{Cs}/gu, '') };
       return undefined as T;
     }
     if (cmd === 'guest_join') {
@@ -64,7 +65,7 @@ export async function createWebClient(config: WebAuthConfig, authEnv: WebAuthEnv
     if (cmd === 'auth_sign_in') {
       dropSignInLinks(authEnv.session);
       if (selectedInvite) authEnv.session.setItem(selectedInvite.join ? JOIN_AFTER_SIGN_IN : LINK_AFTER_SIGN_IN, selectedInvite.link);
-      try { return await auth.answer(cmd, args) as T; }
+      try { return await auth.answer(cmd, selectedInvite ? { ...args, invited: selectedInvite.invited } : args) as T; }
       catch (error) { dropSignInLinks(authEnv.session); throw error; }
     }
     if (cmd === 'auth_cancel_sign_in') {

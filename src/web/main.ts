@@ -1,4 +1,4 @@
-import { startsOnArrival, staySignedOut } from "./arrival";
+import { opensInvite, startsOnArrival, staySignedOut } from "./arrival";
 import { browserEnv, type WebAuthConfig } from "./auth";
 import { createWebClient, takeSignInInvite, takeSignInLink } from "./client";
 import { keepSharedItem, takeKeptSharedItem, takeStartupLinks } from "./sharedItemLink";
@@ -18,6 +18,7 @@ function notice(message: string, role = "alert") {
   p.setAttribute("role", role);
   p.textContent = message;
   document.getElementById("app")!.before(p);
+  return p;
 }
 
 function browserFile(args: Record<string, unknown>) {
@@ -77,6 +78,19 @@ async function bootWeb() {
   }
 
   let resumeJoin: string | null = null;
+  if (initialInvite && !callback) {
+    if (await opensInvite((cmd, args) => client.invoke(cmd, args), initialInvite) === "sign-in") {
+      const leaving = notice("You're invited to a project. Opening sign-in…", "status");
+      // The page is left here. Back can bring it as it was, and then the link waits in the Join form.
+      const back = new Promise<void>(shown => addEventListener("pageshow", e => { if (e.persisted) shown(); }));
+      await Promise.race([client.invoke("auth_sign_in"), back]);
+      takeSignInInvite(env.session);
+      leaving.remove();
+    } else {
+      client.restoreInvite(null);
+      resumeJoin = initialInvite;
+    }
+  }
   if (callback) {
     finishing = true;
     try {

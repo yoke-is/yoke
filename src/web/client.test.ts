@@ -97,6 +97,20 @@ it('carries only the chosen trusted invitation to the OAuth callback and reads i
   s.client.dispose();
 });
 
+it("tells the sign-in page which project the invite is for, in the part of its address no server is sent", async () => {
+  const s = await setup();
+  const invite = `${cfg.relay}/join/${'a'.repeat(32)}#k=${encode(new Uint8Array(32))}&i=test`;
+  const page = () => new Promise<URL>(resolve => { s.env.navigate = url => resolve(new URL(url)); void s.client.invoke('auth_sign_in'); });
+  expect((await page()).hash).toBe('');
+  for (const [name, hash] of [["Dana's Garden", "#invited=Dana's%20Garden"], ['', '#invited='], [`a${'🌱'.repeat(80)}`, `#invited=a${'%F0%9F%8C%B1'.repeat(59)}`]]) {
+    await s.client.invoke('web_prepare_invite', { link: `${invite}&n=${encodeURIComponent(name)}` });
+    const at = await page();
+    expect(at.hash).toBe(hash);
+    expect(at.href.slice(0, -at.hash.length)).not.toMatch(/invited|Garden|%F0|i=test/);
+  }
+  s.client.dispose();
+});
+
 it('carries a link nobody pressed Join on apart from one to join, and reads it once', async () => {
   const s = await setup();
   const invite = `${cfg.relay}/join/${'a'.repeat(32)}#k=${encode(new Uint8Array(32))}&i=test`;

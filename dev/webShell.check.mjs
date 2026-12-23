@@ -169,7 +169,6 @@ async function checkMissingTask(browser) {
     await page.goto(`${origin}/oauth/callback?code=smoke-code&state=smoke-state`);
     await page.getByRole('button', { name: 'Sign out', exact: true }).waitFor();
     await page.goto(`${origin}/join/${room}#k=${key.toString('base64url')}&i=smoke-invite&r=viewer&relay=${relay}`);
-    await page.getByRole('button', { name: /^Join(?: project)?$/i }).click();
     await page.locator('main.chat').getByText('Welcome to the project, Sam.', { exact: true }).waitFor();
     await page.goto(`${origin}/#${new URLSearchParams({ room, kind: 'task', id: bead.id })}`);
     await page.locator('main.board').waitFor();
@@ -195,7 +194,6 @@ async function checkMentionMenu(browser, viewport) {
     await page.goto(`${origin}/oauth/callback?code=smoke-code&state=smoke-state`);
     await page.getByRole('button', { name: 'Sign out', exact: true }).waitFor();
     await page.goto(`${origin}/join/${room}#k=${key.toString('base64url')}&i=smoke-invite&r=collaborator&relay=${relay}`);
-    await page.getByRole('button', { name: /^Join(?: project)?$/i }).click();
     await page.locator('main.chat').getByText('Welcome to the project, Sam.', { exact: true }).waitFor();
     const text = page.locator('.vc-box .vc-text');
     await text.click();
@@ -273,7 +271,6 @@ async function checkChannels(browser, viewport) {
     await page.goto(`${origin}/oauth/callback?code=smoke-code&state=smoke-state`);
     await page.getByRole('button', { name: 'Sign out', exact: true }).waitFor();
     await page.goto(`${origin}/join/${room}#k=${key.toString('base64url')}&i=smoke-invite&r=collaborator&relay=${relay}`);
-    await page.getByRole('button', { name: /^Join(?: project)?$/i }).click();
     const thread = page.locator('main.chat .thread'), list = page.getByRole('navigation', { name: 'Channels' });
     const shot = name => page.screenshot({ path: `${out}/${viewport.width}x${viewport.height}-channels-${name}.png` });
     await thread.getByText('Welcome to the project, Sam.', { exact: true }).waitFor();
@@ -410,7 +407,6 @@ try {
 
       await page.goto(`${origin}/join/${room}#k=${key.toString('base64url')}&i=smoke-invite&r=viewer&relay=${relay}`);
       await page.waitForFunction(() => location.hash === '');
-      await page.getByRole('button', { name: /^Join(?: project)?$/i }).click();
       await page.locator('main.chat').getByText('Welcome to the project, Sam.', { exact: true }).waitFor();
       await shot('chat');
 

@@ -38,6 +38,15 @@ export function startsOnArrival(at: { path: string; sharedItem: boolean; cookie:
   return true;
 }
 
+/** What opening an invite's address does. Signed in, or with a link that can't be used, the join
+ *  goes ahead (a link that fails says why, with the form). Signed out, sign-in comes first and the
+ *  join follows it. When the sign-in can't
+ *  be asked about, the join is tried and says so. */
+export async function opensInvite(invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>, link: string): Promise<"join" | "sign-in"> {
+  if (await invoke("auth_person").catch(() => undefined) !== null) return "join";
+  return invoke("web_prepare_invite", { link }).then(() => "sign-in" as const, () => "join" as const);
+}
+
 /** This tab waits to be asked from now on, and so do new tabs when the person chose to sign out here. */
 export function staySignedOut(at: { cookie: string; session: Store; local: () => Store }, chosen: boolean) {
   at.session.setItem(ASKED, "1");

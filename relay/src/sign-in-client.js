@@ -223,6 +223,25 @@ async function pickTeam(clerk, root, proceed) {
   return true;
 }
 
+/** The project an invite is for, as the web app's `#invited=` names it: "" when it has no name to
+ *  show, null when nobody was invited. Only words for this page: they choose nothing here. */
+export function invitedTo(hash) {
+  const mark = '#invited=';
+  if (!hash.startsWith(mark)) return null;
+  let name = '';
+  try { name = decodeURIComponent(hash.slice(mark.length)).replace(/\p{C}/gu, '').trim(); } catch { /* unreadable: no name */ }
+  const letters = [...name];
+  return letters.length > 60 ? `${letters.slice(0, 60).join('')}…` : name;
+}
+
+/** Say above the form that the person was invited, and what to do about it. */
+function sayInvited(root, words) {
+  const name = invitedTo(location.hash), line = root.querySelector('.invited');
+  if (name === null || !line) return;
+  line.textContent = `You're invited to ${name || 'a project'}. ${words}`;
+  line.hidden = false;
+}
+
 /** Show the page itself again after "Signing you in…" (see sign-in.html). */
 export function settle(root = document) { root.documentElement.classList.remove('resuming'); }
 
@@ -233,6 +252,7 @@ export function mountExistingSession(clerk, config, root = document) {
   const button = root.createElement('button'); button.type = 'submit'; button.textContent = 'Continue'; form.append(button);
   const who = clerk.user.firstName || clerk.user.fullName || clerk.user.primaryEmailAddress?.emailAddress;
   root.querySelector('h1').textContent = `Continue as ${who || 'your signed-in account'}`;
+  sayInvited(root, 'Continue to join it with this account.');
   const previousToggle = root.querySelector('.switch'), toggle = previousToggle.cloneNode(false);
   toggle.textContent = 'Use a different account'; previousToggle.replaceWith(toggle);
   const error = root.querySelector('[role="alert"]');
@@ -271,6 +291,7 @@ export function mountEmailPage(clerk, config, root = document) {
   // A link that says #log-in opens on Log in; the page opens on Sign up otherwise. The mark is read
   // once, so the toggle's reload opens on Sign up, as its label says.
   let flow = null, result = null, busy = false, signingUp = location.hash !== '#log-in', names = false;
+  sayInvited(root, 'Sign up or log in to join: use your email address, whether or not you have an account.');
   if (!signingUp) history.replaceState(history.state, '', location.pathname + location.search);
   const next = resumeUrl(resumeParam(location.search), config.issuer, config.client, config.mac, config.web);
   const button = () => form.querySelector('button[type="submit"]');
@@ -329,6 +350,7 @@ export function mountEmailPage(clerk, config, root = document) {
       } else {
         flow = await beginEmail(clerk, String(data.get('email')).trim(), protect);
         heading.textContent = 'Check your email';
+        root.querySelector('.invited')?.setAttribute('hidden', '');
         form.replaceChildren(field('Verification code', 'code', { inputmode: 'numeric', autocomplete: 'one-time-code', pattern: '[0-9]{6}', maxlength: '6' }), submit('Continue'));
         toggle.textContent = 'Use another email'; form.querySelector('input')?.focus();
       }

@@ -72,3 +72,27 @@ it("opens the exact signed-in invitation over an existing room and offers a sing
   await openingOld;
   expect(document.querySelector(".app-bar h1")?.textContent).toBe("Invited project");
 });
+
+it("puts an invite that fails in the Join form with its reason when no project is open", async () => {
+  vi.resetModules();
+  document.body.innerHTML = '<div id="app"></div>';
+  const invite = `https://yoke.is/join/${"c".repeat(32)}#k=fixture&i=synthetic`;
+  const joins: unknown[] = [];
+  invoke.mockImplementation(async (command: string, args: unknown) => {
+    switch (command) {
+      case "app_mode": return { mode: "guest", room: null };
+      case "list_projects": return [];
+      case "web_invites": return { invites: [], failed: false };
+      case "web_resume_join": return invite;
+      case "auth_available": return true;
+      case "auth_person": return { user_id: "test-member", name: "Sam", email: "", org: null, org_name: null };
+      case "guest_join": joins.push(args); throw { kind: "refused", message: "This invite was already used, or isn't valid. Ask the host for a new link." };
+      default: return null;
+    }
+  });
+  await import("../main");
+  await vi.waitFor(() => expect(document.querySelector(".web-start-join .error")?.textContent).toBe("This invite was already used, or isn't valid. Ask the host for a new link."));
+  expect(document.querySelector<HTMLTextAreaElement>(".web-start-join textarea[name=link]")?.value).toBe(invite);
+  expect(document.querySelector(".web-join-return")).toBeNull();
+  expect(joins).toEqual([{ link: invite, name: "Sam" }]);
+});
