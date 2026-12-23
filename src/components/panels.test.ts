@@ -12,6 +12,7 @@ const call = vi.fn(async (..._a: unknown[]) => null as unknown);
 const app = {
   call,
   render: vi.fn(),
+  swarmPreparing: () => false,
   showNotice: vi.fn(),
   refreshProject: vi.fn(async () => {}),
   select: vi.fn(),
