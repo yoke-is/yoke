@@ -95,6 +95,8 @@ pub(crate) struct Pool {
     owned: BTreeMap<String, u64>,
     reserved: BTreeSet<String>,
     available: BTreeSet<String>,
+    /// Idle agents a person's message still waits for.
+    holding: BTreeSet<String>,
 }
 pub(crate) struct Host {
     name: String,
@@ -561,7 +563,12 @@ fn pick_in(state: &mut State, hosts: &[Host], now: i64, all: bool) -> Option<Cha
     for h in hosts {
         for p in &h.pools {
             for a in &p.agents {
-                if idle_for(a, a.role == "reviewer") && managed(state, p, a) {
+                // One a message waits for isn't picked, so a retirement sure to be refused never
+                // takes its Mac's turn. Its time starts once the message is over.
+                if idle_for(a, a.role == "reviewer")
+                    && managed(state, p, a)
+                    && !p.holding.contains(&a.name)
+                {
                     let k = key(&p.project.id, &a.name);
                     idle.insert(k.clone(), *state.idle_since.get(&k).unwrap_or(&now));
                 }
@@ -1209,6 +1216,18 @@ case "$u" in *github.com*) gh auth status >/dev/null 2>&1 ;; *) exit 0 ;; esac"#
     }
 }
 impl Live<'_> {
+    /// Those of `agents`, read just now, that are idle while a person's message waits for them.
+    fn holding(&self, p: &Project, agents: &[AgentState]) -> BTreeSet<String> {
+        let dir = self.b.store().dir();
+        let threads = crate::chat::Threads::new(dir);
+        agents
+            .iter()
+            .filter(|a| idle_for(a, a.role == "reviewer"))
+            .filter(|a| threads.holds_message(dir, &p.id, &a.name))
+            .map(|a| a.name.clone())
+            .collect()
+    }
+
     /// What staffing reads of each Mac. Without `full` (staffing off: only researchers are
     /// kept), no ready work or reply checks are read and no GitHub sign-in is checked.
     fn hosts(&self, only_host: Option<&str>, full: bool) -> Result<Vec<Host>> {
@@ -1339,7 +1358,9 @@ impl Live<'_> {
                         || needs_researcher(&roster.agents);
                     let reserved =
                         reserved_names(self.b.store(), p, &projects, &roster.agents, &aliases);
+                    let holding = self.holding(p, &roster.agents);
                     h.pools.push(Pool {
+                        holding,
                         project: p.clone(),
                         ready: work.unwrap_or(0),
                         work_known: work.is_some(),
@@ -2072,6 +2093,11 @@ mod tests {
             "at": crate::chat::now_ms(), "body": "Fix the map"
         }));
         crate::waiting::keep(dir, entry.unwrap()).unwrap();
+        let agents = [agent("Atlas", "claude"), agent("Birch", "claude")];
+        assert_eq!(
+            live.holding(&p, &agents),
+            BTreeSet::from(["Atlas".to_string()])
+        );
         assert!(
             matches!(live.apply(&c), Err(ApplyError::Refused(reason)) if reason == "A person's message still waits for that agent")
         );
@@ -2593,6 +2619,7 @@ mod tests {
             owned: BTreeMap::new(),
             reserved: BTreeSet::new(),
             available: BTreeSet::from(["codex".into(), "claude".into()]),
+            holding: BTreeSet::new(),
         }
     }
     fn host() -> Host {
@@ -3458,6 +3485,25 @@ mod tests {
         h.pools[0].ready = 0;
         h.pools[0].agents.push(agent("manual", "claude"));
         assert!(pick(&mut State::default(), &[h], 1000).is_none());
+    }
+    #[test]
+    fn an_agent_a_message_waits_for_is_never_picked_so_its_mac_still_hires() {
+        let mut h = host();
+        h.pools[0].ready = 0;
+        let mut s = State::default();
+        track(&mut s, &mut h.pools[0]);
+        s.idle_since.insert(key("p", "Atlas"), 0);
+        h.pools[0].holding.insert("Atlas".into());
+        let mut hiring = h.clone_for_test();
+        hiring.pools.push(pool("q", 3));
+        let c = pick(&mut s, &[hiring], 1000).unwrap();
+        assert!(c.hire && c.project == "q");
+        assert!(pick(&mut s, &[h.clone_for_test()], 1000).is_none());
+        // The message is over: it gets the whole idle time from then.
+        h.pools[0].holding.clear();
+        assert!(pick(&mut s, &[h.clone_for_test()], 1100).is_none());
+        let c = pick(&mut s, &[h], 1100 + IDLE).unwrap();
+        assert!(!c.hire && c.name == "Atlas");
     }
     #[test]
     fn a_busy_interval_resets_idle_timer_and_each_host_has_cooldown() {
