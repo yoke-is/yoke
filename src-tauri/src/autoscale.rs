@@ -2357,6 +2357,34 @@ mod tests {
         .paused());
     }
     #[test]
+    fn a_mac_short_of_disk_for_builds_still_offers_staffing_its_light_tasks() {
+        use std::os::unix::fs::PermissionsExt;
+        let rig = crate::bridge::tests::Rig::new();
+        let ssh = rig.dir.path().join("ssh");
+        std::fs::rename(&ssh, rig.dir.path().join("real-ssh")).unwrap();
+        // The command comes on stdin. The room probe gets its numbers: 15 GiB free, 20 for a build.
+        let fake = r#"#!/bin/sh
+script=$(cat; echo .); script=${script%.}
+case "$script" in *iostat*) printf '8\n34359738368\n75\n60\n15 20\n'; exit 0 ;; esac
+printf %s "$script" | "$(dirname "$0")/real-ssh" "$@"
+"#;
+        std::fs::write(&ssh, fake).unwrap();
+        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let tasks = r#"[{"id":"docs","status":"open","issue_type":"task","labels":["disk:light"]},{"id":"rust","status":"open","issue_type":"task"}]"#;
+        rig.kitchen_cases(&format!("  ready|list) echo '{tasks}' ;;"));
+        rig.project("box", "chef", rig.dir.path().to_str().unwrap());
+        let live = Live {
+            b: &rig.bridge,
+            paused: &|| false,
+        };
+        let hosts = live.hosts(None, true).unwrap();
+        assert_eq!(hosts.len(), 1, "the Mac was read");
+        assert_eq!(hosts[0].idle, 60.0, "a reviewer may still be added");
+        assert!(hosts[0].pools[0].work_known);
+        assert_eq!(hosts[0].pools[0].ready, 1, "the light task alone");
+    }
+
+    #[test]
     fn off_and_keep_remain_responsive_during_a_runtime_command() {
         struct Waiting {
             began: std::sync::mpsc::Sender<()>,
