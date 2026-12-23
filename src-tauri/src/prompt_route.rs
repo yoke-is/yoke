@@ -341,6 +341,7 @@ pub(crate) fn settle(
     b: &KitchenBridge,
     project: &Project,
     post: &Outgoing,
+    running: &dyn Fn() -> bool,
 ) -> Result<Option<String>> {
     let no = |why: &str| Ok(Some(why.to_string()));
     let gone = "That prompt is no longer on its agent's screen, so nothing was pressed.";
@@ -389,9 +390,13 @@ pub(crate) fn settle(
             if !one_off(label) {
                 return no("That option may settle later prompts too: pick one that settles only this one, or escalate it.");
             }
-            match agents::answer_prompt(b, project, &agent, &r.ask, n) {
+            match agents::answer_prompt_while(b, project, &agent, &r.ask, n, running) {
                 Ok(Answered::Pressed) => {}
                 Ok(Answered::Gone) => return no(gone),
+                Ok(Answered::Stopped) => {
+                    let why = "everything was stopped before the answer went";
+                    return Err(BridgeError::NotDelivered(why.into()));
+                }
                 // The key may have been pressed: the next read of the screen says.
                 Err(e) => return no(&format!("Yoke couldn't confirm the answer: {e}")),
             }
@@ -492,6 +497,7 @@ mod tests {
                 file: "prompt.a.md".into(),
                 text,
             },
+            &|| true,
         )
         .unwrap()
     }
@@ -624,6 +630,30 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_during_the_last_read_before_the_press_holds_the_answer_until_resume() {
+        let (rig, _) = rig(BOTH);
+        let folder = tempfile::tempdir().unwrap();
+        let p = rig.project("box", "chef", folder.path().to_str().unwrap());
+        let threads = crate::chat::Threads::new(rig.bridge.store().dir());
+        let out = rig.dir.path().join(".yoke/outbox").join(&p.id);
+        std::fs::create_dir_all(&out).unwrap();
+        let id = look(&rig, &p)[0].id.clone();
+        let body = serde_json::json!({"from": "sous", "ask": id, "key": key(&rig), "answer": 1});
+        std::fs::write(out.join("prompt.a.md"), format!("{MARKER}\n{body}\n")).unwrap();
+        // Settling reads the agent's screen twice; Stop lands during the second.
+        let before = calls(&rig, "peek").len();
+        let running = || calls(&rig, "peek").len() < before + 2;
+        let polled = threads.outbox_while(&rig.bridge, &p.id, &running).unwrap();
+        assert_eq!(calls(&rig, "peek").len(), before + 2, "Stop came mid-way");
+        assert!(calls(&rig, "press").is_empty(), "pressed after Stop");
+        assert!(polled.errors.is_empty(), "{:?}", polled.errors);
+        assert!(out.join("claimed/prompt.a.md").exists());
+        threads.outbox(&rig.bridge, &p.id).unwrap();
+        assert_eq!(calls(&rig, "press").len(), 1);
+        assert!(out.join("sent/prompt.a.md").exists());
+    }
+
+    #[test]
     fn stop_sends_nothing_and_resume_sends_it() {
         let (rig, p) = rig(BOTH);
         let read = read(&rig.bridge, &p, &["willow".into()], &|| true).unwrap();
@@ -723,7 +753,7 @@ mod tests {
             file: "prompt.a.md".into(),
             text: format!("{MARKER}\n{body}"),
         };
-        assert!(settle(&rig.bridge, &p, &post)
+        assert!(settle(&rig.bridge, &p, &post, &|| true)
             .unwrap()
             .unwrap()
             .contains("key"));

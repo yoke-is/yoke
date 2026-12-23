@@ -2317,7 +2317,7 @@ impl Threads {
                     if !deliver() {
                         continue;
                     }
-                    match crate::prompt_route::settle(bridge, project, &post) {
+                    match crate::prompt_route::settle(bridge, project, &post, deliver) {
                         Ok(why) => {
                             if let Some(why) = why {
                                 let note = OutboxNote::Refused;
@@ -2330,6 +2330,8 @@ impl Threads {
                             }
                             files.push(post.file);
                         }
+                        // Stop came while it was being carried out: it waits for Resume too.
+                        Err(_) if !deliver() => {}
                         Err(error) => {
                             failed.get_or_insert(error);
                         }

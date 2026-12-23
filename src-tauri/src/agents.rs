@@ -1041,6 +1041,8 @@ pub enum Answered {
     /// The prompt was no longer on screen (answered elsewhere, or a new one
     /// came up): nothing was pressed.
     Gone,
+    /// Everything was stopped before the key went: nothing was pressed.
+    Stopped,
 }
 
 /// Answer the prompt `ask` (an id from [`prompts`]) on `cook` with option
@@ -1054,6 +1056,18 @@ pub fn answer_prompt(
     cook: &str,
     ask: &str,
     option: usize,
+) -> Result<Answered> {
+    answer_prompt_while(b, project, cook, ask, option, &|| true)
+}
+
+/// `answer_prompt`, pressing only while `running`: asked last, since the reads before it can be slow.
+pub(crate) fn answer_prompt_while(
+    b: &KitchenBridge,
+    project: &Project,
+    cook: &str,
+    ask: &str,
+    option: usize,
+    running: &dyn Fn() -> bool,
 ) -> Result<Answered> {
     check_cook(cook)?;
     let screen = peek(b, project, cook, false)?;
@@ -1073,6 +1087,9 @@ pub fn answer_prompt(
     };
     let expect: String = p.anchor.chars().take(PROMPT_EXPECT_CHARS).collect();
     let k = b.kitchen_of(project)?;
+    if !running() {
+        return Ok(Answered::Stopped);
+    }
     b.kitchen_call(
         &k.host,
         &k.name,
