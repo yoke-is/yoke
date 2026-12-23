@@ -123,7 +123,7 @@ new_sqlite_classes = ["NodeHub"]
 tag = "v6-node-data"
 new_sqlite_classes = ["NodeData"]
 
-# POST /api/rooms, per client IP (per Cloudflare location, best effort).
+# Requests per person, or per client address (an IPv6 one by its /64) (per Cloudflare location, best effort).
 [[ratelimits]]
 name = "ROOMS_RL"
 namespace_id = "1002"

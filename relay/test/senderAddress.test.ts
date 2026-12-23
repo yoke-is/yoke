@@ -38,6 +38,7 @@ describe("senderAddress", () => {
     ["1::2:3:4:5:6:7", "1:0:2:3::"],
     ["64:ff9b::198.51.100.7", "64:ff9b:0:0::"],
     ["::ffff:cb00:7104", "203.0.113.4"],
+    ["2001:db8:aa:1:0:ffff:cb00:7104", "2001:db8:aa:1::"], // Only looks like that IPv4 address at its end.
     ["240.16.0.1", "240.16.0.1"], // A Pseudo IPv4 address.
   ])("counts %s as %s", (from, key) => expect(of(from)).toBe(key));
   it.each(["not an address", "1:2:3", "::1]/[::2", "1::2::3", "12345::", "2001:db8::1, 2001:db8::2"])("leaves %s as it is", (from) => expect(of(from)).toBe(from));
