@@ -1152,6 +1152,7 @@ mod tests {
             file: "f".into(),
             text: "unasked".into(),
             by_concierge: false,
+            answers: None,
         };
         assert_eq!(
             private_of(&v, &reply("m1")).map(|c| &c.id),

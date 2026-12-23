@@ -569,6 +569,7 @@ mod tests {
             file: "c1.md".into(),
             text: "Concierge note".into(),
             by_concierge: true,
+            answers: None,
         };
         let theirs = format!("{}abc", crate::project_chat::FROM_SERVER);
         let thread = vec![

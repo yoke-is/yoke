@@ -59,7 +59,7 @@ import { factsIn, togglePersonPanel } from "./personPanel";
 import { kindIcon } from "./kindIcon";
 import { foldLabel, foldReplies } from "../chatFoldLogic";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
-import { answersInThread, groupTurns, privateIds, repliesLabel, summarize, threadLinkId, threadsIn, threadText, threadTime, type ThreadSummary, type Threads, type TurnGroup } from "../threadLogic";
+import { answersInThread, groupTurns, privateIds, repliesLabel, summarize, threadLinkId, threadsIn, threadText, threadTime, underRoot, type ThreadSummary, type Threads, type TurnGroup } from "../threadLogic";
 import { dropThread, openThread, setThread, threadUnread } from "../threadOpen";
 import { decodeReply, type ReplyReference } from "../replyLogic";
 import { sourceAt } from "../replySources";
@@ -315,7 +315,7 @@ export function threadReply(p: Project, root: string): ReplyReference | null {
   if (!top) return null;
   let newest = { at: -Infinity, key: topKey(top, root) };
   for (const t of [top, ...(threads.under.get(root) ?? [])].flat()) {
-    if (answersInThread(t)) t.replies.forEach((r, n) => { if (r.isFinal && !r.note && r.at >= newest.at) newest = { at: r.at, key: `${t.id}#${n}` }; });
+    if (underRoot(t, root)) t.replies.forEach((r, n) => { if (r.isFinal && !r.note && r.at >= newest.at) newest = { at: r.at, key: `${t.id}#${n}` }; });
   }
   const events = chat.threads.get(p.id) ?? [];
   return sourceAt(events, newest.key) ?? sourceAt(events, topKey(top, root));
@@ -356,7 +356,7 @@ export function chatView(p: Project): HTMLElement {
     const t = turns.find((x) => x.id === id);
     const root = threads.top(id);
     if (t && (jump.key.includes("#") ? answersInThread(t) : false) || (t && !groups.some((group) => group.includes(t)))) {
-      setThread(p.id, root, jump.key);
+      setThread(p.id, root, jump.key.includes("#") ? jump.key : topKey(turns, id));
       jump.key = topKey(turns, root);
     } else if (t && jump.thread && !isHelpTurn(t)) setThread(p.id, root);
     else if (t && openThread(p.id)?.root !== root) dropThread();
@@ -593,10 +593,10 @@ function threadSending(p: Project, threads: Threads, root: string): { text: stri
 /** Under a message with a thread: who is in it, how many replies, when the last came. */
 function threadBar(p: Project, top: TurnGroup, replies: TurnGroup[], answerIds: ReadonlySet<string>, state: { text: string; bad?: boolean } | null): HTMLElement | null {
   const viewer = viewerIn(p.id);
-  const sum = summarize(top, replies, (t) => isMine(t, viewer));
+  const sum = summarize(top, replies, (t) => isMine(t, viewer), p.id);
   if (!sum && !state) return null;
   const root = top[0].id;
-  const waiting = [top, ...replies].some((group) => group.some((t) => answersInThread(t) && answerIds.has(t.id)));
+  const waiting = [top, ...replies].some((group) => group.some((t) => underRoot(t, top[0].id) && answerIds.has(t.id)));
   const unread = !!sum?.lastOther && threadUnread(p.id, root, sum.lastOther);
   const label = sum ? repliesLabel(sum.count) : "Your reply";
   const el = focusKeyed(button([
@@ -670,7 +670,7 @@ export function threadMessages(p: Project, root: string): { top: Node[]; replies
     top: replies.length ? [...top, ...notes] : top,
     replies: rows.sort((a, b) => a.at - b.at).map((r) => r.node),
     notes: [...(replies.length ? [] : notes), ...pendingTurns(p, mine), ...sendingTurns(p, mine)],
-    sum: summarize(first, replies, (t) => isMine(t, viewer)),
+    sum: summarize(first, replies, (t) => isMine(t, viewer), p.id),
   };
 }
 

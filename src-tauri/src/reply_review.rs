@@ -1959,13 +1959,24 @@ mod failure_tests {
         );
     }
     #[test]
-    fn a_correction_of_a_post_is_in_the_channel_the_post_is_in() {
+    fn a_correction_of_a_post_is_in_the_channel_and_the_thread_the_post_is_in() {
         let (rig, project, threads, dir) = setup();
         let store = rig.bridge.store().dir();
         let people = Some(vec!["m1".to_string()]);
         let (plans, _) =
             crate::channels::add(store, &project.id, "Plans", None, people, "Ana").unwrap();
-        let text = "<!-- yoke:channel plans -->\nWill you run the tests?";
+        crate::channels::place(store, &project.id, "ASKED", &plans.id).unwrap();
+        let asked = Event::Bot {
+            id: "ASKED".into(),
+            at: 1,
+            alias: "ap".into(),
+            role: "me".into(),
+            from: String::new(),
+            text: "Is it tested?".into(),
+            author: crate::chat::Author::default(),
+        };
+        threads.record(&project.id, &asked).unwrap();
+        let text = "<!-- yoke:answers msg-ASKED -->\nWill you run the tests?";
         fs::write(dir.join("a.md"), text).unwrap();
         threads.outbox(&rig.bridge, &project.id).unwrap();
         threads
@@ -1980,10 +1991,17 @@ mod failure_tests {
             .unwrap();
         let view = crate::channels::view(store, &project.id).unwrap();
         let events = threads.load(&project.id).unwrap();
-        let channels: Vec<_> = (events.iter())
-            .map(|e| crate::channels::private_of(&view, e).map(|c| c.id.as_str()))
+        let posts: Vec<_> = (events.iter())
+            .filter_map(|e| match e {
+                Event::Posted { answers, .. } => Some((
+                    crate::channels::private_of(&view, e).map(|c| c.id.as_str()),
+                    answers.as_deref(),
+                )),
+                _ => None,
+            })
             .collect();
-        assert_eq!(channels, [Some(plans.id.as_str()); 2], "{events:?}");
+        let there = (Some(plans.id.as_str()), Some("ASKED"));
+        assert_eq!(posts, [there; 2], "{events:?}");
     }
     #[test]
     fn uncertain_dispatch_is_not_duplicated_and_leaves_the_reply_visible() {

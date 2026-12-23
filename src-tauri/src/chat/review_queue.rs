@@ -68,6 +68,7 @@ impl Anchor {
                 file,
                 text: format!("{text}\n\nReply check for msg-{id}."),
                 by_concierge: true,
+                answers: None,
             },
         }
     }
@@ -267,10 +268,22 @@ impl Threads {
                 None => Some("<!-- yoke:quiet -->\nUnreviewed: its reviewer is unavailable.".into()),
             };
             if let Some(text) = text {
-                let event = pending.anchor.follow_up(&hash, text);
-                if let (Anchor::Post { id, .. }, Event::Posted { id: check, .. }) =
-                    (&pending.anchor, &event)
+                let mut event = pending.anchor.follow_up(&hash, text);
+                if let (
+                    Anchor::Post { id, .. },
+                    Event::Posted {
+                        id: check, answers, ..
+                    },
+                ) = (&pending.anchor, &mut event)
                 {
+                    *answers = events.iter().find_map(|e| match e {
+                        Event::Posted {
+                            id: posted,
+                            answers,
+                            ..
+                        } if posted == id => answers.clone(),
+                        _ => None,
+                    });
                     crate::channels::place_beside(bridge.store().dir(), thread, check, id)?;
                 }
                 self.append(thread, &[event])?;

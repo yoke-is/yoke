@@ -1,9 +1,12 @@
-//! An outbox post that names the chat channel it goes in: `<!-- yoke:channel NAME -->` among the
-//! markers a plain post starts with, or `"channel":"NAME"` in an agent-chat request.
+//! An outbox post that says where in the chat it goes. `<!-- yoke:channel NAME -->` among the
+//! markers a plain post starts with, or `"channel":"NAME"` in an agent-chat request, names its
+//! channel; `<!-- yoke:answers msg-ID -->`, or `"answers":"msg-ID"`, the message it answers.
 
+use super::Event;
 use crate::channels::View;
 
-const OPEN: &str = "<!-- yoke:channel ";
+const CHANNEL: &str = "<!-- yoke:channel ";
+const ANSWERS: &str = "<!-- yoke:answers ";
 const CLOSE: &str = "-->";
 
 /// Where a post goes, as it says itself.
@@ -11,7 +14,9 @@ const CLOSE: &str = "-->";
 pub(super) enum Goes {
     General,
     To(String),
-    /// Something at its start is meant to name a channel, but isn't the marker.
+    /// In the thread and channel of the message with this id.
+    Answers(String),
+    /// Something at its start is meant to name a channel or message, but isn't one marker.
     Unreadable,
 }
 
@@ -27,8 +32,8 @@ fn markers(text: &str) -> (&str, &str) {
     text.split_at(end)
 }
 
-/// Whether the comments `text` starts with, closed or not, speak of a `yoke:channel`, however it
-/// is spelled.
+/// Whether the comments `text` starts with, closed or not, speak of a `yoke:channel` or a
+/// `yoke:answers`, however it is spelled.
 fn speaks_of_one(text: &str) -> bool {
     let lines: usize = text
         .split_inclusive('\n')
@@ -44,26 +49,27 @@ fn speaks_of_one(text: &str) -> bool {
     }
     let start = &text[..lines.max(comments)];
     let letters: String = start.chars().filter(|c| c.is_alphanumeric()).collect();
-    letters.to_lowercase().contains("yokechannel")
+    let letters = letters.to_lowercase();
+    letters.contains("yokechannel") || letters.contains("yokeanswer")
 }
 
-/// Where a post goes, and the post without the marker that says so. Only the marker as written
-/// down for agents counts; a start that speaks of a channel any other way is never taken for a
-/// post that names none, which General would show to everyone.
+/// Where a post goes, and the post without the marker that says so. Only one marker, as written
+/// down for agents, counts; a start that speaks of one any other way is never taken for a post
+/// that names none, which General would show to everyone.
 pub(super) fn split(text: &str) -> (Goes, String) {
     let (mut head, body) = markers(text);
     let mut goes = Goes::General;
     let mut rest = String::new();
     while let Some(close) = head.find(CLOSE) {
         let (marker, after) = head.split_at(close + CLOSE.len());
-        let name = marker
-            .trim_start()
-            .strip_prefix(OPEN)
-            .map(|m| m.trim_end_matches(CLOSE).trim());
-        match name {
-            Some(name) if goes == Goes::General && !name.is_empty() => {
-                goes = Goes::To(name.to_string());
-            }
+        let named = |open: &str| {
+            let name = marker.trim_start().strip_prefix(open)?;
+            let name = name.trim_end_matches(CLOSE).trim();
+            (!name.is_empty()).then(|| name.to_string())
+        };
+        let place = named(CHANNEL).map(Goes::To);
+        match place.or_else(|| named(ANSWERS).map(|m| Goes::Answers(message_id(&m).into()))) {
+            Some(place) if goes == Goes::General => goes = place,
             _ => rest.push_str(marker),
         }
         head = after;
@@ -73,20 +79,78 @@ pub(super) fn split(text: &str) -> (Goes, String) {
         return (Goes::Unreadable, text.to_string());
     }
     match goes {
-        Goes::To(_) => (goes, rest.trim_start().to_string()),
+        Goes::To(_) | Goes::Answers(_) => (goes, rest.trim_start().to_string()),
         _ => (goes, text.to_string()),
     }
 }
 
-/// An agent-chat request to `channel` as the plain post it is. The chat shows a post as the
-/// Concierge's, so one from another agent says whose it is, on a line of its own so that a list
-/// or code block it starts with still draws.
-pub(super) fn plain(channel: &str, from: Option<&str>, text: &str) -> String {
-    let channel = channel.split_whitespace().collect::<Vec<_>>().join(" ");
+/// The id a message is named by, with or without its `msg-`.
+fn message_id(name: &str) -> &str {
+    name.strip_prefix("msg-").unwrap_or(name)
+}
+
+/// An agent-chat request to `channel`, or that answers a message, as the plain post it is. The
+/// chat shows a post as the Concierge's, so one from another agent says whose it is, on a line of
+/// its own so that a list or code block it starts with still draws.
+pub(super) fn plain(
+    channel: Option<&str>,
+    answers: Option<&str>,
+    from: Option<&str>,
+    text: &str,
+) -> String {
+    let places: String = [(CHANNEL, channel), (ANSWERS, answers)]
+        .into_iter()
+        .filter_map(|(open, name)| {
+            let name = name?.split_whitespace().collect::<Vec<_>>().join(" ");
+            Some(format!("{open}{name} {CLOSE}\n"))
+        })
+        .collect();
     let (head, body) = markers(text);
     let by = from.map_or(String::new(), |from| format!("**{from}:**\n\n"));
     let body = body.trim_start();
-    format!("{OPEN}{channel} {CLOSE}\n{head}\n{by}{body}")
+    format!("{places}{head}\n{by}{body}")
+}
+
+/// Who a post by `cook` is from, in a reason it isn't posted.
+fn who(cook: Option<&str>) -> String {
+    cook.map_or("the project's lead".into(), |cook| format!("@{cook}"))
+}
+
+/// The id of the channel that message `id` of the chat `events` is in (none for General), for a
+/// post by `cook` that answers it, or why it isn't posted. The rule is `find`'s: an agent posts
+/// only in a channel that holds it. The reason names only the message, as the sender did.
+pub(super) fn answered<'a>(
+    view: &'a View,
+    events: &[Event],
+    id: &str,
+    cook: Option<&str>,
+) -> std::result::Result<Option<&'a str>, String> {
+    let deleted =
+        |e: &Event| matches!(e, Event::Cancelled { id: gone, deleted: true, .. } if gone == id);
+    // Help's talk is the host's own and has no threads.
+    let message = events.iter().find(|e| match e {
+        Event::Sent { id: m, .. } | Event::Posted { id: m, .. } | Event::Steered { id: m, .. } => {
+            m == id
+        }
+        Event::Bot {
+            id: m, role, alias, ..
+        } => m == id && role == "me" && alias != "help",
+        _ => false,
+    });
+    let message = message.filter(|_| !events.iter().any(deleted));
+    let Some(message) = message else {
+        return Err(format!(
+            "there is no message \"msg-{id}\" in this project's chat"
+        ));
+    };
+    let Some(channel) = crate::channels::added_of(view, message) else {
+        return Ok(None);
+    };
+    if channel.refusal(cook).is_some() {
+        let who = who(cook);
+        return Err(format!("{who} isn't in the channel \"msg-{id}\" is in"));
+    }
+    Ok(Some(&channel.id))
 }
 
 /// The id of the channel a post by `cook` (the project's lead when None) that names `name` goes
@@ -114,7 +178,7 @@ pub(super) fn find<'a>(
         (None, None, _) => return Err(format!("there is no channel \"{name}\" in this project")),
     };
     if channel.refusal(cook).is_some() {
-        let who = cook.map_or("the project's lead".into(), |cook| format!("@{cook}"));
+        let who = who(cook);
         return Err(format!("{who} isn't in the channel \"{name}\""));
     }
     Ok(&channel.id)

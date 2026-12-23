@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { encodeReply } from "./replyLogic";
 import { turns, type ChatEvent } from "./thread";
-import { groupTurns, repliesLabel, summarize, threadsIn } from "./threadLogic";
+import { groupTurns, privateIds, repliesLabel, summarize, threadsIn } from "./threadLogic";
 
 const sam = { role: "guest" as const, id: "m1", name: "Sam" };
 const sent = (id: string, at: number, over: object = {}) => ({ type: "sent", id, at, text: id, to: "p", label: "AD", ...over });
 const said = (id: string, at: number, final = true) => ({ type: "reply", id, at, file: `${id}-${at}.md`, seq: null, is_final: final, text: "ok" });
+const posted = (id: string, at: number, answers?: string) => ({ type: "posted", id, at, file: `${id}.md`, text: "Done", ...(answers && { answers }) });
 const of = (id: string) => ({ context: encodeReply({ id, source: `message|${id}`, from: "AD", text: "words" }) });
 
 function threads(...events: object[]) {
@@ -37,12 +38,32 @@ describe("threads", () => {
     const t = threads(sent("a", 1, { group_id: "g", cook: "x" }), sent("b", 1, { group_id: "g", cook: "y" }), sent("c", 2, of("b")));
     expect(under(t)).toEqual({ a: ["c"] });
   });
+
+  it("puts what an agent posts in the thread of the message it answers", () => {
+    const t = threads(sent("a", 1), sent("b", 2, of("a")), posted("p", 3, "b"), posted("q", 4, "p"), posted("r", 5), posted("s", 6, "gone"));
+    expect(under(t)).toEqual({ a: ["b", "p", "q"] });
+    expect(["r", "s"].map(t.top)).toEqual(["r", "s"]);
+  });
+
+  it("puts a post under an invited person's message even when their Mac's clock is ahead", () => {
+    expect(under(threads(sent("a", 9, { author: sam }), posted("p", 3, "a")))).toEqual({ a: ["p"] });
+  });
+
+  it("puts nothing under Help", () => {
+    const help = { type: "bot", id: "h", at: 1, alias: "help", role: "me", from: "", text: "How?" };
+    expect(under(threads(help, posted("p", 2, "h")))).toEqual({});
+  });
+
+  it("keeps a post that answers a private message private", () => {
+    const events = [sent("a", 1), sent("i", 2, { text: "<!-- yoke:imessage {} -->\nHi" }), posted("p", 3, "i"), posted("q", 4, "p"), posted("r", 5, "a")];
+    expect([...privateIds(events as ChatEvent[])]).toEqual(["i", "p", "q"]);
+  });
 });
 
 describe("a thread's line", () => {
   const line = (...events: object[]) => {
     const t = threads(...events);
-    return summarize(t.groups[0], t.under.get(t.groups[0][0].id) ?? [], (x) => x.author.role === "host");
+    return summarize(t.groups[0], t.under.get(t.groups[0][0].id) ?? [], (x) => x.author.role === "host", "p");
   };
 
   it("counts people's replies and agents' answers, and names each writer once in the order they joined", () => {
@@ -50,6 +71,14 @@ describe("a thread's line", () => {
     expect(sum.count).toBe(4);
     expect(sum.who.map((w) => ("person" in w ? w.person.name || w.person.role : "agent"))).toEqual(["agent", "Sam", expect.any(String)]);
     expect([sum.last, sum.lastOther]).toEqual([6, 5]);
+  });
+
+  it("counts a post as the Concierge's reply, in its last reply time too", () => {
+    const sum = line(sent("a", 1), said("a", 2), posted("p", 7, "a"))!;
+    expect([sum.count, sum.last, sum.lastOther]).toEqual([2, 7, 7]);
+    expect(sum.who, "the Concierge once, though it answered and posted").toHaveLength(1);
+    expect("agent" in sum.who[0]).toBe(true);
+    expect(line(posted("p", 1), posted("q", 3, "p"))).toMatchObject({ count: 1, last: 3 });
   });
 
   it("is there while an agent only says how it goes, and not under a message nobody answered", () => {
