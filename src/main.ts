@@ -16,7 +16,7 @@ import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
 import { button, h, keepingFocus, mount } from "./dom";
 import { keepingScroll } from "./scroll";
 import { addForm } from "./components/addForm";
-import { agentsPanel, agentsPanelOpener } from "./components/agentsPanel";
+import { agentsPanel, agentsPanelOpener, foldedRestarts } from "./components/agentsPanel";
 import { agentChatLogPanel, dropAgentChatLogs } from "./components/agentChatLogPanel";
 import { deployView } from "./components/deployView";
 import { shippedView } from "./components/shippedView";
@@ -297,10 +297,11 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
     go();
     focusGuestPane("projects");
   }, dismissGuestProjects, true) : settled(parts, "sidebar", came, sidebar());
-  // The fold's button is part of the bar before it is compared with the last draw's. A task open over
-  // the view covers the panel's place, so what it opens couldn't be seen.
+  // The fold's button is part of the bar before it is compared with the last draw's. A task or a
+  // thread is laid over the panel's place, so what it opens couldn't be seen.
   const freshBar = toolbar();
-  if (folded && p && !taskPanel) freshBar.append(agentsPanelOpener(p));
+  if (folded && p && !taskPanel && !thread) freshBar.append(agentsPanelOpener(p));
+  if (folded && p) freshBar.append(...foldedRestarts(p));
   const bar = compact ? freshBar : settled(parts, "toolbar", came, freshBar);
   if (compact) {
     const agents = side ? null : panel;

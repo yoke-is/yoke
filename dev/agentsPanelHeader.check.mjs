@@ -160,6 +160,32 @@ try {
   assert.deepEqual(host.errors, []);
   await host.context.close();
 
+  // A reply thread is laid over that place too, until it closes.
+  {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2 });
+    await context.addInitScript(() => localStorage.setItem('yoke.panes.main', JSON.stringify({ panelCollapsed: true })));
+    const page = await context.newPage();
+    await page.goto(`${process.env.YOKE_MOCK_URL}?update=none&silent=1&relay=up&people&personpanel`);
+    await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+    const opener = page.locator('header.app-bar button.agents-panel-open');
+    await opener.waitFor({ timeout: 15000 });
+    await page.locator('.thread [data-focus-key^="thread:"]').first().click();
+    const thread = page.locator('.window > .thread-panel');
+    await thread.waitFor();
+    assert.equal(await opener.count(), 0, 'with a thread open, the bar has no button for the agents panel');
+    await page.screenshot({ path: `${out}/2-folded-thread-${tag}.png` });
+    await thread.locator('.side-panel-close').click();
+    await opener.waitFor();
+    // Folded, a failed restart is still read out, though its note isn't drawn.
+    await page.evaluate(async () => {
+      const { state, render } = await import('/src/app.ts');
+      state.status.set(state.selected, { kind: 'restart_failed', message: 'exit 1' });
+      render();
+    });
+    await page.waitForFunction(() => /couldn't start this project's agents again/.test(document.querySelector('.restart-live')?.textContent ?? ''), null, { timeout: 3000, polling: 20 });
+    await context.close();
+  }
+
   // An admitted Owner may add agents; a Collaborator may not.
   for (const [query, add] of [['?mode=guest&access=owner&relay=up&update=none', true], ['?mode=guest&relay=up&update=none', false]]) {
     const guest = await open(query);

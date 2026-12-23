@@ -109,8 +109,9 @@ and the frame that would undo it, handled later on the same socket loop, can't r
    history first, and the PR gives both counts: the rows it rightly clears and the rows it
    would close while they are still owed. Evidence tied to the item, such as a marker
    naming its id, beats inference from other activity in the chat.
-   The host also asked that the whole agents panel can be folded away: `AGENTS.md` says what
-   its Open button keeps showing, the red count among it.
+   A second exception, which the host also asked for: the whole agents panel can be folded
+   away, rows that need the person included. `AGENTS.md` says what its Open button keeps
+   showing, the red count among it.
 3. **An acknowledgement that only queues says so.** "Sent" means the other side has it.
    If a call only queued the work, its result and its UI say "queued", and there is a
    way to see whether it landed.
