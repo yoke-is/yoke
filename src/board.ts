@@ -20,6 +20,7 @@ import { assigneeChoices } from "./assigneeLogic";
 import { readProjectAccountable } from "./projectAccountableLogic";
 import { accountableChoices, accountableFor, accountablePeople, chosenOption, defaultLabel, PROJECT, sentChoices, sentDefaults, sentPicks, type AccountableFrom, type Member, type MemberNames, type MessageAuthor } from "./accountableLogic";
 import { informedNote, type ArciLists } from "./arciNotice";
+import { roleLabel } from "./directoryLogic";
 import { arciKey, arciLabeller, arciName, arciPerson, resolveArci, type ArciEntry } from "./arciPeople";
 import { taskPanelResize, stopTaskPanelResize } from "./taskPanelResize";
 import { keepingScroll } from "./scroll";
@@ -763,7 +764,7 @@ class Board {
     const label = arciLabeller(choices, (entry) => {
       if (typeof entry === "string") return entry.toLowerCase() === host.toLowerCase() ? "project owner" : undefined;
       const role = roles.get(entry.id);
-      return role ? role[0].toUpperCase() + role.slice(1) : undefined;
+      return role ? roleLabel(role) : undefined;
     });
     const selected = chosenOption(chosen[b.id], choices, host, this.room ? undefined : p?.memberNames);
     const readOnly = !!this.room && !sent?.canChange;
@@ -1406,7 +1407,7 @@ class Board {
       if (!ghost) {
         if (!isDrag(start, { x: e.clientX, y: e.clientY }, 4)) return;
         ghost = card.cloneNode(true) as HTMLElement;
-        ghost.className = "card card-ghost";
+        ghost.className = `card card-ghost${isEpic(b) ? " epic-ghost" : ""}`;
         ghost.style.width = `${card.offsetWidth}px`;
         document.body.append(ghost);
         card.classList.add("lifted");
@@ -2137,12 +2138,15 @@ class Board {
         [CONTEXT_ATTR]: JSON.stringify(epicContext(b, s.done, s.total, s.blocked)),
       },
       rank >= 0 ? this.rankBadge(b, rank + 1) : null,
+      h("p", { class: "epic-kind" }, "EPIC"),
       h("div", { class: "s" }, this.identityPill(b, byId, { priorityControl: this.pill(b) }), this.riskPill(b)),
       // Its line counts held tasks; a hold on the epic itself is said as a task card says it.
       columnOf(b, byId) === "blocked" ? this.why(b, byId) : null,
       h("button", { type: "button", class: "t" }, b.title || b.id),
       epicBoard(s.strip, (id) => void this.open(id)),
-      h("p", { class: "line" }, s.line, h("span", { class: "n" }, ` · ${s.done}/${s.total}`)),
+      h("div", { class: "epic-foot" },
+        h("p", { class: "line" }, s.line, h("span", { class: "n" }, ` · ${s.done}/${s.total}`)),
+        h("span", { class: "epic-status", style: `--dot: ${beadMark(b, this.beads ?? [], byId).color}` }, h("i", { "aria-hidden": "true" }), columnTitle(column))),
     );
     el.addEventListener("click", () => this.open(b.id));
     el.addEventListener("pointerdown", (e) => this.press(e, b, el));
@@ -2603,7 +2607,7 @@ class Board {
     const role = (id: string) => {
       if (id === p?.hostId) return "project owner";
       const r = roles.get(id);
-      return !p ? undefined : !r ? "left" : r === "not let in" ? r : r[0].toUpperCase() + r.slice(1);
+      return !p ? undefined : !r ? "left" : r === "not let in" ? r : roleLabel(r);
     };
     const fields = this.fieldChanges.get(b.id);
     const entries = auditLog(notes, Array.isArray(changes) ? changes : [], role, createdEntry(b), Array.isArray(fields) ? fields : []);
@@ -2749,7 +2753,7 @@ class Board {
       if (entry === host) return "project owner";
       if (typeof entry === "string") return undefined;
       const role = roles.get(entry.id);
-      return !role ? "left" : role === "not let in" ? role : role[0].toUpperCase() + role.slice(1);
+      return !role ? "left" : role === "not let in" ? role : roleLabel(role);
     });
     const identity = { members: p.members, priorNames: p.memberNames, hostId };
     const accountable = accountableFor(b, byId, this.accountable, people, p.host, this.links.messageAuthor, identity);

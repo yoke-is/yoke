@@ -74,7 +74,7 @@ it("fails a run whose step points at a control outside the frame, as a release c
   const { runScene } = await import("./screenshots/scene-repeat.mjs");
   const scene = { query: "", steps: [{ text: "Press Retire", at: ".retire" }], run: async () => ({ selector: ".window" }) };
   await expect(runScene("board-view", scene, scenePage({ x: 200, y: 200, width: 50, height: 20 }).open)).resolves.toBeUndefined();
-  await expect(runScene("board-view", scene, scenePage({ x: 1000, y: 800, width: 50, height: 20 }).open)).rejects.toThrow(
+  await expect(runScene("board-view", scene, scenePage({ x: 1000, y: 800, width: 50, height: 20 }).open, 100)).rejects.toThrow(
     'Scene board-view: Nothing in the picture for "Press Retire" (.retire)',
   );
 });

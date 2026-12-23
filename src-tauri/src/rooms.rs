@@ -1224,14 +1224,40 @@ impl Rooms {
         })
     }
 
-    /// The project room's reusable secret link for `role`, made now if it has none (the
-    /// link carries the room key: show it, never log it). A new link is logged.
-    pub fn link(&self, project: &str, role: room::RoomRole) -> Result<room::LinkView, String> {
-        let (view, made) = self.with(project, |h, _, api| (h.link(role, api), Vec::new()))?;
+    /// The project room's reusable secret link for `role`, made now, working for `lasts` (None:
+    /// until revoked), if it has no live one (the link carries the room key: show it, never log
+    /// it). A new link is logged.
+    pub fn link(
+        &self,
+        project: &str,
+        role: room::RoomRole,
+        lasts: Option<u64>,
+    ) -> Result<room::LinkView, String> {
+        let now = crate::chat::now_ms();
+        let (view, made) = self.with(project, |h, _, api| {
+            (h.link_lasting(role, lasts, api, now), Vec::new())
+        })?;
         if made {
             self.log_link(project, "create", &view.id, Some(role), "revoke the link");
         }
         Ok(view)
+    }
+
+    /// Make the project room's secret link `id` work for `lasts` from now (None: until revoked),
+    /// renewing one that ran out, and log it with the length it had. Its new expiry.
+    pub fn link_lasts(
+        &self,
+        project: &str,
+        id: &str,
+        lasts: Option<u64>,
+    ) -> Result<Option<u64>, String> {
+        let now = crate::chat::now_ms();
+        let (was, expires) = self.with(project, |h, _, api| {
+            (h.set_link_lasts(id, lasts, api, now), Vec::new())
+        })?;
+        let undo = format!("set it to {} again", room::lasts_words(was.lasts));
+        self.log_link(project, "lasts", id, Some(was.role), &undo);
+        Ok(expires)
     }
 
     /// The project room's secret links and invite history, from one read of the relay's
@@ -1594,6 +1620,8 @@ struct Seen {
     requests: Vec<room::JoinRequest>,
     /// Answers made there, so a read an answer overtook isn't kept.
     answers: u64,
+    /// Reads of it that failed since the last one that went through.
+    failures: u32,
 }
 
 impl JoinRooms {
@@ -1632,7 +1660,7 @@ impl JoinRooms {
                         ..Seen::default()
                     };
                 }
-                Some((r.room.clone(), Api::with_token(&r, self.token.clone())))
+                Some((r.room.clone(), self.own.alongside(&r, self.token.clone())))
             }
             None => {
                 *seen = Default::default();
@@ -1679,6 +1707,9 @@ impl room::Members for JoinRooms {
     fn set_name(&self, name: &str) -> Result<bool, String> {
         room::Members::set_name(&self.own, name)
     }
+    fn fresh_connection(&self) {
+        room::Members::fresh_connection(&self.own)
+    }
     /// Both rooms' requests, oldest first; someone who asked in both shows once, as the project
     /// room has them. A failed read of the project room keeps the last list; of the links room,
     /// its last requests, so a links room that stays unreadable can't hold up the project's own.
@@ -1689,10 +1720,22 @@ impl room::Members for JoinRooms {
             let read = room::Members::join_requests(&links);
             let mut seen = self.seen();
             match read {
-                // Unless the room changed or an answer landed while it was read.
-                Ok(list) if seen.room == id && seen.answers == before => seen.requests = list,
-                Ok(_) => {}
-                Err(e) => eprintln!("yoke: reading the requests to join of a links room: {e}"),
+                Ok(list) => {
+                    seen.failures = 0;
+                    // Unless the room changed or an answer landed while it was read.
+                    if seen.room == id && seen.answers == before {
+                        seen.requests = list;
+                    }
+                }
+                // As for the project room's: said only when the read before failed too.
+                Err(e) => {
+                    seen.failures += 1;
+                    if seen.failures >= 2 {
+                        eprintln!(
+                            "yoke: reading the requests to join of a links room failed twice in a row: {e}"
+                        );
+                    }
+                }
             }
             for r in seen.requests.iter().cloned() {
                 if !all.iter().any(|o| o.member == r.member) {
@@ -2705,6 +2748,42 @@ mod tests {
     }
 
     #[test]
+    fn the_links_room_is_read_over_the_project_rooms_connection() {
+        use std::sync::atomic::Ordering;
+        const ITEM_ROOM: &str = "fedcba9876543210fedcba9876543210";
+        let (base, opened, rx) = relay::keep_alive_relay();
+        let d = tempfile::tempdir().unwrap();
+        let token: relay::Token = Arc::new(|| Ok("host-token".into()));
+        let own = room::new_room("p", &base, ROOM, "org_1", 0);
+        let mut item = room::new_room("p", &base, ITEM_ROOM, "org_1", 0);
+        item.item_shares_only = true;
+        save_item_room(d.path(), &item).unwrap();
+        let rooms = JoinRooms::new(
+            Api::with_token(&own, token.clone()),
+            d.path(),
+            "p",
+            &base,
+            token,
+            LinksSeen::default(),
+        );
+        let members = &rooms as &dyn room::Members;
+        assert_eq!(members.join_requests(), Ok(Vec::new()));
+        assert_eq!(members.join_requests(), Ok(Vec::new()));
+        let lines: Vec<String> = rx.try_iter().collect();
+        assert_eq!(lines.len(), 4, "both rooms, read twice: {lines:?}");
+        assert!(lines.iter().any(|l| l.contains(ITEM_ROOM)));
+        assert_eq!(
+            opened.load(Ordering::SeqCst),
+            1,
+            "a read opened a new connection"
+        );
+        // A new socket: both rooms' next reads go over one new connection.
+        members.fresh_connection();
+        assert_eq!(members.join_requests(), Ok(Vec::new()));
+        assert_eq!(opened.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
     fn requests_to_join_from_a_projects_links_room_reach_the_host_and_admit_invites_to_its_own_room(
     ) {
         const ITEM_ROOM: &str = "fedcba9876543210fedcba9876543210";
@@ -2771,6 +2850,11 @@ mod tests {
             ["user_both"],
             "a links room that can't be read holds up none of the project room's requests"
         );
+        assert_eq!(
+            rooms.seen().failures,
+            1,
+            "one failed read of the links room is counted"
+        );
         links_down.store(false, Ordering::SeqCst);
         let listed = members.join_requests().unwrap();
         assert_eq!(
@@ -2780,6 +2864,11 @@ mod tests {
                 .collect::<Vec<_>>(),
             [("user_links", "s_links"), ("user_both", "s_own")],
             "both rooms' requests, oldest first, and one who asked in both shows once"
+        );
+        assert_eq!(
+            rooms.seen().failures,
+            0,
+            "a read that went through starts the count again"
         );
         let before = h.answers();
         assert!(h.set_requests(listed, before));
@@ -3480,6 +3569,68 @@ mod tests {
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0]["action"], "email_unconfirmed");
         assert_eq!(lines[0]["undo"], "withdraw the invite");
+    }
+
+    #[test]
+    fn a_links_length_goes_to_the_relay_and_each_change_is_logged_with_the_length_it_had() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let kept = Arc::clone(&asked);
+        std::thread::spawn(move || {
+            for tcp in l.incoming() {
+                let mut tcp = tcp.unwrap();
+                let request = read_whole(&mut tcp);
+                let reply = if request.starts_with("POST ") {
+                    let made = serde_json::json!({"id": "l1", "secret": "s3cret", "role": "viewer", "reusable": true, "created": 4_000_000_000_000u64 - 604_800_000, "expires": 4_000_000_000_000u64});
+                    json_reply("201 Created", &made.to_string())
+                } else if request.starts_with("PATCH ") && request.contains(r#""lasts":null"#) {
+                    json_reply("200 OK", r#"{"id":"l1","expires":null}"#)
+                } else if request.starts_with("PATCH ") {
+                    json_reply("200 OK", r#"{"id":"l1","expires":4000000000001}"#)
+                } else {
+                    json_reply("200 OK", r#"{"invites":[]}"#)
+                };
+                kept.lock().unwrap().push(request);
+                let _ = std::io::Write::write_all(&mut tcp, reply.as_bytes());
+            }
+        });
+        let d = tempfile::tempdir().unwrap();
+        let r = hosting(d.path(), &base);
+        let week = 604_800_000;
+        let made = r.link("p", RoomRole::Viewer, Some(week)).unwrap();
+        assert_eq!(made.expires, Some(4_000_000_000_000));
+        assert_eq!(
+            r.link_lasts("p", "l1", Some(86_400_000)).unwrap(),
+            Some(4_000_000_000_001)
+        );
+        assert_eq!(r.link_lasts("p", "l1", None).unwrap(), None);
+        let asked = asked.lock().unwrap();
+        let body = |q: &String| q.split("\r\n\r\n").nth(1).unwrap_or_default().to_string();
+        assert!(
+            body(&asked[0]).contains(r#""lasts":604800000"#),
+            "{}",
+            asked[0]
+        );
+        assert!(asked[1].starts_with(&format!("PATCH /api/rooms/{ROOM}/invites/l1 HTTP")));
+        assert!(body(&asked[1]).contains(r#""lasts":86400000"#));
+        let lines = link_log(d.path()).0;
+        let undo: Vec<_> = lines
+            .iter()
+            .map(|l| (l["action"].as_str(), l["undo"].as_str()))
+            .collect();
+        assert_eq!(
+            undo,
+            [
+                (Some("create"), Some("revoke the link")),
+                (Some("lasts"), Some("set it to last 1 week again")),
+                (Some("lasts"), Some("set it to last 1 day again")),
+            ]
+        );
+        assert!(lines
+            .iter()
+            .all(|l| l["link"] == "l1" && l["role"] == "viewer"));
+        assert!(!link_log(d.path()).1.contains("s3cret"));
     }
 
     #[test]
