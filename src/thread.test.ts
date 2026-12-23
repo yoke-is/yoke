@@ -1074,10 +1074,6 @@ describe("oldestWaiting", () => {
     const late = [...passed, note("found.md", { text: "A test timed out.", from: "researcher-1", at: now - 1 })];
     expect(waitState(turns(late)[0]!, now)).toBe("working");
     expect(waitState(turns(late)[0]!, now + 10 * 60_000)).toBe("slow");
-    // Also when Yoke had already asked again enough times to say there was no answer.
-    const asked = { type: "asked_again", id: "asked", at: now - 2, resent: false, retry: 5 } as ChatEvent;
-    expect(waitState(turns([sent("asked", 0), asked])[0]!, now)).toBe("slow");
-    expect(waitState(turns([...late, asked])[0]!, now)).toBe("working");
   });
   it("is null when nothing waits, and leaves out a message left a day ago", () => {
     expect(oldestWaiting([], "Y", now)).toBeNull();

@@ -89,7 +89,7 @@ import { splitLibraryRefs } from "../libraryRefLogic";
 import { libraryPill } from "./libraryPill";
 import { focusMemory, savedMemory, savedMemoryList, savedTrail } from "./memoryView";
 import { connectionsRunning } from "../stopSignal";
-import { nextAsk, triesToTell } from "../thread";
+import { noAnswerYet } from "../thread";
 import { aiStatusNow } from "./listenButton";
 import { readAloudOffered } from "../speech/speaker";
 import type { AgentState } from "../logic";
@@ -1282,6 +1282,8 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   const wait = isReaction(t) && !t.cancelled ? "answered" : waitState(t, Date.now());
   // Shown above the wait it restarted, so the person sees their press took.
   const again = wait === "working" || wait === "slow" ? askedAgainNote(t, name, grouped) : [];
+  // After a few of Yoke's own tries, in that line's place: that there is still no answer.
+  const told = isAskingAgain(t.id) ? null : triesLine(p, t, mine, name, grouped);
   if (server) {
     // Only a message to an agent waits on anything; what people write to each other doesn't.
     const line = t.cook ? requestLine(server.requests[t.id], name, t.answered) : null;
@@ -1297,16 +1299,15 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     }
   }
   else if ((wait === "working" || wait === "slow") && t.cook && stoppedSince(chat.threads.get(p.id) ?? [], t)) f.append(...again, interruptedWait(p, t, name, wait === "slow" && mine, grouped));
-  else if (wait === "working") f.append(...again, working(p, t, target, mine, name, grouped));
+  else if (wait === "working") f.append(...(told ? [told] : again), working(p, t, target, mine, name, grouped));
+  else if (wait === "slow" && told) f.append(told);
   else if (wait === "slow") {
-    const tries = triesToTell(t);
     f.append(
-      // The line that counts Yoke's own tries says it already.
-      ...(tries && !isAskingAgain(t.id) ? [] : again),
+      ...again,
       h(
         "div",
         { class: "working slow" },
-        tries ? triesLine(name, tries, t.askedAgain!.at) : `No answer from ${name} after 10 minutes.`,
+        `No answer from ${name} after 10 minutes.`,
         // Only on the viewer's own message, and only for the host (askAgainButton checks that).
         mine ? askAgainButton(p, t, name, grouped) : null,
       ),
@@ -1315,14 +1316,18 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   return f;
 }
 
-/** That `name` hasn't answered though Yoke asked again `tries` times, last at `at`. It says when Yoke
- *  asks next only while that is still to come: one held back, or due while everything is stopped,
- *  has no time. */
-function triesLine(name: string, tries: number, at: number): string {
-  const next = nextAsk(tries, at);
-  if (next === null) return `${name} hasn't answered. Yoke asked again ${tries} times over about a day and has stopped.`;
-  const when = connectionsRunning() && Date.now() < next ? `, next at ${time(next)}` : "";
-  return `${name} hasn't answered. Yoke has asked again ${tries} times${when}.`;
+/** That `name` hasn't answered though Yoke has asked again a few times, with the press to ask now. It
+ *  says when Yoke last asked, not when it asks next: a try that falls due can still be held back. */
+function triesLine(p: Project, t: Turn, mine: boolean, name: string, grouped: boolean): HTMLElement | null {
+  const none = noAnswerYet(t, Date.now());
+  if (!none) return null;
+  const count = `${none.tries} times${t.askedByHand ? " since you did" : ""}`;
+  return h(
+    "div",
+    { class: "working slow", ...(none.stopped ? {} : { title: `Yoke asks again on its own, less and less often, for about a day while ${name} can take it.` }) },
+    none.stopped ? `${name} hasn't answered. Yoke asked again ${count} and has stopped.` : `${name} hasn't answered. Yoke has asked again ${count}, last at ${time(none.at)}.`,
+    mine ? askAgainButton(p, t, name, grouped) : null,
+  );
 }
 
 /** The press that asks `name` again for an answer to `t`; held while that is under way. The host's

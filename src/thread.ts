@@ -154,6 +154,8 @@ export interface Turn {
   /** The latest time someone asked again for an answer, and whether the words went again.
    *  `retry`: Yoke asked on its own, and this was its retry number, from 1. */
   askedAgain?: { at: number; resent: boolean; retry?: number };
+  /** When a person last asked again for its answer. */
+  askedByHand?: number;
 }
 
 /** Whether `viewer` wrote the turn, so it is drawn as "me". */
@@ -253,6 +255,7 @@ function buildTurns(events: ChatEvent[]): Turn[] {
     }
     if (e.type === "asked_again") {
       const asked = byId.get(e.id);
+      if (asked && !e.retry) asked.askedByHand = Math.max(e.at, asked.askedByHand ?? 0);
       if (asked && e.at >= (asked.askedAgain?.at ?? 0)) asked.askedAgain = { at: e.at, resent: e.resent, ...(e.retry ? { retry: e.retry } : {}) };
       continue;
     }
@@ -313,29 +316,24 @@ function buildTurns(events: ChatEvent[]): Turn[] {
   return out.filter((t) => !deleted.has(t.id) || kept.has(t.group_id));
 }
 
-/** How many times Yoke asks again on its own for an unanswered message (`RETRY_MINUTES` in
+/** How many times Yoke asks again on its own for an unanswered message (`RETRIES` in
  *  src-tauri/src/chat/ask_again.rs). */
 export const AUTO_RETRIES = 13;
 /** After this many the thread says there is no answer: about five minutes after the message. */
 const TELL_AFTER = 5;
 
-/** How many times Yoke has asked again on its own for `t`, once that is worth telling the person;
- *  else null. Word from an agent it was handed to starts the wait over. */
-export function triesToTell(t: Turn): number | null {
-  const asked = t.askedAgain;
-  return asked?.retry && asked.retry >= TELL_AFTER && asked.at >= (t.foundAt ?? 0) ? asked.retry : null;
-}
-
-/** When Yoke asks again next, after its own ask `tries` at `at`: twice the wait before that one
- *  (`retry_gap` in src-tauri/src/chat/ask_again.rs). Null after the last. */
-export function nextAsk(tries: number, at: number): number | null {
-  return tries < AUTO_RETRIES ? at + 10_000 * 2 ** tries : null;
+/** What the thread says of a message Yoke has asked for again on its own often enough without any word
+ *  from its agent, a progress note included; else null. Yoke stops after its last try, or a day after
+ *  the message was sent or a person last asked. */
+export function noAnswerYet(t: Turn, now: number): { tries: number; at: number; stopped: boolean } | null {
+  const { retry, at } = t.askedAgain ?? {};
+  if (!retry || !at || retry < TELL_AFTER || t.replies.length) return null;
+  return { tries: retry, at, stopped: retry >= AUTO_RETRIES || now - (t.askedByHand ?? t.at) >= WAIT_COUNTED_MS };
 }
 
 export function waitState(t: Turn, now: number): "answered" | "cancelled" | "working" | "slow" {
   if (t.answered) return "answered";
   if (t.cancelled) return "cancelled";
-  if (triesToTell(t)) return "slow";
   return now - waitingSince(t) >= SLOW_MS ? "slow" : "working";
 }
 

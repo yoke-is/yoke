@@ -780,8 +780,8 @@ pub struct Threads {
     /// The host's messages being sent now (thread, project and words), so the same words can't
     /// go twice at once.
     sending: Mutex<HashSet<String>>,
-    /// When each message (thread/id) last had a retry due that Yoke didn't send, so one held back
-    /// is looked at again only every so often.
+    /// By message (thread/id): until when its next retry is held back, and whether a send of its
+    /// words may have arrived unconfirmed.
     retry_held: Mutex<HashMap<String, ask_again::Held>>,
     /// Whether this process asks again on its own for unanswered messages. Only the app does: a
     /// second process polling the same thread (yoke-chat) could otherwise send the same retry.
@@ -2713,6 +2713,15 @@ struct Asked {
     interrupted: bool,
 }
 
+impl Asked {
+    /// The agent it went to: the lead when it named none.
+    fn agent(&self) -> &str {
+        self.cook
+            .as_deref()
+            .unwrap_or(crate::bridge::CHIEF_OF_STAFF)
+    }
+}
+
 impl OpenIndex {
     fn add(&mut self, event: &Event) {
         // Yoke's own lines about a request name no file, and are for the person.
@@ -2827,9 +2836,21 @@ impl OpenIndex {
             }
             Event::Interrupted { at, to, cook, .. } => {
                 for m in self.asked.iter_mut() {
-                    let its_agent = m.cook.as_ref().is_none_or(|c| c == cook);
-                    if m.to == *to && its_agent && *at >= m.asked {
+                    if m.to == *to && m.agent() == cook && *at >= m.asked {
                         m.interrupted = true;
+                    }
+                }
+            }
+            // Told to go on, it can answer again. A line typed but not entered told it nothing.
+            Event::Steered {
+                to,
+                cook,
+                entered: true,
+                ..
+            } => {
+                for m in self.asked.iter_mut() {
+                    if m.to == *to && m.agent() == cook {
+                        m.interrupted = false;
                     }
                 }
             }

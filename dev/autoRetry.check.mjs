@@ -1,6 +1,6 @@
 // Run with: python3 scripts/check-ui.py [--base origin/main] -- node dev/autoRetry.check.mjs OUT_DIR
 // A message Yoke has asked again for on its own says, under that message, which retry it is on,
-// and its wait counts from that retry. After a few it says there is no answer, and when Yoke asks next.
+// and its wait counts from that retry. After a few it says there is no answer, beside the wait and Ask again.
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -49,7 +49,7 @@ try {
   assert.match(under[1] ?? '', /^Waiting for /, `Its wait counts from that retry: ${JSON.stringify(under)}`);
   const told = await thread.locator('.working.slow').innerText();
   console.log(`After five tries: ${JSON.stringify(told)}`);
-  assert.match(told, /^AD hasn't answered\. Yoke has asked again 5 times, next at \d+:\d\d.*\.\s*Ask again$/);
+  assert.match(told, /^AD hasn't answered\. Yoke has asked again 5 times, last at \d+:\d\d.*\.\s*Ask again$/);
   assert.equal(await thread.getByRole('button', { name: 'Ask again', exact: true }).isEnabled(), true, 'Ask again stays available');
   const title = await thread.locator('.asked-again').getAttribute('title');
   assert.match(title ?? '', /^Yoke asked again on its own: /);

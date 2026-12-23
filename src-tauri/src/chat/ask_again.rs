@@ -13,8 +13,8 @@
 //! swarm says their delivery failed to an agent that is free to take them. It sends nothing while
 //! delivery isn't known, the agent is paused, held or was interrupted, or a helper has the
 //! message; those wait for a person's Ask again. A retry whose own send fails is tried again after
-//! the gap that follows. When that send may have arrived all the same, the next words say they may
-//! be a second copy (known limit: not after Yoke restarts, which forgets it).
+//! the gap that follows. When that send may have arrived all the same, its words say from then
+//! on that they may be a second copy (known limit: not after Yoke restarts, which forgets it).
 
 use super::*;
 
@@ -24,18 +24,10 @@ const QUOTED: usize = 200;
 /// How long Yoke waits before the first of its own retries; each later wait is twice the last.
 const FIRST_GAP_MS: u64 = 10 * 1000;
 
-/// For how many minutes after a message Yoke asks again on its own: as long as it looks for replies.
-const RETRY_MINUTES: u64 = POLL_FOR_MS / 60_000;
-
-/// How many retries fit in [`RETRY_MINUTES`]: 13, the last 22 h 45 min after the message.
-const RETRIES: u8 = {
-    let (mut n, mut last) = (0, FIRST_GAP_MS);
-    while last < RETRY_MINUTES * 60_000 {
-        n += 1;
-        last += FIRST_GAP_MS << n;
-    }
-    n
-};
+/// How many retries Yoke makes on its own (`AUTO_RETRIES` in src/thread.ts is the same number). The
+/// 13th falls 22 h 45 min after the message; one more would fall after its replies stop being looked
+/// for (`POLL_FOR_MS`).
+const RETRIES: u8 = 13;
 
 /// How long a retry that was due but held back waits before it is looked at again.
 const HELD_MS: u64 = 30 * 1000;
@@ -43,14 +35,14 @@ const HELD_MS: u64 = 30 * 1000;
 /// Ahead of a message's words when an earlier send of them may have arrived.
 const MAYBE_SENT: &str = "(Note from Yoke: this message may have reached you before. If it did, this is that same message, not a new request: do its work once.)";
 
-/// A message whose own retry was due and didn't go.
+/// What Yoke keeps of a message whose asking again didn't go as it should.
 #[derive(Default)]
 pub(super) struct Held {
-    /// When it may be looked at again.
+    /// When its next retry may be looked at again.
     until: u64,
-    /// How many sends in a row failed.
+    /// How many of its retries in a row failed to send.
     failed: u8,
-    /// One of those may have arrived.
+    /// A send of its words that wasn't confirmed may have arrived. No later send can rule that out.
     maybe_sent: bool,
 }
 
@@ -125,9 +117,24 @@ impl Threads {
                 now_ms(),
             )?
             .ok_or_else(|| BridgeError::Invalid("that message wasn't asked again".into()))?;
-        let mut held = self.retry_held.lock().unwrap_or_else(|e| e.into_inner());
-        held.remove(&format!("{thread}/{message}"));
+        self.asked_now(thread, message);
         Ok(asked)
+    }
+
+    /// `message` was just asked again: its next retry is held back by nothing before that.
+    fn asked_now(&self, thread: &str, message: &str) {
+        let mut all = self.retry_held.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(held) = all.get_mut(&format!("{thread}/{message}")) {
+            (held.until, held.failed) = (0, 0);
+        }
+    }
+
+    /// A send of `message`'s words wasn't confirmed and may have arrived.
+    fn may_have_arrived(&self, thread: &str, message: &str) {
+        let mut all = self.retry_held.lock().unwrap_or_else(|e| e.into_inner());
+        all.entry(format!("{thread}/{message}"))
+            .or_default()
+            .maybe_sent = true;
     }
 
     /// Yoke's own retries: asks again for each of the host's messages in `thread` whose next
@@ -156,20 +163,18 @@ impl Threads {
                 continue;
             }
             let key = format!("{thread}/{id}");
-            let maybe_sent = {
-                let held = self.retry_held.lock().unwrap_or_else(|e| e.into_inner());
-                let held = held.get(&key);
-                if held.is_some_and(|h| now < h.until) {
+            {
+                let all = self.retry_held.lock().unwrap_or_else(|e| e.into_inner());
+                if all.get(&key).is_some_and(|held| now < held.until) {
                     continue;
                 }
-                held.is_some_and(|h| h.maybe_sent)
-            };
-            let sent = self.retry(bridge, thread, &id, retry, now, maybe_sent);
-            let mut all = self.retry_held.lock().unwrap_or_else(|e| e.into_inner());
+            }
+            let sent = self.retry(bridge, thread, &id, retry, now);
             if matches!(sent, Ok(true)) {
-                all.remove(&key);
+                self.asked_now(thread, &id);
                 continue;
             }
+            let mut all = self.retry_held.lock().unwrap_or_else(|e| e.into_inner());
             let held = all.entry(key).or_default();
             match sent {
                 Ok(_) => held.until = now + HELD_MS,
@@ -180,13 +185,6 @@ impl Threads {
                     held.failed = held.failed.saturating_add(1);
                     let gap = retry - 1 + held.failed.min(RETRIES);
                     held.until = now + retry_gap(gap.min(RETRIES - 1)).unwrap_or(POLL_FOR_MS);
-                    // Lost after the ticket command ran, the send may have been queued.
-                    held.maybe_sent |= matches!(
-                        e,
-                        BridgeError::Unconfirmed(_)
-                            | BridgeError::Unreachable(_)
-                            | BridgeError::Timeout(_)
-                    );
                 }
             }
         }
@@ -194,7 +192,7 @@ impl Threads {
 
     /// Retry number `retry` for the host's message `message`, unless it was asked again by hand,
     /// answered or cancelled since it fell due, or is being asked again or cancelled now. Whether
-    /// it went. `maybe_sent`: an earlier try's send may have arrived.
+    /// it went.
     fn retry(
         &self,
         bridge: &KitchenBridge,
@@ -202,7 +200,6 @@ impl Threads {
         message: &str,
         retry: u8,
         now: u64,
-        maybe_sent: bool,
     ) -> Result<bool> {
         let Ok(_active) = self.agent_enter(thread, message) else {
             return Ok(false);
@@ -220,13 +217,12 @@ impl Threads {
         }) else {
             return Ok(false);
         };
-        let noted = maybe_sent.then(|| format!("{MAYBE_SENT}\n\n{text}"));
         let e = self.ask(
             bridge,
             thread,
             &events,
             message,
-            noted.as_deref().unwrap_or(text),
+            text,
             context,
             Some(retry),
             now,
@@ -312,8 +308,20 @@ impl Threads {
         {
             return Ok(None);
         }
+        // Sending to an agent on another Mac may decline a permission prompt it is at, or tell the
+        // person it couldn't. That is for a message a person just sent: Yoke's own waits instead.
+        if retry.is_some() && !crate::remote_recovery::at_no_prompt(bridge, &project, &agent) {
+            return Ok(None);
+        }
+        let maybe_sent = {
+            let all = self.retry_held.lock().unwrap_or_else(|e| e.into_inner());
+            all.get(&format!("{thread}/{message}"))
+                .is_some_and(|held| held.maybe_sent)
+        };
         let (resent, words) = if has {
             (false, reminder(message, at, now, text))
+        } else if maybe_sent {
+            (true, format!("{MAYBE_SENT}\n\n{text}"))
         } else {
             (true, text.to_string())
         };
@@ -332,7 +340,19 @@ impl Threads {
             thread,
             self,
             false,
-        )?;
+        );
+        // Lost after the ticket command ran, the words may have been queued.
+        if resent
+            && matches!(
+                sent,
+                Err(BridgeError::Unconfirmed(_)
+                    | BridgeError::Unreachable(_)
+                    | BridgeError::Timeout(_))
+            )
+        {
+            self.may_have_arrived(thread, message);
+        }
+        let sent = sent?;
         // A retry is Yoke's doing, not the person's: it never counts as them writing.
         let author = match retry {
             Some(_) => notice,
@@ -350,7 +370,13 @@ impl Threads {
             author,
         };
         let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
-        self.append(thread, std::slice::from_ref(&e))?;
+        if let Err(err) = self.append(thread, std::slice::from_ref(&e)) {
+            // They went, and the thread doesn't know it.
+            if resent {
+                self.may_have_arrived(thread, message);
+            }
+            return Err(err.into());
+        }
         Ok(Some(e))
     }
 }
@@ -839,7 +865,7 @@ mod tests {
     }
 
     #[test]
-    fn words_that_may_have_arrived_go_again_saying_so_until_a_send_is_confirmed() {
+    fn words_that_may_have_arrived_say_so_each_time_they_go_again() {
         let s = Swarm::on(LOCAL);
         s.message("m1", "t0");
         failed(&s);
@@ -851,8 +877,113 @@ mod tests {
         let sent = tickets(&s);
         assert!(!sent[0].contains(MAYBE_SENT));
         assert!(sent[1].contains(MAYBE_SENT) && sent[1].contains("Fix the login page"));
-        // That one was confirmed, and the swarm says it failed: it can't have arrived.
-        assert!(!sent[2].contains(MAYBE_SENT));
+        // That one was confirmed and then failed, which says nothing of the first.
+        assert!(sent[2].contains(MAYBE_SENT));
+        // Nor does a person asking again.
+        ask(&s).unwrap();
+        assert!(tickets(&s)[3].contains(MAYBE_SENT));
+    }
+
+    #[test]
+    fn words_that_went_but_could_not_be_recorded_say_so_when_they_go_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t0");
+        failed(&s);
+        let thread = (s.rig.bridge.store().dir()).join(format!("threads/{}.jsonl", s.project.id));
+        let writable = |mode| fs::set_permissions(&thread, fs::Permissions::from_mode(mode));
+        writable(0o400).unwrap();
+        assert_eq!(retries(&s, 10, 10), vec![10]);
+        writable(0o600).unwrap();
+        assert_eq!(retry_lines(&s), Vec::<u8>::new());
+        assert_eq!(retries(&s, 20, 30), vec![30]);
+        assert!(tickets(&s)[1].contains(MAYBE_SENT));
+    }
+
+    #[test]
+    fn a_reminder_whose_send_failed_quotes_only_the_message() {
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t0");
+        s.says(&[("sous", idle())], &[("t0", "sous", "delivered")]);
+        let fails = s.rig.dir.path().join("ticket-fails");
+        fs::write(&fails, "timed out").unwrap();
+        assert_eq!(retries(&s, 0, 20), vec![10]);
+        fs::remove_file(&fails).unwrap();
+        assert_eq!(retries(&s, 30, 30), vec![30]);
+        assert!(tickets(&s)[1].contains("It began: “Fix the login page”"));
+    }
+
+    #[test]
+    fn words_sent_by_hand_that_may_have_arrived_say_so_when_yoke_sends_them() {
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t0");
+        failed(&s);
+        let fails = s.rig.dir.path().join("ticket-fails");
+        fs::write(&fails, "timed out").unwrap();
+        assert!(ask(&s).is_err());
+        fs::remove_file(&fails).unwrap();
+        assert_eq!(retries(&s, 10, 10), vec![10]);
+        assert!(tickets(&s)[1].contains(MAYBE_SENT));
+    }
+
+    #[test]
+    fn another_agents_interrupt_leaves_a_message_to_the_lead_alone_and_going_on_ends_its_own() {
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t0");
+        failed(&s);
+        let interrupt = |cook: &str, second: u64| {
+            s.add(Event::Interrupted {
+                id: format!("i{second}"),
+                at: s.sent + second * 1000,
+                to: s.project.id.clone(),
+                label: "AP".into(),
+                cook: cook.into(),
+                author: Author::default(),
+            })
+        };
+        interrupt("basil", 5);
+        assert_eq!(retries(&s, 10, 20), vec![10]);
+        interrupt("sous", 25);
+        assert_eq!(retries(&s, 30, 60), Vec::<u64>::new());
+        let steer = |second: u64, entered: bool| {
+            s.add(Event::Steered {
+                id: format!("s{second}"),
+                at: s.sent + second * 1000,
+                text: "go on".into(),
+                to: s.project.id.clone(),
+                label: "AP".into(),
+                cook: "sous".into(),
+                entered,
+                author: Author::default(),
+            })
+        };
+        // Typed but not entered, the agent hasn't been told anything.
+        steer(65, false);
+        assert_eq!(retries(&s, 70, 80), Vec::<u64>::new());
+        steer(85, true);
+        assert_eq!(retries(&s, 90, 90), vec![90]);
+    }
+
+    #[test]
+    fn a_retry_waits_while_an_agent_on_another_mac_is_at_a_prompt() {
+        let s = Swarm::on("box");
+        s.message("m1", "t0");
+        s.says(&[("sous", idle())], &[("t0", "sous", "delivered")]);
+        let screen = |lines: &[&str]| {
+            let peek = serde_json::json!({"state": "idle", "lines": lines});
+            fs::write(s.rig.dir.path().join("peek.json"), peek.to_string()).unwrap();
+        };
+        screen(&[
+            "Do you want to proceed?",
+            "❯ 1. Yes",
+            "  2. No, and tell Claude what to do differently (esc)",
+        ]);
+        let before = s.threads.load(&s.project.id).unwrap();
+        assert_eq!(retries(&s, 0, 300), Vec::<u64>::new());
+        assert!(!s.rig.calls().iter().any(|c| c[0] == "press"));
+        assert_eq!(s.threads.load(&s.project.id).unwrap(), before);
+        screen(&["Ready"]);
+        assert_eq!(retries(&s, 330, 330), vec![330]);
     }
 
     #[test]
