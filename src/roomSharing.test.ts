@@ -421,6 +421,7 @@ it("keeps the next address typed while an invite goes, without saying Sent besid
   box().dispatchEvent(new Event("input"));
   went({ how: "emailed", invite: "i1" });
   await vi.waitFor(() => expect(document.querySelector(".share-sent")?.textContent).toBe("Emailed to ada@example.com"));
+  expect(document.querySelector<HTMLElement>(".share-sent")?.title).toBe("Whoever opens the link first can join. Signed in with this address, they may get in without your Admit.");
   expect(box().value).toBe("bo@example.com");
   expect(sendButton().textContent).toBe("Email invite");
 });
@@ -471,6 +472,7 @@ it("doesn't say Sent when the invite only opened in the mail app, or didn't go",
   document.querySelector<HTMLInputElement>("input.room-email")!.value = "ada@example.com";
   sendButton().click();
   await vi.waitFor(() => expect(document.querySelector(".share-sent")?.textContent).toBe("Mail opened for ada@example.com"));
+  expect(document.querySelector<HTMLElement>(".share-sent")?.title).toBe("Whoever opens the link first can join: send it only to them. Signed in with this address, they may get in without your Admit.");
   expect(sendButton().textContent).toBe("Email invite");
   answers.mockImplementation(async (cmd: string) => {
     if (cmd === "room_view") return openRoom;
