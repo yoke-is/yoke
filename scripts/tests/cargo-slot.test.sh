@@ -187,7 +187,7 @@ for whole in "test" "+stable t" "test $F" "test --lib $F -- --quiet" "test $F --
   expect "on hold, '$whole' is refused" "75 0" "$(held $whole)"
 done
 expect "with the reason" yes "$(held test >/dev/null; grep -q 'battery at 40%; the lead lifts it' "$tmp/err" && echo yes)"
-for part in "test $F yoked::tests::one" "test --lib $F -- --quiet --exact a::b" "test $F --test files" "test --test node_e2e joins" "test -p yoke-redact" "test --no-run $F" "build" "clippy --all-targets" "check --quiet"; do
+for part in "test $F yoked::tests::one" "test --lib $F -- --quiet --exact a::b" "test $F --test files" "test --test node_e2e joins" "test joins --test node_e2e" "test --no-run --test node_e2e" "test -p yoke-redact" "test --no-run $F" "build" "clippy --all-targets" "check --quiet"; do
   # shellcheck disable=SC2086
   expect "on hold, '$part' still runs" "0 1" "$(held $part)"
 done
@@ -196,11 +196,12 @@ rm "$YOKE_BUILD_HOLD"
 expect "lifting it lets the whole suite run" "0 1" "$(held test)"
 # The hold is set while a run waits for a slot.
 fresh; mkdir -p "$tmp/busy"
-YOKE_CARGO_SLOTS=1 STUB_DIR="$tmp/busy" bash "$script" build >/dev/null 2>&1 & busy=$!
-until [ -e "$YOKE_CARGO_SLOT_DIR/0/owner" ]; do sleep 0.05; done
+soon() { for _ in $(seq 600); do "$@" 2>/dev/null && return; sleep 0.05; done; echo "FAIL not within 30 s: $*"; failures=$((failures + 1)); }
+YOKE_SLOT_DIR="$YOKE_CARGO_SLOT_DIR" YOKE_SLOTS=1 bash "$slot" -- bash -c 'until [ -e "$1" ]; do sleep 0.05; done' - "$tmp/busy/done" & busy=$!
+soon test -e "$YOKE_CARGO_SLOT_DIR/0/owner"
 YOKE_CARGO_SLOTS=1 bash "$script" test > "$tmp/out" 2> "$tmp/err" & waiting=$!
-until grep -q waiting "$tmp/err"; do sleep 0.05; done
-echo late > "$YOKE_BUILD_HOLD"; wait "$busy"; wait "$waiting"
+soon grep -q waiting "$tmp/err"
+echo late > "$YOKE_BUILD_HOLD"; touch "$tmp/busy/done"; wait "$busy"; wait "$waiting"
 expect "a hold set during the slot wait refuses the run" "75 0" "$? $(grep -c '^args:' "$tmp/out")"
 rm "$YOKE_BUILD_HOLD"
 

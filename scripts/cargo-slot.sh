@@ -101,24 +101,25 @@ check_floor() {
 }
 # Whether these cargo arguments run a whole suite: `test` with no test, test file or package named.
 whole_suite() {
-  local after="" named="" e2e=""
+  local after="" some="" file="" e2e=""
   case "${1:-}" in +*) shift ;; esac
   case "${1:-}" in test|t) shift ;; *) return 1 ;; esac
   while [ $# -gt 0 ]; do
     case "$1" in
       --) after=1 ;;
-      --test) if [ "${2:-}" = node_e2e ]; then e2e=1; else named=1; fi; shift ;;
+      --test) if [ "${2:-}" = node_e2e ]; then e2e=1; else file=1; fi; shift ;;
       --test=node_e2e) e2e=1 ;;
-      --help|-h|--no-run|--list|--test=*|--package=*|-p?*) named=1 ;;
-      --package|-p) named=1; shift ;;
+      --help|-h|--no-run|--list) some=1 ;;
+      --test=*|--package=*|-p?*) file=1 ;;
+      --package|-p) file=1; shift ;;
       --features|-F|--manifest-path|--target-dir|--target|--profile|--jobs|-j|--color|--message-format|--config|-Z|--exclude) shift ;;
       --test-threads|--skip|--format|--logfile) [ -z "$after" ] || shift ;;
       -*) ;;
-      *) named=1; e2e="" ;;
+      *) some=1 ;;
     esac
     [ $# -eq 0 ] || shift
   done
-  [ -z "$named" ] || [ -n "$e2e" ]
+  [ -z "$some" ] && { [ -n "$e2e" ] || [ -z "$file" ]; }
 }
 # Refuses (exit 75) a whole suite while this Mac is on hold, before the slot wait and again after it.
 check_hold() {
