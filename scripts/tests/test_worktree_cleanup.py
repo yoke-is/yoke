@@ -434,6 +434,12 @@ class ReaderTest(unittest.TestCase):
             result.stdout = "p424242\nf3\nn/work/old/source.ts\n"
             with self.assertRaisesRegex(RuntimeError, "unavailable"):
                 reader.snapshot()
+            for odd in ("p424242\nfcwd\nn/work\nmore\n", "p424242\nfcwd\nn/work\n\n", "n/work\np424242\nfcwd\nn/work\n"):
+                result.stdout = odd
+                with self.assertRaisesRegex(ValueError, "open files"):
+                    reader.snapshot()
+            result.stdout = "p424242\nfcwd\nn/work/a\u2028b\n"
+            self.assertEqual(reader.snapshot()["paths"], ["/work/a\u2028b"])
             result.stderr = "permission denied"
             with self.assertRaisesRegex(RuntimeError, "incomplete"):
                 reader.snapshot()
@@ -765,7 +771,10 @@ class ProjectTest(unittest.TestCase):
         target.rename(mine)
         manifest = self.home / "m.jsonl"
         other = {"worktree": str(path), "artifact": "src-tauri/target", "action": "removing", "inode": 1}
+        ended = {**other, "inode": mine.stat().st_ino}
         for lines in ("", "not json\n[]\n", json.dumps(other) + "\n",
+                      json.dumps(ended) + "\n" + json.dumps({**other, "action": "removed"}) + "\n",
+                      json.dumps(ended) + "\n" + json.dumps({**ended, "action": "put-back"}) + "\n",
                       json.dumps({**other, "worktree": "/else", "inode": mine.stat().st_ino}) + "\n"):
             manifest.write_text(lines)
             self.look()

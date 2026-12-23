@@ -13,8 +13,8 @@ The app must be open; other Macs are reached over the connection the app already
 that was asleep, or whose check failed, is tried again after six hours. One checkout that can't be
 checked doesn't hold up the project's others.
 
-Stop ends it. A look under way ends at once on this Mac; on another Mac its commands, which remove
-nothing, may finish. A removal under way finishes the one worktree it is on, and nothing more is removed until
+Stop ends it. A look under way ends at once on this Mac; on another Mac it may finish. A look
+removes nothing; the only thing it can change is to undo a cut-off removal, as below. A removal under way finishes the one worktree it is on, and nothing more is removed until
 Resume.
 
 ## What goes

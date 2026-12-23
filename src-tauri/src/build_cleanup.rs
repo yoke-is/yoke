@@ -217,8 +217,9 @@ exec nice -n 10 \"$py\" -I - {args} <<'YOKE_BUILD_CLEANUP'\n{SCRIPT}\nYOKE_BUILD
 #[derive(Deserialize)]
 struct Report {
     mode: String,
+    /// None in a refusal only.
     #[serde(default)]
-    items: Vec<Item>,
+    items: Option<Vec<Item>>,
     #[serde(default)]
     free_bytes: Option<Free>,
     #[serde(default)]
@@ -273,6 +274,9 @@ fn report(out: &Output, mode: &str) -> std::result::Result<Report, NoReport> {
             r.reason.unwrap_or_else(|| "the check was refused".into()),
         ));
     }
+    if r.items.is_none() {
+        return Err(NoReport::Lost("the check's report is incomplete".into()));
+    }
     Ok(r)
 }
 
@@ -323,7 +327,12 @@ fn clean(
         Err(NoReport::Refused(e) | NoReport::Lost(e)) => return failed(run, e),
     };
     let mut found: BTreeMap<String, Vec<Cleared>> = BTreeMap::new();
-    for i in look.items.iter().filter(|i| i.action == "would-remove") {
+    for i in look
+        .items
+        .iter()
+        .flatten()
+        .filter(|i| i.action == "would-remove")
+    {
         found
             .entry(i.worktree.clone())
             .or_default()
@@ -360,14 +369,18 @@ fn clean(
             run.free_before.get_or_insert(free.before);
             run.free_after = Some(free.after);
         }
-        for i in &removed.items {
+        for i in removed.items.iter().flatten() {
             match i.action.as_str() {
                 "removed" => run.cleared.push(cleared(&i.worktree, &i.artifact)),
                 "error" => run.unconfirmed = Some(i.worktree.clone()),
                 _ => {}
             }
         }
-        let error = removed.items.into_iter().find(|i| i.action == "error");
+        let error = removed
+            .items
+            .into_iter()
+            .flatten()
+            .find(|i| i.action == "error");
         let why = removed.stopped.or(error.map(|i| {
             i.reason
                 .unwrap_or_else(|| "a folder couldn't be removed".into())
@@ -702,6 +715,7 @@ mod tests {
         for (answer, unconfirmed) in [
             (Err("timed out".to_string()), Some("/a")),
             (Ok("not a report".into()), Some("/a")),
+            (Ok(r#"{"mode":"apply"}"#.into()), Some("/a")),
             (
                 Ok(r#"{"mode":"apply","items":[{"worktree":"/a","artifact":"node_modules","action":"error","reason":"disk"}]}"#.into()),
                 Some("/a"),

@@ -64,14 +64,17 @@ def process_paths(text):
     rows = {}
     pid = descriptor = None
     cwd = set()
-    for line in text.splitlines():
+    # Not splitlines: a path may hold one of the other characters that ends a line there.
+    for line in text.removesuffix("\n").split("\n") if text else ():
         if line.startswith("p"):
             pid = int(line[1:])
             rows.setdefault(pid, [])
             descriptor = None
+        elif pid is None or line[:1] not in ("f", "n"):
+            raise ValueError("unreadable list of open files")
         elif line.startswith("f"):
             descriptor = line[1:]
-        elif line.startswith("n") and pid is not None and line[1:].startswith("/"):
+        elif line[1:].startswith("/"):
             rows[pid].append(line[1:])
             if descriptor == "cwd":
                 cwd.add(pid)
@@ -569,14 +572,19 @@ def end_cleanly():
 
 
 def claims(manifest):
-    """(worktree, artifact) to the number of the folder last set aside there, which a rename keeps."""
+    """(worktree, artifact) to the number of the folder set aside there and not heard of since, which
+    a rename keeps. A claim whose end is known is over: the number may go to someone's new folder."""
     found = {}
     with contextlib.suppress(FileNotFoundError), open(manifest, encoding="utf-8", errors="replace") as lines:
         for line in lines:
             with contextlib.suppress(ValueError):
                 row = json.loads(line)
-                if isinstance(row, dict) and row.get("action") == "removing":
-                    found[str(row.get("worktree")), str(row.get("artifact"))] = row.get("inode")
+                if isinstance(row, dict):
+                    key = str(row.get("worktree")), str(row.get("artifact"))
+                    if row.get("action") == "removing":
+                        found[key] = row.get("inode")
+                    else:
+                        found.pop(key, None)
     return found
 
 
@@ -596,9 +604,10 @@ def put_back(repo, manifest):
                 inode = left.stat().st_ino
                 if claimed.get((tree["path"], name)) != inode:
                     continue
-                record(manifest, {"worktree": tree["path"], "artifact": name, "action": "put-back", "inode": inode, "at": int(time.time())})
                 (left / MADE_BY[name]).touch()
                 left.rename(artifact)
+                # Written last: it ends the claim, without which the folder couldn't be put back.
+                record(manifest, {"worktree": tree["path"], "artifact": name, "action": "put-back", "inode": inode, "at": int(time.time())})
 
 
 def project(folder, swarm=None, apply=False, only=None, most=MOST, manifest=None):
