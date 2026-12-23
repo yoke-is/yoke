@@ -855,8 +855,8 @@ impl Rooms {
     /// Stop sharing through the host's room `room` on `server` for good (its guests are cut off
     /// and its links stop working), then forget it here: its project can open a new room. For a
     /// moved project, either of its rooms ends both, the old one first, so nothing still lets
-    /// people in when the new one can't be deleted. What ended: only the old one when that
-    /// was asked for and the server keeps the project in the new one.
+    /// people in when the new one can't be deleted. What ended: only the old one when the server
+    /// keeps the project in the new one.
     pub fn delete(&self, room: &str, server: &str) -> Result<Ended, String> {
         if !self.trusts(server) {
             return Err("That project is shared on a server Yoke doesn't know.".into());
@@ -883,16 +883,17 @@ impl Rooms {
         if !same_relay(&on, server) || !self.trusts(&relay) {
             return Err("That project is no longer shared on that server.".into());
         }
-        if let Some(f) = from.as_ref().filter(|f| self.trusts(&f.relay)) {
+        let old = from.as_ref().filter(|f| self.trusts(&f.relay));
+        if let Some(f) = old {
             relay::delete_room(&f.relay, &self.token, &f.room).map_err(|e| {
                 eprintln!("yoke: deleting the room a project moved from: {e}");
                 OLD_ROOM_KEPT.to_string()
             })?;
         }
         match relay::delete_room(&relay, &self.token, &now) {
-            Err(e) if e == relay::KEPT_ON_SERVER && now != room => {
+            Err(e) if e == relay::KEPT_ON_SERVER && old.is_some() => {
                 return Ok(Ended {
-                    rooms: vec![room.to_string()],
+                    rooms: old.map(|f| f.room.clone()).into_iter().collect(),
                     still_shared: true,
                 });
             }
@@ -2634,6 +2635,30 @@ mod tests {
             "still shared from the server"
         );
         assert_eq!(listed(&r).len(), 1);
+    }
+
+    #[test]
+    fn stop_sharing_a_server_kept_project_says_its_old_room_ended() {
+        let d = tempfile::tempdir().unwrap();
+        let (own, seen) = relay_routes(|line| {
+            if line.starts_with("GET /api/rooms ") {
+                let body = format!(
+                    r#"{{"rooms":[{{"room":"{ROOM}","org":"o","kind":"project","created":9,"on_server":true}}],"quota":50}}"#
+                );
+                return json_reply("200 OK", &body);
+            }
+            json_reply("409 Conflict", r#"{"error":"tasks_on_server"}"#)
+        });
+        std::thread::spawn(move || seen.into_iter().for_each(drop));
+        let (test, test_held) = server(&[OLD_ROOM], &Arc::default());
+        let r = on_servers(d.path(), &own, &test);
+        let old = room::new_room("Moved", &test, OLD_ROOM, "org_1", 0);
+        HostRoom::new(d.path(), old.moved_to(&own, ROOM, "org_1", "host", 0)).unwrap();
+
+        // The new room was listed before the server kept the project, so it still had the button.
+        assert_eq!(r.delete(ROOM, &own).unwrap(), ended(&[OLD_ROOM], true));
+        assert!(test_held.lock().unwrap().is_empty());
+        assert!(room::path(d.path(), "Moved").exists());
     }
 
     #[test]
