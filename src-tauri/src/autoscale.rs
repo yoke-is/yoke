@@ -1601,6 +1601,9 @@ impl Live<'_> {
         if crate::chat::Threads::new(self.b.store().dir()).holds_message(self.b, p, &c.name) {
             return Err("A person's message still waits for that agent".into());
         }
+        if self.paused() {
+            return Err("Staffing is paused".into());
+        }
         // Kitchen checks for active and queued work again immediately before the
         // command. A separate Kitchen client can still enqueue during that gap.
         crate::agents::clock_out(self.b, p, &c.name, false).map_err(action_error)?;

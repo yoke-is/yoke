@@ -281,7 +281,12 @@ pub fn look(
         }
     }
     crate::agents::check_idle(b, project, cook)?;
-    if threads.holds_message(b, project, cook) || stopped() {
+    if threads.holds_message(b, project, cook) {
+        return Ok(Look::Waiting);
+    }
+    // That may have asked another swarm, long enough for work to arrive.
+    crate::agents::check_idle(b, project, cook)?;
+    if stopped() {
         return Ok(Look::Waiting);
     }
     crate::agents::clock_out_checked(b, project, cook)?;
@@ -839,6 +844,22 @@ mod tests {
             joined(&s, "m2", &other.id, "eng", 60_000);
             assert_eq!(s.look(false).unwrap(), expected, "{host} {swarm}");
         }
+    }
+
+    #[test]
+    fn work_that_arrives_while_another_swarm_is_asked_is_never_lost() {
+        let s = Swarm::new(EMPTY);
+        s.rig.kitchen_cases(
+            r#"  status) busy="$(dirname "$0")/busy"; case "$*" in
+    *other*) : > "$busy"; echo '{"kitchen_id":"i2","agents":[]}' ;;
+    *) [ -e "$busy" ] || exit 99
+      echo '{"kitchen_id":"i1","agents":[{"name":"eng","role":"eng","state":"busy"}]}' ;;
+  esac ;;"#,
+        );
+        let other = s.rig.project(LOCAL, "other", "/work/other");
+        joined(&s, "m2", &other.id, "eng", 60_000);
+        assert!(s.look(false).is_err());
+        assert!(s.calls("clock-out").is_empty());
     }
 
     #[test]
