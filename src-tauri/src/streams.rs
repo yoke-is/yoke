@@ -237,6 +237,9 @@ pub struct StreamView {
     pub ends_at: Option<u64>,
     /// How many watch it, as the server last said; none until it has.
     pub viewers: Option<u32>,
+    /// Its server is one this app doesn't trust, so nothing is asked of it: stopping the stream
+    /// only forgets it here, and what is shown of it is what the server last said.
+    pub other_server: bool,
 }
 
 impl Saved {
@@ -267,6 +270,7 @@ impl Saved {
             },
             ends_at: self.ends_at,
             viewers: viewers.filter(|_| live),
+            other_server: !crate::relay::trusted(&self.relay, &crate::relay::base()),
         }
     }
 }
@@ -702,6 +706,10 @@ impl Streams {
             .iter()
             .position(|s| s.project == project && s.id == id && !s.stopping && s.confirmed)
             .ok_or(NO_STREAM)?;
+        // Before anything is saved: nothing is sent, so no change is left unconfirmed.
+        if !api.may_ask() {
+            return Err(OTHER_SERVER.into());
+        }
         let before = streams[at].visibility;
         let pending = streams[at].pending_visibility;
         if before == visibility && pending.is_none() {

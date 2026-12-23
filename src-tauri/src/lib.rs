@@ -10274,8 +10274,21 @@ mod tests {
             ]
         );
 
-        // Stop forgets the one it is for.
+        assert!(streams.list("p").unwrap().iter().all(|v| v.other_server));
+
+        // Who can watch can't be changed, and nothing is left saying a change is unconfirmed.
+        let file = || std::fs::read_to_string(d.path().join(crate::streams::FILE)).unwrap();
+        let before = file();
         let api = api_at(&relay, "r").unwrap();
+        let members = crate::item_shares::Visibility::Members;
+        assert_eq!(
+            streams.set_visibility("p", &a, members, &api, false),
+            Err("This live stream is on a server Yoke doesn't use. Stop it to forget it on this Mac.".into())
+        );
+        quiet("who can watch");
+        assert_eq!(file(), before);
+
+        // Stop forgets the one it is for.
         assert_eq!(streams.stop("p", &a, &api).unwrap(), None);
         quiet("stop");
         assert_eq!(states(), [(b.clone(), StreamState::Live)]);

@@ -11,8 +11,9 @@ export function endStreamsByServer(project: string, reachedEnd: boolean): void {
 }
 const randomHex = () => crypto.randomUUID().replaceAll("-", "");
 /** With `hang`, the relay never confirms a stop, as when it can't be reached; with `lost`, the answer
- *  to each stream's first change of who can watch never arrives. */
-export function streamMock(command: string, raw: unknown, hang = false, lost = false): StreamView | StreamView[] | StreamEnded | null {
+ *  to each stream's first change of who can watch never arrives; with `elsewhere`, each is on a
+ *  server this Yoke doesn't use, so a stop only forgets it. */
+export function streamMock(command: string, raw: unknown, hang = false, lost = false, elsewhere = false): StreamView | StreamView[] | StreamEnded | null {
   const args = raw as { id: string; stream?: string; visibility?: unknown; hide?: unknown };
   if (!args.id) throw new Error("mock: no project");
   const list = streams.get(args.id) ?? [];
@@ -36,7 +37,7 @@ export function streamMock(command: string, raw: unknown, hang = false, lost = f
       const id = randomHex();
       const s: StreamView = {
         id, project: args.id, url: `https://app.yoke.is/live/${randomHex()}/${id}#t=${randomHex()}${randomHex()}`,
-        visibility, visibility_unconfirmed: false, hide: visibility === "anyone", state: "live", ends_at: Date.now() + 7 * 24 * 3600_000, viewers: 0,
+        visibility, visibility_unconfirmed: false, hide: visibility === "anyone", state: "live", ends_at: Date.now() + 7 * 24 * 3600_000, viewers: 0, other_server: elsewhere,
       };
       streams.set(args.id, [...list, s]);
       ended.delete(args.id);
