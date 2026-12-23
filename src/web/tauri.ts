@@ -59,10 +59,10 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
     if (typeof sent === 'string' && sent.trim()) return sent;
     return (record && mine?.person === sub() && mine.list.projects.find(p => p.project === record.room)?.host?.trim()) || '';
   };
-  const seen = (r: GuestRoom) => {
-    const view = r.view(), name = ownerOf(r.record);
-    return { ...view, host: view.host ?? (name ? { name, photo: null } : null) };
-  };
+  /** A joined project that knows its owner by the listed name until their Yoke shares it. */
+  class JoinedRoom extends GuestRoom {
+    sharedHost() { const name = ownerOf(this.record); return super.sharedHost() ?? (name ? { name, photo: null } : null); }
+  }
   /** Reads the list again for the owner of a project just opened, and draws it once it is in. */
   const learnOwner = (r: GuestRoom) => {
     if (ownerOf(r.record)) return;
@@ -161,7 +161,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
     let opened = recoveries.get(record.room);
     if (opened && !sameJoin(opened.record, record)) { opened.stop(); recoveries.delete(record.room); opened = undefined; }
     const fresh = !opened;
-    if (!opened) { opened = new GuestRoom(store, person, record, roomEnv(person)); recoveries.set(record.room, opened); }
+    if (!opened) { opened = new JoinedRoom(store, person, record, roomEnv(person)); recoveries.set(record.room, opened); }
     if (select) {
       if (room?.record.secret) recoveries.set(room.record.room, room); else room?.stop();
       ++opening; server?.stop(); server = null;
@@ -237,7 +237,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
           const first = here.find(p => p.project === last) ?? (invites.length ? undefined : here.find(p => p.admitted));
           if (first) await openServer(first, person).catch(() => {});
         }
-        result = { mode: 'guest', room: server?.view() ?? (room && seen(room)) }; break;
+        result = { mode: 'guest', room: server?.view() ?? room?.view() ?? null }; break;
       }
       case 'web_invites': {
         const { invites, failed } = await listMine(person);
@@ -279,14 +279,16 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         if (existing) {
           // A pending POST may have landed: hello recovers it before any retry of the invite.
           const opened = await openStored(record, person);
-          learnOwner(opened); result = seen(opened); break;
+          // A list read while the join was pending doesn't have the project yet.
+          asking = null; if (mine) mine.at = -Infinity;
+          learnOwner(opened); result = opened.view(); break;
         }
-        const joined = new GuestRoom(store, person, record, roomEnv(person));
+        const joined = new JoinedRoom(store, person, record, roomEnv(person));
         // Redeem without touching an existing room or its live connection on refusal.
         await joined.redeem();
         if (person !== sub()) throw { kind: 'auth', message: 'Your browser account changed. Try again.' };
         drop(); room = joined;
-        await room.connect(); learnOwner(joined); result = seen(joined); break;
+        await room.connect(); learnOwner(joined); result = joined.view(); break;
       }
       case 'guest_open': {
         const record = records.find(r => r.room === args.room && r.member && !r.secret);
@@ -296,9 +298,9 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         if (listed && !keyHere(listed.project)) throw { kind: 'project', message: `This project is still on ${onMacOf(listed.host)}. It opens fully here once it moves to Yoke's server.` };
         if (!record) throw new Error('This browser no longer has the key to this project. Ask the host for a new link.');
         const opened = await openStored(record, person);
-        learnOwner(opened); result = seen(opened); break;
+        learnOwner(opened); result = opened.view(); break;
       }
-      case 'guest_view': result = room && seen(room); break;
+      case 'guest_view': result = room?.view() ?? null; break;
       case 'guest_canvas_take': {
         result = commandRoom(args.id)?.takeCanvas() ?? { parts: [], resync: false, cursors: [] };
         break;

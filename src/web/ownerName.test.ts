@@ -27,7 +27,7 @@ async function browser(listed: string, wait: () => Promise<void> = async () => {
   const bridge = createGuestBridge(store, { fetch: net, token: async () => 'test', socket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1000 }, () => 'ann', relay, [relay]);
   const frame = (data: object) => sockets.at(-1)!.onmessage!({ data: JSON.stringify(data) } as MessageEvent);
   const link = `${relay}/join/${room}#k=${encode(key)}&i=${'s'.repeat(22)}&r=owner`;
-  return { store, bridge, frame, link, asked, close: () => { bridge.dispose(); store.db.close(); } };
+  return { store, bridge, frame, link, asked, list: () => { projects = [listing()]; }, close: () => { bridge.dispose(); store.db.close(); } };
 }
 type Seen = { host: { name: string } | null };
 
@@ -43,6 +43,18 @@ it('names the owner of a project whose agents never came, from a list read after
     expect(drawn).toHaveBeenCalled();
     expect(await f.bridge.invoke('list_projects')).toMatchObject([{ id: room, kitchen: { host: "DROdio's Mac" } }]);
     expect((await f.bridge.invoke<{ room: Seen }>('app_mode')).room.host).toEqual({ name: 'DROdio', photo: null });
+  } finally { f.close(); }
+});
+
+it('names the owner when a join left pending is opened again by its link', async () => {
+  const f = await browser('DROdio');
+  try {
+    await f.store.write('ann', { room, relay, key: encode(key), name: 'Ann', member: 'me', admitted: true });
+    // Read while the join was pending, the list doesn't have the project, and it still counts as fresh.
+    await f.bridge.invoke('list_projects');
+    f.list();
+    await f.bridge.invoke('guest_join', { link: f.link, name: 'Ann' });
+    await vi.waitFor(async () => expect((await f.bridge.invoke<Seen>('guest_view')).host).toEqual({ name: 'DROdio', photo: null }));
   } finally { f.close(); }
 });
 
