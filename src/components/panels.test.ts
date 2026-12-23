@@ -1107,6 +1107,47 @@ describe("remote agents", () => {
     expect(noChief.querySelector(".kind")?.getAttribute("title")).not.toContain("checking connection");
   });
 
+  it("says another Mac's agents are starting again, with no alarm and no word of a missing Concierge", async () => {
+    app.state.status.set("ph", { kind: "restarting", message: "This project's agents are starting again." });
+    const { agentsPanel } = await import("./agentsPanel");
+    const panel = agentsPanel(p as never);
+    const note = panel.querySelector(".remote-cooks .restart-note")!;
+    expect([note.textContent, note.getAttribute("role")]).toEqual(["Agents on imac are starting again.", "status"]);
+    const row = panel.querySelector(".remote-mac")!;
+    expect([row.classList.contains("problem"), row.classList.contains("mark-gray")]).toEqual([false, true]);
+    expect(row.querySelector(".kind")!.getAttribute("title")).toBe("imac, its agents are starting again");
+    expect(panel.textContent).not.toMatch(/No Concierge in swarm|Couldn't read agents/);
+  });
+
+  it("says another Mac's agents couldn't start again, with a mark, Try again and the details", async () => {
+    app.state.status.set("ph", { kind: "restart_failed", message: "command failed: kitchen open on imac: Claude is not logged in" });
+    const { agentsPanel } = await import("./agentsPanel");
+    const panel = agentsPanel(p as never);
+    const note = panel.querySelector(".remote-cooks .restart-failed")!;
+    expect(note.querySelector("p")!.textContent).toBe("Yoke couldn't start the agents on imac again.");
+    expect(note.querySelector(".restart-details p")!.textContent).toBe("command failed: kitchen open on imac: Claude is not logged in");
+    const row = panel.querySelector(".remote-mac")!;
+    expect([row.classList.contains("problem"), row.classList.contains("mark-amber")]).toEqual([true, true]);
+    expect(row.querySelector(".kind")!.getAttribute("title")).toBe("imac, its agents couldn't start again");
+    expect(panel.textContent).not.toMatch(/No Concierge in swarm|Couldn't read agents/);
+    // It is that Mac's agents that are tried again, not this project's.
+    click(note.querySelector(".restart-retry"));
+    await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("retry_kitchen_restart", { id: "ph" }));
+    // On that Mac's own page the words are about its project, as for any other.
+    expect(agentsPanel(ph as never).querySelector(".restart-failed p")!.textContent).toBe("Yoke couldn't start this project's agents again.");
+  });
+
+  it("folded, another Mac's row keeps a failed restart in view and not one under way", async () => {
+    const { macRows } = await import("./remoteAgents");
+    const fold = { caret: () => document.createElement("button"), shut: () => true, keep: () => false, personShut: true };
+    const rows = (kind: string) => {
+      app.state.status.set("ph", { kind, message: "exit 1" });
+      return macRows(p as never, () => document.createElement("li"), undefined, fold).map((x) => x.textContent).join("|");
+    };
+    expect(rows("restart_failed")).toContain("Yoke couldn't start the agents on imac again.");
+    expect(rows("restarting")).toBe("");
+  });
+
   it("lists another Mac's Plow agent as one of the person's Macs in the agents panel, not in Projects", async () => {
     const { setProjectMenu, sidebar } = await import("./sidebar");
     setProjectMenu(true);
