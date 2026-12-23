@@ -16,7 +16,6 @@ const browser = await chromium.launch({ headless: true, args: ["--use-fake-devic
 try {
   const context = await browser.newContext({ viewport: size, recordVideo: { dir: out, size }, permissions: ["camera"] });
   const page = await context.newPage();
-  const filmed = Date.now();
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto(url.href);
@@ -51,12 +50,10 @@ try {
   await page.mouse.move(5, 5);
   const corner = { left: area.left + 16, bottom: area.bottom - 16 };
   assert.deepEqual(await box(), { ...corner, size: 160 });
-  await page.screenshot({ path: `${out}/recording.png` });
   const covered = await bar.evaluate((el) => { const b = el.getBoundingClientRect(), c = document.querySelector(".camera-bubble").getBoundingClientRect(); return b.top < c.bottom && c.top < b.bottom && b.left < c.right && c.left < b.right; });
   assert.equal(covered, false, "the bar is off the bubble");
-  await page.waitForTimeout(900);
-  const small = (Date.now() - filmed) / 1000;
-  await page.waitForTimeout(600);
+  await page.waitForTimeout(1500);
+  await page.screenshot({ path: `${out}/recording.png` });
 
   // What the person opens while recording goes under the bubble, not over it.
   await page.keyboard.press("Meta+k");
@@ -86,9 +83,7 @@ try {
   for (let i = 0; i < 8; i++) await page.keyboard.press("ArrowUp");
   await handle.blur();
   assert.deepEqual(await box(), { ...corner, size: 288 });
-  await page.waitForTimeout(900);
-  const large = (Date.now() - filmed) / 1000;
-  await page.waitForTimeout(600);
+  await page.waitForTimeout(1500);
 
   await bar.getByRole("button", { name: "Stop", exact: true }).click();
   await bar.getByText("Video saved").waitFor();
@@ -106,22 +101,29 @@ try {
     v.src = src;
     await new Promise((r) => (v.onloadeddata = r));
   }, `data:video/webm;base64,${readFileSync(await clip.path()).toString("base64")}`);
-  for (const [px, at] of [[160, small], [288, large]]) {
-    const { near, beyond } = await player.evaluate(async ({ at, x, y, px }) => {
+  for (const px of [160, 288]) {
+    // The film's clock isn't the page's, so look through it for a frame with the bubble this size.
+    const found = await player.evaluate(async ({ x, y, px }) => {
       const v = document.querySelector("video");
-      v.currentTime = at;
-      await new Promise((r) => (v.onseeked = r));
       const c = document.createElement("canvas");
       [c.width, c.height] = [v.videoWidth, v.videoHeight];
-      const g = c.getContext("2d");
-      g.drawImage(v, 0, 0);
+      const g = c.getContext("2d", { willReadFrequently: true });
       // Chromium's fake camera is a green picture; the page behind the bubble is white.
-      const green = (dx, dy) => { const [r, gr, b] = g.getImageData(x + dx, y - dy, 1, 1).data; return gr > r + 40 && gr > b + 40; };
-      const mid = px / 2;
-      return { near: green(mid + px * 0.38, mid), beyond: green(px + 14, mid) };
-    }, { at, x: corner.left, y: corner.bottom, px });
+      const green = (dx) => { const [r, gr, b] = g.getImageData(x + dx, y - px / 2, 1, 1).data; return gr > r + 40 && gr > b + 40; };
+      // A film from the browser says its length is unknown until it is played to its end.
+      v.currentTime = 1e6;
+      await new Promise((r) => (v.onseeked = r));
+      const end = v.currentTime;
+      for (let at = 0; at < end; at += 0.2) {
+        v.currentTime = at;
+        await new Promise((r) => (v.onseeked = r));
+        g.drawImage(v, 0, 0);
+        if (green(px * 0.88) && !green(px + 14)) return true;
+      }
+      return false;
+    }, { x: corner.left, y: corner.bottom, px });
     await player.screenshot({ path: `${out}/played-back-${px}.png`, clip: { x: area.left - 20, y: area.top - 20, width: area.right - area.left + 40, height: area.bottom - area.top + 40 } });
-    assert.deepEqual({ near, beyond }, { near: true, beyond: false }, `the played-back clip shows the camera at ${px} px`);
+    assert.equal(found, true, `the played-back clip shows the camera at ${px} px`);
   }
   console.log("PASS the clip plays back with the bubble at 160 and 288 px, and the camera is off after Stop");
 } finally {
