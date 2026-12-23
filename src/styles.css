@@ -65,7 +65,9 @@ input, select { font: inherit; color: inherit; }
 .side-panel-resize::after { content: ""; position: absolute; inset: 0 3px; background: transparent; transition: background 0.12s; }
 .side-panel-resize:hover::after, .side-panel-resize:focus-visible::after, .resizing .side-panel-resize::after { background: var(--line); }
 .side-panel-resize:focus-visible { outline: none; }
-.window > main { min-height: 0; overflow: auto; }
+/* Its cell is named, not left to auto-placement: a redraw takes the sidebar and header out for a moment,
+   and the main view would be laid out in the sidebar's cell meanwhile. */
+.window > main { grid-area: 2 / 2; min-height: 0; overflow: auto; }
 
 /* Projects and the right panel share the main view's row in narrow guest windows. */
 .window.compact-guest { width: 100%; height: 100dvh; grid-template-columns: minmax(0, 1fr); grid-template-rows: var(--bar-h) minmax(0, 1fr); }
