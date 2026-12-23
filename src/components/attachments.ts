@@ -8,6 +8,7 @@ import { loadAdapter, type CanvasAdapter, type CanvasEditor } from "../canvas/ad
 import { openInlineSketch, discardSketch, draftInProgress, dropSketches, sketchInProgress, type SketchDraft, type SketchHistoryItem } from "./inlineSketch";
 import { connectionsRunning } from "../stopSignal";
 import { closeX } from "./closeX";
+import { keepAttachedSketch } from "./keepInLibrary";
 import { call, render, state } from "../app";
 import { adding, withAttachments, type Attachment, type DraftAttachment, type RoomPicture } from "../attachLogic";
 import { blobToBase64, PNG_URL, toBase64 } from "../base64";
@@ -348,6 +349,7 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
         files.set(id, adding(adding(attached(id), image), editable));
         notes.delete(id);
         render();
+        if (image.sketch) keepAttachedSketch(p.id, image.sketch, image.name);
       },
     });
     return !!seed;
