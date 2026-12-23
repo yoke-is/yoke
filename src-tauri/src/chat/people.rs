@@ -523,6 +523,7 @@ mod tests {
             (Some(reply_to("message|m9")), true),
             (Some(reply_to("reply|m9|m9.md")), false),
             (Some(reply_to("posted|o1")), false),
+            (Some(reply_to("agent_chat|n1")), false),
             (Some(in_thread("reply|m9|m9.md")), true),
             (Some(in_thread("posted|o1")), true),
             (Some(in_thread("message|m9")), true),

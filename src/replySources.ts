@@ -1,5 +1,6 @@
 // Match the folded thread's display anchors back to durable source events.
 import { authorName, eventKey, eventOf, readPart, stripMarkers, turns, type ChatEvent, type ReplyPart, type Turn } from "./thread";
+import type { AgentChat } from "./agentChatLogic";
 import { parseMarkdown } from "./markdown";
 import { quoteText, compactQuote, type ReplyReference } from "./replyLogic";
 
@@ -52,9 +53,15 @@ const rowAt = (events: ChatEvent[], anchor: string) =>
   rowsOf(events, anchor.replace(/#\d+$/, "")).find((item) => item.anchor === anchor) ?? rowsOf(events, anchor).find((item) => item.anchor === anchor);
 const rowOf = (events: ChatEvent[], ref: ReplyReference) => rowsOf(events, ref.id).find((item) => item.source === ref.source);
 
+/** The agent's own line `id` names, such as a question in its log: no message holds it. */
+const agentLine = (events: ChatEvent[], id: string) =>
+  events.find((e): e is AgentChat => e.type === "agent_chat" && e.id === id && !e.from.person);
+
 export function sourceAt(events: ChatEvent[], anchor: string): ReplyReference | null {
   const row = rowAt(events, anchor);
-  return row ? { id: row.id, source: row.source, from: row.from, text: readPart(row.part, "quote", (text) => compactQuote(quoteText(text))) } : null;
+  if (row) return { id: row.id, source: row.source, from: row.from, text: readPart(row.part, "quote", (text) => compactQuote(quoteText(text))) };
+  const line = agentLine(events, anchor);
+  return line ? { id: line.id, source: eventKey(line), from: line.from.name, text: compactQuote(quoteText(line.text)) } : null;
 }
 
 /** The picture a quote of one image points at, numbered as its message shows them; null when the
@@ -67,5 +74,6 @@ export function sourceImage(events: ChatEvent[], ref: ReplyReference): { src: st
 }
 
 export function sourceAnchor(events: ChatEvent[], ref: ReplyReference): string | null {
+  if (ref.source.startsWith("agent_chat|")) return agentLine(events, ref.id)?.id ?? null;
   return rowOf(events, ref)?.anchor ?? null;
 }

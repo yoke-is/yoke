@@ -347,6 +347,30 @@ describe("the thread panel", () => {
     expect(await press(() => replyQuoting(p as never, "Nice", "b"), "@Lee look")).toMatchObject({ thread: true });
   });
 
+  it("takes words quoted from an agent's own line, which has no thread, as answering that agent", async () => {
+    const { chat, draw, to } = await start();
+    const { replyQuoting } = await import("./composer");
+    const line = { type: "agent_chat", id: "n", at: 6, file: "n.md", from: { name: "otter", project: "p" }, to: { name: "you", project: "p" }, text: "<!-- yoke:needs-answer -->\nShall I ship it on Friday?" };
+    chat.threads.set("p", [...events, line] as never);
+    draw();
+    for (const place of [null, "a"]) {
+      await to(place);
+      const before = sends().length;
+      replyQuoting(p as never, "Shall I ship it on Friday?", "n");
+      app.render();
+      await vi.waitFor(() => expect(box().value).toMatch(/^> .*\n\n$/));
+      expect(document.querySelector(".composer-wrap .reply-quote-from")?.textContent).toBe("otter");
+      expect(document.querySelector(".composer-wrap")!.textContent).not.toContain("Original unavailable");
+      write(`${box().value}wait until @Lee has tested it`);
+      document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+      await vi.waitFor(() => expect(sends()).toHaveLength(before + 1));
+      await flush();
+      const answered = decodeReply(sends().at(-1)!.context);
+      expect(answered).toMatchObject({ id: "n", source: "agent_chat|n", from: "otter" });
+      expect(answered).not.toHaveProperty("thread");
+    }
+  });
+
   it("answers whichever message was picked last, and the newest again once that is taken back", async () => {
     const { draw, to } = await start();
     const pick = async (key: string) => {

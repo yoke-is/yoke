@@ -719,13 +719,14 @@ export function replyQuoting(p: Project, selected: string, key = "") {
 }
 
 /** Rewrite what is drafted in the thread of the message shown as `key`, or in the channel for one with
- *  no thread, and go there. In a thread, a draft about an agent's own words answers that agent. */
+ *  no thread, and go there. A draft about an agent's own words answers that agent. */
 function draftFor(p: Project, key: string, edit: (draft: string) => string) {
   const id = key.split("#")[0];
   const root = id && openThreadOf(p, id) ? openThread(p.id)!.root : "";
-  const about = root ? sourceAt(chat.threads.get(p.id) ?? [], key) : null;
-  if (root) {
-    const held = heldAt(p.id, root);
+  if (!root) toChannel(p);
+  if (key) {
+    const about = sourceAt(chat.threads.get(p.id) ?? [], key);
+    const held = root ? heldAt(p.id, root) : p.id;
     if (about && !about.source.startsWith("message|")) chooseReply(held, about);
     // As a press of Reply does, this replaces what an earlier one left chosen there.
     else clearReply(held);
@@ -739,7 +740,6 @@ function draftFor(p: Project, key: string, edit: (draft: string) => string) {
     if (built) aimBox(built);
     return;
   }
-  if (!root) toChannel(p);
   const live = built && current?.id === p.id ? built : null;
   const text = edit(live ? live.text.value : drafts.get(p.id) ?? "");
   applyDraft(p, text, text.length);

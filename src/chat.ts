@@ -402,6 +402,10 @@ function goesToHelp(p: Project, text: string, recipientText: string, groups: rea
   return !authoredMentions(recipientText, (k) => recipients.has(k)).some((k) => recipients.has(k));
 }
 
+/** Whether a chosen Reply goes to the agent it quotes. One to a person's message doesn't, nor one to an
+ *  agent's own line, which goes where any message would. */
+const toItsAgent = (reply: { source: string } | null) => !!reply && !/^(message|agent_chat)\|/.test(reply.source);
+
 /** Who the host's message goes to, past Help: whoever it @-mentions, else the agent it speaks to by
  *  name or answers, else the Concierge. `context` carries a chosen Reply. Said in a channel that
  *  holds only some agents (`inChannel`), one of them takes the Concierge's place. */
@@ -412,7 +416,7 @@ function hostTargets(p: Project, text: string, recipientText: string, context: s
   // Where the Concierge is, it answers what follows a researcher's words, a chosen Reply too.
   if (!only && projectCooks(p).some((c) => c.researcher && c.name === answering)) answering = undefined;
   // A chosen Reply to what the Concierge or an agent said goes to them, or is refused; never to another agent.
-  const toThem = !!reply && !reply.source.startsWith("message|");
+  const toThem = toItsAgent(reply);
   if (only && !toThem) answering = channelAgent(only.agents, projectCooks(p), answering)?.name;
   // Where the Concierge isn't, a researcher is spoken to like any other agent.
   const cooks = only ? (q: Project) => projectCooks(q).map(({ name, label }) => ({ name, label })) : projectCooks;
@@ -436,7 +440,7 @@ function guestTarget(p: Project, text: string, recipientText: string, context: s
   const reply = decodeReply(context);
   const answered = answeredCook(threadTurns(p.id), p.id, viewerIn(p.id), reply, Date.now());
   const cooks = projectCooks(p);
-  const toThem = !!reply && !reply.source.startsWith("message|");
+  const toThem = toItsAgent(reply);
   const cook = toThem ? cooks.find((c) => c.name === answered) : channelAgent(only.agents, cooks, answered);
   return { target: cook ? { kind: "cook", project: p.id, cook: cook.name, label: cook.label, body: text } : target, text };
 }
