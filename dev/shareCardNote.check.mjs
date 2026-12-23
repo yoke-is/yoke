@@ -24,7 +24,9 @@ try {
   }, turn);
   await page.goto(mock.href);
   await page.locator('html[data-mock-ready]').waitFor();
-  await page.waitForFunction(async () => (await import('/src/app.ts')).state.loaded);
+  // Kept on window: waitForFunction takes an async predicate's promise as true, and never waits.
+  await page.evaluate(async () => { window.__app = (await import('/src/app.ts')).state; });
+  await page.waitForFunction(() => window.__app.loaded);
   await page.evaluate(async () => {
     const { setView } = await import('/src/app.ts');
     setView('chat');
@@ -44,7 +46,7 @@ try {
   await message.getByRole('button', { name: 'Secret link', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Share a secret link' });
   await dialog.getByRole('button', { name: 'Copied', exact: true }).waitFor();
-  await dialog.getByText("Yoke's server keeps those unencrypted", { exact: false }).waitFor();
+  await dialog.getByText("isn't encrypted: anyone who sees the link can read it.", { exact: false }).waitFor();
   assert.equal(await dialog.getByRole('switch').count(), 0, 'no switch: every message link has its preview');
   if (out) await dialog.screenshot({ path: `${out}/share-dialog-card-note.png` });
 
