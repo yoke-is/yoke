@@ -265,7 +265,10 @@ pub(super) enum Holding {
     Has,
     /// The swarm says its delivery failed, and its agent is there and neither blocked nor paused.
     Failed,
-    /// Anything else: interrupted, paused, held, gone, its agent left, or the swarm can't be read
+    /// The swarm says a pause cut off its turn, and its agent is there and neither blocked nor
+    /// paused now. The agent had it, and may have done some of it; the swarm won't hand it out again.
+    CutOff,
+    /// Anything else: interrupted, held, gone, its agent paused or left, or the swarm can't be read
     /// or doesn't say. It may have arrived, or its agent may be held, so nothing goes on its own.
     Unknown,
 }
@@ -282,17 +285,16 @@ pub(super) fn holding(bridge: &KitchenBridge, project: &Project, ticket: &str) -
     if held(&pickup) {
         return Holding::Has;
     }
-    let failed = record.tickets.iter().any(|t| {
+    let ended = record.tickets.iter().find(|t| {
         t.id == ticket
-            && t.status == "failed"
             && (record.agents.iter()).any(|v| {
                 v.agent.name == t.cook && v.agent.blocked.is_none() && v.agent.paused.is_none()
             })
     });
-    if failed {
-        Holding::Failed
-    } else {
-        Holding::Unknown
+    match ended.map(|t| t.status.as_str()) {
+        Some("failed") => Holding::Failed,
+        Some("paused") => Holding::CutOff,
+        _ => Holding::Unknown,
     }
 }
 
@@ -645,6 +647,8 @@ impl Threads {
                             None
                         }
                     };
+                    // The thread doesn't record this copy, so any later one has to say so.
+                    self.may_have_arrived(thread, &e.id);
                     let again = waiting::Entry {
                         ticket: ticket.unwrap_or_else(|| e.ticket.clone()),
                         resent: true,
@@ -1947,7 +1951,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn invalid_review_settings_do_not_hold_replies_or_stop_pickup_checks() {
+    fn unreadable_autonomy_instructions_do_not_affect_replies_or_pickup_checks() {
         let mut s = Swarm::on("box");
         s.sent = now_ms() - 5 * MINUTE;
         s.message("m1", "t1");
@@ -1968,10 +1972,9 @@ pub(crate) mod tests {
         fs::write(settings, "not JSON").unwrap();
         s.rig.review_replies();
         let polled = s.threads.poll(&s.rig.bridge, &s.project.id).unwrap();
-        assert!(matches!(&polled.errors[..], [(id, why)]
-            if id == "m1" && why.contains("Autonomy instructions could not be read")));
+        assert!(polled.errors.is_empty(), "{:?}", polled.errors);
         assert!(polled.events.iter().any(|event| {
-            matches!(event, Event::Reply { id, text, .. } if id == "m1" && text.contains("On it"))
+            matches!(event, Event::Reply { id, text, .. } if id == "m1" && text == "On it")
         }));
         let asked: Vec<_> = s
             .rig
