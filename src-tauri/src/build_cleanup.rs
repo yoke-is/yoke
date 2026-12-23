@@ -237,9 +237,30 @@ struct Item {
     worktree: String,
     #[serde(default)]
     artifact: String,
-    action: String,
+    action: Action,
     #[serde(default)]
     reason: Option<String>,
+}
+#[derive(Deserialize, Clone, Copy, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+enum Action {
+    Skip,
+    WouldRemove,
+    Removed,
+    Error,
+}
+impl Item {
+    /// Whether a run in `mode` can say this. A look that removed something isn't believed either.
+    fn fits(&self, mode: &str) -> bool {
+        match self.action {
+            Action::Skip => true,
+            Action::WouldRemove => mode == "dry-run" && self.known(),
+            Action::Removed | Action::Error => mode == "apply" && self.known(),
+        }
+    }
+    fn known(&self) -> bool {
+        FOLDERS.contains(&self.artifact.as_str())
+    }
 }
 #[derive(Deserialize)]
 struct Free {
@@ -276,8 +297,9 @@ fn report(out: &Output, mode: &str) -> std::result::Result<Report, NoReport> {
             r.reason.unwrap_or_else(|| "the check was refused".into()),
         ));
     }
-    if r.mode != mode || r.items.is_none() {
-        return Err(NoReport::Lost("the check's report is incomplete".into()));
+    let fits = |items: &Vec<Item>| items.iter().all(|i| i.fits(mode));
+    if r.mode != mode || !r.items.as_ref().is_some_and(fits) {
+        return Err(NoReport::Lost("the check's report makes no sense".into()));
     }
     Ok(r)
 }
@@ -333,7 +355,7 @@ fn clean(
         .items
         .iter()
         .flatten()
-        .filter(|i| i.action == "would-remove")
+        .filter(|i| i.action == Action::WouldRemove)
     {
         found
             .entry(i.worktree.clone())
@@ -360,14 +382,10 @@ fn clean(
             .map_err(NoReport::Lost)
             .and_then(|out| report(&out, "apply"))
             .and_then(|r| {
-                let asked = |i: &Item| {
-                    i.worktree == worktree
-                        && (i.action != "removed" || FOLDERS.contains(&i.artifact.as_str()))
-                };
                 let mut items = r.items.iter().flatten().peekable();
                 if items.peek().is_none() && r.stopped.is_none() && r.failed.is_empty() {
                     Err(NoReport::Lost("the report names no folder".into()))
-                } else if !items.all(asked) {
+                } else if !items.all(|i| i.worktree == worktree) {
                     Err(NoReport::Lost("the report is about another folder".into()))
                 } else {
                     Ok(r)
@@ -386,17 +404,17 @@ fn clean(
             run.free_after = Some(free.after);
         }
         for i in removed.items.iter().flatten() {
-            match i.action.as_str() {
-                "removed" => run.cleared.push(cleared(&i.worktree, &i.artifact)),
-                "error" => run.unconfirmed = Some(i.worktree.clone()),
-                _ => {}
+            match i.action {
+                Action::Removed => run.cleared.push(cleared(&i.worktree, &i.artifact)),
+                Action::Error => run.unconfirmed = Some(i.worktree.clone()),
+                Action::Skip | Action::WouldRemove => {}
             }
         }
         let error = removed
             .items
             .into_iter()
             .flatten()
-            .find(|i| i.action == "error");
+            .find(|i| i.action == Action::Error);
         let why = removed.stopped.or(error.map(|i| {
             i.reason
                 .unwrap_or_else(|| "a folder couldn't be removed".into())
@@ -733,6 +751,8 @@ mod tests {
             (Ok("not a report".into()), Some("/a")),
             (Ok(r#"{"mode":"apply"}"#.into()), Some("/a")),
             (Ok(r#"{"mode":"apply","items":[]}"#.into()), Some("/a")),
+            (Ok(r#"{"mode":"apply","items":[{"worktree":"/a","artifact":"node_modules","action":"deleted"}]}"#.into()), Some("/a")),
+            (Ok(r#"{"mode":"apply","items":[{"worktree":"/a","artifact":"node_modules","action":"would-remove"}]}"#.into()), Some("/a")),
             (Ok(r#"{"mode":"apply","items":[{"worktree":"/b","artifact":"node_modules","action":"removed"}]}"#.into()), Some("/a")),
             (Ok(r#"{"mode":"apply","items":[{"worktree":"/a","artifact":"src","action":"removed"}]}"#.into()), Some("/a")),
             (Ok(r#"{"mode":"dry-run","items":[]}"#.into()), Some("/a")),
@@ -869,7 +889,10 @@ mod tests {
             assert_eq!((run.outcome, run.problem), (Outcome::Done, None), "{host}");
             assert_eq!(
                 fs::read_to_string(rig.dir.path().join("py-args")).unwrap(),
-                "-I - --project /it's here --swarm blue\n"
+                format!(
+                    "-I - --project /it's here --manifest {}/.yoke/build-cleanup.jsonl --swarm blue\n",
+                    rig.dir.path().display()
+                )
             );
             assert_eq!(
                 fs::read_to_string(rig.dir.path().join("py-script"))
