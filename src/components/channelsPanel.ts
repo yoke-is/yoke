@@ -433,8 +433,8 @@ export function channelsPanel(p: Project, turns: readonly { id: string; posted?:
   if (settings?.project === p.id && !view.channels.some((c) => c.id === settings!.channel)) shutSettings();
   const rows = view.channels.map((c) => {
     const n = c.id === current ? 0 : counts.get(c.id) ?? 0;
-    // The open channel's own mentions are marked on the chat's rail instead.
-    const m = c.id === current ? 0 : mentions.get(c.id) ?? 0;
+    // The open channel's too: with Yoke in the back, or scrolled away from them, they aren't read yet.
+    const m = mentions.get(c.id) ?? 0;
     const only = channelAgentsLine(c, cooks);
     const whom = channelPeopleLine(c, people);
     const row = button(
