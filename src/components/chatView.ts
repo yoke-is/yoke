@@ -23,7 +23,7 @@ import { agentGroupsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMes
 import { controlContext, factsContext, withContext } from "../context";
 import { inCardOnly } from "../cardChatLogic";
 import { isSelectionBlock } from "../drag/selection";
-import { channelTurns, channelsOf, channelsPanel, currentChannel, hasChannels, revealChannel, showChannel } from "./channelsPanel";
+import { channelTurns, channelsOf, channelsPanel, currentChannel, hasChannels, mentionChannels, revealChannel, showChannel } from "./channelsPanel";
 import { splitChannelTags } from "../channelsLogic";
 import { button, focusKeyed, h, keepingFocus, mount, type Child } from "../dom";
 import { pressInProgress } from "../pressHold";
@@ -70,7 +70,7 @@ import { promptRail, type Rail, type RailAnswer, type RailPrompt } from "./promp
 import { watchMentionsRead } from "./mentionReading";
 import { currentInbox } from "./inboxView";
 import type { InboxItem } from "../inboxLogic";
-import { firstLine, mentionHandlesFrom, showMessagesWith } from "../attention";
+import { channelsFrom, firstLine, mentionHandlesFrom, showMessagesWith } from "../attention";
 import { promptCards } from "./promptCard";
 import { admittedMembers, needsYokeUpdate, roomMembers, waitingCards } from "../room";
 import { listenButton, redrawListen } from "./listenButton";
@@ -218,6 +218,7 @@ export const ownHandles = (p: Project) => knownMentions(p).filter((m) => (isPers
 /** The viewer's own name's handles alone: what makes their own message a reminder to themself. */
 export const selfHandles = (p: Project) => knownMentions(p).filter((m) => isPersonMention(m) && m.person.self).map((m) => m.handle);
 mentionHandlesFrom(ownHandles);
+channelsFrom(mentionChannels);
 showMessagesWith((project, key) => showInChat(project, key));
 
 /** A mention of one of the project's people: their face and the @name they were mentioned by.
