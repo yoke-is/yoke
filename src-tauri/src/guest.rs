@@ -2923,15 +2923,17 @@ impl Guest {
         self.rooms.lock().unwrap().iter().any(|l| l.path == path)
     }
 
-    /// Where to keep the newly joined room `id`: a file no open room is kept in. One the host moved
-    /// stays in the file named for the room it was, which can be joined again by an old link.
+    /// Where to keep the newly joined room `id`: a file that isn't there yet and no open room is
+    /// kept in. A saved room that couldn't be opened stays as it is, with its key and what was
+    /// unsent. One the host moved stays in the file named for the room it was, which can be joined
+    /// again by an old link.
     fn free_file(&self, id: &str) -> PathBuf {
         let more = self.dir.join(MORE);
         std::iter::once(self.dir.join(FILE))
             .chain(std::iter::once(more.join(format!("{id}.json"))))
             .chain((2..).map(|n| more.join(format!("{id}-{n}.json"))))
-            .find(|p| !self.keeps(p))
-            .expect("a joined room holds one file, so one of these is free")
+            .find(|p| !self.keeps(p) && !p.exists())
+            .expect("there are only so many files, so one of these is free")
     }
 
     /// Connect each saved room; `notify` is told of changes.
@@ -2947,8 +2949,15 @@ impl Guest {
             .filter_map(|p| self.read(p))
             .collect();
         more.sort_by_key(|r| r.j.joined_at);
-        for r in self.read(&self.dir.join(FILE)).into_iter().chain(more) {
-            if self.joined(&r.j.room) {
+        let first = self.read(&self.dir.join(FILE));
+        // One that couldn't be opened and was joined again has two files: the newer join counts.
+        let mut newest: HashMap<String, u64> = HashMap::new();
+        for r in first.iter().chain(&more) {
+            let at = newest.entry(r.j.room.clone()).or_default();
+            *at = r.j.joined_at.max(*at);
+        }
+        for r in first.into_iter().chain(more) {
+            if self.joined(&r.j.room) || r.j.joined_at < newest[&r.j.room] {
                 eprintln!("yoke: a joined room is saved twice; connecting it once");
                 continue;
             }
@@ -3250,8 +3259,18 @@ impl Guest {
         Ok(())
     }
 
-    /// The joined project's direct messages on this Mac, and this person's member id.
-    pub fn dms(&self, id: &str) -> Result<(crate::dm::Store, String), String> {
+    /// Run `f` on the joined project's direct messages on this Mac and this person's member id.
+    /// Under the room's lock, so a move (`fold`) can't take them in and delete them partway.
+    pub fn with_dms<T>(
+        &self,
+        id: &str,
+        f: impl FnOnce(&crate::dm::Store, &str) -> T,
+    ) -> Result<T, String> {
+        self.with(id, |r| f(&r.dms(), &r.j.member))
+    }
+
+    #[cfg(test)]
+    fn dms(&self, id: &str) -> Result<(crate::dm::Store, String), String> {
         self.with(id, |r| (r.dms(), r.j.member.clone()))
     }
 
@@ -8149,6 +8168,45 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn joining_never_writes_over_a_saved_room_that_couldnt_be_opened() {
+        let d = tempfile::tempdir().unwrap();
+        drop(in_two(d.path()));
+        let dir = d.path().join("guest");
+        let more = dir.join(MORE).join(format!("{SECOND}.json"));
+        // The first can't be read, and the second opens.
+        std::fs::write(dir.join(FILE), "{torn").unwrap();
+        let mut second: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&more).unwrap()).unwrap();
+        second["relay"] = crate::relay::base().into();
+        std::fs::write(&more, second.to_string()).unwrap();
+        let g = opened(&dir);
+        g.connect_saved();
+        assert_eq!(rooms_of(&g), [SECOND]);
+        g.join_with(&link_to(NEW_ROOM), "Sam", &Invites(true), &tokens())
+            .unwrap();
+        assert_eq!(rooms_of(&g), [SECOND, NEW_ROOM]);
+        assert_eq!(std::fs::read_to_string(dir.join(FILE)).unwrap(), "{torn");
+        // Nor one in the file the new room would be named for.
+        g.leave_with(NEW_ROOM, tokens()).unwrap();
+        let named = dir.join(MORE).join(format!("{NEW_ROOM}.json"));
+        std::fs::write(&named, "{torn too").unwrap();
+        g.join_with(&link_to(NEW_ROOM), "Sam", &Invites(true), &tokens())
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(&named).unwrap(), "{torn too");
+        assert_eq!(rooms_of(&g), [SECOND, NEW_ROOM]);
+        // Readable again, a room joined anew meanwhile comes back as it was joined last.
+        g.with(SECOND, |r| r.queue("written since", None))
+            .unwrap()
+            .unwrap();
+        second["outbox"] = serde_json::json!([]);
+        second["joined_at"] = 1.into();
+        std::fs::write(dir.join(FILE), second.to_string()).unwrap();
+        let g = opened(&dir);
+        g.connect_saved();
+        assert_eq!(outbox(&g, SECOND), ["written since"]);
+    }
+
+    #[test]
     fn modes_follow_what_is_on_disk() {
         let d = tempfile::tempdir().unwrap();
         assert_eq!(launch_mode(d.path()), Mode::Fresh);
@@ -11305,6 +11363,40 @@ pub(crate) mod tests {
         assert_eq!(rooms_of(&g), [NEW_ROOM]);
         let kept = outbox(&g, NEW_ROOM).contains(&"written meanwhile".to_string());
         assert_eq!(matches!(sent, Ok(Ok(()))), kept, "{sent:?}");
+    }
+
+    #[test]
+    fn an_undo_under_way_while_two_copies_become_one_is_kept() {
+        let d = tempfile::tempdir().unwrap();
+        let g = moving_beside(d.path(), None);
+        let dir = d.path().join("app");
+        let bridge =
+            crate::bridge::KitchenBridge::open_unresolved(crate::store::Store::new(dir.clone()));
+        let bridge = Arc::new(bridge);
+        let threads = Arc::new(crate::chat::Threads::new(&dir));
+        let rooms = crate::rooms::Rooms::new(dir, bridge, threads);
+        let deleted = crate::with_dms(&g, &rooms, ROOM, |store, _| store.forget("host-me", 10));
+        assert!(deleted.unwrap().unwrap());
+        let (begun, under_way) = std::sync::mpsc::channel();
+        let undone = std::thread::scope(|s| {
+            let undo = s.spawn(|| {
+                crate::with_dms(&g, &rooms, ROOM, move |store, _| {
+                    begun.send(()).unwrap();
+                    // Long enough for the move to finish, were it not made to wait.
+                    std::thread::sleep(Duration::from_millis(400));
+                    store.unforget("host-me", 20)
+                })
+            });
+            under_way.recv().unwrap();
+            assert!(follow_first(&g, &MoveRelay::default()).is_none());
+            undo.join().unwrap()
+        });
+        assert!(undone.unwrap().unwrap());
+        assert_eq!(rooms_of(&g), [NEW_ROOM]);
+        let (dms, me) = g.dms(NEW_ROOM).unwrap();
+        let shown = dms.conversation(&me, "host-me").unwrap();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].message.text, "before the move");
     }
 
     #[test]
