@@ -1052,6 +1052,7 @@ impl MemberView {
     }
 }
 
+pub mod code;
 pub mod epochs;
 pub mod numbers;
 

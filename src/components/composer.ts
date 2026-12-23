@@ -18,6 +18,7 @@ import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
 import type { Run, TextBox } from "../voice/textBox";
 import { handover } from "../drag/handover";
 import { inlineSketch, hasSketchDrafts } from "./inlineSketch";
+import { DRAFT_REPLACED } from "../voice/draftReplaced";
 import { attachIcons, attachPngFiles, attachmentChips, attachmentNote, dropAttachments, messageFor, sentWith } from "./attachments";
 import { syncTerminalIcon, terminalIcon } from "./terminalDrawer";
 import { beadChip } from "./beadChip";
@@ -247,7 +248,8 @@ let lettingGo = false;
 export function hasComposerDrafts(): boolean {
   // A Viewer's composer shows no draft, so none holds anything up.
   if (state.role === "guest" && state.joined?.access === "viewer") return false;
-  return hasSketchDrafts() || hasReplies() || switching || lettingGo || waitingSends > 0 || [...pastes.values()].some((list) => list.length > 0) || !!built?.text.value.trim() || [...drafts].some(([id, text]) => (id !== current?.id || !built) && !!text.trim()) || [...taskMentions.values()].some(ids => ids.length > 0);
+  // A message sent before the box was lent out is still only in its send until it goes or comes back.
+  return hasSketchDrafts() || hasReplies() || switching || lettingGo || waitingSends > 0 || going.size > 0 || [...pastes.values()].some((list) => list.length > 0) || !!built?.text.value.trim() || [...drafts].some(([id, text]) => (id !== current?.id || !built) && !!text.trim()) || [...taskMentions.values()].some(ids => ids.length > 0);
 }
 
 /** A message being sent: what it carries is still listed until it has gone. */
@@ -548,14 +550,19 @@ const mic = handover({
     current = null;
     handedOff += 1;
     lettingGo = !!b;
-    render();
-    if (!b) return;
     try {
-      const words = await b.vc.controller.release();
-      if (p) keepDraft(p.id, words);
+      render();
     } finally {
-      lettingGo = false;
-      b.vc.destroy();
+      // A redraw that fails still lets the words go to the drafts, and stops holding up updates.
+      if (b) {
+        try {
+          const words = await b.vc.controller.release();
+          if (p) keepDraft(p.id, words);
+        } finally {
+          lettingGo = false;
+          b.vc.destroy();
+        }
+      }
     }
   },
   takeBack: () => render(),
@@ -669,13 +676,15 @@ function aimBox(b: Built) {
 }
 
 /** Through the composer's own input path, so it resizes and its controller hears it. */
-/** How many characters of `now` an edit of `before` at one place left as they were. */
+/** How many characters of `now` an edit of `before` at one place left as they were. A letter whose
+ *  case alone changed counts as left, so a tool that changes the case of everything keeps the words. */
 function keptOf(before: string, now: string): number {
   const most = Math.min(before.length, now.length);
+  const same = (a: string, b: string) => a === b || a.toLowerCase() === b.toLowerCase();
   let start = 0;
-  while (start < most && before[start] === now[start]) start += 1;
+  while (start < most && same(before[start], now[start])) start += 1;
   let end = 0;
-  while (end < most - start && before[before.length - 1 - end] === now[now.length - 1 - end]) end += 1;
+  while (end < most - start && same(before[before.length - 1 - end], now[now.length - 1 - end])) end += 1;
   return start + end;
 }
 
@@ -784,6 +793,15 @@ function build(): Built {
       const p = current;
       if (!p || !state.projects.some((x) => x.id === p.id)) throw { kind: "send", message: "That project was removed from Yoke." };
       const at = handedOff;
+      /** A redraw here can't change how the send ended: by then the message went out or was kept
+       *  back with its reason, and a throw would hand back sent words or replace that reason. */
+      const redraw = (draw = render) => {
+        try {
+          draw();
+        } catch (e) {
+          console.error("message box redraw after a send", e);
+        }
+      };
       /** Words thrown back go in the box without an input event: once they are in, they are what the
        *  next edit changes, and the box asks where they go. */
       const handedBack = (then = () => {}) =>
@@ -824,7 +842,7 @@ function build(): Built {
             throw { kind: "send", message };
           }
           keep(message);
-          render();
+          redraw();
           return;
         }
         // All it had was already on its way.
@@ -851,9 +869,10 @@ function build(): Built {
       const reply = replyFor(p.id);
       mine = { pasted, mentions: mentions ?? [], about, reply, sent: outgoing.sent, returning: false, over: new Promise((done) => (over = done)) };
       going.set(p.id, mine);
-      before = "";
-      // What is written while it goes is the next message's, unless it was already there.
-      boxEmptied(p.id);
+      // What is written while it goes is the next message's, unless it was already there: an earlier
+      // message this one waited for may have come back to the box.
+      before = built?.text.value ?? "";
+      if (!before.trim()) boxEmptied(p.id);
       const refuse = (message: string) => {
         back();
         return { kind: "send", message };
@@ -891,11 +910,13 @@ function build(): Built {
           if (left.length) pastes.set(p.id, left);
           else pastes.delete(p.id);
         }
-        if (current?.id === p.id && built) {
-          showRef(built);
-          showPastes(built);
-        }
-        render();
+        redraw(() => {
+          if (current?.id === p.id && built) {
+            showRef(built);
+            showPastes(built);
+          }
+          render();
+        });
         return;
       }
       if (current?.id !== p.id) {
@@ -903,7 +924,7 @@ function build(): Built {
         // and its thread says why when it's opened again.
         if (failed) console.error("send failed", failed.error);
         keep(toVoiceError(failed?.error, SEND_FAILED).message);
-        render();
+        redraw();
         back();
         return;
       }
@@ -915,7 +936,7 @@ function build(): Built {
         keep(toVoiceError(failed?.error, SEND_FAILED).message);
         // Noted before the redraw, which would take the words for the channel on screen.
         back();
-        render();
+        redraw();
         return;
       }
       const problem = chat.sendError.get(p.id) ?? SEND_FAILED;
@@ -924,7 +945,7 @@ function build(): Built {
         : problem;
       // The composer's banner says it; don't say it twice.
       chat.sendError.delete(p.id);
-      render();
+      redraw();
       back();
       throw { kind: "send", message };
     },
@@ -1066,8 +1087,9 @@ function build(): Built {
     }
     before = now;
   });
-  // Words the voice composer put in, or handed back, come with no input event.
-  for (const edit of ["beforeinput", "keydown", "cut"]) text.addEventListener(edit, () => (before = text.value), true);
+  // Words the voice composer put in, or handed back, come with no input event: it says so itself,
+  // so an edit after them that comes with no beforeinput still starts from them.
+  for (const edit of ["beforeinput", "keydown", "cut", DRAFT_REPLACED]) text.addEventListener(edit, () => (before = text.value), true);
   text.addEventListener("input", () => showTo(b));
   // An agent's question stops catching the next message after a while, and the voice composer
   // replaces the draft (emptied after a send, or dictated words) without an input event.

@@ -7,7 +7,7 @@ import { verifiedDomains } from "../src/clerk";
 import worker, { type Env } from "../src/index";
 import type { Room } from "../src/room";
 import { connect, nodeKey, pair } from "./nodeFixture";
-import { addresses, clerk, gone, mockClerk, person, project, socket, type Msg, type Someone } from "./projectFixture";
+import { addresses, clerk, gone, joinTeam, mockClerk, person, project, socket, type Msg, type Someone } from "./projectFixture";
 
 const NEXT = "https://clerk.next.test";
 const FIRST = env.CLERK_ISSUER;
@@ -219,6 +219,7 @@ describe("once a member's instance no longer counts", () => {
     const { p, ada } = await member();
     // An org's room asks Clerk for org membership, not for a guest, so only the members row says who was removed.
     await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("DELETE FROM meta WHERE k = 'guest_scope'"));
+    joinTeam("org_t", ada);
     await p.set(undefined);
     await p.stale(ada);
     // Held at the second ask, for their verified addresses, which comes after the room read how they joined.
@@ -281,6 +282,59 @@ describe("once a member's instance no longer counts", () => {
     clerk.answers = 0;
     await expect(can()).rejects.toThrow();
   });
+});
+
+describe("a member who joined through the second instance", () => {
+  const member = async () => {
+    const p = await open(NEXT);
+    const ada = await person("ada");
+    holds(ada, "ada@ibm.com");
+    expect((await p.join(await next(ada))).status).toBe(201);
+    await p.stale(ada);
+    const view = () => runInDurableObject(p.stub as never, (room) => (room as unknown as Room).canViewDeploy(p.host.user, ada.user));
+    const reads = () => runInDurableObject(p.stub as never, (room) => (room as unknown as Room).nodeSince(ada.user, 0, "n1"));
+    return { p, view, reads };
+  };
+
+  it("opens a preview, which asks that instance and not the first", async () => {
+    const { p, view } = await member();
+    expect(await view()).toBe(true);
+    expect(await p.joined()).toBe(1);
+  });
+
+  it("is refused, and stays a member, while that instance is out of the server's settings", async () => {
+    const { p, view, reads } = await member();
+    const settings = (value: object) => runInDurableObject(p.stub, (room) => void ((room as unknown as { env: object }).env = value));
+    await settings({ ...env, CLERK_DOMAIN_ISSUERS: NEXT });
+    expect(await view()).toBe(false);
+    // The server can't judge them, so their node isn't told they have left.
+    expect(await reads()).toEqual({ error: "unread" });
+    expect(await p.joined()).toBe(1);
+    await p.set(NEXT);
+    expect(await view()).toBe(true);
+    expect(await reads()).toHaveProperty("page");
+  });
+});
+
+it("opens nothing through a domain once the creator's account is deleted", async () => {
+  const p = await open(FIRST);
+  const ada = await person("ada");
+  holds(ada, "ada@ibm.com");
+  expect(await p.offered(ada)).toBe(true);
+  await runInDurableObject(p.stub as never, (room) => (room as unknown as Room).closeItemShares(p.host.user));
+  expect(await p.offered(ada)).toBe(false);
+  expect(await p.join(ada)).toEqual({ status: 404, body: { error: "project_erased" } });
+  for (const [method, path] of [["GET", "/domains"], ["DELETE", "/domains/ibm.com"], ["POST", "/domains"]]) {
+    expect(await p.api(p.host, method, path, method === "POST" ? { domain: "acme.example" } : undefined)).toMatchObject({ status: 404, body: { error: "project_erased" } });
+  }
+});
+
+it("lists and removes domains whatever holds the tasks, and adds one only when the server does", async () => {
+  const p = await open(FIRST);
+  await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("DELETE FROM meta WHERE k = 'tasks_on_server'"));
+  expect(await p.api(p.host, "POST", "/domains", { domain: "acme.example" })).toMatchObject({ status: 409, body: { error: "tasks_not_here" } });
+  expect((await p.api(p.host, "GET", "/domains")).body.domains).toMatchObject([{ domain: "ibm.com" }]);
+  expect(await p.api(p.host, "DELETE", "/domains/ibm.com")).toMatchObject({ status: 200, body: { domain: "ibm.com" } });
 });
 
 it.each(["eve@evil.example,x@ibm.com", "eve@evil.example x@ibm.com", "<eve@evil.example>x@ibm.com", "eve@evil.example@ibm.com", "@ibm.com"])(

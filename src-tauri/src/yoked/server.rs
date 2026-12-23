@@ -104,6 +104,12 @@ pub struct Server {
     /// The projects the node follows, each with the last event number it saved. Read and
     /// written only under this lock, by `node.follow` and the connection.
     pub follow: super::uplink::Follow,
+    /// Set once the app has said what to follow since the node started, and cleared by any
+    /// `node.follow` that fails. Until then no output goes: the list the node has may name a project
+    /// the app removed meanwhile.
+    follow_told: bool,
+    /// While the connection is up: its pairing, and the followed projects the server said it has.
+    pub live: Option<(super::pairing::Paired, std::collections::BTreeSet<String>)>,
     /// The server and account the person last confirmed pairing for, until `node.paired`.
     pub pending_pair: Option<super::pairing::Pending>,
     /// Connections that sent a request id again while it ran: each gets its final response.
@@ -197,6 +203,8 @@ impl Server {
             key: None,
             node_key: KeyState::Waiting,
             uplink: json!({"state": "unpaired"}),
+            live: None,
+            follow_told: false,
             refollow: false,
             follow,
             pending_pair: None,
@@ -315,6 +323,23 @@ impl Server {
     /// The node's own folder.
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// The room `agent`'s output goes to in the pairing `to`, and from where in it: only while the
+    /// server has said, on this pairing's connection, that it has that project, never while
+    /// everything is stopped, and never before the app has said what to follow since the node
+    /// started.
+    pub fn sends(
+        &self,
+        to: &super::pairing::Paired,
+        agent: &super::agents::Agent,
+    ) -> Option<(String, u64)> {
+        if self.stopped || !self.follow_told {
+            return None;
+        }
+        let (room, from) = self.follow.output(to, agent)?;
+        let (paired, live) = self.live.as_ref()?;
+        (paired == to && live.contains(room)).then(|| (room.to_string(), from))
     }
 
     /// The node's key to sign with, or why there is none yet.
@@ -498,10 +523,7 @@ impl Server {
             }
             // Decided with the server held, so no start can come between this and the refusals.
             "node.replace" => {
-                let idle = !self.done.any_running() && {
-                    let procs = super::tree::snapshot();
-                    !self.agents.list().iter().any(|a| a.may_run(&procs))
-                };
+                let idle = !self.done.any_running() && self.agents.idle();
                 self.replacing = idle.then(|| Instant::now() + contract::REPLACING_FOR);
                 reply(Message::ok(id, json!({"replacing": idle})))
             }
@@ -511,14 +533,41 @@ impl Server {
                     .get("projects")
                     .and_then(|v| serde_json::from_value(v.clone()).ok());
                 let Some(projects) = projects else {
+                    self.follow_told = false;
                     return reply(Message::error(id, "node.follow sends projects: [room ids]"));
                 };
-                match self.follow.set(&self.dir, &projects) {
+                let ids = match params.get("project_ids") {
+                    None => Default::default(),
+                    Some(v) => match serde_json::from_value(v.clone()) {
+                        Ok(ids) => ids,
+                        Err(_) => {
+                            let e =
+                                "node.follow sends project_ids: {room id: the app's project id}";
+                            self.follow_told = false;
+                            return reply(Message::error(id, e));
+                        }
+                    },
+                };
+                // Only compared: output goes only in a pairing the node's key signed.
+                let to = super::pairing::Paired::unverified(&self.dir);
+                let agents = self.agents.list();
+                let agents: Vec<_> = (agents.iter())
+                    .map(|a| {
+                        let out = fs::metadata(self.agents.output(&a.id));
+                        (a, out.map_or(0, |m| m.len()))
+                    })
+                    .collect();
+                match self.follow.set(&self.dir, &projects, &ids, to, &agents) {
                     Ok(()) => {
                         self.refollow = true;
+                        self.follow_told = true;
                         reply(Message::ok(id, json!({"projects": self.follow.projects})))
                     }
-                    Err(e) => reply(Message::error(id, &e)),
+                    Err(e) => {
+                        // What it follows may have changed: no output goes until a follow saves.
+                        self.follow_told = false;
+                        reply(Message::error(id, &e))
+                    }
                 }
             }
             "stop" | "resume" | "agent.start" | "agent.stop" | "agent.autonomy" | "node.pair"
