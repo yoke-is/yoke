@@ -1591,18 +1591,6 @@ impl Threads {
         Ok(e)
     }
 
-    /// Record a message once it went. What it quotes can have been deleted meanwhile. Call it with
-    /// `write` held.
-    fn append_sent(&self, thread: &str, e: &Event) -> io::Result<()> {
-        self.append(thread, std::slice::from_ref(e))?;
-        match e {
-            Event::Sent {
-                context: Some(c), ..
-            } if c.starts_with(QUOTE_START) => self.blank_deleted(thread),
-            _ => Ok(()),
-        }
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn send_ticket(
         &self,
@@ -1774,6 +1762,13 @@ impl Threads {
             let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
             let events: Vec<Event> = std::iter::once(e.clone()).chain(unconfirmed).collect();
             self.append(thread, &events)?;
+            // What it quotes can have been deleted while it was being sent. It went, so a failure
+            // here mustn't invite sending it again.
+            if context.is_some_and(|c| c.starts_with(QUOTE_START)) {
+                if let Err(err) = self.blank_deleted(thread) {
+                    crate::applog::write(&format!("a quote in {thread} not blanked: {err}"));
+                }
+            }
         }
         if confirmed && author.role == Role::Host {
             let store = bridge.store();
@@ -1958,7 +1953,7 @@ impl Threads {
         };
         {
             let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
-            self.append_sent(thread, &e)?;
+            self.append(thread, std::slice::from_ref(&e))?;
         }
         Ok(())
     }
@@ -6027,16 +6022,34 @@ exit 5
         assert!(context.contains(r#""text":"""#), "{context}");
         let told = format!("{:?}", &rig.calls()[before..]);
         assert!(!told.contains("the secret"), "{told}");
-        // Deleted while the send was under way: the line is written with the quote still whole.
-        let mut late = t.load(&p.id).unwrap().pop().unwrap();
-        if let Event::Sent { context, .. } = &mut late {
-            *context = Some(quote);
-        }
-        t.append_sent(&p.id, &late).unwrap();
-        assert_eq!(t.load(&p.id).unwrap().len(), 4);
-        assert!(!fs::read_to_string(t.path(&p.id))
-            .unwrap()
-            .contains("secret"));
+    }
+
+    #[test]
+    fn a_quote_whose_message_is_deleted_while_it_is_sent_keeps_no_words() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project("box", "k", "/");
+        let t = Threads::new(rig.bridge.store().dir());
+        let Event::Sent { id, .. } = t.send(&rig.bridge, &p.id, &p, "the secret").unwrap() else {
+            panic!("not a sent event")
+        };
+        let quote = format!(
+            r#"{QUOTE_START}{{"id":"{id}","source":"message|{id}","from":"You","text":"the secret"}}{QUOTE_END}"#
+        );
+        // The delete lands while the kitchen takes the ticket.
+        let gone = serde_json::to_string(&deleted_now(&id)).unwrap();
+        rig.kitchen_cases(&format!(
+            "ticket) echo '{gone}' >> '{}'; exit 99 ;;",
+            t.path(&p.id).display()
+        ));
+        let host = Author::default();
+        t.send_with(&rig.bridge, &p.id, &p, "and this?", Some(&quote), &host)
+            .unwrap();
+        let file = fs::read_to_string(t.path(&p.id)).unwrap();
+        assert_eq!(t.load(&p.id).unwrap().len(), 3);
+        assert!(
+            file.contains("and this?") && !file.contains("the secret"),
+            "{file}"
+        );
     }
 
     #[test]
