@@ -2,8 +2,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 const app = vi.hoisted(() => ({ state: { role: "host", mode: { kind: "inbox" }, projects: [{ id: "p", name: "Project" }] }, call: vi.fn(), render: vi.fn(), select: vi.fn(), setMode: vi.fn(), setView: vi.fn() }));
 vi.mock("../app", () => app);
-const arrival = vi.hoisted(() => ({ leaveInboxFor: vi.fn() }));
-vi.mock("./inboxArrival", () => arrival);
 const live = vi.hoisted(() => ({ open: new Map(), sending: new Map(), note: new Map() }));
 const tellAboutTask = vi.hoisted(() => vi.fn());
 vi.mock("../attention", () => ({ tellAboutTask }));
@@ -12,6 +10,8 @@ vi.mock("./promptCard", () => ({ promptCards: (_p: unknown, beforeOpen?: () => v
 const marks = vi.hoisted(() => new Map<string, Map<string, { epic: boolean }>>());
 vi.mock("../chat", () => ({ chat: { beadIds: new Map(), beadMarks: marks } }));
 vi.mock("./beadChip", () => ({ beadChip: vi.fn() }));
+const arrival = vi.hoisted(() => ({ leaveInboxFor: vi.fn() }));
+vi.mock("./inboxArrival", () => arrival);
 vi.mock("./markdownView", () => ({ markdown: (text: string) => [document.createTextNode(text)] }));
 vi.mock("../stopSignal", () => ({ connectionsRunning: () => true }));
 const item = { id: "one", project: "p", source: "reply", need: { title: "Finish sign-in", steps: ["Open Accounts.", "Finish browser sign-in."] }, done: false, active: true };
