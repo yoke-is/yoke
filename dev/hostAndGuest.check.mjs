@@ -85,7 +85,9 @@ try {
   await page.getByRole('button', { name: 'Chat', exact: true }).click();
 
   const asked = await page.evaluate(() => window.__asked);
-  const refused = asked.filter(([cmd, args]) => args.includes(ROOM) && !guestSafe.has(cmd)).map(([cmd]) => cmd);
+  // Tauri's own event calls never reach the backend's guest check, and here the mock makes them: it stands in for
+  // the backend, which announces a changed thread by its project's id.
+  const refused = asked.filter(([cmd, args]) => args.includes(ROOM) && !cmd.startsWith('plugin:event|') && !guestSafe.has(cmd)).map(([cmd]) => cmd);
   assert.deepEqual([...new Set(refused)], [], 'the backend would refuse these for the joined project');
 
   await page.getByRole('button', { name: 'Leave project…' }).click();
