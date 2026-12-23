@@ -600,6 +600,33 @@ it("for a live stream, locks Hide sensitive data on for anyone with the link and
   await vi.waitFor(() => expect(actions.createLink).toHaveBeenCalledExactlyOnceWith("anyone", true, expect.any(AbortSignal)));
 });
 
+it("keeps the Hide picked for item links when a live stream is opened to anyone, before and after it is made", async () => {
+  const itemHide = () => {
+    const dialog = open(item, service());
+    choose(dialog, "anyone");
+    const checked = hideBox(dialog)?.checked;
+    dialog.close();
+    return checked;
+  };
+  localStorage.setItem("yoke.secret-share.hide", JSON.stringify({ anyone: false }));
+
+  const draft = open(stream, service());
+  choose(draft, "anyone");
+  expect(hideBox(draft)?.checked).toBe(true);
+  draft.close();
+  expect(itemHide(), "after choosing for a new stream").toBe(false);
+
+  localStorage.setItem("yoke.secret-share.hide", JSON.stringify({ anyone: false }));
+  localStorage.removeItem("yoke.secret-share.visibility.chosen");
+  const actions = service();
+  const made = open({ ...stream, link: { url, visibility: "members", hide: true } }, actions);
+  choose(made, "anyone");
+  await vi.waitFor(() => expect(made.textContent).toContain("Visibility updated."));
+  expect(actions.setVisibility.mock.calls[0]!.slice(1, 3)).toEqual(["anyone", true]);
+  made.close();
+  expect(itemHide(), "after changing a stream already made").toBe(false);
+});
+
 it("for a live stream, makes a members stream with no Hide and never offers to open it to anyone", async () => {
   const actions = service();
   const dialog = open(stream, actions);
