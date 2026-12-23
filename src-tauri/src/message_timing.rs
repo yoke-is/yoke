@@ -8,7 +8,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -22,13 +22,15 @@ const MAX_GAP_MS: u64 = 45_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Stage {
-    /// The person pressed Send, or their message reached this Mac from the room.
+    /// The host pressed Send, or an invited person's message went on to the agents: at once, or when
+    /// the host approved it. The wait for that approval isn't the agents', so it isn't timed.
     Sent,
     /// It was in the thread as sent.
     Received,
     /// A front-line session was given it.
     Given,
-    /// The first words of an agent or a front-line session. Never Yoke's stand-in line.
+    /// The first words of an agent or a front-line session, never Yoke's own: not its stand-in
+    /// line, nor its receipt that a message was passed on.
     FirstWords,
     /// Yoke showed its own line because no words had come in time.
     StandIn,
@@ -95,7 +97,20 @@ pub fn record(app_dir: &Path, project: &str, message: &str, stage: Stage, at: u6
         fs::create_dir_all(path.parent().unwrap_or(app_dir))?;
         let mut text = serde_json::to_string(&line).map_err(io::Error::other)?;
         text.push('\n');
-        let mut f = OpenOptions::new().create(true).append(true).open(path)?;
+        let mut f = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .append(true)
+            .open(path)?;
+        // Start on a fresh line if a crash left a torn one.
+        if f.metadata()?.len() > 0 {
+            let mut last = [0u8];
+            f.seek(SeekFrom::End(-1))?;
+            f.read_exact(&mut last)?;
+            if last[0] != b'\n' {
+                text.insert(0, '\n');
+            }
+        }
         f.write_all(text.as_bytes())
     };
     if let Err(e) = write() {
@@ -117,6 +132,8 @@ pub struct Seen<'a> {
     pub ticket: &'a str,
     pub full_id: Option<&'a str>,
     pub status: &'a str,
+    /// Its agent is blocked or paused.
+    pub held: bool,
     pub who: Who,
 }
 
@@ -180,8 +197,13 @@ impl Tracker {
             .taken
             .retain(|_, (at, _)| now.saturating_sub(*at) < MAX_GAP_MS);
         for seen in changed {
-            let taken = matches!(seen.status, "delivered" | "completed");
-            let over = matches!(seen.status, "paused" | "failed" | "interrupted");
+            // The lead's ticket completes when its turn starts, so a turn that then failed, as a
+            // signed-out one does, shows only as the hold (`Record::pickup` in `chat/pickup.rs`).
+            let failed = seen.held
+                && seen.status == "completed"
+                && seen.who.agent.as_deref() == Some("sous");
+            let taken = !failed && matches!(seen.status, "delivered" | "completed");
+            let over = failed || matches!(seen.status, "paused" | "failed" | "interrupted");
             let mut known = false;
             for (id, p) in state.pending.iter_mut() {
                 if p.to != to || (p.ticket != seen.ticket && Some(&*p.ticket) != seen.full_id) {
@@ -208,23 +230,12 @@ impl Tracker {
         }
     }
 
-    /// A reply to message `id` was recorded at `at`. `receipt`: only the front desk's word that
-    /// it passed the message on, so no agent need have taken it up.
-    pub fn replied(
-        &self,
-        app_dir: &Path,
-        thread: &str,
-        id: &str,
-        at: u64,
-        receipt: bool,
-        is_final: bool,
-    ) {
+    /// An agent's reply to message `id` was recorded at `at`.
+    pub fn replied(&self, app_dir: &Path, thread: &str, id: &str, at: u64, is_final: bool) {
         let mut state = self.state();
         let who = match state.pending.get_mut(id) {
             Some(p) => {
-                if !receipt {
-                    p.pick_up(app_dir, id, at);
-                }
+                p.pick_up(app_dir, id, at);
                 p.who.clone()
             }
             None => Who::default(),

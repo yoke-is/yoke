@@ -73,6 +73,10 @@ struct Agent {
     model: Option<String>,
     #[serde(default)]
     account: Option<String>,
+    #[serde(default)]
+    blocked: Option<serde_json::Value>,
+    #[serde(default)]
+    paused: Option<serde_json::Value>,
 }
 #[derive(Deserialize)]
 struct Ticket {
@@ -420,6 +424,7 @@ impl Threads {
                     ticket: &t.id,
                     full_id: t.full_id.as_deref(),
                     status: &t.status,
+                    held: agent.is_some_and(|a| a.blocked.is_some() || a.paused.is_some()),
                     who: Who {
                         agent: Some(t.cook.clone()),
                         model: agent.and_then(|a| a.model.clone()),

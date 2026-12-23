@@ -53,6 +53,14 @@ describe("reply times", () => {
     expect(open.querySelector(".note")!.textContent).toBe("Yoke's own “I'm reading this” line: 3 of 72. It isn't counted as a first reply.");
   });
 
+  it("says nothing of Yoke's own line while none was shown", async () => {
+    call.mockResolvedValue({ ...times, stand_in: 0 });
+    (await drawn())!.querySelector("button")!.click();
+    const open = (await drawn())!;
+    expect(open.querySelector("table")).not.toBeNull();
+    expect(open.querySelector(".note")).toBeNull();
+  });
+
   it("rounds a wait without ever saying 60 seconds", async () => {
     const { wait } = await import("../replyTimesLogic");
     expect([0, 9_949, 9_950, 59_499, 59_500, 3_599_500].map(wait)).toEqual(["0.0s", "9.9s", "10s", "59s", "1m 0s", "1h 0m"]);

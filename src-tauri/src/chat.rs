@@ -1118,9 +1118,12 @@ impl Threads {
                 ..
             } = e
             {
-                let receipt = text.starts_with(front_desk::RECEIPT);
+                // Yoke's own word that a message was passed on, or couldn't be.
+                if text.starts_with(front_desk::RECEIPT) {
+                    continue;
+                }
                 self.timing
-                    .replied(self.app_dir(), thread, id, *at, receipt, *is_final);
+                    .replied(self.app_dir(), thread, id, *at, *is_final);
             }
         }
     }

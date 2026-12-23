@@ -45,5 +45,5 @@ function table(times: ReplyTimes): HTMLElement {
     h("table", {},
       h("thead", {}, h("tr", {}, h("td", {}), ...["Median", "95%", `of ${times.messages}`].map((name) => h("th", { scope: "col" }, name)))),
       h("tbody", {}, ...stageRows(times).map((r) => h("tr", {}, h("th", { scope: "row" }, r.name), cell(r.median), cell(r.p95), cell(String(r.count)))))),
-    h("p", { class: "note" }, `Yoke's own “I'm reading this” line: ${times.stand_in} of ${times.messages}. It isn't counted as a first reply.`));
+    times.stand_in ? h("p", { class: "note" }, `Yoke's own “I'm reading this” line: ${times.stand_in} of ${times.messages}. It isn't counted as a first reply.`) : null);
 }

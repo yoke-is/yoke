@@ -38,6 +38,7 @@ fn seen<'a>(ticket: &'a str, status: &'a str) -> Seen<'a> {
         ticket,
         full_id: None,
         status,
+        held: false,
         who: Who {
             agent: Some("sous".into()),
             ..Who::default()
@@ -46,10 +47,14 @@ fn seen<'a>(ticket: &'a str, status: &'a str) -> Seen<'a> {
 }
 
 fn swarm_says(rig: &Rig, status: &str) {
+    swarm_says_with(rig, status, Value::Null);
+}
+
+fn swarm_says_with(rig: &Rig, status: &str, paused: Value) {
     let dir = rig.dir.path();
     let says = json!({"kitchen_id": "i1", "reports": [],
         "agents": [{"agent": {"name": "sous", "execution": "e1", "ready": true,
-            "model": "opus", "account": "work"}}],
+            "model": "opus", "account": "work", "paused": paused}}],
         "tickets": [{"id": "t1", "cook": "sous", "status": status, "text": "x"}]});
     fs::write(dir.join("status.json"), says.to_string()).unwrap();
     let hook = format!(
@@ -176,6 +181,33 @@ fn a_send_the_swarm_didnt_confirm_is_timed_but_never_as_received() {
 }
 
 #[test]
+fn a_paused_leads_ticket_and_yokes_own_receipt_are_neither_a_pickup_nor_a_first_reply() {
+    let rig = Rig::new();
+    let p = rig.project("local", "local", "/");
+    let app_dir = rig.bridge.store().dir().to_path_buf();
+    let t = Threads::new(&app_dir);
+    let crate::chat::Event::Sent { id, .. } = t.send(&rig.bridge, &p.id, &p, "hello").unwrap()
+    else {
+        unreachable!()
+    };
+    swarm_says_with(&rig, "completed", json!("rate_limit: weekly limit"));
+    t.poll_with_activity(&rig.bridge, &p.id, None, &|| false)
+        .unwrap();
+    let receipt = crate::chat::Event::Reply {
+        id: id.clone(),
+        at: crate::chat::now_ms(),
+        file: format!("{id}.1.md"),
+        seq: Some(1),
+        is_final: false,
+        text: "<!-- yoke:front-desk-receipt -->Passed on.".into(),
+        from: None,
+    };
+    t.add_from_server(&p.id, &[receipt]).unwrap();
+    let names: Vec<_> = stages(&app_dir, &id).into_iter().map(|(s, _)| s).collect();
+    assert_eq!(names, ["sent", "received"]);
+}
+
+#[test]
 fn only_the_hosts_own_id_says_when_send_was_pressed() {
     let id = ulid::Ulid::from_parts(5_000, 1).to_string();
     assert_eq!(pressed(&id, true, 9_000), 5_000);
@@ -207,7 +239,7 @@ fn a_pickup_is_timed_only_when_the_message_was_seen_waiting_shortly_before() {
     // Yoke didn't look for ten minutes: when m2 was taken isn't known, nor does its reply say.
     let late = NOON + 660_000;
     t.look(dir.path(), "p", late, late, &[seen("t2", "completed")]);
-    t.replied(dir.path(), "p", "m2", late + 1, false, true);
+    t.replied(dir.path(), "p", "m2", late + 1, true);
     assert_eq!(
         stages(dir.path(), "m2"),
         [
@@ -238,20 +270,53 @@ fn a_pickup_read_before_the_send_returned_still_counts() {
 }
 
 #[test]
-fn a_reply_shows_its_agent_has_the_message_but_a_front_desks_receipt_doesnt() {
+fn a_reply_shows_its_agent_has_the_message() {
     let dir = tempfile::tempdir().unwrap();
     let t = Tracker::default();
     t.sent(dir.path(), "p", "p", "m1", "t1".into(), NOON);
-    t.replied(dir.path(), "p", "m1", NOON + 1_000, true, false);
-    t.replied(dir.path(), "p", "m1", NOON + 2_000, false, false);
+    t.replied(dir.path(), "p", "m1", NOON + 2_000, false);
     assert_eq!(
         stages(dir.path(), "m1"),
         [
-            ("first_words".into(), NOON + 1_000),
             ("picked_up".into(), NOON + 2_000),
             ("first_words".into(), NOON + 2_000)
         ]
     );
+}
+
+#[test]
+fn a_lead_turn_that_failed_at_its_start_is_no_pickup() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = Tracker::default();
+    let held = |ticket, status, agent: &str| Seen {
+        held: true,
+        who: Who {
+            agent: Some(agent.into()),
+            ..Who::default()
+        },
+        ..seen(ticket, status)
+    };
+    t.sent(dir.path(), "p", "p", "m1", "t1".into(), NOON);
+    t.sent(dir.path(), "p", "p", "m2", "t2".into(), NOON);
+    let changed = [
+        held("t1", "completed", "sous"),
+        held("t2", "completed", "eng"),
+    ];
+    t.look(dir.path(), "p", NOON, NOON + 5, &changed);
+    assert_eq!(stages(dir.path(), "m1"), []);
+    assert_eq!(stages(dir.path(), "m2"), [("picked_up".into(), NOON + 5)]);
+}
+
+#[test]
+fn a_line_cut_short_by_a_crash_costs_only_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let add = |id, stage, at| record(dir.path(), "p", id, stage, at, Who::default());
+    add("m1", Stage::Sent, NOON);
+    let day = dir.path().join("message-timing/2024-10-04.jsonl");
+    let mut torn = OpenOptions::new().append(true).open(day).unwrap();
+    torn.write_all(b"{\"message\":\"m1\",\"pro").unwrap();
+    add("m2", Stage::Sent, NOON);
+    assert_eq!(summary(dir.path(), "p", NOON).unwrap().messages, 2);
 }
 
 #[test]
@@ -278,9 +343,6 @@ fn the_summary_gives_the_last_days_median_and_95_percent_and_counts_the_stand_in
     add("p", "old", Stage::FirstWords, sent + 1);
     add("q", "other", Stage::Sent, sent);
     add("p", "untimed", Stage::FirstWords, sent);
-    let day = dir.path().join("message-timing/2024-10-05.jsonl");
-    let mut torn = OpenOptions::new().append(true).open(day).unwrap();
-    torn.write_all(b"{\"message\":\"m1\",\"pro\n").unwrap();
     assert_eq!(
         summary(dir.path(), "p", sent + 60_000).unwrap(),
         Summary {
