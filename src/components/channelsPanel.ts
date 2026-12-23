@@ -12,6 +12,7 @@ import { icon } from "./icons";
 import { sidePanel } from "./sidePanel";
 import { dmLists, dmName, dmOpen, openDm } from "../dm";
 import { dmRows } from "../dmLogic";
+import { parked } from "../threadOpen";
 import { putSettingsBehind, putSettingsInFront, settingsInFront } from "../settingsFront";
 
 const views = new Map<string, ChannelsView>();
@@ -37,8 +38,10 @@ const again = new Set<string>();
 const added = new Map<string, string>();
 /** The channel last removed from its settings in each project, which Undo adds back. */
 const removed = new Map<string, Channel>();
-/** The channels being removed from their settings now, by id. */
+/** The channels being removed now, by id. */
 const goingOut = new Set<string>();
+/** The channels whose agents or people are being changed now, by id. */
+const changing = new Set<string>();
 /** A choice of every one, or only those ticked: the ticks are kept while every one is chosen. */
 interface Pick {
   every: boolean;
@@ -390,27 +393,35 @@ async function add(project: string) {
 }
 
 async function undo(project: string, channel: string) {
+  if (goingOut.has(channel)) return;
+  goingOut.add(channel);
   problems.delete(project);
+  render();
   try {
     take(project, readChannels(await call<unknown>("channel_remove", { id: project, channel })));
     added.delete(project);
     if (currentChannel(project) === channel) moveTo(project, GENERAL);
   } catch (e) {
     problems.set(project, (e as UiError | null)?.message ?? "Couldn't remove the channel.");
+  } finally {
+    goingOut.delete(channel);
   }
   render();
 }
 
-/** Remove `channel` from its settings: the backend refuses once anything was sent in it. */
+/** Remove `channel` from its settings: the backend refuses once anything was sent in it. Not while who
+ *  is in it is being changed, or Undo could let back in someone just taken out. */
 async function removeChannel(project: string, channel: Channel) {
-  if (goingOut.has(channel.id)) return;
+  if (goingOut.has(channel.id) || changing.has(channel.id)) return;
   goingOut.add(channel.id);
   problems.delete(project);
   if (settings) delete settings.error;
   render();
   try {
-    take(project, readChannels(await call<unknown>("channel_remove", { id: project, channel: channel.id })));
-    removed.set(project, channel);
+    const left = readChannels(await call<unknown>("channel_remove", { id: project, channel: channel.id }));
+    // As last read: someone else may have changed it since the button was drawn.
+    removed.set(project, views.get(project)?.channels.find((c) => c.id === channel.id) ?? channel);
+    take(project, left);
     if (added.get(project) === channel.id) added.delete(project);
     if (currentChannel(project) === channel.id) moveTo(project, GENERAL);
   } catch (e) {
@@ -423,8 +434,8 @@ async function removeChannel(project: string, channel: Channel) {
   render();
 }
 
-/** Undo of `removeChannel`: add it again as it was. It gets a new id, which what the message box
- *  holds for it follows. */
+/** Undo of `removeChannel`: add it again as it was. It gets a new id, which the words written
+ *  for it follow; a sketch drawn for it asks where it goes. */
 async function putBack(project: string, was: Channel) {
   problems.delete(project);
   removed.delete(project);
@@ -432,8 +443,7 @@ async function putBack(project: string, was: Channel) {
   try {
     const r = await call<{ channel: Channel; view: unknown }>("channel_add", { id: project, name: was.name, ...(was.agents ? { agents: was.agents } : {}), ...(was.people ? { people: was.people } : {}) });
     take(project, readChannels(r.view));
-    const words = written.get(project);
-    if (words) written.set(project, words.map((c) => (c === was.id ? r.channel.id : c)));
+    for (const [box, words] of written) if (box === project || box.startsWith(parked(project, ""))) written.set(box, words.map((c) => (c === was.id ? r.channel.id : c)));
     moveTo(project, r.channel.id);
   } catch (e) {
     if (!removed.has(project)) removed.set(project, was);
@@ -445,6 +455,11 @@ async function putBack(project: string, was: Channel) {
 /** Under the Channels list after a channel was removed from its settings. */
 function removedLine(project: string): HTMLElement | null {
   const was = removed.get(project);
+  // Added again some other way: there is nothing left to undo.
+  if (was && channelsOf(project).channels.some((c) => c.name.toLowerCase() === was.name.toLowerCase())) {
+    removed.delete(project);
+    return null;
+  }
   return was && !isGuestIn(project) ? h("p", { class: "channel-removed", role: "status" }, `Removed ${was.name}. `, button("Undo", () => void putBack(project, was), "link")) : null;
 }
 
@@ -453,7 +468,7 @@ function removePart(project: string, channel: Channel, saving: boolean): HTMLEle
   if (Object.values(channelsOf(project).placed).includes(channel.id)) return h("p", { class: "channel-note channel-stays" }, `Messages were sent in ${channel.name}, so it stays.`);
   const going = goingOut.has(channel.id);
   const b = button(going ? "Removing…" : "Remove channel", () => void removeChannel(project, channel), "btn channel-remove");
-  b.disabled = going || saving;
+  b.disabled = going || saving || changing.has(channel.id);
   return h("div", { class: "channel-remove-part" }, b, h("p", { class: "channel-note" }, "Nothing was sent in it yet, so it can be removed."));
 }
 
@@ -472,8 +487,10 @@ async function setPart(project: string, channel: string, part: Part, list: strin
     render();
     return null;
   }
+  changing.add(channel);
+  render();
   try {
-    const r = await call<{ view: unknown; before?: string[] | null }>(part === "agents" ? "channel_agents" : "channel_people", { id: project, channel, ...(list ? { [part]: list } : {}) });
+    const r = await call<{ view: unknown; before?: string[] | null }>(part === "agents" ? "channel_agents" : "channel_people", { id: project, channel, ...(list ? { [part]: list } : {}) }).finally(() => changing.delete(channel));
     take(project, readChannels(r.view));
     // Made private on the project's server, it stays so: there is no way back to offer.
     const stays = part === "people" && !r.before && !!list && onServer(project, channel);
@@ -541,7 +558,7 @@ export function channelsPanel(p: Project, turns: readonly { id: string; posted?:
     const titles = [whom ? (invited ? `Only ${whom.full} can read what's said here.` : `Meant for ${whom.full}. ${ONLY_THEM}`) : "", only ? `Only ${only} can be asked here.` : ""].filter(Boolean);
     if (titles.length) row.title = titles.join(" ");
     if (c.id === current) row.setAttribute("aria-current", "true");
-    const undoable = added.get(p.id) === c.id && !used.has(c.id);
+    const undoable = added.get(p.id) === c.id && !used.has(c.id) && !goingOut.has(c.id);
     // Not during a settings save: Undo would mix its changes with the save's, which brings its own.
     const last = [...saving].some((s) => s.project === p.id) ? undefined : changed.get(p.id);
     const edit = (part: Part, label: string, some: boolean) => !invited && c.id === current && c.id !== GENERAL && some && editing?.project !== p.id ? button(label, () => {
