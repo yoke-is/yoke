@@ -194,38 +194,34 @@ impl Threads {
         unanswered: &HashSet<String>,
         now: u64,
     ) {
-        let Ok(left) = self.open_index(thread, |index| {
+        let Ok(mut left) = self.open_index(thread, |index| {
             (index.retries_left(now))
-                .filter(|m| now.saturating_sub(m.asked) >= LOOK_MS)
+                .filter(|m| now.saturating_sub(m.asked) >= LOOK_MS && !unanswered.contains(&m.to))
                 .map(|m| (m.id.clone(), m.to.clone(), m.retries + 1))
                 .collect::<Vec<_>>()
         }) else {
             return;
         };
+        {
+            let mut all = self.retry_held.lock().unwrap_or_else(|e| e.into_inner());
+            let key = |id: &str| format!("{thread}/{id}");
+            left.retain(|(id, ..)| {
+                (all.get(&key(id))).is_none_or(|h| now.saturating_sub(h.looked) >= LOOK_MS)
+            });
+            left.truncate(LOOKS_A_POLL);
+            // Also when the look fails, so it doesn't take another message's turn every poll.
+            for (id, ..) in &left {
+                all.entry(key(id)).or_default().looked = now;
+            }
+        }
+        // The thread is read only for a look, not at every poll of a long wait.
         if left.is_empty() {
             return;
         }
         let Ok(events) = self.load(thread) else {
             return;
         };
-        let mut looks = 0;
         for (id, to, retry) in left {
-            if unanswered.contains(&to) {
-                continue;
-            }
-            {
-                let mut all = self.retry_held.lock().unwrap_or_else(|e| e.into_inner());
-                let held = all.entry(format!("{thread}/{id}")).or_default();
-                if now.saturating_sub(held.looked) < LOOK_MS {
-                    continue;
-                }
-                if looks == LOOKS_A_POLL {
-                    return;
-                }
-                // Also when the look fails, so it doesn't take another message's turn every poll.
-                held.looked = now;
-            }
-            looks += 1;
             // One that joined a person's queued message is answered in that one's ticket.
             let seen = if let Some(ticket) = crate::waiting::ticket_of(bridge.store().dir(), &id) {
                 (bridge.store().get_project(&to).map_err(BridgeError::from)).map(|project| {
@@ -884,6 +880,12 @@ mod tests {
             &[("t0", "sous", "completed"), ("t1", "sous", "queued")],
         );
         assert_eq!(retries(&s, 0, 7200), vec![10]);
+        assert_eq!(asking(&s, 7200), ["m1"]);
+        // Nothing goes, so nothing is still being asked about, while everything is stopped.
+        let stop = s.rig.bridge.store().dir().join(crate::stop::FILE);
+        fs::write(&stop, "{}").unwrap();
+        assert!(asking(&s, 7200).is_empty());
+        fs::remove_file(&stop).unwrap();
         assert_eq!(asking(&s, 7200), ["m1"]);
         s.add(Event::Reply {
             id: "m1".into(),
