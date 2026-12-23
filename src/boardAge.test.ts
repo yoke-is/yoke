@@ -471,6 +471,53 @@ describe("reading comment times", () => {
       expect(warning()).toBe(FAILED);
     });
 
+    it("gives a task that appears while reads fail after a good one the warning, not an older time", async () => {
+      localStorage.setItem("yoke.board.stale.p-age", JSON.stringify({ key: "week" }));
+      const before = task("t-1", { updated_at: ago(9 * 86_400_000) });
+      const { el, store, poll } = await reading([before], {});
+      expect(age(el, "t-1")).toBe("Last update 9 days ago");
+      store.version = "v2";
+      store.list = [before, task("t-new", { updated_at: ago(HOUR) })];
+      store.answers = null;
+      for (let i = 0; i < 2; i++) {
+        await poll();
+        expect(shown(el).sort(), "the filter keeps it").toEqual(["t-1", "t-new"]);
+        expect(age(el, "t-new")).toBeNull();
+        expect(age(el, "t-1")).toBe("Last update 9 days ago");
+        expect(warning()).toBe(FAILED);
+      }
+      store.answers = { "t-new": ago(60_000) };
+      await poll();
+      expect(warning()).toBeNull();
+      expect(shown(el)).toEqual(["t-1"]);
+      pickStale("any");
+      expect(age(el, "t-new")).toBe("Last update 1 minute ago");
+    });
+
+    it("gives a task that appears no age until its comments are read", async () => {
+      let list = [task("t-1", old)];
+      let answer: (v: Record<string, string | null>) => void = () => {};
+      const call = vi.fn(async (cmd: string) => {
+        if (cmd === "beads_list") return { version: `v${list.length}`, beads: list };
+        if (cmd === "bead_activity") return new Promise<Record<string, string | null>>((r) => (answer = r));
+        return null;
+      });
+      const el = boardView(proj, call as never, false);
+      document.body.append(el);
+      const reads = () => call.mock.calls.filter(([c]) => c === "bead_activity").length;
+      await vi.waitFor(() => expect(reads()).toBe(1));
+      answer({});
+      await vi.waitFor(() => expect(age(el, "t-1")).toBe("Last update 3 days ago"));
+      list = [...list, task("t-new", old)];
+      window.dispatchEvent(new Event("focus"));
+      await vi.waitFor(() => expect(reads()).toBe(2));
+      expect(shown(el).sort()).toEqual(["t-1", "t-new"]);
+      expect(age(el, "t-new")).toBeNull();
+      expect(warning(), "nothing has failed").toBeNull();
+      answer({});
+      await vi.waitFor(() => expect(age(el, "t-new"), "it has no comments").toBe("Last update 3 days ago"));
+    });
+
     it("stops saying so once the card it was about has left In progress", async () => {
       const none = task("t-none", { updated_at: ago(HOUR) });
       const { el, store, poll } = await reading([task("t-1", old), none], { "t-1": null });
