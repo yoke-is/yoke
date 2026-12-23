@@ -29,6 +29,7 @@ let saved: { key: string; text: string; priority: number | null; said: Said }[] 
 let account: string | null = "ana";
 /** What an earlier launch read of the saved memories, and what a new read of them waits for. */
 let kept: typeof saved | null = null;
+let holdLast: Promise<void> | null = null;
 let holdList: Promise<void> | null = null;
 /** When set, memory_read waits for it, then answers what `memory` was when the read began. */
 let holdRead: Promise<void> | null = null;
@@ -65,7 +66,10 @@ vi.mock("../app", () => ({
       current.feedback = a?.dismissed ? [{ action: 1, moment: a.moment, dismissed: true, actor: "Ada", at: 1000 }] : [];
       return current.feedback;
     }
-    if (cmd === "memories_last") return kept;
+    if (cmd === "memories_last") {
+      if (holdLast) await holdLast;
+      return kept;
+    }
     if (cmd === "memories_list") {
       if (holdList) await holdList;
       const read = saved;
@@ -565,6 +569,46 @@ describe("the Memory view", () => {
         expect(document.querySelector('.mem-edit[data-id="mem:crawl-cap"] textarea')).not.toBeNull();
         expect(scroll).toHaveBeenCalledTimes(2);
       } finally { vi.mocked(render).mockReset(); scroll.mockRestore(); }
+    });
+
+    it("says nothing about what isn't in it, even once the new read has failed", async () => {
+      listFails = true;
+      try {
+        focusMemory("saved-since");
+        await drawn();
+        answer();
+        await flush();
+        expect(memoryView(p).textContent).toContain("Couldn't refresh saved memories: bd is busy");
+        expect(memoryView(p).textContent).not.toContain("Nothing is saved as");
+      } finally { listFails = false; }
+    });
+
+    it("isn't shown when it is empty", async () => {
+      kept = [];
+      listFails = true;
+      try {
+        await drawn();
+        expect(memoryView(p).querySelector(".mem-saved-notes")!.textContent).toBe("Loading…");
+        answer();
+        await flush();
+        expect(memoryView(p).querySelector(".mem-saved-notes")!.textContent).toBe("Can't read saved memories: bd is busy");
+      } finally { listFails = false; }
+    });
+
+    it.each([[false], [true]])("comes in after the new read has answered (failed: %s)", async (failed) => {
+      let last = () => {};
+      holdLast = new Promise<void>((done) => { last = done; });
+      listFails = failed;
+      try {
+        await drawn();
+        answer();
+        await flush();
+        last();
+        await flush();
+        expect(row().textContent!.includes("Cap it at 9x")).toBe(failed);
+        expect(button(".mem-edit-open").disabled).toBe(failed);
+        expect(memoryView(p).textContent!.includes("Couldn't refresh saved memories: bd is busy")).toBe(failed);
+      } finally { last(); holdLast = null; listFails = false; }
     });
 
     it("keeps showing it, and says why, when the new read fails", async () => {

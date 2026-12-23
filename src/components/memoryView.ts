@@ -252,9 +252,9 @@ async function load(p: Project, redraw = true) {
     if (got.old) showedOld = true;
     else asked = null;
   };
-  // Nothing read since Yoke opened: show what it last read before that.
+  // Nothing read since Yoke opened: show what it last read before that, unless that was nothing.
   if (!guest && !Array.isArray(was?.saved)) void call<SavedMemory[] | null>("memories_last", { id: p.id }).then(
-    (last) => { if (last) land((got) => {
+    (last) => { if (last?.length) land((got) => {
       if (Array.isArray(got.saved)) return;
       if (got.saved !== "loading") got.stale ??= couldntRefresh(got.saved);
       got.saved = last;
@@ -720,7 +720,8 @@ function savedNotes(p: Project, got: Loaded, items: Item[], shown: boolean): HTM
   if (got.old && got.refreshing) list.append(h("p", { class: "mem-empty", role: "status" }, "These are from the last time Yoke read them. You can edit them once it has read them again."));
   if (got.stale) list.append(h("p", { class: "mem-empty" }, got.stale));
   for (const why of got.failed?.values() ?? []) list.append(h("p", { class: "mem-empty mem-error" }, why));
-  if (focusKey && !got.refreshing && got.memory !== "loading" && Array.isArray(raw) && !raw.some((m) => m.key === focusKey) && !(got.memory.state === "ready" && got.memory.moments.some((m) => m.id === focusKey))) list.append(h("p", { class: "mem-empty" }, `Nothing is saved as mem:${focusKey} in this project.`));
+  // An old copy can't say what isn't saved.
+  if (focusKey && !got.old && !got.refreshing && got.memory !== "loading" && Array.isArray(raw) && !raw.some((m) => m.key === focusKey) && !(got.memory.state === "ready" && got.memory.moments.some((m) => m.id === focusKey))) list.append(h("p", { class: "mem-empty" }, `Nothing is saved as mem:${focusKey} in this project.`));
   return list;
 }
 
