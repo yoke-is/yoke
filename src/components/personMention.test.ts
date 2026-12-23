@@ -8,11 +8,14 @@ const members = [
   { id: "m2", name: "Mary", admitted: true, role: "viewer" },
   { id: "m3", name: "Wren Ito", admitted: false, role: "collaborator" },
 ];
+// As a host whose Yoke doesn't send Viewers has it.
+const olderHost = { host: "Ana Lee", people: ["Ana Lee", "Mark Smith", "Sam"] };
+let accountable: unknown = olderHost;
 const call = vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> => {
   if (cmd === "chat_send") return { type: "sent", id: "m1", at: Date.now(), text: a!.text, to: "p", label: "AD" };
   if (cmd === "room_view") return { online: true, members, held: [] };
   if (cmd === "host_name") return "Ana Lee";
-  if (cmd === "room_accountable") return { host: "Ana Lee", people: ["Ana Lee", "Mark Smith", "Sam"] };
+  if (cmd === "room_accountable") return accountable;
   return null;
 });
 const app = {
@@ -73,6 +76,7 @@ describe("@-mentioning the project's people", () => {
     document.body.replaceChildren();
     app.state.role = "host";
     app.state.joined = null;
+    accountable = olderHost;
     app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }, { name: "marble", role: "eng" }] });
   });
 
@@ -289,6 +293,34 @@ describe("@-mentioning the project's people", () => {
     } finally {
       members.push(...saved);
     }
+  });
+
+  it("offers a guest the Viewers the host sends too", async () => {
+    app.state.role = "guest";
+    app.state.joined = { room: "p", member: "m9", name: "Sam", host: { name: "Ana Lee" }, access: "collaborator", admitted: true };
+    accountable = { ...olderHost, viewers: [{ id: "m2", name: "Kim Park" }, null, "x", { id: "m5" }] };
+    const { text, type } = await composerOn();
+    await type("hi @");
+    expect([...document.querySelectorAll(".mentions li[data-kind=people]")].map((li) => li.textContent).filter((r) => !r!.startsWith("@all"))).toEqual(["Ana Lee", "Mark Smith", "Kim Park", "Sam You"]);
+    await type("hi @ki");
+    text.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(text.value).toBe("hi @Kim ");
+  });
+
+  it("lists a Viewer once in their own window, also under a name they have since changed", async () => {
+    app.state.role = "guest";
+    app.state.joined = { room: "p", member: "m2", name: "Kim Park", host: { name: "Ana Lee" }, access: "viewer", admitted: true };
+    accountable = { host: "Ana Lee", people: ["Ana Lee", "Mark Smith"], viewers: [{ id: "m2", name: "Kimberly Park" }, { id: "m3", name: "Lee" }] };
+    const { projectPeople } = await import("../people");
+    projectPeople(p as never);
+    await settle();
+    expect(projectPeople(p as never)).toEqual([
+      { name: "Ana Lee", photo: undefined },
+      { name: "Kim Park", self: true },
+      { name: "Ana Lee" },
+      { name: "Mark Smith" },
+      { name: "Lee" },
+    ]);
   });
 
   it("offers a guest the host and the room's other people, then themself", async () => {

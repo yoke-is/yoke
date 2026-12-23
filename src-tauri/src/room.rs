@@ -4078,6 +4078,20 @@ impl HostRoom {
             .is_some_and(|m| m.admitted && !self.room.revoked.iter().any(|r| r == id))
     }
 
+    /// Each Viewer let in, by id and name, for the project's other people to @mention. One whose
+    /// name is an email address, or who has none, is left out: an address goes to no one.
+    fn viewer_names(&self) -> Vec<Entry> {
+        (self.room.members.iter())
+            .filter(|m| m.role == RoomRole::Viewer && self.let_in(&m.id))
+            .map(|m| (m, m.name.trim()))
+            .filter(|(_, name)| !name.is_empty() && *name != NO_NAME && !holds_address(name))
+            .map(|(m, name)| Entry::Person {
+                id: m.id.clone(),
+                name: name.into(),
+            })
+            .collect()
+    }
+
     /// The people let in whose Yoke has said it can read private channels; `None` until the relay
     /// is known to carry both that and those channels, as silence says nothing before.
     pub fn channel_readers(&self) -> Option<Vec<String>> {
@@ -6195,8 +6209,8 @@ impl HostRoom {
     }
 
     /// As `snapshot`; the beads carry `accountable`, the host's name and picks, when given:
-    /// `{host, people, chosen, defaults}`, `people` being who may be Accountable by the host's
-    /// record. `defaults` holds, for each task whose default turns on a chat message it cites,
+    /// `{host, people, chosen, defaults, viewers}`, `people` being who may be Accountable by the
+    /// host's record and `viewers` the rest of those let in, to @mention. `defaults` holds, for each task whose default turns on a chat message it cites,
     /// that default as the host's Mac works it out from `events`: a guest's copy of the chat may
     /// lack the message or read its author differently.
     fn snapshot_with(
@@ -6255,6 +6269,10 @@ impl HostRoom {
                 });
                 if !defaults.is_empty() {
                     a["defaults"] = serde_json::json!(defaults);
+                }
+                let viewers = self.viewer_names();
+                if !viewers.is_empty() {
+                    a["viewers"] = serde_json::json!(viewers);
                 }
                 a
             });

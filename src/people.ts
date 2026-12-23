@@ -40,13 +40,22 @@ function ownName(): string {
   return signedInPerson()?.name?.trim() || hostName || "";
 }
 
+/** Everyone else in a guest's room, as the host's app sends them with the tasks: who may be
+ *  Accountable, then the Viewers (none from an older Yoke). A Viewer has an id, so this person is
+ *  left out even under a name they have since changed. */
+function sentNames(sent: { people?: unknown; viewers?: unknown } | null): string[] {
+  const people: unknown[] = Array.isArray(sent?.people) ? sent.people : [];
+  const viewers: { id?: unknown; name?: unknown }[] = Array.isArray(sent?.viewers) ? sent.viewers.filter((v) => v && v.id !== state.joined?.member) : [];
+  return [...people, ...viewers.map((v) => v.name)].filter((n): n is string => typeof n === "string");
+}
+
 function roomNames(p: Project): string[] {
   const read = guestPeople.get(p.id);
   if ((!read || Date.now() - read.at > GUEST_READ_MS) && !askingGuest.has(p.id)) {
     askingGuest.add(p.id);
-    void call<{ people?: unknown } | null>("room_accountable", { id: p.id })
+    void call<{ people?: unknown; viewers?: unknown } | null>("room_accountable", { id: p.id })
       .then((sent) => {
-        const names = Array.isArray(sent?.people) ? sent.people.filter((n): n is string => typeof n === "string") : [];
+        const names = sentNames(sent);
         const before = JSON.stringify(guestPeople.get(p.id)?.names ?? []);
         guestPeople.set(p.id, { names, at: Date.now() });
         if (JSON.stringify(names) !== before) render();
