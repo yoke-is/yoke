@@ -3481,6 +3481,150 @@ fn followed_again_goes_on_after_what_it_kept(leave: impl Fn(&mut Client, &mut Se
     up.join().unwrap();
 }
 
+/// A node following projects `a` and `b`, with event 9 of `a` kept.
+struct TwoFollowed {
+    _home: tempfile::TempDir,
+    n: Node,
+    c: Client,
+    ws: ServerSide,
+    quit: Arc<AtomicBool>,
+    up: std::thread::JoinHandle<()>,
+    a: String,
+    b: String,
+    asks: u64,
+}
+
+impl TwoFollowed {
+    fn new() -> TwoFollowed {
+        let home = tempfile::tempdir().unwrap();
+        let (a, b) = ("a".repeat(32), "b".repeat(32));
+        let wait = (Duration::from_secs(4), Duration::from_secs(60));
+        let (n, c, ws, quit, up) = following(home.path(), &[&a, &b], wait);
+        let mut t = TwoFollowed {
+            _home: home,
+            n,
+            c,
+            ws,
+            quit,
+            up,
+            a,
+            b,
+            asks: 0,
+        };
+        for project in [t.a.clone(), t.b.clone()] {
+            assert_eq!(
+                answered(&mut t.ws),
+                json!({"type": "attach", "project": project, "since": 0})
+            );
+        }
+        t.event(&t.a.clone(), 9);
+        t.read_so_far();
+        t
+    }
+
+    fn event(&mut self, project: &str, seq: u64) {
+        let event = json!({"type": "event", "project": project, "seq": seq, "kind": "chat"});
+        post(&mut self.ws, event);
+    }
+
+    /// Returns once the node has read every frame sent so far: it reads them in order, and the
+    /// last is an event of `b`, which it follows throughout.
+    fn read_so_far(&mut self) {
+        self.asks += 1;
+        let (b, n) = (self.b.clone(), self.asks);
+        self.event(&b, n);
+        wait_for("the frames sent so far read", &|| {
+            self.n.shared.lock().follow.projects.get(&b) == Some(&n)
+        });
+    }
+
+    fn follow(&mut self, projects: &[&str]) {
+        self.asks += 1;
+        let id = format!("follow-{}", self.asks);
+        let r = (self.c).ask(&id, "node.follow", json!({ "projects": projects }));
+        assert_eq!(body(&r)["ok"], true, "{r:?}");
+    }
+
+    /// Change what is followed without the connection being told: it hasn't looked yet.
+    fn follow_unseen(&self, projects: &[String]) {
+        let none = std::collections::BTreeMap::new();
+        let mut s = self.n.shared.lock();
+        (s.follow.set(&self.n.dir, projects, &none, None, &[])).unwrap();
+    }
+
+    fn kept(&self, project: &str) -> Vec<u64> {
+        let file = self.n.dir.join("projects").join(format!("{project}.jsonl"));
+        (fs::read_to_string(file).unwrap_or_default().lines())
+            .map(|l| {
+                let event = serde_json::from_str::<Value>(l).unwrap();
+                event["seq"].as_u64().unwrap()
+            })
+            .collect()
+    }
+
+    fn end(mut self) {
+        let _ = self.ws.close(None);
+        self.quit.store(true, Ordering::SeqCst);
+        self.up.join().unwrap();
+    }
+}
+
+#[test]
+fn an_event_that_comes_between_an_unfollow_and_a_follow_the_node_sees_as_one_is_kept() {
+    let mut t = TwoFollowed::new();
+    let (a, b) = (t.a.clone(), t.b.clone());
+    t.follow_unseen(std::slice::from_ref(&b));
+    t.event(&a, 10);
+    t.read_so_far();
+    t.follow_unseen(&[a.clone(), b.clone()]);
+    t.n.shared.lock().refollow = true;
+    t.event(&a, 11);
+    t.read_so_far();
+    assert_eq!(t.kept(&a), [9, 10, 11]);
+    assert_eq!(t.n.shared.lock().follow.projects[&a], 11);
+    t.end();
+}
+
+#[test]
+fn events_still_on_their_way_when_a_project_is_unfollowed_are_kept_when_it_is_followed_again() {
+    let mut t = TwoFollowed::new();
+    let (a, b) = (t.a.clone(), t.b.clone());
+    t.follow(&[&b]);
+    assert_eq!(answered(&mut t.ws), json!({"type": "detach", "project": a}));
+    // Sent before the server read the detach, one of them again.
+    t.event(&a, 9);
+    t.event(&a, 10);
+    t.read_so_far();
+    t.follow(&[&a, &b]);
+    assert_eq!(
+        answered(&mut t.ws),
+        json!({"type": "attach", "project": a, "since": 10})
+    );
+    // One more sent before that attach was read, then what the attach asked for.
+    t.event(&a, 11);
+    t.event(&a, 11);
+    t.event(&a, 12);
+    t.read_so_far();
+    assert_eq!(t.kept(&a), [9, 10, 11, 12]);
+    t.end();
+}
+
+#[test]
+fn an_event_of_a_project_the_node_never_attached_or_the_server_ended_isnt_kept() {
+    let mut t = TwoFollowed::new();
+    let (a, never) = (t.a.clone(), "c".repeat(32));
+    t.event(&never, 3);
+    post(
+        &mut t.ws,
+        json!({"type": "detached", "project": a, "reason": "not_member"}),
+    );
+    t.event(&a, 10);
+    t.read_so_far();
+    assert_eq!(t.kept(&never), [0; 0]);
+    assert_eq!(t.kept(&a), [9]);
+    t.end();
+}
+
 #[test]
 fn a_project_the_server_detached_goes_on_after_what_it_kept_when_followed_again() {
     for reason in ["not_member", "no_project"] {
