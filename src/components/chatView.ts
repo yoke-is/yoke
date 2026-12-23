@@ -33,7 +33,6 @@ import { conciergeName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
 import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, canDelete, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
-import { nextAsk, triesToTell } from "../thread";
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { sendingTurns } from "./sendingTurns";
 import { projectAccountableHost } from "./projectAccountable";
@@ -90,6 +89,7 @@ import { splitLibraryRefs } from "../libraryRefLogic";
 import { libraryPill } from "./libraryPill";
 import { focusMemory, savedMemory, savedMemoryList, savedTrail } from "./memoryView";
 import { connectionsRunning } from "../stopSignal";
+import { nextAsk, triesToTell } from "../thread";
 import { aiStatusNow } from "./listenButton";
 import { readAloudOffered } from "../speech/speaker";
 import type { AgentState } from "../logic";
@@ -1320,9 +1320,9 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
  *  has no time. */
 function triesLine(name: string, tries: number, at: number): string {
   const next = nextAsk(tries, at);
-  if (next === null) return `${name} hasn't answered. Yoke asked again ${tries} times over about a day and has stopped. `;
+  if (next === null) return `${name} hasn't answered. Yoke asked again ${tries} times over about a day and has stopped.`;
   const when = connectionsRunning() && Date.now() < next ? `, next at ${time(next)}` : "";
-  return `${name} hasn't answered. Yoke has asked again ${tries} times${when}. `;
+  return `${name} hasn't answered. Yoke has asked again ${tries} times${when}.`;
 }
 
 /** The press that asks `name` again for an answer to `t`; held while that is under way. The host's

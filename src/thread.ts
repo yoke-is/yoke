@@ -313,7 +313,7 @@ function buildTurns(events: ChatEvent[]): Turn[] {
   return out.filter((t) => !deleted.has(t.id) || kept.has(t.group_id));
 }
 
-/** How many times Yoke asks again on its own for an unanswered message (`RETRIES` in
+/** How many times Yoke asks again on its own for an unanswered message (`RETRY_MINUTES` in
  *  src-tauri/src/chat/ask_again.rs). */
 export const AUTO_RETRIES = 13;
 /** After this many the thread says there is no answer: about five minutes after the message. */

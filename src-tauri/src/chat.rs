@@ -780,8 +780,8 @@ pub struct Threads {
     /// The host's messages being sent now (thread, project and words), so the same words can't
     /// go twice at once.
     sending: Mutex<HashSet<String>>,
-    /// Each message (thread/id) with a retry due that didn't go, so it is looked at again only every
-    /// so often.
+    /// When each message (thread/id) last had a retry due that Yoke didn't send, so one held back
+    /// is looked at again only every so often.
     retry_held: Mutex<HashMap<String, ask_again::Held>>,
     /// Whether this process asks again on its own for unanswered messages. Only the app does: a
     /// second process polling the same thread (yoke-chat) could otherwise send the same retry.

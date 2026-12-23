@@ -24,9 +24,18 @@ const QUOTED: usize = 200;
 /// How long Yoke waits before the first of its own retries; each later wait is twice the last.
 const FIRST_GAP_MS: u64 = 10 * 1000;
 
-/// How many retries Yoke makes on its own. The 13th falls 22 h 45 min after the message; one more
-/// would fall after its replies stop being looked for (`POLL_FOR_MS`).
-const RETRIES: u8 = 13;
+/// For how many minutes after a message Yoke asks again on its own: as long as it looks for replies.
+const RETRY_MINUTES: u64 = POLL_FOR_MS / 60_000;
+
+/// How many retries fit in [`RETRY_MINUTES`]: 13, the last 22 h 45 min after the message.
+const RETRIES: u8 = {
+    let (mut n, mut last) = (0, FIRST_GAP_MS);
+    while last < RETRY_MINUTES * 60_000 {
+        n += 1;
+        last += FIRST_GAP_MS << n;
+    }
+    n
+};
 
 /// How long a retry that was due but held back waits before it is looked at again.
 const HELD_MS: u64 = 30 * 1000;

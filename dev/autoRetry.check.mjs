@@ -49,7 +49,7 @@ try {
   assert.match(under[1] ?? '', /^Waiting for /, `Its wait counts from that retry: ${JSON.stringify(under)}`);
   const told = await thread.locator('.working.slow').innerText();
   console.log(`After five tries: ${JSON.stringify(told)}`);
-  assert.match(told, /^AD hasn't answered\. Yoke has asked again 5 times, next at \d+:\d\d.*\. Ask again$/);
+  assert.match(told, /^AD hasn't answered\. Yoke has asked again 5 times, next at \d+:\d\d.*\.\s*Ask again$/);
   assert.equal(await thread.getByRole('button', { name: 'Ask again', exact: true }).isEnabled(), true, 'Ask again stays available');
   const title = await thread.locator('.asked-again').getAttribute('title');
   assert.match(title ?? '', /^Yoke asked again on its own: /);
