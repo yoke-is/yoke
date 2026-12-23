@@ -40,8 +40,12 @@ export type Outcome = (typeof OUTCOMES)[number];
 /** A Stop as a person sees it. With no outcome, the Mac hasn't said yet: the work is not stopped. */
 export interface Stopped { task: string; outcome: Outcome | null }
 
+/** Every kind of event the leases write to the project's log. */
+export const LEASE_KINDS = ["lease.taken", "lease.takeover", "lease.done", "lease.ended", "stop", "stop.lifted"] as const;
+export type LeaseKind = (typeof LEASE_KINDS)[number];
+
 /** Records what happened in the project's log, stored with the change it is about. */
-export type Recorder = (by: string, kind: string, task: string, data: Record<string, unknown>) => void;
+export type Recorder = (by: string, kind: LeaseKind, task: string, data: Record<string, unknown>) => void;
 
 type State = "leased" | "board" | "stopping" | "stopped" | "done";
 type Row = {
@@ -203,11 +207,12 @@ export class Leases {
     this.record(by.user, "stop", task, { outcome, node: by.node });
   }
 
-  /** Puts stopped work back on the board because a person who could stop it says so; nothing else does. */
-  allow(user: string, task: string): void {
+  /** Puts stopped work back on the board because a person who could stop it says so; nothing else does.
+   *  When none of them `canWrite` in the project any more, it is its `creator`'s to allow. */
+  allow(user: string, task: string, creator?: string, canWrite: (user: string) => boolean = () => true): void {
     const r = this.row(task);
     if (!r || r.state !== "stopped") throw new Refused("not_stopped", 409);
-    this.mayStop(user, r);
+    if (user !== creator || canWrite(r.requester) || canWrite(r.user)) this.mayStop(user, r);
     this.sql.exec("UPDATE leases SET state = 'board', outcome = ? WHERE task = ?", r.outcome === "unconfirmed" ? "unconfirmed" : "cancelled", task);
     this.record(user, "stop.lifted", task, { agent: r.agent });
   }

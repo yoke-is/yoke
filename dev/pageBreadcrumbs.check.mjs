@@ -22,7 +22,7 @@ try {
     ['Memory', () => side.getByRole('button', { name: 'Memory', exact: true }).click()],
     ['Inbox', () => side.getByRole('button', { name: /^Inbox/ }).click()],
     ['People', () => side.getByRole('button', { name: 'People', exact: true }).click()],
-    ['Add project', async () => { await side.locator('.project-switch').click(); await side.getByRole('button', { name: 'New project' }).click(); }],
+    ['Add project', async () => { await side.locator('.project-switch').click(); await side.getByRole('button', { name: 'Add project' }).click(); }],
   ];
   for (const [name, open] of pages) {
     await open();

@@ -2,7 +2,7 @@
 //! shared project: whether each still runs on their Mac or has ended. It goes as a sealed
 //! `presence` part, which the relay passes to the host and every admitted member and never
 //! stores, and each app keeps only the latest report from each person, in memory. A report
-//! counts only for agents the host approved for the member who sent it, as the relay names that
+//! counts only for agents the host lists under the member who sent it, as the relay names that
 //! member from their sign-in, so it can't add an agent or speak for another person's.
 
 use std::collections::HashMap;
@@ -16,6 +16,9 @@ use crate::seal::{RoomKey, Sender};
 /// The part's id. It is the start of the sealed body, so an app tells a report apart before
 /// opening it.
 pub const PART: &str = "owner-agents";
+
+/// How often an Owner's Yoke reports.
+pub const EVERY: Duration = Duration::from_secs(30);
 
 /// Reports from one person closer together than this are dropped before they are opened.
 pub const GAP: Duration = Duration::from_secs(5);
@@ -59,12 +62,12 @@ pub fn is_report(body: &str) -> bool {
         .is_some_and(|rest| rest.starts_with('.'))
 }
 
-/// How each of `approved` (this project's agents the host approved for this person) stands by
+/// How each of `mine` (the agents in the project that this person added on this Mac) stands by
 /// `node`, this Mac's agents as its node lists them: running when one of that name runs, ended
 /// when the node lists none that runs or may yet. One the node is still starting, or can't say
 /// it started (`unconfirmed` after a restart), is left out: there is nothing to say of it yet.
 /// So is every one when `node` isn't a list.
-pub fn lives(approved: &[String], node: &serde_json::Value) -> Vec<AgentLife> {
+pub fn lives(mine: &[String], node: &serde_json::Value) -> Vec<AgentLife> {
     if !node.is_array() {
         return Vec::new();
     }
@@ -79,7 +82,7 @@ pub fn lives(approved: &[String], node: &serde_json::Value) -> Vec<AgentLife> {
             .map(|a| a["life"].as_str().unwrap_or(""))
             .collect::<Vec<_>>()
     };
-    (approved.iter())
+    (mine.iter())
         .filter_map(|name| {
             let lives = named(name);
             let state = if lives.contains(&"running") {

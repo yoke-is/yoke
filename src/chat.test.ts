@@ -278,23 +278,57 @@ describe("sendMessage", () => {
     }
   });
 
-  it("asks again in the channel on screen, where the message was said", async () => {
-    const { askAgain } = await import("./chat");
-    const { channelsOf, choose } = await import("./components/channelsPanel");
+  it("lets a researcher be spoken to by plain name only in a channel the Concierge isn't in", async () => {
+    const { agents } = await import("./agents");
+    const { sendMessage } = await import("./chat");
+    const { channelsOf } = await import("./components/channelsPanel");
     setupFanout();
-    const calls: { to?: string; cook?: string; channel?: string }[] = [];
+    agents.frontDesks = {};
+    Object.assign(app.state, { status: new Map([[fanHome.id, { agents: [{ name: "dragon", role: "eng" }, { name: "researcher-1", role: "researcher" }] }]]) });
+    const cooks: (string | undefined)[] = [];
     app.call.mockImplementation(async (cmd: string, args) => {
-      if (cmd === "channels_list") return { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "room", at: 1, agents: ["gone", "dragon"] }], placed: {} };
-      if (cmd === "chat_send") calls.push(args);
+      if (cmd === "channels_list") return { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "room", at: 1, agents: ["dragon", "researcher-1"] }], placed: {} };
+      if (cmd === "chat_send") cooks.push(args.cook);
       return null;
     });
     try {
       channelsOf(fanHome.id);
       await vi.waitFor(() => expect(channelsOf(fanHome.id).channels).toHaveLength(2));
-      choose(fanHome.id, "c1");
-      await askAgain(fanHome as never, { text: "Secret plan?", to: fanHome.id, cook: "dragon" } as never);
-      expect(calls.map(({ to, cook, channel }) => [to, cook ?? null, channel ?? null])).toEqual([[fanHome.id, "dragon", "c1"]]);
+      const text = "researcher-1, can you look?";
+      await sendMessage(fanHome as never, text, undefined, false, undefined, [], "c1");
+      await sendMessage(fanHome as never, text, undefined, false);
+      expect(cooks).toEqual(["researcher-1", undefined]);
     } finally {
+      app.call.mockReset();
+    }
+  });
+
+  it("refuses a message to a Plow chat said in another channel when the chat shows General by the time settings are read", async () => {
+    const { chat, sendMessage } = await import("./chat");
+    const { channelsOf, choose } = await import("./components/channelsPanel");
+    setupFanout();
+    let go!: (v: unknown) => void;
+    const before = chat.bots;
+    app.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_settings") return new Promise((r) => (go = r));
+      if (cmd === "channels_list") return { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "room", at: 1 }], placed: {} };
+      return null;
+    });
+    try {
+      channelsOf(fanHome.id);
+      await vi.waitFor(() => expect(channelsOf(fanHome.id).channels).toHaveLength(2));
+      // Settings are read again before saying a Plow chat isn't set up.
+      chat.bots = { aliases: {}, plow_home: null };
+      choose(fanHome.id, "c1");
+      const sending = sendMessage(fanHome as never, "@grok secret", undefined, true, "@grok secret", [], true);
+      choose(fanHome.id, "general");
+      go({ bots: { aliases: { grok: "cht_x" }, plow_home: null } });
+      expect(await sending).toBe(false);
+      expect(chat.sendError.get(fanHome.id)).toContain("this was written for room");
+      expect(app.call.mock.calls.filter(([cmd]) => cmd === "chat_record")).toEqual([]);
+    } finally {
+      chat.bots = before;
+      chat.sendError.delete(fanHome.id);
       choose(fanHome.id, "general");
       app.call.mockReset();
     }
@@ -588,6 +622,22 @@ describe("reply review status", () => {
       held = false;
       await tick();
       expect(chat.reviewNotice()).toBeNull();
+    } finally { vi.clearAllTimers(); vi.useRealTimers(); }
+  });
+
+  it("asks for the whole window only when the status changes, since every view shows it", async () => {
+    let held = false, n = 0;
+    const { app, chat, tick } = await polled((id) => (held ? [[id, WAIT]] : []));
+    const { SOON } = await import("./renderSoon");
+    try {
+      (app.state as { projects: unknown[] }).projects = [{ id: "a", name: "Yoke" }];
+      vi.mocked(app.call).mockImplementation((async () => ({ events: Array.from({ length: ++n }, (_, i) => ({ type: "posted", id: `p${i}`, at: i, file: `p${i}.md`, text: "Hi." })), cursor: null, full: true, errors: held ? [["a", WAIT]] : [] })) as never);
+      chat.startPolling();
+      const asked = async () => { vi.mocked(app.render).mockClear(); await tick(); return vi.mocked(app.render).mock.calls.map(([when]) => (when === SOON ? "everything" : (when as unknown as { project?: string })?.project)); };
+      await asked();
+      expect(await asked()).toEqual(["a"]);
+      held = true;
+      expect(await asked()).toEqual(["a", "everything"]);
     } finally { vi.clearAllTimers(); vi.useRealTimers(); }
   });
 

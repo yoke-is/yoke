@@ -1,17 +1,17 @@
 // Owners' own agents in a shared project, near the foot of the agents panel: each under its
-// person, as the host approved them. They run on their person's Mac, so none of the host's own
-// controls (live view, ⋯ menu) apply. Their person's Yoke says whether each runs or ended, and
-// nothing more. An Owner's own window
+// person. They run on their person's Mac, so none of the host's own controls (live view, ⋯ menu)
+// apply. Their person's Yoke says whether each runs or ended, and nothing more. An Owner's own window
 // lists their agents from this Mac's offers instead, each with where it stands and Withdraw.
 import { call, render, showNotice, state } from "../app";
 import { kindOf } from "../agentLogic";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import type { Project } from "../logic";
-import { offerActions, offerLine, ownerAgentGroups, ownerAgentLine, sortedOffers, type OwnerHeard, type OwnerOffer, type SharedOwnerAgent } from "../ownerAgentsLogic";
+import { offerActions, offerLine, ownerAgentGroups, ownerAgentLine, removeOwnerAgentQuestion, sortedOffers, type OwnerHeard, type OwnerOffer, type SharedOwnerAgent } from "../ownerAgentsLogic";
 import { avatar } from "../photos";
 import { isGuestIn } from "../role";
 import { hostOwnerAgents, hostOwnerHeard, removeOwnerAgent } from "../room";
+import { confirmDialog } from "./confirmDialog";
 import { kindIcon } from "./kindIcon";
 
 /** The list: the host's own from the room, an invited person's from what the host shared. */
@@ -67,12 +67,15 @@ export function ownerAgentsGroup(p: Project): HTMLElement | null {
 
 function row(p: Project, a: SharedOwnerAgent, host: boolean, said: readonly OwnerHeard[]): HTMLElement {
   const kind = kindOf(a.runtime);
-  const remove = host && !a.waiting
-    ? withContext(
-        button("Remove", () => void removeOwnerAgent(p, a).then((why) => why && showNotice(`Couldn't remove ${a.name}: ${why}`)), "btn danger owner-agent-remove"),
-        controlContext(`Remove ${a.name}, ${a.owner || "an Owner"}'s agent, from ${p.name}`, p),
-      )
-    : null;
+  let remove: HTMLElement | null = null;
+  if (host && !a.waiting) {
+    const ask: HTMLButtonElement = button("Remove", () => confirmDialog({
+      ...removeOwnerAgentQuestion(a, p.name),
+      from: ask,
+      act: () => void removeOwnerAgent(p, a).then((why) => why && showNotice(`Couldn't remove ${a.name}: ${why}`)),
+    }), "btn danger owner-agent-remove");
+    remove = withContext(ask, controlContext(`Remove ${a.name}, ${a.owner || "an Owner"}'s agent, from ${p.name}`, p));
+  }
   return h(
     "li",
     { class: `owner-agent${a.waiting ? " waiting" : ""}` },

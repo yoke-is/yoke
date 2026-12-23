@@ -167,16 +167,28 @@ export function toUiError(e: unknown): UiError {
 }
 
 /** Kinds whose message may be a tool's own text; every other kind is worded for the person. */
-const RAW_KINDS = ["failed", "store", "parse", "missing_tool", "unconfirmed", "io"];
+const RAW_KINDS = ["failed", "store", "parse", "missing_tool", "unconfirmed", "io", "terminal"];
 /** Marks of a tool's text: the prefixes `BridgeError` prints, a tool's name, an OS or parser error. */
-const TOOL_TEXT = /^(command failed|timed out|tool not found|unexpected output|not confirmed|can't reach [^ ]+):|\b(bd|ssh|gh|dolt|database|os error|line \d+)\b/i;
+const TOOL_TEXT = /^(command failed|timed out|tool not found|unexpected output|not confirmed|can't reach [^ ]+):|\b(bd|ssh|gh|dolt|database|os error|line \d+)\b|failed \(-?\d+\)/i;
+
+/** How Yoke's own file errors read when they end without a full stop: "Name the account". */
+const YOKE_VOICE = /^[A-Z]|\b(can't|couldn't|isn't|won't|already|first|again|instead|must|needs|only|an alias is|is empty|uses this Mac's own)\b/;
+/** ssh couldn't use this Mac's own key or setup, which the other Mac can't fix. */
+export const SSH_KEY_PROBLEM = /load key\b|bad (?:owner|permissions)|unprotected private key file|are too open|sign_and_send_pubkey: signing failed|no such identity|identity file .+ not accessible/i;
+/** The other Mac answered ssh and refused the login. */
+export const SSH_LOGIN_REFUSED = /permission denied\s*\([a-z][a-z0-9@._-]*(?:,[a-z][a-z0-9@._-]*)*\)|permission denied, please try again|too many authentication failures|authentication failed/i;
 
 /** Yoke's own sentence inside `e`, or null when its text is a tool's. */
 function ownWords(e: UiError): string | null {
-  if (!RAW_KINDS.includes(e.kind)) return e.message;
-  // Setting up a project's swarm words its failure, then sends it as a failed command.
+  if (!RAW_KINDS.includes(e.kind)) return /\(os error \d+\)/.test(e.message) ? null : e.message;
+  // Adding a project words why its folder or swarm couldn't be made, then sends it as a failed command.
+  // The folder's words can name the project, whose name can hold a tool's ("gh-tools").
+  const folder = /^command failed: ((?:Couldn't make a folder for it|Every folder name for .+) in ~\/Projects.* Use an existing folder instead\.)$/.exec(e.message)?.[1];
+  if (folder) return folder;
   const said = e.message.replace(/^settings: |^command failed: (?=Could not prepare this project's swarm\.)/, "");
-  return /^[^\n]*[.!?]$/.test(said) && !TOOL_TEXT.test(said) ? said : null;
+  if (/\n/.test(said) || TOOL_TEXT.test(said)) return null;
+  if (/[.!?]$/.test(said)) return said;
+  return e.kind === "store" && YOKE_VOICE.test(said) ? `${said}.` : null;
 }
 
 /** What didn't answer (`from`), what to say when there are no better words (`failed`), and where the
@@ -187,12 +199,14 @@ export interface Refusal {
   unconfirmed?: string;
 }
 
-/** Why something didn't happen, in plain words with the next step, for a toast, usually after
+/** Why something didn't happen, in plain words with the next step, usually after
  *  "Couldn't change task-x: ". Words Yoke wrote for the person are shown as they are; a tool's
  *  own text (a command name, "database is locked") never is. */
 export function refusalWords(e: UiError, { from = "the task list", failed = `${from} didn't take it.`, unconfirmed = "The Agents panel in Chat shows how to fix that." }: Refusal = {}): string {
   if (e.kind === "timeout") return `${from} didn't answer in time. Try again in a moment.`;
   if (e.kind === "unreachable" && e.message.includes("couldn't confirm that the Mac answering")) return `Yoke couldn't confirm it's the right Mac. ${unconfirmed}`;
+  if (e.kind === "unreachable" && SSH_KEY_PROBLEM.test(e.message)) return "this Mac's SSH key or settings couldn't be used. Check the files in ~/.ssh, then try again.";
+  if (e.kind === "unreachable" && SSH_LOGIN_REFUSED.test(e.message)) return "the project's Mac refused the login. Check the account name, that this Mac's SSH key is authorized there, and that Remote Login allows that account (System Settings → General → Sharing), then try again.";
   if (e.kind === "unreachable") return `couldn't reach ${from}. Try again once it's reachable.`;
   const own = ownWords(e);
   if (own !== null) return own;
@@ -200,13 +214,26 @@ export function refusalWords(e: UiError, { from = "the task list", failed = `${f
   return `${failed} Try again${browserGuest ? "" : ", and use Report a problem if it keeps happening"}.`;
 }
 
+/** Left-out text → when it was last logged: a screen that reads every few seconds logs it once a minute. */
+const leftOut = new Map<string, number>();
+
 /** `refusalWords` for a caught error; text it leaves out goes to the app's log through `call`. */
 export function plainWords(call: (cmd: string, args: Record<string, unknown>) => Promise<unknown>, e: unknown, says?: Refusal): string {
   const raw = toUiError(e);
   // A browser's own error (TypeError, a module that didn't load) is never worded for the person.
   const words = refusalWords(e instanceof Error && e.name !== "Error" ? { kind: "failed", message: `${e.name}: ${e.message}`.replace(/[.!?]$/, "") } : raw, says);
-  if (!raw.message.endsWith(words)) void (async () => call("log_ui", { line: `a toast left out: ${raw.kind}: ${raw.message}` }))().catch(() => {});
+  const line = `the window left out: ${raw.kind}: ${raw.message}`;
+  if (!raw.message.endsWith(words) && !`${raw.message}.`.endsWith(words) && Date.now() - (leftOut.get(line) ?? 0) >= 60_000) {
+    leftOut.set(line, Date.now());
+    void (async () => call("log_ui", { line }))().catch(() => {});
+  }
   return words;
+}
+
+/** `plainWords` as a sentence of its own, with no "Couldn't …: " before it. */
+export function plainSentence(call: Parameters<typeof plainWords>[0], e: unknown, says?: Refusal): string {
+  const words = plainWords(call, e, says);
+  return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
 export function isUnreachable(e: UiError): boolean {

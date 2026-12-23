@@ -1195,6 +1195,81 @@ describe("room item shares", () => {
   });
 });
 
+describe("a link's full copy for members", () => {
+  const id = "f".repeat(32);
+  const hidden = "A".repeat(40);
+  const full = "C".repeat(40);
+  const half = "h".repeat(43);
+  const path = (r: Room_, sub = "/full") => `/api/rooms/${r.room}/shares/${id}${sub}`;
+  const publish = (r: Room_, level = "full", visibility = "anyone") =>
+    call(path(r, ""), { token: r.hostToken, body: { visibility, level, sealed: hidden } });
+  const put = (r: Room_, bearer = r.hostToken, body: unknown = { sealed: full, half }) =>
+    call(path(r), { method: "PUT", token: bearer, body });
+  const read = (r: Room_, bearer?: string) => call(path(r), { method: "GET", token: bearer });
+  const stored = (r: Room_) => runInDurableObject(stub(r.room), (_, state) =>
+    state.storage.sql.exec("SELECT full_sealed, half FROM item_shares WHERE id = ?", id).one());
+
+  it("goes only to a signed-in member, checked on every read", async () => {
+    const r = await createRoom();
+    const admitted = await guest(r);
+    const waiting = await guest(r, { admit: false });
+    const outsider = await token(seat(r.org, "Ann", "org:admin"));
+    expect((await publish(r)).status).toBe(201);
+    expect((await put(r)).status).toBe(204);
+    expect((await read(r)).status).toBe(401);
+    expect((await read(r, waiting.token)).status).toBe(403);
+    expect((await read(r, outsider)).status).toBe(403);
+    const answer = await read(r, admitted.token);
+    expect(answer.headers.get("cache-control")).toBe("no-store");
+    expect(await answer.json()).toEqual({ sealed: full, half });
+    expect(await (await read(r, r.hostToken)).json()).toEqual({ sealed: full, half });
+    // The hidden copy itself still goes to anyone with the link, as before.
+    expect(await (await call(path(r, ""), { method: "GET" })).json()).toEqual({ sealed: hidden });
+    expect((await call(`/api/rooms/${r.room}/members/${admitted.member}`, { method: "DELETE", token: r.hostToken })).status).toBe(204);
+    expect((await read(r, admitted.token)).status).toBe(403);
+  });
+
+  it("is written by the host alone, keeps one half per link, and goes with a revoke", async () => {
+    const r = await createRoom();
+    const admitted = await guest(r);
+    expect((await publish(r)).status).toBe(201);
+    expect((await put(r, admitted.token)).status).toBe(403);
+    for (const body of [{ sealed: full }, { sealed: full, half: "short" }, { sealed: full, half, level: "full" }]) {
+      expect((await put(r, r.hostToken, body)).status, JSON.stringify(body)).toBe(400);
+    }
+    expect((await put(r)).status).toBe(204);
+    expect((await put(r, r.hostToken, { sealed: full, half: "g".repeat(43) })).status).toBe(409);
+    expect((await call(path(r, ""), { method: "DELETE", token: r.hostToken })).status).toBe(204);
+    expect((await read(r, admitted.token)).status).toBe(404);
+    expect(await stored(r)).toEqual({ full_sealed: null, half: null });
+  });
+
+  it("is dropped when the hidden copy or who can open the link changes", async () => {
+    const r = await createRoom();
+    const admitted = await guest(r);
+    expect((await publish(r)).status).toBe(201);
+    expect((await put(r)).status).toBe(204);
+    expect((await call(path(r, ""), { method: "PUT", token: r.hostToken, body: { sealed: "B".repeat(40), level: "full" } })).status).toBe(204);
+    expect((await read(r, admitted.token)).status).toBe(404);
+    expect((await put(r)).status).toBe(204);
+    expect((await call(path(r, ""), { method: "PATCH", token: r.hostToken, body: { visibility: "members" } })).status).toBe(204);
+    expect((await read(r, admitted.token)).status).toBe(404);
+    expect((await put(r)).status).toBe(404);
+    // Opened to anyone again, it has no full copy until the host sends one.
+    expect((await call(path(r, ""), { method: "PATCH", token: r.hostToken, body: { visibility: "anyone" } })).status).toBe(204);
+    expect((await read(r, admitted.token)).status).toBe(404);
+  });
+
+  it("is kept only for a link for anyone that hides sensitive data", async () => {
+    for (const [level, visibility] of [["floor", "anyone"], ["none", "members"]]) {
+      const r = await createRoom();
+      expect((await publish(r, level, visibility)).status).toBe(201);
+      expect((await put(r)).status, level).toBe(404);
+      expect((await read(r, r.hostToken)).status, level).toBe(404);
+    }
+  });
+});
+
 describe("item share card previews", () => {
   const id = "d".repeat(32);
   const sealed = "A".repeat(40);
@@ -2103,12 +2178,32 @@ describe("sockets", () => {
       const forward = (relay as unknown as { forward(frame: Msg): void }).forward.bind(relay);
       for (const from of ["a", "a", "b"]) forward({ v: 1, from, type: "event", body: "" });
       forward({ v: 1, from: "b", type: "yjs", body: "" });
+      // The relay's word that b changed their name is b's; its other frames stay its own.
+      forward({ v: 1, from: "relay", type: "member", body: "", member: "b", name: "Bea" });
+      forward({ v: 1, from: "relay", type: "event", body: "" });
       sql.exec(`DROP TRIGGER frames_sender_insert; DROP TRIGGER frames_sender_delete; DROP TRIGGER frames_sender_update;
         DROP TABLE sender_counts; DROP INDEX frames_by_sender; ALTER TABLE frames DROP COLUMN sender`);
       new Room(state, env as never);
       expect([...sql.exec("SELECT yjs, sender, n FROM sender_counts ORDER BY yjs, sender")])
-        .toEqual([{ yjs: 0, sender: "a", n: 2 }, { yjs: 0, sender: "b", n: 1 }, { yjs: 1, sender: "b", n: 1 }]);
+        .toEqual([{ yjs: 0, sender: "a", n: 2 }, { yjs: 0, sender: "b", n: 2 }, { yjs: 0, sender: "relay", n: 1 }, { yjs: 1, sender: "b", n: 1 }]);
     });
+  });
+
+  it("counts the relay's frames about a member as that member's when the backlog is trimmed", async () => {
+    const { room } = await createRoom();
+    const kept = await runInDurableObject(stub(room), (relay: Room, state) => {
+      const forward = (relay as unknown as { forward(frame: Msg): void }).forward.bind(relay);
+      forward({ v: 1, from: "quiet", type: "event", body: "q0" });
+      // A member who keeps changing their photo fills the backlog with the relay's frames about them.
+      for (let i = 0; i < BACKLOG_MAX; i++) forward({ v: 1, from: "relay", type: "member", body: "", member: "restless", photo: `p${i}` });
+      forward({ v: 1, from: "relay", type: "member", body: "", member: "quiet", name: "Quinn" });
+      return {
+        counts: [...state.storage.sql.exec("SELECT sender, n FROM sender_counts WHERE yjs = 0 ORDER BY sender")],
+        quiet: [...state.storage.sql.exec("SELECT coalesce(json_extract(frame, '$.name'), json_extract(frame, '$.body')) said FROM frames WHERE sender = 'quiet' ORDER BY seq")].map((r) => r.said),
+      };
+    });
+    expect(kept.counts).toEqual([{ sender: "quiet", n: 2 }, { sender: "restless", n: BACKLOG_MAX - 2 }]);
+    expect(kept.quiet).toEqual(["q0", "Quinn"]);
   });
 
   it("yjs updates and other frames each keep their own backlog budget", async () => {

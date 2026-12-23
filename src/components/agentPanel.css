@@ -1,0 +1,14 @@
+/* An agent's side panel: its facts, what it works on, its screen and its recent lines. */
+.side-panel[data-panel="agent"] section { margin-top: 14px; }
+.side-panel[data-panel="agent"] h4 { margin: 0 0 6px; font-size: 12px; font-weight: 600; color: var(--faint); }
+.agent-panel-facts { margin: 0; font-size: 12px; }
+.agent-panel-doing, .agent-panel-held { margin: 6px 0 0; }
+.agent-panel-held { color: var(--ink); font-weight: 500; }
+.agent-panel-peek { display: block; width: 100%; min-width: 0; text-align: left; font: inherit; color: inherit; padding: 6px 8px; margin-bottom: 6px; border: 1px solid var(--rule); border-radius: 8px; background: #eef0f2; cursor: pointer; }
+.agent-panel-peek:hover { background: #e6e8eb; }
+.agent-panel-peek .preview { display: block; font: 10.5px/1.45 ui-monospace, "SF Mono", Menlo, monospace; color: var(--ink); }
+.agent-panel-peek .preview .line { display: block; white-space: pre; overflow: hidden; text-overflow: ellipsis; }
+.agent-panel-peek .hint { font-size: 11.5px; color: var(--faint); }
+.agent-panel-activity ul { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.agent-panel-line { display: flex; flex-direction: column; gap: 2px; overflow-wrap: anywhere; }
+.agent-panel-line .muted { font-size: 12px; }

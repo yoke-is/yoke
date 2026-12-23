@@ -8,17 +8,18 @@ import { call, render, state } from "./app";
 import { replaceThread } from "./chat";
 import { controlContext, withContext } from "./context";
 import { button, focusKeyed, h } from "./dom";
-import { refusedWhilePreparing, type Project, type UiError } from "./logic";
+import { isRemote, refusedWhilePreparing, type Project, type UiError } from "./logic";
 import { isGuestIn } from "./role";
 import type { ChatEvent } from "./thread";
-import { signedIn, signInAgain } from "./signin";
+import { awaitsSignIn, signInAgain, signedIn } from "./signin";
 import { avatarRow, initials } from "./memberAvatarsLogic";
 import { memberAvatar, photoAt } from "./photos";
-import { ASKED_AGAIN, ASKED_AGAIN_CHECK, ROLE_CARDS, inviteMade, inviteState, inviteTitle, joinedText, linkFor, linkOn, personOutcome, revokedAllNote, waitingTitle, type InviteView, type LinkView, type RevokedAll } from "./shareLogic";
+import { ASKED_AGAIN, ASKED_AGAIN_CHECK, LINK_LASTS, ROLE_CARDS, inviteMade, inviteState, inviteTitle, joinedText, lastsChangeable, lastsFrom, lastsValue, linkExpiry, linkFor, liveLinks, linkOn, personOutcome, revokedAllNote, waitingTitle, type InviteView, type LinkView, type RevokedAll } from "./shareLogic";
 import { icon, iconButton } from "./components/icons";
 import { beadLabel } from "./boardLogic";
 import { oldLinks } from "./components/oldLinks";
-import { Check, ChevronDown, History, Link, Mail, Users, X } from "lucide";
+import { domainShare } from "./components/domainShare";
+import { Check, ChevronDown, Globe, History, Link, Mail, Users, X } from "lucide";
 
 /** A guest's role in the room, set by the invite they opened. `lead` is a Team lead: below an
  *  Owner, above a Collaborator. */
@@ -52,10 +53,12 @@ export interface Held {
   cook?: string;
   /** An Owner's ask to add an agent, held for the host's Approve in place of a message. */
   hire?: { name: string; backend: string };
-  /** An Owner's own agent, on their Mac, offered to the project: the host approves its first join. */
+  /** An Owner's own agent, on their Mac, offered to the project again after the host removed it, which they approve first. */
   offer?: { name: string; runtime: string };
   /** When the host's app held it (ms); absent for one an older Yoke held. */
   held_at?: number;
+  /** Why it waits though its agent would take it: that agent took its day's requests from other people. */
+  capped?: string;
 }
 
 /** Someone signed in who asked, from one of the project's shared items, to join it. */
@@ -88,6 +91,8 @@ export interface RoomView {
   /** What each Owner's Yoke last said of those agents, as the host's app heard it. */
   owner_heard?: OwnerHeard[];
   requests?: JoinRequest[];
+  /** People a sharing domain let in whom the relay took out once their mailbox there lapsed. */
+  left_domain?: { id: string; name: string; photo?: string | null; domain: string }[];
 }
 
 /** Each project's room; null when it has none. */
@@ -137,7 +142,7 @@ async function run(p: Project, f: RoomAction, retry?: () => void) {
     const v = await f();
     if (v !== undefined) setRoom(p.id, v);
   } catch (e) {
-    if (retry && signInAgain(e, sharing(p), retry, true)) {
+    if (retry && signInAgain(e, sharing(p), retry)) {
       render();
       return;
     }
@@ -302,12 +307,14 @@ function inviteHistory(p: Project, members: readonly Member[]): HTMLElement | nu
       { class: `share-invite ${v.status}` },
       h("div", { class: "share-invite-head" }, h("span", { class: "share-invite-title" }, inviteTitle(v)), h("span", { class: "share-invite-state" }, inviteState(v, nameOf))),
       made ? h("div", { class: "share-joined" }, made) : null,
+      lastsChangeable(v) ? changeLastsPicker(p, v) : null,
       people.length
         ? h("ul", { class: "share-invite-people" }, ...people.map((m) => h("li", {}, h("span", { class: "share-person-name" }, m.name), h("span", { class: "share-person-role" }, personOutcome(m)))))
         : null,
     );
   };
-  const open = all.some((v) => v.status === "active");
+  // An expired one too: the relay may still let people in when this Mac's clock is ahead of its.
+  const open = all.some((v) => v.status === "active" || v.status === "expired");
   const fold = h(
     "details",
     { class: "share-card share-history" },
@@ -318,6 +325,44 @@ function inviteHistory(p: Project, members: readonly Member[]): HTMLElement | nu
   fold.open = historyOpen.has(p.id);
   fold.addEventListener("toggle", () => (fold.open ? historyOpen.add(p.id) : historyOpen.delete(p.id)));
   return fold;
+}
+
+/** How long each project's new secret links last, as the host last chose; Never until they do. */
+const newLasts = new Map<string, number | null>();
+
+const lastsOptions = (placeholder?: string) => [
+  ...(placeholder ? [h("option", { value: "" }, placeholder)] : []),
+  ...LINK_LASTS.map((l) => h("option", { value: lastsValue(l.ms) }, l.label)),
+];
+
+/** How long a link made from the role cards lasts. A live link keeps its own length. */
+function lastsPicker(p: Project): HTMLElement {
+  const pick = h("select", { class: "share-lasts", "aria-label": "New links last" }, ...lastsOptions()) as HTMLSelectElement;
+  pick.value = lastsValue(newLasts.get(p.id) ?? null);
+  pick.addEventListener("change", () => newLasts.set(p.id, lastsFrom(pick.value)));
+  return h("label", { class: "share-lasts-row" }, "New links last ", pick);
+}
+
+/** In the history: make a secret link last a new length from now, renewing one that ran out. */
+function changeLastsPicker(p: Project, v: InviteView): HTMLElement {
+  const verb = v.status === "expired" ? "Renew for" : "Change to";
+  const pick = h("select", { class: "share-lasts", "aria-label": `${verb}: ${inviteTitle(v)}` }, ...lastsOptions(`${verb}…`)) as HTMLSelectElement;
+  pick.addEventListener("change", () => {
+    if (pick.value) changeLasts(p, v, lastsFrom(pick.value));
+  });
+  return h("div", { class: "share-invite-lasts" }, pick);
+}
+
+function changeLasts(p: Project, v: InviteView, ms: number | null) {
+  signedIn(sharing(p), () =>
+    void runSignedIn(p, async () => {
+      await call("room_link_lasts", { id: p.id, link: v.id, lasts: ms });
+      edited(p.id);
+      void loadInvites(p);
+      const length = LINK_LASTS.find((l) => l.ms === ms)?.label.toLowerCase();
+      notes.set(p.id, ms === null ? `${inviteTitle(v)} now works until it's revoked.` : `${inviteTitle(v)} now works for ${length} from now.`);
+    }),
+  );
 }
 
 /** How long a role's copy icon shows its check. */
@@ -407,7 +452,7 @@ function createLink(p: Project, role: RoomRole, bead?: string, canvas?: string) 
     void runSignedIn(p, async () => {
       let l: LinkView;
       try {
-        l = await call<LinkView>("room_link", { id: p.id, role, name: p.name });
+        l = await call<LinkView>("room_link", { id: p.id, role, name: p.name, lasts: newLasts.get(p.id) ?? null });
       } catch (e) {
         slot.fail(e);
         throw e;
@@ -460,7 +505,7 @@ function revokeAll(p: Project) {
 
 /** Closed cards offer to create a link or open the link that's already there. */
 function roleCard(p: Project, card: (typeof ROLE_CARDS)[number], at: number, bead?: string, canvas?: string): HTMLElement {
-  const l = linkFor(links.get(p.id), card.role);
+  const l = linkFor(liveLinks(links.get(p.id)), card.role);
   const label = `${card.label} secret link`;
   const open = openCards.get(p.id) === card.role;
   // Until the first read answers, a card can't tell whether its role has a link.
@@ -483,7 +528,7 @@ function roleCard(p: Project, card: (typeof ROLE_CARDS)[number], at: number, bea
               ? h("span", { class: "share-copied", role: "status" }, icon(Check, 14), "Copied")
               : iconButton(Link, `Copy ${label}`, () => copyLink(p, l, bead, canvas), "share-copy"),
           ),
-          h("div", { class: "share-link-acts" }, joined, button("Revoke", () => revokeLink(p, l), "link")),
+          h("div", { class: "share-link-acts" }, joined, h("span", { class: "share-expiry" }, linkExpiry(l)), button("Revoke", () => revokeLink(p, l), "link")),
         ]
       : [focusKeyed(button([icon(Link, 14), "Share secret link"], toggle, "btn share-existing link-action"), `${roleKey}-share`, roleKey), joined];
   return h(
@@ -644,8 +689,24 @@ export function watchRelay(every = 60 * 60 * 1000, retry = 30_000) {
 }
 
 const creating = new Set<string>();
+/** Make the room, counted in `creating` until it answers; Retry runs this again. */
+async function createRoom(id: string) {
+  creating.add(id);
+  try {
+    return await call<RoomView>("room_create", { id });
+  } finally {
+    creating.delete(id);
+  }
+}
+/** Projects whose room `prepareInvite` is reading. */
+const preparing = new Set<string>();
+/** Share is on its way for `p`: its room is being read or made, or that waits on sign-in. */
+const settingUp = (p: Project) => preparing.has(p.id) || creating.has(p.id) || awaitsSignIn(sharing(p));
+/** What Share draws until the room is known: its cards, with nobody in it yet. */
+const NOT_YET: RoomView = { online: true, members: [], held: [] };
 /** The Invite people action resumes the same project after sign-in. */
 export async function prepareInvite(p: Project) {
+  preparing.add(p.id);
   try {
     if (!rooms.has(p.id)) {
       const view = await call<RoomView | null>("room_view", { id: p.id });
@@ -653,10 +714,12 @@ export async function prepareInvite(p: Project) {
       readRecovered(p.id);
     }
   } catch (e) {
+    preparing.delete(p.id);
     readFailed(p.id, e);
     render();
     return;
   }
+  preparing.delete(p.id);
   if (rooms.get(p.id)) {
     // Opening the dialog reads who has joined, and with the room the invites, as they are now;
     // the cards keep showing the links last read until the new read answers. Opening again is
@@ -670,11 +733,9 @@ export async function prepareInvite(p: Project) {
   // A retry after signing in again goes through the same checks, so it never makes a second room.
   const create = (again: boolean) => {
     if (rooms.get(p.id) || unreadable.has(p.id) || creating.has(p.id)) return;
-    creating.add(p.id);
-    void run(p, () => call<RoomView>("room_create", { id: p.id }), again ? () => create(false) : undefined)
-      .finally(() => creating.delete(p.id));
+    void run(p, () => createRoom(p.id), again ? () => create(false) : undefined);
   };
-  signedIn(sharing(p), () => create(true), true);
+  signedIn(sharing(p), () => create(true));
 }
 
 /** Projects whose move to the live server is under way. */
@@ -692,7 +753,7 @@ function moveRoom(p: Project) {
   });
 }
 
-/** Projects whose Move to the live server waits for a second press, with the timer that ends it. */
+/** Projects whose Move sharing to the live server waits for a second press, with the timer that ends it. */
 const confirmingMove = new Map<string, ReturnType<typeof setTimeout>>();
 
 /** Stop waiting for the second press. */
@@ -701,12 +762,19 @@ function unconfirm(id: string) {
   confirmingMove.delete(id);
 }
 
+/** What a move leaves where it is: people took it for the whole project moving. Another Mac's
+ *  project, or one with its tasks or chat in another store, isn't all on this Mac. */
+function whatStays(p: Project): string {
+  const here = !isRemote(p.kitchen.host) && (p.task_tracker ?? "beads") === "beads" && (p.storage?.chat ?? "jsonl") === "jsonl";
+  return `The project's tasks and chat stay ${here ? "on this Mac" : "where they are"}.`;
+}
+
 /** For a room on Yoke's test server: what moving it does, and the button that does it. */
 function moveCard(p: Project): HTMLElement {
   return h(
     "div",
     { class: "room-note" },
-    "This project is shared on Yoke's test server. Move it to the live server: everyone you let in keeps their access without a new link, and secret links you already sent still bring people in. ",
+    `This project is shared through Yoke's test server. Move sharing to Yoke's live server: everyone you let in keeps their access without a new link, and secret links you already sent still bring people in. ${whatStays(p)} `,
     moveControls(p),
   );
 }
@@ -726,24 +794,26 @@ function moveControls(p: Project): HTMLElement {
     ? h(
         "span",
         {},
-        "It can't be moved back. ",
-        withContext(button("Move it", go, "link"), controlContext("Move this shared project to Yoke's live server, keeping its members", p)),
+        "Only sharing moves. It can't be moved back. ",
+        withContext(button("Move sharing", go, "link"), controlContext("Move this project's sharing to Yoke's live server, keeping its members; its tasks and chat don't move", p)),
         " · ",
         button("Cancel", () => (unconfirm(p.id), render()), "link"),
       )
-    : button(busy ? "Moving…" : "Move to the live server", ask, "link");
+    : button(busy ? "Moving sharing to the live server…" : "Move sharing to the live server", ask, "link");
   if (controls instanceof HTMLButtonElement) controls.disabled = busy;
   return controls;
 }
 
 /** For a task that asks the host to move `p` to the live server: the Share card's move button,
- *  which says so once the room has moved. Null while the room is unread (reading it), or for a
+ *  with what stays, which says so once the room has moved. Null while the room is unread (reading it), or for a
  *  room that was never on the test server. */
 export function liveServerMove(p: Project): HTMLElement | null {
   const key = liveServerMoveKey(p);
   if (key === "unread" && !failedReads.has(p.id)) void load(p.id);
   if (key === "unread" || key === "none") return null;
-  return key === "moved" ? h("span", { class: "muted" }, "Moved to the live server.") : moveControls(p);
+  return key === "moved"
+    ? h("span", { class: "muted" }, `Sharing moved to Yoke's live server. ${whatStays(p)}`)
+    : h("span", {}, moveControls(p), " ", h("span", { class: "muted" }, whatStays(p)));
 }
 
 /** Where `p`'s move to the live server stands, so a view that draws `liveServerMove` can tell
@@ -758,16 +828,19 @@ export function liveServerMoveKey(p: Project): "unread" | "none" | "movable" | "
 /** A project's room: invite, members, Hold and held messages. Opened from `bead`'s `canvas`,
  *  the invite link opens on that canvas of that card. */
 export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLElement {
-  const r = rooms.get(p.id);
-  if (r === undefined && !failedReads.has(p.id)) void load(p.id);
-  const note = notes.get(p.id);
+  const known = rooms.get(p.id);
+  const unread = known === undefined && !failedReads.has(p.id);
+  if (unread) void load(p.id);
+  const waiting = !known && (unread || settingUp(p));
+  const r = waiting ? NOT_YET : known;
+  const note = waiting ? undefined : notes.get(p.id);
   const tag = (el: HTMLElement, purpose: string) => withContext(el, controlContext(purpose, p));
   const retry = retries.get(p.id);
   const retryButton: HTMLButtonElement | null = retry ? button("Retry", () => signedIn("share this project", () => {
     if (!retry || retries.get(p.id) !== retry) return;
     retryButton!.disabled = true;
     void runSignedIn(p, retry);
-  }, true), "link") : null;
+  }), "link") : null;
   const retryControl = retryButton ? tag(retryButton, "Retry sharing this project") : null;
   const noteAttrs: Record<string, string> = retry ? { class: "room-note", role: "alert" } : { class: "room-note" };
   if (!r) {
@@ -779,7 +852,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
         ? h(
             "span",
             {},
-            "Forget it? Links to items shared from this project stop working, and people who joined can't be removed from the relay without it. ",
+            "Forget it? Links to items shared from this project stop working, and people who joined can't be removed from Yoke's server without it. ",
             button("Forget", () => {
               closing.delete(p.id);
               unreadable.delete(p.id);
@@ -790,11 +863,11 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
             button("Keep it", () => (closing.delete(p.id), render()), "link"),
           )
         : button("Forget saved sharing…", () => (closing.add(p.id), render()), "link");
-    return h("div", { class: "room" }, r === undefined && !failedReads.has(p.id) ? "…" : tag(start, "Share this project so the people you invite can join it"), note ? h("div", noteAttrs, note, " ", retryControl, " ", forget) : null);
+    return h("div", { class: "room" }, tag(start, "Share this project so the people you invite can join it"), note ? h("div", noteAttrs, note, " ", retryControl, " ", forget) : null);
   }
   // Share owns the refreshes: it reads the invites when it has none yet, or when they may have
   // changed (a failed read waits for Try again).
-  if (!r.cut_off && !loadingInvites.has(p.id) && !inviteErrors.has(p.id) && (staleInvites.has(p.id) || !links.has(p.id))) void loadInvites(p);
+  if (!waiting && !r.cut_off && !loadingInvites.has(p.id) && !inviteErrors.has(p.id) && (staleInvites.has(p.id) || !links.has(p.id))) void loadInvites(p);
   // A held message from someone not listed yet: read who has joined, once per person.
   // Once listed, forget the ask: someone removed who writes again is read again.
   for (const m of r.members) askedAbout.delete(`${p.id} ${m.id}`);
@@ -813,6 +886,9 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
   if (r.cut_off) {
     return h("div", { class: "room" }, "The people you invited can't reach this project: sharing doesn't recognize your signed-in account. Log in as whoever shared it and reopen Yoke; if that's you, use Report a problem.");
   }
+  const domain = waiting ? null : domainShare(p);
+  // Someone who joined again since is listed as a member, not as gone.
+  const leftDomain = (r.left_domain ?? []).filter((x) => !r.members.some((m) => m.id === x.id));
   const root = h(
     "div",
     { class: "room share" },
@@ -822,11 +898,13 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
     section(
       Link,
       "Share a secret link",
+      lastsPicker(p),
       h("div", { class: `share-roles${openCards.has(p.id) ? " has-open" : ""}` }, ...ROLE_CARDS.map((c, i) => roleCard(p, c, i, bead, canvas))),
       linkError ? h("div", { class: "room-note", role: "alert" }, linkError, " ", tryAgain(p)) : null,
     ),
     section(Mail, "Invite by email", h("div", { class: "share-email" }, rolePicker(p), " ", emailInvite(p, bead, canvas), emailSent(p))),
-    r.members.length || emailed.get(p.id)?.length || r.requests?.length || dismissed.has(p.id)
+    domain ? section(Globe, "Share with a domain", ...domain) : null,
+    r.members.length || emailed.get(p.id)?.length || r.requests?.length || dismissed.has(p.id) || leftDomain.length
       ? section(
           Users,
           "People",
@@ -842,6 +920,15 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
               !m.admitted && m.asked_again ? h("span", { class: "share-person-role", title: ASKED_AGAIN_CHECK }, ASKED_AGAIN) : null,
               m.admitted ? null : tag(button(`Admit ${m.name}`, () => act(p, "admit", { member: m.id }), "link"), `Admit ${m.name} as ${roleLabel(m.role)}`),
               button("Remove", () => act(p, "revoke", { member: m.id }), "link"),
+            ),
+          ),
+          ...leftDomain.map((x) =>
+            h(
+              "div",
+              { class: "share-person left" },
+              memberAvatar(initials(x.name), x.name, photoAt(x.photo), null),
+              h("span", { class: "share-person-name" }, x.name),
+              h("span", { class: "share-person-role" }, `Left ${x.domain}`),
             ),
           ),
           ...(emailed.get(p.id) ?? []).map((x) =>
@@ -872,10 +959,16 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
         admitted(x.member) ? tag(button("Approve", () => act(p, "approve", { member: x.member, msg: x.id }), "link"), approveTip(x)) : "waiting for Admit",
         " · ",
         tag(button("Deny", () => act(p, "discard", { member: x.member, msg: x.id }), "link"), denyTip(x, nameOf(x.member))),
+        x.capped ? h("p", { class: "room-held-capped muted" }, x.capped) : null,
       );
     }),
     note ? h("div", noteAttrs, note, " ", retryControl) : null,
   );
+  if (waiting) {
+    root.setAttribute("aria-busy", "true");
+    // The address box stays live: what's typed there is kept for when the room is ready.
+    for (const c of root.querySelectorAll<HTMLButtonElement | HTMLSelectElement>("button, select")) c.disabled = true;
+  }
   // A click anywhere but the role cards closes the open one.
   root.addEventListener("click", (e) => {
     if (!openCards.has(p.id) || (e.target instanceof Element && e.target.closest(".share-role"))) return;

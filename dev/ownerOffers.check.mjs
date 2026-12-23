@@ -1,8 +1,9 @@
 // Run with: python3 scripts/check-ui.py [--base origin/main] -- node dev/ownerOffers.check.mjs OUT_DIR
 // An admitted Owner's own window lists the agents their Yoke offered to the project, under them:
-// one waiting for the host's Approve and one approved, each with Withdraw, and one the host removed,
-// with Offer again. Withdraw waits for the host's Yoke before it says the agent is out (and keeps
-// waiting while that Yoke is away), and Offer again, its undo, asks the host again.
+// one waiting for the host's Approve and one in the project, each with Withdraw, and one the host
+// removed, with Offer again. Withdraw waits for the host's Yoke before it says the agent is out (and keeps
+// waiting while that Yoke is away), and Offer again, its undo, puts it back without asking anyone;
+// only the one the host removed waits for the host's Approve.
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -70,10 +71,10 @@ try {
     'ranger Offer again The host removed it from this project',
   ]);
   await shot(group, 'owner-offers-withdrawn');
-  // Offer again, Withdraw's undo and the way back after the host's Remove, asks the host again.
-  for (const name of ['probe', 'ranger']) {
+  // Offer again, Withdraw's undo, puts it back at once; one the host removed waits for them.
+  for (const [name, then] of [['probe', 'In this project.'], ['ranger', "Waiting for the host's Approve"]]) {
     await rows().filter({ hasText: name }).locator('.owner-offer-again').click();
-    await rows().filter({ hasText: name }).filter({ hasText: "Waiting for the host's Approve" }).waitFor();
+    await rows().filter({ hasText: name }).filter({ hasText: then }).waitFor();
   }
 
   // While the host's Yoke is away, the Withdraw keeps waiting: it never says the agent is out.

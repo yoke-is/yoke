@@ -131,3 +131,11 @@ export function offerActions(o: OwnerOffer): { withdraw: boolean; offerAgain: bo
     offerAgain: ["declined", "withdrawn", "removed"].includes(o.state) || (o.state === "refused" && !refusedWithdraw),
   };
 }
+
+/** What the host is asked before removing an Owner's agent. The host can't add it back: it runs
+ *  on its person's Mac, and only they can offer it again. */
+export function removeOwnerAgentQuestion(a: SharedOwnerAgent, project: string): { title: string; detail: string; yes: string } {
+  const who = a.owner.trim();
+  const where = who ? `${a.name} runs on ${who}'s Mac. Only ${who} can` : `${a.name} runs on the Mac of the person who offered it. Only they can`;
+  return { title: `Remove ${a.name} from ${project}?`, detail: `${where} bring it back to this project. You can't add it again yourself.`, yes: "Remove" };
+}

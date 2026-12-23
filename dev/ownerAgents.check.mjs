@@ -2,7 +2,8 @@
 // The host's agents panel lists an admitted Owner's own agents under that person: the approved
 // one with Remove and no word yet from that Owner's Mac, the one waiting for Approve marked so,
 // neither said to be working or idle.
-// Remove takes the approved one out.
+// Remove first asks, saying only that person can bring the agent back; Cancel keeps it, and
+// answering Remove takes it out.
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -41,6 +42,18 @@ try {
   await page.locator('aside.panel').first().screenshot({ path: join(output, `owner-agents-panel-${tag}.png`), animations: 'disabled' });
 
   await group.locator('.owner-agent-remove').click();
+  const dialog = page.locator('dialog.confirm-dialog');
+  await dialog.waitFor();
+  const asked = (await dialog.innerText()).replace(/\s+/g, ' ').trim();
+  console.log(`Asked: ${JSON.stringify(asked)}`);
+  assert.match(asked, /^Remove finch from .+\? finch runs on Sam Ortiz's Mac\. Only Sam Ortiz can bring it back to this project\. You can't add it again yourself\. Cancel Remove$/);
+  await dialog.screenshot({ path: join(output, `owner-agent-remove-${tag}.png`), animations: 'disabled' });
+  await dialog.locator('.confirm-dialog-cancel').click();
+  await dialog.waitFor({ state: 'detached' });
+  assert.equal(await group.locator('.owner-agent', { hasText: 'finch' }).count(), 1, 'Cancel keeps the agent');
+
+  await group.locator('.owner-agent-remove').click();
+  await dialog.locator('.confirm-dialog-yes').click();
   await group.locator('.owner-agent', { hasText: 'finch' }).waitFor({ state: 'detached' });
   assert.deepEqual((await group.locator('.owner-agent .name').allInnerTexts()), ['scout']);
   assert.deepEqual(errors, []);

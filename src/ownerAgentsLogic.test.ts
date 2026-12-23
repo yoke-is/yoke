@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { heardFrom, offerActions, offerLine, ownerAgentGroups, ownerAgentLine, readOwnerReport, sortedOffers, type OwnerHeard, type OwnerOffer, type SharedOwnerAgent } from "./ownerAgentsLogic";
+import { heardFrom, offerActions, offerLine, ownerAgentGroups, ownerAgentLine, readOwnerReport, removeOwnerAgentQuestion, sortedOffers, type OwnerHeard, type OwnerOffer, type SharedOwnerAgent } from "./ownerAgentsLogic";
 
 describe("Owners' agents", () => {
   it("are grouped under each person, people by name, approved agents before waiting ones", () => {
@@ -42,6 +42,17 @@ describe("Owners' agents", () => {
       expect(ownerAgentLine(scout, heard("running", "m1", "wren"), at)).toBe("No word from Sam's Mac yet");
       expect(ownerAgentLine({ ...scout, waiting: true }, heard("running"), at)).toBe("Waiting for your Approve in Share");
     });
+  });
+
+  it("ask before Remove, saying only the person who offered the agent can bring it back", () => {
+    expect(removeOwnerAgentQuestion({ member: "m2", owner: "Sam Ortiz", name: "finch", runtime: "claude" }, "Garden")).toEqual({
+      title: "Remove finch from Garden?",
+      detail: "finch runs on Sam Ortiz's Mac. Only Sam Ortiz can bring it back to this project. You can't add it again yourself.",
+      yes: "Remove",
+    });
+    expect(removeOwnerAgentQuestion({ member: "m3", owner: " ", name: "nova", runtime: "grok" }, "Garden").detail).toBe(
+      "nova runs on the Mac of the person who offered it. Only they can bring it back to this project. You can't add it again yourself.",
+    );
   });
 });
 

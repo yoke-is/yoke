@@ -107,13 +107,59 @@ pub struct BeadDetail {
     pub comments: Vec<Comment>,
 }
 
-/// Each project's latest bead list, under the `store_key` it was read at, with its version.
-pub(crate) type ListCache = std::collections::HashMap<String, (Vec<u8>, String, Vec<Bead>)>;
+/// Each project's latest bead list.
+pub(crate) type ListCache = std::collections::HashMap<String, CachedList>;
+
+pub(crate) struct CachedList {
+    /// The `store_key` the list was read at.
+    key: Vec<u8>,
+    /// `writes_to` the project's folder when its read started.
+    writes: OwnWrites,
+    read: std::time::Instant,
+    version: String,
+    beads: Vec<Bead>,
+}
+
+/// How long a list goes on being shown (`recent`, `list_since`) after someone other than this app changed the store. Agents
+/// write every few seconds, and a full list takes bd 20 s or more on a busy Mac, so reading it
+/// again after each of their writes kept the store's lock busy for everyone. A write of this
+/// app's own ends it at once (`wrote`), so the window never shows a change it made undone.
+pub(crate) const LIST_GAP: Duration = Duration::from_secs(30);
+
+/// A folder and how many writes of this app's own to its store have ended. A list read at one is
+/// never reused at another, whether Yoke wrote since or the project's folder changed.
+type OwnWrites = (std::path::PathBuf, u64);
+
+/// This app's own writes to each folder's store, counted as each one ends.
+static WRITES: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, u64>>,
+> = std::sync::LazyLock::new(Default::default);
+
+/// Says this app may have written to the store in `folder`, so no list read before now answers
+/// the next read.
+pub(crate) fn wrote(folder: &std::path::Path) {
+    let mut writes = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    *writes.entry(folder.to_path_buf()).or_default() += 1;
+}
+
+fn writes_to(folder: &std::path::Path) -> OwnWrites {
+    let writes = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    let count = writes.get(folder).copied().unwrap_or_default();
+    (folder.to_path_buf(), count)
+}
 
 /// Every bead in the project, closed ones included. A local project whose bd store hasn't
-/// changed since the last read gets that read again without running `bd` (~0.9 CPU-s a run).
+/// changed since the last read gets that read again without running `bd` (~0.9 CPU-s a run). For
+/// a read that decides what to write; one that only shows the tasks uses [`recent`].
 pub fn list(b: &KitchenBridge, project: &Project) -> Result<Vec<Bead>> {
-    Ok(list_since(b, project, None)?.1.unwrap_or_default())
+    list_within(b, project, READ_TIMEOUT)
+}
+
+/// [`list`] for showing: when only others changed the store, the last list, for up to `LIST_GAP`.
+pub fn recent(b: &KitchenBridge, project: &Project, timeout: Duration) -> Result<Vec<Bead>> {
+    Ok(list_since_within(b, project, None, timeout, true)?
+        .1
+        .unwrap_or_default())
 }
 
 /// The tracker decides readiness, including deferrals and dependency state.
@@ -303,18 +349,19 @@ fn transfer_tasks_with(
 /// The list's version, and the list itself unless the caller already holds that version
 /// (`known`): an unchanged list of a few thousand beads is ~2 MB the window needn't parse
 /// again. The version is a hash of bd's answer, so a store change that leaves the answer
-/// as it was is still "unchanged", and any change to it is a new version.
+/// as it was is still "unchanged", and any change to it is a new version. For showing, as
+/// [`recent`] is.
 pub fn list_since(
     b: &KitchenBridge,
     project: &Project,
     known: Option<&str>,
 ) -> Result<(String, Option<Vec<Bead>>)> {
-    list_since_within(b, project, known, READ_TIMEOUT)
+    list_since_within(b, project, known, READ_TIMEOUT, true)
 }
 
 /// [`list`], giving up after `timeout` when bd has to run, for a read a send shouldn't wait on.
 pub fn list_within(b: &KitchenBridge, project: &Project, timeout: Duration) -> Result<Vec<Bead>> {
-    Ok(list_since_within(b, project, None, timeout)?
+    Ok(list_since_within(b, project, None, timeout, false)?
         .1
         .unwrap_or_default())
 }
@@ -324,6 +371,7 @@ fn list_since_within(
     project: &Project,
     known: Option<&str>,
     timeout: Duration,
+    recent: bool,
 ) -> Result<(String, Option<Vec<Bead>>)> {
     if let Some(store) = TaskStore::for_project(b.store(), &project.id)? {
         let tasks = store.list()?;
@@ -332,25 +380,27 @@ fn list_since_within(
         let held = known == Some(version.as_str());
         return Ok((version, (!held).then_some(tasks)));
     }
-    // Taken before bd runs: a write that lands during the run changes the key, so the next
-    // read runs bd again instead of keeping a list from before that write.
-    let key = project
-        .is_local()
-        .then(|| store_key(std::path::Path::new(&project.folder)))
-        .flatten();
+    // Both taken before bd runs: a write that lands during the run changes the key, and this
+    // app's own also the count, so a list from before that write isn't kept as current.
+    let folder = std::path::Path::new(&project.folder);
+    let writes = writes_to(folder);
+    let key = project.is_local().then(|| store_key(folder)).flatten();
     if let Some(key) = &key {
         let cached = b
             .bead_lists
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&project.id)
-            .filter(|(k, _, _)| k == key)
-            .map(|(_, version, beads)| {
-                let held = known == Some(version.as_str());
+            .filter(|c| {
+                c.key == *key
+                    || (recent && c.writes == writes && c.read.elapsed() < b.bead_list_gap)
+            })
+            .map(|c| {
+                let held = known == Some(c.version.as_str());
                 (
-                    version.clone(),
-                    is_idle(beads),
-                    (!held).then(|| beads.clone()),
+                    c.version.clone(),
+                    is_idle(&c.beads),
+                    (!held).then(|| c.beads.clone()),
                 )
             });
         if let Some((version, idle, beads)) = cached {
@@ -358,13 +408,22 @@ fn list_since_within(
             return Ok((version, beads));
         }
     }
-    let out = shared_list(b, project, key.as_deref(), timeout)?;
+    let (out, key, writes) = shared_list(b, project, key, writes, timeout, recent)?;
     let beads = parse_list(&out)?;
     let version = version_of(&out);
     b.note_idle(&project.id, is_idle(&beads));
     let mut lists = b.bead_lists.lock().unwrap_or_else(|e| e.into_inner());
     match key {
-        Some(key) => lists.insert(project.id.clone(), (key, version.clone(), beads.clone())),
+        Some(key) => lists.insert(
+            project.id.clone(),
+            CachedList {
+                key,
+                writes,
+                read: std::time::Instant::now(),
+                version: version.clone(),
+                beads: beads.clone(),
+            },
+        ),
         None => lists.remove(&project.id),
     };
     let held = known == Some(version.as_str());
@@ -374,9 +433,11 @@ fn list_since_within(
 /// A `bd list` of one project that every read of it arriving while it runs waits on.
 #[derive(Default)]
 pub(crate) struct ListRun {
-    /// The project's store key when the run started: only a read with the same key shares it,
-    /// and a read with none (a store whose writes can't be seen) never does.
+    /// The project's store key when the run started. A read with none (a store whose writes can't
+    /// be seen) never shares a run.
     key: Option<Vec<u8>>,
+    /// `writes_to` the project's folder when the run started.
+    writes: OwnWrites,
     answer: std::sync::Mutex<Option<Result<String>>>,
     done: std::sync::Condvar,
 }
@@ -428,30 +489,40 @@ impl Drop for Settles {
 }
 
 /// bd's answer to `list --json --all --limit 0`, the heaviest read bd serves. For a project on
-/// this Mac, one run at a time per project and store `key`, and every read that comes while it
-/// runs shares its answer instead of queueing its own run on the store's lock. The run has a
-/// thread of its own with `READ_TIMEOUT`, so a read with a shorter timeout gives up without
-/// ending it for the others. A read whose key differs (a write landed since the run started),
-/// or that has none, runs bd itself. A project on another Mac runs bd for each read, as before.
+/// this Mac, reads that come while one runs share its answer instead of each queueing a run on the
+/// store's lock. The run has a thread of its own with `READ_TIMEOUT`, so a read with a shorter
+/// timeout gives up without ending it for the others. A read runs bd itself when it has no `key`,
+/// when a write of this app's own ended since the run started (`writes`), or, unless it is
+/// `recent`, when anyone's did (`key` differs). A project on another Mac runs bd for each
+/// read, as before. The answer comes with the key and count its run started at, which are what
+/// it may be kept under: this read's own can be newer than the list.
 fn shared_list(
     b: &KitchenBridge,
     project: &Project,
-    key: Option<&[u8]>,
+    key: Option<Vec<u8>>,
+    writes: OwnWrites,
     timeout: Duration,
-) -> Result<String> {
+    recent: bool,
+) -> Result<(String, Option<Vec<u8>>, OwnWrites)> {
     const ARGS: [&str; 5] = ["list", "--json", "--all", "--limit", "0"];
     if project.kitchen.host != crate::store::LOCAL {
-        return bd_within(b, project, &ARGS, timeout);
+        return Ok((bd_within(b, project, &ARGS, timeout)?, key, writes));
     }
     let (run, starts) = {
         let mut runs = b.bead_list_runs.lock().unwrap_or_else(|e| e.into_inner());
         match runs.get(&project.id) {
-            Some(run) if key.is_some() && run.key.as_deref() == key && !run.finished() => {
+            Some(run)
+                if key.is_some()
+                    && (run.key == key || (recent && run.key.is_some()))
+                    && run.writes == writes
+                    && !run.finished() =>
+            {
                 (run.clone(), false)
             }
             _ => {
                 let run = std::sync::Arc::new(ListRun {
-                    key: key.map(<[u8]>::to_vec),
+                    key,
+                    writes,
                     ..Default::default()
                 });
                 runs.insert(project.id.clone(), run.clone());
@@ -488,7 +559,7 @@ fn shared_list(
             runs.remove(&project.id);
         }
     }
-    answer
+    Ok((answer?, run.key.clone(), run.writes.clone()))
 }
 
 /// A version for one answer of `bd list`. Only compared within this run of the app.
@@ -998,7 +1069,8 @@ pub fn last_comments(
     project: &Project,
     ids: &[String],
 ) -> Result<std::collections::BTreeMap<String, String>> {
-    Ok(last_comments_in(b, project, &list(b, project)?, ids))
+    let listed = recent(b, project, READ_TIMEOUT)?;
+    Ok(last_comments_in(b, project, &listed, ids))
 }
 
 /// `last_comments` for a list already read, whose comment counts say which tasks to read again.
@@ -1139,7 +1211,7 @@ pub fn blocked_comments(
     project: &Project,
     ids: &[String],
 ) -> Result<std::collections::BTreeMap<String, Option<Vec<Comment>>>> {
-    let counts: std::collections::HashMap<String, u64> = list(b, project)?
+    let counts: std::collections::HashMap<String, u64> = recent(b, project, READ_TIMEOUT)?
         .into_iter()
         .filter_map(|bead| Some((bead.id, bead.comment_count?)))
         .collect();
@@ -1908,9 +1980,167 @@ fn assignee_arg(assignee: &str) -> Result<String> {
 /// and an open task keep showing their last good copy while it runs.
 pub const READ_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// How long Yoke waits for `bd github sync`. It holds the swarm lock meanwhile, so a longer
+/// wait would hold up every other change to the project's agents.
+const GITHUB_SYNC_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// What a sync did: how many issues the Board has after it and, for a GitHub sync, what Beads
+/// reported moving each way.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SyncOutcome {
+    pub issues: usize,
+    pub github: Option<GithubSync>,
+    /// bd's `Error:` line from a sync that still finished, such as one issue it couldn't move.
+    pub noted: Option<String>,
+}
+
+/// The counts `bd github sync` prints on its summary lines; a line it leaves out is 0.
+#[derive(Debug, Default, Clone, PartialEq, Serialize)]
+pub struct GithubSync {
+    pub pulled: usize,
+    pub created: usize,
+    pub updated: usize,
+    pub pushed: usize,
+    pub conflicts: usize,
+}
+
+/// bd 1.2.2 prints its summary as text even with `--json`: `✓ Pulled 3 issues (2 created,
+/// 1 updated)`, `✓ Pushed 4 issues`, `→ Resolved 1 conflicts`. None when it printed no such line,
+/// so a run whose summary isn't recognised never reads as one with nothing to move.
+fn github_counts(stdout: &str) -> Option<GithubSync> {
+    let mut counts = GithubSync::default();
+    let mut seen = false;
+    for line in stdout.lines().map(str::trim) {
+        let words: Vec<&str> = line
+            .split(|c: char| c.is_whitespace() || c == '(' || c == ')' || c == ',')
+            .filter(|w| !w.is_empty())
+            .collect();
+        // The number written just before `word`, as in `2 created`.
+        let before = |word: &str| {
+            words
+                .windows(2)
+                .find(|w| w[1].starts_with(word))
+                .and_then(|w| w[0].parse().ok())
+        };
+        if let Some(n) = before("issue").filter(|_| line.contains("Pulled ")) {
+            (counts.pulled, seen) = (n, true);
+            counts.created = before("created").unwrap_or(0);
+            counts.updated = before("updated").unwrap_or(0);
+        } else if let Some(n) = before("issue").filter(|_| line.contains("Pushed ")) {
+            (counts.pushed, seen) = (n, true);
+        } else if let Some(n) = before("conflict").filter(|_| line.contains("Resolved ")) {
+            (counts.conflicts, seen) = (n, true);
+        }
+    }
+    seen.then_some(counts)
+}
+
+/// bd's first `Error:` line, in its own words.
+fn error_line(out: &crate::exec::Output) -> Option<String> {
+    let text = format!("{}\n{}", out.stderr, out.stdout);
+    let line = text.lines().find_map(|l| l.trim().strip_prefix("Error:"))?;
+    tidy(line)
+}
+
+/// bd's JSON error answer, when stdout is that one value (pretty-printed or not): Some with its
+/// text, or Some(None) when its `error` has no text to show. A record about one issue (it names
+/// an `id`) isn't an answer about the sync.
+fn json_error(stdout: &str) -> Option<Option<String>> {
+    let v = serde_json::from_str::<serde_json::Value>(stdout.trim()).ok()?;
+    if v.get("id").is_some() {
+        return None;
+    }
+    match v.get("error")? {
+        serde_json::Value::Null => None,
+        e => Some(e.as_str().and_then(tidy)),
+    }
+}
+
+/// One trimmed line of at most 200 characters, or None for an empty one.
+fn tidy(text: &str) -> Option<String> {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let mut reason: String = line.chars().take(200).collect();
+    if line.chars().count() > 200 {
+        reason.push('…');
+    }
+    Some(reason)
+}
+
+/// A wait as a person says it: "2 minutes", "1 minute", "3 seconds".
+fn spoken(wait: Duration) -> String {
+    let (n, unit) = match wait.as_secs() {
+        s if s >= 60 && s % 60 == 0 => (s / 60, "minute"),
+        s => (s, "second"),
+    };
+    format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
+}
+
+fn github_sync(
+    b: &KitchenBridge,
+    project: &Project,
+    wait: Duration,
+) -> Result<(Option<GithubSync>, Option<String>)> {
+    let argv = bd_argv(project, &["github", "sync", "--json"])?;
+    let ran = b.run(&project.kitchen.host, Some(&project.folder), &argv, wait);
+    // One that failed or ran out of time can still have written.
+    wrote(std::path::Path::new(&project.folder));
+    let out = match ran {
+        Ok(out) => out,
+        Err(BridgeError::Timeout(_)) => {
+            return Err(BridgeError::Refused(format!(
+                "GitHub sync didn't finish within {}, so Yoke stopped it. Beads may have made some of its changes: press GitHub sync again to finish.",
+                spoken(wait)
+            )))
+        }
+        Err(e @ BridgeError::Refused(_)) => return Err(e),
+        Err(BridgeError::MissingTool(_)) => {
+            return Err(BridgeError::Refused(
+                "GitHub sync couldn't find bd for this project. Check that Beads is installed where the project is.".into(),
+            ))
+        }
+        Err(BridgeError::Unreachable(_)) => {
+            return Err(BridgeError::Refused(
+                "GitHub sync couldn't reach the Mac this project is on. Check that it's on and connected, then try again.".into(),
+            ))
+        }
+        Err(_) => {
+            return Err(BridgeError::Refused(
+                "GitHub sync didn't finish. Check bd github status, and review any partial changes before trying again.".into(),
+            ))
+        }
+    };
+    // A run that exits 0 stops only on an error bd answers as JSON: an `Error:` line about one
+    // issue doesn't undo what the rest of the sync moved, and is told beside its counts.
+    let stop = if out.success() {
+        json_error(&out.stdout)
+    } else {
+        Some(error_line(&out).or_else(|| json_error(&out.stdout).flatten()))
+    };
+    if let Some(reason) = stop {
+        return Err(BridgeError::Refused(match reason {
+            Some(reason) => format!("GitHub sync stopped: {reason}"),
+            None => "GitHub sync stopped before it finished. Check bd github status.".into(),
+        }));
+    }
+    Ok((github_counts(&out.stdout), error_line(&out)))
+}
+
 /// The Linear Board already writes through. Its sync is a fresh scoped read.
 /// GitHub sync is a separate, explicit two-way operation in Beads.
-pub(crate) fn sync_project(b: &KitchenBridge, id: &str, tracker: storage::Tasks) -> Result<usize> {
+pub(crate) fn sync_project(
+    b: &KitchenBridge,
+    id: &str,
+    tracker: storage::Tasks,
+) -> Result<SyncOutcome> {
+    sync_within(b, id, tracker, GITHUB_SYNC_TIMEOUT)
+}
+
+fn sync_within(
+    b: &KitchenBridge,
+    id: &str,
+    tracker: storage::Tasks,
+    wait: Duration,
+) -> Result<SyncOutcome> {
     let _guard = b.swarm_lock();
     let project = b.store().get_project(id)?;
     if b.store().storage(id)?.tasks != tracker
@@ -1920,18 +2150,16 @@ pub(crate) fn sync_project(b: &KitchenBridge, id: &str, tracker: storage::Tasks)
             "Tracker changed or Yoke stopped. Refresh your Board.".into(),
         ));
     }
-    if tracker == storage::Tasks::Beads {
-        let answer=bd_within(b,&project,&["github","sync","--json"],Duration::from_secs(120))
-            .map_err(|_|BridgeError::Refused("GitHub sync failed. Check the Beads GitHub repository and token with bd github status. Review any partial changes before retrying.".into()))?;
-        if serde_json::from_str::<serde_json::Value>(&answer)
-            .is_ok_and(|v| v.get("error").is_some_and(|e| !e.is_null()))
-        {
-            return Err(BridgeError::Refused(
-                "Beads reported a GitHub sync error. Check bd github status.".into(),
-            ));
-        }
-    }
-    Ok(list(b, &project)?.len())
+    let (github, noted) = if tracker == storage::Tasks::Beads {
+        github_sync(b, &project, wait)?
+    } else {
+        (None, None)
+    };
+    Ok(SyncOutcome {
+        issues: list(b, &project)?.len(),
+        github,
+        noted,
+    })
 }
 
 fn bd(b: &KitchenBridge, project: &Project, args: &[&str]) -> Result<String> {
@@ -1950,11 +2178,18 @@ fn bd_within(
     timeout: Duration,
 ) -> Result<String> {
     let argv = bd_argv(project, args)?;
-    answer(
-        args[0],
-        b.run(&project.kitchen.host, Some(&project.folder), &argv, timeout)?,
-    )
+    let out = b.run(&project.kitchen.host, Some(&project.folder), &argv, timeout);
+    // One that failed or ran out of time can still have written.
+    if !READS.contains(&args[0]) {
+        wrote(std::path::Path::new(&project.folder));
+    }
+    answer(args[0], out?)
 }
+
+/// The bd commands this app runs that never write. Any other counts as a write (`wrote`).
+const READS: [&str; 8] = [
+    "blocked", "comments", "history", "list", "memories", "ready", "show", "where",
+];
 
 fn bd_argv(project: &Project, args: &[&str]) -> Result<Vec<String>> {
     if project.folder.is_empty() {
@@ -3540,6 +3775,200 @@ mod tests {
         std::fs::remove_file(new.join("interactions.jsonl")).unwrap();
         assert!(read(hour).is_empty());
         assert_eq!(asked(), 2);
+    }
+
+    #[test]
+    fn a_github_sync_that_stops_partway_still_shows_what_it_moved() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("proj");
+        let noms = folder.join(".beads/embeddeddolt/p/.dolt/noms");
+        std::fs::create_dir_all(&noms).unwrap();
+        std::fs::write(noms.join("manifest"), "root-1").unwrap();
+        std::fs::write(
+            folder.join(".beads/metadata.json"),
+            r#"{"backend":"dolt","dolt_mode":"embedded"}"#,
+        )
+        .unwrap();
+        // A stand-in bd: `github` pulls a task into the store, then fails; `list` answers it.
+        let bd = tmp.path().join("bd");
+        std::fs::write(
+            &bd,
+            "#!/bin/sh\nm=.beads/embeddeddolt/p/.dolt/noms/manifest\nif [ \"$1\" = github ]; then echo root-2 > $m; echo 'Error: rate limited' >&2; exit 1; fi\necho \"[{\\\"id\\\":\\\"$(cat $m)\\\"}]\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&bd, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let mut b = KitchenBridge::open(crate::store::Store::new(home.path().to_path_buf()));
+        b.bead_list_gap = Duration::from_secs(3600);
+        b.set_tool("bd", Some(bd.to_str().unwrap())).unwrap();
+        let kitchen = crate::store::KitchenRef {
+            host: crate::store::LOCAL.into(),
+            name: String::new(),
+        };
+        let project = b
+            .store()
+            .add_project("p", folder.to_str().unwrap(), kitchen)
+            .unwrap();
+        let shown = || recent(&b, &project, READ_TIMEOUT).unwrap()[0].id.clone();
+        assert_eq!(shown(), "root-1");
+        let wait = Duration::from_secs(60);
+        assert!(sync_within(&b, &project.id, storage::Tasks::Beads, wait).is_err());
+        assert_eq!(shown(), "root-2");
+    }
+
+    #[test]
+    fn a_github_sync_says_what_moved_or_why_it_stopped() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        // A stand-in bd: `github` runs the script in `answer`; `list` gives two issues.
+        let answer = tmp.path().join("answer");
+        let bd = tmp.path().join("bd");
+        std::fs::write(
+            &bd,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = github ]; then . '{}'; fi\necho '[{{\"id\":\"t-1\"}},{{\"id\":\"t-2\"}}]'\n",
+                answer.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&bd, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let answer_with = |script: &str| std::fs::write(&answer, script).unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let b = KitchenBridge::open(crate::store::Store::new(home.path().to_path_buf()));
+        b.set_tool("bd", Some(bd.to_str().unwrap())).unwrap();
+        let project = b
+            .store()
+            .add_project(
+                "p",
+                tmp.path().to_str().unwrap(),
+                crate::store::KitchenRef {
+                    host: crate::store::LOCAL.into(),
+                    name: String::new(),
+                },
+            )
+            .unwrap();
+        let sync = |wait| sync_within(&b, &project.id, storage::Tasks::Beads, wait);
+        let long = Duration::from_secs(60);
+
+        answer_with(
+            "echo '  Fetching issues from GitHub...'\necho '✓ Pulled 3 issues (2 created, 1 updated)'\necho '✓ Pushed 4 issues'\necho '→ Resolved 1 conflicts'\nexit 0\n",
+        );
+        assert_eq!(
+            sync(long).unwrap(),
+            SyncOutcome {
+                issues: 2,
+                github: Some(GithubSync {
+                    pulled: 3,
+                    created: 2,
+                    updated: 1,
+                    pushed: 4,
+                    conflicts: 1,
+                }),
+                noted: None,
+            }
+        );
+
+        // A summary that leaves out a part counts each part by its own word.
+        answer_with("echo '✓ Pulled 3 issues (1 updated)'\nexit 0\n");
+        assert_eq!(
+            sync(long).unwrap().github,
+            Some(GithubSync {
+                pulled: 3,
+                updated: 1,
+                ..GithubSync::default()
+            })
+        );
+
+        // No summary line it knows: no counts, never "nothing to move".
+        answer_with("echo 'Sync finished'\nexit 0\n");
+        assert_eq!(
+            sync(long).unwrap(),
+            SyncOutcome {
+                issues: 2,
+                github: None,
+                noted: None,
+            }
+        );
+
+        // Printing nothing gives no counts either.
+        answer_with("exit 0\n");
+        assert_eq!(sync(long).unwrap().github, None);
+
+        // An error bd reports as JSON stops the sync even when bd exits 0, pretty-printed too.
+        for json in [
+            "echo '{\"error\":\"repository not configured\"}'",
+            "printf '{\\n  \"error\": \"repository not configured\"\\n}\\n'",
+        ] {
+            answer_with(&format!("{json}\nexit 0\n"));
+            let quiet = sync(long).unwrap_err().to_string();
+            assert!(
+                quiet.contains("GitHub sync stopped: repository not configured"),
+                "{json}: {quiet}"
+            );
+        }
+
+        // On exit 0 an `Error:` line about one issue keeps the counts of what moved, and is told.
+        answer_with("echo 'Error: issue 7 has no title' >&2\necho '✓ Pushed 4 issues'\nexit 0\n");
+        assert_eq!(
+            sync(long).unwrap(),
+            SyncOutcome {
+                issues: 2,
+                github: Some(GithubSync {
+                    pushed: 4,
+                    ..GithubSync::default()
+                }),
+                noted: Some("issue 7 has no title".into()),
+            }
+        );
+
+        // A JSON record about one issue among other output doesn't stop a sync that finished, and
+        // an empty or non-text error isn't shown as a reason.
+        answer_with(
+            "echo '{\"id\":\"t-9\",\"error\":\"skipped\"}'\necho '✓ Pushed 1 issue'\nexit 0\n",
+        );
+        assert_eq!(sync(long).unwrap().github.map(|g| g.pushed), Some(1));
+        answer_with("echo '{\"id\":\"t-9\",\"error\":\"skipped\"}'\nexit 0\n");
+        assert_eq!(sync(long).unwrap().github, None);
+        for (body, exit) in [
+            ("{\"error\":\"\"}", 0),
+            ("{\"error\":{\"code\":7}}", 0),
+            ("{\"error\":\"\"}", 1),
+            ("{\"error\":{\"code\":7}}", 1),
+        ] {
+            answer_with(&format!("echo '{body}'\nexit {exit}\n"));
+            let plain = sync(long).unwrap_err().to_string();
+            assert!(
+                plain.contains("GitHub sync stopped before it finished. Check bd github status."),
+                "{body} exit {exit}: {plain}"
+            );
+        }
+
+        // bd's own reason, from its `Error:` line, not a warning before it.
+        answer_with(
+            "echo 'Warning: rate limit low' >&2\necho 'Error: GitHub token not configured (set github.token)' >&2\nexit 1\n",
+        );
+        let stopped = sync(long).unwrap_err().to_string();
+        assert!(
+            stopped.contains("GitHub sync stopped: GitHub token not configured (set github.token)"),
+            "{stopped}"
+        );
+
+        // A sync that runs past the wait is stopped, and says so.
+        answer_with("exec sleep 5\n");
+        let slow = sync(Duration::from_secs(1)).unwrap_err().to_string();
+        assert!(
+            slow.contains("GitHub sync didn't finish within 1 second, so Yoke stopped it."),
+            "{slow}"
+        );
+    }
+
+    #[test]
+    fn a_wait_is_said_in_whole_minutes_or_in_seconds() {
+        assert_eq!(spoken(Duration::from_secs(120)), "2 minutes");
+        assert_eq!(spoken(Duration::from_secs(60)), "1 minute");
+        assert_eq!(spoken(Duration::from_secs(1)), "1 second");
+        assert_eq!(spoken(Duration::from_secs(90)), "90 seconds");
     }
 
     /// A project on a rig, moved to its server when `moved`, and the server it moved to.
