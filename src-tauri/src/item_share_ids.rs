@@ -3,6 +3,7 @@
 //! so the page still draws its status, priority and size and shows it as `task-•••`; one the
 //! words name without a pill, and each PR or issue number, is masked in place.
 
+use crate::redact;
 use regex::Regex;
 use std::ops::Range;
 use std::sync::LazyLock;
@@ -230,7 +231,8 @@ static NUMBERS: LazyLock<[Regex; 4]> = LazyLock::new(|| {
     [
         r"(?i)\b((?:PRs?|pull requests?|issues?)[\s:#-]*)([0-9]+)\b",
         // Before the next: once that has masked `pull/123`, the `#4` after it is no longer a repo's.
-        r"\b([\w.-]+/[\w.-]+#)([0-9]+)\b",
+        // The owner or repo may be a name already hidden: U+E000 and U+E001 bound a placeholder.
+        r"\b([\w.\x{E000}\x{E001}-]+/[\w.\x{E000}\x{E001}-]+#)([0-9]+)\b",
         // Also a route such as `docs/pr/2024`: hiding a number costs less than sealing one.
         r"(?i)\b((?:pulls?|issues?|prs?)/)([0-9]+)\b",
         // `/` may precede a bare number: `owner/repo#12` is already taken.
@@ -250,7 +252,7 @@ fn numbers(text: &str) -> String {
 
 /// `text`, its ids and numbers hidden, with each number that goes straight on from one masked too,
 /// though it has a single digit: the `#2` of `a/b#1/c#2`, the `#9` of `PR #8/#9`, or the `#4` of
-/// `yoke-7k2.5#4`.
+/// `yoke-7k2.5#4`. So is one straight after a placeholder: the `#4` of `@dana#4`, `dana` hidden.
 fn chained(text: &str) -> String {
     static NEXT: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"((?:/[\w.-]*)?#)([0-9]+)\b").unwrap());
@@ -268,10 +270,12 @@ fn chained(text: &str) -> String {
     out
 }
 
-/// Whether `text` ends with a mask or a pill's alias.
+/// Whether `text` ends with a mask, a pill's alias or a redaction's placeholder.
 fn ends_hidden(text: &str) -> bool {
     let name = text.trim_end_matches(|c: char| c.is_ascii_digit());
-    text.ends_with(MASK) || name.len() < text.len() && name.ends_with("hidden-")
+    text.ends_with(MASK)
+        || text.ends_with(redact::CLOSE)
+        || name.len() < text.len() && name.ends_with("hidden-")
 }
 
 /// Where the digits of each PR or issue number in `text` are; one that two shapes find comes twice.
@@ -517,6 +521,28 @@ mod tests {
         }
         assert_eq!(ids().text("yoke-0cajl.5#4"), "hidden-1#•••");
         assert_eq!(ids().masked("yoke-0cajl.5#4"), "task-•••#•••");
+    }
+
+    #[test]
+    fn a_number_beside_a_hidden_name_is_masked() {
+        for (text, want) in [
+            ("\u{E000}n4\u{E001}/app#4", "\u{E000}n4\u{E001}/app#•••"),
+            ("acme/\u{E000}n4\u{E001}#4", "acme/\u{E000}n4\u{E001}#•••"),
+            (
+                "acme/my-\u{E000}n4\u{E001}-app#4",
+                "acme/my-\u{E000}n4\u{E001}-app#•••",
+            ),
+            ("\u{E000}n4\u{E001}#4#5", "\u{E000}n4\u{E001}#•••#•••"),
+            (
+                "\u{E000}n4\u{E001} #1 priority",
+                "\u{E000}n4\u{E001} #1 priority",
+            ),
+        ] {
+            for ids in [ids(), ids().or_any(true)] {
+                assert_eq!(ids.text(text), want);
+                assert_eq!(ids.masked(text), want);
+            }
+        }
     }
 
     #[test]
