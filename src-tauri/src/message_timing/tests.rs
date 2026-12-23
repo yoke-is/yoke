@@ -47,14 +47,15 @@ fn seen<'a>(ticket: &'a str, status: &'a str) -> Seen<'a> {
 }
 
 fn swarm_says(rig: &Rig, status: &str) {
-    swarm_says_with(rig, status, Value::Null);
+    swarm_says_held(rig, status, json!({}));
 }
 
-fn swarm_says_with(rig: &Rig, status: &str, paused: Value) {
+fn swarm_says_held(rig: &Rig, status: &str, hold: Value) {
     let dir = rig.dir.path();
     let says = json!({"kitchen_id": "i1", "reports": [],
         "agents": [{"agent": {"name": "sous", "execution": "e1", "ready": true,
-            "model": "opus", "account": "work", "paused": paused}}],
+            "model": "opus", "account": "work",
+            "blocked": hold["blocked"], "paused": hold["paused"]}}],
         "tickets": [{"id": "t1", "cook": "sous", "status": status, "text": "x"}]});
     fs::write(dir.join("status.json"), says.to_string()).unwrap();
     let hook = format!(
@@ -181,30 +182,35 @@ fn a_send_the_swarm_didnt_confirm_is_timed_but_never_as_received() {
 }
 
 #[test]
-fn a_paused_leads_ticket_and_yokes_own_receipt_are_neither_a_pickup_nor_a_first_reply() {
-    let rig = Rig::new();
-    let p = rig.project("local", "local", "/");
-    let app_dir = rig.bridge.store().dir().to_path_buf();
-    let t = Threads::new(&app_dir);
-    let crate::chat::Event::Sent { id, .. } = t.send(&rig.bridge, &p.id, &p, "hello").unwrap()
-    else {
-        unreachable!()
-    };
-    swarm_says_with(&rig, "completed", json!("rate_limit: weekly limit"));
-    t.poll_with_activity(&rig.bridge, &p.id, None, &|| false)
-        .unwrap();
-    let receipt = crate::chat::Event::Reply {
-        id: id.clone(),
-        at: crate::chat::now_ms(),
-        file: format!("{id}.1.md"),
-        seq: Some(1),
-        is_final: false,
-        text: "<!-- yoke:front-desk-receipt -->Passed on.".into(),
-        from: None,
-    };
-    t.add_from_server(&p.id, &[receipt]).unwrap();
-    let names: Vec<_> = stages(&app_dir, &id).into_iter().map(|(s, _)| s).collect();
-    assert_eq!(names, ["sent", "received"]);
+fn a_held_leads_ticket_and_yokes_own_receipt_are_neither_a_pickup_nor_a_first_reply() {
+    for hold in [
+        json!({"paused": "rate_limit: weekly limit"}),
+        json!({"blocked": {"reason": "Needs approval"}}),
+    ] {
+        let rig = Rig::new();
+        let p = rig.project("local", "local", "/");
+        let app_dir = rig.bridge.store().dir().to_path_buf();
+        let t = Threads::new(&app_dir);
+        let crate::chat::Event::Sent { id, .. } = t.send(&rig.bridge, &p.id, &p, "hello").unwrap()
+        else {
+            unreachable!()
+        };
+        swarm_says_held(&rig, "completed", hold);
+        t.poll_with_activity(&rig.bridge, &p.id, None, &|| false)
+            .unwrap();
+        let receipt = crate::chat::Event::Reply {
+            id: id.clone(),
+            at: crate::chat::now_ms(),
+            file: format!("{id}.1.md"),
+            seq: Some(1),
+            is_final: false,
+            text: "<!-- yoke:front-desk-receipt -->Passed on.".into(),
+            from: None,
+        };
+        t.add_from_server(&p.id, &[receipt]).unwrap();
+        let names: Vec<_> = stages(&app_dir, &id).into_iter().map(|(s, _)| s).collect();
+        assert_eq!(names, ["sent", "received"]);
+    }
 }
 
 #[test]
@@ -303,7 +309,9 @@ fn a_lead_turn_that_failed_at_its_start_is_no_pickup() {
         held("t2", "completed", "eng"),
     ];
     t.look(dir.path(), "p", NOON, NOON + 5, &changed);
-    assert_eq!(stages(dir.path(), "m1"), []);
+    // Whenever it does answer, that isn't when it took the message up.
+    t.replied(dir.path(), "p", "m1", NOON + 9, false);
+    assert_eq!(stages(dir.path(), "m1"), [("first_words".into(), NOON + 9)]);
     assert_eq!(stages(dir.path(), "m2"), [("picked_up".into(), NOON + 5)]);
 }
 
