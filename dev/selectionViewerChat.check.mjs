@@ -25,7 +25,14 @@ async function check(name, run) {
 }
 
 async function drag(page, target) {
-  const { x, y, width, height } = await target.boundingBox();
+  // Right after load the browser can answer null for an element that is already laid out: ask again.
+  let box = await target.boundingBox();
+  for (let i = 0; !box && i < 40; i++) {
+    await new Promise((r) => setTimeout(r, 50));
+    box = await target.boundingBox();
+  }
+  assert.ok(box, "the drag target has no position after 2 s");
+  const { x, y, width, height } = box;
   await page.mouse.move(x + 2, y + 2);
   await page.mouse.down();
   await page.mouse.move(x + width - 2, y + height - 2, { steps: 5 });
