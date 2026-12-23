@@ -861,7 +861,7 @@ function putBack(s: Scroller, room = 0) {
   } else if (fromBottom !== null) {
     // Earlier messages were drawn above. What came in below is drawn too, and moves the end: go by
     // the message they read.
-    if (reading) s.anchor = reading;
+    if (reading && anchorIn(s.el, reading)) s.anchor = reading;
     else s.below = fromBottom;
     s.pinned = null;
     hold(s);
@@ -880,6 +880,8 @@ function putBack(s: Scroller, room = 0) {
     s.anchor = restore.anchor && { ...restore.anchor, offset: restore.anchor.offset - moved };
     s.pinned = null;
     hold(s);
+    // The redraw took that message away: keep the place by another from here on.
+    if (s.anchor && !anchorIn(s.el, s.anchor)) s.anchor = topVisible(s.el);
   }
   // The button that had focus is gone: put the keyboard on the oldest message instead.
   const first = restore.refocus ? s.el.querySelector<HTMLElement>(".msg[data-msg]") : null;
@@ -993,6 +995,9 @@ function rememberScroll(s: Scroller, beforeLayoutChange = false) {
   if (top === s.pinned || (beforeLayoutChange && s.pinned === null && top === s.top)) return;
   const height = el.clientHeight;
   if (beforeLayoutChange && height === 0) return;
+  // The reader moved, so the place kept for them is gone; a redraw reads a new one. Dropped here,
+  // where the move is taken in: a redraw can read it before its scroll event, which then sees none.
+  if (Math.abs(top - s.top) >= 1) s.anchor = s.below = null;
   s.top = top;
   const atEnd = el.scrollHeight - top - height <= AT_END_PX;
   // The end of a window that stops short of the thread's end isn't the newest message.
@@ -1023,8 +1028,6 @@ function scroller(id: string): Scroller {
     el.addEventListener("click", () => pressing(made), true);
     el.addEventListener("scroll", () => {
       if (made.restore) return;
-      // The reader moved, so the place kept for them is gone; a redraw reads a new one.
-      if (Math.abs(el.scrollTop - made.top) >= 1) made.anchor = made.below = null;
       rememberScroll(made);
       // Once they stop, their new place is kept too, so what grows above it without a redraw (a
       // pull request's state, a picture) leaves it where it is. Not during the scroll: putting the
@@ -1033,7 +1036,8 @@ function scroller(id: string): Scroller {
       still = setTimeout(() => {
         if (!made.win.atBottom) fillAbove(made);
         if (made.restore || made.pinned !== null || made.top <= AT_END_PX || !el.isConnected || Math.abs(el.scrollTop - made.top) >= 1) return;
-        made.anchor = steadyAnchor(made);
+        // One still kept may be waiting for growth above it to be put right: a new one would lose that.
+        made.anchor ??= steadyAnchor(made);
       }, SETTLED_MS);
     });
     // A row the reader opens grows the thread too, but they want it where they opened it.
