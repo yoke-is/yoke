@@ -69,8 +69,12 @@ button:hover{background:#f0a400}
 button:focus-visible,textarea:focus-visible{outline:2px solid currentColor;outline-offset:2px}
 dialog{max-width:26rem;padding:1.5rem;border:1px solid #e1ded6;border-radius:1rem;color:inherit;background:#fff}
 dialog::backdrop{background:rgba(20,19,17,.45)}
-dialog h2{margin:0 0 .5rem;font-size:1.25rem}
+dialog h2{margin:0 0 .5rem;padding-right:1.75rem;font-size:1.25rem;line-height:1.3;overflow-wrap:anywhere}
+dialog .close{position:absolute;top:1.2rem;right:.75rem;display:grid;place-items:center;width:2.25rem;height:2.25rem;padding:0;color:inherit;background:none}
+dialog .close:hover{background:rgba(127,127,127,.18)}
+dialog .close svg{width:1.125rem;height:1.125rem}
 .choices{display:flex;flex-wrap:wrap;align-items:center;gap:.75rem;margin-top:1rem}
+.choices:empty{display:none}
 .choices a{margin:0}
 .choices .primary{border-color:#ffb200;color:#21201c;background:#ffb200;font-weight:600;text-decoration:none}
 .choices .primary:hover{background:#f0a400}
