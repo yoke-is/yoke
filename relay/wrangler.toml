@@ -56,6 +56,12 @@ routes = [{ pattern = "relay-staging.yoke.is", custom_domain = true }]
 # Cumulative funded seconds come from the credit ledger. No provisioning
 # is available until the partner secret is configured. Configure only after the
 # partner account's payer and owner have been decided.
+# Video links (relay/README.md, "Video links") need an R2 bucket bound as VIDEOS, in each environment:
+#   [[r2_buckets]]
+#   binding = "VIDEOS"
+#   bucket_name = "..."
+# A deploy naming a bucket that doesn't exist fails, so make it first. Unbound, the relay answers
+# every video route but a revoke with 503 videos_unavailable.
 # The join page embeds joinPage's source; esbuild's name-keeping helper doesn't exist in the browser.
 keep_names = false
 
@@ -70,7 +76,7 @@ SPEECH_UNITS_PER_CHAR = "3200"
 
 [[rules]]
 type = "Text"
-globs = ["**/sign-in-client.js", "**/preview-open-client.js", "**/shared-item-client.js", "**/*.html", "**/yoke-logo.svg", "**/assets/kinds/*.svg"]
+globs = ["**/sign-in-client.js", "**/preview-open-client.js", "**/shared-item-client.js", "**/shared-link-session.js", "**/shared-video-client.js", "**/*.html", "**/yoke-logo.svg", "**/assets/kinds/*.svg"]
 fallthrough = true
 
 [[durable_objects.bindings]]

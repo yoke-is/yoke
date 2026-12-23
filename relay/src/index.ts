@@ -10,7 +10,7 @@ import { accountProjects, deleteAccount } from "./account";
 import { ownProfile } from "./profile";
 import { joinResponse, webAppForRelay } from "./join";
 import { inviteRoom } from "../../src/invitePath";
-import { sharedItemPage, sharedItemSignIn } from "./sharedItemPage";
+import { sharedItemPage, sharedItemSignIn, sharedVideoPage } from "./sharedItemPage";
 import { messageLinkPage } from "./messageLinkPage";
 import { Directory, Mailbox, mail, type MailEnv } from "./mail";
 import { deploys, type DeployEnv } from "./deploy";
@@ -42,6 +42,8 @@ export interface Env extends ClerkEnv, SignInEnv, Pick<PushEnv, "APNS_TEAM_ID" |
   AUTH_TIMEOUT_MS?: string;
   WEB_JOIN_RELAY?: string;
   WEB_STAGING_INVITES?: string;
+  /** Video links' sealed chunks. Unset, the relay takes and serves none. */
+  VIDEOS?: R2Bucket;
   /** The git commit this Worker was deployed from, set by `npm run deploy:*` with `--var`. */
   BUILD_COMMIT?: string;
 }
@@ -188,6 +190,9 @@ const handler = {
     if (sharedItem && request.method === "GET") {
       return sharedItemPage(sharedItem[1], sharedItem[2], webAppForRelay(env.WEB_JOIN_RELAY), await sharePreview(env, sharedItem[1], sharedItem[2]));
     }
+    // Under /s/, which yoke.is already sends here.
+    const sharedVideo = pathname.match(/^\/s\/v\/([0-9a-f]{32})\/([0-9a-f]{32})\/?$/);
+    if (sharedVideo && request.method === "GET") return sharedVideoPage(sharedVideo[1], sharedVideo[2]);
     if (pathname.startsWith("/m/") && request.method === "GET") return messageLinkPage(pathname.slice(3), request.headers.get("user-agent"));
     const sharedSignIn = pathname.match(/^\/s\/auth\/([0-9a-f]{32})(\/token)?$/);
     if (sharedSignIn && request.method === "GET") return sharedItemSignIn(env, sharedSignIn[1], !!sharedSignIn[2], webAppForRelay(env.WEB_JOIN_RELAY));
@@ -265,6 +270,11 @@ const handler = {
       // Asking to join needs no invite, so each address gets a budget of asks across every room.
       if (env.ROOMS_RL && request.method === "POST" && /^\/shares\/[0-9a-f]{32}\/join$/.test(m[2])) {
         const key = `join:${senderAddress(request)}`;
+        if (!(await env.ROOMS_RL.limit({ key })).success) return json({ error: "rate_limited" }, 429);
+      }
+      // Each new video link can bring hundreds of writes to the bucket.
+      if (env.ROOMS_RL && request.method === "POST" && /^\/videos\/[0-9a-f]{32}$/.test(m[2])) {
+        const key = `video:${request.headers.get("cf-connecting-ip") ?? "unknown"}`;
         if (!(await env.ROOMS_RL.limit({ key })).success) return json({ error: "rate_limited" }, 429);
       }
       // Each one asks Clerk, so each address gets a budget of them too.
