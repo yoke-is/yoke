@@ -9,7 +9,7 @@ import { SOON } from "../renderSoon";
 import type { Bead } from "../boardLogic";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
-import { isGuestIn } from "../role";
+import { admittedOwner, isGuestIn } from "../role";
 import { chatKey, creditLine, kindLabel, kindsIn, memoryItems, passes, passesKind, missingNote, savedItems, type Category, type Filter, type Item, type MemoryState, type MomentFeedback, type SavedMemory } from "../memoryLogic";
 import { mapGraph, neighborhood, visit, type MemoryGraph, type MemoryNavigation, type Thought } from "../memoryMapLogic";
 import { memoryMap, disposeMemoryMap } from "./memoryMap";
@@ -169,7 +169,7 @@ async function load(p: Project, redraw = true) {
   // Reopening while feedback is being written must read after that write, not restore a stale view.
   await feedbackWrites.get(p.id);
   const read = beadsRead();
-  // An invited Owner reads what the host's Memory found, from the host's app; saved memories
+  // An invited person reads what the host's Memory found, from the host's app; saved memories
   // stay on the host's Mac.
   const guest = isGuestIn(p.id);
   const [memory, beads, saved] = await Promise.allSettled([
@@ -414,7 +414,7 @@ export function memoryView(p: Project): HTMLElement {
     void load(p, false);
   }
   here = { project: p.id, turns: threadTurns(p.id) };
-  // An invited Owner's Memory is the host's finds: saving, dismissing and Sparkle's settings stay with the host.
+  // An invited person's Memory is the host's finds: saving, dismissing and Sparkle's settings stay with the host.
   const guest = isGuestIn(p.id);
   const got = loaded.get(p.id) ?? { memory: "loading", beads: [], saved: "loading" };
   const m = got.memory;
@@ -450,8 +450,8 @@ export function memoryView(p: Project): HTMLElement {
   }
   const history = h("section", { class: "mem-history", "aria-label": "Memory history" },
     h("header", { class: "mem-history-head" }, h("h2", {}, "Timeline"), scope, button("Newest", () => { const list = document.querySelector(".mem-timeline"); if (list) list.scrollTop = 0; })),
-    guest ? h("div", { class: "mem-saved-notes" }, h("p", { class: "mem-empty mem-host-note" }, "What the host's Memory has found in this chat. Saved memories, and dismissing a find, stay on the host's Mac.")) : savedNotes(p, got, saved, historyItems.length > 0),
-    historyItems.length ? timeline(p, nav.contextOnly ? scoped : historyItems, nav.focus, guest) : h("p", { class: "mem-note" }, emptyNote(m, guest)));
+    guest ? h("div", { class: "mem-saved-notes" }, h("p", { class: "mem-empty mem-host-note" }, guestNote(p))) : savedNotes(p, got, saved, historyItems.length > 0),
+    historyItems.length ? timeline(p, nav.contextOnly ? scoped : historyItems, nav.focus, guest) : h("p", { class: "mem-note" }, emptyNote(m, guest ? p : null)));
   const map = memoryMap(graph, nav, (id) => explore(p.id, id), () => closePanel(p.id, nav), (node) => destination(p, node),
     (node) => node.item?.origin === "saved" && node.item.key === editing ? editor(p, node.item) : null,
     (text) => guest ? [text] : libraryRuns(p.id, text),
@@ -461,10 +461,16 @@ export function memoryView(p: Project): HTMLElement {
   return h("main", { class: "memory" }, head(kinds), guest ? null : memoryStorage(p, (apply) => changeProvider(p, apply)), h("p", { class: "mem-redaction" }, "When chat is sent to Sparkle, secret-looking strings are replaced with [REDACTED SECRET]. This screen may miss secrets and may also hide ordinary hashes, identifiers or paths."), sparkleNote(p, m, guest), guest ? null : agentsAsk(p, m), guest ? null : feedbackNotes(p, m), body);
 }
 
+/** What an invited person's Memory holds. Anyone but an Owner gets only the finds known to come from
+ *  a channel or a Library item they can read (`MemorySources` in library_room.rs). */
+const guestNote = (p: Project) => admittedOwner(p.id)
+  ? "What the host's Memory has found in this chat. Saved memories, and dismissing a find, stay on the host's Mac."
+  : "What Memory has found in the channels and Library you can read. Anything it found before Yoke kept track of the channel, or in agents' own conversations, isn't shown here.";
+
 /** What the empty timeline says: what is happening, or what would fill it. */
-function emptyNote(m: MemoryState | "loading", guest: boolean): string {
+function emptyNote(m: MemoryState | "loading", guest: Project | null): string {
   if (m === "loading") return "Reading the chat…";
-  if (guest && m.state === "ready" && kindFilter === null && filter === "all") return "The host's Memory hasn't found anything in this chat yet.";
+  if (guest && m.state === "ready" && kindFilter === null && filter === "all") return admittedOwner(guest.id) ? "The host's Memory hasn't found anything in this chat yet." : "Memory hasn't found anything yet in the channels you can read.";
   if (m.state === "ready" && kindFilter !== null) return `No ${kindLabel(kindFilter).toLowerCase()} moments${filter === "people" ? " from people" : filter === "agents" ? " from agents unasked" : ""} yet.`;
   if (m.state === "ready" && filter !== "all") return filter === "people" ? "No decisions, memories or actions from people yet." : "No decisions, memories or actions from agents unasked yet.";
   if (m.state === "ready") return "Nothing decided, remembered or assigned yet. As people decide things, ask for work or ask to remember something in the chat, Sparkle finds it and it shows here.";
@@ -474,9 +480,9 @@ function emptyNote(m: MemoryState | "loading", guest: boolean): string {
 /** Why Sparkle's items are missing, in one line; nothing when they're there or on their way. */
 function sparkleNote(p: Project, m: MemoryState | "loading", guest: boolean): HTMLElement | null {
   if (m === "loading") return null;
-  // The host's app answers an invited Owner with its finds or with why it can't (Memory off,
+  // The host's app answers an invited person with its finds or with why it can't (Memory off,
   // not ready): never a notice, key or reading state, which are about the host's own reads.
-  // Memory's switches are the host's, so an Owner can only read again.
+  // Memory's switches are the host's, so an invited person can only read again.
   if (guest) return m.state === "error" ? h("div", { class: "mem-notice" }, h("span", {}, m.message), button("Try again", () => void load(p), "")) : null;
   if (m.state === "ready") {
     const words = [m.notice ?? null, m.key === "own" ? "Using your own Sparkle key instead of Yoke credits." : null, missingNote(m.missing), m.sessions_unkept ? "Agents' sessions can't be kept for this project right now." : null, m.reading ? "Sparkle is still reading the newest lines. Open Memory again in a minute for what it finds in them." : null].filter((w) => w !== null);

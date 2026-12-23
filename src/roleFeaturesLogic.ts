@@ -17,13 +17,14 @@ export interface Features {
 
 const HOST: Features = { deploy: true, shipped: true, people: true, library: true, memory: true, invite: true, addAgents: true };
 
-/** An Owner gets what the host gets. Their Memory is what the host's Memory found, read from the
- *  host's app over the room; an Owner's new agent is started by the host's app, on the host's Mac. */
+/** An Owner gets what the host gets; their new agent is started by the host's app, on the host's Mac.
+ *  An invited person's Memory is what the host's Memory found, read from the host's app over the
+ *  room, which leaves out what they may not read. */
 const FEATURES: Record<Access, Features> = {
   host: HOST,
   owner: HOST,
-  collaborator: { deploy: false, shipped: false, people: false, library: true, memory: false, invite: false, addAgents: false },
-  viewer: { deploy: false, shipped: false, people: false, library: true, memory: false, invite: false, addAgents: false },
+  collaborator: { deploy: false, shipped: false, people: false, library: true, memory: true, invite: false, addAgents: false },
+  viewer: { deploy: false, shipped: false, people: false, library: true, memory: true, invite: false, addAgents: false },
 };
 
 /** A project on the server has its chat, channels and Board there; the rest is kept on a Mac so far. */

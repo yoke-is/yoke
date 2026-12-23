@@ -413,6 +413,16 @@ describe("a Mac that hosts a project, joined to someone else's as a Viewer", TES
     asking = false;
   });
 
+  it("has Memory, read from the host's app", async () => {
+    await open("Rocket");
+    expect(has("", "Memory")).toBe(true);
+    asked.length = 0;
+    (await import("./app")).setView("memory");
+    await waitFor(() => expect(asked.some((a) => a.cmd === "room_memory" && a.args.id === ROOM)).toBe(true));
+    expect(asked.some((a) => a.cmd === "memory_read")).toBe(false);
+    (await import("./app")).setView("chat");
+  });
+
   it("can only view the shared project: no message box, steer, attachments or prompt cards", async () => {
     await open("Rocket");
     expect(texts(".app-bar .meta")).toEqual(["The project owner's Concierge · you're Ana Lee, Viewer"]);

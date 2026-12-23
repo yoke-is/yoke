@@ -123,6 +123,25 @@ describe("the Memory view", () => {
       (state as { role: string }).role = "host";
     }
   });
+  it("tells an invited person who isn't an Owner that some finds aren't shown, and an Owner what their Memory holds", async () => {
+    const { state } = await import("../app");
+    const s = state as { role: string; joined?: unknown };
+    s.role = "guest";
+    try {
+      memory = { state: "ready", moments: [] };
+      const viewer = await drawn();
+      expect(viewer.querySelector(".mem-host-note")?.textContent).toBe("What Memory has found in the channels and Library you can read. Anything it found before Yoke kept track of the channel, or in agents' own conversations, isn't shown here.");
+      expect(viewer.textContent).toContain("Memory hasn't found anything yet in the channels you can read.");
+      resetMemory();
+      s.joined = { room: "p1", access: "owner", admitted: true, removed: false };
+      const owner = await drawn();
+      expect(owner.querySelector(".mem-host-note")?.textContent).toContain("What the host's Memory has found in this chat.");
+      expect(owner.textContent).toContain("The host's Memory hasn't found anything in this chat yet.");
+    } finally {
+      s.role = "host";
+      delete s.joined;
+    }
+  });
   it("shows the credit pause while keeping previously found moments", async () => {
     memory = { state: "ready", moments: [moment("kept-credit", "memory", "Kept while paused", "person:Pat", 1000, "Pat")], notice: "AI Enabled is off on this Mac." };
     const el = await drawn();

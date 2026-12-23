@@ -20,7 +20,7 @@ const NO_ANSWER = "The host's Yoke didn't answer. It has to be open, online and 
 const HOST_UPDATE = 'Ask the host to update Yoke: their Library needs a newer version before you can use it.';
 const OTHER_REPLY = "The host's Yoke answered with something else; try again.";
 
-export type LibraryAsk = { op: 'list' } | { op: 'get'; item: string };
+export type LibraryAsk = { op: 'list' } | { op: 'get'; item: string } | { op: 'memory' };
 export interface LibraryReply { header: Record<string, unknown>; bytes: Uint8Array }
 interface Part { req: string; recipient?: string; part: number; parts: number; data: string }
 interface Waiting { got: (string | undefined)[]; left: number; heard: () => void; finish: (result: string | Error) => void }
@@ -134,4 +134,19 @@ export function itemContent({ header, bytes }: LibraryReply) {
   let text = '';
   for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return { mime: header.mime, data: btoa(text) };
+}
+
+const MEMORY_HOST_UPDATE = "The host's Yoke needs an update before it can share the project's Memory.";
+/** How a host from before Memory was shared with the asker's role starts its answer (`memory_refusal` in library_room.rs). */
+const OLD_HOST = ["not a library ask", "only an owner the host let in can open the project's memory"];
+
+/** What the host's Memory found that this person may read, as the app's Memory view takes it. */
+export async function memoryFinds(ask: Promise<LibraryReply>) {
+  let header: LibraryReply['header'];
+  try { ({ header } = await ask); } catch (e) {
+    const said = e instanceof Error ? e.message.toLowerCase() : '';
+    throw OLD_HOST.some(old => said.startsWith(old)) ? new Error(MEMORY_HOST_UPDATE) : e;
+  }
+  if (header.op !== 'memory' || !Array.isArray(header.moments)) throw new Error(OTHER_REPLY);
+  return { state: 'ready', moments: header.moments, feedback: [], missing: [], reading: false, notice: null };
 }

@@ -319,7 +319,7 @@ describe("sidebar", () => {
     }
   });
 
-  it("opens Memory from its row, the last of the project's pages, and leaves it out for a guest", async () => {
+  it("opens Memory from its row, the last of the project's pages, and shows it to an invited person too", async () => {
     const { sidebar } = await import("./sidebar");
     try {
       app.state.mode = { kind: "settings" };
@@ -331,7 +331,7 @@ describe("sidebar", () => {
       app.state.view = "memory";
       expect(withText(sidebar(), "Memory")!.getAttribute("aria-current")).toBe("page");
       app.state.role = "guest";
-      expect(withText(sidebar(), "Memory")).toBeUndefined();
+      expect(withText(sidebar(), "Memory")).toBeDefined();
     } finally { app.state.view = "chat"; }
   });
 });

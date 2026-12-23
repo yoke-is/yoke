@@ -1,7 +1,7 @@
 import { BrowserStore, RoomChangedError, sameJoin, type RoomRecord } from './store';
 import { GuestRoom, parseLink, type GuestEnv } from './guest';
 import { newSecret } from './keywrap';
-import { itemContent, listedItems } from './library';
+import { itemContent, listedItems, memoryFinds } from './library';
 import { ApiError, ProjectApi, ServerProject, UNNAMED, OPENS_LATER, onMacOf, type Listed, type MyProjects } from './project';
 import { notAtDomain } from '../serverProjectLogic';
 
@@ -334,6 +334,12 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         result = cmd === 'library_list'
           ? listedItems(await asked.askLibrary({ op: 'list' }))
           : itemContent(await asked.askLibrary({ op: 'get', item: String(args.item) }));
+        break;
+      }
+      case 'room_memory': {
+        const asked = commandRoom(args.id);
+        if (!asked) throw new Error('Open a project first.');
+        result = await memoryFinds(asked.askLibrary({ op: 'memory' }));
         break;
       }
       case 'chat_history': result = thread(requested); break;

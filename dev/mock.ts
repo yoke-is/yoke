@@ -3134,16 +3134,17 @@ mockIPC(async (cmd, args) => {
       }
       return dismissedFinds(project);
     }
-    // As an Owner guest (?mode=guest&access=owner), the mock host's app answers with what its
-    // Memory found, without the ones it dismissed or which Library item a find came from.
+    // As a guest, the mock host's app answers with what its Memory found, without the ones it
+    // dismissed or which Library item a find came from. Anyone but an Owner (?access=owner) gets
+    // one fewer: the newest stands for a find from a private channel they aren't in.
     case "room_memory": {
       if (!guestIn(a.id)) throw { kind: "invalid", message: "This project's Memory is on this Mac." };
-      if (params.get("access") !== "owner") throw { kind: "invalid", message: "Only an Owner the host let in can open the project's Memory." };
       await new Promise((r) => setTimeout(r, 200));
       if (params.get("memory") === "off") throw { kind: "invalid", message: "The host hasn't turned on Memory for this project." };
       const dismissed = dismissedFinds(a.id);
       const moments = foundMoments(a.id).filter((m) => !dismissed.some((d) => d.moment === m.id)).map((m) => ({ ...m, library_item: undefined }));
-      return { state: "ready", moments, feedback: [], missing: [] };
+      const newest = Math.max(...moments.map((m) => m.at));
+      return { state: "ready", moments: params.get("access") === "owner" ? moments : moments.filter((m) => m.at !== newest), feedback: [], missing: [] };
     }
     case "memory_read": {
       await new Promise((r) => setTimeout(r, 400));

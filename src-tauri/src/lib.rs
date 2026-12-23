@@ -5828,8 +5828,8 @@ async fn memory_feedback(
     .await
 }
 
-/// For an admitted Owner in a project on someone else's Mac: what the host's Memory has found,
-/// read from the host's app over the room. Nothing goes to Sparkle for it.
+/// For someone let in to a project on another Mac: what its host's Memory has found that they may
+/// read, asked of the host's app over the room. Nothing goes to Sparkle for it.
 #[tauri::command]
 async fn room_memory(
     b: State<'_, Bridge>,
@@ -5910,6 +5910,15 @@ async fn memory_read(
         });
         let ask_transcripts = config.sparkle_transcripts_pending(&id);
         let host = b.host_author().name;
+        // Read after the thread, as the room does: a message is recorded in its channel before it
+        // is written there. Without them the read goes on, and what it finds has no channel.
+        let placed = match channels::view(b.store().dir(), &id) {
+            Ok(view) => Some(view.placed),
+            Err(e) => {
+                applog::write(&format!("Memory: the channels of {id} can't be read: {e}"));
+                None
+            }
+        };
         let asking = |mut state: sparkle::MemoryState| {
             if let sparkle::MemoryState::Ready {
                 ask_agents: a,
@@ -5949,6 +5958,7 @@ async fn memory_read(
             &p.name,
             &events,
             &host,
+            placed.as_ref(),
             sparkle::WAIT,
             &|| b.config().sparkle_projects.contains(&id),
             &hold,
@@ -6069,11 +6079,14 @@ fn memory_read_in(
     name: &str,
     events: &[Event],
     host: &str,
+    placed: Option<&std::collections::BTreeMap<String, String>>,
     wait: std::time::Duration,
     still_on: sparkle::StillOn,
     hold: sparkle::Holder,
 ) -> sparkle::MemoryState {
-    match sparkle::read_held(api, dir, id, name, events, host, wait, still_on, hold) {
+    match sparkle::read_held(
+        api, dir, id, name, events, host, placed, wait, still_on, hold,
+    ) {
         Ok(sparkle::Read {
             moments,
             reading,
@@ -10156,6 +10169,7 @@ mod tests {
             "Search",
             &events,
             "",
+            None,
             std::time::Duration::ZERO,
             &|| true,
             &|change| change(),
@@ -10344,6 +10358,7 @@ mod tests {
                 "Search",
                 &events,
                 "",
+                None,
                 std::time::Duration::ZERO,
                 &|| true,
                 hold,

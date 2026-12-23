@@ -1933,11 +1933,6 @@ impl GuestRoom {
         {
             return Err(format!("{}.", crate::library_room::OWNERS_EDIT));
         }
-        if matches!(ask, crate::library_room::Ask::Memory {})
-            && self.j.access != crate::room::RoomRole::Owner
-        {
-            return Err(format!("{}.", crate::library_room::OWNERS_MEMORY));
-        }
         self.may_send()?;
         if !self.connected || !self.host_online(Instant::now()) {
             return Err(LIBRARY_OFFLINE.into());
@@ -4624,27 +4619,31 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn only_a_guest_who_is_an_owner_asks_for_the_hosts_memory() {
-        use crate::library_room::{Ask, OWNERS_MEMORY};
+    fn every_role_let_in_asks_for_the_hosts_memory_and_no_one_waiting_does() {
+        use crate::library_room::Ask;
         let d = tempfile::tempdir().unwrap();
         let (mut h, mut g) = pair(d.path());
+        g.hello(false, None, Some(RoomRole::Viewer));
+        for f in relayed(vec![h.presence()], HOST, &mut 0) {
+            g.on_frame(f, Instant::now());
+        }
+        assert!(g.queue_library(&Ask::Memory {}, &[]).is_err());
+        assert!(!g.library_pending());
         h.admit("m1", &FakeSous::default(), &role(RoomRole::Collaborator))
             .1
             .unwrap();
-        for access in [RoomRole::Collaborator, RoomRole::Viewer] {
+        for access in [
+            RoomRole::Owner,
+            RoomRole::Lead,
+            RoomRole::Collaborator,
+            RoomRole::Viewer,
+        ] {
             g.hello(true, None, Some(access));
             for f in relayed(vec![h.presence()], HOST, &mut 0) {
                 g.on_frame(f, Instant::now());
             }
-            assert_eq!(
-                g.queue_library(&Ask::Memory {}, &[]).unwrap_err(),
-                format!("{OWNERS_MEMORY}."),
-                "{access:?}"
-            );
-            assert!(!g.library_pending(), "{access:?}");
+            assert!(g.queue_library(&Ask::Memory {}, &[]).is_ok(), "{access:?}");
         }
-        g.hello(true, None, Some(RoomRole::Owner));
-        assert!(g.queue_library(&Ask::Memory {}, &[]).is_ok());
     }
 
     #[test]
