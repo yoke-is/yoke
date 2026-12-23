@@ -48,8 +48,16 @@ export interface AuditRow {
   terms: string;
   /** What it links to, such as "message 01J…". */
   link: string;
+  /** Where it happened, as the end of `action`'s sentence: " in Dragon Swarm", or "". */
+  place: string;
+  /** It names an agent of another project. */
+  elsewhere: boolean;
   /** The message it is about, when it is about one. */
   message: AuditMessage | null;
+  /** That message has words to show: an interruption is a line in the chat, with none. */
+  words: boolean;
+  /** An agent wrote those words. */
+  byAgent: boolean;
 }
 
 /** A message an entry is about. `agents`: one agent's to another, which the chat doesn't show.
@@ -66,14 +74,18 @@ export function linkedMessage(link: string | undefined): AuditMessage | null {
   return ["message", "reply", "bot"].includes(source) ? { id: target } : null;
 }
 
-/** What happened, in words: a message's entry ends in the id of the project it went to, which
- *  says nothing in that project's own log and otherwise stands for the project's name. */
-function actionText(e: AuditEntry, projectName: (id: string) => string | undefined): string {
-  const to = / in ([0-9A-Za-z]+)$/.exec(e.action);
-  if (!to || !["message", "notice"].includes(e.kind)) return e.action;
-  const name = to[1] === e.project ? undefined : projectName(to[1]);
-  if (to[1] !== e.project && !name && !/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(to[1])) return e.action;
-  return e.action.slice(0, to.index) + (name ? ` in ${name}` : "");
+/** What happened, apart from the place it ends in: a message's entry ends in the id of the project
+ *  it went to, which says nothing in that project's own log and otherwise stands for its name. */
+function placed(e: AuditEntry, projectName: (id: string) => string | undefined): Pick<AuditRow, "action" | "place" | "elsewhere"> {
+  const to = ["message", "notice"].includes(e.kind) ? / in ([0-9A-Za-z]+)$/.exec(e.action) : null;
+  if (!to) return { action: e.action, place: "", elsewhere: false };
+  const action = e.action.slice(0, to.index);
+  if (to[1] === e.project) return { action, place: "", elsewhere: false };
+  const name = projectName(to[1]);
+  if (name) return { action, place: ` in ${name}`, elsewhere: true };
+  // A project's id with no project behind it any more; anything else is words, kept as written.
+  if (/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(to[1])) return { action, place: " in another project", elsewhere: true };
+  return { action, place: to[0], elsewhere: false };
 }
 
 export function approvalText(a: Approval | undefined): string {
@@ -114,7 +126,9 @@ export function auditRows(log: AuditLog, projectName: (id: string) => string | u
       e.accountable ? `Accountable: ${e.accountable}` : "",
     ].filter(Boolean).join(" · ");
     const terms = [approvalText(e.approval), CREDENTIAL[e.credential] ?? ""].filter(Boolean).join(" · ");
-    return { id: e.id, at: e.at, action: actionText(e, projectName), who, terms, link: linkText(e.link), message: linkedMessage(e.link) };
+    const message = linkedMessage(e.link);
+    const byAgent = !!message && (!!message.agents || !!message.posted || e.kind === "reply" || /^reaction:[^:]*:reply\|/.test(e.link ?? ""));
+    return { id: e.id, at: e.at, ...placed(e, projectName), who, terms, link: linkText(e.link), message, words: !!message && e.kind !== "interrupt", byAgent };
   }).reverse();
 }
 
@@ -133,7 +147,7 @@ export function auditMarkdown(project: string, log: AuditLog, rows: AuditRow[], 
     ...(broken ? [`**${broken}**`] : []),
     rows.map((r) => {
       const more = [r.who, r.terms, channel(r), r.link].filter(Boolean).map(plain).join(" · ");
-      return `- ${time(r.at)}: **${plain(r.action)}**${more ? `\n  ${more}` : ""}`;
+      return `- ${time(r.at)}: **${plain(r.action + r.place)}**${more ? `\n  ${more}` : ""}`;
     }).join("\n"),
   ].join("\n\n") + "\n";
 }

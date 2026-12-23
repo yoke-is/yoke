@@ -31,7 +31,7 @@ import { Laptop, Plus, SquareTerminal } from "lucide";
 import { icon } from "./icons";
 import { connectSessionForm, sessionNames, sessionSetup } from "./sessionMembers";
 import { jobsForm } from "./jobsDialog";
-import { auditForm } from "./auditDialog";
+import { auditForm, refreshAudit } from "./auditDialog";
 import { autonomyForm } from "./autonomyDialog";
 import { macOverChat } from "./macOverChat";
 
@@ -239,7 +239,10 @@ export function dialogOverlay(inSettings = false): HTMLElement | null {
     })));
   }
   if (open.kind === "jobs") return (jobsEl ??= modal(`Jobs in ${p.name}`, jobsForm(p)));
-  if (open.kind === "audit") return (auditEl ??= modal(`Audit log for ${p.name}`, auditForm(p, closeDialog)));
+  if (open.kind === "audit") {
+    if (auditEl) refreshAudit();
+    return (auditEl ??= modal(`Audit log for ${p.name}`, auditForm(p, closeDialog)));
+  }
   if (open.kind === "autonomy") return (autonomyEl ??= modal(`${open.shown}'s autonomy`, autonomyForm(p, open.cook, open.shown)));
   if (open.kind === "mac-agents") return (botsEl ??= modal(isRemoteAgent(p) ? `Add agents on ${p.name}` : `Add agents to ${p.name} on ${p.kitchen.host}`, addAgentForm(p, open.part)));
   if (open.kind === "session") return (sessionEl ??= modal(`Set up ${open.name}`, sessionSetup(p, open.name)));

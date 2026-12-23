@@ -2,15 +2,18 @@
 // whose agent it was, the approval in force and the message it is about. Host only; it changes
 // nothing in the project.
 import { MessagesSquare } from "lucide";
+import { agentName } from "../agentLogic";
 import { agents } from "../agents";
 import { call, showNotice, state } from "../app";
 import { auditMarkdown, auditRows, brokenText, type AuditLog, type AuditRow } from "../auditLogic";
 import { channelOf, channelTag, readChannels, type ChannelsView } from "../channelsLogic";
 import { button, h } from "../dom";
+import { withoutTicket } from "../help";
 import type { AgentState, Project, UiError } from "../logic";
+import { stripMarkers } from "../thread";
 import { openAgentChatLog } from "./agentChatLogPanel";
-import { openAgentPanel } from "./agentPanel";
-import { agentPill, agentReferences } from "./agentReference";
+import { agentPanelFor, openAgentPanel } from "./agentPanel";
+import { agentPill, agentReferences, repaintAgentPills } from "./agentReference";
 import { showChannel } from "./channelsPanel";
 import { showInChat } from "./chatView";
 import { icon } from "./icons";
@@ -21,6 +24,10 @@ const message = (e: unknown) => (e && typeof e === "object" && "message" in e ? 
 /** Rows drawn at a time: a busy project's log runs to many thousands. */
 const PAGE = 100;
 
+/** Brings the open log's agent pills up to date; the dialog keeps its rows between draws. */
+let refresh = () => {};
+export const refreshAudit = () => refresh();
+
 interface Read { log: AuditLog; rows: AuditRow[]; channels: ChannelsView | null }
 
 /** `close` closes the dialog: what a pill opens is behind it. */
@@ -28,6 +35,12 @@ export function auditForm(p: Project, close: () => void): HTMLElement {
   const root = h("div", { class: "audit-log" }, h("p", { class: "help" }, "Loading…"));
   // The channels are read with the log: until the chat has loaded its own copy, that one says every
   // message is in General. When they can't be read, no entry names one.
+  const names: Named[] = [];
+  refresh = () => {
+    const mine = rosterOf(p.id);
+    const others = new Set(state.projects.filter((x) => x.id !== p.id).flatMap((x) => rosterOf(x.id).flatMap((a) => namesOf(x, a))));
+    for (const n of names) drawNames(p, n, mine, others, close);
+  };
   const read = async (): Promise<Read> => {
     const [log, channels] = await Promise.all([
       call<AuditLog>("audit_log", { id: p.id }),
@@ -49,7 +62,8 @@ export function auditForm(p: Project, close: () => void): HTMLElement {
     const older = button("", () => more(), "btn audit-older");
     const more = () => {
       const from = list.childElementCount;
-      list.append(...rows.slice(from, from + PAGE).map((r) => row(p, r, channels, close)));
+      list.append(...rows.slice(from, from + PAGE).map((r) => row(p, r, channels, names, close)));
+      refresh();
       const left = rows.length - list.childElementCount;
       older.textContent = `Show older entries (${left.toLocaleString()} more)`;
       older.hidden = left === 0;
@@ -91,10 +105,12 @@ function channel(r: AuditRow, view: ChannelsView | null): { id: string; tag: str
   return { id, tag: channelTag(view.channels.find((c) => c.id === id)?.name ?? "General") };
 }
 
-function row(p: Project, r: AuditRow, channels: ChannelsView | null, close: () => void): HTMLElement {
-  const status = state.status.get(p.id);
-  const roster = status && typeof status === "object" && "agents" in status ? status.agents : [];
-  const names = (text: string) => withAgents(p, text, roster, close);
+function row(p: Project, r: AuditRow, channels: ChannelsView | null, names: Named[], close: () => void): HTMLElement {
+  const named = (text: string) => {
+    const el = h("span", {}, text);
+    if (!r.elsewhere) names.push({ el, text, between: r.message?.agents === true, roster: "" });
+    return el;
+  };
   const at = channel(r, channels);
   const about = r.message;
   const links = [
@@ -102,21 +118,50 @@ function row(p: Project, r: AuditRow, channels: ChannelsView | null, close: () =
     !about ? null
       : about.agents ? Object.assign(button([icon(MessagesSquare, 12), "Agent chat"], () => { close(); openAgentChatLog(p.id); }, "chip msg-pill"), { title: "Open the log of what agents wrote to each other" })
       : messagePill(about.id, (key) => { close(); showInChat(p.id, key, () => showNotice("That message isn't in this chat.")); }),
-    about ? show(p, r) : null,
+    r.words ? show(p, r) : null,
   ].filter((x) => x !== null);
   return h(
     "li",
     { class: "audit-row" },
-    h("div", { class: "audit-head" }, h("time", { datetime: new Date(r.at).toISOString() }, new Date(r.at).toLocaleString()), h("span", { class: "audit-action" }, ...names(r.action))),
-    r.who ? h("div", { class: "audit-who" }, ...names(r.who)) : null,
+    h("div", { class: "audit-head" }, h("time", { datetime: new Date(r.at).toISOString() }, new Date(r.at).toLocaleString()), h("span", { class: "audit-action" }, named(r.action), r.place)),
+    r.who ? h("div", { class: "audit-who" }, named(r.who)) : null,
     r.terms ? h("div", { class: "audit-terms" }, r.terms) : null,
     links.length ? h("div", { class: "audit-links" }, ...links) : null,
   );
 }
 
+/** Words in the log that may name agents. `between`: agents' own chat, whose entries keep only the
+ *  names, though one may be another project's. `roster`: the agents `el` was last drawn with. */
+interface Named { el: HTMLElement; text: string; between: boolean; roster: string }
+
+const rosterOf = (project: string): AgentState[] => {
+  const status = state.status.get(project);
+  return status && typeof status === "object" && "agents" in status ? status.agents : [];
+};
+
+/** What entries call an agent: its kitchen name, the name Yoke shows, and a lead "Concierge". */
+const namesOf = (p: Project, a: AgentState) => [a.name, agentName(p, a, agents.aliases[p.id]), ...(a.role === "sous" ? ["Concierge"] : [])];
+
+/** Draws `n` with the project's agents as pills in their colours now. Its pills are kept while the
+ *  same agents are there, so one the person is on isn't taken from under them. */
+function drawNames(p: Project, n: Named, mine: AgentState[], others: Set<string>, close: () => void) {
+  // A name another project's agent has too can't say whose it is.
+  const roster = n.between ? mine.filter((a) => !namesOf(p, a).some((name) => others.has(name) && n.text.includes(name))) : mine;
+  const key = JSON.stringify(roster.map((a) => namesOf(p, a)));
+  if (key === n.roster) return repaintAgentPills(p, [n.el], roster);
+  if (n.el.contains(document.activeElement)) return;
+  n.roster = key;
+  n.el.replaceChildren(...withAgents(p, n.text, roster, close));
+}
+
 /** `text` with the project's agents as pills, its Concierge by that word too: entries call it so. */
 function withAgents(p: Project, text: string, roster: AgentState[], close: () => void): (Node | string)[] {
-  const open = (project: Project, cook: string) => { close(); openAgentPanel(project, cook); };
+  const open = (project: Project, cook: string) => {
+    close();
+    // Pressing the pill of the agent whose panel is open would close it.
+    const panel = agentPanelFor(state.selected ?? project.id);
+    if (panel?.project !== project.id || panel.cook !== cook) openAgentPanel(project, cook);
+  };
   const lead = roster.find((a) => a.role === "sous");
   const parts = lead ? text.split(/(?<![\p{L}\p{N}])(Concierge)(?![\p{L}\p{N}])/u) : [text];
   return parts.flatMap((t) => (lead && t === "Concierge" ? [agentPill(p, lead, t, open)] : t ? agentReferences(p, t, roster, agents.aliases[p.id], open) : []));
@@ -138,7 +183,7 @@ function show(p: Project, r: AuditRow): HTMLElement {
       const words = await call<{ text: string } | "deleted" | "missing">("audit_message", { id: p.id, entry: r.id });
       body = words === "deleted" ? ["This message was deleted."]
         : words === "missing" ? ["This message isn't in the project's chat."]
-        : markdown(words.text, undefined, undefined, `audit:${r.id}`, undefined, p.id);
+        : markdown(r.byAgent ? withoutTicket(stripMarkers(words.text)) : words.text, undefined, undefined, `audit:${r.id}`, undefined, p.id, undefined, r.byAgent);
     } catch (e) {
       body = [`Couldn't read this message: ${message(e)}`];
     }

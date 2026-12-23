@@ -41,12 +41,15 @@ describe("audit log rows", () => {
 
   it("leaves out the project's own id, which older entries end in, and names another project", () => {
     const other = "01M9HVYV5NYG2WAZ2W2D2HCSFW";
-    const said = (action: string, kind = "message") => auditRows({ broken_at: null, entries: [entry({ action, kind })] }, (id) => (id === other ? "Dragon Swarm" : undefined))[0].action;
-    expect(said("DROdio asked dragon in p")).toBe("DROdio asked dragon");
-    expect(said(`DROdio asked Dragon in ${other}`)).toBe("DROdio asked Dragon in Dragon Swarm");
-    expect(said("DROdio asked Dragon in 01M9HVYV5NYG2WAZ2W2D2HCSFX")).toBe("DROdio asked Dragon");
-    expect(said("DROdio denied dragon in p", "denial")).toBe("DROdio denied dragon in p");
-    expect(said("DROdio asked dragon in haste")).toBe("DROdio asked dragon in haste");
+    const said = (action: string, kind = "message") => {
+      const r = auditRows({ broken_at: null, entries: [entry({ action, kind })] }, (id) => (id === other ? "Dragon Swarm" : undefined))[0];
+      return [r.action, r.place, r.elsewhere];
+    };
+    expect(said("DROdio asked dragon in p")).toEqual(["DROdio asked dragon", "", false]);
+    expect(said(`DROdio asked Dragon in ${other}`)).toEqual(["DROdio asked Dragon", " in Dragon Swarm", true]);
+    expect(said("DROdio asked Dragon in 01M9HVYV5NYG2WAZ2W2D2HCSFX")).toEqual(["DROdio asked Dragon", " in another project", true]);
+    expect(said("DROdio denied dragon in p", "denial")).toEqual(["DROdio denied dragon in p", "", false]);
+    expect(said("DROdio asked dragon in haste")).toEqual(["DROdio asked dragon", " in haste", false]);
   });
 
   it("knows the message each link is about", () => {

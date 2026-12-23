@@ -18,13 +18,22 @@ try {
     const facts = page.locator('details.project-facts');
     if (!details) return { page, errors, facts };
     await facts.waitFor({ timeout: 15000 });
-    if (!(await facts.evaluate((d) => d.open))) await facts.locator('summary').click();
     return { page, errors, facts };
+  };
+
+  // A redraw that lands between the press and the section's toggle event draws it closed again.
+  const openAudit = async (facts) => {
+    const button = facts.getByRole('button', { name: 'Open the audit log' });
+    for (let i = 0; i < 20 && !(await button.isVisible()); i++) {
+      await facts.locator('summary').click();
+      await button.waitFor({ timeout: 1000 }).catch(() => {});
+    }
+    await button.click();
   };
 
   for (const [query, shot] of [['', 'audit-log'], ['?audit=broken', 'audit-log-broken']]) {
     const { page, errors, facts } = await open(query);
-    await facts.getByRole('button', { name: 'Open the audit log' }).click();
+    await openAudit(facts);
     const dialog = page.locator('.dialog .audit-log');
     await dialog.locator('.audit-row').first().waitFor({ timeout: 15000 });
     const rows = await dialog.locator('.audit-row').evaluateAll((els) => els.map((el) => el.textContent.replace(/\s+/g, ' ').trim()));
@@ -48,8 +57,7 @@ try {
   // Everything an entry leads to, in a long log with a channel.
   const { page, errors, facts } = await open('?audit=long');
   const openLog = async () => {
-    if (!(await facts.evaluate((d) => d.open))) await facts.locator('summary').click();
-    await facts.getByRole('button', { name: 'Open the audit log' }).click();
+    await openAudit(facts);
     await page.locator('.dialog .audit-row').first().waitFor({ timeout: 15000 });
   };
   await openLog();
@@ -84,7 +92,7 @@ try {
   await page.locator('.dialog .audit-log').waitFor({ state: 'detached' });
   await page.locator('main.chat .msg').first().waitFor();
   await openLog();
-  await log.locator('.audit-row').nth(6).locator('.agent-pill').first().click();
+  await row.locator('.agent-pill').first().click();
   await page.locator('.dialog .audit-log').waitFor({ state: 'detached' });
   await page.screenshot({ path: `${out}/audit-log-agent.png` });
   assert.deepEqual(errors, []);

@@ -1,0 +1,99 @@
+// @vitest-environment happy-dom
+import { beforeEach, expect, it, vi } from "vitest";
+import type { Project } from "../logic";
+import { auditForm, refreshAudit } from "./auditDialog";
+
+const { call, state, openAgentPanel, agentPanelFor } = vi.hoisted(() => ({
+  call: vi.fn(),
+  state: { selected: "p", projects: [] as unknown[], status: new Map<string, unknown>() },
+  openAgentPanel: vi.fn(),
+  agentPanelFor: vi.fn(),
+}));
+vi.mock("../app", async (actual) => ({ ...(await actual<object>()), call, state, showNotice: vi.fn() }));
+vi.mock("./agentPanel", () => ({ openAgentPanel, agentPanelFor }));
+vi.mock("./chatView", () => ({ showInChat: vi.fn() }));
+
+const project = { id: "p", name: "Yoke", folder: "/work", kitchen: { host: "local", name: "yoke" } } as Project;
+const swarm = { ...project, id: "01M9HVYV5NYG2WAZ2W2D2HCSFW", name: "Dragon Swarm" } as Project;
+const agent = (name: string, state: string, role = "eng") => ({ name, role, state, backend: "claude", queue: 0 });
+const entry = (over: object) => ({ id: "e1", at: 1, project: "p", kind: "message", action: "DROdio asked Concierge in p", actor: { name: "DROdio", kind: "person" }, credential: "not_recorded", retention: "keep", prev: "", link: "message:m1", ...over });
+let entries: object[] = [];
+let words: unknown = { text: "Hello" };
+const settle = () => new Promise((r) => setTimeout(r, 0));
+const open = async (...log: object[]) => {
+  entries = log;
+  const close = vi.fn();
+  const el = auditForm(project, close);
+  document.body.replaceChildren(el);
+  await settle();
+  return { el, close, pills: () => [...el.querySelectorAll<HTMLElement>(".agent-pill")].map((x) => x.textContent) };
+};
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  state.projects = [project, swarm];
+  state.status = new Map([
+    ["p", { agents: [agent("sous", "idle", "sous"), agent("dragon", "busy"), agent("vale", "idle")] }],
+    [swarm.id, { agents: [agent("sous", "idle", "sous"), agent("vale", "idle")] }],
+  ]);
+  call.mockImplementation(async (cmd: string) => cmd === "audit_log" ? { entries, broken_at: null }
+    : cmd === "channels_list" ? { channels: [{ id: "general", name: "General", at: 0 }], placed: {} }
+    : cmd === "audit_message" ? words : null);
+});
+
+it("shows an agent's words without the marks and tickets agents add for Yoke", async () => {
+  words = { text: "<!-- yoke:needs-answer -->\nShipped." };
+  const { el } = await open(entry({ kind: "reply", action: "dragon answered a message", output: "sha256:1" }));
+  el.querySelector<HTMLElement>(".audit-show")!.click();
+  await settle();
+  expect(el.querySelector(".audit-message")?.textContent).toBe("Shipped.");
+});
+
+it("makes no pill of another project's agent, or of a project's name", async () => {
+  const there = await open(entry({ action: `DROdio asked Concierge in ${swarm.id}`, agent: "Concierge" }));
+  expect(there.pills()).toEqual([]);
+  expect(there.el.querySelector(".audit-action")?.textContent).toBe("DROdio asked Concierge in Dragon Swarm");
+  const here = await open(entry({}));
+  expect(here.pills()).toEqual(["Concierge"]);
+  expect(here.el.querySelector(".audit-action")?.textContent).toBe("DROdio asked Concierge");
+});
+
+it("leaves a name two projects' agents share as text between agents, where it can't say whose it is", async () => {
+  const { pills } = await open(entry({ kind: "agent_message", action: "dragon wrote to vale", actor: { name: "dragon", kind: "agent" }, link: "agent:c1" }));
+  expect(pills()).toEqual(["dragon", "dragon"]);
+});
+
+it("keeps its pills to the agents' state while open, and makes them once the agents are read", async () => {
+  const status = state.status.get("p");
+  state.status.delete("p");
+  const { el, pills } = await open(entry({ action: "DROdio asked dragon in p" }));
+  expect(pills()).toEqual([]);
+  state.status.set("p", status);
+  refreshAudit();
+  expect(pills()).toEqual(["dragon"]);
+  const pill = el.querySelector<HTMLElement>(".agent-pill")!;
+  expect(pill.className).toContain("mark-green");
+  state.status.set("p", { agents: [{ ...agent("dragon", "blocked"), blocked: "permission prompt" }, agent("sous", "idle", "sous"), agent("vale", "idle")] });
+  refreshAudit();
+  expect(el.querySelector(".agent-pill")!.className).toContain("mark-red");
+});
+
+it("offers no Show for an interruption, which has no words", async () => {
+  const { el } = await open(entry({ kind: "interrupt", action: "DROdio interrupted dragon" }));
+  expect(el.querySelector(".msg-pill")).not.toBeNull();
+  expect(el.querySelector(".audit-show")).toBeNull();
+});
+
+it("opens an agent's panel from its pill, and leaves one already open as it is", async () => {
+  const press = async () => {
+    const { el, close } = await open(entry({ action: "DROdio asked dragon in p" }));
+    el.querySelector<HTMLElement>(".agent-pill")!.click();
+    expect(close).toHaveBeenCalledOnce();
+  };
+  await press();
+  expect(openAgentPanel).toHaveBeenCalledWith(project, "dragon");
+  openAgentPanel.mockClear();
+  agentPanelFor.mockReturnValue({ project: "p", cook: "dragon" });
+  await press();
+  expect(openAgentPanel).not.toHaveBeenCalled();
+});
