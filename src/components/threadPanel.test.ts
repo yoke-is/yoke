@@ -346,6 +346,31 @@ describe("the thread panel", () => {
     expect(messageFor("p", "").sent.map((f) => f.path)).toEqual([`/store/sketches/Sketch-${second}.png`, `/store/sketches/Sketch-${second}.excalidraw`]);
   });
 
+  it("leaves a sketch started elsewhere while an attached one was opening where it is", async () => {
+    const { to } = await start();
+    const { draw, editSketch, useCanvasAdapter } = await import("./attachments");
+    const scene = (id: string) => JSON.stringify({ type: "excalidraw", elements: [{ id }], files: {} });
+    let change: (value: { text: string; empty: boolean }) => void = () => {};
+    useCanvasAdapter(async () => ({ mount: (_h: unknown, _s: unknown, on: typeof change) => ((change = on), { destroy: vi.fn(), toScene: () => scene("new"), toPng: async () => new Blob(["picture"]) }), preview: async () => new Blob(["picture"]) }) as never);
+    let opened: (scene: string) => void = () => {};
+    call.mockImplementation(async (cmd) => (cmd === "sketch_scene" ? new Promise((done) => (opened = done)) : null));
+    await to("a");
+    const editing = editSketch(p as never, "01JF0000000000000000000001", "Sketch feedback");
+    await to(null);
+    await draw(p as never);
+    await flush();
+    change({ text: scene("new"), empty: false });
+    opened(scene("old"));
+    await editing;
+    app.render();
+    await flush();
+    expect(document.querySelector(".inline-sketch")).not.toBeNull();
+    expect(document.querySelector(".attach-note")).toBeNull();
+    await to("a");
+    expect(document.querySelector(".inline-sketch")).toBeNull();
+    expect(document.querySelector(".attach-note")!.textContent).toBe("Attach the sketch you started first, or clear it and its note, then edit this one.");
+  });
+
   it("keeps in its thread why an attached sketch can't be opened", async () => {
     const { to } = await start();
     const { editSketch } = await import("./attachments");

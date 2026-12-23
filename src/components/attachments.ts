@@ -316,15 +316,15 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
     });
     // A sketch already under way stays the channel's it was started in.
     if (!sketchInProgress(p.id) || !sketchedIn.has(p.id)) sketchedIn.set(p.id, to);
-    // The one sketch comes to the box it was asked for in.
-    else moveSketch(p.id, to.thread);
+    // The one sketch comes to the box it was asked for in, while that is the one shown.
+    else if (placeOf(p.id) === to.thread) moveSketch(p.id, to.thread);
     let seed: SketchDraft | null = null;
     if (start !== undefined) {
       // A saved draft this window can't read is still someone's sketch: keep it.
       // Asked again after the read: the open sketch may have been drawn on meanwhile.
       const kept = sketchInProgress(p.id) || await load().then(draftInProgress).catch(() => true) || sketchInProgress(p.id);
       if (!kept) discardSketch(p.id);
-      if (kept) notes.set(p.id, { kind: "error", text: `Attach the sketch you started first, or clear it and its note, then ${from ? "edit this one" : "annotate the image"}.` });
+      if (kept) notes.set(heldAt(p.id, to.thread), { kind: "error", text: `Attach the sketch you started first, or clear it and its note, then ${from ? "edit this one" : "annotate the image"}.` });
       else seed = { scene: start, note: from?.note ?? "" };
       // A new version of a sketch whose channel nobody knows is one too.
       if (seed && from && attached(heldAt(p.id, to.thread)).some((f) => isSketch(f, from.sketch) && unplaced.has(first(f)))) drewIn(p.id, UNPLACED);
