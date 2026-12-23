@@ -92,6 +92,7 @@ export type VoiceNoteControl = HTMLElement & {
 /** Whose box a recording made elsewhere belongs to, as this box's control says it. */
 function whereText(key: string, t: VoiceTarget | null | undefined): string {
   if (!key.startsWith("chat:")) return "for another card";
+  if (t && key.startsWith(`chat:${t.project.id}\0`)) return t.key.includes("\0") ? "for another thread" : "for a thread";
   return t && key === `chat:${t.project.id}` ? "for the chat" : "for another chat";
 }
 

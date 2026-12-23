@@ -2,6 +2,7 @@
 //   python3 scripts/check-ui.py -- node dev/imageFeedback.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
+import { openReplies } from './threadFixture.mjs';
 
 const out = process.argv[2] ?? '.';
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
@@ -10,7 +11,9 @@ try {
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(`${process.env.YOKE_MOCK_URL}?media`);
-  const media = page.locator('.message-media', { has: page.locator('img[alt="Option A"]') }).first();
+  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+  const panel = await openReplies(page, 'Option A');
+  const media = panel.locator('.message-media', { has: page.locator('img[alt="Option A"]') }).first();
   await media.waitFor();
   await media.scrollIntoViewIfNeeded();
   const bar = media.locator('[role="toolbar"]');
@@ -21,14 +24,14 @@ try {
   await page.screenshot({ path: `${out}/1-hover-toolbar.png` });
 
   await bar.getByRole('button', { name: 'Thumbs up' }).click();
-  const fresh = page.locator('.message-media', { has: page.locator('img[alt="Option A"]') }).first();
+  const fresh = panel.locator('.message-media', { has: page.locator('img[alt="Option A"]') }).first();
   await fresh.locator('.image-reactions').waitFor({ timeout: 5000 });
   assert.equal(await fresh.locator('.image-reactions').getAttribute('aria-label'), '1 thumbs up');
   assert.equal(await fresh.getByRole('button', { name: 'Thumbs up' }).getAttribute('aria-pressed'), 'true');
   await page.mouse.move(5, 5);
   await fresh.scrollIntoViewIfNeeded();
   await page.screenshot({ path: `${out}/2-reaction-shown.png` });
-  const reaction = page.locator('.msg.me').last();
+  const reaction = panel.locator('.msg.me').last();
   const sent = await reaction.textContent();
   console.log('last sent message:', sent?.replace(/\s+/g, ' ').trim());
   // A reaction is feedback: no "Waiting for", "No answer" or "Not filed yet" follows it.

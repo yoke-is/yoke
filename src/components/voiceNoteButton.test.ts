@@ -101,6 +101,15 @@ describe("the voice note control", () => {
     await settle();
     expect(sameCard.querySelector(".voice-note-where")?.textContent).toBe("for another card");
     cancelVoiceNote();
+    const thread = voiceNoteButton(() => box("chat:P1\0m1", site));
+    const nextThread = voiceNoteButton(() => box("chat:P1\0m2", site));
+    document.body.append(thread, nextThread);
+    named(thread, "Record a voice note")!.click();
+    await settle();
+    expect(chat.querySelector(".voice-note-where")?.textContent).toBe("for a thread");
+    expect(nextThread.querySelector(".voice-note-where")?.textContent).toBe("for another thread");
+    expect(otherChat.querySelector(".voice-note-where")?.textContent).toBe("for another chat");
+    cancelVoiceNote();
   });
 
   it("stops and keeps a recording once no box is on screen, and its box says why", async () => {
