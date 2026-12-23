@@ -211,6 +211,11 @@ fn stop_file(id: &str) -> String {
     format!("\"$HOME/.yoke/build-cleanup.stop-{id}\"")
 }
 
+/// Ends the removal with that id.
+fn end_removal(id: &str) -> String {
+    format!(": > {}\n", stop_file(id))
+}
+
 /// The removal `script` runs: those folders of one worktree, and the id of its stop file.
 struct Removal<'a> {
     worktree: &'a str,
@@ -356,6 +361,22 @@ fn cleared(worktree: &str, folder: &str) -> Cleared {
     }
 }
 
+/// A removal whose end nobody saw. It may be going on there with nobody to hear of a Stop, so it is
+/// told to end whatever is stopped.
+struct Lost {
+    host: String,
+    id: String,
+    since: Instant,
+}
+impl Lost {
+    /// Tells each its end, and keeps those that couldn't be told and may still be at work.
+    fn tell(all: &mut Vec<Lost>, world: &dyn World) {
+        all.retain(|l| {
+            l.since.elapsed() < REMOVE && world.tell(&l.host, &end_removal(&l.id)).is_err()
+        });
+    }
+}
+
 /// One folder's run, or `None` when Stop or Autonomy ended it before anything was removed.
 fn clean(
     world: &dyn World,
@@ -363,6 +384,7 @@ fn clean(
     t: &Target,
     now: i64,
     paused: &dyn Fn() -> bool,
+    lost: &mut Vec<Lost>,
 ) -> Result<Option<Run>> {
     let mut run = Run {
         at: now,
@@ -432,15 +454,11 @@ fn clean(
         )?;
         let told = Cell::new(false);
         let tried: Cell<Option<Instant>> = Cell::new(None);
-        let tell = || {
-            let sent = world.tell(&t.host, &format!(": > {}\n", stop_file(&id)));
-            told.set(sent.is_ok());
-            tried.set(Some(Instant::now()));
-        };
         // Never cancels the call, which waits for the script to put things back and say so.
         let tell_to_end = || {
             if !told.get() && tried.get().is_none_or(|at| at.elapsed() >= TELL_AGAIN) && paused() {
-                tell();
+                told.set(world.tell(&t.host, &end_removal(&id)).is_ok());
+                tried.set(Some(Instant::now()));
             }
             false
         };
@@ -467,14 +485,12 @@ fn clean(
             Ok(removed) => removed,
             Err(NoReport::Refused(e)) => return failed(run, e),
             Err(NoReport::Lost(e)) => {
-                // It may be going on there with nobody to hear of a Stop, so it is told to end
-                // whatever is stopped, for as long as it could still be at work.
-                let lost = Instant::now();
-                while !told.get() && lost.elapsed() < REMOVE {
-                    if tried.get().is_some_and(|at| at.elapsed() < TELL_AGAIN) {
-                        std::thread::sleep(TELL_AGAIN);
-                    }
-                    tell();
+                if !told.get() {
+                    lost.push(Lost {
+                        host: t.host.clone(),
+                        id,
+                        since: Instant::now(),
+                    });
                 }
                 run.unconfirmed = Some(worktree);
                 return failed(run, e);
@@ -542,13 +558,32 @@ impl Drop for Running<'_> {
     }
 }
 
-/// Cleans up every folder that is due, one after another.
+/// Cleans up every folder that is due, one after another, then goes on telling the removals it lost
+/// touch with to end. Nothing waits for that: the next run can start beside it.
 pub fn tick(
     busy: &Busy,
     world: &dyn World,
     dir: &Path,
     now: i64,
     paused: &dyn Fn() -> bool,
+) -> Result<()> {
+    let mut lost = Vec::new();
+    let ran = clean_due(busy, world, dir, now, paused, &mut lost);
+    Lost::tell(&mut lost, world);
+    while !lost.is_empty() {
+        std::thread::sleep(TELL_AGAIN);
+        Lost::tell(&mut lost, world);
+    }
+    ran
+}
+
+fn clean_due(
+    busy: &Busy,
+    world: &dyn World,
+    dir: &Path,
+    now: i64,
+    paused: &dyn Fn() -> bool,
+    lost: &mut Vec<Lost>,
 ) -> Result<()> {
     let _one = match busy.one.try_lock() {
         Ok(one) => one,
@@ -560,6 +595,7 @@ pub fn tick(
     }
     let last = latest(dir)?;
     for t in world.targets()? {
+        Lost::tell(lost, world);
         if paused() {
             return Ok(());
         }
@@ -567,7 +603,7 @@ pub fn tick(
             continue;
         }
         let _running = Running::new(&busy.running);
-        if let Some(run) = clean(world, dir, &t, now, paused)? {
+        if let Some(run) = clean(world, dir, &t, now, paused, lost)? {
             append(dir, &Line::Run(run))?;
         }
     }
@@ -659,6 +695,8 @@ mod tests {
         told: RefCell<Vec<String>>,
         /// How many times telling one fails first.
         deaf: Cell<usize>,
+        /// Called at each try to tell one.
+        on_tell: Option<Box<dyn Fn()>>,
     }
 
     fn target(host: &str, folder: &str) -> Target {
@@ -682,6 +720,7 @@ mod tests {
             stop_during: false,
             told: RefCell::default(),
             deaf: Cell::new(0),
+            on_tell: None,
         }
     }
 
@@ -780,6 +819,9 @@ mod tests {
             .to_string()))
         }
         fn tell(&self, host: &str, script: &str) -> Result<()> {
+            if let Some(f) = &self.on_tell {
+                f();
+            }
             if self.deaf.get() > 0 {
                 self.deaf.set(self.deaf.get() - 1);
                 return Err("no answer".into());
@@ -1048,6 +1090,30 @@ mod tests {
         assert_eq!(w.told.borrow().len(), 1);
         assert!(w.told.borrow()[0].starts_with("box : > \"$HOME/.yoke/build-cleanup.stop-"));
         assert_eq!(run_of(d.path()).unconfirmed.as_deref(), Some("/a"));
+    }
+
+    #[test]
+    fn a_mac_that_cannot_be_told_to_end_holds_up_no_other_and_no_log() {
+        let d = tempfile::tempdir().unwrap();
+        let busy = std::rc::Rc::new(Busy::default());
+        let mut w = fake(&["/a"]);
+        w.targets.push(target("box", "/p"));
+        w.answer = Some(Err("connection closed".into()));
+        w.deaf.set(3);
+        let seen = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let (dir, b, s) = (d.path().to_path_buf(), busy.clone(), seen.clone());
+        w.on_tell = Some(Box::new(move || {
+            let free = b.one.try_lock().is_ok() && !b.running.load(Ordering::SeqCst);
+            s.borrow_mut().push((latest(&dir).unwrap().len(), free));
+        }));
+        tick(&busy, &w, d.path(), 1000, &|| false).unwrap();
+        assert_eq!(w.calls(), ["local look", "local /a", "box look", "box /a"]);
+        // The first is logged before it is told, both are by the end, and another run could start.
+        assert_eq!(
+            seen.borrow().as_slice(),
+            [(1, false), (2, true), (2, true), (2, true), (2, true)]
+        );
+        assert_eq!(w.told.borrow().len(), 2);
     }
 
     #[test]
