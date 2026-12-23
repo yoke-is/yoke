@@ -1242,6 +1242,37 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     });
   }
 
+  it("a sketch goes in the history with its own channel, though its turn comes once another is open", async () => {
+    keptSketch = { scene, note: "Plan", channel: "c1" };
+    await launch();
+    await canvas();
+    let release = () => {};
+    const held = new Promise<void>((done) => (release = done));
+    const answers = call.getMockImplementation()!;
+    const kept: { kind: string; channel?: string }[] = [];
+    call.mockImplementation(async (cmd, a) => {
+      if (cmd !== "sketch_history_keep") return answers(cmd, a);
+      kept.push(a!.keep as never);
+      await held;
+      return { id: "h2" };
+    });
+    try {
+      [...document.querySelectorAll<HTMLButtonElement>(".inline-sketch-actions button")].find((b) => b.textContent === "Keep draft")!.click();
+      await flush();
+      await canvas();
+      await attach();
+      await canvas();
+      await flush();
+      expect(panel.currentChannel("p")).toBe("general");
+      expect(kept.map((k) => [k.kind, k.channel])).toEqual([["draft", "c1"]]);
+      release();
+      await vi.waitFor(() => expect(kept.map((k) => [k.kind, k.channel])).toEqual([["draft", "c1"], ["attached", "c1"]]));
+    } finally {
+      release();
+      call.mockImplementation(answers);
+    }
+  });
+
   it("a past sketch of a channel that is gone asks, though nothing on this Mac says there was another", async () => {
     hostChannels = [general];
     pastSketches = [{ id: "h1", name: "Plan", kind: "attached", at: 1, thumb: null, channel: "c1" }];
@@ -1249,7 +1280,7 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     await canvas();
     await openPast("Plan");
     await attach();
-    expect(asks()).toContain("that channel is gone");
+    expect(asks()).toBe("That channel is gone, or you’re not in it any more. Your message is still here and hasn’t been sent. Choose where it goes:");
     await enter();
     expect(went()).toEqual([]);
   });

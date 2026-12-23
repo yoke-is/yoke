@@ -206,9 +206,12 @@ export const currentChannel = (project: string): string => chosen.get(project) ?
 export const channelGone = (project: string, channel: string): boolean =>
   !(known(project) ?? ONLY_GENERAL).channels.some((c) => c.id === channel);
 
+/** What a channel gone before this launch is called: its name isn't kept. */
+const NAMELESS = "that channel";
+
 /** The name of a channel, as last read once it is gone. */
 export const channelName = (project: string, channel: string): string =>
-  known(project)?.channels.find((c) => c.id === channel)?.name ?? names.get(project)?.get(channel) ?? "that channel";
+  known(project)?.channels.find((c) => c.id === channel)?.name ?? names.get(project)?.get(channel) ?? NAMELESS;
 
 /** Whether the project's channels were read and this Mac never saw more than one, so there is nothing
  *  to choose. One left of several isn't that: the sketch may be from the one that went. An invited
@@ -269,7 +272,7 @@ export function whereLine(project: string, was: { channel: string; gone: boolean
   const said = was.channel === UNPLACED
     ? "Yoke doesn’t know which channel this sketch was drawn in. Choose where your message goes:"
     : was.gone
-    ? `${name} is gone, or you’re not in it any more. ${words ? "Your message is still here and hasn’t been sent. Choose where it goes:" : "Choose another channel:"}`
+    ? `${name === NAMELESS ? "That channel" : name} is gone, or you’re not in it any more. ${words ? "Your message is still here and hasn’t been sent. Choose where it goes:" : "Choose another channel:"}`
     : `You wrote this message for ${name}. Choose where it goes:`;
   const channels = (known(project) ?? ONLY_GENERAL).channels.filter((c) => only === undefined || c.id === only);
   return h("div", { class: "words-for", role: "group", "aria-label": "Choose a channel" },
