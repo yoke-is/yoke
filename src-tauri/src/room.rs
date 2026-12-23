@@ -6619,7 +6619,19 @@ impl Sous for AppSous<'_> {
     }
     fn agents(&self, beads: &BTreeSet<String>) -> Result<serde_json::Value, String> {
         let p = self.project()?;
-        let mut st = self.bridge.status(&p).map_err(|e| e.to_string())?;
+        // With its swarm not open the project has no agents running: guests are told that, since
+        // sending nothing would leave them with an old list, or with none and no reason.
+        let (mut st, closed) = match self.bridge.status(&p) {
+            Ok(st) => (st, false),
+            Err(e) if crate::kitchen_revive::not_open(&e).is_some() => (
+                crate::bridge::KitchenStatus {
+                    kitchen_id: String::new(),
+                    agents: Vec::new(),
+                },
+                true,
+            ),
+            Err(e) => return Err(e.to_string()),
+        };
         // Guests see whose agent each one is: the host's record, never a guest's say.
         crate::owners::stamp(self.bridge.store(), &p.id, &mut st, || {
             crate::owners::current(self.bridge)
@@ -6648,7 +6660,7 @@ impl Sous for AppSous<'_> {
         let jobs = self.jobs();
         let read = self.read.lock().unwrap_or_else(|e| e.into_inner()).take();
         // Whether each job's rules hold, worked out here so members see the host's view of them.
-        let status = jobs.as_ref().and_then(|_| {
+        let status = jobs.as_ref().filter(|_| !closed).and_then(|_| {
             let agents = st.agents.clone();
             crate::rule_check::read_with(self.bridge, &p, read, || {
                 crate::rule_check::roles_of(self.bridge, &p, agents)
@@ -6660,6 +6672,9 @@ impl Sous for AppSous<'_> {
         if let (Some(jobs), Some(o)) = (jobs, v.as_object_mut()) {
             o.insert("jobs".into(), serde_json::json!(jobs));
             o.insert("job_status".into(), serde_json::json!(status));
+        }
+        if closed {
+            v["closed"] = true.into();
         }
         Ok(v)
     }
@@ -10641,6 +10656,66 @@ pub(crate) mod tests {
         o.insert("hold".into(), false.into());
         let room: Room = serde_json::from_value(saved).unwrap();
         assert!(!room.auto_approve);
+    }
+
+    #[test]
+    fn someone_who_joins_while_the_swarm_is_not_open_is_told_its_agents_arent_running() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"eng1","role":"eng","state":"busy"}]}"#,
+        );
+        rig.kitchen_cases(
+            r#"  status)
+    if [ -e "$(dirname "$0")/fails" ]; then cat "$(dirname "$0")/fails" >&2; exit 1; fi
+    exit 99 ;;"#,
+        );
+        let fails = rig.dir.path().join("fails");
+        std::fs::write(
+            &fails,
+            "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open --resume in /work/chef",
+        )
+        .unwrap();
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let dir = rig.bridge.store().dir();
+        let threads = crate::chat::Threads::new(dir);
+        let sous = AppSous {
+            bridge: &rig.bridge,
+            threads: &threads,
+            project: p.id.clone(),
+            tickets: Default::default(),
+            read: Default::default(),
+            shared: None,
+        };
+        let mut h =
+            HostRoom::new(dir, new_room(&p.id, "https://relay.test", "r1", "t", 0)).unwrap();
+        h.admit("m1", &sous, &sam()).1.unwrap();
+        let agents = |h: &mut HostRoom| {
+            let frame = h.tick(&sous, true).into_iter().find(|f| f.kind == "agents");
+            frame.map(|f| -> serde_json::Value {
+                let (_, plain) = (h.key)
+                    .open(
+                        Sender::Host,
+                        "agents",
+                        &h.room.room,
+                        f.body.as_deref().unwrap(),
+                    )
+                    .unwrap();
+                serde_json::from_slice(&plain).unwrap()
+            })
+        };
+        let told = agents(&mut h).expect("the agents' state is sent");
+        assert_eq!(
+            (&told["agents"], &told["closed"]),
+            (&serde_json::json!([]), &serde_json::json!(true))
+        );
+        assert!(!told.to_string().contains("/work/chef"), "{told}");
+        assert_eq!(agents(&mut h), None, "said once while nothing changes");
+        // Any other failure says nothing about the agents, so what was sent stands.
+        std::fs::write(&fails, "ERR_KITCHEN something else").unwrap();
+        assert_eq!(agents(&mut h), None);
+        std::fs::remove_file(&fails).unwrap();
+        let open = agents(&mut h).expect("the agents show again once it opens");
+        assert_eq!(open["agents"][0]["name"], "eng1");
+        assert!(open.get("closed").is_none());
     }
 
     #[test]
