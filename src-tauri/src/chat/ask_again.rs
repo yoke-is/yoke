@@ -76,9 +76,9 @@ impl Threads {
         text: &str,
         context: Option<&str>,
     ) -> Result<Event> {
-        let _active = self.agent_enter(thread, message).map_err(|_| {
-            BridgeError::Invalid("that message is being asked again or cancelled".into())
-        })?;
+        let _active = self
+            .agent_enter(thread, message)
+            .map_err(|_| BridgeError::Invalid(BEING_UPDATED.into()))?;
         let events = self.load(thread)?;
         // Only Yoke's own retries are ever held back.
         self.ask(

@@ -547,7 +547,10 @@ impl Threads {
                 continue;
             }
             if e.own_ticket() && queued && shown && e.copy != Copied::Yes {
-                bridge.copy_waiting(&k, e);
+                // Stop may have been pressed while its ticket was looked up.
+                if crate::remote_recovery::running(bridge).is_ok() {
+                    bridge.copy_waiting(&k, e);
+                }
             } else if e.resent && e.copy != Copied::No && !queued {
                 match bridge.delete_waiting(&k, e) {
                     Ok(()) => drop(waiting::set_copied(dir, e, Copied::No)),
@@ -563,8 +566,22 @@ impl Threads {
             } else {
                 now.saturating_sub(*looks.over.entry(e.id.clone()).or_insert(now))
             };
-            match waiting::next(e, answered, live, over_for) {
-                Next::Wait => continue,
+            let next = waiting::next(e, answered, live, over_for);
+            if next == Next::Wait {
+                continue;
+            }
+            // Held until what is kept is settled, so a cancel or Ask again never falls between:
+            // one would be sent beside the other, or lose its file. One going on now is left to
+            // finish, and the next pass sees what it left.
+            let Ok(_active) = self.agent_enter(thread, &e.id) else {
+                continue;
+            };
+            let same = self.open_index(thread, |i| i.answered.contains(&e.id) == answered);
+            if !waiting::is_kept(dir, e) || !same.unwrap_or(false) {
+                continue;
+            }
+            match next {
+                Next::Wait => {}
                 Next::Done => {
                     if let Err(err) = bridge.delete_waiting(&k, e) {
                         note(e, &format!("its answered file stays: {err}"));
@@ -576,14 +593,6 @@ impl Threads {
                     let _ = waiting::forget(dir, e);
                 }
                 Next::Resend => {
-                    // Held until it is kept as its new ticket, so a cancel or Ask again never
-                    // falls between. One going on now is left to finish: the next pass sees it.
-                    let Ok(_active) = self.agent_enter(thread, &e.id) else {
-                        continue;
-                    };
-                    if !waiting::is_kept(dir, e) {
-                        continue;
-                    }
                     // Its file goes first, so the agent never has two copies to answer.
                     if let Err(err) = bridge.delete_waiting(&k, e) {
                         note(
@@ -2356,7 +2365,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_cancelled_messages_file_that_cant_be_deleted_goes_at_a_later_poll() {
+    fn a_message_whose_file_cant_be_deleted_isnt_cancelled() {
         let s = Swarm::on("box");
         first_sent(&s, "m1", "queued");
         settle(&s, now_ms());
@@ -2365,9 +2374,18 @@ pub(crate) mod tests {
         may(0o500);
         let cancelled = s.threads.cancel(&s.rig.bridge, &s.project.id, "m1");
         may(0o700);
-        cancelled.unwrap();
-        assert!(waiting_file_of(&s, "m1").exists());
-        settle(&s, now_ms());
+        // Its file would tell the agent to answer it, with nothing left open to have it removed.
+        assert_eq!(
+            cancelled.unwrap_err().to_string(),
+            crate::bridge::NOT_WITHDRAWN
+        );
+        assert_eq!(tickets_sent(&s).len(), 1);
+        assert_eq!(kept(&s), ["m1"]);
+        let events = s.threads.load(&s.project.id).unwrap();
+        assert_eq!(open_messages(&events, now_ms()).len(), 1);
+        s.threads
+            .cancel(&s.rig.bridge, &s.project.id, "m1")
+            .unwrap();
         assert!(!waiting_file_of(&s, "m1").exists());
         assert!(kept(&s).is_empty());
     }
@@ -2411,7 +2429,7 @@ pub(crate) mod tests {
         let cancel = || s.threads.cancel(&s.rig.bridge, &s.project.id, "m2");
         while_settling_at(&s, at, "grep -q '^rm -f.*waiting' $in", || {
             let refused = cancel().unwrap_err().to_string();
-            assert!(refused.contains("being sent again"), "{refused}");
+            assert_eq!(refused, BEING_UPDATED);
         });
         // It went once, and the cancel that follows is the last word on it.
         assert_eq!(tickets_sent(&s).len(), 2);
@@ -2435,6 +2453,52 @@ pub(crate) mod tests {
         drop(held);
         settle(&s, at);
         assert_eq!(tickets_sent(&s).len(), 2);
+    }
+
+    #[test]
+    fn a_message_answered_while_the_poll_looks_is_not_sent_again() {
+        let s = Swarm::on("box");
+        let at = about_to_go_again(&s);
+        while_settling_at(&s, at, "true", || {
+            s.add(Event::Reply {
+                id: "m2".into(),
+                at,
+                file: "m2.md".into(),
+                seq: None,
+                is_final: true,
+                from: None,
+                text: "Done".into(),
+            });
+        });
+        assert_eq!(tickets_sent(&s).len(), 1);
+        settle(&s, at);
+        assert!(!waiting_file(&s).exists());
+        assert!(!kept(&s).contains(&"m2".to_string()));
+    }
+
+    #[test]
+    fn asking_again_never_loses_its_file_to_the_poll_that_clears_the_old_copy() {
+        let s = Swarm::on("box");
+        first_sent(&s, "m1", "failed");
+        while_settling(&s, "grep -q '^rm -f.*waiting' $in", || {
+            let again =
+                s.threads
+                    .ask_again(&s.rig.bridge, &s.project.id, "m1", "first words", None);
+            assert_eq!(again.unwrap_err().to_string(), BEING_UPDATED);
+        });
+        assert!(kept(&s).is_empty());
+    }
+
+    #[test]
+    fn a_copy_isnt_written_once_stop_is_pressed() {
+        let s = Swarm::on("box");
+        first_sent(&s, "m1", "queued");
+        let stop = s.rig.bridge.store().dir().join(crate::stop::FILE);
+        while_settling(&s, "true", || fs::write(&stop, "").unwrap());
+        assert!(!waiting_file_of(&s, "m1").exists());
+        fs::remove_file(stop).unwrap();
+        settle(&s, now_ms());
+        assert!(waiting_file_of(&s, "m1").exists());
     }
 
     #[test]

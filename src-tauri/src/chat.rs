@@ -2577,8 +2577,7 @@ fn reply_file(e: &Event) -> Option<(&str, &str)> {
     }
 }
 
-const BEING_UPDATED: &str =
-    "that message is being sent again or cancelled right now; try again in a moment";
+const BEING_UPDATED: &str = "that message is being updated right now; try again in a moment";
 
 const ALREADY_REPLIED: &str = "an agent has already replied to that message";
 

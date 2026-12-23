@@ -59,6 +59,10 @@ pub enum BridgeError {
     Unconfirmed(String),
 }
 
+/// Why a cancel didn't go, when the message's file can't be removed from the waiting folder.
+pub const NOT_WITHDRAWN: &str =
+    "Yoke couldn't take that message back from the agent, so it isn't cancelled. Try again.";
+
 impl std::fmt::Display for BridgeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -2375,21 +2379,22 @@ impl KitchenBridge {
             cancel_notice(message_id, text, cook, guest),
             crate::waiting::ahead(&project.id, agent)
         );
-        // Out of the folder before the agent is told to answer what is there.
+        // Out of the folder before the agent is told to answer what is there. One whose file can't
+        // be removed isn't cancelled: once it was, nothing would be sure to remove it later.
         let dir = self.store.dir();
-        let kept = crate::waiting::take(dir, message_id).unwrap_or_else(|e| {
-            crate::report::record(&format!("waiting messages: {message_id} stays kept: {e}"));
-            None
-        });
-        let deleted = kept.as_ref().map(|e| self.delete_waiting(&k, e));
-        let told = self.kitchen_call(
-            &k.host,
-            &k.name,
-            &["ticket", "--notice", "--", agent, &body],
-        );
-        // Not cancelled after all, or its file is still there: the poll goes on with it.
-        let gone = matches!(deleted, Some(Ok(())));
-        if let Some(mut e) = kept.filter(|_| told.is_err() || !gone) {
+        let kept = crate::waiting::take(dir, message_id)?;
+        let deleted = kept.as_ref().map_or(Ok(()), |e| self.delete_waiting(&k, e));
+        let gone = deleted.is_ok();
+        let told = deleted
+            .map_err(|err| {
+                crate::report::record(&format!("waiting messages: {message_id} stays: {err}"));
+                BridgeError::NotDelivered(NOT_WITHDRAWN.into())
+            })
+            .and_then(|()| {
+                let args = ["ticket", "--notice", "--", agent, &body];
+                self.kitchen_call(&k.host, &k.name, &args).map(drop)
+            });
+        if let Some(mut e) = kept.filter(|_| told.is_err()) {
             // The poll writes the copy of a ticket of its own again. One that joined another
             // ticket has only this file, for that ticket's turn.
             if gone && !e.own_ticket() {
@@ -2400,17 +2405,17 @@ impl KitchenBridge {
                     ));
                 }
             }
-            e.copy = match e.copy {
-                crate::waiting::Copied::No => crate::waiting::Copied::No,
-                _ if gone => crate::waiting::Copied::No,
-                _ => crate::waiting::Copied::Maybe,
-            };
+            if e.copy != crate::waiting::Copied::No {
+                e.copy = match gone {
+                    true => crate::waiting::Copied::No,
+                    false => crate::waiting::Copied::Maybe,
+                };
+            }
             if let Err(e) = crate::waiting::keep(dir, e) {
                 crate::report::record(&format!("waiting messages: {message_id} isn't kept: {e}"));
             }
         }
-        told?;
-        Ok(())
+        told
     }
 
     /// Tell each project's sous its new share of agents when the person's split changed it,
