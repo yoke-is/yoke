@@ -3499,7 +3499,7 @@ mockIPC(async (cmd, args) => {
     }
     case "plugin:dialog|open": {
       const options = a.options as { directory?: boolean; title?: string; defaultPath?: string } | undefined;
-      if (options?.title === "Choose a product folder") return `${options.defaultPath}/dashboard`;
+      if (options?.title === "Choose a product folder") return `${options.defaultPath}/${siteMode === "worker" ? "apps/api" : "dashboard"}`;
       if (options?.directory === false) return ["/Users/me/agents/yoke/notes/design review.pdf"];
       return "/Users/me/projects/new-thing";
     }
@@ -3648,6 +3648,13 @@ mockIPC(async (cmd, args) => {
       return { local: find(project)?.kitchen.host === "local", access: previewAccess.get(id) ?? "permissioned", site: named?.folder ?? (siteMode === "none" || siteMode === "unreadable" ? null : siteMode === "worker" || siteMode === "without-worker" ? "public" : "dist"), worker: siteMode === "worker" && !named ? "wrangler.jsonc" : null, without_worker: siteMode === "without-worker" && !named ? "wrangler.jsonc" : null, refused: siteMode === "unreadable" && !named ? "wrangler.jsonc couldn't be read as a wrangler config." : null, live: live ? url : null, skipped: live ? ["/credentials.js"] : [], history, can_roll_back: live, pack, products: id === project ? namedProducts(project) : [],
         unlisted: siteMode === "unlisted" && id === project && previewOnline.get(`${project}.0123456789abcdef`) !== false
           ? [{ id: `${project}.0123456789abcdef`, url: previewUrl(`${project}.0123456789abcdef`), state: "live", paid_until: Date.now() + 27 * 86_400_000, price_credits: 5 }] : [] };
+    }
+    // A picked product folder: one with a wrangler config in its name deploys as that Worker.
+    case "site_product_plan": {
+      const prefix = `${find(String(a.id))?.folder}/`, folder = String(a.folder);
+      if (!folder.startsWith(prefix)) throw { kind: "invalid", message: "Pick a folder inside this project." };
+      const picked = folder.slice(prefix.length);
+      return /worker|api/i.test(picked) ? { site: `${picked}/public`, worker: "wrangler.toml", refused: null, without_worker: null } : { site: picked, worker: null, refused: null, without_worker: null };
     }
     // Shipped: three sample products; `?shipped=none` ships nothing, `?shipped=slow` answers after 3 s.
     case "products": {
