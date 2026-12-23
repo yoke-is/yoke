@@ -6279,6 +6279,40 @@ fn a_stop_that_cant_read_a_running_agents_own_process_never_says_it_ended() {
 }
 
 #[test]
+fn a_stop_that_ended_the_agents_own_process_by_its_tag_says_it_ended() {
+    use super::agents::{self, Agents, Outcome};
+    let home = tempfile::tempdir().unwrap();
+    let id = "t-unread-tagged";
+    let (untagged, tag) = survivor_as(home.path(), id);
+    let _end = EndSession(untagged);
+    // The agent's own process carries its tag, as a real one's does, and so does one it started.
+    let mut own = tagged_sleep(home.path(), &tag);
+    let pid = own.id() as i32;
+    let _end_own = EndSession(pid);
+    let mut other = tagged_sleep(home.path(), &tag);
+    let _end_other = EndSession(other.id() as i32);
+    let file = home.path().join("yoked/agents/agents.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    saved[id]["pid"] = json!(pid);
+    saved[id]["started"] = json!(super::tree::started(pid).unwrap());
+    fs::write(&file, saved.to_string()).unwrap();
+    let after = Agents::open(&home.path().join("yoked")).unwrap();
+    let listed = || {
+        let procs = super::tree::listed()?;
+        Some(procs.into_iter().filter(|p| p.pid != pid).collect())
+    };
+    let got = agents::stop_listing(after.get(id), Duration::from_millis(500), listed, |_| None);
+    let left = super::tree::running(pid);
+    let _ = own.wait();
+    let _ = other.wait();
+    assert!(
+        !left,
+        "this test needs the Stop to find the agent by its tag"
+    );
+    assert_eq!(got, Ok((Outcome::Cancelled, true)));
+}
+
+#[test]
 fn a_start_reusing_the_id_of_a_running_agent_the_listing_skipped_is_refused() {
     let home = tempfile::tempdir().unwrap();
     let id = "t-skipped-reused";

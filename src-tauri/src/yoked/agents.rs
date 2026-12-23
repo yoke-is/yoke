@@ -1156,7 +1156,9 @@ pub(super) fn stop_listing(
     } else {
         Outcome::AlreadyFinished
     };
-    Ok((outcome, tree::end(root, Some(a.tag()), grace) && !unsure))
+    let ended = tree::end(root, Some(a.tag()), grace);
+    // Ending the rest may have found its own process by its tag, or it may have ended meanwhile.
+    Ok((outcome, ended && !(unsure && a.leader_may_run())))
 }
 
 /// The process that shows the unconfirmed agent `a` did start, in `procs`: it carries `a`'s own
