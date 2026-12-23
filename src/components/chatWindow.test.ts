@@ -881,6 +881,34 @@ describe("after a slow redraw", () => {
     }
   });
 
+  it("takes a channel's messages off at once when the person is taken out of it, instead of moving them to General", async () => {
+    const { chat } = await import("../chat");
+    const { chatView, dropScrollers } = await import("./chatView");
+    const { dropThread } = await import("../threadOpen");
+    dropScrollers(new Set());
+    dropThread();
+    const general = { id: "general", name: "General" };
+    const joined = (channels: object[], outbox: object[] = []) => ({ room: "w", member: "g1", name: "Sam", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox, channels: { channels, placed: { t1: "c-plans" }, names: {} } });
+    const state = app.state as Record<string, unknown>;
+    try {
+      state.joined = joined([general, { id: "c-plans", name: "plans", people: ["g1"] }]);
+      chat.threads.set("w", thread(3));
+      document.body.replaceChildren(chatView(p as never));
+      await Promise.resolve();
+      const box = document.querySelector<HTMLElement>(".thread")!;
+      expect(turnIds(box)).toEqual(["t0", "t2"]);
+      // The thread was read before they were taken out, the channels after.
+      state.joined = joined([general]);
+      chatView(p as never);
+      await Promise.resolve();
+      pass(60);
+      expect(turnIds(box)).toEqual(["t0", "t2"]);
+    } finally {
+      state.joined = null;
+      dropScrollers(new Set());
+    }
+  });
+
   /** A thread of 5 turns, the reader at the end; `freeze` redraws it with a new message, taking
    *  `ms`, while the reader scrolls to `to`, which the page hears only `after` it. */
   const shown = async (turns = 5) => {
