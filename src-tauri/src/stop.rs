@@ -1138,6 +1138,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("site_access_set", "change preview access"),
     ("site_deploy", "deploy a preview"),
     ("site_preview_open", "open a preview"),
+    ("site_product_plan", "check what a folder deploys"),
     ("site_roll_back", "roll a preview back"),
     ("site_take_down", "take a preview down"),
     ("start_plow_chat", "ask a bot"),

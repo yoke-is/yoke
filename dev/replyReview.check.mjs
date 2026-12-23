@@ -7,6 +7,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
+import { closeReplies, openReplies } from './threadFixture.mjs';
 
 const out = process.argv[2] ?? mkdtempSync(join(tmpdir(), 'reply-review-'));
 const tag = process.env.SHOT_TAG ?? 'after';
@@ -38,9 +39,16 @@ try {
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
 
   const thread = page.locator('.thread');
-  await thread.getByText('The launch notes are ready to share.').waitFor();
-  await page.screenshot({ path: join(out, `${tag}-chat.png`) });
-  const chat = await thread.innerText();
+  await thread.getByText('Can we publish?').first().waitFor();
+  let chat = await thread.innerText();
+  // Each question's answer is in the thread beside the channel.
+  for (const [ask, answer] of [['Are the launch notes ready?', 'The launch notes are ready to share.'], ['Is legal done?', 'Legal has signed off.'], ['Can we publish?', 'Publish once the build passes.']]) {
+    const panel = await openReplies(page, ask);
+    await panel.getByText(answer).waitFor();
+    chat += `\n${await panel.innerText()}`;
+    await page.screenshot({ path: join(out, `${tag}-chat.png`) });
+    await closeReplies(page);
+  }
 
   await page.getByRole('button', { name: 'Agent-to-agent chat log', exact: true }).first().click();
   const log = page.locator('.agent-chat-log');

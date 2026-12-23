@@ -5379,6 +5379,19 @@ case "$1" in
       [ $i -lt 50 ] || : > {dir}/comments-alone
     fi
     [ -e {dir}/comments-$2.json ] && exec cat {dir}/comments-$2.json ;;
+  # `export` prints each task with a `comments-<id>.json` file on one line, closed if it has a
+  # `closed-<id>` file too. Each run is a line in exports.log. An `export-delay` file holds how many
+  # seconds it takes, and an `export-fails` file makes it fail after its first lines.
+  export) echo run >> {dir}/exports.log
+    [ -e {dir}/export-delay ] && sleep "$(cat {dir}/export-delay)"
+    for f in {dir}/comments-*.json; do
+      [ -e "$f" ] || continue
+      id=${{f##*/comments-}}; id=${{id%.json}}; st=open
+      [ -e {dir}/closed-$id ] && st=closed
+      printf '{{"id":"%s","status":"%s","comments":%s}}\n' "$id" "$st" "$(tr '\n' ' ' < "$f")"
+    done
+    [ -e {dir}/export-fails ] && {{ echo "database is locked" >&2; exit 1; }}
+    exit 0 ;;
   list) [ -e {dir}/list-delay ] && sleep "$(cat {dir}/list-delay)"
     [ -e {dir}/list.json ] && exec cat {dir}/list.json
     pwd; echo '[{{"id":"r-1","title":"Remote bead","status":"in_progress","issue_type":"task"}}]' ;;

@@ -939,7 +939,8 @@ async function deliver(p: Project, to: string, text: string, options: { context?
   // Before the redraw, so the message is never shown twice.
   taken?.();
   render();
-  if (to !== p.id) refreshProject(to);
+  // A busy lead's line says where the message waits, from a status read made after it was sent.
+  if (to !== p.id || !isGuestIn(p.id)) refreshProject(to);
 }
 
 /** Send to the project's lead (its Concierge) always: an @-name in the words or the agent the chat

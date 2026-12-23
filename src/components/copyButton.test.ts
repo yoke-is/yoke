@@ -13,7 +13,7 @@ const reply = `_Unreviewed: its reviewer is unavailable._\n\n${replyBody}`;
 
 async function view(text = reply) {
   const { chat } = await import("../chat");
-  const { chatView } = await import("./chatView");
+  const { chatView } = await import("./threadTestHelpers");
   app.state.projects = [p];
   chat.threads.set("p", [
     { type: "sent", id: "m1", at: 1, text: "@help why is *this* offline?", to: "p", label: "Concierge" },
@@ -59,7 +59,7 @@ describe("copy on hover", () => {
 
   it("shows a reviewer's edit as the reply, with the note and the original on its Reviewed pill", async () => {
     const { chat } = await import("../chat");
-    const { chatView } = await import("./chatView");
+    const { chatView } = await import("./threadTestHelpers");
     app.state.projects = [p];
     chat.threads.set("p", [
       { type: "sent", id: "m1", at: 1, text: "status?", to: "p", label: "Concierge" },

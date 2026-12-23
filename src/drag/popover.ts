@@ -10,6 +10,7 @@ import { channelGone, channelName, currentChannel, whereLine } from "../componen
 import { sentAttachmentStrip } from "../components/attachmentTile";
 import { parkComposer, unparkComposer } from "../components/composer";
 import { h } from "../dom";
+import { topLayer } from "../components/modal";
 import { reviewBadge } from "../components/reviewBadge";
 import { markdown } from "../components/markdownView";
 import type { Project } from "../logic";
@@ -60,7 +61,11 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
     where,
     slot,
   );
-  document.body.append(el);
+  const layer = topLayer();
+  layer.append(el);
+  // A dialog it sits in takes it along when it closes: the mic goes back to the main composer then too.
+  const layerClosed = () => void close();
+  layer.addEventListener("close", layerClosed);
   // Until the composer arrives its slot holds one line: room for it is kept from the start, so the
   // popover doesn't move once it does.
   let composerRoom = COMPOSER_ROOM;
@@ -192,6 +197,7 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
   async function close() {
     if (closed) return;
     closed = true;
+    layer.removeEventListener("close", layerClosed);
     window.clearTimeout(openingTimer);
     if (restoreRoomHandler !== undefined) chat.onRoomConversation = restoreRoomHandler;
     window.clearInterval(timer);
