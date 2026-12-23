@@ -184,6 +184,27 @@ it.each([["no sign-in", undefined], ["only a sign-in it doesn't take", "https://
   expect((await listed(p, ada)).addressed).toBeNull();
 });
 
+it("vouches for no one by an invite sent before a removal, whose address another account can hold by now", async () => {
+  const p = await project();
+  const [ada, again, bo] = [await person("ada"), await person("ada"), await person("bo")];
+  addresses.set(ada.user, [verified("ada@home.example")]);
+  const [used, unused] = [await emailed(p, "ada@home.example"), await emailed(p, "ada@home.example")];
+  await redeem(p, ada, used.secret);
+  await p.rooms("POST", `/members/${ada.user}/admit`);
+  // Bo has used theirs, and the host's app hasn't let them in yet.
+  await redeem(p, bo, (await emailed(p, mail(bo))).secret);
+  expect((await p.rooms("DELETE", `/members/${ada.user}`)).status).toBe(204);
+  expect((await listed(p, bo)).addressed).toBeNull();
+  addresses.set(ada.user, []);
+  addresses.set(again.user, [verified("ada@home.example")]);
+  expect((await redeem(p, again, unused.secret)).status).toBe(201);
+  expect(await listed(p, again)).toMatchObject({ admitted: false, returning: false, addressed: null });
+  // One sent after the removal is the host's new word.
+  const after = await emailed(p, mail(bo));
+  await redeem(p, bo, after.secret);
+  expect((await listed(p, bo)).addressed).toBe(after.id);
+});
+
 it("vouches for nobody when the app didn't ask for it, as an older one doesn't", async () => {
   const p = await project();
   for (const admit of [undefined, false]) {

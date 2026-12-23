@@ -1124,12 +1124,21 @@ export class Room extends DurableObject<RoomEnv> {
    *  lets them back in marked `returning`, and a new invite only lets them wait for that Admit.
    *  Recorded even when they just left, so a leave that lands first doesn't undo the Remove. */
   private async remove(member: string): Promise<Response> {
-    this.sql.exec("INSERT OR IGNORE INTO removed (id) VALUES (?)", member);
+    this.markRemoved(member);
     // `removed` tells the host's Mac the removal is recorded: a relay from before it wasn't.
     const ended = this.takeOut(member, 4003, "revoked");
     if (!ended) return json({ error: "no_member", removed: true }, 404);
     await this.unnote(ended);
     return new Response(null, { status: 204 });
+  }
+
+  /** Notes that the host took `member` out. No emailed invite vouches for its address's owner after
+   *  that: one still unused may be to an address of theirs, which another account can hold by now,
+   *  and the room can't tell which. Whoever uses one waits for Admit. */
+  private markRemoved(member: string) {
+    this.sql.exec("INSERT OR IGNORE INTO removed (id) VALUES (?)", member);
+    this.sql.exec("UPDATE invites SET sent_to = NULL WHERE sent_to IS NOT NULL");
+    this.sql.exec("UPDATE members SET addressed = 0 WHERE addressed = 1");
   }
 
   /** Ends someone's membership and everything the room held of it. The addresses whose invites it
@@ -1511,7 +1520,7 @@ export class Room extends DurableObject<RoomEnv> {
     if (!this.sql.exec("DELETE FROM domains WHERE domain = ?", domain).rowsWritten) return error("no_domain", 404);
     const through = this.sql.exec<{ id: string }>("SELECT id FROM members WHERE domain = ?", domain).toArray().map((r) => r.id);
     const ended = through.flatMap((member) => {
-      this.sql.exec("INSERT OR IGNORE INTO removed (id) VALUES (?)", member);
+      this.markRemoved(member);
       const gone = this.takeOut(member, 4003, "revoked");
       // The host's People list drops them, as a leave tells it.
       this.forward({ v: 1, from: RELAY, type: "member", body: "", member, left: true, taken_out: true });

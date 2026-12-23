@@ -1177,7 +1177,7 @@ impl Rooms {
         let (mut i, mailer) = self.new_invite(project, bead, canvas, role, name)?;
         if let Some(api) = mailer.filter(|_| !stopped()) {
             self.with(project, |h, _, _| {
-                h.lets_addressee_in(&i.id);
+                h.lets_addressee_in(&i.id, role);
                 (Ok(()), Vec::new())
             })?;
             // Off the room's lock, which a slow send would hold.

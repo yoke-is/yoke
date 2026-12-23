@@ -545,10 +545,11 @@ pub struct Room {
     /// ask for the room key under it admits them with no second press; anyone else's waits.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     join_invites: BTreeMap<String, String>,
-    /// The invites the host had emailed to let their address's owner in, by invite id, until one is
-    /// used or withdrawn. That person's own ask for the room key under it admits them.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    emailed_invites: BTreeSet<String>,
+    /// The invites the host had emailed to let their address's owner in, each with the role it is
+    /// for, by invite id, until one is used or withdrawn or the host removes anyone. That person's
+    /// own ask for the room key under it admits them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    emailed_invites: BTreeMap<String, RoomRole>,
     /// The room's keys after its first, one per key change, newest last: the newest seals.
     /// `key` stays the first one, epoch 0.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2090,6 +2091,8 @@ impl HostRoom {
                     let was = self.member(id).cloned();
                     let by_domain = f.taken_out == Some(true) || f.left_domain.is_some();
                     if by_domain {
+                        // As in `remove`: they may own the address of one still unused.
+                        self.room.emailed_invites.clear();
                         self.taken_out(id);
                     }
                     self.left(id, members);
@@ -2381,10 +2384,10 @@ impl HostRoom {
         if let Some(ask) = ask {
             let (frames, spent) = self.on_key_ask(member, ask);
             return match spent {
-                Some(id) if self.room.emailed_invites.remove(&id) => {
-                    self.admit_addressee(member, &id, frames, sous, members)
-                }
-                Some(id) => self.admit_requester(member, &id, frames, sous, members),
+                Some(id) => match self.room.emailed_invites.remove(&id) {
+                    Some(role) => self.admit_addressee(member, &id, role, frames, sous, members),
+                    None => self.admit_requester(member, &id, frames, sous, members),
+                },
                 None => frames,
             };
         }
@@ -4425,7 +4428,7 @@ impl HostRoom {
         let makers = kept(&self.room);
         self.room.invited_by.retain(|id, _| held(id));
         self.room.join_invites.retain(|id, _| held(id));
-        self.room.emailed_invites.retain(|id| held(id));
+        self.room.emailed_invites.retain(|id, _| held(id));
         if !gone.is_empty() || kept(&self.room) != makers {
             for l in &gone {
                 self.keep_revoked(l, None, None);
@@ -4849,21 +4852,23 @@ impl HostRoom {
         frames
     }
 
-    /// The invite `id`, about to be emailed, lets in whoever owns the address it goes to. Kept before
-    /// it is sent, so their ask can't come first.
-    pub fn lets_addressee_in(&mut self, id: &str) {
-        self.room.emailed_invites.insert(id.into());
+    /// The invite `id` for `role`, about to be emailed, lets in whoever owns the address it goes to.
+    /// Kept before it is sent, so their ask can't come first.
+    pub fn lets_addressee_in(&mut self, id: &str, role: RoomRole) {
+        self.room.emailed_invites.insert(id.into(), role);
         self.persist();
     }
 
     /// The invite `id`, which the host had emailed to let its address's owner in, was used up by
     /// `member`'s ask for the room key. They are admitted now when the relay's member list, read
-    /// now, says they joined by this invite and that Clerk verified its address as theirs. Anyone
+    /// now, says they joined by this invite, at the `role` it was made for, and that Clerk verified
+    /// its address as theirs. Anyone
     /// else waits for the host's Admit, as does a returnee, and everyone when it can't be read.
     fn admit_addressee(
         &mut self,
         member: &str,
         id: &str,
+        role: RoomRole,
         mut frames: Vec<Frame>,
         sous: &dyn Sous,
         members: &dyn Members,
@@ -4876,7 +4881,8 @@ impl HostRoom {
                 return frames;
             }
         };
-        let theirs = (list.iter()).any(|m| m.id == member && m.addressed.as_deref() == Some(id));
+        let theirs = (list.iter())
+            .any(|m| m.id == member && m.role == role && m.addressed.as_deref() == Some(id));
         // Marks whoever the relay says the host removed before as returned.
         self.merge(list);
         if !theirs || self.room.returned.iter().any(|r| r == member) {
@@ -5739,6 +5745,8 @@ impl HostRoom {
         self.room.held.retain(|h| h.member != member);
         self.room.asking.retain(|h| h.member != member);
         self.room.key_asks.remove(member);
+        // One still unused may be to an address of theirs, which another account can hold by now.
+        self.room.emailed_invites.clear();
         self.unlist(member);
         // In the removal's own write, so a key change follows it even after a crash.
         self.room.rekey = self.host_keys.is_some();
@@ -7047,7 +7055,7 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         key_tokens: BTreeMap::new(),
         key_asks: BTreeMap::new(),
         join_invites: BTreeMap::new(),
-        emailed_invites: BTreeSet::new(),
+        emailed_invites: BTreeMap::new(),
         keys: Vec::new(),
         announcement: None,
         epoch_told: BTreeMap::new(),
@@ -7185,13 +7193,21 @@ pub fn invite_link_named(link: String, project: &str) -> String {
 }
 
 /// The subject and body of an invite email: the project, the role, and the link.
-pub fn invite_mail(project: &str, role: RoomRole, link: &str) -> (String, String) {
+/// `to`: the address to sign in with, for an invite that may let its owner in.
+pub fn invite_mail(
+    project: &str,
+    role: RoomRole,
+    link: &str,
+    to: Option<&str>,
+) -> (String, String) {
     let project = crate::chat::display_name(project);
+    let sign_in = to.map(|to| format!("Sign in with {to}, the address this invite is for.\n"));
     (
         format!("Join {project} on Yoke"),
         format!(
-            "You're invited to {project} on Yoke as {}.\n\nOpen this on your Mac (works once, within 7 days):\n{link}\n\nWhoever opens this first can join, so don't forward it.\n",
-            role.label()
+            "You're invited to {project} on Yoke as {}.\n\nOpen this on your Mac (works once, within 7 days):\n{link}\n\n{}Whoever opens this first can join, so don't forward it.\n",
+            role.label(),
+            sign_in.unwrap_or_default()
         ),
     )
 }
@@ -9613,7 +9629,7 @@ pub(crate) mod tests {
     /// The emailed invites kept in the room's file under `dir` as letting their address in.
     pub(crate) fn addressed_on_disk(dir: &Path, project: &str) -> Vec<String> {
         let h = HostRoom::load(dir, project).unwrap().unwrap();
-        h.room.emailed_invites.into_iter().collect()
+        h.room.emailed_invites.into_keys().collect()
     }
 
     /// The key token `h` keeps for the invite `id`, if any.
@@ -11145,11 +11161,17 @@ pub(crate) mod tests {
             "Site\n[host]",
             RoomRole::Viewer,
             "https://yoke.is/join/r#k=a&i=b",
+            None,
         );
         assert_eq!(subject, "Join Site host on Yoke");
         assert_eq!(
             body,
             "You're invited to Site host on Yoke as Viewer.\n\nOpen this on your Mac (works once, within 7 days):\nhttps://yoke.is/join/r#k=a&i=b\n\nWhoever opens this first can join, so don't forward it.\n"
+        );
+        let (_, body) = invite_mail("Site", RoomRole::Viewer, "L", Some("ada@example.com"));
+        assert_eq!(
+            body,
+            "You're invited to Site on Yoke as Viewer.\n\nOpen this on your Mac (works once, within 7 days):\nL\n\nSign in with ada@example.com, the address this invite is for.\nWhoever opens this first can join, so don't forward it.\n"
         );
     }
 
@@ -13616,8 +13638,8 @@ pub(crate) mod tests {
         let d = tempfile::tempdir().unwrap();
         let relay = FakeLinks::default();
         let mut h = host_room(d.path());
-        h.lets_addressee_in("i1");
-        h.lets_addressee_in("i2");
+        h.lets_addressee_in("i1", RoomRole::Viewer);
+        h.lets_addressee_in("i2", RoomRole::Viewer);
         relay.held.borrow_mut().push(single_use("i2", 1, 10, false));
         h.sharing(&relay, 0).unwrap();
         assert_eq!(addressed_on_disk(d.path(), "P"), ["i2"]);
@@ -14310,7 +14332,7 @@ pub(crate) mod tests {
     /// An invite the host had emailed to let its address in: its token.
     fn emailed_token(h: &mut HostRoom) -> String {
         let token = link_token(h);
-        h.lets_addressee_in("inv-2");
+        h.lets_addressee_in("inv-2", RoomRole::Viewer);
         token
     }
 
@@ -14350,6 +14372,7 @@ pub(crate) mod tests {
         h.joined("m1", "Ada", None, RoomRole::Viewer);
         h.admitted_now("m1", &sous).1.unwrap();
         let token = emailed_token(&mut h);
+        h.lets_addressee_in("inv-2", RoomRole::Owner);
         let relay = vouching(serde_json::json!({"addressed": "inv-2", "role": "owner"}));
         let (secret, ask) = key_ask(&h, 1, "m1", &token);
         let out = h.on_frame(ask, &sous, &relay);
@@ -14374,6 +14397,10 @@ pub(crate) mod tests {
             (
                 "removed before",
                 vouching(serde_json::json!({"addressed": "inv-2", "returning": true})),
+            ),
+            (
+                "a higher role than the invite's",
+                vouching(serde_json::json!({"addressed": "inv-2", "role": "owner"})),
             ),
             (
                 "someone else's address",
@@ -14444,6 +14471,33 @@ pub(crate) mod tests {
             assert!(!h.member("m1").is_some_and(|m| m.admitted), "{returning}");
             assert!(!hands_key(&h, &out, &secret, &token), "{returning}");
             assert!(h.room.emailed_invites.is_empty(), "{returning}");
+        }
+    }
+
+    #[test]
+    fn removing_someone_leaves_no_unused_emailed_invite_that_another_account_of_theirs_gets_in_by()
+    {
+        for by_relay in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let sous = FakeSous::default();
+            let mut h = linked_room(d.path());
+            h.joined("m0", "Ada", None, RoomRole::Viewer);
+            h.admitted_now("m0", &sous).1.unwrap();
+            // A second invite to the same address, which they never used.
+            let token = emailed_token(&mut h);
+            let relay = vouching(serde_json::json!({"addressed": "inv-2"}));
+            if by_relay {
+                let out = r#"{"v":1,"seq":1,"from":"relay","type":"member","body":"","member":"m0","left":true,"taken_out":true}"#;
+                h.on_frame(relay_frame(out), &sous, &relay);
+            } else {
+                h.revoke("m0", &relay).unwrap();
+            }
+            let mut h = HostRoom::load(d.path(), "P").unwrap().unwrap();
+            assert!(h.member("m0").is_none(), "{by_relay}");
+            let (secret, ask) = key_ask(&h, 2, "m1", &token);
+            let out = h.on_frame(ask, &sous, &relay);
+            assert!(!h.member("m1").is_some_and(|m| m.admitted), "{by_relay}");
+            assert!(!hands_key(&h, &out, &secret, &token), "{by_relay}");
         }
     }
 
@@ -14722,6 +14776,7 @@ pub(crate) mod tests {
         let mut h = host_room(d.path());
         h.joined("user_a", "Ana", None, RoomRole::Owner);
         h.room.invites.push("old-invite".into());
+        h.lets_addressee_in("old-invite", RoomRole::Viewer);
         h.room.last_seq = 40;
         let r = h.room.moved_to(
             "https://yoke.is/",
@@ -14737,6 +14792,7 @@ pub(crate) mod tests {
             ("https://yoke.is", "org_2", 0)
         );
         assert!(r.invites.is_empty() && r.links.is_empty());
+        assert!(r.emailed_invites.is_empty());
         let from = r.moved_from.unwrap();
         assert_eq!(
             (from.relay, from.room, from.host, from.at),

@@ -7503,7 +7503,7 @@ async fn room_invite_email(
                 if stopped() {
                     return Err("Everything is stopped.".into());
                 }
-                let (subject, body) = room::invite_mail(&name, role, &made.link);
+                let (subject, body) = room::invite_mail(&name, role, &made.link, Some(&email));
                 links::open_mail(&email, &subject, &body).map_err(|_| {
                     "Couldn't open your mail app. Use Copy invite link instead.".into()
                 })
@@ -7543,7 +7543,8 @@ async fn room_join_request(
             let opened = if stopped() {
                 Err("Everything is stopped.".to_string())
             } else {
-                let (subject, body) = room::invite_mail(&name, room::RoomRole::Viewer, &made.link);
+                let (subject, body) =
+                    room::invite_mail(&name, room::RoomRole::Viewer, &made.link, None);
                 links::open_mail(&email, &subject, &body)
                     .map_err(|_| "Couldn't open your mail app, so no invite went.".to_string())
             };
