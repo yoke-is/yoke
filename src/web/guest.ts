@@ -5,6 +5,7 @@ import { askBody, isKeywrap, unwrap } from './keywrap';
 import { isLibrary, LibraryAsks, LIBRARY_OFFLINE, type LibraryAsk } from './library';
 import { channelRefusal, channelsView, readsDue, readsFrame, takeHandout, takePrivate } from './channels';
 import { GENERAL } from '../channelsLogic';
+import { NO_NAME } from '../peopleMentionLogic';
 import type { Member } from '../room';
 import type { Part } from '../canvas/canvasSync';
 import type { Seen } from '../canvas/presence';
@@ -557,5 +558,24 @@ export class GuestRoom {
   }
   /** The host's own name and photo, sent with their agents; null from a Yoke that doesn't (`shared_host` in guest.rs). */
   sharedHost() { const h = (this.record.agents as any)?.host; return typeof h?.name === 'string' && h.name.trim() ? { name: h.name as string, photo: h.photo as string | null } : null; }
-  view() { const { key_ask: _secret, key_token: _token, key_asked: _asked, join_id: _join, fallback: _fallback, channel_keys: _keys, sealed: _sealed, shared: _shared, reads_said: _said, registry, ...record } = this.record; return { ...record, ...(record.admitted && !this.waiting() && !this.removed && !this.deleted && !this.left_org && registry ? { registry } : {}), admitted: !!record.admitted && !this.waiting(), host: this.sharedHost(), channels: channelsView(this.record), connected: this.connected, host_online: this.connected && this.env.now() - this.hostSeen < 45000, removed: this.removed, deleted: this.deleted, left_org: this.left_org, problem: this.problem, outbox: this.record.outbox ?? [], omitted_beads: (this.record.beads as any)?.omitted ?? 0, omitted_open_beads: (this.record.beads as any)?.omitted_open ?? (this.record.beads as any)?.omitted ?? 0 }; }
+  /** Who else is in the project by name, sent with the tasks, which come even while its agents can't be read; none from
+   *  a Yoke that doesn't. The host is there under their Mac's name, left out once `sharedHost` names them. `choices` has
+   *  each member's id, so this person is left out under a new name too; an older Yoke sends the names alone. */
+  private sharedPeople(): string[] {
+    const sent = (this.record.beads as any)?.accountable;
+    const listed: unknown = sent?.choices ?? sent?.people;
+    if (!Array.isArray(listed)) return [];
+    const hostNamed = !!this.sharedHost();
+    return listed
+      .filter((c: any) => (typeof c === 'string' ? !(hostNamed && c === sent.host) : c?.id !== this.record.member))
+      .map((c: any) => (typeof c === 'string' ? c : c?.name))
+      .filter((n: unknown): n is string => typeof n === 'string' && !!n.trim());
+  }
+  /** This person's name as the project's people see it now; the one they joined with until the tasks bring it. */
+  private ownName(): string {
+    const choices: unknown = (this.record.beads as any)?.accountable?.choices;
+    const now = Array.isArray(choices) ? choices.find((c: any) => c?.id && c.id === this.record.member)?.name : null;
+    return typeof now === 'string' && now.trim() && now !== NO_NAME ? now : this.record.name;
+  }
+  view() { const { key_ask: _secret, key_token: _token, key_asked: _asked, join_id: _join, fallback: _fallback, channel_keys: _keys, sealed: _sealed, shared: _shared, reads_said: _said, registry, ...record } = this.record; return { ...record, name: this.ownName(), ...(record.admitted && !this.waiting() && !this.removed && !this.deleted && !this.left_org && registry ? { registry } : {}), admitted: !!record.admitted && !this.waiting(), host: this.sharedHost(), people: this.sharedPeople(), channels: channelsView(this.record), connected: this.connected, host_online: this.connected && this.env.now() - this.hostSeen < 45000, removed: this.removed, deleted: this.deleted, left_org: this.left_org, problem: this.problem, outbox: this.record.outbox ?? [], omitted_beads: (this.record.beads as any)?.omitted ?? 0, omitted_open_beads: (this.record.beads as any)?.omitted_open ?? (this.record.beads as any)?.omitted ?? 0 }; }
 }

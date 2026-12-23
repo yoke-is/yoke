@@ -7,6 +7,9 @@
 
 import { authoredMentions, mentionKey, scriptRuns, withoutShared, type Author, type Mentionable } from "./thread";
 
+/** What a person without a name is called; it names no one, so it is never offered. */
+export const NO_NAME = "Someone with no name";
+
 export interface Person {
   /** Their room member id, when they have one. */
   id?: string;
