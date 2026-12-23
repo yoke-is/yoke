@@ -47,9 +47,11 @@ once Yoke finds its own copy installed and setup complete, it queues **every** o
 ## Which model account pays
 The Mac's own sign-ins: Codex for every review step, Claude Code for the lead. Both must be
 subscriptions, never billed per use. The review's swarm can give its agents another environment or
-account folder than the shell that starts it. So before each run, open a swarm the same way, start
-one Codex and one Claude Code agent in it, have each report the following from where it runs (names
-and yes or no, never a value), and close it:
+account folder than the shell that starts it. So before each run, from that same shell with every
+`KITCHEN_` variable but `KITCHEN_HOME` unset, make an empty folder under `~/.knightwatch/` and do there
+what the CLI does (`cli/src/kitchen.rs`, `playbook.md`): `kitchen open --detach`, whose lead is Claude
+Code, then `kitchen hire probe --role reviewer --backend codex`. Have both report the following from
+where they run (names and yes or no, never a value), then close that swarm by its id:
 - The account folder in use (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, or the default) is the one we mean.
 - `codex login status` says ChatGPT. Neither `OPENAI_API_KEY` nor `CODEX_API_KEY` is set, and Codex's
   config names no `model_provider`.
@@ -106,7 +108,8 @@ AGENTS.md still decides.
 
 ## Steps
 1. **One review by hand** (yoke-f8m9o.1). If Yoke's own copy of the CLI is installed on that Mac, set
-   the project's reviews to Off first, and back to what they were once usage is measured. Pick a small, open, low-risk pull request that waits for
+   the project's reviews to Off first and note on the task what they were. They stay Off until step 2
+   has made Yoke refuse forks: this step's setup could otherwise start Automatic reviews. Pick a small, open, low-risk pull request that waits for
    nothing. Follow the steps above, then record on the task: the pull request, `H`, the verdict, how
    long it took, usage before and after, and which findings were right. Undo: delete the comment, that
    review's folder under `~/.knightwatch/repos/` and `~/.knightwatch/bin/v0.1.0-8/`. Other saved
