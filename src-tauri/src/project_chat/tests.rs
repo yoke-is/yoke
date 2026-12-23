@@ -1423,7 +1423,10 @@ fn a_message_that_is_no_ask_of_one_agent_here_is_no_request() {
     let threads = Threads::new(dir.path());
     let log = Log::new();
     let mut events = Vec::new();
-    for (n, what) in ["elsewhere", "setup", "group", "group"].iter().enumerate() {
+    for (n, what) in ["elsewhere", "setup", "@Dana hi", "group", "group"]
+        .iter()
+        .enumerate()
+    {
         let mut e = host_message(&format!("01HOSTMESSAGE000000000001{n}"), what, Some("ada"));
         if let Event::Sent {
             to,
@@ -1434,7 +1437,7 @@ fn a_message_that_is_no_ask_of_one_agent_here_is_no_request() {
         {
             match *what {
                 "elsewhere" => *to = "another".into(),
-                "setup" => *unwatched = true,
+                "setup" | "@Dana hi" => *unwatched = true,
                 _ => *group_id = Some("g1".into()),
             }
         }
@@ -1442,7 +1445,10 @@ fn a_message_that_is_no_ask_of_one_agent_here_is_no_request() {
     }
     threads.add_from_server(PROJECT, &events).unwrap();
     sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
-    assert_eq!(posted_texts(&log), ["elsewhere", "setup", "group"]);
+    assert_eq!(
+        posted_texts(&log),
+        ["elsewhere", "setup", "@Dana hi", "group"]
+    );
     assert!(log.posted.borrow().iter().all(|b| b.get("to").is_none()));
     assert!(changes(&log).is_empty());
 }

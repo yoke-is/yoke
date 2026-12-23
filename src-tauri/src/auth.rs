@@ -1079,9 +1079,14 @@ pub fn person() -> Result<Option<Person>, AuthError> {
     with(|a| a.person())
 }
 
-/// Who is signed in, if this launch has read it already: never the Keychain or a request.
+/// Who is signed in, if this launch has read it already: never the Keychain or a request, nor a
+/// wait for another call's. While one is under way, `None`.
 pub fn known_person() -> Option<Person> {
-    let auth = AUTH.lock().unwrap_or_else(|e| e.into_inner());
+    let auth = match AUTH.try_lock() {
+        Ok(auth) => auth,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return None,
+    };
     auth.as_ref().and_then(|a| a.person.clone())
 }
 
@@ -2593,5 +2598,20 @@ pub(crate) mod tests {
         k.clear().unwrap();
         assert_eq!(k.get().unwrap(), None);
         k.clear().unwrap();
+    }
+
+    #[test]
+    fn who_is_known_to_be_signed_in_never_waits_for_a_sign_in_under_way() {
+        let (held, holding) = std::sync::mpsc::channel();
+        let sign_in = std::thread::spawn(move || {
+            let _auth = AUTH.lock().unwrap_or_else(|e| e.into_inner());
+            held.send(()).unwrap();
+            std::thread::sleep(Duration::from_secs(3));
+        });
+        holding.recv().unwrap();
+        let asked = Instant::now();
+        assert!(known_person().is_none());
+        assert!(asked.elapsed() < Duration::from_secs(1));
+        sign_in.join().unwrap();
     }
 }

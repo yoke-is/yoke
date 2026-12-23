@@ -21,8 +21,8 @@ static MENTION: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
-/// How long the agents' names are waited for before a message goes: they only settle whose a
-/// shared name is, and the message must not wait long on a slow swarm.
+/// How long the agents' names are waited for before a message goes: the message must not
+/// wait long on a slow swarm, and the names it last gave will do.
 const ROSTER_WAIT: Duration = Duration::from_secs(5);
 
 /// `text` with code and quoted lines blanked out, by `mentionSource`'s rules in src/thread.ts: a
@@ -153,12 +153,23 @@ fn reachable(names: impl Iterator<Item = String>, mac: &str) -> HashSet<String> 
 pub(super) fn says_name(text: &str, name: &str) -> bool {
     let text = MENTION.replace_all(&outside_code(text), " ").to_lowercase();
     let name = name.trim().to_lowercase();
-    let part = |c: char| c.is_alphanumeric() || c == '_';
-    !name.is_empty()
-        && text.match_indices(&name).any(|(at, _)| {
-            !text[..at].chars().next_back().is_some_and(part)
-                && !text[at + name.len()..].chars().next().is_some_and(part)
+    // A letter goes on with a word of its own script: "AP帮我" is AP and a word.
+    let joins = |c: Option<char>, edge: Option<char>| {
+        c.is_some_and(|c| {
+            (c.is_alphanumeric() || c == '_') && edge.is_some_and(|e| e.is_ascii() == c.is_ascii())
         })
+    };
+    // "researcher-2" is shown as "researcher 2".
+    [name.replace('-', " "), name].iter().any(|name| {
+        !name.is_empty()
+            && text.match_indices(name).any(|(at, _)| {
+                !joins(text[..at].chars().next_back(), name.chars().next())
+                    && !joins(
+                        text[at + name.len()..].chars().next(),
+                        name.chars().next_back(),
+                    )
+            })
+    })
 }
 
 /// Whether `text`, sent by `author`, @-mentions people of `project` and nobody else. A handle Yoke
@@ -170,19 +181,21 @@ pub(super) fn only_people(
     context: Option<&str>,
     author: &Author,
 ) -> bool {
-    let mac = bridge.host_author().name;
-    let shown = crate::room::shared_host(crate::auth::known_person(), &mac).name;
+    let shown = || {
+        let mac = bridge.host_author().name;
+        crate::room::shared_host(crate::auth::known_person(), &mac).name
+    };
     only_people_by(bridge, project, text, context, author, shown)
 }
 
-/// [`only_people`], where everyone in the project sees its owner under the name `shown`.
+/// [`only_people`], where everyone in the project sees its owner under the name `shown` gives.
 fn only_people_by(
     bridge: &KitchenBridge,
     project: &Project,
     text: &str,
     context: Option<&str>,
     author: &Author,
-    shown: String,
+    shown: impl FnOnce() -> String,
 ) -> bool {
     let named = mentioned(text);
     if named.is_empty()
@@ -199,7 +212,7 @@ fn only_people_by(
         }
     };
     let names = (members.into_iter()).filter(|m| m.admitted).map(|m| m.name);
-    let people = reachable(names.chain([shown]), &bridge.host_author().name);
+    let people = reachable(names.chain([shown()]), &bridge.host_author().name);
     if !named.iter().all(|n| people.contains(n)) {
         return false;
     }
@@ -209,15 +222,10 @@ fn only_people_by(
         .into_iter()
         .flat_map(|n| handles(n).into_iter().next())
         .collect();
-    // A swarm that can't be read leaves the name to the person.
-    let roster = bridge.kitchen_of(project).and_then(|k| {
-        let said = bridge.kitchen_call_within(&k.host, &k.name, &["status"], ROSTER_WAIT)?;
-        crate::bridge::parse_status(&said)
-    });
-    let mut spoken_to = vec!["Concierge".to_string(), project.chief.clone()];
-    if let Ok(status) = roster {
-        spoken_to.extend(status.agents.into_iter().map(|a| a.name));
-    }
+    let Some(mut spoken_to) = bridge.agent_names(project, ROSTER_WAIT) else {
+        return false;
+    };
+    spoken_to.extend(["Concierge".to_string(), project.chief.clone()]);
     // And the names they are shown under in this project.
     match crate::agents::load_aliases(bridge.store()) {
         Ok(mut all) => spoken_to.extend(
@@ -400,6 +408,10 @@ mod tests {
         assert!(!says_name("believe me", "lee"));
         assert!(says_name("@Dana, Lee?", "lee"));
         assert!(says_name("lee, ask @Lee-Wong", "lee"));
+        // Words in another script run on from a name with no space, and a label has spaces.
+        assert!(says_name("AP帮我问一下 @Lee", "AP"));
+        assert!(says_name("AP에게 @Lee", "AP"));
+        assert!(says_name("researcher 2, ask @Lee", "researcher-2"));
     }
 
     #[test]
@@ -421,7 +433,7 @@ mod tests {
     fn the_projects_owner_is_known_by_their_profile_and_their_macs_name() {
         let s = shared();
         let by = |text: &str| {
-            let shown = "DROdio".to_string();
+            let shown = || "DROdio".to_string();
             only_people_by(&s.rig.bridge, &s.project, text, None, &guest(), shown)
         };
         assert!(by("@DROdio ready?"));
@@ -442,24 +454,25 @@ mod tests {
         assert!(of(&["Mark Ku", "DROdio"], "Mark Lee").contains("mark"));
     }
 
+    /// A slow swarm is known by the agents it last listed; one never read could have any name.
     #[test]
-    fn a_swarm_that_does_not_answer_holds_a_message_a_few_seconds_at_most() {
+    fn a_swarm_that_does_not_answer_is_known_by_its_last_agents_within_seconds() {
         let s = shared();
-        fs::write(s.rig.dir.path().join("on-status"), "exec sleep 60").unwrap();
-        let started = std::time::Instant::now();
-        assert!(only_people_by(
-            &s.rig.bridge,
-            &s.project,
-            "@Lee hi",
-            None,
-            &guest(),
-            "Pat".into()
-        ));
-        assert!(
-            started.elapsed() < ROSTER_WAIT * 4,
-            "{:?}",
-            started.elapsed()
-        );
+        let hang = || fs::write(s.rig.dir.path().join("on-status"), "exec sleep 60").unwrap();
+        let people = |text: &str| {
+            let started = std::time::Instant::now();
+            let (b, shown) = (&s.rig.bridge, || "Pat".to_string());
+            let people = only_people_by(b, &s.project, text, None, &guest(), shown);
+            assert!(started.elapsed() < ROSTER_WAIT * 4, "{text}");
+            people
+        };
+        hang();
+        assert!(!people("@Lee, never read"));
+        fs::remove_file(s.rig.dir.path().join("on-status")).unwrap();
+        s.rig.bridge.status(&s.project).unwrap();
+        hang();
+        assert!(people("@Lee ready?"));
+        assert!(!people("can you get otter to help @Lee?"));
     }
 
     #[test]

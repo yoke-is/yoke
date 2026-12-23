@@ -341,6 +341,8 @@ pub struct KitchenBridge {
     /// overwritten, so a passing problem can't wipe the user's settings.
     persist: bool,
     last_lookup: Mutex<Option<Instant>>,
+    /// The agents each project's swarm listed when last read, by project id.
+    last_agents: Mutex<HashMap<String, Vec<String>>>,
     /// This Mac only joins a room as a guest: it runs no tools and never looks
     /// for them (spec D2).
     guest: AtomicBool,
@@ -422,6 +424,7 @@ impl KitchenBridge {
             swarm_failures: Mutex::new(Default::default()),
             persist,
             last_lookup: Mutex::new(None),
+            last_agents: Mutex::new(HashMap::new()),
             guest: AtomicBool::new(false),
             canvas_lock: Mutex::new(()),
             recovery_locks: Mutex::new(HashMap::new()),
@@ -1681,8 +1684,25 @@ impl KitchenBridge {
     }
 
     pub fn status(&self, project: &Project) -> Result<KitchenStatus> {
+        self.status_within(project, CALL_TIMEOUT)
+    }
+
+    fn status_within(&self, project: &Project, timeout: Duration) -> Result<KitchenStatus> {
         let k = self.kitchen_of(project)?;
-        parse_status(&self.kitchen_call(&k.host, &k.name, &["status"])?)
+        let status =
+            parse_status(&self.kitchen_call_within(&k.host, &k.name, &["status"], timeout)?)?;
+        let names = status.agents.iter().map(|a| a.name.clone()).collect();
+        (self.last_agents.lock().unwrap()).insert(project.id.clone(), names);
+        Ok(status)
+    }
+
+    /// The names of `project`'s agents: as its swarm lists them within `timeout`, else as it last
+    /// did since Yoke started. `None` when it never has.
+    pub(crate) fn agent_names(&self, project: &Project, timeout: Duration) -> Option<Vec<String>> {
+        if let Err(e) = self.status_within(project, timeout) {
+            eprintln!("yoke: the agents of {}: {e}", project.name);
+        }
+        self.last_agents.lock().unwrap().get(&project.id).cloned()
     }
 
     /// Ticket the project's chief of staff with `text`; returns the message id
