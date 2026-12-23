@@ -471,10 +471,14 @@ mod tests {
         assert_eq!(told.len(), 1);
         assert!(told[0].contains(&"sous".to_string()), "{told:?}");
         assert_eq!(
-            told[0].last().unwrap(),
-            "Yoke notice, not from a person: Yoke retired ph-74, idle for 2 h 5 min. Still \
-             assigned to it: task-run (Draw the map), blocked. Yoke found no open pull request or \
-             running job of its. No action is needed. Make your entire final message exactly SILENT."
+            *told[0].last().unwrap(),
+            format!(
+                "Yoke notice, not from a person: Yoke retired ph-74, idle for 2 h 5 min. Still \
+                 assigned to it: task-run (Draw the map), blocked. Yoke found no open pull request or \
+                 running job of its. No action is needed. Make your entire final message exactly \
+                 SILENT.\n\n{}",
+                crate::waiting::ahead(&s.project.id, "sous")
+            )
         );
     }
 
