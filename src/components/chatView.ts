@@ -19,7 +19,7 @@ import { beadIdsIn, beadLabel, pillDot, type Column } from "../boardLogic";
 import { workLine, type WorkState } from "../workStateLogic";
 import { beadChip } from "./beadChip";
 import { markIcon } from "./beadMark";
-import { agentGroupsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMessage, goOn, inWindow, interruptCook, interruptState, isAskingAgain, isCancelling, projectCooks, threadTurns, writableAgents } from "../chat";
+import { agentGroupsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMessage, goOn, inWindow, interruptCook, interruptState, isAskingAgain, isCancelling, projectCooks, stillSending, threadTurns, writableAgents } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
 import { inCardOnly } from "../cardChatLogic";
 import { isSelectionBlock } from "../drag/selection";
@@ -34,6 +34,7 @@ import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
 import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, canDelete, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
+import { sendingTurns } from "./sendingTurns";
 import { projectAccountableHost } from "./projectAccountable";
 import { peopleMentions } from "../people";
 import { isPersonMention, mentionAuthor, spacedNameRuns, type PersonMention } from "../peopleMentionLogic";
@@ -326,7 +327,8 @@ export function chatView(p: Project): HTMLElement {
   // A message asked for from elsewhere is drawn even when it is older than the window.
   // So is a Concierge question (a reply, post or bot line) still waiting on the person: its event
   // id is its turn's id. Waiting agent lines are placed separately (see `chatMessages`).
-  const wanted = waitingAsks(chat.threads.get(p.id) ?? [], viewer, writableAgents(p)).filter((e) => e.type !== "agent_chat").map((e) => firstId.get(e.id) ?? e.id);
+  const asks = waitingAsks(chat.threads.get(p.id) ?? [], viewer, writableAgents(p));
+  const wanted = asks.filter((e) => e.type !== "agent_chat").map((e) => firstId.get(e.id) ?? e.id);
   for (const key of answerIds) wanted.push(firstId.get(key) ?? key);
   // So is each unopened message that @-mentions the viewer, so its blue mark can be drawn.
   const mentioned = mentionMarks(turns, viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p));
@@ -360,7 +362,7 @@ export function chatView(p: Project): HTMLElement {
   s.pill ??= newMessagesPill(p.id, s);
   const seen = { channel: currentChannel(p.id), ids: new Set(turns.flatMap((t) => [t.id, ...t.replies.map((r) => r.key)])) };
   const show = (): string | null => {
-    mount(col, sameAsBefore(col, [noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier!] : []), ...messages, startHere(p), ...pendingTurns(p), ...promptCards(p), ...waitingCards(p), activityProblem(p), sendProblem(p)]));
+    mount(col, sameAsBefore(col, [noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier!] : []), ...messages, startHere(p), ...pendingTurns(p), ...sendingTurns(p), ...promptCards(p), ...waitingCards(p), activityProblem(p), sendProblem(p)]));
     placeHelpEmails(col);
     redrawListen(col);
     if (s.el.firstChild !== col || s.el.childNodes.length !== 1) s.el.replaceChildren(col);
@@ -432,7 +434,7 @@ export function chatView(p: Project): HTMLElement {
   // What waits on the person, by message id, so a channel not on screen still says it has some.
   const unsent = guest ? state.joined?.outbox ?? [] : [];
   // A message that @-mentions them is counted apart, in blue: it asks for their attention, not their answer.
-  const waitingIds = new Set([...unsent.filter(notSent).map((m) => m.id), ...answerIds, ...waitingAsks(chat.threads.get(p.id) ?? [], viewer, writableAgents(p)).map((e) => e.id)]);
+  const waitingIds = new Set([...unsent.filter(notSent).map((m) => m.id), ...answerIds, ...asks.map((e) => e.id)]);
   const mentionIds = new Set(mentionMarks(chatTurns(p), viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p)).map((t) => t.id));
   const body = (s.box ??= h("div", { class: "thread-box" }));
   mount(body, [hasChannels(p.id) ? channelsPanel(p, [...chatTurns(p), ...unsent], waitingIds, projectCooks(p), admittedMembers(p).map((m) => ({ id: m.id, label: m.name, old: needsYokeUpdate(p, m.id) })), mentionIds) : null, s.el, s.rail.el, s.pill]);
@@ -1066,7 +1068,7 @@ export function dropScrollers(keep: Set<string>) {
   for (const id of scrollers.keys()) if (!keep.has(id)) scrollers.delete(id);
 }
 
-function time(at: number, hour: "numeric" | "2-digit" = "numeric"): string {
+export function time(at: number, hour: "numeric" | "2-digit" = "numeric"): string {
   return new Date(at).toLocaleTimeString([], { hour, minute: "2-digit" });
 }
 
@@ -1079,6 +1081,34 @@ function messageSecretLink(p: Project, id: string, author: string, read: () => s
     text: stripMarkers(read()),
   }), "secret-link-button message-secret-link", "styled");
   return share && focusKeyed(share, `message-secret-link:${p.id}:${id}`);
+}
+
+/** A sent message's words as its bubble draws them: Markdown, with people, agents, groups and tasks as pills. */
+export function sentWords(p: Project, body: string, roster: Mentionable[], scope: string, tools?: ReturnType<typeof imageTools>): HTMLElement[] {
+  // Mark whole source mentions before Markdown splits adjacent text into separate runs.
+  let marker = "\uE000";
+  for (let suffix = 0; body.includes(marker); suffix++) marker = `\uE000${suffix}\uE001`;
+  const handles: string[] = [];
+  const marked = splitMentions(body, roster).map((run) => {
+    if (!run.mention) return run.text;
+    return `${marker}${handles.push(run.text) - 1}${marker}`;
+  }).join("");
+  const markedMention = new RegExp(`${marker}(\\d+)${marker}`, "g");
+  const literal = (run: string) => run.replace(markedMention, (_, index) => handles[Number(index)]);
+  const paint = withArci((run) => run.split(marker).flatMap((part, i) => {
+    if (!part) return [];
+    if (i % 2) {
+      const written = handles[Number(part)];
+      const person = roster.filter(isPersonMention).find((k) => handleKey(k.handle) === handleKey(written.slice(1)));
+      const group = person ? undefined : roster.filter(isGroupMention).find((k) => k.handle === written.slice(1).toLowerCase());
+      if (person) return [personMentionPill(p, person, written)];
+      // An agent's @name is its pill, as a reply's mention of it is: pressing it opens the agent.
+      const agent = group ? undefined : agentMentionPill(p, written);
+      return [agent ?? h("span", { class: "mention", ...(group ? { title: group.label } : {}) }, written)];
+    }
+    return agentRuns(p, unwrapPills(beadRuns(p, part)));
+  }));
+  return markdown(marked, paint, undefined, scope, tools, p.id, literal);
 }
 
 /** A turn's nodes; each status line under the message (`.working`) names it in `data-for`, since it sits beside the message's node, not inside. */
@@ -1113,29 +1143,6 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const files = sentAttachments(t.text);
     const body = files ? files.body : t.text;
     const roster = t.author.role === "guest" ? knownMentions(p, "guest") : known;
-    // Mark whole source mentions before Markdown splits adjacent text into separate runs.
-    let marker = "\uE000";
-    for (let suffix = 0; body.includes(marker); suffix++) marker = `\uE000${suffix}\uE001`;
-    const handles: string[] = [];
-    const marked = splitMentions(body, roster).map((run) => {
-      if (!run.mention) return run.text;
-      return `${marker}${handles.push(run.text) - 1}${marker}`;
-    }).join("");
-    const markedMention = new RegExp(`${marker}(\\d+)${marker}`, "g");
-    const literal = (run: string) => run.replace(markedMention, (_, index) => handles[Number(index)]);
-    const paint = withArci((run) => run.split(marker).flatMap((part, i) => {
-      if (!part) return [];
-      if (i % 2) {
-        const written = handles[Number(part)];
-        const person = roster.filter(isPersonMention).find((k) => handleKey(k.handle) === handleKey(written.slice(1)));
-        const group = person ? undefined : roster.filter(isGroupMention).find((k) => k.handle === written.slice(1).toLowerCase());
-        if (person) return [personMentionPill(p, person, written)];
-        // An agent's @name is its pill, as a reply's mention of it is: pressing it opens the agent.
-        const agent = group ? undefined : agentMentionPill(p, written);
-        return [agent ?? h("span", { class: "mention", ...(group ? { title: group.label } : {}) }, written)];
-      }
-      return agentRuns(p, unwrapPills(beadRuns(p, part)));
-    }));
     // The host's own window, for a file the host attached: a guest can name any path.
     const hostFiles = roleIn(p.id) === "host" && t.author.role === "host";
     // Keep reads the file on this Mac, so only in a project here (`attached_in` in library.rs).
@@ -1169,7 +1176,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
       h(
         "div",
         { class: "bubble" },
-        ...markdown(marked, paint, undefined, `${p.id}:${t.id}`, mine ? undefined : imageTools(p, t.id), p.id, literal),
+        ...sentWords(p, body, roster, `${p.id}:${t.id}`, mine ? undefined : imageTools(p, t.id)),
         // A guest's message names its files itself: the host's Finder never goes where a guest points it.
         files ? sentAttachmentStrip(
           files.files, p.id, hostFiles, t.id,
@@ -1594,7 +1601,7 @@ export function memoryChip(key: string, project: string): HTMLElement {
 /** A new project's empty chat: what to ask, and the host's way to invite people. */
 function startHere(p: Project): HTMLElement | null {
   const events = chat.threads.get(p.id);
-  if (isGuestIn(p.id) || !events) return null;
+  if (isGuestIn(p.id) || !events || stillSending(p).length) return null;
   // Questions asked about a selection stay in their Ask window, so they leave the chat empty.
   const asked = askWindowOnly(p);
   if (events.some((e) => !asked.has((e as { id?: string }).id ?? ""))) return null;

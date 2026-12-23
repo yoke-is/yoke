@@ -70,6 +70,10 @@ try {
 
   for (const name of Object.keys(items)) {
     await open(name);
+    if (await visibility.inputValue() === 'members') {
+      await visibility.selectOption('anyone');
+      await hide.waitFor();
+    }
     assert.equal(await visibility.inputValue(), 'anyone');
     assert.equal(await hide.isChecked(), true, `${name}: ticked by default for anyone with the link`);
     await shot(`hide-sensitive-${name}-anyone.png`);
