@@ -328,8 +328,17 @@ describe("@ a cook", () => {
     expect(call.mock.calls.filter(([c, a]) => c === "chat_send" && (a as { text: string }).text === m.GO_ON).length).toBe(1);
   });
 
+  it("names the prompt an agent is stopped at, though it still looks busy", async () => {
+    const m = await load();
+    m.chat.threads.set("p", [{ type: "sent", id: "m1", at: Date.now() - 11 * 60_000, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1" }]);
+    m.chat.stillAsking.set("p", new Set(["m1"]));
+    m.chat.atPrompt.set("p", new Set(["m1"]));
+    expect(m.draw().querySelector(".working")!.textContent).toContain("Waiting for Builder, who is stopped at a prompt, 11 min");
+  });
+
   it("asks again about the same message, without sending a new one", async () => {
     const m = await load();
+    m.chat.stillAsking.set("p", new Set());
     m.chat.threads.set("p", [{ type: "sent", id: "m1", at: Date.now() - 11 * 60_000, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1" }]);
     const again = [...m.draw().querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Ask again")!;
     again.click();

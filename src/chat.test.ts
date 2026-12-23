@@ -90,6 +90,30 @@ describe("startPolling", () => {
 });
 
 describe("still asking", () => {
+  it("draws once the first reply poll says nothing is asked about, though nothing else changed", async () => {
+    vi.resetModules();
+    vi.useFakeTimers();
+    try {
+      const app = await import("./app");
+      const { chat, startPolling } = await import("./chat");
+      (app.state as { projects: unknown[] }).projects = [{ id: "sa" }];
+      chat.threads.set("sa", [{ type: "sent", id: "m1", at: Date.now(), text: "hi", to: "sa", label: "Concierge" }]);
+      vi.mocked(app.call).mockImplementation(((cmd: string) =>
+        cmd !== "chat_poll" ? new Promise(() => {}) : Promise.resolve({ events: null, errors: [], cursor: null, full: false, still_asking: [], at_prompt: [] })) as never);
+      vi.mocked(app.render).mockClear();
+      startPolling();
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(chat.stillAsking.has("sa")).toBe(true);
+      const drawn = vi.mocked(app.render).mock.calls.length;
+      expect(drawn).toBeGreaterThan(0);
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(app.render).toHaveBeenCalledTimes(drawn);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps what each reply poll names, draws a change, and counts nothing as asked about when a poll fails", async () => {
     vi.resetModules();
     vi.useFakeTimers();

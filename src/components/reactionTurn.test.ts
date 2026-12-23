@@ -53,6 +53,7 @@ describe("a reaction to an image is feedback, not a question", () => {
   });
 
   it("still waits for an answer to a reply that only quotes a message", async () => {
+    (await import("../chat")).chat.stillAsking.set("p", new Set());
     expect(await view({ type: "sent", id: "r1", at: Date.now(), text: "👍", to: "p", label: "Concierge", context: message })).toContain("Waiting for");
     expect(await view({ type: "sent", id: "r1", at: Date.now() - 11 * 60 * 1000, text: "👍", to: "p", label: "Concierge", context: message })).toContain("No answer");
   });

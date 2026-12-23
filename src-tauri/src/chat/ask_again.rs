@@ -976,6 +976,34 @@ mod tests {
     }
 
     #[test]
+    fn between_retries_far_apart_an_answered_prompt_is_noticed_within_half_a_minute() {
+        let s = Swarm::on("box");
+        s.message("m1", "t0");
+        let screen = |lines: &[&str]| {
+            let peek = serde_json::json!({"state": "idle", "lines": lines});
+            fs::write(s.rig.dir.path().join("peek.json"), peek.to_string()).unwrap();
+        };
+        screen(&["Ready"]);
+        s.says(
+            &[("sous", idle())],
+            &[("t0", "sous", "delivered"), ("t1", "sous", "completed")],
+        );
+        assert_eq!(went(&s, [10, 30, 70, 150, 310, 630, 1270, 2550]).len(), 8);
+        // The next is due at 5110 s.
+        screen(&[
+            "Do you want to proceed?",
+            "❯ 1. Yes",
+            "  2. No, and tell Claude what to do differently (esc)",
+        ]);
+        assert_eq!(went(&s, [2850]), Vec::<u64>::new());
+        assert_eq!(at_prompt(&s, 2850), ["m1"]);
+        screen(&["Ready"]);
+        assert_eq!(went(&s, [2880]), Vec::<u64>::new());
+        assert!(at_prompt(&s, 2880).is_empty());
+        assert_eq!(asking(&s, 2880), ["m1"]);
+    }
+
+    #[test]
     fn one_poll_looks_at_only_a_few_of_the_messages_left_waiting() {
         let s = Swarm::on(LOCAL);
         for id in ["m1", "m2", "m3"] {

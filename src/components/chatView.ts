@@ -1286,8 +1286,9 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   const asking = chat.stillAsking.get(p.id);
   const looked = (waited === "slow" || !!tried) && lookedFor(t, Date.now());
   const trying = looked && !!asking?.has(t.id);
-  // Just opened, Yoke hasn't said yet: only the wait shows, not that no answer came.
-  const unknown = looked && !asking && !tried?.stopped && roleIn(p.id) === "host";
+  // Just opened, Yoke hasn't said yet: only the wait shows, not that no answer came. An interrupted
+  // message is never asked about, so nothing is left to hear.
+  const unknown = looked && !asking && !tried?.stopped && roleIn(p.id) === "host" && !(t.cook && stoppedSince(chat.threads.get(p.id) ?? [], t));
   const wait = (trying || unknown) && waited === "slow" ? "working" : waited;
   // Shown above the wait it restarted, so the person sees their press took.
   const again = wait === "working" || wait === "slow" ? askedAgainNote(t, name, grouped, trying) : [];

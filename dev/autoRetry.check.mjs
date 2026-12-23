@@ -47,7 +47,8 @@ try {
     }
     return out;
   });
-  await page.waitForFunction(() => document.querySelectorAll('.asked-again').length === 3 && !document.querySelector('.working.slow'));
+  await page.waitForFunction(() => document.querySelectorAll('.asked-again').length === 3 && document.body.innerText.includes('Still trying: '));
+  assert.equal(await page.locator('.working.slow').count(), 0);
   const under = await linesUnder('01AUTORETRY');
   console.log(`Under the message: ${JSON.stringify(under)}`);
   assert.match(under[0] ?? '', /^Retry 2 of 13 at /, `The message says which retry it is on: ${JSON.stringify(under)}`);
