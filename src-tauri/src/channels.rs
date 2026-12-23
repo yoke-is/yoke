@@ -1144,6 +1144,7 @@ mod tests {
             at: 0,
             file: "f".into(),
             text: "unasked".into(),
+            by_concierge: false,
         };
         assert_eq!(
             private_of(&v, &reply("m1")).map(|c| &c.id),

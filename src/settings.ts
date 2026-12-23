@@ -268,7 +268,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     if (view === el) onAccountsRead?.(list, sequence);
   });
   stopMacs?.();
-  const macs = macsSection(call, { list: ownProjects, forget: async (p) => (await import("./app")).forgetMac(p) });
+  const macs = macsSection(call, { list: ownProjects, forget: async (p) => (await import("./app")).forgetMac(p) }, async (id, part) => (await import("./components/dialogs")).openAddOnMac(id, part));
   stopMacs = macs.stop;
   const knightwatch = knightwatchSection(call, ownProjects);
   const phone = phoneSection(call);
