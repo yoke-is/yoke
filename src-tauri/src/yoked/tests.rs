@@ -1335,6 +1335,155 @@ fn a_claude_code_agent_asks_the_nodes_tools_over_its_own_stdin_and_stdout() {
     assert_eq!(report["text"], "hello over stdio");
 }
 
+/// A stand-in `codex app-server` that, in its turn, calls the node's whoami and report tools as
+/// Codex asks its client's own, and records each answer.
+const TOOL_CODEX: &str = r#"#!/bin/sh
+[ "$1" = login ] && { echo 'Logged in'; exit 0; }
+call() {
+  printf '{"id":%s,"method":"item/tool/call","params":{"threadId":"t1","turnId":"u1","callId":"c%s","namespace":null,"tool":"%s","arguments":%s}}\n' "$1" "$1" "$2" "$3"
+}
+while read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*) echo '{"id":1,"result":{}}' ;;
+    *'"method":"config/read"'*) echo '{"id":2,"result":{"config":{}}}' ;;
+    *'"method":"thread/start"'*)
+      printf '%s\n' "$line" > thread.txt
+      echo '{"id":3,"result":{"thread":{"id":"t1"}}}' ;;
+    *'"method":"turn/start"'*)
+      echo '{"id":4,"result":{}}'
+      echo '{"method":"turn/started","params":{"threadId":"t1","turn":{"id":"u1","status":"inProgress"}}}'
+      call 60 whoami '{}' ;;
+    *'"id":60'*) printf '%s\n' "$line" >> tools.txt; call 61 report '{"text":"hello from codex"}' ;;
+    *'"id":61'*)
+      printf '%s\n' "$line" >> tools.txt
+      echo '{"method":"turn/completed","params":{"threadId":"t1","turn":{"id":"u1","status":"completed"}}}' ;;
+  esac
+done
+echo ended > ended.txt
+"#;
+
+#[test]
+fn a_codex_agent_asks_the_nodes_tools_over_its_own_stdin_and_stdout() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let bin = home.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(bin.join("codex"), TOOL_CODEX).unwrap();
+    fs::set_permissions(bin.join("codex"), fs::Permissions::from_mode(0o755)).unwrap();
+    let n = node(
+        home.path(),
+        Arc::new(StandInKitchen::default()),
+        Timing::default(),
+    );
+    let _end = EndAgents(n.shared.clone());
+    let mut c = Client::connected(&n);
+    let work = home.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let r = c.ask(
+        "t1",
+        "agent.start",
+        json!({"name": "Atlas", "project": "p1", "folder": work, "prompt": "work", "runtime": "codex",
+               "autonomy": "teammate"}),
+    );
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    assert_eq!(file_when_written(&work.join("ended.txt")), "ended\n");
+    let thread: Value =
+        serde_json::from_str(&fs::read_to_string(work.join("thread.txt")).unwrap()).unwrap();
+    let offered = thread["params"]["dynamicTools"].as_array().unwrap();
+    let names: Vec<&str> = offered
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["whoami", "report"]);
+    // Each call is answered on its stdin, as the agent the node started.
+    let answers: Vec<Value> = fs::read_to_string(work.join("tools.txt"))
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(answers.len(), 2, "{answers:?}");
+    assert!(
+        answers.iter().all(|a| a["result"]["success"] == true),
+        "{answers:?}"
+    );
+    let who = answers[0]["result"]["contentItems"][0]["text"].as_str();
+    let who: Value = serde_json::from_str(who.unwrap()).unwrap();
+    assert_eq!(
+        who,
+        json!({"agent": "t1", "name": "Atlas", "project": "p1"})
+    );
+    // Its report was logged before it was answered, as its own.
+    let events = n.shared.lock().events_after(0).unwrap();
+    let report = events
+        .iter()
+        .map(body)
+        .find(|e| e["kind"] == "agent.report")
+        .expect("a report");
+    assert_eq!(report["agent"], "t1");
+    assert_eq!(report["name"], "Atlas");
+    assert_eq!(report["text"], "hello from codex");
+}
+
+/// A stand-in `codex app-server` Concierge that, in its turn, asks the node to start a helper and
+/// records the answer. The helper it starts (prompt "help") just ends its turn.
+const CONCIERGE_CODEX: &str = r#"#!/bin/sh
+[ "$1" = login ] && { echo 'Logged in'; exit 0; }
+ended() {
+  echo '{"method":"turn/completed","params":{"threadId":"t1","turn":{"id":"u1","status":"completed"}}}'
+}
+while read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*) echo '{"id":1,"result":{}}' ;;
+    *'"method":"config/read"'*) echo '{"id":2,"result":{"config":{}}}' ;;
+    *'"method":"thread/start"'*) echo '{"id":3,"result":{"thread":{"id":"t1"}}}' ;;
+    *'"method":"turn/start"'*)
+      echo '{"id":4,"result":{}}'
+      echo '{"method":"turn/started","params":{"threadId":"t1","turn":{"id":"u1","status":"inProgress"}}}'
+      case "$line" in
+        *'"text":"help"'*) ended ;;
+        *) echo '{"id":70,"method":"item/tool/call","params":{"threadId":"t1","turnId":"u1","callId":"c70","namespace":null,"tool":"start_agent","arguments":{"name":"helper","prompt":"help"}}}' ;;
+      esac ;;
+    *'"id":70'*) printf '%s\n' "$line" > answer.tmp; mv answer.tmp answer.txt; ended ;;
+  esac
+done
+"#;
+
+#[test]
+fn a_codex_concierge_starts_an_agent_over_its_own_stdin_and_stdout() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let bin = home.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(bin.join("codex"), CONCIERGE_CODEX).unwrap();
+    fs::set_permissions(bin.join("codex"), fs::Permissions::from_mode(0o755)).unwrap();
+    let n = node(
+        home.path(),
+        Arc::new(StandInKitchen::default()),
+        Timing::default(),
+    );
+    let _end = EndAgents(n.shared.clone());
+    let mut c = Client::connected(&n);
+    let work = home.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let r = c.ask(
+        "con",
+        "agent.start",
+        json!({"name": "Lead", "project": "p1", "folder": work, "prompt": "lead", "runtime": "codex",
+               "role": "concierge", "autonomy": "teammate"}),
+    );
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    // The start is answered later, from its own thread, to the numbered call it answers.
+    let answer = file_when_written(&work.join("answer.txt"));
+    let answer: Value = serde_json::from_str(&answer).unwrap();
+    assert_eq!(answer["id"], 70);
+    assert_eq!(answer["result"]["success"], true, "{answer}");
+    let started = answer["result"]["contentItems"][0]["text"].as_str();
+    let started: Value = serde_json::from_str(started.unwrap()).unwrap();
+    assert_eq!(started["agent"], "con-helper");
+    let list = body(&c.ask("l", "agent.list", json!({})));
+    assert!(list.to_string().contains("con-helper"), "{list}");
+}
+
 /// A stand-in Claude Code Concierge that, in its turn, asks the node over its own stdout to start
 /// a helper, then to report for another project, and records each answer. The helper it starts
 /// (prompt "help") just ends its turn.
@@ -5343,6 +5492,40 @@ fn an_agents_reports_are_capped_each_and_in_all() {
 }
 
 #[test]
+fn a_report_with_no_words_is_refused_and_not_recorded() {
+    let want = crate::adapters::Want {
+        id: "a1",
+        name: "a1",
+        folder: Path::new("/"),
+        model: None,
+        effort: None,
+        resume: None,
+        access: crate::adapters::Access::Ask,
+        tools: agents::tools_for(Default::default()),
+    };
+    let mut codex = crate::adapters::adapter("codex").unwrap().protocol(&want);
+    let tools = CountReports::default();
+    // Codex hands on whatever its model sent, an object or not.
+    let mut report = |arguments: Value| {
+        let ask = json!({"id": 1, "method": "item/tool/call",
+                         "params": {"tool": "report", "arguments": arguments}});
+        let step = codex.read(&ask.to_string());
+        let [crate::adapters::Event::Call { id, tool, args }] = &step.events[..] else {
+            panic!("no call: {step:?}");
+        };
+        agents::as_tool_result(&agents::answer(&an_agent("a1"), id, tool, args, &tools))
+    };
+    let bad = json!([{}, {"text": 5}, {"text": " \n"}, [1], "hi"]);
+    for bad in bad.as_array().unwrap() {
+        let why = "Nothing was reported. Send what to tell them as words in \"text\".";
+        assert_eq!(report(bad.clone()).unwrap_err(), why, "{bad}");
+    }
+    assert_eq!(*tools.0.lock().unwrap(), 0, "nothing was recorded");
+    assert!(report(json!({"text": "build is broken"})).is_ok());
+    assert_eq!(*tools.0.lock().unwrap(), 1);
+}
+
+#[test]
 fn an_agents_output_log_keeps_only_its_first_part() {
     let mut from = std::io::Cursor::new(vec![b'x'; 100]);
     let mut to = Vec::new();
@@ -5828,6 +6011,27 @@ fn a_failed_listing_at_start_up_keeps_a_running_agent_running() {
     super::tree::end(pid, None, Duration::ZERO);
     assert_eq!(after.list()[0].life, Life::Exited);
     assert!(after.running_listed().unwrap().is_empty());
+}
+
+#[test]
+fn a_listing_that_skipped_a_running_agent_at_start_up_keeps_it_running() {
+    use super::agents::Agents;
+    let home = tempfile::tempdir().unwrap();
+    let pid = survivor(home.path(), "sleep 60\n");
+    let _end = EndSession(pid);
+    let dir = home.path().join("yoked");
+    Agents::open_listing(&dir, listed_only_this).unwrap();
+    let saved: Value =
+        serde_json::from_slice(&fs::read(dir.join("agents/agents.json")).unwrap()).unwrap();
+    assert_eq!(saved["a1"]["life"], "running");
+    // So the node opened next still counts it, and isn't replaced under it.
+    let n = node(
+        home.path(),
+        Arc::new(StandInKitchen::default()),
+        Timing::default(),
+    );
+    let r = Client::connected(&n).ask("u1", "node.replace", json!({}));
+    assert_eq!(body(&r)["replacing"], false, "{r:?}");
 }
 
 #[test]
