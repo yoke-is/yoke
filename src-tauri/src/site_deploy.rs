@@ -1253,7 +1253,7 @@ pub(crate) fn no_token(e: String) -> String {
     match crate::auth::no_token(&e) {
         NoToken::SignedOut => "Sign up or log in to Yoke to deploy.",
         NoToken::NotSetUp => "This copy of Yoke isn't set up for signing in, so it can't deploy.",
-        NoToken::Keychain => "Yoke couldn't use the sign-in in your Keychain, so nothing was deployed. Deploy again, and allow Yoke if your Mac asks.",
+        NoToken::Keychain => "Yoke couldn't read or save your sign-in in the Keychain, so nothing was deployed. Deploy again, and allow Yoke if your Mac asks. If it keeps happening, log in again.",
         NoToken::Unchecked => "Yoke couldn't check your sign-in, so nothing was deployed. Check the connection and deploy again.",
     }
     .into()
@@ -1263,12 +1263,12 @@ pub(crate) fn no_token(e: String) -> String {
 pub(crate) fn not_rolled_back(e: String) -> Outcome {
     use crate::auth::NoToken;
     if e == OTHER_ACCOUNT {
-        return refused("Someone else signed in to Yoke after you pressed Roll back, so nothing was rolled back. Press it again to roll back from the account signed in now.");
+        return refused("Someone else signed in to Yoke after you pressed Roll back, so nothing was rolled back. Log in with the account that deployed this preview to roll it back.");
     }
     refused(match crate::auth::no_token(&e) {
         NoToken::SignedOut => "Log in to Yoke to roll the preview back.",
         NoToken::NotSetUp => "This copy of Yoke isn't set up for signing in, so it can't roll the preview back.",
-        NoToken::Keychain => "Yoke couldn't use the sign-in in your Keychain, so nothing was rolled back. Try again, and allow Yoke if your Mac asks.",
+        NoToken::Keychain => "Yoke couldn't read or save your sign-in in the Keychain, so nothing was rolled back. Try again, and allow Yoke if your Mac asks. If it keeps happening, log in again.",
         NoToken::Unchecked => "Yoke couldn't check your sign-in, so nothing was rolled back. Check the connection and try again.",
     })
 }
@@ -1317,11 +1317,12 @@ impl DeployAccount {
         Self { person, ..self }
     }
 
-    /// The settled account's name for the log: nobody's, if someone else is signed in by now.
+    /// The settled account's name for the log: nobody's, if someone else is signed in by now or the
+    /// token didn't say whose it is.
     pub(crate) fn by(&self) -> Option<String> {
         let began = self.began.get()?;
         let (user, name) = (self.person)()?;
-        began.as_ref().is_none_or(|b| *b == user).then_some(name)
+        (began.as_ref() == Some(&user)).then_some(name)
     }
 
     /// Settle now whose change this is, or give the error that kept anyone from being named: left
@@ -1893,8 +1894,8 @@ pub(crate) mod tests {
             ),
             (
                 keychain,
-                "Yoke couldn't use the sign-in in your Keychain, so nothing was deployed. Deploy again, and allow Yoke if your Mac asks.",
-                "Yoke couldn't use the sign-in in your Keychain, so nothing was rolled back. Try again, and allow Yoke if your Mac asks.",
+                "Yoke couldn't read or save your sign-in in the Keychain, so nothing was deployed. Deploy again, and allow Yoke if your Mac asks. If it keeps happening, log in again.",
+                "Yoke couldn't read or save your sign-in in the Keychain, so nothing was rolled back. Try again, and allow Yoke if your Mac asks. If it keeps happening, log in again.",
             ),
         ] {
             assert_eq!(no_token(error.clone()), deploy);

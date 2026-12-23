@@ -47,7 +47,7 @@ pub enum NoToken {
     SignedOut,
     /// This build has no sign-in settings.
     NotSetUp,
-    /// macOS didn't let Yoke read or save the sign-in.
+    /// The sign-in couldn't be read from the Keychain or saved there.
     Keychain,
     /// Clerk couldn't be reached, or gave no usable answer.
     Unchecked,
@@ -65,6 +65,7 @@ pub fn no_token(error: &str) -> NoToken {
         NoToken::Unchecked
     }
 }
+
 /// Sign out when the Keychain won't let go of the saved sign-in.
 pub const SIGN_OUT_KEPT: &str =
     "The Keychain kept your saved sign-in, so you're still signed in on this Mac. Try Sign out again.";
@@ -178,14 +179,20 @@ pub struct Keychain {
     pub service: String,
 }
 
+const NOT_TEXT: &str = "the Keychain item isn't text";
+
+fn keychain_failed(what: &str, code: impl std::fmt::Display) -> String {
+    format!("Keychain {what} failed ({code})")
+}
+
 impl Vault for Keychain {
     fn get(&self) -> Result<Option<String>, String> {
         match crate::keychain::get(&self.service, "refresh") {
             Ok(Some(bytes)) => String::from_utf8(bytes)
                 .map(Some)
-                .map_err(|_| "the Keychain item isn't text".into()),
+                .map_err(|_| NOT_TEXT.into()),
             Ok(None) => Ok(None),
-            Err(code) => Err(format!("Keychain read failed ({code})")),
+            Err(code) => Err(keychain_failed("read", code)),
         }
     }
     fn set(&self, token: &str) -> Result<(), String> {
@@ -193,11 +200,11 @@ impl Vault for Keychain {
             return self.clear();
         }
         crate::keychain::set(&self.service, "refresh", token.as_bytes())
-            .map_err(|code| format!("Keychain write failed ({code})"))
+            .map_err(|code| keychain_failed("write", code))
     }
     fn clear(&self) -> Result<(), String> {
         crate::keychain::delete(&self.service, "refresh")
-            .map_err(|code| format!("Keychain delete failed ({code})"))
+            .map_err(|code| keychain_failed("delete", code))
     }
 }
 
@@ -1859,6 +1866,46 @@ pub(crate) mod tests {
         assert!(body.contains("token=rt-2"));
         drop(calls);
         assert_eq!(auth.access_token(), Err(AuthError::SignedOut));
+    }
+
+    #[test]
+    fn a_missing_token_says_whether_the_keychain_or_the_connection_failed() {
+        #[derive(Clone)]
+        struct Broken(Result<Option<String>, String>, Result<(), String>);
+        impl Vault for Broken {
+            fn get(&self) -> Result<Option<String>, String> {
+                self.0.clone()
+            }
+            fn set(&self, _: &str) -> Result<(), String> {
+                self.1.clone()
+            }
+            fn clear(&self) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        let saved = || Ok(Some("rt-1".to_string()));
+        let kind = |cfg: Config, vault: Broken| {
+            let e = Auth::new(cfg, Box::new(vault)).access_token().unwrap_err();
+            no_token(&e.to_string())
+        };
+        for vault in [
+            Broken(Err(keychain_failed("read", -128)), Ok(())),
+            Broken(Err(NOT_TEXT.into()), Ok(())),
+            Broken(saved(), Err(keychain_failed("write", -25308))),
+        ] {
+            assert_eq!(kind(clerk_ok().0, vault), NoToken::Keychain);
+        }
+        let nowhere = Config {
+            issuer: "http://127.0.0.1:9".into(),
+            client_id: "c".into(),
+        };
+        assert_eq!(kind(nowhere, Broken(saved(), Ok(()))), NoToken::Unchecked);
+        assert_eq!(
+            kind(clerk_ok().0, Broken(Ok(None), Ok(()))),
+            NoToken::SignedOut
+        );
+        let unset = AuthError::NotConfigured("no issuer".into());
+        assert_eq!(no_token(&unset.to_string()), NoToken::NotSetUp);
     }
 
     #[test]

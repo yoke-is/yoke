@@ -2442,6 +2442,11 @@ fn roll_back_preview(
     id: &str,
     logged: impl FnOnce(&site_deploy::Entry),
 ) -> R<site_deploy::Entry> {
+    let refused = || stopped_refusal(stop.is_stopped(), "site_roll_back");
+    preview_project(b.store(), id)?;
+    if let Some(err) = refused() {
+        return Err(err);
+    }
     // Whose roll back this is, before any wait in which someone else can sign in.
     let settled = account.settle();
     let by = account.by();
@@ -2449,7 +2454,7 @@ fn roll_back_preview(
     let project = preview_project(b.store(), id)?;
     let write = b.preview_write(&project.id);
     let _write = write.lock().unwrap_or_else(|err| err.into_inner());
-    if let Some(err) = stopped_refusal(stop.is_stopped(), "site_roll_back") {
+    if let Some(err) = refused() {
         return Err(err);
     }
     let outcome = match settled {
@@ -11694,7 +11699,7 @@ mod tests {
         let out = || failed(crate::auth::AuthError::SignedOut);
         let b = || Ok(token_for("user_b", 1));
         for (press, later, why) in [
-            (a(1), b(), "Someone else signed in to Yoke after you pressed Roll back, so nothing was rolled back. Press it again to roll back from the account signed in now."),
+            (a(1), b(), "Someone else signed in to Yoke after you pressed Roll back, so nothing was rolled back. Log in with the account that deployed this preview to roll it back."),
             (offline(), b(), "Yoke couldn't check your sign-in, so nothing was rolled back. Check the connection and try again."),
             (a(1), offline(), "Yoke couldn't check your sign-in, so nothing was rolled back. Check the connection and try again."),
             (out(), b(), "Log in to Yoke to roll the preview back."),
@@ -11705,6 +11710,30 @@ mod tests {
             assert_eq!(entry.reason.as_deref(), Some(why));
             assert_eq!(sent, 0, "{why}");
         }
+    }
+
+    #[test]
+    fn a_roll_back_that_cant_run_asks_nobody_who_is_signed_in() {
+        let rig = crate::bridge::tests::Rig::new();
+        let stop = std::sync::Arc::new(crate::stop::Stop::load(&rig.dir.path().join("stop")));
+        let project = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let source = std::sync::Arc::new(|| -> Result<String, String> {
+            panic!("the sign-in was asked for")
+        });
+        let account = crate::site_deploy::DeployAccount::asking(source, || None);
+        let roll_back = |id: &str| {
+            super::roll_back_preview(
+                &rig.bridge,
+                &stop,
+                "http://127.0.0.1:9",
+                &account,
+                id,
+                |_| {},
+            )
+        };
+        assert!(roll_back("01GONE").is_err());
+        stop.stop("Ada");
+        assert_eq!(roll_back(&project.id).unwrap_err().kind, "stopped");
     }
 
     /// Deploys a static site, with `person` reading who is signed in for the log's name.
