@@ -56,24 +56,24 @@ A commit that only mentions a task links it too. That is the cost of not guessin
 
 Merged is not delivered. A PR is delivered only when its merge commit is in what the project last shipped.
 
-**Which shipment.** In order:
+**Which shipment.** Yoke answers this itself only where GitHub leaves no doubt:
 
 1. The host's choice for the project, once made.
-2. The newest successful deployment to the environment named `production` or `prod`, in any capitals.
-3. The latest published release that isn't a prerelease, only when the repository's list of environments has neither name.
-4. None: unknown.
+2. An environment named `production` (in any capitals): its newest successful deployment.
+3. A repository with releases and no deployments at all: its latest published release that isn't a prerelease.
+4. Anything else: the host picks once.
 
-Rule 3 changes today's `shipped_point` (`src-tauri/src/pull_requests.rs`), which answers "unknown" as soon as a repository has deployments but none to production. This repository is that case: it records staging deployments and ships releases, so today no PR here can ever read as delivered. The old rule guarded against claiming a site is live because a release exists. Naming the evidence guards that instead: the column's second line always says what was read, "In release v0.1.33" or "In the production deployment of Dec 22".
+Rules 2 and 3 are today's (`shipped_point` in `src-tauri/src/pull_requests.rs`), with two repairs. Yoke asks for the `production` environment's own deployments, so a run of staging deployments can't push it out of view. And it walks back past failed and unfinished ones to the newest that succeeded, of the latest 30, because a failed deploy leaves the earlier one live. If none succeeded, or the read fails, what shipped is unknown: it never falls through to a release.
 
-Rule 2 walks back past failed and unfinished deployments to the newest successful one, because a failed deploy leaves the earlier one live. Today's code stops at the newest. It asks GitHub for that environment's own deployments (the query takes a name), so a run of staging deployments can't push the production one out of view. An environment with another name, such as `live`, isn't guessed at: the host picks it under Change, and until then the second line shows the release that was used instead. If the production environment exists and none of its latest 30 deployments succeeded, or that read fails, what shipped is unknown: it never falls through to a release.
+**Picking.** This repository needs rule 4: it records staging deployments and ships releases, so today no PR here can ever read as delivered. Until the host picks, merged PRs stay under Merged and the Delivered column holds one question, "What counts as in production?", with a button for each environment and for Releases, and the recommended one first. The recommendation is an environment GitHub marks as production, else one whose name isn't staging, preview, test or dev, else Releases. It only orders the buttons: nothing reads as delivered because of it.
 
-**Change** beside that line lists the environments and releases found, and None. The choice is saved on the Mac in `ship-target.json`, each change a line in `ship-target.jsonl` with who, when, before and after, and Undo.
+Once settled, the column's second line says what was read, "In release v0.1.33" or "In the production deployment of Dec 22", with **Change** beside it, which offers the same list and None. The choice is saved on the Mac in `ship-target.json`, each change a line in `ship-target.jsonl` with who, when, before and after, and Undo.
 
 **The check.** One comparison, `compare/<shipped>...<default branch>`, lists the commits not shipped yet. A merged PR whose merge commit is in that list isn't delivered; one merged into the default branch and not in the list is. Tried here against v0.1.33: it found 14 PRs not in the release, agreed with a separate comparison for each of 12 PRs, and caught 2 that merged before the release was published but aren't in it, which comparing dates would have got wrong.
 
 **Unknown is said, not guessed.** Each of these leaves a merged PR under Merged, with the reason in the column's second line or on the PR:
 
-- Nothing shipped was found, or GitHub couldn't be read: "Can't tell what's in production".
+- Nothing has shipped yet, or GitHub couldn't be read: "Can't tell what's in production".
 - The comparison is cut short (GitHub lists commits in pages; Yoke reads up to 1,000). Then a PR in the part that was read is "not delivered", and every other merged PR is unknown, so Delivered is empty and says why.
 - The PR merged into a branch other than the default: "Merged into another branch".
 
@@ -83,7 +83,7 @@ A rollback to an older deployment moves PRs back to Merged, which is true.
 
 ## 5. Learning what shipping means
 
-The order in §4 is the learning: production deployments, else releases. Deploys already lists the same evidence and lets the Concierge write `.yoke/deploy.md`. That note is prose, so the board doesn't parse it. The column names stay the same in every project; the second line changes with the evidence.
+Yoke works it out where the evidence is clear, and otherwise asks once with a recommendation (§4). Deploys already lists the same evidence and lets the Concierge write `.yoke/deploy.md`. That note is prose, so the board doesn't parse it. The column names stay the same in every project; the second line changes with the evidence.
 
 A project with no GitHub repository has no Ship board in this version. Its tasks have no pull request to follow, so any column would be a guess.
 
@@ -91,8 +91,8 @@ A project with no GitHub repository has no Ship board in this version. Its tasks
 
 - One new command, `ship_board`, read through the `gh` sign-in and repository lookup that PR pills use (`repo_for`), which also finds the repository cloned inside a project folder. Deploy discovery reads only the folder's own origin, so it finds none for such a project.
 - One GraphQL query a page, 50 PRs each, for number, title, description, state, draft, branch, base, times, merge commit and the messages of its first 100 commits. A PR with more has the rest read once per head; until then, or if that fails, it says "Not all of its commits were read", never "No task named". Measured here: 261 open PRs is 6 pages at 1 point each, from an allowance of 5,000 an hour.
-- Merged PRs are read by last update, newest first. A PR's last update is never before its merge, so once a page is older than the oldest unshipped commit, no unshipped PR is left to find; with nothing unshipped, that is so from the start. Reading stops there if 100 delivered PRs are found too, and at 500 either way. When what shipped is unknown, only the latest 100 merged PRs are read. Commits pushed without a PR don't affect this. A window in days wouldn't do: this repository merged 2,276 PRs in its last 30.
-- If 500 is reached first, both headings say "from the latest 500 merged PRs". Delivered can then be short or empty, which is honest: what was read is all still waiting to ship.
+- Merged PRs are read by last update, newest first. A PR's last update is never before its merge, so once a page is older than the oldest unshipped commit, no unshipped PR is left to find; with nothing unshipped, that is so from the start. Reading stops there if 100 delivered PRs are found too, and at 500 either way. When what shipped is unknown, only 100 merged PRs are read. Commits pushed without a PR don't affect this. A window in days wouldn't do: this repository merged 2,276 PRs in its last 30.
+- Whenever a limit cuts the read off, the headings say so: "from the latest 500 merged PRs", or 100. Delivered can then be short or empty, which is honest: what was read is all still waiting to ship.
 - Read when Ship's Board opens, then every 2 minutes while it is on screen, and on Refresh. Never while everything is stopped. The last answer stays up with its age; a failed read says so and keeps it.
 - The Mac keeps the last answer in memory only.
 - The host's window only, as Deploy is today. An invited person's Ship is a separate piece of work, because it decides what of the repository they see.
@@ -102,24 +102,24 @@ The done-task line on the Board (`pull_request_stage`) uses the same rule for wh
 
 ## 7. Verification
 
-- **Rust:** each rule in §4 with recorded GitHub answers, including staging-only deployments with releases, a failed deployment after a good one, production deployments that all failed beside a release, a production deployment behind 30 newer staging ones, an environment named `live`, a cut-short comparison, another base branch and a rollback. The stop rule in §6, with nothing unshipped, with nothing known shipped, and with commits that have no PR. A PR with more commits than one page.
+- **Rust:** each rule in §4 with recorded GitHub answers, including staging-only deployments with releases (asks, and nothing is delivered until picked), a production environment under another name (asks), a failed deployment after a good one, production deployments that all failed beside a release, a production deployment behind 30 newer staging ones, a cut-short comparison, another base branch and a rollback. The stop rule in §6, with nothing unshipped, with nothing known shipped, and with commits that have no PR. A PR with more commits than one page.
 - **TypeScript:** ids that aren't in the tracker are dropped; a task in two PRs; a PR with none; one whose commits weren't all read; counts match the cards.
-- **Headless check in the mock:** the three columns, folding, the task panel, Change with Undo, Stop, a failed read, and 300 open PRs.
+- **Headless check in the mock:** the three columns, folding, the task panel, the question, Change with Undo, Stop, a failed read, and 300 open PRs.
 - **Column overflow:** DROdio reported that some Board columns scroll sideways. `.lane-cards` sets only `overflow-y`, which lets the browser scroll the other way too. The check asserts that no column on Board or Ship is wider inside than out, with a long unbroken title, at 1280, 900 and 700 px, in Chromium and WebKit.
 - **On this repository:** the numbers on the board against `gh` for the same minute.
 
 ## 8. Build order
 
 1. The Board's sideways column scroll. Independent, small, first.
-2. What shipped: the order in §4, with the done-task line using it.
+2. What shipped: the repairs to rules 2 and 3 in §4, which the done-task line gets too.
 3. `ship_board`: PRs, their tasks and their column.
 4. The Board screen in Ship, with the switch. Waits for the header work that renames Deploy.
-5. Change, its log and Undo.
+5. The host's choice: the question, Change, its log and Undo.
 
 Left out: invited people's Ship board, several shipments in one project, projects without a GitHub repository, and starting a merge or release from the board.
 
 ## 9. Choices for review
 
 - **PRs open by default.** DROdio showed them open and said they expand. Open shows tasks moving, which is the larger goal.
-- **Releases count as production** when the repository has no production environment, with the release named on screen.
+- **One question instead of a guess** when a repository has deployments but none to `production`. The other way, using the release anyway, would call a site delivered when only its release was cut.
 - **Any mention in a commit links a task.** Stricter rules would drop real links for projects that write ids differently.
