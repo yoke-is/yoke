@@ -89,6 +89,7 @@ pub mod preamble;
 pub mod presence;
 mod presence_media;
 mod preview_cleanup;
+pub mod private_image;
 pub mod product_links;
 pub mod products;
 pub mod project_channels;
@@ -115,6 +116,7 @@ pub mod rooms;
 pub mod roundtrip;
 pub mod rule_check;
 pub mod said;
+mod screen_video;
 pub mod seal;
 mod secrets;
 mod selection_image;
@@ -245,6 +247,8 @@ const HOST_ONLY: &[&str] = &[
     "starter_ci_state",
     // A project's live streams: the host's own.
     "stream_create",
+    "stream_dismiss_ended",
+    "stream_ended",
     "stream_set_visibility",
     "stream_state",
     "stream_stop",
@@ -356,7 +360,6 @@ const HOST_ONLY: &[&str] = &[
     "jobs_start_over",
     "kitchens_overview",
     "last_project_action",
-    "linear_destinations",
     "list_kitchens",
     "list_plow_chats",
     "machine_pair",
@@ -562,6 +565,10 @@ const GUEST_SAFE: &[&str] = &[
     // Writes a file the person picked on their own Mac.
     "canvas_export",
     // Reads pixels already visible in the person's own Yoke window.
+    "screen_video_recording",
+    "screen_video_reveal",
+    "screen_video_start",
+    "screen_video_stop",
     "selection_capture",
     "share_image",
     "take_join_link",
@@ -809,27 +816,10 @@ async fn sync_project_tasks(
 }
 
 #[tauri::command]
-async fn linear_destinations(
-    b: State<'_, Bridge>,
-    id: String,
-    key: String,
-) -> R<Vec<storage::Destination>> {
+async fn change_task_tracker(b: State<'_, Bridge>, id: String) -> R<()> {
     blocking(&b, move |b| {
-        Ok(storage::linear_destinations(b.store(), &id, &key)?)
-    })
-    .await
-}
-
-#[tauri::command]
-async fn change_task_tracker(
-    b: State<'_, Bridge>,
-    id: String,
-    selection: Option<storage::Selection>,
-) -> R<storage::Tasks> {
-    blocking(&b, move |b| {
-        let checked = storage::verify_selection(b.store(), &id, selection)?;
         let _guard = b.swarm_lock();
-        Ok(storage::switch(b.store(), &id, checked)?)
+        Ok(storage::switch_to_beads(b.store(), &id)?)
     })
     .await
 }
@@ -1741,32 +1731,11 @@ async fn remove_project(
                 };
                 format!("Its Library couldn't be deleted; you can delete its files in {shown}.")
             });
+        // Only here, where the person was asked: a past sketch can be the only copy.
         if let Err(e) = sketch_history::forget_project(b.store().dir(), &id) {
             eprintln!("yoke: couldn't delete the removed project's sketch history: {e}");
         }
-        // The project is gone either way; stale names only take a little space.
-        let _ = agents::forget_project(b.store(), &id);
-        if let Err(e) = channels::forget(b.store().dir(), &id) {
-            eprintln!("yoke: couldn't forget the removed project's channels: {e}");
-        }
-        if let Err(e) = session_members::forget_project(b.store(), &id, &b.host_author().name) {
-            eprintln!("yoke: couldn't disconnect the removed project's sessions: {e}");
-        }
-        if let Err(e) = owners::forget_project(b.store(), &id) {
-            eprintln!("yoke: couldn't move the removed project's owners to the past: {e}");
-        }
-        if let Err(e) = hired_on::forget_project(b.store(), &id) {
-            eprintln!("yoke: couldn't forget the removed project's agents' accounts: {e}");
-        }
-        if let Err(e) = agent_autonomy::forget_project(b.store().dir(), &id) {
-            eprintln!("yoke: couldn't clear the removed project's agents' autonomy: {e}");
-        }
-        if let Err(e) = limit_move::forget_ticket_routes(b.store(), &id) {
-            eprintln!("yoke: couldn't forget the removed project's ticket routes: {e}");
-        }
-        if let Err(e) = agent_models::forget_project(b.store(), &id) {
-            eprintln!("yoke: couldn't forget the removed project's model choices: {e}");
-        }
+        project_forget::forget_records(b, &id);
         close_removed_project(r, shares, live_streams, stop_streams, id);
         Ok(library)
     })
@@ -2061,6 +2030,8 @@ fn deploy_preview(
         failed("Couldn't read this Mac's record of deploys, so nothing was deployed.".into())
     };
     let project = preview_project(b.store(), id)?.id;
+    // Whose deploy this is, before any wait in which someone else can sign in.
+    let settled = account.settle();
     // Behind any change already under way, so only a later one counts as made after this deploy.
     let pressed = {
         let _changes = preview_cleanup::changing();
@@ -2103,7 +2074,9 @@ fn deploy_preview(
         Ok(folder) => {
             // Said before a build that can take minutes, not after it.
             deploy_room(b.store(), &id)?;
-            site_deploy::prepare(relay, &account.token(), &id, &folder, &stopped)
+            settled.and_then(|()| {
+                site_deploy::prepare(relay, &account.token(), &id, &folder, &stopped)
+            })
         }
         Err(reason) => Err(reason),
     };
@@ -5869,15 +5842,38 @@ async fn memory_read(
     let t = Arc::clone(t.inner());
     let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
-        if !b.config().sparkle_projects.contains(&id) {
-            return Ok(sparkle::MemoryState::Off);
-        }
-        // Whose cache this read uses, from what this Mac already knows: picking the folder
-        // never refreshes a token.
-        let (dir, who) = match memory_store::current(b.store().dir()) {
-            Ok(found) => found,
-            Err(message) => return Ok(sparkle::MemoryState::Error { message }),
-        };
+        memory_read_for(b, &t, &stop, id, &auth::local_user, |seconds, enabled| {
+            let funded = memory_credits::Funded::authorize(seconds, enabled);
+            memory_credits::credential(funded, enabled, sparkle::key)
+        })
+    })
+    .await
+}
+
+/// `memory_read` for whoever `signed_in` names, paid for by what `credential` gives for a number
+/// of seconds while the check it is handed allows it. Every way out of the read passes the one
+/// check at the end, so finds kept for someone who has left are never shown to who came next.
+fn memory_read_for(
+    b: &KitchenBridge,
+    t: &Threads,
+    stop: &stop::Stop,
+    id: String,
+    signed_in: &dyn Fn() -> auth::LocalUser,
+    credential: impl for<'a> FnOnce(
+        u64,
+        &'a dyn Fn() -> bool,
+    ) -> Result<memory_credits::Credential<'a>, String>,
+) -> R<sparkle::MemoryState> {
+    if !b.config().sparkle_projects.contains(&id) {
+        return Ok(sparkle::MemoryState::Off);
+    }
+    // Whose cache this read uses, from what this Mac already knows: picking the folder
+    // never refreshes a token.
+    let (dir, who) = match memory_store::current_for(b.store().dir(), signed_in()) {
+        Ok(found) => found,
+        Err(message) => return Ok(sparkle::MemoryState::Error { message }),
+    };
+    let read = || -> R<sparkle::MemoryState> {
         let config = b.config();
         if config.no_ai_enabled {
             let mut state = sparkle::paused(&dir, &id, "AI Enabled is off on this Mac.");
@@ -5926,11 +5922,7 @@ async fn memory_read(
             let config = b.config();
             !config.no_ai_enabled && config.sparkle_projects.contains(&id)
         };
-        let credential = match memory_credits::credential(
-            memory_credits::Funded::authorize(seconds, &enabled),
-            &enabled,
-            sparkle::key,
-        ) {
+        let credential = match credential(seconds, &enabled) {
             Ok(credential) => credential,
             Err(message) => return Ok(asking(sparkle::paused(&dir, &id, &message))),
         };
@@ -5948,15 +5940,16 @@ async fn memory_read(
             &|| b.config().sparkle_projects.contains(&id),
             &hold,
         );
-        // What was kept for someone who is no longer signed in is never shown.
-        if auth::local_user() != who {
-            return Ok(sparkle::MemoryState::Error {
-                message: auth::READER_CHANGED.into(),
-            });
-        }
         Ok(asking(state))
-    })
-    .await
+    };
+    let state = read()?;
+    // What was kept for someone who is no longer signed in is never shown.
+    if signed_in() != who {
+        return Ok(sparkle::MemoryState::Error {
+            message: auth::READER_CHANGED.into(),
+        });
+    }
+    Ok(state)
 }
 
 /// The events Memory reads for `id`: `events`, plus the agents' terminal sessions only when its
@@ -7232,6 +7225,25 @@ async fn stream_state(
         streams.list(&id)
     })
     .await
+}
+
+/// Whether project `id`'s last stream ended by itself, on the server, since the host last
+/// dismissed that or started another. Reads this Mac's file alone.
+#[tauri::command]
+async fn stream_ended(
+    r: RoomsState<'_>,
+    streams: StreamsState<'_>,
+    id: String,
+) -> R<Option<streams::Ended>> {
+    let streams = Arc::clone(streams.inner());
+    on_rooms(r, move |_| Ok(streams.ended(&id))).await
+}
+
+/// The host has seen that project `id`'s stream ended by itself.
+#[tauri::command]
+async fn stream_dismiss_ended(r: RoomsState<'_>, streams: StreamsState<'_>, id: String) -> R<()> {
+    let streams = Arc::clone(streams.inner());
+    on_rooms(r, move |_| streams.dismiss_ended(&id)).await
 }
 
 /// What the window sends to seal an item for a link: a message's own words and sender, and the
@@ -8542,6 +8554,112 @@ async fn short_clip_record(
     })
 }
 
+/// Record Yoke's own windows in the dragged area, with the microphone, until
+/// `screen_video_stop` or the cap. Answers the cap in seconds, so the window can count down to
+/// it, and whether the video has sound.
+#[tauri::command]
+async fn screen_video_start(
+    window: tauri::WebviewWindow,
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    videos: State<'_, Arc<screen_video::Videos>>,
+    rect: screen_video::PageRect,
+) -> R<screen_video::Started> {
+    if capture::screen_access() == "not_granted" {
+        return Err(UiError {
+            kind: "screen-denied".into(),
+            message: "Yoke doesn't have Screen Recording.".into(),
+        });
+    }
+    // Ask macOS for the microphone first, when it never has: the prompt can stay up a while, so
+    // Stop and where the window is are read only once it has been answered.
+    // one-shot: one microphone question
+    let sound = tauri::async_runtime::spawn_blocking(screen_video::sound_allowed)
+        .await
+        .map_err(|e| BridgeError::Failed(format!("screen video: {e}")))?;
+    if let Some(refused) = stopped_refusal(s.is_stopped(), "screen_video_start") {
+        return Err(refused);
+    }
+    let failed = |e: tauri::Error| BridgeError::Failed(format!("window: {e}"));
+    // It records Yoke's windows on that part of the screen, so Yoke has to be showing there.
+    if window.is_minimized().map_err(failed)? || !window.is_visible().map_err(failed)? {
+        return Err(BridgeError::Invalid(
+            "Bring Yoke's window back on screen to record a video.".into(),
+        )
+        .into());
+    }
+    let scale = window.scale_factor().map_err(failed)?;
+    let at = window
+        .inner_position()
+        .map_err(failed)?
+        .to_logical::<f64>(scale);
+    let size = window
+        .inner_size()
+        .map_err(failed)?
+        .to_logical::<f64>(scale);
+    let area = screen_video::on_screen(rect, at.x, at.y, size.width, size.height)
+        .ok_or_else(|| BridgeError::Invalid("Drag out a larger area to record.".into()))?;
+    let dir = b.store().dir().join("screen-videos");
+    let stop = s.inner().clone();
+    let videos = videos.inner().clone();
+    // Starting waits on ScreenCaptureKit, so it runs off the async workers.
+    // one-shot: one start of a screen video
+    tauri::async_runtime::spawn_blocking(move || {
+        videos.start(
+            &dir,
+            area,
+            std::time::Duration::from_secs(screen_video::MAX_SECS),
+            Arc::new(move || stop.is_stopped()),
+            move |area, path| screen_video::begin(area, path, sound),
+        )
+    })
+    .await
+    .map_err(|e| BridgeError::Failed(format!("screen video: {e}")))??;
+    Ok(screen_video::Started {
+        cap: screen_video::MAX_SECS,
+        sound,
+    })
+}
+
+/// Whether a video is still recording; false once the cap, the global Stop or a failure ended it.
+#[tauri::command]
+fn screen_video_recording(videos: State<'_, Arc<screen_video::Videos>>) -> bool {
+    videos.recording()
+}
+
+/// Show a saved screen video in Finder: only a file this feature saved, so it serves any window.
+#[tauri::command]
+async fn screen_video_reveal(b: State<'_, Bridge>, path: String) -> R<()> {
+    blocking(&b, move |b| {
+        let path = std::path::Path::new(&path);
+        if !screen_video::is_video_in(&b.store().dir().join("screen-videos"), path) {
+            return Err(BridgeError::Invalid("That isn't a saved screen video.".into()).into());
+        }
+        Ok(desktop::reveal(path, desktop::system_open)?)
+    })
+    .await
+}
+
+/// End the video: the saved file, or None when everything was stopped and nothing kept.
+#[tauri::command]
+async fn screen_video_stop(
+    videos: State<'_, Arc<screen_video::Videos>>,
+) -> R<Option<screen_video::Saved>> {
+    let videos = videos.inner().clone();
+    // Saving waits for the file to be finished, so it runs off the async workers.
+    // one-shot: one stop of a screen video
+    let ended = tauri::async_runtime::spawn_blocking(move || videos.stop())
+        .await
+        .map_err(|e| BridgeError::Failed(format!("screen video: {e}")))??;
+    Ok(match ended {
+        screen_video::Ended::Saved { path, early } => Some(screen_video::Saved {
+            path: path.to_string_lossy().into_owned(),
+            early,
+        }),
+        screen_video::Ended::Stopped => None,
+    })
+}
+
 /// Read the selected rectangle of this window's web content as a PNG data URL.
 #[tauri::command]
 async fn selection_capture(window: tauri::WebviewWindow, rect: selection_image::Rect) -> R<String> {
@@ -9264,6 +9382,7 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_deep_link::init())
         .manage(JoinLink::default())
+        .manage(Arc::new(screen_video::Videos::default()))
         .manage(SharedItemLink::default())
         .manage(bridge)
         .manage(threads)
@@ -9488,7 +9607,6 @@ pub fn run() {
             open_local_web,
             sync_project_tasks,
             change_task_tracker,
-            linear_destinations,
             ensure_project_swarms,
             project_registry,
             rename_project,
@@ -9742,6 +9860,8 @@ pub fn run() {
             item_share_members_apart,
             item_share_create,
             stream_create,
+            stream_dismiss_ended,
+            stream_ended,
             stream_set_visibility,
             stream_state,
             stream_stop,
@@ -9798,6 +9918,10 @@ pub fn run() {
             selection_capture,
             share_image,
             short_clip_record,
+            screen_video_recording,
+            screen_video_reveal,
+            screen_video_start,
+            screen_video_stop,
             blog_list,
             blog_connect,
             blog_disconnect,
@@ -10273,6 +10397,101 @@ mod tests {
         let (sent, read) = read_memory(&config, d.path(), 61_000, &second);
         assert!(read);
         assert_eq!(sent, ["(terminal session)\nn1"]);
+    }
+
+    #[test]
+    fn a_memory_read_the_account_changed_during_never_shows_what_was_kept() {
+        use crate::auth::LocalUser::{self, Known, SignedOut};
+        use crate::sparkle::MemoryState;
+        let d = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::new(d.path().into());
+        let kitchen = crate::store::KitchenRef {
+            host: "local".into(),
+            name: "k".into(),
+        };
+        let quiet = store
+            .add_project("Quiet", "/quiet", kitchen.clone())
+            .unwrap();
+        let busy = store.add_project("Busy", "/busy", kitchen).unwrap();
+        let ana = crate::memory_store::root(store.dir(), Some("user_ana")).unwrap();
+        std::fs::create_dir_all(ana.join("memory")).unwrap();
+        for p in [&quiet, &busy] {
+            let kept = serde_json::json!({"turn_ids": [], "moments": [{"id": "m", "kind": "memory",
+                "title": null, "text": "Ana's find", "speaker": {"key": "user", "name": "Ana"},
+                "at": 1, "turn_ids": []}]});
+            let file = ana.join(format!("memory/{}.json", p.id));
+            std::fs::write(file, kept.to_string()).unwrap();
+        }
+        let threads = crate::chat::Threads::new(store.dir());
+        let said = serde_json::json!({"type": "sent", "id": "q", "at": 5, "text": "Ship it",
+            "to": busy.id, "label": "AD"});
+        threads
+            .add_from_server(&busy.id, &[serde_json::from_value(said).unwrap()])
+            .unwrap();
+        let stop = crate::stop::Stop::load(d.path());
+        // Which way out the read takes: AI is off, nothing is new, or nothing pays for a read.
+        for (way, project, ai_off, says) in [
+            (
+                "AI off",
+                &quiet,
+                true,
+                Some("AI Enabled is off on this Mac."),
+            ),
+            ("nothing new", &quiet, false, None),
+            ("no credential", &busy, false, Some("No credits.")),
+        ] {
+            let mut config = crate::store::Config::default();
+            config.set_sparkle(&project.id, true);
+            // Without this the read asks this Mac's own swarm and sign-in for the agents' screens.
+            config.sparkle_transcript_projects.clear();
+            assert!(!config.sparkle_transcripts_allowed(&project.id));
+            config.no_ai_enabled = ai_off;
+            store.save_config(&config).unwrap();
+            let store = crate::store::Store::new(d.path().into());
+            let b = crate::bridge::KitchenBridge::open_unresolved(store);
+            let read = |after: LocalUser| {
+                let first = std::cell::Cell::new(true);
+                let signed_in = || {
+                    if first.replace(false) {
+                        Known("user_ana".into())
+                    } else {
+                        after.clone()
+                    }
+                };
+                let asked = std::cell::Cell::new(false);
+                let state = super::memory_read_for(
+                    &b,
+                    &threads,
+                    &stop,
+                    project.id.clone(),
+                    &signed_in,
+                    |_, _| {
+                        asked.set(true);
+                        Err("No credits.".into())
+                    },
+                )
+                .unwrap();
+                assert_eq!(asked.get(), way == "no credential", "{way}");
+                state
+            };
+            match read(Known("user_ana".into())) {
+                MemoryState::Ready {
+                    moments, notice, ..
+                } => {
+                    assert_eq!(moments[0].text, "Ana's find", "{way}: she sees her own");
+                    assert_eq!(notice.as_deref(), says, "{way}");
+                }
+                other => panic!("{way}: {other:?}"),
+            }
+            for after in [Known("user_ben".into()), SignedOut] {
+                match read(after.clone()) {
+                    MemoryState::Error { message } => {
+                        assert_eq!(message, crate::auth::READER_CHANGED, "{way}, {after:?}")
+                    }
+                    other => panic!("{way}, {after:?}: {other:?}"),
+                }
+            }
+        }
     }
 
     #[test]
@@ -10801,7 +11020,21 @@ mod tests {
         ),
         before_upload: impl FnOnce(&std::sync::Arc<crate::stop::Stop>),
     ) -> (super::R<crate::site_deploy::Entry>, usize) {
-        use crate::site_deploy::{tests as sites, DeployAccount};
+        let account = crate::site_deploy::DeployAccount::holding("test-token");
+        deploy_as(&account, during, before_upload)
+    }
+
+    /// `deploy_while`, signed in as `account` says.
+    fn deploy_as(
+        account: &crate::site_deploy::DeployAccount,
+        during: impl FnOnce(
+            &crate::bridge::tests::Rig,
+            &crate::Project,
+            &std::sync::Arc<crate::stop::Stop>,
+        ),
+        before_upload: impl FnOnce(&std::sync::Arc<crate::stop::Stop>),
+    ) -> (super::R<crate::site_deploy::Entry>, usize) {
+        use crate::site_deploy::tests as sites;
         let rig = crate::bridge::tests::Rig::new();
         let stop = std::sync::Arc::new(crate::stop::Stop::load(&rig.dir.path().join("stop")));
         let (project, folder) = slow_worker(&rig, "chef");
@@ -10809,14 +11042,13 @@ mod tests {
             sites::HOSTS_WORKERS,
             ("200 OK", r#"{"url":"https://chef.workers.dev"}"#),
         ]);
-        let account = DeployAccount::holding("test-token");
         let answer = std::thread::scope(|scope| {
             let deploy = scope.spawn(|| {
                 super::deploy_preview(
                     &rig.bridge,
                     &stop,
                     &base,
-                    &account,
+                    account,
                     &project.id,
                     Default::default(),
                     |_, _| {},
@@ -10834,6 +11066,15 @@ mod tests {
             drop(changes);
             deploy.join().unwrap()
         });
+        if let Ok(entry) = &answer {
+            let log = std::fs::read_to_string(rig.bridge.store().dir().join("deploys.jsonl"));
+            let last = log
+                .unwrap()
+                .lines()
+                .last()
+                .map(serde_json::from_str::<crate::site_deploy::Entry>);
+            assert_eq!(&last.unwrap().unwrap(), entry, "the answer is logged");
+        }
         let uploads = seen
             .lock()
             .unwrap()
@@ -10841,6 +11082,134 @@ mod tests {
             .filter(|(line, _)| line.starts_with("POST "))
             .count();
         (answer, uploads)
+    }
+
+    /// Deploys a Worker as user_a, with the sign-in answering `later` once the build began.
+    fn deploy_signed_in_then(
+        later: Result<String, String>,
+    ) -> (super::R<crate::site_deploy::Entry>, usize) {
+        use crate::site_deploy::{tests::token_for, DeployAccount};
+        let now = std::sync::Arc::new(std::sync::Mutex::new(Ok(token_for("user_a", 1))));
+        let asked = std::sync::Arc::clone(&now);
+        let account = DeployAccount::asking(
+            std::sync::Arc::new(move || asked.lock().unwrap().clone()),
+            || None,
+        );
+        deploy_as(&account, |_, _, _| *now.lock().unwrap() = later, |_| {})
+    }
+
+    #[test]
+    fn a_worker_is_uploaded_when_the_sign_in_was_only_renewed_while_it_built() {
+        let renewed = crate::site_deploy::tests::token_for("user_a", 2);
+        let (answer, uploads) = deploy_signed_in_then(Ok(renewed));
+        let entry = answer.unwrap();
+        assert!(entry.ok, "{entry:?}");
+        assert_eq!(entry.account.as_deref(), Some("user_a"));
+        assert_eq!(uploads, 1);
+    }
+
+    #[test]
+    fn a_worker_is_not_uploaded_once_the_sign_in_changed_while_it_built() {
+        let other = crate::site_deploy::tests::token_for("user_b", 1);
+        for (later, why) in [
+            (Ok(other), "Someone else signed in to Yoke after you pressed Deploy, so nothing was deployed. Deploy again to publish it from the account signed in now."),
+            (Err(crate::auth::AuthError::SignedOut), "Sign up or log in to Yoke to deploy."),
+            (Err(crate::auth::AuthError::Failed("couldn't reach Clerk (Dns)".into())), "Yoke couldn't check your sign-in, so nothing was deployed. Check the connection and deploy again."),
+        ] {
+            let (answer, uploads) = deploy_signed_in_then(later.map_err(|e| e.to_string()));
+            let entry = answer.unwrap();
+            assert!(!entry.ok, "{entry:?}");
+            assert_eq!(entry.reason.as_deref(), Some(why));
+            assert_eq!(uploads, 0, "{why}");
+        }
+    }
+
+    /// Deploys a static site that waits for another build, with the sign-in answering `press`
+    /// before the wait and `later` after it. The answer, and how many uploads were sent.
+    fn deploy_after_a_wait(
+        known: fn() -> Option<String>,
+        press: Result<String, String>,
+        later: Result<String, String>,
+    ) -> (crate::site_deploy::Entry, usize) {
+        use crate::site_deploy::{tests as sites, DeployAccount};
+        let rig = crate::bridge::tests::Rig::new();
+        let stop = std::sync::Arc::new(crate::stop::Stop::load(&rig.dir.path().join("stop")));
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("index.html"), "hi").unwrap();
+        let project = rig.project(
+            crate::store::LOCAL,
+            "chef",
+            &folder.path().to_string_lossy(),
+        );
+        let up = ("200 OK", r#"{"url":"https://chef.workers.dev"}"#);
+        let (base, seen) = sites::relay(vec![up]);
+        let now = std::sync::Arc::new(std::sync::Mutex::new(press));
+        let asked = std::sync::Arc::clone(&now);
+        let source = std::sync::Arc::new(move || asked.lock().unwrap().clone());
+        let account = DeployAccount::asking(source, known);
+        let build = rig.bridge.preview_build(&project.id);
+        let entry = std::thread::scope(|scope| {
+            let building = build.lock().unwrap();
+            let deploy = scope.spawn(|| {
+                super::deploy_preview(
+                    &rig.bridge,
+                    &stop,
+                    &base,
+                    &account,
+                    &project.id,
+                    Default::default(),
+                    |_, _| {},
+                )
+            });
+            eventually("the deploy waits", || {
+                std::sync::Arc::strong_count(&build) == 3
+            });
+            *now.lock().unwrap() = later;
+            drop(building);
+            deploy.join().unwrap().unwrap()
+        });
+        let uploads = seen.lock().unwrap().len();
+        (entry, uploads)
+    }
+
+    #[test]
+    fn a_deploy_that_waits_its_turn_is_still_the_account_that_pressed_it() {
+        use crate::site_deploy::tests::token_for;
+        let a = || Ok(token_for("user_a", 1));
+        let b = || Ok(token_for("user_b", 1));
+        let unread = || Err("sign-in failed: couldn't reach Clerk (Dns)".to_string());
+        let known: fn() -> Option<String> = || Some("user_a".into());
+        for (known, press, later, refusal) in [
+            (known, a(), a(), None),
+            (known, unread(), a(), None),
+            (known, a(), b(), Some("Someone else signed in to Yoke")),
+            (known, unread(), b(), Some("Someone else signed in to Yoke")),
+            (|| None, a(), b(), Some("Someone else signed in to Yoke")),
+            (
+                || None,
+                unread(),
+                b(),
+                Some("Yoke couldn't check your sign-in"),
+            ),
+        ] {
+            let case = format!("{:?}, {press:?}, {later:?}", known());
+            let (entry, uploads) = deploy_after_a_wait(known, press, later);
+            match refusal {
+                None => {
+                    assert_eq!(
+                        entry.account.as_deref(),
+                        Some("user_a"),
+                        "{case}: {entry:?}"
+                    );
+                    assert_eq!(uploads, 1, "{case}");
+                }
+                Some(why) => {
+                    let said = entry.reason.unwrap_or_default();
+                    assert!(said.starts_with(why), "{case}: {said:?}");
+                    assert_eq!(uploads, 0, "{case}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -11428,6 +11797,7 @@ mod tests {
         let kept = crate::sketch::Draft {
             scene: r#"{"type":"excalidraw","elements":[],"files":{}}"#.into(),
             note: "Move the heading".into(),
+            channel: None,
             entry: None,
         };
         let id = super::sketch_project(&store, &g, room).unwrap();

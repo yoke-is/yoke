@@ -540,6 +540,33 @@ describe('a Mac Yoke has never reached', () => {
   expect(app.contact.mock.calls.filter(c=>c[0]==='worker_contact').length,'the password step isn\'t asked again').toBe(1);
   expect(view.querySelector('.worker-password')).toBeNull();
  });
+ it.each([['proxied','through another machine'],['not_own_key','shared list']] as const)('never asks for a password a Mac would refuse (%s)', async (no_password, says) => {
+  const view=await form();
+  app.contact.mockResolvedValueOnce({...ready,step:'own_key',no_password});
+  click(view,'Check this Mac');await flush();
+  expect(view.querySelector('.worker-contact h4')!.textContent).toBe("Set up this Mac's key on fake-worker.local yourself");
+  expect(view.querySelector('.worker-contact')!.textContent).toContain(says);
+  expect(view.querySelector('.worker-password'),'no password field').toBeNull();
+  expect(buttons(view)).not.toContain('Connect');
+  app.call.mockRejectedValueOnce({kind:'unreachable',message:'Permission denied'});
+  click(view,"I'll set up the key myself");await flush();
+  expect(app.call.mock.calls.filter(c=>c[0]==='worker_setup').map(c=>c[1].action)).toEqual(['check']);
+  expect(app.contact.mock.calls.filter(c=>c[0]==='worker_authorize')).toEqual([]);
+ });
+ it('drops the password step as soon as another Mac is typed, and never sends the password to the one checked before', async () => {
+  const view=await form();
+  app.contact.mockResolvedValueOnce({...ready,step:'login'});
+  click(view,'Check this Mac');await flush();
+  const field=view.querySelector<HTMLInputElement>('.worker-password')!;field.value='pw';
+  const connect=[...view.querySelectorAll<HTMLButtonElement>('button')].find(b=>b.textContent==='Connect')!;
+  const address=view.querySelectorAll<HTMLInputElement>('input')[0];
+  address.value='other-worker.local';address.dispatchEvent(new Event('input'));
+  expect(view.querySelector('.worker-password'),'the step goes at once').toBeNull();
+  expect(field.value,'the typed password goes with it').toBe('');
+  expect(buttons(view)).not.toContain('Connect');
+  field.value='pw';connect.click();await flush();
+  expect(app.contact.mock.calls.filter(c=>c[0]==='worker_authorize'),'a Connect left over from the other Mac sends nothing').toEqual([]);
+ });
  it('lets a Mac that takes no password go on to setup\'s own check', async () => {
   const view=await form();
   app.contact.mockResolvedValueOnce({...ready,step:'login'});
