@@ -336,7 +336,11 @@ impl Agents {
         for a in by_id.values_mut() {
             if a.life == Life::Starting {
                 a.life = Life::Unconfirmed;
-            } else if a.life == Life::Running && procs.as_ref().is_some_and(|p| !a.runs(p)) {
+            } else if a.life == Life::Running
+                && procs.as_ref().is_some_and(|p| !a.runs(p))
+                // A listing skips a process it can't read: its own pid still running keeps it.
+                && !a.leader_may_run()
+            {
                 a.life = Life::Exited;
             }
         }
@@ -799,6 +803,10 @@ pub fn answer(
             id,
             &format!("A report is at most {} KiB.", REPORT_MAX / 1024),
         );
+    }
+    if method == "report" && text("text").trim().is_empty() {
+        let why = "Nothing was reported. Send what to tell them as words in \"text\".";
+        return Message::error(id, why);
     }
     match method {
         "whoami" => Message::ok(
