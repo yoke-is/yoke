@@ -2199,6 +2199,10 @@ pub(crate) mod tests {
     fn a_first_message_answered_in_an_earlier_turn_leaves_the_folder_at_once() {
         let s = Swarm::on("box");
         first_sent(&s, "m1", "queued");
+        // Looked up a moment ago: its answer doesn't wait for the next look.
+        s.threads
+            .settle_waiting(&s.rig.bridge, &s.project.id, &HashSet::new(), now_ms());
+        assert!(waiting_file_of(&s, "m1").exists());
         s.add(Event::Reply {
             id: "m1".into(),
             at: s.sent + MINUTE,
@@ -2245,6 +2249,32 @@ pub(crate) mod tests {
             .unwrap()
             .contains("first words again"));
         assert_eq!(kept(&s), ["m9", "m2"]);
+    }
+
+    #[test]
+    fn a_first_message_sent_again_as_a_new_ticket_keeps_its_one_file() {
+        let s = Swarm::on("box");
+        first_sent(&s, "m1", "queued");
+        let before = waiting_file_of(&s, "m1");
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        s.rig
+            .kitchen_cases(r#"  ticket) echo '{"status":"queued","ticket":"t2"}' ;;"#);
+        s.says(
+            &[("sous", idle())],
+            &[("t1", "sous", "failed"), ("t2", "sous", "queued")],
+        );
+        let author = s.rig.bridge.host_author();
+        s.rig
+            .bridge
+            .send_ticket_with_id(&s.project, "sous", "first again", None, &author, "m1")
+            .unwrap();
+        assert_eq!(tickets_sent(&s).len(), 2);
+        assert_eq!(waiting_file_of(&s, "m1"), before);
+        assert!(fs::read_to_string(before).unwrap().contains("first again"));
+        // It stands for the new ticket now.
+        s.threads
+            .settle_waiting(&s.rig.bridge, &s.project.id, &HashSet::new(), now_ms());
+        assert_eq!(kept(&s), ["m1"]);
     }
 
     #[test]
