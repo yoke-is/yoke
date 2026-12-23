@@ -29,7 +29,7 @@ import { watchMentionsRead } from "./components/mentionReading";
 import { composerShown, dropComposers } from "./components/composer";
 import { startAvailability } from "./availability";
 import { readsSame, shows } from "./arrivalRedraw";
-import { chat, dropReviewStatus, loadBots, noteDraw, startPolling, threadTurns, watchThreads } from "./chat";
+import { chat, loadBots, noteDraw, startPolling, threadTurns, watchThreads } from "./chat";
 import { noteSeen, openTaskChatWith, watchBanners } from "./attention";
 import { chatAboutTask } from "./components/taskAsks";
 import { leaveThread, threadPanel } from "./components/threadPanel";
@@ -38,6 +38,9 @@ import { onBoardTask, stopBoard } from "./board";
 import { inboxView, noteInboxSeen } from "./components/inboxView";
 import { inboxCardOverlay } from "./components/inboxCard";
 import { dmPanel } from "./components/dmPanel";
+import { ticketPanel } from "./components/ticketPanel";
+import { roomForTicket } from "./components/ticketRoom";
+import { provideTicket } from "./supportTicket";
 import { agentPanel, keepAgentPanelFor } from "./components/agentPanel";
 import { channelSettingsPanel, dropChannelSettings } from "./components/channelsPanel";
 import { personPanel } from "./components/personPanel";
@@ -258,7 +261,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   // The log and the task take turns when both are requested. The task is laid over the normal view.
   // Settings and other modes leave it as it was: it shows again on the way back.
   if (p) keepAgentPanelFor(p.id);
-  const side = p && state.mode.kind === "view" ? agentChatLogPanel(p) ?? personPanel(p) ?? agentPanel(p) ?? dmPanel(p) ?? (main.classList.contains("chat") ? channelSettingsPanel(p) : null) : null;
+  const side = p && state.mode.kind === "view" ? agentChatLogPanel(p) ?? personPanel(p) ?? agentPanel(p) ?? dmPanel(p) ?? (main.classList.contains("chat") ? channelSettingsPanel(p) : null) ?? ticketPanel(p) : null;
   const parts = new Map<string, HTMLElement>();
   const panel = settled(parts, "side", came, side) ?? settled(parts, "agents", came, p && main.classList.contains("chat") ? agentsPanel(p) : null);
   const taskPanel = p && taskRequest && !side ? chatTaskPanel(p) : null;
@@ -275,7 +278,6 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   if (!main.classList.contains("library")) leaveLibrary();
   const ids = new Set(state.projects.map((x) => x.id));
   dropComposers(ids);
-  dropReviewStatus(ids);
   dropScrollers(ids);
   dropAgentChatLogs(ids);
   showPanel(!!panel && !side);
@@ -379,6 +381,7 @@ function start() {
   startLights();
   startPolling();
   startDmPolling();
+  provideTicket(roomForTicket);
   startHandsPolling();
   if (state.joined) watchGuest(browserGuest ? openReadySharedItem : undefined);
   if (state.role !== "guest") startHosting(loaded);
