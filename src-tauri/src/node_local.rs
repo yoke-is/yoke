@@ -774,6 +774,15 @@ pub fn list_agents(home: &Path, project: &str) -> Result<Vec<Value>, String> {
     }
 }
 
+/// Whether this Mac's node may be running an agent in `project`: also when the node can't say.
+pub fn may_run_any(home: &Path, project: &str) -> bool {
+    list_agents(home, project).map_or(true, |agents| agents.iter().any(|a| !ended(a)))
+}
+
+fn ended(agent: &Value) -> bool {
+    matches!(agent["life"].as_str(), Some("exited" | "stopped"))
+}
+
 /// This Mac's own agents that may still run, across its projects: each one's name and kind,
 /// once per name. A Concierge stays with its own project. A node that isn't running, or doesn't
 /// answer, runs none that can be offered.
@@ -787,8 +796,7 @@ pub fn own_agents(home: &Path) -> Vec<(String, String)> {
 fn own_of(agents: &Value) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     for a in agents.as_array().into_iter().flatten() {
-        let ended = matches!(a["life"].as_str(), Some("exited" | "stopped"));
-        if ended || a["role"] == "concierge" {
+        if ended(a) || a["role"] == "concierge" {
             continue;
         }
         let (Some(name), Some(runtime)) = (a["name"].as_str(), a["runtime"].as_str()) else {
@@ -810,7 +818,6 @@ fn shown(agents: &Value, project: &str) -> Vec<Value> {
         .cloned()
         .collect();
     mine.sort_by_key(|a| std::cmp::Reverse(a["at"].as_u64().unwrap_or(0)));
-    let ended = |a: &Value| matches!(a["life"].as_str(), Some("exited" | "stopped"));
     let (gone, live): (Vec<Value>, Vec<Value>) = mine.into_iter().partition(ended);
     live.into_iter()
         .chain(gone.into_iter().take(ENDED_SHOWN))

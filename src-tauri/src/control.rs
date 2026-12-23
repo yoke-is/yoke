@@ -1296,10 +1296,19 @@ impl Host for AppHost {
     }
     fn agents(&self, project: &str) -> Result<Vec<AgentState>, String> {
         let p = self.project(project)?;
-        self.bridge
-            .status(&p)
-            .map(|s| s.agents)
-            .map_err(|e| e.to_string())
+        match self.bridge.status(&p) {
+            Ok(s) => Ok(s.agents),
+            // A swarm that isn't running has no agents. The node's aren't in its status, so a
+            // project with one there is never said to have none.
+            Err(e)
+                if (crate::kitchen_revive::not_open(&e).is_some()
+                    || crate::bridge::unknown_kitchen(&e))
+                    && !crate::node_local::may_run_any(&self.bridge.home(), &p.id) =>
+            {
+                Ok(Vec::new())
+            }
+            Err(e) => Err(e.to_string()),
+        }
     }
     fn beads_now(&self, project: &str) -> Result<Vec<crate::beads::Bead>, String> {
         crate::beads::list(&self.bridge, &self.project(project)?).map_err(|e| e.to_string())
@@ -4286,5 +4295,103 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    /// The phone's roster entry for a project on `host` whose `kitchen status` fails with `said`,
+    /// while this Mac's node lists `node` as its agents, if a node runs.
+    fn roster_of(host: &str, said: &str, node: Option<serde_json::Value>) -> serde_json::Value {
+        let rig = crate::bridge::tests::Rig::new();
+        std::fs::write(rig.dir.path().join("said"), said).unwrap();
+        rig.kitchen_cases("  status) cat \"$(dirname \"$0\")/said\" >&2; exit 1 ;;");
+        let p = rig.project(host, "chef", "/work/chef");
+        if let Some(mut agents) = node {
+            for a in agents.as_array_mut().unwrap() {
+                a["project"] = p.id.clone().into();
+            }
+            answer_as_node(rig.dir.path(), agents);
+        }
+        let crate::bridge::tests::Rig { dir: _dir, bridge } = rig;
+        let store = bridge.store().dir().to_path_buf();
+        let host = AppHost {
+            bridge: Arc::new(bridge),
+            threads: Arc::new(Threads::new(&store)),
+            stop: Arc::new(crate::stop::Stop::load(&store)),
+        };
+        let mut c = control(&store);
+        let out = c.tick(&host);
+        let roster = out.iter().find(|f| f.kind == "agents").expect("a roster");
+        open(&c, roster)["projects"][0].clone()
+    }
+
+    /// A stand-in for the node of the Mac whose home is `home`, running `agents`.
+    fn answer_as_node(home: &Path, agents: serde_json::Value) {
+        use crate::yoked::contract::{self, Message};
+        use std::io::{BufRead, BufReader, Write};
+        let dir = contract::dir(home);
+        std::fs::create_dir_all(&dir).unwrap();
+        let l = std::os::unix::net::UnixListener::bind(dir.join(contract::CALL_SOCKET)).unwrap();
+        // one-shot: a test's stand-in node, which ends with the test process.
+        std::thread::spawn(move || {
+            for conn in l.incoming().flatten() {
+                let mut out = conn.try_clone().unwrap();
+                for line in BufReader::new(conn).lines().map_while(Result::ok) {
+                    if let Ok(Message::Request { id, .. }) = Message::parse(&line) {
+                        let m = Message::ok(&id, serde_json::json!({"agents": agents}));
+                        let _ = writeln!(out, "{}", m.to_line());
+                    }
+                }
+            }
+        });
+    }
+
+    const CLOSED: &str = "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open in /work/chef";
+    const SUSPENDED: &str = "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open --resume in /work/chef";
+    const UNKNOWN: &str =
+        "ERR_KITCHEN unknown kitchen: chef; run kitchen open from that project folder first";
+
+    #[test]
+    fn a_project_whose_swarm_isnt_running_has_no_agents_on_the_phone() {
+        for host in [crate::store::LOCAL, "box"] {
+            for said in [CLOSED, SUSPENDED, UNKNOWN] {
+                let p = roster_of(host, said, None);
+                assert_eq!(p["agents"], serde_json::json!([]), "{host}: {said}");
+                assert_eq!(p["error"], serde_json::Value::Null, "{host}: {said}");
+            }
+        }
+        let ended = serde_json::json!([{"name": "sam", "life": "stopped"}, {"name": "kit", "life": "exited"}]);
+        assert_eq!(
+            roster_of("local", CLOSED, Some(ended))["agents"],
+            serde_json::json!([])
+        );
+    }
+
+    #[test]
+    fn a_failed_read_of_a_projects_agents_still_shows_as_one_on_the_phone() {
+        for (host, said) in [
+            ("local", "ERR_KITCHEN supervisor unavailable: os error 35"),
+            (
+                "local",
+                "ERR_KITCHEN UNSUPPORTED: supervisor response uses kitchen format version 8",
+            ),
+            ("down", ""),
+        ] {
+            let p = roster_of(host, said, None);
+            assert_eq!(p["agents"], serde_json::Value::Null, "{host}: {said}");
+            assert!(p["error"].is_string(), "{host}: {said}");
+        }
+    }
+
+    #[test]
+    fn a_project_with_an_agent_on_the_node_is_never_said_to_have_none() {
+        for life in ["running", "unconfirmed"] {
+            let node = serde_json::json!([{"name": "sam", "life": life}]);
+            let p = roster_of("local", CLOSED, Some(node));
+            assert_eq!(p["agents"], serde_json::Value::Null, "{life}");
+        }
+        // A node that is there but doesn't answer with a list may be running one.
+        let rig = crate::bridge::tests::Rig::new();
+        let dir = crate::yoked::contract::dir(rig.dir.path());
+        std::fs::create_dir_all(dir.join(crate::yoked::contract::CALL_SOCKET)).unwrap();
+        assert!(crate::node_local::may_run_any(rig.dir.path(), "P"));
     }
 }
