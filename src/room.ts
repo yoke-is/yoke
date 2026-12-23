@@ -321,7 +321,10 @@ function inviteHistory(p: Project, members: readonly Member[]): HTMLElement | nu
     h("ul", { class: "share-invites" }, ...all.map(row)),
   ) as HTMLDetailsElement;
   fold.open = historyOpen.has(p.id);
-  fold.addEventListener("toggle", () => (fold.open ? historyOpen.add(p.id) : historyOpen.delete(p.id)));
+  const keep = (open: boolean) => void (open ? historyOpen.add(p.id) : historyOpen.delete(p.id));
+  // A press is kept at once, so a redraw before the toggle event lands doesn't undo it.
+  fold.querySelector("summary")?.addEventListener("click", (e) => void (e.defaultPrevented || keep(!fold.open)));
+  fold.addEventListener("toggle", () => keep(fold.open));
   return fold;
 }
 

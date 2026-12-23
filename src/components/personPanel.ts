@@ -51,11 +51,14 @@ function isViewer(p: Project, who: Author): boolean {
 const opened = { needs: true, only: false };
 
 function section(kind: keyof typeof opened, title: string, count: number, rows: HTMLElement[], empty: string): HTMLElement {
+  const summary = h("summary", {}, title, count ? h("span", { class: "person-count" }, String(count)) : null);
   const box = h("details", { class: `person-section person-${kind}` },
-    h("summary", {}, title, count ? h("span", { class: "person-count" }, String(count)) : null),
-    ...(rows.length ? rows : [h("p", { class: "muted" }, empty)]));
-  (box as HTMLDetailsElement).open = opened[kind];
-  box.addEventListener("toggle", () => { opened[kind] = (box as HTMLDetailsElement).open; });
+    summary,
+    ...(rows.length ? rows : [h("p", { class: "muted" }, empty)])) as HTMLDetailsElement;
+  box.open = opened[kind];
+  // A press is kept at once, so a redraw before the toggle event lands doesn't undo it.
+  summary.addEventListener("click", (e) => { if (!e.defaultPrevented) opened[kind] = !box.open; });
+  box.addEventListener("toggle", () => { opened[kind] = box.open; });
   return box;
 }
 
