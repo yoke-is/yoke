@@ -969,7 +969,7 @@ impl Rooms {
                 if let Ok(Some(h)) = HostRoom::load(&self.dir, p) {
                     if h.room.room == room {
                         room::forget_members(&self.dir, p);
-                        if let Err(e) = std::fs::remove_file(room::path(&self.dir, p)) {
+                        if let Err(e) = room::remove_file(&self.dir, p) {
                             eprintln!("yoke: forgetting a deleted room: {e}");
                         }
                     }
@@ -1583,8 +1583,7 @@ impl Rooms {
                                     FORGOT_ROOM,
                                 )?;
                                 room::forget_members(&self.dir, project);
-                                std::fs::remove_file(room::path(&self.dir, project))
-                                    .map_err(|e| e.to_string())
+                                room::remove_file(&self.dir, project).map_err(|e| e.to_string())
                             }
                         };
                     }
@@ -1874,7 +1873,7 @@ fn shut_saved(dir: &Path, relay: &str, mut h: HostRoom) -> Result<(), String> {
         h.shut(&Api::new(&h.room), true)
     } else {
         room::forget_members(dir, &h.room.project);
-        match std::fs::remove_file(room::path(dir, &h.room.project)) {
+        match room::remove_file(dir, &h.room.project) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
             _ => Ok(()),
         }

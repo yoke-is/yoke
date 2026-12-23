@@ -11680,7 +11680,7 @@ pub(crate) mod tests {
     }
 
     /// A host message `id` saying `text`, as the thread records it.
-    fn said(id: &str, text: &str) -> Event {
+    pub(crate) fn said(id: &str, text: &str) -> Event {
         Event::Sent {
             id: id.into(),
             at: 1,
@@ -11698,7 +11698,7 @@ pub(crate) mod tests {
 
     /// A host on a relay that carries private channels, with Sam (`m1`, the guest here) and Bo
     /// (`m2`) let in, and a private channel for `people`.
-    fn private_channel(d: &Path, people: &[&str]) -> (HostRoom, GuestRoom, String) {
+    pub(crate) fn private_channel(d: &Path, people: &[&str]) -> (HostRoom, GuestRoom, String) {
         let (mut h, mut g) = pair(d);
         let sous = FakeSous::default();
         h.on_frame(
@@ -11725,7 +11725,7 @@ pub(crate) mod tests {
     }
 
     /// What the relay delivers to `member` of the host's `frames`: a routed one only to them.
-    fn delivered_to(frames: Vec<Frame>, member: &str, seq: &mut u64) -> Vec<Frame> {
+    pub(crate) fn delivered_to(frames: Vec<Frame>, member: &str, seq: &mut u64) -> Vec<Frame> {
         let mine = (frames.into_iter())
             .filter(|f| f.to.as_deref().is_none_or(|to| to == member))
             .collect();

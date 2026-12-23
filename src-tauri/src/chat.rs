@@ -56,7 +56,7 @@ pub struct AgentPeer {
 }
 
 /// Unanswered messages older than this are no longer polled.
-const POLL_FOR_MS: u64 = 24 * 60 * 60 * 1000;
+pub(crate) const POLL_FOR_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// Whether the author is the host, a room guest, a peer agent, or internal maintenance.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
