@@ -3604,24 +3604,19 @@ impl HostRoom {
                 };
                 let hidden = self.hidden_from(member).map_err(unread)?;
                 let project = &self.room.project;
-                // The role the relay just confirmed. Anyone but an Owner reads only what is
-                // known to come from somewhere they can read.
-                let owner = self
-                    .member(member)
-                    .is_some_and(|m| m.role == RoomRole::Owner);
-                let only = if owner {
-                    None
-                } else {
-                    let view = crate::channels::view(&self.store_dir, project).map_err(unread)?;
-                    let open = view.channels.iter().filter(|c| c.open_to(member));
-                    let items = lib.list().map_err(guest_library_error)?;
-                    Some(crate::library_room::MemorySources {
-                        channels: open.map(|c| c.id.clone()).collect(),
-                        library: items.into_iter().map(|i| i.id).collect(),
-                    })
+                let view = crate::channels::view(&self.store_dir, project).map_err(unread)?;
+                let open = view.channels.iter().filter(|c| c.open_to(member));
+                let items = lib.list().map_err(guest_library_error)?;
+                let sources = crate::library_room::MemorySources {
+                    channels: open.map(|c| c.id.clone()).collect(),
+                    library: items.into_iter().map(|i| i.id).collect(),
+                    // The role the relay just confirmed.
+                    unknown: self
+                        .member(member)
+                        .is_some_and(|m| m.role == RoomRole::Owner),
                 };
                 let moments =
-                    crate::library_room::memory_for_guest(&dir, project, &hidden, only.as_ref());
+                    crate::library_room::memory_for_guest(&dir, project, &hidden, &sources);
                 Ok((Reply::Memory { moments }, Vec::new()))
             }
             Ask::List {} => Ok((
@@ -10266,6 +10261,9 @@ pub(crate) mod tests {
             let got = finds_for(&mut h, role);
             assert_eq!(got, ["general", "sams", "open"], "{role:?}");
         }
+        // An invited Owner who isn't in it gets no more of it than they do.
+        let got = finds_for(&mut h, RoomRole::Owner);
+        assert_eq!(got, ["general", "sams", "open"]);
         // Taken out of a channel, or once one is made private, they get no more from it.
         let project = h.room.project.clone();
         for channel in [&sams, &open] {

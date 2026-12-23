@@ -5910,15 +5910,6 @@ async fn memory_read(
         });
         let ask_transcripts = config.sparkle_transcripts_pending(&id);
         let host = b.host_author().name;
-        // Read after the thread, as the room does: a message is recorded in its channel before it
-        // is written there. Without them the read goes on, and what it finds has no channel.
-        let placed = match channels::view(b.store().dir(), &id) {
-            Ok(view) => Some(view.placed),
-            Err(e) => {
-                applog::write(&format!("Memory: the channels of {id} can't be read: {e}"));
-                None
-            }
-        };
         let asking = |mut state: sparkle::MemoryState| {
             if let sparkle::MemoryState::Ready {
                 ask_agents: a,
@@ -5949,6 +5940,15 @@ async fn memory_read(
             Err(message) => return Ok(asking(sparkle::paused(&dir, &id, &message))),
         };
         let key = matches!(credential, memory_credits::Credential::Own(_)).then_some("own");
+        // Read after the thread, as the room does: a message is recorded in its channel before it
+        // is written there. Without them the read goes on, and what it finds has no channel.
+        let placed = match channels::view(b.store().dir(), &id) {
+            Ok(view) => Some(view.placed),
+            Err(e) => {
+                applog::write(&format!("Memory: the channels of {id} can't be read: {e}"));
+                None
+            }
+        };
         let state = memory_read_in(
             credential.api(),
             &|| credential.missing(),

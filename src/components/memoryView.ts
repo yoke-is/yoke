@@ -6,10 +6,11 @@ import { memoryStorage } from "./memoryStorage";
 import { Ban, Bot, Bug, CircleHelp, Code, Flag, Gavel, GraduationCap, Lightbulb, Pencil, PencilLine, ShieldCheck, SlidersHorizontal, SquareCheckBig, Trash2, TriangleAlert, User } from "lucide";
 import { call, loadProjects, render, setMode, setView } from "../app";
 import { SOON } from "../renderSoon";
+import { admittedOwner } from "../role";
 import type { Bead } from "../boardLogic";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
-import { admittedOwner, isGuestIn } from "../role";
+import { isGuestIn } from "../role";
 import { chatKey, creditLine, kindLabel, kindsIn, memoryItems, passes, passesKind, missingNote, savedItems, type Category, type Filter, type Item, type MemoryState, type MomentFeedback, type SavedMemory } from "../memoryLogic";
 import { mapGraph, neighborhood, visit, type MemoryGraph, type MemoryNavigation, type Thought } from "../memoryMapLogic";
 import { memoryMap, disposeMemoryMap } from "./memoryMap";
@@ -169,8 +170,8 @@ async function load(p: Project, redraw = true) {
   // Reopening while feedback is being written must read after that write, not restore a stale view.
   await feedbackWrites.get(p.id);
   const read = beadsRead();
-  // An invited person reads what the host's Memory found, from the host's app; saved memories
-  // stay on the host's Mac.
+  // An invited Owner reads what the host's Memory found, from the host's app; saved memories
+  // stay on the host's Mac. Everyone else let in does too, as far as they may read it.
   const guest = isGuestIn(p.id);
   const [memory, beads, saved] = await Promise.allSettled([
     call<MemoryState>(guest ? "room_memory" : "memory_read", { id: p.id }),

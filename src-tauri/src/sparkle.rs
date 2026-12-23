@@ -515,13 +515,13 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                 ..
             } => {
                 use crate::chat::AgentActivity;
+                kept_here.insert(format!("agent-{id}"));
                 let keep = match activity {
                     Some(AgentActivity::Ticket | AgentActivity::Report) => true,
                     Some(AgentActivity::Hired | AgentActivity::ClockedOut) => false,
                     None => reply_to.is_none() || *is_final,
                 };
                 if keep {
-                    kept_here.insert(format!("agent-{id}"));
                     said.push((
                         format!("agent-{id}"),
                         format!("agent:{}", from.name),
@@ -1030,6 +1030,11 @@ impl Cache {
     }
 }
 
+/// Each of `n` conversations' part of `wait`, long enough to be worth asking.
+fn shared(wait: Duration, n: usize) -> Duration {
+    (wait / n.max(1) as u32).max(LEAST_CATCH_UP.min(wait))
+}
+
 /// The project's moments. Lines Sparkle hasn't been sent go to their channel's open conversation
 /// (a new one when there is none, or Sparkle has ended it), each line once; then each
 /// conversation's stream is followed for what Sparkle found, for `wait` in all after sending and
@@ -1146,14 +1151,15 @@ pub fn read_held(
         .map(|t| t.id.clone())
         .collect();
     let now = crate::chat::now_ms();
-    for lane in cache.lanes() {
-        let Some(old) = cache.take_idle(&lane, now) else {
-            continue;
-        };
+    let idle: Vec<(Lane, Open)> = (cache.lanes().into_iter())
+        .filter_map(|lane| Some((lane.clone(), cache.take_idle(&lane, now)?)))
+        .collect();
+    let long = shared(CATCH_UP, idle.len());
+    for (lane, old) in idle {
         changed = true;
         // What Sparkle found since the last read is collected before the conversation goes. If
         // that fails, it goes anyway: those moments are not read again.
-        if let Ok(got) = api.follow(&old.id, old.last_event.as_deref(), CATCH_UP) {
+        if let Ok(got) = api.follow(&old.id, old.last_event.as_deref(), long) {
             changed |= !got.moments.is_empty();
             cache.found(got.moments, &origins, &lane);
         }
@@ -1232,9 +1238,9 @@ pub fn read_held(
     for lane in &open {
         let sent = lanes.contains_key(lane);
         let long = if sent {
-            (wait / lanes.len() as u32).max(LEAST_CATCH_UP.min(wait))
+            shared(wait, lanes.len())
         } else {
-            (CATCH_UP / quiet as u32).max(LEAST_CATCH_UP)
+            shared(CATCH_UP, quiet)
         };
         let Some(mut open) = cache.take(lane) else {
             continue;
@@ -3474,6 +3480,29 @@ mod tests {
         let expected = channels_of(&[("sent-m1", Some("general")), ("sent-m2", Some("secret"))]);
         assert_eq!(got, expected);
         assert_eq!(api.said.borrow().len(), 2);
+    }
+
+    #[test]
+    fn quiet_conversations_share_the_time_one_had() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = Finds::default();
+        let channels = ["a", "b", "c"];
+        let events: Vec<Event> = channels
+            .iter()
+            .map(|c| sent(c, 1, "Words", Author::default(), None))
+            .collect();
+        let placed = channels.map(|c| (c, c));
+        found_in(&api, dir.path(), &events, Some(&placed)).unwrap();
+        api.waits.borrow_mut().clear();
+        // Read again while open, then once they have been quiet for an hour.
+        found_in(&api, dir.path(), &events, Some(&placed)).unwrap();
+        let mut old = kept(dir.path());
+        for c in channels {
+            old["channels"][c]["added_at"] = (crate::chat::now_ms() - IDLE_MS - 1).into();
+        }
+        std::fs::write(dir.path().join("memory/p1.json"), old.to_string()).unwrap();
+        found_in(&api, dir.path(), &events, Some(&placed)).unwrap();
+        assert_eq!(*api.waits.borrow(), [Duration::from_secs(1); 6]);
     }
 
     #[test]

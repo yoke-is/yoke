@@ -219,20 +219,22 @@ pub fn add_ask(new: crate::library::NewItem) -> Result<(Ask, Vec<u8>), String> {
     Ok((ask, payload))
 }
 
-/// Where a find may have come from for someone who isn't an Owner to read it.
+/// Where a find may have come from for the person asking to read it.
 pub struct MemorySources {
     /// The channels they can read, by id.
     pub channels: std::collections::BTreeSet<String>,
     /// The Library's items, by id, which everyone let in can read.
     pub library: std::collections::BTreeSet<String>,
+    /// Whether they are an Owner, who reads a find with no known channel too.
+    pub unknown: bool,
 }
 
 impl MemorySources {
     fn has(&self, m: &crate::sparkle::Moment) -> bool {
         match (&m.channel, &m.library_item) {
-            (Some(channel), None) => self.channels.contains(channel),
-            (None, Some(item)) => self.library.contains(item),
-            _ => false,
+            (Some(channel), _) => self.channels.contains(channel),
+            (None, Some(item)) => self.unknown || self.library.contains(item),
+            (None, None) => self.unknown,
         }
     }
 }
@@ -240,14 +242,13 @@ impl MemorySources {
 /// The finds the host's Memory keeps for `project` in `dir` (its signed-in person's Memory
 /// folder), as someone let in sees them: none the host dismissed, and without which Library
 /// item a find came from, which stays on the host's Mac. One that came even in part from a
-/// message in `hidden` is left out. Someone who isn't an Owner gets only what `only` names, so a
-/// find whose source isn't known stays with those who may read all of Memory. No find says which
-/// channel it is from. Reading sends nothing to Sparkle.
+/// message in `hidden` is left out, as is any not from `sources`. No find says which channel it is
+/// from. Reading sends nothing to Sparkle.
 pub fn memory_for_guest(
     dir: &std::path::Path,
     project: &str,
     hidden: &std::collections::BTreeSet<String>,
-    only: Option<&MemorySources>,
+    sources: &MemorySources,
 ) -> Vec<crate::sparkle::Moment> {
     // A cache that is missing or can't be read gives no finds, as it does for the host.
     let (moments, feedback) = match crate::sparkle::cached(dir, project) {
@@ -260,7 +261,7 @@ pub fn memory_for_guest(
         .into_iter()
         .filter(|m| !feedback.iter().any(|f| f.moment == m.id))
         .filter(|m| !hidden.iter().any(|h| m.is_from(h)))
-        .filter(|m| only.is_none_or(|o| o.has(m)))
+        .filter(|m| sources.has(m))
         .map(|mut m| {
             m.library_item = None;
             m.channel = None;
