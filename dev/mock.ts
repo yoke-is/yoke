@@ -374,6 +374,17 @@ const silent = params.has("silent");
 let shots = 0;
 // The starter-CI pull request the mock "opened", so Open pull request shows it.
 let mockCiOpen = false;
+/** The recent log as `log_copy::text` cleans it. */
+const cleanLog = () => [
+  `Yoke ${version}`, "macos 15.1 aarch64", "",
+  "Yoke's recent log (5 lines). It keeps only what Yoke knows to be safe: the fixed words of its own log lines, times, counts, durations, its own ids and the kinds of errors. Everything else reads [hidden]: chat, names, projects, file contents, paths, links, keys and tokens, email addresses, phone numbers, street and IP addresses, the rest of an error, and any line Yoke doesn't recognize.",
+  "",
+  "2026-12-21 10:02:11 -0800 yoke: kitchen [hidden] on [hidden] is not open; starting it again",
+  "2026-12-21 10:02:14 -0800 stop: couldn't reach [hidden] to reopen kitchen [hidden], trying again in 30s: [hidden] (connection refused)",
+  "2026-12-21 10:03:40 -0800 yoke: joined room: no word from the relay; reconnecting",
+  "2026-12-21 10:04:12 -0800 yoke ui: slow redraw: 412 ms, 2210 events in the thread on screen",
+  "2026-12-21 10:05:02 -0800 [hidden]",
+].join("\n");
 let mockKwInstalled = false;
 const mockReviews = new Map<number, number>();
 const mockOpenPulls = [
@@ -2621,18 +2632,8 @@ mockIPC(async (cmd, args) => {
     case "app_version":
       return updated ? "0.2.0" : version;
     case "report_preview":
-      // The shape src-tauri/src/report.rs builds; the log lines are already redacted there.
-      return {
-        version,
-        os: "macos 15.1 aarch64",
-        diagnostics: [
-          `Yoke ${version}`, "macos 15.1 aarch64", "", "Recent log (4 lines, secrets removed):",
-          "yoke: kitchen status for ~/Plow/agents/yoke: ok",
-          "yoke: relay connect failed: Authorization: «redacted»",
-          "yoke: bot send via https://pat:«redacted»@relay.example/c/1",
-          "yoke: closing the removed project's room: connection reset",
-        ].join("\n"),
-      };
+      // The shape src-tauri/src/report.rs builds.
+      return { version, os: "macos 15.1 aarch64", diagnostics: cleanLog() };
     case "report_send":
       await new Promise((r) => setTimeout(r, 600));
       return "https://yoke.is/support/t/#0123456789abcdef0123456789abcdef0123456789abcdef";

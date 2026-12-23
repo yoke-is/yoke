@@ -1,5 +1,5 @@
-//! "Report a problem": a ticket to yoke.is/support, optionally with diagnostics (version, OS and recent log
-//! lines with secrets removed). The app writes no log file, so stderr is teed into an in-memory ring at
+//! "Report a problem": a ticket to yoke.is/support, optionally with diagnostics (version, OS and the recent
+//! log as `log_copy` cleans it). The app writes no log file, so stderr is teed into an in-memory ring at
 //! startup (and written to the log file, see `applog`). The user sees the exact diagnostics text before sending, and the frontend sends back that text.
 
 use regex::Regex;
@@ -222,24 +222,6 @@ fn os_line() -> String {
     .replace("  ", " ")
 }
 
-/// The diagnostics text, newest log lines kept when it must be cut to fit.
-pub fn diagnostics(version: &str, os: &str, lines: &[String], home: Option<&str>) -> String {
-    let head = format!(
-        "Yoke {version}\n{os}\n\nRecent log ({} lines, secrets removed):\n",
-        lines.len()
-    );
-    let mut body = redact(&lines.join("\n"), home);
-    let room = MAX_DIAGNOSTICS.saturating_sub(head.len());
-    if body.len() > room {
-        let mut cut = body.len() - room;
-        while !body.is_char_boundary(cut) {
-            cut += 1;
-        }
-        body = body[cut..].to_string();
-    }
-    head + &body
-}
-
 #[derive(Serialize)]
 pub struct Preview {
     version: String,
@@ -247,17 +229,24 @@ pub struct Preview {
     diagnostics: String,
 }
 
-#[tauri::command]
-pub fn report_preview<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Preview {
-    let version = app.package_info().version.to_string();
-    let os = os_line();
-    let home = std::env::var("HOME").ok();
-    let diagnostics = diagnostics(&version, &os, &recent(), home.as_deref());
+/// What the report shows and, when the person leaves it ticked, sends: the log as `log_copy` cleans it.
+fn preview(version: String, os: String, lines: &[String]) -> Preview {
     Preview {
+        diagnostics: crate::log_copy::text(&version, &os, lines),
         version,
         os,
-        diagnostics,
     }
+}
+
+#[tauri::command]
+pub async fn report_preview<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+) -> Result<Preview, String> {
+    let version = app.package_info().version.to_string();
+    // one-shot: cleans the log for the report the person opened
+    tauri::async_runtime::spawn_blocking(move || preview(version, os_line(), &recent()))
+        .await
+        .map_err(|_| "Couldn't collect diagnostics.".to_string())
 }
 
 #[derive(Deserialize)]
@@ -447,16 +436,69 @@ mod tests {
     }
 
     #[test]
-    fn diagnostics_fit_the_api_and_keep_the_newest_lines() {
-        let lines: Vec<String> = (0..2000)
-            .map(|i| format!("{i:05} {}", "x".repeat(60)))
-            .collect();
-        let d = diagnostics("0.1.3", "macos 15.1 aarch64", &lines, None);
-        assert!(d.len() <= MAX_DIAGNOSTICS);
-        assert!(d.starts_with(
-            "Yoke 0.1.3\nmacos 15.1 aarch64\n\nRecent log (2000 lines, secrets removed):\n"
-        ));
-        assert!(d.ends_with(&lines[1999]));
+    fn nothing_private_in_the_log_shows_in_the_preview_or_the_sent_body() {
+        let key = ["ghp", "_", "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"].concat();
+        let log = [
+            "yoke: kitchen moonbase on dana-mbp is not open; starting it again".to_string(),
+            format!("stop: couldn't reach dana-mbp to reopen kitchen moonbase, trying again in 30s: token {key}: Connection refused"),
+            "agent said: Dana Whitfield wants the merger moved to thursday".into(),
+            "Could not check held replies: dana@example.com in /Users/dwhit/zeppelin: Permission denied (os error 13)".into(),
+        ];
+        let seen = preview("0.1.3".into(), "macos 15.1 aarch64".into(), &log);
+        let body = ticket_body(
+            &Report {
+                email: "p@x.co".into(),
+                subject: "s".into(),
+                message: "m".into(),
+                diagnostics: Some(seen.diagnostics.clone()),
+            },
+            &seen.version,
+            &seen.os,
+        );
+        assert_eq!(body["diagnostics"], seen.diagnostics.as_str());
+        for text in [seen.diagnostics, body.to_string()] {
+            for private in [
+                "ghp_",
+                "AbCdEf",
+                "dana",
+                "Dana",
+                "Whitfield",
+                "example",
+                "merger",
+                "thursday",
+                "dwhit",
+                "zeppelin",
+                "moonbase",
+            ] {
+                assert!(!text.contains(private), "{private} in {text}");
+            }
+            // What makes a log useful stays.
+            for kept in [
+                "is not open; starting it again",
+                "trying again in 30s",
+                "connection refused",
+                "os error 13",
+            ] {
+                assert!(text.contains(kept), "no {kept} in {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_log_is_sent_as_it_was_shown() {
+        let line = "yoke: joined room: no word from the relay; reconnecting";
+        let seen = preview("1".into(), "mac".into(), &vec![line.to_string(); 3000]);
+        assert!(seen.diagnostics.ends_with(line));
+        let report = Report {
+            email: "p@x.co".into(),
+            subject: "s".into(),
+            message: "m".into(),
+            diagnostics: Some(seen.diagnostics.clone()),
+        };
+        assert_eq!(
+            ticket_body(&report, "1", "mac")["diagnostics"],
+            seen.diagnostics.as_str()
+        );
     }
 
     /// Files a real ticket on yoke.is: `YOKE_REPORT_LIVE_EMAIL=you@example.com cargo test live_ -- --ignored`.
@@ -465,12 +507,7 @@ mod tests {
     fn live_report_lands_on_yoke_is() {
         let email = std::env::var("YOKE_REPORT_LIVE_EMAIL").expect("YOKE_REPORT_LIVE_EMAIL");
         record("yoke: live report check with Authorization: Bearer abcdef1234567890");
-        let d = diagnostics(
-            "0.1.3",
-            &os_line(),
-            &recent(),
-            std::env::var("HOME").ok().as_deref(),
-        );
+        let d = preview("0.1.3".into(), os_line(), &recent()).diagnostics;
         assert!(!d.contains("abcdef1234567890"));
         let r = Report {
             email,

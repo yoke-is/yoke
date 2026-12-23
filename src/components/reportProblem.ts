@@ -1,5 +1,5 @@
 // "Report a problem": a ticket to yoke.is/support. The diagnostics box shows the exact text that will be
-// sent (version, OS, recent log lines with secrets removed), and unticking it sends none of it.
+// sent (version, OS and the recent log, with all but what is known to be safe hidden), and unticking it sends none of it.
 import { call, render } from "../app";
 import { button, h } from "../dom";
 import { closeX } from "./closeX";
