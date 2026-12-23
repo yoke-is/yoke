@@ -59,13 +59,14 @@ Merged is not delivered. A PR is delivered only when its merge commit is in what
 **Which shipment.** Yoke answers this itself only where GitHub leaves no doubt:
 
 1. The host's choice for the project, once made.
-2. An environment named `production` (in any capitals): its newest successful deployment.
+2. An environment named `production` (in any capitals) with at least one deployment: its newest successful one.
 3. A repository with releases and no deployments at all: its latest published release that isn't a prerelease.
-4. Anything else: the host picks once.
+4. Anything else with an environment or a release to pick from: the host picks once.
+5. Nothing to pick from: unknown.
 
 Rules 2 and 3 are today's (`shipped_point` in `src-tauri/src/pull_requests.rs`), with two repairs. Yoke asks for the `production` environment's own deployments, so a run of staging deployments can't push it out of view. And it walks back past failed and unfinished ones to the newest that succeeded, of the latest 30, because a failed deploy leaves the earlier one live. If none succeeded, or the read fails, what shipped is unknown: it never falls through to a release.
 
-**Picking.** This repository needs rule 4: it records staging deployments and ships releases, so today no PR here can ever read as delivered. Until the host picks, merged PRs stay under Merged and the Delivered column holds one question, "What counts as in production?", with a button for each environment and for Releases, and the recommended one first. The recommendation is an environment GitHub marks as production, else one whose name isn't staging, preview, test or dev, else Releases. It only orders the buttons: nothing reads as delivered because of it.
+**Picking.** This repository needs rule 4: it records staging deployments and ships releases, so today no PR here can ever read as delivered. Until the host picks, merged PRs stay under Merged and the Delivered column holds one question, "What counts as in production?", with a button for each environment and for Releases, and the recommended one first. The recommendation is the environment GitHub marks as production when there is exactly one, else Releases when there are any, else none. It only orders the buttons: nothing reads as delivered because of it.
 
 Once settled, the column's second line says what was read, "In release v0.1.33" or "In the production deployment of Dec 22", with **Change** beside it, which offers the same list and None. The choice is saved on the Mac in `ship-target.json`, each change a line in `ship-target.jsonl` with who, when, before and after, and Undo.
 
@@ -102,8 +103,8 @@ The done-task line on the Board (`pull_request_stage`) uses the same rule for wh
 
 ## 7. Verification
 
-- **Rust:** each rule in §4 with recorded GitHub answers, including staging-only deployments with releases (asks, and nothing is delivered until picked), a production environment under another name (asks), a failed deployment after a good one, production deployments that all failed beside a release, a production deployment behind 30 newer staging ones, a cut-short comparison, another base branch and a rollback. The stop rule in §6, with nothing unshipped, with nothing known shipped, and with commits that have no PR. A PR with more commits than one page.
-- **TypeScript:** ids that aren't in the tracker are dropped; a task in two PRs; a PR with none; one whose commits weren't all read; counts match the cards.
+- **Rust:** each rule in §4 with recorded GitHub answers, including staging-only deployments with releases (asks, and nothing is delivered until picked), a production environment under another name (asks), this repository's four environments with releases (recommends Releases), an empty `production` environment beside a release, nothing to pick from (says unknown, doesn't ask), a failed deployment after a good one, production deployments that all failed beside a release, a production deployment behind 30 newer staging ones, a cut-short comparison, another base branch and a rollback. The stop rule in §6, with nothing unshipped, with nothing known shipped, and with commits that have no PR. A PR with more commits than one page.
+- **TypeScript:** ids that aren't in the tracker are dropped; a task in two PRs; a PR with none; one whose commits weren't all read; the heading's notice at the 100 and 500 limits, and none when everything was read; counts match the cards.
 - **Headless check in the mock:** the three columns, folding, the task panel, the question, Change with Undo, Stop, a failed read, and 300 open PRs.
 - **Column overflow:** DROdio reported that some Board columns scroll sideways. `.lane-cards` sets only `overflow-y`, which lets the browser scroll the other way too. The check asserts that no column on Board or Ship is wider inside than out, with a long unbroken title, at 1280, 900 and 700 px, in Chromium and WebKit.
 - **On this repository:** the numbers on the board against `gh` for the same minute.
