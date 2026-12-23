@@ -325,6 +325,12 @@ describe("@-mentioning the project's people", () => {
     members.push({ id: "m4", name: "Ana Lee", admitted: true, role: "collaborator" });
     try {
       expect(selfHandles(p as never)).toEqual(["Dana"]);
+      // A first name two people share is no one's, the Mac's account name included.
+      members.splice(3, 1, { id: "m4", name: "Ana Kim", admitted: true, role: "collaborator" }, { id: "m5", name: "Ana Fox", admitted: true, role: "collaborator" });
+      expect(selfHandles(p as never)).toEqual(["Dana", "Ana-Lee"]);
+      signedIn.person = { user_id: "u1", name: "Ana Rodio" };
+      members.pop();
+      expect(selfHandles(p as never)).toEqual(["Ana-Rodio", "Ana-Lee"]);
     } finally {
       members.splice(3);
     }

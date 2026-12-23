@@ -5,16 +5,13 @@
 
 import { call, render, state } from "./app";
 import type { Project } from "./logic";
-import { personMentions, type Person, type PersonMention } from "./peopleMentionLogic";
+import { NO_NAME, personMentions, type Person, type PersonMention } from "./peopleMentionLogic";
 import { isGuestIn } from "./role";
 import { admittedMembers } from "./room";
 import { signedInPerson } from "./signin";
 
 /** How often a guest's window asks the host's app again who is in the room. */
 const GUEST_READ_MS = 60_000;
-
-/** What a person without a name is called; it names no one, so it is never offered. */
-const NO_NAME = "Someone with no name";
 
 const HOST_RETRY_MS = 30_000;
 let hostName: string | null = null;
@@ -87,8 +84,10 @@ export function peopleMentions(p: Project, taken: Iterable<string>): PersonMenti
 }
 
 /** The host's handles by their Mac's account name, while they go by another: a member's window knows
- *  them by it until their agents arrive, so a mention by it is of them too. Clear of `taken`. */
+ *  them by it until their agents arrive, so a mention by it is of them too. Clear of `taken`, and of
+ *  a first name anyone else in the project has. */
 export function accountHandles(p: Project, taken: Iterable<string>): string[] {
   if (isGuestIn(p.id) || !hostName || hostName === ownName()) return [];
-  return personMentions(p.id, [{ name: hostName, self: true }], taken).map((m) => m.handle);
+  const people = [...projectPeople(p).filter((x) => !x.self), { name: hostName, self: true }];
+  return personMentions(p.id, people, taken).filter((m) => m.person.self).map((m) => m.handle);
 }

@@ -82,6 +82,11 @@ it('names the project’s people from its tasks, before and after the host’s o
     // This person's own new name isn't someone else.
     say('beads', accountable(['Dana Mac', { id: 'me', name: 'Owner Newname' }, { id: 'm1', name: 'Kim' }]));
     await vi.waitFor(async () => expect(await people()).toEqual(['Kim']));
+    expect(await f.bridge.invoke('guest_view')).toMatchObject({ name: 'Owner Newname' });
+    // Without a name there, the one they joined with stays.
+    say('beads', accountable(['Dana Mac', { id: 'me', name: 'Someone with no name' }, { id: 'm3', name: 'Lee' }]));
+    await vi.waitFor(async () => expect(await people()).toEqual(['Lee']));
+    expect(await f.bridge.invoke('guest_view')).toMatchObject({ name: 'Owner' });
     // A Yoke from before the choices sends names alone.
     say('beads', accountable());
     await vi.waitFor(async () => expect(await people()).toEqual(['Kim']));
