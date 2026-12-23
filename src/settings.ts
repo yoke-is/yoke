@@ -111,6 +111,7 @@ let removeScrollListener: (() => void) | null = null;
 let disposeAi: (() => void) | null = null;
 let cancelTry: (() => void) | null = null;
 let stopMacs: (() => void) | null = null;
+let stopRoomList: (() => void) | null = null;
 
 let requestedSection: string | null = null;
 let revealSection: (() => void) | null = null;
@@ -272,7 +273,9 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   stopMacs = macs.stop;
   const knightwatch = knightwatchSection(call, ownProjects);
   const phone = phoneSection(call);
+  stopRoomList?.();
   const roomList = roomListSection(call);
+  stopRoomList = roomList.stop;
   const onePassword = onePasswordSection(call);
   const blogs = blogSettingsSection(call);
   const yourVoice = voiceprintSection(call);
@@ -685,7 +688,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       ),
       accounts,
       phone,
-      roomList,
+      roomList.el,
       h(
         "section",
         {},
@@ -845,6 +848,8 @@ export function closeSettings() {
   cancelTry = null;
   stopMacs?.();
   stopMacs = null;
+  stopRoomList?.();
+  stopRoomList = null;
   requestedSection = null;
   revealSection = null;
   disposeAi?.();

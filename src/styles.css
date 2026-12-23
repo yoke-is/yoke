@@ -812,6 +812,9 @@ input, select { font: inherit; color: inherit; }
 .person-mention .member-avatar { width: 16px; height: 16px; font-size: 8px; }
 button.person-mention, button.channel-mention { border: 0; padding: 0; font-family: inherit; font-size: inherit; line-height: inherit; color: inherit; cursor: pointer; }
 button.person-mention:hover, button.person-mention:focus-visible, button.channel-mention:hover, button.channel-mention:focus-visible { text-decoration: underline; }
+/* Pressed while the person's side panel is open, as their name pill is: a deeper tint, since the
+   name pill's --side would read lighter than a mention's own tint on a message bubble. */
+button.person-mention[aria-pressed="true"] { background: rgb(21 20 15 / 0.14); box-shadow: 0 0 0 2px rgb(21 20 15 / 0.14); }
 .working { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12.5px; margin: 0 0 20px; }
 .working .dots { display: inline-flex; gap: 3px; }
 .working .dots i { width: 5px; height: 5px; border-radius: 50%; background: var(--amber); }
@@ -1027,6 +1030,11 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .short-clip .field { display: grid; gap: 4px; margin: 0 0 10px; font-weight: 500; }
 .short-clip .short-clip-length { font: inherit; font-weight: 400; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; }
 .short-clip .status.error { color: var(--danger); }
+/* A screen video recording: one bar at the bottom of the window, with its Stop. */
+.screen-video-bar { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 1000; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; max-width: min(560px, calc(100vw - 32px)); padding: 10px 14px; background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius-control); box-shadow: 0 4px 16px rgb(0 0 0 / 0.18); }
+.screen-video-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--danger); }
+.screen-video-time { font-variant-numeric: tabular-nums; }
+.screen-video-note { flex-basis: 100%; margin: 0; font-size: 12px; }
 .short-clip .short-clip-share { flex-wrap: wrap; justify-content: flex-start; }
 .help-name { display: inline-flex; align-items: center; gap: 4px; }
 .help-offers p { margin: 4px 0; }

@@ -776,10 +776,11 @@ export function inboxView(): HTMLElement {
   const sections = [
     // A gone project's approval has no priority to filter by, and no project but "all" to show under.
     mergeSection(ordered(asks.filter((a) => !isDismissed(taskItem(a.project, a.id, a.title))), f, (a) => a.project, (a) => taskPriority(a.project, a.id), (a) => a.news?.at ?? 0), f.project === null ? orphans : [], now, reviewMerge, (a) => markTaskHandled(a.project, a.id), (a) => dismissButton(state.projects.some((p) => p.id === a.project) ? taskItem(a.project, a.id, a.title) : orphanItem(a))),
+    // Someone is waiting on each of these, so they come before the tasks and questions, however many.
+    requestsSection(held, f),
     section(NEEDS_YOU_TITLE, inbox.answer, now, f, true),
     handsSection((project, task) => keeps(f, project, task ? taskPriority(project, task) : null), (project, task) => (task ? taskPriority(project, task) : null), (project) => keeps({ ...f, priorities: [] }, project, null), (project, id) => merging.has(`${project} ${id}`)),
     needsYouSection(needing.filter((t) => !isMerge(t)), listed(newsToList(), newsItem).filter((n) => !isMerge(n)), now, f),
-    requestsSection(held, f),
     projectsSection(f),
     dmSection(dms, now, f),
     section("Mentions", inbox.mentions, now, f),

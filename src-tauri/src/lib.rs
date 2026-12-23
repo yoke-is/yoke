@@ -117,6 +117,7 @@ pub mod rooms;
 pub mod roundtrip;
 pub mod rule_check;
 pub mod said;
+mod screen_video;
 pub mod seal;
 mod secrets;
 mod selection_image;
@@ -363,7 +364,6 @@ const HOST_ONLY: &[&str] = &[
     "jobs_start_over",
     "kitchens_overview",
     "last_project_action",
-    "linear_destinations",
     "list_kitchens",
     "list_plow_chats",
     "machine_pair",
@@ -569,6 +569,10 @@ const GUEST_SAFE: &[&str] = &[
     // Writes a file the person picked on their own Mac.
     "canvas_export",
     // Reads pixels already visible in the person's own Yoke window.
+    "screen_video_recording",
+    "screen_video_reveal",
+    "screen_video_start",
+    "screen_video_stop",
     "selection_capture",
     "share_image",
     "take_join_link",
@@ -816,27 +820,10 @@ async fn sync_project_tasks(
 }
 
 #[tauri::command]
-async fn linear_destinations(
-    b: State<'_, Bridge>,
-    id: String,
-    key: String,
-) -> R<Vec<storage::Destination>> {
+async fn change_task_tracker(b: State<'_, Bridge>, id: String) -> R<()> {
     blocking(&b, move |b| {
-        Ok(storage::linear_destinations(b.store(), &id, &key)?)
-    })
-    .await
-}
-
-#[tauri::command]
-async fn change_task_tracker(
-    b: State<'_, Bridge>,
-    id: String,
-    selection: Option<storage::Selection>,
-) -> R<storage::Tasks> {
-    blocking(&b, move |b| {
-        let checked = storage::verify_selection(b.store(), &id, selection)?;
         let _guard = b.swarm_lock();
-        Ok(storage::switch(b.store(), &id, checked)?)
+        Ok(storage::switch_to_beads(b.store(), &id)?)
     })
     .await
 }
@@ -8595,6 +8582,112 @@ async fn short_clip_record(
     })
 }
 
+/// Record Yoke's own windows in the dragged area, with the microphone, until
+/// `screen_video_stop` or the cap. Answers the cap in seconds, so the window can count down to
+/// it, and whether the video has sound.
+#[tauri::command]
+async fn screen_video_start(
+    window: tauri::WebviewWindow,
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    videos: State<'_, Arc<screen_video::Videos>>,
+    rect: screen_video::PageRect,
+) -> R<screen_video::Started> {
+    if capture::screen_access() == "not_granted" {
+        return Err(UiError {
+            kind: "screen-denied".into(),
+            message: "Yoke doesn't have Screen Recording.".into(),
+        });
+    }
+    // Ask macOS for the microphone first, when it never has: the prompt can stay up a while, so
+    // Stop and where the window is are read only once it has been answered.
+    // one-shot: one microphone question
+    let sound = tauri::async_runtime::spawn_blocking(screen_video::sound_allowed)
+        .await
+        .map_err(|e| BridgeError::Failed(format!("screen video: {e}")))?;
+    if let Some(refused) = stopped_refusal(s.is_stopped(), "screen_video_start") {
+        return Err(refused);
+    }
+    let failed = |e: tauri::Error| BridgeError::Failed(format!("window: {e}"));
+    // It records Yoke's windows on that part of the screen, so Yoke has to be showing there.
+    if window.is_minimized().map_err(failed)? || !window.is_visible().map_err(failed)? {
+        return Err(BridgeError::Invalid(
+            "Bring Yoke's window back on screen to record a video.".into(),
+        )
+        .into());
+    }
+    let scale = window.scale_factor().map_err(failed)?;
+    let at = window
+        .inner_position()
+        .map_err(failed)?
+        .to_logical::<f64>(scale);
+    let size = window
+        .inner_size()
+        .map_err(failed)?
+        .to_logical::<f64>(scale);
+    let area = screen_video::on_screen(rect, at.x, at.y, size.width, size.height)
+        .ok_or_else(|| BridgeError::Invalid("Drag out a larger area to record.".into()))?;
+    let dir = b.store().dir().join("screen-videos");
+    let stop = s.inner().clone();
+    let videos = videos.inner().clone();
+    // Starting waits on ScreenCaptureKit, so it runs off the async workers.
+    // one-shot: one start of a screen video
+    tauri::async_runtime::spawn_blocking(move || {
+        videos.start(
+            &dir,
+            area,
+            std::time::Duration::from_secs(screen_video::MAX_SECS),
+            Arc::new(move || stop.is_stopped()),
+            move |area, path| screen_video::begin(area, path, sound),
+        )
+    })
+    .await
+    .map_err(|e| BridgeError::Failed(format!("screen video: {e}")))??;
+    Ok(screen_video::Started {
+        cap: screen_video::MAX_SECS,
+        sound,
+    })
+}
+
+/// Whether a video is still recording; false once the cap, the global Stop or a failure ended it.
+#[tauri::command]
+fn screen_video_recording(videos: State<'_, Arc<screen_video::Videos>>) -> bool {
+    videos.recording()
+}
+
+/// Show a saved screen video in Finder: only a file this feature saved, so it serves any window.
+#[tauri::command]
+async fn screen_video_reveal(b: State<'_, Bridge>, path: String) -> R<()> {
+    blocking(&b, move |b| {
+        let path = std::path::Path::new(&path);
+        if !screen_video::is_video_in(&b.store().dir().join("screen-videos"), path) {
+            return Err(BridgeError::Invalid("That isn't a saved screen video.".into()).into());
+        }
+        Ok(desktop::reveal(path, desktop::system_open)?)
+    })
+    .await
+}
+
+/// End the video: the saved file, or None when everything was stopped and nothing kept.
+#[tauri::command]
+async fn screen_video_stop(
+    videos: State<'_, Arc<screen_video::Videos>>,
+) -> R<Option<screen_video::Saved>> {
+    let videos = videos.inner().clone();
+    // Saving waits for the file to be finished, so it runs off the async workers.
+    // one-shot: one stop of a screen video
+    let ended = tauri::async_runtime::spawn_blocking(move || videos.stop())
+        .await
+        .map_err(|e| BridgeError::Failed(format!("screen video: {e}")))??;
+    Ok(match ended {
+        screen_video::Ended::Saved { path, early } => Some(screen_video::Saved {
+            path: path.to_string_lossy().into_owned(),
+            early,
+        }),
+        screen_video::Ended::Stopped => None,
+    })
+}
+
 /// Read the selected rectangle of this window's web content as a PNG data URL.
 #[tauri::command]
 async fn selection_capture(window: tauri::WebviewWindow, rect: selection_image::Rect) -> R<String> {
@@ -9317,6 +9410,7 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_deep_link::init())
         .manage(JoinLink::default())
+        .manage(Arc::new(screen_video::Videos::default()))
         .manage(SharedItemLink::default())
         .manage(bridge)
         .manage(threads)
@@ -9541,7 +9635,6 @@ pub fn run() {
             open_local_web,
             sync_project_tasks,
             change_task_tracker,
-            linear_destinations,
             ensure_project_swarms,
             project_registry,
             rename_project,
@@ -9856,6 +9949,10 @@ pub fn run() {
             selection_capture,
             share_image,
             short_clip_record,
+            screen_video_recording,
+            screen_video_reveal,
+            screen_video_start,
+            screen_video_stop,
             blog_list,
             blog_connect,
             blog_disconnect,
