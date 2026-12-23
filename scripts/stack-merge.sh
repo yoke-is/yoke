@@ -14,8 +14,10 @@
 #
 # On success it commits the merge and checks that your changes against MAIN are exactly your
 # changes against BASE_HEAD. Run again after that, it checks the same merge again; after a
-# fast-forward there is no merge to check. It can't check a branch that merged an earlier main newer
-# than BASE_HEAD, or didn't hold BASE_HEAD when it merged MAIN.
+# fast-forward there is no merge to check. It can't check a branch that already held commits of main
+# BASE_HEAD lacks, or didn't hold BASE_HEAD, before it merged MAIN. It compares changed lines, so it
+# can miss a line doubled because main and your branch both had it and BASE_HEAD didn't, such as a
+# cherry-picked one.
 # Exit: 0 merged and checked; 1 conflicts left, or the check failed or could not be made;
 # 2 usage or setup, or copies of the base PR's commits it can't match to BASE_HEAD.
 #
@@ -47,15 +49,16 @@ base=$1
 main=${2:-origin/main}
 git rev-parse -q --verify "$base^{commit}" >/dev/null || { echo "stack-merge: $base is not a commit here (git fetch first?)"; exit 2; }
 git rev-parse -q --verify "$main^{commit}" >/dev/null || { echo "stack-merge: $main is not a commit here"; exit 2; }
-base=$(git rev-parse "$base^{commit}"); main_sha=$(git rev-parse "$main^{commit}")
+base=$(git rev-parse "$base^{commit}"); head=$base; main_sha=$(git rev-parse "$main^{commit}")
 # Git names conflicted files from the top of the checkout, so work from there.
 cd "$(git rev-parse --show-toplevel)"
 [ -z "$(git status --porcelain --untracked-files=no)" ] || { echo "stack-merge: commit or set aside your changes first"; exit 2; }
 # Changed lines only: blob ids and line numbers differ between the two diffs even when the work is the same.
+# --binary, or any two changes to a binary file would look alike.
 keep="grep -v -e '^index ' -e '^@@'"
-changes() { git diff -U0 "$1" "$2" | eval "$keep"; }
+changes() { git diff --binary -U0 "$1" "$2" | eval "$keep"; }
 # MINE [TIP]: the merged tip against MAIN, beside MINE against the base PR's head.
-compare() { echo "diff <(git diff -U0 $main_sha ${2:-HEAD} | $keep) <(git diff -U0 $base $1 | $keep)"; }
+compare() { echo "diff <(git diff --binary -U0 $main_sha ${2:-HEAD} | $keep) <(git diff --binary -U0 $base $1 | $keep)"; }
 # Git merges text, not code: a hunk that merged cleanly can still call what the other side changed.
 build="before you push, build and test the merged tree (npm run test:affected, and scripts/cargo-slot.sh clippy --all-targets for Rust): a hunk that merged with no conflict can still call code that main or the base PR changed"
 
@@ -204,18 +207,19 @@ if git merge-base --is-ancestor "$main_sha" "$mine"; then
 fi
 # The two diffs prove something only when the branch held, before that merge, all of the base PR's
 # head and nothing of main beyond it. Without the head, a review fix the merge lost shows in both;
-# with a main merged in earlier, so can lines that either merge lost or doubled.
+# with a main merged in earlier, so can lines that either merge lost or doubled. A copy standing in
+# for the head may be such a merge itself, so what the head holds of main is read from the head.
 if [ -z "$unchecked" ] && ! git merge-base --is-ancestor "$base" "$before"; then
-  unchecked="your branch didn't hold the base PR's last head when it merged $main"
+  unchecked="your branch didn't hold the base PR's last head before it merged $main"
 fi
 if [ -z "$unchecked" ]; then
   for held in $(git merge-base --all "$before" "$main_sha" || true); do
-    git merge-base --is-ancestor "$held" "$base" || unchecked="your branch had already merged a main newer than the base PR's head"
+    git merge-base --is-ancestor "$held" "$head" || unchecked="your branch already held commits of main that the base PR's head lacks"
   done
 fi
 if [ -n "$unchecked" ]; then
-  echo "stack-merge: not checked: $unchecked. Compare by hand, where lines other PRs landed on main can show too:"
-  echo "  $(compare "$mine")"
+  echo "stack-merge: not checked: $unchecked. Read this diff yourself: it should show all of your own changes and nothing else:"
+  echo "  git diff $main_sha HEAD"
   echo "$build"
   exit 1
 fi
