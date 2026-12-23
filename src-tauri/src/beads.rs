@@ -817,7 +817,8 @@ const READ_ALONE: usize = 2;
 
 /// How long one export's comments may answer another read: long enough for the Board's two reads
 /// of one refresh. Until then a comment deleted and another added since, which leaves the count as
-/// it was, can answer with the earlier words, as a task already held does.
+/// it was, can answer with the earlier words, which then stay until the count changes, as those of
+/// a task already held do.
 const EXPORT_SHARED_FOR: Duration = Duration::from_secs(30);
 
 /// A project's last export: when it finished, and each open task's comments. None before one.
@@ -827,7 +828,8 @@ type Exported = Option<(
 )>;
 
 /// Each project's last export, by id, host and folder. A project's lock is held while its export
-/// runs, so a read that comes meanwhile waits for that answer instead of starting another.
+/// runs, so a read that comes meanwhile waits for that answer, and runs its own only if that
+/// one failed or doesn't match its counts.
 static EXPORTS: std::sync::Mutex<
     Option<std::collections::HashMap<String, std::sync::Arc<std::sync::Mutex<Exported>>>>,
 > = std::sync::Mutex::new(None);
@@ -837,20 +839,21 @@ static EXPORTS: std::sync::Mutex<
 /// listed) is read alone. A task that can't be read is left out. After a failed
 /// export only the first `READ_ALONE` are read, and its error comes too: a run for each would queue
 /// them all on the store that just failed, and none would leave a project whose export always
-/// fails (a slow link to another Mac) without its comments for good.
+/// fails (a slow link to another Mac) without its comments. Two that can't be read alone either
+/// hold up the rest until an export works.
 fn read_due(
     b: &KitchenBridge,
     project: &Project,
     due: &[(&String, u64)],
-) -> (Vec<(String, (u64, Vec<Comment>))>, Option<BridgeError>) {
-    let mut got = Vec::new();
+) -> (HeldComments, Option<BridgeError>) {
+    let mut got = HeldComments::new();
     let mut alone = due.to_vec();
     let mut failed = None;
     if due.len() > READ_ALONE {
         match exported_comments(b, project, due) {
             Ok(mut all) => alone.retain(|(id, count)| match all.remove(*id) {
                 Some(comments) => {
-                    got.push(((*id).clone(), (*count, comments)));
+                    got.insert((*id).clone(), (*count, comments));
                     false
                 }
                 None => true,
@@ -1393,9 +1396,11 @@ fn last_times(
     (out, failed)
 }
 
-/// Each project's blocked-task comments read this run, by project id and then task: the comment
-/// count they were read at and the comments. Held in memory on this Mac only.
+/// Tasks' comments, by task id: the comment count they were read at and the comments.
 type HeldComments = std::collections::HashMap<String, (u64, Vec<Comment>)>;
+
+/// Each project's blocked-task comments read this run, by project id, host and folder. Held in
+/// memory on this Mac only.
 static BLOCKED_COMMENTS: std::sync::Mutex<Option<std::collections::HashMap<String, HeldComments>>> =
     std::sync::Mutex::new(None);
 
@@ -2947,7 +2952,7 @@ mod tests {
         assert_eq!(newest(&said["p-1"]), "second 1");
         assert_eq!(said["p-2"], None, "not the old comments as if current");
         assert_eq!(newest(&said["p-3"]), "first 3");
-        // The next look goes on from there, so an export that never works still gets them all.
+        // The next look goes on from there, so they come in though the export never works.
         let said = blocked_comments(&rig.bridge, &p, &ids).unwrap();
         assert_eq!(newest(&said["p-2"]), "second 2");
 
