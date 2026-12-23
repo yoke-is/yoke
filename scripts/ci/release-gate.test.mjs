@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { messageLinkPage } from "../../relay/src/messageLinkPage";
 import { describe, expect, it } from "vitest";
-import { checkChangelogPage, compiledRelay, readChangelog, docsRelease, evaluate, missingRelayRoutes, parseWaivers, readDeployed, readHandled, readRange, readRelease, readSiteCommits, readSwitchCommits, relayRoutes } from "./release-gate.mjs";
+import { checkChangelogPage, compiledRelay, readChangelog, docsRelease, evaluate, missingRelayRoutes, parseWaivers, readDeployed, readHandled, readRange, readRelease, readSiteCommits, readSiteMain, readSwitchCommits, relayRoutes } from "./release-gate.mjs";
 
 const feat = { sha: "a".repeat(40), subject: "Board: drag cards (#42)", files: ["src/board.ts"] };
 const fix = { sha: "b".repeat(40), subject: "Voice: hold filler (#43)", files: ["src/voice.ts"] };
@@ -309,6 +309,24 @@ describe("readDeployed", () => {
     expect(await readDeployed(answer(200, "eaace7bff50292ba823606e8fc21776985fcd490\n"))).toBe("eaace7bff50292ba823606e8fc21776985fcd490");
     await expect(readDeployed(answer(404, ""))).rejects.toThrow("https://yoke.is/deployed-sha.txt: HTTP 404");
     for (const body of ["", "eaace7b\n", "main", "<html></html>"]) await expect(readDeployed(answer(200, body))).rejects.toThrow(/deployed-sha\.txt: not a full commit sha/);
+  });
+});
+
+describe("readSiteMain", () => {
+  const live = "1".repeat(40), main = "2".repeat(40);
+  const gh = (compare, at = main) => ([, path]) => {
+    if (path === "repos/yoke-is/yoke-website/commits/main") return `${at}\n`;
+    expect(path).toBe("repos/yoke-is/yoke-website/compare/1111111111111111111111111111111111111111...2222222222222222222222222222222222222222");
+    return compare();
+  };
+  it("gives main's commit when yoke.is serves it, or when main is ahead of what yoke.is serves", () => {
+    expect(readSiteMain(gh(() => { throw new Error("nothing to compare"); }, live), live)).toBe("1111111111111111111111111111111111111111");
+    expect(readSiteMain(gh(() => "ahead\n"), live)).toBe("2222222222222222222222222222222222222222");
+  });
+  it("refuses, naming both commits, when main isn't ahead or the two can't be compared", () => {
+    const both = "yoke.is serves yoke-is/yoke-website at 1111111111111111111111111111111111111111, and its main is at 2222222222222222222222222222222222222222: ";
+    for (const status of ["diverged", "behind", "", "null"]) expect(() => readSiteMain(gh(() => `${status}\n`), live)).toThrow(`${both}main must be ahead of what is deployed, but GitHub says it is "${status}"`);
+    expect(() => readSiteMain(gh(() => { throw Object.assign(new Error("failed"), { stderr: "gh: Not Found (HTTP 404)\n" }); }), live)).toThrow(`${both}could not compare them: gh: Not Found (HTTP 404)`);
   });
 });
 

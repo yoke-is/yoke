@@ -105,6 +105,20 @@ export async function readDeployed(get) {
   return sha;
 }
 
+// The commit yoke-website's main is at, asked through `gh`. Refused unless it is LIVE or ahead of it:
+// what yoke.is serves from outside main's history says nothing about the changes on main.
+export function readSiteMain(gh, live) {
+  const main = gh(["api", `repos/${SITE_REPO}/commits/main`, "--jq", ".sha"]).trim();
+  if (main === live) return main;
+  const both = `yoke.is serves ${SITE_REPO} at ${live}, and its main is at ${main}`;
+  let status;
+  try { status = gh(["api", `repos/${SITE_REPO}/compare/${live}...${main}`, "--jq", ".status"]).trim(); } catch (err) {
+    throw new Error(`${both}: could not compare them: ${String(err.stderr || err.message).trim()}`);
+  }
+  if (status !== "ahead") throw new Error(`${both}: main must be ahead of what is deployed, but GitHub says it is "${status}"`);
+  return main;
+}
+
 // The release the docs page says it covers, or null when it no longer says.
 export function docsRelease(html) {
   return /current\s+release,\s+v(\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)/.exec(html)?.[1] ?? null;
@@ -358,7 +372,7 @@ async function main(argv) {
   const changelogHtml = await readChangelog((path) => getYoke(path, "follow"));
   const changelogHandled = readHandled(await fetchJson(HANDLED_URL));
   const siteLive = await readDeployed(getYoke);
-  const siteMain = gh(["api", `repos/${SITE_REPO}/commits/main`, "--jq", ".sha"]).trim();
+  const siteMain = readSiteMain(gh, siteLive);
   const featuresExists = featuresOnSite(siteLive);
   const result = evaluate({
     since, commits, waivers, siteLive, siteMain, featuresExists, ...switchFacts,
