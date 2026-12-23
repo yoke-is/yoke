@@ -1136,8 +1136,8 @@ describe("a guest the host shut out leaves on their own", () => {
     });
     watchGuest();
     await vi.waitFor(() => expect(toasts()).toEqual(["You joined this project again, so Yoke didn't leave it."]));
-    expect(app.state.joined.map((v: { room: string }) => v.room)).toEqual(["r"]);
-    expect(app.state.projects.map((p: { id: string }) => p.id)).toContain("r");
+    expect(app.state.joined).toMatchObject([{ room: "r" }]);
+    expect(app.state.projects).toContainEqual(expect.objectContaining({ id: "r" }));
     expect(stored.get("yoke.guest.shutOutNote")).toBeUndefined();
   });
 
