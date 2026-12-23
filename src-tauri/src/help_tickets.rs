@@ -29,8 +29,25 @@ pub fn keep(dir: &Path, message: &str, link: &str) -> Result<()> {
     crate::setup::write_private(&dir.join(FILE), &serde_json::to_value(all)?)
 }
 
-/// `text` with each ticket's link replaced by words.
-pub fn without_links(text: &str) -> String {
+/// Take a ticket's link out of a line of Help's, putting words in its place: true when it held one.
+/// What people write themselves stays as they wrote it.
+pub fn clean(e: &mut crate::chat::Event) -> bool {
+    let crate::chat::Event::Bot {
+        alias, role, text, ..
+    } = e
+    else {
+        return false;
+    };
+    if alias != "help" || role != "bot" {
+        return false;
+    }
+    let without = without_links(text);
+    let held = without != *text;
+    *text = without;
+    held
+}
+
+fn without_links(text: &str) -> String {
     static LINK: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"https://yoke\.is/support/t/?#[A-Za-z0-9_-]+").expect("valid")
     });

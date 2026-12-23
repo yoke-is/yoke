@@ -244,12 +244,36 @@ describe("@help in chat", () => {
     expect(after.querySelector(".help-ticket a")!.getAttribute("data-href")).toBe(LINK);
     expect(after.querySelector(".help-ticket")!.textContent).toContain("couldn't save this link");
     const thread = recorded();
+    for (const [broken, says] of [[false, "doesn't have this ticket's link"], [true, "couldn't read"]] as const) {
+      vi.resetModules();
+      unreadable = broken;
+      const m = await load();
+      m.chat.threads.set("p", [...asked, ...thread] as never);
+      m.draw();
+      await vi.waitFor(() => expect(m.draw().querySelector(".help-ticket")?.textContent).toContain(says));
+    }
+  });
+
+  it("a link that couldn't be saved stays when another ticket is filed", async () => {
+    keeps = false;
+    const m = await withTicket();
+    await fileIt(m);
+    m.chat.threads.set("p", [...m.chat.threads.get("p")!, ...asked.map((e) => ({ ...e, id: "m2", at: e.at + 10 }))] as never);
+    m.draw();
+    await vi.waitFor(() => expect(m.draw().querySelector(".help-card pre")!.textContent).toBe(preview.diagnostics));
+    const card = m.draw().querySelector(".help-card")!;
+    [...card.querySelectorAll("button")].find((b) => b.textContent === "File")!.click();
+    await vi.waitFor(() => expect(recorded()).toHaveLength(2));
+    await vi.waitFor(() => expect(m.draw().querySelectorAll(".help-ticket a")).toHaveLength(2));
+  });
+
+  it("the link is found again though Help's line about it wasn't saved", async () => {
+    await fileIt(await withTicket());
     vi.resetModules();
     const m = await load();
-    m.chat.threads.set("p", [...asked, ...thread] as never);
-    unreadable = true;
+    m.chat.threads.set("p", [...asked]);
     m.draw();
-    await vi.waitFor(() => expect(m.draw().querySelector(".help-ticket")?.textContent).toContain("couldn't read"));
+    await vi.waitFor(() => expect(m.draw().querySelector(".help-ticket a")?.getAttribute("data-href")).toBe(LINK));
   });
 
   it("unticking diagnostics previews and sends none", async () => {

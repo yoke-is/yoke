@@ -1,3 +1,4 @@
+import { helpTicket, helpTicketsVersion } from "./helpCard";
 import { agentRequestControls } from "./agentRequestControls";
 import { heldAgo } from "../heldLogic";
 import { readingCard, readingMarker, type BeadFacts } from "../readingLogic";
@@ -47,7 +48,7 @@ import { signedInPerson } from "../signin";
 import { composer, replyTo, writeDecisionChange } from "./composer";
 import { unblockDecision } from "./unblockDecision";
 import { runAction, terminalDrawer } from "./terminalDrawer";
-import { helpCard, helpName, helpOffers, helpTicket, helpTicketsVersion, isGreeting, placeHelpEmails } from "./helpCard";
+import { helpCard, helpName, helpOffers, isGreeting, placeHelpEmails } from "./helpCard";
 import { HELP, isHelpTurn, pendingTicket, readyHelpOffers, withoutTicket } from "../help";
 import { markdown } from "./markdownView";
 import { prText } from "./prPill";

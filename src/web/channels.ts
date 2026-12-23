@@ -1,6 +1,7 @@
 // The channels an invited person can read, as guest.rs keeps them on a Mac: the host's app hands
 // each person their own list and the keys of their private channels in a sealed `dm` frame, and a
 // private channel's messages come as `channel` frames sealed with that channel's key.
+import { cleanTicketLink } from './helpTickets';
 import { GENERAL, ONLY_GENERAL, type Channel, type ChannelsView } from '../channelsLogic';
 import { encode, open, parseKey, seal, validId } from './seal';
 import type { RoomRecord } from './store';
@@ -98,7 +99,7 @@ export function readableEvents(record: RoomRecord | undefined): Record<string, a
       const channel = at[messageOf(event) ?? ''];
       return !readable || !channel || readable.has(channel);
     })
-    .map(({ channel: _channel, ...event }) => event);
+    .map(({ channel: _channel, ...event }) => { cleanTicketLink(event); return event; });
 }
 
 /** Why a message to `cook` can't go in `channel`, or undefined when it can. The host's app checks again. */

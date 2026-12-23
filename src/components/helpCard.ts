@@ -6,7 +6,7 @@ import { LifeBuoy } from "lucide";
 import { call, render, selectedProject, setMode, setView } from "../app";
 import { helpLine, record, startHelp } from "../chat";
 import { button, h } from "../dom";
-import { ASK_ANYTHING, GREETING, HELP, readyHelpOffers, type Ticket } from "../help";
+import { ASK_ANYTHING, GREETING, HELP, readyHelpOffers, ticketIn, type Ticket } from "../help";
 import type { Project } from "../logic";
 import type { Turn } from "../thread";
 import { icon } from "./icons";
@@ -62,8 +62,9 @@ function card(id: string): Card {
  *  lets whoever has it answer as the person who filed, so it is never part of this. */
 const FILED = "Filed. The Yoke team replies by email and on the ticket's page.";
 
-/** The links of the tickets filed on this Mac, by the message to Help each is under. */
-const tickets = { links: {} as Record<string, string[]>, unsaved: new Set<string>(), state: "unread" as "unread" | "reading" | "read" | "failed", version: 0 };
+/** The links of the tickets filed on this Mac, by the message to Help each is under: `links` as saved,
+ *  `unsaved` those only this window has. */
+const tickets = { links: {} as Record<string, string[]>, unsaved: {} as Record<string, string[]>, state: "unread" as "unread" | "reading" | "read" | "failed", version: 0 };
 
 /** Changes whenever a ticket's link line would. */
 export const helpTicketsVersion = () => tickets.version;
@@ -81,16 +82,22 @@ async function readTickets() {
 
 /** Under the message whose ticket was filed: the ticket's link, for the person who filed it. */
 export function helpTicket(t: Turn): HTMLElement | null {
-  if (!t.replies.some((r) => r.from === HELP && r.text === FILED)) return null;
+  // The line saying so may not have been saved, so an offered ticket's link is looked for too.
+  const filed = t.replies.some((r) => r.from === HELP && r.text === FILED);
+  if (!filed && !t.replies.some((r) => ticketIn(r.text))) return null;
   if (tickets.state === "unread") void readTickets().then(render);
-  const links = tickets.links[t.id] ?? [];
-  if (!links.length) return tickets.state === "failed" ? h("p", { class: "help-ticket" }, "Yoke couldn't read this ticket's link on this Mac. It's in the email about the ticket.") : null;
+  const unsaved = tickets.unsaved[t.id] ?? [];
+  const links = [...(tickets.links[t.id] ?? []), ...unsaved];
+  if (!links.length) {
+    if (!filed || tickets.state === "unread" || tickets.state === "reading") return null;
+    return h("p", { class: "help-ticket", "data-ticket": t.id }, `${tickets.state === "failed" ? "Yoke couldn't read this ticket's link on this Mac." : "This Mac doesn't have this ticket's link."} It's in the email about the ticket.`);
+  }
   return h(
     "p",
-    { class: "help-ticket" },
+    { class: "help-ticket", "data-ticket": t.id },
     ...links.flatMap((url, n) => [link(url, [links.length > 1 ? `Open ticket ${n + 1}` : "Open your ticket"]), ". "]),
     "Only you see this link here. Anyone you give it to can read the ticket and answer as you.",
-    links.some((url) => tickets.unsaved.has(url)) ? " Yoke couldn't save this link on this Mac: it's in the email about the ticket too." : null,
+    unsaved.length ? " Yoke couldn't save this link on this Mac: it's in the email about the ticket too." : null,
   );
 }
 
@@ -104,10 +111,7 @@ async function file(p: Project, t: Turn, ticket: Ticket, c: Card) {
     const url = await call<string>("report_send", { report: { email: c.email.value.trim(), subject: ticket.subject, message: ticket.summary, diagnostics }, help: t.id });
     localStorage.setItem(EMAIL_KEY, c.email.value.trim());
     await readTickets();
-    if (!tickets.links[t.id]?.includes(url)) {
-      tickets.unsaved.add(url);
-      (tickets.links[t.id] ??= []).push(url);
-    }
+    if (!tickets.links[t.id]?.includes(url)) (tickets.unsaved[t.id] ??= []).push(url);
     await record(p, helpLine(t.id, FILED));
   } catch (e) {
     c.error = errorText(e);

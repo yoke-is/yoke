@@ -6505,8 +6505,7 @@ fn fit_beads_within(list: &serde_json::Value, reserve: usize) -> serde_json::Val
 
 /// An event as the room gets it, small enough for one frame: an oversized context is left
 /// out, then an overlong text cut, each saying so. None if even that won't fit. A message's
-/// kitchen ticket id is the host's own bookkeeping and stays on the Mac, and so does the link of a
-/// support ticket the host filed from Help.
+/// kitchen ticket id is the host's own bookkeeping and stays on the Mac.
 fn fit_event(mut e: Event) -> Option<Event> {
     if let Event::Posted { file, text, .. } = &mut e {
         // Saved delivery notes from earlier builds may still contain host diagnostics.
@@ -6522,14 +6521,7 @@ fn fit_event(mut e: Event) -> Option<Event> {
         *ticket = None;
     }
     // A ticket's link is for whoever filed it.
-    if let Event::Bot {
-        alias, role, text, ..
-    } = &mut e
-    {
-        if alias == "help" && role == "bot" {
-            *text = crate::help_tickets::without_links(text);
-        }
-    }
+    crate::help_tickets::clean(&mut e);
     let size = |e: &Event| serde_json::to_string(e).map_or(usize::MAX, |s| s.len());
     if size(&e) <= MAX_PLAIN {
         return Some(e);
