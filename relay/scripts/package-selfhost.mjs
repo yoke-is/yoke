@@ -91,7 +91,7 @@ export function packageServer(out = join(relay, "dist-selfhost")) {
   for (const old of [bundle, metafile]) rmSync(old, { recursive: true, force: true });
   copyFileSync(join(relay, "selfhost", "ratelimit.js"), join(worker, "ratelimit.js"));
   writeFileSync(join(worker, "manifest.json"), JSON.stringify({ version, ...manifestFrom(readFileSync(join(relay, "wrangler.toml"), "utf8")) }, null, 2) + "\n");
-  for (const f of ["yoke-server.mjs", "front.mjs", "yoke-server.env.example", "README.md"]) copyFileSync(join(relay, "selfhost", f), join(root, f));
+  for (const f of ["yoke-server.mjs", "front.mjs", "clientKey.mjs", "yoke-server.env.example", "README.md"]) copyFileSync(join(relay, "selfhost", f), join(root, f));
   copyFileSync(join(relay, "..", "LICENSE"), join(root, "LICENSE"));
   writeFileSync(join(root, "THIRD-PARTY-LICENSES.txt"), "The Yoke server includes these third-party works, each under the license after its name.\n" + notices.map(([name, text]) => `\n${"=".repeat(80)}\n${name}\n${"=".repeat(80)}\n\n${text}\n`).join(""));
   writeFileSync(join(root, "package.json"), JSON.stringify({ name: "yoke-server", version, private: true, type: "module", license: "MIT", engines: { node: ">=20.12" }, scripts: { start: "node yoke-server.mjs" }, dependencies: { workerd: workerdVersion } }, null, 2) + "\n");

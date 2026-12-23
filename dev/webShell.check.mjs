@@ -283,7 +283,14 @@ async function checkChannels(browser, name, dir, viewport) {
     await list.locator('[data-channel="c-plans"]').waitFor();
     assert.deepEqual(await list.locator('.channel-name').allTextContents(), ['General', 'launch', 'plans']);
     assert.equal(await list.locator('.channel-add').count(), 0);
-    for (const text of ['Launch is Thursday.', 'Let us settle the icon.']) assert.equal(await thread.getByText(text).count(), 0, `General doesn't show "${text}"`);
+    // The list draws as soon as the channels arrive, but the thread redraws only once the page is
+    // still (`whenStill` in src/scrollStill.ts), so for a moment General can still hold a message
+    // it drew before it knew the channels: the launch one, or the private one their key just
+    // opened. Wait for that redraw instead of counting once.
+    for (const text of ['Launch is Thursday.', 'Let us settle the icon.']) {
+      await thread.getByText(text).waitFor({ state: 'detached', timeout: 10_000 })
+        .catch(error => assert.fail(`General doesn't show "${text}": ${error.message}`));
+    }
     await shot('general');
     if (phone) for (const row of await list.locator('.channel-row').all()) assert.ok((await row.boundingBox()).height >= 44, 'a channel is a 44px tap target');
     await list.locator('[data-channel="c-plans"]').click();

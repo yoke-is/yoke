@@ -4,6 +4,7 @@ import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
 import { isGuestIn } from "../role";
 import { closeX } from "./closeX";
+import "./projectRegistry.css";
 
 /** Where a project's memories go when that isn't this Mac: Postgres, or the Memory Stack an earlier
  *  version connected, with the way back to local ones from the hosted service. */

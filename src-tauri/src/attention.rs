@@ -83,6 +83,15 @@ pub async fn set_badge<R: Runtime>(app: AppHandle<R>, count: Option<i64>) -> Res
     }
 }
 
+/// The window's title: the project on screen (src/windowTitle.ts).
+#[tauri::command]
+pub async fn set_title<R: Runtime>(app: AppHandle<R>, title: String) -> Result<(), String> {
+    match app.get_webview_window("main") {
+        Some(w) => w.set_title(&title).map_err(|e| e.to_string()),
+        None => Ok(()),
+    }
+}
+
 /// A banner for `thread`. A click brings Yoke forward and asks the window to open the thread,
 /// and `message` in it when given, or the chat of `task`, or the Inbox with `inbox`.
 #[tauri::command]

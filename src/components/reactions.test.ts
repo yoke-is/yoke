@@ -16,7 +16,7 @@ const base = [
 
 async function view(events: unknown[] = base) {
   const { chat } = await import("../chat");
-  const { chatView } = await import("./chatView");
+  const { chatView } = await import("./threadTestHelpers");
   app.state.projects = [p];
   chat.threads.set("p", events as never);
   return chatView(p as never);

@@ -513,6 +513,68 @@ fn a_local_beads_project_saves_memories_on_its_server_once_bd_says_it_moved() {
 }
 
 #[test]
+fn claim_text_outside_beads_states_the_rule_beads_projects_follow() {
+    use crate::beads::{clear_to_take, Bead};
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::new(tmp.path().into());
+    let p = store
+        .add_with_storage(
+            crate::store::new_id(),
+            "Project",
+            "/example",
+            KitchenRef {
+                host: "local".into(),
+                name: "example".into(),
+            },
+            Plan {
+                tasks: Tasks::Postgres,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let words = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let postgres = words(&brief(&store, &p).unwrap().tasks.unwrap());
+    let linear = words(&linear_tasks("ENG"));
+    assert!(
+        postgres.contains(
+            "priority (0 to 4), assignee and parent (the id of the task or epic it is under, if any) in the task JSON object."
+        ),
+        "{postgres}"
+    );
+    assert!(postgres.contains("Claim with a conditional update only if unassigned."));
+    assert!(linear.contains("Claim an issue only if unassigned."));
+    assert!(linear.ends_with("A completed or canceled issue counts as closed."));
+
+    // Each case the rule keeps from an agent, beside the words that say so.
+    let beads = |json: serde_json::Value| -> Vec<Bead> { serde_json::from_value(json).unwrap() };
+    let split = |child: &str| {
+        beads(serde_json::json!([
+            {"id": "t", "status": "open"},
+            {"id": "c", "status": child, "parent": "t"}
+        ]))
+    };
+    let held = beads(serde_json::json!([
+        {"id": "t", "status": "open", "parent": "e"},
+        {"id": "e", "status": "open", "parent": "top"},
+        {"id": "top", "status": "open", "labels": ["one-reading"]}
+    ]));
+    for open in ["open", "in_progress", "blocked"] {
+        assert!(!clear_to_take(&split(open)[0], &split(open)), "{open}");
+    }
+    assert!(clear_to_take(&split("closed")[0], &split("closed")));
+    assert!(!clear_to_take(&held[0], &held));
+    assert!(!clear_to_take(&held[2], &held));
+    for text in [&postgres, &linear] {
+        for rule in [
+            "Never claim a task that has a child task (one whose parent is it) not yet closed: what is left of it is in its children.",
+            "Never claim one labelled one-reading, or one with a task or epic above it, at any level, labelled so.",
+        ] {
+            assert!(text.contains(rule), "{text}");
+        }
+    }
+}
+
+#[test]
 fn memory_stack_cannot_be_connected_and_a_project_on_it_can_go_back() {
     for provider in ["memorycloud", "memorystack"] {
         let setup: Setup = serde_json::from_value(serde_json::json!({
