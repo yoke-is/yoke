@@ -8,11 +8,15 @@
 //! Yoke also asks again on its own for the host's unanswered messages, after each gap in
 //! [`RETRY_MINUTES`] counted from the last ask, until the agent answers, the message is
 //! cancelled, its agent is interrupted, or the retries run out about an hour after it was sent.
-//! On its own it only reminds an agent that has the message, or sends the words again when the
-//! swarm says their delivery failed to an agent that is free to take them. It sends nothing while
-//! delivery isn't known, the agent is paused, held or was interrupted, or a helper has the
-//! message; those wait for a person's Ask again. A retry whose own send fails or can't be
-//! confirmed ends this process's retries of that message (known limit: until Yoke restarts).
+//! On its own it only reminds an agent that has the message, paused or held ones included, or
+//! sends the words again when the swarm says their delivery failed to an agent that is free to
+//! take them. A retry waits until its agent is free when the agent was paused or held during the
+//! delivery, after a failed one, or, for the lead, before it replied (the lead's ticket completes
+//! as its turn starts, so it doesn't show the turn went on). Nothing goes when the ticket was
+//! interrupted, ended by a pause or is gone, its agent left, the swarm can't be read, or a helper
+//! has the message; while that lasts, only a person's Ask again does. A retry whose own send fails
+//! or can't be confirmed ends this process's retries of that message (known limit: until Yoke
+//! restarts).
 
 use super::*;
 
