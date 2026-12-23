@@ -1918,7 +1918,18 @@ mod tests {
         api.replies
             .borrow_mut()
             .push_back(library_finished(vec![found_in_library("m1", "memory")]));
-        assert_eq!(find_library(&api, dir.path(), &input), Ok(1));
+        assert_eq!(
+            classify_library_held(
+                &api,
+                dir.path(),
+                "project",
+                &input,
+                item.file.as_deref().unwrap(),
+                &|| Ok(()),
+                &|work| work()
+            ),
+            Ok(1)
+        );
         let sent = api.sent.borrow();
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].text, "Ship on Tuesday. [REDACTED SECRET]");
@@ -1927,7 +1938,7 @@ mod tests {
             panic!("the PDF result is available to Memory");
         };
         assert_eq!(moments[0].library_item.as_deref(), Some(item.id.as_str()));
-        assert_eq!(moments[0].library_file.as_deref(), Some("item.txt"));
+        assert_eq!(moments[0].library_file, item.file);
     }
 
     #[test]

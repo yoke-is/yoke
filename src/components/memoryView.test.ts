@@ -136,7 +136,9 @@ describe("the Memory view", () => {
       s.joined = { room: "p1", access: "owner", admitted: true, removed: false };
       const owner = await drawn();
       expect(owner.querySelector(".mem-host-note")?.textContent).toContain("What the host's Memory has found in this chat.");
-      expect(owner.textContent).toContain("The host's Memory hasn't found anything in this chat yet.");
+      expect(owner.textContent).toContain("There's nothing here you can read yet.");
+      [...owner.querySelectorAll(".mem-filter button")].find((b) => b.textContent === "People")!.dispatchEvent(new Event("click"));
+      expect((await drawn()).textContent).toContain("Nothing you can read matches this filter yet.");
     } finally {
       s.role = "host";
       delete s.joined;

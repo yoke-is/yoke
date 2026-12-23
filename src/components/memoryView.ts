@@ -452,7 +452,7 @@ export function memoryView(p: Project): HTMLElement {
   const history = h("section", { class: "mem-history", "aria-label": "Memory history" },
     h("header", { class: "mem-history-head" }, h("h2", {}, "Timeline"), scope, button("Newest", () => { const list = document.querySelector(".mem-timeline"); if (list) list.scrollTop = 0; })),
     guest ? h("div", { class: "mem-saved-notes" }, h("p", { class: "mem-empty mem-host-note" }, guestNote(p))) : savedNotes(p, got, saved, historyItems.length > 0),
-    historyItems.length ? timeline(p, nav.contextOnly ? scoped : historyItems, nav.focus, guest) : h("p", { class: "mem-note" }, emptyNote(m, guest ? p : null)));
+    historyItems.length ? timeline(p, nav.contextOnly ? scoped : historyItems, nav.focus, guest) : h("p", { class: "mem-note" }, emptyNote(m, guest)));
   const map = memoryMap(graph, nav, (id) => explore(p.id, id), () => closePanel(p.id, nav), (node) => destination(p, node),
     (node) => node.item?.origin === "saved" && node.item.key === editing ? editor(p, node.item) : null,
     (text) => guest ? [text] : libraryRuns(p.id, text),
@@ -469,9 +469,10 @@ const guestNote = (p: Project) => admittedOwner(p.id)
   : "What Memory has found in the channels and Library you can read. It leaves out what was said before the project was shared, what came from agents' own conversations, and anything Yoke can't be sure you may read.";
 
 /** What the empty timeline says: what is happening, or what would fill it. */
-function emptyNote(m: MemoryState | "loading", guest: Project | null): string {
+function emptyNote(m: MemoryState | "loading", guest: boolean): string {
   if (m === "loading") return "Reading the chat…";
-  if (guest && m.state === "ready" && kindFilter === null && filter === "all") return admittedOwner(guest.id) ? "The host's Memory hasn't found anything in this chat yet." : "There's nothing here you can read yet.";
+  // Finds can be kept back from any invited person, an Owner included, so never say there are none.
+  if (guest && m.state === "ready") return kindFilter === null && filter === "all" ? "There's nothing here you can read yet." : "Nothing you can read matches this filter yet.";
   if (m.state === "ready" && kindFilter !== null) return `No ${kindLabel(kindFilter).toLowerCase()} moments${filter === "people" ? " from people" : filter === "agents" ? " from agents unasked" : ""} yet.`;
   if (m.state === "ready" && filter !== "all") return filter === "people" ? "No decisions, memories or actions from people yet." : "No decisions, memories or actions from agents unasked yet.";
   if (m.state === "ready") return "Nothing decided, remembered or assigned yet. As people decide things, ask for work or ask to remember something in the chat, Sparkle finds it and it shows here.";
