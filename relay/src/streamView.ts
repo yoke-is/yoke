@@ -271,6 +271,8 @@ export const EVENT_RULES: Record<string, ((p: Projection, e: Event) => Fields) |
     };
   },
   request: (p, { data }) => ({ id: known(REQUEST)(p, data.id), state: known(WORD)(p, data.state) }),
+  // A message its writer deleted: its event is gone from the log, and this names only its id.
+  message_deleted: (p, { data }) => ({ id: known(REQUEST)(p, data.id) }),
   channel: (p, { data }) => ({ name: p.text(data.name), agents: data.agents === null ? null : (data.agents as unknown[]).map((a) => p.name(a)) }),
   project: (p, { data }) => ({ name: p.text(data.name) }),
   member: (p, { ref, data }) => ({ role: data.role === null ? null : known(WORD)(p, data.role), ...(data.name !== undefined && { name: p.name(data.name, ref !== p.host) }) }),

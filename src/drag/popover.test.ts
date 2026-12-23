@@ -89,6 +89,25 @@ describe("selection popover", () => {
     expect(chat.onRoomConversation).toBe(main);
   });
 
+  it("opens inside a dialog that is up, and closes with it, asking nothing", async () => {
+    const { openPopover, OPENING_GRACE_MS } = await import("./popover");
+    app.state.projects = [p];
+    sent.mockClear();
+    const dialog = document.createElement("dialog");
+    document.body.append(dialog);
+    dialog.showModal();
+    vi.useFakeTimers();
+    const closed = vi.fn();
+    const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] over a dialog", closed);
+    expect(pop.el.parentElement).toBe(dialog);
+    dialog.close();
+    await vi.advanceTimersByTimeAsync(OPENING_GRACE_MS + 1);
+    expect(closed).toHaveBeenCalledOnce();
+    expect(pop.el.isConnected).toBe(false);
+    expect(sent).not.toHaveBeenCalled();
+    dialog.remove();
+  });
+
   it("asks the opening question with the selection after a short grace, and keeps the box for follow-ups", async () => {
     const { openPopover, OPENING_QUESTION, OPENING_GRACE_MS } = await import("./popover");
     app.state.projects = [p];
