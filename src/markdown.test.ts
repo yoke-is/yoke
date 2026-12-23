@@ -200,7 +200,7 @@ describe("links to a document in the project's folder", () => {
   });
 
   it("keeps a site, a port and an email from reading as a file", () => {
-    for (const dest of ["yoke.is", "yoke.is:8080", "localhost:3000", "localhost:3000/index.html", "yoke.is/a.html:12", "ada@yoke.is", "demo.vercel.app", "example.co.jp/a.html", "ada@company.app"]) expect(docPath(dest), dest).toBeNull();
+    for (const dest of ["yoke.is", "yoke.is:8080", "localhost:3000", "localhost:3000/index.html", "yoke.is/a.html:12", "ada@yoke.is", "demo.vercel.app", "example.co.jp/a.html", "ada@company.app", "unpkg.com/@scope/pkg/index.js", "github.com/o/r/blob/main/packages/@scope/pkg/README.md"]) expect(docPath(dest), dest).toBeNull();
   });
 
   it("keeps a web address written without https:// as the address, not a document", () => {

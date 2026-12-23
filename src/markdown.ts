@@ -50,7 +50,7 @@ const LINE = /(?::\d+){1,2}(?:-\d+)?$/;
 export function docPath(dest: string): string | null {
   const file = dest.replace(/#.*$/, "").replace(LINE, "");
   if (dest.length > 1024 || /^[a-z][a-z0-9+.-]*:/i.test(file)) return null;
-  DOMAIN.lastIndex = file.lastIndexOf("@") + 1;
+  DOMAIN.lastIndex = file.split("/")[0].lastIndexOf("@") + 1;
   const site = DOMAIN.exec(file);
   if (site && /^(?:\/|$)/.test(file.slice(DOMAIN.lastIndex))) return null;
   // Site endings chat doesn't link, and which no text file has.
