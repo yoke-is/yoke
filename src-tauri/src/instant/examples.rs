@@ -14,7 +14,9 @@ use super::scope::{
     Act, Approved, Counted, Epoch, Epochs, Hold, Refusal, Scope, Verdict, Writer, LEAD,
 };
 use super::session::{AccountId, Session};
-use super::steps::{Hands, Line, Outcome, Seat, Sent, Turn, LEAD_ANSWER, MAX_ATTEMPTS};
+use super::steps::{
+    Hands, Line, Outcome, Seat, Sent, Turn, LEAD_ANSWER, MAX_ATTEMPTS, TAKEN_QUIET,
+};
 use crate::audit::Approval;
 use State::*;
 
@@ -465,10 +467,10 @@ impl Hands for World {
         if self.stopped {
             return Verdict::Paused;
         }
-        if record.counted.as_ref().is_some_and(|c| c.agent == target) {
+        let counted = record.counted.as_ref();
+        if act == Act::Answer || counted.is_some_and(|c| c.agent == target) {
             return go(None);
         }
-        let _ = act;
         if self.full {
             return Verdict::Held {
                 why: Hold::Cap,
@@ -1829,6 +1831,109 @@ fn a_taken_file_its_agent_deleted_is_sent_again_once_the_turn_is_over() {
         assert_eq!(w.n(), n + 1);
         assert_eq!(w.to(), "eng1");
     });
+}
+
+#[test]
+fn ask_again_sends_a_queued_handoff_whose_file_was_deleted() {
+    let d = tempfile::tempdir().unwrap();
+    let mut w = World::new(d.path(), None);
+    w.target = agent("eng1");
+    w.hand_over();
+    w.files.delete("eng1", ID, 1).unwrap();
+    w.tick();
+    assert_eq!((w.state(), w.record().attention), (Some(Queued), true));
+    w.person(&|r, w| r.ask_again(w).map(|asked| assert!(asked)));
+    assert_eq!((w.state(), w.n()), (Some(Queued), 2));
+    assert!(!w.record().attention);
+    w.old_ticket_runs(1);
+    w.takes();
+    w.posts(Outcome::Answer);
+    w.ends(Answered);
+    w.holds();
+}
+
+#[test]
+fn findings_are_counted_against_the_agent_that_found_them() {
+    let path = [sent(1), then(1, &[Taken, FindingsIn, Answered])].concat();
+    example(&path, |w| {
+        w.author = sam();
+        w.target = agent("researcher-1");
+        w.settled = true;
+        w.hand_over();
+        w.takes();
+        // The lead's own day is full, which is nothing to do with this message.
+        w.full = true;
+        w.posts(Outcome::Findings);
+        assert!(w.record().waiting.is_none());
+        w.lead_answers();
+        w.ends(Answered);
+        let counted = BTreeSet::from([("researcher-1".into(), w.day.into())]);
+        assert_eq!(w.counts, counted);
+    });
+}
+
+#[test]
+fn an_agent_gone_quiet_needs_a_person_and_nothing_is_moved() {
+    let d = tempfile::tempdir().unwrap();
+    let mut w = World::new(d.path(), None);
+    w.target = agent("eng1");
+    w.hand_over();
+    w.takes();
+    w.now += TAKEN_QUIET;
+    w.tick();
+    assert!(
+        !w.record().attention,
+        "it is at work, as far as Yoke can see"
+    );
+    w.turns.insert(1, Turn::Unknown);
+    w.now -= 1;
+    w.tick();
+    assert!(!w.record().attention, "not yet");
+    w.now += 1;
+    w.tick();
+    assert!(w.record().attention);
+    assert_eq!((w.state(), w.place(1)), (Some(Taken), Place::Taken));
+    w.interrupted();
+    w.tick();
+    assert_eq!((w.state(), w.n()), (Some(Queued), 2), "Yoke can tell now");
+    assert!(!w.record().attention);
+    w.holds();
+}
+
+#[test]
+fn a_saved_reply_isn_t_shown_to_someone_who_lost_access_while_yoke_was_down() {
+    let shown = |change: &dyn Fn(&mut World)| {
+        let d = tempfile::tempdir().unwrap();
+        let mut w = World::new(d.path(), None);
+        w.author = sam();
+        w.receive();
+        w.line(Line::Answer);
+        // Saved whole, and Yoke stops before it is shown.
+        let locked = w.records.lock(ID).unwrap();
+        let mut r = locked.read().unwrap().unwrap();
+        w.locked = Some(locked);
+        r.finish(FL, "Three agents are working.", &mut w).unwrap();
+        w.locked = None;
+        w.session_alive = false;
+        assert_eq!(w.record().reply.text.unwrap(), "Three agents are working.");
+        assert!(w.thread.is_empty());
+        change(&mut w);
+        w.restart();
+        w.holds();
+        w.thread
+    };
+    let words = ["Three agents are working."];
+    assert_eq!(shown(&|_| ()), words);
+    assert_eq!(shown(&|w| w.stopped = true), words, "it starts nothing");
+    let none: [&str; 0] = [];
+    assert_eq!(shown(&|w| w.access = Access::Removed), none);
+    assert_eq!(shown(&|w| w.access = Access::Viewer), none);
+    assert_eq!(shown(&|w| w.access = Access::NotAdmitted), none);
+    assert_eq!(shown(&|w| w.access = Access::Unchecked), none);
+    let no_channel = shown(&|w| {
+        w.not_in_channel.insert(LEAD.into());
+    });
+    assert_eq!(no_channel, ["Not in this channel."]);
 }
 
 #[test]

@@ -79,6 +79,9 @@ pub enum Act {
     /// A new attempt at another agent.
     Fallback,
     Steer,
+    /// Ask the lead to answer from another agent's findings. The message was counted against
+    /// that agent, so this counts nothing.
+    Answer,
     /// Show the front line's own text.
     Publish,
 }
@@ -316,12 +319,13 @@ mod tests {
     use crate::room::tests::{autonomy, host_room, leave_unchecked, FakeMembers, FakeSous};
     use crate::room::{Member, RoomRole};
 
-    const ACTS: [Act; 6] = [
+    const ACTS: [Act; 7] = [
         Act::Infer,
         Act::Handoff,
         Act::Retry,
         Act::Fallback,
         Act::Steer,
+        Act::Answer,
         Act::Publish,
     ];
     const ON: Switches = Switches {
@@ -599,9 +603,17 @@ mod tests {
         r.limit(1, 0);
         let other = r.asks_as("P", "01B", "rev", Act::Handoff);
         assert!(goes(&other), "the day's one: {other:?}");
-        r.all("rev", "approved, over the cap", |v| {
-            matches!(v, Verdict::Held { why: Hold::Cap, words: Some(w) } if w.contains("rev has taken 1"))
-        });
+        for act in ACTS.into_iter().filter(|a| *a != Act::Answer) {
+            let v = r.asks("rev", act);
+            let Verdict::Held {
+                why: Hold::Cap,
+                words: Some(w),
+            } = &v
+            else {
+                panic!("approved, over the cap, {act:?}: {v:?}")
+            };
+            assert!(w.contains("rev has taken 1"), "{w}");
+        }
         // Removed since: an approval doesn't outlive access.
         r.room.room.revoked.push("m7".into());
         r.all("rev", "approved, then removed", refused(Refusal::Author));
@@ -633,6 +645,40 @@ mod tests {
         r.counted = None;
         let other = r.asks_as("P", "01B", "app", Act::Infer);
         assert!(held(Hold::Cap)(&other), "another message: {other:?}");
+    }
+
+    #[test]
+    fn answering_from_findings_needs_approval_and_counts_nothing() {
+        let mut r = rig();
+        r.limit(1, 0);
+        let counted = r.asks("app", Act::Handoff);
+        assert!(matches!(
+            counted,
+            Verdict::Go {
+                counted: Some(_),
+                ..
+            }
+        ));
+        let v = r.asks("sous", Act::Answer);
+        assert!(held(Hold::Approve)(&v), "{v:?}");
+        r.approval = Some(Approved {
+            by: "Dan".into(),
+            target: "sous".into(),
+            at: 1,
+        });
+        for _ in 0..2 {
+            let v = r.asks("sous", Act::Answer);
+            assert!(matches!(v, Verdict::Go { counted: None, .. }), "{v:?}");
+        }
+        // The lead's one for the day is still there.
+        let other = r.asks_as("P", "01A", "sous", Act::Handoff);
+        assert!(matches!(
+            other,
+            Verdict::Go {
+                counted: Some(_),
+                ..
+            }
+        ));
     }
 
     #[test]

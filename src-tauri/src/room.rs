@@ -10,7 +10,7 @@ use crate::arci_lists::Entry;
 use crate::audit::Approval;
 use crate::canvas_room::{Cursor, Incoming, Part, Seen};
 use crate::chat::{Author, Event};
-use crate::instant::scope::{Ask, Counted, Hold, Refusal, Verdict};
+use crate::instant::scope::{Act, Ask, Counted, Hold, Refusal, Verdict};
 use crate::seal::{valid_id, RoomKey, Sender};
 use crate::task_changes::{asked_in, Changes, Look, Picks};
 use serde::de::IgnoredAny;
@@ -2659,7 +2659,7 @@ impl HostRoom {
         if paused {
             return Verdict::Paused;
         }
-        if ask.counted.is_some_and(|c| c.agent == target) {
+        if ask.act == Act::Answer || ask.counted.is_some_and(|c| c.agent == target) {
             return Verdict::Go {
                 counted: None,
                 approval,
@@ -6642,7 +6642,10 @@ impl Sous for AppSous<'_> {
         st.agents.into_iter().find(|a| a.name == name)?.backend
     }
     fn has_agent(&self, cook: &str) -> Option<bool> {
-        if cook == "sous" {
+        // A connected session is in a file here, not in the swarm's roster.
+        let session =
+            || crate::session_members::connected(self.bridge.store(), &self.project, cook);
+        if cook == "sous" || session() {
             return Some(true);
         }
         let st = self.bridge.status(&self.project().ok()?);
@@ -10638,6 +10641,29 @@ pub(crate) mod tests {
         assert!(h.room.held.is_empty());
         let entries = gate_entries(d.path());
         assert_eq!(entries.last(), Some(&withdrawn("c2")));
+    }
+
+    #[test]
+    fn a_connected_session_is_one_of_the_project_s_agents() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let other = rig.project(crate::store::LOCAL, "baker", "/work/baker");
+        let threads = crate::chat::Threads::new(rig.bridge.store().dir());
+        let of = |project: &str| AppSous {
+            bridge: &rig.bridge,
+            threads: &threads,
+            project: project.into(),
+            tickets: Default::default(),
+            read: Default::default(),
+            shared: None,
+        };
+        assert_eq!(of(&p.id).has_agent("sous"), Some(true));
+        assert_eq!(of(&p.id).has_agent("Dragon"), Some(false));
+        crate::session_members::connect(&rig.bridge, &p, "Dragon", "Ana").unwrap();
+        assert_eq!(of(&p.id).has_agent("Dragon"), Some(true));
+        assert_eq!(of(&other.id).has_agent("Dragon"), Some(false));
+        crate::session_members::disconnect(rig.bridge.store(), &p.id, "Dragon", "Ana").unwrap();
+        assert_eq!(of(&p.id).has_agent("Dragon"), Some(false));
     }
 
     #[test]

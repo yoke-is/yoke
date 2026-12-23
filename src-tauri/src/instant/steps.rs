@@ -17,6 +17,9 @@ use super::scope::{Act, Approved, Counted, Hold, Refusal, Scope, Verdict, LEAD};
 /// How long the lead has, once asked to answer from the findings, before the question is settled
 /// when Yoke can't see it working on it.
 pub const LEAD_ANSWER: u64 = 15 * 60_000;
+/// How long an agent may have a message, with nothing posted and no word on whether its turn is
+/// over, before a person is needed.
+pub const TAKEN_QUIET: u64 = 15 * 60_000;
 /// Attempts at one message before a person is needed: an agent whose turns keep ending without
 /// an answer isn't asked for ever.
 pub const MAX_ATTEMPTS: u32 = 5;
@@ -589,6 +592,7 @@ impl Record {
             state: State::Saved,
             ticket: None,
             steered: false,
+            taken_at: None,
             next: None,
             lead_asked: None,
             why: None,
@@ -941,6 +945,7 @@ impl Record {
             Standing::Unsure => None,
             _ => self.elsewhere(a, stands, h),
         };
+        let moving = next.is_some();
         let place = if self.last_turn {
             h.withdraw(&a.to.name, &self.id, a.n, false)
         } else if let Some(next) = next {
@@ -959,10 +964,13 @@ impl Record {
             Place::Taken => {
                 if let Some(a) = self.handoff.as_mut() {
                     a.next = None;
+                    a.taken_at = Some(h.now());
                 }
                 self.to(State::Taken, h)
             }
             Place::Withdrawn => self.to(State::Withdrawn, h),
+            // Its file is gone, so no agent can take it, and it has somewhere to go.
+            Place::Nowhere if moving && !self.last_turn => self.to(State::Withdrawn, h),
             Place::Nowhere if self.last_turn => self.end(Why::Unanswered, h),
             Place::Nowhere if !self.attention => {
                 // Someone deleted it: no agent can get the words, so a person has to say.
@@ -995,6 +1003,12 @@ impl Record {
             Outcome::Nothing => {}
         }
         if turn != Turn::Over {
+            let since = a.taken_at.unwrap_or(0);
+            let quiet = turn == Turn::Unknown && h.now() >= since.saturating_add(TAKEN_QUIET);
+            if quiet && !self.last_turn && !self.attention {
+                self.attention = true;
+                return h.save(self);
+            }
             return Ok(());
         }
         if self.last_turn {
@@ -1003,6 +1017,8 @@ impl Record {
         if stands == Standing::Unsure {
             return Ok(());
         }
+        // Yoke can tell now, so it goes on by itself.
+        self.attention = false;
         let next = self.elsewhere(a, stands, h);
         let next = next.unwrap_or_else(|| a.to.clone());
         if a.next.as_ref() != Some(&next) {
@@ -1052,8 +1068,8 @@ impl Record {
                 return Ok(());
             }
             let lead = h.lead();
-            match h.authorize(self, &lead.name, Act::Handoff) {
-                Verdict::Go { counted, .. } => self.passed(counted),
+            match h.authorize(self, &lead.name, Act::Answer) {
+                Verdict::Go { .. } => {}
                 Verdict::Paused => return Ok(()),
                 Verdict::Held { why, words } => {
                     let waiting = Some(waits(&lead.name, why, words));
