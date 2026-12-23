@@ -263,9 +263,10 @@ pub(super) enum Holding {
     /// The agent holding it has it now: queued, being delivered, or delivered or completed (taken
     /// up, answered or not).
     Has,
-    /// The swarm says its delivery failed, and its agent is there and neither blocked nor paused.
-    Failed,
-    /// Anything else: interrupted, paused, held, gone, its agent left, or the swarm can't be read
+    /// The swarm says its delivery failed or a pause cut off its turn, and its agent is there and
+    /// neither blocked nor paused now. The swarm hands out neither kind of ticket again.
+    Ended,
+    /// Anything else: interrupted, held, gone, its agent paused or left, or the swarm can't be read
     /// or doesn't say. It may have arrived, or its agent may be held, so nothing goes on its own.
     Unknown,
 }
@@ -282,15 +283,15 @@ pub(super) fn holding(bridge: &KitchenBridge, project: &Project, ticket: &str) -
     if held(&pickup) {
         return Holding::Has;
     }
-    let failed = record.tickets.iter().any(|t| {
+    let ended = record.tickets.iter().any(|t| {
         t.id == ticket
-            && t.status == "failed"
+            && matches!(t.status.as_str(), "failed" | "paused")
             && (record.agents.iter()).any(|v| {
                 v.agent.name == t.cook && v.agent.blocked.is_none() && v.agent.paused.is_none()
             })
     });
-    if failed {
-        Holding::Failed
+    if ended {
+        Holding::Ended
     } else {
         Holding::Unknown
     }
