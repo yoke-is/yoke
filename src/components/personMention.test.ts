@@ -298,4 +298,25 @@ describe("@-mentioning the project's people", () => {
     await type("hi @");
     expect([...document.querySelectorAll(".mentions li[data-kind=people]")].map((li) => li.textContent).filter((r) => !r!.startsWith("@all"))).toEqual(["Ana Lee", "Mark Smith", "Sam You"]);
   });
+
+  const offered = () => [...document.querySelectorAll(".mentions li[data-kind=people]")].map((li) => li.textContent).filter((r) => !r!.startsWith("@all"));
+
+  it("offers everyone the room's view names in the browser, where the host's own name may not have come yet", async () => {
+    app.state.role = "guest";
+    app.state.joined = { room: "p", member: "m9", name: "Ana Test", host: null, people: ["Ana", "Mark Smith", "Ana Test"], access: "owner", admitted: true };
+    const { type } = await composerOn();
+    await type("hi @");
+    expect(offered()).toEqual(["Ana", "Mark Smith", "Ana Test You"]);
+    expect(call.mock.calls.filter(([cmd]) => cmd === "room_accountable")).toEqual([]);
+  });
+
+  it("offers everyone let in to a project on the server, whatever their role", async () => {
+    app.state.role = "guest";
+    const person = (id: string, name: string, role: string, admitted = true) => ({ id, name, photo: null, role, admitted, online: false });
+    const people = [person("u1", "Ana Lee", "owner"), person("m9", "Sam", "collaborator"), person("u2", "Mary", "viewer"), person("u3", "Wren Ito", "viewer", false)];
+    app.state.joined = { room: "p", member: "m9", name: "Sam", host: null, server: { requests: {}, mine: false, people }, access: "collaborator", admitted: true };
+    const { type } = await composerOn();
+    await type("hi @");
+    expect(offered()).toEqual(["Ana Lee", "Mary", "Sam You"]);
+  });
 });

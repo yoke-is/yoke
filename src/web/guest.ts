@@ -498,5 +498,14 @@ export class GuestRoom {
   }
   /** The host's own name and photo, sent with their agents; null from a Yoke that doesn't (`shared_host` in guest.rs). */
   sharedHost() { const h = (this.record.agents as any)?.host; return typeof h?.name === 'string' && h.name.trim() ? { name: h.name as string, photo: h.photo as string | null } : null; }
-  view() { const { key_ask: _secret, key_token: _token, key_asked: _asked, join_id: _join, fallback: _fallback, channel_keys: _keys, sealed: _sealed, shared: _shared, reads_said: _said, registry, ...record } = this.record; return { ...record, ...(record.admitted && !this.waiting() && !this.removed && !this.deleted && !this.left_org && registry ? { registry } : {}), admitted: !!record.admitted && !this.waiting(), host: this.sharedHost(), channels: channelsView(this.record), connected: this.connected, host_online: this.connected && this.env.now() - this.hostSeen < 45000, removed: this.removed, deleted: this.deleted, left_org: this.left_org, problem: this.problem, outbox: this.record.outbox ?? [], omitted_beads: (this.record.beads as any)?.omitted ?? 0, omitted_open_beads: (this.record.beads as any)?.omitted_open ?? (this.record.beads as any)?.omitted ?? 0 }; }
+  /** The project's people by name, sent with the tasks, which come even while the project's agents can't be read;
+   *  none from a Yoke that doesn't. The host is there under their Mac's name, left out once `sharedHost` names them. */
+  private sharedPeople(): string[] {
+    const sent = (this.record.beads as any)?.accountable;
+    if (!Array.isArray(sent?.people)) return [];
+    const member = (name: string) => Array.isArray(sent.choices) && sent.choices.some((c: any) => c?.name === name);
+    const hostNamed = !!this.sharedHost();
+    return sent.people.filter((n: unknown): n is string => typeof n === 'string' && !!n.trim() && !(hostNamed && n === sent.host && !member(n)));
+  }
+  view() { const { key_ask: _secret, key_token: _token, key_asked: _asked, join_id: _join, fallback: _fallback, channel_keys: _keys, sealed: _sealed, shared: _shared, reads_said: _said, registry, ...record } = this.record; return { ...record, ...(record.admitted && !this.waiting() && !this.removed && !this.deleted && !this.left_org && registry ? { registry } : {}), admitted: !!record.admitted && !this.waiting(), host: this.sharedHost(), people: this.sharedPeople(), channels: channelsView(this.record), connected: this.connected, host_online: this.connected && this.env.now() - this.hostSeen < 45000, removed: this.removed, deleted: this.deleted, left_org: this.left_org, problem: this.problem, outbox: this.record.outbox ?? [], omitted_beads: (this.record.beads as any)?.omitted ?? 0, omitted_open_beads: (this.record.beads as any)?.omitted_open ?? (this.record.beads as any)?.omitted ?? 0 }; }
 }

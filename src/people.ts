@@ -1,6 +1,7 @@
 // The people in a project, as this window knows them: on the host's Mac, the host and everyone
 // admitted to the project's room; in a guest's window, the host, the guest, and the Owners and
-// Collaborators the host's app sends with the tasks (Viewers aren't sent).
+// Collaborators the host's app sends with the tasks (Viewers aren't sent). A project on the server
+// lists everyone in it.
 
 import { call, render, state } from "./app";
 import type { Project } from "./logic";
@@ -61,8 +62,13 @@ export function projectPeople(p: Project): Person[] {
   if (isGuestIn(p.id)) {
     const room = state.joined;
     if (!room || room.room !== p.id) return [];
+    const self = { name: room.name, self: true };
+    if (room.server) {
+      const others = room.server.people.filter((m) => m.admitted && m.id !== room.member);
+      return [self, ...others.map((m) => ({ id: m.id, name: m.name, photo: m.photo }))];
+    }
     const host = room.host?.name.trim() ? [{ name: room.host.name, photo: room.host.photo }] : [];
-    return [...host, { name: room.name, self: true }, ...roomNames(p).map((name) => ({ name }))];
+    return [...host, self, ...(room.people ?? roomNames(p)).map((name) => ({ name }))];
   }
   const members = admittedMembers(p).map((m) => ({ id: m.id, name: m.name, photo: m.photo }));
   // Without a room there is no one else to mention.
