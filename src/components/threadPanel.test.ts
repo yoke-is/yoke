@@ -177,6 +177,57 @@ describe("the thread panel", () => {
     expect(decodeReply(sends()[0].context)).toMatchObject({ id: "a", source: "reply|a|a.md" });
   });
 
+  it("answers whichever message was picked last, and the newest again once that is taken back", async () => {
+    const { draw, to } = await start();
+    const pick = async (key: string) => {
+      document.querySelector<HTMLButtonElement>(`.thread-panel [data-msg='${key}'] .message-reply`)!.click();
+      draw();
+      await flush();
+    };
+    await to("a");
+    await pick("a#0");
+    await pick("b");
+    expect(document.querySelector(".thread-panel .composer-wrap")!.textContent).toContain("Nice");
+    expect(box().placeholder).toMatch(/^Reply…/);
+    document.querySelector<HTMLButtonElement>(".composer-wrap [aria-label='Cancel reply']")!.click();
+    expect(box().placeholder).toMatch(/^Reply to AD…/);
+  });
+
+  it.each([true, false])("finishes a thread's message where it was written, after another project was open (sent: %s)", async (ok) => {
+    const { chatView } = await import("./chatView");
+    const { to } = await start();
+    const q = { ...p, id: "q", name: "Other" };
+    app.state.projects.push(q);
+    let done!: () => void;
+    call.mockImplementation((cmd, a) => cmd !== "chat_send" ? Promise.resolve(null) : new Promise((resolve, reject) => {
+      done = () => (ok ? resolve({ type: "sent", id: "n", at: Date.now(), text: a!.text, context: a!.context, to: "p", label: "AD" }) : reject(new Error("offline")));
+    }));
+    try {
+      write("for the channel");
+      await to("a");
+      write("in the thread");
+      document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+      await flush();
+      const { dropThread } = await import("../threadOpen");
+      dropThread();
+      app.state.selected = "q";
+      document.body.replaceChildren(chatView(q as never));
+      await flush();
+      app.state.selected = "p";
+      await to(null);
+      // Long enough for the box to have moved, had it not waited.
+      await new Promise((r) => setTimeout(r, 300));
+      done();
+      await flush();
+      await vi.waitFor(() => expect(box().value).toBe("for the channel"));
+      await to("a");
+      expect(box().value).toBe(ok ? "" : "in the thread");
+    } finally {
+      app.state.selected = "p";
+      app.state.projects.pop();
+    }
+  });
+
   it("writes a changed decision in the thread of the message it is about", async () => {
     const { to } = await start();
     const { writeDecisionChange } = await import("./composer");
@@ -202,6 +253,9 @@ describe("the thread panel", () => {
     await attaching;
     await flush();
     expect(chips()).toEqual([]);
+    // Kept with the channel it was asked for in, for when the box is back there.
+    const { channelsWritten } = await import("./channelsPanel");
+    expect(channelsWritten("p\0a")).toEqual(["general"]);
     await to("a");
     expect(chips()).toEqual(["logo.png"]);
   });

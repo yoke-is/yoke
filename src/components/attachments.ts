@@ -80,7 +80,7 @@ const here = (p: Project): Spot => ({ channel: currentChannel(p.id), thread: pla
 /** Where the box at `to` keeps what is attached, which is about to change. */
 function holding(p: Project, to: Spot): string {
   const id = heldAt(p.id, to.thread);
-  if (id === p.id) wroteIn(p.id, to.channel);
+  wroteIn(id, to.channel);
   return id;
 }
 

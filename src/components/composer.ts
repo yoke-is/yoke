@@ -405,10 +405,10 @@ function showAttached(b: Built, p: Project) {
   b.wrap.classList.toggle("sketching", !!sketch);
 }
 
-function take(b: Built, p: Project) {
+function take(b: Built, p: Project, place = shownPlace) {
   current = p;
   wordsOf = p.id;
-  swapPlace(p.id, shownPlace);
+  swapPlace(p.id, place);
   // Before the draft goes in: words put in the box can start Auto-send's countdown.
   b.vc.controller.reloadAutoSend();
   puttingBack(() => setDraft(b, drafts.get(p.id) ?? ""));
@@ -497,6 +497,7 @@ function showRef(b: Built) {
   );
   // A chosen Reply can change who the message reaches.
   showTo(b);
+  label(b, p);
 }
 
 /** How often a waiting draft's "Goes to" line is worked out again. */
@@ -576,15 +577,17 @@ async function switchTo(b: Built) {
   b.vc.setDisabled(true);
   try {
     while (current && shown && (current.id !== shown.id || placeOf(current.id) !== shownPlace)) {
-      const old = current;
       // One on its way may still come back to the words it was sent from.
-      while (old.id === shown.id && placeOf(old.id) !== shownPlace && going.has(old.id)) await going.get(old.id)!.over;
+      while (placeOf(shown.id) !== shownPlace && going.has(shown.id)) await going.get(shown.id)!.over;
+      const old = current;
+      // The person can move on while the box lets go; the next time round takes them there.
+      const [to, place] = [shown, shownPlace];
       handedOff += 1;
-      b.note.textContent = `Finishing what you said${old.id === shown.id ? "" : ` to ${old.name}`}…`;
+      b.note.textContent = `Finishing what you said${old.id === to.id ? "" : ` to ${old.name}`}…`;
       b.note.hidden = false;
       const words = await b.vc.controller.handOff();
       keepDraft(old.id, words);
-      take(b, shown);
+      take(b, to, place);
     }
   } finally {
     switching = false;
@@ -724,12 +727,13 @@ function applyDraft(p: Project, text: string, at = 0) {
 }
 
 /** Open the thread `ref`'s message is in, to write there. One of a single picture is quoted, to say
- *  which, and so is a message picked in its open thread. A message with no thread is quoted in the channel, whose words already drafted stay. */
+ *  which, and so is a message picked in its open thread. A message with no thread is quoted in the channel,
+ *  whose words already drafted stay. */
 export function replyTo(p: Project, ref: ReplyReference, channel = currentChannel(p.id)) {
   const from = openThread(p.id)?.root;
   if (openThreadOf(p, ref.id)) {
     const root = openThread(p.id)!.root;
-    if (ref.image !== undefined || (from === root && !ref.source.startsWith("message|"))) {
+    if (ref.image !== undefined || from === root) {
       chooseReply(heldAt(p.id, root), ref);
       if (placeOf(p.id) === root && built && current?.id === p.id) showRef(built);
     }
