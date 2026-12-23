@@ -375,6 +375,8 @@ impl HostRoom {
                 },
             )
             .map_err(|h| h.message().to_string())?;
+        // The additions in `changed.released` are in `unsent_additions`. The relay has no row for a
+        // decline: the member's device gets a released one when it sends its revocation again.
         if let Some(e) = &changed.keychain_error {
             eprintln!("yoke: the room's number couldn't be saved to the Keychain: {e}");
         }
@@ -500,6 +502,7 @@ impl HostRoom {
             return;
         }
         match self.sent_additions(members) {
+            Ok(unsent) if unsent == self.room.unsent_additions => {}
             Ok(unsent) => {
                 self.room.unsent_additions = unsent;
                 self.persist();
@@ -508,8 +511,9 @@ impl HostRoom {
         }
     }
 
-    /// `send_additions`, with those left for later: of someone the relay doesn't have let in,
-    /// whom it takes nothing for. A device no longer trusted has nothing to send.
+    /// `send_additions`, with those left for later: of someone the relay doesn't have let in, whom
+    /// it takes nothing for, or whose write it refused. A device no longer trusted has nothing to
+    /// send. Each member has a write of their own, since the relay takes all of one or none.
     fn sent_additions(&self, members: &dyn Members) -> Result<Vec<(String, String)>, String> {
         let keys = self.host_keys.as_ref().ok_or("no device key")?;
         let chains = self.room.chains.as_ref().ok_or("no chains")?;
@@ -517,15 +521,22 @@ impl HostRoom {
             .keys()
             .ok_or("This relay can't keep device chains yet.")?;
         let list = members.list()?;
-        let (now, later): (Vec<_>, Vec<_>) = chains
+        let due = chains
             .additions(&keys.key, &keys.numbers, &self.room.unsent_additions)
-            .map_err(|h| h.message().to_string())?
-            .into_iter()
-            .partition(|c| on_relay(&list, self.me.as_deref(), &c.body.member));
-        for part in now.chunks(ROWS_PER_WRITE) {
-            relay.put_chain(part)?;
+            .map_err(|h| h.message().to_string())?;
+        let mut unsent = Vec::new();
+        for theirs in due.chunk_by(|a, b| a.body.member == b.body.member) {
+            let sent = on_relay(&list, self.me.as_deref(), &theirs[0].body.member)
+                && (theirs.chunks(ROWS_PER_WRITE)).all(|part| {
+                    let put = relay.put_chain(part);
+                    put.inspect_err(|e| eprintln!("yoke: sending a device's countersignature: {e}"))
+                        .is_ok()
+                });
+            if !sent {
+                unsent.extend(theirs.iter().filter_map(|c| c.body.added()));
+            }
         }
-        Ok(later.iter().filter_map(|c| c.body.added()).collect())
+        Ok(unsent)
     }
 
     /// Retire at the relay the links a key change replaced, keeping those that fail to try again.

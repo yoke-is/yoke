@@ -2,7 +2,7 @@ use super::*;
 use crate::chat::Author;
 use crate::device::epochs::{fingerprint, DeviceKeys};
 use crate::device::numbers::OUT_OF_STEP;
-use crate::device::MemberView;
+use crate::device::{Body, Claim, Counted, MemberView, Statement};
 use crate::room::tests::{host_room, send, FakeLinks, FakeSous};
 use crate::room::{Frame, HostRoom, Links, Member, Sous};
 use std::cell::{Cell, RefCell};
@@ -51,6 +51,8 @@ struct Relay {
     dropped: RefCell<Vec<String>>,
     /// Set: storing a device chain fails.
     no_chain: Cell<bool>,
+    /// The member whose device chain is full.
+    full_chain: Cell<&'static str>,
     /// Set: storing an announcement fails.
     no_epoch: Cell<bool>,
     /// Set: retiring a link fails.
@@ -98,6 +100,9 @@ impl KeyRelay for Relay {
             return Err("relay down".into());
         }
         // All or none, as `writeChainRows` in relay/src/roomKeys.ts.
+        if added.iter().any(|a| a.body.member == self.full_chain.get()) {
+            return Err("too_many_rows".into());
+        }
         let members = self.members.borrow();
         if !(added.iter()).all(|a| members.iter().any(|m| m.id == a.body.member && m.admitted)) {
             return Err("no_member".into());
@@ -1124,4 +1129,86 @@ fn a_trusted_mac_admitted_once_more_gets_its_newest_countersignature() {
     let sent: Vec<_> = relay.chain.borrow().iter().map(|c| c.body.number).collect();
     assert_eq!(sent, [held.value.body.number]);
     assert_eq!(wrapped_to(&relay).len(), 2, "one row each for Ann and Cy");
+}
+
+#[test]
+fn a_member_whose_chain_is_full_holds_up_no_one_elses_countersignature() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let (dev, kc) = (Kc::default(), Kc::default());
+    let (mut h, ann, bo) = two_waiting(d.path(), &relay, &dev, &kc);
+    kc.1.store(false, SeqCst);
+    relay.full_chain.set(ANN);
+    h.revoke(CY, &relay).unwrap();
+    let sent: Vec<_> = (relay.chain.borrow().iter())
+        .map(|c| c.body.added().unwrap().1)
+        .collect();
+    assert_eq!(sent, [bo.id()]);
+    assert_eq!(h.room.unsent_additions, [(ANN.to_string(), ann.id())]);
+}
+
+#[test]
+fn a_decline_a_key_change_released_reaches_the_device_that_sends_its_revocation_again() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let (dev, kc) = (Kc::default(), Kc::default());
+    let mut h = migrated(d.path(), &relay, &dev, &kc);
+    let k = keys(&dev, &kc);
+    let (one, two) = (DeviceKey::random(), DeviceKey::random());
+    let mut chains = h.room.chains.clone().unwrap();
+    let mut change = |op: &dyn Fn(&mut HostChains, &DeviceKey)| {
+        chains
+            .change(&k.key, &k.numbers, |_| Ok(()), 5, |c, host| op(c, host))
+            .unwrap()
+            .released
+    };
+    change(&|c, host| {
+        for d in [&one, &two] {
+            c.admit_device(host, ANN, d.public(), "A Mac", 5).unwrap();
+        }
+    });
+    let chain = h.room.chains.as_ref().unwrap().chain_of(ANN).unwrap();
+    let revocation = Statement::sign(
+        &one,
+        Body {
+            room: "r1".into(),
+            member: ANN.into(),
+            chain: chain.into(),
+            claim: Claim::Revoke {
+                target: two.id(),
+                keep: vec![],
+                listed: vec![],
+                at: 6,
+            },
+        },
+    );
+    kc.1.store(true, SeqCst);
+    let held = change(&|c, host| {
+        c.accept(host, revocation.clone()).unwrap();
+        c.decline(host, &revocation).unwrap();
+    });
+    assert!(held.is_empty());
+    h.room.chains = Some(chains);
+    h.persist();
+    kc.1.store(false, SeqCst);
+    h.revoke(BO, &relay).unwrap();
+    assert!(relay.chain.borrow().is_empty());
+
+    let mut chains = h.room.chains.clone().unwrap();
+    assert!(chains.waiting().is_empty());
+    let again = chains
+        .change(
+            &k.key,
+            &k.numbers,
+            |_| Ok(()),
+            7,
+            |c, host| {
+                c.accept(host, revocation.clone()).unwrap();
+            },
+        )
+        .unwrap()
+        .released;
+    assert!(
+        matches!(&again[..], [c] if matches!(&c.body.counted, Counted::Decline { target, .. } if *target == two.id()))
+    );
 }
