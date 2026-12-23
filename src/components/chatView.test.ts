@@ -770,6 +770,41 @@ describe("deleting a message from its menu", () => {
     return menu;
   };
 
+  it("keeps the open menu open, and focus in it, when a reply redraws the message, without Delete", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const { keepingFocus } = await import("../dom");
+    const at = Date.now();
+    const asked = { type: "sent" as const, id: "m1", at, text: "Check the relay", to: "p", label: "Concierge" };
+    const other = { ...asked, id: "m0", at: at - 1, text: "And the site" };
+    app.state.projects = [p];
+    app.state.role = "host";
+    chat.threads.set("p", [other, asked]);
+    const view = chatView(p as never);
+    document.body.replaceChildren(view);
+    const was = view.querySelectorAll<HTMLDetailsElement>(".msg.me details.msg-menu")[1];
+    was.open = true;
+    was.dispatchEvent(new Event("toggle"));
+    const item = (menu: HTMLElement, name: string) => [...menu.querySelectorAll("button")].find((b) => b.textContent === name)!;
+    item(was, "Add to Library").focus();
+    const redraw = (...events: unknown[]) => {
+      chat.threads.set("p", events as never);
+      keepingFocus(() => document.body.replaceChildren(chatView(p as never)));
+      return [...document.querySelectorAll<HTMLDetailsElement>(".msg.me details.msg-menu")];
+    };
+    const reply = { type: "reply", id: "m1", at: at + 1, file: "m1.md", seq: null, is_final: true, text: "On it." };
+    let [others, mine] = redraw(other, asked, reply);
+    expect(mine).not.toBe(was);
+    expect([mine.open, others.open]).toEqual([true, false]);
+    expect(item(mine, "Add to Library")).toBe(document.activeElement);
+    expect(item(mine, "Delete").hidden).toBe(true);
+    // Closed by the person, it stays closed.
+    mine.open = false;
+    [others, mine] = redraw(other, asked, { ...reply, text: "Done." });
+    expect([mine.open, others.open]).toEqual([false, false]);
+    document.body.replaceChildren();
+  });
+
   it("removes it for every agent it went to, and the bubble with it", async () => {
     const { chat } = await import("../chat");
     const { chatView } = await import("./chatView");

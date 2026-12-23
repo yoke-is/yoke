@@ -79,7 +79,7 @@ import { chatShown, readNewReply } from "./readAloudSwitch";
 import { copyButton, copyableReply } from "./copyButton";
 import { withImages } from "../chatImages";
 import { icon, iconButton } from "./icons";
-import { msgMenu } from "./msgMenu";
+import { msgMenu, openAgain } from "./msgMenu";
 import { canShareSecretItem, secretLinkButton } from "./secretLinkButton";
 import { openAudit, openDialog, openJobs, openLinear } from "./dialogs";
 import { ArrowDown, Trash2 } from "lucide";
@@ -363,7 +363,9 @@ export function chatView(p: Project): HTMLElement {
   s.pill ??= newMessagesPill(p.id, s);
   const seen = { channel: currentChannel(p.id), ids: new Set(turns.flatMap((t) => [t.id, ...t.replies.map((r) => r.key)])) };
   const show = (): string | null => {
+    const reopen = openMenuIn(col);
     mount(col, sameAsBefore(col, [noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier!] : []), ...messages, startHere(p), ...pendingTurns(p), ...sendingTurns(p), ...promptCards(p), ...waitingCards(p), activityProblem(p), sendProblem(p)]));
+    reopen();
     placeHelpEmails(col);
     redrawListen(col);
     if (s.el.firstChild !== col || s.el.childNodes.length !== 1) s.el.replaceChildren(col);
@@ -552,6 +554,20 @@ function sameAsBefore(col: HTMLElement, nodes: Child[]): Child[] {
     const i = like?.findIndex((c) => c.isEqualNode(n)) ?? -1;
     return i < 0 ? n : like!.splice(i, 1)[0];
   });
+}
+
+/** Notes the message whose ⋯ menu is open in `col`. Called after a redraw, the function returned
+ *  opens the menu again if the redraw drew that message anew. */
+function openMenuIn(col: HTMLElement): () => void {
+  const menu = col.querySelector<HTMLDetailsElement>("details.msg-menu[open]");
+  const message = menu?.closest<HTMLElement>("[data-msg]");
+  if (!menu || !message) return () => {};
+  const id = anchorId(message);
+  return () => {
+    if (col.contains(menu)) return;
+    const now = [...col.querySelectorAll<HTMLElement>("[data-msg]")].find((m) => anchorId(m) === id)?.querySelector<HTMLDetailsElement>("details.msg-menu");
+    if (now) openAgain(now);
+  };
 }
 
 /** Whether two draws of a turn made the same nodes. */

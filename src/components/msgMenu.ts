@@ -1,7 +1,7 @@
 // A message's "More" menu contains Library, Delete and desktop draft actions.
 import { Ellipsis, Library, Trash2 } from "lucide";
 import { call } from "../app";
-import { button, h } from "../dom";
+import { button, focusKeyed, h } from "../dom";
 import { openInApp, type DesktopApp } from "../openInApp";
 import { icon } from "./icons";
 import { agentTypeIcon } from "./agentTypeIcon";
@@ -46,6 +46,9 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
   };
   const summary = h("summary", { class: "more", "aria-label": "More", title: "More" }, icon(Ellipsis, 14));
   const items = h("div", { class: "items", role: "menu" }, item("grok"), item("codex"));
+  // A redraw that replaces the menu hands focus to the same control in the new one.
+  const focusKey = reference && `msg-menu ${reference.key}`;
+  if (focusKey) focusKeyed(summary, focusKey);
   const menu = h("details", { class: "msg-menu" }, summary, items) as HTMLDetailsElement;
   // A long thread has one menu per message; the rest of its markup is built on opening.
   menu.addEventListener("toggle", () => {
@@ -69,6 +72,7 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
     const del = items.querySelector<HTMLButtonElement>("button.delete-message");
     if (del && remove) del.hidden = !remove.allowed();
     if (reference && !items.querySelector(".message-menu-id")) items.prepend(idRow(reference));
+    if (focusKey) for (const b of items.querySelectorAll<HTMLButtonElement>("button")) focusKeyed(b, `${focusKey} ${b.getAttribute("aria-label") ?? b.textContent}`, focusKey);
   });
   const close = () => (menu.open = false);
   menu.addEventListener("keydown", (e) => {
@@ -84,6 +88,13 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
     if (e.relatedTarget instanceof Node && !menu.contains(e.relatedTarget)) close();
   });
   return menu;
+}
+
+/** Open the menu that a redraw put in an open one's place, filled in at once: the browser's own
+ *  toggle event comes after the redraw has given focus back, when the item that had it isn't there yet. */
+export function openAgain(menu: HTMLDetailsElement) {
+  menu.open = true;
+  menu.dispatchEvent(new Event("toggle"));
 }
 
 // One menu open at a time; a click anywhere else closes it.
