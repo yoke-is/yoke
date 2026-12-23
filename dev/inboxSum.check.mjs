@@ -42,6 +42,7 @@ try {
         rows: s.querySelectorAll('.inbox-item, .inbox-request, .merge-ask, .hands-list > li').length,
         below: s.getBoundingClientRect().top > innerHeight,
       })),
+      left: ['.inbox-sum', '.inbox-filter'].map((c) => Math.round(document.querySelector(`main.inbox ${c}`).getBoundingClientRect().left)),
       wider: document.querySelector('main.inbox').scrollWidth - document.querySelector('main.inbox').clientWidth,
     }));
     console.log(width, JSON.stringify(seen));
@@ -50,6 +51,7 @@ try {
     assert.deepEqual(seen.parts, seen.sections.map((s) => `${s.name} ${s.count}`));
     for (const s of seen.sections) assert.equal(s.rows, s.count, `${s.name} lists what it counts`);
     assert.ok(seen.sections.at(-1).below, 'the last section starts below the screen, so only the line names it');
+    assert.equal(seen.left[0], seen.left[1], 'the line starts where the filter does');
     assert.ok(seen.wider <= 0, 'the line wraps, with no sideways scroll');
     await page.screenshot({ path: `${out}/inbox-sum-${width}.png` });
 
