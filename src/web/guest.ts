@@ -47,7 +47,7 @@ export function parseLink(link: string, defaultRelay: string, trusted: string[],
   // r= is a role hint; only relay= names the original transport.
   const named = fragment.split('&').filter(v => v.startsWith('relay=')).map(v => v.slice(6)).find(Boolean)?.replace(/\/$/, '').toLowerCase();
   if (named && (strictRelay || trusted.includes(named))) relay = named;
-  if (!trusted.includes(relay)) throw new Error('This invite names an untrusted relay. Ask the host for a new link.');
+  if (!trusted.includes(relay)) throw new Error('This invite names an untrusted server. Ask the host for a new link.');
   const invite = parseInvitePath('/' + path.replace(/\/+$/, ''));
   if (!invite) throw bad();
   const room = invite.room.toLowerCase();
@@ -136,14 +136,16 @@ export class GuestRoom {
       this.socket = ws; this.heard = this.env.now(); this.sent.clear();
       ws.onopen = () => ws.send(JSON.stringify({ type: 'auth', token, since: this.record.last_seq ?? 0 }));
       // A frame left over from a socket given up for the key's rejoin waits for the relay's replay.
-      ws.onmessage = e => { this.heard = this.env.now(); this.frames = this.frames.then(() => ws === this.socket ? this.onFrame(JSON.parse(String(e.data))) : undefined).catch(() => { if (!this.stopped) { this.problem = 'Messages could not be opened. Ask the host for a new link.'; this.env.changed(); } }); };
-      ws.onclose = e => { this.socket = null; this.connected = false; clearInterval(this.heartbeat); void this.closed(e.code, e.reason); };
+      ws.onmessage = e => { if (ws === this.socket) this.heard = this.env.now(); this.frames = this.frames.then(() => ws === this.socket ? this.onFrame(JSON.parse(String(e.data))) : undefined).catch(() => { if (!this.stopped) { this.problem = 'Messages could not be opened. Ask the host for a new link.'; this.env.changed(); } }); };
+      const ended = (code: number, reason = '') => { ws.onclose = null; this.socket = null; this.connected = false; clearInterval(this.heartbeat); void this.closed(code, reason); };
+      ws.onclose = e => ended(e.code, e.reason);
       ws.onerror = () => ws.close();
       this.heartbeat = setInterval(() => {
         // Web browsers cannot send protocol ping frames. Reconnect after silence to probe the relay.
-        if (this.env.now() - this.heard >= 60000) ws.close();
+        // On a dead network close() waits for an answer that can't come (Chrome waits a minute), so don't wait for it.
+        if (this.env.now() - this.heard >= 60000) { ended(1006); ws.close(); return; }
         // A guest let in by the relay hears the host and never reconnects, so it asks again from here.
-        else if (this.connected && this.waiting()) void this.ask().catch(() => {});
+        if (this.connected && this.waiting()) void this.ask().catch(() => {});
         else void this.sayReads().catch(() => {});
         this.env.changed();
       }, 20000);
@@ -208,6 +210,8 @@ export class GuestRoom {
     if (f.seq !== undefined && f.seq <= (this.record.last_seq ?? 0)) {
       // An ack this tab already has, from storage, can still be the last one a recovery waited for.
       if (f.type === 'ack' && this.recovered && !this.stopped && await this.save()) this.settle();
+      // Another tab stored it, and a read of the store since brought it here.
+      this.env.changed();
       return;
     }
     if (!['event', 'beads', 'agents', 'presence', 'ack', 'registry', 'dm', 'channel'].includes(f.type)) return;
@@ -255,6 +259,8 @@ export class GuestRoom {
     });
     // Another tab may have stored this ack already.
     if (saved && f.type === 'ack') this.settle();
+    // Another tab stored it first: the save brought it here, and this tab still has to show it.
+    if (saved && !applied) this.env.changed();
     if (!saved || !applied) return;
     if (answer) this.asks.get(answer.id)?.answered(answer.ack);
     if (f.type !== 'registry' && f.type !== 'dm') this.hearHost();

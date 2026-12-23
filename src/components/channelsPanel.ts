@@ -12,6 +12,7 @@ import { icon } from "./icons";
 import { sidePanel } from "./sidePanel";
 import { dmLists, dmName, dmOpen, openDm } from "../dm";
 import { dmRows } from "../dmLogic";
+import { putSettingsBehind, putSettingsInFront, settingsInFront } from "../settingsFront";
 
 const views = new Map<string, ChannelsView>();
 const chosen = new Map<string, string>();
@@ -50,6 +51,11 @@ let editing: { project: string; channel: string; part: Part; pick: Pick; opened:
 /** `opened`: the channel's agents and people as the panel last took them from the channel (`rebase`). */
 type Settings = { project: string; channel: string; agents: Pick; people: Pick; opened: Record<Part, string[] | null>; error?: string; saving?: boolean };
 let settings: Settings | null = null;
+/** Every way the settings close: whatever panel they covered shows again. */
+function shutSettings() {
+  if (settings) putSettingsBehind(settings.project);
+  settings = null;
+}
 /** Settings whose save goes on, open or not: they follow the channel's changes until it ends. */
 const saving = new Set<Settings>();
 /** The agents and people the panel last drew for each project, which the settings panel offers. */
@@ -221,6 +227,8 @@ export const boxEmptied = (project: string) => void written.delete(project);
 function moveTo(project: string, channel: string) {
   if (channel !== currentChannel(project)) leaving(project);
   chosen.set(project, channel);
+  // Before the draw, so a panel the settings covered shows in it.
+  if (settings?.project === project && settings.channel !== channel) shutSettings();
 }
 
 /** Asks where words written for `was` go, with a button for each channel; `pick` gets the answer. */
@@ -315,7 +323,7 @@ export function choose(project: string, channel: string) {
   if (written.has(project)) written.set(project, [channel]);
   // The Agents or People form is for the channel that was on screen.
   if (editing?.project === project && editing.channel !== channel) editing = null;
-  if (settings?.project === project && settings.channel !== channel) settings = null;
+  if (settings?.project === project && settings.channel !== channel) shutSettings();
   render();
 }
 
@@ -464,7 +472,7 @@ export function channelsPanel(p: Project, turns: readonly { id: string; posted?:
   const status = state.status.get(p.id);
   const roster = !!status && typeof status === "object" && "agents" in status;
   offered.set(p.id, { cooks, people });
-  if (settings?.project === p.id && !view.channels.some((c) => c.id === settings!.channel)) settings = null;
+  if (settings?.project === p.id && !view.channels.some((c) => c.id === settings!.channel)) shutSettings();
   const rows = view.channels.map((c) => {
     const n = c.id === current ? 0 : counts.get(c.id) ?? 0;
     // The open channel's own mentions are marked on the chat's rail instead.
@@ -481,7 +489,8 @@ export function channelsPanel(p: Project, turns: readonly { id: string; posted?:
     if (titles.length) row.title = titles.join(" ");
     if (c.id === current) row.setAttribute("aria-current", "true");
     const undoable = added.get(p.id) === c.id && !used.has(c.id);
-    const last = changed.get(p.id);
+    // Not during a settings save: Undo would mix its changes with the save's, which brings its own.
+    const last = [...saving].some((s) => s.project === p.id) ? undefined : changed.get(p.id);
     const edit = (part: Part, label: string, some: boolean) => !invited && c.id === current && c.id !== GENERAL && some && editing?.project !== p.id ? button(label, () => {
       editing = { project: p.id, channel: c.id, part, pick: pickOf(c[part]), opened: c[part] ?? null };
       if (adding?.project === p.id) adding = null;
@@ -530,7 +539,7 @@ export function channelsPanel(p: Project, turns: readonly { id: string; posted?:
 
 /** This project's direct-message conversations, above its channels; each opens beside the chat. */
 function dmSection(project: string): HTMLElement | null {
-  const rows = dmRows(dmLists.get(project), dmOpen(project));
+  const rows = dmRows(dmLists.get(project), settingsInFront(project) ? null : dmOpen(project));
   if (!rows.length) return null;
   return h("section", { class: "dm-list", "aria-label": "Direct messages" },
     h("div", { class: "channels-head" }, h("span", {}, "Direct messages")),
@@ -638,24 +647,27 @@ function editForm(p: Project, cooks: Cooks, people: People): HTMLElement | null 
   return form;
 }
 
-/** Open the settings panel of `channel`, beside the chat. */
+/** Open the settings panel of `channel`, beside the chat and in front of any other side panel. Brought
+ *  forward from behind one, they keep what was chosen there. */
 export function openChannelSettings(project: string, channel: string) {
   const c = channelsOf(project).channels.find((x) => x.id === channel);
   if (!c) return;
-  settings = { project, channel, agents: pickOf(c.agents), people: pickOf(c.people), opened: { agents: c.agents ?? null, people: c.people ?? null } };
+  const behind = settings?.project === project && settings.channel === channel && !settingsInFront(project);
+  if (!behind) settings = { project, channel, agents: pickOf(c.agents), people: pickOf(c.people), opened: { agents: c.agents ?? null, people: c.people ?? null } };
+  putSettingsInFront(project);
   moveTo(project, channel);
   editing = null;
   render();
 }
 
 export function closeChannelSettings() {
-  settings = null;
+  shutSettings();
   render();
 }
 
 /** The chat is gone from the screen: its settings panel closes with it, and stays closed after. */
 export function dropChannelSettings() {
-  settings = null;
+  shutSettings();
 }
 
 /** What a public and a private channel are, said beside the switch. */
@@ -673,7 +685,7 @@ export function channelSettingsPanel(p: Project): HTMLElement | null {
   // is only ever replaced by a newer read (views is set, never cleared), so a miss means it's gone.
   const channel = now.project === p.id && !isGuestIn(p.id) && chosen.get(p.id) === now.channel ? channelsOf(p.id).channels.find((c) => c.id === now.channel) : undefined;
   if (!channel) {
-    settings = null;
+    shutSettings();
     return null;
   }
   const { cooks, people } = offered.get(p.id) ?? { cooks: [], people: [] };
@@ -722,7 +734,7 @@ export function channelSettingsPanel(p: Project): HTMLElement | null {
         if (why) return fail(why);
         if (part === "people") savedPeople = peopleChange;
       }
-      if (settings === now) settings = null;
+      if (settings === now) shutSettings();
     } catch (e) {
       console.warn("channel settings save failed", e);
       fail("Couldn't save the channel's settings.");

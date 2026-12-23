@@ -124,9 +124,11 @@ pub struct Agent {
     pub role: Role,
     /// The autonomy it was started at, which chose its [`access`]; a Concierge's also says
     /// whether it may start agents, and at what level they start. The person may change a
-    /// Concierge's since with `agent.autonomy`, which asks their Touch ID or password to raise it;
-    /// that changes what it may start from its next ask, on its connection or over its stdin and
-    /// stdout alike, not the [`access`] it is already running with.
+    /// Concierge's since with `agent.autonomy`, which asks their Touch ID or password to raise it.
+    /// Whether it may start agents follows its current level from its next ask, on its connection or
+    /// over its stdin and stdout alike; they start at the lower of that and the level it was started
+    /// at. A raise changes its [`access`] at its next start; a lower brings its running
+    /// access down now, or stops it when its runtime can't (`agent_autonomy`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autonomy: Option<Autonomy>,
     pub life: Life,
@@ -151,17 +153,38 @@ pub struct Agent {
 }
 
 impl Agent {
-    /// Whether it is starting or may still run, in `procs` (a [`tree::snapshot`]). `running`
+    /// Whether it is starting or may still run, in `procs` (a [`tree::listed`]). `running`
     /// alone may be out of date: a node that restarted isn't told when an agent it finds still
     /// running exits, so this asks, as [`Agents::list`] does, whether anything in its session, or
-    /// started for it wherever it went, still runs.
+    /// started for it wherever it went, still runs, or its own pid does, which a listing can
+    /// skip as it does a process it can't read.
     pub fn may_run(&self, procs: &[tree::Proc]) -> bool {
         match self.life {
+            // A node that stops mid-start saves it as unconfirmed when it loads again, so a
+            // start listed by a running node is one under way.
             Life::Starting => true,
-            Life::Running => self.runs(procs),
-            _ => false,
+            Life::Running => self.runs(procs) || self.leader_may_run(),
+            // Spawned, perhaps, before the node stopped: what carries its tag is its process.
+            Life::Unconfirmed => tree::tagged_runs(procs, self.tag()),
+            Life::Exited | Life::Stopped => false,
         }
     }
+}
+
+/// Whether none of `agents` may run, by this Mac's processes as `listed` reads them. With one
+/// saved as running, or whose spawn wasn't confirmed, a listing that fails, or is empty, which a
+/// real one can't be (it would hold the reader), can't tell nothing of it runs, so it may.
+pub fn none_may_run(agents: &[Agent], listed: impl FnOnce() -> Option<Vec<tree::Proc>>) -> bool {
+    let read = |a: &Agent| matches!(a.life, Life::Running | Life::Unconfirmed);
+    let procs = if agents.iter().any(read) {
+        match listed().filter(|p| !p.is_empty()) {
+            Some(procs) => procs,
+            None => return false,
+        }
+    } else {
+        Vec::new()
+    };
+    !agents.iter().any(|a| a.may_run(&procs))
 }
 
 /// How a Stop of one agent ended, as the spec names the four.
@@ -307,8 +330,9 @@ impl Agents {
             Err(e) => return Err(e),
         };
         // Without a listing nothing seems to run, so a running agent keeps its saved life:
-        // marking it exited here would be saved for good.
-        let procs = listed();
+        // marking it exited here would be saved for good. An empty one is no listing: a real one
+        // holds the node.
+        let procs = listed().filter(|p| !p.is_empty());
         for a in by_id.values_mut() {
             if a.life == Life::Starting {
                 a.life = Life::Unconfirmed;
@@ -343,15 +367,19 @@ impl Agents {
     /// can't talk to it, but global Stop and the socket's agent check still count it.
     /// When this Mac's processes can't be listed, each agent is shown as it was saved.
     pub fn list(&self) -> Vec<Agent> {
-        self.list_read().0
+        self.list_read(false).0
     }
 
     /// [`Agents::list`], and whether the processes were listed. With no running agent there
-    /// is nothing to check, so no listing is read.
-    fn list_read(&self) -> (Vec<Agent>, bool) {
-        let any = self.by_id.values().any(|a| a.life == Life::Running);
+    /// is nothing to check, so no listing is read, unless `unsure` asks for one also when an agent
+    /// that may not have started has a tag to look for.
+    fn list_read(&self, unsure: bool) -> (Vec<Agent>, bool) {
+        let any = self.by_id.values().any(|a| {
+            a.life == Life::Running || (unsure && a.life == Life::Unconfirmed && a.tag.is_some())
+        });
+        // An empty listing failed too: a real one holds the node.
         let procs = if any {
-            (self.listed)()
+            (self.listed)().filter(|p| !p.is_empty())
         } else {
             Some(Vec::new())
         };
@@ -377,13 +405,37 @@ impl Agents {
         only_running(self.list())
     }
 
-    /// Every agent still running, or why none can be told running when this Mac's processes
-    /// can't be listed.
+    /// Every agent still running, or why none can be told running or ended when this Mac's
+    /// processes can't be listed, as for one that may not have started.
     pub fn running_listed(&self) -> Result<Vec<Agent>, &'static str> {
-        match self.list_read() {
+        match self.list_read(true) {
             (agents, true) => Ok(only_running(agents)),
             (_, false) => Err(UNLISTED_ALL),
         }
+    }
+
+    /// Whether no agent here may run, as [`none_may_run`] tells it from this node's listing. It
+    /// reads the agents as saved: [`Agents::list`] would already show one `exited` by an empty
+    /// listing.
+    pub fn idle(&self) -> bool {
+        let saved: Vec<Agent> = self.saved().cloned().collect();
+        none_may_run(&saved, self.listed)
+    }
+
+    /// Whether anything agent `id` started may still run, whatever its saved life: its session, a
+    /// process carrying its tag wherever it went, or a spawn not yet confirmed. When this Mac's
+    /// processes can't be listed, it may.
+    pub fn may_still_run(&self, id: &str) -> bool {
+        let Some(a) = self.by_id.get(id) else {
+            return false;
+        };
+        if a.life == Life::Starting {
+            return true;
+        }
+        let Some(procs) = (self.listed)().filter(|p| !p.is_empty()) else {
+            return true;
+        };
+        a.session_runs(&procs) || a.tag.is_some() && tree::tagged_runs(&procs, a.tag())
     }
 
     /// Read this Mac's processes from `listed` from now on.
@@ -406,11 +458,17 @@ impl Agents {
     /// the node isn't waiting on (it ran from before a restart, or outlived a failed Stop) is left
     /// out only once a listing shows nothing of it runs and its own pid has ended; when the
     /// listing fails, or is empty, which a real one can't be (it would hold the node), it still
-    /// counts. The caller holds the node's lock, so an agent started meanwhile is already
+    /// counts. An unconfirmed one, which may have been spawned before the node stopped, counts the
+    /// same way by the tag its processes carry; one saved with no tag never does, as its bare id
+    /// may be another node's agent. The caller holds the node's lock, so an agent started meanwhile is already
     /// `starting`. Known limit: a pid taken by another process whose start can't be read keeps
     /// the agent's place.
     pub fn live(&self) -> Vec<&Agent> {
-        let any = self.by_id.values().any(|a| a.life == Life::Running);
+        let unsure = |a: &Agent| a.life == Life::Unconfirmed && a.tag.is_some();
+        let any = self
+            .by_id
+            .values()
+            .any(|a| a.life == Life::Running || unsure(a));
         let procs = if any {
             (self.listed)().filter(|p| !p.is_empty())
         } else {
@@ -423,7 +481,10 @@ impl Agents {
                 Life::Running => procs
                     .as_ref()
                     .is_none_or(|p| a.runs(p) || a.leader_may_run()),
-                _ => false,
+                Life::Unconfirmed => {
+                    unsure(a) && procs.as_ref().is_none_or(|p| tree::tagged_runs(p, a.tag()))
+                }
+                Life::Exited | Life::Stopped => false,
             })
             .collect()
     }
