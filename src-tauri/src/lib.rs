@@ -340,6 +340,7 @@ const HOST_ONLY: &[&str] = &[
     "chat_ask_again",
     "chat_interrupt",
     "claude_pointer_offer",
+    "codex_accounts",
     "dismiss_project_action",
     "ensure_project_swarms",
     "front_desks",

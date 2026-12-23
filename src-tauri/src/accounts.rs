@@ -2950,6 +2950,25 @@ mod tests {
     }
 
     #[test]
+    fn removing_a_codex_account_takes_away_its_kitchen_entry_and_keeps_its_folder() {
+        let (d, s) = store();
+        let root = d.path().join("kroot");
+        let mut dirs = Vec::new();
+        for id in ["01one", "01two"] {
+            let dir = new_dir(&s, "codex", id).unwrap();
+            let acc =
+                add_signed_in(&s, id, "codex", id, dir.to_str().unwrap(), None, false).unwrap();
+            crate::account_launch::set_kitchen_account(&root, &acc, &[]).unwrap();
+            dirs.push(dir);
+        }
+        remove_in(&s, "01one", &root, |_| panic!("it has no token")).unwrap();
+        let v: Value = read_json(&root.join("kitchen.json")).unwrap().unwrap();
+        let left = serde_json::json!({"01two": {"codex_home": dirs[1]}});
+        assert_eq!(v["accounts"], left);
+        assert!(find(&s, "01one").is_err() && dirs[0].exists());
+    }
+
+    #[test]
     fn removing_an_account_takes_away_its_agent_routes_after_the_record() {
         let (d, s) = store();
         let dir = d.path().join("acc");
