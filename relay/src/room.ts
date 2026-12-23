@@ -527,8 +527,9 @@ export class Room extends DurableObject<RoomEnv> {
       .toArray()[0];
     // No member: the host itself, or someone removed while Clerk was being asked.
     if (!m) return;
+    Object.assign(m, this.joinedNameless(user, m.name));
     const { photo, ...rest } = m;
-    this.forward({ v: 1, from: RELAY, type: "member", body: "", member: user, ...rest, name: hostsName(m.name), ...this.joinedNameless(user, m.name), ...(photo && { photo }), ...(this.isRemoved(user) && { returning: true }) });
+    this.forward({ v: 1, from: RELAY, type: "member", body: "", member: user, ...rest, name: hostsName(m.name), ...(photo && { photo }), ...(this.isRemoved(user) && { returning: true }) });
     await this.schedule();
   }
 
@@ -2060,6 +2061,8 @@ export class Room extends DurableObject<RoomEnv> {
     // host hears they're back even after missing this frame.
     const removed = this.isRemoved(member);
     const changed = this.remember(member, person);
+    // A lookup with no name leaves the one the room has.
+    if (!person.name) person = { ...person, name: personName(this.sql.exec<{ name: string }>("SELECT name FROM people WHERE id = ?", member).one().name) };
     this.sql.exec("DELETE FROM join_requests WHERE id = ?", member);
     const role = invite.role;
     const was = this.sql.exec<{ role: RoomRole; admitted: number; invite: string | null }>("SELECT role, admitted, invite FROM members WHERE id = ?", member).toArray()[0];
@@ -2075,9 +2078,7 @@ export class Room extends DurableObject<RoomEnv> {
       member, Date.now(), role, invite.id, hold ? 1 : 0, domain, domain ? `${by}:${domain}` : by,
     );
     const admitted = !hold && (by !== "link" || was?.admitted === 1);
-    const { email, photo } = person;
-    // A lookup with no name leaves the one the room has.
-    const name = person.name || personName(this.sql.exec<{ name: string }>("SELECT name FROM people WHERE id = ?", member).one().name);
+    const { name, email, photo } = person;
     const moved = !was || was.role !== role || admitted !== (was.admitted === 1);
     if (moved) {
       // Their open sockets take the new role at once, and are told it.
