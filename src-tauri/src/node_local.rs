@@ -708,7 +708,6 @@ fn start_from(
     let _held = NODE.lock().unwrap_or_else(|e| e.into_inner());
     ensure_from(home, bundled, launchctl, wait)?;
     let dir = contract::dir(home);
-    may_send_start(&dir, &params)?;
     // Before `go_on` is asked, so a Stop from here on is either seen by it or noted there.
     let _at = AtNode::new(&dir);
     // It may not have heard of the person's Resume yet.
@@ -722,6 +721,7 @@ fn start_from(
         // Every sending is under this one id, which is also its agent's.
         let id = new_id("start");
         let start = Message::request(&id, "agent.start", params.clone());
+        may_send_start(&dir, &params)?;
         // Whether the node may have taken it: it did, can't say, or never answered.
         let mut taken = false;
         let said = resend(&start, RESEND, go_on, &mut |m| {
