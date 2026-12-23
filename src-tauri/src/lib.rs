@@ -3435,13 +3435,18 @@ async fn channel_remove(b: State<'_, Bridge>, id: String, channel: String) -> R<
 }
 
 /// `channels_list`, asking the project's server first when it moved to one: the window reads a
-/// channel this way before removing it, so Undo adds back what was removed.
+/// `channel` this way before removing it, so Undo adds back what was removed.
 #[tauri::command]
-async fn channels_latest(b: State<'_, Bridge>, id: String) -> R<channels::View> {
+async fn channels_latest(b: State<'_, Bridge>, id: String, channel: String) -> R<channels::View> {
     blocking(&b, move |b| {
         let dir = b.store().dir();
         let server = project_channels::server_of(dir, &b.store().get_project(&id)?)?;
-        Ok(project_channels::latest(dir, &id, server.as_deref())?)
+        Ok(project_channels::latest(
+            dir,
+            &id,
+            server.as_deref(),
+            &channel,
+        )?)
     })
     .await
 }

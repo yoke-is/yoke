@@ -1582,6 +1582,64 @@ describe("removing a channel from its settings", () => {
     expect(ran("channel_add")).toEqual([{ id: "p", name: "ideas", agents: ["ana"], people: ["m2"] }]);
   });
 
+  it("puts back who the server said was in it, even when a read shows it gone before the removal is answered", async () => {
+    await start();
+    const real = app.call.getMockImplementation()!;
+    let answer = () => {};
+    app.call.mockImplementation(async (cmd, a) => {
+      if (cmd === "channels_latest") saved = { ...saved, channels: saved.channels.map((c) => (c.id === ideas.id ? { ...ideas, people: ["m2"] } : c)) };
+      const said = await real(cmd, a);
+      if (cmd === "channel_remove") await new Promise<void>((go) => { answer = go; });
+      return said;
+    });
+    try {
+      remove()!.click();
+      await flush();
+      told({ payload: "p" });
+      await flush();
+      answer();
+      await flush();
+    } finally {
+      app.call.mockImplementation(real);
+    }
+    drawBoth();
+    await press(undo());
+    expect(ran("channel_add")).toEqual([{ id: "p", name: "ideas", agents: ["ana"], people: ["m2"] }]);
+  });
+
+  it("says so when someone else had already removed it, and goes to General", async () => {
+    await start();
+    const real = app.call.getMockImplementation()!;
+    app.call.mockImplementation(async (cmd, a) => {
+      if (cmd === "channels_latest") saved = { ...saved, channels: [general, launch] };
+      return real(cmd, a);
+    });
+    try {
+      await press(remove());
+    } finally {
+      app.call.mockImplementation(real);
+    }
+    expect(ran("channel_remove")).toEqual([]);
+    expect(document.querySelector(".channel-error")?.textContent).toBe("ideas was already removed.");
+    expect(panel.currentChannel("p")).toBe("general");
+    expect(undo()).toBeNull();
+  });
+
+  it("keeps an Undo for each channel removed", async () => {
+    await start();
+    await press(remove());
+    panel.openChannelSettings("p", launch.id);
+    drawBoth();
+    await press(remove());
+    expect([...document.querySelectorAll(".channel-removed")].map((l) => l.textContent)).toEqual(["Removed ideas. Undo", "Removed launch. Undo"]);
+    await press(undo());
+    expect(shown()).toEqual(["General", "ideas"]);
+    expect([...document.querySelectorAll(".channel-removed")].map((l) => l.textContent)).toEqual(["Removed launch. Undo"]);
+    await press(undo());
+    expect(shown()).toEqual(["General", "ideas", "launch"]);
+    expect(undo()).toBeNull();
+  });
+
   it("removes nothing when the project's server can't be asked, and says why", async () => {
     await start();
     const real = app.call.getMockImplementation()!;

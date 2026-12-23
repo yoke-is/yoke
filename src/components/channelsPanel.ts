@@ -36,8 +36,13 @@ const RETRY_MS = 30_000;
 const again = new Set<string>();
 /** The channel the host added last in each project, which Undo removes while nothing was sent in it. */
 const added = new Map<string, string>();
-/** The channel last removed from its settings in each project, which Undo adds back. */
-const removed = new Map<string, Channel>();
+/** The channels removed from their settings in each project, which Undo adds back. */
+const removed = new Map<string, Channel[]>();
+const forgetRemoved = (project: string, was: Channel) => void removed.set(project, (removed.get(project) ?? []).filter((c) => c.id !== was.id));
+const keepRemoved = (project: string, was: Channel) => {
+  forgetRemoved(project, was);
+  removed.get(project)!.push(was);
+};
 /** The channels being removed now, by id. */
 const goingOut = new Set<string>();
 /** How many changes to its agents or people each channel has under way, by id. */
@@ -432,10 +437,18 @@ async function removeChannel(project: string, channel: Channel) {
   render();
   try {
     // From its server when the project moved to one: another Owner may have changed who is in it.
-    settle(project, readChannels(await call<unknown>("channels_latest", { id: project })));
+    const latest = readChannels(await call<unknown>("channels_latest", { id: project, channel: channel.id }));
+    settle(project, latest);
+    const now = latest?.channels.find((c) => c.id === channel.id);
+    if (latest && !now) {
+      if (currentChannel(project) === channel.id) moveTo(project, GENERAL);
+      problems.set(project, `${channel.name} was already removed.`);
+      return;
+    }
     const left = readChannels(await call<unknown>("channel_remove", { id: project, channel: channel.id }));
     // As last read: someone else may have changed it since the button was drawn.
-    removed.set(project, views.get(project)?.channels.find((c) => c.id === channel.id) ?? channel);
+    const was = views.get(project)?.channels.find((c) => c.id === channel.id) ?? now ?? channel;
+    keepRemoved(project, was);
     settle(project, left);
     if (added.get(project) === channel.id) added.delete(project);
     if (currentChannel(project) === channel.id) moveTo(project, GENERAL);
@@ -445,16 +458,16 @@ async function removeChannel(project: string, channel: Channel) {
     else problems.set(project, `${channel.name}: ${why}`);
   } finally {
     goingOut.delete(channel.id);
+    render();
   }
-  render();
 }
 
 /** Undo of `removeChannel`: add it again as it was. It gets a new id, which the words written
  *  for it follow; a sketch drawn for it asks where it goes. */
 async function putBack(project: string, was: Channel) {
-  if (removed.get(project) !== was) return;
+  if (!removed.get(project)?.includes(was)) return;
   problems.delete(project);
-  removed.delete(project);
+  forgetRemoved(project, was);
   render();
   try {
     const r = await call<{ channel: Channel; view: unknown }>("channel_add", { id: project, name: was.name, ...(was.agents ? { agents: was.agents } : {}), ...(was.people ? { people: was.people } : {}) });
@@ -462,23 +475,22 @@ async function putBack(project: string, was: Channel) {
     for (const [box, words] of written) if (box === project || box.startsWith(parked(project, ""))) written.set(box, words.map((c) => (c === was.id ? r.channel.id : c)));
     moveTo(project, r.channel.id);
   } catch (e) {
-    if (!removed.has(project)) removed.set(project, was);
+    keepRemoved(project, was);
     problems.set(project, (e as UiError | null)?.message ?? "Couldn't add the channel back.");
   }
   render();
 }
 
 /** Under the Channels list after a channel was removed from its settings. */
-function removedLine(project: string): HTMLElement | null {
-  const was = removed.get(project);
-  const there = was && channelsOf(project).channels.find((c) => c.id === was.id || c.name.toLowerCase() === was.name.toLowerCase());
+function removedLine(project: string, was: Channel): HTMLElement | null {
+  const there = channelsOf(project).channels.find((c) => c.id === was.id || c.name.toLowerCase() === was.name.toLowerCase());
   if (there) {
     // Itself, from a read begun before it was removed: the next read takes it out again. Another of
     // its name was added since, so there is nothing left to undo.
-    if (there.id !== was.id) removed.delete(project);
+    if (there.id !== was.id) forgetRemoved(project, was);
     return null;
   }
-  return was && !isGuestIn(project) ? h("p", { class: "channel-removed", role: "status" }, `Removed ${was.name}. `, button("Undo", () => void putBack(project, was), "link")) : null;
+  return !isGuestIn(project) ? h("p", { class: "channel-removed", role: "status" }, `Removed ${was.name}. `, button("Undo", () => void putBack(project, was), "link")) : null;
 }
 
 /** The end of a channel's settings: Remove while nothing was sent in it, else why it stays. */
@@ -620,7 +632,7 @@ export function channelsPanel(p: Project, turns: readonly { id: string; posted?:
     form,
     editing?.project === p.id ? editForm(p, cooks, people) : null,
     problems.has(p.id) ? h("p", { class: "channel-error", role: "alert" }, problems.get(p.id)!) : null,
-    removedLine(p.id),
+    ...(removed.get(p.id) ?? []).map((was) => removedLine(p.id, was)),
   );
 }
 

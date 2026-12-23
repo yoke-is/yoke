@@ -155,9 +155,11 @@ fn as_it_is(dir: &Path, project: &str, id: &str) -> Result<Option<Channel>> {
     Ok(all.into_iter().find(|c| c.id == id))
 }
 
-/// `project`'s channels, read from `server` first when the project moved to it.
-pub fn latest(dir: &Path, project: &str, server: Option<&dyn Server>) -> Result<View> {
-    if let Some(server) = server {
+/// `project`'s channels, read from `server` first when the project moved to it and channel `id`
+/// isn't only here.
+pub fn latest(dir: &Path, project: &str, server: Option<&dyn Server>, id: &str) -> Result<View> {
+    let shared = !channels::is_refused(dir, project, id)?;
+    if let Some(server) = server.filter(|_| shared) {
         refresh(dir, project, server, &|| true).map_err(BridgeError::Refused)?;
     }
     channels::view(dir, project)

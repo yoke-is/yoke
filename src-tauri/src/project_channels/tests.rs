@@ -668,11 +668,34 @@ fn the_latest_channels_are_the_servers_when_someone_else_changed_one() {
     .unwrap();
     log.channels.borrow_mut()[0]["people"] = json!(["user_eve"]);
     assert_eq!(here(d)[0].people, some(&["user_web"]));
-    let now = latest(d, PROJECT, Some(&log)).unwrap();
+    let now = latest(d, PROJECT, Some(&log), &c.id).unwrap();
     let theirs = now.channels.iter().find(|n| n.id == c.id).unwrap();
     assert_eq!(theirs.people, some(&["user_eve"]));
     // With no server, those on this Mac.
-    assert_eq!(latest(d, PROJECT, None).unwrap().channels.len(), 2);
+    assert_eq!(latest(d, PROJECT, None, &c.id).unwrap().channels.len(), 2);
+}
+
+#[test]
+fn a_channel_only_here_is_read_here_when_the_server_is_down() {
+    struct Down;
+    impl Server for Down {
+        fn ask(&self, _: &str, _: &str, _: Option<Value>) -> std::result::Result<Value, Refusal> {
+            Err(Refusal {
+                code: None,
+                why: "no answer".into(),
+            })
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    moved(d);
+    let log = Log::new();
+    let (plans, _) = add(d, PROJECT, Some(&log), "Plans", None, None, "Hana").unwrap();
+    let (rockets, _) = channels::add(d, PROJECT, "Rockets", None, None, "Hana").unwrap();
+    refresh(d, PROJECT, &refusing(&log, "bad_name", 99), &always).unwrap();
+    assert!(channels::is_refused(d, PROJECT, &rockets.id).unwrap());
+    latest(d, PROJECT, Some(&Down), &rockets.id).unwrap();
+    latest(d, PROJECT, Some(&Down), &plans.id).unwrap_err();
 }
 
 #[test]
