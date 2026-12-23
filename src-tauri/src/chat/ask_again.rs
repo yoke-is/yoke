@@ -11,7 +11,7 @@
 //! On its own it only reminds an agent that has the message, paused or held ones included, or
 //! sends the words again when the swarm says their delivery failed to an agent that is free to
 //! take them. An agent that replied, with a progress note even, has the message; otherwise
-//! [`pickup::holding`] says, and nothing goes while it can't tell. That includes a turn that was
+//! [`pickup::holding`] says, and nothing goes while it can't tell. That includes a ticket shown as
 //! interrupted or ended by a pause, and the lead while it is paused or held after its turn started
 //! (its ticket completes as the turn starts). Nothing goes while a helper has the message either.
 //! A retry whose own send fails or can't be confirmed ends this process's retries of that message
