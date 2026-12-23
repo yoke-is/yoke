@@ -1,13 +1,11 @@
 import { listen } from "@tauri-apps/api/event";
-import { OctagonX } from "lucide";
 import { call, loadProjects, render } from "./app";
-import { button, focusKeyed, h } from "./dom";
-import { icon } from "./components/icons";
+import { button, h } from "./dom";
 import type { KitchenRef } from "./logic";
 import { plainSentence, plainWords } from "./logic";
 import { afterResume, canResume, canRetry, isStopKey, kitchenLine, kitchensUnchecked, nodeUnconfirmed, stopLine, stopSince, stopTitle, type StopState } from "./stopLogic";
 import { stopped, observeStop } from "./stopSignal";
-import { confirmEmergencyStop, dismissEmergencyStop } from "./components/emergencyStop";
+import { dismissEmergencyStop } from "./components/emergencyStop";
 
 /** The global stop as the window knows it: null until the core has answered. `error` is a
  *  failed stop or resume, kept until the next one or Dismiss; `readError` lasts only until a
@@ -179,13 +177,4 @@ function suspendedPicks(): HTMLElement | null {
       return h("label", {}, box, k.host === "local" ? k.name : `${k.name} on ${k.host}`);
     }),
   );
-}
-
-/** The toolbar's Stop button (⌘.); hidden while stopped, where the bar has Resume. */
-export function stopButton(): HTMLElement | null {
-  if (!stop.state || stop.state.stopped) return null;
-  const b = focusKeyed(button([icon(OctagonX), h("span", { class: "bar-word" }, "Stop")], () => confirmEmergencyStop(() => void stopAll("button")), "bar-act stop-act"), "stop-act");
-  b.setAttribute("aria-label", "Stop");
-  b.setAttribute("title", "Emergency stop — asks before stopping. ⌘. stops immediately.");
-  return b;
 }

@@ -25,7 +25,8 @@ app() {
   local dir="$tmp/$1.app"
   shift
   mkdir -p "$dir"
-  "$pb" -c "Add :YokeAPNsEnvironment string production" -c "Add :CFBundleVersion string 12" "$@" "$dir/Info.plist" >/dev/null
+  "$pb" -c "Add :YokeAPNsEnvironment string production" -c "Add :CFBundleVersion string 12" \
+    -c "Add :DTPlatformVersion string 26.2" "$@" "$dir/Info.plist" >/dev/null
   echo "$dir"
 }
 run() { PATH="$tmp/bin:$PATH" bash scripts/ios-check-signing.sh "$@" 2>&1; }
@@ -59,7 +60,12 @@ out=$(run "$(app no -c 'Add :ITSAppUsesNonExemptEncryption bool false')" product
 refute "a production app that says it doesn't passes the key check" "ITSAppUsesNonExemptEncryption" "$out"
 check "and goes on to the entitlement check" "xcodebuild couldn't read the Release settings" "$out"
 check "a sandbox app needs no export-compliance key" \
-  "is sandbox, build 12" "$(run "$(app sim -c 'Set :YokeAPNsEnvironment sandbox')" sandbox 12)"
+  "is sandbox, build 12, built with the iOS 26.2 SDK" "$(run "$(app sim -c 'Set :YokeAPNsEnvironment sandbox')" sandbox 12)"
+
+check "an app built with an older iOS SDK fails" "built with the iOS '18.5' SDK, App Store Connect needs 26 or later" \
+  "$(run "$(app old -c 'Set :DTPlatformVersion 18.5')" production 12)"
+check "an app that names no SDK fails" "built with the iOS '' SDK" \
+  "$(run "$(app nosdk -c 'Delete :DTPlatformVersion')" production 12)"
 
 out=$(run "$(signed literal '$(YOKE_APS_ENTITLEMENT)')" production 12)
 check "a signed app whose aps-environment Xcode never expanded fails" \

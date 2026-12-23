@@ -72,6 +72,19 @@ describe("which instances' addresses count", () => {
     }
   });
 
+  it("the creator is told while none do: the list says so, and no domain can be added", async () => {
+    const p = await open("https://clerk.yoke.tset");
+    expect((await p.api(p.host, "GET", "/domains")).body).toEqual({ domains: [expect.objectContaining({ domain: "ibm.com" })], not_set_up: true });
+    const add = () => p.api(p.host, "POST", "/domains", { domain: "acme.example" });
+    expect(await add()).toMatchObject({ status: 409, body: { error: "domains_not_set_up" } });
+    // Named, whichever instance it is, both work again. The domain already there can be removed either way.
+    await p.set(NEXT);
+    expect((await p.api(p.host, "GET", "/domains")).body).not.toHaveProperty("not_set_up");
+    expect((await add()).status).toBe(201);
+    await p.set(undefined);
+    expect((await p.api(p.host, "DELETE", "/domains/ibm.com")).status).toBe(200);
+  });
+
   it("only the one named: someone from the other neither lists nor joins the project", async () => {
     const p = await open(` ${FIRST}/ `);
     const eve = await person("eve"), ada = await person("ada");
