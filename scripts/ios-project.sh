@@ -9,6 +9,8 @@
 # the export keeps only the entitlements in that signature.
 # With YOKE_IOS_HTTPS_CALLBACK=1, which the Rust build reads too (src-tauri-ios/src/auth.rs), it also
 # merges signing-https-callback.yml, the entitlement for a sign-in that ends on yoke.is.
+# It writes the sign-in settings it finds in the environment to gen/apple/sign-in.env, since the
+# Tauri CLI doesn't pass them on to the Rust build inside Xcode (src-tauri-ios/build.rs reads them).
 set -euo pipefail
 app_store=""
 case "${1:-}" in
@@ -27,6 +29,9 @@ if ! grep -q '^include:' "$spec"; then
   } > "$spec.tmp"
   mv "$spec.tmp" "$spec"
 fi
+for name in YOKE_CLERK_ISSUER YOKE_CLERK_CLIENT_ID YOKE_IOS_HTTPS_CALLBACK; do
+  [ -z "${!name:-}" ] || printf '%s=%s\n' "$name" "${!name}"
+done > "$apple/sign-in.env"
 command -v xcodegen >/dev/null || { echo "xcodegen is missing: brew install xcodegen" >&2; exit 1; }
 (cd "$apple" && xcodegen --quiet)
 grep -q 'YOKE_APNS_ENVIRONMENT = production;' "$apple/yoke-ios.xcodeproj/project.pbxproj" &&

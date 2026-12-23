@@ -5,6 +5,8 @@
 # For production it also checks the aps-environment entitlement: in the signature of a signed app,
 # and in the settings signing would use. With YOKE_IOS_HTTPS_CALLBACK=1 a signed app must also hold
 # the associated domain its sign-in ends on: without it no sign-in on iOS 17.4 or newer finishes.
+# With YOKE_CLERK_ISSUER and YOKE_CLERK_CLIENT_ID set, the app must have both compiled in: without
+# them it opens but says sign-in isn't set up.
 set -euo pipefail
 app="$1" want="$2" build="${3:-}"
 plist="$app/Info.plist"
@@ -19,6 +21,10 @@ if [ -n "$build" ]; then
 fi
 sdk=$(read_key DTPlatformVersion "$plist")
 [ "${sdk%%.*}" -ge 26 ] 2>/dev/null || fail "the app was built with the iOS '$sdk' SDK, App Store Connect needs 26 or later"
+for name in YOKE_CLERK_ISSUER YOKE_CLERK_CLIENT_ID; do
+  value="${!name:-}"
+  [ -z "$value" ] || LC_ALL=C grep -raqF -- "${value%/}" "$app" || fail "the app was built without $name, so nobody could sign in"
+done
 if [ "$want" = production ]; then
   # Uses only standard encryption (TLS, XChaCha20-Poly1305): exempt, so App Store Connect asks
   # nothing about export compliance at upload.

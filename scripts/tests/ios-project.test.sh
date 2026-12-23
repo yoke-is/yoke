@@ -7,7 +7,7 @@ cd "$(dirname "$0")/../.."
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-unset YOKE_IOS_HTTPS_CALLBACK
+unset YOKE_IOS_HTTPS_CALLBACK YOKE_CLERK_ISSUER YOKE_CLERK_CLIENT_ID
 pb=/usr/libexec/PlistBuddy
 mkdir -p "$tmp/bin" "$tmp/repo/scripts"
 cp scripts/ios-project.sh "$tmp/repo/scripts/"
@@ -55,7 +55,12 @@ check "one that ends it on yoke.is claims that domain" webcredentials:yoke.is "$
 check "and keeps the production APNs entitlement" production "$(aps)"
 check "a project made for the domain is refused for a build without it" \
   "the generated project's associated domain is 'webcredentials:yoke.is', expected '': run npx tauri ios init again" "$(again)"
+YOKE_CLERK_ISSUER=https://clerk.test YOKE_CLERK_CLIENT_ID=client-1 YOKE_IOS_HTTPS_CALLBACK=1 fresh >/dev/null
+check "the sign-in settings are left for the Rust build inside Xcode" \
+  "YOKE_CLERK_ISSUER=https://clerk.test YOKE_CLERK_CLIENT_ID=client-1 YOKE_IOS_HTTPS_CALLBACK=1" \
+  "$(paste -sd ' ' "$apple/sign-in.env")"
 fresh >/dev/null
+check "and none when there are none" "" "$(cat "$apple/sign-in.env")"
 check "and one made without it for a build that needs it" \
   "the generated project's associated domain is '', expected 'webcredentials:yoke.is': run npx tauri ios init again" \
   "$(YOKE_IOS_HTTPS_CALLBACK=1 again)"

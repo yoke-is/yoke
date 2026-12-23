@@ -8,7 +8,7 @@ cd "$(dirname "$0")/../.."
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-unset YOKE_IOS_HTTPS_CALLBACK
+unset YOKE_IOS_HTTPS_CALLBACK YOKE_CLERK_ISSUER YOKE_CLERK_CLIENT_ID
 pb=/usr/libexec/PlistBuddy
 mkdir -p "$tmp/bin"
 printf '#!/usr/bin/env bash\nexit 1\n' > "$tmp/bin/xcodebuild"
@@ -31,10 +31,11 @@ app() {
   echo "$dir"
 }
 run() { PATH="$tmp/bin:$PATH" bash scripts/ios-check-signing.sh "$@" 2>&1; }
-# signed NAME [APS] [DOMAIN]: DOMAIN is an associated domain the signature holds beside APS; a production app whose executable is signed ad hoc, with an aps-environment
+# signed NAME [APS] [DOMAIN]: a production app whose executable is signed ad hoc, with an aps-environment
 # entitlement of APS when given (as the Tauri CLI signs the archived app with the entitlements
 # file as written), with no signature at all when APS is "unsigned", and with Apple's own certificate
-# signature and no entitlements when APS is "apple".
+# signature and no entitlements when APS is "apple". DOMAIN is an associated domain it is signed
+# with beside APS.
 signed() {
   local dir
   dir=$(app "$1" -c 'Add :ITSAppUsesNonExemptEncryption bool false' -c 'Add :CFBundleExecutable string Yoke' \
@@ -69,6 +70,15 @@ check "an app built with an older iOS SDK fails" "built with the iOS '18.5' SDK,
   "$(run "$(app old -c 'Set :DTPlatformVersion 18.5')" production 12)"
 check "an app that names no SDK fails" "built with the iOS '' SDK" \
   "$(run "$(app nosdk -c 'Delete :DTPlatformVersion')" production 12)"
+
+export YOKE_CLERK_ISSUER=https://clerk.test/ YOKE_CLERK_CLIENT_ID=client-1
+dir=$(app clerk -c 'Set :YokeAPNsEnvironment sandbox')
+check "an app built without the Clerk issuer it was given fails" "the app was built without YOKE_CLERK_ISSUER" "$(run "$dir" sandbox)"
+printf 'x\0https://clerk.test\0' > "$dir/Yoke"
+check "and one without the client id" "the app was built without YOKE_CLERK_CLIENT_ID" "$(run "$dir" sandbox)"
+printf 'client-1\0' >> "$dir/Yoke"
+check "and one with both passes" "is sandbox, built with" "$(run "$dir" sandbox)"
+unset YOKE_CLERK_ISSUER YOKE_CLERK_CLIENT_ID
 
 out=$(run "$(signed literal '$(YOKE_APS_ENTITLEMENT)')" production 12)
 check "a signed app whose aps-environment Xcode never expanded fails" \
