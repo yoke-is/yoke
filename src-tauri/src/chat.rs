@@ -1591,6 +1591,18 @@ impl Threads {
         Ok(e)
     }
 
+    /// Record a message once it went. What it quotes can have been deleted meanwhile. Call it with
+    /// `write` held.
+    fn append_sent(&self, thread: &str, e: &Event) -> io::Result<()> {
+        self.append(thread, std::slice::from_ref(e))?;
+        match e {
+            Event::Sent {
+                context: Some(c), ..
+            } if c.starts_with(QUOTE_START) => self.blank_deleted(thread),
+            _ => Ok(()),
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn send_ticket(
         &self,
@@ -1946,7 +1958,7 @@ impl Threads {
         };
         {
             let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
-            self.append(thread, std::slice::from_ref(&e))?;
+            self.append_sent(thread, &e)?;
         }
         Ok(())
     }
@@ -6015,6 +6027,13 @@ exit 5
         assert!(context.contains(r#""text":"""#), "{context}");
         let told = format!("{:?}", &rig.calls()[before..]);
         assert!(!told.contains("the secret"), "{told}");
+        // Deleted while the send was under way: the line is written with the quote still whole.
+        let mut late = t.load(&p.id).unwrap().pop().unwrap();
+        if let Event::Sent { context, .. } = &mut late {
+            *context = Some(quote);
+        }
+        t.append_sent(&p.id, &late).unwrap();
+        assert_eq!(t.load(&p.id).unwrap().len(), 4);
         assert!(!fs::read_to_string(t.path(&p.id))
             .unwrap()
             .contains("secret"));
@@ -6038,7 +6057,14 @@ exit 5
         assert!(t
             .delete(&rig.bridge, &p.id, "plow-outbox-1.md", None)
             .is_err());
-        assert_eq!(t.load(&p.id).unwrap(), [handoff]);
+        // Nor is Yoke's setup message.
+        let setup: Event = serde_json::from_str(
+            r#"{"type":"sent","id":"SETUP","at":1,"text":"Set up","to":"P","label":"AD","unwatched":true}"#,
+        )
+        .unwrap();
+        t.append(&p.id, std::slice::from_ref(&setup)).unwrap();
+        assert!(t.delete(&rig.bridge, &p.id, "SETUP", None).is_err());
+        assert_eq!(t.load(&p.id).unwrap(), [handoff, setup]);
     }
 
     #[test]
