@@ -1720,15 +1720,18 @@ impl Threads {
                 let shown = now_ms();
                 record(app_dir, thread, &id, Stage::Received, shown, Who::default());
             }
-            // One that joined a message already waiting is taken up with that one's ticket.
-            let ticket = match &e {
-                Event::Sent { ticket, .. } => ticket.clone(),
-                _ => None,
-            };
-            if let Some(ticket) =
-                ticket.or_else(|| crate::waiting::ticket_of(bridge.store().dir(), &id))
+            // One that joined a message already waiting carries that one's ticket, but is read only
+            // once that one is answered, so the ticket doesn't say when it was taken up.
+            let joined = crate::waiting::ticket_of(bridge.store().dir(), &id).is_some();
+            if let (
+                Event::Sent {
+                    ticket: Some(t), ..
+                },
+                false,
+            ) = (&e, joined)
             {
-                self.timing.sent(app_dir, thread, &to.id, &id, ticket, at);
+                self.timing
+                    .sent(app_dir, thread, &to.id, &id, t.clone(), at);
             }
         }
         if confirmed && author.role == Role::Host {

@@ -214,6 +214,62 @@ fn a_held_leads_ticket_and_yokes_own_receipt_are_neither_a_pickup_nor_a_first_re
 }
 
 #[test]
+fn a_message_that_joins_a_waiting_one_has_no_pickup_time_but_its_answer_is_timed() {
+    let rig = Rig::new();
+    let p = rig.project("local", "local", "/");
+    let app_dir = rig.bridge.store().dir().to_path_buf();
+    let t = Threads::new(&app_dir);
+    let poll = || {
+        t.poll_with_activity(&rig.bridge, &p.id, None, &|| false)
+            .unwrap()
+    };
+    let send = |text: &str| match t.send(&rig.bridge, &p.id, &p, text).unwrap() {
+        crate::chat::Event::Sent { id, .. } => id,
+        other => unreachable!("{other:?}"),
+    };
+    let first = send("one");
+    swarm_says(&rig, "queued");
+    poll();
+    let second = send("two");
+    assert!(
+        crate::waiting::ticket_of(&app_dir, &second).is_some(),
+        "the second joined the first"
+    );
+    swarm_says(&rig, "completed");
+    poll();
+    let names =
+        |id: &str| -> Vec<String> { stages(&app_dir, id).into_iter().map(|(s, _)| s).collect() };
+    assert_eq!(names(&first), ["sent", "received", "picked_up"]);
+    assert_eq!(names(&second), ["sent", "received"]);
+    let replies = rig.dir.path().join(".yoke/replies");
+    fs::create_dir_all(&replies).unwrap();
+    fs::write(replies.join(format!("{second}.md")), "answer").unwrap();
+    poll();
+    assert_eq!(
+        names(&second),
+        ["sent", "received", "first_words", "answered"]
+    );
+}
+
+#[test]
+fn a_new_days_file_ends_the_ones_over_a_week_old() {
+    let dir = tempfile::tempdir().unwrap();
+    let day = |n: u64| {
+        let at = NOON + n * DAY_MS;
+        record(dir.path(), "p", "m1", Stage::Sent, at, Who::default());
+    };
+    (0..8).for_each(day);
+    let mut kept: Vec<_> = fs::read_dir(dir.path().join("message-timing"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    kept.sort();
+    assert_eq!(kept.len(), 7);
+    assert_eq!(kept[0], "2024-10-05.jsonl");
+    assert_eq!(kept[6], "2024-10-11.jsonl");
+}
+
+#[test]
 fn only_the_hosts_own_id_says_when_send_was_pressed() {
     let id = ulid::Ulid::from_parts(5_000, 1).to_string();
     assert_eq!(pressed(&id, true, 9_000), 5_000);

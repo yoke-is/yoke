@@ -18,6 +18,7 @@ import { conciergeUp, continueHelp, GREETING, HELP, isBareHelp } from "./help";
 import { openReport } from "./components/reportProblem";
 import { noteThread } from "./attention";
 import { inlineImages } from "./chatImages";
+import { newMessageId } from "./messageIdLogic";
 import { hasCompactMemoryId, withMemoryKeys } from "./memoryIdLogic";
 import type { SavedMemory } from "./memoryLogic";
 import { agents } from "./agents";
@@ -888,14 +889,17 @@ async function sendGroup(p: Project, recipients: SwarmTarget[], text: string, co
   chat.sendError.delete(p.id);
   const channel = channelFor(p, inChannel);
   const groupId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
-  const taken = showSending(p, { id: groupId, at: Date.now(), text, context, channel: channel ?? GENERAL });
+  const pressed = Date.now();
+  // Each one's id is made now, so its wait counts the sends that go before it.
+  const sends = recipients.map((recipient) => ({ recipient, id: newMessageId(pressed) }));
+  const taken = showSending(p, { id: groupId, at: pressed, text, context, channel: channel ?? GENERAL });
   const message = await withSavedKeys(p, text);
   const failures: string[] = [];
   // Record the sends in mention order. Each has its own ticket and awaits its own reply.
-  for (const recipient of recipients) {
+  for (const { recipient, id } of sends) {
     const cook = recipient.kind === "cook" ? recipient.cook : undefined;
     try {
-      await deliver(p, recipient.project, message, { context, cook, groupId, sketches, channel, taken });
+      await deliver(p, recipient.project, message, { context, cook, groupId, sketches, channel, message: id, taken });
     } catch (error) {
       const reason = (error as UiError | null)?.message;
       failures.push(`Couldn't send to ${recipient.label}${reason ? `: ${reason}` : "."}`);

@@ -1,6 +1,7 @@
 //! When each stage of a person's message happened, so the time people wait can be measured. One
 //! line per stage in `message-timing/<UTC day>.jsonl` in the app's folder: ids, times, and the
-//! agent, model and account that took the message; never its words. Nothing leaves this Mac.
+//! agent, model and account that took the message; never its words. Nothing leaves this Mac, and
+//! a week's files are kept.
 //!
 //! A message sent to several agents counts once for each. A stage nothing has recorded is
 //! missing, never guessed.
@@ -94,14 +95,16 @@ pub fn record(app_dir: &Path, project: &str, message: &str, stage: Stage, at: u6
     };
     let write = || -> io::Result<()> {
         let path = file(app_dir, at / DAY_MS);
-        fs::create_dir_all(path.parent().unwrap_or(app_dir))?;
+        let dir = path.parent().unwrap_or(app_dir);
+        fs::create_dir_all(dir)?;
+        let new_day = !path.exists();
         let mut text = serde_json::to_string(&line).map_err(io::Error::other)?;
         text.push('\n');
         let mut f = OpenOptions::new()
             .create(true)
             .read(true)
             .append(true)
-            .open(path)?;
+            .open(&path)?;
         // Start on a fresh line if a crash left a torn one.
         if f.metadata()?.len() > 0 {
             let mut last = [0u8];
@@ -111,7 +114,11 @@ pub fn record(app_dir: &Path, project: &str, message: &str, stage: Stage, at: u6
                 text.insert(0, '\n');
             }
         }
-        f.write_all(text.as_bytes())
+        f.write_all(text.as_bytes())?;
+        if new_day {
+            crate::yoked::log::rotate(dir, at / DAY_MS)?;
+        }
+        Ok(())
     };
     if let Err(e) = write() {
         crate::applog::write(&format!("message timing not written: {e}"));

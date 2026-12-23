@@ -72,14 +72,8 @@ impl Log {
         Ok(log)
     }
 
-    /// Day files, oldest first. Their names sort by date.
     fn files(&self) -> io::Result<Vec<PathBuf>> {
-        let mut v: Vec<PathBuf> = fs::read_dir(&self.dir)?
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
-            .collect();
-        v.sort();
-        Ok(v)
+        files(&self.dir)
     }
 
     pub fn last(&self) -> u64 {
@@ -128,19 +122,34 @@ impl Log {
         Ok(self.last + 1)
     }
 
-    /// Delete day files older than [`KEEP_DAYS`], but never the one holding the last event, so
-    /// `seq` keeps rising across a restart.
+    /// [`rotate`] this log. It never deletes the file holding the last event, so `seq` keeps
+    /// rising across a restart.
     pub fn rotate(&self, today: u64) -> io::Result<()> {
-        let files = self.files()?;
-        let keep_from = day_name(today.saturating_sub(KEEP_DAYS - 1));
-        for f in files.iter().take(files.len().saturating_sub(1)) {
-            let name = f.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-            if name < keep_from.as_str() {
-                fs::remove_file(f)?;
-            }
-        }
-        Ok(())
+        rotate(&self.dir, today)
     }
+}
+
+/// The day files in `dir`, oldest first. Their names sort by date.
+fn files(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut v: Vec<PathBuf> = fs::read_dir(dir)?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
+        .collect();
+    v.sort();
+    Ok(v)
+}
+
+/// Delete the day files in `dir` older than [`KEEP_DAYS`], but never the newest.
+pub fn rotate(dir: &Path, today: u64) -> io::Result<()> {
+    let files = files(dir)?;
+    let keep_from = day_name(today.saturating_sub(KEEP_DAYS - 1));
+    for f in files.iter().take(files.len().saturating_sub(1)) {
+        let name = f.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+        if name < keep_from.as_str() {
+            fs::remove_file(f)?;
+        }
+    }
+    Ok(())
 }
 
 /// A day file's events. A torn last line (a crash mid-write) is skipped.
