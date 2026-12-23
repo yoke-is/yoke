@@ -15,26 +15,32 @@ vi.mock("./scrollStill", (real) => real());
 STILL.ms = 0;
 // The real one: a file can end with its timers still faked.
 const later = setTimeout;
-const clear = clearTimeout;
-/** The timers this file started, so the ones still waiting when it ends can be dropped. */
-const started: ReturnType<typeof setTimeout>[] = [];
+/** What the page had by name when the file ended; none of it is there once the page is torn down. */
+let page = new Set<string>();
+const pageIsGone = (error: unknown) => {
+  const name = error instanceof ReferenceError && /^(\w+) is not defined$/.exec(error.message)?.[1];
+  return !!name && page.has(name) && !(name in globalThis);
+};
+// A timer can outlive its file. Looking for a page that is gone then isn't a failure; anything else
+// it throws still is. Not told apart: a late assertion that itself reads the page.
 for (const name of ["setTimeout", "setInterval"] as const) {
-  const real = globalThis[name] as unknown as (...args: unknown[]) => ReturnType<typeof setTimeout>;
-  const kept = (...args: unknown[]) => {
-    const timer = real(...args);
-    started.push(timer);
-    return timer;
-  };
+  const real = globalThis[name] as unknown as (...args: unknown[]) => unknown;
+  const kept = (run: unknown, ...rest: unknown[]) =>
+    real(typeof run !== "function" ? run : function (this: unknown, ...args: unknown[]) {
+      try {
+        return run.apply(this, args);
+      } catch (error) {
+        if (!pageIsGone(error)) throw error;
+      }
+    }, ...rest);
   // With what Node hangs on it, such as its promise form.
   globalThis[name] = Object.defineProperties(kept, Object.getOwnPropertyDescriptors(real)) as never;
 }
 // A redraw still waiting when the file ends is dropped once its thread is off the page, rather than
 // looking for a DOM that has been torn down.
 afterAll(async () => {
-  if (typeof document !== "undefined") {
-    document.body?.replaceChildren();
-    await new Promise((done) => later(done, 20));
-  }
-  // One that fired after this would look for a page that is gone, and fail whichever run it landed in.
-  started.forEach(clear);
+  if (typeof document === "undefined") return;
+  page = new Set(Object.getOwnPropertyNames(globalThis));
+  document.body?.replaceChildren();
+  await new Promise((done) => later(done, 20));
 });
