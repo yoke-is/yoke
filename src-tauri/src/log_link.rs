@@ -3,9 +3,11 @@
 //! and it uploads exactly the cleaned text the last copy produced; with no such text (no copy yet,
 //! or the last cleaning failed) nothing is sent. yoke.is keeps the text encrypted under a key made
 //! from the link, serves it as plain text marked noindex, and drops it after 7 days; Delete link
-//! removes it sooner. The link and the token that deletes it stay on this Mac in `log-links.json`
+//! removes it sooner. Making one takes the person's Yoke sign-in, and yoke.is keeps which account
+//! made it. The link and the token that deletes it stay on this Mac in `log-links.json`
 //! (0600); each link made or deleted is a line in `log-links.jsonl`, never with the link or token.
 
+use crate::auth::{AuthError, SIGNED_OUT};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::Write;
@@ -21,6 +23,14 @@ const KEEP_SECS: u64 = 7 * 86_400;
 
 const NOTHING_COPIED: &str = "Copy the logs first: a link holds only what was copied.";
 const UNREACHABLE: &str = "Couldn't reach yoke.is, so no link was made. Try again.";
+const UNCHECKED: &str = "Couldn't check your sign-in, so no link was made. Try again.";
+const NO_SIGN_IN: &str = "This copy of Yoke can't sign in, and making a link takes a Yoke account.";
+const NOT_ALLOWED: &str = "This Yoke account can't make log links.";
+/// The limit is the account's, so the links may have been made on another Mac.
+const TOO_MANY: &str =
+    "Your account has as many live log links as it can have. Delete one, or wait for one to expire, then try again.";
+const FULL: &str = "yoke.is has no room for more log links right now. Try again later.";
+const OFF: &str = "yoke.is isn't making log links right now. You can still paste the copied logs.";
 const LOCAL: &str = "Couldn't save the link on this Mac, so it was deleted again.";
 const UNREADABLE: &str =
     "Couldn't read this Mac's list of log links, so no link was made: the links in it could no longer be deleted.";
@@ -154,8 +164,13 @@ impl LogLinks {
             .collect())
     }
 
-    /// Upload exactly the text the last copy produced, and keep the link and its delete token.
-    pub fn make(&self) -> Result<LinkView, String> {
+    /// Upload exactly the text the last copy produced, as the person `sign_in` gives a token for,
+    /// and keep the link and its delete token. With no sign-in, or one yoke.is refuses, the error
+    /// is `auth::SIGNED_OUT`, which the window answers with the Sign in step.
+    pub fn make(
+        &self,
+        sign_in: impl FnOnce() -> Result<String, AuthError>,
+    ) -> Result<LinkView, String> {
         let text = self
             .copied
             .lock()
@@ -164,8 +179,14 @@ impl LogLinks {
             .clone()
             .ok_or_else(|| NOTHING_COPIED.to_string())?;
         self.load().map_err(|_| UNREADABLE.to_string())?;
+        let token = sign_in().map_err(|e| match e {
+            AuthError::SignedOut => SIGNED_OUT.to_string(),
+            AuthError::NotConfigured(_) => NO_SIGN_IN.to_string(),
+            _ => UNCHECKED.to_string(),
+        })?;
         let answer = ureq::post(&format!("{}/api/logs", self.site))
             .timeout(std::time::Duration::from_secs(20))
+            .set("authorization", &format!("Bearer {token}"))
             .send_json(serde_json::json!({ "text": text }));
         let v: serde_json::Value = match answer {
             Ok(res) => res.into_json().map_err(|_| UNREACHABLE.to_string())?,
@@ -175,9 +196,11 @@ impl LogLinks {
                     .ok()
                     .and_then(|v| v["error"].as_str().map(str::to_string));
                 return Err(match (code, error.as_deref()) {
-                    (429, Some("too_many_links")) => {
-                        "You have 20 live log links. Delete one, then try again.".into()
-                    }
+                    (401, _) => SIGNED_OUT.into(),
+                    (403, Some("account_not_allowed")) => NOT_ALLOWED.into(),
+                    (429, Some("too_many_links")) => TOO_MANY.into(),
+                    (503, Some("links_full")) => FULL.into(),
+                    (503, Some("not_available_yet")) => OFF.into(),
                     (429, _) => "yoke.is is busy. Try again in a minute.".into(),
                     (413, _) => "These logs are too long for a link.".into(),
                     _ => "yoke.is didn't make the link. Try again.".into(),
@@ -255,6 +278,10 @@ mod tests {
     use std::io::{BufRead, BufReader, Read};
     use std::net::TcpListener;
 
+    fn ann() -> Result<String, AuthError> {
+        Ok("ann-token".into())
+    }
+
     /// A stand-in for yoke.is: answers each request in turn with the next (status, body), and
     /// hands back what it was sent.
     fn site(answers: Vec<(u16, String)>) -> (String, std::thread::JoinHandle<Vec<String>>) {
@@ -316,10 +343,10 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         // Nothing listens here: a request would fail as unreachable, not as nothing copied.
         let links = LogLinks::at(d.path().to_path_buf(), "http://127.0.0.1:9");
-        assert_eq!(links.make().unwrap_err(), NOTHING_COPIED);
+        assert_eq!(links.make(ann).unwrap_err(), NOTHING_COPIED);
         links.copy(|| Ok("Yoke 1\nyoke: ok".into())).unwrap();
         links.copy(|| Err("Couldn't clean".into())).unwrap_err();
-        assert_eq!(links.make().unwrap_err(), NOTHING_COPIED);
+        assert_eq!(links.make(ann).unwrap_err(), NOTHING_COPIED);
         assert!(!d.path().join(FILE).exists() && !d.path().join(LOG).exists());
     }
 
@@ -333,7 +360,7 @@ mod tests {
         let links = LogLinks::at(d.path().to_path_buf(), &base);
         let copy = "Yoke 1\nmac\n\nyoke: project-1 said \"[quoted]\"";
         links.copy(|| Ok(copy.into())).unwrap();
-        let link = links.make().unwrap();
+        let link = links.make(ann).unwrap();
         assert_eq!(link.url, format!("{base}/logs/{}", "a".repeat(48)));
         assert_eq!(links.list().unwrap(), std::slice::from_ref(&link));
         let saved = std::fs::read_to_string(d.path().join(FILE)).unwrap();
@@ -363,6 +390,17 @@ mod tests {
             sent,
             serde_json::json!({ "text": copy }),
             "exactly the copy, nothing else"
+        );
+        let head = |i: usize| seen[i].to_ascii_lowercase();
+        assert!(
+            head(0).contains("authorization: bearer ann-token\r\n"),
+            "{}",
+            seen[0]
+        );
+        assert!(!head(1).contains("ann-token"), "{}", seen[1]);
+        assert!(
+            !saved.contains("ann-token") && !log.contains("ann-token"),
+            "the sign-in is kept nowhere"
         );
         assert!(
             seen[1].starts_with(&format!("DELETE /logs/{} ", "a".repeat(48))),
@@ -401,10 +439,10 @@ mod tests {
         );
         let links = LogLinks::at(d.path().to_path_buf(), &base);
         links.copy(|| Ok("Yoke 1".into())).unwrap();
-        let link = links.make().unwrap();
+        let link = links.make(ann).unwrap();
         assert_eq!(links.delete(&link.url).unwrap(), Deleted::AlreadyGone);
         assert!(links.list().unwrap().is_empty());
-        assert!(links.make().is_err());
+        assert!(links.make(ann).is_err());
         assert!(links.list().unwrap().is_empty());
         server.join().unwrap();
     }
@@ -412,18 +450,50 @@ mod tests {
     #[test]
     fn a_refused_link_says_why_and_keeps_nothing() {
         let d = tempfile::tempdir().unwrap();
-        let (base, server) = site(vec![(
-            429,
-            r#"{"ok":false,"error":"too_many_links"}"#.into(),
-        )]);
+        let cases = [
+            (401, "sign_in_required", SIGNED_OUT),
+            (403, "account_not_allowed", NOT_ALLOWED),
+            (429, "too_many_links", TOO_MANY),
+            (
+                429,
+                "rate_limited",
+                "yoke.is is busy. Try again in a minute.",
+            ),
+            (413, "too_large", "These logs are too long for a link."),
+            (503, "links_full", FULL),
+            (503, "not_available_yet", OFF),
+            (
+                503,
+                "unavailable",
+                "yoke.is didn't make the link. Try again.",
+            ),
+        ];
+        let answers = cases.map(|(code, e, _)| (code, format!(r#"{{"ok":false,"error":"{e}"}}"#)));
+        let (base, server) = site(answers.to_vec());
         let links = LogLinks::at(d.path().to_path_buf(), &base);
         links.copy(|| Ok("Yoke 1".into())).unwrap();
-        assert_eq!(
-            links.make().unwrap_err(),
-            "You have 20 live log links. Delete one, then try again."
-        );
+        for (_, error, says) in cases {
+            assert_eq!(links.make(ann).unwrap_err(), says, "{error}");
+        }
         assert!(links.list().unwrap().is_empty() && !d.path().join(LOG).exists());
         server.join().unwrap();
+    }
+
+    #[test]
+    fn without_a_sign_in_nothing_is_sent() {
+        let d = tempfile::tempdir().unwrap();
+        // Nothing listens here: a request would fail as unreachable.
+        let links = LogLinks::at(d.path().to_path_buf(), "http://127.0.0.1:9");
+        // With nothing copied, the sign-in isn't even asked for.
+        assert_eq!(links.make(|| panic!("asked")).unwrap_err(), NOTHING_COPIED);
+        links.copy(|| Ok("Yoke 1".into())).unwrap();
+        for (why, says) in [
+            (AuthError::SignedOut, SIGNED_OUT),
+            (AuthError::NotConfigured("no client id".into()), NO_SIGN_IN),
+            (AuthError::Failed("offline".into()), UNCHECKED),
+        ] {
+            assert_eq!(links.make(|| Err(why)).unwrap_err(), says);
+        }
     }
 
     #[test]
@@ -451,7 +521,7 @@ mod tests {
         // While a copy cleans, there is nothing to make a link of.
         links
             .copy(|| {
-                assert_eq!(links.make().unwrap_err(), NOTHING_COPIED);
+                assert_eq!(links.make(ann).unwrap_err(), NOTHING_COPIED);
                 Ok("C".into())
             })
             .unwrap();
@@ -468,7 +538,7 @@ mod tests {
         )
         .unwrap();
         links.copy(|| Ok("Yoke 1".into())).unwrap();
-        assert_eq!(links.make().unwrap_err(), UNREADABLE);
+        assert_eq!(links.make(ann).unwrap_err(), UNREADABLE);
         assert!(std::fs::read_to_string(d.path().join(FILE))
             .unwrap()
             .contains("OLDTOKEN"));

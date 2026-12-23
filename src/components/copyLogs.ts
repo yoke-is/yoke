@@ -2,10 +2,12 @@
 // has the Mac clean the log (`log_copy_text`, src-tauri/src/log_copy.rs), which can take seconds,
 // and shows the result; Copy logs then writes that text, already in hand, inside its click, so
 // WebKit still counts the write as the person's. Copying sends nothing. "Make a secret link"
-// uploads that same text to yoke.is (src-tauri/src/log_link.rs), and only when pressed; the Mac
-// keeps each link so it can be deleted.
+// uploads that same text to yoke.is (src-tauri/src/log_link.rs), and only when pressed, as the person
+// signed in to Yoke: signed out, the press asks for that first. The Mac keeps each link so it can be
+// deleted.
 import { call, render } from "../app";
 import { button, h } from "../dom";
+import { awaitsSignIn, signedIn, signInAgain } from "../signin";
 import { closeX } from "./closeX";
 import { writeClipboard } from "./copyButton";
 import { modal } from "./modal";
@@ -46,9 +48,11 @@ export const READY = "This is what Copy logs puts on your clipboard.";
 const FAILED = "Couldn't put the logs on the clipboard. Try again.";
 const LINK_COPIED = "The link is on your clipboard.";
 export const LINK_NOTE =
-  "Uploads exactly the text above to yoke.is, where anyone with the link can read it. It expires in 7 days, and you can delete it sooner.";
+  "Uploads exactly the text above to yoke.is, where anyone with the link can read it. You need to be signed in: yoke.is keeps which Yoke account made the link, and doesn't show it to people who open it. The link expires in 7 days, and you can delete it sooner.";
+/** What the Sign in step is for, when the press finds no one signed in. */
+const MAKE = "make a secret link";
 
-const message = (e: unknown, fallback: string) => (typeof e === "string" ? e : fallback);
+const message = (e: unknown, fallback: string) => (typeof e === "string" ? e : ((e as { message?: string } | null)?.message ?? fallback));
 
 function loadLinks(s: State) {
   call<LogLink[]>("log_links").then(
@@ -139,10 +143,20 @@ export function copyLogs() {
   );
 }
 
-/** Upload the text the dialog shows, once it was copied; the Mac refuses when it has none. */
+/** Upload the text the dialog shows, once the person is signed in; a sign-in that ends after the
+ *  dialog closed uploads nothing. */
 export function makeLink() {
   const s = state;
-  if (!s || s.making || s.cleaning || !s.copied) return;
+  if (!s || !canMake(s) || awaitsSignIn(MAKE)) return;
+  signedIn(MAKE, () => upload(s));
+  render();
+}
+
+const canMake = (s: State) => s.copied && !s.making && !s.cleaning;
+
+/** The text must have been copied; the Mac refuses when it has none. */
+function upload(s: State) {
+  if (state !== s || !canMake(s)) return;
   s.making = true;
   s.error = "";
   s.linkCopied = false;
@@ -155,7 +169,9 @@ export function makeLink() {
     },
     (e: unknown) => {
       s.making = false;
-      s.error = message(e, "Couldn't make the link. Try again.");
+      if (state !== s) return;
+      // The saved sign-in no longer works: the Sign in step says so, and then goes on with the link.
+      if (!signInAgain(e, MAKE, () => upload(s))) s.error = message(e, "Couldn't make the link. Try again.");
       if (state === s) render();
     },
   );
@@ -276,7 +292,7 @@ export function copyLogsModal(): HTMLElement | null {
       "div",
       { class: "actions" },
       button("Close", close, "btn copy-logs-close"),
-      s.copied ? Object.assign(button("Make a secret link", makeLink, "btn copy-logs-make-link"), { disabled: s.making }) : null,
+      s.copied ? Object.assign(button("Make a secret link", makeLink, "btn copy-logs-make-link"), { disabled: s.making || awaitsSignIn(MAKE) }) : null,
       s.text === null && !s.cleaning
         ? Object.assign(button("Try again", clean, "btn primary copy-logs-clean"), { disabled: s.making })
         : Object.assign(button(s.copied ? "Copy again" : "Copy logs", copyLogs, "btn primary copy-logs-copy"), { disabled: s.cleaning }),

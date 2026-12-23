@@ -66,6 +66,30 @@ try {
     assert.deepEqual(errors, []);
     await context.close();
   }
+  // Signed out, Make a secret link asks for a sign-in over the dialog; Cancel makes no link, and signing in does.
+  const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2 });
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  const page = await context.newPage();
+  await page.goto(`${process.env.YOKE_MOCK_URL}?silent=1&update=none`);
+  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+  await page.keyboard.press('Meta+k');
+  await page.getByRole('combobox', { name: 'Search commands' }).fill('copy logs');
+  await page.getByRole('option', { name: /Copy logs/ }).waitFor();
+  await page.keyboard.press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Copy logs' });
+  await dialog.locator('button.copy-logs-copy:not(:disabled)').click();
+  await dialog.locator('button.copy-logs-make-link').click();
+  const step = page.getByRole('dialog', { name: 'Sign up or log in' });
+  await step.getByRole('heading', { name: 'Make a secret link' }).waitFor();
+  await page.screenshot({ path: `${out}/copy-logs-signed-out.png` });
+  await step.getByRole('button', { name: 'Close' }).click();
+  await step.waitFor({ state: 'detached' });
+  assert.equal(await dialog.locator('li.copy-logs-link').count(), 0, 'no link without a sign-in');
+  await dialog.locator('button.copy-logs-make-link').click();
+  await step.getByRole('button', { name: 'Log in' }).click();
+  await dialog.locator('li.copy-logs-link').waitFor();
+  await step.waitFor({ state: 'detached' });
+  await context.close();
   console.log('ok: Copy logs shows the cleaned log, copies exactly it on one press and keeps Tab inside, wide and narrow', { out });
 } finally {
   await browser.close();
