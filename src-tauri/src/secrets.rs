@@ -204,8 +204,23 @@ pub fn redact(text: &str) -> String {
 /// The groups a shape in [`LABELLED`] names its value with; `o` follows an option.
 const GROUPS: [&str; 6] = ["u", "v", "w", "x", "y", "o"];
 /// What follows an option when it is only written about: "the --token option".
-const PROSE: [&str; 14] = [
-    "a", "and", "argument", "as", "flag", "for", "from", "in", "is", "option", "or", "to", "value",
+const PROSE: [&str; 17] = [
+    "a",
+    "and",
+    "argument",
+    "as",
+    "field",
+    "flag",
+    "for",
+    "from",
+    "in",
+    "is",
+    "option",
+    "or",
+    "parameter",
+    "setting",
+    "to",
+    "value",
     "with",
 ];
 /// What [`redact_for_memory`] hides by its shape: a labelled value, a sign-in in a link, a
@@ -222,6 +237,7 @@ static LABELLED: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     // Quoted in escaped JSON, in quotes (a backslash keeps the next character in), or bare.
     let quoted = r#"\\"(?P<u>(?:\\\\(?:\\.)?|[^"\\\n])+)|"(?P<v>(?:\\.|[^"\\\n])+)|'(?P<w>(?:\\.|[^'\\\n])+)|`(?P<x>[^`\n]+)"#;
     let value = &format!(r#"(?:{quoted}|(?P<y>[^\s"'`,;]+(?:["'`][^\s"'`,;]+)*))"#);
+    let user = r"(?:-[a-z]{0,6}u|--user)[\s=]*";
     let sep = r#"(?:\\?["'`*_]){0,4}\s*(?::=|=>|=|:)[*_]{0,3}\s*"#;
     [
         &format!("(?i)(?:{label}){sep}{value}"),
@@ -231,7 +247,13 @@ static LABELLED: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         &format!(
             r#"(?i)--(?:password|passwd|token|secret|api-?key)\s+(?:{quoted}|(?P<o>[^\s"'`-]\S*))"#
         ),
-        r#"(?i)\b(?:curl|wget|http)\b(?:[^\n]|\\\n)*?\s(?:-u|--user)[\s=]*(?:"[^\s:"]+:(?P<v>[^"\n]+)|'[^\s:']+:(?P<w>[^'\n]+)|[^\s:"'+%]+:(?P<y>\S+))"#,
+        // `curl -u name:password`; a numeric user is `docker run -u 1000:1000`.
+        &format!(
+            r#"(?i)(?:^|\s){user}[^\s:"'+]*[a-z][^\s:"']*:(?:{quoted}|(?P<y>(?:[^\s"'`/]|/[^\s/])\S*))"#
+        ),
+        &format!(
+            r#"(?i)(?:^|\s){user}(?:"[^\s:"]+:(?P<v>(?:\\.|[^"\\\n])+)|'[^\s:']+:(?P<w>[^'\n]+))"#
+        ),
         r"(?i)\b(?:authorization\s*:\s*)?(?:bearer|basic)\s+(?P<v>[A-Za-z0-9._~+/=-]{16,})",
         r"(?i)\b(?:set-)?cookie\s*:\s*(?P<v>[^\s=:;,]+=[^\n]+)",
         r"[A-Za-z][A-Za-z0-9+.-]*://[^\s/@:]*:(?P<v>[^\s/@]+)@",
@@ -265,14 +287,15 @@ fn random_key(word: &str) -> bool {
     let changes = |kinds: &[u8]| kinds.windows(2).filter(|p| p[0] != p[1]).count();
     // Upper case, lower case and digits, broken by the few other characters a key may have. It
     // changes among them often, and in short parts: "iPhone15ProMax" changes as often, but its
-    // parts are words, and "linux-x64-1-2" has short parts, but changes seldom.
+    // parts are words, and "linux-x64-1-2" has short parts, but changes seldom. A short name packed
+    // with initials, "OAuth2PKCEFlowWithS256", comes close, so fewer than 32 characters need more.
     let mixed = |w: &str| {
         let kinds: Vec<u8> = w
             .bytes()
             .filter(u8::is_ascii_alphanumeric)
             .map(|b| b.is_ascii_uppercase() as u8 + 2 * b.is_ascii_digit() as u8)
             .collect();
-        let often = |n: usize| n * 10 >= kinds.len() * 3;
+        let often = |n: usize| n * 10 >= kinds.len() * if w.len() < 32 { 4 } else { 3 };
         kinds.contains(&2) && often(changes(&kinds)) && often(PARTS.find_iter(w).count())
     };
     // One unbroken run. In one case, digits all through it are enough: "base64Sha256Digest" has
@@ -297,9 +320,9 @@ pub fn redact_for_memory(text: &str) -> String {
     for shape in LABELLED.iter() {
         for c in shape.captures_iter(text) {
             let value = GROUPS.iter().find_map(|n| c.name(n));
-            if c.name("o")
-                .is_some_and(|o| PROSE.contains(&o.as_str().trim_end_matches(['.', ',', ')', ':'])))
-            {
+            if c.name("o").is_some_and(|o| {
+                PROSE.contains(&o.as_str().trim_end_matches(|c: char| !c.is_alphanumeric()))
+            }) {
                 continue;
             }
             hide.push(value.or_else(|| c.get(0)).expect("a match").range());
@@ -490,6 +513,11 @@ mod tests {
             r#"curl -s -u "me:two hunter2" host"#,
             "curl -s \\\n  --user me:hunter2 host",
             "the password is ab*hunter2",
+            "curl -u me+ci@example.com:hunter2 host",
+            "curl -fsSu me:hunter2 host",
+            "curl https://api.test/v1/items\n    -u me:hunter2",
+            r#"curl -u me:"two hunter2" host"#,
+            "curl --user=me:/hunter2 host",
         ] {
             let out = redact_for_memory(text);
             assert!(!out.contains("hunter2"), "{text} -> {out}");
@@ -547,6 +575,8 @@ mod tests {
             "date -u +%Y-%m-%dT%H:%M:%SZ and docker run -u 1000:1000 app",
             "use cookie::Cookie; then the cookie: the banner that asks",
             "the --token option, or --password for a prompt",
+            "`--token option`, the --token option? and the --secret parameter;",
+            "open -u https://example.com/a and useOAuth2PKCEFlowWithS256",
             "the password is **required**",
             "base64EncodeSha256Digest and sha256WithRsa2048Signature",
             "a_long_snake_case_function_name_that_keeps_every_word_readable_v2",
