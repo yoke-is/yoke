@@ -4,10 +4,15 @@
 //
 //   node scripts/changelog/credits.mjs
 //
-// The evidence rule. A person is credited with a change when GitHub ties the commit on main to an account
-// in PEOPLE, as its author or in a Co-authored-by line. Everything else is "unknown", said openly:
+// The evidence rule. A person is credited with a change when GitHub ties one of the commits they wrote for it
+// to an account in PEOPLE, as its author or in a Co-authored-by line. For a change that landed as a PR those
+// are the PR's own commits, up to its first 100: a squash merge names whoever opened the PR as its author, whoever wrote it.
+// Merges inside the PR don't count, since anyone can press Update branch. A commit pushed without a PR
+// speaks for itself. Everything else is "unknown", said openly:
 //   - SHARED accounts, which many people's agents commit from, so the account proves nothing;
 //   - AGENTS, and commits GitHub ties to no account;
+//   - a PR that was never merged. (Its merge commit isn't compared with the entry's: main's early history was
+//     rewritten, so for older PRs GitHub names a commit that is no longer on main.)
 //   - an account on no list: the run names it, and a person adds it here if it is someone's own.
 // Who merged or opened the PR, who committed it and who is Accountable for the task are never evidence.
 //
@@ -26,38 +31,68 @@ export const AGENTS = new Map([[81847, "claude"]]);
 const LISTS = { people: PEOPLE, shared: SHARED, agents: AGENTS };
 // Raise this when creditFor changes what it credits.
 const RULE = 1;
-const BATCH = 80;   // commits in one GitHub request; yoke.is takes at most 100 in one post
+const BATCH = 40;   // entries in one GitHub request; yoke.is takes at most 100 in one post
 
 export const ruleId = ({ people, shared, agents } = LISTS) =>
   `${RULE}-${createHash("sha256").update(JSON.stringify([people, shared, agents].map((m) => [...m.keys()].sort((a, b) => a - b)))).digest("hex").slice(0, 12)}`;
 
-// The people to credit for one commit as GitHub describes it (null when GitHub doesn't have it), and any
-// account that is on no list.
-export function creditFor(commit, { people, shared, agents } = LISTS) {
-  const users = [commit?.author?.user, ...(commit?.authors?.nodes ?? []).map((a) => a.user)].filter(Boolean);
-  const unique = [...new Map(users.map((u) => [u.databaseId, u])).values()];
+// The people to credit for an entry, from the commits written for it, and any account that is on no list.
+export function creditFor(commits, { people, shared, agents } = LISTS) {
+  const unique = [...new Map(usersOf(commits).map((u) => [u.databaseId, u])).values()];
   return {
     contributors: unique.filter((u) => people.has(u.databaseId)).map((u) => ({ id: `gh-${u.databaseId}`, login: u.login })),
     unlisted: unique.filter((u) => ![people, shared, agents].some((l) => l.has(u.databaseId))).map((u) => u.login),
   };
 }
 
-// What GitHub says about each commit, in the order given.
-export async function lookup(shas, token, fetcher = fetch) {
-  const user = "user { login databaseId }";
-  const query = `{ repository(owner: "yoke-is", name: "yoke") { ${shas.map((s, i) =>
-    `c${i}: object(oid: "${s}") { ... on Commit { oid author { ${user} } authors(first: 50) { nodes { ${user} } } } }`).join(" ")} } }`;
+const USER = "user { login databaseId }";
+// GitHub charges by the lists a query could open: 1 point for 40 entries read this way, 40 if every PR commit's
+// co-authors were asked for too. CI has 1,000 points an hour.
+const ONE = `parents { totalCount } author { ${USER} }`;
+const ALL = `parents { totalCount } authors(first: 10) { nodes { ${USER} } }`;
+const commitsOf = (pr, fields) => `pullRequest(number: ${pr}) { merged commits(first: 100) { nodes { commit { ${fields} } } } }`;
+
+async function ask(fields, token, fetcher) {
   const res = await fetcher("https://api.github.com/graphql", {
     method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "user-agent": "yoke-changelog-sync" },
-    body: JSON.stringify({ query }), signal: AbortSignal.timeout(60_000),
+    body: JSON.stringify({ query: `{ repository(owner: "yoke-is", name: "yoke") { ${fields.join(" ")} } }` }), signal: AbortSignal.timeout(60_000),
   });
   const body = await res.json().catch(() => ({}));
-  if (!res.ok || body.errors) throw new Error(`GitHub: HTTP ${res.status} ${body.errors?.[0]?.message ?? ""}`.trim());
-  return shas.map((s, i) => {
-    const commit = body.data?.repository?.[`c${i}`];
-    if (commit === undefined) throw new Error(`GitHub gave no answer for ${s}`);
-    return commit;
+  // A number that is no PR's comes back as null with this error; the other answers beside it are good.
+  const failed = (body.errors ?? []).find((e) => e.type !== "NOT_FOUND");
+  if (!res.ok || failed) throw new Error(`GitHub: HTTP ${res.status} ${failed?.message ?? ""}`.trim());
+  return (key) => {
+    const found = body.data?.repository?.[key];
+    if (found === undefined) throw new Error(`GitHub gave no answer for ${key}`);
+    return found;
+  };
+}
+
+const usersOf = (commits) => commits.flatMap((c) => c.authors.nodes.map((a) => a.user)).filter(Boolean);
+// The commits people wrote in a PR that was merged, each with its authors.
+const writtenIn = (pull) => (pull?.merged ? pull.commits.nodes : [])
+  .map(({ commit: c }) => ({ parents: c.parents, authors: c.authors ?? { nodes: [c.author] } })).filter((c) => c.parents.totalCount < 2);
+
+// The commits written for each entry ({ sha, pr }), in the order given; none when GitHub can't show any.
+export async function lookup(entries, token, fetcher = fetch, { shared, agents } = LISTS) {
+  const first = await ask(entries.flatMap(({ sha, pr }, i) => [
+    `c${i}: object(oid: "${sha}") { ... on Commit { parents { totalCount } authors(first: 50) { nodes { ${USER} } } } }`,
+    ...(pr ? [`p${i}: ${commitsOf(pr, ONE)}`] : []),
+  ]), token, fetcher);
+  const written = entries.map(({ pr }, i) => (pr ? writtenIn(first(`p${i}`)) : [first(`c${i}`)].filter((c) => c?.parents.totalCount < 2)));
+  // The commit on main also names the PR's co-authors, but not which commit named them, and someone who only
+  // merged main into the PR is among them. So a person found only there is looked for in the PR's own commits.
+  const doubtful = entries.flatMap(({ pr }, i) => {
+    const seen = new Set(usersOf(written[i]).map((u) => u.databaseId));
+    const more = pr && usersOf([first(`c${i}`)].filter(Boolean)).some((u) => ![seen, shared, agents].some((l) => l.has(u.databaseId)));
+    return more ? [i] : [];
   });
+  for (let n = 0; n < doubtful.length; n += 5) {
+    const part = doubtful.slice(n, n + 5);
+    const second = await ask(part.map((i) => `p${i}: ${commitsOf(entries[i].pr, ALL)}`), token, fetcher);
+    for (const i of part) written[i] = writtenIn(second(`p${i}`));
+  }
+  return written;
 }
 
 export async function syncCredits({ stale, lookup, post, lists = LISTS, log = console.log, warn = (m) => console.log(`::warning::${m}`) }) {
@@ -65,9 +100,9 @@ export async function syncCredits({ stale, lookup, post, lists = LISTS, log = co
   let stored = 0, unknown = 0;
   for (let i = 0; i < stale.length; i += BATCH) {
     const part = stale.slice(i, i + BATCH);
-    const commits = await lookup(part);
-    const credits = part.map((sha, n) => {
-      const c = creditFor(commits[n], lists);
+    const written = await lookup(part);
+    const credits = part.map(({ sha }, n) => {
+      const c = creditFor(written[n], lists);
       c.unlisted.forEach((login) => unlisted.add(login));
       return { sha, contributors: c.contributors };
     });
@@ -101,10 +136,10 @@ export async function main({ env = process.env, fetcher = fetch, log = console.l
   };
   const answer = await ask(`${url}?rule=${rule}`);
   if (!answer) return log("yoke.is doesn't store contributors yet: nothing sent.");
-  if (!Array.isArray(answer.shas)) throw new Error("yoke.is credits: no shas in the reply");
-  if (!answer.shas.length) return log("Every entry's contributors are up to date.");
+  if (!Array.isArray(answer.entries)) throw new Error("yoke.is credits: no entries in the reply");
+  if (!answer.entries.length) return log("Every entry's contributors are up to date.");
   await syncCredits({
-    stale: answer.shas, log, warn, lookup: (shas) => lookup(shas, github, fetcher),
+    stale: answer.entries, log, warn, lookup: (part) => lookup(part, github, fetcher),
     post: async (credits) => {
       const body = await ask(url, { method: "POST", body: JSON.stringify({ rule, credits }) });
       if (!body) throw new Error("yoke.is credits: HTTP 404");
