@@ -658,6 +658,9 @@ struct Asking {
     quiet: bool,
     /// The new agent's name, for an Owner's ask to add one.
     hire: Option<String>,
+    /// The rooms it was asked in before the project moved. A host that had answered it there
+    /// gives that same answer again, sealed for that room.
+    before: Vec<String>,
 }
 
 /// One of this Mac's own agents offered to the host's project, kept in the joined room's file
@@ -693,6 +696,7 @@ impl Offer {
             held: self.unpicked(),
             quiet: self.unpicked(),
             hire: None,
+            before: a.before.clone(),
         })
     }
 }
@@ -706,6 +710,9 @@ struct OfferAsk {
     reply: String,
     frame: Frame,
     withdraw: bool,
+    /// As `Asking::before`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    before: Vec<String>,
 }
 
 /// How an offered agent stands with the host's project.
@@ -1246,6 +1253,7 @@ impl GuestRoom {
             held: false,
             quiet: false,
             hire,
+            before: Vec::new(),
         });
         Ok(id)
     }
@@ -1409,6 +1417,7 @@ impl GuestRoom {
         let mut offers = self.j.offers.clone();
         for a in offers.iter_mut().filter_map(|o| o.ask.as_mut()) {
             self.seal_for(to, &mut a.frame);
+            a.before.push(self.j.room.clone());
         }
         offers
     }
@@ -1470,6 +1479,7 @@ impl GuestRoom {
             reply: a.reply.encode(),
             frame: a.frame.clone(),
             withdraw,
+            before: Vec::new(),
         });
         self.j.offers[at].ask = sent;
         Ok(())
@@ -1626,8 +1636,12 @@ impl GuestRoom {
         };
         a.answer = match ack {
             Ack::Answered { reply } => Some(
-                a.reply
-                    .open(Sender::Host, crate::room::ANSWER, &room, &reply)
+                (a.before.iter())
+                    .find_map(|r| (a.reply.open(Sender::Host, crate::room::ANSWER, r, &reply)).ok())
+                    .map_or_else(
+                        || (a.reply).open(Sender::Host, crate::room::ANSWER, &room, &reply),
+                        Ok,
+                    )
                     .map_err(|e| e.to_string())
                     .and_then(|(sealed, plain)| {
                         if sealed != id {
@@ -2355,6 +2369,7 @@ impl GuestRoom {
         }
         for (a, f) in self.asks.iter_mut().zip(frames) {
             a.frame = f;
+            a.before.push(was.room.clone());
         }
         self.problem = None;
         Ok(())
@@ -12625,6 +12640,54 @@ pub(crate) mod tests {
         g.put(moving);
         assert!(follow_first(&g, &MoveRelay::default()).is_some());
         assert_eq!(g.with(NEW_ROOM, |r| opens_in(r, NEW_ROOM)).unwrap(), 2);
+    }
+
+    #[test]
+    fn an_answer_given_before_a_project_moved_is_read_after_it() {
+        use crate::room::RoomRole::{Collaborator, Owner};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let relay = people(Owner, Collaborator);
+        let sous = FakeSous::default();
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &sous, &relay).1.unwrap();
+        g.hello(true, None, Some(Owner));
+        let mine = [("scout".to_string(), "claude".to_string())];
+        let mut seq = 0;
+        let sent = |g: &mut GuestRoom, seq: &mut u64| {
+            let out = g.outgoing(&HashSet::new()).into_iter();
+            relayed(out.map(|(_, f)| f).collect(), "m1", seq)
+        };
+        let state = |g: &GuestRoom| g.offers()[0].state.clone();
+        g.offer("scout", &mine).unwrap();
+        // The host takes it, and its answer is lost.
+        for f in sent(&mut g, &mut seq) {
+            h.on_frame(f, &sous, &relay);
+        }
+        assert_eq!(state(&g), OfferState::Asking);
+        let moved = h
+            .room
+            .moved_to("https://yoke.is", NEW_ROOM, "org_1", HOST, 1);
+        let mut h2 = HostRoom::new(&d.path().join("host"), moved).unwrap();
+        let to = Moving {
+            relay: "https://yoke.is".into(),
+            room: NEW_ROOM.into(),
+            secret: String::new(),
+        };
+        g.moved(&to, "m1".into()).unwrap();
+        // After a restart too: what was asked before is saved with the offer.
+        let path = g.path.clone();
+        let again = GuestRoom::load(&d.path().join("guest"), &path)
+            .unwrap()
+            .unwrap();
+        for mut g in [g, again] {
+            for f in sent(&mut g, &mut seq) {
+                for back in relayed(h2.on_frame(f, &sous, &relay), HOST, &mut seq) {
+                    g.on_frame(back, Instant::now());
+                }
+            }
+            assert_eq!(state(&g), OfferState::Approved);
+        }
     }
 
     #[test]
