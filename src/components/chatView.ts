@@ -1267,10 +1267,11 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const mark = { epic: false, color: pillDot(column, work.needsYou), words: work.words };
     f.append(h("div", { class: "working note work-state", title: work.why }, markIcon(mark, column), grouped ? `${name}: ${work.words}` : work.words));
   }
-  // Only the viewer's own asks, and only once the project's bead ids have loaded.
+  // Only the viewer's own asks, and only once a task list has been read: until then `beadIds` can
+  // hold an empty set, and `filedFor` nothing.
   const ids = chat.beadIds.get(t.to);
   const server = onServer(p.id);
-  if (!help && !server && mine && ids && !chat.beadReadPending.has(t.to) && notFiled(t, ids, filed)) {
+  if (!help && !server && mine && ids && chat.filedFor.has(t.to) && !chat.beadReadPending.has(t.to) && notFiled(t, ids, filed)) {
     f.append(h("div", { class: "working note not-filed", title: `No reply names a bead for this message, so ${name} may not have filed it.` }, grouped ? `${name}: not filed yet` : "Not filed yet"));
   }
   if (t.bot) {

@@ -58,7 +58,8 @@ export const chat = {
   beadReadPending: new Set<string>(),
   /** Each project's beads' columns, for a chip's status dot. */
   beadColumns: new Map<string, Map<string, Column>>(),
-  /** Each project's chat messages that its beads cite, with the citing beads' ids. */
+  /** Each project's chat messages that its beads cite, with the citing beads' ids; no entry until
+   *  the project's task list has been read. */
   filedFor: new Map<string, Map<string, string[]>>(),
   /** Each project's in-progress beads by assignee, for an agent's task pill. */
   beadClaims: new Map<string, Map<string, string>>(),
@@ -173,6 +174,8 @@ export function resetTracker(p: Project) {
   noted.delete(p.id);
   noteBeads(p.id, []);
   noted.delete(p.id);
+  // Which asks the new tracker's tasks cite isn't known until it is read.
+  chat.filedFor.delete(p.id);
   void loadBeadIds(p.id);
 }
 

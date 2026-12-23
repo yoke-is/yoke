@@ -18,6 +18,7 @@ async function view(...events: unknown[]) {
   const { chatView } = await import("./chatView");
   app.state.projects = [p];
   chat.beadIds.set("p", new Set(["yoke-7k2"]));
+  chat.filedFor.set("p", new Map());
   chat.threads.set("p", [...asked, ...events] as never);
   const el = chatView(p as never);
   const turn = el.querySelector('[data-msg="r1"]')!;

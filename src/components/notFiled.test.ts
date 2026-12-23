@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
 
-const app = { call: vi.fn(async () => []), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", view: "chat", mode: { kind: "view" }, projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
+const app = { call: vi.fn(async (_cmd: string): Promise<unknown> => []), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", view: "chat", mode: { kind: "view" }, projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
 vi.mock("../app", () => app);
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
@@ -12,6 +12,7 @@ describe("not filed yet", () => {
     const { chatView } = await import("./chatView");
     app.state.projects = [p];
     chat.beadIds.set("p", new Set(["yoke-7k2"]));
+    chat.filedFor.set("p", new Map());
     chat.threads.set("p", [
       { type: "sent", id: "m1", at: 1, text: "Make the board load faster please", to: "p", label: "Concierge" },
       { type: "reply", id: "m1", at: 2, file: "m1.md", seq: null, is_final: true, text: "Done, it pages now." },
@@ -70,11 +71,64 @@ describe("not filed yet", () => {
       { type: "reply", id: "m2", at: 4, file: "m2.md", seq: null, is_final: true, text: "Done, it is dark now." },
     ] as never);
     chat.beadIds.delete("p");
+    chat.filedFor.delete("p");
     expect(chatView(p as never).querySelectorAll(".not-filed").length).toBe(0);
     chat.beadIds.set("p", new Set(["yoke-7k2"]));
+    chat.filedFor.set("p", new Map());
     const marks = [...chatView(p as never).querySelectorAll(".not-filed")];
     expect(marks.length).toBe(1);
     expect(marks[0].previousElementSibling?.textContent).toContain("Done, it pages now.");
+  });
+
+  describe("while the first read of the task list is held", () => {
+    const answered = (id: string) => [
+      { type: "sent", id: "m1", at: 1, text: "Make the board load faster please", to: id, label: "Concierge" },
+      { type: "reply", id: "m1", at: 2, file: "m1.md", seq: null, is_final: true, text: "Done, it pages now." },
+    ];
+    const starts = {
+      "selecting a project": async (q: { id: string }) => (await import("../chat")).ensureBeadIds(q.id),
+      "launch": async (q: { id: string }) => {
+        app.state.selected = q.id;
+        await (await import("../chat")).loadThreads([q] as never);
+      },
+      "switching its tracker": async (q: { id: string }) => {
+        const { noteBeads, resetTracker } = await import("../chat");
+        noteBeads(q.id, []);
+        resetTracker(q as never);
+      },
+    };
+    it.each(Object.entries(starts).flatMap(([how, start], n) => [
+      { how, start, id: `held-${n}`, ends: "answers with no tasks" as const, shown: 1 },
+      { how, start, id: `fails-${n}`, ends: "fails" as const, shown: 0 },
+    ]))("$how shows no note, and $shown once the read $ends", async ({ start, id, ends, shown }) => {
+      const { chat } = await import("../chat");
+      const { chatView } = await import("./chatView");
+      const q = { ...p, id };
+      app.state.projects = [q];
+      let settle!: () => void;
+      const list = new Promise((resolve, reject) => { settle = () => (ends === "fails" ? reject({ kind: "failed", message: "bd: no database" }) : resolve([])); });
+      app.call.mockImplementation(async (cmd) => (cmd === "beads_list" ? list : cmd === "chat_history" ? answered(id) : null));
+      const notes = () => chatView(q as never).querySelectorAll(".not-filed").length;
+      try {
+        chat.threads.set(id, answered(id) as never);
+        await start(q);
+        expect(app.call).toHaveBeenCalledWith("beads_list", expect.objectContaining({ id }));
+        expect(chatView(q as never).textContent).toContain("Done, it pages now.");
+        expect(notes()).toBe(0);
+        app.render.mockClear();
+        settle();
+        await new Promise((r) => setTimeout(r));
+        expect(notes()).toBe(shown);
+        if (shown) expect(app.render).toHaveBeenCalled();
+        // A list read after a failure settles it.
+        app.call.mockImplementation(async () => []);
+        await (await import("../chat")).loadBeadIds(id);
+        expect(notes()).toBe(1);
+      } finally {
+        app.call.mockImplementation(async () => []);
+        app.state.selected = "p";
+      }
+    });
   });
 
   it("draws each bead in a reply as a pill: status dot, priority chiclet, id", async () => {
