@@ -177,7 +177,9 @@ pub struct StopState {
     pub node_unconfirmed: bool,
 }
 
-type Listener = std::sync::Arc<dyn Fn(bool) + Send + Sync>;
+/// The lock is held while the listener is told, so a Stop's word never overtakes a Resume's
+/// still being heard.
+type Listener = Arc<(Mutex<()>, Box<dyn Fn(bool) + Send + Sync>)>;
 type Watcher = std::sync::Arc<dyn Fn() + Send + Sync>;
 
 /// One kitchen job at a time: a stop's suspends wait for an earlier Resume's reopens, so a
@@ -253,6 +255,9 @@ pub struct Stop {
     watchers: Mutex<Vec<Watcher>>,
     /// `REOPEN_WAITS`, shortened by tests.
     reopen_waits: Mutex<Vec<Duration>>,
+    /// Run by the next Resume once the stop is cleared, before it tells anyone.
+    #[cfg(test)]
+    before_resume_tells: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 /// The key that stops everything from anywhere, as the global-shortcut plugin reads it: ⌃⌥⌘.
@@ -321,6 +326,8 @@ impl Stop {
             dropped: Mutex::new(Vec::new()),
             watchers: Mutex::new(Vec::new()),
             reopen_waits: Mutex::new(REOPEN_WAITS.to_vec()),
+            #[cfg(test)]
+            before_resume_tells: Mutex::new(None),
         }
     }
 
@@ -496,9 +503,13 @@ impl Stop {
         self.global_key.store(works, Ordering::SeqCst);
     }
 
-    /// `f(true)` on each stop, `f(false)` on each resume.
+    /// `f(true)` on each stop, `f(false)` on each resume, one call at a time. A stop pressed as a
+    /// Resume finishes is the last `f` hears: what that Resume hasn't told yet is left out. The
+    /// stop waits for an `f(false)` under way, so `f` must return soon, and never stop or resume
+    /// itself.
     pub fn subscribe(&self, f: impl Fn(bool) + Send + Sync + 'static) {
-        self.listeners.lock().unwrap().push(std::sync::Arc::new(f));
+        let listener = Arc::new((Mutex::new(()), Box::new(f) as Box<_>));
+        self.listeners.lock().unwrap().push(listener);
     }
 
     /// Stop everything: in-process pieces at once, then every project kitchen in parallel, off
@@ -532,7 +543,7 @@ impl Stop {
         if first {
             eprintln!("stop: everything stopped ({by})");
             self.dropped.lock().unwrap().clear();
-            self.tell(true);
+            self.tell(|| Some(true));
         }
         if let Some(k) = self.kitchens.get() {
             self.passing.fetch_add(1, Ordering::SeqCst);
@@ -804,6 +815,7 @@ impl Stop {
     /// picks them, and only project kitchens are taken.
     pub fn resume(self: &Arc<Self>, ticked: &[KitchenRef]) -> Result<StopState, String> {
         let reopen: Vec<KitchenStop>;
+        let stops;
         {
             let mut saved = self.saved();
             let Some(s) = saved.as_ref() else {
@@ -874,6 +886,7 @@ impl Stop {
             *self.reopening() = r.clone();
             reopen = r;
             *saved = None;
+            stops = self.stops.load(Ordering::SeqCst);
             self.flag.store(false, Ordering::SeqCst);
             self.unsaved.store(false, Ordering::SeqCst);
             // Taken before the stop clears, so a stop pressed next waits for these reopens.
@@ -896,7 +909,11 @@ impl Stop {
         } else if !reopen.is_empty() {
             self.kitchen_turn.give();
         }
-        self.tell(false);
+        #[cfg(test)]
+        if let Some(f) = self.before_resume_tells.lock().unwrap().take() {
+            f();
+        }
+        self.tell(|| (self.stops.load(Ordering::SeqCst) == stops).then_some(false));
         self.changed();
         Ok(self.state())
     }
@@ -1070,11 +1087,16 @@ impl Stop {
         Ok(self.state())
     }
 
-    fn tell(&self, stopped: bool) {
-        // Called outside the lock, so a listener may subscribe.
+    /// Tell each listener `word()`, asked once it is that listener's turn; nothing on `None`.
+    fn tell(&self, word: impl Fn() -> Option<bool>) {
+        // Called outside the list's lock, so a listener may subscribe.
         let listeners: Vec<Listener> = self.listeners.lock().unwrap().clone();
-        for f in listeners {
-            f(stopped);
+        for l in listeners {
+            let (turn, f) = &*l;
+            let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(stopped) = word() {
+                f(stopped);
+            }
         }
     }
 }
@@ -3391,6 +3413,66 @@ mod tests {
         // Resuming while running is a no-op.
         s.resume(&[]).unwrap();
         assert_eq!(*told.lock().unwrap(), vec![true, false]);
+    }
+
+    #[test]
+    fn a_stop_pressed_before_a_resume_tells_anyone_is_the_last_they_hear() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Arc::new(Stop::load(d.path()));
+        let told: [Arc<Mutex<Vec<bool>>>; 2] = Default::default();
+        for t in &told {
+            let t = Arc::clone(t);
+            s.subscribe(move |on| t.lock().unwrap().push(on));
+        }
+        s.stop("key");
+        let again = Arc::clone(&s);
+        *s.before_resume_tells.lock().unwrap() = Some(Box::new(move || {
+            assert!(!again.is_stopped(), "the Resume has cleared the stop");
+            again.stop("key");
+        }));
+        assert!(s.resume(&[]).unwrap().stopped);
+        for t in &told {
+            assert_eq!(*t.lock().unwrap(), [true, true]);
+        }
+        // The next Resume is told as ever.
+        assert!(!s.resume(&[]).unwrap().stopped);
+        for t in &told {
+            assert_eq!(*t.lock().unwrap(), [true, true, false]);
+        }
+    }
+
+    #[test]
+    fn a_stop_pressed_while_a_resume_tells_its_listeners_is_the_last_they_hear() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Arc::new(Stop::load(d.path()));
+        let told: [Arc<Mutex<Vec<bool>>>; 2] = Default::default();
+        let gate = Arc::new(std::sync::Barrier::new(2));
+        let (t, g) = (Arc::clone(&told[0]), Arc::clone(&gate));
+        s.subscribe(move |on| {
+            if !on {
+                g.wait();
+                g.wait();
+            }
+            t.lock().unwrap().push(on);
+        });
+        let t = Arc::clone(&told[1]);
+        s.subscribe(move |on| t.lock().unwrap().push(on));
+        s.stop("key");
+        let waited = std::thread::scope(|scope| {
+            scope.spawn(|| s.resume(&[]).unwrap());
+            gate.wait();
+            // The first listener is hearing the Resume, the second hasn't been told.
+            let stopping = scope.spawn(|| s.stop("key"));
+            until("the second stop began", || s.is_stopped());
+            // Time for a Stop that doesn't wait its turn to be heard first.
+            std::thread::sleep(Duration::from_millis(100));
+            let waited = !stopping.is_finished();
+            gate.wait();
+            waited
+        });
+        assert!(waited, "the Stop waits its turn with the first listener");
+        assert_eq!(*told[0].lock().unwrap(), [true, false, true]);
+        assert_eq!(*told[1].lock().unwrap(), [true, true]);
     }
 
     #[test]
