@@ -39,8 +39,9 @@ import { inboxView, noteInboxSeen } from "./components/inboxView";
 import { inboxCardOverlay } from "./components/inboxCard";
 import { dmPanel } from "./components/dmPanel";
 import { ticketPanel } from "./components/ticketPanel";
+import { roomForTicket } from "./components/ticketRoom";
 import { provideTicket } from "./supportTicket";
-import { agentPanel, closeSidePanels, keepAgentPanelFor } from "./components/agentPanel";
+import { agentPanel, keepAgentPanelFor } from "./components/agentPanel";
 import { channelSettingsPanel, dropChannelSettings } from "./components/channelsPanel";
 import { personPanel } from "./components/personPanel";
 import { startDmPolling } from "./dm";
@@ -370,10 +371,7 @@ function start() {
   startLights();
   startPolling();
   startDmPolling();
-  provideTicket((project) => {
-    closeSidePanels(project);
-    dropChannelSettings();
-  });
+  provideTicket(roomForTicket);
   startHandsPolling();
   if (state.joined) watchGuest(browserGuest ? openReadySharedItem : undefined);
   if (state.role !== "guest") startHosting(loaded);
