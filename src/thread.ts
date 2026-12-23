@@ -94,7 +94,9 @@ export type ChatEvent =
   | { type: "reaction"; id: string; at: number; target: string; emoji: string; on: boolean; author?: ReactionAuthor }
   /** `author` asked again for an answer to message `id`, which waits afresh from `at`. `resent`: its
    *  words went again, since its agent no longer had it; otherwise its agent was reminded of it. */
-  | { type: "asked_again"; id: string; at: number; resent: boolean; ticket?: string; retry?: number; author?: Author };
+  | { type: "asked_again"; id: string; at: number; resent: boolean; ticket?: string; retry?: number; author?: Author }
+  /** What came of sending message `id`, saved before it was sent; the latest one holds. */
+  | { type: "delivery"; id: string; at: number; attempt: number; state: "queued" | "unconfirmed" | "refused"; ticket?: string };
 
 /** Who reacted: a person, as any author, or an agent by its roster name. */
 export type ReactionAuthor = Author | { id?: string; name: string; role: "agent" };
@@ -729,6 +731,7 @@ function keyOf(e: ChatEvent): string {
   if (e.type === "cancelled") return `cancelled|${e.id}`;
   if (e.type === "reaction") return `reaction|${e.id}`;
   if (e.type === "asked_again") return `asked_again|${e.id}|${e.at}`;
+  if (e.type === "delivery") return `delivery|${e.id}|${e.attempt}|${e.at}`;
   return `sent|${e.id}`;
 }
 

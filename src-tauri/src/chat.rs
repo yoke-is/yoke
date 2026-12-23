@@ -97,12 +97,15 @@ impl Author {
 }
 
 /// Whether `e` stays on this Mac, sent neither to the room nor to a paired phone: agents'
-/// coordination, reactions, and Yoke's notices to agents. Readers built before these can't
-/// decode them either.
+/// coordination, reactions, what came of a send, and Yoke's notices to agents. Readers built
+/// before these can't decode them either.
 pub(crate) fn stays_on_this_mac(e: &Event) -> bool {
     matches!(
         e,
-        Event::AgentChat { .. } | Event::Reaction { .. } | Event::AskedAgain { .. }
+        Event::AgentChat { .. }
+            | Event::Reaction { .. }
+            | Event::AskedAgain { .. }
+            | Event::Delivery { .. }
     ) || matches!(e, Event::Sent { author, .. } if author.role == Role::Notice)
 }
 
@@ -320,6 +323,41 @@ pub enum Event {
         #[serde(default)]
         author: Author,
     },
+    /// What came of sending message `id`, saved before anything was sent: its `Sent` line then
+    /// has no ticket. The latest line for a message holds (`ticket_of`).
+    Delivery {
+        id: String,
+        at: u64,
+        /// Which handoff of the message this is about, from 1.
+        attempt: u32,
+        state: Delivered,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ticket: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Delivered {
+    Queued,
+    /// It may have gone out.
+    Unconfirmed,
+    Refused,
+}
+
+/// Message `id`'s ticket: its latest delivery's, or for a message sent before those were recorded
+/// the one its `Sent` line has. Read a ticket through this, never from `Sent` alone.
+pub fn ticket_of<'a>(events: &'a [Event], id: &str) -> Option<&'a str> {
+    let latest = events.iter().rev().find_map(|e| match e {
+        Event::Delivery { id: i, ticket, .. } if i == id => Some(ticket.as_deref()),
+        _ => None,
+    });
+    latest.unwrap_or_else(|| {
+        events.iter().find_map(|e| match e {
+            Event::Sent { id: i, ticket, .. } if i == id => ticket.as_deref(),
+            _ => None,
+        })
+    })
 }
 
 impl Event {
@@ -335,7 +373,8 @@ impl Event {
             | Event::Interrupted { at, .. }
             | Event::Cancelled { at, .. }
             | Event::Reaction { at, .. }
-            | Event::AskedAgain { at, .. } => *at,
+            | Event::AskedAgain { at, .. }
+            | Event::Delivery { at, .. } => *at,
         }
     }
 }
@@ -473,7 +512,8 @@ fn texts(e: &Event) -> Vec<&String> {
         Event::Cancelled { .. }
         | Event::Interrupted { .. }
         | Event::Reaction { .. }
-        | Event::AskedAgain { .. } => Vec::new(),
+        | Event::AskedAgain { .. }
+        | Event::Delivery { .. } => Vec::new(),
     }
 }
 
@@ -573,7 +613,8 @@ fn refer_images(e: &mut Event, thread: &str, at: u64) {
         Event::Cancelled { .. }
         | Event::Interrupted { .. }
         | Event::Reaction { .. }
-        | Event::AskedAgain { .. } => Vec::new(),
+        | Event::AskedAgain { .. }
+        | Event::Delivery { .. } => Vec::new(),
     };
     for text in fields {
         let images = shown_images(text);
@@ -3106,6 +3147,73 @@ mod tests {
             is_final,
             text: "ok".into(),
         }
+    }
+
+    #[test]
+    fn a_message_s_ticket_is_its_latest_delivery_s_or_the_one_it_was_sent_with() {
+        let was_sent = |id: &str, t: Option<&str>| {
+            let mut e = sent(id, 1);
+            if let Event::Sent { ticket, .. } = &mut e {
+                *ticket = t.map(str::to_string);
+            }
+            e
+        };
+        let came = |id: &str, attempt, state, t: Option<&str>| Event::Delivery {
+            id: id.into(),
+            at: 2,
+            attempt,
+            state,
+            ticket: t.map(str::to_string),
+        };
+        let events = [
+            was_sent("old", Some("t0")),
+            was_sent("new", None),
+            was_sent("waits", None),
+            came("new", 1, Delivered::Queued, Some("t1")),
+            came("new", 2, Delivered::Queued, Some("t2")),
+        ];
+        assert_eq!(ticket_of(&events, "old"), Some("t0"));
+        assert_eq!(ticket_of(&events, "new"), Some("t2"));
+        assert_eq!(ticket_of(&events, "waits"), None);
+        assert_eq!(ticket_of(&events, "nobody's"), None);
+        // The latest holds, with no ticket too: the one before it is no longer the message's.
+        for state in [Delivered::Unconfirmed, Delivered::Refused] {
+            let later = [&events[..], &[came("new", 3, state, None)]].concat();
+            assert_eq!(ticket_of(&later, "new"), None, "{state:?}");
+        }
+        let resent = [
+            was_sent("old", Some("t0")),
+            came("old", 2, Delivered::Refused, None),
+        ];
+        assert_eq!(ticket_of(&resent, "old"), None);
+    }
+
+    #[test]
+    fn a_delivery_line_is_kept_here_and_skipped_by_a_yoke_that_doesn_t_know_it() {
+        let d = tempfile::tempdir().unwrap();
+        let t = Threads::new(d.path());
+        let e = Event::Delivery {
+            id: "a".into(),
+            at: 2,
+            attempt: 1,
+            state: Delivered::Queued,
+            ticket: Some("t1".into()),
+        };
+        assert_eq!(
+            serde_json::to_value(&e).unwrap(),
+            serde_json::json!({"type": "delivery", "id": "a", "at": 2, "attempt": 1, "state": "queued", "ticket": "t1"})
+        );
+        assert!(
+            stays_on_this_mac(&e),
+            "neither the room nor a phone gets it"
+        );
+        t.append("P", &[sent("a", 1), e.clone(), sent("b", 3)])
+            .unwrap();
+        assert_eq!(t.load("P").unwrap(), [sent("a", 1), e, sent("b", 3)]);
+        // As `load` in a Yoke before this meets it: a type it has no name for.
+        let text = std::fs::read_to_string(t.path("P")).unwrap();
+        std::fs::write(t.path("P"), text.replace(r#""delivery""#, r#""not_yet""#)).unwrap();
+        assert_eq!(t.load("P").unwrap(), [sent("a", 1), sent("b", 3)]);
     }
 
     /// `send_host_once` over a thread holding `events`, with the send that would go out counted.

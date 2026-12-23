@@ -10,6 +10,7 @@ use crate::arci_lists::Entry;
 use crate::audit::Approval;
 use crate::canvas_room::{Cursor, Incoming, Part, Seen};
 use crate::chat::{Author, Event};
+use crate::instant::scope::{Ask, Counted, Hold, Refusal, Verdict};
 use crate::seal::{valid_id, RoomKey, Sender};
 use crate::task_changes::{asked_in, Changes, Look, Picks};
 use serde::de::IgnoredAny;
@@ -979,6 +980,11 @@ pub trait Sous {
     fn backend_of(&self, _cook: &str) -> Option<String> {
         None
     }
+    /// Whether `cook` is one of the project's agents (`sous` is the Concierge); None when that
+    /// can't be read.
+    fn has_agent(&self, _cook: &str) -> Option<bool> {
+        None
+    }
     /// The host's local day, `YYYY-MM-DD`, that requests from other people are counted by.
     fn today(&self) -> String {
         crate::request_cap::today()
@@ -1534,6 +1540,7 @@ pub const STEER_HELD: &str =
 /// Why a message can't go in the channel it names. None of them names it or its agents: an ack
 /// reaches everyone let in.
 pub const CHANNEL_GONE: &str = "That channel is gone. Choose another one.";
+const NOT_IN_PROJECT: &str = "You aren't in this project any more.";
 const CHANNEL_AGENTS: &str =
     "That agent can't be asked in this channel. Write to one that is in it, or send this in General.";
 const CHANNELS_UNREAD: &str =
@@ -2483,48 +2490,23 @@ impl HostRoom {
             capped: None,
             approved: None,
         };
-        let unchecked = self.unchecked_leaves.iter().any(|u| u == member);
-        if self.member(member).is_none() || unchecked {
-            if let Err(e) = self.refresh(members) {
-                eprintln!("yoke: listing room members: {e}");
+        let m = match self.gate(&held, sous, members) {
+            Ok(m) => m,
+            Err(Shut::Unchecked) => {
+                self.room.held.push(held);
+                return vec![self.ack(&id, &Ack::Held { error: None })];
             }
-        }
-        // A leave that still can't be checked: they may be back waiting on the relay, so the
-        // host approves this one.
-        if self.unchecked_leaves.iter().any(|u| u == member) {
-            self.room.held.push(held);
-            return vec![self.ack(&id, &Ack::Held { error: None })];
-        }
-        // Someone who joined after the last member list, or one that couldn't be
-        // read: the relay vouches for `from`, so hold it for Admit.
-        let Some(m) = self.member(member).cloned() else {
-            self.room.held.push(held);
-            return vec![self.ack(&id, &Ack::Waiting)];
+            Err(Shut::Waiting) => {
+                self.room.held.push(held);
+                return vec![self.ack(&id, &Ack::Waiting)];
+            }
+            Err(no) => {
+                let error = no.words().into();
+                return vec![self.finish(member, &id, Ack::Refused { error })];
+            }
         };
-        if m.role == RoomRole::Viewer {
-            return vec![self.finish(
-                member,
-                &id,
-                Ack::Refused {
-                    error: VIEWER_ONLY.into(),
-                },
-            )];
-        }
-        // Nothing an invited person sends starts the host's agents until the host approves it,
-        // unless the agent asked lets it through.
-        if !m.admitted {
-            self.room.held.push(held);
-            return vec![self.ack(&id, &Ack::Waiting)];
-        }
-        if moved(&id, sous) {
-            let error = CHAT_MOVED.into();
-            return vec![self.finish(&m.id, &id, Ack::Refused { error })];
-        }
-        if let Some(error) = self.channel_refusal(&m.id, &held) {
-            return vec![self.finish(&m.id, &id, Ack::Refused { error })];
-        }
         let passes = self.passes(&m.id, held.cook.as_deref(), sous);
-        let (spent, capped) = match passes.as_ref().map(|_| self.cap(&held, sous)) {
+        let (spent, capped) = match passes.as_ref().map(|_| self.cap(&held, sous, None)) {
             Some(Err(why)) => (None, Some(why)),
             Some(Ok(spent)) => (spent, None),
             None => (None, None),
@@ -2556,10 +2538,153 @@ impl HostRoom {
         }
     }
 
+    /// Whether `h`'s author may ask its agent at all, as access is now, before approval and the
+    /// cap: the member, or what stops them. The relay's list is read first when the host's own
+    /// doesn't settle who they are.
+    fn gate(&mut self, h: &Held, sous: &dyn Sous, members: &dyn Members) -> Result<Member, Shut> {
+        let member = h.member.as_str();
+        let unchecked = self.unchecked_leaves.iter().any(|u| u == member);
+        if self.member(member).is_none() || unchecked {
+            if let Err(e) = self.refresh(members) {
+                eprintln!("yoke: listing room members: {e}");
+            }
+        }
+        // A leave that still can't be checked: they may be back waiting on the relay, so the
+        // host approves this one.
+        if self.unchecked_leaves.iter().any(|u| u == member) {
+            return Err(Shut::Unchecked);
+        }
+        // Someone who joined after the last member list, or one that couldn't be
+        // read: the relay vouches for `from`, so hold it for Admit.
+        let Some(m) = self.member(member).cloned() else {
+            return Err(Shut::Waiting);
+        };
+        if m.role == RoomRole::Viewer {
+            return Err(Shut::Viewer);
+        }
+        // Nothing an invited person sends starts the host's agents until the host approves it,
+        // unless the agent asked lets it through.
+        if !m.admitted {
+            return Err(Shut::Waiting);
+        }
+        if moved(&h.id, sous) {
+            return Err(Shut::Moved);
+        }
+        match self.channel_refusal(&m.id, h) {
+            Some(no) => Err(no),
+            None => Ok(m),
+        }
+    }
+
+    pub(crate) fn project(&self) -> &str {
+        &self.room.project
+    }
+
+    /// A front-line message as the checks here take one.
+    fn asked_of(member: &str, id: &str, channel: &str, target: &str) -> Held {
+        Held {
+            member: member.into(),
+            id: id.into(),
+            text: String::new(),
+            context: None,
+            canvas: None,
+            cook: Some(target.into()),
+            channel: Some(channel.into()),
+            logged: false,
+            hire: None,
+            offer: None,
+            held_at: None,
+            capped: None,
+            approved: None,
+        }
+    }
+
+    /// `instant::scope::standing` for the invited person `member`: `gate`, as `take_send` runs it.
+    pub(crate) fn standing(
+        &mut self,
+        member: &str,
+        id: &str,
+        channel: &str,
+        target: &str,
+        sous: &dyn Sous,
+        members: &dyn Members,
+    ) -> Result<(), Verdict> {
+        // Removed by the host, even while the relay hasn't taken them off its list yet.
+        if self.closed || self.room.revoked.iter().any(|r| r == member) {
+            return Err(Verdict::Refused {
+                of: Refusal::Author,
+                words: NOT_IN_PROJECT.into(),
+            });
+        }
+        let h = Self::asked_of(member, id, channel, target);
+        let Err(no) = self.gate(&h, sous, members) else {
+            return Ok(());
+        };
+        let held = |why| Verdict::Held { why, words: None };
+        Err(match no {
+            Shut::Unchecked => held(Hold::Unchecked),
+            Shut::Waiting => held(Hold::Admit),
+            // Nobody knows who may read it, so nothing goes and nothing is ended.
+            Shut::ChannelsUnread => held(Hold::Unchecked),
+            no => Verdict::Refused {
+                of: match no {
+                    Shut::Viewer | Shut::ChannelGone => Refusal::Author,
+                    Shut::ChannelAgents => Refusal::Target,
+                    _ => Refusal::Message,
+                },
+                words: no.words().into(),
+            },
+        })
+    }
+
+    /// The rest of `instant::scope::authorize` for an invited person in good `standing`: approval
+    /// and autonomy, then the day's limit, as `take_send` checks them. The host's Approve counts
+    /// for its own target only, and one already counted for this target isn't counted again. While
+    /// `paused`, one that is approved waits for Resume, uncounted.
+    pub(crate) fn pass(&self, member: &str, ask: &Ask, paused: bool, sous: &dyn Sous) -> Verdict {
+        let target = ask.target;
+        let approved = ask.approval.filter(|a| a.target == target);
+        let approval = match approved {
+            Some(a) => Approval::ApprovedBy { name: a.by.clone() },
+            None => match self.passes(member, Some(target), sous) {
+                Some(p) => p,
+                None => {
+                    return Verdict::Held {
+                        why: Hold::Approve,
+                        words: None,
+                    }
+                }
+            },
+        };
+        if paused {
+            return Verdict::Paused;
+        }
+        if ask.counted.is_some_and(|c| c.agent == target) {
+            return Verdict::Go {
+                counted: None,
+                approval,
+            };
+        }
+        let h = Self::asked_of(member, ask.id, &ask.scope.channel, target);
+        match self.cap(&h, sous, Some(ask.id)) {
+            Ok(spent) => Verdict::Go {
+                counted: spent.map(|s| Counted {
+                    agent: s.cook,
+                    day: s.day,
+                }),
+                approval,
+            },
+            Err(words) => Verdict::Held {
+                why: Hold::Cap,
+                words: Some(words),
+            },
+        }
+    }
+
     /// Why `member`'s message `h` can't go in the channel it names, if it can't: they can't read
     /// that channel, or it doesn't hold the agent asked. An ack reaches everyone let in, so this
     /// never names the channel or its agents.
-    fn channel_refusal(&self, member: &str, h: &Held) -> Option<String> {
+    fn channel_refusal(&self, member: &str, h: &Held) -> Option<Shut> {
         let id = h.channel.as_deref()?;
         if id == crate::channels::GENERAL {
             return None;
@@ -2568,14 +2693,14 @@ impl HostRoom {
             Ok(v) => v,
             Err(e) => {
                 eprintln!("yoke: a room message waits on the project's channels: {e}");
-                return Some(CHANNELS_UNREAD.into());
+                return Some(Shut::ChannelsUnread);
             }
         };
         let open = (view.channels.iter()).find(|c| c.id == id && c.open_to(member));
         let Some(channel) = open else {
-            return Some(CHANNEL_GONE.into());
+            return Some(Shut::ChannelGone);
         };
-        (channel.refusal(h.cook.as_deref())).map(|_| CHANNEL_AGENTS.into())
+        (channel.refusal(h.cook.as_deref())).map(|_| Shut::ChannelAgents)
     }
 
     /// Record that a member's message `h` is sent in the channel it names, before it is: the id
@@ -2783,13 +2908,15 @@ impl HostRoom {
                     };
                     let refused = match sous.on_server() {
                         true => Some(CHAT_MOVED.to_string()),
-                        false => self.channel_refusal(member, &asked),
+                        false => {
+                            (self.channel_refusal(member, &asked)).map(|no| no.words().to_string())
+                        }
                     };
                     let passes = self.passes(member, Some(cook), sous);
                     let done = match (refused, passes) {
                         (Some(why), _) => Err(why),
                         (None, None) => Err(STEER_HELD.to_string()),
-                        (None, Some(approval)) => match self.cap(&asked, sous) {
+                        (None, Some(approval)) => match self.cap(&asked, sous, None) {
                             Err(why) => Err(why),
                             Ok(spent) => {
                                 let mut f = self.gate_fact(&asked, &approval);
@@ -4743,8 +4870,8 @@ impl HostRoom {
             return Ok(None);
         }
         // Checked again: the host may have changed the channel while it was held.
-        if let Some(why) = self.channel_refusal(&m.id, h) {
-            return Err(why);
+        if let Some(no) = self.channel_refusal(&m.id, h) {
+            return Err(no.words().into());
         }
         let message = self.place(h)?;
         let author = Author::guest(&m.id, &m.name);
@@ -5039,9 +5166,12 @@ impl HostRoom {
     /// Count `h` against its agent's requests from other people today, as it goes; why it
     /// waits instead when that agent, on the host's own Claude or Codex sign-in, took the day's
     /// limit, or when the count can't be checked (`request_cap`). A Send to agents goes to the
-    /// Concierge.
-    fn cap(&self, h: &Held, sous: &dyn Sous) -> Result<Option<Spent>, String> {
-        use crate::request_cap::{full_note, limit, on_subscription, take, unread_note, Take};
+    /// Concierge. With `once`, that message's id, asking again for the same agent and day counts
+    /// nothing more.
+    fn cap(&self, h: &Held, sous: &dyn Sous, once: Option<&str>) -> Result<Option<Spent>, String> {
+        use crate::request_cap::{
+            full_note, limit, on_subscription, take, take_for, unread_note, Take,
+        };
         let cook = cap_cook(h, sous);
         let agent = if cook == "sous" {
             "The Concierge".to_string()
@@ -5064,7 +5194,12 @@ impl HostRoom {
             return Ok(None);
         }
         let day = sous.today();
-        match take(&self.store_dir, &self.room.project, &cook, &day).map_err(unread)? {
+        let (dir, project) = (&self.store_dir, &self.room.project);
+        let taken = match once {
+            Some(id) => take_for(dir, project, &cook, &day, id),
+            None => take(dir, project, &cook, &day),
+        };
+        match taken.map_err(unread)? {
             Take::Go => Ok(Some(Spent { cook, day })),
             Take::Full { limit } => Err(full_note(&agent, &sous.host_name(), limit)),
         }
@@ -5250,7 +5385,7 @@ impl HostRoom {
             // day's limit doesn't count it.
             let spent = match h.hire.is_some() || h.offer.is_some() {
                 true => None,
-                false => match self.cap(&h, sous) {
+                false => match self.cap(&h, sous, None) {
                     Ok(spent) => {
                         // Not full any more: whatever happens next, that reason is gone.
                         if h.capped.is_some() {
@@ -6506,6 +6641,13 @@ impl Sous for AppSous<'_> {
             .ok()?;
         st.agents.into_iter().find(|a| a.name == name)?.backend
     }
+    fn has_agent(&self, cook: &str) -> Option<bool> {
+        if cook == "sous" {
+            return Some(true);
+        }
+        let st = self.bridge.status(&self.project().ok()?);
+        st.map(|st| st.agents.iter().any(|a| a.name == cook)).ok()
+    }
     fn thread(&self) -> Result<Vec<Event>, String> {
         self.threads
             .poll(self.bridge, &self.project)
@@ -6909,6 +7051,36 @@ fn cap_cook(h: &Held, sous: &dyn Sous) -> String {
     }
 }
 
+/// What stops an invited person's message before approval and the cap (`HostRoom::gate`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shut {
+    /// Their leaving can't be checked.
+    Unchecked,
+    /// Not admitted, or not on the member list.
+    Waiting,
+    Viewer,
+    Moved,
+    ChannelsUnread,
+    /// Gone, or closed to them.
+    ChannelGone,
+    /// It doesn't hold the agent asked.
+    ChannelAgents,
+}
+
+impl Shut {
+    /// What their sender is told. The two that wait are answered with an `Ack` of their own.
+    fn words(self) -> &'static str {
+        match self {
+            Shut::Unchecked | Shut::Waiting => "",
+            Shut::Viewer => VIEWER_ONLY,
+            Shut::Moved => CHAT_MOVED,
+            Shut::ChannelsUnread => CHANNELS_UNREAD,
+            Shut::ChannelGone => CHANNEL_GONE,
+            Shut::ChannelAgents => CHANNEL_AGENTS,
+        }
+    }
+}
+
 /// A request counted against `cook`'s requests from other people on `day`.
 struct Spent {
     cook: String,
@@ -7226,6 +7398,8 @@ pub(crate) mod tests {
         pub day: RefCell<Option<String>>,
         /// What runs each agent; one not here isn't known.
         pub backends: RefCell<BTreeMap<String, String>>,
+        /// Set: the project's agents, besides its Concierge.
+        pub roster: RefCell<Option<Vec<String>>>,
         /// How many times what runs an agent was read.
         pub backend_reads: std::cell::Cell<usize>,
     }
@@ -7249,6 +7423,10 @@ pub(crate) mod tests {
         fn backend_of(&self, cook: &str) -> Option<String> {
             self.backend_reads.set(self.backend_reads.get() + 1);
             self.backends.borrow().get(cook).cloned()
+        }
+        fn has_agent(&self, cook: &str) -> Option<bool> {
+            let roster = self.roster.borrow();
+            Some(cook == "sous" || roster.as_ref()?.iter().any(|a| a == cook))
         }
         fn today(&self) -> String {
             (self.day.borrow().clone()).unwrap_or_else(|| "2026-12-20".into())
@@ -7982,7 +8160,7 @@ pub(crate) mod tests {
     }
 
     /// Put `cook` in project P at `level`, as its owner would from its Autonomy dialog.
-    fn autonomy(dir: &Path, cook: &str, level: crate::risk::Autonomy) {
+    pub(crate) fn autonomy(dir: &Path, cook: &str, level: crate::risk::Autonomy) {
         let setting = crate::agent_autonomy::Setting {
             level: Some(level),
             approves: Vec::new(),
@@ -9618,6 +9796,11 @@ pub(crate) mod tests {
         let mut h = host_room(dir);
         h.admit("m1", sous, &sam()).1.unwrap();
         h
+    }
+
+    /// The host's app was told that `member` left and can't check it.
+    pub(crate) fn leave_unchecked(h: &mut HostRoom, member: &str) {
+        h.unchecked_leaves.push(member.into());
     }
 
     /// A room whose key changed once: epoch 1 seals, and the host signed its announcement.

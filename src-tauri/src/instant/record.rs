@@ -1,0 +1,394 @@
+//! One message's saved record, `front-line/<message id>.json`: the decision about it, its one
+//! reply and its handoff. It is changed only under that message's lock, and written whole before
+//! the step it describes.
+
+use std::fs::{File, OpenOptions};
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use super::scope::{Approved, Counted, Hold, Scope};
+use crate::store::{read_json, write_json};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DecisionState {
+    Open,
+    Held,
+    Made,
+    Refused,
+}
+
+/// What a front-line session decided on its first line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Choice {
+    Answer,
+    Handoff,
+}
+
+/// Made once. A later line from any session is thrown away.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Decision {
+    pub state: DecisionState,
+    /// The session that made it; none when Yoke did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choice: Option<Choice>,
+}
+
+/// Shown once. Streamed text goes to the window only and is never saved.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reply {
+    /// The final text, saved before it is added to the thread as `front-<message id>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// `text` is a session's own words, not one of Yoke's fixed lines.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub written: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shown: bool,
+    /// None will be shown: the author lost access, or the message was cancelled.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub closed: bool,
+}
+
+/// It waits for the host, or for its agent's next day: what the approval list and the line under
+/// the message are drawn from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Waiting {
+    /// The agent it would go to. An Approve covers this one only.
+    pub target: String,
+    pub why: Hold,
+    pub line: String,
+}
+
+/// The thread's file name for message `id`'s front-line reply.
+pub fn reply_file(id: &str) -> String {
+    format!("front-{id}")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    /// Recorded; nothing was sent. It waits here while everything is stopped, or the swarm or the
+    /// agent's Mac can't be reached.
+    Saved,
+    /// Nothing was sent, and its target isn't allowed now.
+    Held,
+    /// Saved just before the ticket is asked for.
+    Sending,
+    Queued,
+    /// It may have gone out. Never sent again.
+    Unconfirmed,
+    /// Kitchen said no, so nothing went out.
+    Refused,
+    Taken,
+    /// A researcher answered; the lead owes the person the answer.
+    FindingsIn,
+    /// No agent has it or can take it.
+    Withdrawn,
+    Answered,
+    Ended,
+}
+
+impl State {
+    pub fn is_final(self) -> bool {
+        matches!(self, State::Answered | State::Ended)
+    }
+
+    /// Whether a ticket is out, or may be.
+    pub fn is_out(self) -> bool {
+        use State::*;
+        matches!(self, Sending | Queued | Unconfirmed | Taken | FindingsIn)
+    }
+
+    /// Whether `self` can become `to`. `words`: the ticket holds the message's own words, so no
+    /// file shows who took it.
+    pub fn may_become(self, to: State, words: bool) -> bool {
+        use State::*;
+        match (self, to) {
+            (Answered | Ended, _) => false,
+            (_, Ended) => true,
+            // Words in a ticket that may have gone out can't be taken back.
+            (Queued | Unconfirmed, Withdrawn) => !words,
+            (Saved | Held | Sending | Refused | Taken, Withdrawn) => true,
+            (Saved, Held | Sending) | (Held, Saved) => true,
+            (Sending, Queued | Unconfirmed | Refused | Saved) => true,
+            (Queued | Unconfirmed, Taken) => !words,
+            (Queued | Unconfirmed, FindingsIn | Answered) => words,
+            (Taken, FindingsIn | Answered) | (FindingsIn, Answered) => true,
+            _ => false,
+        }
+    }
+}
+
+/// How an ended handoff ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Why {
+    Cancelled,
+    /// The host said no.
+    Denied,
+    /// The author lost access, or the message was refused. The host sees that it is unanswered.
+    Unanswered,
+}
+
+/// Who gets a handoff.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Target {
+    pub name: String,
+    /// It finds, and the lead answers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub researcher: bool,
+    /// It can't take a file, so its ticket holds the words.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub words: bool,
+}
+
+/// One attempt to hand the message on. Another attempt is a new one, with the next `n`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Handoff {
+    pub n: u32,
+    pub to: Target,
+    pub state: State,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket: Option<String>,
+    /// Saved before the take command is typed into the lead's session, and never typed again for
+    /// this attempt. Only the file in `taken` says it worked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub steered: bool,
+    /// Where it goes next, saved before its file is withdrawn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Target>,
+    /// Saved just before the lead is asked to answer from the findings, so an ask that may have
+    /// gone counts as asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_asked: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<Why>,
+}
+
+impl Handoff {
+    /// Move to `to`, or say that nothing in the contract allows it.
+    pub(super) fn go(&mut self, to: State) -> io::Result<()> {
+        if !self.state.may_become(to, self.to.words) {
+            return Err(io::Error::other(format!(
+                "a handoff can't go from {:?} to {to:?}",
+                self.state
+            )));
+        }
+        self.state = to;
+        Ok(())
+    }
+}
+
+/// Telling an agent to stop, once: `Sending` found after a restart may have gone out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tell {
+    No,
+    Due,
+    Sending,
+}
+
+/// An attempt that is over, whose file is still to be removed and whose agent may still have to
+/// be told. Tried until it is done, after a restart too.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Leftover {
+    pub n: u32,
+    pub to: Target,
+    pub tell: Tell,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Record {
+    pub id: String,
+    pub scope: Scope,
+    /// Whom Yoke settled on before any model call.
+    pub target: Target,
+    /// The person named `target`, or a rule did: the model doesn't choose.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub settled: bool,
+    pub decision: Decision,
+    #[serde(default)]
+    pub reply: Reply,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<Waiting>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<Handoff>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<Approved>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counted: Option<Counted>,
+    /// Counts to give back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub returning: Vec<Counted>,
+    /// Its author was let in when it first passed, so not being let in now is lost access.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub was_let_in: bool,
+    /// A model or an agent got it, or may have.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reached: bool,
+    /// Its author lost access, or it was refused: nothing is sent for it again, and only a turn
+    /// already under way may finish.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub last_turn: bool,
+    /// It needs a person: Ask again or Cancel.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub attention: bool,
+    /// The attempt a person last asked again at; `MAX_ATTEMPTS` counts from it.
+    #[serde(default)]
+    pub asked_again_at: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub leftovers: Vec<Leftover>,
+}
+
+impl Record {
+    pub fn state(&self) -> Option<State> {
+        self.handoff.as_ref().map(|h| h.state)
+    }
+}
+
+/// The records, each behind its message's lock.
+#[derive(Debug, Clone)]
+pub struct Records {
+    dir: PathBuf,
+}
+
+/// One message's lock, held across processes until dropped.
+#[derive(Debug)]
+pub struct Locked {
+    path: PathBuf,
+    id: String,
+    _lock: File,
+}
+
+impl Records {
+    /// In Yoke's data folder `dir`.
+    pub fn new(dir: &Path) -> Records {
+        Records {
+            dir: dir.join("front-line"),
+        }
+    }
+
+    /// Lock message `id`, waiting for whoever holds it.
+    pub fn lock(&self, id: &str) -> io::Result<Locked> {
+        let ulid = id
+            .parse::<ulid::Ulid>()
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "bad message id"))?;
+        std::fs::create_dir_all(&self.dir)?;
+        // Apart from the record, which each save replaces with a new file.
+        let lock = (OpenOptions::new().create(true).write(true).truncate(false))
+            .open(self.dir.join(format!("{ulid}.lock")))?;
+        lock.lock()?;
+        Ok(Locked {
+            path: self.dir.join(format!("{ulid}.json")),
+            id: id.into(),
+            _lock: lock,
+        })
+    }
+}
+
+impl Locked {
+    /// The record, as last saved. One that can't be read is an error, never a fresh start.
+    pub fn read(&self) -> io::Result<Option<Record>> {
+        read_json(&self.path)
+    }
+
+    pub fn save(&self, record: &Record) -> io::Result<()> {
+        if record.id != self.id {
+            return Err(io::Error::other("that lock is another message's"));
+        }
+        write_json(&self.path, record)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use State::*;
+
+    #[test]
+    fn a_handoff_goes_only_where_the_contract_says() {
+        let all = [
+            Saved,
+            Held,
+            Sending,
+            Queued,
+            Unconfirmed,
+            Refused,
+            Taken,
+            FindingsIn,
+            Withdrawn,
+            Answered,
+            Ended,
+        ];
+        let next = |s: State, words: bool| -> Vec<State> {
+            all.into_iter()
+                .filter(|t| s.may_become(*t, words))
+                .collect()
+        };
+        for (from, files, words) in [
+            (Saved, vec![Held, Sending, Withdrawn, Ended], None),
+            (Held, vec![Saved, Withdrawn, Ended], None),
+            (
+                Sending,
+                vec![Saved, Queued, Unconfirmed, Refused, Withdrawn, Ended],
+                None,
+            ),
+            (
+                Queued,
+                vec![Taken, Withdrawn, Ended],
+                Some(vec![FindingsIn, Answered, Ended]),
+            ),
+            (
+                Unconfirmed,
+                vec![Taken, Withdrawn, Ended],
+                Some(vec![FindingsIn, Answered, Ended]),
+            ),
+            (Refused, vec![Withdrawn, Ended], None),
+            (Taken, vec![FindingsIn, Withdrawn, Answered, Ended], None),
+            (FindingsIn, vec![Answered, Ended], None),
+            // A new attempt, not a change of this one.
+            (Withdrawn, vec![Ended], None),
+            (Answered, vec![], None),
+            (Ended, vec![], None),
+        ] {
+            assert_eq!(next(from, false), files, "{from:?}");
+            assert_eq!(next(from, true), words.unwrap_or(files), "{from:?}, words");
+        }
+    }
+
+    /// The record section 16.6 prints, so the page and the code can't drift apart unseen.
+    #[test]
+    fn the_spec_s_record_reads() {
+        let text = r#"{"id":"01A","scope":{"project":"p1","channel":"general","author":{"role":"host"},"epoch":{"person":3,"channel":4}},
+ "target":{"name":"sous"},
+ "decision":{"state":"made","by":"fl-01","choice":"handoff"},
+ "reply":{"text":"I'm passing the slow sidebar to a researcher now.","written":true,"shown":true},
+ "handoff":{"n":1,"to":{"name":"researcher-1","researcher":true},"state":"queued","ticket":"9f2c"},
+ "reached":true}"#;
+        let r: Record = serde_json::from_str(text).unwrap();
+        assert_eq!(r.state(), Some(Queued));
+        assert!(r.handoff.as_ref().unwrap().to.researcher && !r.last_turn);
+        assert_eq!(r.scope.guest(), None);
+        let mut same: serde_json::Value = serde_json::from_str(text).unwrap();
+        same["asked_again_at"] = 0.into();
+        assert_eq!(serde_json::to_value(&r).unwrap(), same);
+    }
+
+    #[test]
+    fn a_record_is_kept_by_its_own_message_s_lock_only() {
+        let d = tempfile::tempdir().unwrap();
+        let records = Records::new(d.path());
+        assert!(records.lock("../x").is_err());
+        let id = ulid::Ulid::new().to_string();
+        let locked = records.lock(&id).unwrap();
+        assert!(locked.read().unwrap().is_none());
+        std::fs::write(d.path().join("front-line").join(format!("{id}.json")), "{").unwrap();
+        assert!(locked.read().is_err(), "a torn record isn't a new message");
+    }
+}

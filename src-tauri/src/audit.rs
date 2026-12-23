@@ -23,7 +23,7 @@
 //! happened in it.
 
 use crate::auth;
-use crate::chat::{Author, Event, Role};
+use crate::chat::{Author, Delivered, Event, Role};
 use crate::owners;
 use crate::store::{read_json, Config};
 use serde::{Deserialize, Serialize};
@@ -613,6 +613,21 @@ pub fn from_event(e: &Event) -> Fact {
                 format!("{} {how}", author.name),
                 Actor::person(author),
             );
+            f.link = Some(format!("message:{id}"));
+            f
+        }
+        Event::Delivery { id, at, state, .. } => {
+            let how = match state {
+                Delivered::Queued => "A message was queued for its agent",
+                Delivered::Unconfirmed => "A message may not have reached its agent",
+                Delivered::Refused => "A message couldn't be queued for its agent",
+            };
+            let yoke = Actor {
+                name: "Yoke".into(),
+                kind: "yoke".into(),
+                id: None,
+            };
+            let mut f = Fact::new(*at, "delivery", how.into(), yoke);
             f.link = Some(format!("message:{id}"));
             f
         }

@@ -48,6 +48,7 @@ pub mod fleet;
 pub mod guest;
 pub mod hands;
 pub mod hired_on;
+pub mod instant;
 pub mod instruction_scan;
 pub mod instruction_updates;
 pub mod instructions;

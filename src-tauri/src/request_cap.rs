@@ -185,6 +185,30 @@ pub enum Take {
 /// day, `YYYY-MM-DD`), unless it already took the limit. An error: nothing was counted, and the
 /// request doesn't go.
 pub fn take(dir: &Path, project: &str, cook: &str, day: &str) -> io::Result<Take> {
+    take_marked(dir, project, cook, day, None)
+}
+
+/// `take` for message `id`, counted once however often it is asked for the same agent and day: a
+/// message whose count was written just before the app stopped, and before the message says so,
+/// isn't counted again.
+pub fn take_for(dir: &Path, project: &str, cook: &str, day: &str, id: &str) -> io::Result<Take> {
+    take_marked(dir, project, cook, day, Some(marker(project, id)))
+}
+
+/// The key, beside the projects' own in `Counts::taken`, that message `id`'s counts are marked
+/// under. A project id is letters and digits, so no project has it, and a Yoke that doesn't know
+/// it leaves it alone.
+fn marker(project: &str, id: &str) -> String {
+    format!("{project}#{id}")
+}
+
+fn take_marked(
+    dir: &Path,
+    project: &str,
+    cook: &str,
+    day: &str,
+    mark: Option<String>,
+) -> io::Result<Take> {
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let Some(limit) = limit(dir, project)?.per_day else {
         return Ok(Take::Go);
@@ -197,6 +221,10 @@ pub fn take(dir: &Path, project: &str, cook: &str, day: &str) -> io::Result<Take
             ..Counts::default()
         };
     }
+    let marked = |m: &String| counts.taken.get(m).is_some_and(|a| a.contains_key(cook));
+    if mark.as_ref().is_some_and(marked) {
+        return Ok(Take::Go);
+    }
     let n = (counts.taken.entry(project.into()).or_default())
         .entry(cook.into())
         .or_default();
@@ -204,6 +232,9 @@ pub fn take(dir: &Path, project: &str, cook: &str, day: &str) -> io::Result<Take
         return Ok(Take::Full { limit });
     }
     *n += 1;
+    if let Some(mark) = mark {
+        (counts.taken.entry(mark).or_default()).insert(cook.into(), 1);
+    }
     write_json(&path, &counts)?;
     Ok(Take::Go)
 }
@@ -211,12 +242,38 @@ pub fn take(dir: &Path, project: &str, cook: &str, day: &str) -> io::Result<Take
 /// Take back one request counted by `take` for `cook` on `day`, when it then didn't go. A
 /// failure leaves it counted: the safe side.
 pub fn give_back(dir: &Path, project: &str, cook: &str, day: &str) -> io::Result<()> {
+    give_back_marked(dir, project, cook, day, None)
+}
+
+/// Take back what `take_for` counted for message `id`: once, however often it is asked.
+pub fn give_back_for(dir: &Path, project: &str, cook: &str, day: &str, id: &str) -> io::Result<()> {
+    give_back_marked(dir, project, cook, day, Some(marker(project, id)))
+}
+
+fn give_back_marked(
+    dir: &Path,
+    project: &str,
+    cook: &str,
+    day: &str,
+    mark: Option<String>,
+) -> io::Result<()> {
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let path = dir.join(COUNTS);
     let Some(mut counts) = read_json::<Counts>(&path)? else {
         return Ok(());
     };
     let same_day = counts.day == day;
+    if let Some(mark) = mark {
+        let Some(agents) = counts.taken.get_mut(&mark).filter(|_| same_day) else {
+            return Ok(());
+        };
+        if agents.remove(cook).is_none() {
+            return Ok(());
+        }
+        if agents.is_empty() {
+            counts.taken.remove(&mark);
+        }
+    }
     match (counts.taken.get_mut(project)).and_then(|p| p.get_mut(cook)) {
         Some(n) if same_day && *n > 0 => *n -= 1,
         _ => return Ok(()),
@@ -314,6 +371,32 @@ mod tests {
             !full(d.path(), "p", "eng1", day),
             "the file now holds the next day"
         );
+    }
+
+    #[test]
+    fn a_message_is_counted_and_given_back_once_however_often_it_is_asked() {
+        let d = tempfile::tempdir().unwrap();
+        let (dir, day) = (d.path(), "2026-12-20");
+        set(dir, "p", on(2), "Dana", 0).unwrap();
+        for _ in 0..3 {
+            assert_eq!(take_for(dir, "p", "eng1", day, "01A").unwrap(), Take::Go);
+        }
+        // One place is left, and one after the message's is given back, asked twice.
+        give_back_for(dir, "p", "eng1", day, "01A").unwrap();
+        give_back_for(dir, "p", "eng1", day, "01A").unwrap();
+        assert_eq!(take(dir, "p", "eng1", day).unwrap(), Take::Go);
+        assert_eq!(take_for(dir, "p", "eng1", day, "01B").unwrap(), Take::Go);
+        let full = Take::Full { limit: 2 };
+        assert_eq!(take_for(dir, "p", "eng1", day, "01A").unwrap(), full);
+        assert_eq!(take(dir, "p", "eng1", day).unwrap(), full);
+        // Counted already, so it goes even with the day full.
+        assert_eq!(take_for(dir, "p", "eng1", day, "01B").unwrap(), Take::Go);
+        // Yesterday's isn't taken from today's.
+        let next = "2026-12-21";
+        assert_eq!(take(dir, "p", "eng1", next).unwrap(), Take::Go);
+        give_back_for(dir, "p", "eng1", day, "01B").unwrap();
+        assert_eq!(take(dir, "p", "eng1", next).unwrap(), Take::Go);
+        assert_eq!(take(dir, "p", "eng1", next).unwrap(), full);
     }
 
     #[test]

@@ -535,11 +535,13 @@ One function, `authorize(scope, target, act)`, is called for each of `infer`, `h
 | Viewer | Refused |
 | Not admitted | Held for Admit; no model call |
 | Project moved, or the channel is closed to them or doesn't hold the target | Refused |
+| The project's channels can't be read | Held until they can; no model call. `take_send` refuses this one, since its sender can send again. A saved message can't, so it waits |
 | Approval and autonomy (`passes`) | Held for Approve; no model call |
 | Daily cap (`cap`) | Held, with the cap's own words; no model call |
 
+- **A refusal says what it is about.** It is the author (they lost access), the message (the project moved, say) or only this target (the channel doesn't hold it, or it left the project). The first two end the message. The third doesn't: the lead gets it, once `authorize` passes for the lead, and it ends only if that is refused too.
 - **An approval is kept.** `authorize` reads it, so an approved message isn't held again for the same target. It covers only that target. It doesn't lift the cap: as today (`release` in `src-tauri/src/room.rs`), an approved message over the cap stays held, and goes without a second press once the day turns or the limit is raised.
-- **The cap counts a message once,** when it first passes, against the settled target. An `ANSWER` counts too, since it uses the host's account. A retry or steer to the same target adds nothing. A changed target is counted first, and then the old count is given back. A message that reached no one, model included, is given back.
+- **The cap counts a message once,** when it first passes, against the settled target. An `ANSWER` counts too, since it uses the host's account. A retry or steer to the same target adds nothing. A changed target is counted first, and then the old count is given back. A message that reached no one, model included, is given back. The count is kept with the message's id, so counting it or giving it back again after a crash changes nothing.
 - **Changed access.** `authorize` always checks access as it is now. Epochs only decide which sessions may go on, so a message held for Admit goes once its author is admitted, whatever its scope's epochs say. Each person has an epoch per project. It goes up when they are removed or leave, their role or admission changes, or approval for them is withdrawn. Each channel, General included, has one too. It goes up when its readers or agents change either way, so someone let in ends the sessions that knew what only the earlier readers might see, the host's included. 
   - An author **loses access** when they leave or are removed, are made a Viewer, stop being admitted, or can no longer read the channel.
   - While a leave can't be checked, their sessions end and their handoffs wait: nothing is sent, and nothing is ended. If the check shows they never left, the handoffs go on. A ticket already out isn't pulled back for this: it was allowed when it went, as a queued ticket is today. If the agent takes it meanwhile, its turn runs as usual.
@@ -582,8 +584,9 @@ Each message has one record, `front-line/<message id>.json`. It is changed only 
 | The winner fails after `HANDOFF` | A fixed line naming the target. The handoff goes on |
 | Yoke decided | A fixed line naming the target |
 | The session is ended by changed access, and the author still passes `authorize` | Before a decision: a spare with fresh facts, inside the same 8 s. After one: as if the winner had failed |
-| `authorize` says held, and the author hasn't lost access | The partial text goes. With no handoff saved, a fixed line says the message waits for the host, and the decision goes back to `held`. With one saved, the fixed line names its target, the decision stays `made`, and that same handoff goes on: unsent, once it may; sent, as it is, since it was allowed when it went |
-| `authorize` says refused, and the author hasn't lost access | The partial text goes, and a fixed line gives the refusal's own words. The decision becomes `refused`, and any handoff is settled exactly as for an author who loses access |
+| `authorize` says held, and the author hasn't lost access | The partial text goes. With no handoff saved, or one that wasn't sent, a fixed line says the message waits for the host, and it is listed for approval. With none saved, the decision goes back to `held`. With one unsent, the decision stays `made` and the handoff goes to `held` for the same target; the line naming the target shows once it may go. With one already sent, the fixed line names its target, and it goes on as it is, since it was allowed when it went |
+| `authorize` refuses only this target | The partial text goes. The handoff is withdrawn, if nobody took it, and a new attempt goes to the lead through `authorize`; with none saved, one is made for the lead. A fixed line names the lead. If the lead is refused too, the next row applies |
+| `authorize` refuses the message, and the author hasn't lost access | The partial text goes, and a fixed line gives the refusal's own words. The decision becomes `refused`, and any handoff is settled exactly as for an author who loses access |
 | The author lost access, whatever `authorize` says | None; the partial text goes. A Viewer sees the room's own words for why a Viewer can't ask |
 | The app restarts with no final text | As if the winner had failed, or as if Yoke had decided when the decision is still `open` |
 
@@ -592,7 +595,7 @@ Each message has one record, `front-line/<message id>.json`. It is changed only 
 | State | Meaning | Next |
 |---|---|---|
 | `saved` | Recorded; the reply can show. It waits here while Stop is on, or while the swarm or the agent's Mac can't be reached | `sending`, `held` |
-| `held` | A new target didn't pass section 16.2 | `saved` once it does |
+| `held` | Nothing was sent, and its target, a new one or the same, is held by section 16.2. The thread says it waits for the host, and it is listed for approval | `saved` once it passes |
 | `sending` | Saved just before the ticket is asked for | `queued`, `unconfirmed`, `refused`, or back to `saved` when it certainly didn't go (`BridgeError::NotDelivered`) |
 | `queued` | Kitchen gave a ticket id | `taken`, `withdrawn`; for words in the ticket, `findings in` or `answered` |
 | `unconfirmed` | It may have gone out | As `queued` |
@@ -604,8 +607,10 @@ Each message has one record, `front-line/<message id>.json`. It is changed only 
 
 - **An uncertain send is never repeated.** `sending` found after a restart becomes `unconfirmed`. This keeps today's rule in `src-tauri/src/chat/front_desk.rs`, where only `Refused` is a certain no. The thread shows it's unconfirmed, and it moves on only when the agent takes it or Yoke withdraws it. Ask again withdraws it first and then saves a new handoff; if it can't be withdrawn, Yoke says so and sends nothing.
 - **Who owns the retry.** A message with this record is retried only by these rules. The timed resend and the older waiting list skip it.
-- **Ending.** A cancel or the host's no ends a handoff at once in the record, and follow-up stops. A late answer isn't shown. The same save lists what is left to do: withdraw or delete the file, which is tried until it is done, after a restart too; and tell an agent that has it to stop. That note names the message and attempt, so it means nothing once the turn is over, and it is sent once, under the rule for uncertain sends.
-- **An author who loses access, or a message that is now refused.** The record is marked `last_turn`, and nothing is sent for the handoff again. If Yoke confirms the file is withdrawn, or nothing was sent, it is `ended`. If an agent has the file, or its words are in the ticket, that one turn may finish. Its answer makes it `answered`. Findings the lead hasn't been asked about, or a turn that stops with neither, make it `ended`, and the host sees what was left. If the lead has already been asked to answer from findings, that turn may finish in the same way. The record says `lead_asked` just before the ask goes, so an ask that may have gone counts as asked, and it isn't repeated by itself. If Yoke then can't see the lead working on it, it is settled 15 minutes after `lead_asked`: under `last_turn` it is `ended` with nothing more sent, and the host sees the findings and that nobody answered; otherwise it needs attention, with Ask again. If Yoke can't tell yet, it looks again until it can.
+- **Ending.** A cancel or the host's no ends a handoff at once in the record, and follow-up stops. A late answer isn't shown. The same save lists what is left to do: withdraw or delete the file, which is tried until it is done, after a restart too; and tell an agent that has it to stop. That note names the message and attempt, so it means nothing once the turn is over, and it is sent once, under the rule for uncertain sends. One that certainly didn't go, because the swarm is down or everything is stopped, is still owed.
+- **A target that is refused.** When `authorize` refuses only the handoff's target, at any point before `findings in`, the message goes on to the lead: a file nobody took is withdrawn at once, a turn under way may finish, and one that ends with nothing is withdrawn then. A new attempt goes to the lead through `authorize`. In `findings in` nothing changes, since the answer is the lead's to give.
+- **Tries.** After 5 attempts with no answer, the handoff stays `withdrawn` and needs the person. Ask again gives it 5 more. A file that is in none of the folders needs the person too.
+- **An author who loses access, or a message refused by `authorize`** (its author or the message itself, or its target and then the lead). The record is marked `last_turn`, and nothing is sent for the handoff again. If Yoke confirms the file is withdrawn, or nothing was sent, it is `ended`. If an agent has the file, or its words are in the ticket, that one turn may finish. Its answer makes it `answered`. Findings the lead hasn't been asked about, or a turn that stops with neither, make it `ended`, and the host sees what was left. If the lead has already been asked to answer from findings, that turn may finish in the same way. The record says `lead_asked` just before the ask goes, so an ask that may have gone counts as asked, and it isn't repeated by itself. If Yoke then can't see the lead working on it, it is settled 15 minutes after `lead_asked`: under `last_turn` it is `ended` with nothing more sent, and the host sees the findings and that nobody answered; otherwise it needs attention, with Ask again. If Yoke can't tell yet, it looks again until it can.
 
 ### 16.5 Taking, withdrawing and steering
 
@@ -650,9 +655,11 @@ Each is a test. `>` separates saved states.
 
 ```json
 {"id":"01A","scope":{"project":"p1","channel":"general","author":{"role":"host"},"epoch":{"person":3,"channel":4}},
- "decision":{"state":"made","by":"fl-01","line":"HANDOFF researcher"},
- "reply":{"file":"front-01A","text":"I'm passing the slow sidebar to a researcher now."},
- "handoff":{"n":1,"to":"researcher-1","state":"queued","ticket":"9f2c"}}
+ "target":{"name":"sous"},
+ "decision":{"state":"made","by":"fl-01","choice":"handoff"},
+ "reply":{"text":"I'm passing the slow sidebar to a researcher now.","written":true,"shown":true},
+ "handoff":{"n":1,"to":{"name":"researcher-1","researcher":true},"state":"queued","ticket":"9f2c"},
+ "reached":true}
 ```
 
 | # | Given | Then |
@@ -696,5 +703,9 @@ Each is a test. `>` separates saved states.
 | 37 | Sam's leave can't be checked while a handoff is `queued`; a later check shows Sam never left | No new send and nothing ended meanwhile; then it goes on. If the queued ticket runs first, it is `taken` as usual |
 | 38 | Sam is removed in `findings in`, before the lead is asked, and again after | Before: `ended`, and the lead isn't asked. After: the lead's turn may finish, `answered`. If the app stopped between `lead_asked` and the ask: no second ask, and `ended` 15 minutes after `lead_asked` |
 | 39 | Sam's leave can't be checked, or the host withdraws Sam's approval, while the reply streams | The text goes, and the fixed line shows. After `ANSWER`: `held`, then one handoff made by Yoke once it may go. After `HANDOFF`: `made`, and the one saved handoff goes on |
-| 40 | The target leaves the channel while the reply streams | The text goes, the refusal shows, and the decision is `refused`; the handoff nobody took is `ended` |
+| 40 | The target leaves the channel while the reply streams | The text goes; attempt 1 is `withdrawn`; attempt 2 goes to the lead, and the fixed line names the lead. If the lead is refused too: the refusal shows, the decision is `refused`, and it is `ended` |
 | 41 | Sam is removed while the reply streams, and `authorize` reports it as held | Treated as lost access: no waiting line, and nothing more is sent |
+| 42 | The project moves after the agent took Sam's handoff, so `authorize` refuses the message | That turn may finish: `answered`. If it stops with neither answer nor findings: `ended`, no new attempt, and the host sees it is unanswered |
+| 43 | The target leaves the channel after it took the handoff | That turn may finish: `answered`. If it stops with neither: attempt 1 is `withdrawn`, and attempt 2 goes to the lead |
+| 44 | The project moves with Sam's handoff in `findings in`, before the lead is asked, and again after | Before: `ended`, and the lead isn't asked. After: the lead's turn may finish, `answered` |
+| 45 | The researcher leaves the channel with its handoff in `findings in` | The lead is asked, and answers |
