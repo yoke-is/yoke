@@ -31,6 +31,7 @@ pub mod capture;
 pub mod channels;
 pub mod chat;
 pub mod claude_pointer;
+mod codex_update;
 mod concierge_brief;
 pub mod control;
 pub mod deploy;
@@ -38,6 +39,7 @@ pub mod desktop;
 pub mod device;
 pub mod devserver;
 pub mod dm;
+pub mod document;
 pub mod domains;
 pub mod envbackup;
 pub mod envfiles;
@@ -48,6 +50,7 @@ pub mod fleet;
 pub mod guest;
 pub mod hands;
 pub mod hired_on;
+pub mod ideas;
 pub mod instruction_scan;
 pub mod instruction_updates;
 pub mod instructions;
@@ -201,6 +204,11 @@ const HOST_ONLY: &[&str] = &[
     "hands_list",
     "hands_refresh",
     "hands_set_done",
+    "idea_create",
+    "idea_reopen",
+    "idea_set_aside",
+    "idea_undo",
+    "ideas_list",
     "install_knightwatch",
     "knightwatch_pulls",
     "knightwatch_review",
@@ -215,6 +223,7 @@ const HOST_ONLY: &[&str] = &[
     "node_unpair",
     "orphan_previews",
     "orphan_take_down",
+    "own_agents_here",
     "page_preview_share",
     "presence_configure",
     "presence_destinations",
@@ -240,6 +249,7 @@ const HOST_ONLY: &[&str] = &[
     "site_deploy",
     "site_deploy_state",
     "site_preview_open",
+    "site_product_plan",
     "site_roll_back",
     "site_take_down",
     "starter_ci_close",
@@ -271,6 +281,7 @@ const HOST_ONLY: &[&str] = &[
     "room_canvas_take",
     // Reads the host's files.
     "chat_record",
+    "document_read",
     "pdf_pages",
     "reveal_file",
     "short_clip_record",
@@ -562,6 +573,9 @@ const GUEST_SAFE: &[&str] = &[
     "guest_link_revoke",
     "guest_links",
     "guest_members",
+    // An Owner guest's own agents, offered to the host's project from this Mac.
+    "guest_offer_agent",
+    "guest_withdraw_agent",
     // Writes a file the person picked on their own Mac.
     "canvas_export",
     // Reads pixels already visible in the person's own Yoke window.
@@ -608,6 +622,7 @@ const GUEST_SAFE: &[&str] = &[
     "set_move_paused",
     "set_replacements",
     "set_switch_at",
+    "set_title",
     "update_check",
     "update_restart",
     "update_schedule",
@@ -1543,6 +1558,38 @@ async fn guest_hire(
     blocking(&b, move |_| from_room(g.hire(&id, name.trim(), &backend))).await
 }
 
+/// This Mac's own agents that may still run, for their own person's window alone: each one's name
+/// and kind. The project hears of one only when the person adds it.
+#[tauri::command]
+async fn own_agents_here(b: State<'_, Bridge>) -> R<Vec<(String, String)>> {
+    blocking(&b, move |_| Ok(node_local::own_agents(&store::home()))).await
+}
+
+/// Take this Mac's own agent `name` out of a joined project: the offered agents after it.
+#[tauri::command]
+async fn guest_withdraw_agent(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    name: String,
+) -> R<Vec<crate::guest::OfferView>> {
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| from_room(g.withdraw_agent(&id, &name))).await
+}
+
+/// Add this Mac's own agent `name` to a joined project, or offer it again, Withdraw's undo: the
+/// offered agents after it.
+#[tauri::command]
+async fn guest_offer_agent(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    name: String,
+) -> R<Vec<crate::guest::OfferView>> {
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| from_room(g.offer_agent(&id, &name))).await
+}
+
 /// The host's reusable secret link for `role`, made by the host's app for an Owner guest if
 /// there is no live one yet, working for `lasts` milliseconds (none: until revoked); the host's
 /// links after it, each naming the project `name` (each carries the room key: show it, never log
@@ -1705,6 +1752,16 @@ async fn set_improving(b: State<'_, Bridge>, id: String, on: bool) -> R<Project>
     .await
 }
 
+/// What the person is told when `what` of a removed project, which the Remove prompt said would be
+/// deleted, is still in `dir`.
+fn undeleted(what: &str, dir: &std::path::Path) -> String {
+    let shown = match dir.strip_prefix(store::home()) {
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => dir.display().to_string(),
+    };
+    format!("Its {what} couldn't be deleted; you can delete the files in {shown}.")
+}
+
 #[tauri::command]
 async fn remove_project(
     b: State<'_, Bridge>,
@@ -1726,26 +1783,23 @@ async fn remove_project(
         preview_cleanup::start(bridge, stop);
         // Its chat stops going to Sparkle, and what was kept from it goes too.
         project_forget::forget_memory(b, &id);
-        // The Forget prompt promises this, so a failure is said, not only logged.
-        let library = library::forget_project(b.store().dir(), &id)
+        // The Forget prompt promises this and the sketches, so a failure is said, not only logged.
+        let mut left = library::forget_project(b.store().dir(), &id)
             .err()
             .map(|e| {
                 eprintln!("yoke: couldn't delete the removed project's Library: {e}");
-                let dir = b.store().dir().join("library").join(&id);
-                let home = store::home();
-                let shown = match dir.strip_prefix(&home) {
-                    Ok(rest) => format!("~/{}", rest.display()),
-                    Err(_) => dir.display().to_string(),
-                };
-                format!("Its Library couldn't be deleted; you can delete its files in {shown}.")
+                undeleted("Library", &b.store().dir().join("library").join(&id))
             });
         // Only here, where the person was asked: a past sketch can be the only copy.
         if let Err(e) = sketch_history::forget_project(b.store().dir(), &id) {
             eprintln!("yoke: couldn't delete the removed project's sketch history: {e}");
+            let sketches = sketch_history::kept_in(b.store().dir(), &id);
+            let said = undeleted("past sketches", &sketches);
+            left = Some(left.map_or(said.clone(), |l| format!("{l} {said}")));
         }
         project_forget::forget_records(b, &id);
         close_removed_project(r, shares, live_streams, stop_streams, id);
-        Ok(library)
+        Ok(left)
     })
     .await
 }
@@ -1981,6 +2035,37 @@ async fn site_deploy_state(
             },
             unlisted,
         })
+    })
+    .await
+}
+
+/// What adding `folder` as a product of local project `id` would deploy, for the Add a product form
+/// to say before a name is given. The relay is asked whether it hosts Workers only for a Worker
+/// project. While everything is stopped it asks nothing and is refused, as a deploy is.
+#[tauri::command]
+async fn site_product_plan(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    folder: String,
+) -> R<site_deploy::Shown> {
+    let stop = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        let p = preview_project(b.store(), &id)?;
+        if let Some(err) = stopped_refusal(stop.is_stopped(), "site_product_plan") {
+            return Err(err);
+        }
+        let invalid = |message: String| UiError {
+            kind: "invalid".into(),
+            message,
+        };
+        if p.kitchen.host != "local" {
+            return Err(invalid(
+                "Deploy works for projects on this Mac for now.".into(),
+            ));
+        }
+        let hosts = || site_deploy::hosts_workers_at(&relay::base(), &relay::clerk_token(), &p.id);
+        site_deploy::picked_shown(&p, &folder, &hosts).map_err(invalid)
     })
     .await
 }
@@ -3050,7 +3135,7 @@ async fn bd_init(b: State<'_, Bridge>, id: String) -> R<String> {
 }
 
 /// `chat_history`'s answer: the events alone, or with `cursor` asked for, with the cursor the
-/// first poll reads on from (a joined room's thread has none, and comes as the events alone).
+/// next read goes on from (a joined room's thread has none, and comes as the events alone).
 #[derive(Serialize)]
 #[serde(untagged)]
 enum History {
@@ -3058,7 +3143,8 @@ enum History {
     From(Polled),
 }
 
-/// The project's thread as recorded, without polling.
+/// The project's thread as recorded, without polling; with `cursor` and `since`, only what was
+/// recorded after cursor `since`.
 #[tauri::command]
 async fn chat_history(
     b: State<'_, Bridge>,
@@ -3066,13 +3152,14 @@ async fn chat_history(
     g: GuestState<'_>,
     id: String,
     cursor: Option<bool>,
+    since: Option<u64>,
 ) -> R<History> {
     if g.mode_in(&id) != guest::Mode::Host {
         return from_room(g.with(&id, |r| r.thread())).map(History::Events);
     }
     let t = Arc::clone(t.inner());
     if cursor == Some(true) {
-        return blocking(&b, move |_| Ok(t.history_from(&id)?))
+        return blocking(&b, move |_| Ok(t.history_from(&id, since)?))
             .await
             .map(History::From);
     }
@@ -3239,6 +3326,7 @@ async fn chat_send(
                 cook.as_deref(),
                 &text,
                 context.as_deref(),
+                channel.as_deref(),
                 message.as_deref(),
                 || placed(message.clone()),
             )?
@@ -3778,17 +3866,7 @@ async fn beads_list(
     }
     blocking(&b, move |b| {
         let project = b.store().get_project(&id)?;
-        // Without `known` the answer is the list itself, as it always was.
-        let Some(known) = known else {
-            let beads = beads::recent(b, &project, beads::READ_TIMEOUT)?;
-            return Ok(serde_json::to_value(beads).map_err(std::io::Error::other)?);
-        };
-        let (version, beads) = beads::list_since(b, &project, Some(&known))?;
-        let mut answer = serde_json::json!({ "version": version });
-        if let Some(beads) = beads {
-            answer["beads"] = serde_json::to_value(beads).map_err(std::io::Error::other)?;
-        }
-        Ok(answer)
+        Ok(ideas::board_list(b, &project, known.as_deref())?)
     })
     .await
 }
@@ -3955,6 +4033,66 @@ async fn bead_activity(
             &b.store().get_project(&id)?,
             &beads,
         )?)
+    })
+    .await
+}
+
+/// The project's ideas, which the Board's list leaves out.
+#[tauri::command]
+async fn ideas_list(b: State<'_, Bridge>, id: String) -> R<Vec<ideas::Idea>> {
+    blocking(&b, move |b| {
+        Ok(ideas::list(b, &b.store().get_project(&id)?)?)
+    })
+    .await
+}
+
+/// Add an idea as the host; returns its id.
+#[tauri::command]
+async fn idea_create(b: State<'_, Bridge>, id: String, title: String, words: String) -> R<String> {
+    blocking(&b, move |b| {
+        let actor = b.host_author().name;
+        let project = b.store().get_project(&id)?;
+        Ok(ideas::create(b, &project, &title, &words, &actor)?)
+    })
+    .await
+}
+
+/// Set an idea aside as the host. It keeps its words and discussion.
+#[tauri::command]
+async fn idea_set_aside(b: State<'_, Bridge>, id: String, idea: String) -> R<()> {
+    blocking(&b, move |b| {
+        let actor = b.host_author().name;
+        Ok(ideas::set_aside(
+            b,
+            &b.store().get_project(&id)?,
+            &idea,
+            &actor,
+        )?)
+    })
+    .await
+}
+
+/// Open an idea that was set aside again, as the host.
+#[tauri::command]
+async fn idea_reopen(b: State<'_, Bridge>, id: String, idea: String) -> R<()> {
+    blocking(&b, move |b| {
+        let actor = b.host_author().name;
+        Ok(ideas::reopen(
+            b,
+            &b.store().get_project(&id)?,
+            &idea,
+            &actor,
+        )?)
+    })
+    .await
+}
+
+/// Take back the latest change to an idea, as the host.
+#[tauri::command]
+async fn idea_undo(b: State<'_, Bridge>, id: String, idea: String) -> R<()> {
+    blocking(&b, move |b| {
+        let actor = b.host_author().name;
+        Ok(ideas::undo(b, &b.store().get_project(&id)?, &idea, &actor)?)
     })
     .await
 }
@@ -8462,6 +8600,23 @@ async fn pdf_pages(
     .await
 }
 
+/// A document in project `id`'s folder that a message links to, by the path the message gives.
+#[tauri::command]
+async fn document_read(b: State<'_, Bridge>, id: String, path: String) -> R<document::Document> {
+    blocking(&b, move |b| {
+        let p = b.store().get_project(&id)?;
+        if !p.is_local() {
+            return Err(BridgeError::Refused(
+                "This document is on the Mac that runs the project, so it can't be opened here."
+                    .into(),
+            )
+            .into());
+        }
+        Ok(document::read(std::path::Path::new(&p.folder), &path)?)
+    })
+    .await
+}
+
 /// Show an attachment's file at `path` selected in Finder.
 #[tauri::command]
 async fn reveal_file(b: State<'_, Bridge>, path: String) -> R<()> {
@@ -9119,6 +9274,7 @@ pub fn run() {
         follower.set(true);
     }
     stop.subscribe(move |stopped| follower.set(stopped));
+    node_server::follow_each_node(store_dir.clone());
     let cleanup_bridge = Arc::clone(&bridge);
     let cleanup_stop = Arc::downgrade(&stop);
     stop.subscribe(move |stopped| {
@@ -9508,6 +9664,9 @@ pub fn run() {
             let told = app.clone();
             stop.watch(move || drop(told.emit("stop-changed", "")));
             let told = app.clone();
+            app.state::<Arc<Threads>>()
+                .on_change(move |thread| drop(told.emit("thread-changed", thread)));
+            let told = app.clone();
             readings::start(
                 Arc::clone(app.state::<Bridge>().inner()),
                 Arc::clone(app.state::<Arc<Threads>>().inner()),
@@ -9565,6 +9724,7 @@ pub fn run() {
             deploy_note_save,
             deploy_merged_count,
             site_deploy_state,
+            site_product_plan,
             site_access_set,
             site_preview_open,
             site_deploy,
@@ -9607,6 +9767,7 @@ pub fn run() {
             person_photo,
             auth_cancel_sign_in,
             attention::set_badge,
+            attention::set_title,
             attention::notify,
             list_projects,
             add_project,
@@ -9670,6 +9831,11 @@ pub fn run() {
             chat_agent_action,
             agent_thread_post,
             beads_list,
+            ideas_list,
+            idea_create,
+            idea_set_aside,
+            idea_reopen,
+            idea_undo,
             bead_show,
             bead_activity,
             bead_blocked_comments,
@@ -9904,6 +10070,9 @@ pub fn run() {
             guest_invite,
             guest_members,
             guest_hire,
+            guest_offer_agent,
+            guest_withdraw_agent,
+            own_agents_here,
             guest_link,
             guest_links,
             guest_link_revoke,
@@ -9919,6 +10088,7 @@ pub fn run() {
             terminal::terminal_close,
             chat_attach,
             pdf_pages,
+            document_read,
             reveal_file,
             screenshot_access,
             screenshot_request_access,
@@ -10040,6 +10210,47 @@ mod tests {
             [p.id.as_str()],
             "the project is still there"
         );
+    }
+
+    #[test]
+    fn past_sketches_that_could_not_be_deleted_are_named_with_where_they_are() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let keep = crate::sketch_history::Keep {
+            id: None,
+            name: "Bigger logo".into(),
+            kind: crate::sketch_history::Kind::Draft,
+            scene: r#"{"type":"excalidraw","elements":[{"id":"a"}],"files":{}}"#.into(),
+        };
+        crate::sketch_history::put(root.path(), "p", keep, b"\x89PNG\r\n\x1a\n", 1).unwrap();
+        let dir = crate::sketch_history::kept_in(root.path(), "p");
+        let files = || std::fs::read_dir(&dir).unwrap().count();
+        let before = files();
+        assert!(before > 0, "the sketch is where the message will point");
+
+        let lock = |mode| {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        lock(0o500);
+        let deleted = crate::sketch_history::forget_project(root.path(), "p");
+        lock(0o700);
+        assert!(deleted.is_err());
+        assert_eq!(files(), before);
+        assert_eq!(
+            super::undeleted("past sketches", &dir),
+            format!(
+                "Its past sketches couldn't be deleted; you can delete the files in {}.",
+                dir.display()
+            )
+        );
+        let home = crate::store::home().join("Library/x");
+        assert_eq!(
+            super::undeleted("Library", &home),
+            "Its Library couldn't be deleted; you can delete the files in ~/Library/x."
+        );
+
+        crate::sketch_history::forget_project(root.path(), "p").unwrap();
+        assert!(!dir.exists());
     }
 
     #[test]
@@ -11643,6 +11854,16 @@ mod tests {
             "Everything is stopped. Resume to read your Macs' agents."
         );
         assert!(super::stopped_refusal(false, "fleet_read").is_none());
+    }
+
+    #[test]
+    fn while_stopped_a_picked_product_folder_asks_the_relay_nothing() {
+        let e = super::stopped_refusal(true, "site_product_plan").unwrap();
+        assert_eq!(e.kind, "stopped");
+        assert_eq!(
+            e.message,
+            "Everything is stopped. Resume to check what a folder deploys."
+        );
     }
 
     #[test]
