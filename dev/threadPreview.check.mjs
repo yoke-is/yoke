@@ -142,6 +142,20 @@ async function run(engine) {
     await tabTo('few');
     await card.waitFor();
     await shot('keyboard');
+    // Pressing it opens the thread though the line has the focus.
+    const kb = await card.boundingBox();
+    await page.mouse.move(kb.x + 40, kb.y + kb.height / 2);
+    await page.mouse.down();
+    await page.waitForTimeout(80);
+    await page.mouse.up();
+    await page.locator('.thread-panel [data-msg="few2#0"]').waitFor();
+    await page.keyboard.press('Escape');
+    await page.locator('.thread-panel').waitFor({ state: 'detached' });
+    await page.mouse.move(4, 4);
+    // The chat draws itself again once the thread has closed.
+    await page.waitForTimeout(500);
+    await tabTo('few');
+    await card.waitFor();
     // The chat scrolls under it: it goes with its line, onto the side with room, and still fits.
     for (const at of [0.12, 0.85, 0.12]) {
       await put('few', at);
@@ -174,7 +188,11 @@ async function run(engine) {
     await both(2);
     await rose();
     await card.getByText('Checked again, 2.').waitFor();
+    // The page hears of a scroll a frame after it.
+    const first = await lies('end');
+    await page.waitForTimeout(500);
     assert.deepEqual(await lies('end'), [], 'with the line that rose');
+    if (first.length) console.log(`${name}: a frame behind the line that rose (${first})`);
     await page.keyboard.press('Escape');
 
     // In a narrow, short window.

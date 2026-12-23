@@ -10,7 +10,7 @@ export interface PreviewSource {
   key: string;
   /** What the rows are read from: another object once it has changed. */
   version: () => unknown;
-  /** The thread's replies, oldest first, and how many it has. */
+  /** The newest `MOST` of the thread's replies, oldest first, and how many it has. */
   read: () => { rows: PreviewRow[]; count: number };
   open: () => void;
   /** The thread is on screen already. */
@@ -22,7 +22,7 @@ const REST_MS = 350;
 /** How long the pointer may be off both the line and the preview, on its way between them. */
 const AWAY_MS = 250;
 /** The most replies drawn, to see how many fit. */
-const MOST = 20;
+export const MOST = 20;
 const MAX_HEIGHT_PX = 420;
 const GAP_PX = 4;
 const EDGE_PX = 12;
@@ -111,6 +111,8 @@ function show(line: HTMLElement, source: PreviewSource, by: Open["by"]) {
   read(o);
   if (!o.replies.rows.length) return close();
   lay(o);
+  // The line keeps its focus through a press here: losing it would close this before the click.
+  card.addEventListener("mousedown", (e) => e.preventDefault());
   card.addEventListener("click", () => {
     close();
     source.open();
@@ -197,7 +199,7 @@ function lay(o: Open) {
  *  it alone is too long. */
 function draw(o: Open) {
   const { rows, count } = o.replies;
-  const list = h("div", { class: "thread-preview-list" }, ...rows.slice(-MOST).map((r) =>
+  const list = h("div", { class: "thread-preview-list" }, ...rows.map((r) =>
     h("div", { class: "thread-preview-row", ...(r.progress ? { "data-progress": "" } : {}) }, h("div", { class: "thread-preview-who" }, h("b", {}, r.who), h("span", {}, r.when)), h("p", {}, r.text))));
   const head = h("div", { class: "thread-preview-count" });
   o.card.replaceChildren(head, list);

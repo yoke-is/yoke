@@ -327,6 +327,24 @@ describe("the preview of a thread", () => {
     expect(card()!.querySelector(".thread-preview-count")!.textContent).toBe(`Latest ${n} of 60 replies`);
   });
 
+  it("names a page card by its title, never its source or its picture", async () => {
+    const page = { id: "pricing", url: "http://localhost:4321/pricing", title: "Pricing page", alt: "Pricing page", snapshot: png };
+    await start([sent("a", 1, "Go"), answer("a", 2, "Here it is.\n\n```preview\n" + JSON.stringify(page) + "\n```\n\n```\nnpm test\n```")]);
+    await rest();
+    const [[, text]] = rows();
+    expect(text).toContain("Pricing page");
+    expect(text).toContain("npm test");
+    expect(text).not.toMatch(/base64|"id"|[{}]/);
+  });
+
+  it("keeps the focus on the line while the preview is pressed, so the press opens the thread", async () => {
+    await start();
+    await tabTo();
+    const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    card()!.querySelector("p")!.dispatchEvent(down);
+    expect(down.defaultPrevented).toBe(true);
+  });
+
   it("never says it shows none of the replies", async () => {
     roomFor(() => 1);
     await start([...base, sent("c", 7, "And the icon?", under("a")), answer("c", later + 1, "Drawing it.", { is_final: false })]);
@@ -342,8 +360,15 @@ describe("the preview of a thread", () => {
     dialog.setAttribute("aria-modal", "true");
     document.body.append(dialog);
     expect(key("Escape").defaultPrevented, "its first Escape too, before the preview has gone").toBe(false);
+    dialog.remove();
+    leave();
+    await rest();
+    expect(card()).not.toBeNull();
+    document.body.append(dialog);
     await wait(50);
-    expect(card()).toBeNull();
-    expect(key("Escape").defaultPrevented).toBe(false);
+    expect(card(), "with no key pressed").toBeNull();
+    leave();
+    await rest();
+    expect(card(), "and none opens under it").toBeNull();
   });
 });

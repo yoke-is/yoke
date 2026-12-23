@@ -61,7 +61,7 @@ import { foldLabel, foldReplies } from "../chatFoldLogic";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
 import { answersInThread, groupTurns, privateIds, repliesLabel, summarize, threadLinkId, threadsIn, threadText, threadTime, type ThreadSummary, type Threads, type TurnGroup } from "../threadLogic";
 import { dropThread, openThread, setThread, threadUnread } from "../threadOpen";
-import { previewOn, type PreviewRow } from "./threadPreview";
+import { MOST, previewOn, type PreviewRow } from "./threadPreview";
 import { decodeReply, quoteText, type ReplyReference } from "../replyLogic";
 import { sourceAt } from "../replySources";
 import { imageTools } from "./imageFeedback";
@@ -627,19 +627,20 @@ function threadPreviewRows(p: Project, root: string): { rows: PreviewRow[]; coun
   if (!top) return { rows: [], count: 0 };
   const viewer = viewerIn(p.id);
   const replies = threads.under.get(root) ?? [];
-  const rows: (PreviewRow & { at: number })[] = [];
-  const add = (who: string, at: number, text: string, progress = false) => rows.push({ who, at, when: lastReplyAt(at), text, progress });
+  // Put into words only for those shown: a thread can hold thousands.
+  const rows: { who: string; at: number; words: () => string; progress: boolean }[] = [];
+  const add = (who: string, at: number, words: () => string, progress = false) => rows.push({ who, at, words, progress });
   for (const group of [top, ...replies]) {
     const [first] = group;
-    if (group !== top) add(isMine(first, viewer) ? "You" : authorName(first.author), first.at, first.interrupted ? `Interrupted ${first.label}` : quoteText(sentWithFiles(first.text)));
+    if (group !== top) add(isMine(first, viewer) ? "You" : factsIn(p, first.author).name, first.at, () => (first.interrupted ? `Interrupted ${first.label}` : quoteText(sentWithFiles(first.text))));
     for (const t of group) {
       const said = answersInThread(t) ? t.replies.filter((r) => !r.note) : [];
       const answered = said.some((r) => r.isFinal);
-      for (const r of said) if (r.isFinal || (!answered && r === said.at(-1))) add(r.from || answererOf(p, t), r.at, quoteText(withoutTicket(r.text)), !r.isFinal);
+      for (const r of said) if (r.isFinal || (!answered && r === said.at(-1))) add(r.from || answererOf(p, t), r.at, () => quoteText(withoutTicket(r.text)), !r.isFinal);
     }
   }
   rows.sort((a, b) => a.at - b.at);
-  return { rows: rows.map(({ who, when, text, progress }) => ({ who, when, text, progress })), count: summarize(top, replies, (t) => isMine(t, viewer))?.count ?? 0 };
+  return { rows: rows.slice(-MOST).map(({ who, at, words, progress }) => ({ who, when: lastReplyAt(at), text: words(), progress })), count: summarize(top, replies, (t) => isMine(t, viewer))?.count ?? 0 };
 }
 
 function lastReplyAt(at: number): string {
