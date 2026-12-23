@@ -50,6 +50,8 @@ pub struct Pull {
     pub title: String,
     pub head: String,
     pub review: Option<State>,
+    /// Why it can't be reviewed here, if it can't.
+    pub refused: Option<&'static str>,
 }
 
 /// What the Deploy tab offers reviews of.
@@ -381,6 +383,7 @@ impl Runner {
                 title: pr.title.clone(),
                 head: pr.head_ref_oid.clone(),
                 review: review(pr),
+                refused: pr.refusal(),
             })
             .collect();
         Ok(Some(Pulls { mode, pulls }))
@@ -399,6 +402,9 @@ impl Runner {
         let Some(pr) = open.iter().find(|pr| pr.number == number) else {
             return Err(format!("Pull request #{number} is no longer open."));
         };
+        if let Some(why) = pr.refusal() {
+            return Err(why.into());
+        }
         if !world.ready() {
             return Err("Knightwatch isn't set up on this Mac yet.".into());
         }
@@ -458,12 +464,15 @@ fn job(repo: &str, pr: &OpenPr) -> Job {
 }
 
 /// Queue each Automatic repository's new heads, move a waiting request to its PR's newest head,
-/// and drop the heads that are no longer open. Returns the repositories that may start reviews:
-/// the Automatic ones, then every one read, where only what the person asked for may start.
+/// and drop the heads that are no longer open or are refused. Returns the repositories that may
+/// start reviews: the Automatic ones, then every one read, where only what the person asked for
+/// may start.
 fn merge(entries: &mut Vec<Entry>, read: Vec<Open>) -> (BTreeSet<String>, BTreeSet<String>) {
     let (mut automatic, mut asked) = (BTreeSet::new(), BTreeSet::new());
     for open in read {
-        let (repo, prs) = (open.repo, open.prs);
+        let (repo, mut prs) = (open.repo, open.prs);
+        // Also drops what an older Yoke queued from a fork, below.
+        prs.retain(|pr| pr.refusal().is_none());
         for pr in &prs {
             let now = job(&repo, pr);
             let moved = entries.iter().position(|e| {
@@ -607,8 +616,9 @@ impl World for Live<'_> {
 
     fn open_prs(&self, repo: &str) -> Result<Vec<OpenPr>, String> {
         let cmd = format!(
-            "gh pr list -R {} --state open --limit 100 --json number,title,headRefOid,baseRefOid",
-            crate::quote::sh_quote(repo)
+            "gh pr list -R {} --state open --limit 100 --json {}",
+            crate::quote::sh_quote(repo),
+            knightwatch::PR_FIELDS
         );
         let out = login_shell(&cmd)
             .stderr(std::process::Stdio::null())
@@ -619,10 +629,7 @@ impl World for Live<'_> {
                 "Couldn't read the open pull requests of {repo}. Check this Mac's GitHub sign-in."
             ));
         }
-        let text = String::from_utf8_lossy(&out.stdout);
-        // A login shell's profile may print first; the list is the last line.
-        let list = text.lines().rev().find(|l| l.trim_start().starts_with('['));
-        serde_json::from_str(list.unwrap_or("")).map_err(|e| e.to_string())
+        listed(&String::from_utf8_lossy(&out.stdout))
     }
 
     fn installed(&self) -> bool {
@@ -644,6 +651,13 @@ impl World for Live<'_> {
             .map_err(|e| e.to_string())?;
         Ok(Box::new(Cli(child)))
     }
+}
+
+/// The open PRs in what `gh pr list` printed. A login shell's profile may print first; the list
+/// is the last line.
+fn listed(text: &str) -> Result<Vec<OpenPr>, String> {
+    let list = text.lines().rev().find(|l| l.trim_start().starts_with('['));
+    serde_json::from_str(list.unwrap_or("")).map_err(|e| e.to_string())
 }
 
 /// The GitHub repository a local project's `origin` names, if any.
@@ -761,7 +775,19 @@ mod tests {
             title: format!("PR {number}"),
             head_ref_oid: head.into(),
             base_ref_oid: "base".into(),
+            is_cross_repository: Some(false),
         }
+    }
+
+    /// #1 from a fork, #2 whose origin GitHub's answer leaves out, #3 from the repository itself.
+    fn mixed() -> Vec<OpenPr> {
+        listed(concat!(
+            "Welcome back\n",
+            r#"[{"number":1,"title":"f","headRefOid":"a","baseRefOid":"base","isCrossRepository":true},"#,
+            r#"{"number":2,"title":"u","headRefOid":"b","baseRefOid":"base"},"#,
+            r#"{"number":3,"title":"o","headRefOid":"c","baseRefOid":"base","isCrossRepository":false}]"#,
+        ))
+        .unwrap()
     }
 
     fn mac(open: Vec<OpenPr>) -> Mac {
@@ -997,6 +1023,63 @@ mod tests {
     fn shown(r: &Runner, m: &Mac) -> Vec<(u64, Option<State>)> {
         let pulls = r.pulls(m, "p").unwrap().unwrap().pulls;
         pulls.into_iter().map(|p| (p.number, p.review)).collect()
+    }
+
+    #[test]
+    fn automatic_never_reviews_a_fork_or_a_pr_of_unknown_origin() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = mac(mixed());
+        let r = Runner::new(dir.path());
+        for _ in 0..3 {
+            r.tick(&m);
+            finish(&m, true);
+        }
+        assert_eq!(heads(&m), ["#3 c"]);
+        assert_eq!(states(dir.path()), [(3, State::Done)]);
+    }
+
+    #[test]
+    fn asking_for_a_fork_or_a_pr_of_unknown_origin_is_refused_with_the_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        on_request(dir.path());
+        let m = mac(mixed());
+        let r = Runner::new(dir.path());
+        let fork =
+            "This pull request comes from a fork, so Knightwatch doesn't review it on this Mac.";
+        let unknown = "GitHub didn't say whether this pull request comes from a fork, so Knightwatch doesn't review it on this Mac.";
+        assert_eq!(r.request(&m, "p", 1).unwrap_err(), fork);
+        assert_eq!(r.request(&m, "p", 2).unwrap_err(), unknown);
+        r.tick(&m);
+        assert!(heads(&m).is_empty());
+        let pulls = r.pulls(&m, "p").unwrap().unwrap().pulls;
+        let refused: Vec<_> = pulls.iter().map(|p| (p.number, p.refused)).collect();
+        assert_eq!(refused, [(3, None), (2, Some(unknown)), (1, Some(fork))]);
+        r.request(&m, "p", 3).unwrap();
+        r.tick(&m);
+        assert_eq!(heads(&m), ["#3 c"]);
+    }
+
+    #[test]
+    fn a_forks_review_queued_before_forks_were_refused_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let entry = |number, head, state, requested: Option<&str>| Entry {
+            job: job("o/r", &pr(number, head)),
+            state,
+            requested: requested.map(Into::into),
+            failed_starts: 0,
+        };
+        // One cut off by the quit, and one the person asked for.
+        let saved = [
+            entry(1, "a", State::Running, None),
+            entry(2, "b", State::Pending, Some("p")),
+        ];
+        write_json(&dir.path().join(FILE), &saved).unwrap();
+        let mut open = mixed();
+        open.pop();
+        let m = mac(open);
+        Runner::new(dir.path()).tick(&m);
+        assert!(heads(&m).is_empty());
+        assert!(load(dir.path()).is_empty());
     }
 
     #[test]

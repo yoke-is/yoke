@@ -4,7 +4,9 @@ import { call, render } from "../app";
 import type { Project } from "../logic";
 import type { KnightwatchMode } from "../knightwatchSettings";
 
-export interface Pull { number: number; title: string; head: string; review: "pending" | "running" | "failed" | null }
+export interface Pull { number: number; title: string; head: string; review: "pending" | "running" | "failed" | null;
+  /** Why it can't be reviewed here, if it can't. */
+  refused?: string | null }
 export interface Pulls { mode: KnightwatchMode; pulls: Pull[] }
 export interface Setup { ready: boolean; installed: boolean; missing: string[] }
 /** What the section draws. `setup` is missing until it has been checked. */
