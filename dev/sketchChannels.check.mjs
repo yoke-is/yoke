@@ -27,6 +27,7 @@ async function sketching(browser, width, height, how) {
     await page.locator('[aria-label="Draw on a canvas"]').click();
   }
   await page.locator('.inline-sketch .excalidraw').waitFor({ timeout: 20000 });
+  await page.getByRole('button', { name: 'Collapse sketch back above the message box' }).click();
   await page.waitForTimeout(800);
   return { page, errors };
 }

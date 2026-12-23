@@ -24,6 +24,10 @@ export interface SketchIO {
   snapshot(draft: SketchDraft, png: () => Promise<Blob>): void;
   adapter(): Promise<CanvasAdapter>;
   changed(): void;
+  /** The sketch was attached and has closed: show where it went. */
+  attached?(): void;
+  /** The channel it will attach to, as people read it; null while nobody knows. */
+  place?(): string | null;
   running(): boolean;
   /** `load` gives a scene to start from (a picture to annotate), not a saved draft. */
   seeded?: boolean;
@@ -42,9 +46,10 @@ class Sketch {
   readonly attach = button("Attach sketch", () => void this.publish(), "btn primary") as HTMLButtonElement;
   readonly snapshot = iconButton(Library, "Add snapshot to library", () => this.addSnapshot(), "sketch-snapshot");
   readonly root: HTMLElement;
+  private readonly place = h("span", { class: "sketch-place" });
   readonly history = h("div", { class: "sketch-history", role: "list", "aria-label": "Your sketches" });
   open = true;
-  /** Drawn over the whole window instead of inline above the composer. */
+  /** Drawn over the whole window, as it opens, instead of inline above the composer. */
   expanded = false;
   disposed = false;
   busy = false;
@@ -110,7 +115,7 @@ class Sketch {
       confirmDialog({ title: "Discard this sketch?", detail, yes: "Discard sketch", from: discard, act: () => void this.discard() });
     }, "sketch-discard");
     this.root = h("section", { class: "inline-sketch", "aria-label": "Sketch feedback", "data-draft": "" },
-      h("header", {}, h("strong", {}, "Sketch a change"), h("span", { class: "inline-sketch-actions" }, this.expander, keep, discard)), this.host,
+      h("header", {}, h("span", { class: "sketch-title" }, h("strong", {}, "Sketch a change"), this.place), h("span", { class: "inline-sketch-actions" }, this.expander, keep, discard)), this.host,
       h("label", {}, "Note ", this.note), h("footer", {}, this.status, h("span", { class: "sketch-actions" }, this.snapshot, this.attach)), this.history);
     this.history.hidden = true;
     this.attach.disabled = this.snapshot.disabled = this.note.disabled = true;
@@ -124,6 +129,18 @@ class Sketch {
       this.expander.focus();
     });
     void this.start();
+  }
+
+  /** Say in the header where Attach takes the sketch. */
+  showPlace() {
+    const place = this.io.place?.();
+    this.place.textContent = place ? `for ${place}` : "";
+  }
+
+  /** Over the whole window, the keyboard with it once it is drawn: opening it leaves the focus on what it covers. */
+  openFull() {
+    this.expand(true);
+    requestAnimationFrame(() => { if (this.expanded && this.root.isConnected) this.takeFocus(); });
   }
 
   /** Same section and editor either way, so the drawing, note and draft carry over. */
@@ -151,6 +168,7 @@ class Sketch {
       const saved = await this.io.load();
       this.adapter = await this.io.adapter();
       if (this.disposed) return;
+      this.showPlace();
       this.note.value = saved?.note ?? "";
       // A draft read from disk may hold edits newer than its history entry: it isn't counted as kept.
       this.entry = (!this.io.seeded && saved?.entry) || null;
@@ -339,6 +357,7 @@ class Sketch {
         this.destroy();
         sketches.delete(this.id);
         this.io.changed();
+        this.io.attached?.();
         return;
       }
       this.status.textContent = "Attached the revision you chose. Your later edits remain a draft.";
@@ -433,7 +452,9 @@ export function openInlineSketch(id: string, io: SketchIO) {
   let sketch = sketches.get(id);
   if (!sketch) { sketch = new Sketch(id, io); sketches.set(id, sketch); }
   sketch.open = true;
+  sketch.showPlace();
   io.changed();
+  sketch.openFull();
 }
 export function inlineSketch(id: string): HTMLElement | null { const sketch = sketches.get(id); return sketch?.open ? sketch.root : null; }
 export function hasSketchDrafts(): boolean { return [...sketches.values()].some(sketch => sketch.open || sketch.busy || !sketch.empty || !!sketch.note.value); }

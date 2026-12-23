@@ -71,7 +71,7 @@ try{
  await sketch.getByLabel('Sketch note',{exact:true}).fill('Give the title more room');
  await sketch.locator('label:has([data-testid="toolbar-freedraw"])').click();
  const canvas=sketch.locator('canvas').last();const box=await canvas.boundingBox();assert.ok(box);
- await page.mouse.move(box.x+100,box.y+130);await page.mouse.down();await page.mouse.move(box.x+220,box.y+170,{steps:12});await page.mouse.up();
+ await page.mouse.move(box.x+300,box.y+130);await page.mouse.down();await page.mouse.move(box.x+420,box.y+170,{steps:12});await page.mouse.up();
  await sketch.getByRole('button',{name:'Attach sketch',exact:true}).waitFor();
  await page.waitForFunction(()=>Object.keys(localStorage).some(k=>k.startsWith('yoke-mock-sketch-')&&JSON.parse(JSON.parse(localStorage.getItem(k)).scene).elements.some(e=>!e.isDeleted)));
  await sketch.getByRole('button',{name:'Keep draft',exact:true}).click();

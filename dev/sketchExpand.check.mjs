@@ -1,5 +1,4 @@
-// Headless check of the sketch's expand control in the mock: inline, over the whole window, and back.
-// 1000 px tall: in a shorter window the thread covers the inline sketch's header (a separate bug).
+// Headless check of the sketch in the mock: it opens over the whole window, goes back above the message box and out again.
 //   python3 scripts/check-ui.py -- node dev/sketchExpand.check.mjs OUT_DIR   (ENGINE=webkit for WebKit)
 import * as engines from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -22,6 +21,9 @@ try {
   // Mark the editor's element: the same one must still be there after expanding and collapsing.
   await sketch.locator('.excalidraw').evaluate((el) => { el.dataset.mark = 'first-mount'; });
   await sketch.locator('input[aria-label="Sketch note"]').fill('Make the logo bigger');
+  assert.equal(await sketch.evaluate((el) => el.classList.contains('expanded')), true, 'it opens over the whole window');
+  await sketch.getByRole('button', { name: 'Collapse sketch back above the message box' }).click();
+  await page.waitForTimeout(500);
   await sketch.scrollIntoViewIfNeeded();
   await page.screenshot({ path: `${out}/1-inline.png` });
 

@@ -19,13 +19,14 @@ try {
     await sketch.locator('.excalidraw').waitFor({ timeout: 20000 });
     await page.waitForTimeout(1200);
   };
+  // Clear of the style panel Excalidraw shows at the left while a tool is picked.
   const drawBox = async (dx, tool = 'r') => {
     const canvas = await sketch.locator('.inline-sketch-editor').boundingBox();
     await sketch.locator('.inline-sketch-editor').click({ position: { x: 300, y: 200 } });
     await page.keyboard.press(tool);
-    await page.mouse.move(canvas.x + 120 + dx, canvas.y + 90);
+    await page.mouse.move(canvas.x + 320 + dx, canvas.y + 190);
     await page.mouse.down();
-    await page.mouse.move(canvas.x + 260 + dx, canvas.y + 200, { steps: 8 });
+    await page.mouse.move(canvas.x + 460 + dx, canvas.y + 300, { steps: 8 });
     await page.mouse.up();
     await page.waitForTimeout(400);
   };

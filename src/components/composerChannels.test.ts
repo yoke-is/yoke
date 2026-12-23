@@ -878,15 +878,20 @@ describe("content written in more than one channel, or after the chat moved", ()
       mount: (_host, _initial, onChange) => ((change = onChange), { destroy: vi.fn(), toScene: () => scene, toPng: async () => new Blob(["picture"]) }),
       preview: async () => new Blob(["picture"]),
     }));
+    const started = (await import("./channelsPanel")).currentChannel("p");
     document.querySelector<HTMLButtonElement>('[aria-label="Draw on a canvas"]')!.click();
     await flush();
     change({ text: scene, empty: false });
     jump("m9");
+    expect((await import("./channelsPanel")).currentChannel("p")).not.toBe(started);
+    expect(document.querySelector(".sketch-place")!.textContent).toBe("for #secret");
     document.querySelector<HTMLButtonElement>(".inline-sketch .primary")!.click();
     await vi.waitFor(() => expect(document.querySelector(".attach-strip")).not.toBeNull());
-    expect(asks()).toContain("for secret");
-    await enter();
-    expect(went()).toEqual([]);
+    // Attach goes back to that channel, so Send has nothing to ask.
+    await vi.waitFor(() => expect(document.querySelector(".inline-sketch")).toBeNull());
+    const { currentChannel } = await import("./channelsPanel");
+    expect(currentChannel("p")).toBe(started);
+    expect(asks()).toBe("");
   });
 
   it("⌥Enter steers nobody once the channel is gone", async () => {

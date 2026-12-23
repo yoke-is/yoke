@@ -25,7 +25,6 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) for (
     const sketch = page.locator('.inline-sketch');
     await sketch.locator('.excalidraw').waitFor();
     await sketch.getByLabel('Sketch note', { exact: true }).fill('Give the title more room');
-    await sketch.getByRole('button', { name: 'Expand sketch to the whole window', exact: true }).click();
     await page.waitForFunction(() => document.querySelector('.inline-sketch.expanded'));
     const strip = sketch.locator('.sketch-history');
     if (kept) {

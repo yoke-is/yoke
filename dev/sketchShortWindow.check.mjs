@@ -25,6 +25,7 @@ async function run(name, browser) {
     await media.locator('img').hover();
     await media.getByRole('button', { name: 'Annotate' }).click();
     await page.locator('.inline-sketch .excalidraw').waitFor({ timeout: 20000 });
+    await page.getByRole('button', { name: 'Collapse sketch back above the message box' }).click();
     if (!quote) await page.locator('.reply-quote button.reply-cancel').click();
     await page.waitForTimeout(1000);
     assert.equal(await page.locator('.reply-quote').count() > 0, quote, `${name}: reply quote ${quote ? 'open' : 'closed'}`);

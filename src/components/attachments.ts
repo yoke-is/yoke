@@ -7,6 +7,7 @@ import { loadAdapter, type CanvasAdapter, type CanvasEditor } from "../canvas/ad
 import { openInlineSketch, discardSketch, draftInProgress, dropSketches, sketchInProgress, type SketchDraft, type SketchHistoryItem } from "./inlineSketch";
 import { connectionsRunning } from "../stopSignal";
 import { closeX } from "./closeX";
+import { channelGone, channelName, showChannel } from "./channelsPanel";
 import { call, render, state } from "../app";
 import { adding, withAttachments, type Attachment, type DraftAttachment, type RoomPicture } from "../attachLogic";
 import { blobToBase64, PNG_URL, toBase64 } from "../base64";
@@ -275,6 +276,15 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
       snapshot: (draft, png) => keepSketchSnapshot(p.id, sketchName(draft), png),
       adapter: () => canvasAdapter(),
       changed: render,
+      // Back to where the sketch was started, though the chat may show another channel by now.
+      attached: () => {
+        const from = sketchedIn.get(p.id) ?? channel;
+        if (from !== currentChannel(p.id) && !channelGone(p.id, from)) showChannel(p.id, from);
+      },
+      place: () => {
+        const from = sketchedIn.get(p.id) ?? channel;
+        return channelGone(p.id, from) ? null : `#${channelName(p.id, from)}`;
+      },
       running: () => connectionsRunning(),
       attach: async (draft, png) => {
         if (viewing(p.id)) throw new Error("Viewers can't attach sketches.");

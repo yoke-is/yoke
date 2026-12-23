@@ -9,8 +9,10 @@ function rig(saved:SketchDraft|null=null){
  let current=saved?.scene??scene("first");let change:((scene:CanvasScene)=>void)=()=>{};
  const destroy=vi.fn();const mount=vi.fn((_host:HTMLElement,initial:string|null,onChange:(scene:CanvasScene)=>void)=>{change=onChange;current=initial??current;return{destroy,toScene:()=>current,toPng:async()=>new Blob([current])};});
  const io:SketchIO={load:vi.fn(async()=>saved),save:vi.fn(async()=>{}),attach:vi.fn(async()=>{}),snapshot:vi.fn(),adapter:async()=>({mount,preview:vi.fn(async text=>new Blob([text]))}),changed:vi.fn(),running:()=>true};
- const open=async()=>{openInlineSketch("p1",io);await flush();const root=inlineSketch("p1")!;document.body.replaceChildren(root);return root;};
- return{io,open,mount,destroy,edit:(id:string)=>{current=scene(id);change({text:current,empty:false});}};
+ const openFull=async()=>{openInlineSketch("p1",io);await flush();const root=inlineSketch("p1")!;document.body.replaceChildren(root);return root;};
+ /** Opened, then put back above the message box. */
+ const open=async()=>{const root=await openFull();root.querySelector<HTMLButtonElement>(".sketch-expand")!.click();return root;};
+ return{io,open,openFull,mount,destroy,edit:(id:string)=>{current=scene(id);change({text:current,empty:false});}};
 }
 // happy-dom draws nothing: what shows at any point, for the expanded sketch to ask. An open <dialog> is
 // over everything.
@@ -98,10 +100,30 @@ it("while expanded, the snapshot button keeps its focus and hands over the drawi
  await png();expect(exportScene).toHaveBeenCalledWith(scene("first"));
  expect(root.classList.contains("expanded")).toBe(true);expect(root.getAttribute("aria-modal")).toBe("true");
 });
-it("Keep draft while expanded reopens the sketch inline",async()=>{
- const r=rig();let root=await r.open();root.querySelector<HTMLButtonElement>(".sketch-expand")!.click();
+it("opens over the whole window, a kept draft too, and takes the keyboard from the message box behind it",async()=>{
+ const r=rig();const box=document.createElement("textarea");let root=await r.openFull();
+ expect(root.classList.contains("expanded")).toBe(true);expect(root.getAttribute("aria-modal")).toBe("true");
  [...root.querySelectorAll<HTMLButtonElement>("button")].find(button=>button.textContent==="Keep draft")!.click();
- root=await r.open();expect(root.classList.contains("expanded")).toBe(false);
+ expect(root.classList.contains("expanded")).toBe(false);
+ root.remove();document.body.append(box);box.focus();
+ r.io.changed=vi.fn();openInlineSketch("p1",r.io);root=inlineSketch("p1")!;document.body.append(root);
+ expect(root.classList.contains("expanded")).toBe(true);
+ await vi.waitFor(()=>expect(root.contains(document.activeElement)).toBe(true));
+});
+it("says which channel it is for, and nothing when nobody knows",async()=>{
+ const r=rig();let place:string|null="#launch";r.io.place=()=>place;const root=await r.openFull();
+ expect(root.querySelector("header")!.textContent).toContain("Sketch a changefor #launch");
+ place=null;openInlineSketch("p1",r.io);expect(root.querySelector(".sketch-place")!.textContent).toBe("");
+});
+it("goes back to where it started once attached and closed, and not while later edits keep it open",async()=>{
+ const r=rig();r.io.attached=vi.fn();let finish:(png:Blob)=>void=()=>{};
+ r.io.adapter=async()=>({mount:r.mount,preview:()=>new Promise<Blob>(resolve=>{finish=resolve;})});
+ const root=await r.openFull();r.edit("first");const attach=root.querySelector<HTMLButtonElement>(".primary")!;
+ attach.click();await flush();r.edit("later");finish(new Blob(["picture"]));await flush();
+ expect(r.io.attach).toHaveBeenCalledTimes(1);expect(r.io.attached).not.toHaveBeenCalled();expect(root.classList.contains("expanded")).toBe(true);
+ // The attached copy's thumbnail is drawn next, then the later edits are attached.
+ finish(new Blob(["thumb"]));await flush();attach.click();await flush();finish(new Blob(["picture"]));await flush();
+ expect(r.io.attached).toHaveBeenCalledTimes(1);expect(inlineSketch("p1")).toBeNull();
 });
 it("expanding takes the focus and the caret out of the message box it covers, and leaves the note's focus alone",async()=>{
  const r=rig();const root=await r.open();const box=document.createElement("div");box.contentEditable="true";box.tabIndex=0;box.textContent="draft";document.body.append(box);
