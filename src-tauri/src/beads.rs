@@ -1419,9 +1419,22 @@ pub fn blocked_comments(
     project: &Project,
     ids: &[String],
 ) -> Result<std::collections::BTreeMap<String, Option<Vec<Comment>>>> {
-    let counts: std::collections::HashMap<String, u64> = recent(b, project, READ_TIMEOUT)?
-        .into_iter()
-        .filter_map(|bead| Some((bead.id, bead.comment_count?)))
+    let listed = recent(b, project, READ_TIMEOUT)?;
+    blocked_comments_in(b, project, &listed, ids)
+}
+
+/// `blocked_comments` for a whole list already read, whose comment counts say which tasks to read
+/// again. When more than `READ_ALONE` are due and the one read for them all fails, the first
+/// `READ_ALONE` of `ids` that are due are the ones tried alone.
+pub(crate) fn blocked_comments_in(
+    b: &KitchenBridge,
+    project: &Project,
+    listed: &[Bead],
+    ids: &[String],
+) -> Result<std::collections::BTreeMap<String, Option<Vec<Comment>>>> {
+    let counts: std::collections::HashMap<String, u64> = listed
+        .iter()
+        .filter_map(|bead| Some((bead.id.clone(), bead.comment_count?)))
         .collect();
     if let Some(store) = TaskStore::for_project(b.store(), &project.id)? {
         // A provider switch can reuse task ids with the same counts. Keep the local
