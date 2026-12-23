@@ -577,6 +577,10 @@ struct Offer {
     /// agent by itself (`GuestRoom::open`), nor for one known only from the host's list.
     #[serde(default)]
     chosen: bool,
+    /// Its project on this Mac, as the node names it, so another project's agent of the same name
+    /// isn't taken for it. Never sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project: Option<String>,
     /// The ask about it that the host hasn't answered yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ask: Option<OfferAsk>,
@@ -1177,16 +1181,19 @@ impl GuestRoom {
             .collect()
     }
 
-    /// The names of the agents in the project that this Mac can speak of: those its person added
-    /// here. One known only from the host's list may run on another of their Macs, where this
+    /// The agents in the project that this Mac can speak of: those its person added here. One known only from the host's list may run on another of their Macs, where this
     /// node's silence about it would read as its end. None unless they are an admitted Owner.
-    fn added_here(&self) -> Vec<String> {
+    fn added_here(&self) -> Vec<crate::owner_status::Mine> {
         if !self.may_offer() {
             return Vec::new();
         }
         (self.j.offers.iter())
             .filter(|o| o.chosen && o.state == OfferState::Approved)
-            .map(|o| o.name.clone())
+            .map(|o| crate::owner_status::Mine {
+                name: o.name.clone(),
+                runtime: o.runtime.clone(),
+                project: o.project.clone(),
+            })
             .collect()
     }
 
@@ -1211,7 +1218,8 @@ impl GuestRoom {
         if self.let_in().is_err() || self.j.removed {
             return false;
         }
-        if !self.listed_owner_agents().iter().any(|(m, _)| m == from) {
+        let listed = self.listed_owner_agents();
+        if !listed.iter().any(|(m, _)| m == from) {
             return false;
         }
         if !self.owner_heard.may_open(from, now) {
@@ -1219,7 +1227,7 @@ impl GuestRoom {
         }
         let at = crate::chat::now_ms();
         let room = self.j.room.clone();
-        self.owner_heard.take(&self.key, &room, from, body, at)
+        (self.owner_heard).take(&self.key, &room, (from, body), at, &listed)
     }
 
     /// Whether another Owner's report came in since the last call.
@@ -1265,6 +1273,7 @@ impl GuestRoom {
             runtime: runtime.clone(),
             state: OfferState::Asking,
             chosen: true,
+            project: None,
             ask: None,
         });
         if let Err(e) = self.send_offer_ask(self.j.offers.len() - 1, false) {
@@ -1274,6 +1283,27 @@ impl GuestRoom {
         self.log_offer("offer", name, runtime);
         self.persist();
         Ok(self.offers())
+    }
+
+    /// [`GuestRoom::offer`] of one of `node`'s agents, as this Mac's node lists them, keeping which
+    /// of its projects the agent is in now. None when the node didn't answer: one added before
+    /// can still be offered again, with its project unknown.
+    fn offer_from(
+        &mut self,
+        name: &str,
+        node: Option<&serde_json::Value>,
+    ) -> Result<Vec<OfferView>, String> {
+        let mine = node.map(crate::node_local::own_of).unwrap_or_default();
+        let offers = self.offer(name, &mine)?;
+        let project = node.and_then(|n| crate::node_local::project_of(n, name));
+        if let Ok(at) = self.offer_at(name) {
+            // One that has ended is in no list of those that run: it is where it was.
+            if project.is_some() || node.is_none() {
+                self.j.offers[at].project = project;
+                self.persist();
+            }
+        }
+        Ok(offers)
     }
 
     /// The person's Withdraw of their agent `name`: it leaves the project (a waiting offer is
@@ -1435,6 +1465,8 @@ impl GuestRoom {
 
     /// Match approved offers to the host's latest list of the project's agents, `agents`: one
     /// it no longer lists was removed by the host, and one removed that it lists again is back.
+    /// Its person may have added that one on another of their Macs, so this Mac stops speaking for
+    /// it until they add it here again.
     /// The host leaves `owner_agents` out when no Owner has an agent there.
     fn reconcile_offers(&mut self, agents: &serde_json::Value) {
         let listed = self.listed_as_theirs(agents);
@@ -1446,6 +1478,7 @@ impl GuestRoom {
                 (OfferState::Removed, true) => OfferState::Approved,
                 _ => continue,
             };
+            o.chosen &= now != OfferState::Approved;
             o.state = now;
             changed = true;
         }
@@ -1474,6 +1507,7 @@ impl GuestRoom {
                     runtime,
                     state: OfferState::Approved,
                     chosen: false,
+                    project: None,
                     ask: None,
                 }),
                 Ok(at) => {
@@ -3110,11 +3144,14 @@ fn session(
         // stand, on its node's word; without that word, nothing is said of them.
         if greeted && told.is_none_or(|t| t.elapsed() >= crate::owner_status::EVERY) {
             told = Some(Instant::now());
-            // Asked only when there is one to speak of, and outside the lock: the node can take
-            // a while to answer.
+            // Asked only when there is one to speak of, outside the lock and not for long: this
+            // loop also keeps the connection and sees Stop.
             let any = !lock().added_here().is_empty();
             if any {
-                if let Some(node) = crate::node_local::read_node_agents(&crate::store::home()) {
+                if let Some(node) = crate::node_local::read_node_agents(
+                    &crate::store::home(),
+                    crate::owner_status::NODE_WAIT,
+                ) {
                     lock().report_lives(&node);
                 }
             }
@@ -3681,12 +3718,15 @@ impl Guest {
         if self.halted.load(Ordering::SeqCst) {
             return Err(OFFERS_STOPPED.into());
         }
-        // Read before the room is held: the node can take a while to answer.
-        let mine = match self.with(room, |r| r.offer_at(name).is_ok())? {
-            true => Vec::new(),
-            false => crate::node_local::own_agents(&crate::store::home()),
+        // Read before the room is held: the node can take a while to answer. One added before
+        // doesn't need the answer, so it isn't waited for as long.
+        let known = self.with(room, |r| r.offer_at(name).is_ok())?;
+        let limit = match known {
+            true => crate::owner_status::NODE_WAIT,
+            false => crate::node_local::ASK_TIMEOUT,
         };
-        self.with(room, |r| r.offer(name, &mine))?
+        let node = crate::node_local::read_node_agents(&crate::store::home(), limit);
+        self.with(room, |r| r.offer_from(name, node.as_ref()))?
     }
 
     /// While the host approves invited people's requests first, it waits for their Approve.
@@ -9016,7 +9056,7 @@ pub(crate) mod tests {
         };
         let running = |names: &[&str]| -> serde_json::Value {
             (names.iter())
-                .map(|n| serde_json::json!({"name": n, "life": "running"}))
+                .map(|n| serde_json::json!({"name": n, "runtime": "claude", "life": "running"}))
                 .collect()
         };
         // Nothing is said before the host lets Sam in as an Owner.
@@ -9061,7 +9101,9 @@ pub(crate) mod tests {
         assert!(g.offers().iter().any(|o| o.name == "elsewhere"));
         // Nothing is said of an agent the node can't yet say runs or ended.
         for life in ["starting", "unconfirmed"] {
-            g.report_lives(&serde_json::json!([{"name": "scout", "life": life}]));
+            g.report_lives(
+                &serde_json::json!([{"name": "scout", "runtime": "claude", "life": life}]),
+            );
             assert!(reports(&mut g).is_empty(), "{life}");
         }
         // Sam's report names only the approved agent, as running or ended, in a frame the
@@ -9111,9 +9153,10 @@ pub(crate) mod tests {
         assert!(h.took_report());
         let heard = h.owner_heard();
         assert_eq!(heard.len(), 1);
+        assert_eq!((heard[0].member.as_str(), heard[0].agents.len()), ("m1", 1));
         assert_eq!(
-            (heard[0].member.as_str(), &heard[0].agents),
-            ("m1", &vec![alive("scout")])
+            (heard[0].agents[0].name.as_str(), heard[0].agents[0].state),
+            ("scout", Life::Running)
         );
         // An Owner the host made something else stops showing.
         let sam = h.room.members.iter_mut().find(|m| m.id == "m1").unwrap();
@@ -9146,10 +9189,9 @@ pub(crate) mod tests {
         let heard = &g.agents().unwrap()["owner_heard"];
         assert_eq!(heard.as_array().map(Vec::len), Some(1));
         assert_eq!(heard[0]["member"], "m2");
-        assert_eq!(
-            heard[0]["agents"],
-            serde_json::json!([{"name": "wren", "state": "running"}])
-        );
+        assert_eq!(heard[0]["agents"].as_array().map(Vec::len), Some(1));
+        assert_eq!(heard[0]["agents"][0]["name"], "wren");
+        assert_eq!(heard[0]["agents"][0]["state"], "running");
         for f in relayed(vec![kim_says], "m3", &mut seq) {
             g.on_frame(f, Instant::now());
         }
@@ -9166,6 +9208,53 @@ pub(crate) mod tests {
                 "{entry:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_mac_speaks_only_for_the_agent_added_on_it_in_the_project_it_was_added_from() {
+        use crate::room::RoomRole::{Collaborator, Owner};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let relay = people(Owner, Collaborator);
+        let sous = FakeSous::default();
+        let mut seq = 0;
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &sous, &relay).1.unwrap();
+        g.hello(true, None, Some(Owner));
+        let scout = |project: &str, life: &str| serde_json::json!({"name": "scout", "runtime": "claude", "project": project, "life": life});
+        let said = |g: &mut GuestRoom, node: &serde_json::Value| -> Option<serde_json::Value> {
+            g.report_lives(node);
+            let f = g.status_out.take()?;
+            let (_, plain) = (g.key)
+                .open(Sender::Guest, "presence", ROOM, f.body.as_deref().unwrap())
+                .unwrap();
+            let v: serde_json::Value = serde_json::from_slice(&plain).unwrap();
+            Some(v["agents"][0]["state"].clone())
+        };
+        let node = serde_json::json!([scout("garden", "running")]);
+        g.offer_from("scout", Some(&node)).unwrap();
+        trade(&mut h, &mut g, &relay, &mut seq, &sous);
+        assert_eq!(said(&mut g, &node).unwrap(), "running");
+        // It ended, and another project's scout runs: that one isn't the one added.
+        let node = serde_json::json!([scout("garden", "exited"), scout("shed", "running")]);
+        assert_eq!(said(&mut g, &node).unwrap(), "ended");
+        // Withdrawn, then added from the other project: that is the one it speaks for.
+        g.withdraw_offer("scout").unwrap();
+        trade(&mut h, &mut g, &relay, &mut seq, &sous);
+        g.offer_from("scout", Some(&node)).unwrap();
+        trade(&mut h, &mut g, &relay, &mut seq, &sous);
+        assert_eq!(said(&mut g, &node).unwrap(), "running");
+        // Taken out and put back without a press here, as from their other Mac: this Mac's node
+        // no longer knows about it.
+        let list =
+            |owner_agents: serde_json::Value| serde_json::json!({"owner_agents": owner_agents});
+        g.reconcile_offers(&list(serde_json::json!([])));
+        assert!(said(&mut g, &node).is_none());
+        g.reconcile_offers(&list(serde_json::json!([
+            {"member": "m1", "owner": "Sam", "name": "scout", "runtime": "claude"}
+        ])));
+        assert!(matches!(g.offers()[0].state, OfferState::Approved));
+        assert!(said(&mut g, &serde_json::json!([])).is_none());
     }
 
     /// Every file under `dir`.

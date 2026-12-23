@@ -17,7 +17,7 @@ use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
 /// How long one request to the node may take: a Stop waits out each agent's grace period.
-const ASK_TIMEOUT: Duration = Duration::from_secs(60);
+pub const ASK_TIMEOUT: Duration = Duration::from_secs(60);
 /// What [`ask`] says when nothing listens on the node's socket: [`ensure`] then installs it.
 pub const NOT_RUNNING: &str = "This Mac's Yoke node isn't running.";
 
@@ -161,16 +161,26 @@ fn refused(body: &Map<String, Value>) -> String {
 /// Ask the node listening in `dir` one request, once: its response body when it answers `ok`, else
 /// its error in the node's words.
 pub fn ask(dir: &Path, method: &str, params: Value) -> Result<Map<String, Value>, String> {
+    ask_within(dir, method, params, ASK_TIMEOUT)
+}
+
+/// [`ask`], waiting at most `limit` for the answer.
+fn ask_within(
+    dir: &Path,
+    method: &str,
+    params: Value,
+    limit: Duration,
+) -> Result<Map<String, Value>, String> {
     let id = new_id(method.split('.').next_back().unwrap_or("ask"));
-    match send(dir, &Message::request(&id, method, params)) {
+    match send(dir, &Message::request(&id, method, params), limit) {
         Sent::Answer { ok: true, body } => Ok(body),
         Sent::Answer { body, .. } => Err(refused(&body)),
         Sent::NotTaken(why) | Sent::Unanswered(why) => Err(why),
     }
 }
 
-/// Send the request `m` to the node listening in `dir`.
-fn send(dir: &Path, m: &Message) -> Sent {
+/// Send the request `m` to the node listening in `dir`, waiting at most `limit` for its answer.
+fn send(dir: &Path, m: &Message, limit: Duration) -> Sent {
     use std::io::ErrorKind::{ConnectionRefused, NotFound};
     let Message::Request { id, .. } = m else {
         unreachable!("only requests are sent")
@@ -183,7 +193,7 @@ fn send(dir: &Path, m: &Message) -> Sent {
         Err(e) => return Sent::NotTaken(format!("Can't reach this Mac's Yoke node: {e}")),
     };
     // One deadline for the whole answer: the node's pings don't extend it.
-    let until = Instant::now() + ASK_TIMEOUT;
+    let until = Instant::now() + limit;
     let mut out = match conn.try_clone() {
         Ok(out) => out,
         Err(e) => return Sent::NotTaken(e.to_string()),
@@ -682,7 +692,7 @@ fn start_from(
         // Whether the node may have taken it: it did, can't say, or never answered.
         let mut taken = false;
         let said = resend(&start, RESEND, go_on, &mut |m| {
-            let sent = send(&dir, m);
+            let sent = send(&dir, m, ASK_TIMEOUT);
             match &sent {
                 // One to send again says nothing of an earlier sending that got no answer.
                 Sent::Answer { body, .. } if body.get("retry") == Some(&Value::Bool(true)) => {}
@@ -776,9 +786,9 @@ pub fn list_agents(home: &Path, project: &str) -> Result<Vec<Value>, String> {
 
 /// What this Mac's node says of its agents, as `agent.list` gives them: None when the node isn't
 /// running or doesn't answer, so nothing is offered or said of how its agents stand without
-/// its word. It isn't started to say so.
-pub fn read_node_agents(home: &Path) -> Option<Value> {
-    match ask(&contract::dir(home), "agent.list", json!({})) {
+/// its word. It isn't started to say so, and has at most `limit` to answer.
+pub fn read_node_agents(home: &Path, limit: Duration) -> Option<Value> {
+    match ask_within(&contract::dir(home), "agent.list", json!({}), limit) {
         Ok(mut body) => Some(body.remove("agents").unwrap_or(Value::Null)),
         Err(_) => None,
     }
@@ -786,12 +796,12 @@ pub fn read_node_agents(home: &Path) -> Option<Value> {
 
 /// This Mac's own agents that may still run ([`own_of`]); none when the node doesn't answer.
 pub fn own_agents(home: &Path) -> Vec<(String, String)> {
-    (read_node_agents(home).as_ref()).map_or_else(Vec::new, own_of)
+    (read_node_agents(home, ASK_TIMEOUT).as_ref()).map_or_else(Vec::new, own_of)
 }
 
 /// Of `agents`, as [`read_node_agents`] gives them, this Mac's own that may still run, across its
 /// projects: each one's name and kind, once per name. A Concierge stays with its own project.
-fn own_of(agents: &Value) -> Vec<(String, String)> {
+pub fn own_of(agents: &Value) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     for a in agents.as_array().into_iter().flatten() {
         let ended = matches!(a["life"].as_str(), Some("exited" | "stopped"));
@@ -806,6 +816,15 @@ fn own_of(agents: &Value) -> Vec<(String, String)> {
         }
     }
     out
+}
+
+/// The project of the agent [`own_of`] lists as `name`, as the node names it.
+pub fn project_of(agents: &Value, name: &str) -> Option<String> {
+    (agents.as_array()?.iter())
+        .filter(|a| !matches!(a["life"].as_str(), Some("exited" | "stopped")))
+        .filter(|a| a["role"] != "concierge" && a["runtime"].is_string())
+        .find(|a| (a["name"].as_str()).is_some_and(|n| n.eq_ignore_ascii_case(name)))
+        .and_then(|a| Some(a["project"].as_str()?.to_string()))
 }
 
 fn shown(agents: &Value, project: &str) -> Vec<Value> {
@@ -1584,10 +1603,22 @@ mod tests {
     fn the_nodes_agents_are_read_only_from_a_node_that_answers() {
         let agents = json!([{"name": "scout", "runtime": "claude", "life": "unconfirmed"}]);
         let mac = Mac::running(VERSION, agents.clone());
-        assert_eq!(read_node_agents(mac.home.path()), Some(agents));
+        let read = |home: &Path| read_node_agents(home, ASK_TIMEOUT);
+        assert_eq!(read(mac.home.path()), Some(agents));
         // No node: nothing is known of its agents, not that none runs.
         let none = tempfile::tempdir().unwrap();
-        assert_eq!(read_node_agents(none.path()), None);
+        assert_eq!(read(none.path()), None);
+    }
+
+    #[test]
+    fn a_node_that_takes_the_connection_and_never_answers_is_waited_for_only_so_long() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(contract::dir(d.path())).unwrap();
+        let _hung =
+            UnixListener::bind(contract::dir(d.path()).join(contract::CALL_SOCKET)).unwrap();
+        let began = Instant::now();
+        assert_eq!(read_node_agents(d.path(), Duration::from_millis(200)), None);
+        assert!(began.elapsed() < Duration::from_secs(20), "not a minute");
     }
 
     #[test]

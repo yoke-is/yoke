@@ -347,7 +347,7 @@ if (params.has("members") && (params.has("owneragent") || params.has("heldoffer"
   const word = params.get("ownerword");
   if (params.has("owneragent") && word)
     (r as { owner_heard?: unknown[] }).owner_heard = [
-      { member: "m0", at: Date.now() - (word === "silent" ? 3 * 60_000 : 0), agents: [{ name: "finch", state: word === "ended" ? "ended" : "running" }] },
+      { member: "m0", agents: [{ name: "finch", state: word === "ended" ? "ended" : "running", at: Date.now() - (word === "silent" ? 3 * 60_000 : 0) }] },
     ];
 }
 if (params.has("members") && params.has("requests"))

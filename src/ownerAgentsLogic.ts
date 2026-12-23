@@ -41,12 +41,19 @@ export function ownerAgentGroups(list: readonly SharedOwnerAgent[]): OwnerAgentG
  *  whether one is working or idle. */
 export type OwnerAgentLife = "running" | "ended";
 
+/** The latest word on one agent (`Word` in src-tauri/src/owner_status.rs). `at` is when it came, in
+ *  ms since the epoch. */
+export interface OwnerWord {
+  name: string;
+  state: OwnerAgentLife;
+  at: number;
+}
+
 /** One person's latest word on their own agents, as this window heard it (`Heard` in
- *  src-tauri/src/owner_status.rs): kept in memory only. `at` is in ms since the epoch. */
+ *  src-tauri/src/owner_status.rs): kept in memory only. */
 export interface OwnerHeard {
   member: string;
-  at: number;
-  agents: { name: string; state: OwnerAgentLife }[];
+  agents: OwnerWord[];
 }
 
 /** A person's word older than this says nothing any more. */
@@ -61,29 +68,40 @@ const MOST = 64;
 export function ownerAgentLine(a: SharedOwnerAgent, heard: readonly OwnerHeard[] = [], now = Date.now()): string {
   if (a.waiting) return "Waiting for your Approve in Share";
   const mac = `${a.owner.trim() || NO_NAME}'s Mac`;
-  const word = heard.find((h) => h.member === a.member);
-  const it = word?.agents.find((x) => x.name.toLowerCase() === a.name.toLowerCase());
-  if (!word || !it) return `No word from ${mac} yet`;
-  const age = now - word.at;
+  const it = heard.find((h) => h.member === a.member)?.agents.find((x) => x.name.toLowerCase() === a.name.toLowerCase());
+  if (!it) return `No word from ${mac} yet`;
+  const age = now - it.at;
   if (age >= OWNER_SILENT_MS) return `No word from ${mac} for ${Math.floor(age / 60_000)} min`;
   return it.state === "running" ? `Running on ${mac}` : `Ended on ${mac}`;
 }
 
 /** The agents an opened report names, or null when it isn't a whole one. */
-export function readOwnerReport(value: unknown): OwnerHeard["agents"] | null {
+export function readOwnerReport(value: unknown): Omit<OwnerWord, "at">[] | null {
   const r = value as { v?: unknown; agents?: unknown } | null;
   if (!r || r.v !== 1 || !Array.isArray(r.agents) || r.agents.length > MOST) return null;
   const ok = r.agents.every((x) => x && typeof x.name === "string" && (x.state === "running" || x.state === "ended"));
   return ok ? r.agents.map((x) => ({ name: x.name, state: x.state })) : null;
 }
 
-/** Each person's latest report, keeping only the agents `listed` (the host's approved Owners'
- *  agents) puts under that person: a report neither adds an agent nor speaks for another's. */
-export function heardFrom(reports: ReadonlyMap<string, { at: number; agents: OwnerHeard["agents"] }>, listed: readonly SharedOwnerAgent[]): OwnerHeard[] {
+/** Whether `listed` (the Owners' agents in the project) has `name` under `member`. */
+const has = (listed: readonly SharedOwnerAgent[], member: string, name: string) =>
+  listed.some((a) => a.member === member && !a.waiting && a.name.toLowerCase() === name.toLowerCase());
+
+/** `before`, `member`'s latest words, with what their new report says at `at`: it adds to what they
+ *  said of their other agents, which may run on another of their Macs. Only agents `listed` has
+ *  under them are kept. */
+export function withReport(before: readonly OwnerWord[], member: string, agents: readonly Omit<OwnerWord, "at">[], at: number, listed: readonly SharedOwnerAgent[]): OwnerWord[] {
+  const said = new Set(agents.map((x) => x.name.toLowerCase()));
+  return [...before.filter((x) => !said.has(x.name.toLowerCase())), ...agents.map((x) => ({ ...x, at }))].filter((x) => has(listed, member, x.name));
+}
+
+/** Each person's latest words, keeping only the agents `listed` has under that person: a report
+ *  neither adds an agent nor speaks for another's. */
+export function heardFrom(words: ReadonlyMap<string, readonly OwnerWord[]>, listed: readonly SharedOwnerAgent[]): OwnerHeard[] {
   const out: OwnerHeard[] = [];
-  for (const [member, r] of reports) {
-    const agents = r.agents.filter((x) => listed.some((a) => a.member === member && !a.waiting && a.name.toLowerCase() === x.name.toLowerCase()));
-    if (agents.length) out.push({ member, at: r.at, agents });
+  for (const [member, all] of words) {
+    const agents = all.filter((x) => has(listed, member, x.name));
+    if (agents.length) out.push({ member, agents });
   }
   return out.sort((x, y) => x.member.localeCompare(y.member));
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { heardFrom, offerActions, offerLine, ownerAgentGroups, ownerAgentLine, readOwnerReport, removeOwnerAgentQuestion, sortedOffers, type OwnerHeard, type OwnerOffer, type SharedOwnerAgent } from "./ownerAgentsLogic";
+import { heardFrom, offerActions, offerLine, ownerAgentGroups, ownerAgentLine, readOwnerReport, removeOwnerAgentQuestion, sortedOffers, withReport, type OwnerHeard, type OwnerOffer, type SharedOwnerAgent } from "./ownerAgentsLogic";
 
 describe("Owners' agents", () => {
   it("are grouped under each person, people by name, approved agents before waiting ones", () => {
@@ -24,7 +24,7 @@ describe("Owners' agents", () => {
   describe("with their person's word on them", () => {
     const scout: SharedOwnerAgent = { member: "m1", owner: "Sam", name: "scout", runtime: "claude" };
     const at = 1_000_000;
-    const heard = (state: "running" | "ended", member = "m1", name = "Scout"): OwnerHeard[] => [{ member, at, agents: [{ name, state }] }];
+    const heard = (state: "running" | "ended", member = "m1", name = "Scout"): OwnerHeard[] => [{ member, agents: [{ name, state, at }] }];
 
     it("say it runs or ended on their Mac while the word is under two minutes old", () => {
       expect(ownerAgentLine(scout, heard("running"), at)).toBe("Running on Sam's Mac");
@@ -73,12 +73,20 @@ describe("An Owner's report on their agents, as the browser takes it", () => {
   });
 
   it("counts a report only for the agents the host lists under the member who sent it", () => {
-    const reports = new Map([
-      ["m1", { at: 5, agents: [{ name: "Scout", state: "running" as const }, { name: "ghost", state: "running" as const }] }],
-      ["m2", { at: 6, agents: [{ name: "scout", state: "ended" as const }] }],
-      ["m3", { at: 7, agents: [{ name: "wren", state: "running" as const }] }],
+    const words = new Map([
+      ["m1", [{ name: "Scout", state: "running" as const, at: 5 }, { name: "ghost", state: "running" as const, at: 5 }]],
+      ["m2", [{ name: "scout", state: "ended" as const, at: 6 }]],
+      ["m3", [{ name: "wren", state: "running" as const, at: 7 }]],
     ]);
-    expect(heardFrom(reports, listed)).toEqual([{ member: "m1", at: 5, agents: [{ name: "Scout", state: "running" }] }]);
+    expect(heardFrom(words, listed)).toEqual([{ member: "m1", agents: [{ name: "Scout", state: "running", at: 5 }] }]);
+  });
+
+  it("keeps what one of a person's Macs said when another of theirs speaks of other agents", () => {
+    const both: SharedOwnerAgent[] = [...listed, { member: "m1", owner: "Sam", name: "owl", runtime: "claude" }];
+    const one = withReport([], "m1", [{ name: "scout", state: "running" }, { name: "ghost", state: "running" }], 1, both);
+    const two = withReport(one, "m1", [{ name: "owl", state: "running" }], 2, both);
+    expect(two).toEqual([{ name: "scout", state: "running", at: 1 }, { name: "owl", state: "running", at: 2 }]);
+    expect(withReport(two, "m1", [{ name: "Scout", state: "ended" }], 3, both)).toEqual([{ name: "owl", state: "running", at: 2 }, { name: "Scout", state: "ended", at: 3 }]);
   });
 });
 

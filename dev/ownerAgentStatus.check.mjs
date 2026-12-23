@@ -36,7 +36,8 @@ try {
     console.log(`${word}: ${JSON.stringify(text)}`);
     assert.equal(text, line);
     assert.doesNotMatch(text, /working|idle/i);
-    const color = await note.evaluate((el) => getComputedStyle(el).color);
+    // Found and read in one step: a redraw in between leaves a detached row, which has no colour.
+    const color = await page.evaluate(() => getComputedStyle(document.querySelector('.owner-agents-group .owner-agent .note')).color);
     const [r, g, b] = color.match(/\d+/g).map(Number);
     assert.ok(!(g > r + 40 && g > b + 40), `${word}: the line isn't green (${color})`);
     await page.locator('.owner-agents-group').screenshot({ path: join(output, `owner-agent-${word}-${tag}.png`), animations: 'disabled' });

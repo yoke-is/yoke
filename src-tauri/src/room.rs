@@ -3309,7 +3309,8 @@ impl HostRoom {
             return;
         }
         let at = crate::chat::now_ms();
-        if (self.owner_heard).take(&self.key, &self.room.room, member, body, at) {
+        let listed = self.owners_listed();
+        if (self.owner_heard).take(&self.key, &self.room.room, (member, body), at, &listed) {
             self.heard_new = true;
         }
     }
@@ -3329,11 +3330,15 @@ impl HostRoom {
     /// What each Owner's Yoke last said of their approved agents, for the host's window. An
     /// Owner who is no longer one, or was removed, has nothing shown.
     pub fn owner_heard(&self) -> Vec<crate::owner_status::Heard> {
-        let approved: Vec<(String, String)> = (self.room.owner_agents.iter())
+        self.owner_heard.heard(&self.owners_listed())
+    }
+
+    /// The agents in the project of everyone who is an Owner now: each one's member id and name.
+    fn owners_listed(&self) -> Vec<(String, String)> {
+        (self.room.owner_agents.iter())
             .filter(|a| self.is_owner(&a.member))
             .map(|a| (a.member.clone(), a.name.clone()))
-            .collect();
-        self.owner_heard.heard(&approved)
+            .collect()
     }
 
     /// Owners' own agents in the project.
@@ -9868,8 +9873,9 @@ pub(crate) mod tests {
         }];
         let room = h.room.room.clone();
         let f = report(&h.key, &room, &alive);
-        assert!((h.owner_heard).take(&h.key, &room, "m1", f.body.as_deref().unwrap(), 1));
         let approved = [("m1".to_string(), "scout".to_string())];
+        let said = ("m1", f.body.as_deref().unwrap());
+        assert!((h.owner_heard).take(&h.key, &room, said, 1, &approved));
         assert_eq!(h.owner_heard.heard(&approved).len(), 1);
         h.revoke("m1", &sam()).unwrap();
         assert!(

@@ -20,8 +20,14 @@ pub const PART: &str = "owner-agents";
 /// How often an Owner's Yoke reports.
 pub const EVERY: Duration = Duration::from_secs(30);
 
-/// Reports from one person closer together than this are dropped before they are opened.
+/// How long the node has to answer for a report. A slower one gives none this time.
+pub const NODE_WAIT: Duration = Duration::from_secs(2);
+
+/// At most [`BURST`] reports from one person are opened within this time; more are dropped unopened.
 pub const GAP: Duration = Duration::from_secs(5);
+
+/// How many: each of a person's Macs reports on its own, and two may do so at once.
+const BURST: usize = 4;
 
 /// The most agents one report names; a longer one is refused whole.
 const MOST: usize = 64;
@@ -47,13 +53,30 @@ struct Report {
     agents: Vec<AgentLife>,
 }
 
-/// One person's latest report as a window shows it: only the agents the host approved for them.
+/// One person's latest word on their agents as a window shows it: only the agents the host's list
+/// has under them.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Heard {
     pub member: String,
+    pub agents: Vec<Word>,
+}
+
+/// The latest word on one agent.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Word {
+    pub name: String,
+    pub state: Life,
     /// When it came, in ms since the epoch.
     pub at: u64,
-    pub agents: Vec<AgentLife>,
+}
+
+/// An agent in the project that this person added on this Mac.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mine {
+    pub name: String,
+    pub runtime: String,
+    /// Its project on this Mac, as the node names it; None for one added before that was kept.
+    pub project: Option<String>,
 }
 
 /// Whether `body` is a report, read from its plain id without opening it.
@@ -62,29 +85,26 @@ pub fn is_report(body: &str) -> bool {
         .is_some_and(|rest| rest.starts_with('.'))
 }
 
-/// How each of `mine` (the agents in the project that this person added on this Mac) stands by
-/// `node`, this Mac's agents as its node lists them: running when one of that name runs, ended
-/// when the node lists none that runs or may yet. One the node is still starting, or can't say
-/// it started (`unconfirmed` after a restart), is left out: there is nothing to say of it yet.
-/// So is every one when `node` isn't a list.
-pub fn lives(mine: &[String], node: &serde_json::Value) -> Vec<AgentLife> {
-    if !node.is_array() {
+/// How each of `mine` stands by `node`, this Mac's agents as its node lists them: running when it
+/// runs, ended when the node lists none of that name, kind and project that runs or may yet.
+/// Another project's agent of the same name says nothing of it. One the node is still starting, or
+/// can't say it started (`unconfirmed` after a restart), is left out: there is nothing to say of
+/// it yet. So is every one when `node` isn't a list.
+pub fn lives(mine: &[Mine], node: &serde_json::Value) -> Vec<AgentLife> {
+    let Some(node) = node.as_array() else {
         return Vec::new();
-    }
-    let named = |name: &str| {
-        (node.as_array().into_iter().flatten())
-            .filter(|a| a["role"] != "concierge")
-            .filter(|a| {
-                a["name"]
-                    .as_str()
-                    .is_some_and(|n| n.eq_ignore_ascii_case(name))
-            })
-            .map(|a| a["life"].as_str().unwrap_or(""))
-            .collect::<Vec<_>>()
+    };
+    let is = |a: &serde_json::Value, m: &Mine| {
+        a["role"] != "concierge"
+            && (a["name"].as_str()).is_some_and(|n| n.eq_ignore_ascii_case(&m.name))
+            && a["runtime"].as_str() == Some(m.runtime.as_str())
+            && (m.project.as_deref()).is_none_or(|p| a["project"].as_str() == Some(p))
     };
     (mine.iter())
-        .filter_map(|name| {
-            let lives = named(name);
+        .filter_map(|m| {
+            let lives: Vec<&str> = (node.iter().filter(|a| is(a, m)))
+                .map(|a| a["life"].as_str().unwrap_or(""))
+                .collect();
             let state = if lives.contains(&"running") {
                 Life::Running
             } else if lives.iter().all(|l| matches!(*l, "exited" | "stopped")) {
@@ -93,7 +113,7 @@ pub fn lives(mine: &[String], node: &serde_json::Value) -> Vec<AgentLife> {
                 return None;
             };
             Some(AgentLife {
-                name: name.clone(),
+                name: m.name.clone(),
                 state,
             })
         })
@@ -112,28 +132,44 @@ pub fn report(key: &RoomKey, room: &str, agents: &[AgentLife]) -> Frame {
     }
 }
 
-/// The latest report from each person, kept in memory only: never written to disk, and gone
+/// The latest word on each person's agents, kept in memory only: never written to disk, and gone
 /// when Yoke quits.
 #[derive(Default)]
 pub struct Reports {
-    latest: HashMap<String, (u64, Vec<AgentLife>)>,
-    opened: HashMap<String, std::time::Instant>,
+    latest: HashMap<String, Vec<Word>>,
+    opened: HashMap<String, Vec<std::time::Instant>>,
+}
+
+/// Whether `listed` (member id, agent name) has `name` under `member`.
+fn has(listed: &[(String, String)], member: &str, name: &str) -> bool {
+    (listed.iter()).any(|(m, n)| m == member && n.eq_ignore_ascii_case(name))
 }
 
 impl Reports {
-    /// Whether a report from `member` may be opened now: not one closer than [`GAP`] to the last.
-    /// Marks it as opened when it may.
+    /// Whether a report from `member` may be opened now: not one more than [`BURST`] within
+    /// [`GAP`]. Counts it as opened when it may.
     pub fn may_open(&mut self, member: &str, now: std::time::Instant) -> bool {
-        if (self.opened.get(member)).is_some_and(|t| now.duration_since(*t) < GAP) {
+        let opened = self.opened.entry(member.to_string()).or_default();
+        opened.retain(|t| now.duration_since(*t) < GAP);
+        if opened.len() >= BURST {
             return false;
         }
-        self.opened.insert(member.to_string(), now);
+        opened.push(now);
         true
     }
 
-    /// Opens `body`, a report the relay says `member` sent, and keeps it as theirs at `at`.
-    /// False when it doesn't open or isn't one.
-    pub fn take(&mut self, key: &RoomKey, room: &str, member: &str, body: &str, at: u64) -> bool {
+    /// Opens `body`, a report the relay says `member` sent, and keeps its word, at `at`, on each
+    /// agent `listed` (member id, agent name) has under them. It adds to what they said of
+    /// their other agents, which may run on another of their Macs. False when it doesn't open or
+    /// isn't a report.
+    pub fn take(
+        &mut self,
+        key: &RoomKey,
+        room: &str,
+        (member, body): (&str, &str),
+        at: u64,
+        listed: &[(String, String)],
+    ) -> bool {
         let Ok((id, plain)) = key.open(Sender::Guest, "presence", room, body) else {
             return false;
         };
@@ -143,7 +179,13 @@ impl Reports {
         if id != PART || r.v != 1 || r.agents.len() > MOST {
             return false;
         }
-        self.latest.insert(member.to_string(), (at, r.agents));
+        let words = self.latest.entry(member.to_string()).or_default();
+        for AgentLife { name, state } in r.agents {
+            words.retain(|w| !w.name.eq_ignore_ascii_case(&name));
+            words.push(Word { name, state, at });
+        }
+        // Only listed ones are kept, so a report can't fill memory with names.
+        words.retain(|w| has(listed, member, &w.name));
         true
     }
 
@@ -154,22 +196,18 @@ impl Reports {
         self.opened.retain(|m, _| keep(m));
     }
 
-    /// Each person's latest report, keeping only the agents `approved` lists for that person
-    /// (member id, agent name). A person with none approved has nothing shown, so a report
-    /// neither adds an agent nor speaks for someone else's.
-    pub fn heard(&self, approved: &[(String, String)]) -> Vec<Heard> {
+    /// The latest word from each person on the agents `listed` (member id, agent name) has under
+    /// them. A person with none listed has nothing shown, so a report neither adds an agent nor
+    /// speaks for someone else's.
+    pub fn heard(&self, listed: &[(String, String)]) -> Vec<Heard> {
         let mut out: Vec<Heard> = (self.latest.iter())
-            .filter_map(|(member, (at, agents))| {
-                let mine = |name: &str| {
-                    approved
-                        .iter()
-                        .any(|(m, n)| m == member && n.eq_ignore_ascii_case(name))
-                };
-                let agents: Vec<AgentLife> =
-                    (agents.iter()).filter(|a| mine(&a.name)).cloned().collect();
+            .filter_map(|(member, words)| {
+                let agents: Vec<Word> = (words.iter())
+                    .filter(|w| has(listed, member, &w.name))
+                    .cloned()
+                    .collect();
                 (!agents.is_empty()).then(|| Heard {
                     member: member.clone(),
-                    at: *at,
                     agents,
                 })
             })
@@ -210,29 +248,76 @@ mod tests {
         }
     }
 
+    fn mine(name: &str, project: Option<&str>) -> Mine {
+        Mine {
+            name: name.into(),
+            runtime: "claude".into(),
+            project: project.map(String::from),
+        }
+    }
+
+    fn word(name: &str, state: Life, at: u64) -> Word {
+        Word {
+            name: name.into(),
+            state,
+            at,
+        }
+    }
+
     #[test]
     fn an_agent_is_running_or_ended_only_on_the_nodes_word_and_left_out_while_it_cant_say() {
         let node = serde_json::json!([
-            {"name": "finch", "life": "exited", "project": "a"},
-            {"name": "Finch", "life": "running", "project": "b"},
-            {"name": "wren", "life": "stopped"},
-            {"name": "owl", "life": "starting"},
-            {"name": "jay", "life": "unconfirmed"},
-            {"name": "kite", "life": "exited"},
-            {"name": "kite", "life": "unconfirmed"},
-            {"name": "lark", "life": "running", "role": "concierge"},
+            {"name": "finch", "runtime": "claude", "life": "exited", "project": "a"},
+            {"name": "Finch", "runtime": "claude", "life": "running", "project": "a"},
+            {"name": "wren", "runtime": "claude", "life": "stopped"},
+            {"name": "owl", "runtime": "claude", "life": "starting"},
+            {"name": "jay", "runtime": "claude", "life": "unconfirmed"},
+            {"name": "kite", "runtime": "claude", "life": "exited"},
+            {"name": "kite", "runtime": "claude", "life": "unconfirmed"},
+            {"name": "lark", "runtime": "claude", "life": "running", "role": "concierge"},
         ]);
-        let approved: Vec<String> = ["finch", "wren", "owl", "jay", "kite", "lark", "gone"]
-            .map(String::from)
-            .to_vec();
+        let all = ["finch", "wren", "owl", "jay", "kite", "lark", "gone"].map(|n| mine(n, None));
         assert_eq!(
-            lives(&approved, &node),
+            lives(&all, &node),
             vec![run("finch"), ended("wren"), ended("lark"), ended("gone")],
             "owl is starting and jay and kite may have started: none is said to run or to have ended"
         );
         assert!(
-            lives(&approved, &serde_json::json!(null)).is_empty(),
+            lives(&all, &serde_json::json!(null)).is_empty(),
             "no list from the node, no word"
+        );
+    }
+
+    #[test]
+    fn another_agent_of_the_same_name_says_nothing_of_the_one_added() {
+        let node = serde_json::json!([
+            {"name": "scout", "runtime": "claude", "life": "exited", "project": "garden"},
+            {"name": "scout", "runtime": "claude", "life": "running", "project": "shed"},
+            {"name": "wren", "runtime": "codex", "life": "running", "project": "garden"},
+        ]);
+        let said = |m: Mine| lives(&[m], &node);
+        assert_eq!(said(mine("scout", Some("garden"))), [ended("scout")]);
+        assert_eq!(said(mine("scout", Some("shed"))), [run("scout")]);
+        assert_eq!(said(mine("wren", Some("garden"))), [ended("wren")]);
+    }
+
+    #[test]
+    fn two_macs_of_one_person_each_speak_for_their_own_agents() {
+        let k = key();
+        let mut r = Reports::default();
+        let listed = [pair("m", "scout"), pair("m", "wren")];
+        let t = Instant::now();
+        for (at, said) in [(1, run("scout")), (2, run("wren")), (3, ended("Scout"))] {
+            assert!(r.may_open("m", t), "both Macs may report at once");
+            let f = report(&k, "r1", &[said]);
+            assert!(r.take(&k, "r1", ("m", body(&f)), at, &listed));
+        }
+        assert_eq!(
+            r.heard(&listed)[0].agents,
+            [
+                word("wren", Life::Running, 2),
+                word("Scout", Life::Ended, 3)
+            ]
         );
     }
 
@@ -259,23 +344,20 @@ mod tests {
         let k = key();
         let mut r = Reports::default();
         let sam = report(&k, "r1", &[run("finch"), run("added")]);
-        assert!(r.take(&k, "r1", "m-sam", body(&sam), 1_000));
+        let approved = [pair("m-sam", "finch"), pair("m-kim", "scout")];
+        assert!(r.take(&k, "r1", ("m-sam", body(&sam)), 1_000, &approved));
         // Kim's report names Sam's agent: it speaks only for Kim, who has none approved.
         let kim = report(&k, "r1", &[ended("finch")]);
-        assert!(r.take(&k, "r1", "m-kim", body(&kim), 2_000));
-        let approved = [pair("m-sam", "finch"), pair("m-kim", "scout")];
+        assert!(r.take(&k, "r1", ("m-kim", body(&kim)), 2_000, &approved));
         assert_eq!(
             r.heard(&approved),
             vec![Heard {
                 member: "m-sam".into(),
-                at: 1_000,
-                agents: vec![AgentLife {
-                    name: "finch".into(),
-                    state: Life::Running
-                }],
+                agents: vec![word("finch", Life::Running, 1_000)],
             }],
             "the unapproved agent `added` and Kim's word about `finch` are both left out"
         );
+        assert_eq!(r.latest["m-sam"].len(), 1, "`added` isn't even kept");
         // Once the host removes the agent, the report about it counts for nothing.
         assert!(r.heard(&[pair("m-kim", "scout")]).is_empty());
         r.retain(|m| m != "m-sam");
@@ -286,15 +368,11 @@ mod tests {
     fn a_report_that_is_not_one_is_refused_and_keeps_the_last() {
         let k = key();
         let mut r = Reports::default();
-        assert!(r.take(&k, "r1", "m", body(&report(&k, "r1", &[ended("finch")])), 5));
+        let listed = [pair("m", "finch")];
+        let mut take = |body: &str, at| r.take(&k, "r1", ("m", body), at, &listed);
+        assert!(take(body(&report(&k, "r1", &[ended("finch")])), 5));
         let other = key();
-        assert!(!r.take(
-            &k,
-            "r1",
-            "m",
-            body(&report(&other, "r1", &[run("finch")])),
-            6
-        ));
+        assert!(!take(body(&report(&other, "r1", &[run("finch")])), 6));
         let host_sealed = k.seal(
             Sender::Host,
             "presence",
@@ -302,10 +380,7 @@ mod tests {
             PART,
             br#"{"v":1,"agents":[]}"#,
         );
-        assert!(
-            !r.take(&k, "r1", "m", &host_sealed, 6),
-            "only a member's own seal"
-        );
+        assert!(!take(&host_sealed, 6), "only a member's own seal");
         let cursor = k.seal(
             Sender::Guest,
             "presence",
@@ -313,7 +388,7 @@ mod tests {
             "cursor",
             br#"{"v":1,"agents":[]}"#,
         );
-        assert!(!r.take(&k, "r1", "m", &cursor, 6));
+        assert!(!take(&cursor, 6));
         let v2 = k.seal(
             Sender::Guest,
             "presence",
@@ -321,7 +396,7 @@ mod tests {
             PART,
             br#"{"v":2,"agents":[]}"#,
         );
-        assert!(!r.take(&k, "r1", "m", &v2, 6));
+        assert!(!take(&v2, 6));
         let many: Vec<String> = (0..65).map(|i| format!("a{i}")).collect();
         let long = k.seal(
             Sender::Guest,
@@ -330,16 +405,17 @@ mod tests {
             PART,
             &serde_json::to_vec(&serde_json::json!({"v": 1, "agents": many.iter().map(|n| serde_json::json!({"name": n, "state": "running"})).collect::<Vec<_>>()})).unwrap(),
         );
-        assert!(!r.take(&k, "r1", "m", &long, 6));
-        let heard = r.heard(&[pair("m", "finch")]);
-        assert_eq!((heard[0].at, heard[0].agents[0].state), (5, Life::Ended));
+        assert!(!take(&long, 6));
+        assert_eq!(r.heard(&listed)[0].agents, [word("finch", Life::Ended, 5)]);
     }
 
     #[test]
-    fn reports_closer_than_five_seconds_are_not_opened() {
+    fn a_person_has_at_most_four_reports_opened_in_five_seconds() {
         let mut r = Reports::default();
         let t = Instant::now();
-        assert!(r.may_open("m", t));
+        for _ in 0..4 {
+            assert!(r.may_open("m", t));
+        }
         assert!(!r.may_open("m", t + Duration::from_secs(4)));
         assert!(r.may_open("other", t + Duration::from_secs(4)));
         assert!(r.may_open("m", t + Duration::from_secs(5)));

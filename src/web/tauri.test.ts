@@ -102,16 +102,17 @@ it('shows an Owner’s word on their own listed agents only, in memory, and drop
     // Sam's own word counts, for the agent the host lists, not one it doesn't.
     f.frame({ type: 'presence', from: 'm1', body: report([{ name: 'scout', state: 'running' }, { name: 'ghost', state: 'running' }]) });
     await vi.waitFor(async () => expect((await status()).owner_heard).toEqual([
-      { member: 'm1', at: 1000, agents: [{ name: 'scout', state: 'running' }] },
+      { member: 'm1', agents: [{ name: 'scout', state: 'running', at: 1000 }] },
     ]));
-    // A second word within five seconds isn't opened.
+    // Four within five seconds are opened, as from several of Sam's Macs; a fifth isn't.
+    for (const _ of [2, 3, 4]) f.frame({ type: 'presence', from: 'm1', body: report([{ name: 'scout', state: 'running' }]) });
     f.frame({ type: 'presence', from: 'm1', body: report([{ name: 'scout', state: 'ended' }]) });
     // Parts this browser doesn't know, from the host or someone else, change nothing and break nothing.
     f.frame({ type: 'presence', from: 'm1', body: report([], 'mystery') });
     f.frame({ type: 'presence', from: f.host, body: seal(f.key, 'host', 'presence', f.room, 'later-part', bytes({ v: 9 })) });
     f.frame({ type: 'presence', from: 'm2', body: 'owner-agents.v2.not-sealed' });
     await new Promise((resolve) => setTimeout(resolve, 20));
-    expect((await status()).owner_heard).toEqual([{ member: 'm1', at: 1000, agents: [{ name: 'scout', state: 'running' }] }]);
+    expect((await status()).owner_heard).toEqual([{ member: 'm1', agents: [{ name: 'scout', state: 'running', at: 1000 }] }]);
     expect(f.send).not.toHaveBeenCalled();
     // None of it is kept in the browser's storage.
     const saved = JSON.stringify(await f.store.rooms(f.person));
