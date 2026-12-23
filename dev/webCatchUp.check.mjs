@@ -81,7 +81,8 @@ async function run(engine, name) {
       for (const f of backlog) if (JSON.parse(f).seq > said.since) socket.send(f);
     }));
     const page = await context.newPage();
-    page.on('pageerror', (e) => errors.push(e.message));
+    // The browser's notice that a resize is measured in the next frame instead; WebKit gives it now and then.
+    page.on('pageerror', (e) => { if (!e.message.startsWith('ResizeObserver loop')) errors.push(e.message); });
     await page.goto(app);
     await page.getByRole('button', { name: /^Join project/ }).waitFor();
     await page.evaluate(() => sessionStorage.setItem('yoke.pkce', JSON.stringify({ state: 'catch-up', verifier: 'v'.repeat(43) })));

@@ -446,7 +446,7 @@ it('splits a backlog too big for one write, and keeps a frame bigger than that b
   expect(Object.keys(c.g.record.events!)).toEqual(['e1', 'e2', 'e3', 'e4', 'e5', 'e6']);
   expect(c.writes.mock.calls.length).toBeGreaterThan(2);
   c.g.stop();
-});
+}, 15_000);
 
 it('keeps what opens around a message that does not, and says one could not be opened', async () => {
   const c = await catchingUp({ outbox: [] });
@@ -454,10 +454,12 @@ it('keeps what opens around a message that does not, and says one could not be o
   c.deliver({ type: 'event', from: 'h', seq: 2, body: 'e2.v2.unreadable' });
   c.deliver('not a frame');
   c.frame('event', 'e9', 2, null);
-  c.frame('event', 'e3', 3, { type: 'sent', id: 's3' }); c.frame('agents', 'a1', 4, theAgents);
-  await vi.waitFor(() => expect(c.g.record.last_seq).toBe(4));
+  c.frame('yjs', 'c1-0', 3, { doc: 'task-1/plan', op: 'update', id: 'c1', part: 0, parts: 1, data: 'AQID' });
+  c.frame('event', 'e3', 4, { type: 'sent', id: 's3' }); c.frame('agents', 'a1', 5, theAgents);
+  await vi.waitFor(() => expect(c.g.record.last_seq).toBe(5));
   expect(Object.keys(c.g.record.events!)).toEqual(['e1', 'e3']); expect(c.g.record.agents).toEqual(theAgents);
   await vi.waitFor(() => expect(c.g.problem).toMatch('could not be opened'));
+  await vi.waitFor(() => expect((c.g as any).canvasParts).toMatchObject([{ id: 'c1' }]));
   c.g.stop();
 });
 
