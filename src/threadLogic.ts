@@ -2,7 +2,7 @@
 // quote of it (replyLogic.ts), so nothing else is stored: an older quoted reply is in a thread too.
 import { decodeReply } from "./replyLogic";
 import { isHelpTurn } from "./help";
-import type { Author, Turn } from "./thread";
+import type { Author, ChatEvent, Turn } from "./thread";
 
 /** One message with every delivery of it. */
 export type TurnGroup = [Turn, ...Turn[]];
@@ -108,6 +108,49 @@ export function summarize(root: TurnGroup, replies: readonly TurnGroup[], mine: 
   }
   sum.count = said.length;
   return sum;
+}
+
+/** A whole thread's secret link is a message's, under its first message's id with this before it. */
+const THREAD_LINK = "thread-";
+export const threadLinkId = (root: string): string => `${THREAD_LINK}${root}`;
+/** The first message of the thread a link's id is for; null when it is for one message. */
+export const threadLinked = (id: string): string | null => (id.startsWith(THREAD_LINK) ? id.slice(THREAD_LINK.length) : null);
+
+const privates = new WeakMap<readonly ChatEvent[], Set<string>>();
+/** The messages only the host may see, by id, which no secret link may hold: their iMessages, and
+ *  what quotes one. Yoke marks the first two in their text; an answer has its message's id. */
+export function privateIds(events: readonly ChatEvent[]): ReadonlySet<string> {
+  let ids = privates.get(events);
+  if (ids) return ids;
+  privates.set(events, (ids = new Set()));
+  for (const e of events) {
+    if (e.type === "sent" && (e.text.includes("<!-- yoke:imessage") || ids.has(decodeReply(e.context)?.id ?? ""))) ids.add(e.id);
+  }
+  return ids;
+}
+
+/** When a message in a shared thread was written, with the zone, since anyone may read it. */
+export const threadTime = (at: number): string =>
+  new Date(at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" });
+
+/** `text` with nothing left open that would take in the messages after it: a code block, or one of
+ *  Yoke's marks, whose words the link leaves out to the end (`shared_text` in item_share_snapshots.rs). */
+function closed(text: string): string {
+  const words = text.replace(/<!--\s*yoke:[\s\S]*$/, "").trim();
+  let fence = "";
+  // As the link's page reads them (`formatted` in relay/src/shared-item-client.js).
+  for (const line of words.split(/\r\n?|\n/)) {
+    if (!fence) fence = /^\s*(`{3,}|~{3,})/.exec(line)?.[1] ?? "";
+    else if (line.trimStart().startsWith(fence)) fence = "";
+  }
+  return fence ? `${words}\n${fence}` : words;
+}
+
+/** A thread as its link's page reads it: every message in turn, under who wrote it and when. The
+ *  link's title says that of the first, so its card starts with the first's words; the
+ *  card stops at the first line between messages (`first_message` in item_share_preview.rs). */
+export function threadText(rows: readonly { who: string; at: number; text: string }[]): string {
+  return rows.map((r, i) => `${i ? `**${r.who}** · ${threadTime(r.at)}\n\n` : ""}${closed(r.text)}`).join("\n\n---\n\n");
 }
 
 export const repliesLabel = (n: number): string => (n ? `${n} ${n === 1 ? "reply" : "replies"}` : "See progress");

@@ -18,6 +18,7 @@ import { memberAvatar, photoAt } from "./photos";
 import { ASKED_AGAIN, ASKED_AGAIN_CHECK, LINK_LASTS, ROLE_CARDS, inviteMade, inviteState, inviteTitle, joinedText, lastsChangeable, lastsFrom, lastsValue, linkExpiry, linkFor, liveLinks, linkOn, personOutcome, revokedAllNote, waitingTitle, type InviteView, type LinkView, type RevokedAll } from "./shareLogic";
 import { icon, iconButton } from "./components/icons";
 import { beadLabel } from "./boardLogic";
+import { threadLinked } from "./threadLogic";
 import { oldLinks } from "./components/oldLinks";
 import { domainShare } from "./components/domainShare";
 import { Check, ChevronDown, Globe, History, Link, Mail, Users, X } from "lucide";
@@ -277,7 +278,7 @@ function requestRows(p: Project, r: RoomView): HTMLElement[] {
 /** Where someone asked to join from: the shared item, by its kind and id. */
 function requestFrom(x: JoinRequest): string {
   if (!x.item) return "Asked from a shared link";
-  if (x.item.kind === "message") return `Asked from msg-${x.item.id}`;
+  if (x.item.kind === "message") return threadLinked(x.item.id) === null ? `Asked from msg-${x.item.id}` : "Asked from a thread's link";
   return `Asked from ${beadLabel(x.item.id, x.item.kind === "epic")}`;
 }
 

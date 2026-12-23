@@ -7462,7 +7462,8 @@ fn item_share_snapshot(
         .with_epics(refs.iter().filter(|r| r.epic).map(|r| r.id.as_str()));
     snapshot.preview = match target.kind {
         item_shares::Kind::Message => {
-            message_preview(bridge, words.author, &text, &words.who, names.clone(), &ids)
+            let text = item_share_preview::first_message(&target.id, &text);
+            message_preview(bridge, words.author, text, &words.who, names.clone(), &ids)
         }
         _ => None,
     };
