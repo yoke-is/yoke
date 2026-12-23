@@ -74,6 +74,7 @@ pub mod library_room;
 pub mod limit_move;
 pub mod links;
 mod local_web;
+pub mod log_copy;
 pub mod machines;
 mod memory_credits;
 pub mod memory_store;
