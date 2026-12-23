@@ -12,9 +12,8 @@ import { trustedSvg } from "../trustedMarkup";
 
 const SVG: Record<KindKey, string> = { claude, codex, gemini, antigravity, grok };
 
-/** `name`: what a hover and a screen reader say, where the mark stands for one agent. */
-export function kindIcon(k: Kind, name = k.label): HTMLElement {
-  const span = h("span", { class: "kind", title: name, role: "img", "aria-label": name });
+export function kindIcon(k: Kind): HTMLElement {
+  const span = h("span", { class: "kind", title: k.label, role: "img", "aria-label": k.label });
   // Bundled files from this repo, not data from an agent.
   span.append(trustedSvg(SVG[k.key]));
   span.querySelector("title")?.remove();

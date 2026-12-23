@@ -24,11 +24,6 @@ describe("an agent kind's mark", () => {
     }
   });
 
-  it("says an agent's name instead when given one", () => {
-    const el = kindIcon(kindOf("claude")!, "researcher-1");
-    expect([el.getAttribute("aria-label"), el.title]).toEqual(["researcher-1", "researcher-1"]);
-  });
-
   it("draws each kind's own logo, not one shared picture", () => {
     const shapes = ["claude", "codex", "gemini", "antigravity", "grok"].map((b) => kindIcon(kindOf(b)!).innerHTML);
     expect(new Set(shapes).size).toBe(shapes.length);

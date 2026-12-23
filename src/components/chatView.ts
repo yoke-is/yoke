@@ -633,7 +633,10 @@ function participantFace(p: Project, who: ThreadSummary["who"][number]): HTMLEle
   const name = who.agent && who.agent !== turn.cook ? who.agent : turn.bot || turn.cook || !target ? turn.label : conciergeName(target);
   const kind = kindOf(agent?.backend);
   if (!kind) return memberAvatar(initials(name), name);
-  return h("span", { class: "thread-agent" }, kindIcon(kind, name));
+  const mark = kindIcon(kind);
+  mark.title = name;
+  mark.setAttribute("aria-label", name);
+  return h("span", { class: "thread-agent" }, mark);
 }
 
 /** The open thread's messages: the first, what answers it, and what is still being sent. How the
@@ -1554,7 +1557,7 @@ const openFolds = new Set<string>();
 function updatesFold(keys: string[], names: string[], senders: (AgentState | undefined)[], nodes: Node[]): HTMLElement {
   const key = keys[0];
   const kinds = [...new Map(senders.flatMap((a) => { const k = kindOf(a?.backend); return k ? [[k.key, k] as const] : []; })).values()];
-  const summary = focusKeyed(h("summary", { class: "chat-fold-line" }, ...kinds.map((k) => kindIcon(k)), h("span", {}, foldLabel(names))), `chat-fold:${key}`);
+  const summary = focusKeyed(h("summary", { class: "chat-fold-line" }, ...kinds.map(kindIcon), h("span", {}, foldLabel(names))), `chat-fold:${key}`);
   const box = h("details", { class: "chat-fold", "data-fold": key }, summary, h("div", { class: "chat-fold-body" }, ...nodes)) as HTMLDetailsElement;
   box.open = keys.some((k) => openFolds.has(k));
   const keep = (open: boolean) => void (open ? openFolds.add(key) : keys.forEach((k) => openFolds.delete(k)));
