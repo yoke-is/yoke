@@ -238,7 +238,7 @@ function personMentionPill(p: Project, m: PersonMention, written: string): HTMLE
   const who = mentionAuthor(m.person, isGuestIn(p.id));
   if (!who) return h("span", { class: "mention person-mention", title: m.label }, face, written);
   const pill = pressesPanel(button([face, written], () => togglePersonPanel(p, who), "mention person-mention"), p, who);
-  pill.setAttribute("title", m.label);
+  pill.setAttribute("aria-description", m.label);
   return pill;
 }
 

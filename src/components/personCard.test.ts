@@ -303,14 +303,37 @@ describe("a person's card", () => {
     expect(card()).toBeNull();
   });
 
-  it("keeps the name's own tooltip out of its way, and gives it back", () => {
+  it("leaves the name itself as it was drawn, with no tooltip to show over the card", () => {
     const { pill } = line(sam);
-    expect(pill.title).toBe("About Sam Lee");
+    const drawn = pill.cloneNode(true);
+    expect(pill.hasAttribute("title")).toBe(false);
+    expect(pill.getAttribute("aria-description")).toBe("About Sam Lee");
     over(pill);
     rest();
-    expect(pill.hasAttribute("title")).toBe(false);
-    leave();
-    expect(pill.title).toBe("About Sam Lee");
+    expect(card()).not.toBeNull();
+    expect(pill.isEqualNode(drawn)).toBe(true);
+  });
+
+  it("isn't a dialog: Back and the update check take those for something open to finish", () => {
+    const { pill } = line(sam);
+    over(pill);
+    rest();
+    expect(document.querySelector("[role=dialog], dialog[open]")).toBeNull();
+    expect(card()!.getAttribute("role")).toBe("group");
+  });
+
+  it("on Escape between two people, doesn't open the next one's either", () => {
+    const one = line(sam, 400);
+    const two = line(ana, 300);
+    over(one.pill);
+    rest();
+    over(two.face);
+    rest(100);
+    key(document.body, "Escape");
+    expect(card()).toBeNull();
+    over(two.pill);
+    rest();
+    expect(card()).toBeNull();
   });
 });
 
@@ -416,10 +439,57 @@ describe("a person's card across redraws", () => {
     const again = line(sam);
     redrawPersonCard();
     expect(card()).not.toBeNull();
-    expect(again.pill.hasAttribute("title")).toBe(false);
     again.el.remove();
     redrawPersonCard();
     expect(card()).toBeNull();
+  });
+
+  it("goes on from the same place of several: their second name in a message, in the thread panel", () => {
+    const thread = document.createElement("aside");
+    thread.className = "thread-panel";
+    const draw = (id: string, top: number) => {
+      const l = line(sam, top);
+      l.el.dataset.msg = id;
+      const second = personPill(p, sam);
+      l.words.append(second);
+      at(second, 500, top, 80, 20);
+      return { ...l, second };
+    };
+    const inChat = draw("m1", 300);
+    const was = draw("m1", 500);
+    document.body.append(thread);
+    thread.append(was.el);
+    over(was.second);
+    rest();
+    expect(card()!.style.left).toBe("500px");
+    was.el.remove();
+    const now = draw("m1", 480);
+    thread.append(now.el);
+    redrawPersonCard();
+    expect(card()!.style.left).toBe("500px");
+    expect(card()!.style.top).toBe("314px");
+    // The chat no longer shows its own copy: the thread's is still the same one.
+    now.el.remove();
+    inChat.el.remove();
+    const last = draw("m1", 460);
+    thread.append(last.el);
+    redrawPersonCard();
+    expect(card()!.style.top).toBe("294px");
+    // Nor is the chat's copy the thread's: with the thread's gone, so is the card.
+    last.el.remove();
+    draw("m1", 300);
+    redrawPersonCard();
+    expect(card()).toBeNull();
+  });
+
+  it("stays beside the picture when it was opened from the picture", () => {
+    const was = line(sam);
+    over(was.face);
+    rest();
+    was.el.remove();
+    line(sam);
+    redrawPersonCard();
+    expect(card()!.style.left).toBe("260px");
   });
 
   it("closes when the name scrolls away from it, unless the pointer is on the card", () => {

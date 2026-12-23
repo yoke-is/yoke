@@ -19,7 +19,8 @@ export const personOf = (pill: Element) => stands.get(pill);
 export function personPill(p: Project, who: Author): HTMLElement {
   const facts = factsIn(p, who);
   const pill = pressesPanel(button(h("b", {}, facts.name), () => togglePersonPanel(p, who), "person-pill"), p, who);
-  pill.setAttribute("title", `About ${facts.name}`);
+  // Not a `title`: its tooltip would show over their card (personCard.ts).
+  pill.setAttribute("aria-description", `About ${facts.name}`);
   return pill;
 }
 

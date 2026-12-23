@@ -78,6 +78,38 @@ describe("a person's name on a kept message", () => {
     expect(pill().getAttribute("aria-pressed")).toBe("false");
   }, 20_000);
 
+  it("keeps the message as it is while their card is open and the chat is drawn anew", async () => {
+    const { chat } = await import("../chat");
+    const view = await import("./chatView");
+    const { installPersonCard, redrawPersonCard, CARD_OPEN_MS } = await import("./personCard");
+    installPersonCard();
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      return this.classList.contains("person-pill") ? new DOMRect(300, 400, 80, 20) : new DOMRect(0, 0, 0, 0);
+    });
+    const draw = () => {
+      document.querySelector("main.chat")?.remove();
+      document.body.prepend(view.chatView(p as never));
+      redrawPersonCard();
+    };
+    const sent = { type: "sent", id: "s1", at: 1, text: "can you check the copy?", to: "p", label: "AD", author: { id: "m1", name: "Mark Smith", role: "guest" } };
+    chat.threads.set("p", [sent] as never);
+    for (let i = 0; i < 3; i++) {
+      draw();
+      await settle();
+    }
+    const msg = () => document.querySelector(".msg .who .person-pill")!;
+    const first = msg();
+    first.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
+    await new Promise((r) => setTimeout(r, CARD_OPEN_MS + 50));
+    expect(document.querySelector(".person-card")).not.toBeNull();
+    // A changed roster draws every message again.
+    app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }, { name: "new", role: "eng" }] });
+    draw();
+    expect(msg()).toBe(first);
+    expect(document.querySelector(".person-card")).not.toBeNull();
+    vi.restoreAllMocks();
+  }, 20_000);
+
   it("an @mention of them in a kept reply says the same, and follows a panel opened from elsewhere", async () => {
     const { chat } = await import("../chat");
     const view = await import("./threadTestHelpers");

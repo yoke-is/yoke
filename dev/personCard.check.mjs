@@ -39,7 +39,7 @@ async function check(kind, name) {
     await card.locator('.face').waitFor();
     assert.equal(await card.locator('.person-card-name').innerText(), 'Priya Nair');
     assert.equal(await card.getByRole('button').innerText(), 'Message Priya');
-    assert.match(await card.ariaSnapshot(), /dialog "About Priya Nair"/);
+    assert.match(await card.ariaSnapshot(), /group "About Priya Nair"/);
     const wide = (l) => l.evaluate((el) => el.getBoundingClientRect().width);
     const face = pill.locator('xpath=preceding-sibling::*[contains(@class, "member-avatar")]');
     assert.ok(await wide(card.locator('.member-avatar')) >= 2 * await wide(face), 'the picture is at least twice the size');

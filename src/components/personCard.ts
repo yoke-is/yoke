@@ -19,16 +19,22 @@ export const CARD_OPEN_MS = 350;
 export const CARD_LEAVE_MS = 250;
 
 const PILL = ":is(.person-pill, .person-mention)[data-person-role]";
+/** The picture beside a name on a message. */
+const FACE = ".who > .member-avatar";
 /** Where words are written: the card never covers these. */
 const WRITING = ".composer-wrap, .dm-compose, .vc";
 const FIELD = "input, textarea, [contenteditable=''], [contenteditable='true']";
+
+/** Which of a person's names in the page one is: the same message can be in the chat and in the thread
+ *  panel, and can name them more than once. */
+interface Place { msg: string; thread: boolean; nth: number }
 
 interface Shown {
   pill: HTMLElement;
   /** What the card is beside: the name, or the picture the pointer is on. */
   beside: HTMLElement;
-  /** The pill's own tooltip, taken off while the card says more. */
-  title: string | null;
+  /** Where the name is, to find its copy when its message is drawn again. */
+  place: Place;
   /** Opened by the keyboard, so only the keyboard's leaving closes it. */
   keys: boolean;
   el: HTMLElement;
@@ -58,7 +64,7 @@ function nameAt(target: EventTarget | null): { pill: HTMLElement; beside: HTMLEl
   if (!(target instanceof Element)) return null;
   const pill = target.closest<HTMLElement>(PILL);
   if (pill) return { pill, beside: pill };
-  const face = target.closest<HTMLElement>(".who > .member-avatar");
+  const face = target.closest<HTMLElement>(FACE);
   const next = face?.nextElementSibling;
   return face && next instanceof HTMLElement && next.matches(PILL) ? { pill: next, beside: face } : null;
 }
@@ -100,12 +106,11 @@ function close(hush = false) {
 function away(hush = false) {
   dontLeave();
   if (!shown) return;
-  const { pill, title, el } = shown;
+  const { pill, el } = shown;
   const focused = el.contains(document.activeElement);
   // Handing focus back to the name must not open its card again.
   if (hush || focused) quiet = keyOf(pill);
   shown = null;
-  if (title !== null) pill.title = title;
   if (focused && pill.isConnected) pill.focus();
   el.remove();
 }
@@ -153,10 +158,9 @@ function place(s: Shown) {
 function open(pill: HTMLElement, beside: HTMLElement, keys: boolean) {
   close();
   if (!pill.isConnected || !personOf(pill)) return;
-  const el = h("div", { class: "person-card", role: "dialog" });
-  const s: Shown = { pill, beside, title: pill.getAttribute("title"), keys, el, says: "", at: boxOf(beside) };
+  const el = h("div", { class: "person-card", role: "group" });
+  const s: Shown = { pill, beside, place: placeOf(pill), keys, el, says: "", at: boxOf(beside) };
   shown = s;
-  pill.removeAttribute("title");
   fill(s);
   document.body.append(el);
   place(s);
@@ -232,7 +236,10 @@ function keyDown(e: KeyboardEvent) {
   if (e.key === "Escape") {
     e.preventDefault();
     e.stopImmediatePropagation();
-    return close(true);
+    const next = opening?.pill;
+    close(true);
+    if (next) quiet = keyOf(next);
+    return;
   }
   if (e.key !== "Tab" || e.metaKey || e.ctrlKey || e.altKey) return;
   if (document.activeElement === pill && !e.shiftKey) {
@@ -273,13 +280,17 @@ export function installPersonCard(): void {
   window.addEventListener("resize", shifted);
 }
 
-/** The name's copy in the page now, when its message was drawn again. */
-function drawnAgain(s: Shown): HTMLElement | null {
-  const key = keyOf(s.pill);
-  const msg = s.pill.closest<HTMLElement>("[data-msg]")?.dataset.msg;
-  const near = msg ? document.querySelectorAll<HTMLElement>(`[data-msg="${CSS.escape(msg)}"] ${PILL}`) : [];
-  return [...near].find((x) => keyOf(x) === key) ?? null;
+const namesIn = (msg: string, thread: boolean, key: string | null) =>
+  [...document.querySelectorAll<HTMLElement>(`[data-msg="${CSS.escape(msg)}"] ${PILL}`)].filter((x) => keyOf(x) === key && !!x.closest(".thread-panel") === thread);
+
+function placeOf(pill: HTMLElement): Place {
+  const msg = pill.closest<HTMLElement>("[data-msg]")?.dataset.msg ?? "";
+  const thread = !!pill.closest(".thread-panel");
+  return { msg, thread, nth: namesIn(msg, thread, keyOf(pill)).indexOf(pill) };
 }
+
+/** The name's copy in the page now, when its message was drawn again. */
+const drawnAgain = ({ pill, place }: Shown): HTMLElement | undefined => namesIn(place.msg, place.thread, keyOf(pill))[place.nth];
 
 /** After each draw: say what is known now, and follow the name or go with it. */
 export function redrawPersonCard(): void {
@@ -288,10 +299,9 @@ export function redrawPersonCard(): void {
   if (!s.pill.isConnected) {
     const next = drawnAgain(s);
     if (!next) return close();
-    s.beside = next;
+    const face = next.previousElementSibling;
+    s.beside = s.beside !== s.pill && face instanceof HTMLElement && face.matches(FACE) ? face : next;
     s.pill = next;
-    s.title = next.getAttribute("title");
-    next.removeAttribute("title");
   }
   if (!fill(s)) return close();
   place(s);
