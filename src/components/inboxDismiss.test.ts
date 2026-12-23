@@ -23,7 +23,10 @@ const app = vi.hoisted(() => ({
     if (cmd === "hands_list" || cmd === "hands_refresh") return { items: core.hands };
     if (cmd === "bead_blocked_comments") return structuredClone(core.comments);
     if (!cmd.startsWith("inbox_dismiss")) return null;
-    if (core.hold) await core.hold;
+    // Only the first call waits: a later one that didn't queue behind it would overtake it.
+    const hold = core.hold;
+    core.hold = null;
+    if (hold) await hold;
     if (core.fail) throw new Error("disk full");
     if (cmd === "inbox_dismiss") {
       const item = args!.item as Item;
@@ -171,6 +174,20 @@ it("a repeat of the same question or Unblock note stays dismissed", async () => 
   core.comments["t-1"].push(unblock("approve the release"));
   w = await open();
   expect(w.badge()).toBe(0);
+});
+
+it("the badge counts a dismissed task's new ask with the Inbox closed", async () => {
+  kinds["labelled task"].wait();
+  const w = await open();
+  dismissButtons()[0].click();
+  await w.settle();
+  kinds["labelled task"].anew!();
+  // A new window that only draws the sidebar.
+  vi.resetModules();
+  await (await import("../inboxDismissed")).loadDismissed();
+  const { inboxBadge } = await import("./inboxView");
+  for (let i = 0; i < 4; i++) { inboxBadge(); await new Promise((r) => setTimeout(r)); }
+  expect(inboxBadge()).toBe(1);
 });
 
 it("an ask that stopped and came later in the same words is new", async () => {
