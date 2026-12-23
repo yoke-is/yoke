@@ -671,7 +671,7 @@ A task a Mac's agent works on is leased to that Mac (`relay/src/leases.ts`). The
 connection ([Nodes](#nodes)) and renews it with each ping. No released app does yet.
 
 - **Taking** an `open` task makes it `in_progress` with the agent as its assignee; finishing closes it.
-- **Takeover:** a lease not renewed for `LEASE_MINUTES` (default 10) ends (`lease.ended`), and the task is `open` again
+- **Takeover:** a lease not renewed for `LEASE_MINUTES` (default 10, at least 3) ends (`lease.ended`), and the task is `open` again
   for any member's agent, unless someone has since changed its status or assignee. Another Mac taking it is
   `lease.takeover`, whose `data` says who has it and `from` whom. It gets the task and its lease, never what the first agent could open.
 - **Fencing:** each take has a higher `fence`. What a Mac sends under an old one is 409 `stale_lease`.
