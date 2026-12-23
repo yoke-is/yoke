@@ -166,7 +166,7 @@ def main():
     tracker(repo, "hooks", "install", "--beads", "--chain")
     observations["image_hooks_path"] = run(repo, ["git", "config", "--get", "core.hooksPath"]).stdout.strip()
     check("Git resolves image hooks inside the copied tracker",
-          Path(observations["image_hooks_path"]).resolve() == (target / "hooks").resolve())
+          (repo / observations["image_hooks_path"]).resolve() == (target / "hooks").resolve())
     for cwd in (repo, peer):
         calls = (root / "hook-calls").read_text().count("image-called\n")
         proc = run(cwd, ["git", "commit", "--allow-empty", "-m", "Synthetic image hook probe"], ok=False)
