@@ -49,13 +49,13 @@ describe("the lists", () => {
 describe("lookup", () => {
   const byPr = { sha: sha("a"), pr: 7 }, direct = { sha: sha("a"), pr: null };
   // Answers as GitHub does: the co-authors of a PR's commits only when they are asked for.
-  const github = (main, pr, asked = []) => async (_url, init) => {
+  const github = (main, pr, asked = [], numbered = {}) => async (_url, init) => {
     const query = JSON.parse(init.body).query;
     asked.push(query);
     const brief = pr && { ...pr, commits: { nodes: pr.commits.nodes.map(({ commit: c }) => ({ commit: { parents: c.parents, author: c.authors.nodes[0] } })) } };
-    return Response.json({ data: { repository: query.includes("c0:") ? { c0: main, p0: brief } : { p0: pr } } });
+    return Response.json({ data: { repository: query.includes("c0:") ? { c0: main, p0: brief } : query.includes("p0:") ? { p0: pr } : Object.fromEntries([...query.matchAll(/(n(\d+)):/g)].map(([, k, n]) => [k, numbered[n] ?? null])) } });
   };
-  const credited = async (entry, found, main = commit(person)) => ids(...(await lookup([entry], "t", entry.pr ? github(main, found) : answering({ c0: found }), lists))[0]);
+  const credited = async (entry, found, main = commit(person), numbered = {}) => ids(...(await lookup([entry], "t", entry.pr ? github(main, found, [], numbered) : answering({ c0: found }), lists))[0]);
   it("never credits whoever opened, merged or committed a PR that others wrote, or its Accountable person", async () => {
     // As GitHub gives a squash merge: the opener is the author of the commit on main.
     const opener = { author: person, mergedBy: person, body: "Accountable: ada" };
@@ -75,18 +75,25 @@ describe("lookup", () => {
     expect(asked).toHaveLength(1);
     expect(asked.join()).not.toContain("authors(first: 10)");
   });
-  it("doesn't credit another PR's squash that this PR carries", async () => {
+  const before = "2026-12-09T00:00:00Z", after = "2026-12-11T00:00:00Z";
+  it("doesn't credit the squash of a PR that landed before this one", async () => {
     const from = (message) => ({ ...commit(person), message });
-    expect(await credited(byPr, pull([commit(shared), from("Board: drag cards (#3)\n\nMore about (#7)")]))).toEqual([]);
-    expect(await credited(byPr, pull([commit(shared), from("Board: drag cards (#3)")]), commit(shared)), "nor when main's commit names only the shared account").toEqual([]);
-    expect(await credited(byPr, pull([from("Undo what #3 did")]))).toEqual(["gh-11"]);
-    expect(await credited(byPr, pull([from("Board: drag cards (#7)")]))).toEqual(["gh-11"]);
+    const three = (o = {}) => ({ 3: { number: 3, mergedAt: before, baseRefName: "main", ...o } });
+    const squash = pull([commit(shared), from("Board: drag cards (#3)\n\nMore about (#7)")]);
+    expect(await credited(byPr, squash, commit(person), three())).toEqual([]);
+    expect(await credited(byPr, squash, commit(shared), three()), "nor when main's commit names only the shared account").toEqual([]);
+    expect(await credited(byPr, squash, commit(person), three({ baseRefName: "ada/part-two" })), "merged into this PR's branch: it lands here").toEqual(["gh-11"]);
+    expect(await credited(byPr, squash, commit(person), three({ mergedAt: null })), "never merged").toEqual(["gh-11"]);
+    expect(await credited(byPr, squash), "an issue's number").toEqual(["gh-11"]);
+    expect(await credited(byPr, pull([from("Undo it\n\nSee (#3)")]), commit(person), three()), "named in the body only").toEqual(["gh-11"]);
+    expect(await credited(byPr, pull([from("Board: drag cards (#7)")]), commit(person), { 7: { number: 7, mergedAt: before, baseRefName: "main" } })).toEqual(["gh-11"]);
   });
-  it("doesn't credit a stacked PR's base commits, which were merged with an earlier PR", async () => {
-    const also = (number, mergedAt) => ({ ...commit(person), message: "x", associatedPullRequests: { nodes: [{ number: 7, mergedAt: "2026-12-10T00:00:00Z" }, { number, mergedAt }] } });
-    expect(await credited(byPr, pull([commit(shared), also(6, "2026-12-09T00:00:00Z")]))).toEqual([]);
-    expect(await credited(byPr, pull([also(8, "2026-12-11T00:00:00Z")]))).toEqual(["gh-11"]);
-    expect(await credited(byPr, pull([also(8, null)]))).toEqual(["gh-11"]);
+  it("doesn't credit a stacked PR's base commits, which landed with an earlier PR", async () => {
+    const also = (mergedAt, baseRefName = "main") => ({ ...commit(person), message: "x", associatedPullRequests: { nodes: [{ number: 7, mergedAt: "2026-12-10T00:00:00Z", baseRefName: "main" }, { number: 6, mergedAt, baseRefName }] } });
+    expect(await credited(byPr, pull([commit(shared), also(before)]))).toEqual([]);
+    expect(await credited(byPr, pull([also(before, "ada/part-two")]))).toEqual(["gh-11"]);
+    expect(await credited(byPr, pull([also(after)]))).toEqual(["gh-11"]);
+    expect(await credited(byPr, pull([also(null)]))).toEqual(["gh-11"]);
   });
   it("doesn't credit a merge inside the PR", async () => {
     expect(await credited(byPr, pull([commit(shared), commit(person, [], 2)]))).toEqual([]);

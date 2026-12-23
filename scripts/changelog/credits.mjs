@@ -8,7 +8,7 @@
 // to an account in PEOPLE, as its author or in a Co-authored-by line. For a change that landed as a PR those
 // are the PR's own commits, up to its first 100: a squash merge names whoever opened the PR as its author, whoever wrote it.
 // Merges inside the PR don't count, since anyone can press Update branch, nor do commits it only carries from
-// another PR (a stacked branch, or main's commits replayed). A commit pushed without a PR speaks for itself. Everything else is "unknown", said openly:
+// a PR that landed on main before it (a stacked branch, or main's commits replayed). A commit pushed without a PR speaks for itself. Everything else is "unknown", said openly:
 //   - SHARED accounts, which many people's agents commit from, so the account proves nothing;
 //   - AGENTS, and commits GitHub ties to no account;
 //   - a PR that was never merged. (Its merge commit isn't compared with the entry's: main's early history was
@@ -50,7 +50,8 @@ const USER = "user { login databaseId }";
 // read with ALL. CI has 1,000 points an hour. ALL's message is read for its first line only: it can hold
 // email addresses, which go nowhere from here.
 const ONE = `parents { totalCount } author { ${USER} }`;
-const ALL = `parents { totalCount } authors(first: 10) { nodes { ${USER} } } message associatedPullRequests(first: 5) { nodes { number mergedAt } }`;
+const LANDED = "number mergedAt baseRefName";
+const ALL = `parents { totalCount } authors(first: 10) { nodes { ${USER} } } message associatedPullRequests(first: 5) { nodes { ${LANDED} } }`;
 const commitsOf = (pr, fields) => `pullRequest(number: ${pr}) { number mergedAt commits(first: 100) { nodes { commit { ${fields} } } } }`;
 
 async function ask(fields, token, fetcher) {
@@ -70,16 +71,16 @@ async function ask(fields, token, fetcher) {
 }
 
 const usersOf = (commits) => commits.flatMap((c) => c.authors.nodes.map((a) => a.user)).filter(Boolean);
-// Whether a PR only carries this commit: it is another PR's squash, or was in a PR merged before this one.
-function carried(c, pull) {
-  const squash = c.message?.split("\n")[0].match(/\(#(\d+)\)\s*$/);
-  return (squash && Number(squash[1]) !== pull.number)
-    || (c.associatedPullRequests?.nodes ?? []).some((p) => p.number !== pull.number && p.mergedAt && p.mergedAt < pull.mergedAt);
-}
+// The PR a squash commit's subject names, as "(#12)" at its end. It can also be an issue's number.
+const squashOf = (c) => Number(c.message?.split("\n")[0].match(/\(#(\d+)\)\s*$/)?.[1]) || null;
+// Whether a PR only carries this commit: it is the squash of a PR that landed on main before this one, or was in
+// one. A PR merged into this PR's branch reaches main only here, so its commits count here.
+const carried = (c, pull, named) => [...(c.associatedPullRequests?.nodes ?? []), named.get(squashOf(c))]
+  .some((p) => p && p.number !== pull.number && p.baseRefName === "main" && p.mergedAt && p.mergedAt < pull.mergedAt);
 
 // The commits people wrote for a PR that was merged, each with its authors.
-const writtenIn = (pull) => (pull?.mergedAt ? pull.commits.nodes.map((n) => n.commit) : [])
-  .filter((c) => c.parents.totalCount < 2 && !carried(c, pull)).map((c) => ({ authors: c.authors ?? { nodes: [c.author] } }));
+const writtenIn = (pull, named = new Map()) => (pull?.mergedAt ? pull.commits.nodes.map((n) => n.commit) : [])
+  .filter((c) => c.parents.totalCount < 2 && !carried(c, pull, named)).map((c) => ({ authors: c.authors ?? { nodes: [c.author] } }));
 
 // The commits written for each entry ({ sha, pr }), in the order given; none when GitHub can't show any.
 export async function lookup(entries, token, fetcher = fetch, { shared, agents } = LISTS) {
@@ -92,10 +93,14 @@ export async function lookup(entries, token, fetcher = fetch, { shared, agents }
   // closely: the commit on main names co-authors and people who only merged or were carried in, all alike.
   const close = entries.flatMap(({ pr }, i) =>
     (pr && usersOf([first(`c${i}`), ...written[i]].filter(Boolean)).some((u) => ![shared, agents].some((l) => l.has(u.databaseId))) ? [i] : []));
-  for (let n = 0; n < close.length; n += 5) {
-    const part = close.slice(n, n + 5);
+  for (let at = 0; at < close.length; at += 5) {
+    const part = close.slice(at, at + 5);
     const second = await ask(part.map((i) => `p${i}: ${commitsOf(entries[i].pr, ALL)}`), token, fetcher);
-    for (const i of part) written[i] = writtenIn(second(`p${i}`));
+    const pulls = part.map((i) => second(`p${i}`));
+    const numbers = [...new Set(pulls.flatMap((p) => p?.commits.nodes.map((c) => squashOf(c.commit)) ?? []).filter(Boolean))];
+    const third = numbers.length ? await ask(numbers.map((n) => `n${n}: pullRequest(number: ${n}) { ${LANDED} }`), token, fetcher) : null;
+    const named = new Map(numbers.map((n) => [n, third(`n${n}`)]));
+    part.forEach((i, k) => { written[i] = writtenIn(pulls[k], named); });
   }
   return written;
 }
