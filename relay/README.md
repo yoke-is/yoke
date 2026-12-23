@@ -159,6 +159,30 @@ with a test that sums `cursor.rowsRead` over a fresh object built on a full stor
 `relay/test/relay.test.ts` does in "wakes a room with a full backlog reading only a few rows",
 as well as over the handler's own path.
 
+### Staging and production share one Cloudflare account
+
+`yoke-relay-staging` and `yoke-relay` run in one account, so whatever Cloudflare counts per
+account, staging can use up for production. On 2026-12-16 a staging bug read 5.4 million rows in a
+day, past the Free plan's 5 million a day, and Cloudflare refused both relays' storage until
+midnight UTC. Three rules keep that from happening again:
+
+- **Keep the account on Workers Paid.** It has no daily cap: it includes 25 billion rows read and
+  50 million written a month, then bills for more
+  ([pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/)). An account that
+  falls back to Free, after a failed payment say, gets the daily caps back.
+- **Never turn on a spending limit there** (Billing, Spend Management). It covers Workers or Durable
+  Objects across the whole account and can't be set for one Worker, so staging reaching it would
+  stop production too
+  ([spending limits](https://developers.cloudflare.com/billing/manage/spend-management/)). Use a
+  [budget alert](https://developers.cloudflare.com/billing/manage/budget-alerts/), which emails and
+  stops nothing.
+- **Bound what staging can read or spend in its own code and settings**, as the row-read tests above
+  and `SPEECH_MONTHLY_CHARS` in `wrangler.toml` do.
+
+On Workers Paid a separate account for staging would protect production from no daily cap, so there
+isn't one. Think again if production needs a spending limit, or if staging's use starts to cost
+real money.
+
 ## Identity (Clerk)
 
 Room routes use a Clerk OAuth access token, except for the public pages and shared-item reads described below. OAuth calls send it as
