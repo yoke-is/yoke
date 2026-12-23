@@ -64,6 +64,7 @@ import { loadPanes, paneHandle, showPanel, sideCollapsed } from "./components/pa
 import { profileOverlay } from "./profile";
 import { loadPerson, signInOverlay, signedIn, signedInPerson } from "./signin";
 import { logUiErrors } from "./uiErrors";
+import { showWindowTitle } from "./windowTitle";
 import { stopBar, watchStop } from "./stop";
 import { installShortcuts, shortcutSheet } from "./shortcuts";
 import { openSharedItem, watchSharedItemLinks } from "./sharedItemNavigation";
@@ -177,7 +178,9 @@ function renderWindow(came?: ReadonlySet<string>) {
     void loadBots();
   }
   inSettings = state.mode.kind === "settings";
-  if (state.role === "fresh" && state.mode.kind !== "settings") {
+  const starting = state.role === "fresh" && state.mode.kind !== "settings";
+  showWindowTitle(starting || inSetup() ? undefined : selectedProject());
+  if (starting) {
     // The form's fields are kept between renders; so is the focus and caret in them.
     keepingFocus(() => root.replaceChildren(...top, ...[welcome(start), signInOverlay()].filter((x) => x !== null)));
     return;
@@ -310,8 +313,9 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
     compact ? bar : nav, compact ? nav : bar, main, panel, taskPanel,
     settled(parts, "side handle", came, compact || sideCollapsed() ? null : paneHandle("side")), settled(parts, "panel handle", came, !compact && panel && !side ? paneHandle("panel") : null), liveOverlay(),
   ];
-  // Pause toolbar dialogs during Settings without discarding their drafts; its own modals remain available.
-  const dialog = state.mode.kind === "settings" ? null : dialogOverlay();
+  // Pause toolbar dialogs during Settings without discarding their drafts; its own modals remain available,
+  // Add agents opened from its Mac setup among them.
+  const dialog = dialogOverlay(state.mode.kind === "settings");
   const afterDialog = [
     allocationOverlay(), inboxCardOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()),
     reportModal(), shortClipModal(), shortcutSheet(), profileOverlay(), signInOverlay(),

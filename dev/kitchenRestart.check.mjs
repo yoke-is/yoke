@@ -1,6 +1,6 @@
 // Headless check of a project whose kitchen went down on its own (a Mac restart): the agents panel
 // says its agents are starting again, or that Yoke couldn't, with Try again and kitchen's error
-// only under Details; Try again brings the agents back.
+// only under Details; Try again brings the agents back. The same for another Mac's agents, by its name.
 //   python3 scripts/check-ui.py -- node dev/kitchenRestart.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -9,13 +9,13 @@ const out = process.argv[2] ?? '.';
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
 try {
   const errors = [];
-  const open = async (flag) => {
+  const open = async (flag, first = '.remote-cook-list') => {
     const page = await (await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 })).newPage();
     page.on('pageerror', (e) => errors.push(e.message));
     await page.goto(`${process.env.YOKE_MOCK_URL}?restart=${flag}`);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
     // The other Mac's agents under the note, read before any picture is taken.
-    await page.locator('.remote-cook-list').first().waitFor();
+    await page.locator(first).first().waitFor();
     return page;
   };
   const panel = (page) => page.locator('.restart-note, .restart-failed').first().locator('xpath=ancestor::*[contains(@class,"agents-panel") or contains(@class,"panel")][1]');
@@ -43,6 +43,18 @@ try {
   await failed.locator('.restart-failed').waitFor({ state: 'detached' });
   await failed.locator('.agents li, ul.agents').first().waitFor();
   await failed.screenshot({ path: `${out}/restart-retried.png`, animations: 'disabled' });
+
+  const macStarting = await open('mac-starting', '.remote-cooks .restart-note');
+  const agents = (page) => page.locator('.remote-cooks').first().locator('xpath=ancestor::*[contains(@class,"agents-panel") or contains(@class,"panel")][1]');
+  assert.equal((await macStarting.locator('.remote-cooks .restart-note').textContent()).trim(), 'Agents on imac are starting again.');
+  assert.doesNotMatch(await agents(macStarting).innerText(), /No Concierge in swarm|Couldn't read agents/);
+  await agents(macStarting).screenshot({ path: `${out}/mac-starting.png`, animations: 'disabled' });
+  const macFailed = await open('mac-failed', '.remote-cooks .restart-failed');
+  assert.ok((await macFailed.locator('.remote-cooks .restart-failed').innerText()).startsWith("Yoke couldn't start the agents on imac again."));
+  await agents(macFailed).screenshot({ path: `${out}/mac-failed.png`, animations: 'disabled' });
+  await macFailed.locator('.remote-cooks button.restart-retry').click();
+  await macFailed.locator('.restart-failed').waitFor({ state: 'detached' });
+  await macFailed.locator('.remote-cook-list').first().waitFor();
   assert.deepEqual(errors, []);
   console.log('kitchen restart check passed');
 } finally {

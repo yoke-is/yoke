@@ -1,5 +1,6 @@
 // What the Library view decides, apart from the DOM.
 
+
 export type LibraryKind = "file" | "text" | "url" | "audio";
 
 /** One item as the core lists it. */
@@ -21,6 +22,8 @@ export interface LibraryItem {
   host_added?: boolean;
   /** From the host to a Team lead: no Owner or the host added it, so the lead may change it. */
   lead_edit?: boolean;
+  /** The task or epic it was added on, by its tracker id. */
+  card?: string;
   added_by: string;
   added_at: number;
 }
@@ -69,12 +72,14 @@ export function readDensity(saved: string | null): Density {
   return DENSITIES.some((d) => d.key === saved) ? (saved as Density) : "normal";
 }
 
-/** Items whose title, text or address contains every word of `query`, case ignored. */
-export function matching(items: LibraryItem[], query: string): LibraryItem[] {
+/** Items whose title, text, address or card contains every word of `query`, case ignored. A card
+ *  is found by its id and by `cardName`, the name its pill shows (task-… or epic-…). */
+export function matching(items: LibraryItem[], query: string, cardName: (id: string) => string): LibraryItem[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   if (!words.length) return items;
   return items.filter((i) => {
-    const hay = `${i.title}\n${i.excerpt}\n${i.url ?? ""}`.toLowerCase();
+    const card = i.card ? `${i.card}\n${cardName(i.card)}` : "";
+    const hay = `${i.title}\n${i.excerpt}\n${i.url ?? ""}\n${card}`.toLowerCase();
     return words.every((w) => hay.includes(w));
   });
 }
@@ -256,4 +261,9 @@ export function applyChange(items: LibraryItem[], c: Omit<LocalChange, "turn">):
 export function withLocalChanges(list: LibraryItem[], changes: readonly LocalChange[], turn: number): { items: LibraryItem[]; pending: LocalChange[] } {
   const pending = changes.filter((c) => c.turn >= turn);
   return { items: pending.reduce(applyChange, list), pending };
+}
+
+/** The items added on card `id`, newest first, as the card lists them. */
+export function cardItems(items: readonly LibraryItem[], id: string): LibraryItem[] {
+  return items.filter((i) => i.card === id).sort((a, b) => b.added_at - a.added_at);
 }

@@ -800,9 +800,29 @@ describe("agents panel", () => {
     expect(el.querySelector(".hover-acts")).toBeNull();
     expect(css).not.toContain("hover-acts");
     expect(row(el, "Concierge").querySelector(".more-btn")).toBeNull();
-    expect((await menuOf("rev")).map((b) => b.textContent)).toEqual(["Keep paused on its limit", "Instructions", "Reset instructions", "Autonomy", "Retire"]);
+    expect((await menuOf("rev")).map((b) => b.textContent)).toEqual(["Open live view", "Keep paused on its limit", "Instructions", "Reset instructions", "Autonomy", "Retire"]);
     click(row(await panel(), "rev").querySelector("button.name"));
     expect((await panel()).querySelector<HTMLInputElement>("form.agent-rename input")!.value).toBe("rev");
+  });
+
+  it("starts an agent's ⋯ menu with Open live view and its icon, which never closes a view already open", async () => {
+    const { liveCook, closeLive } = await import("./liveView");
+    // Held with a note on why, which comes after it.
+    const st = app.state.status.get("p") as unknown as { agents: { name: string; blocked?: unknown }[] };
+    st.agents.find((a) => a.name === "ops")!.blocked = { reason: "Claude blocked, needs approval: Bash" };
+    await menuOf("ops");
+    const menu = row(await panel(), "ops").querySelector(".agent-menu")!;
+    expect(menu.querySelector(".held-details")).not.toBeNull();
+    expect([menu.firstElementChild!.textContent, menu.firstElementChild!.querySelector("svg.icon") !== null]).toEqual(["Open live view", true]);
+    try {
+      for (const _ of ["closed", "already open"]) {
+        await pick("ops", "Open live view");
+        expect(liveCook()).toEqual({ project: "p", cook: "ops" });
+      }
+      expect((await panel()).querySelector(".agent-menu")).toBeNull();
+    } finally {
+      closeLive();
+    }
   });
 
   it("renames the Concierge from its row, as the project's Concierge", async () => {
@@ -843,6 +863,28 @@ describe("agents panel", () => {
     );
     click([...row(el, "app").querySelectorAll("button")].find((b) => b.textContent === "Retire")!);
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_retire", { id: "p", cook: "app", warned: true }));
+  });
+
+  it("reads the same drawn again, even when the clock moves on during a draw", async () => {
+    const { chat } = await import("../chat");
+    const { autoRetire } = await import("../agents");
+    const { readsSame } = await import("../arrivalRedraw");
+    const start = Date.now();
+    chat.threads.set("p", [{ type: "sent", id: "m1", at: start - 60_000, text: "m1", to: "p", label: "Concierge" }]);
+    autoRetire.idleSince.set("p:rev", { since: start - 60_000, seen: start });
+    let step = 0, at = start;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => (at += step));
+    try {
+      const was = await panel();
+      expect(was.querySelector("[data-retires-at]")).not.toBeNull();
+      expect(was.querySelector(".oldest-wait [data-since]")).not.toBeNull();
+      step = 1;
+      expect(readsSame(was, await panel())).toBe(true);
+    } finally {
+      clock.mockRestore();
+      chat.threads.delete("p");
+      autoRetire.idleSince.delete("p:rev");
+    }
   });
 
   it("shows no retire countdown on the improver of a project that keeps improving", async () => {
@@ -914,7 +956,7 @@ describe("agents panel", () => {
     await pick("rev", "Keep");
     el = await panel();
     expect(row(el, "rev").querySelector(".ring, .now")).toBeNull();
-    expect((await menuOf("rev")).map((b) => b.textContent)).toEqual(["Auto-retire", "Keep paused on its limit", "Instructions", "Reset instructions", "Autonomy", "Retire"]);
+    expect((await menuOf("rev")).map((b) => b.textContent)).toEqual(["Open live view", "Auto-retire", "Keep paused on its limit", "Instructions", "Reset instructions", "Autonomy", "Retire"]);
     expect(JSON.parse(saved.get("yoke.kept")!)).toEqual(["p:rev"]);
     vi.unstubAllGlobals();
   });
@@ -929,13 +971,13 @@ describe("agents panel", () => {
     try {
       let el = await panel();
       expect(row(el, "rev").querySelector(".ring, .retire-line, .menu-note")).toBeNull();
-      expect((await menuOf("rev")).map((b) => b.textContent)).toEqual(["Keep", "Keep paused on its limit", "Instructions", "Reset instructions", "Autonomy", "Retire"]);
+      expect((await menuOf("rev")).map((b) => b.textContent)).toEqual(["Open live view", "Keep", "Keep paused on its limit", "Instructions", "Reset instructions", "Autonomy", "Retire"]);
       // A staffed agent at work has nothing to keep it from yet.
       expect((await menuOf("app")).map((b) => b.textContent)).not.toContain("Keep");
       await pick("rev", "Keep");
       await vi.waitFor(() => expect(call).toHaveBeenCalledWith("autoscale_kept", { kept: ["p:rev"] }));
       el = await panel();
-      expect((await menuOf("rev")).map((b) => b.textContent)).toEqual(["Auto-retire", "Keep paused on its limit", "Instructions", "Reset instructions", "Autonomy", "Retire"]);
+      expect((await menuOf("rev")).map((b) => b.textContent)).toEqual(["Open live view", "Auto-retire", "Keep paused on its limit", "Instructions", "Reset instructions", "Autonomy", "Retire"]);
       await pick("rev", "Auto-retire");
       await vi.waitFor(() => expect(call).toHaveBeenCalledWith("autoscale_kept", { kept: [] }));
       expect((await menuOf("rev")).map((b) => b.textContent)).toContain("Keep");
@@ -1105,6 +1147,47 @@ describe("remote agents", () => {
     expect(noChief.querySelector(".kind")?.getAttribute("title")).not.toContain("checking connection");
   });
 
+  it("says another Mac's agents are starting again, with no alarm and no word of a missing Concierge", async () => {
+    app.state.status.set("ph", { kind: "restarting", message: "This project's agents are starting again." });
+    const { agentsPanel } = await import("./agentsPanel");
+    const panel = agentsPanel(p as never);
+    const note = panel.querySelector(".remote-cooks .restart-note")!;
+    expect([note.textContent, note.getAttribute("role")]).toEqual(["Agents on imac are starting again.", "status"]);
+    const row = panel.querySelector(".remote-mac")!;
+    expect([row.classList.contains("problem"), row.classList.contains("mark-gray")]).toEqual([false, true]);
+    expect(row.querySelector(".kind")!.getAttribute("title")).toBe("imac, its agents are starting again");
+    expect(panel.textContent).not.toMatch(/No Concierge in swarm|Couldn't read agents/);
+  });
+
+  it("says another Mac's agents couldn't start again, with a mark, Try again and the details", async () => {
+    app.state.status.set("ph", { kind: "restart_failed", message: "command failed: kitchen open on imac: Claude is not logged in" });
+    const { agentsPanel } = await import("./agentsPanel");
+    const panel = agentsPanel(p as never);
+    const note = panel.querySelector(".remote-cooks .restart-failed")!;
+    expect(note.querySelector("p")!.textContent).toBe("Yoke couldn't start the agents on imac again.");
+    expect(note.querySelector(".restart-details p")!.textContent).toBe("command failed: kitchen open on imac: Claude is not logged in");
+    const row = panel.querySelector(".remote-mac")!;
+    expect([row.classList.contains("problem"), row.classList.contains("mark-amber")]).toEqual([true, true]);
+    expect(row.querySelector(".kind")!.getAttribute("title")).toBe("imac, its agents couldn't start again");
+    expect(panel.textContent).not.toMatch(/No Concierge in swarm|Couldn't read agents/);
+    // It is that Mac's agents that are tried again, not this project's.
+    click(note.querySelector(".restart-retry"));
+    await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("retry_kitchen_restart", { id: "ph" }));
+    // On that Mac's own page the words are about its project, as for any other.
+    expect(agentsPanel(ph as never).querySelector(".restart-failed p")!.textContent).toBe("Yoke couldn't start this project's agents again.");
+  });
+
+  it("folded, another Mac's row keeps a failed restart in view and not one under way", async () => {
+    const { macRows } = await import("./remoteAgents");
+    const fold = { caret: () => document.createElement("button"), shut: () => true, keep: () => false, personShut: true };
+    const rows = (kind: string) => {
+      app.state.status.set("ph", { kind, message: "exit 1" });
+      return macRows(p as never, () => document.createElement("li"), undefined, fold).map((x) => x.textContent).join("|");
+    };
+    expect(rows("restart_failed")).toContain("Yoke couldn't start the agents on imac again.");
+    expect(rows("restarting")).toBe("");
+  });
+
   it("lists another Mac's Plow agent as one of the person's Macs in the agents panel, not in Projects", async () => {
     const { setProjectMenu, sidebar } = await import("./sidebar");
     setProjectMenu(true);
@@ -1179,6 +1262,26 @@ describe("remote agents", () => {
     // After a Stop every agent is gray, and the counts say stopped, not idle.
     for (const id of ["p", "ph"]) for (const a of app.state.status.get(id)!.agents) Object.assign(a, { state: "stopped", blocked: null });
     expect(agentsPanel(p as never).querySelector(".owner-head .agent-counts")!.getAttribute("aria-label")).toBe("0 working, 5 stopped");
+  });
+
+  it("lists the person once over all their Macs when their agents were recorded under two sign-ins", async () => {
+    const signin = await import("../signin");
+    vi.spyOn(signin, "signedInPerson").mockReturnValue({ user_id: "user_now", name: "DROdio", email: "drodio@example.com", org: null, org_name: null });
+    const by = (user_id: string, name: string) => ({ name, user_id, this_mac: false });
+    app.state.status.set("p", { kitchen_id: "k", agents: [
+      { name: "sous", role: "sous", state: "busy", active: null, owner: by("user_now", "drodio@example.com") },
+      { name: "researcher-1", role: "researcher", state: "idle", active: null, owner: by("user_before", "drodio@example.com") },
+      { name: "eng1", role: "eng", state: "idle", active: null, owner: by("user_before", "DROdio") },
+      { name: "eng2", role: "eng", state: "idle", active: null, owner: { name: "DROdio", this_mac: true } },
+    ] } as never);
+    app.state.status.set("ph", { kitchen_id: "k2", agents: [
+      { name: "sous", role: "sous", state: "busy", active: null, owner: by("user_before", "drodio@example.com") },
+    ] } as never);
+    const { agentsPanel } = await import("./agentsPanel");
+    const panel = agentsPanel(p as never);
+    expect([...panel.querySelectorAll(".owner-head .owner-name")].map((n) => n.textContent)).toEqual(["DROdio"]);
+    expect([...panel.querySelectorAll(".mac-head .name")].map((n) => n.textContent)).toEqual(["This Mac", "Pool House iMac"]);
+    expect(panel.querySelectorAll(".agent.on-mac")).toHaveLength(4);
   });
 
   it("folds the person's row and each Mac's from its caret, keeping its counts, and the rows that need them under the person alone, and keeps the choice", async () => {
