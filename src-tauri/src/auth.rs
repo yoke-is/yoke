@@ -492,9 +492,6 @@ impl Auth {
         self.edited(&before.user_id, kept)
     }
 
-    /// Forget the saved sign-in here, then revoke it at Clerk; Clerk being unreachable doesn't
-    /// keep anyone signed in. While the Keychain keeps the saved sign-in, nothing changes: the
-    /// session is still whole, so it isn't revoked either and "still signed in" stays true.
     /// [`Auth::sign_out`], only while `expected` is who this Mac knows is signed in, so someone
     /// who signed in after a confirmation opened isn't signed out by it. Asks Clerk nothing.
     pub fn sign_out_as(&mut self, expected: &str) -> Result<(), AuthError> {
@@ -504,6 +501,9 @@ impl Auth {
         self.sign_out()
     }
 
+    /// Forget the saved sign-in here, then revoke it at Clerk; Clerk being unreachable doesn't
+    /// keep anyone signed in. While the Keychain keeps the saved sign-in, nothing changes: the
+    /// session is still whole, so it isn't revoked either and "still signed in" stays true.
     pub fn sign_out(&mut self) -> Result<(), AuthError> {
         // A read the Keychain refuses only skips the revoke: clearing may still work.
         let saved = self.vault.get().ok().flatten();
@@ -1084,16 +1084,16 @@ pub fn access_token() -> Result<String, AuthError> {
     with(|a| a.access_token())
 }
 
+pub fn sign_out_as(expected: &str) -> Result<(), AuthError> {
+    with(|a| a.sign_out_as(expected))
+}
+
 pub fn person() -> Result<Option<Person>, AuthError> {
     with(|a| a.person())
 }
 
 pub fn sign_out() -> Result<(), AuthError> {
     with(|a| a.sign_out())
-}
-
-pub fn sign_out_as(expected: &str) -> Result<(), AuthError> {
-    with(|a| a.sign_out_as(expected))
 }
 
 /// Who is signed in, without a network call; see `Auth::local_user`. A build without
