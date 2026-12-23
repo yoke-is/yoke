@@ -233,6 +233,36 @@ describe("the thread panel", () => {
     }
   });
 
+  it("gives a project opened, or the thread reopened, during that wait its box at once", async () => {
+    const { draw, to } = await start();
+    app.state.projects.push({ ...p, id: "q", name: "Other" });
+    call.mockImplementation((cmd) => (cmd === "chat_send" ? new Promise(() => {}) : Promise.resolve(null)));
+    const waits = () => vi.waitFor(() => expect(document.querySelector(".composer-wrap")!.textContent).toContain("Sending your last message…"));
+    const free = () => vi.waitFor(() => expect(box().getAttribute("contenteditable")).not.toBe("false"));
+    try {
+      await to("a");
+      write("in the thread");
+      document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+      await flush();
+      write("next reply");
+      await to(null);
+      await waits();
+      await to("a");
+      await free();
+      expect(box().value).toBe("next reply");
+      await to(null);
+      await waits();
+      app.state.selected = "q";
+      draw();
+      await free();
+      expect(box().value).toBe("");
+      expect(box().placeholder).toMatch(/^Message/);
+    } finally {
+      app.state.selected = "p";
+      app.state.projects.pop();
+    }
+  });
+
   it("comes back from being lent out to the thread a message is still being sent from", async () => {
     const { draw, to } = await start();
     const { parkComposer, unparkComposer } = await import("./composer");

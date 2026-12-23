@@ -381,8 +381,10 @@ export function composer(p: Project, place = ""): HTMLElement {
     return h("div", { class: "composer-wrap" }, h("div", { class: "col" }, h("p", { class: "handoff note" }, "Writing in the thread. ", back)));
   }
   built ??= build();
+  const moved = shown?.id !== p.id || shownPlace !== place;
   shown = p;
   shownPlace = place;
+  if (moved) movedOn();
   syncTerminalIcon(built.terminal, p);
   showRef(built);
   built.vc.refresh();
@@ -407,6 +409,8 @@ function showAttached(b: Built, p: Project) {
   b.wrap.classList.toggle("sketching", !!sketch);
 }
 
+/** Ends a wait for a message on its way: the person went somewhere else meanwhile. */
+let movedOn = () => {};
 /** Where project `id`'s box can go now to get to `place`: a message on its way may still come back to
  *  the words it was sent from, so until it is sent the box stays with those. */
 const landing = (id: string, place: string) => (going.has(id) ? placeOf(id) : place);
@@ -589,7 +593,7 @@ async function switchTo(b: Built) {
       if (old.id === to.id && going.has(to.id)) {
         b.note.textContent = "Sending your last message…";
         b.note.hidden = false;
-        await going.get(to.id)!.over;
+        await Promise.race([going.get(to.id)!.over, new Promise<void>((done) => (movedOn = done))]);
         continue;
       }
       handedOff += 1;
