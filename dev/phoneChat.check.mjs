@@ -107,6 +107,23 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) {
   await box.fill('');
   await keyboard(false);
 
+  // A scroll still to be told of when the keyboard opens isn't the person reading back.
+  await page.evaluate(() => {
+    const el = document.querySelector('.chat-page');
+    el.scrollTop -= 20;
+    Object.defineProperty(window.visualViewport, 'height', { configurable: true, get: () => window.innerHeight - 336 });
+    window.visualViewport.dispatchEvent(new Event('resize'));
+  });
+  await settled();
+  assert.ok(await fromEnd() < 2, 'a late scroll event keeps the newest message in view');
+  // Reading back a little over the keyboard: closing it shows the newest message again, and the list follows.
+  await list.evaluate((el) => { el.scrollTop -= 200; });
+  await settled();
+  await keyboard(false);
+  await page.evaluate(() => window.core.say({ type: 'posted', id: 'o3', at: Date.now(), file: 'c.md', text: 'Back in view.' }));
+  await page.getByText('Back in view.').waitFor();
+  assert.ok(await fromEnd() < 2, 'follows again once the newest message is back in view');
+
   await list.evaluate((el) => { el.scrollTop = 0; });
   await settled();
   await page.evaluate(() => window.core.say({ type: 'posted', id: 'o2', at: Date.now(), file: 'b.md', text: 'One more thing.' }));

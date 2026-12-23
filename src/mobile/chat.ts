@@ -120,12 +120,17 @@ export function createChat(deps: ChatDeps): Chat {
   page.addEventListener("scroll", () => {
     // Scrolled before the list changed size, told after: it says nothing about where the person is.
     if (page.clientHeight !== height) return;
-    following = page.scrollHeight - page.scrollTop - page.clientHeight < NEAR_END;
+    following = nearEnd();
   });
   new ResizeObserver(() => {
     height = page.clientHeight;
     if (following) toEnd();
+    // A list that grew can have brought the newest message into view.
+    else following = nearEnd();
   }).observe(page);
+  function nearEnd() {
+    return page.scrollHeight - page.scrollTop - page.clientHeight < NEAR_END;
+  }
   function toEnd() {
     following = true;
     page.scrollTop = page.scrollHeight;

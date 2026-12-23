@@ -77,8 +77,9 @@ describe("a message on its way", () => {
     expect(stillPending([a, b], "p1", [sent("new", "hi", 2)])).toEqual([b]);
   });
 
-  it("goes for one whose words the Mac changed", () => {
+  it("goes for one whose key the Mac hid, not for other words", () => {
     const p = { ...took(), text: "key sk-1" };
-    expect(stillPending([p], "p1", [sent("new", "key [hidden]", 2)])).toEqual([]);
+    expect(stillPending([p], "p1", [sent("new", "Something else", 2)])).toEqual([p]);
+    expect(stillPending([p], "p1", [sent("new", "key [REDACTED SECRET]", 2)])).toEqual([]);
   });
 });

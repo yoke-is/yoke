@@ -89,10 +89,12 @@ export function afterCommand(p: Pending, c: CommandState | null): Pending {
   return { ...p, state: "failed", error: `Not sent. ${c.ack.error || "The Mac couldn't send it."}` };
 }
 
+/** What the Mac leaves in place of a key (`MARKER` in src-tauri/src/secrets.rs), without its brackets. */
+const HIDDEN = "REDACTED SECRET";
+
 /** The messages the thread still lacks. Only one the Mac took can be there: its answer comes before its
  *  copy, and until then the same words may have been typed on the Mac while this one is refused. Its
- *  copy is a message of the person's that came after it, by its words if any has them: the Mac hides
- *  keys it finds in one. */
+ *  copy is a message of the person's that came after it, with its words, or else with a key hidden. */
 export function stillPending(pending: Pending[], project: string, events: unknown[]): Pending[] {
   const mine = pending.filter((p) => p.project === project && p.state === "delivered");
   if (!mine.length) return pending;
@@ -106,7 +108,7 @@ export function stillPending(pending: Pending[], project: string, events: unknow
     gone.add(p);
   };
   for (const p of mine) claim(p, (text) => text.trim() === p.text.trim());
-  for (const p of mine) if (!gone.has(p)) claim(p, () => true);
+  for (const p of mine) if (!gone.has(p)) claim(p, (text) => text.includes(HIDDEN));
   return pending.filter((p) => !gone.has(p));
 }
 
