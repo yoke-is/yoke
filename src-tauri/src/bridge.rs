@@ -257,6 +257,15 @@ pub(crate) fn unknown_cook(error: &BridgeError) -> bool {
     matches!(error, BridgeError::Failed(detail) if detail.contains("ERR_KITCHEN unknown cook "))
 }
 
+/// What `kitchen sub` on `host` said when it failed.
+fn kitchen_failed(sub: &str, host: &str, out: &Output) -> BridgeError {
+    let msg = match out.stderr.trim() {
+        "" => out.stdout.trim(),
+        said => said,
+    };
+    BridgeError::Failed(format!("kitchen {sub} on {host}: {msg}"))
+}
+
 /// Kitchen errors printed before a ticket is queued: a bad command line, or a kitchen or cook
 /// that doesn't exist. The message certainly wasn't delivered.
 fn refused_before_queueing(detail: &str) -> bool {
@@ -1444,7 +1453,7 @@ impl KitchenBridge {
             )));
         }
         if !out.success() {
-            return Err(BridgeError::Failed(format!("kitchen {sub} on {host}")));
+            return Err(kitchen_failed(sub, host, &out));
         }
         Ok(out.stdout)
     }
@@ -1465,14 +1474,7 @@ impl KitchenBridge {
         argv.extend(rest.iter().map(|s| s.to_string()));
         let out = self.run(host, None, &argv, timeout)?;
         if !out.success() {
-            let msg = if out.stderr.trim().is_empty() {
-                out.stdout.trim()
-            } else {
-                out.stderr.trim()
-            };
-            return Err(BridgeError::Failed(format!(
-                "kitchen {sub} on {host}: {msg}"
-            )));
+            return Err(kitchen_failed(sub, host, &out));
         }
         Ok(out.stdout)
     }
@@ -1776,7 +1778,27 @@ impl KitchenBridge {
             return Err(BridgeError::Invalid("empty message".into()));
         }
         self.send_ticket_id_with(
-            project, agent, id, text, context, author, thread, threads, hand_off,
+            project, agent, id, text, context, author, thread, threads, hand_off, false,
+        )
+    }
+
+    /// [`Self::send_ticket_in_thread`] for a retry Yoke makes on its own: a global Stop pressed at
+    /// any point before the ticket command runs keeps it from going (`NotDelivered`).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn send_retry(
+        &self,
+        project: &Project,
+        agent: &str,
+        text: &str,
+        context: Option<&str>,
+        author: &Author,
+        id: &str,
+        thread: &str,
+        threads: &crate::chat::Threads,
+    ) -> Result<Sent> {
+        crate::agents::check_cook(agent)?;
+        self.send_ticket_id_with(
+            project, agent, id, text, context, author, thread, threads, false, true,
         )
     }
 
@@ -1815,6 +1837,7 @@ impl KitchenBridge {
             &author,
             &project.id,
             threads,
+            false,
             false,
         )
         .map(|_| ())
@@ -1930,6 +1953,7 @@ impl KitchenBridge {
         .ticket_id())
     }
 
+    /// With `stoppable`, a global Stop is looked for until the ticket command runs.
     #[allow(clippy::too_many_arguments)]
     fn send_ticket_id_with(
         &self,
@@ -1942,6 +1966,7 @@ impl KitchenBridge {
         thread: &str,
         threads: &crate::chat::Threads,
         hand_off: bool,
+        stoppable: bool,
     ) -> Result<Sent> {
         check_id(id)?;
         let k = self.kitchen_of(project)?;
@@ -2022,12 +2047,12 @@ impl KitchenBridge {
             })?;
         }
         let joined = person
-            .then(|| self.join_waiting(&k, project, agent, id, &body, thread))
+            .then(|| self.join_waiting(&k, project, agent, id, &body, thread, stoppable))
             .flatten();
         let sent = match joined {
             Some(sent) => sent,
             None => {
-                let sent = self.queue_message(&k, agent, id, &body)?;
+                let sent = self.queue_message(&k, agent, id, &body, stoppable)?;
                 if let Some(ticket) = sent.ticket_id().filter(|_| person) {
                     if let Err(e) = crate::waiting::set_last_ticket(
                         self.store.dir(),
@@ -2136,28 +2161,39 @@ impl KitchenBridge {
         let kitchen = self.kitchen_of(project)?;
         crate::remote_recovery::running(self)
             .map_err(|e| BridgeError::NotDelivered(e.to_string()))?;
-        self.queue_message(&kitchen, cook, id, body)
+        self.queue_message(&kitchen, cook, id, body, false)
             .map_err(|error| match error {
                 BridgeError::Unreachable(detail) => BridgeError::Unconfirmed(detail),
                 other => other,
             })
     }
 
+    /// Queues `body` for `agent`. A `stoppable` one isn't started once everything is stopped, and a
+    /// Stop while it is on its way to another Mac ends that call, which may have queued it.
     fn queue_message(
         &self,
         kitchen: &KitchenRef,
         agent: &str,
         id: &str,
         body: &str,
+        stoppable: bool,
     ) -> Result<Sent> {
+        let args = ["ticket", "--", agent, body];
+        let sent = if stoppable {
+            crate::remote_recovery::running(self)
+                .map_err(|e| BridgeError::NotDelivered(e.to_string()))?;
+            self.kitchen_call_until(&kitchen.host, &kitchen.name, &args, &|| {
+                crate::remote_recovery::running(self).is_err()
+            })
+        } else {
+            self.kitchen_call(&kitchen.host, &kitchen.name, &args)
+        };
         // After the command runs, a timeout or connection loss could hide a queued ticket.
-        let out = self
-            .kitchen_call(&kitchen.host, &kitchen.name, &["ticket", "--", agent, body])
-            .map_err(|e| match e {
-                BridgeError::Failed(d) if refused_before_queueing(&d) => BridgeError::Failed(d),
-                BridgeError::Failed(d) | BridgeError::Timeout(d) => BridgeError::Unconfirmed(d),
-                e => e,
-            })?;
+        let out = sent.map_err(|e| match e {
+            BridgeError::Failed(d) if refused_before_queueing(&d) => BridgeError::Failed(d),
+            BridgeError::Failed(d) | BridgeError::Timeout(d) => BridgeError::Unconfirmed(d),
+            e => e,
+        })?;
         Ok(Sent {
             message_id: id.into(),
             ticket: out.trim().into(),
@@ -2166,7 +2202,9 @@ impl KitchenBridge {
 
     /// A person's message that joins their last one to `agent`, while that is still a queued
     /// ticket, in the agent's waiting folder ([`crate::waiting`]): kept here first, then written
-    /// there. `None` when there is no such ticket, or anything fails: it goes as its own ticket.
+    /// there. `None` when there is no such ticket, or anything fails: it goes as its own ticket. A
+    /// `stoppable` one isn't written there once everything is stopped.
+    #[allow(clippy::too_many_arguments)]
     fn join_waiting(
         &self,
         k: &KitchenRef,
@@ -2175,6 +2213,7 @@ impl KitchenBridge {
         id: &str,
         body: &str,
         thread: &str,
+        stoppable: bool,
     ) -> Option<Sent> {
         let dir = self.store.dir();
         let ahead = crate::waiting::last_ticket(dir, &project.id, agent)?;
@@ -2195,6 +2234,10 @@ impl KitchenBridge {
         };
         let at = entry.at;
         crate::waiting::keep(dir, entry).ok()?;
+        if stoppable && crate::remote_recovery::running(self).is_err() {
+            let _ = crate::waiting::take(dir, id);
+            return None;
+        }
         if let Err(e) = self.write_waiting(k, &project.id, agent, at, id, body) {
             crate::report::record(&format!(
                 "waiting messages: {id} went as its own ticket: {e}"
@@ -2365,7 +2408,7 @@ impl KitchenBridge {
         let k = self.kitchen_of(project)?;
         crate::remote_recovery::running(self)
             .map_err(|err| BridgeError::NotDelivered(err.to_string()))?;
-        let sent = self.queue_message(&k, &e.agent, &e.id, &e.body)?;
+        let sent = self.queue_message(&k, &e.agent, &e.id, &e.body, false)?;
         let ticket = sent.ticket_id();
         if let Some(t) = &ticket {
             let _ = crate::waiting::set_last_ticket(self.store.dir(), &project.id, &e.agent, t);
