@@ -1127,6 +1127,20 @@ describe("a guest the host shut out leaves on their own", () => {
     expect(app.state.joined).toEqual([]);
   });
 
+  it("keeps a project joined again while its leave waited, and doesn't say the host removed them", async () => {
+    app.state.role = "host";
+    app.state.joined = [view({ removed: true, revoked: true })];
+    app.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "guest_leave") throw { kind: "failed", message: "You joined this project again, so Yoke didn't leave it." };
+      return cmd === "guest_view" ? view({ admitted: true }) : null;
+    });
+    watchGuest();
+    await vi.waitFor(() => expect(toasts()).toEqual(["You joined this project again, so Yoke didn't leave it."]));
+    expect(app.state.joined.map((v: { room: string }) => v.room)).toEqual(["r"]);
+    expect(app.state.projects.map((p: { id: string }) => p.id)).toContain("r");
+    expect(stored.get("yoke.guest.shutOutNote")).toBeUndefined();
+  });
+
   it("leaves again when a room it rejoined removes it again", async () => {
     app.state.role = "host";
     app.state.joined = [view({ removed: true, revoked: true })];

@@ -507,6 +507,7 @@ pub struct Moving {
 const NOT_JOINED: &str = "You haven't joined a project.";
 const ALREADY_IN: &str =
     "You're already in this project. To use a new invite to it, leave the project first.";
+const JOINED_AGAIN: &str = "You joined this project again, so Yoke didn't leave it.";
 
 /// How long a connection to the old room lasts while a move waits to be followed.
 const FOLLOW_AGAIN: Duration = Duration::from_secs(60);
@@ -3690,8 +3691,8 @@ impl Guest {
         let now = self.open_rooms().into_iter().find(|(p, _)| *p == path);
         let (_, room) = now.ok_or(NOT_JOINED)?;
         if lock_room(&room).j.joined_at != joined_at {
-            // Joined again meanwhile, in place of the one to leave.
-            return Ok(());
+            // In place of the one to leave. Not a leave: the window would forget the project.
+            return Err(JOINED_AGAIN.into());
         }
         let live = {
             let mut list = self.rooms.lock().unwrap();
@@ -8900,7 +8901,8 @@ pub(crate) mod tests {
                     drop(busy);
                     assert!(joining.join().unwrap().is_err());
                 }
-                leaving.join().unwrap().unwrap();
+                let refused = works.then_some(super::JOINED_AGAIN.to_string());
+                assert_eq!(leaving.join().unwrap().err(), refused);
             });
             assert_eq!(path.exists(), works, "works: {works}");
             let again = opened(&g.dir);
