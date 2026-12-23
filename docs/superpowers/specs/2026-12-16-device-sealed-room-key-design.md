@@ -117,8 +117,9 @@ The pairing mailbox (§6) holds 4 frames of 4,096 characters, enough for the cod
 | Record | Signed by | Says |
 |---|---|---|
 | Open | Old Mac | The transfer's id (16 random bytes), the code both screens showed, both devices' public keys |
-| Ask | New Mac | The transfer's id, a number that goes up by one with each ask, how the project asked for before it ended (copied, or why not), and what it wants now: page *p*, project *r*, or nothing more |
+| Ask | New Mac | The transfer's id, a number that goes up by one with each ask, the state of every project in the pages it has read (one character each, in list order: waiting, copied, already on this Mac, didn't finish, can't be copied), and what it wants now: page *p*, project *r*, or nothing for now |
 | Answer | Old Mac | The transfer's id, the ask's number, what it answers, and either the length, number of chunks and SHA-256 of the content, or why there is none |
+| End | Either Mac | The code and both devices' public keys: this pairing is over, and whether it finished or was cancelled |
 
 Each is signed by the Ed25519 key the code covered, each kind under a prefix of its own, so none can pass for another kind or for a hand-over. A record that names another transfer, another code or other keys, or whose signature fails, is treated as if it never came. The chunks carry no signature of their own: the answer's SHA-256 covers them.
 
@@ -132,10 +133,11 @@ Each is signed by the Ed25519 key the code covered, each kind under a prefix of 
 | Page of the list | 50 projects, in one chunk. Each entry is the room's id and its relay's address |
 | Chunk | 65,536 base64url characters |
 | Hand-over | 32 chunks (2,097,152 characters). A room's 1,000 epochs, the most the relay keeps, come to about 1 million at the sizes above |
-| Asks in one transfer | 2,000 |
+| Asks in one transfer | 2,000, each up to 16 KB |
+| Projects in a list | 10,000, so that an ask always fits. With more, the old Mac refuses to start and says so |
 | Confirmed pairing | 1 hour from each Mac's own Confirm, kept in memory only |
 
-The relay refuses a write over a bound, or one for a transfer or an ask that isn't the current one, so a late chunk never lands in another answer. A new ask deletes the answer before it. The transfer needs a rate limit of its own: the mailbox's (10 writes a minute) would stop it at the first large project, and a chunk's request a larger body limit than the 16 KB the relay's other JSON requests get. The old Mac fixes the list when it opens the transfer, and each page's answer says how many pages and projects there are in all. The new Mac doesn't say it has every project until it has read every page. The old Mac never cuts a hand-over that is over the bound; it answers that it is too big.
+The relay refuses a write over a bound, or one for a transfer or an ask that isn't the current one, so a late chunk never lands in another answer. A new ask deletes the answer before it. The transfer needs a rate limit of its own: the mailbox's (10 writes a minute) would stop it at the first large project, and a chunk's request a larger body limit than the 16 KB the relay's other JSON requests get. The old Mac fixes the list at its Confirm, for the whole pairing, and each page's answer says how many pages and projects there are in all. The new Mac doesn't say it has every project until it has read every page. The old Mac never cuts a hand-over that is over the bound; it answers that it is too big.
 
 The list carries no project names, so the relay learns none from it. A row shows the name the room's relay already gives its members, for display only, and "Project 2 of 5" until it has one. The new Mac connects only to the relays an invite link may name, whatever address an entry gives.
 
@@ -151,21 +153,26 @@ It then saves that project's keys, host key, chain id and countersignatures in o
 | Row | When |
 |---|---|
 | Waiting | Not asked for yet |
-| Copying, 3 of 8 | Chunks received of the number the signed answer gives |
+| Copying, 3 of 8 | On the new Mac, chunks received of the number the signed answer gives. The old Mac shows "Copying" for the project last asked for, with no count |
 | Copied | Saved on the new Mac |
 | Already on this Mac | The new Mac holds the room and can open its newest announced epoch, so it doesn't ask |
-| Didn't finish | Tried 3 times in a row; Try again is beside it |
+| Didn't finish | Tried 3 times in a row, or it couldn't be saved on the new Mac, which the row then says; Try again is beside it |
 | Can't be copied | A reason that another try won't change, with what to do instead |
 
-The old Mac reads the outcomes from the new Mac's signed asks, never from the relay, so it can't show "Copied" for a project the new Mac didn't save.
+The old Mac draws its rows from the newest signed ask, never from the relay, so it can't show "Copied" for a project the new Mac didn't save. Every ask carries every state, across transfers too, so an outcome is never lost with a transfer that expired. The new Mac sends an ask that wants nothing when a state changes and it has nothing to fetch. A project is **settled** once it is copied or already on the new Mac.
 
-**Retry.** When no new chunk has come for 30 seconds, or step 1 fails, the new Mac drops what it has and asks for the same project again. After 3 tries it marks the row and goes on to the next, so one bad project doesn't hold up the rest. Try again on the new Mac asks for that project afresh; the old Mac makes a new hand-over for each ask, so a key change in between is in it. "Can't be copied" is for the rest: the old Mac has no key for the room, isn't trusted in its chain or finds the hand-over too big, or the hand-over arrived whole and failed step 2 or 3. Its row says "Ask the host to confirm this Mac", which is K4. A page is retried the same way; if one still fails, the new Mac says "Couldn't get the whole list" with Try again, and never shows the projects it knows of as all there are.
+**Retry.** A try fails when the old Mac's signed answer came but no new chunk followed for 30 seconds, or step 1 fails. The new Mac then drops what it has and asks for the same project again. An ask with no signed answer is not a try: the old Mac may be asleep, offline or stopped, so the project stays Waiting, the new Mac shows "Waiting for your other Mac", and it goes on when an answer comes. After 3 failed tries it marks the row and goes on to the next, so one bad project doesn't hold up the rest. Try again on the new Mac asks for that project afresh; the old Mac makes a new hand-over for each ask, so a key change in between is in it. Before it makes one it reads the room's `device_chain` from the relay, and it answers with a refusal if the new Mac is revoked there or being revoked, so a Mac removed within the hour gets no newer key. "Can't be copied" is for the rest. When the old Mac has no key for the room, isn't trusted in its chain or finds the hand-over too big, or the hand-over arrived whole and failed step 2 or 3, the row says "Ask the host to confirm this Mac", which is K4. When the new Mac was removed, it says "This Mac was removed from the project". When the entry names a relay the new Mac doesn't connect to, it says "This project is on a server this Mac doesn't use". A page is retried the same way; if one still fails, the new Mac says "Couldn't get the whole list" with Try again, and never shows the projects it knows of as all there are.
 
-**If the transfer expires partway.** The relay deletes the ask, the answer and its chunks. Projects already copied stay and work, because each hand-over stands alone. The one in flight is dropped whole and goes back to Waiting. While the confirmed pairing lasts and projects remain, the old Mac opens a new transfer by itself, under a new id and with no new code, and the new Mac goes on with the rows still Waiting; ones marked Didn't finish keep waiting for Try again. The 2,000-ask bound ends a transfer the same way.
+**If the transfer expires partway.** The relay deletes the ask, the answer and its chunks. Projects already copied stay and work, because each hand-over stands alone. The one in flight is dropped whole and goes back to Waiting. While the pairing lasts and a project isn't settled, the old Mac opens a new transfer by itself, under a new id and with no new code, and the new Mac goes on with the rows still Waiting; ones marked Didn't finish keep waiting for Try again. The 2,000-ask bound ends a transfer the same way.
 
-When the hour is up, or either Mac quits or cancels, the pairing is forgotten and the transfer deleted. Each Mac then says how many projects were copied and names the ones that weren't, with Link again, which starts from a new code. Projects copied before show "Already on this Mac" then. The old Mac deletes the transfer as soon as every project is copied.
+**How a pairing ends.** Either Mac ends it with a signed End, which the relay keeps in the transfer's place for an hour, so the other Mac stops at once instead of opening or waiting for another:
+- the old Mac, when every page has been read and every project is settled;
+- either Mac, on Cancel, on quitting, or when its person signs out or changes account;
+- the old Mac, when its person removes the new Mac.
 
-While everything is stopped, neither Mac sends, asks or reads anything here. Resume goes on if the pairing's hour isn't up, and the hour doesn't stop for it.
+A Mac that crashes sends no End: the other shows "Waiting for your other Mac" until the hour is up. When the hour is up or an End comes, each Mac forgets the pairing, and the old Mac deletes any transfer. If a project isn't settled, both Macs say how many were copied and name the ones that weren't, with Link again, which starts from a new code. Projects copied before then show "Already on this Mac". An End the relay withholds costs only that wait.
+
+While everything is stopped, neither Mac sends, asks or reads anything here. Resume goes on if the pairing's hour isn't up, and the hour doesn't stop for it. If only one is stopped, the other waits for it as above.
 
 **What a hostile relay can do.** It can delay, drop or replay records and chunks, or delete the transfer: the link is slow or doesn't finish, and the rows say so. It can't read a key (each is wrapped to the new Mac), change a hand-over, leave a project out of the list unnoticed, or have part of one imported. It learns which rooms the member links and about how many epochs each has had, and it already knows both.
 
@@ -267,8 +274,8 @@ Interfaces: consumes 3a's code exchange and 3c's transfer: its list of projects 
 Done when: tests show the following.
 - Join's "I already use Yoke on another Mac" starts 3a's exchange and shows its code, and the old Mac shows the same code. Each has its own Confirm. Nothing is handed over until both are pressed, in either order, and Cancel or closing the window on either Mac hands over nothing.
 - Both Macs show one row per project with each state in §12's table, and a count of those copied that matches the rows. A project shows "Copied" only once the new Mac has saved it.
-- A project marked "Didn't finish" has Try again, which copies it with no new code. One that can't be copied says "Ask the host to confirm this Mac" and has no Try again.
-- When a transfer expires partway, copied projects stay listed as copied and open, and the rest go on in the next transfer. Once the pairing's hour is up, both Macs name the projects that weren't copied and offer Link again.
+- A project marked "Didn't finish" has Try again, which copies it with no new code. One that can't be copied says why and what to do, in §12's words, and has no Try again. One that couldn't be saved says so.
+- When a transfer expires partway, copied projects stay listed as copied and open, and the rest go on in the next transfer. Once the pairing's hour is up, or either Mac cancels, both Macs name the projects that weren't copied and offer Link again. A Mac whose other half is silent says "Waiting for your other Mac".
 - A list that couldn't be read whole says "Couldn't get the whole list" and never shows the link as finished.
 
 A recorded run with two macOS users signed in as one Clerk user shows the codes, each project's row reaching "Copied" and the second Mac opening the thread. An agent can't set up two such users alone, so this run is a person's step, or needs a two-user test harness of its own.
@@ -283,8 +290,10 @@ Done when: tests show the following.
 - **Both confirm:** with only one Mac's Confirm, no hand-over is made or sent, whichever Mac it is. A hand-over the relay signed with its own key is refused.
 - **Sizes:** a member in 120 projects gets all of them over 3 pages. A project with 1,000 epochs copies. A hand-over over the bound is answered as too big, not cut.
 - **Never part of one:** a missing, changed, repeated or swapped chunk, a chunk from an earlier try, and a hand-over for another room each leave the new Mac's saved files as they were, and so does a quit before the write. A failed write keeps nothing of that project and leaves the others alone.
-- **Retry:** a project that fails 3 times is marked and the next one goes on; Try again then copies it. A key change between two tries is in the second hand-over.
-- **Expiry:** a transfer that expires with 2 of 5 projects copied and one half received keeps the 2, drops the half, and copies the other 3 in the next transfer with no new code. After the hour, or after either Mac restarts, no transfer opens without a new code.
+- **Retry:** a project that fails 3 times is marked and the next one goes on; Try again then copies it. A key change between two tries is in the second hand-over. A new Mac removed between two asks, its revocation confirmed or still waiting, gets no further hand-over for that room.
+- **A silent old Mac:** with only the old Mac stopped or offline for 10 minutes, no project uses up a try, and copying goes on when it answers.
+- **Ending:** Cancel, sign-out and quitting on either Mac stop the other at its next read, and no transfer opens after. A crash leaves the other waiting until the hour is up. A link where some projects were already held ends as finished, on both Macs, with the same count.
+- **Expiry:** a transfer that expires with 2 of 5 projects copied and one half received keeps the 2, drops the half, and copies the other 3 in the next transfer with no new code; a project saved just before the expiry shows as copied on the old Mac after its next read. After the hour, or after either Mac restarts, no transfer opens without a new code.
 - **A room already held:** one the new Mac can open isn't asked for. One it holds but can't open gets the keys it lacks. A hand-over that names another chain id or host key is refused, and what was held stays.
 - **Signed outcomes:** a relay that forges an outcome, or withholds a page, never makes either Mac show a project as copied or the list as whole.
 - **Stop:** nothing is sent, asked or read while everything is stopped, and Resume goes on within the hour.
