@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
 import { boardView, closeBoardTask, openBead, stopBoard } from "./board";
+import { ownRing } from "./ownRing";
 import { choicesBehindX, optionTexts, peopleBox, peoplePicker, removePerson, selectPerson, selectedPerson, shownPeople } from "./boardPeopleTestHelpers";
 
 vi.mock("./components/dialogs", () => ({ openDialog: vi.fn() }));
@@ -51,6 +52,11 @@ it("Accountable offers only people, defaulting to the host for an agent-made tas
   removePerson(acc());
   expect(selectedPerson(acc())).toBeUndefined();
   expect(optionTexts(acc())).toEqual(["DROdio", "Ana"]);
+});
+
+it("shows the host in the colour the rest of the window does, signed out too", async () => {
+  const { acc } = await setup();
+  await vi.waitFor(() => expect(acc()!.querySelector<HTMLElement>(".ringed")?.style.getPropertyValue("--ring")).toBe(ownRing()));
 });
 
 it("shows the default project owner by role when Responsible already names them", async () => {
