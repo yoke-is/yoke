@@ -1482,7 +1482,9 @@ pub(crate) fn poll_requests(room: &Mutex<HostRoom>, members: &dyn Members, chang
             // Under one lock, so nobody reads "all listed" beside a list that isn't in yet.
             let tell = {
                 let mut h = lock();
-                let first = h.join_read_ok(all);
+                // A list an answer overtook is dropped, so it told the window nothing.
+                let kept = h.answers() == before;
+                let first = h.join_read_ok(all && kept);
                 h.set_requests(list, before) || first
             };
             if tell {
@@ -2165,6 +2167,38 @@ mod tests {
         let room = Mutex::new(host_room(d.path()));
         let told = std::cell::Cell::new(0);
         let changed = || told.set(told.get() + 1);
+        // An answer given while the list was read: that list is dropped, so it isn't the first.
+        struct Overtaken<'a>(&'a Mutex<HostRoom>, Asking);
+        impl Members for Overtaken<'_> {
+            fn list(&self) -> Result<Vec<Member>, String> {
+                self.1.list()
+            }
+            fn admit(&self, id: &str) -> Result<(), String> {
+                self.1.admit(id)
+            }
+            fn revoke(&self, id: &str) -> Result<bool, String> {
+                self.1.revoke(id)
+            }
+            fn drop_invite(&self, id: &str) -> Result<bool, String> {
+                self.1.drop_invite(id)
+            }
+            fn invite(&self, role: crate::room::RoomRole) -> Result<(String, String), String> {
+                self.1.invite(role)
+            }
+            fn join_requests(&self) -> Result<Vec<crate::room::JoinRequest>, String> {
+                let mut h = self.0.lock().unwrap();
+                let before = h.answers();
+                h.set_requests(vec![request("user_b")], before);
+                h.answer_request("user_b", crate::room::JoinStatus::Dismissed, &self.1)
+                    .unwrap();
+                Ok(Vec::new())
+            }
+        }
+        let other = tempfile::tempdir().unwrap();
+        let answering = Mutex::new(host_room(other.path()));
+        let overtaken = Overtaken(&answering, Asking::default());
+        poll_requests(&answering, &overtaken, &|| {});
+        assert!(!answering.lock().unwrap().requests_read(), "list dropped");
         // The first list tells the window even when nobody asked: until then it can't know that.
         assert!(!room.lock().unwrap().requests_read());
         let partly = Asking {
