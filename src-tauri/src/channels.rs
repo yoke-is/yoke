@@ -90,7 +90,7 @@ struct Saved {
 }
 
 /// What of a channel was written while it was for chosen people, by place in the project's
-/// thread. Kept up by `save`.
+/// thread. Kept up by `save`. A channel opened by a Yoke that didn't keep this has none.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Private {
     /// Where the thread was when it became private, until where it was opened is known.
@@ -99,7 +99,7 @@ struct Private {
     /// The earlier times it was private: where in the thread each began, and where it ended.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     ended: Vec<(usize, usize)>,
-    /// Messages placed in it that weren't in the thread yet when it was opened.
+    /// Messages written in private that weren't in the thread yet when it was opened.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     coming: BTreeSet<String>,
     /// Who it is for, or was for last.
@@ -958,6 +958,25 @@ pub fn place_new(dir: &Path, project: &str, channel: Option<&str>) -> Result<Opt
     let message = crate::store::new_id();
     place(dir, project, &message, channel)?;
     Ok(Some(message))
+}
+
+/// `place_new`, for a message that waited since it was written; `private` when `channel` was
+/// private then, so it stays its people's though the channel is open by now.
+pub fn place_held(
+    dir: &Path,
+    project: &str,
+    channel: Option<&str>,
+    private: bool,
+) -> Result<Option<String>> {
+    let message = place_new(dir, project, channel)?;
+    if let (Some(message), Some(channel), true) = (&message, channel, private) {
+        let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+        let mut saved = load(dir, project)?;
+        let p = saved.private.entry(channel.into()).or_default();
+        p.coming.insert(message.clone());
+        save(dir, project, &saved)?;
+    }
+    Ok(message)
 }
 
 /// Forget the project's channels, and their log, with the project.

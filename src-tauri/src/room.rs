@@ -298,6 +298,10 @@ pub struct Held {
     /// The channel they sent it in; none for General.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<String>,
+    /// That channel was private when the host's app took this in: so it stays its people's,
+    /// though the channel is opened before this goes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_private: bool,
     /// Its request is in the project's audit log. Not yet for one waiting for Admit, or one held
     /// by a version of Yoke that didn't enter it: the host's answer enters it first.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -2335,6 +2339,7 @@ impl HostRoom {
                 canvas: None,
                 cook: None,
                 channel: None,
+                in_private: false,
                 logged: false,
                 hire: None,
                 offer: None,
@@ -2558,6 +2563,7 @@ impl HostRoom {
             canvas: msg.canvas,
             cook: msg.cook,
             channel: msg.channel,
+            in_private: false,
             logged: false,
             hire: None,
             offer: None,
@@ -2565,6 +2571,7 @@ impl HostRoom {
             capped: None,
             approved: None,
         };
+        held.in_private = self.in_private(&held);
         let unchecked = self.unchecked_leaves.iter().any(|u| u == member);
         if self.member(member).is_none() || unchecked {
             if let Err(e) = self.refresh(members) {
@@ -2664,9 +2671,20 @@ impl HostRoom {
     /// to send it under. None in General.
     fn place(&self, h: &Held) -> Result<Option<String>, String> {
         let (dir, project) = (&self.store_dir, &self.room.project);
-        crate::channels::place_new(dir, project, h.channel.as_deref()).map_err(|e| {
+        let channel = h.channel.as_deref();
+        crate::channels::place_held(dir, project, channel, h.in_private).map_err(|e| {
             eprintln!("yoke: a room message couldn't be recorded in its channel: {e}");
             CHANNELS_UNREAD.into()
+        })
+    }
+
+    /// Whether the channel `h` names is private now; so when the channels can't be read.
+    fn in_private(&self, h: &Held) -> bool {
+        let Some(id) = h.channel.as_deref() else {
+            return false;
+        };
+        crate::channels::view(&self.store_dir, &self.room.project).map_or(true, |v| {
+            v.channels.iter().any(|c| c.id == id && c.people.is_some())
         })
     }
 
@@ -2856,6 +2874,7 @@ impl HostRoom {
                         canvas: None,
                         cook: Some(cook.clone()),
                         channel: channel.clone(),
+                        in_private: false,
                         logged: false,
                         hire: None,
                         offer: None,
@@ -3142,6 +3161,7 @@ impl HostRoom {
             context: None,
             canvas: None,
             cook: None,
+            in_private: false,
             channel: None,
             logged: true,
             hire: Some(HeldHire {
@@ -3234,6 +3254,7 @@ impl HostRoom {
             context: None,
             canvas: None,
             cook: None,
+            in_private: false,
             channel: None,
             logged: true,
             hire: None,

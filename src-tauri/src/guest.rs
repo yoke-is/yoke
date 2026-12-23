@@ -11967,6 +11967,51 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_message_held_in_a_private_channel_stays_its_peoples_when_approved_after_it_is_opened() {
+        for private in [true, false] {
+            let d = tempfile::tempdir().unwrap();
+            let (mut h, mut g, plans) = private_channel(d.path(), &["m1"]);
+            let host_dir = d.path().join("host");
+            let set = |people| {
+                crate::channels::set_people(&host_dir, "P", &plans, people, "Dan").unwrap();
+            };
+            if !private {
+                set(None);
+            }
+            let (mut seq, mut sent) = (0, 0);
+            for f in delivered_to(h.broadcast(&[]), "m1", &mut seq) {
+                g.on_frame(f, Instant::now());
+            }
+            g.queue_for("wait", None, None, None, Some(&plans)).unwrap();
+            let (id, f) = g.unacked().remove(0);
+            let sous = FakeSous::default();
+            h.room.auto_approve = false;
+            h.on_frame(relayed(vec![f], "m1", &mut sent).remove(0), &sous, &sam());
+            assert_eq!(h.room.held.len(), 1);
+            // Whatever the channel was between, what counts is what it was when they wrote.
+            set(Some(vec!["m1".into()]));
+            set(None);
+            h.approve("m1", &id, &sous).1.unwrap();
+            let placed = crate::channels::view(&host_dir, "P").unwrap().placed;
+            let message = placed.keys().next().unwrap();
+            let kinds = round(
+                &host_dir,
+                &mut h,
+                &mut g,
+                &mut seq,
+                &[said(message, "wait")],
+            );
+            let kind = if private {
+                crate::room::CHANNEL
+            } else {
+                "event"
+            };
+            assert_eq!(kinds, [kind]);
+            assert_eq!(lines(&g), ["wait"], "its writer reads it either way");
+        }
+    }
+
+    #[test]
     fn someone_taken_out_of_a_channel_sees_neither_it_nor_what_was_said_there() {
         let d = tempfile::tempdir().unwrap();
         let (mut h, mut g, plans) = private_channel(d.path(), &["m1", "m2"]);
