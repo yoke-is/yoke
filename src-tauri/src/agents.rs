@@ -125,6 +125,38 @@ pub fn peek(b: &KitchenBridge, project: &Project, cook: &str, full: bool) -> Res
     parse_screen(&b.kitchen_call(&k.host, &k.name, &args)?)
 }
 
+/// What was said to and by `cook` since cursor `since` (`kitchen transcript`), or its whole screen
+/// when its kitchen predates that command. Any other failure is an error, never the screen, which
+/// can show tool output.
+pub fn session(
+    b: &KitchenBridge,
+    project: &Project,
+    cook: &str,
+    since: Option<&str>,
+) -> Result<crate::transcripts::Read> {
+    check_cook(cook)?;
+    let k = b.kitchen_of(project)?;
+    let mut args = vec!["transcript"];
+    if let Some(cursor) = since {
+        args.extend(["--since", cursor]);
+    }
+    args.extend(["--", cook]);
+    match b.kitchen_call(&k.host, &k.name, &args) {
+        Ok(out) => serde_json::from_str(&out)
+            .map(crate::transcripts::Read::Turns)
+            .map_err(|e| BridgeError::Parse(format!("kitchen transcript: {e}"))),
+        Err(e) if without_transcripts(&e) => Ok(peek(b, project, cook, true)?.lines.into()),
+        Err(e) => Err(e),
+    }
+}
+
+/// What a kitchen that predates `kitchen transcript` says: its CLI doesn't know the command, or a
+/// newer CLI says so for an older running supervisor.
+fn without_transcripts(e: &BridgeError) -> bool {
+    let m = e.to_string();
+    m.contains("unrecognized subcommand 'transcript'") || m.contains("does not support transcripts")
+}
+
 pub fn brief(b: &KitchenBridge, project: &Project) -> Result<Brief> {
     let k = b.kitchen_of(project)?;
     parse_brief(&b.kitchen_call(&k.host, &k.name, &["status", "--full"])?)
@@ -2585,6 +2617,63 @@ mod tests {
             save_image(&rig.bridge, &p, "eng1", "not base64!", "png"),
             Err(BridgeError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn a_session_is_turns_and_the_screen_only_from_a_kitchen_without_them() {
+        use crate::transcripts::{Read, Turn, Turns};
+        let rig = Rig::new();
+        let p = rig.project("box", "chef", "/work/chef");
+        let answer = rig.dir.path().join("transcript.json");
+        let refuse = |words: &str| std::fs::write(rig.dir.path().join("transcript.err"), words);
+        std::fs::write(
+            &answer,
+            r#"{"agent":"eng1","turns":[{"role":"assistant","text":"Done.","time":"2026-01-02T03:04:05Z"}],"cursor":"s1:9","more":false}"#,
+        )
+        .unwrap();
+        let turns = Read::Turns(Turns {
+            turns: vec![Turn {
+                role: "assistant".into(),
+                text: "Done.".into(),
+            }],
+            cursor: Some("s1:9".into()),
+        });
+        assert_eq!(
+            session(&rig.bridge, &p, "eng1", Some("s1:4")).unwrap(),
+            turns
+        );
+        assert_eq!(
+            rig.calls(),
+            [[
+                "transcript",
+                "--kitchen",
+                "chef",
+                "--since",
+                "s1:4",
+                "--",
+                "eng1"
+            ]]
+        );
+        for old in [
+            "ERR_USAGE error: unrecognized subcommand 'transcript'",
+            "UNSUPPORTED: This kitchen's supervisor does not support transcripts. Restart it.",
+        ] {
+            refuse(old).unwrap();
+            let read = session(&rig.bridge, &p, "eng1", None).unwrap();
+            assert!(matches!(read, Read::Screen(l) if !l.is_empty()), "{old}");
+        }
+        let before = rig.calls().len();
+        for other in [
+            "UNSUPPORTED: kitchen can't read an agy cook's conversation",
+            "ssh: timed out",
+        ] {
+            refuse(other).unwrap();
+            assert!(session(&rig.bridge, &p, "eng1", None).is_err(), "{other}");
+        }
+        assert!(
+            rig.calls()[before..].iter().all(|c| c[0] == "transcript"),
+            "no screen is read for any other failure"
+        );
     }
 
     #[test]

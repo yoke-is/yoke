@@ -5905,7 +5905,7 @@ fn memory_read_for(
         };
         let now = chat::now_ms();
         let (events, unkept) = memory_events(&id, events, &dir, now, &hold, &|| b.config(), || {
-            screens_of(b, &p, now, &|| stop.is_stopped())
+            sessions_of(b, &p, &dir, now, &|| stop.is_stopped())
         });
         let ask_transcripts = config.sparkle_transcripts_pending(&id);
         let host = b.host_author().name;
@@ -5962,7 +5962,7 @@ fn memory_read_for(
 
 /// The events Memory reads for `id`: `events`, plus the agents' terminal sessions only when its
 /// host allowed them (`sparkle_transcripts_allowed`, asked of the live config `config` reads).
-/// Only then, and at most once a minute (`transcripts::due`), are the screens read (`screens`)
+/// Only then, and at most once a minute (`transcripts::due`), are the sessions read (`sessions`)
 /// and taken into the transcript log, while `hold` keeps the signed-in person steady and only if
 /// the config still allows them then; the log's chunks are added in time order. True beside them
 /// when the host allowed the sessions but their log can't be read, so none are kept.
@@ -5973,7 +5973,7 @@ fn memory_events(
     now: u64,
     hold: sparkle::Holder,
     config: &dyn Fn() -> store::Config,
-    screens: impl FnOnce() -> Result<Vec<(String, Vec<String>)>, String>,
+    sessions: impl FnOnce() -> Result<Vec<(String, transcripts::Read)>, String>,
 ) -> (Vec<chat::Event>, bool) {
     let allowed = || config().sparkle_transcripts_allowed(id);
     if !allowed() {
@@ -5982,19 +5982,19 @@ fn memory_events(
     let due = transcripts::due(dir, id, now);
     if due == Ok(true) {
         // A read that fails counts too, so an unreachable swarm isn't asked on every open.
-        let (read, failed) = match screens() {
-            Ok(screens) => (screens, None),
+        let (read, failed) = match sessions() {
+            Ok(sessions) => (sessions, None),
             Err(e) => (Vec::new(), Some(e)),
         };
         let mut read = Some(read);
         let kept = hold(&mut || {
-            let screens = read.take().unwrap_or_default();
+            let sessions = read.take().unwrap_or_default();
             // An untick during the read (seconds) already deleted the log: don't write it back.
             // Best effort: one landing between this check and the write still loses that race.
             if !allowed() {
                 return Ok(());
             }
-            transcripts::capture(dir, id, screens, now).map_err(|e| e.to_string())
+            transcripts::capture(dir, id, sessions, now).map_err(|e| e.to_string())
         });
         if let Some(e) = failed.or(kept.err()) {
             applog::write(&format!(
@@ -6007,21 +6007,23 @@ fn memory_events(
     (events, due.is_err())
 }
 
-/// After this long, one Memory read starts no more screen reads; the rest wait for the next.
+/// After this long, one Memory read starts no more session reads; the rest wait for the next.
 /// A read already under way can take the bridge's own call limit.
-const SCREENS_FOR: std::time::Duration = std::time::Duration::from_secs(10);
+const SESSIONS_FOR: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// Each of the project's agents and its whole screen, one after another, starting none after
-/// `SCREENS_FOR` or once everything is stopped; one not reached is left for the next read.
+/// Each of the project's agents and what is new in its session, one after another, starting none
+/// after `SESSIONS_FOR` or once everything is stopped; one not reached is left for the next read.
 /// Each minute starts at a different agent, so slow ones early in the list can't keep the rest
 /// from ever being read.
-fn screens_of(
+fn sessions_of(
     b: &KitchenBridge,
     p: &store::Project,
+    dir: &std::path::Path,
     now: u64,
     stopped: &dyn Fn() -> bool,
-) -> Result<Vec<(String, Vec<String>)>, String> {
-    let until = std::time::Instant::now() + SCREENS_FOR;
+) -> Result<Vec<(String, transcripts::Read)>, String> {
+    let until = std::time::Instant::now() + SESSIONS_FOR;
+    let cursors = transcripts::cursors(dir, &p.id);
     let mut agents = b.status(p).map_err(|e| e.to_string())?.agents;
     if !agents.is_empty() {
         let start = (now / transcripts::MIN_GAP_MS) as usize % agents.len();
@@ -6031,9 +6033,10 @@ fn screens_of(
         .iter()
         .take_while(|_| std::time::Instant::now() < until && !stopped())
         .filter_map(|a| {
-            agents::peek(b, p, &a.name, true)
+            let since = cursors.get(&a.name).map(String::as_str);
+            agents::session(b, p, &a.name, since)
                 .ok()
-                .map(|screen| (a.name.clone(), screen.lines))
+                .map(|read| (a.name.clone(), read))
         })
         .collect())
 }
@@ -10270,7 +10273,7 @@ mod tests {
             &|| config.clone(),
             || {
                 read.set(true);
-                Ok(vec![("eng1".into(), screen.to_vec())])
+                Ok(vec![("eng1".into(), screen.to_vec().into())])
             },
         );
         let api = RecordingSparkle::default();
@@ -10339,7 +10342,10 @@ mod tests {
                 // The host unticks the project, which deletes the log, mid-read.
                 config.borrow_mut().set_sparkle("p1", false);
                 crate::transcripts::forget(d.path(), "p1");
-                Ok(vec![("eng1".into(), vec!["$ cargo test".into()])])
+                Ok(vec![(
+                    "eng1".into(),
+                    vec!["$ cargo test".to_string()].into(),
+                )])
             });
         assert!(events.is_empty(), "{events:?}");
         assert!(
@@ -10405,6 +10411,75 @@ mod tests {
         let (sent, read) = read_memory(&config, d.path(), 61_000, &second);
         assert!(read);
         assert_eq!(sent, ["(terminal session)\nn1"]);
+    }
+
+    #[test]
+    fn memory_sends_each_turn_an_agent_said_once_and_nothing_from_before_its_first_read() {
+        use crate::transcripts::{cursors, Read, Turn, Turns};
+        let d = tempfile::tempdir().unwrap();
+        let mut config = crate::store::Config::default();
+        config.set_sparkle("p1", true);
+        let api = RecordingSparkle::default();
+        // A stand-in for `kitchen transcript`: the turns of this conversation after the cursor.
+        let said = std::cell::RefCell::new(vec![("assistant", "Before".to_string())]);
+        let look = |now| {
+            let (events, _) = super::memory_events(
+                "p1",
+                Vec::new(),
+                d.path(),
+                now,
+                &|change| change(),
+                &|| config.clone(),
+                || {
+                    let said = said.borrow();
+                    let since = cursors(d.path(), "p1").get("eng1").cloned();
+                    let from = since.map_or(said.len(), |c| c.parse().unwrap());
+                    let turn = |(role, text): &(&str, String)| Turn {
+                        role: role.to_string(),
+                        text: text.clone(),
+                    };
+                    Ok(vec![(
+                        "eng1".into(),
+                        Read::Turns(Turns {
+                            turns: said[from..].iter().map(turn).collect(),
+                            cursor: Some(said.len().to_string()),
+                        }),
+                    )])
+                },
+            );
+            super::memory_read_in(
+                &api,
+                &Vec::new,
+                None,
+                d.path(),
+                "p1",
+                "Search",
+                &events,
+                "",
+                std::time::Duration::ZERO,
+                &|| true,
+                &|change| change(),
+            );
+            std::mem::take(&mut *api.0.lock().unwrap())
+        };
+        assert_eq!(look(1_000), [] as [&str; 0]);
+        said.borrow_mut().extend([
+            ("user", format!("Use {SECRET}\nand ship")),
+            ("assistant", "Shipped.".into()),
+        ]);
+        let sent = look(61_000);
+        assert_eq!(
+            sent,
+            [format!(
+                "(agent session)\nTo the agent: Use {}\nand ship\nAgent: Shipped.",
+                crate::secrets::MARKER
+            )]
+        );
+        let kept = std::fs::read_to_string(d.path().join("memory/transcripts-p1.json")).unwrap();
+        assert!(!kept.contains(SECRET), "{kept}");
+        assert_eq!(look(121_000), [] as [&str; 0]);
+        said.borrow_mut().push(("assistant", "Next.".into()));
+        assert_eq!(look(181_000), ["(agent session)\nAgent: Next."]);
     }
 
     #[test]

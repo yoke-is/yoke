@@ -1,8 +1,10 @@
 //! Agents' terminal sessions as Memory turns, for projects whose host allowed it
-//! (`Config::sparkle_transcripts_allowed`). When Memory is read, each agent's screen
-//! (`kitchen peek --full`) is cut down to the lines that are new since the last read, stripped
-//! of control codes and the terminal UI's frame, and redacted like chat (`secrets::redact`)
-//! before it is kept in `memory/transcripts-<project>.json`. Each chunk then goes once, as an
+//! (`Config::sparkle_transcripts_allowed`). When Memory is read, each agent's new turns
+//! (`kitchen transcript --since`: what was said to it and by it, never a tool call or its output)
+//! are redacted like chat (`secrets::redact`) and kept in `memory/transcripts-<project>.json`.
+//! A kitchen without that command gives the agent's screen instead (`kitchen peek --full`), cut
+//! down to the lines that are new since the last read and stripped of control codes and the
+//! terminal UI's frame; tool output can be among them. Each chunk then goes once, as an
 //! agent turn of the project's live Sparkle conversation, with the chat. Unticking the project
 //! deletes the file (`sparkle::forget`).
 
@@ -29,7 +31,35 @@ const MAX_CHUNKS: usize = 200;
 /// agents' conversation.
 pub const ID_PREFIX: &str = "session-";
 
-/// One read's new lines of one agent's screen, already redacted.
+/// What one read of an agent's session gave.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Read {
+    /// Its whole screen, from a kitchen that can't give turns.
+    Screen(Vec<String>),
+    Turns(Turns),
+}
+
+impl From<Vec<String>> for Read {
+    fn from(lines: Vec<String>) -> Self {
+        Read::Screen(lines)
+    }
+}
+
+/// `kitchen transcript`'s answer: the turns since the cursor it was given, and the next one.
+/// Asked without a cursor it gives no turns, so what was said before the first read never goes.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct Turns {
+    pub turns: Vec<Turn>,
+    pub cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Turn {
+    pub role: String,
+    pub text: String,
+}
+
+/// One read's new lines of one agent's session, already redacted.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Chunk {
     pub id: String,
@@ -37,6 +67,9 @@ pub struct Chunk {
     pub at: u64,
     pub cook: String,
     pub lines: Vec<String>,
+    /// The lines are turns, not a screen's.
+    #[serde(default)]
+    pub turns: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -44,6 +77,9 @@ struct Log {
     /// Each agent's screen at the last read (its last `MAX_SEEN` lines), redacted.
     #[serde(default)]
     seen: BTreeMap<String, Vec<String>>,
+    /// Where each agent's next turns start, saved in the same write as the chunk before it.
+    #[serde(default)]
+    cursors: BTreeMap<String, String>,
     /// Epoch ms of the last read.
     #[serde(default)]
     read_at: u64,
@@ -224,12 +260,32 @@ fn redacted(lines: Vec<String>) -> Vec<String> {
     out
 }
 
-/// Take what is new on each agent's screen (`screens`: agent name and raw screen lines) into
-/// the project's log, redacted. The caller has checked the project's consent.
-pub fn capture(
+/// Where each agent's next turns start, by agent name.
+pub fn cursors(dir: &Path, project: &str) -> BTreeMap<String, String> {
+    let log = read_json::<Log>(&path(dir, project)).ok().flatten();
+    log.unwrap_or_default().cursors
+}
+
+/// The turns as redacted lines, each turn's first line saying whose it is.
+fn turn_lines(turns: Vec<Turn>) -> Vec<String> {
+    let lines = turns.into_iter().flat_map(|t| {
+        let who = if t.role == "user" {
+            "To the agent"
+        } else {
+            "Agent"
+        };
+        let text = format!("{who}: {}", t.text);
+        text.lines().filter_map(clean).collect::<Vec<_>>()
+    });
+    redacted(lines.collect())
+}
+
+/// Take what is new in each agent's session (`reads`: agent name and what was read) into the
+/// project's log, redacted. The caller has checked the project's consent.
+pub fn capture<R: Into<Read>>(
     dir: &Path,
     project: &str,
-    screens: impl IntoIterator<Item = (String, Vec<String>)>,
+    reads: impl IntoIterator<Item = (String, R)>,
     now: u64,
 ) -> std::io::Result<()> {
     // Two reads at once would both take the same new lines.
@@ -249,15 +305,27 @@ pub fn capture(
         Err(e) => return Err(e),
     };
     log.read_at = now;
-    for (cook, raw) in screens {
+    for (cook, read) in reads {
         // Redacted first, so neither what is kept to compare with nor a chunk holds a secret.
-        let screen = redacted(raw.iter().filter_map(|l| clean(l)).collect());
-        let seen = log.seen.get(&cook).cloned().unwrap_or_default();
-        let fresh = new_lines(&seen, &screen);
-        log.seen.insert(
-            cook.clone(),
-            screen[screen.len().saturating_sub(MAX_SEEN)..].to_vec(),
-        );
+        let (fresh, turns) = match read.into() {
+            Read::Screen(raw) => {
+                let screen = redacted(raw.iter().filter_map(|l| clean(l)).collect());
+                let seen = log.seen.get(&cook).cloned().unwrap_or_default();
+                let fresh = new_lines(&seen, &screen);
+                log.seen.insert(
+                    cook.clone(),
+                    screen[screen.len().saturating_sub(MAX_SEEN)..].to_vec(),
+                );
+                (fresh, false)
+            }
+            Read::Turns(t) => {
+                log.seen.remove(&cook);
+                if let Some(cursor) = t.cursor {
+                    log.cursors.insert(cook.clone(), cursor);
+                }
+                (turn_lines(t.turns), true)
+            }
+        };
         let mut chars = 0;
         let keep = fresh
             .iter()
@@ -281,6 +349,7 @@ pub fn capture(
             at: now,
             cook,
             lines,
+            turns,
         });
     }
     let drop = log.chunks.len().saturating_sub(MAX_CHUNKS);
@@ -313,7 +382,11 @@ pub fn events(dir: &Path, project: &str) -> Vec<Event> {
                 session: false,
                 person: false,
             },
-            text: format!("(terminal session)\n{}", c.lines.join("\n")),
+            text: format!(
+                "({} session)\n{}",
+                if c.turns { "agent" } else { "terminal" },
+                c.lines.join("\n")
+            ),
             file: None,
             reply_to: None,
             is_final: true,
@@ -561,7 +634,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(path(d.path(), "P")).unwrap();
         assert_eq!(due(d.path(), "P", 1), Err(CantKeep));
-        assert!(capture(d.path(), "P", Vec::new(), 1).is_err());
+        assert!(capture(d.path(), "P", Vec::<(String, Read)>::new(), 1).is_err());
         assert!(path(d.path(), "P").is_dir());
     }
 
@@ -569,7 +642,7 @@ mod tests {
     fn screens_are_read_again_only_a_minute_after_the_last_read() {
         let d = tempfile::tempdir().unwrap();
         assert_eq!(due(d.path(), "P", 5), Ok(true));
-        capture(d.path(), "P", Vec::new(), 1_000).unwrap();
+        capture(d.path(), "P", Vec::<(String, Read)>::new(), 1_000).unwrap();
         assert_eq!(due(d.path(), "P", 1_000 + MIN_GAP_MS - 1), Ok(false));
         assert_eq!(due(d.path(), "P", 1_000 + MIN_GAP_MS), Ok(true));
     }

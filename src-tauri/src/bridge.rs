@@ -5354,6 +5354,7 @@ case "$1" in
   # A `ticket-refused` file holds an error kitchen prints before it queues anything.
   ticket) echo '{{"status":"queued","ticket":"t1"}}'; if [ -e {dir}/ticket-refused ]; then cat {dir}/ticket-refused >&2; exit 1; fi; if [ -e {dir}/ticket-reply-unreadable ]; then echo 'ERR_KITCHEN UNSUPPORTED: supervisor response uses kitchen format version 8, but this kitchen reads up to version 7' >&2; exit 1; fi ;;
   # A `peek.json` file is the screen every peek shows.
+  transcript) if [ -e {dir}/transcript.err ]; then cat {dir}/transcript.err >&2; exit 1; fi; exec cat {dir}/transcript.json ;;
   peek) [ -e {dir}/peek.json ] && exec cat {dir}/peek.json
     case "$*" in
       *blank*) echo '{{"agent":"blank","state":"idle","lines":["",""]}}' ;;
