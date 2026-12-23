@@ -109,9 +109,9 @@ try {
     assert.equal(await support.isVisible(), false, "Help and Bug stay while annotating");
     await page.keyboard.press("Escape");
     await support.waitFor();
-    // By keyboard alone: Close, the five image actions, then Help.
+    // By keyboard alone: Close, the six image actions, then Help.
     await viewer.getByRole("button", { name: "Close image" }).focus();
-    for (let i = 0; i < 6; i++) await page.keyboard.press("Tab");
+    for (let i = 0; i < 7; i++) await page.keyboard.press("Tab");
     assert.equal(await page.evaluate(() => document.activeElement.getAttribute("aria-label")), "Help");
     await page.keyboard.press("Enter");
     const ask = page.getByRole("dialog", { name: "Ask Help about the selection" });
