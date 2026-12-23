@@ -92,7 +92,7 @@ function needs(p: Project, who: Author, you: boolean, name: string): HTMLElement
 /** The project owner's checklist and agents' on-screen choices: only the owner's own Yoke has them. */
 function only(p: Project, who: Author, you: boolean, name: string): HTMLElement {
   const rows = you && who.role === "host" ? handsIn(p.id, (task) => (task ? beadPriority(p.id, task) : null)) : [];
-  const count = rows.reduce((n, el) => n + el.querySelectorAll(":scope > li, .agent-prompt").length, 0);
+  const count = rows.reduce((n, el) => n + el.querySelectorAll(":scope > li, .agent-prompt:not(.closed)").length, 0);
   const empty = you
     ? "Nothing only you can do right now."
     : who.role === "host" ? `Only ${name}'s own Yoke lists what only they can do.` : `Nothing only ${name} can do. Yoke keeps that list for the project's owner.`;

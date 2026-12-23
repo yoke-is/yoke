@@ -45,7 +45,7 @@ try {
   await box.press('Enter');
   const answered = page.locator('main.chat .msg.me', { hasText: asked }).last();
   await answered.waitFor();
-  await page.locator('main.chat .msg.progress').last().waitFor({ timeout: 15000 });
+  await page.locator('main.chat .thread .msg.me:has-text("Check the release notes.") + .thread-bar').waitFor({ timeout: 15000 });
   await answered.hover();
   await answered.locator('.msg-menu > summary').last().click();
   await answered.locator('.msg-menu[open] .items button.item').first().waitFor();

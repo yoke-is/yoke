@@ -179,3 +179,17 @@ describe("a mention counts as read", () => {
     expect(observed).toEqual([]);
   });
 });
+
+it("watches each message in what it scrolls in", () => {
+  const roots: unknown[] = [];
+  vi.stubGlobal("IntersectionObserver", class extends FakeObserver {
+    constructor(cb: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+      super(cb);
+      roots.push(options?.root);
+    }
+  });
+  const [chat, panel] = [document.createElement("div"), document.createElement("div")];
+  watchMentionsRead(chat, [item("p|m1"), { ...item("p|m2"), root: panel }, item("p|m3")], () => true);
+  expect(roots.map((r) => r === chat ? "chat" : r === panel ? "panel" : r)).toEqual(["chat", "panel"]);
+  expect(observed).toHaveLength(3);
+});
