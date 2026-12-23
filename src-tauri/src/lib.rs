@@ -5624,7 +5624,7 @@ async fn library_make_memories(
         check().map_err(BridgeError::Invalid)?;
         let text = text?;
         let by = b.host_author().name;
-        let input = sparkle::LibraryInput::new(&item, &expected_file, &text, chat::now_ms(), &by)
+        let input = sparkle::LibraryInput::new(&item, &text, chat::now_ms(), &by)
             .map_err(BridgeError::Invalid)?;
         let seconds =
             match sparkle::library_progress(&dir, &id, &input).map_err(BridgeError::Invalid)? {
@@ -5646,7 +5646,15 @@ async fn library_make_memories(
             })
             .map_err(|e| e.to_string())
         };
-        let result = sparkle::classify_library_held(&funded, &dir, &id, &input, &check, &hold);
+        let result = sparkle::classify_library_held(
+            &funded,
+            &dir,
+            &id,
+            &input,
+            &expected_file,
+            &check,
+            &hold,
+        );
         // Turning off Memory can delete the cache while a checkpoint is being written.
         if !b.config().sparkle_projects.contains(&id) {
             auth::while_user(&who, &mut || {

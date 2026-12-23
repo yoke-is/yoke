@@ -686,7 +686,6 @@ const LIBRARY_SPEAKER: &str = "Library";
 /// Prepared text and local provenance for one explicitly selected Library item.
 pub struct LibraryInput {
     item: String,
-    file: String,
     key: String,
     text: String,
     at: u64,
@@ -694,8 +693,7 @@ pub struct LibraryInput {
 }
 
 impl LibraryInput {
-    /// `text` is what `item` held in `file`, its own when the words were taken.
-    pub fn new(item: &str, file: &str, text: &str, at: u64, human: &str) -> Result<Self, String> {
+    pub fn new(item: &str, text: &str, at: u64, human: &str) -> Result<Self, String> {
         let text = crate::secrets::redact(&crate::chat::text_only(text));
         let text = text.trim();
         if text.is_empty() {
@@ -706,7 +704,6 @@ impl LibraryInput {
         }
         Ok(Self {
             item: item.into(),
-            file: file.into(),
             key: format!("{item}:{:x}", Sha256::digest(text.as_bytes())),
             text: text.into(),
             at,
@@ -769,12 +766,14 @@ pub fn library_progress(
 }
 
 /// Find memories in one Library item. Retain each acknowledged step so an interruption can
-/// resume without opening a second conversation that carries the same content.
+/// resume without opening a second conversation that carries the same content. `file` is the one
+/// `input` was read from.
 pub fn classify_library_held(
     api: &dyn LibraryApi,
     dir: &Path,
     project: &str,
     input: &LibraryInput,
+    file: &str,
     check: &dyn Fn() -> Result<(), String>,
     hold: Holder,
 ) -> Result<usize, String> {
@@ -899,7 +898,7 @@ pub fn classify_library_held(
             human: Some(job.human.clone()),
             message: None,
             library_item: Some(input.item.clone()),
-            library_file: Some(input.file.clone()),
+            library_file: Some(file.into()),
             source: None,
         };
         if let Some(previous) = job
@@ -1847,7 +1846,15 @@ mod tests {
     }
 
     fn find_library(api: &LibraryFake, dir: &Path, input: &LibraryInput) -> Result<usize, String> {
-        classify_library_held(api, dir, "project", input, &|| Ok(()), &|work| work())
+        classify_library_held(
+            api,
+            dir,
+            "project",
+            input,
+            "item.txt",
+            &|| Ok(()),
+            &|work| work(),
+        )
     }
 
     fn found_in_library(id: &str, kind: &str) -> RawMoment {
@@ -1900,14 +1907,7 @@ mod tests {
         let text = library
             .memory_text(&item.id, item.file.as_deref().unwrap(), &|| false)
             .unwrap();
-        let input = LibraryInput::new(
-            &item.id,
-            item.file.as_deref().unwrap(),
-            &text,
-            1,
-            "Local Person",
-        )
-        .unwrap();
+        let input = LibraryInput::new(&item.id, &text, 1, "Local Person").unwrap();
         let api = LibraryFake::default();
         api.seconds.set(input.seconds() - 1);
         assert!(find_library(&api, dir.path(), &input)
@@ -1927,7 +1927,7 @@ mod tests {
             panic!("the PDF result is available to Memory");
         };
         assert_eq!(moments[0].library_item.as_deref(), Some(item.id.as_str()));
-        assert_eq!(moments[0].library_file, item.file);
+        assert_eq!(moments[0].library_file.as_deref(), Some("item.txt"));
     }
 
     #[test]
@@ -1936,7 +1936,6 @@ mod tests {
         let api = LibraryFake::default();
         let input = LibraryInput::new(
             "private-item-id",
-            "item.txt",
             "Keep the captions in sync. ![A](data:image/png;base64,aGVsbG8=) spk_test_exampleKey",
             5,
             "Local Person",
@@ -2005,8 +2004,7 @@ mod tests {
     fn library_retries_the_same_prepared_text_and_accepts_a_revised_item() {
         let dir = tempfile::tempdir().unwrap();
         let api = LibraryFake::default();
-        let input =
-            LibraryInput::new("item", "item.txt", "Keep the original words", 5, "Person").unwrap();
+        let input = LibraryInput::new("item", "Keep the original words", 5, "Person").unwrap();
         api.seconds.set(input.seconds() - 1);
         assert!(find_library(&api, dir.path(), &input)
             .unwrap_err()
@@ -2022,8 +2020,7 @@ mod tests {
             library_progress(dir.path(), "project", &input),
             Ok(LibraryProgress::Upload)
         );
-        let changed =
-            LibraryInput::new("item", "item.txt", "Keep the revised words", 6, "Editor").unwrap();
+        let changed = LibraryInput::new("item", "Keep the revised words", 6, "Editor").unwrap();
         api.replies.borrow_mut().extend([
             library_finished(vec![found_in_library("revised", "memory")]),
             library_finished(vec![]),
@@ -2031,11 +2028,9 @@ mod tests {
         ]);
         assert_eq!(find_library(&api, dir.path(), &changed), Ok(1));
         assert_eq!(find_library(&api, dir.path(), &input), Ok(0));
-        let newest =
-            LibraryInput::new("item", "item.txt", "Keep the newest note", 7, "Writer").unwrap();
+        let newest = LibraryInput::new("item", "Keep the newest note", 7, "Writer").unwrap();
         assert_eq!(find_library(&api, dir.path(), &newest), Ok(1));
-        let same =
-            LibraryInput::new("item", "item.txt", " Keep the newest note \n", 8, "Other").unwrap();
+        let same = LibraryInput::new("item", " Keep the newest note \n", 8, "Other").unwrap();
         assert_eq!(find_library(&api, dir.path(), &same), Ok(1));
         assert_eq!(api.opened.get(), 3);
         let sent = api.sent.borrow();
@@ -2059,7 +2054,7 @@ mod tests {
         for error in [GONE, "Sparkle closed this conversation."] {
             let dir = tempfile::tempdir().unwrap();
             let api = LibraryFake::default();
-            let input = LibraryInput::new("item", "item.txt", "Keep this", 5, "Person").unwrap();
+            let input = LibraryInput::new("item", "Keep this", 5, "Person").unwrap();
             api.seconds.set(input.seconds());
             api.send_error.set(Some(error));
 
@@ -2080,7 +2075,7 @@ mod tests {
     fn library_replays_from_the_start_when_sparkle_resets_a_stale_cursor() {
         let dir = tempfile::tempdir().unwrap();
         let api = LibraryFake::default();
-        let input = LibraryInput::new("item", "item.txt", "Keep this", 5, "Person").unwrap();
+        let input = LibraryInput::new("item", "Keep this", 5, "Person").unwrap();
         api.seconds.set(input.seconds());
         api.replies.borrow_mut().extend([
             Followed {
@@ -2114,7 +2109,7 @@ mod tests {
         for reason in ["failed", "plan_limit"] {
             let dir = tempfile::tempdir().unwrap();
             let api = LibraryFake::default();
-            let input = LibraryInput::new("item", "item.txt", "Keep this", 5, "Person").unwrap();
+            let input = LibraryInput::new("item", "Keep this", 5, "Person").unwrap();
             api.seconds.set(input.seconds());
             api.replies.borrow_mut().push_back(Followed {
                 ended: true,
@@ -2140,7 +2135,7 @@ mod tests {
         for reason in [Some("idle"), None, Some("another_reason")] {
             let dir = tempfile::tempdir().unwrap();
             let api = LibraryFake::default();
-            let input = LibraryInput::new("item", "item.txt", "Keep this", 5, "Person").unwrap();
+            let input = LibraryInput::new("item", "Keep this", 5, "Person").unwrap();
             api.seconds.set(input.seconds());
             api.replies.borrow_mut().push_back(Followed {
                 moments: vec![found_in_library("memory-1", "memory")],
@@ -2168,7 +2163,7 @@ mod tests {
         for result in ends.into_iter().chain([reset]) {
             let dir = tempfile::tempdir().unwrap();
             let api = LibraryFake::default();
-            let input = LibraryInput::new("item", "item.txt", "Keep this", 5, "Person").unwrap();
+            let input = LibraryInput::new("item", "Keep this", 5, "Person").unwrap();
             api.seconds.set(input.seconds());
             api.replies.borrow_mut().push_back(result);
             assert!(find_library(&api, dir.path(), &input).is_err());
@@ -2184,7 +2179,7 @@ mod tests {
     fn library_will_not_start_a_request_when_processing_is_no_longer_allowed() {
         let dir = tempfile::tempdir().unwrap();
         let api = LibraryFake::default();
-        let input = LibraryInput::new("item", "item.txt", "Keep this", 5, "Person").unwrap();
+        let input = LibraryInput::new("item", "Keep this", 5, "Person").unwrap();
         api.seconds.set(input.seconds());
         assert_eq!(
             classify_library_held(
@@ -2192,6 +2187,7 @@ mod tests {
                 dir.path(),
                 "project",
                 &input,
+                "item.txt",
                 &|| Err("stopped".into()),
                 &|work| work()
             ),
