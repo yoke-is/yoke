@@ -518,6 +518,7 @@ main.chat { --channels-w: 168px; --chat-left: 0px; --chat-right: calc(var(--rail
 .channel-agents-choice, .channel-people-choice { flex: 1 1 100%; display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 4px 0; border: 0; font-size: 12px; }
 .channel-agents-choice legend, .channel-people-choice legend { padding: 0; color: var(--faint); }
 .channel-note { margin: 2px 0 0; color: var(--faint); font-size: 11px; }
+.channels > .channel-note { padding-inline: 8px; }
 .channel-old { color: var(--danger); font-size: 11px; }
 .channel-gone, .channel-pick-gone { color: var(--faint); font-size: 11px; }
 .channel-row ~ .channel-gone { flex: 1 1 100%; padding: 0 4px 2px 22px; }

@@ -6,7 +6,7 @@ import { call, render, state, type GuestView } from "../app";
 import { button, h } from "../dom";
 import { refusedWhilePreparing, type Project, type UiError } from "../logic";
 import { GENERAL, ONLY_GENERAL, channelAgentsLine, channelGoneLine, channelOf, channelOldLine, channelPeopleLine, cleanChannelName, goneAgents, guestChannels, inChannel, readChannels, waitingByChannel, type Channel, type ChannelsView } from "../channelsLogic";
-import { isGuestIn } from "../role";
+import { isGuestIn, shutOut } from "../role";
 import { Settings, Lock, Hash } from "lucide";
 import { icon } from "./icons";
 import { sidePanel } from "./sidePanel";
@@ -90,9 +90,20 @@ function guestShared(project: string) {
   return guest.shared;
 }
 
-/** Whether the panel shows: not for an invited person whose host hasn't shared its channels, who
- *  has the whole thread. */
+/** Whether the panel lists channels: not for an invited person whose host hasn't shared its
+ *  channels, who has the whole thread (`missingChannels` says so). */
 export const hasChannels = (project: string) => !isGuestIn(project) || guestShared(project) !== null;
+
+/** The panel for someone let in whose channels haven't come: they are on their way, or the project's
+ *  Mac runs a Yoke too old to share them. A project on the server has no Mac to wait for. */
+export function missingChannels(project: string): HTMLElement | null {
+  const v = state.joined;
+  if (!v || v.room !== project || hasChannels(project)) return null;
+  if (!v.admitted || v.server || shutOut(v) || v.not_let_in || v.other_account) return null;
+  return h("nav", { class: "channels", "aria-label": "Channels" },
+    h("div", { class: "channels-head" }, h("span", {}, "Channels")),
+    h("p", { class: "channel-note" }, "The channel list hasn't arrived yet, so messages here aren't sorted by channel. If it doesn't come, the Mac that runs this project may need the newest Yoke."));
+}
 
 function noteNames(project: string, view: ChannelsView | undefined) {
   const known = names.get(project) ?? new Map<string, string>();
