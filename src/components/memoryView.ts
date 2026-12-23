@@ -428,7 +428,11 @@ function keep(p: Project, it: Item): Promise<void> {
     } catch (e) {
       const got = who === account() ? loaded.get(p.id) : undefined;
       if (got) (got.failed ??= new Map()).set(key, `Couldn't keep "${it.text}": ${(e as UiError).message}`);
-      return;
+      render();
+      // It may be saved all the same: kept before, or by a save whose answer was lost.
+      const there = await call<SavedMemory[]>("memories_list", { id: p.id }).then((list) => list.find((m) => m.key === key), () => undefined);
+      if (!there) return;
+      memory = there;
     }
     keeps.set(p.id, (keeps.get(p.id) ?? 0) + 1);
     const withIt = (list: SavedMemory[]) => [...list.filter((m) => m.key !== key), memory];
@@ -437,7 +441,11 @@ function keep(p: Project, it: Item): Promise<void> {
     const got = loaded.get(p.id);
     got?.failed?.delete(key);
     if (got && Array.isArray(got.saved)) got.saved = withIt(got.saved);
-    // The find is the saved memory now, so what was open or focused on it moves there.
+    // The find is the saved memory now, so what was open or focused on it moves there, and a
+    // filter that showed the find doesn't hide it.
+    const now = savedItems([memory], new Set())[0];
+    if (shown === p.id && !passes(now, filter)) filter = "all";
+    if (shown === p.id && !passesKind(now, kindFilter)) kindFilter = null;
     const nav = navFor(p.id);
     if (nav.focus === `item:${it.id}`) nav.focus = `item:mem:${key}`;
     const focused = document.activeElement as HTMLElement | null;
@@ -881,9 +889,11 @@ export function savedMemory(project: string, key: string): SavedMemory | undefin
   if (hit || asking.has(project) || (got && Date.now() - got.read < PILL_MS)) return hit;
   asking.add(project);
   const revision = memoryRevision.get(project);
+  const kept = keeps.get(project);
   call<SavedMemory[]>("memories_list", { id: project })
     .then((list) => {
-      if (revision !== memoryRevision.get(project)) return;
+      // A list from before a find was kept lacks it.
+      if (revision !== memoryRevision.get(project) || kept !== keeps.get(project)) return;
       forPills.set(project, { list, read: Date.now() });
       // A pill naming a memory that isn't there asks again every PILL_MS: redraw only for news.
       if (JSON.stringify(list) !== JSON.stringify(got?.list)) render(SOON);
