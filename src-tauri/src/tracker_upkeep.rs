@@ -5,7 +5,8 @@
 //! agents on one lock that is the difference between no wait and minutes.
 //!
 //! `dolt gc` drops only what nothing refers to: every task, comment and commit stays, and one
-//! that is stopped halfway leaves the store as it was.
+//! that is stopped halfway leaves the store as it was, so there is nothing to undo. A `bd` command
+//! that comes while it holds the lock waits its turn and then works, reads and writes alike.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -22,7 +23,10 @@ pub const EVERY: Duration = Duration::from_secs(600);
 const JOURNAL: &str = "vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv";
 /// A journal this big adds about a quarter of a second to each command.
 const FULL: u64 = 200 * 1024 * 1024;
-/// The longest one `dolt gc` may take: 47 s for a 1.8 GB journal.
+/// Yoke's own settings folder for `dolt`. By default Dolt notes each run to send to DoltHub later.
+const DOLT_HOME: &str = "dolt";
+const DOLT_SETTINGS: &str = r#"{"metrics.disabled":"true"}"#;
+/// The longest one `dolt gc` may take: 16 s for a 1.8 GB journal, and 47 s on a busy Mac.
 const GC_TIMEOUT: Duration = Duration::from_secs(600);
 /// After a store couldn't be compacted, how long it is left alone.
 const LEAVE: Duration = Duration::from_secs(6 * 3600);
@@ -64,15 +68,15 @@ impl Upkeep {
         if full.is_empty() {
             return Ok(());
         }
-        let path = bridge.local_search_path()?;
-        self.compact_each(full, &path, running, &PATIENCE);
+        let dolt = Dolt::new(bridge.store().dir(), bridge.local_search_path()?)?;
+        self.compact_each(full, &dolt, running, &PATIENCE);
         Ok(())
     }
 
     fn compact_each(
         &self,
         stores: Vec<PathBuf>,
-        path: &str,
+        dolt: &Dolt,
         running: &dyn Fn() -> bool,
         patience: &Patience,
     ) {
@@ -83,7 +87,7 @@ impl Upkeep {
             }
             let started = Instant::now();
             let before = journal_len(&noms);
-            let said = match compact(&noms, path, running, patience) {
+            let said = match compact(&noms, dolt, running, patience) {
                 Compacted::Stopped => return,
                 Compacted::Done { tries } => format!(
                     "Compacted the task store {}: journal {} MB to {} MB in {} s, {tries} tries",
@@ -129,21 +133,43 @@ fn full_stores(projects: &[Project], hosts: &dyn Fn(&str) -> bool, full: u64) ->
     stores
 }
 
+/// How Yoke runs `dolt`: found on `path`, with its settings in `home`.
+struct Dolt {
+    path: String,
+    home: PathBuf,
+}
+
+impl Dolt {
+    fn new(dir: &Path, path: String) -> Result<Dolt> {
+        let home = dir.join(DOLT_HOME);
+        let settings = home.join(".dolt");
+        std::fs::create_dir_all(&settings)?;
+        std::fs::write(settings.join("config_global.json"), DOLT_SETTINGS)?;
+        Ok(Dolt { path, home })
+    }
+}
+
 /// Run `dolt gc` on the store in `noms` until it gets the lock.
-fn compact(noms: &Path, path: &str, running: &dyn Fn() -> bool, patience: &Patience) -> Compacted {
+fn compact(noms: &Path, dolt: &Dolt, running: &dyn Fn() -> bool, patience: &Patience) -> Compacted {
     let Some(db) = noms.parent().and_then(Path::parent) else {
         return Compacted::Failed("it has no database folder".into());
     };
-    let args = ["gc".to_string()];
+    let args = [
+        format!("DOLT_ROOT_PATH={}", dolt.home.display()),
+        "dolt".into(),
+        "gc".into(),
+        // Plain table files, which every Dolt reads: `bd` has its own, older than this one.
+        "--archive-level=0".into(),
+    ];
     for tries in 1..=patience.tries {
         if !running() {
             return Compacted::Stopped;
         }
         let spec = Spec {
-            program: "dolt",
+            program: "/usr/bin/env",
             args: &args,
             cwd: db,
-            path,
+            path: &dolt.path,
             stdin: None,
             timeout: GC_TIMEOUT,
         };
@@ -198,7 +224,7 @@ mod tests {
             std::fs::write(
                 &dolt,
                 format!(
-                    "#!/bin/sh\necho \"$* in $PWD\" >> '{}'\nn=$(wc -l < '{}')\nj=.dolt/noms/{JOURNAL}\n{script}\n",
+                    "#!/bin/sh\necho \"$* in $PWD with $(cat \"$DOLT_ROOT_PATH/.dolt/config_global.json\")\" >> '{}'\nn=$(wc -l < '{}')\nj=.dolt/noms/{JOURNAL}\n{script}\n",
                     calls.display(),
                     calls.display()
                 ),
@@ -225,8 +251,9 @@ mod tests {
             let said = std::fs::read_to_string(self.calls_file()).unwrap_or_default();
             said.lines().map(str::to_string).collect()
         }
-        fn path(&self) -> String {
-            format!("{}:/usr/bin:/bin", self.dir.path().display())
+        fn dolt(&self) -> Dolt {
+            let path = format!("{}:/usr/bin:/bin", self.dir.path().display());
+            Dolt::new(&self.dir.path().join("yoke data"), path).unwrap()
         }
         fn project(&self, id: &str, host: &str) -> Project {
             Project {
@@ -263,10 +290,19 @@ mod tests {
     fn a_store_in_use_is_tried_again_until_the_lock_is_free() {
         let busy = "[ $n -lt 3 ] && { echo 'cannot update manifest: database is read only' >&2; exit 1; }\n: > $j";
         let rig = Rig::new(1000, busy);
-        let got = compact(&rig.noms(), &rig.path(), &|| true, &SOON);
+        let got = compact(&rig.noms(), &rig.dolt(), &|| true, &SOON);
         assert_eq!(got, Compacted::Done { tries: 3 });
         let db = rig.noms().parent().unwrap().parent().unwrap().to_path_buf();
-        assert_eq!(rig.calls(), vec![format!("gc in {}", db.display()); 3]);
+        assert_eq!(
+            rig.calls(),
+            vec![
+                format!(
+                    r#"gc --archive-level=0 in {} with {{"metrics.disabled":"true"}}"#,
+                    db.display()
+                );
+                3
+            ]
+        );
         assert_eq!(journal_len(&rig.noms()), 0);
     }
 
@@ -281,7 +317,7 @@ mod tests {
             let rig = Rig::new(1000, script);
             let upkeep = Upkeep::default();
             for _ in 0..2 {
-                upkeep.compact_each(vec![rig.noms()], &rig.path(), &|| true, &SOON);
+                upkeep.compact_each(vec![rig.noms()], &rig.dolt(), &|| true, &SOON);
             }
             assert_eq!(rig.calls().len(), runs, "{script}");
         }
@@ -292,7 +328,7 @@ mod tests {
         let rig = Rig::new(1000, ": > $j");
         let upkeep = Upkeep::default();
         for _ in 0..2 {
-            upkeep.compact_each(vec![rig.noms()], &rig.path(), &|| true, &SOON);
+            upkeep.compact_each(vec![rig.noms()], &rig.dolt(), &|| true, &SOON);
             assert_eq!(journal_len(&rig.noms()), 0);
             std::fs::write(rig.noms().join(JOURNAL), [0; 1000]).unwrap();
         }
@@ -305,12 +341,12 @@ mod tests {
         let upkeep = Upkeep::default();
         let started = Instant::now();
         let running = || rig.calls().is_empty();
-        upkeep.compact_each(vec![rig.noms()], &rig.path(), &running, &SOON);
+        upkeep.compact_each(vec![rig.noms()], &rig.dolt(), &running, &SOON);
         assert!(started.elapsed() < Duration::from_secs(10));
         assert_eq!(journal_len(&rig.noms()), 1000);
-        upkeep.compact_each(vec![rig.noms()], &rig.path(), &|| false, &SOON);
+        upkeep.compact_each(vec![rig.noms()], &rig.dolt(), &|| false, &SOON);
         assert_eq!(rig.calls().len(), 1, "nothing runs while stopped");
-        upkeep.compact_each(vec![rig.noms()], &rig.path(), &|| true, &SOON);
+        upkeep.compact_each(vec![rig.noms()], &rig.dolt(), &|| true, &SOON);
         assert_eq!(journal_len(&rig.noms()), 0);
     }
 
@@ -318,7 +354,7 @@ mod tests {
     fn a_mac_without_dolt_is_left_alone() {
         let rig = Rig::new(1000, "");
         std::fs::remove_file(rig.dir.path().join("dolt")).unwrap();
-        let got = compact(&rig.noms(), &rig.path(), &|| true, &SOON);
+        let got = compact(&rig.noms(), &rig.dolt(), &|| true, &SOON);
         assert!(matches!(got, Compacted::Failed(_)), "{got:?}");
     }
 
@@ -329,10 +365,19 @@ mod tests {
         let folder = std::env::var("YOKE_UPKEEP_STORE").unwrap();
         let noms = crate::beads::embedded_stores(Path::new(&folder)).unwrap();
         let before = journal_len(&noms[0]);
-        let path = exec::path_for(&[]);
-        let got = compact(&noms[0], &path, &|| true, &PATIENCE);
+        let home = tempfile::tempdir().unwrap();
+        let dolt = Dolt::new(home.path(), exec::path_for(&[])).unwrap();
+        let got = compact(&noms[0], &dolt, &|| true, &PATIENCE);
         println!("{got:?}: {before} to {} bytes", journal_len(&noms[0]));
         assert!(matches!(got, Compacted::Done { .. }));
         assert!(journal_len(&noms[0]) < FULL);
+        // Dolt noted nothing about the run to send later.
+        let noted: Vec<_> = std::fs::read_dir(dolt.home.join(".dolt/eventsData"))
+            .into_iter()
+            .flatten()
+            .filter_map(|e| Some(e.ok()?.file_name()))
+            .filter(|name| name != "dolt.lock")
+            .collect();
+        assert_eq!(noted, [] as [std::ffi::OsString; 0]);
     }
 }

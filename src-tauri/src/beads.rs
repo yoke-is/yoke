@@ -630,6 +630,37 @@ fn version_of(out: &str) -> String {
     format!("{:016x}", h.finish())
 }
 
+/// The `noms` folder of each embedded Dolt database in `<folder>/.beads`, sorted. None unless
+/// its metadata.json says the store is embedded and nothing points bd elsewhere.
+pub(crate) fn embedded_stores(folder: &std::path::Path) -> Option<Vec<std::path::PathBuf>> {
+    use std::fs;
+    let beads = folder.join(".beads");
+    if beads.join("redirect").exists()
+        || std::env::vars_os().any(|(k, _)| {
+            let k = k.to_string_lossy();
+            k == "BEADS_DIR" || k.starts_with("BEADS_DOLT")
+        })
+    {
+        return None;
+    }
+    // A store moved to server mode can leave its old embedded folder behind.
+    let metadata: serde_json::Value =
+        serde_json::from_slice(&fs::read(beads.join("metadata.json")).ok()?).ok()?;
+    if metadata.get("dolt_mode")?.as_str()? != "embedded" {
+        return None;
+    }
+    let mut dbs: Vec<_> = fs::read_dir(beads.join("embeddeddolt"))
+        .ok()?
+        .filter_map(|e| Some(e.ok()?.path().join(".dolt/noms")))
+        .filter(|noms| noms.join("manifest").is_file())
+        .collect();
+    if dbs.is_empty() {
+        return None;
+    }
+    dbs.sort();
+    Some(dbs)
+}
+
 /// What changes whenever the project's embedded Dolt store does: each database's manifest
 /// bytes plus the name and length of every file beside it (a write appends to the journal),
 /// and bd's own config. Not mtimes: Dolt rewrites the manifest's mtime on plain reads. Nor
@@ -668,37 +699,6 @@ fn store_key(folder: &std::path::Path) -> Option<Vec<u8>> {
         }
     }
     Some(key)
-}
-
-/// The `noms` folder of each embedded Dolt database in `<folder>/.beads`, sorted. None unless
-/// its metadata.json says the store is embedded and nothing points bd elsewhere.
-pub(crate) fn embedded_stores(folder: &std::path::Path) -> Option<Vec<std::path::PathBuf>> {
-    use std::fs;
-    let beads = folder.join(".beads");
-    if beads.join("redirect").exists()
-        || std::env::vars_os().any(|(k, _)| {
-            let k = k.to_string_lossy();
-            k == "BEADS_DIR" || k.starts_with("BEADS_DOLT")
-        })
-    {
-        return None;
-    }
-    // A store moved to server mode can leave its old embedded folder behind.
-    let metadata: serde_json::Value =
-        serde_json::from_slice(&fs::read(beads.join("metadata.json")).ok()?).ok()?;
-    if metadata.get("dolt_mode")?.as_str()? != "embedded" {
-        return None;
-    }
-    let mut dbs: Vec<_> = fs::read_dir(beads.join("embeddeddolt"))
-        .ok()?
-        .filter_map(|e| Some(e.ok()?.path().join(".dolt/noms")))
-        .filter(|noms| noms.join("manifest").is_file())
-        .collect();
-    if dbs.is_empty() {
-        return None;
-    }
-    dbs.sort();
-    Some(dbs)
 }
 
 /// Whether the project has nothing for its agents: no ready work and no task in progress.

@@ -14,7 +14,7 @@ The host Mac makes provider connections. It keeps credentials in the login Keych
 
 ## Keeping a local task list quick
 
-`bd` opens the project's whole task store for each command, and the store's journal grows with every change. For each local project a Mac hosts, Yoke checks the journal every 10 minutes, and once it passes 200 MB runs `dolt gc` in the store's folder. That drops only data nothing refers to: every task, comment and past change stays. It waits its turn behind `bd` commands and stops with **Stop everything**. It needs `dolt`, which Homebrew installs with `bd`; without it nothing is compacted. The app's log says what each run did.
+`bd` opens the project's whole task store for each command, and the store's journal grows with every change. For each local project a Mac hosts, Yoke checks the journal every 10 minutes, and once it passes 200 MB runs `dolt gc` in the store's folder, with Dolt's usage reports off. That drops only data nothing refers to: every task, comment and past change stays. It waits its turn behind `bd` commands, they wait while it runs (seconds, for most stores), and it stops with **Stop everything**. It needs `dolt`, which Homebrew installs with `bd`; without it nothing is compacted. The app's log says what each run did.
 
 ## Project environments
 
