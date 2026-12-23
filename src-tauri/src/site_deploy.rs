@@ -657,7 +657,7 @@ pub fn plan(id: &str, folder: &Path, hosts_workers: &dyn Fn() -> Option<bool>) -
 }
 
 /// What the Deploy tab says a deploy will send (`plan`), with folders relative to `project`.
-#[derive(Debug, Default, Clone, PartialEq)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize)]
 pub struct Shown {
     /// The folder published, relative to the project (empty for the project folder itself, or
     /// for a Worker with no assets folder); None when there is nothing to deploy.
@@ -717,6 +717,22 @@ pub fn shown(plan: Plan, source: &Path, project: &Path) -> Shown {
         },
         Plan::Refused(_) => Shown::default(),
     }
+}
+
+/// What adding the folder `picked` as a product of `project` would send, said before the product
+/// has a name: the plan its first deploy makes, as for any product, with `hosts_workers` asked
+/// only for a Worker project. A folder a product can't be made from is refused as Add a product
+/// refuses it.
+pub fn picked_shown(
+    project: &Project,
+    picked: &str,
+    hosts_workers: &dyn Fn() -> Option<bool>,
+) -> Result<Shown, String> {
+    let root = Path::new(&project.folder);
+    let (_, source) = inside(root, picked)?;
+    // Any product's id: the plan asks only whether the preview is the project's own.
+    let id = product_id(&project.id, "");
+    Ok(shown(plan(&id, &source, hosts_workers), &source, root))
 }
 
 /// What a deploy uploads, read from the project's folder.
@@ -3027,6 +3043,57 @@ pub(crate) mod tests {
         assert_eq!(
             shown(Plan::Refused("no site".into()), root, root),
             Shown::default()
+        );
+    }
+
+    #[test]
+    fn a_picked_folder_says_what_its_deploy_sends_before_it_has_a_name() {
+        let d = site(&[
+            ("apps/api/wrangler.toml", WORKER_CONFIG),
+            ("apps/api/src/worker.ts", "export default {}"),
+            ("apps/api/public/index.html", "<h1>hi</h1>"),
+            ("apps/web/index.html", "<h1>web</h1>"),
+            ("apps/web/build/index.html", "<h1>a page at /build/</h1>"),
+        ]);
+        let p = project(d.path());
+        let api = d.path().join("apps/api");
+        let api = api.to_str().unwrap();
+        assert_eq!(
+            picked_shown(&p, api, &|| Some(true)),
+            Ok(Shown {
+                site: Some("apps/api/public".into()),
+                worker: Some("wrangler.toml".into()),
+                ..Shown::default()
+            })
+        );
+        assert_eq!(
+            picked_shown(&p, api, &|| Some(false)),
+            Ok(Shown {
+                site: Some("apps/api/public".into()),
+                without_worker: Some("wrangler.toml".into()),
+                ..Shown::default()
+            })
+        );
+        assert_eq!(
+            picked_shown(&p, api, &|| None),
+            Ok(Shown {
+                refused: Some("Yoke couldn't check whether its server can host this project's Worker. Check that you're signed in and online, then try again.".into()),
+                ..Shown::default()
+            })
+        );
+        // A picked folder that is a site is published as it is, its page at /build/ included, and
+        // the relay isn't asked.
+        let web = d.path().join("apps/web");
+        assert_eq!(
+            picked_shown(&p, web.to_str().unwrap(), &|| panic!("asked the relay")),
+            Ok(Shown {
+                site: Some("apps/web".into()),
+                ..Shown::default()
+            })
+        );
+        assert_eq!(
+            picked_shown(&p, "/elsewhere", &|| None),
+            Err("Pick a folder inside this project.".into())
         );
     }
 

@@ -22,6 +22,11 @@ let person: typeof import("./components/personPanel");
 let log: typeof import("./components/agentChatLogPanel");
 let dm: typeof import("./dm");
 let dmp: typeof import("./components/dmPanel");
+let ticket: typeof import("./components/ticketPanel");
+let room: typeof import("./components/ticketRoom");
+let tickets: typeof import("./supportTicket");
+let support: typeof import("./supportDm");
+let supportPanel: typeof import("./components/supportDmPanel");
 
 beforeAll(async () => {
   // One at a time: these import each other, and loading them together never finishes.
@@ -32,6 +37,11 @@ beforeAll(async () => {
   log = await import("./components/agentChatLogPanel");
   dm = await import("./dm");
   dmp = await import("./components/dmPanel");
+  ticket = await import("./components/ticketPanel");
+  room = await import("./components/ticketRoom");
+  tickets = await import("./supportTicket");
+  support = await import("./supportDm");
+  supportPanel = await import("./components/supportDmPanel");
 }, 30_000);
 beforeEach(async () => {
   app.call.mockReset();
@@ -55,6 +65,8 @@ afterEach(() => {
   person.closePersonPanel();
   agent.closeAgentPanel();
   dm.closeDm();
+  tickets.resetTicket();
+  support.closeSupport();
   vi.restoreAllMocks();
   document.body.replaceChildren();
 });
@@ -62,7 +74,7 @@ afterEach(() => {
 /** What main.ts's draw does: settle the agent panel, then the first panel open has the column. */
 const draw = (inChat = true): string | null => {
   agent.keepAgentPanelFor("p");
-  const panel = log.agentChatLogPanel(p) ?? person.personPanel(p) ?? agent.agentPanel(p) ?? dmp.dmPanel(p) ?? (inChat ? channels.channelSettingsPanel(p) : null);
+  const panel = log.agentChatLogPanel(p) ?? person.personPanel(p) ?? agent.agentPanel(p) ?? supportPanel.supportDmPanel() ?? dmp.dmPanel(p) ?? (inChat ? channels.channelSettingsPanel(p) : null) ?? ticket.ticketPanel(p);
   document.body.replaceChildren(...(panel ? [panel] : []));
   return panel?.dataset.panel ?? null;
 };
@@ -135,6 +147,28 @@ describe.each(Object.entries(others))("a channel's settings and the %s panel", (
     await flush();
     expect(draw()).toBe(name);
   });
+});
+
+it.each(Object.entries(others))("shows a support ticket asked for over the settings, with the %s panel under them", (_, open) => {
+  open();
+  settings();
+  expect(draw()).toBe("channel-settings");
+  room.roomForTicket("p");
+  tickets.startTicket(p, "I need support for...");
+  expect(draw()).toBe("ticket");
+});
+
+it("shows a support ticket asked for over a conversation with the Yoke team, and the other way round", () => {
+  support.openSupportConversation(1);
+  expect(draw()).toBe("support-dm");
+  room.roomForTicket("p");
+  tickets.startTicket(p, "I need support for...");
+  expect(draw()).toBe("ticket");
+  supportPanel.clearForSupport();
+  support.openSupportConversation(1);
+  expect(draw()).toBe("support-dm");
+  support.closeSupport();
+  expect(draw()).toBe("ticket");
 });
 
 it("keeps what was chosen in the settings when the gear brings them forward again", () => {

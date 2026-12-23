@@ -13,6 +13,7 @@ import { button, h } from "../dom";
 import type { InboxItem } from "../inboxLogic";
 import type { Project } from "../logic";
 import { initials } from "../memberAvatarsLogic";
+import { rosterPhoto } from "../ownerRoster";
 import { personFacts, type PersonFacts } from "../personLogic";
 import { isPersonMention } from "../peopleMentionLogic";
 import { addedBy, asksFor, sentBy } from "../personPanelLogic";
@@ -35,7 +36,10 @@ const ITEMS_SHOWN = 12;
 /** What this window knows of `who` in `p`: name, role, photo, and a note such as not being let in. */
 export function factsIn(p: Project, who: Author): PersonFacts {
   const guest = isGuestIn(p.id);
-  return personFacts(who, guest ? null : roomMembers(p), guest ? state.joined?.host ?? null : null);
+  const facts = personFacts(who, guest ? null : roomMembers(p), guest ? state.joined?.host ?? null : null);
+  // An invited Owner's list is from one moment, so it gives a photo, but not a role or whether
+  // someone is still in the project: those may have changed since.
+  return guest && who.role === "guest" && who.id ? { ...facts, photo: rosterPhoto(p.id, who.id) } : facts;
 }
 
 /** Whether `who` is the person at this window. */
@@ -87,7 +91,7 @@ function needs(p: Project, who: Author, you: boolean, name: string): HTMLElement
 /** The project owner's checklist and agents' on-screen choices: only the owner's own Yoke has them. */
 function only(p: Project, who: Author, you: boolean, name: string): HTMLElement {
   const rows = you && who.role === "host" ? handsIn(p.id, (task) => (task ? beadPriority(p.id, task) : null)) : [];
-  const count = rows.reduce((n, el) => n + el.querySelectorAll(":scope > li, .agent-prompt").length, 0);
+  const count = rows.reduce((n, el) => n + el.querySelectorAll(":scope > li, .agent-prompt:not(.closed)").length, 0);
   const empty = you
     ? "Nothing only you can do right now."
     : who.role === "host" ? `Only ${name}'s own Yoke lists what only they can do.` : `Nothing only ${name} can do. Yoke keeps that list for the project's owner.`;
