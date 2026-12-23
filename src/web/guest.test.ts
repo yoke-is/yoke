@@ -429,7 +429,6 @@ it('takes canvas parts mixed into a backlog without splitting it, each part in o
   }
   c.frame('agents', 'a1', 201, theAgents);
   await vi.waitFor(() => expect(c.g.record.last_seq).toBe(201));
-  // The first frame is taken alone; every other message is in by the next write.
   expect(c.writes.mock.calls.filter(([, , change]) => change).length).toBeLessThanOrEqual(3);
   expect(Object.keys(c.g.record.events!)).toHaveLength(100);
   const got = () => (c.g as any).canvasParts.map((p: { id: string }) => p.id);
@@ -440,11 +439,12 @@ it('takes canvas parts mixed into a backlog without splitting it, each part in o
 
 it('splits a backlog too big for one write, and keeps a frame bigger than that by itself', async () => {
   const c = await catchingUp();
-  const big = 'x'.repeat(1_100_000);
-  for (let n = 1; n <= 6; n++) c.frame('event', `e${n}`, n, { type: 'sent', id: `s${n}`, text: n === 4 ? big.repeat(3) + big : big });
-  await vi.waitFor(() => expect(c.g.record.last_seq).toBe(6), { timeout: 10_000 });
-  expect(Object.keys(c.g.record.events!)).toEqual(['e1', 'e2', 'e3', 'e4', 'e5', 'e6']);
-  expect(c.writes.mock.calls.length).toBeGreaterThan(2);
+  // Sealed, e3 alone is over the 4 MiB saved in one write.
+  for (let n = 1; n <= 5; n++) c.frame('event', `e${n}`, n, { type: 'sent', id: `s${n}`, text: 'x'.repeat(n === 3 ? 3_200_000 : 1) });
+  await vi.waitFor(() => expect(c.g.record.last_seq).toBe(5), { timeout: 10_000 });
+  expect(Object.keys(c.g.record.events!)).toEqual(['e1', 'e2', 'e3', 'e4', 'e5']);
+  // e1 and e2 together, e3 by itself, then e4 and e5.
+  expect(c.writes.mock.calls.filter(([, , change]) => change)).toHaveLength(3);
   c.g.stop();
 }, 15_000);
 
