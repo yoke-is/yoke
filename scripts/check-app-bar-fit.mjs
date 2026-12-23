@@ -10,8 +10,7 @@
 // that opens the panel again, with the panel's counts: that button shows whole, its red count too,
 // and its mark when another Mac can't be reached (?unreachable), its widest.
 // Run: python3 scripts/check-ui.py -- node scripts/check-app-bar-fit.mjs [screenshot-prefix]
-// APP_BAR_WIDTHS=700,720,... overrides the window widths for a sweep. 1293 is the narrowest window
-// whose bar (1061px) shows the action buttons' words, the tightest fit.
+// APP_BAR_WIDTHS=700,720,... overrides the window widths for a sweep.
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
 const widths = process.env.APP_BAR_WIDTHS ? process.env.APP_BAR_WIDTHS.split(',').filter(Boolean).map(Number) : [760, 800, 900, 980, 1000, 1100, 1200, 1250, 1260, 1270, 1280, 1293, 1300, 1400, 1500];

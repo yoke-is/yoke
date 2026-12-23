@@ -223,6 +223,16 @@ impl RoomRole {
         }
     }
 
+    /// The name `parse` and the relay read, with no space: what a link carries.
+    pub fn code(self) -> &'static str {
+        match self {
+            RoomRole::Owner => "owner",
+            RoomRole::Lead => "lead",
+            RoomRole::Collaborator => "collaborator",
+            RoomRole::Viewer => "viewer",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             RoomRole::Owner => "Owner",
@@ -7067,7 +7077,7 @@ fn shown_to(lead: bool, mut links: Vec<LinkView>) -> Vec<LinkView> {
 
 /// A display hint for the join page. Admission still uses the relay's stored role.
 pub fn invite_link_role(link: String, role: RoomRole) -> String {
-    format!("{link}&r={}", role.label().to_ascii_lowercase())
+    format!("{link}&r={}", role.code())
 }
 
 /// Put the project and offered role in the invite path. Keep the older fragment hints on legacy paths.
@@ -7083,8 +7093,10 @@ pub fn invite_link_named(link: String, project: &str) -> String {
         .split('&')
         .find_map(|field| field.strip_prefix("r="));
     let (base, room, role) = match (head.rsplit_once("/join/"), role) {
-        (Some((base, room)), Some(role @ ("owner" | "collaborator" | "viewer")))
-            if room.len() == 32 && room.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
+        (Some((base, room)), Some(role))
+            if RoomRole::parse(role).is_some()
+                && room.len() == 32
+                && room.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
         {
             (base, room, role)
         }
@@ -10961,9 +10973,14 @@ pub(crate) mod tests {
     fn an_invite_role_hint_preserves_the_invite_secret_and_key() {
         let key = RoomKey::random().encode();
         let plain = format!("https://yoke.is/join/{}#k={key}&i=abc", "0".repeat(32));
-        for role in [RoomRole::Owner, RoomRole::Collaborator, RoomRole::Viewer] {
+        for (role, code) in [
+            (RoomRole::Owner, "owner"),
+            (RoomRole::Lead, "lead"),
+            (RoomRole::Collaborator, "collaborator"),
+            (RoomRole::Viewer, "viewer"),
+        ] {
             let link = invite_link_role(plain.clone(), role);
-            assert!(link.ends_with(&format!("&r={}", role.label().to_ascii_lowercase())));
+            assert_eq!(link, format!("{plain}&r={code}"));
             let invite = crate::guest::parse_link(&link, "").unwrap();
             assert_eq!(
                 (&invite.key, invite.secret.as_str()),
@@ -11056,6 +11073,20 @@ pub(crate) mod tests {
         assert_eq!(
             (invite.room.as_str(), invite.name.as_str()),
             (room_id.as_str(), "site co")
+        );
+    }
+
+    #[test]
+    fn a_team_lead_link_sent_with_a_space_in_its_role_still_opens() {
+        let key = RoomKey::random().encode();
+        let old = format!(
+            "https://yoke.is/join/{}#k={key}&i=abc&r=team lead&n=Site",
+            "0".repeat(32)
+        );
+        let invite = crate::guest::parse_link(&old, "").unwrap();
+        assert_eq!(
+            (invite.key, invite.secret.as_str(), invite.name.as_str()),
+            (Some(key), "abc", "Site")
         );
     }
 
