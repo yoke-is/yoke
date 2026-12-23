@@ -37,7 +37,7 @@ only when all of this holds:
 
 Anything that can't be checked is kept. A run first looks and removes nothing, then takes one worktree
 at a time, checking all of it again right before each removal and once more after setting the folder
-aside. An agent that starts there in the instant after that can find its build output gone; the next
+aside; if anything in it changed meanwhile, it goes back. An agent that starts there in the instant after that can find its build output gone; the next
 build makes it again. One run takes at most 20 folders. Source files, branches and the worktrees
 themselves stay.
 

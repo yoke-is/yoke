@@ -33,6 +33,8 @@ const LOOK: Duration = Duration::from_secs(20 * 60);
 /// Long, because giving up kills the run and leaves a folder half removed.
 const REMOVE: Duration = Duration::from_secs(60 * 60);
 const LOG: &str = "build-cleanups.jsonl";
+/// The only folders the script takes, as it names them.
+const FOLDERS: [&str; 2] = ["src-tauri/target", "node_modules"];
 const SCRIPT: &str = include_str!("../../scripts/worktree-cleanup.py");
 /// The exit code for a Mac without a Python that runs. Apple's stand-in for one opens an install
 /// window when the developer tools are missing, so it is never started then.
@@ -356,7 +358,17 @@ fn clean(
             .run(&t.host, &script(t, Some(&worktree)), REMOVE, &|| false)
             .and_then(|out| out.ok_or_else(|| "the removal was cut off".into()))
             .map_err(NoReport::Lost)
-            .and_then(|out| report(&out, "apply"));
+            .and_then(|out| report(&out, "apply"))
+            .and_then(|r| {
+                let asked = |i: &Item| {
+                    i.worktree == worktree
+                        && (i.action != "removed" || FOLDERS.contains(&i.artifact.as_str()))
+                };
+                match r.items.iter().flatten().all(asked) {
+                    true => Ok(r),
+                    false => Err(NoReport::Lost("the report is about another folder".into())),
+                }
+            });
         let removed = match removed {
             Ok(removed) => removed,
             Err(NoReport::Refused(e)) => return failed(run, e),
@@ -716,6 +728,8 @@ mod tests {
             (Err("timed out".to_string()), Some("/a")),
             (Ok("not a report".into()), Some("/a")),
             (Ok(r#"{"mode":"apply"}"#.into()), Some("/a")),
+            (Ok(r#"{"mode":"apply","items":[{"worktree":"/b","artifact":"node_modules","action":"removed"}]}"#.into()), Some("/a")),
+            (Ok(r#"{"mode":"apply","items":[{"worktree":"/a","artifact":"src","action":"removed"}]}"#.into()), Some("/a")),
             (Ok(r#"{"mode":"dry-run","items":[]}"#.into()), Some("/a")),
             (
                 Ok(r#"{"mode":"apply","items":[{"worktree":"/a","artifact":"node_modules","action":"error","reason":"disk"}]}"#.into()),

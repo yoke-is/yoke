@@ -349,21 +349,22 @@ def artifact_info(path):
     root = path.lstat()
     if not stat.S_ISDIR(root.st_mode) or path.is_symlink():
         raise ValueError("artifact root is not a real directory")
-    latest, size = max(root.st_mtime, root.st_ctime), 0
+    latest, size, count = root.st_mtime, 0, 0
     def walk(folder):
-        nonlocal latest, size
+        nonlocal latest, size, count
         with os.scandir(folder) as entries:
             for entry in entries:
                 if entry.name == ".git":
                     raise ValueError("a checkout is inside it")
                 info = entry.stat(follow_symlinks=False)
-                latest = max(latest, info.st_mtime, info.st_ctime)
+                latest, count = max(latest, info.st_mtime, info.st_ctime), count + 1
                 if stat.S_ISDIR(info.st_mode):
                     walk(entry.path)
                 else:
                     size += info.st_size
     walk(path)
-    return {"inode": (root.st_dev, root.st_ino), "latest": latest, "logical_bytes": size}
+    # Renaming the folder changes its own ctime, so what is in it is told without that.
+    return {"inode": (root.st_dev, root.st_ino), "latest": max(latest, root.st_ctime), "logical_bytes": size, "content": (latest, size, count)}
 
 
 def reproducible(artifact, name):
@@ -415,10 +416,10 @@ def remove_artifact(path, expected, still_retired, marker):
         if (info.st_dev, info.st_ino) != tuple(expected):
             raise ValueError("artifact changed since inspection")
         quarantine = Path(tempfile.mkdtemp(prefix=".yoke-cleanup-", dir=".")).name
-        claimed = removing = False
+        placeholder = os.lstat(quarantine).st_ino
+        removing = False
         try:
             os.rename(path.name, quarantine)
-            claimed = True
             info = os.lstat(quarantine)
             if (info.st_dev, info.st_ino) != tuple(expected) or stat.S_ISLNK(info.st_mode):
                 raise ValueError("artifact replaced during claim")
@@ -428,7 +429,8 @@ def remove_artifact(path, expected, still_retired, marker):
             shutil.rmtree(quarantine)
         finally:
             if os.path.lexists(quarantine):
-                if not claimed:
+                # Asked of the disk: a run told to end right after the rename has noted nothing yet.
+                if os.lstat(quarantine).st_ino == placeholder:
                     os.rmdir(quarantine)
                 elif os.path.lexists(path.name):
                     raise RuntimeError(f"concurrent replacement; retained {path.parent / quarantine}")
@@ -501,14 +503,17 @@ def clean(reader, apply=False, idle_seconds=2 * DAY, now=None, most=MOST, manife
                             raise ValueError("ownership or live activity changed")
                         again = artifact_info(artifact)
                         if (again["inode"] != info["inode"] or again["latest"] != info["latest"] or
-                                again["logical_bytes"] != info["logical_bytes"] or time.time() - again["latest"] < inactivity):
+                                again["content"] != info["content"] or time.time() - again["latest"] < inactivity):
                             raise ValueError("artifact changed since inspection")
                         def retired(quarantine):
                             reader._quarantine = quarantine
                             try:
                                 latest = reader.snapshot()
                                 row = next((row for row in latest["worktrees"] if row["path"] == str(path)), None)
-                                return row == tree and not reason(reader, latest, row, time.time(), inactivity) and not used_elsewhere(latest, artifact)
+                                if row != tree or reason(reader, latest, row, time.time(), inactivity) or used_elsewhere(latest, artifact):
+                                    return False
+                                # Last, and under its new name: whoever still held it open may have written to it.
+                                return artifact_info(quarantine)["content"] == again["content"] and reproducible(quarantine, name)
                             finally:
                                 reader._quarantine = None
                         # Written first: a run cut off here still says what it was removing.

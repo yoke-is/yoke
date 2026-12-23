@@ -653,8 +653,9 @@ class ProjectTest(unittest.TestCase):
         link.symlink_to(path / "src-tauri" / "target")
         self.assertEqual(self.reasons()["done"], "another worktree uses it")
         link.unlink()
-        for around in (path / "src-tauri", path):
-            link.symlink_to(around)
+        (path / "src-tauri" / "target" / "debug").mkdir()
+        for place in (path / "src-tauri" / "target" / "debug", path / "src-tauri", path):
+            link.symlink_to(place)
             self.assertEqual(self.reasons()["done"], "another worktree uses it")
             link.unlink()
         self.assertEqual(self.reasons()["done"], "would-remove")
@@ -672,7 +673,46 @@ class ProjectTest(unittest.TestCase):
             self.assertTrue(link.is_symlink())
             self.assertNotIn("removed", [row["action"] for row in report["items"]])
             self.assertTrue((path / "src-tauri" / "target" / "big").exists())
+            # Seen before the claim, it is never set aside at all.
+            self.assertEqual("removing" in (self.home / "m.jsonl").read_text(), when == 3)
             link.unlink()
+
+    def test_something_written_into_a_folder_after_it_was_set_aside_brings_it_back(self):
+        path = self.worktree("done", "app-a1b")
+        target = path / "src-tauri" / "target"
+        def write(folder):
+            (folder / "notes.txt").touch()
+        def unmark(folder):
+            (folder / "CACHEDIR.TAG").unlink()
+        def checkout(folder):
+            (folder / ".git").mkdir()
+        rename = os.rename
+        for change in (write, unmark, checkout):
+            def set_aside(old, new):
+                rename(old, new)
+                if str(new).startswith(".yoke-cleanup-"):
+                    change(Path(new))
+            with patch.object(cleanup.os, "rename", side_effect=set_aside):
+                report = cleanup.project(self.folder, apply=True, only=str(path), manifest=self.home / "m.jsonl")
+            self.assertNotIn("removed", [row["action"] for row in report["items"]])
+            self.assertTrue((target / "big").exists(), change.__name__)
+            self.assertFalse(list(target.parent.glob(".yoke-cleanup-*")))
+            if change is unmark:
+                (target / "CACHEDIR.TAG").touch()
+        self.assertTrue((target / "notes.txt").exists())
+
+    def test_a_run_told_to_end_just_as_it_set_a_folder_aside_puts_it_back(self):
+        path = self.worktree("done", "app-a1b")
+        target = path / "src-tauri" / "target"
+        rename = os.rename
+        def told(old, new):
+            rename(old, new)
+            if str(new).startswith(".yoke-cleanup-"):
+                raise SystemExit(1)
+        with patch.object(cleanup.os, "rename", side_effect=told), self.assertRaises(SystemExit):
+            cleanup.project(self.folder, apply=True, only=str(path), manifest=self.home / "m.jsonl")
+        self.assertTrue((target / "big").exists())
+        self.assertFalse(list(target.parent.glob(".yoke-cleanup-*")))
 
     def test_a_waiting_ticket_or_an_agents_folder_that_names_it_keeps_it(self):
         path = self.worktree("finished-one", "app-a1b")
@@ -777,6 +817,8 @@ class ProjectTest(unittest.TestCase):
         target.rename(mine)
         manifest = self.home / "m.jsonl"
         number, made = cleanup.identity(mine)
+        if sys.platform == "darwin":
+            self.assertEqual(made, mine.stat().st_birthtime)
         other = {"worktree": str(path), "artifact": "src-tauri/target", "action": "removing", "identity": [1, made]}
         ended = {**other, "identity": [number, made]}
         for lines in ("", "not json\n[]\n", json.dumps(other) + "\n",
