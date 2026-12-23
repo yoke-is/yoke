@@ -19,6 +19,8 @@ const NOT_NOW: &str = "Messages to the Yoke team can't be sent right now. Try ag
 const NOT_READ: &str = "Yoke couldn't read your messages from yoke.is. Try again.";
 const NOT_SENT: &str = "Yoke couldn't send that. Try again.";
 const TOO_MANY: &str = "You've sent a lot of messages in a short time. Try again in an hour.";
+const FULL: &str =
+    "yoke.is can't keep any more of your messages to the Yoke team. Email hello@yoke.is instead.";
 const TOO_LONG: &str = "That message is too long: 4,000 characters at most.";
 const BLOCKED: &str = "This person isn't taking your messages.";
 const NO_ONE: &str = "That person can't be reached here any more.";
@@ -135,6 +137,7 @@ fn sent(answer: Result<ureq::Response, ureq::Error>) -> Result<serde_json::Value
             (400, Some("self")) => SELF,
             (403, Some("blocked")) => BLOCKED,
             (404, Some("no_member" | "not_found")) => NO_ONE,
+            (409, Some("account_messages_full")) => FULL,
             (413, _) => TOO_LONG,
             (429, _) => TOO_MANY,
             (404 | 405 | 503, _) => NOT_NOW,
@@ -301,6 +304,17 @@ mod tests {
                 "429 Too Many Requests",
                 r#"{"error":"rate_limited"}"#,
                 TOO_MANY,
+            ),
+            (
+                "409 Conflict",
+                r#"{"error":"account_messages_full","email":"hello@yoke.is"}"#,
+                FULL,
+            ),
+            ("409 Conflict", r#"{"error":"other"}"#, NOT_SENT),
+            (
+                "503 Service Unavailable",
+                r#"{"error":"messages_full","email":"hello@yoke.is"}"#,
+                NOT_NOW,
             ),
             (
                 "500 Internal Server Error",
