@@ -5724,9 +5724,9 @@ async fn memory_keep(
         let kept = sparkle::to_keep(&dir, &id, &moment, &key, &text, &host, chat::now_ms())
             .map_err(BridgeError::Invalid)?;
         b.store().with_memory(&id, provider, || {
-            let done = beads::keep(b, &b.store().get_project(&id)?, &kept, &host);
-            saved_last::changed(b.store(), &id);
-            done
+            saved_last::change(b.store(), &id, || {
+                beads::keep(b, &b.store().get_project(&id)?, &kept, &host)
+            })
         })?;
         Ok(kept)
     })

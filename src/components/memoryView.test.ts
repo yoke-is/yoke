@@ -618,6 +618,51 @@ describe("the Memory view", () => {
       } finally { vi.mocked(render).mockReset(); }
     });
 
+    it("shows a find that was saved all the same, though Keep said it failed", async () => {
+      keepFails = true;
+      await drawn();
+      saved = [...saved, { key: "find-mom-a", text: "Ship at 5%, then 50%", priority: null, said: null }];
+      keep()!.click();
+      land();
+      await flush();
+      expect(savedRow()!.textContent).toContain("Ship at 5%, then 50%");
+      expect(memoryView(p).textContent).not.toContain("Couldn't keep");
+      expect(keep()).toBeNull();
+    });
+
+    it("clears a filter that would hide the memory it became", async () => {
+      (memory as { moments: unknown[] }).moments.push(moment("mom_B", "decision", "Launch on Friday", "person:Pat", 2_000, "Pat"));
+      await drawn();
+      const kind = () => memoryView(p).querySelector<HTMLSelectElement>(".mem-kind-filter")!;
+      const pick = kind();
+      pick.value = "decision";
+      pick.dispatchEvent(new Event("change"));
+      expect(savedRow()).toBeNull();
+      keep()!.click();
+      land();
+      await flush();
+      expect(savedRow()).not.toBeNull();
+    });
+
+    it("stays in the pills' list when a pill's own read began before it", async () => {
+      await drawn();
+      const { savedMemory, savedMemoryList } = await import("./memoryView");
+      const later = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 3_600_000);
+      let answer = () => {};
+      holdList = new Promise<void>((done) => { answer = done; });
+      try {
+        const reads = calls.filter(([c]) => c === "memories_list").length;
+        savedMemory("p1", "not-there");
+        expect(calls.filter(([c]) => c === "memories_list")).toHaveLength(reads + 1);
+        keep()!.click();
+        land();
+        await flush();
+        answer();
+        await flush();
+        expect(savedMemoryList("p1")!.map((m) => m.key)).toContain("find-mom-a");
+      } finally { later.mockRestore(); answer(); holdList = null; }
+    });
+
     it("is the host's: an invited Owner sees the find without Keep", async () => {
       const { state } = await import("../app");
       const as = state as { role: string };
