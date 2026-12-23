@@ -28,7 +28,7 @@ import { splitChannelTags } from "../channelsLogic";
 import { button, focusKeyed, h, keepingFocus, mount, type Child } from "../dom";
 import { pressInProgress } from "../pressHold";
 import { STILL, whenStill } from "../scrollStill";
-import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
+import { beadsLabel, kitchenLabel, type KitchenStatus, type Project, type UiError } from "../logic";
 import { conciergeName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
@@ -593,6 +593,7 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
     agents.aliases[p.id] ?? null,
     state.projects.map((x) => beadMaps.map((m) => identity(m.get(x.id)))),
     [...chat.beadReadPending].sort(),
+    [...chat.beadsUnread].map(([project, messages]) => [project, ...messages.keys()]),
     identity(savedMemoryList(p.id)),
     channelsOf(p.id).channels.map((c) => [c.id, c.name]),
     readAloudOffered(aiStatusNow()),
@@ -1271,7 +1272,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   // Only the viewer's own asks, and only once the project's bead ids have loaded.
   const ids = chat.beadIds.get(t.to);
   const server = onServer(p.id);
-  if (!help && !server && mine && ids && !chat.beadReadPending.has(t.to) && notFiled(t, ids, filed)) {
+  if (!help && !server && mine && ids && !chat.beadReadPending.has(t.to) && !chat.beadsUnread.get(t.to)?.has(t.id) && notFiled(t, ids, filed)) {
     f.append(h("div", { class: "working note not-filed", title: `No reply names a bead for this message, so ${name} may not have filed it.` }, grouped ? `${name}: not filed yet` : "Not filed yet"));
   }
   if (t.bot) {
@@ -1654,6 +1655,16 @@ export function tickClocks() {
   }
 }
 
+/** This Mac's projects in the person's browser, while Yoke runs: Yoke's own page or Plow's. */
+function localWeb(p: Project): HTMLElement {
+  const status = h("span", { class: "error", role: "status" });
+  const open = (plow: boolean) => button(plow ? "Open Plow" : "Open Yoke", () => {
+    status.textContent = "";
+    void call("open_local_web", { id: p.id, plow }).catch((e) => { status.textContent = ` ${(e as UiError).message}`; });
+  }, plow ? "link local-web-plow" : "link local-web-yoke");
+  return h("span", {}, open(false), " · ", open(true), status);
+}
+
 // One field per project, kept across redraws so a number being typed isn't lost. One whose
 // last read failed reads again at each redraw until it can.
 const requestCaps = new Map<string, HTMLElement>();
@@ -1678,6 +1689,12 @@ function facts(p: Project): HTMLElement {
       h("dd", {}, `${conciergeName(p)}, ${kitchenLabel(p)}`),
       h("dt", {}, "Folder"),
       h("dd", {}, p.folder || "not known yet"),
+      ...(isGuestIn(p.id) ? [] : [
+        h("dt", {}, "Project ID"),
+        h("dd", {}, h("code", { class: "project-id" }, p.id), " ", copyButton(() => p.id, "Copy the project ID")),
+        h("dt", {}, "Local web"),
+        h("dd", {}, localWeb(p)),
+      ]),
       h("dt", {}, "Tasks"),
       h(
         "dd",
