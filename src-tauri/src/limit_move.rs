@@ -6,7 +6,7 @@
 //! token), and is undone by moving the agent back the same way.
 //!
 //! Only Claude agents move: a Codex agent's conversation lives in its own
-//! CODEX_HOME, and every Codex agent runs on this Mac's Codex login for now.
+//! CODEX_HOME, and kitchen doesn't move one to another.
 
 use crate::accounts::{self, AccountView, SignIn};
 use crate::bridge::{BridgeError, KitchenBridge, KitchenStatus, Result, Sent};

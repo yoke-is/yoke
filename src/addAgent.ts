@@ -236,8 +236,16 @@ export function usedPercent(a: PickableAccount, nowSec: number): number | null {
   return live.length ? Math.max(...live.map((w) => w.used_percent)) : null;
 }
 
-/** The accounts a `backend` cook can be hired on: this Mac's login first, then the saved ones. */
-export function accountChoices(accounts: PickableAccount[], backend: HireBackend, nowSec: number): AccountChoice[] {
+/** Which saved Codex accounts a project's swarm can run agents on (agents.rs). */
+export interface CodexAccounts {
+  supported: boolean;
+  /** Accounts saved where Codex's daemon can't run: they need a fresh sign-in. */
+  sign_in_again: string[];
+}
+
+/** The accounts a `backend` cook can be hired on: this Mac's login first, then the saved ones.
+ * `codex` is unknown until the project's swarm has been asked, and offers no saved Codex account. */
+export function accountChoices(accounts: PickableAccount[], backend: HireBackend, nowSec: number, codex?: CodexAccounts): AccountChoice[] {
   const mine = accounts.filter((a) => a.provider === backend);
   const own = mine.find((a) => !a.dir);
   const usage = (a: PickableAccount) => {
@@ -257,9 +265,11 @@ export function accountChoices(accounts: PickableAccount[], backend: HireBackend
     const unchecked = a.sign_in === "unchecked";
     const disabled = !a.logged_in && !unchecked
       ? "signed out"
-      : backend === "codex"
+      : backend === "codex" && !codex?.supported
         ? "not yet usable by agents"
-        : null;
+        : backend === "codex" && codex?.sign_in_again.includes(a.id)
+          ? "sign in to it again to use it"
+          : null;
     choices.push({ id: a.id, text: `${a.label}${who(a)}${unchecked ? " · couldn't check sign-in" : usage(a)}`, disabled });
   }
   return choices;
@@ -318,8 +328,8 @@ export function preselect(choices: AccountChoice[], accounts: PickableAccount[],
   return best;
 }
 
-/** The words for a sign-in in progress. */
-export function signinText(s: Signin): string {
+/** The words for a sign-in in progress. `codexUsable`: agents can run on a saved Codex account. */
+export function signinText(s: Signin, codexUsable = false): string {
   const name = (p: HireBackend) => (p === "claude" ? "Claude" : "ChatGPT");
   switch (s.state) {
     case "idle":
@@ -333,7 +343,7 @@ export function signinText(s: Signin): string {
     case "needs_name":
       return "Signed in. Name this account, for example its email, so you can tell it apart later.";
     case "saved":
-      return s.account.provider === "codex"
+      return s.account.provider === "codex" && !codexUsable
         ? `Saved ${s.account.label}. Swarms use this Mac's Codex login for now, so agents can use ${s.account.label} once multiple Codex accounts are supported.`
         : `Saved ${s.account.label}. New agents can use it from now on.`;
     case "failed":

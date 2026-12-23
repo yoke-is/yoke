@@ -993,6 +993,37 @@ pub fn add_with(
     Ok(acc)
 }
 
+/// Where new Codex login folders go: short, since the Codex daemon's socket sits in the folder
+/// and its path has to fit macOS's limit ([`crate::account_launch::codex_socket_fits`]).
+fn codex_root(store: &Store) -> PathBuf {
+    if cfg!(test) {
+        return store.dir().join("codex");
+    }
+    home().join(".yoke/codex")
+}
+
+/// Make the folder for a new `provider` account `id`.
+pub(crate) fn new_dir(store: &Store, provider: &str, id: &str) -> io::Result<PathBuf> {
+    if provider == "codex" {
+        return new_codex_dir_in(&codex_root(store));
+    }
+    let dir = store.dir().join("accounts").join(id);
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+/// A new private folder in `root` under a short random name.
+pub(crate) fn new_codex_dir_in(root: &Path) -> io::Result<PathBuf> {
+    use std::os::unix::fs::DirBuilderExt;
+    let mut make = std::fs::DirBuilder::new();
+    make.mode(0o700);
+    make.recursive(true).create(root)?;
+    // The end of a ULID is its random part.
+    let dir = root.join(new_id().to_lowercase().split_off(14));
+    make.recursive(false).create(&dir)?;
+    Ok(dir)
+}
+
 fn register(store: &Store, provider: &str, label: &str) -> io::Result<(Account, String)> {
     let bad = |m: String| io::Error::new(io::ErrorKind::InvalidInput, m);
     if provider != "claude" && provider != "codex" {
@@ -1016,8 +1047,7 @@ fn register(store: &Store, provider: &str, label: &str) -> io::Result<(Account, 
         )));
     }
     let id = new_id().to_lowercase();
-    let dir = store.dir().join("accounts").join(&id);
-    std::fs::create_dir_all(&dir)?;
+    let dir = new_dir(store, provider, &id)?;
     let dir = dir
         .to_str()
         .ok_or_else(|| bad("account folder isn't UTF-8".into()))?
@@ -1612,10 +1642,12 @@ fn remove_in(
     drop(_g);
     // The record is gone first, so a failed cleanup below can't leave an account that can't be
     // removed; what's left of it is only ever read for an account that exists.
-    if let Some(acc) = gone.filter(|x| x.provider == "claude") {
-        let launch = crate::account_launch::launcher_of(store, &acc);
-        if let Err(e) = crate::account_launch::forget_launcher(store, &launch) {
-            eprintln!("accounts: removing {id}'s agent routes: {e}");
+    if let Some(acc) = gone {
+        if acc.provider == "claude" {
+            let launch = crate::account_launch::launcher_of(store, &acc);
+            if let Err(e) = crate::account_launch::forget_launcher(store, &launch) {
+                eprintln!("accounts: removing {id}'s agent routes: {e}");
+            }
         }
         if let Err(e) = crate::account_launch::remove_kitchen_account(kitchen_root, id) {
             eprintln!("accounts: removing {id} from kitchen.json: {e}");

@@ -15,7 +15,7 @@ import { admittedOwner, isGuestIn, ownProjects } from "../role";
 import { ownerLinks, ownerPeople } from "../guestOwner";
 import { browserGuest } from "../platform";
 import { prepareInvite, roomFacts } from "../room";
-import { AGENT_TYPES, guestHireText, heldHireText, type GuestHire, accountChoices, aliasFor, busyByAccount, andList, listCommand, listProblem, modelLabel, effortLabel, modelText, nextCookName, slugAlias, preselect, reachesPeople, setupFixText, type AgentType, type ChatList, type Hire, type HireBackend, type ModelOffer, type PickableAccount, type PlowChat, type SetupFix } from "../addAgent";
+import { AGENT_TYPES, guestHireText, heldHireText, signinText, type CodexAccounts, type GuestHire, accountChoices, aliasFor, busyByAccount, andList, listCommand, listProblem, modelLabel, effortLabel, modelText, nextCookName, slugAlias, preselect, reachesPeople, setupFixText, type AgentType, type ChatList, type Hire, type HireBackend, type ModelOffer, type PickableAccount, type PlowChat, type SetupFix } from "../addAgent";
 import { instructionsCopy, type AgentInstructions } from "../instructionsLogic";
 import { stopOutcome } from "../nodeAgentsLogic";
 import { closeX } from "./closeX";
@@ -546,7 +546,7 @@ function hireForm(p: Project, label: string, backend: HireBackend, reserved: Set
     return row;
   };
   // Saved accounts live in this Mac's Keychain and folders: a cook on another Mac runs on its own login.
-  const account = p.kitchen.host === "local" ? accountPicker(backend) : null;
+  const account = p.kitchen.host === "local" ? accountPicker(p, backend) : null;
   const model = modelPicker(p, backend);
   // A Claude agent in a project on this Mac can run under this Mac's own node.
   const onNode = backend === "claude" && p.kitchen.host === "local" ? h("input", { type: "checkbox", name: "node" }) : null;
@@ -676,15 +676,16 @@ function busyOnThisMac(): Record<string, number> {
 /** Add agent's "Account" row: which subscription the new cook runs on, and an in-app sign-in
  * to add one. Nothing is chosen for the person: the picker starts on the account with the most
  * headroom, and Add confirms it. */
-function accountPicker(backend: HireBackend): { el: HTMLElement; start: () => void; chosen: () => { id: string; text: string } } {
+function accountPicker(p: Project, backend: HireBackend): { el: HTMLElement; start: () => void; chosen: () => { id: string; text: string } } {
   const select = h("select", { name: "account", "aria-label": "Account" });
   const nowSec = () => Math.floor(Date.now() / 1000);
   // A pick the person made stays picked when the list refreshes.
   let touched = false;
   select.addEventListener("change", () => (touched = true));
+  let codex: CodexAccounts | undefined;
   const show = (accounts: PickableAccount[], pick?: string) => {
     const keep = touched ? select.value : undefined;
-    const choices = accountChoices(accounts, backend, nowSec());
+    const choices = accountChoices(accounts, backend, nowSec(), codex);
     select.replaceChildren(
       ...choices.map((c) => {
         const o = h("option", { value: c.id }, c.disabled ? `${c.text} (${c.disabled})` : c.text);
@@ -697,12 +698,15 @@ function accountPicker(backend: HireBackend): { el: HTMLElement; start: () => vo
   };
   const fill = async (pick?: string) => {
     let accounts: PickableAccount[] = [];
+    // A swarm that can't be asked is taken as one that can't run them.
+    const asked = backend === "codex" ? call<CodexAccounts | null>("codex_accounts", { id: p.id }).catch(() => null) : null;
     try {
       const listed = await call<PickableAccount[] | null>("accounts_list");
       if (Array.isArray(listed)) accounts = listed;
     } catch {
       // This Mac's own login is still offered.
     }
+    codex = (await asked) ?? undefined;
     show(accounts, pick);
   };
   // This Mac's login until the saved accounts load.
@@ -712,6 +716,7 @@ function accountPicker(backend: HireBackend): { el: HTMLElement; start: () => vo
   const signin = signinPanel({
     call,
     backend,
+    text: (s) => signinText(s, codex?.supported),
     onActive: (on) => (signIn.disabled = on),
     onSaved: (s) => void fill(s.account.id),
   });

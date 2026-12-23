@@ -11,6 +11,9 @@
 //! kitchen gets a `claude` shim in its instance's `bin/`, which kitchen puts first on a cook's
 //! PATH: it runs the cooks Yoke hired on an account through the launcher and every other one
 //! straight through.
+//!
+//! A saved Codex account is a login folder: kitchen runs one Codex daemon per `CODEX_HOME`, so the
+//! global `kitchen.json` names the folder, and no launcher or shim is involved.
 
 use crate::store::{home, read_json, write_json, Store};
 use serde_json::{json, Map, Value};
@@ -274,7 +277,26 @@ pub fn kitchen_root() -> PathBuf {
         .unwrap_or_else(|| home().join(".kitchen"))
 }
 
-/// Register the launcher and the folder containing its conversation files, if it overrides
+/// The first version of a supervisor's saved state that can hold a Codex cook on an account. An
+/// older supervisor refuses one, and its requests carry the same version, so this is how to tell.
+const CODEX_ACCOUNTS_STATE: u64 = 11;
+
+/// Whether the supervisor of the kitchen `id` can run Codex cooks on saved accounts.
+pub fn supervisor_runs_codex_accounts(root: &Path, id: &str) -> bool {
+    let state = root.join("kitchens").join(id).join("state.json");
+    let state = read_json::<Value>(&state).ok().flatten();
+    state.is_some_and(|s| s["version"].as_u64() >= Some(CODEX_ACCOUNTS_STATE))
+}
+
+/// Whether the Codex daemon of the login folder `dir` can listen: its socket's path, with links
+/// resolved as kitchen resolves them, has to fit macOS's 103 bytes.
+pub fn codex_socket_fits(dir: &Path) -> bool {
+    let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.into());
+    let socket = dir.join("app-server-control/app-server-control.sock");
+    socket.as_os_str().len() <= 103
+}
+
+/// Register the launcher (a Claude account) or the login folder (a Codex one), and the folder containing its conversation files, if it overrides
 /// Kitchen's default. The global `kitchen.json` is private.
 pub fn set_kitchen_account(
     root: &Path,
@@ -292,10 +314,13 @@ pub fn set_kitchen_account(
     let accounts = accounts
         .as_object_mut()
         .ok_or_else(|| bad(format!("{}: accounts isn't an object", path.display())))?;
-    let mut want = json!({ "launcher": launcher });
-    if !acc.keychain || acc.keeps_folder {
-        want["config_dir"] = json!(acc.dir);
-    }
+    let want = if acc.provider == "codex" {
+        json!({ "codex_home": acc.dir })
+    } else if !acc.keychain || acc.keeps_folder {
+        json!({ "launcher": launcher, "config_dir": acc.dir })
+    } else {
+        json!({ "launcher": launcher })
+    };
     if accounts.get(&acc.id) == Some(&want) {
         return Ok(());
     }
@@ -347,7 +372,7 @@ pub fn remove_kitchen_account(root: &Path, id: &str) -> io::Result<()> {
 }
 
 /// The saved account behind each account name in the global `kitchen.json`. Yoke names one by its
-/// id; a person can give one any name there, so a name is matched by the login its launcher uses.
+/// id; a person can give one any name there, so a name is matched by the login its launcher or Codex folder uses.
 /// A name whose login Yoke hasn't saved is left out, as is every name when a file can't be read.
 pub fn kitchen_accounts(store: &Store, root: &Path) -> BTreeMap<String, String> {
     let file: Value = read_json(&root.join("kitchen.json"))
@@ -355,12 +380,18 @@ pub fn kitchen_accounts(store: &Store, root: &Path) -> BTreeMap<String, String> 
         .flatten()
         .unwrap_or_default();
     let mut saved = crate::accounts::saved(store).unwrap_or_default();
-    saved.retain(|a| a.provider == "claude" && (a.keychain || !a.dir.is_empty()));
+    saved.retain(|a| a.keychain || !a.dir.is_empty());
     let names = file["accounts"].as_object().into_iter().flatten();
     names
         .filter_map(|(name, entry)| {
+            if let Some(home) = entry["codex_home"].as_str() {
+                let acc = saved
+                    .iter()
+                    .find(|a| a.provider == "codex" && a.dir == home)?;
+                return Some((name.clone(), acc.id.clone()));
+            }
             let launcher = entry["launcher"].as_array()?;
-            let acc = saved.iter().find(|a| {
+            let acc = saved.iter().filter(|a| a.provider == "claude").find(|a| {
                 let login = if a.keychain {
                     a.id.clone()
                 } else {
@@ -726,10 +757,17 @@ mod tests {
             "someone-elses": env("/acc/elsewhere"),
             "usual": env(""),
             "codex": env("/acc/01cdx"),
+            "mine": { "codex_home": "/acc/01cdx" },
+            "their-codex": { "codex_home": "/acc/01dir" },
             "odd": { "launcher": "claude" },
         }});
         std::fs::write(t.path().join("kitchen.json"), file.to_string()).unwrap();
-        let want = [("01dir", "01dir"), ("01key", "01key"), ("work", "01dir")];
+        let want = [
+            ("01dir", "01dir"),
+            ("01key", "01key"),
+            ("mine", "01cdx"),
+            ("work", "01dir"),
+        ];
         assert_eq!(
             kitchen_accounts(&s, t.path()),
             want.map(|(name, id)| (name.to_string(), id.to_string()))
@@ -737,6 +775,49 @@ mod tests {
         );
         std::fs::write(t.path().join("kitchen.json"), "{ not json").unwrap();
         assert!(kitchen_accounts(&s, t.path()).is_empty());
+    }
+
+    /// A stand-in Codex daemon listens in each kind of folder, as laid out in a real home.
+    #[test]
+    fn a_codex_daemon_can_listen_in_a_new_login_folder_but_not_in_the_app_data_folder() {
+        use std::os::unix::net::UnixListener;
+        let home = tempfile::tempdir_in("/tmp").unwrap();
+        let data = Store::new(home.path().join("Library/Application Support/is.yoke.app"));
+        let old = data.dir().join("accounts").join(crate::store::new_id());
+        let new = crate::accounts::new_codex_dir_in(&home.path().join(".yoke/codex")).unwrap();
+        for (dir, listens) in [(old, false), (new.clone(), true)] {
+            let control = dir.join("app-server-control");
+            std::fs::create_dir_all(&control).unwrap();
+            let real = std::fs::canonicalize(&control).unwrap();
+            let daemon = UnixListener::bind(real.join("app-server-control.sock"));
+            assert_eq!(daemon.is_ok(), listens, "{}", dir.display());
+            assert_eq!(codex_socket_fits(&dir), listens, "{}", dir.display());
+        }
+        // A short link to a long folder is as long as the folder.
+        let link = home.path().join("short");
+        std::os::unix::fs::symlink(data.dir(), &link).unwrap();
+        let through = std::fs::read_dir(link.join("accounts")).unwrap().next();
+        assert!(!codex_socket_fits(&through.unwrap().unwrap().path()));
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode(&new), mode(new.parent().unwrap())), (0o700, 0o700));
+    }
+
+    #[test]
+    fn only_a_supervisor_that_saves_codex_accounts_runs_them() {
+        let t = tempfile::tempdir().unwrap();
+        let runs = |state: Option<&str>| {
+            let dir = t.path().join("kitchens/i1");
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            if let Some(s) = state {
+                std::fs::write(dir.join("state.json"), s).unwrap();
+            }
+            supervisor_runs_codex_accounts(t.path(), "i1")
+        };
+        assert!(runs(Some(r#"{"version":11}"#)) && runs(Some(r#"{"version":12}"#)));
+        for old in [None, Some(r#"{"version":10}"#), Some("{}"), Some("{ cut")] {
+            assert!(!runs(old), "{old:?}");
+        }
     }
 
     #[test]

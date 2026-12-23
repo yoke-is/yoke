@@ -512,6 +512,44 @@ pub(crate) fn name_taken_text(name: &str) -> String {
     format!("{name} is already used or reserved here: choose another name.")
 }
 
+/// Which saved Codex accounts an agent of a project can be hired on.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct CodexAccounts {
+    /// The project's swarm runs Codex agents on saved accounts.
+    pub supported: bool,
+    /// Accounts saved in a folder too deep for Codex's daemon: they need a fresh sign-in.
+    pub sign_in_again: Vec<String>,
+}
+
+pub fn codex_accounts(b: &KitchenBridge, project: &Project) -> Result<CodexAccounts> {
+    codex_accounts_in(b, project, &account_launch::kitchen_root())
+}
+
+fn codex_accounts_in(b: &KitchenBridge, project: &Project, root: &Path) -> Result<CodexAccounts> {
+    if !project.is_local() {
+        return Ok(CodexAccounts::default());
+    }
+    let k = b.kitchen_of(project)?;
+    let supported = (b.list_kitchens(LOCAL)?.iter())
+        .find(|x| x.name == k.name || x.id == k.name)
+        .is_some_and(|x| account_launch::supervisor_runs_codex_accounts(root, &x.id))
+        && account_launch::hire_help_has_account(&b.kitchen_call(
+            &k.host,
+            &k.name,
+            &["hire", "--help"],
+        )?);
+    let deep = |a: &accounts::Account| {
+        a.provider == "codex"
+            && !a.dir.is_empty()
+            && !account_launch::codex_socket_fits(Path::new(&a.dir))
+    };
+    let saved = accounts::saved(b.store())?;
+    Ok(CodexAccounts {
+        supported,
+        sign_in_again: saved.into_iter().filter(deep).map(|a| a.id).collect(),
+    })
+}
+
 /// [`hire`] with kitchen's root folder and the Keychain check passed in.
 fn hire_in(
     b: &KitchenBridge,
@@ -554,15 +592,23 @@ fn hire_in(
                     acc.label
                 )));
             }
-            if backend != "claude" {
-                return problem(
-                    format!("Every Codex agent uses this Mac's Codex login for now, so Yoke can't start one on {}. Choose This Mac's Codex login.", acc.label),
-                );
-            }
             if !project.is_local() {
                 return problem(
                     format!("Saved accounts are for agents on this Mac; {} runs agents on its own login. Choose its login instead.", project.kitchen.host),
                 );
+            }
+            if backend == "codex" {
+                let codex = codex_accounts_in(b, project, root)?;
+                if !codex.supported {
+                    return problem(
+                        format!("Every Codex agent uses this Mac's Codex login for now, so Yoke can't start one on {}. Choose This Mac's Codex login.", acc.label),
+                    );
+                }
+                if codex.sign_in_again.contains(&acc.id) {
+                    return problem(
+                        format!("Agents can't use {} from the folder it was saved in. Sign in to it again from Add agents, then choose the new one.", acc.label),
+                    );
+                }
             }
             let signed_in = if acc.keychain {
                 has_token(&acc.id)
@@ -619,6 +665,12 @@ fn hire_in(
     if let Some(effort) = &profile.effort {
         args.extend(["--effort", effort]);
     }
+    let fail = |e: std::io::Error| BridgeError::Failed(e.to_string());
+    // A Codex cook's account is its login folder, which kitchen starts that login's daemon in.
+    if let Some(acc) = account.as_ref().filter(|a| a.provider == "codex") {
+        account_launch::set_kitchen_account(root, acc, &[]).map_err(fail)?;
+        args.extend(["--account", &acc.id]);
+    }
     // A Claude cook on this Mac goes through its account's launcher: by kitchen's own
     // `--account` where kitchen has it, else through the `claude` shim in the kitchen's bin.
     // Cleanup for a cook hired on its usual login only matters once some cook was hired on an
@@ -641,10 +693,9 @@ fn hire_in(
     } else {
         None
     };
-    let fail = |e: std::io::Error| BridgeError::Failed(e.to_string());
     // The cook's route before this hire, put back if kitchen refuses the hire.
     let mut before = None;
-    if let Some(acc) = &account {
+    if let Some(acc) = account.as_ref().filter(|a| a.provider == "claude") {
         let launch = account_launch::launcher_for(b.store(), acc).map_err(fail)?;
         // A project added since the accounts were last read is trusted before its first agent.
         accounts::trust_folders(b.store(), &[folder.to_string()]);
@@ -2395,6 +2446,115 @@ mod tests {
             ])
         );
         assert!(!rig.dir.path().join("kroot/kitchens/i1/bin/claude").exists());
+    }
+
+    /// Two saved Codex logins, each hired on: kitchen gets each one's own folder, and each one's
+    /// agents and usage are read back as its own.
+    #[test]
+    fn a_codex_cook_on_a_saved_account_runs_in_that_accounts_folder_on_a_swarm_that_can() {
+        let rig = Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"cx1","role":"eng","state":"idle","active":null,"backend":"codex","account":"01one"},{"name":"cx2","role":"eng","state":"idle","active":null,"backend":"codex","account":"01two"},{"name":"cx3","role":"eng","state":"idle","active":null,"backend":"codex"}]}"#,
+        );
+        runtimes(&rig);
+        let root = rig.dir.path().join("kroot");
+        std::fs::create_dir_all(root.join("kitchens/i1")).unwrap();
+        std::fs::write(
+            root.join("kitchen.json"),
+            r#"{"accounts":{"mine":{"launcher":["/x"]}}}"#,
+        )
+        .unwrap();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let folder = rig.dir.path().to_str().unwrap().to_string();
+        // Short, as sign-in makes them: a test's own folder is too deep for a socket.
+        let logins = tempfile::tempdir_in("/tmp").unwrap();
+        let store = rig.bridge.store();
+        for (id, used) in [("01one", 12), ("01two", 88)] {
+            let day = logins.path().join(id).join("sessions/2026/12/23");
+            std::fs::create_dir_all(&day).unwrap();
+            let line = serde_json::json!({"payload": {"rate_limits": {"primary": {
+                "used_percent": used, "window_minutes": 300, "resets_at": 4_000_000_000_i64}}}});
+            std::fs::write(day.join("rollout-1.jsonl"), format!("{line}\n")).unwrap();
+            let dir = logins.path().join(id);
+            std::fs::write(dir.join("auth.json"), "{}").unwrap();
+            accounts::add_signed_in(store, id, "codex", id, dir.to_str().unwrap(), None, false)
+                .unwrap();
+        }
+        saved(&rig, "01deep", "codex", false, false);
+        let ready = || codex_accounts_in(&rig.bridge, &p, &root).unwrap();
+        let state = |v: u64| {
+            let state = format!(r#"{{"version":{v}}}"#);
+            std::fs::write(root.join("kitchens/i1/state.json"), state).unwrap();
+        };
+        let refused = |id: &str, name: &str| match hire_t(
+            &rig,
+            &p,
+            name,
+            &folder,
+            "codex",
+            Some(id),
+        )
+        .unwrap()
+        {
+            Hire::Problem { message, .. } => message,
+            Hire::Hired => panic!("hired"),
+        };
+        // An older supervisor, or an older kitchen command beside a new one, changes nothing.
+        state(10);
+        std::fs::write(rig.dir.path().join("kitchen-accounts"), "").unwrap();
+        assert!(!ready().supported);
+        assert!(refused("01one", "new1").contains("this Mac's Codex login for now"));
+        std::fs::remove_file(rig.dir.path().join("kitchen-accounts")).unwrap();
+        state(11);
+        assert!(!ready().supported);
+        std::fs::write(rig.dir.path().join("kitchen-accounts"), "").unwrap();
+        let deep = vec!["01deep".to_string()];
+        assert_eq!(
+            ready(),
+            CodexAccounts {
+                supported: true,
+                sign_in_again: deep
+            }
+        );
+        assert!(refused("01deep", "new1").contains("Sign in to it again"));
+        let file = || {
+            let v: serde_json::Value = read_json(&root.join("kitchen.json")).unwrap().unwrap();
+            v["accounts"].clone()
+        };
+        assert_eq!(file(), serde_json::json!({"mine": {"launcher": ["/x"]}}));
+        assert_eq!(
+            rig.calls().iter().filter(|c| c[0] == "hire").count(),
+            3,
+            "--help only"
+        );
+
+        for (id, name) in [("01one", "new1"), ("01two", "new2")] {
+            let hire = hire_t(&rig, &p, name, &folder, "codex", Some(id)).unwrap();
+            assert_eq!(hire, Hire::Hired);
+            let sent = hired(&rig);
+            let at = sent.iter().position(|a| a == "--account").unwrap();
+            assert_eq!(&sent[at + 1..], [id, "--", name]);
+            assert!(sent.windows(2).any(|w| w == ["--backend", "codex"]));
+        }
+        let home = |id: &str| logins.path().join(id).to_str().unwrap().to_string();
+        assert_eq!(
+            file(),
+            serde_json::json!({"mine": {"launcher": ["/x"]},
+                "01one": {"codex_home": home("01one")}, "01two": {"codex_home": home("01two")}})
+        );
+        // This Mac's own login still goes without an account.
+        hire_t(&rig, &p, "new3", &folder, "codex", Some("codex-default")).unwrap();
+        assert!(!hired(&rig).contains(&"--account".to_string()));
+        // After a restart kitchen names each agent's account, and its usage is that folder's.
+        let mut st = rig.bridge.status(&p).unwrap();
+        crate::hired_on::stamp_in(store, &p, &mut st, &root).unwrap();
+        let on: Vec<_> = st.agents.iter().map(|a| a.account.as_deref()).collect();
+        assert_eq!(on, [Some("01one"), Some("01two"), None]);
+        let views = accounts::list(store, &[]).unwrap();
+        let used = |id: &str| {
+            let view = views.iter().find(|v| v.account.id == id).unwrap();
+            view.meter.as_ref().unwrap().windows[0].used_percent
+        };
+        assert_eq!((used("01one"), used("01two")), (12.0, 88.0));
     }
 
     #[test]

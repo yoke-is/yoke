@@ -14,6 +14,7 @@ let setupFails = "";
 /** Holds `setup_install` until it settles, for a step still running. */
 let setupGate: Promise<void> | null = null;
 let accounts: unknown = null;
+let codexAccounts: unknown = null;
 /** What `agent_models` offers; null as a core without it answers. */
 let modelOffer: unknown = null;
 /** What `account_signin_poll` answers next; `account_signin_start` answers "starting". */
@@ -43,6 +44,7 @@ const call = vi.fn(async (cmd: string, a?: Record<string, string>) => {
   }
   if (cmd === "room_view") return null;
   if (cmd === "accounts_list") return accounts;
+  if (cmd === "codex_accounts") return codexAccounts;
   if (cmd === "account_signin_start") return { state: "starting", provider: a!.provider };
   if (cmd === "account_signin_poll") {
     if (signinNext instanceof Error) throw { kind: "failed", message: signinNext.message };
@@ -778,6 +780,26 @@ describe("toolbar", () => {
       expect(withText(d, "Open the Codex app")).toBeUndefined();
     } finally {
       d.remove();
+    }
+  });
+
+  it("offers a saved Codex account once the project's swarm can run agents on it", async () => {
+    const before = accounts;
+    const option = (d: HTMLElement) => [...(byLabel(d, "Account") as HTMLSelectElement).options].find((o) => o.value === "01cx");
+    accounts = [{ id: "01cx", provider: "codex", label: "Second", dir: "/c", email: null, logged_in: true, meter: null }];
+    try {
+      for (const [ready, disabled] of [[null, true], [{ supported: true, sign_in_again: [] }, false]] as const) {
+        codexAccounts = ready;
+        const { d } = await openAddAgent(false);
+        document.body.append(d);
+        withText(d, "Codex")!.click();
+        await vi.waitFor(() => expect(option(d)?.disabled).toBe(disabled));
+        expect(call).toHaveBeenCalledWith("codex_accounts", { id: "p" });
+        d.remove();
+      }
+    } finally {
+      accounts = before;
+      codexAccounts = null;
     }
   });
 
