@@ -55,7 +55,7 @@ pub enum BridgeError {
     /// A refusal worded for the person; the UI may show it as is.
     Refused(String),
     /// `kitchen ticket` ran but didn't confirm: it may have queued the message, so it must
-    /// not be sent again without checking.
+    /// not be sent again without checking, or saying it may be a second copy.
     Unconfirmed(String),
 }
 
@@ -5566,7 +5566,7 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
             };
             let mut config = Config {
                 user_name: "Pat".into(),
-                // Most fixtures test transport, not the asynchronous reply reviewer.
+                // Most fixtures test transport, not the review of tasks that need the person.
                 no_reply_review: true,
                 tools: tools.clone(),
                 ..Default::default()

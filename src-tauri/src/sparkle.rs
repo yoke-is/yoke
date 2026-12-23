@@ -5,11 +5,12 @@
 
 use crate::chat::Event;
 use crate::store::{read_json, write_json};
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 const BASE: &str = "https://api.sparkle.ai/public/v1";
@@ -319,6 +320,48 @@ pub struct Origin {
     pub human: Option<String>,
 }
 
+/// An agent's `text` without what Yoke or a reply's reviewer put around the words: Yoke's markers, a
+/// notice that the reply wasn't reviewed, and a reviewer's edit note with the original it replaced.
+/// Code stays as written.
+fn words_said(text: &str) -> String {
+    static MARKUP: OnceLock<Regex> = OnceLock::new();
+    static NOTICE: OnceLock<Regex> = OnceLock::new();
+    // Code comes first, so markup inside it is kept with it.
+    let markup = MARKUP.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?s)(```.*?(?:```|\z)|~~~.*?(?:~~~|\z)|``[^\n]+?``|`[^`\n]*`)",
+            r"|<!--\s*yoke:[^\n]*?-->",
+            r"|(?:\A|\n)_Reviewer edit: [^\n]*_\n\n\*\*Original reply\*\*\n.*\z",
+            r"|(?m:^_Reviewer edit: [^\n]*_$)",
+            r"|\n\nReply check for msg-\S+\.\z",
+        ))
+        .unwrap()
+    });
+    let notice = NOTICE.get_or_init(|| {
+        Regex::new(r"\A\s*_(?:Unreviewed: (?:its reviewer is unavailable|reply review is paused)\.|Shown before review\.)_(?:\r?\n|\z)").unwrap()
+    });
+    let text = markup.replace_all(text, "$1");
+    notice.replace(&text, "").trim().to_string()
+}
+
+/// The turn a reviewer's later edit replaces: the reply or post `event` names, when it is one.
+fn superseded(event: &Event) -> Option<String> {
+    static EDIT: OnceLock<Regex> = OnceLock::new();
+    let edit = EDIT.get_or_init(|| {
+        Regex::new(r"(?s)\A(?:<!-- yoke:[^\n]*? -->\s*)*_Reviewer edit: .*\n\n(?:<!-- yoke:reviews (\S+) -->|Reply check for msg-(\S+)\.)\z").unwrap()
+    });
+    match event {
+        Event::Reply { id, text, .. } => Some(format!(
+            "reply-{id}-{}",
+            edit.captures(text)?.get(1)?.as_str()
+        )),
+        Event::Posted { text, .. } => {
+            Some(format!("posted-{}", edit.captures(text)?.get(2)?.as_str()))
+        }
+        _ => None,
+    }
+}
+
 /// A thread's turns, oldest first, keyed `person:<name>` or `agent:<name>`, with each
 /// turn's origin by id. `host` names the Mac's own person.
 pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin>) {
@@ -424,7 +467,7 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                 said.push((
                     format!("reply-{id}-{file}"),
                     format!("agent:{who}"),
-                    text.clone(),
+                    words_said(text),
                     *at,
                     id.clone(),
                     asked.get(id.as_str()).cloned(),
@@ -434,7 +477,7 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                 said.push((
                     format!("posted-{id}"),
                     "agent:Concierge".into(),
-                    text.clone(),
+                    words_said(text),
                     *at,
                     id.clone(),
                     None,
@@ -470,7 +513,12 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                     ),
                     _ => continue,
                 };
-                said.push((tid, key, text.clone(), *at, id.clone(), human));
+                let text = if role == "me" {
+                    text.clone()
+                } else {
+                    words_said(text)
+                };
+                said.push((tid, key, text, *at, id.clone(), human));
             }
             // The agents' own conversation: requests, final replies, and the tickets and
             // reports Yoke records from the swarm. Progress notes and roster notes Yoke wrote
@@ -492,22 +540,32 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                     None => reply_to.is_none() || *is_final,
                 };
                 if keep {
+                    let text = text
+                        .strip_suffix(crate::chat::OBSERVED_NOTE)
+                        .unwrap_or(text);
                     said.push((
                         format!("agent-{id}"),
-                        format!("agent:{}", from.name),
-                        text.strip_suffix(crate::chat::OBSERVED_NOTE)
-                            .unwrap_or(text)
-                            .to_string(),
+                        format!(
+                            "{}:{}",
+                            if from.person { "person" } else { "agent" },
+                            from.name
+                        ),
+                        if from.person {
+                            text.to_string()
+                        } else {
+                            words_said(text)
+                        },
                         *at,
                         id.clone(),
-                        None,
+                        from.person.then(|| from.name.clone()),
                     ));
                 }
             }
             _ => {}
         }
     }
-    said.retain(|(_, _, t, ..)| !t.trim().is_empty());
+    let replaced: HashSet<String> = events.iter().filter_map(superseded).collect();
+    said.retain(|(id, _, t, ..)| !t.trim().is_empty() && !replaced.contains(id));
     let session = |id: &str| {
         id.strip_prefix("agent-")
             .is_some_and(|rest| rest.starts_with(crate::transcripts::ID_PREFIX))
@@ -2084,6 +2142,105 @@ mod tests {
         out[0].text = text.into();
         assert!(!screened(&out)[0].text.contains("base64,"));
         assert!(matches!(&events[0], Event::Sent { text: original, .. } if original == text));
+    }
+
+    #[test]
+    fn lines_go_without_yokes_own_markup_and_one_that_is_only_markup_does_not_go() {
+        for (text, goes) in [
+            ("<!-- yoke:quiet -->\nShipped the relay.", vec!["Shipped the relay."]),
+            (
+                "Two parts.\n\n<!-- yoke:needs-answer -->\nMay I push?",
+                vec!["Two parts.\n\n\nMay I push?"],
+            ),
+            (
+                "_Shown before review._\n\nIt is live.",
+                vec!["It is live."],
+            ),
+            (
+                "<!-- yoke:urgent -->\n_Unreviewed: its reviewer is unavailable._\n\nIt is down.",
+                vec!["It is down."],
+            ),
+            (
+                "_Reviewer edit: names the wrong_file._\n\nThe fix is in relay.ts.",
+                vec!["The fix is in relay.ts."],
+            ),
+            // The words the edit replaced were found wrong, so they aren't the project's to remember.
+            (
+                "The fix is in relay.ts.\n\n_Reviewer edit: wrong file._\n\n**Original reply**\n\nThe fix is in room.ts.",
+                vec!["The fix is in relay.ts."],
+            ),
+            ("<!-- yoke:quiet -->", vec![]),
+            // Someone's own comment and emphasis stay.
+            ("<!-- todo --> _Reviewer_ says no", vec!["<!-- todo --> _Reviewer_ says no"]),
+            // So does markup an agent shows as code, or names without closing it.
+            (
+                "Start with `<!-- yoke:quiet -->` or ``<!-- yoke:urgent -->``.\n\n```html\n<!-- yoke:quiet -->\n_Reviewer edit: x_\n```\n<!-- yoke:quiet -->",
+                vec!["Start with `<!-- yoke:quiet -->` or ``<!-- yoke:urgent -->``.\n\n```html\n<!-- yoke:quiet -->\n_Reviewer edit: x_\n```"],
+            ),
+            ("A <!-- yoke: prefix marks it.", vec!["A <!-- yoke: prefix marks it."]),
+        ] {
+            let events = vec![reply("m1", 1000, text, true)];
+            let (out, _) = turns(&events, "You");
+            let said: Vec<_> = out.iter().map(|t| t.text.as_str()).collect();
+            assert_eq!(said, goes, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_persons_words_go_as_they_wrote_them() {
+        let text = "<!-- yoke:quiet --> hides it.\n_Reviewer edit: x_";
+        let mut posted = agent_chat("a1", 2000, "Pat", "eng1", text, None, false, None);
+        let Event::AgentChat { from, .. } = &mut posted else {
+            unreachable!()
+        };
+        from.person = true;
+        let events = [sent("m1", 1000, text, Author::default(), None), posted];
+        let (out, origins) = turns(&events, "Pat");
+        let said: Vec<_> = (out.iter())
+            .map(|t| (t.speaker.as_str(), t.text.as_str()))
+            .collect();
+        // The view keeps a find's markup only when a person said it.
+        assert_eq!(said, [("person:Pat", text), ("person:Pat", text)]);
+        assert_eq!(origins["agent-a1"].human.as_deref(), Some("Pat"));
+    }
+
+    #[test]
+    fn a_reviewers_later_edit_goes_in_place_of_the_reply_or_post_it_names() {
+        let answer = |file: &str, text: &str| {
+            let mut event = reply("A", 5, text, true);
+            let Event::Reply { file: name, .. } = &mut event else {
+                unreachable!()
+            };
+            *name = file.into();
+            event
+        };
+        let post = |id: &str, text: &str| Event::Posted {
+            id: id.into(),
+            at: 8,
+            file: format!("{id}.md"),
+            text: text.into(),
+            by_concierge: true,
+        };
+        let events = [
+            answer("A.md", "_Shown before review._\n\nTests pass; merged."),
+            answer("B.md", "_Shown before review._\n\nDocs are up."),
+            answer("review-abc.md", "<!-- yoke:quiet -->\n_Reviewer edit: the merge hasn't happened yet_\n\nTests pass; queued to merge.\n\n<!-- yoke:reviews A.md -->"),
+            // Flags the reply without replacing it.
+            answer("review-def.md", "<!-- yoke:urgent -->\nA reviewer flagged this reply as urgent.\n\n<!-- yoke:reviews B.md -->"),
+            post("P1", "_Shown before review._\n\nDeployed."),
+            post("review01", "_Reviewer edit: preview only_\n\nDeployed a preview.\n\nReply check for msg-P1."),
+        ];
+        let (out, _) = turns(&events, "You");
+        let said: Vec<_> = out.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(
+            said,
+            [
+                "Docs are up.",
+                "Tests pass; queued to merge.",
+                "A reviewer flagged this reply as urgent.",
+                "Deployed a preview.",
+            ]
+        );
     }
 
     #[test]
