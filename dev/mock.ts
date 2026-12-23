@@ -322,7 +322,7 @@ if (params.has("dms") && params.get("mode") === "guest") {
   ]]]));
 }
 if (params.has("livemove")) rooms.set("01SEEDLOCAL", { ...(rooms.get("01SEEDLOCAL") as object ?? { online: true, held: [], members: [] }), movable: true });
-if (peopleDemo) rooms.set("01SEEDLOCAL", { online: true, held: [], members: [{ id: "m0", name: "Priya Nair", admitted: true, role: "owner" }, { id: "m1", name: "Sam Ortiz", admitted: true, role: "viewer" }] });
+if (peopleDemo) rooms.set("01SEEDLOCAL", { online: true, held: [], members: [{ id: "m0", name: "Priya Nair", admitted: true, role: "owner", ...photoOf(0) }, { id: "m1", name: "Sam Ortiz", admitted: true, role: "viewer" }] });
 // Wren has written already: the host's app holds a message from someone not admitted yet.
 if (params.has("members"))
   (rooms.get("01SEEDLOCAL") as { held: unknown[] }).held.push({ member: "mw", id: "held-wren-1", text: "Hi! Could the Concierge add me to the launch checklist?", held_at: Date.now() - 2 * 3_600_000 });

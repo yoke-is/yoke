@@ -1,0 +1,283 @@
+// A card on a person's name or picture in chat, while the pointer rests there or the keyboard is on
+// the name: a larger picture, their name and Message. A press still opens their side panel
+// (personPanel.ts).
+//
+// One listener serves every name, so a message kept across redraws needs nothing of its own.
+
+import { state } from "../app";
+import { h } from "../dom";
+import { initials } from "../memberAvatarsLogic";
+import { overlaps, placeCard, type Box } from "../personCardLogic";
+import { memberAvatar, photoAt } from "../photos";
+import { ownPhoto } from "../profile";
+import { factsIn, isViewer, messageButton } from "./personPanel";
+import { messageTarget, personOf } from "./personPill";
+
+/** How long the pointer rests on a name before its card opens, and how long it may be on the way
+ *  from the name to the card. */
+export const CARD_OPEN_MS = 350;
+export const CARD_LEAVE_MS = 250;
+
+const PILL = ":is(.person-pill, .person-mention)[data-person-role]";
+/** Where words are written: the card never covers these. */
+const WRITING = ".composer-wrap, .dm-compose, .vc";
+const FIELD = "input, textarea, [contenteditable=''], [contenteditable='true']";
+
+interface Shown {
+  pill: HTMLElement;
+  /** What the card is beside: the name, or the picture the pointer is on. */
+  beside: HTMLElement;
+  /** The pill's own tooltip, taken off while the card says more. */
+  title: string | null;
+  /** Opened by the keyboard, so only the keyboard's leaving closes it. */
+  keys: boolean;
+  el: HTMLElement;
+  /** What it was last filled with, and where the name was then. */
+  says: string;
+  at: Box;
+}
+
+let shown: Shown | null = null;
+let opening: { pill: HTMLElement; keys: boolean; timer: ReturnType<typeof setTimeout> } | null = null;
+let leaving: ReturnType<typeof setTimeout> | null = null;
+/** The person whose card was just sent away: it stays away until the pointer or focus has been elsewhere. */
+let quiet: string | null = null;
+
+const keyOf = (pill: HTMLElement) => {
+  const of = personOf(pill);
+  return of ? `${of.p.id}|${of.who.role}|${of.who.id ?? ""}` : null;
+};
+
+/** The name `target` belongs to, or whose picture it is. */
+function nameAt(target: EventTarget | null): { pill: HTMLElement; beside: HTMLElement } | null {
+  if (!(target instanceof Element)) return null;
+  const pill = target.closest<HTMLElement>(PILL);
+  if (pill) return { pill, beside: pill };
+  const face = target.closest<HTMLElement>(".who > .member-avatar");
+  const next = face?.nextElementSibling;
+  return face && next instanceof HTMLElement && next.matches(PILL) ? { pill: next, beside: face } : null;
+}
+
+const boxOf = (el: Element): Box => {
+  const { left, top, right, bottom } = el.getBoundingClientRect();
+  return { left, top, right, bottom };
+};
+const moved = (a: Box, b: Box) => Math.abs(a.left - b.left) > 2 || Math.abs(a.top - b.top) > 2;
+
+function keepClear(): Box[] {
+  const field = document.activeElement?.matches(FIELD) ? [document.activeElement] : [];
+  return [...document.querySelectorAll(WRITING), ...field].map(boxOf).filter((b) => b.right > b.left && b.bottom > b.top);
+}
+
+/** Whether the pointer or the keyboard is on the card itself. */
+const inUse = (s: Shown) => s.el.dataset.over === "true" || s.el.contains(document.activeElement);
+
+function stop(timer: ReturnType<typeof setTimeout> | null) {
+  if (timer !== null) clearTimeout(timer);
+}
+
+function dontOpen() {
+  stop(opening?.timer ?? null);
+  opening = null;
+}
+
+function dontLeave() {
+  stop(leaving);
+  leaving = null;
+}
+
+function close(hush = false) {
+  dontOpen();
+  away(hush);
+}
+
+/** Take the card away, and leave one that is about to open for another name to do so. */
+function away(hush = false) {
+  dontLeave();
+  if (!shown) return;
+  const { pill, title, el } = shown;
+  const focused = el.contains(document.activeElement);
+  // Handing focus back to the name must not open its card again.
+  if (hush || focused) quiet = keyOf(pill);
+  shown = null;
+  if (title !== null) pill.title = title;
+  if (focused && pill.isConnected) pill.focus();
+  el.remove();
+}
+
+/** Fill the card with what is known of the person now. False once their name stands for no one. */
+function fill(s: Shown): boolean {
+  const of = personOf(s.pill);
+  if (!of) return false;
+  // The project as it is now: a kept message holds the one it was drawn with.
+  const p = state.projects.find((x) => x.id === of.p.id) ?? of.p;
+  const facts = factsIn(p, of.who);
+  const photo = isViewer(p, of.who) ? ownPhoto() : photoAt(facts.photo);
+  const says = JSON.stringify([facts.name, photo, facts.note, messageTarget(p, of.who, facts.note)]);
+  if (says === s.says) return true;
+  const focused = s.el.contains(document.activeElement);
+  s.says = says;
+  s.el.setAttribute("aria-label", `About ${facts.name}`);
+  const message = messageButton(p, of.who, facts);
+  // After its own press has opened the conversation.
+  message?.addEventListener("click", () => close());
+  s.el.replaceChildren(...[
+    memberAvatar(initials(facts.name), facts.name, photo, null),
+    h("div", { class: "person-card-name" }, facts.name),
+    facts.note ? h("div", { class: "muted" }, facts.note) : null,
+    message,
+  ].filter((x): x is HTMLElement => x !== null));
+  if (focused) (message ?? s.pill).focus();
+  return true;
+}
+
+/** Put the card beside the name, or take it away when there is no room that covers nothing being
+ *  written in. One in use stays where it is while it can: it mustn't move from under the pointer. */
+function place(s: Shown) {
+  const at = boxOf(s.beside);
+  const clear = keepClear();
+  const now = boxOf(s.el);
+  if (inUse(s) && !clear.some((k) => overlaps(now, k))) return;
+  const spot = placeCard(at, { width: now.right - now.left, height: now.bottom - now.top }, { width: window.innerWidth, height: window.innerHeight }, clear);
+  if (!spot) return close();
+  s.at = at;
+  s.el.style.left = `${spot.left}px`;
+  s.el.style.top = `${spot.top}px`;
+}
+
+function open(pill: HTMLElement, beside: HTMLElement, keys: boolean) {
+  close();
+  if (!pill.isConnected || !personOf(pill)) return;
+  const el = h("div", { class: "person-card", role: "dialog" });
+  const s: Shown = { pill, beside, title: pill.getAttribute("title"), keys, el, says: "", at: boxOf(beside) };
+  shown = s;
+  pill.removeAttribute("title");
+  fill(s);
+  document.body.append(el);
+  place(s);
+}
+
+function want(pill: HTMLElement, beside: HTMLElement, keys: boolean) {
+  if (shown?.pill === pill) {
+    dontOpen();
+    return dontLeave();
+  }
+  if (opening?.pill === pill || (quiet !== null && quiet === keyOf(pill))) return;
+  dontOpen();
+  opening = { pill, keys, timer: setTimeout(() => { opening = null; open(pill, beside, keys); }, CARD_OPEN_MS) };
+}
+
+function leave() {
+  if (!opening?.keys) dontOpen();
+  if (!shown || shown.keys || leaving !== null || shown.el.contains(document.activeElement)) return;
+  leaving = setTimeout(() => { leaving = null; away(); }, CARD_LEAVE_MS);
+}
+
+function pointerOver(e: PointerEvent) {
+  if (e.pointerType === "touch" || e.buttons) return;
+  const onCard = !!shown && e.target instanceof Node && shown.el.contains(e.target);
+  if (shown) shown.el.dataset.over = String(onCard);
+  if (onCard) {
+    dontOpen();
+    return dontLeave();
+  }
+  const name = nameAt(e.target);
+  if (name) {
+    if (shown && name.pill !== shown.pill) leave();
+    want(name.pill, name.beside, false);
+  } else {
+    leave();
+    quiet = null;
+  }
+}
+
+/** A press anywhere else sends the card away; one on the name is its panel's. */
+function press(e: Event) {
+  if (shown && e.target instanceof Node && shown.el.contains(e.target)) return;
+  const name = nameAt(e.target);
+  close();
+  if (name) quiet = keyOf(name.pill);
+}
+
+function focusIn(e: FocusEvent) {
+  if (shown && e.target instanceof Node && shown.el.contains(e.target)) return dontLeave();
+  const name = nameAt(e.target);
+  // A dialog that opens takes the focus with it.
+  if (shown && name?.pill !== shown.pill && (shown.keys || (e.target instanceof Element && e.target.closest("dialog, [role='dialog']")))) close();
+  if (name && name.pill === name.beside && name.pill.matches(":focus-visible")) want(name.pill, name.pill, true);
+  else if (!name) {
+    if (opening) dontOpen();
+    quiet = null;
+  }
+}
+
+function keyDown(e: KeyboardEvent) {
+  if (!shown || e.isComposing) return;
+  const { el, pill } = shown;
+  if (e.key === "Escape") {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    return close(true);
+  }
+  if (e.key !== "Tab" || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (document.activeElement === pill && !e.shiftKey) {
+    const message = el.querySelector("button");
+    if (!message) return;
+    e.preventDefault();
+    message.focus();
+  } else if (el.contains(document.activeElement)) {
+    // The card is last in the page, so the browser goes on from the name, where the reader was.
+    if (e.shiftKey) {
+      e.preventDefault();
+      pill.focus();
+    } else close(true);
+  }
+}
+
+/** The name's place after a scroll or a change of size: the card goes with a name the pointer has left behind. */
+function shifted() {
+  if (!shown) return;
+  if (!shown.keys && !inUse(shown) && moved(boxOf(shown.beside), shown.at)) return close();
+  place(shown);
+}
+
+/** What is being written may have grown under the card. */
+function typed() {
+  if (shown) place(shown);
+}
+
+export function installPersonCard(): void {
+  document.addEventListener("pointerover", pointerOver);
+  document.documentElement.addEventListener("pointerleave", leave);
+  document.addEventListener("pointerdown", press, true);
+  document.addEventListener("focusin", focusIn);
+  // First at the window: Escape with a card up is the card's alone.
+  window.addEventListener("keydown", keyDown, true);
+  document.addEventListener("scroll", shifted, { capture: true, passive: true });
+  document.addEventListener("input", typed);
+  window.addEventListener("resize", shifted);
+}
+
+/** The name's copy in the page now, when its message was drawn again. */
+function drawnAgain(s: Shown): HTMLElement | null {
+  const key = keyOf(s.pill);
+  const msg = s.pill.closest<HTMLElement>("[data-msg]")?.dataset.msg;
+  const near = msg ? document.querySelectorAll<HTMLElement>(`[data-msg="${CSS.escape(msg)}"] ${PILL}`) : [];
+  return [...near].find((x) => keyOf(x) === key) ?? null;
+}
+
+/** After each draw: say what is known now, and follow the name or go with it. */
+export function redrawPersonCard(): void {
+  const s = shown;
+  if (!s) return;
+  if (!s.pill.isConnected) {
+    const next = drawnAgain(s);
+    if (!next) return close();
+    s.beside = next;
+    s.pill = next;
+    s.title = next.getAttribute("title");
+    next.removeAttribute("title");
+  }
+  if (!fill(s)) return close();
+  place(s);
+}

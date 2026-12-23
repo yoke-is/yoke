@@ -1,0 +1,126 @@
+// python3 scripts/check-ui.py -- node dev/personCard.check.mjs OUT_DIR
+// Resting the pointer on a person's name or picture in chat opens their card: a larger picture, their
+// name and Message. It stays while the pointer moves onto it and through redraws, never covers the
+// message box, closes on Escape or on leaving, and the keyboard reaches Message. In Chromium and WebKit.
+import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { chromium, webkit } from 'playwright-core';
+
+const output = process.argv[2];
+assert.ok(output && process.env.YOKE_MOCK_URL, 'Use check-ui.py and pass a screenshot directory.');
+await mkdir(output, { recursive: true });
+const mockUrl = new URL(process.env.YOKE_MOCK_URL);
+mockUrl.search = 'signedin=1&silent=1&update=none&relay=up&people&dms&personpanel&photos';
+
+async function check(kind, name) {
+  const browser = await kind.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 820 }, deviceScaleFactor: 2, colorScheme: 'light' });
+    const errors = [];
+    // The mock's own seeding emits before its Tauri stand-in is there; nothing on the page is wrong.
+    let ready = false;
+    page.on('pageerror', (error) => { if (ready || !/invoke/.test(error.message)) errors.push(error.stack ?? error.message); });
+    await page.route('**/*', (route) => (new URL(route.request().url()).origin === mockUrl.origin ? route.continue() : route.abort()));
+    await page.goto(mockUrl.href);
+    await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+    ready = true;
+    const card = page.locator('.person-card');
+    const gone = (what) => card.waitFor({ state: 'detached', timeout: 10_000 }).catch((e) => assert.fail(`${what}: ${e.message}`));
+    const away = () => page.mouse.move(640, 5);
+    const pill = page.locator('.msg .who .person-pill', { hasText: 'Priya Nair' }).last();
+    await pill.waitFor({ timeout: 15_000 });
+    await pill.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(1500);
+
+    // From the name: the picture is larger than the one on the message, and the card says who and how to write.
+    await pill.hover();
+    await card.waitFor();
+    await card.locator('.face').waitFor();
+    assert.equal(await card.locator('.person-card-name').innerText(), 'Priya Nair');
+    assert.equal(await card.getByRole('button').innerText(), 'Message Priya');
+    assert.match(await card.ariaSnapshot(), /dialog "About Priya Nair"/);
+    const wide = (l) => l.evaluate((el) => el.getBoundingClientRect().width);
+    const face = pill.locator('xpath=preceding-sibling::*[contains(@class, "member-avatar")]');
+    assert.ok(await wide(card.locator('.member-avatar')) >= 2 * await wide(face), 'the picture is at least twice the size');
+    await page.screenshot({ path: join(output, `${name}-1-name.png`) });
+
+    // On the way to it, on it, and through the page's own redraws.
+    const box = await card.boundingBox();
+    await page.mouse.move(box.x + 60, box.y + 60, { steps: 12 });
+    await page.waitForTimeout(5000);
+    assert.equal(await card.count(), 1, 'the card stays while the pointer is on it');
+    await away();
+    await gone('the card closes when the pointer leaves');
+
+    // From the picture, and Escape closes it without another window or panel hearing of it.
+    await face.hover();
+    await card.waitFor();
+    await page.keyboard.press('Escape');
+    await gone('Escape closes the card');
+    await page.waitForTimeout(800);
+    assert.equal(await card.count(), 0, 'it stays closed under a pointer that has not moved on');
+    await away();
+
+    // While a long message is being written: the box and the card never overlap.
+    const text = page.locator('.composer-wrap .vc-text');
+    await text.click();
+    await page.keyboard.insertText('A line of the message.');
+    for (let i = 0; i < 6; i++) {
+      await page.keyboard.press('Shift+Enter');
+      await page.keyboard.insertText('And another.');
+    }
+    for (const who of await page.locator('.msg .who .person-pill').all()) {
+      const at = await who.boundingBox();
+      const writing = await page.locator('.composer-wrap').boundingBox();
+      if (!at || at.y < 60 || at.y + at.height > writing.y) continue;
+      await who.hover();
+      await page.waitForTimeout(600);
+      if (!(await card.count())) continue;
+      const c = await card.boundingBox();
+      assert.ok(c.y + c.height <= writing.y || c.y >= writing.y + writing.height || c.x >= writing.x + writing.width || c.x + c.width <= writing.x, 'the card covers the message box');
+      await page.keyboard.insertText('x');
+      assert.equal(await page.evaluate(() => document.activeElement?.classList.contains('vc-text')), true, 'typing goes on in the message box');
+      await page.screenshot({ path: join(output, `${name}-2-writing.png`) });
+      await away();
+      await gone('the card closes when the pointer leaves');
+    }
+
+    // The keyboard: onto the name, Tab to Message, Shift+Tab back, and Enter on Message opens the conversation.
+    await pill.evaluate((el) => { el.previousElementSibling.tabIndex = -1; el.previousElementSibling.focus(); });
+    await page.keyboard.press(name === 'webkit' ? 'Alt+Tab' : 'Tab');
+    assert.equal(await pill.evaluate((el) => el === document.activeElement), true, 'Tab lands on the name');
+    await card.waitFor();
+    await page.keyboard.press('Tab');
+    assert.equal(await card.getByRole('button').evaluate((el) => el === document.activeElement), true, 'Tab reaches Message');
+    await page.screenshot({ path: join(output, `${name}-3-keyboard.png`) });
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await pill.evaluate((el) => el === document.activeElement), true, 'Shift+Tab goes back to the name');
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter');
+    await page.locator('aside.dm-panel').waitFor();
+    await gone('Message closes the card');
+    await page.locator('.dm-panel .side-panel-close').click();
+
+    // A press still opens their panel, and Message by mouse opens the same conversation as the panel's.
+    await away();
+    await pill.hover();
+    await card.waitFor();
+    await pill.click();
+    await page.locator('aside.person-panel').waitFor();
+    await gone('a press on the name closes the card');
+    await pill.click();
+    await away();
+    await page.waitForTimeout(400);
+    await pill.hover();
+    await card.getByRole('button').click();
+    await page.locator('aside.dm-panel').waitFor();
+    await page.screenshot({ path: join(output, `${name}-4-message.png`) });
+    assert.deepEqual(errors, []);
+    console.log(`${name}: passed`);
+  } finally {
+    await browser.close();
+  }
+}
+
+await Promise.all([[chromium, 'chromium'], [webkit, 'webkit']].map(([kind, name]) => check(kind, name)));
