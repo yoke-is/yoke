@@ -5,8 +5,7 @@
 // status lines, notices, a reviewer's edits, redraws, and a page that freezes. It fails if
 //  - in any frame, the chat grew above the message being read by more than 1 px that the app didn't
 //    make up for in the same frame, or
-//  - the reader wasn't scrolled by all of a glide's own steps, within 1 px, by the end of the next
-//    one, or
+//  - the reader wasn't scrolled by all of a glide's own steps, within 1 px, before the next one, or
 //  - after any glide, what the app's corrections left over adds up to more than their rounding
 //    (ROUNDING_PX).
 // The message being read is the first whole one in the upper half of the view, or the one that
@@ -245,12 +244,20 @@ try {
   const grew = [];
   let worst = 0;
   // On a Mac busy with other work, WebKit can scroll by a whole glide on screen and tell the page
-  // only when the next one starts. So the page may not have heard of the latest glide yet, but it
-  // has heard of every one before.
+  // only when the next one starts. So small scrolls, there and back, bring the page any steps it
+  // hasn't heard of. What is missing after that is lost.
   const start = JSON.parse(await page.js('check.sums()')).scrolled;
   let sentInAll = 0;
-  const unheard = (now) => sentInAll - (now.scrolled - start);
-  let lost = false;
+  const unheard = async () => sentInAll - (JSON.parse(await page.js('check.sums()')).scrolled - start);
+  const missing = async () => {
+    let px = await unheard();
+    for (let tries = 0; Math.abs(px) > 1 && tries < 5; tries++) {
+      await page.glide([4, -4]);
+      await sleep(1500);
+      px = await unheard();
+    }
+    return px;
+  };
   for (let i = 0; i < GLIDES.length * ROUNDS; i++) {
     // Every other glide starts as a redraw goes on the page, which it does a moment after it is made.
     if (i % 2) { await page.said(); await sleep(40 + (i * 11) % 50); }
@@ -263,23 +270,16 @@ try {
     const left = now.left - before.left;
     worst = Math.max(worst, Math.abs(left));
     sentInAll += sent;
-    const px = unheard(now);
-    if (!lost && Math.abs(px) > 1 && (px * sent < 0 || Math.abs(px) > Math.abs(sent) + 1)) {
-      lost = true;
-      off.push(`by glide ${i + 1}, ${px.toFixed(1)}px of the glides before it never scrolled the reader`);
+    // Before the next glide, which goes the other way: what each of them lost could cancel out.
+    const px = await missing();
+    if (Math.abs(px) > 1) {
+      off.push(`glide ${i + 1}: ${px.toFixed(1)}px of it never scrolled the reader`);
+      sentInAll -= px;
     }
     if (Math.abs(left) > ROUNDING_PX) off.push(`glide ${i + 1}: the app's corrections left the message ${left.toFixed(1)}px from its place`);
   }
   await page.js('check.stop()');
   await sleep(1500);
-  let px = unheard(JSON.parse(await page.js('check.sums()')));
-  // Another scroll, there and back, brings the page any steps it hasn't heard of.
-  for (let tries = 0; Math.abs(px) > 1 && tries < 5; tries++) {
-    await page.glide([4, -4]);
-    await sleep(1500);
-    px = unheard(JSON.parse(await page.js('check.sums()')));
-  }
-  if (!lost && Math.abs(px) > 1) off.push(`${px.toFixed(1)}px of the last glide never scrolled the reader`);
   const r = JSON.parse(await page.js('check.result()'));
   console.log(`${r.frames} frames, ${GLIDES.length * ROUNDS} glides, the app made up for growth above in ${grew.join(' and ')} frames of its two rounds; arrived: ${Object.entries(r.arrived).map(([k, n]) => `${n} ${k}${r.above[k] ? ` (${r.above[k]} above)` : ''}`).join(', ')}; drawn: ${r.shorter} edits, notes ${r.notes}; at an end in ${r.clamped} frames, no message followed in ${r.blind.length}; at most ${worst.toFixed(1)}px of rounding in a glide`);
   for (const line of off) console.log(`FAIL ${line}`);
