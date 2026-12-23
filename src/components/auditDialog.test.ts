@@ -97,6 +97,17 @@ it("keeps the pill the person is on true when the agents change, without taking 
   expect(pill.className).toContain("mark-red");
 });
 
+it("keeps the pill the person is on true when another project gains an agent by that name", async () => {
+  const { el } = await open(entry({ kind: "agent_message", action: "dragon wrote to sage", actor: { name: "oak", kind: "agent" }, link: "agent:c1" }));
+  const pill = el.querySelector<HTMLElement>(".agent-pill")!;
+  pill.focus();
+  state.status.set(swarm.id, { agents: [agent("dragon", "idle")] });
+  state.status.set("p", { agents: [{ ...agent("dragon", "blocked"), blocked: "permission prompt" }] });
+  refreshAudit();
+  expect(document.activeElement).toBe(pill);
+  expect(pill.className).toContain("mark-red");
+});
+
 it("keeps its pills to the agents' state while open, and makes them once the agents are read", async () => {
   const status = state.status.get("p");
   state.status.delete("p");

@@ -149,7 +149,7 @@ function drawNames(p: Project, n: Named, mine: AgentState[], others: Set<string>
   const roster = n.unsure ? mine.filter((a) => !namesOf(p, a).some((name) => others.has(name) && n.text.includes(name))) : mine;
   const key = JSON.stringify(roster.map((a) => namesOf(p, a)));
   if (key === n.roster) return repaintAgentPills(p, [n.el], roster);
-  if (n.el.contains(document.activeElement)) return repaintAgentPills(p, [n.el], roster);
+  if (n.el.contains(document.activeElement)) return repaintAgentPills(p, [n.el], mine);
   n.roster = key;
   n.el.replaceChildren(...withAgents(p, n.text, roster, close));
 }
