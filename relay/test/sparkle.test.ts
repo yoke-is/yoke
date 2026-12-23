@@ -65,6 +65,7 @@ describe("Sparkle provisioning through the relay", () => {
       seen.push({ path: new URL(String(input)).pathname, method: init?.method ?? "GET", headers: new Headers(init?.headers), body });
       if (init?.method === "PUT") return Response.json({ organization_id: "org_member", total_seconds: body.total_seconds, used_seconds: 0 });
       if (init?.method === "DELETE") return new Response(null, { status: 204 });
+      if (String(input).includes("/moments")) return new Response(partner, { status: 503 });
       return Response.json({ raw_key: raw, api_key: { id: "key_device" } });
     });
     const operation = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
@@ -72,7 +73,12 @@ describe("Sparkle provisioning through the relay", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(await response.json()).toMatchObject({ raw_key: raw, operation, seconds: 2000 });
-    expect(seen.every((r) => r.path.startsWith("/public/v1/partner/members/user_owner"))).toBe(true);
+    // Setting up the person's moments comes after the funded key, and failing it doesn't fail the read.
+    expect(seen.filter((r) => !r.path.startsWith("/public/v1/partner/members/user_owner")).map((r) => [r.method, r.path])).toEqual([["GET", "/public/v1/moments"]]);
+    expect(seen.filter((r) => r.path.endsWith("/keys") && r.method === "POST").map((r) => (r.body as { scopes: string[] }).scopes)).toEqual([
+      ["conversation:view", "conversation:create", "conversation:edit", "custom_moment:view"],
+      ["custom_moment:view", "custom_moment:create", "custom_moment:edit"],
+    ]);
     expect(seen.filter((r) => r.method === "PUT").map((r) => r.body)).toEqual([
       { total_seconds: 0 }, { total_seconds: 2000 },
     ]);

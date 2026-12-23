@@ -6,6 +6,19 @@
 // detach, as `reactions` does.
 // `steps` are the notes that walk through the enlarged picture, in order: each is what to say and
 // the control it's about (`at`: a Playwright selector; the first match inside the picture counts).
+
+/** Scroll `it` into view. Unlike hover or click, Playwright's scroll gives up when a redraw replaces
+ *  the element meanwhile, as the chat's does a moment after a message arrives. */
+async function bring(it) {
+  for (let left = 5; ; left--) {
+    try {
+      return await it.scrollIntoViewIfNeeded();
+    } catch (e) {
+      if (!left || !/not attached/.test(e.message)) throw e;
+    }
+  }
+}
+
 const view = (page, name) => page.evaluate(async (v) => (await import('/src/app.ts')).setView(v), name);
 
 /**
@@ -129,7 +142,7 @@ export const SCENES = {
     run: async ({ page }) => {
       await view(page, 'chat');
       const media = page.locator('main.chat .message-media:has(.image-feedback)').last();
-      await media.scrollIntoViewIfNeeded();
+      await bring(media);
       await media.hover();
       return { selector: await frame(media) };
     },
@@ -192,15 +205,15 @@ export const SCENES = {
     alt: 'Share the project, with an email invite and someone waiting to be admitted',
     query: 'relay=up',
     steps: [
-      { text: 'Choose a role and enter the person’s email address.', at: '[data-release-frame] input.room-email' },
-      { text: 'Select Email invite to prepare the single-use invitation.', at: '[data-release-frame] button:text-is("Email invite")' },
-      { text: 'When the person joins, admitting them sends the project key.', at: '[data-release-frame] button:text-is("Admit Sam")' },
+      { text: 'Choose a role and enter the person’s email address.', at: '[aria-label^="Share the "] input.room-email' },
+      { text: 'Select Email invite to prepare the single-use invitation.', at: '[aria-label^="Share the "] button:text-is("Email invite")' },
+      { text: 'When the person joins, admitting them sends the project key.', at: '[aria-label^="Share the "] button:text-is("Admit Sam")' },
     ],
     run: async ({ page }) => {
       await page.locator('.side button.people-invite').click();
-      const dialog = page.locator('[role="dialog"][aria-label^="Share the "]');
-      await dialog.locator('select.room-role').selectOption('viewer');
-      return { selector: await frame(dialog) };
+      const dialog = '[role="dialog"][aria-label^="Share the "]';
+      await page.locator(`${dialog} select.room-role`).selectOption('viewer');
+      return { selector: dialog };
     },
   },
   'edit-profile': {
@@ -231,7 +244,7 @@ export const SCENES = {
       const form = dialog.getByRole('form', { name: 'Connect a session' });
       await form.getByRole('textbox', { name: 'Name' }).fill('editor');
       await form.getByRole('button', { name: 'Connect', exact: true }).click();
-      await form.locator('.session-setup code').scrollIntoViewIfNeeded();
+      await bring(form.locator('.session-setup code'));
       return { selector: '.session-setup', pad: 30 };
     },
   },
@@ -281,7 +294,7 @@ export const SCENES = {
       for (let tries = 0; tries <= 10 && !(await picked.isVisible()); tries++) {
         try {
           await reply.locator('.reaction-chip').first().waitFor();
-          await reply.scrollIntoViewIfNeeded();
+          await bring(reply);
           await reply.hover();
           await reply.locator('.reaction-add > summary').click();
         } catch (e) {
@@ -586,7 +599,7 @@ export const SCENES = {
     ],
     run: async ({ page }) => {
       const account = (await settings(page, 'Accounts')).locator('.account').first();
-      await account.scrollIntoViewIfNeeded();
+      await bring(account);
       return { selector: await frame(account) };
     },
   },
@@ -656,7 +669,7 @@ export const SCENES = {
       await settings(page, 'Autonomy');
       const text = page.locator('textarea[name="autonomy-instructions"]');
       await text.waitFor();
-      await text.scrollIntoViewIfNeeded();
+      await bring(text);
       return { selector: 'section.autonomy', pad: 0 };
     },
   },
@@ -696,7 +709,7 @@ export const SCENES = {
       const sent = page.locator('main.chat .msg.me').last();
       await sent.locator('.attach-strip.sent .attach-tile').nth(1).waitFor({ timeout: 10000 });
       for (const img of await sent.locator('img').all()) await img.evaluate((el) => el.decode?.().catch(() => {}));
-      await sent.scrollIntoViewIfNeeded();
+      await bring(sent);
       return { selector: await frame(sent) };
     },
   },
@@ -713,6 +726,7 @@ export const SCENES = {
       await page.locator('.share-role.has-link').waitFor();
       // Creating a link copies it: the button shows its check, then the copy icon again.
       await page.locator('.share-role.has-link').locator('.share-copied, .share-copy').first().waitFor();
+      await settled(page, '.share-role.has-link');
       await page.mouse.move(0, 0);
       return { selector: '.share-roles', pad: 60 };
     },
@@ -795,7 +809,7 @@ export const SCENES = {
       const tile = sent.locator('.attach-strip.sent .attach-tile').first();
       await tile.waitFor({ timeout: 10000 });
       for (const img of await sent.locator('img').all()) await img.evaluate((el) => el.decode?.().catch(() => {}));
-      await sent.scrollIntoViewIfNeeded();
+      await bring(sent);
       await tile.hover();
       const keep = tile.locator('.lib-keep');
       await keep.hover();
@@ -892,7 +906,7 @@ export const SCENES = {
       await view(page, 'chat');
       const reply = page.locator('main.chat .msg:has(.arci)').last();
       await reply.waitFor();
-      await reply.scrollIntoViewIfNeeded();
+      await bring(reply);
       return { selector: 'main.chat .msg:has(.arci)', pad: 60 };
     },
   },
@@ -900,15 +914,17 @@ export const SCENES = {
     alt: 'A note in the chat that an agent hasn’t picked up a message',
     query: 'notpickedup',
     steps: [
-      { text: 'After 5 minutes with no other work ahead of it, the chat says your message hasn’t been picked up, and why.', at: '[data-release-frame] p' },
-      { text: 'It’s marked Needs you, so you can look at that agent or ask another one.', at: '[data-release-frame] .agent-needs-label' },
+      { text: 'After 5 minutes with no other work ahead of it, the chat says your message hasn’t been picked up, and why.', at: 'main.chat .msg.agent-needs-you:has-text("Not picked up") p' },
+      { text: 'It’s marked Needs you, so you can look at that agent or ask another one.', at: 'main.chat .msg.agent-needs-you:has-text("Not picked up") .agent-needs-label' },
     ],
     run: async ({ page }) => {
       await view(page, 'chat');
       const note = page.locator('main.chat .msg.agent-needs-you').filter({ hasText: 'Not picked up' }).last();
       await note.waitFor();
-      await note.scrollIntoViewIfNeeded();
-      return { selector: await frame(note), pad: 60 };
+      // The chat draws its notes anew as it loads, which can detach one being scrolled to or measured.
+      await settled(page, 'main.chat .msg.agent-needs-you');
+      await bring(note);
+      return { selector: 'main.chat .msg.agent-needs-you:has-text("Not picked up") >> nth=-1', pad: 60 };
     },
   },
   'ask-progress': {
@@ -922,7 +938,7 @@ export const SCENES = {
       await view(page, 'chat');
       const line = page.locator('main.chat .work-state').last();
       await line.waitFor();
-      await line.scrollIntoViewIfNeeded();
+      await bring(line);
       return { selector: await frame(line), pad: 120 };
     },
   },
@@ -968,7 +984,7 @@ export const SCENES = {
       await view(page, 'chat');
       const card = page.locator('main.chat .agent-prompt[aria-label$="is waiting to join"]');
       await card.waitFor();
-      await card.scrollIntoViewIfNeeded();
+      await bring(card);
       return { selector: '.window', pad: 0 };
     },
   },
@@ -1049,7 +1065,7 @@ export const SCENES = {
     run: async ({ page }) => {
       const group = page.locator('aside.panel .remote-cooks');
       await group.locator('.remote-cook').first().waitFor();
-      await group.scrollIntoViewIfNeeded();
+      await bring(group);
       await group.locator('.remote-cook.agent-child.busy button.agent-pill').first().click();
       await group.locator('.remote-cook span.agent-pill').first().waitFor();
       return { selector: 'aside.panel .remote-cooks', pad: 16 };
@@ -1131,7 +1147,7 @@ export const SCENES = {
       const dialog = page.getByRole('dialog', { name: /^Share the .+ project$/ });
       const request = dialog.locator('.share-person.request', { hasText: 'Lena Fischer' });
       await request.getByRole('button', { name: 'Admit Lena Fischer' }).waitFor();
-      await request.scrollIntoViewIfNeeded();
+      await settled(page, '.share-person.request');
       return { selector: '.share-person.request:has-text("Lena Fischer")', pad: 90 };
     },
   },
@@ -1207,7 +1223,7 @@ export const SCENES = {
       await page.locator('.side button.people-invite').click();
       const note = page.locator('.room-note').filter({ has: page.getByRole('button', { name: 'Move sharing to the live server' }) });
       await note.waitFor();
-      await note.scrollIntoViewIfNeeded();
+      await bring(note);
       return { selector: '.room-note:has(button:text-is("Move sharing to the live server"))', pad: 90 };
     },
   },
@@ -1392,16 +1408,16 @@ export const SCENES = {
     },
   },
   'project-menu': {
-    alt: 'The sidebar’s project menu, open, with every project and New project',
+    alt: 'The sidebar’s project menu, open, with Add project at the top and every project',
     steps: [
       { text: 'Click the project’s name to switch to another.', at: 'nav.side button.project-switch' },
-      { text: 'Make a new project here.', at: 'nav.side .project-menu button.new-project' },
+      { text: 'Add a project here.', at: 'nav.side .project-menu .add-proj' },
       { text: 'Search is up here now, or press ⌘K.', at: 'nav.side button[aria-label="Search"]' },
     ],
     run: async ({ page }) => {
       await view(page, 'chat');
       await page.locator('nav.side button.project-switch').click();
-      await page.locator('nav.side .project-menu button.new-project').waitFor();
+      await page.locator('nav.side .project-menu .add-proj').waitFor();
       return { selector: '.window', pad: 0 };
     },
   },
@@ -1492,34 +1508,18 @@ export const SCENES = {
       return { selector: '.window', pad: 0 };
     },
   },
-  'connect-linear': {
-    alt: 'Connecting a project’s Board to Linear, with the project or team to show',
-    steps: [
-      { text: 'Paste a Linear personal API key. It’s kept in this Mac’s Keychain.', at: '.linear-form input[type="password"]' },
-      { text: 'Choose one project, or a whole team.', at: '.linear-form select' },
-      { text: 'Your Beads tasks stay, and you can switch back.', at: '.linear-form .help' },
-    ],
-    run: async ({ page }) => {
-      await view(page, 'board');
-      await page.locator('.board-tracker').getByRole('button', { name: 'Connect Linear' }).click();
-      const form = page.locator('.linear-form');
-      await form.locator('input[type="password"]').fill('demo');
-      await form.getByRole('button', { name: 'Load teams and projects' }).click();
-      await form.locator('select').waitFor();
-      return { selector: '.dialog:has(.linear-form)', pad: 24 };
-    },
-  },
   'local-web': {
-    alt: 'The Project registry, with Local web’s Open Yoke and Open Plow',
+    alt: 'Project details, with Local web’s Open Yoke and Open Plow',
     steps: [
-      { text: 'Open this Mac’s projects in your browser.', at: '.project-registry .registry-actions button:has-text("Open Yoke")' },
-      { text: 'Label the project Local, Staging or Prod.', at: '.project-registry select[aria-label="Environment"]' },
+      { text: 'Open this Mac’s projects in your browser.', at: '.project-facts button.local-web-yoke' },
+      { text: 'Copy the project’s ID for an agent.', at: '.project-facts button.copy[aria-label="Copy the project ID"]' },
     ],
     run: async ({ page }) => {
       await view(page, 'chat');
-      await page.getByRole('button', { name: 'Project registry', exact: true }).click();
-      await page.locator('.project-registry').getByText('Local web').waitFor();
-      return { selector: '.project-registry', pad: 24 };
+      const details = page.locator('details.project-facts');
+      if (!(await details.evaluate((d) => d.open))) await details.locator('summary').click();
+      await details.locator('button.local-web-yoke').waitFor();
+      return { selector: 'details.project-facts', pad: 24 };
     },
   },
   'autonomy-from-settings': {

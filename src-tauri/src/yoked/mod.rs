@@ -207,14 +207,12 @@ pub fn run(
                     })
                     .collect()
             });
-            let left = |life: Life| -> Vec<&str> {
-                ended
-                    .iter()
-                    .filter(|(a, outcome)| a.life == life && outcome.is_none())
-                    .map(|(a, _)| a.name.as_str())
-                    .collect()
-            };
-            let (still, may) = (left(Life::Running), left(Life::Unconfirmed));
+            // Seen running still, or not known to have ended.
+            let left: Vec<&str> = ended
+                .iter()
+                .filter(|(_, outcome)| outcome.is_none())
+                .map(|(a, _)| a.name.as_str())
+                .collect();
             // The Mac app suspends and reopens its own kitchens, so its Stop asks for agents only.
             let (state, text) = if params.get("agents_only") == Some(&Value::Bool(true)) {
                 (State::Done, String::new())
@@ -232,7 +230,7 @@ pub fn run(
                 .iter()
                 .filter(|(_, outcome)| outcome.as_deref() == Some("cancelled"))
                 .count();
-            let (all, text) = stopped_text(text, stopped, &still, &may);
+            let (all, text) = stopped_text(text, stopped, &left);
             (if all { state } else { State::Failed }, text)
         }
         other => server::run(other, shared.kitchen.as_ref()),
@@ -541,17 +539,14 @@ fn record_stop(shared: &Shared, a: &Agent, outcome: Outcome, ended: bool) {
 }
 
 /// What global Stop answers about the node's agents, after `text` about the kitchens: how many it
-/// stopped, or, failing, which still run or may.
-fn stopped_text(text: String, stopped: usize, still: &[&str], may: &[&str]) -> (bool, String) {
+/// stopped, or, failing, which in `left` may still run.
+fn stopped_text(text: String, stopped: usize, left: &[&str]) -> (bool, String) {
     let mut text = text;
-    let all = still.is_empty() && may.is_empty();
+    let all = left.is_empty();
     if all {
         text.push_str(&format!(" Stopped {stopped} agents."));
-    }
-    for (what, names) in [("Still running", still), ("May still be running", may)] {
-        if !names.is_empty() {
-            text.push_str(&format!(" {what}: {}.", names.join(", ")));
-        }
+    } else {
+        text.push_str(&format!(" May still be running: {}.", left.join(", ")));
     }
     (all, text.trim_start().to_string())
 }
@@ -775,8 +770,10 @@ impl agents::Tools for NodeTools {
         let id = started_id(by, id);
         let taken = {
             let s = self.0.lock();
-            if s.agents.get(&id).is_some() {
-                // Sent again: answered as before, below, without spending the budget again.
+            if s.has_request(&id) {
+                // Sent again: answered as before, below, without spending the budget again. Once
+                // the node has forgotten the request, an agent left under that id doesn't make
+                // this the same start, so it is counted.
                 None
             } else {
                 let live = s.agents.live();

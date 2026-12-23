@@ -32,7 +32,8 @@ export async function accountProjects(request: Request, env: Env): Promise<Respo
   }
 }
 
-/** Delete the signed-in person's account: their Memory first, then their live previews and what
+/** Delete the signed-in person's account: their Memory first (nothing to purge when it was never
+ * funded and there is no partner key), then their live previews and what
  * the relay kept for their deploys, then their place in projects others made, then the item links
  * shared from their rooms, then their Macs'
  * node keys, then, when their ledger had a sign-up grant, a claim on each of their verified
@@ -47,7 +48,7 @@ export async function deleteAccount(request: Request, env: Env): Promise<Respons
   // The person's own instance: during a move between two, the one their token came from. Known
   // before anything is deleted, so a missing key refuses the whole request.
   const key = secretFor(env, person.issuer);
-  if (!env.SPARKLE_PARTNER_KEY || !key) return answer("account_deletion_unavailable", 503);
+  if (!key) return answer("account_deletion_unavailable", 503);
   let clerk: URL;
   try {
     clerk = new URL(env.CLERK_API_URL ?? "https://api.clerk.com");
@@ -55,6 +56,15 @@ export async function deleteAccount(request: Request, env: Env): Promise<Respons
     return answer("account_deletion_unavailable", 503);
   }
   if (clerk.protocol !== "https:" || clerk.username || clerk.password || clerk.search || clerk.hash) return answer("account_deletion_unavailable", 503);
+  // Without the partner key a member at Sparkle can't be purged, so someone who may have one is refused
+  // before anything goes. A person whose Memory was never funded has none.
+  if (!env.SPARKLE_PARTNER_KEY) {
+    try {
+      if (await env.CREDITS.get(env.CREDITS.idFromName(person.user)).memoryEverFunded()) return answer("account_deletion_unavailable", 503);
+    } catch {
+      return answer("account_deletion_unavailable", 503);
+    }
+  }
   // Nothing goes until the person has been shown each project this erases for others: an app that
   // doesn't name one, because it is older or the project is newer than its list, is refused.
   const read = request.body ? await jsonWithin<{ erases?: unknown }>(request) : null;
@@ -65,11 +75,13 @@ export async function deleteAccount(request: Request, env: Env): Promise<Respons
   } catch {
     return answer("projects_unavailable", 503);
   }
-  try {
-    const purged = await env.CREDITS.get(env.CREDITS.idFromName(person.user)).purgeMemory(person.user);
-    if ("error" in purged) return answer("memory_purge_failed", 502);
-  } catch {
-    return answer("memory_purge_failed", 502);
+  if (env.SPARKLE_PARTNER_KEY) {
+    try {
+      const purged = await env.CREDITS.get(env.CREDITS.idFromName(person.user)).purgeMemory(person.user);
+      if ("error" in purged) return answer("memory_purge_failed", 502);
+    } catch {
+      return answer("memory_purge_failed", 502);
+    }
   }
   try {
     const account = env.CREDITS.get(env.CREDITS.idFromName(person.user));

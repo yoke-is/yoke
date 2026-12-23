@@ -4,7 +4,7 @@ In **Host setup** or **Add project**, choose a location for each component under
 
 | Component | Local default | Postgres | Service |
 | --- | --- | --- | --- |
-| Tasks and epics | Beads in the project folder | `yoke.tasks` | Linear team |
+| Tasks and epics | Beads in the project folder | `yoke.tasks` | None |
 | Saved memories | Beads, with Markdown also available | `yoke.memories` | Hosted Memory Stack or self-hosted MemoryStack |
 | Chat log | JSONL on this Mac | `yoke.chat` | Private WebDAV folder, such as Nextcloud |
 
@@ -14,9 +14,9 @@ The host Mac makes provider connections. It keeps credentials in the login Keych
 
 ## Project environments
 
-Choose **Local (dev)**, **Staging** or **Prod** when adding a project. Existing projects start in Local (dev). Change an existing label in **Project registry → Environment → Save environment**. The label appears in the directory and shared registry. All three environments have the same storage options. Relabeling a project preserves its ID, providers and records.
+Choose **Local (dev)**, **Staging** or **Prod** when adding a project. Existing projects start in Local (dev). The label goes with the project's details when it is shared. All three environments have the same storage options. Relabeling a project preserves its ID, providers and records.
 
-Use separate projects with distinct folders or worktrees for parallel environments. Choose separate Linear projects and provider credentials if the environments should be isolated. A label alone cannot separate data on an external service.
+Use separate projects with distinct folders or worktrees for parallel environments. Choose separate provider credentials if the environments should be isolated. A label alone cannot separate data on an external service.
 
 ## Postgres
 
@@ -36,11 +36,9 @@ The task document uses Beads fields such as `title`, `description`, `priority`, 
 
 ## Services
 
-**Linear** can replace Beads on an existing project. On the host Mac, open **Board → Connect Linear** or use **Project details → Tasks** in Chat. Turn off Keep improving first if it is enabled. Paste a [personal API key](https://linear.app/docs/api-and-webhooks) from Linear into Yoke and choose **Load teams and projects**. Select the project and the team whose issues should appear. For projects shared across teams, each team appears separately. Only choose **Entire team** if you want everyone on the Board to see issues from every project in that team. Confirm with **Connect Linear**.
+**Linear** can no longer be connected. A project whose Board already uses Linear keeps working: Yoke uses the saved key on the host to read and update that team’s or project’s issues and comments. **Manage Linear**, on the Board or under **Project details → Tasks** in Chat, has **Switch back to Beads**, which removes the saved Linear credential for this project and reopens its local tasks. It copies no issues and changes no memories or chat, the issues stay in Linear, and you can’t switch to Linear again. If the saved key expires or is revoked, it can’t be replaced: the only way on is to switch back to Beads.
 
-Yoke uses the key on the host to read and update issues and comments. Give it access only to the team and operations you need. Your Beads tasks stay in place. **Manage Linear → Switch back to Beads** removes the saved Linear credential for this project and reopens its local tasks. Neither direction copies issues or changes memories or chat. Switching the Board does not change the instructions of work already running.
-
-During **Add project**, a Linear team key and personal API key connect the entire team. For one Linear project, add the folder with Beads first and then use **Connect Linear**. Create issues in Linear or with a connected agent. Add the `epic` label to represent an epic. Priority runs from P0 (Urgent) through P4 (no priority). Set up a Blocked workflow state to move a task to Blocked. An ambiguous member or state must be selected in Linear. Order epics in Linear.
+On a Board that uses Linear, add the `epic` label to an issue to represent an epic. Priority runs from P0 (Urgent) through P4 (no priority). Set up a Blocked workflow state to move a task to Blocked. An ambiguous member or state must be selected in Linear. Order epics in Linear.
 
 **Linear sync** reloads the connected Board from Linear. Edits already go directly to Linear. With Beads, **GitHub sync** asks before running `bd github sync --json` in the project folder. This can publish local tasks to people who can read the configured GitHub repository. Check the destination first with `bd github status`. Postgres boards use **Refresh**.
 
@@ -63,7 +61,7 @@ WHERE project_id = $1 ORDER BY byte_offset;
 
 ## Local web on the host Mac
 
-Keep the Mac app running. Enable local web with **Project registry → Local web → Open Yoke** or **Open Plow**. This opens and remembers your default browser profile on this Mac. The single-use code in the URL expires after one minute and is cleared from the address bar when the page opens.
+Keep the Mac app running. Enable local web with **Open Yoke** or **Open Plow** beside **Local web** under **Project details** in a project's chat. This opens and remembers your default browser profile on this Mac. The single-use code in the URL expires after one minute and is cleared from the address bar when the page opens.
 
 Bookmark [Yoke](http://127.0.0.1:1421/) and [Plow](http://127.0.0.1:1421/plow). Both addresses use the same connection. Localhost on port 1421 redirects to the numeric loopback address so the browser uses one origin. You can close the tab, reopen your browser or restart Yoke. The login for sharing projects is independent.
 

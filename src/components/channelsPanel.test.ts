@@ -870,6 +870,37 @@ describe("a channel's settings panel", () => {
     await settle();
   });
 
+  it("offers no Undo change while a settings save goes on, even with its panel closed, and the save's own after", async () => {
+    await openPlans();
+    drawBoth(trio);
+    tick('.channel-settings-panel .channel-person[value="m3"]', true);
+    document.querySelector<HTMLButtonElement>(".channel-settings-save")!.click();
+    await flush();
+    drawBoth(trio);
+    const undo = () => [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Undo change");
+    expect(undo()).toBeDefined();
+    panel.openChannelSettings("p", "c-plans");
+    drawBoth(trio);
+    tick('.channel-settings-panel .channel-person[value="m1"]', false);
+    let answer: () => void = () => undefined;
+    const real = app.call.getMockImplementation()!;
+    app.call.mockImplementationOnce((cmd: string, a?: Record<string, unknown>) => new Promise((yes) => { answer = () => yes(real(cmd, a)); }));
+    document.querySelector<HTMLButtonElement>(".channel-settings-save")!.click();
+    drawBoth(trio);
+    expect(undo()).toBeUndefined();
+    panel.closeChannelSettings();
+    drawBoth(trio);
+    expect(undo()).toBeUndefined();
+    answer();
+    await flush();
+    drawBoth(trio);
+    // Undo sets back the second save, not the first.
+    undo()!.click();
+    await flush();
+    expect(app.call).toHaveBeenLastCalledWith("channel_people", { id: "p", channel: "c-plans", people: ["m1", "m2", "m3"] });
+    await settle();
+  });
+
   it("keeps a tick made before the next redraw when the channels are read again meanwhile", async () => {
     await openPlans();
     drawBoth(trio);
@@ -1113,6 +1144,8 @@ describe("direct messages above the channels", () => {
 
   it("lists each conversation by the other person's name, newest first, with its unread count, and opens one", () => {
     dm.dmLists.set("p", { me: "me", conversations: [{ with: "ann", last: last("ann", 3), unread: 2 }, { with: "bo", last: last("bo", 9), unread: 0 }] });
+    // Settings an earlier test left open would cover the conversation.
+    panel.closeChannelSettings();
     dm.open = "bo";
     const opened: string[] = [];
     dm.openDm = (project, other) => void opened.push(`${project}:${other}`);

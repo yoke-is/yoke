@@ -62,6 +62,11 @@ export function countsForDomains(env: ClerkEnv, issuer: string | undefined): boo
   return (env.CLERK_DOMAIN_ISSUERS ?? "").split(/[\s,]+/).some((i) => i !== "" && trimmed(i) === trimmed(issuer));
 }
 
+/** Whether anyone can join through an email domain here: the settings name an instance this server uses. */
+export function domainsSetUp(env: ClerkEnv): boolean {
+  return instances(env).some((i) => countsForDomains(env, i.CLERK_ISSUER));
+}
+
 /** The secret key of the instance `issuer` names, for a caller that talks to Clerk itself. */
 export function secretFor(env: ClerkEnv, issuer: string): string | undefined {
   return instanceFor(env, issuer).CLERK_SECRET_KEY;

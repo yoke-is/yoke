@@ -110,11 +110,17 @@ pub struct BeadDetail {
 /// Each project's latest bead list.
 pub(crate) type ListCache = std::collections::HashMap<String, CachedList>;
 
+/// The latest list of each project whose store has no `store_key` (on another Mac, or on a Dolt
+/// server), for [`held`] alone: nothing tells whether such a list is still current.
+pub(crate) type UnkeyedLists = std::collections::HashMap<String, Vec<Bead>>;
+
 pub(crate) struct CachedList {
     /// The `store_key` the list was read at.
     key: Vec<u8>,
     /// `writes_to` the project's folder when its read started.
     writes: OwnWrites,
+    /// When its bd run started: a list from an earlier run never replaces it.
+    started: std::time::Instant,
     read: std::time::Instant,
     version: String,
     beads: Vec<Bead>,
@@ -150,9 +156,26 @@ fn writes_to(folder: &std::path::Path) -> OwnWrites {
 
 /// Every bead in the project, closed ones included. A local project whose bd store hasn't
 /// changed since the last read gets that read again without running `bd` (~0.9 CPU-s a run). For
-/// a read that decides what to write; one that only shows the tasks uses [`recent`].
+/// a read that decides what to write; one that only shows the tasks uses [`recent`], and a
+/// background look nobody waits on [`list_in_turn`].
 pub fn list(b: &KitchenBridge, project: &Project) -> Result<Vec<Bead>> {
     list_within(b, project, READ_TIMEOUT)
+}
+
+/// [`list`] for a background look: a list running since before the latest write finishes first, so
+/// the two don't wait on the store's lock together. [`list`] shares one from after it.
+pub fn list_in_turn(b: &KitchenBridge, project: &Project) -> Result<Vec<Bead>> {
+    let runs = b.bead_list_runs.lock().unwrap_or_else(|e| e.into_inner());
+    let running = runs.get(&project.id).cloned();
+    drop(runs);
+    let folder = std::path::Path::new(&project.folder);
+    if let Some(run) = running {
+        let shared = run.key.is_some() && run.key == store_key(folder);
+        if !shared || run.writes != writes_to(folder) {
+            let _ = run.wait(READ_TIMEOUT);
+        }
+    }
+    list(b, project)
 }
 
 /// [`list`] for showing: when only others changed the store, the last list, for up to `LIST_GAP`.
@@ -160,6 +183,24 @@ pub fn recent(b: &KitchenBridge, project: &Project, timeout: Duration) -> Result
     Ok(list_since_within(b, project, None, timeout, true)?
         .1
         .unwrap_or_default())
+}
+
+/// The last list Yoke read of `project`, however old, without waiting for `bd`: the Board keeps it
+/// near current while the project is open. None until one is read, and for a project whose tasks
+/// aren't in a bd store. With whether the store is known to be as it was when the list was read.
+pub(crate) fn held(b: &KitchenBridge, project: &Project) -> Option<(Vec<Bead>, bool)> {
+    // A project moved to another task store leaves its last bd list behind.
+    if !matches!(TaskStore::for_project(b.store(), &project.id), Ok(None)) {
+        return None;
+    }
+    let folder = std::path::Path::new(&project.folder);
+    let key = project.is_local().then(|| store_key(folder)).flatten();
+    let Some(key) = key else {
+        let lists = b.unkeyed_lists.lock().unwrap_or_else(|e| e.into_inner());
+        return lists.get(&project.id).map(|beads| (beads.clone(), false));
+    };
+    let lists = b.bead_lists.lock().unwrap_or_else(|e| e.into_inner());
+    (lists.get(&project.id)).map(|c| (c.beads.clone(), c.key == key))
 }
 
 /// The tracker decides readiness, including deferrals and dependency state.
@@ -385,6 +426,7 @@ fn list_since_within(
     let folder = std::path::Path::new(&project.folder);
     let writes = writes_to(folder);
     let key = project.is_local().then(|| store_key(folder)).flatten();
+    let unkeyed = key.is_none();
     if let Some(key) = &key {
         let cached = b
             .bead_lists
@@ -408,36 +450,47 @@ fn list_since_within(
             return Ok((version, beads));
         }
     }
-    let (out, key, writes) = shared_list(b, project, key, writes, timeout, recent)?;
+    let (out, run) = shared_list(b, project, key, writes, timeout, recent)?;
     let beads = parse_list(&out)?;
     let version = version_of(&out);
     b.note_idle(&project.id, is_idle(&beads));
     let mut lists = b.bead_lists.lock().unwrap_or_else(|e| e.into_inner());
-    match key {
-        Some(key) => lists.insert(
-            project.id.clone(),
-            CachedList {
-                key,
-                writes,
-                read: std::time::Instant::now(),
-                version: version.clone(),
-                beads: beads.clone(),
-            },
-        ),
-        None => lists.remove(&project.id),
-    };
+    let newer = (lists.get(&project.id)).is_some_and(|kept| kept.started > run.started);
+    match &run.key {
+        Some(_) if newer => {}
+        Some(key) => {
+            lists.insert(
+                project.id.clone(),
+                CachedList {
+                    key: key.clone(),
+                    writes: run.writes.clone(),
+                    started: run.started,
+                    read: std::time::Instant::now(),
+                    version: version.clone(),
+                    beads: beads.clone(),
+                },
+            );
+        }
+        None => {
+            lists.remove(&project.id);
+        }
+    }
     let held = known == Some(version.as_str());
+    if unkeyed {
+        let mut lists = b.unkeyed_lists.lock().unwrap_or_else(|e| e.into_inner());
+        lists.insert(project.id.clone(), beads.clone());
+    }
     Ok((version, (!held).then_some(beads)))
 }
 
 /// A `bd list` of one project that every read of it arriving while it runs waits on.
-#[derive(Default)]
 pub(crate) struct ListRun {
     /// The project's store key when the run started. A read with none (a store whose writes can't
     /// be seen) never shares a run.
     key: Option<Vec<u8>>,
     /// `writes_to` the project's folder when the run started.
     writes: OwnWrites,
+    started: std::time::Instant,
     answer: std::sync::Mutex<Option<Result<String>>>,
     done: std::sync::Condvar,
 }
@@ -446,6 +499,16 @@ pub(crate) struct ListRun {
 pub(crate) type ListRuns = std::collections::HashMap<String, std::sync::Arc<ListRun>>;
 
 impl ListRun {
+    fn new(key: Option<Vec<u8>>, writes: OwnWrites) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
+            key,
+            writes,
+            started: std::time::Instant::now(),
+            answer: Default::default(),
+            done: Default::default(),
+        })
+    }
+
     fn finished(&self) -> bool {
         self.answer
             .lock()
@@ -494,8 +557,8 @@ impl Drop for Settles {
 /// timeout gives up without ending it for the others. A read runs bd itself when it has no `key`,
 /// when a write of this app's own ended since the run started (`writes`), or, unless it is
 /// `recent`, when anyone's did (`key` differs). A project on another Mac runs bd for each
-/// read, as before. The answer comes with the key and count its run started at, which are what
-/// it may be kept under: this read's own can be newer than the list.
+/// read, as before. The answer comes with its run, whose key and count are what it may be kept
+/// under: this read's own can be newer than the list.
 fn shared_list(
     b: &KitchenBridge,
     project: &Project,
@@ -503,10 +566,11 @@ fn shared_list(
     writes: OwnWrites,
     timeout: Duration,
     recent: bool,
-) -> Result<(String, Option<Vec<u8>>, OwnWrites)> {
+) -> Result<(String, std::sync::Arc<ListRun>)> {
     const ARGS: [&str; 5] = ["list", "--json", "--all", "--limit", "0"];
     if project.kitchen.host != crate::store::LOCAL {
-        return Ok((bd_within(b, project, &ARGS, timeout)?, key, writes));
+        let run = ListRun::new(key, writes);
+        return Ok((bd_within(b, project, &ARGS, timeout)?, run));
     }
     let (run, starts) = {
         let mut runs = b.bead_list_runs.lock().unwrap_or_else(|e| e.into_inner());
@@ -520,11 +584,7 @@ fn shared_list(
                 (run.clone(), false)
             }
             _ => {
-                let run = std::sync::Arc::new(ListRun {
-                    key,
-                    writes,
-                    ..Default::default()
-                });
+                let run = ListRun::new(key, writes);
                 runs.insert(project.id.clone(), run.clone());
                 (run, true)
             }
@@ -559,7 +619,7 @@ fn shared_list(
             runs.remove(&project.id);
         }
     }
-    Ok((answer?, run.key.clone(), run.writes.clone()))
+    Ok((answer?, run))
 }
 
 /// A version for one answer of `bd list`. Only compared within this run of the app.
@@ -670,10 +730,11 @@ fn has_ready_work(beads: &[Bead]) -> bool {
     })
 }
 
-/// Whether nothing above or below `b` among `beads` keeps it from an agent: it isn't held for one
-/// reading, and it has no open child, since what is left of a split task is in its children.
+/// Whether nothing above or below `b` among `beads` keeps it from an agent, nor `b` being an idea,
+/// which is for people to think over: it isn't held for one reading, and it has no open child, since what is left of a split task is in its children.
 pub(crate) fn clear_to_take(b: &Bead, beads: &[Bead]) -> bool {
-    !held_for_one_reading(b, beads)
+    !crate::ideas::is_idea(b)
+        && !held_for_one_reading(b, beads)
         && !beads
             .iter()
             .any(|c| c.status != "closed" && c.parent.as_deref() == Some(b.id.as_str()))
@@ -1447,6 +1508,65 @@ fn memory_server(
         return Ok(None);
     }
     moved_to(b, project, servers)
+}
+
+/// Adds an open task called `title`, described by `words`, that carries `labels` from the start, so
+/// no reader sees it without them. Returns its id. An add that may have happened without saying so
+/// is `Unconfirmed`: asking again could add a second.
+pub(crate) fn add_labelled(
+    b: &KitchenBridge,
+    project: &Project,
+    title: &str,
+    words: &str,
+    labels: &[&str],
+    actor: &str,
+) -> Result<String> {
+    reaching(b, |moved| {
+        add_labelled_with(b, project, title, words, labels, actor, moved)
+    })
+}
+
+fn add_labelled_with(
+    b: &KitchenBridge,
+    project: &Project,
+    title: &str,
+    words: &str,
+    labels: &[&str],
+    actor: &str,
+    moved: &Moved,
+) -> Result<String> {
+    if TaskStore::for_project(b.store(), &project.id)?.is_some() {
+        return Err(BridgeError::Refused(
+            "Yoke can't add ideas where this project keeps its tasks.".into(),
+        ));
+    }
+    if let Some(server) = moved_to(b, project, moved.servers)? {
+        let id = project_tasks::board::add_labelled(server.as_ref(), title, words, labels)?;
+        (moved.catch_up)(project);
+        return Ok(id);
+    }
+    // `=` keeps text that starts with `-` the flag's value.
+    let args = [
+        "create",
+        &format!("--title={title}"),
+        &format!("--description={words}"),
+        "--type",
+        "task",
+        "--labels",
+        &labels.join(","),
+        "--silent",
+        "--actor",
+        actor,
+    ];
+    let said = bd(b, project, &args).map_err(|e| match e {
+        BridgeError::Timeout(why) | BridgeError::Unreachable(why) => BridgeError::Unconfirmed(why),
+        e => e,
+    })?;
+    // A notice may come before the id, which is the last line.
+    let id = said.trim().lines().last().unwrap_or_default().trim();
+    check_bead_id(id)
+        .map_err(|_| BridgeError::Unconfirmed("bd didn't say what it added".into()))?;
+    Ok(id.to_string())
 }
 
 /// Set a bead's priority, 0 (urgent) to 4 (someday).
@@ -2315,7 +2435,7 @@ mod tests {
 
     #[test]
     fn a_bead_list_run_dropped_without_an_answer_answers_with_an_error() {
-        let run = std::sync::Arc::new(ListRun::default());
+        let run = ListRun::new(None, Default::default());
         drop(Settles(run.clone()));
         assert_eq!(
             run.wait(Duration::ZERO),
@@ -2323,7 +2443,7 @@ mod tests {
                 "bd list: ended without an answer".into()
             ))
         );
-        let answered = std::sync::Arc::new(ListRun::default());
+        let answered = ListRun::new(None, Default::default());
         let settles = Settles(answered.clone());
         answered.finish(Ok("[]".into()));
         drop(settles);
@@ -4057,6 +4177,47 @@ mod tests {
         assert_eq!(task["labels"], serde_json::json!(["ui", "ux"]));
         assert_eq!(task["metadata"], serde_json::json!({ "team": "x" }));
         assert!(rig.calls().is_empty(), "bd was asked: {:?}", rig.calls());
+    }
+
+    #[test]
+    fn a_labelled_task_in_a_moved_project_is_made_on_its_server_with_its_labels() {
+        let (rig, p, server) = on_server(true);
+        let servers = the(&server);
+        let add = || {
+            let moved = reach(&servers);
+            add_labelled_with(
+                &rig.bridge,
+                &p,
+                "Pocket",
+                "Words",
+                &["yoke:idea", "discussion"],
+                "Pat",
+                &moved,
+            )
+        };
+        let id = add().unwrap();
+        let made = server.task(&id);
+        assert_eq!(made["title"], "Pocket");
+        assert_eq!(made["description"], "Words");
+        assert_eq!(
+            made["labels"],
+            serde_json::json!(["yoke:idea", "discussion"])
+        );
+        server.refuse("viewer");
+        assert!(matches!(add(), Err(BridgeError::Refused(_))));
+        assert!(rig.calls().is_empty(), "bd was asked: {:?}", rig.calls());
+    }
+
+    #[test]
+    fn an_add_that_may_have_happened_is_unconfirmed() {
+        let (rig, p, _) = on_server(false);
+        let add = || add_labelled(&rig.bridge, &p, "Pocket", "", &["yoke:idea"], "Pat");
+        rig.kitchen_cases("  create) echo 'note: syncing'; echo p-9 ;;");
+        assert_eq!(add().unwrap(), "p-9");
+        rig.kitchen_cases("  create) echo 'all done here' ;;");
+        assert!(matches!(add(), Err(BridgeError::Unconfirmed(_))));
+        rig.kitchen_cases("  create) echo no >&2; exit 1 ;;");
+        assert!(matches!(add(), Err(BridgeError::Failed(_))));
     }
 
     #[test]
