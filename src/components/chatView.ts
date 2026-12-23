@@ -632,11 +632,11 @@ function threadPreviewRows(p: Project, root: string): { rows: PreviewRow[]; coun
   const add = (who: string, at: number, words: () => string, progress = false) => rows.push({ who, at, words, progress });
   for (const group of [top, ...replies]) {
     const [first] = group;
-    if (group !== top) add(isMine(first, viewer) ? "You" : factsIn(p, first.author).name, first.at, () => (first.interrupted ? `Interrupted ${first.label}` : quoteText(sentWithFiles(first.text))));
+    if (group !== top) add(isMine(first, viewer) ? "You" : factsIn(p, first.author).name, first.at, () => quoteText(sentWithFiles(first.text)));
     for (const t of group) {
       const said = answersInThread(t) ? t.replies.filter((r) => !r.note) : [];
       const answered = said.some((r) => r.isFinal);
-      for (const r of said) if (r.isFinal || (!answered && r === said.at(-1))) add(r.from || answererOf(p, t), r.at, () => quoteText(withoutTicket(r.text)), !r.isFinal);
+      for (const r of said) if (r.isFinal || (!answered && r === said.at(-1))) add(r.from || answerName(p, t, group), r.at, () => quoteText(withoutTicket(r.text)), !r.isFinal);
     }
   }
   rows.sort((a, b) => a.at - b.at);
@@ -706,6 +706,13 @@ function sentWithFiles(text: string): string {
   if (!files) return text;
   const names = files.files.map(({ name }) => name ? `[Attachment: ${name}]` : "[Attachment]");
   return [files.body, ...names].filter(Boolean).join("\n\n");
+}
+
+/** Who answers `t`, told apart from another in its group with the same name. */
+function answerName(p: Project, t: Turn, group: TurnGroup): string {
+  const label = answererOf(p, t);
+  if (!group.some((other) => other !== t && other.label === t.label)) return label;
+  return `${label} (${t.cook ? `@${t.cook}` : state.projects.find((x) => x.id === t.to)?.name ?? t.to})`;
 }
 
 /** Who answers `t`: the bot, else that project's Concierge (the label, if its project is gone). */
@@ -1475,9 +1482,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     return f;
   }
   const help = isHelpTurn(t);
-  const label = answererOf(p, t);
-  const sharedName = grouped && group.some((other) => other !== t && other.label === t.label);
-  const name = sharedName ? `${label} (${t.cook ? `@${t.cook}` : target?.name ?? t.to})` : label;
+  const name = answerName(p, t, group);
   const replyNodes = (n: number, r: ReplyPart): Node[] => {
     if (r.note) return [h("div", { class: "working note" }, r.text)];
     const out: Node[] = [];

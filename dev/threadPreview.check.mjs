@@ -162,9 +162,22 @@ async function run(engine) {
       assert.ok(await card.isVisible(), `open with its line at ${at}`);
       assert.deepEqual(await lies('few'), [], `opened by the keyboard, then scrolled to ${at}`);
     }
-    await page.keyboard.press('Escape');
+    // Scrolled out of the chat, its line opens nothing when a reply replaces it, focus and all.
+    await page.evaluate(() => { const t = document.querySelector('.thread'); window.back = t.scrollTop; t.scrollTop += 900; });
     await card.waitFor({ state: 'detached' });
+    await page.waitForTimeout(500);
+    await page.evaluate(async ([id, e]) => {
+      window.oldLine = document.activeElement;
+      const { chat, replaceThread } = await import('/src/chat.ts');
+      replaceThread(id, [...chat.threads.get(id), e]);
+      (await import('/src/app.ts')).render();
+    }, [ID, answer('few2', soon + 2.5, 'And in the footer.')]);
+    await page.waitForFunction(() => !window.oldLine.isConnected);
+    await page.waitForTimeout(800);
     assert.ok(await bar('few').evaluate((el) => el === document.activeElement), 'focus stays on the line');
+    assert.equal(await card.count(), 0, 'no preview for a line out of view');
+    await page.evaluate(() => { document.querySelector('.thread').scrollTop = window.back; });
+    await page.waitForTimeout(500);
 
     // At the end of the chat, a reply and a message that moves its line up come in one redraw.
     const both = (n) => page.evaluate(async ([id, more]) => {

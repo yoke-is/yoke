@@ -38,7 +38,10 @@ let dismissed: { key: string; by: Open["by"] } | null = null;
 /** Whether focus is moving by the Tab key: put back on a line by the app, it opens nothing. */
 let tabbing = false;
 document.addEventListener("keydown", (e) => { tabbing = e.key === "Tab"; }, true);
-document.addEventListener("pointerdown", () => { tabbing = false; }, true);
+document.addEventListener("pointerdown", () => {
+  tabbing = false;
+  clearTimeout(resting);
+}, true);
 /** Where the pointer was last seen. */
 let pointer = { x: 0, y: 0 };
 for (const type of ["pointermove", "pointerover"] as const) document.addEventListener(type, (e) => {
@@ -52,6 +55,13 @@ const covered = (line: HTMLElement) => !!line.closest("[inert]") || !!document.q
 
 /** The line on the page now for `key`. */
 const lineFor = (key: string) => [...document.querySelectorAll<HTMLElement>(".thread .thread-bar")].find((line) => line.dataset.focusKey === key);
+
+/** Whether `line` is in the chat's view, not scrolled out of it. */
+function inView(line: HTMLElement): boolean {
+  const { top } = line.getBoundingClientRect();
+  const view = line.closest(".thread")?.getBoundingClientRect();
+  return !!view && top >= view.top && top <= view.bottom;
+}
 
 /** Whether the pointer or focus is on `line`. A browser may not say that the pointer is on a line that
  *  a redraw put under it. */
@@ -70,7 +80,7 @@ export function previewOn(line: HTMLElement, source: PreviewSource) {
     resting = setTimeout(() => {
       // A redraw may have put a new line in its place meanwhile.
       const now = line.isConnected ? line : lineFor(source.key);
-      if (now && (now === line || restsOn(now, by)) && !source.shown() && !covered(now)) show(now, source, by);
+      if (now && restsOn(now, by) && inView(now) && !source.shown() && !covered(now)) show(now, source, by);
     }, REST_MS);
   };
   const pointed = (e: PointerEvent) => { if (e.pointerType !== "touch" && !e.buttons) rest("pointer"); };
@@ -173,10 +183,8 @@ function follow(o: Open, changed = false) {
     if (changed) draw(o);
     return;
   }
-  const { top } = o.line.getBoundingClientRect();
-  const moved = Math.abs(top - o.at) >= 1;
-  const view = o.line.closest(".thread")!.getBoundingClientRect();
-  if (moved && ((o.by === "pointer" && !restsOn(o.line, "pointer")) || top < view.top || top > view.bottom)) return close();
+  const moved = Math.abs(o.line.getBoundingClientRect().top - o.at) >= 1;
+  if (moved && ((o.by === "pointer" && !restsOn(o.line, "pointer")) || !inView(o.line))) return close();
   if (moved || changed) lay(o);
 }
 

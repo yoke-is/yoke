@@ -311,6 +311,56 @@ describe("the preview of a thread", () => {
     expect(card()).toBeNull();
   });
 
+  it("opens nothing for a line that has left the chat's view or the pointer", async () => {
+    let top = 0;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return this.matches(".thread-bar") ? new DOMRect(0, top, 100, 28) : new DOMRect(0, 0, 800, 600);
+    });
+    const t = await start();
+    await tabTo();
+    top = -300;
+    document.querySelector(".thread")!.dispatchEvent(new Event("scroll"));
+    expect(card()).toBeNull();
+    t.chat.threads.set("p", [...base, answer("b", later + 1, "More")] as never);
+    t.draw();
+    await wait(600);
+    expect(document.activeElement, "the focus is still there").toBe(bar());
+    expect(card(), "out of view").toBeNull();
+    expect(key("Escape").defaultPrevented).toBe(false);
+    bar().blur();
+    await wait(50);
+    top = 0;
+    pointer("pointermove", bar(), { clientX: 10, clientY: 10 });
+    await wait(200);
+    top = 120;
+    await wait(600);
+    expect(card(), "scrolled from under the pointer").toBeNull();
+  });
+
+  it("opens nothing under a press held on the line", async () => {
+    await start();
+    pointer("pointerenter", bar());
+    await wait(100);
+    pointer("pointerdown", bar(), { buttons: 1 });
+    await wait(600);
+    expect(card()).toBeNull();
+  });
+
+  it("names people and agents as the thread does", async () => {
+    vi.doMock("../room", async (real) => ({ ...(await real<typeof import("../room")>()), roomMembers: () => [{ id: "m1", name: "Samuel Lee", role: "collaborator" }] }));
+    const two = { ...under("a"), group_id: "g" };
+    const t = await start([sent("a", 1, "Which logo?"), sent("b", 3, "Nice", { ...under("a"), author: { role: "guest", id: "m1", name: "Sam Lee" } }),
+      sent("c1", 4, "Both of you?", { ...two, label: "eng", cook: "one" }), sent("c2", 4, "Both of you?", { ...two, label: "eng", cook: "two" }), answer("c1", 5, "First."), answer("c2", 6, "Second.")]);
+    await rest();
+    const names = rows().map(([who]) => who);
+    t.setThread("p", "a");
+    t.draw();
+    const panel = [...document.querySelectorAll(".thread-panel .thread-list .msg .who")].map((w) => (w.querySelector(".person-pill") ?? w.querySelector("b"))!.textContent);
+    vi.doUnmock("../room");
+    expect(names).toEqual(["Samuel Lee", "You", "eng (@one)", "eng (@two)"]);
+    expect(panel.slice(1)).toEqual(names);
+  });
+
   it("shows the latest progress of each message still unanswered, not every note", async () => {
     await start([...base, sent("c", 7, "And the icon?", under("a")), ...Array.from({ length: 30 }, (_, i) => answer("c", later + i, `Step ${i}`, { is_final: false }))]);
     await rest();
