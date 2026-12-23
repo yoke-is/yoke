@@ -320,30 +320,46 @@ pub struct Origin {
     pub human: Option<String>,
 }
 
-/// `text` without what Yoke or a reply's reviewer put around the words: Yoke's markers, a notice
-/// that the reply wasn't reviewed, and a reviewer's edit note with the original it replaced.
+/// An agent's `text` without what Yoke or a reply's reviewer put around the words: Yoke's markers, a
+/// notice that the reply wasn't reviewed, and a reviewer's edit note with the original it replaced.
+/// Code stays as written.
 fn words_said(text: &str) -> String {
-    static MARKERS: OnceLock<Regex> = OnceLock::new();
+    static MARKUP: OnceLock<Regex> = OnceLock::new();
     static NOTICE: OnceLock<Regex> = OnceLock::new();
-    static ORIGINAL: OnceLock<Regex> = OnceLock::new();
+    // Code comes first, so markup inside it is kept with it.
+    let markup = MARKUP.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?s)(```.*?(?:```|\z)|~~~.*?(?:~~~|\z)|``[^\n]+?``|`[^`\n]*`)",
+            r"|<!--\s*yoke:[^\n]*?-->",
+            r"|(?:\A|\n)_Reviewer edit: [^\n]*_\n\n\*\*Original reply\*\*\n.*\z",
+            r"|(?m:^_Reviewer edit: [^\n]*_$)",
+            r"|\n\nReply check for msg-\S+\.\z",
+        ))
+        .unwrap()
+    });
+    let notice = NOTICE.get_or_init(|| {
+        Regex::new(r"\A\s*_(?:Unreviewed: (?:its reviewer is unavailable|reply review is paused)\.|Shown before review\.)_(?:\r?\n|\z)").unwrap()
+    });
+    let text = markup.replace_all(text, "$1");
+    notice.replace(&text, "").trim().to_string()
+}
+
+/// The turn a reviewer's later edit replaces: the reply or post `event` names, when it is one.
+fn superseded(event: &Event) -> Option<String> {
     static EDIT: OnceLock<Regex> = OnceLock::new();
-    let re = |cell: &'static OnceLock<Regex>, pattern: &str| {
-        cell.get_or_init(|| Regex::new(pattern).unwrap())
-    };
-    let markers = re(&MARKERS, r"(?s)<!--\s*yoke:.*?(?:-->|\z)");
-    let notice = re(
-        &NOTICE,
-        r"\A\s*_(?:Unreviewed: (?:its reviewer is unavailable|reply review is paused)\.|Shown before review\.)_(?:\r?\n|\z)",
-    );
-    let original = re(
-        &ORIGINAL,
-        r"(?s)(?:\A|\n)_Reviewer edit: [^\n]*_\n\n\*\*Original reply\*\*\n.*\z",
-    );
-    let edit = re(&EDIT, r"(?m)^_Reviewer edit: [^\n]*_$");
-    let text = markers.replace_all(text, "");
-    let text = notice.replace(&text, "");
-    let text = original.replace(&text, "");
-    edit.replace_all(&text, "").trim().to_string()
+    let edit = EDIT.get_or_init(|| {
+        Regex::new(r"(?s)\A(?:<!-- yoke:[^\n]*? -->\s*)*_Reviewer edit: .*\n\n(?:<!-- yoke:reviews (\S+) -->|Reply check for msg-(\S+)\.)\z").unwrap()
+    });
+    match event {
+        Event::Reply { id, text, .. } => Some(format!(
+            "reply-{id}-{}",
+            edit.captures(text)?.get(1)?.as_str()
+        )),
+        Event::Posted { text, .. } => {
+            Some(format!("posted-{}", edit.captures(text)?.get(2)?.as_str()))
+        }
+        _ => None,
+    }
 }
 
 /// A thread's turns, oldest first, keyed `person:<name>` or `agent:<name>`, with each
@@ -451,7 +467,7 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                 said.push((
                     format!("reply-{id}-{file}"),
                     format!("agent:{who}"),
-                    text.clone(),
+                    words_said(text),
                     *at,
                     id.clone(),
                     asked.get(id.as_str()).cloned(),
@@ -461,7 +477,7 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                 said.push((
                     format!("posted-{id}"),
                     "agent:Concierge".into(),
-                    text.clone(),
+                    words_said(text),
                     *at,
                     id.clone(),
                     None,
@@ -497,7 +513,12 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                     ),
                     _ => continue,
                 };
-                said.push((tid, key, text.clone(), *at, id.clone(), human));
+                let text = if role == "me" {
+                    text.clone()
+                } else {
+                    words_said(text)
+                };
+                said.push((tid, key, text, *at, id.clone(), human));
             }
             // The agents' own conversation: requests, final replies, and the tickets and
             // reports Yoke records from the swarm. Progress notes and roster notes Yoke wrote
@@ -519,12 +540,17 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                     None => reply_to.is_none() || *is_final,
                 };
                 if keep {
+                    let text = text
+                        .strip_suffix(crate::chat::OBSERVED_NOTE)
+                        .unwrap_or(text);
                     said.push((
                         format!("agent-{id}"),
                         format!("agent:{}", from.name),
-                        text.strip_suffix(crate::chat::OBSERVED_NOTE)
-                            .unwrap_or(text)
-                            .to_string(),
+                        if from.person {
+                            text.to_string()
+                        } else {
+                            words_said(text)
+                        },
                         *at,
                         id.clone(),
                         None,
@@ -534,10 +560,8 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
             _ => {}
         }
     }
-    for (_, _, text, ..) in &mut said {
-        *text = words_said(text);
-    }
-    said.retain(|(_, _, t, ..)| !t.is_empty());
+    let replaced: HashSet<String> = events.iter().filter_map(superseded).collect();
+    said.retain(|(id, _, t, ..)| !t.trim().is_empty() && !replaced.contains(id));
     let session = |id: &str| {
         id.strip_prefix("agent-")
             .is_some_and(|rest| rest.starts_with(crate::transcripts::ID_PREFIX))
@@ -2144,12 +2168,71 @@ mod tests {
             ("<!-- yoke:quiet -->", vec![]),
             // Someone's own comment and emphasis stay.
             ("<!-- todo --> _Reviewer_ says no", vec!["<!-- todo --> _Reviewer_ says no"]),
+            // So does markup an agent shows as code, or names without closing it.
+            (
+                "Start with `<!-- yoke:quiet -->` or ``<!-- yoke:urgent -->``.\n\n```html\n<!-- yoke:quiet -->\n_Reviewer edit: x_\n```\n<!-- yoke:quiet -->",
+                vec!["Start with `<!-- yoke:quiet -->` or ``<!-- yoke:urgent -->``.\n\n```html\n<!-- yoke:quiet -->\n_Reviewer edit: x_\n```"],
+            ),
+            ("A <!-- yoke: prefix marks it.", vec!["A <!-- yoke: prefix marks it."]),
         ] {
-            let events = vec![sent("m1", 1000, text, Author::default(), None)];
+            let events = vec![reply("m1", 1000, text, true)];
             let (out, _) = turns(&events, "You");
             let said: Vec<_> = out.iter().map(|t| t.text.as_str()).collect();
             assert_eq!(said, goes, "{text}");
         }
+    }
+
+    #[test]
+    fn a_persons_words_go_as_they_wrote_them() {
+        let text = "<!-- yoke:quiet --> hides it.\n_Reviewer edit: x_";
+        let mut posted = agent_chat("a1", 2000, "Pat", "eng1", text, None, false, None);
+        let Event::AgentChat { from, .. } = &mut posted else {
+            unreachable!()
+        };
+        from.person = true;
+        let events = [sent("m1", 1000, text, Author::default(), None), posted];
+        let (out, _) = turns(&events, "Pat");
+        let said: Vec<_> = out.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(said, [text, text]);
+    }
+
+    #[test]
+    fn a_reviewers_later_edit_goes_in_place_of_the_reply_or_post_it_names() {
+        let answer = |file: &str, text: &str| {
+            let mut event = reply("A", 5, text, true);
+            let Event::Reply { file: name, .. } = &mut event else {
+                unreachable!()
+            };
+            *name = file.into();
+            event
+        };
+        let post = |id: &str, text: &str| Event::Posted {
+            id: id.into(),
+            at: 8,
+            file: format!("{id}.md"),
+            text: text.into(),
+            by_concierge: true,
+        };
+        let events = [
+            answer("A.md", "_Shown before review._\n\nTests pass; merged."),
+            answer("B.md", "_Shown before review._\n\nDocs are up."),
+            answer("review-abc.md", "<!-- yoke:quiet -->\n_Reviewer edit: the merge hasn't happened yet_\n\nTests pass; queued to merge.\n\n<!-- yoke:reviews A.md -->"),
+            // Flags the reply without replacing it.
+            answer("review-def.md", "<!-- yoke:urgent -->\nA reviewer flagged this reply as urgent.\n\n<!-- yoke:reviews B.md -->"),
+            post("P1", "_Shown before review._\n\nDeployed."),
+            post("review01", "_Reviewer edit: preview only_\n\nDeployed a preview.\n\nReply check for msg-P1."),
+        ];
+        let (out, _) = turns(&events, "You");
+        let said: Vec<_> = out.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(
+            said,
+            [
+                "Docs are up.",
+                "Tests pass; queued to merge.",
+                "A reviewer flagged this reply as urgent.",
+                "Deployed a preview.",
+            ]
+        );
     }
 
     #[test]

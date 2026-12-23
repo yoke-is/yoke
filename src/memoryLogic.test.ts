@@ -44,6 +44,11 @@ describe("what the Memory view keeps from Sparkle's moments", () => {
       expect(headline({ ...m, title: `ranker · ${found}` })).toBe(shown);
       expect(memoryItems([{ ...m, title: found }], new Set(), "all")[0].text).toBe(shown);
     }
+    // Markup shown as code stays, and so does everything a person wrote.
+    for (const code of ["Start with `<!-- yoke:quiet -->` to hide it", "```html\n<!-- yoke:quiet -->\n_Reviewer edit: x_\n```"])
+      expect(headline({ ...m, text: code })).toBe(code);
+    const typed = "When typing <!-- yoke: keep the following sentence.";
+    expect(headline(moment("2", "memory", typed, "person:Ada", "Ada"))).toBe(typed);
     // A title that is only markup gives way to the words, and a find that is only markup says so.
     expect(headline({ ...m, title: "<!-- yoke:quiet -->", text: "Ship it" })).toBe("Ship it");
     expect(headline({ ...m, text: "<!-- yoke:quiet -->" })).toBe("Found moment");
