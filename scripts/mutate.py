@@ -32,7 +32,8 @@ INTERRUPT_GRACE = 2.0
 
 # libtest: "test a::b ... FAILED" (verbose) and "---- a::b stdout ----" (each failure's header, quiet or not).
 CARGO_FAILED = re.compile(r"^test (\S+) \.\.\. FAILED$|^---- (\S+) stdout ----$", re.M)
-CARGO_PANIC = re.compile(r"^thread '([^']+)' panicked at (\S+?):?$", re.M)
+# Newer Rust puts the thread's number after its name: "thread 'a::b' (47496755) panicked at src/x.rs:2:15:".
+CARGO_PANIC = re.compile(r"^thread '([^']+)'(?: \(\d+\))? panicked at (\S+?):?$", re.M)
 # Vitest: each failure's block opens with " FAIL  file > suite > name" and points at its line with
 # " ❯ file:line:col"; the run's summary lists the same failures as " × suite > name 3ms". A file
 # that fails to load ("FAIL  file [ file ]", a syntax error) names no test, so it isn't matched.
