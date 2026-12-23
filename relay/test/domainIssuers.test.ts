@@ -96,6 +96,17 @@ describe("which instances' addresses count", () => {
     expect((await p.join(ada)).status).toBe(201);
   });
 
+  it("someone joining an org's room has their own record read once", async () => {
+    const p = await open(FIRST);
+    await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("DELETE FROM meta WHERE k = 'guest_scope'"));
+    const ada = await person("ada");
+    holds(ada, "ada@ibm.com");
+    const asked = clerk.asked;
+    expect((await p.join(ada)).status).toBe(201);
+    // Their record, then their membership.
+    expect(clerk.asked - asked).toBe(2);
+  });
+
   it("both when both are named, and the second alone when only it is", async () => {
     const ada = await person("ada");
     holds(ada, "ada@ibm.com");

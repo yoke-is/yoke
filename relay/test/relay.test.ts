@@ -583,7 +583,9 @@ describe("org names", () => {
   it("tells a member their org's name, which Clerk's token leaves out with one org", async () => {
     const org = newOrg();
     clerk.names.set(org, "  Hooli hackathon ");
+    const before = clerk.calls;
     const res = await ask(org, await token(seat(org)));
+    expect(clerk.calls, "only the membership").toBe(before + 1);
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ org, name: "Hooli hackathon" });
   });
