@@ -307,6 +307,19 @@ describe("Attention", () => {
     for (const me of [[], ["Me"]]) expect(itemsIn(events, HOST, "AD", me).at(-1)).toMatchObject({ text: "Which one, @Me?", message: "a#1" });
   });
 
+  it("names the answer a reviewer's edit replaced: the chat shows its words there", () => {
+    const events = [sent("a"), reply("a", "_Shown before review._\n\nWhich plan?"), reply("a", "<!-- yoke:needs-answer -->\n_Reviewer edit: names the plans_\n\nBasic or Team?\n\n<!-- yoke:reviews a.md -->", true, "review-1.md")];
+    expect(turns(events)[0].replies.map((r) => r.text)).toEqual(["<!-- yoke:needs-answer -->\nBasic or Team?"]);
+    expect(itemsIn(events, HOST).map((i) => i.message)).toEqual(["a#0", "a#0"]);
+  });
+
+  it("names an agent's line only when it waits on the person, as the chat draws no other", () => {
+    const line = (text: string): ChatEvent => ({ type: "agent_chat", id: "l", at: 1, from: { name: "AP", project: "Y" }, to: { name: "eng", project: "Y" }, text, is_final: true } as ChatEvent);
+    expect(itemsIn([line("<!-- yoke:needs-answer -->\nWhich region?")], HOST)[0].message).toBe("l");
+    expect(itemsIn([line("<!-- yoke:urgent -->\nThe disk is full.")], HOST)[0]).toMatchObject({ key: "agent_chat|l" });
+    expect(itemsIn([line("<!-- yoke:urgent -->\nThe disk is full.")], HOST)[0].message).toBeUndefined();
+  });
+
   it("gives a thread one banner per quiet spell, naming how many more came", () => {
     const a = new Attention();
     a.observe("Y", [], HOST, away);
