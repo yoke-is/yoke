@@ -60,7 +60,7 @@ export function escapeAccountMenu(): boolean {
   return true;
 }
 
-/** For tests: a closed menu and no listener. */
+/** Close the menu without a redraw: while one is under way, or between tests. */
 export function resetAccountMenu() {
   open = accountShown = false;
   outside?.abort();
@@ -119,8 +119,9 @@ export function accountMenu(): HTMLElement {
   const photo = ownPhoto();
   const caret = icon(ChevronDown, 16);
   // The web app has no version or updates, so signed out there can be nothing to choose from:
-  // then there is no caret and no menu.
+  // then there is no caret, and a menu open until now closes.
   const empty = !p && browserGuest && state.role === "guest" && !mayAskForNotifications();
+  if (empty) resetAccountMenu();
   let row: HTMLElement;
   if (p) {
     const b = button([avatar(shownName(p), photo), h("span", { class: "name" }, shownName(p)), caret], () => {
@@ -142,7 +143,7 @@ export function accountMenu(): HTMLElement {
   }
   // A ready update marks the row, so it is seen without opening the menu.
   if (updateReady()) row.append(h("span", { class: "update-dot", role: "img", "aria-label": "Update ready" }));
-  return h("div", { class: "account" }, welcomeLine(), open && !empty ? menu(p) : null, row);
+  return h("div", { class: "account" }, welcomeLine(), open ? menu(p) : null, row);
 }
 
 function withTitle(el: HTMLElement, title: string): HTMLElement {

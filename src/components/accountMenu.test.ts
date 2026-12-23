@@ -124,6 +124,22 @@ describe("account menu", () => {
     expect(draw().querySelector(".account-more")).toBeNull();
   });
 
+  it("a menu left with nothing in it closes, and doesn't come back by itself", () => {
+    app.state.role = "guest";
+    platform.browserGuest = true;
+    vi.stubGlobal("Notification", { permission: "granted" });
+    signin.person = { user_id: "u1", name: "DROdio", email: "d@example.com", org: null, org_name: null };
+    draw().querySelector<HTMLButtonElement>(".account-row")!.click();
+    // Signed in, the caret and Sign out stay when there are no notifications left to offer.
+    expect(labels(draw())).toContain("Sign out");
+    const person = signin.person;
+    signin.person = null;
+    expect(draw().querySelector(".account-menu, .account-more")).toBeNull();
+    expect(escapeAccountMenu()).toBe(false);
+    signin.person = person;
+    expect(draw().querySelector(".account-menu")).toBeNull();
+  });
+
   it("a guest gets no Settings", () => {
     app.state.role = "guest";
     draw().querySelector<HTMLButtonElement>(".account-more")!.click();
