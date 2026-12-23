@@ -406,7 +406,10 @@ fn no_reply_waits(
 ) -> bool {
     bridge
         .poll_replies(project, message)
-        .is_ok_and(|replies| new_replies(events, message, replies, 0).is_empty())
+        .is_ok_and(|mut replies| {
+            replies.retain(|reply| !front_desk::never_read(bridge, message, reply));
+            new_replies(events, message, replies, 0).is_empty()
+        })
 }
 
 /// Whether the latest reminder of `message` still waits in its agent's queue, queued or being
@@ -744,7 +747,49 @@ mod tests {
         fs::write(&ssh, script).unwrap();
         fs::set_permissions(&ssh, fs::metadata(&real).unwrap().permissions()).unwrap();
         assert_eq!(went(&s, [10]), Vec::<u64>::new());
-        fs::rename(&real, &ssh).unwrap();
+        // A person's Ask again doesn't.
+        ask(&s).unwrap();
+        assert_eq!(tickets(&s).len(), 1);
+    }
+
+    #[test]
+    fn a_second_request_to_hand_on_a_refused_message_doesnt_hold_its_retries_for_good() {
+        let s = Swarm::on(LOCAL);
+        let id = crate::store::new_id();
+        s.message(&id, "t0");
+        let has = ["t0", "t1", "t2", "t3"].map(|t| (t, "sous", "delivered"));
+        s.says(&[("sous", idle())], &has);
+        // The short status, which lists who could take it.
+        s.rig.kitchen_cases(
+            r#"  status) case "$*" in *--full*) exit 99 ;; esac; echo '{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle","active":null}]}' ;;"#,
+        );
+        let to = s.rig.dir.path().join(".yoke/replies");
+        fs::create_dir_all(&to).unwrap();
+        let hand_on = |n: u8| {
+            let text = format!("{}{{\"helper\":\"researcher\"}}", front_desk::HANDOFF);
+            fs::write(to.join(format!("{id}.{n}.md")), text).unwrap();
+        };
+        // The poll will read the first one, and refuse it: there is no researcher.
+        hand_on(1);
+        assert_eq!(went(&s, [10]), Vec::<u64>::new());
+        s.threads.poll(&s.rig.bridge, &s.project.id).unwrap();
+        assert!(!to.join(format!("{id}.1.md")).exists());
+        hand_on(2);
+        s.threads.poll(&s.rig.bridge, &s.project.id).unwrap();
+        assert!(to.join(format!("{id}.2.md")).exists());
+        // The poll made a retry of its own, an hour after the message.
+        assert_eq!(went(&s, [3700]), vec![3700]);
+    }
+
+    #[test]
+    fn a_retry_held_back_for_a_reply_goes_once_none_waits() {
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t0");
+        s.says(&[("sous", idle())], &[("t0", "sous", "failed")]);
+        replies_at_status(&s, "m1.md", "Done.");
+        assert_eq!(went(&s, [10]), Vec::<u64>::new());
+        fs::write(s.rig.dir.path().join("on-status"), "").unwrap();
+        fs::remove_file(s.rig.dir.path().join(".yoke/replies/m1.md")).unwrap();
         assert_eq!(went(&s, [20, 40]), vec![40]);
     }
 
