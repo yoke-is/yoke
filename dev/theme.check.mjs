@@ -49,6 +49,7 @@ const SCREENS = {
   deploy: ['', view('deploy')],
   shipped: ['', view('shipped')],
   settings: ['signedin', openSettings],
+  appearance: ['signedin', async (page) => { await openSettings(page); await page.getByRole('radiogroup', { name: 'Theme' }).evaluate((el) => el.scrollIntoView({ block: 'center' })); }],
   dialog: ['', (page) => page.evaluate(async () => { const [{ openDialog }, { state }] = await Promise.all([import('/src/components/dialogs.ts'), import('/src/app.ts')]); openDialog('bots', state.selected); })],
   guest: ['mode=guest', async (page) => { await page.locator('.account [aria-haspopup="menu"]').click(); await page.locator('.menu-theme').waitFor(); }],
   busy: ['bigthread=40&people&relay=up&signedin&waiting=chat:2', view('chat')],
@@ -96,6 +97,8 @@ try {
   await openSettings(page);
   await page.getByRole('radio', { name: 'Light' }).click();
   assert.equal(await shown(page), 'light', 'a choice overrides the system');
+  const fills = await page.getByRole('radiogroup', { name: 'Theme' }).getByRole('radio').evaluateAll((all) => all.map((b) => getComputedStyle(b).backgroundColor));
+  assert.deepEqual(fills, ['rgba(0, 0, 0, 0)', 'rgb(255, 255, 255)', 'rgba(0, 0, 0, 0)'], 'only the chosen one is filled');
   await page.reload();
   await ready(page);
   assert.equal(await shown(page), 'light', 'and survives a reload');

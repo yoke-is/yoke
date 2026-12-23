@@ -42,6 +42,8 @@
 .settings button { background: var(--ink); color: var(--white); border: 1px solid var(--ink); border-radius: 6px; padding: 6px 12px; cursor: pointer; }
 .settings button:disabled { opacity: 0.55; }
 .settings button.link { border: 0; padding: 0; background: none; color: var(--ink); text-decoration: underline; }
+.settings .theme-choices button { background: none; color: var(--muted); border: 0; padding: 4px 14px; border-radius: var(--radius-chip); }
+.settings .theme-choices button[aria-checked="true"] { background: var(--white); color: var(--ink); }
 .settings button.primary { background: var(--amber); color: var(--on-light); border-color: var(--amber); }
 .settings .field { display: flex; flex-direction: column; gap: 4px; color: var(--ink-2); margin: 10px 0 0; }
 .settings .aliases { list-style: none; margin: 0 0 10px; padding: 0; }
