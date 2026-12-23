@@ -220,6 +220,10 @@ it('drops what the old socket still had queued behind the key, and asks once per
   hear(1, { type: 'ack', from: 'h', body: wrapped.body, seq: 5 });
   await vi.waitFor(() => expect(g.record.last_seq).toBe(5));
   expect(Object.keys(g.record.events!)).toEqual(['e1']);
+  // The colours members chose come with the agents.
+  expect(g.view().rings).toEqual({});
+  g.record.agents = { agents: [], rings: { m1: '#7c3aed' } };
+  expect(g.view().rings).toEqual({ m1: '#7c3aed' });
   g.stop();
 });
 it('asks for the key again only every two hours, however often the socket comes back', async () => {

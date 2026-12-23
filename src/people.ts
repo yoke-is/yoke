@@ -8,7 +8,7 @@ import { ownRing } from "./ownRing";
 import { personMentions, type Person, type PersonMention } from "./peopleMentionLogic";
 import { isGuestIn } from "./role";
 import { ringFor } from "./ringLogic";
-import { admittedMembers } from "./room";
+import { admittedMembers, roomMembers } from "./room";
 import { signedInPerson } from "./signin";
 
 /** How often a guest's window asks the host's app again who is in the room. */
@@ -42,6 +42,18 @@ function ownName(): string {
   return signedInPerson()?.name?.trim() || hostName || "";
 }
 
+/** The colour of the person `who` is in `p`, chosen or not, as this window knows them: by their account's
+ *  id, or the host by name where an invited person's window was given no id for an agent's owner. */
+export function ringIn(p: Project, who: { id?: string | null; name: string }): string {
+  if (!isGuestIn(p.id)) return ringFor(roomMembers(p)?.find((m) => !!who.id && m.id === who.id) ?? who);
+  const room = state.joined;
+  // Their own as it is now, rather than as the host last sent it.
+  if (who.id && who.id === room?.member) return ownRing();
+  const host = room?.host;
+  if (host && (who.id ? who.id === room.host_id : who.name.trim() === host.name.trim())) return ringFor({ ...host, id: room.host_id });
+  return ringFor({ ...who, ring: who.id ? room?.rings?.[who.id] : null });
+}
+
 function roomNames(p: Project): string[] {
   const read = guestPeople.get(p.id);
   if ((!read || Date.now() - read.at > GUEST_READ_MS) && !askingGuest.has(p.id)) {
@@ -63,7 +75,7 @@ export function projectPeople(p: Project): Person[] {
   if (isGuestIn(p.id)) {
     const room = state.joined;
     if (!room || room.room !== p.id) return [];
-    const host = room.host?.name.trim() ? [{ name: room.host.name, photo: room.host.photo, ring: ringFor({ id: room.host_id, name: room.host.name }) }] : [];
+    const host = room.host?.name.trim() ? [{ name: room.host.name, photo: room.host.photo, ring: ringFor({ ...room.host, id: room.host_id }) }] : [];
     return [...host, { name: room.name, self: true, ring: ownRing() }, ...roomNames(p).map((name) => ({ name }))];
   }
   const members = admittedMembers(p).map((m) => ({ id: m.id, name: m.name, photo: m.photo, ring: ringFor(m) }));

@@ -450,8 +450,10 @@ pub struct GuestView {
     /// How many of those were open; from an older host, which doesn't say, all of them.
     pub omitted_open_beads: u64,
     pub outbox: Vec<Pending>,
-    /// The host's own name and photo; `None` until they send them, as an older Yoke never does.
+    /// The host's own name, photo and colour; `None` until they send them, as an older Yoke never does.
     pub host: Option<SharedHost>,
+    /// The colour each member chose, by their id, as the host last sent them.
+    pub rings: BTreeMap<String, String>,
     /// The host's member id, as the relay named it: whom a direct message to the host goes to.
     /// `None` until the relay has said.
     pub host_id: Option<String>,
@@ -2152,6 +2154,9 @@ impl GuestRoom {
                 .unwrap_or(0),
             outbox: self.j.outbox.clone(),
             host: self.shared_host(),
+            rings: (self.j.agents.as_ref())
+                .and_then(|a| BTreeMap::deserialize(a.get("rings")?).ok())
+                .unwrap_or_default(),
             host_id: self.j.host.clone(),
             channels: self.j.shared.as_ref().map(|s| GuestChannels {
                 view: crate::channels::view_from(&s.channels, self.placed()),
@@ -8403,6 +8408,18 @@ pub(crate) mod tests {
             agents["owner_agents"],
             serde_json::json!([{"member": "m1", "owner": "Sam", "name": "scout", "runtime": "gemini"}])
         );
+        // And the colour each admitted member chose, but no one else's.
+        assert_eq!(agents["rings"], serde_json::Value::Null);
+        h.room.members[0].ring = Some("#7c3aed".into());
+        h.room.members.push(crate::room::Member {
+            id: "m9".into(),
+            ring: Some("#0284c7".into()),
+            ..Default::default()
+        });
+        send(&mut h, &mut g, &mut seq);
+        let chosen = BTreeMap::from([("m1".to_string(), "#7c3aed".to_string())]);
+        assert_eq!(g.view(Instant::now()).rings, chosen);
+        h.room.members.pop();
         // The host's own window lists the waiting one too, marked so.
         let all = h.shared_owner_agents(true);
         let listed: Vec<_> = (all.iter())

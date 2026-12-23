@@ -40,9 +40,10 @@ describe("directory", () => {
     const [p, q] = projects;
     const people = directory("DROdio", null, [
       { ...p, members: [{ name: "Ana", admitted: true, photo: null }, { name: "Ben", admitted: true }, { name: "Cy", admitted: false, photo: at("cy") }] },
-      { ...q, members: [{ name: "Ana", admitted: true, photo: at("ana") }] },
+      { ...q, members: [{ name: "Ana", admitted: true, photo: at("ana"), ring: "#7c3aed" }] },
     ]);
     expect(people.map((x) => [x.name, x.photo])).toEqual([["DROdio", null], ["Ana", at("ana")], ["Ben", null], ["Zed", null]]);
+    expect(people.map((x) => x.ring ?? null)).toEqual([null, "#7c3aed", null, null]);
   });
 
   it("says what each person may do in each project", () => {
@@ -65,12 +66,12 @@ describe("directory", () => {
   it("keeps agents under a renamed room member", () => {
     const project = {
       id: "p", name: "Yoke", local: true, remote: false, mac: "this Mac",
-      members: [{ id: "user_ana", name: "Ana Lee", admitted: true, photo: "https://img.clerk.com/ana" }],
+      members: [{ id: "user_ana", name: "Ana Lee", admitted: true, photo: "https://img.clerk.com/ana", ring: "#0284c7" }],
       agents: [{ name: "fern", role: "eng", state: "idle", owner: { name: "Ana", user_id: "user_ana", this_mac: false } }],
     };
     expect(directory("Host", v("user_host"), [project]).slice(1).map((p) => [
-      p.name, p.photo, p.roles.map((r) => r.project), p.agents.map((a) => a.key),
-    ])).toEqual([["Ana Lee", "https://img.clerk.com/ana", ["p"], ["fern"]]]);
+      p.name, p.photo, p.ring, p.roles.map((r) => r.project), p.agents.map((a) => a.key),
+    ])).toEqual([["Ana Lee", "https://img.clerk.com/ana", "#0284c7", ["p"], ["fern"]]]);
   });
 
   it("keeps people with the same name, their photos and their agents separate", () => {

@@ -36,7 +36,9 @@ const ITEMS_SHOWN = 12;
 /** What this window knows of `who` in `p`: name, role, photo, and a note such as not being let in. */
 export function factsIn(p: Project, who: Author): PersonFacts {
   const guest = isGuestIn(p.id);
-  return personFacts(who, guest ? null : roomMembers(p), guest && state.joined?.host ? { ...state.joined.host, id: state.joined.host_id } : null);
+  const facts = personFacts(who, guest ? null : roomMembers(p), guest && state.joined?.host ? { ...state.joined.host, id: state.joined.host_id } : null);
+  // An invited person's window has the others' colours, though not the rest of their profile.
+  return guest && facts.id ? { ...facts, ring: facts.ring ?? state.joined?.rings?.[facts.id] } : facts;
 }
 
 /** Whether `who` is the person at this window. */

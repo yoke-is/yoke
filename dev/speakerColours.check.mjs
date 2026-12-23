@@ -1,6 +1,8 @@
 // Headless check of who said what, by colour: each person has a ring in their own colour around
 // their face wherever it is drawn, never green, and the chat's rail has a tick per message in the
-// colour of who wrote it, green for every agent. As the host and as an invited person. All fixture data.
+// colour of who wrote it, green for every agent. As the host and as an invited person. Then a colour
+// chosen in Edit profile, and one a member chose, show in all those places, on messages already there
+// and new ones; green is refused, and a colour that isn't one changes nothing. All fixture data.
 // SHOT_TAG=before skips the asserts and only takes the pictures.
 //   python3 scripts/check-ui.py --timeout 600 --base origin/main -- node dev/speakerColours.check.mjs [OUT_DIR]
 import { chromium, webkit } from 'playwright-core';
@@ -37,6 +39,18 @@ async function run(engine, view) {
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
     await page.addInitScript(([key, list]) => localStorage.setItem(key, JSON.stringify(list)), [`yoke-mock-thread-${ID}`, events(Date.now())]);
+    // The colours members chose, as the relay would add them to what the host's Mac knows of the room.
+    await page.addInitScript(() => {
+      let real;
+      Object.defineProperty((window.__TAURI_INTERNALS__ ??= {}), 'invoke', {
+        configurable: true,
+        get: () => real && (async (cmd, ...rest) => {
+          const got = await real(cmd, ...rest);
+          return cmd === 'guest_view' && got && window.chosenRings ? { ...got, rings: window.chosenRings } : cmd === 'room_view' && got && window.chosenRings ? { ...got, members: got.members.map((m) => ({ ...m, ring: window.chosenRings[m.id] })) } : got;
+        }),
+        set: (f) => { real = f; },
+      });
+    });
     await page.goto(`${process.env.YOKE_MOCK_URL}?silent&signedin=1&update=none&relay=up&members=3&photos${view === 'guest' ? '&mode=guest' : ''}`);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
     await page.locator('.thread [data-msg="f"]').waitFor({ state: 'attached' });
@@ -54,7 +68,10 @@ async function run(engine, view) {
     await page.mouse.move(box.x + box.width - 8, box.y + box.height * 0.3);
     await page.waitForTimeout(400);
     if (out) await page.screenshot({ path: `${out}/speakers-${name}${tag}.png` });
-    if (process.env.SHOT_TAG === 'before') return console.log(`${name}: shots only`);
+    if (process.env.SHOT_TAG === 'before') {
+      if (view === 'host') await editProfile(page, name);
+      return console.log(`${name}: shots only`);
+    }
 
     const seen = await page.evaluate(() => {
       const ring = (e) => (e?.classList.contains('ringed') ? getComputedStyle(e).borderTopColor : null);
@@ -91,9 +108,79 @@ async function run(engine, view) {
     assert.equal(seen.ticks.length, want.length, 'a tick per message');
     seen.ticks.forEach((t, i) => { if (!t.cur && want[i]) assert.equal(t.colour, want[i], `tick ${i}`); });
     assert.deepEqual(errors, []);
+    if (view === 'host') await choosing(page, name, { priya, sam });
+    else {
+      // An invited person sees what another member chose, as the host's Mac sends it.
+      await page.evaluate(async () => {
+        window.chosenRings = { m1: '#a61b1b', m0: '#2a8f52' };
+        const { emit } = await import('/node_modules/@tauri-apps/api/event.js');
+        await emit('guest-changed', null);
+      });
+      await page.waitForFunction(() => { const e = document.querySelector('.thread [data-msg="a"] > .who .member-avatar'); return getComputedStyle(e).borderTopColor === 'rgb(166, 27, 27)'; });
+      assert.deepEqual(await rings(page, '.thread [data-msg="b"] > .who .member-avatar'), [sam], 'a green one counts as none');
+    }
+    assert.deepEqual(errors, []);
   } finally {
     await browser.close();
   }
+}
+
+/** The ring's colour on each face `where` finds. */
+const rings = (page, where) => page.locator(where).evaluateAll((els) => els.map((e) => getComputedStyle(e).borderTopColor));
+
+async function editProfile(page, name) {
+  const dialog = page.getByRole('dialog', { name: 'Edit profile' });
+  await page.locator('.side .account-row').click();
+  await page.getByRole('menuitem', { name: 'Edit profile' }).click();
+  await dialog.waitFor();
+  if (out) await page.screenshot({ path: `${out}/choose-${name}${tag}.png` });
+  return dialog;
+}
+
+async function choosing(page, name, was) {
+  const other = (value) => dialog.getByLabel('Another color').evaluate((e, v) => { e.value = v; e.dispatchEvent(new Event('change', { bubbles: true })); }, value);
+  const dialog = await editProfile(page, name);
+  await other('#2a8f52');
+  await dialog.getByRole('alert').filter({ hasText: 'Green is for agents' }).waitFor();
+  if (out) await page.screenshot({ path: `${out}/choose-green-${name}${tag}.png` });
+  await dialog.getByRole('radio', { name: 'Blue' }).click();
+  assert.equal(await dialog.getByRole('alert').count(), 0, 'a good choice clears the refusal');
+  const BLUE = 'rgb(2, 132, 199)';
+  assert.deepEqual(await rings(page, '.edit-profile .avatar'), [BLUE], 'the dialog shows it before Save');
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await dialog.waitFor({ state: 'detached' });
+
+  // Two members choose too, one of them something that is no colour. The host's Mac says the room
+  // changed, and the window reads it again.
+  const RED = 'rgb(166, 27, 27)';
+  await page.evaluate(async (id) => {
+    window.chosenRings = { m1: '#a61b1b', m0: 'red;background:url(https://example.com/x)' };
+    const { emit } = await import('/node_modules/@tauri-apps/api/event.js');
+    await emit('room-changed', id);
+  }, ID);
+  await page.waitForFunction((c) => { const e = document.querySelector('.thread [data-msg="a"] > .who .member-avatar'); return e && getComputedStyle(e).borderTopColor === c; }, RED);
+  // Then Priya writes again. Reading the room also read the whole thread: back to this check's own.
+  await page.evaluate(async (id) => {
+    const { chat } = await import('/src/chat.ts');
+    const { render } = await import('/src/app.ts');
+    chat.threads.set(id, [...chat.threads.get(id).filter((e) => /^[a-f]$/.test(e.id)), { type: 'sent', id: 'g', at: Date.now(), to: id, label: 'AD', text: 'I tried it. It works.', author: { id: 'm1', name: 'Priya Nair', role: 'guest' } }]);
+    render();
+  }, ID);
+  await page.locator('.thread [data-msg="g"]').waitFor({ state: 'attached' });
+  const face = (id) => `.thread [data-msg="${id}"] > .who .member-avatar`;
+  assert.deepEqual([...await rings(page, face('a')), ...await rings(page, face('d')), ...await rings(page, face('g'))], [RED, RED, RED], "a member's choice shows on messages old and new");
+  assert.deepEqual(await rings(page, '.app-bar .member-avatar[title*="Priya"]'), [RED], 'and in the top bar');
+  assert.deepEqual(await rings(page, '.thread [data-msg="f"] .person-mention .member-avatar'), [RED], 'and on a mention');
+  assert.deepEqual(await rings(page, face('b')), [was.sam], 'what is no colour changes nothing');
+  assert.equal(await page.locator('[style*="example.com"]').count(), 0, 'and reaches no style');
+  assert.deepEqual(await rings(page, '.side .account .avatar'), [BLUE], "the viewer's own shows in their account row");
+  const ticks = await page.locator('.rail-line:not(.rail-answers) i:not(.cur)').evaluateAll((els) => els.map((e) => getComputedStyle(e).backgroundColor));
+  for (const c of [RED, BLUE, was.sam, GREEN]) assert.ok(ticks.includes(c), `the rail has ${c}: ${ticks}`);
+  assert.ok(!ticks.includes(was.priya), 'and none in the colour Priya had');
+  const box = await page.locator('.rail').boundingBox();
+  await page.mouse.move(box.x + box.width - 8, box.y + box.height * 0.3);
+  await page.waitForTimeout(400);
+  if (out) await page.screenshot({ path: `${out}/chosen-${name}${tag}.png` });
 }
 
 for (const engine of [chromium, webkit]) for (const view of ['host', 'guest']) await run(engine, view);

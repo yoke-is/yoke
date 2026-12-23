@@ -2037,6 +2037,7 @@ mod tests {
             name: "Ada".into(),
             email: "ada@example.com".into(),
             photo: None,
+            ring: None,
             org: org.map(String::from),
             org_name: None,
         }

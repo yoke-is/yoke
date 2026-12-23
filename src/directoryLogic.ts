@@ -10,6 +10,8 @@ export interface DirMember {
   name: string;
   /** Where their photo is, when they have one. */
   photo?: string | null;
+  /** The colour they chose, when they have. */
+  ring?: string | null;
   admitted: boolean;
   /** owner, collaborator or viewer; a room saved before roles reads as collaborator. */
   role?: string;
@@ -67,6 +69,8 @@ export interface Person {
   name: string;
   /** Where their photo is, when a room has one for them. */
   photo: string | null;
+  /** The colour they chose, when a room has one for them. */
+  ring?: string | null;
   you: boolean;
   /** A Mac's account, not a person signed in to Yoke: who added those agents before anyone signed
    *  in. Names that Mac ("this Mac", or the remote's name); null for a person. */
@@ -95,6 +99,7 @@ export interface Joined {
   /** The host's member id, once the relay has named it. */
   hostId: string | null;
   hostPhoto: string | null;
+  hostRing?: string | null;
 }
 
 /** How the People page names a role: whoever runs the project on their Mac is its Owner too. */
@@ -162,6 +167,7 @@ export function directory(host: string, viewer: Viewer | null, projects: readonl
   const me = add(host.trim() || (joined ? "The project owner" : "You"), !joined, null, joined?.hostId ?? null);
   if (joined) {
     me.photo = joined.hostPhoto;
+    me.ring = joined.hostRing;
     if (joined.hostId) byId.set(joined.hostId, me);
   }
   // The room's profile takes precedence over the name saved when an agent was added.
@@ -208,6 +214,7 @@ export function directory(host: string, viewer: Viewer | null, projects: readonl
       const role = m.role && m.role in CAN ? m.role : "collaborator";
       const who = m.id ? account(m.id, m.name) : byName.get(folded(m.name)) ?? legacy(m.name, null);
       who.photo ??= m.photo ?? null;
+      who.ring ??= m.ring;
       who.roles.push({ project: p.id, projectName: p.name, role, can: CAN[role] });
     }
   }

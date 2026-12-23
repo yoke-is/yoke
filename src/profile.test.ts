@@ -10,7 +10,7 @@ const { h, keepingFocus } = await import("./dom");
 const { stop } = await import("./stop");
 
 const ANA = { user_id: "user_1", name: "Ana Lee", email: "ana@example.com", org: null, org_name: null };
-type Person = typeof ANA;
+type Person = typeof ANA & { ring?: string };
 
 /** What the backend holds, and how it answers each command instead of doing it. */
 let who: Person | null;
@@ -29,6 +29,7 @@ beforeEach(async () => {
     if (cmd === "auth_person") return who;
     if (cmd === "auth_photo") return photo;
     if (cmd === "auth_set_name") return (who = { ...who!, name: args.name });
+    if (cmd === "auth_set_ring") return (who = { ...who!, ring: args.ring });
     if (cmd === "auth_set_photo") photo = `data:image/jpeg;base64,${args.jpeg}`;
     if (cmd === "auth_remove_photo") photo = null;
     if (cmd === "auth_sign_out") return (who = null);
@@ -66,6 +67,75 @@ async function open() {
   await settle();
   app.render();
 }
+
+describe("the color", () => {
+  const swatches = () => [...dialog()!.querySelectorAll<HTMLInputElement>(".profile-ring input[type=radio]")];
+  const pick = (value: string) => {
+    const s = swatches().find((x) => x.value === value)!;
+    s.checked = true;
+    s.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  const other = (value: string) => {
+    const o = dialog()!.querySelector<HTMLInputElement>("input[type=color]")!;
+    o.value = value;
+    o.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  const ring = () => (shown() as HTMLElement).style.getPropertyValue("--ring");
+
+  it("starts on the one people see, shows a new one at once, and saves only that", async () => {
+    await open();
+    const start = swatches().find((s) => s.checked)!.value;
+    expect(ring()).toBe(start);
+    const next = swatches().find((s) => !s.checked)!.value;
+    pick(next);
+    expect([ring(), swatches().filter((s) => s.checked).map((s) => s.value)]).toEqual([next, [next]]);
+    expect(edits()).toEqual([]);
+    await save();
+    expect(edits()).toEqual([["auth_set_ring", { expectedUser: "user_1", ring: next }]]);
+    expect([dialog(), signedInPerson()!.ring]).toEqual([null, next]);
+  });
+
+  it("takes any other color, but says why not green or one too pale", async () => {
+    await open();
+    other("#a61b1b");
+    expect([ring(), swatches().some((s) => s.checked), alerts()]).toEqual(["#a61b1b", false, []]);
+    other("#2a8f52");
+    expect(alerts()).toEqual(["Green is for agents, so it's easy to tell who said what. Choose another color."]);
+    expect(ring()).toBe("#a61b1b");
+    other("#ffffaa");
+    expect(alerts()).toEqual(["That color is too pale to see. Choose a darker one."]);
+    await save();
+    expect(edits()).toEqual([["auth_set_ring", { expectedUser: "user_1", ring: "#a61b1b" }]]);
+  });
+
+  it("is kept to save again when it couldn't be saved, and nothing changes meanwhile", async () => {
+    await open();
+    const before = signedInPerson()!.ring;
+    other("#a61b1b");
+    instead.auth_set_ring = () => { throw { kind: "account", message: "That color wasn't accepted. Try another." }; };
+    await save();
+    expect([alerts(), ring(), signedInPerson()!.ring]).toEqual([["That color wasn't accepted. Try another."], "#a61b1b", before]);
+    // A new name goes first, and isn't sent again with the next Save.
+    field().value = "Ana May";
+    await save();
+    expect(signedInPerson()!.name).toBe("Ana May");
+    delete instead.auth_set_ring;
+    await save();
+    expect(edits().map(([cmd]) => cmd)).toEqual(["auth_set_ring", "auth_set_name", "auth_set_ring", "auth_set_ring"]);
+    expect(dialog()).toBeNull();
+  });
+
+  it("comes with the profile once that has been read, even when the photo can't be", async () => {
+    resetProfile();
+    instead.auth_photo = () => {
+      who = { ...who!, ring: "#a61b1b" };
+      throw { kind: "account", message: "Your photo couldn't be loaded." };
+    };
+    expect(ownPhoto()).toBeNull();
+    await settle();
+    expect(signedInPerson()!.ring).toBe("#a61b1b");
+  });
+});
 
 describe("the name", () => {
   it("opens on the name people see, ready to type over, and saves the new one", async () => {

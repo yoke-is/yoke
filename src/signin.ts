@@ -22,6 +22,8 @@ export interface Person {
   org: string | null;
   /** That organization's name, when Clerk gave one. */
   org_name: string | null;
+  /** The colour they chose for their ring; absent until their profile has been read. */
+  ring?: string | null;
 }
 
 /** Undefined until the first read; null when signed out. */
