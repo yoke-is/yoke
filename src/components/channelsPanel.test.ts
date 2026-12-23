@@ -173,11 +173,11 @@ describe("the Channels panel", () => {
     expect([mark("c-launch")?.textContent, mark("c-launch")?.getAttribute("aria-label"), document.querySelector('[data-channel="c-launch"] .channel-waiting')?.textContent]).toEqual(["@", "1 message mentions you, not opened yet", "1"]);
     document.body.replaceChildren(panel.channelsPanel(p, turns3, new Set(), [], [], new Set(["m2", "m3"])));
     expect([mark("c-launch")?.textContent, document.querySelector('[data-channel="c-launch"] .channel-waiting')]).toEqual(["@2", null]);
-    // The open channel's mentions are marked on the chat's rail.
     expect(mark("general")).toBeNull();
     document.querySelector<HTMLButtonElement>('[data-channel="c-launch"]')!.click();
     document.body.replaceChildren(panel.channelsPanel(p, turns3, new Set(), [], [], new Set(["m2", "m3"])));
-    expect(mark("c-launch")).toBeNull();
+    // Open, it counts them until they're read: the person may be away from Yoke.
+    expect([mark("c-launch")?.textContent, document.querySelector('[data-channel="c-launch"].current')]).toEqual(["@2", expect.anything()]);
     delete placed.m3;
     document.querySelector<HTMLButtonElement>('[data-channel="general"]')!.click();
   });
