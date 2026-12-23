@@ -26,7 +26,7 @@ interface Drawn {
   /** What the card was built from, and the list's lines by what each was built from. */
   cardOf: string;
   lines: Map<string, HTMLElement>;
-  /** What the box started with, and whose words it holds (`unsent`'s key), set at the next draw. */
+  /** What the box started with, and whose words it holds (`unsent`'s key), set at each draw. */
   start: string;
   draft: string;
   sending: boolean;
@@ -40,7 +40,9 @@ const unsent = new Map<string, { words: string; error: string | null }>();
 /** Keep what `d`'s box holds. A send on its way keeps its own words, once it is known to have failed. */
 function keepWords(d: Drawn, error: string | null = null) {
   if (d.sending || !d.box.value.trim() || d.box.value === d.start) return;
-  unsent.set(d.draft, { words: d.box.value, error });
+  // Others may be waiting already: written since a send that only now failed, or the other way round.
+  const had = unsent.get(d.draft);
+  unsent.set(d.draft, { words: had ? `${d.box.value}\n\n${had.words}` : d.box.value, error: error ?? had?.error ?? null });
 }
 
 /** Put kept words back in `d`'s box, before any typed there since. Returns why their send failed. */
@@ -96,8 +98,6 @@ function make(key: string, prefill: string): Drawn {
         // Sent as it started, a failed one is still the person's to send again.
         if (e) d.start = "";
         keepWords(d, e);
-        // The conversation is open again already: its next draw takes the words back.
-        if (drawn?.draft === d.draft) drawn.draft = "";
       }
       render();
     });
@@ -153,10 +153,11 @@ export function supportDmPanel(): HTMLElement | null {
   const d = drawn!;
   d.key = key;
   const to = c?.as === "user" ? c.with.handle : o.to?.handle;
-  const draft = mine(to ? `to${to}` : c ? `c${c.id}` : `finding${o.conversation ?? ""}`);
-  if (d.draft !== draft) {
-    d.draft = draft;
-    o.error ??= restoreWords(d);
+  d.draft = mine(to ? `to${to}` : c ? `c${c.id}` : `finding${o.conversation ?? ""}`);
+  // Not while a send from this box is out: once it goes, only its own words may leave the box.
+  if (!d.sending) {
+    const why = restoreWords(d);
+    o.error ??= why;
   }
   const name = c?.with.name ?? o.to?.name ?? "";
   const title = d.panel.querySelector<HTMLElement>(".side-panel-head h3");

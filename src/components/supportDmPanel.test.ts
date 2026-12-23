@@ -106,6 +106,59 @@ describe("the Yoke team panel", () => {
     expect(panel().querySelector("textarea")!.value).toBe("");
   });
 
+  describe("when sends overlap", () => {
+    /** Conversation 7 open, with `write`, `press`, `close` and sends settled by hand, in order. */
+    async function overlapping() {
+      const { s, panel } = await load();
+      app.call.mockResolvedValueOnce(page([{ id: 7, as: "user", with: DRODIO, messages: [{ id: 2, from: "them", body: "hi", created_at: at }] }]));
+      await s.refreshSupport();
+      const sends: { yes: (v: unknown) => void; no: (e: unknown) => void }[] = [];
+      app.call.mockImplementation((cmd: string) => cmd === "support_dm_send" ? new Promise((yes, no) => { sends.push({ yes, no }); }) : Promise.resolve(page([])));
+      const box = () => panel().querySelector("textarea")!;
+      const open = () => { s.openSupportConversation(7); panel(); };
+      const settled = async (go: () => void) => { go(); await new Promise((r) => setTimeout(r)); panel(); };
+      open();
+      return {
+        box, open,
+        write: (words: string) => { box().value = words; },
+        press: () => panel().querySelector<HTMLButtonElement>(".support-dm-send")!.click(),
+        close: () => { s.closeSupport(); panel(); },
+        fail: (n: number) => settled(() => sends[n].no(new Error("offline"))),
+        go: (n: number) => settled(() => sends[n].yes({ ok: true, conversation: 7, message: 3 })),
+        error: () => panel().querySelector(".support-dm-error")!.textContent,
+      };
+    }
+
+    it("a late failure keeps what was written and closed since", async () => {
+      const t = await overlapping();
+      t.write("A"); t.press(); t.close();
+      t.open(); t.write("B"); t.close();
+      await t.fail(0);
+      t.open();
+      expect(t.box().value).toBe("A\n\nB");
+      expect(t.error()).toContain("couldn't send that");
+    });
+
+    it("both come back when both fail", async () => {
+      const t = await overlapping();
+      t.write("A"); t.press(); t.close();
+      t.open(); t.write("B"); t.press();
+      await t.fail(1);
+      await t.fail(0);
+      expect(t.box().value).toBe("A\n\nB");
+    });
+
+    it("a failed one waits for the send after it, so what went isn't offered again", async () => {
+      const t = await overlapping();
+      t.write("A"); t.press(); t.close();
+      t.open(); t.write("B"); t.press();
+      await t.fail(0);
+      expect(t.box().value).toBe("B");
+      await t.go(1);
+      expect(t.box().value).toBe("A");
+    });
+  });
+
   it("marks a conversation read only once it is drawn", async () => {
     const { s, panel } = await load();
     app.call.mockResolvedValueOnce(page([{ id: 7, as: "user", with: DRODIO, messages: [{ id: 1, from: "them", body: "hi", created_at: at }] }]));
