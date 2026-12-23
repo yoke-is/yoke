@@ -86,7 +86,8 @@ data is to learn the name there, to hide it wherever others wrote it (`named` in
 
 While the log itself is kept, only deleting their account takes a person's name out of those events, in
 each project on that person's list (`forgetJoined` in `relay/src/room.ts`). What they wrote stays. A
-project they were taken out of earlier can be off that list by then, and then keeps the name.
+project they were taken out of or left earlier can be off that list by then, and then keeps the name,
+unless it still holds their device chain (`joinedRooms` in `relay/src/mail.ts`).
 
 What keeps a private channel private is the server's access check, not a key. One rule, `channels()` in
 `relay/src/projectLog.ts`, decides which channels a person reads, and every read, replay and live event goes

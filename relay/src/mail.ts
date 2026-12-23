@@ -80,6 +80,7 @@ export class Directory extends DurableObject<MailEnv> {
       CREATE TABLE IF NOT EXISTS rooms (id TEXT PRIMARY KEY, org TEXT NOT NULL, kind TEXT NOT NULL, created INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS invite_emails (at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS listed (room TEXT PRIMARY KEY, at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS left_rooms (room TEXT PRIMARY KEY);
     `);
     this.sql.exec(LINK_TABLE);
   }
@@ -182,6 +183,7 @@ export class Directory extends DurableObject<MailEnv> {
   async markDeleted(): Promise<void> {
     await this.ctx.storage.put("account_deleted", true);
     this.sql.exec("DELETE FROM listed");
+    this.sql.exec("DELETE FROM left_rooms");
   }
 
   async accountDeleted(): Promise<boolean> {
@@ -203,13 +205,30 @@ export class Directory extends DurableObject<MailEnv> {
     this.sql.exec("DELETE FROM listed WHERE room = ? AND at = ?", room, at);
   }
 
+  /** Drops a project as `dropProject` does, and remembers its room: this person left it, and it still
+   *  holds their device chain, which deleting their account must reach (`joinedRooms`). */
+  async leaveProject(room: string, at: number): Promise<void> {
+    this.ctx.storage.transactionSync(() => {
+      if (this.sql.exec("DELETE FROM listed WHERE room = ? AND at = ?", room, at).rowsWritten) this.sql.exec("INSERT OR IGNORE INTO left_rooms (room) VALUES (?)", room);
+    });
+  }
+
   /** Drops a project whatever its note says, as a room does when the invite it noted has ended. */
   async forgetProject(room: string): Promise<void> {
     this.sql.exec("DELETE FROM listed WHERE room = ?", room);
+    this.sql.exec("DELETE FROM left_rooms WHERE room = ?", room);
   }
 
   async notedProjects(): Promise<{ room: string; at: number }[]> {
     return this.sql.exec<{ room: string; at: number }>("SELECT room, at FROM listed ORDER BY at, rowid").toArray();
+  }
+
+  /** Every room that may hold something of this person's as a member: those listed, and those they left
+   *  that keep their device chain. */
+  async joinedRooms(): Promise<string[]> {
+    const left = this.sql.exec<{ room: string }>("SELECT room FROM left_rooms ORDER BY rowid").toArray();
+    // Once each: one they came back to can be in both.
+    return [...new Set([...(await this.notedProjects()), ...left].map((r) => r.room))];
   }
 
   async rooms(): Promise<{ room: string; org: string; kind: string; created: number }[]> {

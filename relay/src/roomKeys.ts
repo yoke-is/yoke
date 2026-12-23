@@ -165,6 +165,7 @@ export function forgetMemberKeys(sql: SqlStorage, member: string, chain: "keep" 
   if (chain === "keep") return;
   sql.exec("DELETE FROM device_chain WHERE member = ?", member);
   sql.exec("DELETE FROM chain_revocations WHERE member = ?", member);
+  sql.exec("DELETE FROM chain_domains WHERE member = ?", member);
 }
 
 /** Each member's devices (K2): one signed statement per device, such as the one a member's old Mac
@@ -181,9 +182,27 @@ export const DEVICE_CHAIN_TABLE = `CREATE TABLE IF NOT EXISTS device_chain (
   PRIMARY KEY (member, device));
 CREATE TABLE IF NOT EXISTS chain_revocations (
   member TEXT NOT NULL, device TEXT NOT NULL, revoked TEXT NOT NULL, created INTEGER NOT NULL,
-  PRIMARY KEY (member, device, revoked))`;
+  PRIMARY KEY (member, device, revoked));
+CREATE TABLE IF NOT EXISTS chain_domains (member TEXT PRIMARY KEY, domain TEXT NOT NULL)`;
 /** Revocations waiting for the host on one device. */
 export const PENDING_MAX = 4;
+/** Whether the room holds a device chain of `member`'s, in the room or gone from it. */
+export const hasChain = (sql: SqlStorage, member: string) =>
+  sql.exec("SELECT 1 FROM device_chain WHERE member = ? LIMIT 1", member).toArray().length > 0;
+
+/** Before a member goes whose chain stays: keeps the domain that let them in with it, or that none did. */
+export function noteChainDomain(sql: SqlStorage, member: string) {
+  sql.exec("DELETE FROM chain_domains WHERE member = ?", member);
+  if (hasChain(sql, member)) sql.exec("INSERT INTO chain_domains (member, domain) SELECT id, domain FROM members WHERE id = ? AND domain IS NOT NULL", member);
+}
+
+/** A domain's removal ends the chains kept for those it let in who are gone. One who came back stays
+ *  as they came. */
+export function forgetDomainChains(sql: SqlStorage, domain: string) {
+  const gone = sql.exec<{ member: string }>("SELECT member FROM chain_domains WHERE domain = ? AND member NOT IN (SELECT id FROM members)", domain).toArray();
+  for (const { member } of gone) forgetMemberKeys(sql, member, "forget");
+}
+
 /** Devices one member's chain may hold, and every chain in a room together. */
 export const CHAIN_MEMBER_MAX = 50;
 export const CHAIN_ROOM_MAX = 2000;
