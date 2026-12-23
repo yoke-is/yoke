@@ -405,6 +405,12 @@ describe("invites to an address that can't use one", () => {
 });
 
 describe("the browser's Yoke for Mac banner", () => {
+  it("is one element through redraws, so the window below it keeps its height", () => {
+    const banner = browserMacBanner();
+    expect(banner?.textContent).toContain("use Yoke for Mac");
+    expect(browserMacBanner()).toBe(banner);
+  });
+
   it("closes until its message changes, across a reload", () => {
     stored.clear(); resetClosedBanners();
     try {
