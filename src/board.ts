@@ -2258,17 +2258,18 @@ class Board {
       await this.write(t.id, { kind: "comment", text: moveComment("backlog", by, `work on ${this.label(epic)} stopped`) });
     }
     const doubt = unsure ? ` Yoke can't tell whether ${unsure} moved${UNTOLD}.` : "";
+    const missed = now.tasks.length - stopped.length - unsure;
+    const missing = missed ? ` ${missed} couldn't be moved.` : "";
     if (!stopped.length) {
-      if (unsure) this.toast(`Stopped nothing on ${this.label(epic)} for certain.${doubt}`);
+      if (unsure) this.toast(`Stopped nothing on ${this.label(epic)} for certain.${missing}${doubt}`);
       return void (await this.reread());
     }
     const wasStarted = epic.status === "in_progress";
     if (wasStarted) await this.write(epic.id, { kind: "status", status: DROP_STATUS.backlog });
     await this.write(epic.id, { kind: "comment", text: moveComment("backlog", actor!, `stopped ${stopped.map((t) => this.label(t)).join(", ")}`) });
     const told = await this.tell(epicStopTicket(epic, stopped));
-    const missed = now.tasks.length - stopped.length - unsure;
     const undo = () => void this.restartEpic(epic, stopped, wasStarted);
-    this.toast(`Stopped ${stopped.length} ${stopped.length === 1 ? "task" : "tasks"} on ${this.label(epic)}.${missed ? ` ${missed} couldn't be moved.` : ""}${doubt}${told ? "" : " Couldn't tell the Concierge."}`, undo);
+    this.toast(`Stopped ${stopped.length} ${stopped.length === 1 ? "task" : "tasks"} on ${this.label(epic)}.${missing}${doubt}${told ? "" : " Couldn't tell the Concierge."}`, undo);
     await this.reread();
   }
 

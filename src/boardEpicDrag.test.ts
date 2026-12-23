@@ -234,6 +234,16 @@ describe("dragging an epic card between lanes", () => {
     expect(tell).not.toHaveBeenCalled();
   });
 
+  it("still counts a task that couldn't be moved when nothing stopped for certain", async () => {
+    const under = { status: "in_progress", assignee: "eng1" };
+    const { el } = board([epic, kid("yoke-e1.1", under), kid("yoke-e1.2", under)], host, ["yoke-e1.2"], ["yoke-e1.1"]);
+    await vi.waitFor(() => expect(laneOf(el)).toBe("in_progress"));
+    drag(el, "backlog");
+    await vi.waitFor(() => expect(el.querySelector(".board-prompt")).not.toBeNull());
+    await press(el, "Stop work");
+    await vi.waitFor(() => expect(toast(el)).toBe("Stopped nothing on epic-e1 for certain. 1 couldn't be moved. Yoke can't tell whether 1 moved, so it didn't tell the Concierge."));
+  });
+
   it("stops nothing when the board can't be read again", async () => {
     const { el, writes, tell, ctl } = board([epic, kid("yoke-e1.1", { status: "in_progress", assignee: "eng1" })]);
     await vi.waitFor(() => expect(laneOf(el)).toBe("in_progress"));

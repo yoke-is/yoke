@@ -223,9 +223,80 @@ describe("a card's Canvas button", () => {
     canvasToggle(el, true).click();
     await vi.waitFor(() => expect(status()).toBe(says));
     const discard = [...el.querySelectorAll<HTMLButtonElement>(".canvas-panel button")].find((b) => b.textContent === leave)!;
-    expect(discard.hidden).toBe(false);
+    await vi.waitFor(() => expect(discard.hidden).toBe(false));
     discard.click();
     await vi.waitFor(() => expect(el.querySelector(".canvas-panel")).toBeNull());
+  });
+
+  /** A canvas drawn on t-1 whose Add gets no readable answer, with what the panel says and offers. */
+  async function inDoubt() {
+    const el = await openCard("t-1");
+    canvasToggle(el).click();
+    await vi.waitFor(() => expect(editor.mounts).toHaveLength(1));
+    const draw = (text: string) => editor.mounts[0].onChange({ text, empty: !text });
+    failKind = "unconfirmed";
+    failSave = "not confirmed: unread";
+    const status = () => el.querySelector(".canvas-status")?.textContent;
+    const leave = () => [...el.querySelectorAll<HTMLButtonElement>(".canvas-panel button")].find((b) => b.textContent!.startsWith("Close") && !b.hidden)?.textContent;
+    const add = async () => {
+      addButton(el).click();
+      await vi.waitFor(() => expect(addButton(el).disabled).toBe(false));
+    };
+    return { el, draw, status, leave, add, close: () => canvasToggle(el, true).click() };
+  }
+
+  it("doesn't offer to close as saved once more is drawn after a try to close", async () => {
+    const { draw, status, leave, add, close } = await inDoubt();
+    draw("drawn");
+    await add();
+    close();
+    await vi.waitFor(() => expect(leave()).toBe("Close"));
+    draw("drawn more");
+    expect(leave()).toBe("Close without saving");
+    expect(status()).toContain("What you drew since it was saved isn't kept yet.");
+    // Drawn back to what was saved, nothing is lost by closing.
+    draw("drawn");
+    expect(leave()).toBe("Close");
+    draw("");
+    expect(leave()).toBeUndefined();
+    expect(status()).toBe("It was saved before you erased it, and the task may link to it.");
+  });
+
+  it("doesn't keep offering to close without adding after an Add that may have worked", async () => {
+    const { draw, status, leave, add, close } = await inDoubt();
+    draw("drawn");
+    close();
+    await vi.waitFor(() => expect(leave()).toBe("Close without adding"));
+    await add();
+    expect(status()).toContain("It was saved, but Yoke can't tell");
+    expect(leave()).toBeUndefined();
+    // Nor when the try to close came while it was being added.
+    draw("drawn again");
+    let land!: () => void;
+    gate = new Promise((r) => { land = r; });
+    const adding = add();
+    close();
+    await vi.waitFor(() => expect(leave()).toBe("Close without saving"));
+    land();
+    await adding;
+    await vi.waitFor(() => expect(status()).toContain("It was saved, but Yoke can't tell"));
+    expect(leave()).toBeUndefined();
+  });
+
+  it("doesn't say it was all saved when more was drawn before or after the answer", async () => {
+    const { el, draw, status, add } = await inDoubt();
+    draw("drawn");
+    let land!: () => void;
+    gate = new Promise((r) => { land = r; });
+    addButton(el).click();
+    draw("drawn during");
+    expect(status()).toBe("Adding…");
+    land();
+    await vi.waitFor(() => expect(status()).toContain("What you drew since it was saved isn't kept yet."));
+    await add();
+    expect(status()).toContain("It was saved, but Yoke can't tell");
+    draw("drawn after");
+    expect(status()).toContain("What you drew since it was saved isn't kept yet.");
   });
 
   it("says Add to epic on an epic", async () => {

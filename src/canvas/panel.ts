@@ -204,16 +204,7 @@ export class CanvasPanel {
         return false;
       }
       if (this.draft && !this.draft.empty && !this.forcing) {
-        const { kind } = this.opts;
-        const [says, leave] =
-          this.unlinked === null
-            ? [`Not added yet. Add it to the ${kind} to keep it, or close without adding.`, "Close without adding"]
-            : this.unlinked === this.draft.text
-              ? [`It was saved, but the ${kind} may not link to it. Press Add to ${kind} to finish, or close it.`, "Close"]
-              : [`What you drew since it was saved isn't kept yet. Press Add to ${kind} to keep it, or close without it.`, "Close without saving"];
-        this.status.textContent = says;
-        this.status.classList.remove("error");
-        this.discard.textContent = leave;
+        this.sayUnadded(this.draft.text);
         this.discard.hidden = false;
         this.closing = null;
         return false;
@@ -239,6 +230,20 @@ export class CanvasPanel {
     return this.closing;
   }
 
+  /** What closing now would leave behind of `drawn`, which isn't added, and the button that does it. */
+  private sayUnadded(drawn: string) {
+    const { kind } = this.opts;
+    const [says, leave] =
+      this.unlinked === null
+        ? [`Not added yet. Add it to the ${kind} to keep it, or close without adding.`, "Close without adding"]
+        : this.unlinked === drawn
+          ? [`It was saved, but the ${kind} may not link to it. Press Add to ${kind} to finish, or close it.`, "Close"]
+          : [`What you drew since it was saved isn't kept yet. Press Add to ${kind} to keep it, or close without it.`, "Close without saving"];
+    this.status.textContent = says;
+    this.status.classList.remove("error");
+    this.discard.textContent = leave;
+  }
+
   private edited(s: { text: string; empty: boolean }) {
     this.scene = s.text;
     // A guest's edit reaches the host's file through the room.
@@ -246,6 +251,12 @@ export class CanvasPanel {
     if (this.attached) return this.queue.push(s);
     this.draft = s;
     this.add.disabled = s.empty || this.adding;
+    // What was said of the drawing before this edit may not be true of it now.
+    if (this.adding || (this.unlinked === null && this.discard.hidden)) return;
+    if (!s.empty) return this.sayUnadded(s.text);
+    this.status.textContent = this.unlinked === null ? "" : `It was saved before you erased it, and the ${this.opts.kind} may link to it.`;
+    this.status.classList.remove("error");
+    this.discard.hidden = true;
   }
 
   /** Add a new canvas to the bead: saved with its picture, and named in a comment on the bead. */
@@ -254,6 +265,7 @@ export class CanvasPanel {
     if (this.attached || this.adding || !draft || draft.empty) return;
     this.adding = true;
     this.add.disabled = true;
+    this.discard.hidden = true;
     this.status.textContent = "Adding…";
     this.status.classList.remove("error");
     try {
@@ -271,12 +283,16 @@ export class CanvasPanel {
       (this.opts.onAttached ?? (() => {}))();
     } catch (e) {
       // The file is written before the task's comment and label, which are all that can be unconfirmed.
-      if (isUnconfirmed(e)) this.unlinked = draft.text;
+      if (isUnconfirmed(e)) {
+        this.unlinked = draft.text;
+        this.discard.hidden = true;
+      }
       this.status.textContent = isUnconfirmed(e)
         ? `It was saved, but Yoke can't tell whether the ${this.opts.kind} links to it yet. Press Add to ${this.opts.kind} again to finish.`
         : `Couldn't add it: ${this.why(e)}`;
       this.status.classList.add("error");
       this.add.disabled = false;
+      if (isUnconfirmed(e) && this.draft && !this.draft.empty && this.draft.text !== draft.text) this.sayUnadded(this.draft.text);
     } finally {
       this.adding = false;
     }

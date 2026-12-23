@@ -1279,10 +1279,20 @@ fn unwritten(e: BridgeError) -> String {
     }
 }
 
+/// Why a comment sent from the phone wasn't added, or may have been.
+fn uncommented(e: BridgeError) -> String {
+    match e {
+        BridgeError::Unconfirmed(_) => "Yoke can't tell whether that comment was added, so no agent was told. Look at the task's comments before sending it again.".into(),
+        e => unwritten(e),
+    }
+}
+
 /// Said when a card moved to the column `title` and the comment about it is what went wrong.
 fn moved_without_its_comment(title: &str, e: BridgeError) -> String {
     let comment = match &e {
-        BridgeError::Unconfirmed(_) => "Yoke can't tell whether the comment about it was added",
+        BridgeError::Unconfirmed(_) | BridgeError::Timeout(_) => {
+            "Yoke can't tell whether the comment about it was added"
+        }
         _ => "the comment about it wasn't added",
     };
     format!(
@@ -1387,7 +1397,7 @@ impl Host for AppHost {
             &crate::beads::Write::Comment { text: text.into() },
             &actor,
         )
-        .map_err(unwritten)?;
+        .map_err(uncommented)?;
         self.tell(
             &p,
             &format!(
@@ -1934,8 +1944,24 @@ mod tests {
             moved_without_its_comment("Done", BridgeError::Refused("Nobody was asked.".into())),
             "The card moved to Done, but the comment about it wasn't added, so no agent was told. Nobody was asked."
         );
+        // bd can have added the comment before its time ran out.
+        let late = moved_without_its_comment("Done", BridgeError::Timeout("bd".into()));
+        assert!(late.contains("can't tell whether the comment"), "{late}");
         // The phone shows these words as they are, with none of the error's own in front.
         assert_eq!(unwritten(unread()), "The answer couldn't be read.");
+    }
+
+    #[test]
+    fn a_comment_that_may_have_been_added_says_to_look_before_sending_it_again() {
+        assert_eq!(
+            uncommented(BridgeError::Unconfirmed("The answer couldn't be read.".into())),
+            "Yoke can't tell whether that comment was added, so no agent was told. Look at the task's comments before sending it again."
+        );
+        let refused = BridgeError::Refused("Viewers can't change this project's tasks.".into());
+        assert_eq!(
+            uncommented(refused),
+            "Viewers can't change this project's tasks."
+        );
     }
 
     #[test]
