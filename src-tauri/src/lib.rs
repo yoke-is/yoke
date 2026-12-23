@@ -4020,14 +4020,15 @@ async fn bead_blocked_comments(
     .await
 }
 
-/// Bead id → when it last had a comment, for the named tasks that have one: the Board's
-/// "Last update" counts these as well as bd's `updated_at`, which comments leave alone.
+/// Bead id → when it last had a comment, for the named tasks that have one, or null when it
+/// couldn't be read: the Board's "Last update" counts these as well as bd's `updated_at`, which
+/// comments leave alone.
 #[tauri::command]
 async fn bead_activity(
     b: State<'_, Bridge>,
     id: String,
     beads: Vec<String>,
-) -> R<std::collections::BTreeMap<String, String>> {
+) -> R<beads::LastTimes> {
     blocking(&b, move |b| {
         Ok(beads::last_comments(
             b,

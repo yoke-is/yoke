@@ -85,6 +85,7 @@ fn a_project_already_on_linear_loads_edits_syncs_and_switches_back() {
     };
     let (api, rx) = responses(vec![
         list(),
+        ("500 Internal Server Error", "{}"),
         reply(format!(r#"{{"issue":{ISSUE}}}"#)),
         reply(r#"{"issueUpdate":{"success":true}}"#.into()),
         list(),
@@ -112,7 +113,12 @@ fn a_project_already_on_linear_loads_edits_syncs_and_switches_back() {
         .tasks
         .unwrap()
         .contains("Linear team ENG"));
-    assert_eq!(beads::list(&b, &p).unwrap()[0].title, "Plan");
+    let mut listed = beads::list(&b, &p).unwrap();
+    assert_eq!(listed[0].title, "Plan");
+    // As a Postgres list counts them: comments that can't be read are said so.
+    listed[0].comment_count = Some(1);
+    let times = beads::last_comments_in(&b, &p, &listed, &["ENG-2".into()]);
+    assert_eq!(times.get("ENG-2"), Some(&None));
     let title = Write::Title {
         title: "New plan".into(),
     };
@@ -120,9 +126,9 @@ fn a_project_already_on_linear_loads_edits_syncs_and_switches_back() {
     let synced = beads::sync_project(&b, &id, Tasks::Linear).unwrap();
     assert_eq!((synced.issues, synced.github.is_some()), (1, false));
     let sent: Vec<_> = rx.try_iter().collect();
-    assert_eq!(sent.len(), 4);
+    assert_eq!(sent.len(), 5);
     assert!(sent.iter().all(|r| r.contains("Authorization: key")));
-    assert!(sent[2].contains("issueUpdate") && sent[2].contains("New plan"));
+    assert!(sent[3].contains("issueUpdate") && sent[3].contains("New plan"));
 
     switch_to_beads(b.store(), &id).unwrap();
     assert_eq!(b.store().storage(&id).unwrap().tasks, Tasks::Beads);

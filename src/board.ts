@@ -259,6 +259,8 @@ class Board {
   };
   /** Task id → its newest comment's time, which `updated_at` doesn't count (host only). */
   private lastComments = new Map<string, string>();
+  /** In-progress tasks whose comments couldn't be read and that have no earlier time: their age isn't known. */
+  private ageUnknown = new Set<string>();
   /** The list version whose comment times were read, and whether a read runs or is owed. */
   private lastCommentsVersion: string | null | undefined = undefined;
   private readingComments = false;
@@ -1614,7 +1616,7 @@ class Board {
    *  sent it with the tasks; a host's Yoke from before it sent them gives none, so there is no age. */
   private moved(b: Bead): number | null {
     if (this.room) return b.last_comment === undefined ? null : lastMoved(b, b.last_comment);
-    return lastMoved(b, this.lastComments.get(b.id));
+    return this.ageUnknown.has(b.id) ? null : lastMoved(b, this.lastComments.get(b.id));
   }
 
   /** Whether the host sends comment times with the tasks: without them a guest's board can tell no age. */
@@ -1713,7 +1715,8 @@ class Board {
   }
 
   /** Newest comment times for the in-progress tasks: a comment is movement too. Read once per
-   *  list version (a new comment changes bd's list through its count), one read at a time. */
+   *  list version (a new comment changes bd's list through its count), one read at a time. A task
+   *  whose read failed answers null: it keeps the time it had, and the next poll asks again. */
   private async readLastComments() {
     if (this.readingComments) {
       this.commentsOwed = true;
@@ -1723,26 +1726,35 @@ class Board {
     const ids = (this.beads ?? []).filter((b) => b.status === "in_progress" && b.issue_type !== "epic").map((b) => b.id);
     this.readingComments = true;
     const gen = this.generation;
-    const got = ids.length ? await this.call<Record<string, string> | null>("bead_activity", { id: this.project.id, beads: ids }).catch(() => null) : {};
+    const got = ids.length ? await this.call<Record<string, string | null> | null>("bead_activity", { id: this.project.id, beads: ids }).catch(() => null) : {};
     this.readingComments = false;
     // A poll that asked meanwhile is answered now; a failed read waits for the next poll.
     const owed = this.commentsOwed;
     this.commentsOwed = false;
     if (this.stopped || gen !== this.generation) return;
-    if (!got !== this.commentsFailed) {
-      this.commentsFailed = !got;
+    const unread = got ? ids.filter((id) => got[id] === null) : [];
+    const failed = !got || (unread.length > 0 && unread.length === ids.length);
+    if (failed !== this.commentsFailed) {
+      this.commentsFailed = failed;
       // A read that answers renders below; only a failed first read needs drawing here.
-      if (!got && this.readingAges()) this.render();
+      if (failed && this.readingAges()) this.render();
     }
-    if (got) {
+    if (got && !(failed && this.readingAges())) {
       const first = this.readingAges();
-      this.lastCommentsVersion = version;
+      this.lastCommentsVersion = unread.length ? null : version;
       const next = new Map(Object.entries(got).filter((e): e is [string, string] => typeof e[1] === "string"));
-      const same = next.size === this.lastComments.size && [...next].every(([k, v]) => this.lastComments.get(k) === v);
+      const unknown = new Set<string>();
+      for (const id of unread) {
+        const had = this.lastComments.get(id);
+        if (had) next.set(id, had);
+        else unknown.add(id);
+      }
+      const same = next.size === this.lastComments.size && [...next].every(([k, v]) => this.lastComments.get(k) === v) && unknown.size === this.ageUnknown.size && [...unknown].every((id) => this.ageUnknown.has(id));
       this.lastComments = next;
+      this.ageUnknown = unknown;
       if (!same || first) this.render();
     }
-    if (owed && got && this.commentsStale()) void this.readLastComments();
+    if (owed && got && !unread.length && this.commentsStale()) void this.readLastComments();
   }
 
   /** How far a done task has shipped, from the pull requests its close reason names: nothing for
