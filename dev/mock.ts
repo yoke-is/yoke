@@ -44,6 +44,7 @@
 //   credits=N           the person's credit balance (default 100)
 //   credits-unavailable the relay can't say the credit balance
 //   cutoff              the guest (mode=guest), or the host's first room, is out of the organization
+//   doclinks            a Concierge post linking to two documents in the project's folder, one of them missing
 //   domains             a project on the project server: Share's Domain row lists ibm.com (4 joined), and
 //                       with members=N the People list shows Kim as having left ibm.com
 //   channelagents       with demochannels, a fourth channel, build, that holds only the agent mock
@@ -186,6 +187,7 @@
 //   signincheck=fail    the saved sign-in can't be checked: the account row says Couldn't reach sign-in
 //   signedout           (with accounts) one folder login signed out, with a stale reading, and one unchecked
 //   signin=fail|noemail Add agents → account sign-in fails, or asks for a name
+//   nopush              no word when a line is saved: only the 4-second poll brings it
 //   silent              STOPS every canned chat reply and progress note: no agent ever answers
 //   site=live|paused|several|unlisted|worker|without-worker|unreadable  the local project's preview site
 //   slowswarm           each Mac takes 4 s to get its projects' swarms ready
@@ -577,6 +579,8 @@ const foundMoments = (project: string) => [...hooliMoments(), ...(libraryFinds.g
 
 const hooli = params.has("hooli");
 let attachFailed = false;
+let mockTitle = "Yoke";
+let mockBadge = 0;
 const MEMORIES_KEY = "yoke-mock-memories";
 const memories = (): SavedMemory[] => JSON.parse(localStorage.getItem(MEMORIES_KEY) ?? "null") ?? SAVED_MEMORIES;
 
@@ -1070,6 +1074,7 @@ const record = (id: string, e: ChatEvent) => {
   const held = heldThreads.get(id);
   if (held) held.push(e);
   else localStorage.setItem(threadKey(id), JSON.stringify([...thread(id), e]));
+  if (!params.has("nopush")) void emit("thread-changed", id);
 };
 // window.__agentMentions(project, text): Sam asks something and the agent Dragon answers with
 // `text`, which can @-mention the host, as a check of mention banners needs.
@@ -1449,6 +1454,12 @@ if (params.has("onereading") && !thread(seed[0].id).some((e) => e.id === "01MA2R
 if (params.has("code") && !thread(seed[0].id).some((e) => e.id === "01CODE")) {
   const text = "Run `bd ready` to see what's next. To check a change before you push:\n\n```sh\nnpm ci\nnpm test\n```\n\nThen `git push -u origin HEAD`.";
   record(seed[0].id, { type: "posted", id: "01CODE", at: Date.now(), file: "code.md", text });
+}
+
+// `?doclinks`: a Concierge post that links to documents by their paths, as agents write them.
+if (params.has("doclinks") && !thread(seed[0].id).some((e) => e.id === "01DOCLINKS")) {
+  const text = "The evaluation is written up in [autonomy-by-role-evaluation.md](/Users/ada/yoke/docs/autonomy-by-role-evaluation.md). An [older draft](docs/gone.md) and [the site](https://yoke.is) are there too, but not [this one](file:///etc/notes.md).";
+  record(seed[0].id, { type: "posted", id: "01DOCLINKS", at: Date.now(), file: "doclinks.md", text });
 }
 
 function due(id: string): ChatEvent[] {
@@ -2119,7 +2130,7 @@ mockIPC(async (cmd, args) => {
       // `window.__slowHistory = ms`: a chat so long that reading it takes that long.
       await new Promise((r) => setTimeout(r, (window as unknown as { __slowHistory?: number }).__slowHistory ?? 0));
       // `cursor`: with the cursor the first poll reads on from, as the core answers the host.
-      if ((args as { cursor?: unknown }).cursor === true && !guestIn(a.id)) return polled("chat_history", a.id, asRead(a.id, thread(a.id)), undefined);
+      if ((args as { cursor?: unknown }).cursor === true && !guestIn(a.id)) return polled("chat_history", a.id, asRead(a.id, thread(a.id)), (args as { since?: unknown }).since);
       return wire("chat_history", referImages(a.id, asRead(a.id, thread(a.id))));
     case "chat_image":
       if (params.has("slowimages")) await new Promise((r) => setTimeout(r, Number(params.get("slowimages")) || 1500));
@@ -2315,10 +2326,15 @@ mockIPC(async (cmd, args) => {
       }
       return agentSnapshot("chat_agent_action", input.id, thread(input.id), (args as { since?: unknown }).since);
     }
-    // The dock badge shows in the tab title; banners are kept in window.__banners, and
+    // The window's title and the dock badge both show in the tab's title; banners are kept in window.__banners, and
     // window.__clickBanner(i) stands in for a click on one.
     case "set_badge":
-      document.title = args && (args as { count: number | null }).count ? `(${(args as { count: number }).count}) Yoke` : "Yoke";
+      mockBadge = (args as { count: number | null } | undefined)?.count ?? 0;
+      document.title = mockBadge ? `(${mockBadge}) ${mockTitle}` : mockTitle;
+      return null;
+    case "set_title":
+      mockTitle = (args as { title: string }).title;
+      document.title = mockBadge ? `(${mockBadge}) ${mockTitle}` : mockTitle;
       return null;
     case "notify": {
       const w = window as unknown as { __banners?: unknown[]; __clickBanner?: (i: number) => void };
@@ -3556,6 +3572,10 @@ mockIPC(async (cmd, args) => {
       // A PDF: a picture of its first page, as sips draws one.
       if (/\.pdf$/i.test(path)) return { path, name: path.split("/").pop(), thumb: mockPdfPage(0, 160), image: mockPdfPage(0, 792) };
       return { path, name: path.split("/").pop(), ...(/\.(png|jpe?g|gif|heic|webp)$/i.test(path) ? { thumb, image: thumb } : {}) };
+    }
+    case "document_read": {
+      if (String(a.path).endsWith("gone.md")) throw { kind: "refused", message: "There is no such document in the project's folder." };
+      return { name: String(a.path).split("/").pop(), text: "# Autonomy by role\n\n**Verdict:** go ahead, one role at a time.\n\n| Role | Level |\n|---|---|\n| Owner | YOLO |\n| Guest | Intern |\n\n- Caps only ever lower a level.\n- An unknown role gets nothing.\n\nNext: [the plan](plan.md)." };
     }
     case "reveal_file": {
       if (mockStop.stopped) throw { kind: "stopped", message: "Everything is stopped. Resume to show a file in Finder." };

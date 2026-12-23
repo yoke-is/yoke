@@ -38,3 +38,7 @@ it("bounds long quotes while retaining the original link identity", () => {
   expect(decoded.text).toContain("[Quote shortened]");
   expect(decoded.id).toBe(ref.id);
 });
+
+it("quotes a link to a local document by its words, never where the file is", () => {
+  expect(quoteText("See [the plan](/Users/ada/site/docs/plan.md)")).toBe("See the plan");
+});

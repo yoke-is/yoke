@@ -98,6 +98,7 @@ import { discussionSignature, withComments, type DiscussionLine } from "./epicDi
 import { CanvasIcon, icon } from "./components/icons";
 import type { SecretLinkTarget } from "./components/secretLinkButton";
 import { codeBlock, codeChip, codeRuns } from "./components/codeSnippet";
+import { docLink } from "./components/docLink";
 import { isDrag } from "./drag/selection";
 import { beadContext, CONTEXT_ATTR, epicContext } from "./context";
 import { isUnreachable, plainWords, type Project, type UiError } from "./logic";
@@ -2874,6 +2875,7 @@ class Board {
         link.addEventListener("keydown", (e) => { if (e.key === "Enter") open(); });
         return [link];
       }
+      if (x.kind === "doc") return [docLink(x.path, [inlineText(x.children)], { call: this.call, project: this.project.id, guest: !!this.room })];
       return [h(x.kind, {}, ...inline(x.children))];
     });
     const draw = (b: Block): HTMLElement[] => {

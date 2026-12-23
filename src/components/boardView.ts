@@ -24,6 +24,7 @@ import { pageDeployAccess } from "./pageDeploy";
 import { beadChip } from "./beadChip";
 import { copyAnswers, copyLines, refKind, type BdCopy, type CopyRef } from "../bdCopyLogic";
 import { secretLinkButton } from "./secretLinkButton";
+import "./projectRegistry.css";
 import { voiceNoteButton } from "./voiceNoteButton";
 import { mayAddToLibrary } from "./libraryView";
 import { libraryRuns } from "./libraryPill";
