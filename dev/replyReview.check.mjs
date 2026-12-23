@@ -42,11 +42,11 @@ try {
   await thread.getByText('Can we publish?').first().waitFor();
   let chat = await thread.innerText();
   // Each question's answer is in the thread beside the channel.
-  for (const [ask, answer] of [['Are the launch notes ready?', 'The launch notes are ready to share.'], ['Is legal done?', 'Legal has signed off.'], ['Can we publish?', 'Publish once the build passes.']]) {
+  for (const [i, [ask, answer]] of [['Are the launch notes ready?', 'The launch notes are ready to share.'], ['Is legal done?', 'Legal has signed off.'], ['Can we publish?', 'Publish once the build passes.']].entries()) {
     const panel = await openReplies(page, ask);
     await panel.getByText(answer).waitFor();
     chat += `\n${await panel.innerText()}`;
-    await page.screenshot({ path: join(out, `${tag}-chat.png`) });
+    await page.screenshot({ path: join(out, `${tag}-chat-${i + 1}.png`) });
     await closeReplies(page);
   }
 
