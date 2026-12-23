@@ -23,11 +23,14 @@ try {
   assert.equal(await bar.evaluate((el) => getComputedStyle(el).opacity), '1', 'toolbar shown on hover');
   await page.screenshot({ path: `${out}/1-hover-toolbar.png` });
 
-  await bar.getByRole('button', { name: 'Thumbs up' }).click();
+  // By keyboard: the button pressed keeps the focus once the chat has drawn the reaction.
+  await bar.getByRole('button', { name: 'Thumbs up' }).focus();
+  await page.keyboard.press('Enter');
   const fresh = panel.locator('.message-media', { has: page.locator('img[alt="Option A"]') }).first();
   await fresh.locator('.image-reactions').waitFor({ timeout: 5000 });
   assert.equal(await fresh.locator('.image-reactions').getAttribute('aria-label'), '1 thumbs up');
   assert.equal(await fresh.getByRole('button', { name: 'Thumbs up' }).getAttribute('aria-pressed'), 'true');
+  assert.equal(await fresh.getByRole('button', { name: 'Thumbs up' }).evaluate((b) => b === document.activeElement), true, 'focus stays on the pressed button');
   await page.mouse.move(5, 5);
   await fresh.scrollIntoViewIfNeeded();
   await page.screenshot({ path: `${out}/2-reaction-shown.png` });

@@ -639,7 +639,7 @@ export function threadMessages(p: Project, root: string): { top: Node[]; replies
   const { groups, threads } = channelThreads(p);
   const first = groups.find(([t]) => t.id === root);
   if (!first) return null;
-  drawing = { project: p.id, threads };
+  drawing = { project: p.id, threads, panel: true };
   const { draw, done } = keeper(p, `${p.id}|thread`, knownMentions(p, "host"));
   const replies = threads.under.get(root) ?? [];
   const top: Node[] = [];
@@ -677,8 +677,8 @@ function quotesItsThread(p: Project, t: Turn): boolean {
   return !!ref && ref.image === undefined && drawing?.project === p.id && drawing.threads.top(t.id) !== t.id && drawing.threads.top(ref.id) === drawing.threads.top(t.id);
 }
 
-/** The threads of the messages being drawn. */
-let drawing: { project: string; threads: Threads } | null = null;
+/** The threads of the messages being drawn, and whether they go in the thread panel rather than the chat. */
+let drawing: { project: string; threads: Threads; panel?: boolean } | null = null;
 
 /** What a turn's build did besides making nodes, done again each draw it is kept. */
 type Replay = (prompts: RailPrompt[]) => void;
@@ -1388,7 +1388,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
       h(
         "div",
         { class: "bubble" },
-        ...sentWords(p, body, roster, `${p.id}:${t.id}`, mine ? undefined : imageTools(p, t.id)),
+        ...sentWords(p, body, roster, `${p.id}:${t.id}`, mine ? undefined : imageTools(p, t.id, drawing?.panel)),
         // A guest's message names its files itself: the host's Finder never goes where a guest points it.
         files ? sentAttachmentStrip(
           files.files, p.id, hostFiles, t.id,
@@ -1440,7 +1440,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
           addToLibrary: keepMessageAction(p.id, replyKey, () => copyableReply(r.text)),
         })),
       reading ? readingCardView(target ?? p, reading, who, (id) => showInChat(p.id, id)) : null,
-      h("div", { class: "reply-body" }, ...paragraphs(p, display, `${p.id}:${replyKey}`, imageTools(p, replyKey))),
+      h("div", { class: "reply-body" }, ...paragraphs(p, display, `${p.id}:${replyKey}`, imageTools(p, replyKey, drawing?.panel))),
       who === HELP && isGreeting(r.text) ? helpOffers(p) : null,
       reactionRow(p, replyKey),
       roleIn(p.id) === "host" && !t.bot && r.isFinal ? unblockDecision(r.text, summary => writeDecisionChange(p, replyKey, summary)) : null,

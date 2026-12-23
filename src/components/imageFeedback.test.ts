@@ -117,7 +117,57 @@ describe("an image's feedback toolbar", () => {
     el.querySelector<HTMLButtonElement>('[aria-label="Thumbs down"]')!.click();
     await flush();
     expect(chat.sendError.get("p")).toBe("Couldn't send your reaction. Try again.");
-    expect(el.querySelector<HTMLButtonElement>('[aria-label="Thumbs down"]')!.disabled).toBe(false);
+    expect(el.querySelector<HTMLButtonElement>('[aria-label="Thumbs down"]')!.hasAttribute("aria-disabled")).toBe(false);
+  });
+
+  it("sends one reaction however often the chat is redrawn before it is through", async () => {
+    let through = (_: boolean) => {};
+    sendMessage.mockImplementationOnce(() => new Promise<boolean>((r) => { through = r; }));
+    const button = (el: HTMLElement, name: string) => el.querySelector<HTMLButtonElement>(`[aria-label="${name}"]`)!;
+    button(await toolbar(), "Thumbs up").click();
+    const redrawn = await toolbar();
+    button(redrawn, "Thumbs up").click();
+    button(redrawn, "Thumbs down").click();
+    await flush();
+    expect(sendMessage).toHaveBeenCalledOnce();
+    expect(button(redrawn, "Thumbs up").getAttribute("aria-disabled")).toBe("true");
+    // The message's other image isn't held up.
+    const other = await toolbar(1);
+    expect(button(other, "Thumbs up").hasAttribute("aria-disabled")).toBe(false);
+    // The buttons drawn meanwhile work again once it is through.
+    through(false);
+    await flush();
+    expect(button(redrawn, "Thumbs down").hasAttribute("aria-disabled")).toBe(false);
+    button(redrawn, "Thumbs down").click();
+    await flush();
+    expect(sendMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the keyboard on the pressed button through the send and the redraw after it", async () => {
+    const { keepingFocus } = await import("../dom");
+    const { imageTools } = await import("./imageFeedback");
+    const { messageImage } = await import("./messageImage");
+    // The thread's first message is on the page twice: in the chat, and in the thread panel.
+    const chatCopy = document.createElement("div");
+    const threadCopy = document.createElement("div");
+    const fill = () => {
+      chatCopy.replaceChildren(messageImage(PNG, "After", "p", imageTools(p as never, "m1#0"), 2));
+      threadCopy.replaceChildren(messageImage(PNG, "After", "p", imageTools(p as never, "m1#0", true), 2));
+    };
+    document.body.replaceChildren(chatCopy, threadCopy);
+    for (const at of [chatCopy, threadCopy]) for (const name of ["Thumbs up", "Thumbs down"]) {
+      fill();
+      const button = () => at.querySelector<HTMLButtonElement>(`[aria-label="${name}"]`)!;
+      const pressed = button();
+      pressed.focus();
+      pressed.click();
+      expect(pressed.disabled).toBe(false);
+      expect(document.activeElement).toBe(pressed);
+      keepingFocus(fill);
+      expect(button()).not.toBe(pressed);
+      expect(document.activeElement).toBe(button());
+      await flush();
+    }
   });
 
   it("gives a guest reactions but not Annotate, which attaches from the host's Mac", async () => {
