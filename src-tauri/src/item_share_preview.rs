@@ -25,6 +25,16 @@ pub struct Preview {
     pub text: String,
 }
 
+/// What of `text` the card of the link to message `id` may show: a whole thread's (`thread-` and its
+/// first message's id) shows only the first message, up to the line `threadText` in
+/// src/threadLogic.ts puts between two, so later ones never leave this Mac unencrypted.
+pub fn first_message<'a>(id: &str, text: &'a str) -> &'a str {
+    match text.split_once("\n\n---\n\n") {
+        Some((first, _)) if id.starts_with("thread-") => first,
+        _ => text,
+    }
+}
+
 /// Who the text names, from what the window sends: the project's mention table `who` (agents'
 /// names and people's handles) and its members' full names, from which the redactor also finds
 /// their first names and handles.
@@ -140,6 +150,14 @@ mod tests {
             "{}",
             preview.text
         );
+    }
+
+    #[test]
+    fn a_threads_card_shows_only_its_first_message() {
+        let text = "Ship it?\n\n---\n\n**Dana** · Dec 23\n\nNot yet";
+        assert_eq!(first_message("thread-01A", text), "Ship it?");
+        assert_eq!(first_message("thread-01A", "Ship it?"), "Ship it?");
+        assert_eq!(first_message("01A", text), text);
     }
 
     #[test]
