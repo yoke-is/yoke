@@ -262,15 +262,16 @@ function moveTo(project: string, channel: string) {
   if (settings?.project === project && settings.channel !== channel) shutSettings();
 }
 
-/** Asks where words written for `was` go, with a button for each channel; `pick` gets the answer. */
-export function whereLine(project: string, was: { channel: string; gone: boolean }, words: boolean, pick: (channel: string) => void): HTMLElement {
+/** Asks where words written for `was` go, with a button for each channel, or for `only`, where they
+ *  can go nowhere else (a thread's channel); `pick` gets the answer. */
+export function whereLine(project: string, was: { channel: string; gone: boolean }, words: boolean, pick: (channel: string) => void, only?: string): HTMLElement {
   const name = channelName(project, was.channel);
   const said = was.channel === UNPLACED
     ? "Yoke doesn’t know which channel this sketch was drawn in. Choose where your message goes:"
     : was.gone
     ? `${name} is gone, or you’re not in it any more. ${words ? "Your message is still here and hasn’t been sent. Choose where it goes:" : "Choose another channel:"}`
     : `You wrote this message for ${name}. Choose where it goes:`;
-  const channels = (known(project) ?? ONLY_GENERAL).channels;
+  const channels = (known(project) ?? ONLY_GENERAL).channels.filter((c) => only === undefined || c.id === only);
   return h("div", { class: "words-for", role: "group", "aria-label": "Choose a channel" },
     h("p", { class: "words-for-said", role: "status" }, said),
     h("div", { class: "words-for-channels" }, ...channels.map((c) => {

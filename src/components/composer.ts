@@ -352,7 +352,7 @@ function whereFor(p: Project, words: boolean): HTMLElement | null {
   return was && whereLine(p.id, was, words, (channel) => {
     choose(p.id, channel);
     built?.text.focus();
-  });
+  }, placeOf(p.id) ? currentChannel(p.id) : undefined);
 }
 
 /** A Viewer's composer: greyed, with nothing to type into or send. */

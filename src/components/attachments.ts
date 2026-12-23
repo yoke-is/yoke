@@ -344,7 +344,7 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
         image.name = sketchName(draft);
         image.sketch = /Sketch-([^/]+)\.png$/.exec(frozen.path)?.[1];
         if (unknown) [image, editable].forEach((f) => unplaced.add(f));
-        const id = holding(p, writtenIn());
+        const id = holding(p, { ...writtenIn(), thread: sketchPlace(p.id) });
         files.set(id, adding(adding(attached(id), image), editable));
         notes.delete(id);
         render();
