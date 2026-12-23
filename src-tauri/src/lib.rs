@@ -178,6 +178,7 @@ type GuestState<'a> = State<'a, Arc<guest::Guest>>;
 #[cfg(test)]
 const HOST_ONLY: &[&str] = &[
     "agent_sessions",
+    "autoscale_announced",
     "autoscale_kept",
     "autoscale_set",
     "autoscale_state",
@@ -4582,6 +4583,14 @@ async fn autoscale_kept(
     let r = Arc::clone(r.inner());
     blocking(&b, move |_| {
         r.keep(kept).map_err(|e| BridgeError::Failed(e).into())
+    })
+    .await
+}
+#[tauri::command]
+async fn autoscale_announced(b: State<'_, Bridge>, r: State<'_, Arc<autoscale::Runner>>) -> R<()> {
+    let r = Arc::clone(r.inner());
+    blocking(&b, move |_| {
+        r.announced().map_err(|e| BridgeError::Failed(e).into())
     })
     .await
 }
@@ -9592,6 +9601,7 @@ pub fn run() {
             autoscale_state,
             autoscale_set,
             autoscale_kept,
+            autoscale_announced,
             autoscale_undo,
             set_allocation,
             ai_status,

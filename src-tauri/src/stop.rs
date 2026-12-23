@@ -1301,6 +1301,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "stream_stop",
     // Reads the latest move from the log; moving back is refused.
     "agent_last_move",
+    "autoscale_announced",
     "autoscale_kept",
     "autoscale_set",
     "autoscale_state",

@@ -74,6 +74,10 @@ pub struct State {
     /// The person set the switch, or turned it off with Undo. Until then staffing is on.
     #[serde(default)]
     chosen: bool,
+    /// The one-time note that an update switched staffing on is still owed: until the person
+    /// closes it, sets the switch or presses Undo.
+    #[serde(default)]
+    announce: bool,
     pub note: String,
     pub last: Option<Change>,
     pub pending: Option<Change>,
@@ -794,12 +798,22 @@ impl Runner {
     pub(crate) fn state(&self) -> Result<State> {
         let saved: Option<State> =
             store::read_json(&self.dir.join(FILE)).map_err(|e| e.to_string())?;
+        let existed = saved.is_some();
         let mut s = saved.unwrap_or_default();
         if !s.enabled && !s.chosen {
             s.chosen = self.was_on(&s);
             s.enabled = !s.chosen;
+            // Every save starts from this state, so the note is kept with the switch it is about.
+            s.announce = existed && s.enabled;
         }
         Ok(s)
+    }
+    /// The person closed the note that staffing is on by default.
+    pub(crate) fn announced(&self) -> Result<()> {
+        let _lock = self.lock.lock().map_err(|e| e.to_string())?;
+        let mut s = self.state()?;
+        s.announce = false;
+        self.save(&s)
     }
     /// Whether staffing was ever on, for a file from before `chosen` was kept: that Yoke saved
     /// `enabled: false` for everyone it kept a researcher for, touched or not. It made any other
@@ -826,6 +840,7 @@ impl Runner {
         let mut s = self.state()?;
         s.enabled = enabled;
         s.chosen = true;
+        s.announce = false;
         if !enabled && !self.inflight.load(Ordering::SeqCst) {
             s.pending = None;
         }
@@ -1047,6 +1062,7 @@ impl Runner {
             let mut state = self.state()?;
             state.enabled = false;
             state.chosen = true;
+            state.announce = false;
             self.save(&state)?;
             if state.pending.is_some() {
                 return Err(
@@ -3617,6 +3633,68 @@ mod tests {
             !enabled("null", None, Some("{".into())),
             "a log it can't read"
         );
+    }
+    #[test]
+    fn staffing_an_update_switched_on_is_announced_until_the_person_answers() {
+        const OFF: &str = r#"{"enabled":false,"note":"","last":null,"pending":null}"#;
+        let w = Fake {
+            paused: std::cell::Cell::new(false),
+            fail: false,
+            calls: Default::default(),
+        };
+        let from = |file: Option<&str>| {
+            let d = tempfile::tempdir().unwrap();
+            if let Some(file) = file {
+                std::fs::write(d.path().join(FILE), file).unwrap();
+            }
+            d
+        };
+        // As the window reads it, after a restart.
+        let owed = |d: &tempfile::TempDir| {
+            let s = Runner::new(d.path()).state().unwrap();
+            serde_json::to_value(shown(s, None)).unwrap()["announce"] == true
+        };
+
+        // Still owed after a pass that saves the switch and adds an agent, and after a Keep.
+        let d = from(Some(OFF));
+        assert!(owed(&d));
+        Runner::new(d.path()).tick(&w, 100).unwrap();
+        assert_eq!(w.calls.borrow().len(), 1);
+        Runner::new(d.path()).keep(BTreeSet::new()).unwrap();
+        assert!(owed(&d), "nobody has closed it");
+        // Closed once, it stays closed, and staffing stays on.
+        Runner::new(d.path()).announced().unwrap();
+        Runner::new(d.path()).tick(&w, 160).unwrap();
+        assert!(!owed(&d));
+        assert!(Runner::new(d.path()).state().unwrap().enabled);
+
+        // Closed before anything else saved the file.
+        let d = from(Some(OFF));
+        Runner::new(d.path()).announced().unwrap();
+        assert!(!owed(&d));
+        assert!(Runner::new(d.path()).state().unwrap().enabled);
+
+        // The person found the switch themselves.
+        for enabled in [true, false] {
+            let d = from(Some(OFF));
+            Runner::new(d.path()).set(enabled).unwrap();
+            assert!(!owed(&d), "set to {enabled}");
+        }
+        let d = from(Some(OFF));
+        assert!(Runner::new(d.path()).undo(&w, 100).is_err());
+        assert!(!owed(&d), "Undo turned it off");
+
+        // Nothing changed for these.
+        let d = from(None);
+        Runner::new(d.path()).keep(BTreeSet::new()).unwrap();
+        assert!(!owed(&d), "a new install");
+        let on = OFF.replace("false", "true");
+        assert!(!owed(&from(Some(&on))), "already on");
+        let chosen = OFF.replace("{", r#"{"chosen":true,"#);
+        assert!(!owed(&from(Some(&chosen))), "turned off");
+        let d = from(Some(OFF));
+        std::fs::write(d.path().join(LOG), "{").unwrap();
+        assert!(!owed(&d), "left off");
     }
     #[test]
     fn off_acknowledges_but_does_not_repeat_uncertain_action() {

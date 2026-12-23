@@ -1,12 +1,14 @@
 import type { Call } from "./settings";
 import { autoRetire } from "./agents";
+import { staffingRead } from "./components/staffingNote";
+import { h } from "./dom";
 import { settingsHelp } from "./settingsDetails";
 
-interface Staffing { enabled: boolean; note: string; last: unknown | null; pending: unknown | null }
+interface Staffing { enabled: boolean; announce?: boolean; note: string; last: unknown | null; pending: unknown | null }
 /** Staffing is on until the person turns it off; failed requests reload the backend before showing a saved preference. */
 export function autoscaleSection(call: Call): HTMLElement {
   const section = document.createElement("section");
-  const title = document.createElement("h2"); title.textContent = "Automatic staffing";
+  const title = h("h2", {}, "Automatic staffing");
   const label = document.createElement("label"); label.className = "check";
   const enabled = document.createElement("input"); enabled.type = "checkbox"; enabled.disabled = true;
   enabled.setAttribute("aria-label", "Automatic staffing");
@@ -15,7 +17,7 @@ export function autoscaleSection(call: Call): HTMLElement {
   const undo = document.createElement("button"); undo.type = "button"; undo.textContent = "Undo last staffing change"; undo.disabled = true; undo.hidden = true;
   const refresh = document.createElement("button"); refresh.type = "button"; refresh.textContent = "Refresh staffing status";
   let saved: Staffing | null = null;
-  const show = (s: Staffing) => { saved = s; enabled.checked = s.enabled; enabled.disabled = false; undo.hidden = !s.last; undo.disabled = !!s.pending; note.textContent = s.note || (s.enabled ? "Automatic staffing is on. It waits for ready work and spare capacity." : "Automatic staffing is off."); };
+  const show = (s: Staffing) => { saved = s; staffingRead(s); enabled.checked = s.enabled; enabled.disabled = false; undo.hidden = !s.last; undo.disabled = !!s.pending; note.textContent = s.note || (s.enabled ? "Automatic staffing is on. It waits for ready work and spare capacity." : "Automatic staffing is off."); };
   const run = async (command: string, args?: Record<string, unknown>) => {
     enabled.disabled = true; undo.disabled = true; refresh.disabled = true;
     try { if (command === "autoscale_set" && args?.enabled) await call("autoscale_kept", { kept: [...autoRetire.kept] }); const s = await call<Staffing>(command, args); if (!s) throw new Error("Unavailable"); show(s); }
