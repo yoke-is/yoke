@@ -119,6 +119,11 @@ fn a_project_already_on_linear_loads_edits_syncs_and_switches_back() {
     listed[0].comment_count = Some(1);
     let times = beads::last_comments_in(&b, &p, &listed, &["ENG-2".into()]);
     assert_eq!(times.get("ENG-2"), Some(&None));
+    let key = keychain::get(SERVICE, &id).unwrap().unwrap();
+    keychain::delete(SERVICE, &id).unwrap();
+    let times = beads::last_comments_in(&b, &p, &listed, &["ENG-2".into()]);
+    assert_eq!(times.get("ENG-2"), Some(&None), "nor without its key");
+    keychain::set(SERVICE, &id, &key).unwrap();
     let title = Write::Title {
         title: "New plan".into(),
     };

@@ -259,7 +259,9 @@ class Board {
   };
   /** Task id → its newest comment's time, which `updated_at` doesn't count (host only). */
   private lastComments = new Map<string, string>();
-  /** In-progress tasks whose comments couldn't be read and that have no earlier time: their age isn't known. */
+  /** In-progress tasks whose comments were read, now or earlier, and those never read yet because each
+   *  try failed: the age of these isn't known. */
+  private agesRead = new Set<string>();
   private ageUnknown = new Set<string>();
   /** The list version whose comment times were read, and whether a read runs or is owed. */
   private lastCommentsVersion: string | null | undefined = undefined;
@@ -1743,12 +1745,12 @@ class Board {
       const first = this.readingAges();
       this.lastCommentsVersion = unread.length ? null : version;
       const next = new Map(Object.entries(got).filter((e): e is [string, string] => typeof e[1] === "string"));
-      const unknown = new Set<string>();
       for (const id of unread) {
         const had = this.lastComments.get(id);
         if (had) next.set(id, had);
-        else unknown.add(id);
       }
+      const unknown = new Set(unread.filter((id) => !this.agesRead.has(id)));
+      this.agesRead = new Set(ids.filter((id) => !unknown.has(id)));
       const same = next.size === this.lastComments.size && [...next].every(([k, v]) => this.lastComments.get(k) === v) && unknown.size === this.ageUnknown.size && [...unknown].every((id) => this.ageUnknown.has(id));
       this.lastComments = next;
       this.ageUnknown = unknown;

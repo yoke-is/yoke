@@ -1446,7 +1446,9 @@ pub fn blocked_comments(
 
 /// The list as a room's snapshot carries it: each in-progress task, not an epic, with
 /// `last_comment`, its newest comment time, or null when it has none, so a guest's Board tells
-/// when it last moved as the host's does (`last_comments`).
+/// when it last moved as the host's does (`last_comments`). Null too when its comments couldn't be
+/// read, so a guest sees its `updated_at` alone: a guest's Board takes a list without the field for
+/// one from a host that sends no times.
 pub fn with_last_comments(
     beads: Vec<Bead>,
     last: impl FnOnce(&[Bead], &[String]) -> LastTimes,

@@ -363,14 +363,22 @@ describe("reading comment times", () => {
       expect(shown(el)).toEqual(["t-2"]);
     });
 
-    it("takes a card's age away and gives it back as its first comment fails to read and then doesn't", async () => {
+    it("keeps the age of a card that had no comments when its first one can't be read", async () => {
       const { el, store, poll } = await reading([task("t-1", old), task("t-2", old)], { "t-2": ago(HOUR) });
-      expect(age(el, "t-1")).toBe("Last update 3 days ago");
       store.version = "v2";
-      store.answers = { "t-1": null, "t-2": ago(HOUR) };
+      for (const at of [2 * HOUR, HOUR]) {
+        store.answers = { "t-1": null, "t-2": ago(at) };
+        await poll();
+        expect(age(el, "t-1")).toBe("Last update 3 days ago");
+      }
+      store.answers = { "t-1": ago(60_000), "t-2": ago(HOUR) };
       await poll();
-      expect(age(el, "t-1"), "it has a comment newer than that").toBeNull();
-      // The comment was deleted.
+      expect(age(el, "t-1")).toBe("Last update 1 minute ago");
+    });
+
+    it("gives an unknown age as soon as the task is found to have no comments", async () => {
+      const { el, store, poll } = await reading([task("t-1", old), task("t-2", old)], { "t-1": null, "t-2": ago(HOUR) });
+      expect(age(el, "t-1")).toBeNull();
       store.answers = { "t-2": ago(HOUR) };
       await poll();
       expect(age(el, "t-1")).toBe("Last update 3 days ago");
