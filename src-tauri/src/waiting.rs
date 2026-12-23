@@ -57,6 +57,9 @@ pub struct Entry {
     /// Its copy in the folder, while its own ticket waits.
     #[serde(default)]
     pub copy: Copied,
+    /// It went again to the agent that replaced the one it was sent to, which `agent` now names.
+    #[serde(default)]
+    pub moved: bool,
 }
 
 /// Whether a message that is a ticket of its own has a copy in the folder.
@@ -75,6 +78,20 @@ impl Entry {
     /// Whether it is a ticket of its own now, rather than answered in the one it joined.
     pub fn own_ticket(&self) -> bool {
         self.first || self.resent
+    }
+
+    /// This message as it goes to `agent`, which took over from its own: the folder its words
+    /// name is that agent's.
+    pub fn for_replacement(&self, agent: &str) -> Entry {
+        let folder_of = |agent| format!("{}/", folder(&self.project, agent));
+        Entry {
+            agent: agent.into(),
+            body: self
+                .body
+                .replace(&folder_of(&self.agent), &folder_of(agent)),
+            moved: true,
+            ..self.clone()
+        }
     }
 
     fn is(&self, other: &Entry) -> bool {
@@ -305,6 +322,7 @@ mod tests {
             resent: false,
             first: false,
             copy: Copied::No,
+            moved: false,
         }
     }
 

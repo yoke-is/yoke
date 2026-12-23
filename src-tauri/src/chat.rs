@@ -1863,8 +1863,11 @@ impl Threads {
         }
         let route = ticket.and_then(|id| crate::limit_move::ticket_route(bridge.store(), to, id));
         let helper = front_desk::queued_helper(bridge, message)?;
+        let replacement = crate::waiting::kept(bridge.store().dir(), message)
+            .and_then(|e| crate::limit_move::waiting_replacement(bridge.store(), &e));
         let cook = helper
             .as_deref()
+            .or(replacement.as_deref())
             .or_else(|| route.as_ref().map(|r| r.cook.as_str()))
             .or(to_cook);
         let guest = (sender.role == Role::Guest).then_some(sender.name.as_str());

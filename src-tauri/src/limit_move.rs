@@ -1339,6 +1339,35 @@ pub(crate) fn ticket_route(store: &Store, project: &str, original: &str) -> Opti
     None
 }
 
+/// The agent that has `cook`'s work now: `cook`, or the last replacement in the moves logged since
+/// `since_ms`.
+fn agent_now(store: &Store, project: &str, cook: &str, since_ms: u64) -> Result<String> {
+    let mut name = cook.to_string();
+    for line in move_log(store)?
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+    {
+        // Only a finished move says what its replacement is called.
+        let Some(renamed) = line["renamed"].as_str() else {
+            continue;
+        };
+        let since = line["at"].as_u64().is_some_and(|at| at >= since_ms / 1000);
+        if since && line["project"] == project && line["cook"] == name.as_str() {
+            name = renamed.into();
+        }
+    }
+    Ok(name)
+}
+
+/// The agent that took over waiting message `e` from the one it was sent to, if one did: the one
+/// its ticket was handed to, or, when that ticket ended before the move, the agent's replacement.
+pub(crate) fn waiting_replacement(store: &Store, e: &crate::waiting::Entry) -> Option<String> {
+    let (agent, at) = ticket_route(store, &e.project, &e.ticket)
+        .map_or_else(|| (e.agent.clone(), e.at), |r| (r.cook, r.at));
+    let now = agent_now(store, &e.project, &agent, at).unwrap_or(agent);
+    (e.moved || now != e.agent).then_some(now)
+}
+
 /// The reported ids of `project`'s tickets that moves have handed to a replacement.
 fn handed_over(store: &Store, project: &str) -> Result<BTreeSet<String>> {
     let all: TicketRoutes = read_json(&store.dir().join(TICKET_ROUTES))?.unwrap_or_default();
