@@ -240,6 +240,7 @@ function buildTurns(events: ChatEvent[]): Turn[] {
       // No ticket, so no report: nothing waits on an answer.
       out.push(part(e, { id: e.id, at: e.at, text: e.text, to: e.to, label: e.label, cook: e.cook, replies: [], answered: true, steered: e.entered ? "entered" : "typed", author: e.author ?? HOST }));
     } else if (e.type === "posted") {
+      if (onlyExpired(e, e.text)) continue;
       const edit = postedEdit(e, e.text);
       const target = edit && posts.get(edit.of);
       if (edit && target && applyEdit(target.replies[0], e, edit.words)) continue;
@@ -807,6 +808,11 @@ const REVIEWS = /\n\n<!-- yoke:reviews (\S+) -->$/;
 /** An edit made before the reply was shown arrives in one text with the original after it. */
 const EDITED = /^([\s\S]*?)\n\n_Reviewer edit: ([^\n]*)_\n\n\*\*Original reply\*\*\n\n([\s\S]*?)(\n\n_Your checklist couldn't be updated\._)?$/;
 
+/** Whether `text` is only the notice earlier versions posted when no reviewer checked a message in
+ *  time. It says nothing about the message, which is in the thread. */
+const EXPIRED = /^Unreviewed: its reviewer is unavailable\.(?:\n\nReply check for msg-\S+\.)?$/;
+const onlyExpired = (e: object, text: string) => readOnce(e, text, "onlyExpired", (s) => EXPIRED.test(stripMarkers(s).trimEnd()));
+
 /** The posted message `text` corrects, and the words before the line that names it. */
 const postedEdit = (e: object, text: string) => readOnce(e, text, "postedEdit", (s) => {
   const m = POSTED_EDIT.exec(s);
@@ -846,6 +852,7 @@ function withEdits(turn: string, replies: ReplyPart[]): ReplyPart[] {
   const kept: ReplyPart[] = [];
   for (const r of replies) {
     const e = behind.get(r) ?? r;
+    if (onlyExpired(e, r.text)) continue;
     const edited = editedFirst(e, r.text);
     if (edited) {
       const as: ReplyPart = { ...r, text: edited.text, review: { ...edited.review } };
@@ -1178,7 +1185,8 @@ function findDrawnPlaces(events: ChatEvent[]): { key: string; place: number; edi
   own.forEach((k, i) => {
     if (!firstOf.has(k)) firstOf.set(k, i);
   });
-  const copies = own.map((k, i) => firstOf.get(k) !== i);
+  // So is the notice that no reviewer came, which names a message and changes nothing in it.
+  const copies = events.map((e, i) => firstOf.get(own[i]) !== i || ("text" in e && onlyExpired(e, e.text)));
   const edits = own.map((k, i) => keys[i] !== k && !copies[i]);
   const place = new Map<string, number>();
   keys.forEach((k, i) => {
