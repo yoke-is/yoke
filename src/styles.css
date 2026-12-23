@@ -192,6 +192,7 @@ input, select { font: inherit; color: inherit; }
 .side .add .icon { width: 20px; color: var(--faint); }
 .side .add[aria-current="page"], .side .add[aria-current="true"] { background: var(--side-sel); color: var(--ink); }
 .signin .actions { gap: 8px; }
+.signin .btn[aria-disabled="true"] { opacity: 0.55; cursor: default; }
 /* Every project stays in view of the choice: the list scrolls, the buttons under it don't. */
 .lost-projects ul { max-height: 38vh; overflow-y: auto; margin: 0 0 12px; padding: 0; list-style: none; border-top: 1px solid var(--rule); }
 .lost-projects li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; padding: 8px 0; border-bottom: 1px solid var(--rule); }

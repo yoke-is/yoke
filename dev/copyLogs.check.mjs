@@ -82,6 +82,46 @@ try {
     assert.deepEqual(errors, []);
     await context.close();
   }
+  // Signed out, Make a secret link asks for a sign-in over the dialog; Cancel makes no link, and signing in does.
+  const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2 });
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  const page = await context.newPage();
+  await page.goto(`${process.env.YOKE_MOCK_URL}?silent=1&update=none`);
+  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+  await page.keyboard.press('Meta+k');
+  await page.getByRole('combobox', { name: 'Search commands' }).fill('copy logs');
+  await page.getByRole('option', { name: /Copy logs/ }).waitFor();
+  await page.keyboard.press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Copy logs' });
+  await dialog.locator('button.copy-logs-copy:not(:disabled)').click();
+  await dialog.locator('button.copy-logs-make-link').click();
+  const step = page.getByRole('dialog', { name: 'Sign up or log in' });
+  await step.getByRole('heading', { name: 'Make a secret link' }).waitFor();
+  await page.screenshot({ path: `${out}/copy-logs-signed-out.png` });
+  await step.getByRole('button', { name: 'Close' }).click();
+  await step.waitFor({ state: 'detached' });
+  assert.equal(await dialog.locator('li.copy-logs-link').count(), 0, 'no link without a sign-in');
+  // By keyboard: focus moves into the step and stays there, Escape closes only it, and focus goes back.
+  const at = (sel) => page.evaluate((s) => !!document.activeElement?.closest(s), sel);
+  await dialog.locator('button.copy-logs-make-link').focus();
+  await page.keyboard.press('Enter');
+  await step.waitFor();
+  for (let i = 0; i < 5; i++) {
+    assert.equal(await at('.signin'), true, `focus is in the Sign in step after ${i} Tabs`);
+    await page.keyboard.press('Tab');
+  }
+  await page.keyboard.press('Escape');
+  await step.waitFor({ state: 'detached' });
+  assert.equal(await dialog.count(), 1, 'Escape leaves Copy logs open');
+  assert.equal(await at('button.copy-logs-make-link'), true, 'focus goes back to Make a secret link');
+  await page.keyboard.press('Enter');
+  await step.getByRole('button', { name: 'Log in' }).click();
+  await step.getByRole('button', { name: 'Waiting for your browser…' }).waitFor();
+  assert.equal(await at('.signin'), true, 'focus stays in the Sign in step while the browser is open');
+  await page.screenshot({ path: `${out}/copy-logs-waiting.png` });
+  await dialog.locator('li.copy-logs-link').waitFor();
+  await step.waitFor({ state: 'detached' });
+  await context.close();
   console.log('ok: Copy logs shows the cleaned log, copies exactly it on one press and keeps Tab inside, wide and narrow', { out });
 } finally {
   await browser.close();

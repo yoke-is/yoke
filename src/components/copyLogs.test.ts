@@ -11,6 +11,29 @@ const call = vi.fn((cmd: string, _args?: unknown) => {
 });
 const render = vi.fn();
 vi.mock("../app", () => ({ call, render }));
+// The Sign in step: signed in, the action runs at once; otherwise it waits in `asked` until a test signs in.
+let person: boolean;
+let asked: { what: string; then: () => void } | null;
+const signIn = () => {
+  const next = asked!;
+  person = true;
+  asked = null;
+  next.then();
+};
+vi.mock("../signin", () => {
+  const signedIn = (what: string, then: () => void) => (person ? then() : void (asked = { what, then }));
+  return {
+    signedIn,
+    awaitsSignIn: (what: string) => asked?.what === what,
+    dropSignIn: (what: string) => void (asked?.what === what && (asked = null)),
+    signInAgain: (e: { kind?: string }, what: string, then: () => void) => {
+      if (e?.kind !== "auth") return false;
+      person = false;
+      signedIn(what, then);
+      return true;
+    },
+  };
+});
 
 let written: string | null;
 let refuse: boolean;
@@ -69,6 +92,8 @@ const LINK = { url: `https://yoke.is/logs/${"ab".repeat(24)}`, expires_at: "2026
 
 describe("copy logs", () => {
   beforeEach(() => {
+    person = true;
+    asked = null;
     written = null;
     refuse = false;
     wroteInClick = false;
@@ -153,7 +178,7 @@ describe("copy logs", () => {
     press(mod);
     await vi.waitFor(() => expect(find(mod, "button.copy-logs-make-link")).not.toBeNull());
     expect(text(mod)).toContain(
-      "Uploads exactly the text above to yoke.is, where anyone with the link can read it. It expires in 7 days, and you can delete it sooner.",
+      "Uploads exactly the text above to yoke.is, where anyone with the link can read it. You need to be signed in: yoke.is keeps which Yoke account made the link, and doesn't show it to people who open it. The link expires in 7 days, and you can delete it sooner.",
     );
     expect(text(mod)).toContain("Copying sends nothing anywhere.");
     expect(call).not.toHaveBeenCalledWith("log_link_make");
@@ -180,10 +205,61 @@ describe("copy logs", () => {
   it("when yoke.is refuses, says why and lists no link", async () => {
     const mod = await copied();
     find(mod, "button.copy-logs-make-link")!.click();
-    pending.log_link_make[0].reject("You have 20 live log links. Delete one, then try again.");
-    await vi.waitFor(() => expect(text(mod)).toContain("You have 20 live log links. Delete one, then try again."));
+    pending.log_link_make[0].reject({ kind: "failed", message: "yoke.is has no room for more log links right now. Try again later." });
+    await vi.waitFor(() => expect(text(mod)).toContain("yoke.is has no room for more log links right now. Try again later."));
+    expect(asked).toBeNull();
     expect(find(mod, "button.copy-logs-link-delete")).toBeNull();
     expect(find(mod, "button.copy-logs-make-link")!.disabled).toBe(false);
+  });
+
+  it("signed out, asks to sign in and uploads nothing until then, once", async () => {
+    person = false;
+    const mod = await copied();
+    find(mod, "button.copy-logs-make-link")!.click();
+    expect(asked?.what).toBe("make a secret link");
+    expect(find(mod, "button.copy-logs-make-link")!.disabled).toBe(true);
+    mod.makeLink();
+    expect(call).not.toHaveBeenCalledWith("log_link_make");
+    signIn();
+    expect(pending.log_link_make).toHaveLength(1);
+    pending.log_link_make[0].resolve(LINK);
+    await vi.waitFor(() => expect(text(mod)).toContain(LINK.url));
+  });
+
+  it("closed before the sign-in is done, uploads nothing, even once reopened", async () => {
+    person = false;
+    const mod = await copied();
+    find(mod, "button.copy-logs-make-link")!.click();
+    const waited = asked!.then;
+    mod.escapeCopyLogs();
+    expect(asked).toBeNull();
+    mod.openCopyLogs();
+    waited();
+    expect(call).not.toHaveBeenCalledWith("log_link_make");
+  });
+
+  it("when the saved sign-in no longer works, asks again and then makes the link", async () => {
+    const mod = await copied();
+    find(mod, "button.copy-logs-make-link")!.click();
+    pending.log_link_make[0].reject({ kind: "auth", message: "signed out; sign in again" });
+    await vi.waitFor(() => expect(asked?.what).toBe("make a secret link"));
+    expect(text(mod)).not.toContain("signed out; sign in again");
+    signIn();
+    expect(pending.log_link_make).toHaveLength(2);
+    // Refused again right after signing in: said once, not asked about for ever.
+    pending.log_link_make[1].reject({ kind: "auth", message: "signed out; sign in again" });
+    await vi.waitFor(() => expect(text(mod)).toContain("Your sign-in wasn't accepted, so no link was made."));
+    expect(asked).toBeNull();
+    expect(find(mod, "button.copy-logs-make-link")!.disabled).toBe(false);
+  });
+
+  it("closed while a refused sign-in is on its way back, asks for nothing", async () => {
+    const mod = await copied();
+    find(mod, "button.copy-logs-make-link")!.click();
+    mod.escapeCopyLogs();
+    pending.log_link_make[0].reject({ kind: "auth", message: "signed out; sign in again" });
+    await new Promise((r) => setTimeout(r));
+    expect(asked).toBeNull();
   });
 
   it("closed while the link is made, stays closed; reopened, lists the link from this Mac", async () => {
