@@ -29,7 +29,7 @@ import { button, focusKeyed, h, keepingFocus, mount, type Child } from "../dom";
 import { pressInProgress } from "../pressHold";
 import { STILL, whenStill } from "../scrollStill";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project, type UiError } from "../logic";
-import { conciergeName, kindOf } from "../agentLogic";
+import { agentName, conciergeName, displayName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
 import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
@@ -256,11 +256,15 @@ export function mentionWorld(p: Project): MentionWorld {
   };
 }
 
-/** The agents `p` has had whose names nothing in `known` or its roster has now. Their names are
- *  drawn, never offered: a message can't go to one. */
+/** The agents `p` has had, by their own names and the ones they were given, that nothing in `known`
+ *  or its roster goes by now. Their names are drawn, never offered: a message can't go to one. */
 function leftAgents(p: Project, known: readonly Mentionable[]): Mentionable[] {
-  const taken = new Set([...known.map((m) => m.handle), ...rosterOf(p).map((a) => a.name)].map(handleKey));
-  return [...seenAgents(p.id, chat.threads.get(p.id) ?? [])].filter((name) => !taken.has(handleKey(name))).map((name) => ({ handle: name, project: p.id, label: name }));
+  const aliases = agents.aliases[p.id];
+  const taken = new Set([...known.map((m) => m.handle), ...rosterOf(p).flatMap((a) => [a.name, agentName(p, a, aliases)])].map(handleKey));
+  return [...seenAgents(p.id, chat.threads.get(p.id) ?? [])]
+    .flatMap((name) => [...new Set([name, displayName(name, aliases)])])
+    .filter((name) => !taken.has(handleKey(name)))
+    .map((name) => ({ handle: name, project: p.id, label: name }));
 }
 
 /** The pill of the agent named by `written` (its @name), or null when it names no agent: one of
@@ -1458,7 +1462,10 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   const name = sharedName ? `${label} (${t.cook ? `@${t.cook}` : target?.name ?? t.to})` : label;
   const replyNodes = (n: number, r: ReplyPart): Node[] => {
     // One span: the line is a flex row, which would set each pill apart from the words around it.
-    if (r.note) return [h("div", { class: "working note" }, h("span", {}, ...agentRuns(p, mentionRuns(p, [r.text], () => knownMentions(p)))))];
+    if (r.note) {
+      let mentions: Mentionable[] | undefined;
+      return [h("div", { class: "working note" }, h("span", {}, ...agentRuns(p, mentionRuns(p, [r.text], () => (mentions ??= knownMentions(p))))))];
+    }
     const out: Node[] = [];
     const who = r.from || name;
     const replyKey = `${t.id}#${n}`;
@@ -1803,12 +1810,15 @@ function agentRuns(p: Project, runs: (Node | string)[]): (Node | string)[] {
  *  a person's pill, an agent's pill, a group's name. Agents write people's names as they read
  *  them, so "@Mark Ku" is Mark Ku's pill. `known` is read once per message, when first needed. */
 function mentionRuns(p: Project, runs: (Node | string)[], known: () => Mentionable[]): (Node | string)[] {
+  let named: Mentionable[] | undefined;
   return runs.flatMap((run) => {
     if (typeof run !== "string" || !run.includes("@")) return [run];
+    named ??= [...known(), ...leftAgents(p, known())];
+    const drawn = named;
     const people = known().filter(isPersonMention);
     return spacedNameRuns(run, people).flatMap((spaced) => {
       if (typeof spaced !== "string") return [personMentionPill(p, spaced.mention, spaced.text)];
-      return splitMentions(spaced, [...known(), ...leftAgents(p, known())]).map(({ text, mention }) => {
+      return splitMentions(spaced, drawn).map(({ text, mention }) => {
         if (!mention) return text;
         const handle = text.slice(1);
         const person = people.find((k) => handleKey(k.handle) === handleKey(handle));

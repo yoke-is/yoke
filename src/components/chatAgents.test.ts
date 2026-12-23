@@ -110,6 +110,15 @@ describe("an agent's @name", () => {
   expect(view.querySelector("button.agent-pill")).toBeNull();
  });
 
+ it("stays a pill by the name the agent was given, once it has left", async () => {
+  const { agents } = await import("../agents");
+  agents.aliases.p = { "cx-9": "Hazel" };
+  const view = await draw([agent("wren")], [record("report", "cx-9", "AD"), ask("Did @hazel finish?"), answer("@Hazel did, as @cx-9.")]);
+  delete agents.aliases.p;
+  expect(pills(view)).toEqual(["@Hazel", "@Hazel", "@cx-9"]);
+  expect(view.querySelector("button.agent-pill")).toBeNull();
+ });
+
  it("leaves words that only look like a name as text", async () => {
   const view = await draw([agent("hazel")], [record("ticket", "outside", "researcher-1"), ask("Ask @nobody or @outside, not researcher-1, about @types/node and me@researcher-1.com"), answer("`@researcher-1` is code; @nobody isn't here.")]);
   expect(pills(view)).toEqual([]);

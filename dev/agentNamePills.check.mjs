@@ -47,7 +47,9 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
     assert.equal(await page.locator('span.agent-pill', { hasText: 'willow' }).count() > 0, true);
     assert.equal(await page.locator('button.agent-pill', { hasText: 'willow' }).count(), 0, 'one that left opens nothing');
     await lines.locator('button.agent-pill').click();
-    await page.locator('.agent-panel, aside.side-panel').first().waitFor({ timeout: 5000 });
+    const opened = page.locator('aside.side-panel[data-panel="agent"]');
+    await opened.waitFor({ timeout: 5000 });
+    assert.equal(await opened.locator('.side-panel-head h3').innerText(), here);
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();
