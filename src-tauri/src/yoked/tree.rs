@@ -178,13 +178,27 @@ pub fn tag_of(pid: i32) -> Option<String> {
 }
 
 #[cfg(test)]
-type Listing = fn() -> Option<Vec<Proc>>;
+pub(super) type Listing = fn() -> Option<Vec<Proc>>;
 
 #[cfg(test)]
 thread_local! {
     /// What [`listed`] answers on this test's thread, when set.
-    pub(super) static LISTING: std::cell::Cell<Option<Listing>> =
-        const { std::cell::Cell::new(None) };
+    static LISTING: std::cell::Cell<Option<Listing>> = const { std::cell::Cell::new(None) };
+}
+
+/// Run `f` with [`listed`] answering `listing` on this thread, and the real listing back after it
+/// even when it panics, since a test's clean-up lists processes too.
+#[cfg(test)]
+pub(super) fn with_listing(listing: Listing, f: impl FnOnce()) {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            LISTING.set(None);
+        }
+    }
+    let _reset = Reset;
+    LISTING.set(Some(listing));
+    f();
 }
 
 /// Every process this account can see; nothing when the kernel won't list them.
@@ -996,6 +1010,19 @@ int main(int argc, char **argv) {
         assert!(in_any(f.child, &[f.root()]));
         assert!(descends(&info, f.child, &[f.root()]));
         assert!(!descends(&info, std::process::id() as i32, &[f.root()]));
+    }
+
+    #[test]
+    fn a_real_child_of_an_agent_is_the_agents_while_processes_cant_be_listed() {
+        let f = Family::start();
+        with_listing(
+            || None,
+            || {
+                assert!(listed().is_none());
+                assert!(in_any(f.child, &[f.root()]));
+            },
+        );
+        assert!(listed().is_some());
     }
 
     #[cfg(target_os = "macos")]

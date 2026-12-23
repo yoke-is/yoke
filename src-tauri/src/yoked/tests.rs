@@ -6232,7 +6232,6 @@ fn global_stop_fails_and_ends_no_agent_when_the_processes_cant_be_listed() {
 
 #[test]
 fn the_apps_own_stop_gets_in_and_is_recorded_while_the_processes_cant_be_listed() {
-    use super::tree::LISTING;
     let home = tempfile::tempdir().unwrap();
     let pid = survivor(home.path(), "sleep 60\n");
     let _end = EndSession(pid);
@@ -6248,10 +6247,10 @@ fn the_apps_own_stop_gets_in_and_is_recorded_while_the_processes_cant_be_listed(
         crate::node_local::ask(&dir, "stop", json!({"agents_only": true}))
     });
     let (conn, _) = l.accept().unwrap();
-    LISTING.set(Some(unlisted));
-    assert!(super::tree::listed().is_none());
-    call::serve_one(conn, &n.shared, Timing::default());
-    LISTING.set(None);
+    super::tree::with_listing(unlisted, || {
+        assert!(super::tree::listed().is_none());
+        call::serve_one(conn, &n.shared, Timing::default());
+    });
     // The node's own answer to the Stop, not a closed connection.
     assert_eq!(
         app.join().unwrap().unwrap_err(),
