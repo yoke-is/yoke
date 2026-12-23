@@ -338,6 +338,9 @@ export function chatView(p: Project): HTMLElement {
   const channelsRead = jump?.project !== p.id || revealChannel(p.id, jump.key, jump);
   const switched = !!s.seen && s.seen.channel !== currentChannel(p.id);
   const place = switched ? changeChannel(s, left, currentChannel(p.id)) : left;
+  // The channel list, drawn with this redraw, puts a message on screen in another channel.
+  const drawn = switched ? [] : [...(s.seen?.ids ?? [])].filter((id) => !id.includes("#")).map((id) => ({ id }));
+  const refiled = channelTurns(p.id, drawn).length < drawn.length;
   // What the reader asked for doesn't wait for a scroll before it to end: another channel, a
   // message to go to, what a press in the thread changed. Older messages already waiting for it
   // (`next`) go on waiting.
@@ -467,8 +470,9 @@ export function chatView(p: Project): HTMLElement {
     if (shown?.project === p.id && Date.now() < shown.until) msg(shown.key)?.classList.add("shown");
     return target?.dataset.msg ?? null;
   };
-  if (!place.kept || (!STILL.ms && !readerScrolling(s))) {
-    // Nobody is scrolling a thread, or a channel, that is only now coming onto the page.
+  if (!place.kept || refiled || (!STILL.ms && !readerScrolling(s))) {
+    // Nobody is scrolling a thread, or a channel, that is only now coming onto the page. A message
+    // that isn't this channel's goes with the list's change, even from under a scroll.
     s.next = undefined;
     const target = show();
     // Selection can redraw a reattached thread before its scroll is restored. Use the

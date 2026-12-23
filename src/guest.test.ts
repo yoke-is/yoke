@@ -951,6 +951,24 @@ describe("tasks that concern the guest", () => {
     expect(asked()).toHaveLength(1);
   });
 
+  it("files a message that comes while the thread is read, by channels read after it", async () => {
+    const { chat } = await import("./chat");
+    const said = { type: "sent", id: "secret", at: 1, to: "r", label: "AD", text: "Let us settle the icon." };
+    const channels = { channels: [{ id: "general", name: "General" }, { id: "c-plans", name: "plans" }], placed: { secret: "c-plans" }, names: {} };
+    // The host's hand-out, which opens the message, lands between the two reads.
+    let landed = false;
+    app.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "guest_view") return view({ admitted: true, ...(landed ? { channels } : {}) });
+      if (cmd === "chat_history") { landed = true; return [said]; }
+      return [];
+    });
+    const drawn: unknown[] = [];
+    app.render.mockImplementation(() => void drawn.push([chat.threads.get("r")?.length, (app.state.joined as { channels?: unknown }).channels]));
+    frame();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(drawn).toEqual([[1, channels]]);
+  });
+
   it("ignores a guest view that resolves after another project was joined", async () => {
     let finish!: (result: ReturnType<typeof view>) => void;
     app.call.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));

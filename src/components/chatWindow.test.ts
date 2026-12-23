@@ -845,6 +845,42 @@ describe("after a slow redraw", () => {
   });
   const pass = (ms: number) => { now += ms; vi.advanceTimersByTime(ms); };
 
+  it("draws at once when the channels move a message on screen to another one", async () => {
+    const { chat } = await import("../chat");
+    const { chatView, dropScrollers } = await import("./chatView");
+    const { dropThread } = await import("../threadOpen");
+    dropScrollers(new Set());
+    dropThread();
+    const joined = { room: "w", member: "g1", name: "Sam", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] };
+    const channels = (placed: Record<string, string>) => ({ channels: [{ id: "general", name: "General" }, { id: "c-launch", name: "launch" }], placed, names: {} });
+    const state = app.state as Record<string, unknown>;
+    try {
+      state.joined = joined;
+      chat.threads.set("w", thread(3));
+      document.body.replaceChildren(chatView(p as never));
+      await Promise.resolve();
+      const box = document.querySelector<HTMLElement>(".thread")!;
+      expect(turnIds(box)).toEqual(["t0", "t1", "t2"]);
+      // The host's channels arrive: the list and the messages change in one piece of work.
+      state.joined = { ...joined, channels: channels({ t1: "c-launch" }) };
+      const view = chatView(p as never);
+      expect(view.querySelector('[data-channel="c-launch"]')).not.toBeNull();
+      expect(turnIds(box)).toEqual(["t0", "t2"]);
+      await Promise.resolve();
+      // Nothing on screen moves: a later change waits for a still page, as any redraw does.
+      state.joined = { ...joined, channels: channels({ t1: "c-launch", t9: "c-launch" }) };
+      chat.threads.set("w", [...thread(3), { type: "sent", id: "new", at: 90_000, to: "w", label: "AD", text: "New" }]);
+      chatView(p as never);
+      expect(turnIds(box)).toEqual(["t0", "t2"]);
+      await Promise.resolve();
+      pass(60);
+      expect(turnIds(box)).toEqual(["t0", "t2", "new"]);
+    } finally {
+      state.joined = null;
+      dropScrollers(new Set());
+    }
+  });
+
   /** A thread of 5 turns, the reader at the end; `freeze` redraws it with a new message, taking
    *  `ms`, while the reader scrolls to `to`, which the page hears only `after` it. */
   const shown = async (turns = 5) => {
