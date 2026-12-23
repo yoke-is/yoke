@@ -859,20 +859,22 @@ describe("the Memory view", () => {
       expect(memoryView(p).textContent).toContain(note);
     });
 
-    it("is still shown, with that note, when there is no other list to show", async () => {
+    it("is still shown, with that note, when it is newer than the list on screen", async () => {
       memory = { state: "no_key" };
       await drawn();
       heldLists = [];
       const el = reopen();
       await flush();
+      saved = saved.map((m) => (m.key === "never-idle" ? { ...m, text: "Changed by an agent" } : m));
       reopen();
       await flush();
       await answer(0, true);
       expect(row()).toContain("No agent is idle");
       await saveIn(el, "Newly saved");
       await answer(2, true);
-      await answer(1);
       expect(row()).toContain("No agent is idle");
+      await answer(1);
+      expect(row()).toContain("Changed by an agent");
       expect(memoryView(p).textContent).toContain("Saved, but couldn't reload the list: bd is busy");
     });
 
@@ -993,10 +995,9 @@ describe("the Memory view", () => {
       await flush();
       await saveIn(el, "Newly saved");
       await answer(1);
-      reopen();
-      await flush();
       await answer(0, true);
       expect(row()).toContain("Newly saved");
+      expect(memoryView(p).textContent).not.toContain("Couldn't refresh saved memories");
     });
 
     it("stays out of chat pills when storage was switched meanwhile", async () => {
