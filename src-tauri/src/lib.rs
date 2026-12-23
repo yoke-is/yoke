@@ -5664,8 +5664,9 @@ async fn library_make_memories(
 async fn memories_list(b: State<'_, Bridge>, id: String) -> R<Vec<beads::SavedMemory>> {
     blocking(&b, move |b| {
         let provider = b.store().storage(&id)?.memories;
+        let marked = saved_last::mark(b.store(), &id);
         let saved = beads::memories(b, &b.store().get_project(&id)?)?;
-        saved_last::keep(b.store(), &id, provider, &saved);
+        saved_last::keep(b.store(), &id, provider, &saved, marked);
         Ok(saved)
     })
     .await
@@ -5691,7 +5692,7 @@ async fn memory_save(
     blocking(&b, move |b| {
         let actor = b.host_author().name;
         Ok(b.store().with_memory(&id, provider, || {
-            beads::remember(
+            let done = beads::remember(
                 b,
                 &b.store().get_project(&id)?,
                 &key,
@@ -5699,7 +5700,9 @@ async fn memory_save(
                 priority,
                 &actor,
                 chat::now_ms(),
-            )
+            );
+            saved_last::changed(b.store(), &id);
+            done
         })?)
     })
     .await
@@ -5716,7 +5719,9 @@ async fn memory_forget(
     blocking(&b, move |b| {
         let actor = b.host_author().name;
         Ok(b.store().with_memory(&id, provider, || {
-            beads::forget(b, &b.store().get_project(&id)?, &key, &actor)
+            let done = beads::forget(b, &b.store().get_project(&id)?, &key, &actor);
+            saved_last::changed(b.store(), &id);
+            done
         })?)
     })
     .await
@@ -5733,7 +5738,9 @@ async fn memory_restore(
     blocking(&b, move |b| {
         let actor = b.host_author().name;
         Ok(b.store().with_memory(&id, provider, || {
-            beads::restore(b, &b.store().get_project(&id)?, &memory, &actor)
+            let done = beads::restore(b, &b.store().get_project(&id)?, &memory, &actor);
+            saved_last::changed(b.store(), &id);
+            done
         })?)
     })
     .await

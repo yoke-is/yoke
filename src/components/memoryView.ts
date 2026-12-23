@@ -221,6 +221,7 @@ async function load(p: Project, redraw = true) {
   const guest = isGuestIn(p.id);
   // A pill's memory is shown once, as soon as it is on the page.
   let asked = focusKey;
+  let showedOld = false;
   const land = (part: (got: Loaded) => void) => {
     // An answer from before a storage switch, for an earlier account, or overtaken by a later read.
     if (revision !== memoryRevision.get(p.id) || who !== account() || reads.get(p.id) !== mine) return;
@@ -228,8 +229,10 @@ async function load(p: Project, redraw = true) {
     if (!got) return;
     part(got);
     render();
-    // An old copy can't be edited yet: the pill is answered once its editor can open.
-    if (asked && asked === focusKey && revealFocus() && !got.old) asked = null;
+    // An old copy can't be edited yet: scroll to its row once, then again when its editor opens.
+    if (!asked || asked !== focusKey || (got.old && showedOld) || !revealFocus()) return;
+    if (got.old) showedOld = true;
+    else asked = null;
   };
   // Nothing read since Yoke opened: show what it last read before that.
   if (!guest && !Array.isArray(was?.saved)) void call<SavedMemory[] | null>("memories_last", { id: p.id }).then(
