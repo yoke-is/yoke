@@ -240,6 +240,9 @@ pub enum Event {
         at: u64,
         file: String,
         text: String,
+        /// The Concierge wrote it. Yoke's own notes are recorded as posts too, without this.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        by_concierge: bool,
     },
     /// One line of an @-bot exchange over Plow, recorded by the UI as it
     /// happens. `role`: "me" (the message, `id` = its own), "bot" (a reply to
@@ -1609,6 +1612,7 @@ impl Threads {
                         crate::reply_review::URGENT_MARKER,
                         unconfirmed_note(&label)
                     ),
+                    by_concierge: false,
                 })
             }
             Err(e) if desk.is_some() && crate::bridge::unknown_cook(&e) => {
@@ -1942,6 +1946,7 @@ impl Threads {
             id,
             at: now_ms(),
             text,
+            by_concierge: false,
         };
         self.append(thread, std::slice::from_ref(&event))?;
         Ok(event)
@@ -2936,6 +2941,7 @@ pub fn new_posts(events: &[Event], posts: Vec<Outgoing>, now: u64) -> Vec<Event>
             at: now,
             file: p.file,
             text: p.text,
+            by_concierge: true,
         })
         .collect()
 }
@@ -4899,7 +4905,7 @@ exit 5
         assert!(events.iter().any(|e| matches!(e, Event::Bot { text, .. } if text.starts_with("Not sent: only the Concierge"))));
         assert!(events
             .iter()
-            .any(|e| matches!(e, Event::Posted { text, .. } if text == "Research finished.")));
+            .any(|e| matches!(e, Event::Posted { text, by_concierge: true, .. } if text == "Research finished.")));
         assert!(outbox.join("sent/work.md").exists());
     }
 
@@ -5160,8 +5166,7 @@ exit 5
                     id: "01PLAIN".into(),
                     at: 1,
                     file: "a.md".into(),
-                    text: "No pictures here.".into(),
-                },
+                    text: "No pictures here.".into(), by_concierge: false, },
                 Event::Sent {
                     ticket: None,
                     group_id: None,
@@ -5326,6 +5331,7 @@ exit 5
                 at: 1,
                 file: "a.md".into(),
                 text: format!("![wide]({image})"),
+                by_concierge: false,
             }],
         )
         .unwrap();
@@ -5387,6 +5393,7 @@ exit 5
                 at: 1,
                 file: "shot.md".into(),
                 text: image,
+                by_concierge: false,
             }],
         )
         .unwrap();
@@ -5705,6 +5712,7 @@ exit 5
                 at: 1,
                 file: "shot.md".into(),
                 text: image,
+                by_concierge: false,
             }],
         )
         .unwrap();
@@ -5750,6 +5758,7 @@ exit 5
                 at: 1,
                 file: "shot.md".into(),
                 text: image,
+                by_concierge: false,
             }],
         )
         .unwrap();
@@ -5954,6 +5963,53 @@ exit 5
         assert!(t.outbox_failed("A", Some("refused")));
         assert!(!t.outbox_failed("A", None));
         assert!(t.outbox_failed("A", Some("refused")));
+    }
+
+    #[test]
+    fn an_image_in_an_agents_reply_file_is_shown_with_its_caption_after_a_restart() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project("box", "k", "/");
+        let id = crate::store::new_id();
+        // As the thread file holds it, so a field added to `Sent` later needs no change here.
+        let sent = serde_json::json!({"type": "sent", "id": id, "at": now_ms(),
+            "text": "Mock up the header", "to": p.id, "label": "X"});
+        Threads::new(rig.bridge.store().dir())
+            .append("T", &[serde_json::from_value(sent).unwrap()])
+            .unwrap();
+        // A 1x1 PNG, as a researcher embeds one in its reply file.
+        let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+        let replies = rig.dir.path().join(".yoke/replies");
+        fs::create_dir_all(&replies).unwrap();
+        fs::write(
+            replies.join(format!("{id}.md")),
+            format!("Option A keeps the title.\n\n![Option A: tighter header]({png})\n"),
+        )
+        .unwrap();
+        Threads::new(rig.bridge.store().dir())
+            .poll(&rig.bridge, "T")
+            .unwrap();
+
+        // After a restart the window gets the reply with its image by reference, under its
+        // caption, and the reference gives back the bytes the agent wrote.
+        let t = Threads::new(rig.bridge.store().dir());
+        let shown = t.history("T").unwrap();
+        let text = shown
+            .iter()
+            .find_map(|e| match e {
+                Event::Reply { id: r, text, .. } if r == &id => Some(text.clone()),
+                _ => None,
+            })
+            .unwrap();
+        let reference = text
+            .strip_prefix("Option A keeps the title.\n\n![Option A: tighter header](")
+            .and_then(|rest| rest.strip_suffix(')'))
+            .unwrap_or_else(|| panic!("{text:?}"));
+        assert!(reference.starts_with("yoke-image:T."), "{reference}");
+        assert!(
+            reference.ends_with(&format!(".0.{}.1.1", png.len())),
+            "{reference}"
+        );
+        assert_eq!(t.image(reference).unwrap(), png);
     }
 
     #[test]
