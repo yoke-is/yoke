@@ -53,7 +53,7 @@ import { markdown } from "./markdownView";
 import { prText } from "./prPill";
 import { saysPr } from "../prReferenceLogic";
 import { withArci } from "./arciPill";
-import { agentReviewBadge, reviewBadge } from "./reviewBadge";
+import { reviewBadge } from "./reviewBadge";
 import { personPill, pressesPanel, repaintPersonPills } from "./personPill";
 import { factsIn, togglePersonPanel } from "./personPanel";
 import { kindIcon } from "./kindIcon";
@@ -70,7 +70,7 @@ import type { ImageTools } from "./messageImage";
 import { sentAttachments } from "../attachLogic";
 import { sentAttachmentStrip } from "./attachmentTile";
 import { openChatScreenshot } from "./chatScreenshot";
-import { noticeLine, reviewLine, unreachableBanner, unreachableProblem } from "./status";
+import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 import { teamLine } from "./team";
 import { promptRail, type Rail, type RailAnswer, type RailPrompt } from "./promptRail";
 import { watchMentionsRead } from "./mentionReading";
@@ -324,7 +324,6 @@ export function threadReply(p: Project, root: string): ReplyReference | null {
 /** Mockup A's centred column: the thread, then the composer. */
 export function chatView(p: Project): HTMLElement {
   const problem = unreachableProblem(p);
-  const held = reviewLine();
   const s = scroller(p.id);
   const began = performance.now();
   const pendingRestore = s.restore;
@@ -504,7 +503,7 @@ export function chatView(p: Project): HTMLElement {
   // there, and Chromium drops a smooth scroll under way when it does.
   for (const name of main.getAttributeNames()) if (name !== "class") main.removeAttribute(name);
   main.className = main.classList.contains("narrow") ? "chat narrow" : "chat";
-  mount(main, [problem ? unreachableBanner(p, problem) : guestBanner(p), teamLine(p), body, held, composer(p), terminalDrawer(p)]);
+  mount(main, [problem ? unreachableBanner(p, problem) : guestBanner(p), teamLine(p), body, composer(p), terminalDrawer(p)]);
   return main;
 }
 
@@ -892,7 +891,7 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
   if (needsYou) {
     return withContext(h("div", { class: "msg agent-needs-you", "data-msg": e.id },
       h("div", { class: "who" }, h("b", { class: "agent-needs-label" }, "Needs you"), direction()),
-      h("div", { class: "who" }, h("span", {}, [where, time(e.at)].filter(Boolean).join(" · ")), agentReviewBadge(e.text), ...tools()), ...paragraphs(p, text, `${p.id}:${e.id}`)), context);
+      h("div", { class: "who" }, h("span", {}, [where, time(e.at)].filter(Boolean).join(" · ")), ...tools()), ...paragraphs(p, text, `${p.id}:${e.id}`)), context);
   }
   // Reuse the native disclosure: its open state and keyboard focus survive polling redraws.
   const key = JSON.stringify([chatPreferencePerson(), e.id]);
@@ -917,7 +916,6 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
       lead,
       where && h("span", { class: "agent-chat-mac", title: where }, where),
       h("span", { class: "agent-chat-preview" }, ...rowText(prText(said, p.id, (t) => unwrapPills(beadRuns(p, t)), call, saysPr(agentPreview(e)), true), lead)),
-      agentReviewBadge(e.text),
     ].filter((n) => n instanceof HTMLElement));
     stops();
   } else repaintAgentPills(p, [summary], rosterOf(p), projectRoster);
@@ -1463,7 +1461,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
         who === HELP ? helpName() : h("b", {}, who),
         r.isFinal && !help ? answerRole(agentFor(target ?? p, t, r.from)) : null,
         h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`),
-        reviewBadge(r.text, r.review),
+        reviewBadge(r.review),
         r.isFinal ? listenButton(`${p.id}:${replyKey}`, (): Element | null => msg.querySelector(":scope > .reply-body"), readAloudVoice) : null,
         reactionAdd(p, replyKey),
         copyButton(copyReply, "Copy message"),
