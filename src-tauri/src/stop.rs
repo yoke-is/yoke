@@ -1189,6 +1189,8 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("room_invite_email", "invite someone"),
     ("room_join_request", "answer a request to join"),
     ("room_link", "invite someone"),
+    // Renewing a link that ran out lets people in again.
+    ("room_link_lasts", "invite someone"),
     ("room_move", "move a project's sharing"),
     ("screenshot_take", "take a screenshot"),
     ("set_environment", "change the project environment"),
@@ -1508,6 +1510,9 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "screenshot_open_settings",
     "screenshot_request_access",
     "sketch_draft",
+    "sketch_history",
+    "sketch_history_keep",
+    "sketch_history_scene",
     "take_join_link",
     "take_shared_item_link",
     "terminal_close",
@@ -1725,7 +1730,7 @@ pub fn refused(cmd: &str) -> Option<&'static str> {
         .map(|(_, what)| *what)
 }
 
-/// The cause the window may name: the key or the Stop button.
+/// The cause the window may name: the key, or "button" for Emergency Stop… and Retry.
 pub fn by_from_window(by: &str) -> &'static str {
     if by == "key" {
         "key"

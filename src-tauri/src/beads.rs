@@ -110,6 +110,10 @@ pub struct BeadDetail {
 /// Each project's latest bead list.
 pub(crate) type ListCache = std::collections::HashMap<String, CachedList>;
 
+/// The latest list of each project whose store has no `store_key` (on another Mac, or on a Dolt
+/// server), for [`held`] alone: nothing tells whether such a list is still current.
+pub(crate) type UnkeyedLists = std::collections::HashMap<String, Vec<Bead>>;
+
 pub(crate) struct CachedList {
     /// The `store_key` the list was read at.
     key: Vec<u8>,
@@ -160,6 +164,24 @@ pub fn recent(b: &KitchenBridge, project: &Project, timeout: Duration) -> Result
     Ok(list_since_within(b, project, None, timeout, true)?
         .1
         .unwrap_or_default())
+}
+
+/// The last list Yoke read of `project`, however old, without waiting for `bd`: the Board keeps it
+/// near current while the project is open. None until one is read, and for a project whose tasks
+/// aren't in a bd store. With whether the store is known to be as it was when the list was read.
+pub(crate) fn held(b: &KitchenBridge, project: &Project) -> Option<(Vec<Bead>, bool)> {
+    // A project moved to another task store leaves its last bd list behind.
+    if !matches!(TaskStore::for_project(b.store(), &project.id), Ok(None)) {
+        return None;
+    }
+    let folder = std::path::Path::new(&project.folder);
+    let key = project.is_local().then(|| store_key(folder)).flatten();
+    let Some(key) = key else {
+        let lists = b.unkeyed_lists.lock().unwrap_or_else(|e| e.into_inner());
+        return lists.get(&project.id).map(|beads| (beads.clone(), false));
+    };
+    let lists = b.bead_lists.lock().unwrap_or_else(|e| e.into_inner());
+    (lists.get(&project.id)).map(|c| (c.beads.clone(), c.key == key))
 }
 
 /// The tracker decides readiness, including deferrals and dependency state.
@@ -385,6 +407,7 @@ fn list_since_within(
     let folder = std::path::Path::new(&project.folder);
     let writes = writes_to(folder);
     let key = project.is_local().then(|| store_key(folder)).flatten();
+    let unkeyed = key.is_none();
     if let Some(key) = &key {
         let cached = b
             .bead_lists
@@ -427,6 +450,10 @@ fn list_since_within(
         None => lists.remove(&project.id),
     };
     let held = known == Some(version.as_str());
+    if unkeyed {
+        let mut lists = b.unkeyed_lists.lock().unwrap_or_else(|e| e.into_inner());
+        lists.insert(project.id.clone(), beads.clone());
+    }
     Ok((version, (!held).then_some(beads)))
 }
 

@@ -795,6 +795,15 @@ function build(): Built {
       const p = current;
       if (!p || !state.projects.some((x) => x.id === p.id)) throw { kind: "send", message: "That project was removed from Yoke." };
       const at = handedOff;
+      /** A redraw here can't change how the send ended: by then the message went out or was kept
+       *  back with its reason, and a throw would hand back sent words or replace that reason. */
+      const redraw = (draw = render) => {
+        try {
+          draw();
+        } catch (e) {
+          console.error("message box redraw after a send", e);
+        }
+      };
       /** Words thrown back go in the box without an input event: once they are in, they are what the
        *  next edit changes, and the box asks where they go. */
       const handedBack = (then = () => {}) =>
@@ -835,7 +844,7 @@ function build(): Built {
             throw { kind: "send", message };
           }
           keep(message);
-          render();
+          redraw();
           return;
         }
         // All it had was already on its way.
@@ -862,9 +871,10 @@ function build(): Built {
       const reply = replyFor(p.id);
       mine = { pasted, mentions: mentions ?? [], about, reply, sent: outgoing.sent, returning: false, over: new Promise((done) => (over = done)) };
       going.set(p.id, mine);
-      before = "";
-      // What is written while it goes is the next message's, unless it was already there.
-      boxEmptied(p.id);
+      // What is written while it goes is the next message's, unless it was already there: an earlier
+      // message this one waited for may have come back to the box.
+      before = built?.text.value ?? "";
+      if (!before.trim()) boxEmptied(p.id);
       const refuse = (message: string) => {
         back();
         return { kind: "send", message };
@@ -902,11 +912,13 @@ function build(): Built {
           if (left.length) pastes.set(p.id, left);
           else pastes.delete(p.id);
         }
-        if (current?.id === p.id && built) {
-          showRef(built);
-          showPastes(built);
-        }
-        render();
+        redraw(() => {
+          if (current?.id === p.id && built) {
+            showRef(built);
+            showPastes(built);
+          }
+          render();
+        });
         return;
       }
       if (current?.id !== p.id) {
@@ -914,7 +926,7 @@ function build(): Built {
         // and its thread says why when it's opened again.
         if (failed) console.error("send failed", failed.error);
         keep(toVoiceError(failed?.error, SEND_FAILED).message);
-        render();
+        redraw();
         back();
         return;
       }
@@ -926,7 +938,7 @@ function build(): Built {
         keep(toVoiceError(failed?.error, SEND_FAILED).message);
         // Noted before the redraw, which would take the words for the channel on screen.
         back();
-        render();
+        redraw();
         return;
       }
       const problem = chat.sendError.get(p.id) ?? SEND_FAILED;
@@ -935,7 +947,7 @@ function build(): Built {
         : problem;
       // The composer's banner says it; don't say it twice.
       chat.sendError.delete(p.id);
-      render();
+      redraw();
       back();
       throw { kind: "send", message };
     },

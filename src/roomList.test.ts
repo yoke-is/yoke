@@ -39,6 +39,7 @@ function fake(rooms = [HERE, ELSEWHERE]) {
   const state = {
     rooms,
     failDelete: false,
+    stillShared: false,
     failList: false,
     quota: 50 as number | null,
     unlisted: [] as string[],
@@ -57,7 +58,7 @@ function fake(rooms = [HERE, ELSEWHERE]) {
       if (state.failDelete)
         throw { kind: "failed", message: "couldn't reach Yoke's server" };
       state.rooms = state.rooms.filter((r) => r.room !== args?.room);
-      return null;
+      return state.stillShared;
     }
     throw new Error(cmd);
   });
@@ -89,6 +90,41 @@ describe("room list", () => {
     expect(roomLabel(ELSEWHERE)).toBe("Not open on this Mac");
     expect(roomLabel({ ...ELSEWHERE, project: "gone" })).toBe("A project no longer on this Mac");
     expect(roomCount(1, 1)).toBe("1 of 1 shared project");
+  });
+
+  it("offers no Stop sharing for a project kept on the server, and says where it is", async () => {
+    const kept = { ...ELSEWHERE, name: "Launch plan", on_server: true };
+    const el = await mount(fake([HERE, kept]).call);
+    const [here, server] = [...el.querySelectorAll("li")];
+    expect(buttons(here, "Stop sharing…")).toHaveLength(1);
+    expect(server.textContent).toContain("Launch plan");
+    expect(server.textContent).toContain("kept on Yoke's server");
+    expect(server.textContent).toContain("app.yoke.is");
+    expect(server.querySelectorAll("button")).toHaveLength(0);
+    expect(el.textContent).toContain("2 of 50 shared projects");
+  });
+
+  it.each([true, false])("says a moved project stays shared when only its old room ends (known before the press: %s)", async (known) => {
+    const kept = { ...HERE, on_server: true };
+    const old = { ...TEST, project: "p1", name: "Website", old_room: known };
+    const { call, state } = fake(known ? [kept, old] : [old]);
+    const el = await mount(call);
+    state.stillShared = true;
+    if (known) expect(el.textContent).toContain("on Yoke's test server, before it moved");
+    buttons(el, known ? "End old sharing…" : "Stop sharing…")[0].click();
+    await flush();
+    if (known) {
+      expect(el.textContent).toContain("The project stays shared from Yoke's server.");
+      expect(el.textContent).not.toContain("Everyone who joined is disconnected");
+    }
+    // What it says comes from the answer, not from a list that may not be read after it.
+    state.failList = true;
+    buttons(el, known ? "End old sharing" : "Stop sharing")[0].click();
+    await flush();
+    expect(call).toHaveBeenCalledWith("room_delete", { room: TEST.room, relay: TEST.relay });
+    expect(el.querySelector(".notice")?.textContent).toBe(
+      "Ended the old sharing for Website. Its old links no longer work. The project is still shared from Yoke's server.",
+    );
   });
 
   it("deletes a room only on a second, explicit press", async () => {
