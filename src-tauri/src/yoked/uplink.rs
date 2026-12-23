@@ -447,15 +447,14 @@ fn keep(dir: &Path, project: &str, event: &Value) -> std::io::Result<()> {
     }
     let folder = dir.join("projects");
     std::fs::create_dir_all(&folder)?;
-    let path = folder.join(format!("{project}.jsonl"));
     if event["kind"] == "message_deleted" {
-        drop_message(&path, event)?;
+        drop_message(&folder.join(format!("{project}.jsonl")), event)?;
     }
     let mut f = std::fs::OpenOptions::new()
         .create(true)
-        .read(true)
         .append(true)
-        .open(path)?;
+        .read(true)
+        .open(folder.join(format!("{project}.jsonl")))?;
     // After a line cut short, on a line of its own.
     let mut last = *b"\n";
     if f.metadata()?.len() > 0 {

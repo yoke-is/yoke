@@ -206,6 +206,13 @@ fn the_hosts_changes_are_made_on_the_server_first() {
         json!({"id": "01WEBMESSAGE00000000000001", "text": "hi"}),
     );
     remove(d, PROJECT, on, &brief.id, "Hana").unwrap_err();
+    // Deleted since, it was still said: an agent that took it can still finish.
+    let gone = "/messages/01WEBMESSAGE00000000000001";
+    log.ask("DELETE", gone, Some(json!({}))).unwrap();
+    let why = remove(d, PROJECT, on, &brief.id, "Hana")
+        .unwrap_err()
+        .to_string();
+    assert!(why.contains("Messages were sent"), "{why}");
     let (unused, _) = add(d, PROJECT, on, "Unused", None, None, "Hana").unwrap();
     remove(d, PROJECT, on, &unused.id, "Hana").unwrap();
     assert_eq!((here(d).len(), log.channels.borrow().len()), (2, 2));

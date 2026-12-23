@@ -96,7 +96,8 @@ impl Log {
         }
         let kind = match (method, at) {
             ("DELETE", Some(at)) => {
-                let used = |e: &Value| e["kind"] == "message" && e["ref"].as_str() == id;
+                let said = |e: &Value| e["kind"] == "message" || e["kind"] == "message_deleted";
+                let used = |e: &Value| said(e) && e["ref"].as_str() == id;
                 if self.events.borrow().iter().any(used) {
                     return no("channel_used");
                 }
