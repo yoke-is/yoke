@@ -42,7 +42,7 @@
 .settings button { background: var(--ink); color: var(--white); border: 1px solid var(--ink); border-radius: 6px; padding: 6px 12px; cursor: pointer; }
 .settings button:disabled { opacity: 0.55; }
 .settings button.link { border: 0; padding: 0; background: none; color: var(--ink); text-decoration: underline; }
-.settings button.primary { background: var(--amber); color: var(--ink); border-color: var(--amber); }
+.settings button.primary { background: var(--amber); color: var(--on-amber); border-color: var(--amber); }
 .settings .field { display: flex; flex-direction: column; gap: 4px; color: var(--ink-2); margin: 10px 0 0; }
 .settings .aliases { list-style: none; margin: 0 0 10px; padding: 0; }
 .settings .aliases li { display: flex; gap: 12px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--line); }
@@ -51,7 +51,7 @@
 .settings .try-log li { padding: 7px 10px; border-radius: 8px; background: var(--side); }
 .settings .try-log li.me { background: var(--ink); color: var(--paper); align-self: flex-end; }
 .settings .try-log li.note { background: none; color: var(--ink-2); padding: 0 2px; }
-.settings .try-log li.error { background: #fdecea; color: var(--danger); }
+.settings .try-log li.error { background: var(--danger-bg); color: var(--danger); }
 .settings label.check { display: flex; align-items: center; gap: 8px; font-weight: 500; }
 .settings .account-list { list-style: none; margin: 0 0 10px; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .settings .account { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }

@@ -1,0 +1,54 @@
+/* The dark theme: the same names as the light values in styles.css and agents.css, set while
+   <html data-theme="dark"> (theme.ts). A rule never names a colour itself (theme.test.ts). */
+:root { color-scheme: light; }
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --ink: #eceae4;
+  --ink-rgb: 236 234 228;
+  --shade-rgb: 0 0 0;
+  --white: #1f1e1b;
+  --amber-strong: #ffc233;
+  --page: #171613;
+  --side: #181714;
+  --side-hover: #24221e;
+  --side-sel: #2f2d28;
+  --bubble: #2a2925;
+  --chip: #2b2a26;
+  --log: #1a1c1f;
+  --log-hover: #23262a;
+  --muted: #b8b5ab;
+  --faint: #a19e94;
+  --rule: #35332e;
+  --field-line: #4a4841;
+  --edge-strong: #5a574f;
+  --code-ink: #ff9aa8;
+  --code-bg: #292723;
+  --code-line: #3d3b35;
+  --danger: #f4887e;
+  --danger-bg: #3a1e1b;
+  --danger-line: #5f312c;
+  --warn-bg: #37290b;
+  --warn-line: #6b5217;
+  --warn-ink: #f3d58d;
+  --warn-text: #e3b768;
+  --warn: #ef9234;
+  --warn-mark: #dd8f3c;
+  --info-bg: #1b2b43;
+  --info-ink: #bdd5f8;
+  --ok: #45b374;
+  --ok-text: #74cf97;
+  --idle: #98958b;
+  --bad: #f4887e;
+  --mention: #6399ee;
+  --mention-text: #9abdf6;
+}
+:root[data-theme="dark"] :is(.epic-card, .epic-ghost) { --epic-card: #1d2b3c; --edge: #38526f; }
+:root[data-theme="dark"] .board-view .card.epic-card:hover { --edge: #5f83aa; }
+:root[data-theme="dark"] .memory .mem-tone-rules { --thought-color: #8fb4ea; --thought-tint: #1f2a3b; }
+:root[data-theme="dark"] .memory .mem-tone-decisions { --thought-color: #cda7e6; --thought-tint: #30253a; }
+:root[data-theme="dark"] .memory .mem-tone-preferences { --thought-color: #e0ab7a; --thought-tint: #35281b; }
+:root[data-theme="dark"] .memory .mem-tone-people { --thought-color: #7ec7b9; --thought-tint: #1b302c; }
+:root[data-theme="dark"] .memory .mem-tone-work { --thought-color: #d6b183; --thought-tint: #33291c; }
+:root[data-theme="dark"] .memory .mem-tone-knowledge { --thought-color: #a9bfd6; --thought-tint: #232c35; }
+/* Black strokes on a clear ground, drawn as images: turned light, with the amber's hue kept. */
+:root[data-theme="dark"] img.lockup { filter: invert(1) hue-rotate(180deg); }

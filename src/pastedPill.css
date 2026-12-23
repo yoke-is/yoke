@@ -19,8 +19,8 @@
 .paste-fold:hover { background: var(--side-hover); color: var(--ink); }
 .paste-plain { white-space: pre-wrap; overflow-wrap: anywhere; }
 
-.paste-scrim, .doc-scrim { position: fixed; inset: 0; z-index: 10000; display: grid; place-items: center; padding: 24px; background: rgba(21, 20, 15, 0.32); }
-.paste-dialog, .doc-dialog { display: flex; flex-direction: column; width: min(760px, calc(100vw - 48px)); max-height: calc(100vh - 80px); overflow: hidden; border-radius: 6px; background: var(--white); box-shadow: 0 12px 40px rgba(0, 0, 0, 0.22); }
+.paste-scrim, .doc-scrim { position: fixed; inset: 0; z-index: 10000; display: grid; place-items: center; padding: 24px; background: rgb(var(--shade-rgb) / 0.32); }
+.paste-dialog, .doc-dialog { display: flex; flex-direction: column; width: min(760px, calc(100vw - 48px)); max-height: calc(100vh - 80px); overflow: hidden; border-radius: 6px; background: var(--white); box-shadow: 0 12px 40px rgb(var(--shade-rgb) / 0.22); }
 .paste-head, .doc-head { display: flex; align-items: center; gap: 10px; padding: 16px 16px 0 20px; }
 .paste-head > .icon, .doc-head > .icon { flex: none; color: var(--muted); }
 .paste-head h2, .doc-head h2 { margin: 0; font: 600 17px/1.3 var(--display); }

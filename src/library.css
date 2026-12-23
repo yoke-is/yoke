@@ -7,7 +7,7 @@
   min-width: 0;
   overflow-y: auto;
   padding: 16px 22px 24px;
-  background: #fafaf8;
+  background: var(--page);
 }
 
 /* One slim row under the app bar: the ways to add, then the count and the search. */
@@ -31,7 +31,7 @@
 .library .lib-row { display: flex; flex-wrap: wrap; gap: 8px; }
 .library .lib-memory-disclosure { margin: 0; }
 .library .lib-btn { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: var(--radius-control); background: var(--ink); color: var(--white); }
-.library .lib-btn.primary { background: var(--amber); color: var(--ink); }
+.library .lib-btn.primary { background: var(--amber); color: var(--on-amber); }
 .library .lib-btn.danger { background: var(--danger); }
 .library .lib-rec-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--ink); }
 .library .lib-rec-time { font-variant-numeric: tabular-nums; }
