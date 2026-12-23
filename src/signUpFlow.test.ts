@@ -302,6 +302,9 @@ describe('which way the page opens', () => {
     expect(said()).toBeNull();
     open('');
     expect(said()).toBeNull();
+    // Pressing Log in on the way here still opens on Log in, and a reload keeps the invite's words.
+    open('#log-in&invited=Garden');
+    expect([document.querySelector('button')!.textContent, said()?.slice(0, 26), location.hash]).toEqual(['Log in', "You're invited to Garden. ", '#invited=Garden']);
     location.hash = '#invited=';
     document.body.innerHTML = invited;
     mountExistingSession({ user: { firstName: 'Sam' }, session: { id: 's' } }, config);

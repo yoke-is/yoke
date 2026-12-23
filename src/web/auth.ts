@@ -179,7 +179,7 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
   }
 
   /** Start a sign-in: the tab leaves for the relay's hosted page and comes back to the callback.
-   *  The page opens on Sign up unless its address ends in #log-in. `invited`: the project an invite
+   *  The page opens on Sign up unless its address says #log-in. `invited`: the project an invite
    *  is for ("" when the link doesn't name it), said on that page. It goes in the fragment, which no
    *  server is sent. */
   async function beginSignIn(logIn = false, invited?: string): Promise<void> {
@@ -187,7 +187,8 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
     env.session.setItem(PENDING, JSON.stringify({ verifier, state }));
     const q = new URLSearchParams({ response_type: "code", client_id: cfg.clientId, redirect_uri: cfg.redirect, scope: SCOPES, code_challenge: await challenge(verifier), code_challenge_method: "S256", state });
     const authorize = `${cfg.issuer}/oauth/authorize?${q}`;
-    env.navigate(`${cfg.relay.replace(/\/$/, "")}/sign-in?resume=${encodeURIComponent(authorize)}${invited !== undefined ? `#invited=${encodeURIComponent(invited)}` : logIn ? "#log-in" : ""}`);
+    const marks = [...(logIn ? ["log-in"] : []), ...(invited !== undefined ? [`invited=${encodeURIComponent(invited)}`] : [])].join("&");
+    env.navigate(`${cfg.relay.replace(/\/$/, "")}/sign-in?resume=${encodeURIComponent(authorize)}${marks && `#${marks}`}`);
   }
 
   /** The callback: the `state` must be the one this tab sent, then the code is exchanged. */

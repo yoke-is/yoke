@@ -333,7 +333,15 @@ async function check(name, browser, viewport) {
       await page.evaluate(() => dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
       await holds(page, when);
       assert.equal(await page.getByText('Opening sign-in…').count(), 0, `${when}: the notice goes`);
-      assert.equal(await page.evaluate(() => Object.values(sessionStorage).some(v => v.includes('/join/'))), false, `${when}: nothing stays in the tab`);
+      const left = () => page.evaluate(() => Object.values(sessionStorage).some(v => v.includes('/join/')));
+      assert.equal(await left(), false, `${when}: nothing stays in the tab`);
+      // Signing in for something else then has nothing to do with the invite.
+      await page.getByRole('button', { name: 'Back', exact: true }).click();
+      for (const step of [/^Create project/, /^Hosted/, /^On yoke\.is/, 'Sign up or log in']) await page.locator('.web-start').getByRole('button', { name: step }).click();
+      const next = page.waitForRequest(request => request.url().startsWith(`${relay}/sign-in?`));
+      await page.locator('.dialog.signin').getByRole('button', { name: 'Log in' }).click();
+      await next;
+      assert.equal(await left(), false, `${when}: that sign-in carries no invite`);
       kept(seen, when);
       await done();
     }

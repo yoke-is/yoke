@@ -84,7 +84,8 @@ async function bootWeb() {
       // The page is left here. Back can bring it as it was, and then the link waits in the Join form.
       const back = new Promise<void>(shown => addEventListener("pageshow", e => { if (e.persisted) shown(); }));
       await Promise.race([client.invoke("auth_sign_in"), back]);
-      takeSignInInvite(env.session);
+      // The join waits for a press again: no other sign-in from this page carries it.
+      await client.invoke("auth_cancel_sign_in");
       leaving.remove();
     } else {
       client.restoreInvite(null);
