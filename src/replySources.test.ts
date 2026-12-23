@@ -69,7 +69,7 @@ it("finds an agent's own line, which no message holds, but not a person's words 
   const line: ChatEvent = { type: "agent_chat", id: "L", at: 5, file: "l.md", from: { name: "otter", project: "p" }, to: { name: "you", project: "p" }, text: "<!-- yoke:needs-answer -->\nShall I ship it on **Friday**?" };
   const ref = sourceAt([sent, line], "L")!;
   expect(ref).toEqual({ id: "L", source: "agent_chat|L", from: "otter", text: "Shall I ship it on Friday?" });
-  expect(sourceAnchor([sent, line], ref)).toBe("L");
+  expect(sourceAnchor([sent, line], ref)).toBe("agent_chat|L");
   expect(sourceAnchor([sent], ref)).toBeNull();
   expect(sourceAt([sent, { ...line, from: { ...line.from, person: true } } as ChatEvent], "L")).toBeNull();
 });

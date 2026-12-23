@@ -62,7 +62,9 @@ import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
 import { answersInThread, groupTurns, privateIds, repliesLabel, summarize, threadLinkId, threadsIn, threadText, threadTime, type ThreadSummary, type Threads, type TurnGroup } from "../threadLogic";
 import { dropThread, openThread, setThread, threadUnread } from "../threadOpen";
 import { decodeReply, type ReplyReference } from "../replyLogic";
+import { AGENT_LINE } from "../epicDiscussionLogic";
 import { sourceAt } from "../replySources";
+import { openAgentChatLog } from "./agentChatLogPanel";
 import { imageTools } from "./imageFeedback";
 import { reactionAdd, reactionRow } from "./reactions";
 import { isReaction } from "../imageFeedbackLogic";
@@ -175,6 +177,12 @@ export const SHOWN_MS = 2000;
 
 /** Switch to the chat and bring one message into view, highlighted: `key` is a turn's id, or `turn#n` for its nth reply. `thread` opens its thread too. */
 export function showInChat(project: string, key: string, onMissing?: () => void, thread = false) {
+  // The chat drops an agent's own line once it is answered; the agents' log keeps every one.
+  if (key.startsWith(AGENT_LINE)) {
+    setView("chat");
+    openAgentChatLog(project);
+    return;
+  }
   const requested = { project, key, until: onMissing ? Infinity : Date.now() + JUMP_MS, thread };
   jump = requested;
   if (onMissing) setTimeout(() => {

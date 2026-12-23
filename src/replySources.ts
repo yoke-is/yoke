@@ -1,6 +1,7 @@
 // Match the folded thread's display anchors back to durable source events.
 import { authorName, eventKey, eventOf, readPart, stripMarkers, turns, type ChatEvent, type ReplyPart, type Turn } from "./thread";
 import type { AgentChat } from "./agentChatLogic";
+import { AGENT_LINE } from "./epicDiscussionLogic";
 import { parseMarkdown } from "./markdown";
 import { quoteText, compactQuote, type ReplyReference } from "./replyLogic";
 
@@ -73,7 +74,9 @@ export function sourceImage(events: ChatEvent[], ref: ReplyReference): { src: st
   return image?.kind === "image" ? { src: image.src, alt: image.alt } : null;
 }
 
+/** Where `ref`'s source is shown: a drawn message's anchor, or an agent's own line, by the key
+ *  `showInChat` opens the agents' log for. */
 export function sourceAnchor(events: ChatEvent[], ref: ReplyReference): string | null {
-  if (ref.source.startsWith("agent_chat|")) return agentLine(events, ref.id)?.id ?? null;
+  if (ref.source.startsWith(AGENT_LINE)) return agentLine(events, ref.id) ? ref.source : null;
   return rowOf(events, ref)?.anchor ?? null;
 }

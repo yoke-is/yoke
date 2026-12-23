@@ -1,5 +1,6 @@
 import { h } from "../dom";
 import { stripMarkers } from "../thread";
+import { AGENT_LINE } from "../epicDiscussionLogic";
 import type { ReplyReference } from "../replyLogic";
 import { messagePill } from "./messageReference";
 import { messageImage } from "./messageImage";
@@ -17,6 +18,10 @@ export function replyQuote(ref: ReplyReference, show: (() => void) | null, remov
     pill.setAttribute("aria-label", pill.title);
   }
   const header = h("div", { class: "reply-quote-head ref-chip" }, h("span", {}, "RE: "), pill, h("span", { class: "reply-quote-from" }, ref.from));
+  if (show && ref.source.startsWith(AGENT_LINE)) {
+    pill.title = `Show Yoke message ${ref.id} in the agent-to-agent chat log`;
+    pill.setAttribute("aria-label", `${pill.textContent}. ${pill.title}`);
+  }
   if (!show) header.append(h("span", { class: "reply-quote-from" }, "Original unavailable"));
   if (remove) header.append(iconButton(X, "Cancel reply", remove, "reply-cancel"));
   const text = h("div", { class: "reply-quote-text" }, stripMarkers(ref.text));

@@ -369,6 +369,18 @@ describe("the thread panel", () => {
       expect(answered).toMatchObject({ id: "n", source: "agent_chat|n", from: "otter" });
       expect(answered).not.toHaveProperty("thread");
     }
+    // The line leaves the chat once answered; the agents' log always has it, from the box and from the
+    // message sent.
+    const { agentChatLogOpen, hideAgentChatLog } = await import("./agentChatLogPanel");
+    await to(null);
+    replyQuoting(p as never, "Shall I ship it on Friday?", "n");
+    draw();
+    await flush();
+    for (const at of [".composer-wrap", ".msg.me"]) {
+      hideAgentChatLog();
+      document.querySelector<HTMLElement>(`${at} .reply-quote-head .msg-pill`)!.click();
+      expect(agentChatLogOpen("p"), at).toBe(true);
+    }
   });
 
   it("answers whichever message was picked last, and the newest again once that is taken back", async () => {
