@@ -29,6 +29,8 @@ export interface RecordingCamera {
   /** The recording started with the page's top left at `from` on the screen: keep the bubble in
    *  its area as the window moves. */
   follow(from: Point): Promise<void>;
+  /** Stop was pressed or the video ended: from here the camera can only go off. */
+  lock(): void;
   /** The recording ended: the camera goes off and stays off. */
   close(): void;
 }
@@ -83,6 +85,9 @@ export function recordingCamera(area: Area): RecordingCamera {
       } catch {
         /* without move events the bubble stays where it is in the window */
       }
+    },
+    lock() {
+      input.disabled = true;
     },
     close() {
       closed = true;

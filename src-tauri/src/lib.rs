@@ -565,6 +565,7 @@ const GUEST_SAFE: &[&str] = &[
     // Writes a file the person picked on their own Mac.
     "canvas_export",
     // Reads pixels already visible in the person's own Yoke window.
+    "screen_video_prepare",
     "screen_video_recording",
     "screen_video_reveal",
     "screen_video_start",
@@ -8554,6 +8555,29 @@ async fn short_clip_record(
     })
 }
 
+/// What a screen video needs before the camera comes on: Screen Recording, and an answer about the
+/// microphone, whose prompt can stay up a while.
+#[tauri::command]
+async fn screen_video_prepare(s: State<'_, Arc<stop::Stop>>) -> R<()> {
+    screen_video_access()?;
+    // one-shot: one microphone question
+    tauri::async_runtime::spawn_blocking(screen_video::ask_for_sound)
+        .await
+        .map_err(|e| BridgeError::Failed(format!("screen video: {e}")))?;
+    // Everything may have been stopped while the prompt was up.
+    stopped_refusal(s.is_stopped(), "screen_video_prepare").map_or(Ok(()), Err)
+}
+
+fn screen_video_access() -> R<()> {
+    if capture::screen_access() == "not_granted" {
+        return Err(UiError {
+            kind: "screen-denied".into(),
+            message: "Yoke doesn't have Screen Recording.".into(),
+        });
+    }
+    Ok(())
+}
+
 /// Record Yoke's own windows in the dragged area, with the microphone, until
 /// `screen_video_stop` or the cap. Answers the cap in seconds, so the window can count down to
 /// it, and whether the video has sound.
@@ -8565,18 +8589,8 @@ async fn screen_video_start(
     videos: State<'_, Arc<screen_video::Videos>>,
     rect: screen_video::PageRect,
 ) -> R<screen_video::Started> {
-    if capture::screen_access() == "not_granted" {
-        return Err(UiError {
-            kind: "screen-denied".into(),
-            message: "Yoke doesn't have Screen Recording.".into(),
-        });
-    }
-    // Ask macOS for the microphone first, when it never has: the prompt can stay up a while, so
-    // Stop and where the window is are read only once it has been answered.
-    // one-shot: one microphone question
-    let sound = tauri::async_runtime::spawn_blocking(screen_video::sound_allowed)
-        .await
-        .map_err(|e| BridgeError::Failed(format!("screen video: {e}")))?;
+    screen_video_access()?;
+    let sound = screen_video::sound_allowed();
     if let Some(refused) = stopped_refusal(s.is_stopped(), "screen_video_start") {
         return Err(refused);
     }
@@ -9920,6 +9934,7 @@ pub fn run() {
             selection_capture,
             share_image,
             short_clip_record,
+            screen_video_prepare,
             screen_video_recording,
             screen_video_reveal,
             screen_video_start,

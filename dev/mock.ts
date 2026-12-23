@@ -3497,6 +3497,9 @@ mockIPC(async (cmd, args) => {
       return `/tmp/yoke-clips/Yoke-short-${++shots}.mp4`;
     // A screen video: recording starts at once and Stop answers the saved file; the global Stop
     // refuses a start as the app's gate does, and a stop after it keeps nothing.
+    case "screen_video_prepare":
+      if (mockStop.stopped) throw { kind: "stopped", message: "Everything is stopped. Resume to record a video." };
+      return null;
     case "screen_video_start":
       if (mockStop.stopped) throw { kind: "stopped", message: "Everything is stopped. Resume to record a video." };
       return { cap: 180, sound: true, x: 0, y: 0 };

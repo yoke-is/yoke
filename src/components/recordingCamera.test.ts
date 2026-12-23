@@ -28,6 +28,7 @@ let cameras: { stop: ReturnType<typeof vi.fn> }[];
 let answer: () => Promise<unknown>;
 let save: () => Promise<unknown>;
 let start: () => Promise<unknown>;
+let prepare: () => Promise<unknown>;
 let recording: boolean;
 /** Whether the camera sends its first picture as soon as it is allowed. */
 let pictures: boolean;
@@ -38,7 +39,7 @@ const grant = async () => {
   if (pictures) queueMicrotask(() => queueMicrotask(() => queueMicrotask(() => queueMicrotask(firstPicture))));
   return Object.assign(Object.create(MediaStream.prototype), { getTracks: () => [track] });
 };
-const call = vi.fn(async (cmd: string) => cmd === "screen_video_start" ? start() : cmd === "screen_video_stop" ? save() : cmd === "screen_video_recording" ? recording : null);
+const call = vi.fn(async (cmd: string) => cmd === "screen_video_prepare" ? prepare() : cmd === "screen_video_start" ? start() : cmd === "screen_video_stop" ? save() : cmd === "screen_video_recording" ? recording : null);
 const starts = () => call.mock.calls.filter(([c]) => c === "screen_video_start").length;
 const record = () => startSelectionVideo(call as never, rect, say);
 /** Whether each camera that was turned on is off again. */
@@ -51,6 +52,7 @@ beforeEach(() => {
   answer = grant;
   save = async () => ({ path: "/tmp/v.mp4", early: false });
   start = async () => ({ cap: 180, sound: true, x: 100, y: 50 });
+  prepare = async () => null;
   pictures = true;
   recording = true;
   win.at = { x: 200, y: 100 };
@@ -95,6 +97,46 @@ it("records only once the camera has answered", async () => {
   await going;
   expect(starts()).toBe(1);
   expect(bubble()).not.toBeNull();
+});
+
+it("keeps the camera off until macOS has its answer about the microphone", async () => {
+  let answered!: () => void;
+  prepare = () => new Promise((r) => (answered = () => r(null)));
+  const going = record();
+  await flush();
+  expect(navigator.mediaDevices.getUserMedia).not.toHaveBeenCalled();
+  expect(bubble()).toBeNull();
+  expect(starts()).toBe(0);
+  answered();
+  await going;
+  expect(cameras).toHaveLength(1);
+  expect(starts()).toBe(1);
+});
+
+it("never turns the camera on when the video is refused before it starts, as when everything was stopped during the microphone question", async () => {
+  prepare = async () => { throw { kind: "stopped" }; };
+  await record();
+  expect(say).toHaveBeenCalledWith("Resume Yoke to record a video.");
+  expect(navigator.mediaDevices.getUserMedia).not.toHaveBeenCalled();
+  expect(starts()).toBe(0);
+  expect(bar()).toBeNull();
+});
+
+it("can't turn the camera back on once Stop is pressed, while the file saves", async () => {
+  let saved!: (v: unknown) => void;
+  save = () => new Promise((r) => (saved = r));
+  await record();
+  box().click();
+  expect(allOff()).toBe(true);
+  pressStop();
+  expect(box().disabled).toBe(true);
+  box().click();
+  await flush();
+  expect(box().checked).toBe(false);
+  expect(bubble()).toBeNull();
+  expect(cameras).toHaveLength(1);
+  saved({ path: "/tmp/v.mp4", early: false });
+  await flush();
 });
 
 it("waits for the camera's first picture, but not for one that never comes", async () => {
