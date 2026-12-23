@@ -301,8 +301,15 @@ pub fn look(
     if left.iter().any(|t| t.status == "in_progress") {
         return Ok(Look::Waiting);
     }
-    let Ok(open) = open_prs(b, project) else {
-        return Ok(Look::Waiting);
+    let open = match open_prs(b, project) {
+        Ok(open) => open,
+        Err(e) => {
+            let name = &project.name;
+            crate::applog::write(&format!(
+                "Reading {name}'s open pull requests to see who is finished: {e}"
+            ));
+            return Ok(Look::Waiting);
+        }
     };
     // A reviewer names other agents' pull requests all day.
     let reviews = (status.agents.iter()).any(|a| a.name == cook && a.role == "reviewer");
