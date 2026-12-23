@@ -633,6 +633,8 @@ impl Threads {
                     }
                     let _ = waiting::forget(dir, e);
                 }
+                // Only this says which agent has it, for a note, a cancel or Ask again.
+                Next::Release if e.moved && now.saturating_sub(e.at) < POLL_FOR_MS => continue,
                 Next::Release => {
                     let _ = waiting::forget(dir, e);
                 }
@@ -650,8 +652,18 @@ impl Threads {
                     let ticket = match bridge.resend_waiting(&project, &again) {
                         Ok(ticket) => ticket,
                         // Not queued: kept as it was, to go again at the next look at its ticket.
-                        Err(BridgeError::NotDelivered(err)) => {
+                        Err(err @ BridgeError::NotDelivered(_)) => {
                             note(e, &format!("not sent again yet: {err}"));
+                            if crate::bridge::unknown_cook(&err) {
+                                // A move under way names its replacement well before this.
+                                if over_for >= PICKUP_MS {
+                                    self.say_agent_left(thread, &e.id, now);
+                                }
+                                // Its thread no longer waits for it either.
+                                if now.saturating_sub(e.at) >= POLL_FOR_MS {
+                                    let _ = waiting::forget(dir, e);
+                                }
+                            }
                             continue;
                         }
                         // It may have been queued, so it isn't sent a second time.
@@ -675,6 +687,19 @@ impl Threads {
     }
 
     /// Adds the note that message `m` isn't known to be picked up, for the person to act on.
+    /// Tells the person, once, that the agent kept message `id` is for has left. The ticket it
+    /// joined may have ended well, so the pickup check has nothing to say about it.
+    fn say_agent_left(&self, thread: &str, id: &str, now: u64) {
+        let waiting = self.open_index(thread, |index| index.waiting(now));
+        let mut waiting = waiting.unwrap_or_default().into_iter();
+        let Some(m) = waiting.find(|m| m.id == id && !m.noted) else {
+            return;
+        };
+        if let Err(err) = self.not_picked_up(thread, &m, now, Why::Left, true) {
+            crate::report::record(&format!("waiting message {id}: no note: {err}"));
+        }
+    }
+
     fn not_picked_up(
         &self,
         thread: &str,
@@ -2880,12 +2905,65 @@ pub(crate) mod tests {
         assert_eq!(sent_again(&s).len(), 1);
         settle(&s, now + 2 * MINUTE);
         assert_eq!(sent_again(&s).len(), 2);
+        // The person hears once that the agent is gone, though the ticket it joined ended well.
+        settle(&s, now + 4 * MINUTE);
+        assert!(s.notes().is_empty());
+        settle(&s, now + 5 * MINUTE);
+        settle(&s, now + 6 * MINUTE);
+        let notes = s.notes();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("has left the swarm"), "{notes:?}");
         // The swarm takes it once a replacement is known.
         eng_moved(&s);
-        settle(&s, now + 3 * MINUTE);
+        settle(&s, now + 7 * MINUTE);
         let again = sent_again(&s);
-        assert_eq!(again.len(), 3);
-        assert_eq!(again[2].0, "eng-2");
+        assert_eq!(again.len(), 6);
+        assert_eq!(again[5].0, "eng-2");
         assert!(crate::waiting::kept(dir, "m2").unwrap().resent);
+    }
+
+    #[test]
+    fn a_joined_message_for_an_agent_that_is_gone_is_given_up_after_a_day() {
+        let s = Swarm::on("box");
+        sent_to_eng(&s);
+        s.says(&[("sous", idle())], &[("t1", "eng", "completed")]);
+        let now = now_ms();
+        settle(&s, now);
+        let day = 24 * 60 * MINUTE;
+        settle(&s, now + day - MINUTE);
+        let dir = s.rig.bridge.store().dir();
+        assert!(crate::waiting::kept(dir, "m2").is_some());
+        settle(&s, now + day);
+        assert!(crate::waiting::kept(dir, "m2").is_none());
+        // Someone new under the old name never gets it.
+        let tries = sent_again(&s).len();
+        settle(&s, now + day + MINUTE);
+        assert_eq!(sent_again(&s).len(), tries);
+    }
+
+    #[test]
+    fn a_joined_message_sent_to_a_replacement_is_asked_again_there_once_that_ticket_ends() {
+        let s = Swarm::on("box");
+        sent_to_eng(&s);
+        eng_moved(&s);
+        let team = [("eng-2", idle())];
+        let now = now_ms();
+        s.says(&team, &[("t1", "eng", "completed")]);
+        settle(&s, now);
+        settle(&s, now + MINUTE);
+        assert_eq!(sent_again(&s).len(), 1);
+        s.says(
+            &team,
+            &[("t1", "eng", "completed"), ("t2", "eng-2", "completed")],
+        );
+        for minutes in 2..5 {
+            settle(&s, now + minutes * MINUTE);
+        }
+        s.threads
+            .ask_again(&s.rig.bridge, &s.project.id, "m2", "m2", None)
+            .unwrap();
+        let again = sent_again(&s);
+        assert_eq!(again.len(), 2, "{again:?}");
+        assert_eq!(again[1].0, "eng-2");
     }
 }

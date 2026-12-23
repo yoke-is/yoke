@@ -254,7 +254,7 @@ pub(crate) fn notice_body(text: &str) -> String {
 
 /// The swarm has no agent by the name a ticket went to, for example one clocked out since.
 pub(crate) fn unknown_cook(error: &BridgeError) -> bool {
-    matches!(error, BridgeError::Failed(detail) if detail.contains("ERR_KITCHEN unknown cook "))
+    matches!(error, BridgeError::Failed(detail) | BridgeError::NotDelivered(detail) if detail.contains("ERR_KITCHEN unknown cook "))
 }
 
 /// Kitchen errors printed before a ticket is queued: a bad command line, or a kitchen or cook

@@ -229,12 +229,18 @@ impl Threads {
         }
         let project = bridge.store().get_project(to)?;
         // The latest ticket its words went with, and the agent holding it after any move.
-        let ticket = latest_ticket(events, message).or(ticket.map(str::to_owned));
+        let moved = crate::waiting::kept(bridge.store().dir(), message).and_then(|e| {
+            let agent = crate::limit_move::waiting_replacement(bridge.store(), &e)?;
+            Some((agent, e.ticket))
+        });
+        let ticket = (moved.as_ref().map(|(_, ticket)| ticket.clone()))
+            .or_else(|| latest_ticket(events, message))
+            .or(ticket.map(str::to_owned));
         let route = (ticket.as_deref())
             .and_then(|t| crate::limit_move::ticket_route(bridge.store(), to, t));
-        let agent = route
-            .as_ref()
-            .map(|r| r.cook.clone())
+        let agent = moved
+            .map(|(agent, _)| agent)
+            .or_else(|| route.as_ref().map(|r| r.cook.clone()))
             .or(cook.map(str::to_owned))
             .unwrap_or_else(|| "sous".into());
         let ticket = route.map(|r| r.ticket).or(ticket);
