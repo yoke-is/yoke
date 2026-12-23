@@ -1188,6 +1188,18 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     expect(went()).toEqual([[expect.any(String), "general"]]);
   });
 
+  it("an invited person's asks nothing in a project that shares only General, whatever another they joined first shares", async () => {
+    app.state.role = "guest";
+    app.state.joined = [view([general, secret], { room: "first" }), view([general])];
+    keptSketch = { scene, note: "Move the logo" };
+    await launch(true);
+    await canvas();
+    await attach();
+    expect(asks()).toBe("");
+    await enter();
+    expect(went()).toEqual([[expect.any(String), "general"]]);
+  });
+
   for (const refused of ["getItem", "setItem"] as const) {
     it(`a sketch whose channel nobody knows asks when the window's storage refuses ${refused}`, async () => {
       const real = localStorage[refused].bind(localStorage) as (...a: string[]) => string | null;

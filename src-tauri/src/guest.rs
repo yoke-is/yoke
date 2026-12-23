@@ -45,7 +45,8 @@ const BODY_MAX: usize = 256 * 1024;
 const FILE: &str = "guest.json";
 /// Where each further joined room is kept, as `<room>.json`.
 const MORE: &str = "guest-rooms";
-/// The folder for saved rooms that couldn't be opened when another was joined. Nothing opens these.
+/// The folder for older copies of a joined room, from when it couldn't be opened and was joined
+/// again. Nothing opens these; leaving the project deletes them.
 const UNOPENED: &str = "guest-unopened";
 const PING_EVERY: Duration = Duration::from_secs(20);
 const DEAD_AFTER: Duration = Duration::from_secs(60);
@@ -84,6 +85,67 @@ fn more_files(dir: &Path) -> Vec<PathBuf> {
         .collect();
     files.sort();
     files
+}
+
+/// What a saved room says of which project it is. Read by itself, so a file from a newer Yoke that
+/// this one can't open still tells.
+#[derive(Deserialize)]
+struct Named {
+    room: String,
+    /// A project keeps its key when its host moves it to another room.
+    #[serde(default)]
+    key: String,
+}
+
+fn named(path: &Path) -> Option<Named> {
+    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+}
+
+/// The saved rooms in `dir` that none of `open` is kept in.
+fn unopened(dir: &Path, open: &[Live]) -> Vec<PathBuf> {
+    let mut files = more_files(dir);
+    files.push(dir.join(FILE));
+    files.retain(|p| p.exists() && !open.iter().any(|l| l.path == *p));
+    files
+}
+
+/// Room `id` is open: move any other saved copy of it out of the way, as it is, so a later launch
+/// can't open that one instead. Every other file stays where it is, to be tried at each launch: its
+/// relay may be trusted then, or a newer Yoke may read it. One that can't be read at all names no
+/// room, so it stays too.
+fn set_copies_aside(dir: &Path, id: &str, open: &[Live]) {
+    let aside = dir.join(UNOPENED);
+    for p in unopened(dir, open) {
+        if named(&p).is_none_or(|n| n.room != id) {
+            continue;
+        }
+        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or(FILE);
+        let moved = std::fs::create_dir_all(&aside).and_then(|()| {
+            let to = std::iter::once(aside.join(name))
+                .chain((2..).map(|n| aside.join(format!("{n}-{name}"))))
+                .find(|to| !to.exists())
+                .expect("there are only so many files, so one of these is free");
+            std::fs::rename(&p, to)
+        });
+        if let Err(e) = moved {
+            eprintln!("yoke: setting an older copy of a joined room aside: {e}");
+        }
+    }
+}
+
+/// The project saved as `left` was left: delete every other copy of it, with its key, whichever of
+/// its rooms the copy is from.
+fn delete_copies(dir: &Path, left: &Named, open: &[Live]) {
+    let aside = std::fs::read_dir(dir.join(UNOPENED));
+    let aside = aside.into_iter().flatten().flatten().map(|e| e.path());
+    for p in unopened(dir, open).into_iter().chain(aside) {
+        let same = |n: Named| n.room == left.room || (!n.key.is_empty() && n.key == left.key);
+        if named(&p).is_some_and(same) {
+            if let Err(e) = std::fs::remove_file(&p) {
+                eprintln!("yoke: deleting a copy of a project that was left: {e}");
+            }
+        }
+    }
 }
 
 pub fn choose_host(dir: &Path) -> io::Result<()> {
@@ -2824,11 +2886,15 @@ fn follow_joined(
         }
     }
     let url = follow(room, base, redeem, token)?;
-    let id = lock_room(room).j.room.clone();
+    let (id, dir) = {
+        let r = lock_room(room);
+        (r.j.room.clone(), r.dir.clone())
+    };
     let mut list = rooms.lock().unwrap();
     // Not there once left.
     if let Some(l) = list.iter_mut().find(|l| Arc::ptr_eq(&l.room, room)) {
-        l.id = id;
+        l.id = id.clone();
+        set_copies_aside(&dir, &id, &list);
     }
     Some(url)
 }
@@ -2937,30 +3003,6 @@ impl Guest {
             .expect("there are only so many files, so one of these is free")
     }
 
-    /// Move each saved room that isn't open out of the way, as it is, now that one was joined. Left
-    /// where it is, it could be opened later beside the same project joined again, or bring back
-    /// one that was left since. The caller holds `joining`.
-    fn set_unopened_aside(&self) {
-        let mut files = more_files(&self.dir);
-        files.push(self.dir.join(FILE));
-        let aside = self.dir.join(UNOPENED);
-        let list = self.rooms.lock().unwrap();
-        let open = |p: &Path| list.iter().any(|l| l.path == p);
-        for p in files.iter().filter(|p| p.exists() && !open(p)) {
-            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or(FILE);
-            let moved = std::fs::create_dir_all(&aside).and_then(|()| {
-                let to = std::iter::once(aside.join(name))
-                    .chain((2..).map(|n| aside.join(format!("{n}-{name}"))))
-                    .find(|to| !to.exists())
-                    .expect("there are only so many files, so one of these is free");
-                std::fs::rename(p, to)
-            });
-            if let Err(e) = moved {
-                eprintln!("yoke: setting a joined room that couldn't be opened aside: {e}");
-            }
-        }
-    }
-
     /// Connect each saved room; `notify` is told of changes.
     pub fn start(&self, notify: Notify, canvas: crate::room::CanvasNotify) {
         *self.notify.lock().unwrap() = Some(notify);
@@ -2974,12 +3016,23 @@ impl Guest {
             .filter_map(|p| self.read(p))
             .collect();
         more.sort_by_key(|r| r.j.joined_at);
-        for r in self.read(&self.dir.join(FILE)).into_iter().chain(more) {
-            if self.joined(&r.j.room) {
+        let mut saved: Vec<GuestRoom> = self.read(&self.dir.join(FILE)).into_iter().collect();
+        saved.extend(more);
+        // One that couldn't be read when it was joined again has two files: the newer join counts.
+        let mut newest: HashMap<String, u64> = HashMap::new();
+        for r in &saved {
+            let at = newest.entry(r.j.room.clone()).or_default();
+            *at = r.j.joined_at.max(*at);
+        }
+        for r in saved {
+            if self.joined(&r.j.room) || r.j.joined_at < newest[&r.j.room] {
                 eprintln!("yoke: a joined room is saved twice; connecting it once");
                 continue;
             }
             self.connect(r);
+        }
+        for id in newest.keys() {
+            set_copies_aside(&self.dir, id, &self.rooms.lock().unwrap());
         }
     }
 
@@ -3123,7 +3176,7 @@ impl Guest {
             },
         )?;
         self.connect(r);
-        self.set_unopened_aside();
+        set_copies_aside(&self.dir, &id, &self.rooms.lock().unwrap());
         self.view(&id)
             .ok_or_else(|| "joined, but the project isn't open".into())
     }
@@ -3139,8 +3192,12 @@ impl Guest {
             let mut list = self.rooms.lock().unwrap();
             let at = list.iter().position(|l| l.id == id).ok_or(NOT_JOINED)?;
             let live = list.remove(at);
-            // With the list's lock, so `set_unopened_aside` can't keep it; `close` says if it fails.
-            let _ = std::fs::remove_file(&live.path);
+            // With the list's lock, so a join of this same project can't have saved its file yet.
+            let left = named(&live.path).unwrap_or(Named {
+                room: id.into(),
+                key: String::new(),
+            });
+            delete_copies(&self.dir, &left, &list);
             live
         };
         live.stop.store(true, Ordering::Relaxed);
@@ -8207,43 +8264,105 @@ pub(crate) mod tests {
         g.join_with(&link_to(NEW_ROOM), "Sam", &Invites(true), &tokens())
             .unwrap();
         assert_eq!(rooms_of(&g), [SECOND, NEW_ROOM]);
-        let aside = |name: &str| std::fs::read_to_string(dir.join(UNOPENED).join(name)).unwrap();
-        assert_eq!(aside(FILE), "{torn");
-        // Nor over one in the file the new room would be named for, or one set aside before.
+        assert_eq!(std::fs::read_to_string(dir.join(FILE)).unwrap(), "{torn");
+        // Nor one in the file the new room would be named for.
         g.leave_with(NEW_ROOM, tokens()).unwrap();
-        let name = format!("{NEW_ROOM}.json");
-        std::fs::write(dir.join(MORE).join(&name), "{torn too").unwrap();
-        std::fs::write(dir.join(FILE), "{torn again").unwrap();
+        let named = dir.join(MORE).join(format!("{NEW_ROOM}.json"));
+        std::fs::write(&named, "{torn too").unwrap();
         g.join_with(&link_to(NEW_ROOM), "Sam", &Invites(true), &tokens())
             .unwrap();
-        assert_eq!(aside(&name), "{torn too");
-        assert_eq!(aside(FILE), "{torn");
-        assert_eq!(aside(&format!("2-{FILE}")), "{torn again");
+        assert_eq!(std::fs::read_to_string(&named).unwrap(), "{torn too");
         assert_eq!(rooms_of(&g), [SECOND, NEW_ROOM]);
+        // Readable again, a room joined anew meanwhile comes back as it was joined last.
+        g.with(SECOND, |r| r.queue("written since", None))
+            .unwrap()
+            .unwrap();
+        second["outbox"] = serde_json::json!([]);
+        second["joined_at"] = 1.into();
+        std::fs::write(dir.join(FILE), second.to_string()).unwrap();
+        let again = opened(&dir);
+        again.connect_saved();
+        assert_eq!(outbox(&again, SECOND), ["written since"]);
+        assert!(!dir.join(FILE).exists(), "the older one is set aside");
+    }
+
+    /// The saved room in `path`, with `relay` as the one it is on.
+    fn put_on(path: &Path, relay: &str) -> String {
+        let mut j: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        j["relay"] = relay.into();
+        std::fs::write(path, j.to_string()).unwrap();
+        j.to_string()
+    }
+
+    /// A Mac in two projects, opened again when the first one's relay isn't trusted: only the
+    /// second opens.
+    fn first_untrusted(d: &Path) -> (Guest, PathBuf, String) {
+        drop(in_two(d));
+        let dir = d.join("guest");
+        let text = put_on(&dir.join(FILE), "https://relay.example");
+        let second = dir.join(MORE).join(format!("{SECOND}.json"));
+        put_on(&second, &crate::relay::base());
+        let g = opened(&dir);
+        g.connect_saved();
+        assert_eq!(rooms_of(&g), [SECOND]);
+        (g, dir, text)
     }
 
     #[test]
-    fn a_project_joined_again_and_left_isnt_brought_back_by_its_older_file() {
+    fn a_project_that_didnt_open_this_time_survives_joining_and_leaving_another() {
         let d = tempfile::tempdir().unwrap();
-        drop(in_two(d.path()));
-        let dir = d.path().join("guest");
-        let first = std::fs::read_to_string(dir.join(FILE)).unwrap();
-        // It can't be read at this launch, so its project is joined again.
-        std::fs::write(dir.join(FILE), "{torn").unwrap();
-        let g = opened(&dir);
-        g.connect_saved();
-        let link = link_to(ROOM);
-        g.join_with(&link, "Sam", &Invites(true), &tokens())
+        let (g, dir, text) = first_untrusted(d.path());
+        g.join_with(&link_to(NEW_ROOM), "Sam", &Invites(true), &tokens())
             .unwrap();
+        g.leave_with(NEW_ROOM, tokens()).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join(FILE)).unwrap(), text);
+        put_on(&dir.join(FILE), &crate::relay::base());
+        let again = opened(&dir);
+        again.connect_saved();
+        assert_eq!(rooms_of(&again), [ROOM, SECOND]);
+    }
+
+    #[test]
+    fn a_project_joined_again_then_left_leaves_no_older_copy() {
+        let d = tempfile::tempdir().unwrap();
+        let (g, dir, text) = first_untrusted(d.path());
+        g.join_with(&link_to(ROOM), "Sam", &Invites(true), &tokens())
+            .unwrap();
+        let aside = dir.join(UNOPENED).join(FILE);
+        assert_eq!(std::fs::read_to_string(&aside).unwrap(), text);
         assert!(!dir.join(FILE).exists());
+        // Another project's copy, and one of this project's from a newer Yoke, which can't be opened.
+        let other = dir.join(UNOPENED).join("other.json");
+        std::fs::write(
+            &other,
+            text.replace(ROOM, NEW_ROOM)
+                .replace("\"key\":\"", "\"key\":\"x"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(FILE), format!(r#"{{"room":"{ROOM}","v":9}}"#)).unwrap();
         g.leave_with(ROOM, tokens()).unwrap();
-        // Readable after all: it is where nothing opens it.
-        let mut saved: serde_json::Value = serde_json::from_str(&first).unwrap();
-        saved["relay"] = crate::relay::base().into();
-        std::fs::write(dir.join(UNOPENED).join(FILE), saved.to_string()).unwrap();
+        assert!(!aside.exists(), "its key is forgotten with it");
+        assert!(!dir.join(FILE).exists());
+        assert!(other.exists());
         let again = opened(&dir);
         again.connect_saved();
         assert_eq!(rooms_of(&again), [SECOND]);
+    }
+
+    #[test]
+    fn leaving_a_project_that_moved_deletes_copies_from_the_room_it_was() {
+        let d = tempfile::tempdir().unwrap();
+        let g = moving_beside(d.path(), None);
+        let dir = d.path().join("guest");
+        let was = g.with(ROOM, |r| r.path.clone()).unwrap();
+        let aside = dir.join(UNOPENED).join(FILE);
+        std::fs::create_dir_all(dir.join(UNOPENED)).unwrap();
+        std::fs::copy(was, &aside).unwrap();
+        assert!(follow_first(&g, &MoveRelay::default()).is_none());
+        assert!(aside.exists());
+        g.leave_with(NEW_ROOM, tokens()).unwrap();
+        assert!(!aside.exists());
     }
 
     #[test]
