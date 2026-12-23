@@ -44,6 +44,15 @@ export function mockClerk() {
     if (org && !teams.get(org)?.has(user)) return Response.json({ data: [] });
     return Response.json({ data: here ? [{ role: "org:admin", public_user_data: { user_id: user, ...name, identifier: `${user}@example.com` } }] : [] });
   });
+  // Clerk always says how an address was verified: by a code, when a test doesn't say.
+  const answer = vi.mocked(globalThis.fetch).getMockImplementation()!;
+  vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+    const res = await answer(input, init);
+    if (new URL(input instanceof Request ? input.url : String(input)).origin !== "https://api.clerk.test") return res;
+    const body = (await res.json()) as { email_addresses?: { verification?: { status: string; strategy?: string } | null }[] };
+    for (const { verification: v } of body.email_addresses ?? []) if (v?.status === "verified") v.strategy ??= "email_code";
+    return Response.json(body, { status: res.status });
+  });
 }
 
 const key = importPKCS8(env.TEST_JWT_PRIVATE, "RS256");

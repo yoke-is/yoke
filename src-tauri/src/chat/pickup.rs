@@ -9,7 +9,9 @@ use std::sync::TryLockError;
 
 /// How long a message may wait with nothing ahead of it.
 const PICKUP_MS: u64 = 5 * 60 * 1000;
-/// How often a thread's waiting messages are looked up; polls in between ask the swarm nothing.
+/// How often a thread's waiting messages, and each ticket kept messages wait on, are looked up;
+/// polls in between ask the swarm nothing: each look is a `kitchen` process, and polls run every
+/// few seconds.
 const LOOK_MS: u64 = 30 * 1000;
 
 /// What the ids of Yoke's lines about a message start with; the message's id follows. A note whose
@@ -31,6 +33,10 @@ pub(super) struct Looks {
     waits: HashMap<String, Wait>,
     /// Kept waiting messages whose ticket was seen over, and since when.
     over: HashMap<String, u64>,
+    /// When the swarm was last asked about each ticket kept messages wait on, by project.
+    asked: HashMap<(String, String), u64>,
+    /// Kept messages with a ticket of their own that weren't in the thread yet at the last poll.
+    early: HashSet<String>,
 }
 
 #[derive(Default)]
@@ -508,12 +514,27 @@ impl Threads {
         }) else {
             return;
         };
+        // A move hands the ticket a message joined to a replacement, whose copy names the same
+        // folder, so it may still be answered there. A first message's copy is only for its own
+        // agent.
+        let followed: Vec<_> = (kept.iter())
+            .map(|e| match e.first {
+                true => None,
+                false => crate::limit_move::ticket_route(bridge.store(), &e.project, &e.ticket),
+            })
+            .map(|route| route.map(|r| r.ticket))
+            .collect();
+        looks.asked.retain(|(project, ticket), _| {
+            (kept.iter().zip(&followed))
+                .any(|(e, to)| e.project == *project && to.as_ref().unwrap_or(&e.ticket) == ticket)
+        });
+        looks.early.retain(|id| kept.iter().any(|e| e.id == *id));
         // Messages that joined one ticket share one read of it.
         let mut statuses: HashMap<(String, String), Option<String>> = HashMap::new();
         let note = |e: &waiting::Entry, what: &str| {
             crate::report::record(&format!("waiting message {}: {what}", e.id));
         };
-        for (e, (answered, shown)) in kept.iter().zip(answered) {
+        for ((e, to), (answered, shown)) in kept.iter().zip(&followed).zip(answered) {
             // Its project was removed from Yoke, or its Mac didn't answer this poll.
             let Ok(project) = bridge.store().get_project(&e.project) else {
                 let _ = waiting::forget(dir, e);
@@ -525,23 +546,34 @@ impl Threads {
             if unanswered.contains(&e.project) {
                 continue;
             }
-            // A move hands the ticket it joined to a replacement, whose copy names the same folder,
-            // so it may still be answered there. A first message's copy is only for its own agent.
-            let route = (!e.first)
-                .then(|| crate::limit_move::ticket_route(bridge.store(), &e.project, &e.ticket))
-                .flatten();
-            let ticket = route.as_ref().map_or(&e.ticket, |r| &r.ticket);
+            let ticket = to.as_ref().unwrap_or(&e.ticket);
             let mut queued = false;
+            let key = (e.project.clone(), ticket.clone());
+            // A message is kept just before it is in the thread, where its copy waits for it: a
+            // look in between doesn't make it wait for another.
+            if e.own_ticket() && !shown {
+                looks.early.insert(e.id.clone());
+            } else if looks.early.remove(&e.id) {
+                looks.asked.remove(&key);
+            }
             let live = if answered {
                 false
             } else {
-                let key = (e.project.clone(), ticket.clone());
                 let status = match statuses.get(&key) {
                     Some(status) => status.clone(),
-                    None => match bridge.ticket_status(&k, ticket) {
-                        Ok(status) => statuses.entry(key).or_insert(status).clone(),
-                        Err(_) => continue,
-                    },
+                    None => {
+                        // Left as it is until the next look, so nothing is sent on an old answer.
+                        if (looks.asked.get(&key))
+                            .is_some_and(|last| now.saturating_sub(*last) < LOOK_MS)
+                        {
+                            continue;
+                        }
+                        looks.asked.insert(key.clone(), now);
+                        match bridge.ticket_status(&k, ticket) {
+                            Ok(status) => statuses.entry(key.clone()).or_insert(status).clone(),
+                            Err(_) => continue,
+                        }
+                    }
                 };
                 queued = status.as_deref() == Some(waiting::QUEUED);
                 if e.first {
@@ -554,10 +586,13 @@ impl Threads {
             if !waiting::is_kept(dir, e) {
                 continue;
             }
-            if e.own_ticket() && route.is_none() && queued && shown && e.copy != Copied::Yes {
+            if e.own_ticket() && to.is_none() && queued && shown && e.copy != Copied::Yes {
                 // Stop may have been pressed while its ticket was looked up.
                 if crate::remote_recovery::running(bridge).is_ok() {
                     bridge.copy_waiting(&k, e);
+                } else {
+                    // Due again at once after Resume.
+                    looks.asked.remove(&key);
                 }
             } else if e.resent && e.copy != Copied::No && !queued {
                 match bridge.delete_waiting(&k, e) {
@@ -582,6 +617,7 @@ impl Threads {
             // one would be sent beside the other, or lose its file. One going on now is left to
             // finish, and the next pass sees what it left.
             let Ok(_active) = self.agent_enter(thread, &e.id) else {
+                looks.asked.remove(&key);
                 continue;
             };
             let same = self.open_index(thread, |i| i.answered.contains(&e.id) == answered);
@@ -609,14 +645,12 @@ impl Threads {
                         );
                         continue;
                     }
-                    let to = crate::limit_move::waiting_replacement(bridge.store(), e)
+                    let again = crate::limit_move::waiting_replacement(bridge.store(), e)
                         .map_or_else(|| e.clone(), |agent| e.for_replacement(&agent));
-                    let ticket = match bridge.resend_waiting(&project, &to) {
+                    let ticket = match bridge.resend_waiting(&project, &again) {
                         Ok(ticket) => ticket,
-                        // Not queued: kept as it was, to go again in a minute. An agent that has
-                        // left may never come back, so not at every poll.
+                        // Not queued: kept as it was, to go again at the next look at its ticket.
                         Err(BridgeError::NotDelivered(err)) => {
-                            looks.over.insert(e.id.clone(), now);
                             note(e, &format!("not sent again yet: {err}"));
                             continue;
                         }
@@ -629,7 +663,7 @@ impl Threads {
                     let again = waiting::Entry {
                         ticket: ticket.unwrap_or_else(|| e.ticket.clone()),
                         resent: true,
-                        ..to
+                        ..again
                     };
                     if let Err(err) = waiting::keep(dir, again) {
                         note(e, &format!("sent again, not kept: {err}"));
@@ -2090,6 +2124,39 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn polls_seconds_apart_ask_once_about_the_ticket_a_joined_message_waits_on() {
+        let s = Swarm::on("box");
+        two_sent(&s);
+        s.message("m2", "t1");
+        s.says(&[("sous", idle())], &[("t1", "sous", "active")]);
+        let (now, before) = (now_ms(), s.status_reads());
+        let settle = |at: u64| {
+            s.threads
+                .settle_waiting(&s.rig.bridge, &s.project.id, &HashSet::new(), at)
+        };
+        for poll in 0..7 {
+            settle(now + poll * 4_000);
+        }
+        assert_eq!(s.status_reads() - before, 1);
+        settle(now + LOOK_MS);
+        assert_eq!(s.status_reads() - before, 2);
+        // Answered between two looks: settled at once, with nothing asked.
+        s.add(Event::Reply {
+            id: "m2".into(),
+            at: now + LOOK_MS,
+            file: "m2.md".into(),
+            seq: None,
+            is_final: true,
+            from: None,
+            text: "Done".into(),
+        });
+        settle(now + LOOK_MS + 4_000);
+        assert_eq!(s.status_reads() - before, 2);
+        assert!(!waiting_file(&s).exists());
+        assert!(crate::waiting::in_thread(s.rig.bridge.store().dir(), &s.project.id).is_empty());
+    }
+
+    #[test]
     fn an_answered_joined_message_is_forgotten_and_its_file_deleted() {
         let s = Swarm::on("box");
         two_sent(&s);
@@ -2514,7 +2581,28 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_copy_that_couldnt_be_written_is_written_by_the_next_poll() {
+    fn a_message_looked_at_before_it_is_in_the_thread_is_copied_as_soon_as_it_is() {
+        let s = Swarm::on("box");
+        s.says(&[("sous", idle())], &[("t1", "sous", "queued")]);
+        let author = s.rig.bridge.host_author();
+        s.rig
+            .bridge
+            .send_ticket_with_id(&s.project, "sous", "first words", None, &author, "m1")
+            .unwrap();
+        let (now, before) = (now_ms(), s.status_reads());
+        settle(&s, now);
+        settle(&s, now + 4_000);
+        assert_eq!(s.status_reads() - before, 1);
+        assert!(!waiting_file_of(&s, "m1").exists());
+        s.message("m1", "t1");
+        settle(&s, now + 8_000);
+        assert!(waiting_file_of(&s, "m1").exists());
+        settle(&s, now + 12_000);
+        assert_eq!(s.status_reads() - before, 2);
+    }
+
+    #[test]
+    fn a_copy_that_couldnt_be_written_is_written_by_the_next_look() {
         let s = Swarm::on("box");
         first_sent(&s, "m1", "queued");
         // A file where the folder goes.
@@ -2522,10 +2610,14 @@ pub(crate) mod tests {
         let folder = s.rig.dir.path().join(folder);
         fs::create_dir_all(folder.parent().unwrap()).unwrap();
         fs::write(&folder, "").unwrap();
-        settle(&s, now_ms());
+        let (now, before) = (now_ms(), s.status_reads());
+        settle(&s, now);
         assert!(!waiting_file_of(&s, "m1").exists());
+        // While it can't be, the polls in between ask the swarm nothing.
+        settle(&s, now + 4_000);
+        assert_eq!(s.status_reads() - before, 1);
         fs::remove_file(&folder).unwrap();
-        settle(&s, now_ms());
+        settle(&s, now + LOOK_MS);
         assert!(waiting_file_of(&s, "m1").exists());
     }
 
@@ -2718,6 +2810,10 @@ pub(crate) mod tests {
             settle(&s, now + minutes * MINUTE);
         }
         assert!(sent_again(&s).is_empty());
+        // Its new ticket is looked at no more often than any other.
+        let reads = s.status_reads();
+        settle(&s, now + 2 * MINUTE + 4_000);
+        assert_eq!(s.status_reads(), reads);
         s.says(
             &team,
             &[
@@ -2779,7 +2875,7 @@ pub(crate) mod tests {
         assert_eq!(sent_again(&s).len(), 1);
         let dir = s.rig.bridge.store().dir();
         assert!(!crate::waiting::kept(dir, "m2").unwrap().resent);
-        // Once a minute, not at every poll.
+        // At the next look at its ticket, not at every poll.
         settle(&s, now + MINUTE + 4_000);
         assert_eq!(sent_again(&s).len(), 1);
         settle(&s, now + 2 * MINUTE);
