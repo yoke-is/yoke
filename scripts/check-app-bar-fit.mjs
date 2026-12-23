@@ -108,26 +108,27 @@ try {
     }
   }
   // An invited person's bar says who they are; however long that is, the tabs and controls keep their places.
-  for (const access of ['collaborator', 'owner']) for (const width of [760, 910, 1000, 1280, 1500]) {
+  for (const access of ['collaborator', 'owner']) for (const width of [910, 1000, 1280, 1500]) {
     const page = await browser.newPage({ viewport: { width, height: 700 } });
     await page.goto(process.env.YOKE_MOCK_URL + `?silent=1&update=none&mode=guest&access=${access}`);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
     await page.locator('.app-bar .bar-end .meta').waitFor({ state: 'attached' });
     const at = `${width}px, guest ${access}`;
-    await page.evaluate(async () => {
+    const m = await page.evaluate(async () => {
       const { state, render } = await import('/src/app.ts');
       state.joined.name = 'Maximiliana Featherstonehaugh-Cholmondeley the Third of Somewhere';
       render();
-    });
-    await page.waitForFunction(() => document.querySelector('.app-bar .meta').textContent.includes('Featherstonehaugh'));
-    const m = await page.evaluate(() => {
+      await new Promise((r) => requestAnimationFrame(r));
       const box = (el) => el.getBoundingClientRect();
       const bar = document.querySelector('.app-bar');
+      const who = bar.querySelector('.bar-end .meta');
       const [all, tabs] = [box(bar), box(bar.querySelector('.view-toggle'))];
       const right = [...bar.querySelectorAll('.bar-end > *')].map(box).filter((r) => r.width > 1);
-      return { off: Math.abs((tabs.left + tabs.right) / 2 - (all.left + all.right) / 2), over: Math.max(0, ...right.map((r) => tabs.right - r.left)), past: Math.max(0, ...right.map((r) => r.right - all.right)) };
+      return { who: who.textContent, name: box(who.querySelector('.meta-name')).width, off: Math.abs((tabs.left + tabs.right) / 2 - (all.left + all.right) / 2), over: Math.max(0, ...right.map((r) => tabs.right - r.left)), past: Math.max(0, ...right.map((r) => r.right - all.right)) };
     });
     assert.ok(m.over <= 0.5 && m.past <= 0.5, `${at}: a long name pushes the bar's controls (${JSON.stringify(m)})`);
+    assert.match(m.who, /Featherstonehaugh/, `${at}: the long name went before it was measured`);
+    if (width >= 1280) assert.ok(m.name > 40, `${at}: ${m.name}px of the name shows`);
     if (width >= 1280) assert.ok(m.off <= 1, `${at}: a long name moves the tabs ${m.off}px off the middle`);
     console.log(`${at}: a long name fits`);
     await page.close();

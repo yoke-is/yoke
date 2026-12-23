@@ -274,8 +274,10 @@ input, select { font: inherit; color: inherit; }
 .app-bar .bar-side { display: flex; align-items: center; gap: 10px; flex: 1 1 0; min-width: 0; }
 /* In a narrow bar the right side keeps room for its controls, and the tabs give up the middle for it. */
 .app-bar .bar-end { justify-content: flex-end; min-width: min-content; }
-/* A guest's own name takes only the room left over, however long it is. */
-.app-bar .bar-end > .meta { flex: 1 1 0; width: 0; text-align: end; }
+/* Who a guest is takes only the room left over; a long name shortens before their role goes.
+   A narrower window hides it (emergencyStop.css). */
+@media (min-width: 901px) { .app-bar .bar-end > .meta { display: flex; justify-content: flex-end; flex: 1 1 0; width: 0; white-space: pre; } }
+.app-bar .meta-name { overflow: hidden; text-overflow: ellipsis; }
 .app-bar .bar-side h1 { max-width: 100%; flex-shrink: 1; }
 .app-bar .meta { color: var(--faint); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .app-bar .spacer { flex: 1; }
@@ -1387,9 +1389,7 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .agent-request-confirm label { display: flex; align-items: center; gap: 6px; }
 
 /* The project's members after the view switch: small overlapping circles, names on hover. They give way
-   before any control does, and the caption (.meta) before them: circles that don't fit wrap onto
-   a second line, which is cut off. */
-.app-bar .meta { flex-shrink: 20; }
+   before any control does: circles that don't fit wrap onto a second line, which is cut off. */
 .app-bar .member-avatars { display: flex; flex-wrap: wrap; flex: 0 1 auto; min-width: 0; height: 22px; overflow: hidden; }
 /* An empty first item, so even the first circle wraps rather than being cut in half. */
 .app-bar .member-avatars::before { content: ""; height: 22px; }
