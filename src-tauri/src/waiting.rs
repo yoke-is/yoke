@@ -161,17 +161,15 @@ pub fn forget(dir: &Path, entry: &Entry) -> io::Result<()> {
     change(dir, |s| s.entries.retain(|e| !e.is(entry)))
 }
 
-/// Forgets message `id` and returns what was kept of it. An error when that can't be read: the
-/// message may have a file in the folder.
+/// Forgets message `id` and returns what was kept of it.
 pub fn take(dir: &Path, id: &str) -> io::Result<Option<Entry>> {
-    let _one = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut saved = read(dir)?;
-    let Some(at) = saved.entries.iter().position(|e| e.id == id) else {
+    if kept(dir, id).is_none() {
         return Ok(None);
-    };
-    let entry = saved.entries.remove(at);
-    write(dir, &saved)?;
-    Ok(Some(entry))
+    }
+    change(dir, |s| {
+        let at = s.entries.iter().position(|e| e.id == id)?;
+        Some(s.entries.remove(at))
+    })
 }
 
 /// Records whether `entry` has a copy in the folder. False when it isn't what is kept any more.
@@ -182,11 +180,16 @@ pub fn set_copied(dir: &Path, entry: &Entry, copy: Copied) -> io::Result<bool> {
     })
 }
 
-/// What is kept of message `id`.
+/// What is kept of message `id`, as far as that can be read.
 pub fn kept(dir: &Path, id: &str) -> Option<Entry> {
+    try_kept(dir, id).ok()?
+}
+
+/// What is kept of message `id`. On an error it may be kept, with a file in the folder.
+pub fn try_kept(dir: &Path, id: &str) -> io::Result<Option<Entry>> {
     let _one = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let entries = read(dir).ok()?.entries;
-    entries.into_iter().find(|e| e.id == id)
+    let entries = read(dir)?.entries;
+    Ok(entries.into_iter().find(|e| e.id == id))
 }
 
 /// `entry` as it is kept now, unless its message was cancelled or sent again since it was read.
