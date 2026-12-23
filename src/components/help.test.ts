@@ -7,6 +7,7 @@ const LINK = "https://yoke.is/support/t/#0123456789abcdef0123456789abcdef0123456
 let kept: Record<string, string[]> = {};
 let keeps = true;
 let unreadable = false;
+let slow: Promise<void> | null = null;
 const call = vi.fn(async (cmd: string, _a?: unknown): Promise<unknown> => {
   if (cmd === "report_preview") return preview;
   if (cmd === "report_send") {
@@ -16,7 +17,9 @@ const call = vi.fn(async (cmd: string, _a?: unknown): Promise<unknown> => {
   }
   if (cmd === "help_tickets") {
     if (unreadable) throw { kind: "unreadable", message: "bad file" };
-    return structuredClone(kept);
+    const all = structuredClone(kept);
+    if (slow) await slow;
+    return all;
   }
   if (cmd === "chat_send") return { type: "sent", id: "m1", at: 1, text: (_a as { text: string }).text, to: "p", label: "Concierge" };
   return null;
@@ -81,6 +84,7 @@ describe("@help in chat", () => {
     kept = {};
     keeps = true;
     unreadable = false;
+    slow = null;
     app.state.joined = null;
     app.state.role = "host";
     app.state.projects = [p];
@@ -274,6 +278,19 @@ describe("@help in chat", () => {
     m.chat.threads.set("p", [...asked]);
     m.draw();
     await vi.waitFor(() => expect(m.draw().querySelector(".help-ticket a")?.getAttribute("data-href")).toBe(LINK));
+    // It is filed: nothing offers to file it again.
+    expect(m.draw().querySelector(".help-card")).toBeNull();
+  });
+
+  it("a slow first read of the saved links doesn't hide one filed meanwhile", async () => {
+    let answer!: () => void;
+    slow = new Promise<void>((r) => (answer = r));
+    const m = await withTicket();
+    slow = null;
+    await fileIt(m);
+    answer();
+    await new Promise((r) => setTimeout(r));
+    expect(m.draw().querySelector(".help-ticket a")!.getAttribute("data-href")).toBe(LINK);
   });
 
   it("unticking diagnostics previews and sends none", async () => {

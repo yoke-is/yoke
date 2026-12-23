@@ -1,4 +1,4 @@
-import { helpTicket, helpTicketsVersion } from "./helpCard";
+import { filedUnsaid, helpTicket, helpTicketsVersion } from "./helpCard";
 import { agentRequestControls } from "./agentRequestControls";
 import { heldAgo } from "../heldLogic";
 import { readingCard, readingMarker, type BeadFacts } from "../readingLogic";
@@ -1461,7 +1461,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   }
   const ticket = pendingTicket(t);
   // Help is the host's, so filing its ticket is theirs.
-  if (ticket && !isGuestIn(p.id)) f.append(helpCard(p, t, ticket));
+  if (ticket && !isGuestIn(p.id) && !filedUnsaid(t)) f.append(helpCard(p, t, ticket));
   const filedTicket = isGuestIn(p.id) ? null : helpTicket(t);
   if (filedTicket) f.append(filedTicket);
   // Beads that cite this message but that no reply names: shown under the answer, so filed work is tied to its ask.

@@ -9721,6 +9721,48 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_help_tickets_link_from_an_older_host_is_neither_shown_nor_saved() {
+        let d = tempfile::tempdir().unwrap();
+        let (_h, mut g) = pair(d.path());
+        let line = |id: &str| {
+            serde_json::to_vec(&serde_json::json!({
+                "type": "bot", "id": id, "at": 1, "alias": "help", "role": "bot", "from": "Help",
+                "text": format!("{id}: Your ticket is at https://yoke.is/support/t/#0123456789abcdef."),
+            }))
+            .unwrap()
+        };
+        let own = RoomKey::random();
+        g.j.channel_keys.insert("c1".into(), vec![own.encode()]);
+        let room = g.j.room.clone();
+        let open = (g.key).seal(Sender::Host, "event", &room, "e7", &line("open"));
+        let private = own.seal(
+            Sender::Host,
+            crate::room::CHANNEL,
+            &room,
+            "e8",
+            &line("private"),
+        );
+        for (kind, body, seq) in [("event", open, 7), (crate::room::CHANNEL, private, 8)] {
+            let frame = Frame {
+                kind: kind.into(),
+                from: Some(HOST.into()),
+                body: Some(body),
+                seq: Some(seq),
+                ..Default::default()
+            };
+            g.on_frame(frame, Instant::now());
+        }
+        g.persist();
+        let shown = serde_json::to_string(&g.j.events).unwrap();
+        for id in ["open", "private"] {
+            let line = format!("{id}: Your ticket is at a private link.");
+            assert!(shown.contains(&line), "{shown}");
+        }
+        let saved = std::fs::read_to_string(d.path().join("guest").join(FILE)).unwrap();
+        assert!(!saved.contains("support/t/"));
+    }
+
+    #[test]
     fn a_help_tickets_link_a_guest_was_sent_before_is_gone_from_the_saved_room() {
         let d = tempfile::tempdir().unwrap();
         let (_h, mut g) = pair(d.path());
