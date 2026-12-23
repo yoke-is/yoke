@@ -1191,3 +1191,60 @@ it("keeps the reader's place after Show earlier once pictures above finish decod
     decode.mockRestore();
   }
 });
+
+describe("the message box taking room from the chat", () => {
+  const setup = async () => {
+    const watched = new Map<Element, () => void>();
+    vi.stubGlobal("ResizeObserver", class {
+      on = new Set<Element>();
+      constructor(private cb: () => void) {}
+      observe(el: Element) { this.on.add(el); watched.set(el, this.cb); }
+      disconnect() { for (const el of this.on) watched.delete(el); this.on.clear(); }
+    });
+    const { chat } = await import("../chat");
+    const { chatView, dropScrollers } = await import("./chatView");
+    dropScrollers(new Set());
+    chat.threads.set("w", thread(5));
+    const draw = () => document.body.replaceChildren(chatView(p as never));
+    draw();
+    const box = document.querySelector<HTMLElement>(".thread")!;
+    const size = { view: 500 };
+    Object.defineProperty(box, "scrollHeight", { get: () => 2000 });
+    Object.defineProperty(box, "clientHeight", { get: () => size.view });
+    draw();
+    await Promise.resolve();
+    expect(box.scrollTop).toBe(1500);
+    return { box, draw, shrink: (by: number) => { size.view -= by; watched.get(box)?.(); } };
+  };
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("keeps the newest message in view, and a reader further up where they are", async () => {
+    const { box, shrink } = await setup();
+    shrink(21);
+    expect(box.scrollTop).toBe(1521);
+    box.scrollTop = 900;
+    box.dispatchEvent(new Event("scroll"));
+    shrink(21);
+    expect(box.scrollTop).toBe(900);
+  });
+
+  it("puts back a reader whom the redraw's own layout moved up, but not one who is scrolling", async () => {
+    const { STILL } = await import("../scrollStill");
+    const { box, draw } = await setup();
+    const ms = STILL.ms;
+    STILL.ms = 50;
+    try {
+      draw();
+      box.scrollTop = 1422;
+      await Promise.resolve();
+      expect(box.scrollTop).toBe(1500);
+      box.dispatchEvent(new Event("wheel"));
+      draw();
+      box.scrollTop = 1422;
+      await Promise.resolve();
+      expect(box.scrollTop).toBe(1422);
+    } finally {
+      STILL.ms = ms;
+    }
+  });
+});
