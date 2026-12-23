@@ -4535,9 +4535,7 @@ fn a_stop_that_cant_list_the_macs_processes_fails_and_ends_nothing() {
     let grace = Duration::from_millis(500);
     // A failed listing, and an empty one, which can't be a real listing: it would hold the node.
     for listed in [None, Some(Vec::new())] {
-        let refused =
-            agents::stop_listing(after.get("a1"), grace, || listed.clone(), super::tree::info)
-                .unwrap_err();
+        let refused = agents::stop_listing(after.get("a1"), grace, || listed.clone()).unwrap_err();
         assert_eq!(
             refused,
             "Stop ended nothing: this Mac's processes couldn't be listed, so the node can't tell what of the agent runs. Try Stop again."
@@ -4828,15 +4826,10 @@ fn a_stop_whose_second_listing_fails_never_says_nothing_is_left() {
     let mut spawned = tagged_sleep(home.path(), tag);
     let after = Agents::open(&home.path().join("yoked")).unwrap();
     let mut listings = 0;
-    let got = agents::stop_listing(
-        after.get(id),
-        Duration::from_millis(500),
-        || {
-            listings += 1;
-            (listings == 1).then(super::tree::snapshot)
-        },
-        super::tree::info,
-    );
+    let got = agents::stop_listing(after.get(id), Duration::from_millis(500), || {
+        listings += 1;
+        (listings == 1).then(super::tree::snapshot)
+    });
     let _ = spawned.kill();
     let _ = spawned.wait();
     assert_eq!(got, Ok((Outcome::Cancelled, false)));
@@ -5087,13 +5080,9 @@ fn stop_of_an_agent_that_may_not_have_started_ends_nothing_when_processes_cant_b
     let after = Agents::open(&home.path().join("yoked")).unwrap();
     // Nothing would seem to carry its tag, and the node would record it as stopped while it runs.
     for listed in [None, Some(Vec::new())] {
-        let refused = agents::stop_listing(
-            after.get(id),
-            Duration::from_millis(500),
-            || listed.clone(),
-            super::tree::info,
-        )
-        .unwrap_err();
+        let refused =
+            agents::stop_listing(after.get(id), Duration::from_millis(500), || listed.clone())
+                .unwrap_err();
         assert_eq!(refused, UNLISTED);
     }
 }
@@ -6240,7 +6229,7 @@ fn a_stop_ends_a_running_agent_the_listing_skipped() {
     let _end = EndSession(pid);
     let after = Agents::open(&home.path().join("yoked")).unwrap();
     let grace = Duration::from_millis(500);
-    let stop = || agents::stop_listing(after.get(id), grace, listed_only_this, super::tree::info);
+    let stop = || agents::stop_listing(after.get(id), grace, listed_only_this);
     assert_eq!(stop(), Ok((Outcome::Cancelled, true)));
     assert!(!super::tree::running(pid));
     // Once it has ended, the same listing says so.
@@ -6256,7 +6245,7 @@ fn a_stop_that_cant_read_a_running_agents_own_process_never_says_it_ended() {
     let _end = EndSession(pid);
     let after = Agents::open(&home.path().join("yoked")).unwrap();
     let grace = Duration::from_millis(500);
-    let unread = agents::stop_listing(after.get(id), grace, listed_only_this, |_| None);
+    let unread = agents::stop_reading(after.get(id), grace, listed_only_this, |_| None);
     assert_eq!(
         unread,
         Err("Stop ended nothing: the node couldn't read the agent's own process, which may still be running. Try Stop again.")
@@ -6269,7 +6258,7 @@ fn a_stop_that_cant_read_a_running_agents_own_process_never_says_it_ended() {
         let procs = super::tree::listed()?;
         Some(procs.into_iter().filter(|p| p.sid != pid).collect())
     };
-    let got = agents::stop_listing(after.get(id), grace, listed, |_| None);
+    let got = agents::stop_reading(after.get(id), grace, listed, |_| None);
     assert_eq!(got, Ok((Outcome::Cancelled, false)));
     assert!(!super::tree::running(escaped.id() as i32));
     let _ = escaped.wait();
@@ -6299,7 +6288,7 @@ fn a_stop_that_ended_the_agents_own_process_by_its_tag_says_it_ended() {
         let procs = super::tree::listed()?;
         Some(procs.into_iter().filter(|p| p.pid != pid).collect())
     };
-    let got = agents::stop_listing(after.get(id), Duration::from_millis(500), listed, |_| None);
+    let got = agents::stop_reading(after.get(id), Duration::from_millis(500), listed, |_| None);
     let left = super::tree::running(pid);
     let _ = own.wait();
     let _ = other.wait();
@@ -6308,6 +6297,71 @@ fn a_stop_that_ended_the_agents_own_process_by_its_tag_says_it_ended() {
         "this test needs the Stop to find the agent by its tag"
     );
     assert_eq!(got, Ok((Outcome::Cancelled, true)));
+}
+
+/// Save agent `id` as having no start time, so its pid alone can't tell its process from another's.
+fn without_a_start(home: &Path, id: &str) {
+    let file = home.join("yoked/agents/agents.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    saved[id].as_object_mut().unwrap().remove("started");
+    fs::write(&file, saved.to_string()).unwrap();
+}
+
+#[test]
+fn a_stop_never_ends_a_skipped_process_that_may_not_be_the_agents() {
+    use super::agents::{self, Agents};
+    let home = tempfile::tempdir().unwrap();
+    let id = "t-skipped-no-start";
+    let (pid, _) = survivor_as(home.path(), id);
+    let _end = EndSession(pid);
+    without_a_start(home.path(), id);
+    let after = Agents::open(&home.path().join("yoked")).unwrap();
+    let grace = Duration::from_millis(500);
+    let got = agents::stop_listing(after.get(id), grace, listed_only_this);
+    assert_eq!(got, Err(agents::UNREAD));
+    assert!(super::tree::running(pid));
+}
+
+#[test]
+fn an_ended_agent_whose_pid_another_program_has_isnt_listed_as_running() {
+    use super::agents::{Agents, Life};
+    let home = tempfile::tempdir().unwrap();
+    let id = "t-pid-reused";
+    let (own, _) = survivor_as(home.path(), id);
+    let _end = EndSession(own);
+    without_a_start(home.path(), id);
+    // In this test's own session, as a program the person runs is in its terminal's.
+    let mut other = std::process::Command::new("sleep")
+        .arg("60")
+        .spawn()
+        .unwrap();
+    let file = home.path().join("yoked/agents/agents.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    saved[id]["pid"] = json!(other.id());
+    fs::write(&file, saved.to_string()).unwrap();
+    // Opened while nothing could be listed, so it keeps its saved life.
+    let mut agents = Agents::open_listing(&home.path().join("yoked"), unlisted).unwrap();
+    assert_eq!(agents.list()[0].life, Life::Running);
+    agents.set_listing(super::tree::listed);
+    let life = agents.list()[0].life.clone();
+    let _ = other.kill();
+    let _ = other.wait();
+    assert_eq!(life, Life::Exited);
+}
+
+#[test]
+fn a_stop_of_an_agent_that_exited_says_so_though_its_pid_cant_be_read() {
+    use super::agents::{self, Agents, Life, Outcome};
+    let home = tempfile::tempdir().unwrap();
+    let id = "t-exited-unread";
+    let (pid, _) = survivor_as(home.path(), id);
+    let _end = EndSession(pid);
+    let mut agents = Agents::open(&home.path().join("yoked")).unwrap();
+    agents.set(id, Life::Exited, None, None).unwrap();
+    assert_eq!(agents.get(id).unwrap().pid, Some(pid));
+    let grace = Duration::from_millis(500);
+    let got = agents::stop_reading(agents.get(id), grace, listed_only_this, |_| None);
+    assert_eq!(got, Ok((Outcome::AlreadyFinished, true)));
 }
 
 #[test]

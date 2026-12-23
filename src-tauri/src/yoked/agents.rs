@@ -629,13 +629,16 @@ impl Agent {
     }
 
     /// Whether its own pid may still be its leader, asked of the kernel directly: a listing skips a
-    /// process it can't read. A pid whose start can't be read, or that has no start saved to
-    /// compare, may be.
+    /// process it can't read. It leads its own session, as every agent's does, so a pid that
+    /// another program has now and that leads none isn't. One that can't be read may be, and so may
+    /// one that leads a session when no start was saved to compare.
     fn leader_may_run(&self) -> bool {
         !self.earlier_boot()
             && self.pid.is_some_and(|pid| {
                 tree::running(pid)
-                    && tree::started(pid).is_none_or(|now| self.started.is_none_or(|s| s == now))
+                    && tree::info(pid).is_none_or(|now| {
+                        now.sid == pid && self.started.is_none_or(|s| s == now.start)
+                    })
             })
     }
 }
@@ -1092,14 +1095,24 @@ pub const UNREAD: &str =
 
 /// End `a`'s whole process tree: its four-way outcome, and whether nothing of it runs after.
 /// An agent that already exited may have left processes in its session; those end too.
-/// Errs, ending nothing, when this Mac's processes can't be listed, or when nothing of a running
-/// agent is found but its own pid, which can't be read, still runs.
+/// Errs, ending nothing, when this Mac's processes can't be listed.
 pub fn stop(a: Option<&Agent>, grace: Duration) -> Result<(Outcome, bool), &'static str> {
-    stop_listing(a, grace, tree::listed, tree::info)
+    stop_listing(a, grace, tree::listed)
 }
 
-/// [`stop`], with the processes read from `listed`, and one it skipped from `info`.
+/// [`stop`], with the processes read from `listed`.
 pub(super) fn stop_listing(
+    a: Option<&Agent>,
+    grace: Duration,
+    listed: impl FnMut() -> Option<Vec<tree::Proc>>,
+) -> Result<(Outcome, bool), &'static str> {
+    stop_reading(a, grace, listed, tree::info)
+}
+
+/// [`stop_listing`], with the agent's own process read from `info` when the listing skipped it.
+/// Errs too, ending nothing, when nothing of a running agent is found but its own pid, which can't
+/// be read, still runs.
+pub(super) fn stop_reading(
     a: Option<&Agent>,
     grace: Duration,
     mut listed: impl FnMut() -> Option<Vec<tree::Proc>>,
@@ -1120,10 +1133,11 @@ pub(super) fn stop_listing(
     // already_finished while the agent still runs. A real listing holds the node itself, so an
     // empty one failed too.
     let mut procs = listed().filter(|p| !p.is_empty()).ok_or(UNLISTED)?;
-    // A listing skips a process it couldn't read just then, so the agent's own is read again.
+    // A listing skips a process it couldn't read just then, so the agent's own is read again. With
+    // no start saved, nothing would tell it from another program given the same pid since.
     let mut skipped = !procs.iter().any(|p| p.pid == pid);
     if skipped {
-        if let Some(p) = info(pid) {
+        if let Some(p) = info(pid).filter(|_| a.started.is_some()) {
             procs.push(p);
             skipped = false;
         }
