@@ -864,7 +864,7 @@ fn has_marker(text: &str, marker: &str) -> bool {
 }
 
 /// `text` with each code block and span replaced by the word "code".
-pub(crate) fn prose(text: &str) -> String {
+fn prose(text: &str) -> String {
     let mut prose = String::with_capacity(text.len());
     let mut i = 0;
     while i < text.len() {

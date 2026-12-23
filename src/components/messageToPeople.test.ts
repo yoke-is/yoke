@@ -18,6 +18,19 @@ async function view(...events: unknown[]) {
   chat.threads.set("p", events as never);
   return chatView(p as never);
 }
+/** Cancel in the message's menu, opened, on a Mac that joined the project as Lee; null when not offered. */
+async function menu(room: object, ...events: unknown[]) {
+  Object.assign(app.state, { joined: { room: "p", member: "g", name: "Lee", admitted: true, removed: false, access: "collaborator", outbox: [], ...room } });
+  try {
+    const details = (await view(...events)).querySelector<HTMLDetailsElement>('[data-msg="m1"] details.msg-menu')!;
+    details.open = true;
+    details.dispatchEvent(new Event("toggle"));
+    const cancel = details.querySelector<HTMLButtonElement>("button.delete-message");
+    return cancel && !cancel.hidden ? cancel : null;
+  } finally {
+    Object.assign(app.state, { joined: undefined });
+  }
+}
 async function under(...events: unknown[]) {
   const after: string[] = [];
   for (let n = (await view(...events)).querySelector('[data-msg="m1"]')!.nextElementSibling; n && !n.hasAttribute("data-msg"); n = n.nextElementSibling) after.push(n.textContent ?? "");
@@ -41,6 +54,18 @@ describe("a message to people waits on no agent", () => {
 
   it("says when it was cancelled", async () => {
     expect(await under(toDana(), { type: "cancelled", id: "m1", at: Date.now() })).toBe("Cancelled");
+  });
+
+  it("lets the invited person who sent it take it back, until an agent answers", async () => {
+    const mine = toDana(0, { author: { id: "g", name: "Lee", role: "guest" } });
+    const cancel = await menu({}, mine);
+    expect(cancel?.textContent).toBe("Cancel this message");
+    expect(await menu({}, mine, answer)).toBeNull();
+    expect(await menu({}, mine, { type: "cancelled", id: "m1", at: Date.now() })).toBeNull();
+    expect(await menu({ access: "viewer" }, mine)).toBeNull();
+    // Another person's, and one whose wait already offers it.
+    expect(await menu({}, toDana(0, { author: { id: "x", name: "Ana", role: "guest" } }))).toBeNull();
+    expect(await menu({}, { ...mine, unwatched: undefined })).toBeNull();
   });
 
   it("still waits on the Concierge for one that is to it", async () => {

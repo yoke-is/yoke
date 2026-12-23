@@ -1169,7 +1169,12 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const sentTools = [copyButton(copySent, "Copy message"), ...replyActions(t.id, copySent, replies, {
       share: messageSecretLink(p, t.id, authorName(t.author), sentText),
       addToLibrary: keepMessageAction(p.id, t.id, sentText, "Message"),
-      remove: mine ? {
+      // No wait line carries Cancel for a message to people, and Delete is the host's alone.
+      remove: mine && t.toPeople && isGuestIn(p.id) ? {
+        cancels: { label: "Cancel this message", title: "Tells the agent that got it too to drop it. People can still read it." },
+        allowed: () => { const now = sends()[0]; return !!now && !now.answered && !now.cancelled && inWindow(now) && !isCancelling(now.id) && mayCancel("guest", state.joined, browserGuest); },
+        run: () => void cancelMessage(p, t),
+      } : mine ? {
         allowed: () => { const now = sends(); return now.length === group.length && canDelete(now, viewerIn(p.id), Date.now()); },
         run: () => void deleteMessage(p, sends()),
       } : null,

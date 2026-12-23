@@ -11,6 +11,7 @@ use super::*;
 use crate::mention::{handles, mention_key};
 use regex::Regex;
 use std::sync::LazyLock;
+use std::time::Duration;
 
 /// `MENTION` in src/thread.ts: an @handle at the start of a word.
 static MENTION: LazyLock<Regex> = LazyLock::new(|| {
@@ -20,16 +21,74 @@ static MENTION: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
+/// How long the agents' names are waited for before a message goes: they only settle whose a
+/// shared name is, and the message must not wait long on a slow swarm.
+const ROSTER_WAIT: Duration = Duration::from_secs(5);
+
+/// `text` with code and quoted lines blanked out, by `mentionSource`'s rules in src/thread.ts: a
+/// fence closes on at least as many of its marks, and a run of backticks on one just as long in
+/// the same paragraph.
+fn outside_code(text: &str) -> String {
+    static FENCE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(`{3,}|~{3,})").unwrap());
+    static QUOTE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[ \t]*>(?:[ \t]|$)").unwrap());
+    let mut fence: Option<String> = None;
+    let mut out = String::with_capacity(text.len());
+    let mut paragraph = String::new();
+    for line in text.split('\n') {
+        let code = match &fence {
+            Some(marker) => {
+                if line.trim().starts_with(marker.as_str()) {
+                    fence = None;
+                }
+                true
+            }
+            None => {
+                fence = FENCE.captures(line).map(|c| c[1].to_string());
+                fence.is_some() || QUOTE.is_match(line)
+            }
+        };
+        if code || line.trim().is_empty() {
+            out.push_str(&outside_spans(&paragraph));
+            paragraph.clear();
+            // A blank that isn't a space, so nothing after it reads as the start of a word.
+            out.push_str(if code { "\0\n" } else { "\n" });
+        } else {
+            paragraph.push_str(line);
+            paragraph.push('\n');
+        }
+    }
+    out.push_str(&outside_spans(&paragraph));
+    out
+}
+
+/// One paragraph with its backtick spans blanked out.
+fn outside_spans(paragraph: &str) -> String {
+    static TICKS: LazyLock<Regex> = LazyLock::new(|| Regex::new("`+").unwrap());
+    let runs: Vec<_> = TICKS.find_iter(paragraph).collect();
+    let mut out = String::with_capacity(paragraph.len());
+    let (mut kept, mut n) = (0, 0);
+    while let Some(open) = runs.get(n) {
+        n += 1;
+        if paragraph[..open.start()].ends_with('\\') {
+            continue;
+        }
+        if let Some(close) = (n..runs.len()).find(|&c| runs[c].len() == open.len()) {
+            out.push_str(&paragraph[kept..open.start()]);
+            out.push('\0');
+            kept = runs[close].end();
+            n = close + 1;
+        }
+    }
+    out.push_str(&paragraph[kept..]);
+    out
+}
+
 /// The handles `text` @-mentions outside code and quoted lines, as `mention_key`s.
 fn mentioned(text: &str) -> Vec<String> {
     if !text.contains('@') {
         return Vec::new();
     }
-    let prose = crate::presence::prose(text);
-    prose
-        .lines()
-        .filter(|line| !line.trim_start().starts_with('>'))
-        .flat_map(|line| MENTION.captures_iter(line))
+    (MENTION.captures_iter(&outside_code(text)))
         .map(|c| mention_key(&c[1]))
         .collect()
 }
@@ -69,14 +128,62 @@ fn free_of_agents(context: Option<&str>) -> bool {
         })
 }
 
-/// Whether `text`, sent by `author` to no agent by name, @-mentions people of `project` and nobody
-/// else. A handle Yoke can't place counts as somebody else, so the message is waited on as usual.
+/// The handles that reach the people named `names`, and everyone. A first name two of them share
+/// reaches neither, as in `personMentions` in src/peopleMentionLogic.ts.
+fn reachable(names: &[String]) -> HashSet<String> {
+    let mut each: Vec<Vec<String>> = names.iter().map(|n| handles(n)).collect();
+    each.sort();
+    each.dedup();
+    let first = |person: &[String]| person.last().cloned();
+    let shared = |h: &String| each.iter().filter(|p| first(p).as_ref() == Some(h)).count() > 1;
+    (each.iter())
+        .flat_map(|p| {
+            let whole = p.first().cloned();
+            whole.into_iter().chain(first(p).filter(|h| !shared(h)))
+        })
+        .chain(["all-people".to_string()])
+        .collect()
+}
+
+/// Whether `text` says `name` as a word of its own, in any case. An agent spoken to that way is
+/// sent the message with no @-mention (`addressedCook` in src/thread.ts); one named only in
+/// passing counts too, so the message is waited on as usual.
+pub(super) fn says_name(text: &str, name: &str) -> bool {
+    let (text, name) = (text.to_lowercase(), name.trim().to_lowercase());
+    let part = |c: char| c.is_alphanumeric() || c == '_';
+    !name.is_empty()
+        && text.match_indices(&name).any(|(at, _)| {
+            !text[..at].chars().next_back().is_some_and(part)
+                && !text[at + name.len()..].chars().next().is_some_and(part)
+        })
+}
+
+/// Whether `text`, sent by `author`, @-mentions people of `project` and nobody else. A handle Yoke
+/// can't place counts as somebody else, so the message is waited on as usual.
 pub(super) fn only_people(
     bridge: &KitchenBridge,
     project: &Project,
     text: &str,
     context: Option<&str>,
     author: &Author,
+) -> bool {
+    // The name in the project owner's profile, which everyone in the project sees them under.
+    let profile = || {
+        let mac = bridge.host_author().name;
+        crate::room::shared_host(crate::auth::person().ok().flatten(), &mac).name
+    };
+    only_people_by(bridge, project, text, context, author, profile)
+}
+
+/// [`only_people`], with the project owner's profile name read by `profile`, which can take a
+/// request the first time, so it is read only when a name isn't known without it.
+fn only_people_by(
+    bridge: &KitchenBridge,
+    project: &Project,
+    text: &str,
+    context: Option<&str>,
+    author: &Author,
+    profile: impl FnOnce() -> String,
 ) -> bool {
     let named = mentioned(text);
     if named.is_empty()
@@ -92,14 +199,18 @@ pub(super) fn only_people(
             return false;
         }
     };
-    let people: HashSet<String> = (members.iter())
+    let mut names: Vec<String> = (members.into_iter())
         .filter(|m| m.admitted)
-        .flat_map(|m| handles(&m.name))
-        .chain(handles(&bridge.host_author().name))
-        .chain(["all-people".to_string()])
+        .map(|m| m.name)
+        .chain([bridge.host_author().name])
         .collect();
+    let mut people = reachable(&names);
     if !named.iter().all(|n| people.contains(n)) {
-        return false;
+        names.push(profile());
+        people = reachable(&names);
+        if !named.iter().all(|n| people.contains(n)) {
+            return false;
+        }
     }
     // A name an agent answers to stays the agent's, as in `personMentions`.
     let lead = ["Concierge", project.chief.as_str(), project.name.as_str()];
@@ -107,13 +218,13 @@ pub(super) fn only_people(
         .into_iter()
         .flat_map(|n| handles(n).into_iter().next())
         .collect();
-    // The host's window sends a message that names an agent to that agent. An invited person's does
-    // so only for a name the message starts with, so the others are looked up here. A swarm that
-    // can't be read leaves the name to the person.
-    if author.role == Role::Guest {
-        if let Ok(status) = bridge.status(project) {
-            agents.extend(status.agents.iter().map(|a| mention_key(&a.name)));
-        }
+    // A swarm that can't be read leaves the name to the person.
+    let roster = bridge.kitchen_of(project).and_then(|k| {
+        let said = bridge.kitchen_call_within(&k.host, &k.name, &["status"], ROSTER_WAIT)?;
+        crate::bridge::parse_status(&said)
+    });
+    if let Ok(status) = roster {
+        agents.extend(status.agents.iter().map(|a| mention_key(&a.name)));
     }
     !named.iter().any(|n| agents.contains(n))
 }
@@ -215,8 +326,103 @@ mod tests {
         let s = shared();
         let status = serde_json::json!({"kitchen_id": "i1", "agents": [{"name": "lee"}]});
         fs::write(s.rig.dir.path().join("status.json"), status.to_string()).unwrap();
-        assert!(!to_people(&send(&s, &guest(), "so @Lee, ready?", None)));
-        assert!(to_people(&send(&s, &guest(), "so @Lee-Wong, ready?", None)));
+        for author in [guest(), Author::default()] {
+            assert!(!to_people(&send(&s, &author, "so @Lee, ready?", None)));
+            assert!(to_people(&send(&s, &author, "so @Lee-Wong, ready?", None)));
+        }
+    }
+
+    /// In a channel that holds only some agents, and after an agent's question, the window sends
+    /// a message that names no agent to one of them.
+    #[test]
+    fn an_agent_the_person_did_not_name_is_not_waited_on() {
+        let s = shared();
+        let status = serde_json::json!({"kitchen_id": "i1", "agents": [{"name": "otter"}]});
+        fs::write(s.rig.dir.path().join("status.json"), status.to_string()).unwrap();
+        let store = s.rig.bridge.store();
+        crate::agents::set_alias(store, &s.project.id, "otter", "Builder").unwrap();
+        for (text, context, people) in [
+            ("@Lee can you look?", None, true),
+            ("can you look?", None, false),
+            // Spoken to by name, or by the name it is shown under, or answered.
+            ("otter, ask @Lee about it", None, false),
+            ("ask @Lee about it, Builder?", None, false),
+            ("@Lee is right", Some(reply_to("reply|m9|m9.md")), false),
+        ] {
+            let (b, p) = (&s.rig.bridge, &s.project);
+            let e = (s.threads)
+                .send_from_room(
+                    b,
+                    &p.id,
+                    p,
+                    Some("otter"),
+                    text,
+                    context.as_deref(),
+                    &guest(),
+                    true,
+                    None,
+                )
+                .unwrap();
+            assert_eq!(to_people(&e), people, "{text}");
+            assert!(matches!(&e, Event::Sent { cook: Some(c), .. } if c == "otter"));
+        }
+    }
+
+    #[test]
+    fn mentions_are_read_as_the_window_reads_them() {
+        #[derive(serde::Deserialize)]
+        struct Case {
+            text: String,
+            mentions: Vec<String>,
+        }
+        let cases: Vec<Case> =
+            serde_json::from_str(include_str!("../../../test-fixtures/written-mentions.json"))
+                .unwrap();
+        for c in cases {
+            assert_eq!(mentioned(&c.text), c.mentions, "{}", c.text);
+        }
+    }
+
+    #[test]
+    fn the_projects_owner_is_known_by_their_profile_and_their_macs_name() {
+        let s = shared();
+        let by = |text: &str| {
+            let profile = || "DROdio".to_string();
+            only_people_by(&s.rig.bridge, &s.project, text, None, &guest(), profile)
+        };
+        assert!(by("@DROdio ready?"));
+        assert!(by("@Pat and @Lee, ready?"));
+        assert!(!by("@DROdio and @nobody"));
+    }
+
+    #[test]
+    fn a_first_name_two_people_share_names_neither() {
+        let names = ["Mark Ku", "Mark Lee", "Dana", "Dana"].map(String::from);
+        let people = reachable(&names);
+        assert!(!people.contains("mark"));
+        for known in ["mark-ku", "mark-lee", "dana", "all-people"] {
+            assert!(people.contains(known), "{known}");
+        }
+    }
+
+    #[test]
+    fn a_swarm_that_does_not_answer_holds_a_message_a_few_seconds_at_most() {
+        let s = shared();
+        fs::write(s.rig.dir.path().join("on-status"), "exec sleep 60").unwrap();
+        let started = std::time::Instant::now();
+        assert!(only_people_by(
+            &s.rig.bridge,
+            &s.project,
+            "@Lee hi",
+            None,
+            &guest(),
+            String::new
+        ));
+        assert!(
+            started.elapsed() < ROSTER_WAIT * 4,
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[test]

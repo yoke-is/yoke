@@ -177,7 +177,8 @@ struct Outgoing<'a> {
     /// Each send's agent and group, by id.
     sends: HashMap<&'a str, (String, Option<&'a str>)>,
     /// Those of `posts` that go as a request to one of the host's agents here. One to several
-    /// agents doesn't, since a request names one, nor Yoke's setup message, which no one waits on.
+    /// agents doesn't, since a request names one, nor Yoke's setup message or a message to people, which wait on no
+    /// agent.
     requests: HashSet<&'a str>,
     /// What the Concierge posted unasked, and what the host typed to an agent at work. Posting
     /// starts where the thread stood at the move, so those from before it aren't looked at.

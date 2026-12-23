@@ -1557,9 +1557,13 @@ impl Threads {
         } else {
             lead_label(to)
         };
+        // `cook` can be an agent the person didn't name: one of the channel's, or the last to ask
+        // something, which the window puts in the lead's place.
+        let named =
+            cook.is_some_and(|c| people::says_name(text, c) || people::says_name(text, &label));
         let unwatched = unwatched
             || (intake
-                && cook.is_none()
+                && !named
                 && group_id.is_none()
                 && people::only_people(bridge, to, text, context, author));
         let cook = desk.as_deref().or(cook);

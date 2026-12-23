@@ -25,6 +25,8 @@ export interface MessageMenuReference {
 export interface MessageMenuDelete {
   allowed: () => boolean;
   run: () => void;
+  /** What it says when it takes the message back rather than deleting it, and what that does. */
+  cancels?: { label: string; title: string };
 }
 
 export function msgMenu(text: () => string | Promise<string>, reference?: MessageMenuReference, addToLibrary?: (() => void) | null, remove?: MessageMenuDelete | null): HTMLElement {
@@ -54,9 +56,9 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
       items.prepend(h("p", { class: "draft-label", role: "none" }, "Draft in…"));
       for (const b of items.querySelectorAll<HTMLButtonElement>("button[data-app]")) b.prepend(agentTypeIcon(b.dataset.app as DesktopApp));
       if (remove) {
-        const del = button([icon(Trash2, 14), "Delete"], () => { close(); if (remove.allowed()) remove.run(); }, "item delete-message");
+        const del = button([icon(Trash2, 14), remove.cancels?.label ?? "Delete"], () => { close(); if (remove.allowed()) remove.run(); }, "item delete-message");
         del.setAttribute("role", "menuitem");
-        del.title = "Deletes this message for everyone in the project, and stops the agent answering it.";
+        del.title = remove.cancels?.title ?? "Deletes this message for everyone in the project, and stops the agent answering it.";
         items.prepend(del);
       }
       if (addToLibrary) {

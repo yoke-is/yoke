@@ -1,5 +1,5 @@
 // Headless check: a message that names only people shows no wait for the Concierge in the host's
-// window or an invited person's, while one to the Concierge beside it does.
+// window or an invited person's, while one to the Concierge beside it does, and its sender can take it back.
 //   python3 scripts/check-ui.py -- node dev/messageToPeople.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -35,6 +35,14 @@ for (const mode of ['host', 'guest']) {
     assert.equal(await wait.count(), 1, `${mode}: only the message to the Concierge waits`);
     const [people, concierge, line] = await Promise.all(['people0', 'people1'].map((id) => page.locator(`[data-msg="${id}"]`).first().boundingBox()).concat(wait.boundingBox()));
     assert.ok(people.y < concierge.y && line.y >= concierge.y, `${mode}: the wait is under the message to the Concierge`);
+    // With no wait line to carry it, an invited person's Cancel is in the message's menu; the host has Delete.
+    const mine = page.locator('[data-msg="people0"]').first();
+    await mine.hover();
+    await mine.locator('details.msg-menu > summary').click();
+    const back = mine.locator('button.delete-message');
+    await back.waitFor();
+    assert.equal((await back.innerText()).trim(), mode === 'guest' ? 'Cancel this message' : 'Delete');
+    await page.screenshot({ path: `${out}/${mode}-menu.png` });
     assert.deepEqual(errors, []);
     console.log(`${mode}: ok`);
   } finally {
