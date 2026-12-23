@@ -1,11 +1,11 @@
 // @vitest-environment happy-dom
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WHATS_NEW_NOTES } from "../../dev/whatsNewFixture";
 import { DEMO_MARK, notesParts } from "../whatsNewLogic";
 import { BUNDLED_CAPTURES, type Captures } from "./releaseCaptures";
-import { cardGoesBelow } from "./demoTour";
+import { STEP_MS, cardGoesBelow } from "./demoTour";
 import { closeDemo, releaseNotes } from "./releaseNotes";
-import { DEMO_IDS, demo, sectionBanner } from "./whatsNewDemos";
+import { DEMO_IDS, demo } from "./whatsNewDemos";
 
 vi.mock("../app", () => ({ call: vi.fn() }));
 
@@ -33,27 +33,25 @@ describe("What's new with demos", () => {
     document.body.replaceChildren();
   });
 
-  it("puts each ### section in its own block, with a slot for its banner", () => {
+  it("puts each ### section in its own block under its heading, with no picture of its own", () => {
     const el = shown();
     const sections = [...el.querySelectorAll<HTMLElement>(".notes-section")];
-    expect(sections.map((s) => [s.dataset.section, s.querySelector("h3")?.textContent])).toEqual([
-      ["agents-and-chat", "Agents and chat"],
-      ["fixes", "Fixes"],
-    ]);
-    for (const s of sections) expect(s.firstElementChild?.className).toBe("section-banner");
+    expect(sections.map((s) => s.firstElementChild?.outerHTML)).toEqual(["<h3>Agents and chat</h3>", "<h3>Fixes</h3>"]);
+    expect(el.querySelectorAll("img, .notes-section > :not(h3, ul)").length).toBe(0);
     expect(el.textContent).not.toContain("<!--");
     expect(el.textContent).toContain("Intro.");
   });
 
-  it("gives a thumbnail to the bullets with a demo this version has, and none to the others", () => {
+  it("puts the demo above the words of each bullet that has one in this version, and none on the others", () => {
     const el = shown();
     const items = [...el.querySelectorAll(".notes-section > ul > li")];
     expect(items.map((li) => li.querySelector(".demo-open")?.getAttribute("aria-label") ?? null)).toEqual([
-      "Show how it works: One line per agent",
+      "Enlarge: One line per agent",
       null,
       null,
       null,
     ]);
+    expect([...items[0].children].map((c) => c.className)).toEqual(["demo-shot", "demo-words"]);
     expect(items[0].querySelector(".demo-words")?.textContent).toBe("One line per agent: a row.");
     expect(items[2].textContent).toBe("Newer: a demo this version doesn't have.");
   });
@@ -89,10 +87,10 @@ describe("What's new with demos", () => {
     expect(el.textContent).not.toMatch(/[\uE000\uE001]/);
   });
 
-  it("a bullet with two demo comments gets one thumbnail, its last", () => {
+  it("a bullet with two demo comments gets one demo, its last", () => {
     const el = shown("### S\n- **A** <!-- demo:agent-row --> and **B** <!-- demo:rename -->");
     expect(el.querySelectorAll(".demo-open").length).toBe(1);
-    expect(el.querySelector(".demo-frame .demo-rename")).not.toBeNull();
+    expect(el.querySelector(".demo-shot .demo-rename")).not.toBeNull();
     expect(el.querySelector(".demo-words")?.textContent).toBe("A and B");
   });
 
@@ -108,14 +106,12 @@ describe("What's new with demos", () => {
     expect(closeDemo()).toBe(false);
   });
 
-  it("every demo builds, and v0.1.10's notes name only demos that exist, but Memory's", () => {
+  it("every demo builds, and v0.1.10's notes show each one, and nothing where only a drawing stood", () => {
     for (const id of DEMO_IDS) expect(demo(id)?.getAttribute("aria-label")).toBeTruthy();
     const named = notesParts(WHATS_NEW_NOTES).flatMap((p) => [...p.body.matchAll(DEMO_MARK)].map((m) => m[1]));
     expect(named.length).toBe(13);
-    // Memory's section banner is its picture; published notes still mark it, and it shows no thumbnail.
-    expect(DEMO_IDS).not.toContain("memory");
-    for (const id of named.filter((id) => id !== "memory")) expect(DEMO_IDS).toContain(id);
-    expect(shown(WHATS_NEW_NOTES).querySelectorAll(".demo-open").length).toBe(12);
+    expect(named.filter((id) => !DEMO_IDS.includes(id))).toEqual(["agent-terminal", "task-canvases", "memory", "env-backup", "shared-canvas"]);
+    expect(shown(WHATS_NEW_NOTES).querySelectorAll(".demo-open").length).toBe(8);
   });
 });
 
@@ -137,7 +133,7 @@ describe("real release captures", () => {
     const el = document.createElement("div");
     el.append(...releaseNotes(notes, version, captures));
     return [...el.querySelectorAll(".notes-section > ul > li")].map((li) => {
-      const scene = li.querySelector(".demo-frame > *");
+      const scene = li.querySelector(".demo-stage > *");
       return scene ? (scene.querySelector(":scope > img")?.getAttribute("src") ?? "animated") : null;
     });
   };
@@ -152,13 +148,13 @@ describe("real release captures", () => {
     expect(scenes(undefined)).toEqual(["animated", null, null]);
   });
 
-  it("names the enlarged view and the thumbnail's button after the capture's bullet", () => {
+  it("names the enlarged view and the button that opens it after the capture's bullet", () => {
     const el = document.createElement("div");
     el.className = "whats-new-scrim";
     el.append(...releaseNotes(notes, "0.2.0", captures));
     document.body.replaceChildren(el);
     const open = el.querySelectorAll<HTMLButtonElement>(".demo-open")[1];
-    expect(open.getAttribute("aria-label")).toBe("Show how it works: Task pills");
+    expect(open.getAttribute("aria-label")).toBe("Enlarge: Task pills");
     open.click();
     expect(document.querySelector(".demo-zoom")?.getAttribute("aria-label")).toBe("Task pills in chat");
     expect(document.querySelector(".demo-zoom img")?.getAttribute("alt")).toBe("Task pills in chat");
@@ -310,38 +306,123 @@ describe("a capture's step cards", () => {
     vi.stubGlobal("ResizeObserver", undefined);
     expect(opened().shows()[0]).toBe("Press Listen.");
   });
-});
 
-describe("pencil artwork", () => {
-  it("keeps each live shared-canvas pointer named in the mobile design scene", () => {
-    const art = demo("shared-canvas")!;
-    expect([...art.querySelectorAll("svg text")].map(label => label.textContent)).toEqual(["Maya", "Jon"]);
-    expect(art.getAttribute("aria-label")).toContain("live, each with their own pointer and name");
-  });
-  it("gives known historical sections deterministic art without repeating a fallback for unknown headings", () => {
-    const keys = notesParts(WHATS_NEW_NOTES).map(p => p.section).filter(Boolean);
-    const shownNotes = shown(WHATS_NEW_NOTES);
-    const banners = [...shownNotes.querySelectorAll(".section-banner > *")];
-    expect(banners).toHaveLength(keys.length);
-    const themes = ["agents-and-chat", "tasks-and-the-board", "memory", "stop-everything", "1password", "shared-canvases", "more", "fixes"];
-    expect(new Set(themes.map(key => sectionBanner(key)!.innerHTML)).size).toBe(themes.length);
-    for (const key of ["agents-and-chat", "tasks-and-the-board", "stop-everything", "1password", "shared-canvases", "more", "fixes"]) {
-      const first = sectionBanner(key)!;
-      expect(first).not.toBeNull();
-      expect(first.querySelector("svg")?.getAttribute("viewBox")).toBe("0 0 560 80");
-      expect(first.getAttribute("aria-hidden")).toBe("true");
-      expect(first.innerHTML).toBe(sectionBanner(key)!.innerHTML);
-      expect(first.querySelectorAll("svg > g").length).toBeGreaterThan(2);
-    }
-    for (const key of ["future-heading", "constructor", ""]) expect(sectionBanner(key)).toBeNull();
-  });
+  describe("in the notes, before anything is enlarged", () => {
+    /** Brings the watched picture into view, by default all of it. */
+    let scrollTo: (inView?: boolean) => void;
+    let watched: Element | undefined;
+    const inline = () => {
+      const li = document.querySelector<HTMLElement>(".has-demo")!;
+      return {
+        li,
+        at: () => li.querySelector(".demo-step-count")?.textContent,
+        button: (name: string) => li.querySelector<HTMLButtonElement>(`button[aria-label^="${name}"]`)!,
+      };
+    };
+    const show = () => {
+      const scrim = document.createElement("div");
+      scrim.className = "whats-new-scrim";
+      scrim.append(...releaseNotes(notes, "0.2.0", captures));
+      document.body.replaceChildren(scrim);
+      return inline();
+    };
+    beforeEach(() => {
+      vi.useFakeTimers();
+      watched = undefined;
+      vi.stubGlobal("IntersectionObserver", class {
+        constructor(private seen: (e: { isIntersecting: boolean }[]) => void) {
+          scrollTo = (isIntersecting = true) => { if (watched) this.seen([{ isIntersecting }]); };
+        }
+        observe(el: Element) { watched = el; }
+        disconnect() { watched = undefined; }
+      });
+    });
+    afterEach(() => vi.useRealTimers());
+    /** The note shown after each of the next `n` waits. */
+    const after = (at: () => string | null | undefined, n: number) => Array.from({ length: n }, () => { vi.advanceTimersByTime(STEP_MS); return at(); });
 
-  it.each(["agent-terminal", "task-canvases", "env-backup", "shared-canvas"])("draws %s with the same seeded graphite pencil", id => {
-    const art = demo(id)!;
-    expect(art.getAttribute("aria-label")).toBeTruthy();
-    expect(art.querySelectorAll("svg > g").length).toBeGreaterThan(2);
-    expect(art.querySelector('path[stroke="#3d3b36"]')).not.toBeNull();
-    expect(art.innerHTML).toBe(demo(id)!.innerHTML);
-    expect(art.querySelector("image, foreignObject, script")).toBeNull();
+    it("goes through its notes once when it scrolls into view, ends on the first, and never again", () => {
+      const { at } = show();
+      expect(after(at, 3)).toEqual(["1 of 3", "1 of 3", "1 of 3"]);
+      expect(watched?.className).toBe("demo-picture");
+      scrollTo(false);
+      expect(after(at, 1)).toEqual(["1 of 3"]);
+      scrollTo();
+      expect(after(at, 6)).toEqual(["2 of 3", "3 of 3", "1 of 3", "1 of 3", "1 of 3", "1 of 3"]);
+      scrollTo();
+      expect(after(at, 2)).toEqual(["1 of 3", "1 of 3"]);
+    });
+
+    it("stops where the person takes over, with Next, Back or the keyboard", () => {
+      const next = show();
+      scrollTo();
+      after(next.at, 1);
+      next.button("Next").click();
+      expect(after(next.at, 3)).toEqual(["3 of 3", "3 of 3", "3 of 3"]);
+
+      const back = show();
+      scrollTo();
+      after(back.at, 1);
+      back.button("Back").click();
+      expect(after(back.at, 3)).toEqual(["1 of 3", "1 of 3", "1 of 3"]);
+
+      const focus = show();
+      scrollTo();
+      after(focus.at, 1);
+      focus.button("Next").focus();
+      expect(after(focus.at, 3)).toEqual(["2 of 3", "2 of 3", "2 of 3"]);
+    });
+
+    it("doesn't start by itself once the person has used it", () => {
+      const { at, button } = show();
+      button("Next").click();
+      scrollTo();
+      expect(after(at, 2)).toEqual(["2 of 3", "2 of 3"]);
+    });
+
+    it("enlarging it stops it and opens on the same note", () => {
+      const { at, button } = show();
+      scrollTo();
+      after(at, 1);
+      button("Enlarge").click();
+      const big = () => document.querySelector(".demo-zoom .demo-step-count")?.textContent;
+      expect(big()).toBe("2 of 3");
+      expect(after(big, 2)).toEqual(["2 of 3", "2 of 3"]);
+      expect(at()).toBe("2 of 3");
+    });
+
+    it("stays still when the person asked for less motion", () => {
+      vi.stubGlobal("matchMedia", (q: string) => ({ matches: q === "(prefers-reduced-motion: reduce)" }));
+      const { at, button } = show();
+      expect(watched).toBeUndefined();
+      expect(after(at, 2)).toEqual(["1 of 3", "1 of 3"]);
+      button("Next").click();
+      expect(at()).toBe("2 of 3");
+    });
+
+    it("waits while the window is hidden, and ends when What's new closes", () => {
+      const { at, li } = show();
+      scrollTo();
+      const hidden = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+      expect(after(at, 2)).toEqual(["1 of 3", "1 of 3"]);
+      hidden.mockRestore();
+      expect(after(at, 1)).toEqual(["2 of 3"]);
+      li.remove();
+      vi.advanceTimersByTime(STEP_MS);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("reads a note out only when the person moved to it", () => {
+      const { li, button } = show();
+      const live = () => li.querySelector(".demo-step-note")?.getAttribute("aria-live");
+      scrollTo();
+      expect(live()).toBe("off");
+      button("Next").click();
+      expect(live()).toBe("polite");
+    });
+
+    it("has no X on its card, since there is nothing to close", () => {
+      expect(show().button("Close")).toBeNull();
+    });
   });
 });
