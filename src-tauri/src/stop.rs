@@ -1126,6 +1126,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("knightwatch_pulls", "read open pull requests"),
     ("knightwatch_review", "review a pull request"),
     ("knightwatch_setup", "check Knightwatch setup"),
+    ("merge_queue_jump", "move a pull request to the front"),
     ("orphan_previews", "check for previews of removed projects"),
     ("orphan_take_down", "take a preview down"),
     ("page_preview_share", "share a preview"),
@@ -1294,6 +1295,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "deploy_inspect",
     "deploy_merged_count",
     "deploy_note_read",
+    "merge_queue",
+    "merge_queue_undo",
     "nearby_macs",
     "node_agent_stop",
     // Reads the node's list of its agents; it starts nothing, not even the node.

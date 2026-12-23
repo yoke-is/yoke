@@ -61,7 +61,9 @@ function pullRow(repo: string, pull: OpenPull, now: number) {
       Number.isFinite(created) ? h("time", { datetime: pull.created_at }, ago(now - created)) : null));
 }
 
-export function pullRequestSection(id: string, repo: string, pulls: OpenPull[] | null): HTMLElement {
+/** `queued`: those in the merge queue, which its own list above has. */
+export function pullRequestSection(id: string, repo: string, open: OpenPull[] | null, queued: ReadonlySet<number> = new Set()): HTMLElement {
+  const pulls = open && open.filter(p => !queued.has(p.number));
   let state = projects.get(id);
   if (!state || state.repository !== repo) {
     state = { repository: repo, days: 30, sort: "newest", author: "", request: 0 };
@@ -81,7 +83,7 @@ export function pullRequestSection(id: string, repo: string, pulls: OpenPull[] |
     .sort(current.sort === "author" ? byAuthor : current.sort === "oldest" ? (a, b) => newest(b, a) : newest);
   const now = Date.now();
   return h("section", { class: "deploy-pulls", "aria-label": "Open pull requests" },
-    h("h3", {}, "Open pull requests"),
+    h("h3", {}, queued.size ? "Open pull requests, not in the queue" : "Open pull requests"),
     h("div", { class: "deploy-pull-controls" },
       pulls?.length ? select("sort", "Sort by", [["newest", "Newest first"], ["oldest", "Oldest first"], ["author", "Author A–Z"]], current.sort, value => {
         current.sort = value as Sort;
@@ -101,5 +103,5 @@ export function pullRequestSection(id: string, repo: string, pulls: OpenPull[] |
         : `${current.count.toLocaleString()} ${current.count === 1 ? "PR" : "PRs"} merged`)),
     pulls === null ? h("p", {}, "Couldn't read open pull requests. Refresh to try again.")
       : visible.length ? h("ul", {}, ...visible.map(pull => pullRow(repo, pull, now)))
-        : h("p", {}, current.author ? `No open pull requests from @${current.author}.` : "No open pull requests."));
+        : h("p", {}, current.author ? `No open pull requests from @${current.author}.` : queued.size ? "No other open pull requests." : "No open pull requests."));
 }

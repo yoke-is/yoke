@@ -164,6 +164,8 @@ pub mod worker_deploy;
 pub mod yoke_account;
 pub mod yoked;
 
+mod merge_queue;
+
 use bridge::{BridgeError, KitchenBridge, KitchenInfo};
 use chat::{Event, Polled, Threads};
 use serde::Serialize;
@@ -532,6 +534,10 @@ const GUEST_SAFE: &[&str] = &[
     "jobs_status",
     "room_accountable",
     "room_memory",
+    // For a project someone else shares, these ask its own Mac, which checks the role.
+    "merge_queue",
+    "merge_queue_jump",
+    "merge_queue_undo",
     "room_task_changes",
     // The global stop: a guest's Mac stops its own connection too.
     "resume_all",
@@ -1903,6 +1909,71 @@ async fn deploy_inspect(b: State<'_, Bridge>, id: String) -> R<deploy::Discovery
         Ok(deploy::inspect(b, &p))
     })
     .await
+}
+
+/// Read or change project `id`'s merge queue: here for this Mac's own project, else over the room.
+async fn queue_command(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    act: merge_queue::Act,
+) -> R<merge_queue::View> {
+    let theirs = g.mode_in(&id) != guest::Mode::Host;
+    let g = Arc::clone(g.inner());
+    let bridge = Arc::clone(b.inner());
+    blocking(&b, move |b| {
+        if !theirs {
+            let p = b.store().get_project(&id)?;
+            let by = merge_queue::Asker {
+                name: b.host_author().name,
+                member: None,
+            };
+            return from_room(deploy::merge_queue(&bridge, &p, act, &by));
+        }
+        use library_room::{Ask, Reply};
+        let ask = match act {
+            merge_queue::Act::Look => Ask::Queue {},
+            merge_queue::Act::Jump(number) => Ask::QueueJump { number },
+            merge_queue::Act::Undo(number) => Ask::QueueUndo { number },
+        };
+        from_room(match g.library(&id, &ask, &[]) {
+            Ok((Reply::Queue { view }, _)) => Ok(view),
+            Ok(_) => Err(library_room::OTHER_REPLY.into()),
+            Err(e) => Err(merge_queue::refusal(e)),
+        })
+    })
+    .await
+}
+
+/// The project's GitHub merge queue as last read; a look at an old read starts another.
+#[tauri::command]
+async fn merge_queue(b: State<'_, Bridge>, g: GuestState<'_>, id: String) -> R<merge_queue::View> {
+    queue_command(b, g, id, merge_queue::Act::Look).await
+}
+
+/// Move queued pull request `pr` to the front, after a wait in which `merge_queue_undo` stops it.
+#[tauri::command]
+async fn merge_queue_jump(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    pr: u64,
+) -> R<merge_queue::View> {
+    if let Some(err) = stopped_refusal(s.is_stopped(), "merge_queue_jump") {
+        return Err(err);
+    }
+    queue_command(b, g, id, merge_queue::Act::Jump(pr)).await
+}
+
+#[tauri::command]
+async fn merge_queue_undo(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    pr: u64,
+) -> R<merge_queue::View> {
+    queue_command(b, g, id, merge_queue::Act::Undo(pr)).await
 }
 
 #[tauri::command]
@@ -9216,6 +9287,7 @@ pub fn run() {
     ));
     let started = Arc::clone(&rooms);
     let stop = Arc::new(stop::Stop::load(&Store::default_dir()));
+    bridge.merge_queues.stopped_by(Arc::clone(&stop));
     storage::watch_stop(&stop);
     let item_shares = Arc::new(item_shares::Shares::new(store_dir.clone()));
     let live_streams = Arc::new(streams::Streams::new(store_dir.clone()));
@@ -9720,6 +9792,9 @@ pub fn run() {
             dm_forget,
             dm_unforget,
             deploy_inspect,
+            merge_queue,
+            merge_queue_jump,
+            merge_queue_undo,
             deploy_note_read,
             deploy_note_save,
             deploy_merged_count,

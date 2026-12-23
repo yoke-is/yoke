@@ -29,7 +29,7 @@ function sidebarIds(): string[] {
 
 function show(view: View): boolean {
   const p = selectedProject();
-  if (!p || (view === "memory" && !featuresIn(p.id).memory) || (guestHere() && view === "deploy" && !admittedOwner(p.id))) return false;
+  if (!p || (view === "memory" && !featuresIn(p.id).memory) || (view === "deploy" && !featuresIn(p.id).deploy)) return false;
   if (state.mode.kind !== "view") state.mode = { kind: "view" };
   setView(view);
   return true;

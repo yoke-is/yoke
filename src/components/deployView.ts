@@ -11,6 +11,7 @@ import { reloadCi, starterCi } from "./starterCi";
 import { COST } from "../knightwatchSettings";
 import { knightwatchAsk, reloadAsk, type Ask, type Pull } from "./knightwatchAsk";
 import { pullRequestSection, reloadPullCount, type OpenPull } from "./deployPulls";
+import { mergeQueueSection, queuedNumbers } from "./mergeQueue";
 import { reloadShipping, shippingSection } from "./shippingStats";
 
 export interface DeployDiscovery {
@@ -300,7 +301,8 @@ export function discoveryView(p: Project, state: Loaded, refresh: () => void): H
     value ? h("div", {},
       ...value.warnings.map(w => h("p", { class: "deploy-warning" }, w)),
       value.methods.length ? h("ul", { class: "deploy-methods" }, ...value.methods.map(m => h("li", {}, h("div", {}, h("strong", {}, m.name), m.candidate ? h("span", { class: "deploy-candidate" }, "Candidate") : null), h("p", {}, m.evidence)))) : h("p", {}, "No shipping method was identified in the recent GitHub sample."),
-      value.repository && value.open_pulls !== undefined ? pullRequestSection(p.id, value.repository, value.open_pulls) : null,
+      value.repository ? mergeQueueSection(p.id) : null,
+      value.repository && value.open_pulls !== undefined ? pullRequestSection(p.id, value.repository, value.open_pulls, queuedNumbers(p.id)) : null,
       knightwatchSection(value.knightwatch ?? [], reviews),
       undoNote(p, state, refresh, value.instructions),
       value.instructions ? savedNote(p, value.instructions, state, refresh) : null,

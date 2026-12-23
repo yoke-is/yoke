@@ -5,6 +5,7 @@ use crate::store::Project;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
+use std::sync::Arc;
 
 #[derive(Debug, Serialize)]
 pub struct Method {
@@ -435,6 +436,30 @@ pub fn merged_count(
         return None;
     }
     count_merged(&read, &repo, since)
+}
+
+/// Read or change the project's merge queue for `by`, with `gh` on the project's own Mac.
+pub fn merge_queue(
+    bridge: &Arc<KitchenBridge>,
+    project: &Project,
+    act: crate::merge_queue::Act,
+    by: &crate::merge_queue::Asker,
+) -> Result<crate::merge_queue::View, String> {
+    use crate::merge_queue::{Act, Gh, Place};
+    let queues = &bridge.merge_queues;
+    let at = Arc::new(Place {
+        dir: bridge.store().dir().to_path_buf(),
+        project: project.id.clone(),
+    });
+    let gh: Gh = {
+        let (bridge, project) = (Arc::clone(bridge), project.clone());
+        Arc::new(move |args| project_read(&bridge, &project, args))
+    };
+    match act {
+        Act::Look => Ok(queues.view(&at, &gh)),
+        Act::Undo(number) => queues.undo(&at, number),
+        Act::Jump(number) => queues.jump(&at, &gh, number, by),
+    }
 }
 
 pub fn inspect(bridge: &KitchenBridge, project: &Project) -> Discovery {

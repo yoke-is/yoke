@@ -561,6 +561,20 @@ describe("toolbar", () => {
     expect(tabs.map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([["Build", "true"], ["Chat", "true"], ["Board", "false"]]);
   });
 
+  it.each(["collaborator", "viewer"] as const)("gives a %s who is let in Deploy, for the merge queue, and none of an Owner's controls", async (access) => {
+    app.state.role = "guest";
+    app.state.joined = { room: p.id, member: "m", name: "Mary", access, admitted: true, removed: false, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [] };
+    try {
+      const { toolbar } = await import("./toolbar");
+      const { sidebar } = await import("./sidebar");
+      expect(["Deploy", "Shipped", "Add agents", "Here", "Away"].filter((label) => byLabel(toolbar(), label))).toEqual(["Deploy"]);
+      expect([withText(sidebar(), "People"), sidebar().querySelector(".people-invite")].map(Boolean)).toEqual([false, false]);
+      // Not once they are shut out: the project's Mac sends them nothing.
+      app.state.joined.removed = true;
+      expect(byLabel(toolbar(), "Deploy")).toBeFalsy();
+    } finally { app.state.role = "host"; app.state.joined = null; }
+  });
+
   it("gives a guest's Library page the breadcrumb, with no Build tab to look pressed", async () => {
     app.state.role = "guest";
     app.state.view = "library";
@@ -1491,8 +1505,7 @@ describe("toolbar", () => {
   });
 
   it.each([
-    ["owner", true, false, true], ["collaborator", true, false, false], ["viewer", true, false, false],
-    ["owner", false, false, false], ["owner", true, true, false],
+    ["owner", true, false, true], ["owner", false, false, false], ["owner", true, true, false],
   ] as const)("draws joined controls for %s (admitted %s, removed %s)", async (access, admitted, removed, owner) => {
     app.state.role = "guest";
     app.state.joined = { room: p.id, member: "m", name: "Mary", access, admitted, removed, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [] };

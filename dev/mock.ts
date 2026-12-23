@@ -258,6 +258,7 @@ import { NEEDS_ANSWER_MARKER, type ChatEvent } from "../src/thread";
 import { REACTIONS } from "../src/reactionLogic";
 import type { AgentRequestState } from "../src/agentRequestLogic";
 import { JOIN_ERRORS } from "./mockJoinErrors";
+import { mockMergeQueue } from "./mockMergeQueue";
 
 const KEY = "yoke-mock-projects";
 /** The project's deployment note once one is saved in the Deploy tab. */
@@ -3757,6 +3758,10 @@ mockIPC(async (cmd, args) => {
       mockDeployNote = text ? `${text}\n` : null;
       return null;
     }
+    case "merge_queue":
+    case "merge_queue_jump":
+    case "merge_queue_undo":
+      return { ...mockMergeQueue(cmd, params, Number(a.pr)), ...(guestIn(a.id) ? { repository: undefined } : {}) };
     case "deploy_merged_count":
       return [2, 12, 39].find((_, i) => Date.now() - Date.parse(String(a.since)) < [10, 40, 100][i] * 86_400_000) ?? null;
     case "deploy_note_read":

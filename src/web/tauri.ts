@@ -1,7 +1,7 @@
 import { BrowserStore, RoomChangedError, sameJoin, type RoomRecord } from './store';
 import { GuestRoom, parseLink, type GuestEnv } from './guest';
 import { newSecret } from './keywrap';
-import { itemContent, listedItems } from './library';
+import { itemContent, listedItems, mergeQueue, queueRefusal } from './library';
 import { ApiError, ProjectApi, ServerProject, UNNAMED, OPENS_LATER, onMacOf, type Listed, type MyProjects } from './project';
 import { notAtDomain } from '../serverProjectLogic';
 
@@ -334,6 +334,14 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         result = cmd === 'library_list'
           ? listedItems(await asked.askLibrary({ op: 'list' }))
           : itemContent(await asked.askLibrary({ op: 'get', item: String(args.item) }));
+        break;
+      }
+      case 'merge_queue': case 'merge_queue_jump': case 'merge_queue_undo': {
+        const asked = commandRoom(args.id);
+        if (!asked) throw new Error('Open a project first.');
+        const ask = cmd === 'merge_queue' ? { op: 'queue' as const }
+          : { op: cmd === 'merge_queue_jump' ? 'queue_jump' as const : 'queue_undo' as const, number: Number(args.pr) };
+        result = mergeQueue(await asked.askLibrary(ask).catch(e => { throw queueRefusal(e); }));
         break;
       }
       case 'chat_history': result = thread(requested); break;

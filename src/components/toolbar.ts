@@ -181,7 +181,7 @@ function buildView(): "chat" | "board" | null {
   const { view, selected } = state;
   if (view === "chat" || view === "board") return view;
   if (view === "library" || (view === "memory" && featuresIn(selected).memory)) return null;
-  if (guestHere() && ((view !== "deploy" && view !== "shipped") || !admittedOwner(selected))) return "chat";
+  if (guestHere() && !(view === "deploy" && featuresIn(selected).deploy) && !(view === "shipped" && admittedOwner(selected))) return "chat";
   return null;
 }
 

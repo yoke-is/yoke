@@ -105,3 +105,24 @@ it('ends the wait when the host stays quiet, is offline, or the connection drops
   g.socket.onclose!({ code: 1006, reason: '' } as CloseEvent);
   await dropped;
 });
+
+it('reads and changes the merge queue through the same asks, and says when that Yoke is too old for it', async () => {
+  g = await guest('owner'); online();
+  const view = { queue: [], absent: false, failed: false, jump: null };
+  const asks: [string, Record<string, unknown>, object][] = [
+    ['merge_queue', {}, { op: 'queue' }],
+    ['merge_queue_jump', { pr: 3 }, { op: 'queue_jump', number: 3 }],
+    ['merge_queue_undo', { pr: 3 }, { op: 'queue_undo', number: 3 }],
+  ];
+  for (const [i, [cmd, args, op]] of asks.entries()) {
+    const asked = g.bridge.invoke(cmd, { id: room, ...args });
+    const ask = await g.nextAsk(i + 1);
+    expect(ask.ask).toEqual(op);
+    g.answer(ask.req, { op: 'queue', view })[0]();
+    await expect(asked).resolves.toEqual(view);
+  }
+  const old = expect(g.bridge.invoke('merge_queue', { id: room })).rejects.toThrow('needs an update before it can show the merge queue');
+  const ask = await g.nextAsk(4);
+  g.answer(ask.req, { op: 'refused', error: 'not a Library ask: unknown variant `queue`' })[0]();
+  await old;
+});

@@ -19,6 +19,7 @@ import { addForm } from "./components/addForm";
 import { agentsPanel } from "./components/agentsPanel";
 import { agentChatLogPanel, dropAgentChatLogs } from "./components/agentChatLogPanel";
 import { deployView } from "./components/deployView";
+import { mergeQueueSection } from "./components/mergeQueue";
 import { shippedView } from "./components/shippedView";
 import { boardView } from "./components/boardView";
 import { leaveMemory, memoryView } from "./components/memoryView";
@@ -228,11 +229,12 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
     );
   else if (state.view === "deploy" && !guest) main = deployView(p);
   else if (state.view === "shipped" && !guest) main = shippedView(p);
-  else if (admittedOwner(p.id) && (state.view === "deploy" || state.view === "shipped")) {
-    const deploy = state.view === "deploy";
-    main = h("main", { class: "form-view" }, h("h2", {}, deploy ? "Deploy" : "Shipped"), h("p", { class: "note" }, deploy
-      ? "Deploy settings for this project are on the host’s Mac."
-      : "Shipped products for this project are listed on the host’s Mac."));
+  else if (state.view === "deploy" && featuresIn(p.id).deploy) {
+    main = h("main", { class: "deploy-view", "aria-label": "Deploy" }, h("h2", {}, "Deploy"),
+      h("p", { class: "note" }, "Deploy settings for this project are on the host’s Mac."), mergeQueueSection(p.id));
+  }
+  else if (state.view === "shipped" && admittedOwner(p.id)) {
+    main = h("main", { class: "form-view" }, h("h2", {}, "Shipped"), h("p", { class: "note" }, "Shipped products for this project are listed on the host’s Mac."));
   }
   else if (state.view === "board") main = boardView(p);
   else if (state.view === "library") main = libraryView(p);

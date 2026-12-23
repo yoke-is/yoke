@@ -23,6 +23,10 @@ pub fn forget_records(b: &KitchenBridge, id: &str) {
         ("agents' names", crate::agents::forget_project(store, id)),
         ("channels", crate::channels::forget(dir, id)),
         (
+            "merge queue jump",
+            crate::merge_queue::forget(dir, id).map_err(Into::into),
+        ),
+        (
             "connected sessions",
             crate::session_members::forget_project(store, id, &by),
         ),

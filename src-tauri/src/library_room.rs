@@ -74,6 +74,16 @@ pub enum Ask {
     },
     /// What the host's Memory has found in the project's chat: an admitted Owner's only.
     Memory {},
+    /// The project's GitHub merge queue: anyone's who is let in.
+    Queue {},
+    /// Move a queued pull request to the front, or take that back while it still waits: an
+    /// admitted Owner's only.
+    QueueJump {
+        number: u64,
+    },
+    QueueUndo {
+        number: u64,
+    },
 }
 
 impl Ask {
@@ -118,6 +128,10 @@ pub enum Reply {
     /// The host's Memory finds, as [`memory_for_guest`] gives them.
     Memory {
         moments: Vec<crate::sparkle::Moment>,
+    },
+    /// The merge queue, as `merge_queue::View::for_members` gives it.
+    Queue {
+        view: crate::merge_queue::View,
     },
 }
 
