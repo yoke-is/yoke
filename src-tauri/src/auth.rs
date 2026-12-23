@@ -968,6 +968,9 @@ impl Drop for Answered {
 
 static AUTH: Mutex<Option<Auth>> = Mutex::new(None);
 
+/// `AUTH`'s person after its last call, on a lock no request is made under.
+static KNOWN: Mutex<Option<Person>> = Mutex::new(None);
+
 /// A dev build keeps its own refresh token, so signing in or out there never
 /// replaces or deletes the installed app's.
 fn keychain_service(dev: bool) -> &'static str {
@@ -988,7 +991,14 @@ fn with<T>(f: impl FnOnce(&mut Auth) -> Result<T, AuthError>) -> Result<T, AuthE
             }),
         ));
     }
-    f(guard.as_mut().expect("set above"))
+    noting(guard.as_mut().expect("set above"), &KNOWN, f)
+}
+
+/// `f(auth)`, with whoever it leaves signed in kept in `known`.
+fn noting<T>(auth: &mut Auth, known: &Mutex<Option<Person>>, f: impl FnOnce(&mut Auth) -> T) -> T {
+    let done = f(auth);
+    *known.lock().unwrap_or_else(|e| e.into_inner()) = auth.person.clone();
+    done
 }
 
 /// The cancel flag of the sign-in waiting on a browser tab, if one is.
@@ -1080,14 +1090,9 @@ pub fn person() -> Result<Option<Person>, AuthError> {
 }
 
 /// Who is signed in, if this launch has read it already: never the Keychain or a request, nor a
-/// wait for another call's. While one is under way, `None`.
+/// wait for a sign-in call under way.
 pub fn known_person() -> Option<Person> {
-    let auth = match AUTH.try_lock() {
-        Ok(auth) => auth,
-        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
-        Err(std::sync::TryLockError::WouldBlock) => return None,
-    };
-    auth.as_ref().and_then(|a| a.person.clone())
+    KNOWN.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 pub fn sign_out() -> Result<(), AuthError> {
@@ -2610,8 +2615,30 @@ pub(crate) mod tests {
         });
         holding.recv().unwrap();
         let asked = Instant::now();
-        assert!(known_person().is_none());
+        known_person();
         assert!(asked.elapsed() < Duration::from_secs(1));
         sign_in.join().unwrap();
+    }
+
+    #[test]
+    fn who_is_signed_in_is_kept_after_each_call_and_dropped_on_sign_out() {
+        let nowhere = Config {
+            issuer: "http://127.0.0.1:9".into(),
+            client_id: "client_yoke".into(),
+        };
+        let mut auth = Auth::new(nowhere, Box::new(Mem::default()));
+        let known = Mutex::new(None);
+        let person = Person {
+            user_id: "user_1".into(),
+            name: "Dana Test".into(),
+            email: String::new(),
+            photo: None,
+            org: None,
+            org_name: None,
+        };
+        noting(&mut auth, &known, |a| a.person = Some(person.clone()));
+        assert_eq!(*known.lock().unwrap(), Some(person));
+        noting(&mut auth, &known, |a| a.sign_out()).unwrap();
+        assert_eq!(*known.lock().unwrap(), None);
     }
 }

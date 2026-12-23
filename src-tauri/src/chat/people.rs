@@ -129,7 +129,7 @@ fn free_of_agents(context: Option<&str>) -> bool {
 }
 
 /// The handles that reach the people named `names`, and everyone. A first name two of them share
-/// reaches neither, as in `personMentions` in src/peopleMentionLogic.ts. `mac`, the name of the
+/// reaches neither, unless it is somebody's whole name, as in `personMentions` in src/peopleMentionLogic.ts. `mac`, the name of the
 /// owner's account on this Mac, reaches the owner too, where it isn't one of those.
 fn reachable(names: impl Iterator<Item = String>, mac: &str) -> HashSet<String> {
     let each: HashSet<Vec<String>> = names.map(|n| handles(&n)).collect();
@@ -142,7 +142,7 @@ fn reachable(names: impl Iterator<Item = String>, mac: &str) -> HashSet<String> 
     }
     (each.iter().flatten().cloned())
         .chain(handles(mac))
-        .filter(|h| !shared.contains(h))
+        .filter(|h| !shared.contains(h) || each.iter().any(|p| p.first() == Some(h)))
         .chain(["all-people".to_string()])
         .collect()
 }
@@ -153,12 +153,17 @@ fn reachable(names: impl Iterator<Item = String>, mac: &str) -> HashSet<String> 
 pub(super) fn says_name(text: &str, name: &str) -> bool {
     let text = MENTION.replace_all(&outside_code(text), " ").to_lowercase();
     let name = name.trim().to_lowercase();
-    // A letter goes on with a word of its own script: "AP帮我" is AP and a word.
-    let joins = |c: Option<char>, edge: Option<char>| {
+    // Words in these scripts have no spaces between them, so a letter of one ends no name and
+    // begins none: "AP帮我" is AP and a word.
+    static UNSPACED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"[\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}\p{Thai}]").unwrap()
+    });
+    let part = |c: Option<char>| {
         c.is_some_and(|c| {
-            (c.is_alphanumeric() || c == '_') && edge.is_some_and(|e| e.is_ascii() == c.is_ascii())
+            (c.is_alphanumeric() || c == '_') && !UNSPACED.is_match(c.encode_utf8(&mut [0; 4]))
         })
     };
+    let joins = |c: Option<char>, edge: Option<char>| part(c) && part(edge);
     // "researcher-2" is shown as "researcher 2".
     [name.replace('-', " "), name].iter().any(|name| {
         !name.is_empty()
@@ -225,14 +230,22 @@ fn only_people_by(
     let Some(mut spoken_to) = bridge.agent_names(project, ROSTER_WAIT) else {
         return false;
     };
-    spoken_to.extend(["Concierge".to_string(), project.chief.clone()]);
     // And the names they are shown under in this project.
     match crate::agents::load_aliases(bridge.store()) {
-        Ok(mut all) => spoken_to.extend(
-            (all.projects.remove(&project.id).into_iter()).flat_map(|names| names.into_values()),
-        ),
-        Err(e) => eprintln!("yoke: agents' names, for a message to people: {e}"),
+        Ok(mut all) => {
+            let shown = all.projects.remove(&project.id).unwrap_or_default();
+            let here: Vec<String> = (shown.into_iter())
+                .filter(|(cook, _)| spoken_to.contains(cook))
+                .map(|(_, name)| name)
+                .collect();
+            spoken_to.extend(here);
+        }
+        Err(e) => {
+            eprintln!("yoke: agents' names, for a message to people: {e}");
+            return false;
+        }
     }
+    spoken_to.extend(["Concierge".to_string(), project.chief.clone()]);
     agents.extend(spoken_to.iter().map(|n| mention_key(n)));
     !named.iter().any(|n| agents.contains(n)) && !spoken_to.iter().any(|n| says_name(text, n))
 }
@@ -400,6 +413,17 @@ mod tests {
         ] {
             assert_eq!(to_people(&send(&s, &guest(), text, None)), people, "{text}");
         }
+        // An agent that has gone keeps no name from a person.
+        agents(&s, &["heron"]);
+        assert!(to_people(&send(&s, &guest(), "and @Lee, ready?", None)));
+        // Names that can't be read could be any.
+        fs::write(store.dir().join("agents.json"), "{").unwrap();
+        assert!(!to_people(&send(
+            &s,
+            &guest(),
+            "Lee, ask @Dana again",
+            None
+        )));
     }
 
     #[test]
@@ -411,6 +435,8 @@ mod tests {
         // Words in another script run on from a name with no space, and a label has spaces.
         assert!(says_name("AP帮我问一下 @Lee", "AP"));
         assert!(says_name("AP에게 @Lee", "AP"));
+        assert!(says_name("小明帮我问一下 @Lee", "小明"));
+        assert!(!says_name("@Lee is René in?", "ren"));
         assert!(says_name("researcher 2, ask @Lee", "researcher-2"));
     }
 
@@ -449,6 +475,9 @@ mod tests {
         for known in ["mark-ku", "mark-lee", "dana", "all-people"] {
             assert!(people.contains(known), "{known}");
         }
+        // A whole name is that person's, though it is another's first name.
+        let people = of(&["DROdio", "DROdio Test"], "Pat");
+        assert!(people.contains("drodio") && people.contains("drodio-test"));
         // Shared by the names people see, whatever the owner's Mac calls them.
         assert!(!of(&["Mark Ku", "Mark Lee"], "mlee").contains("mark"));
         assert!(of(&["Mark Ku", "DROdio"], "Mark Lee").contains("mark"));
