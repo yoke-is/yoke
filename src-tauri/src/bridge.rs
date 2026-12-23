@@ -354,6 +354,7 @@ pub struct KitchenBridge {
     /// Each local project's latest bead list, under the key of the bd store it was read from
     /// (`beads::store_key`).
     pub(crate) bead_lists: Mutex<crate::beads::ListCache>,
+    pub(crate) unkeyed_lists: Mutex<crate::beads::UnkeyedLists>,
     /// Each project's `bd list` now running, which other reads of it wait on.
     pub(crate) bead_list_runs: Mutex<crate::beads::ListRuns>,
     /// `beads::LIST_GAP`; none in tests, whose stand-in stores are changed by hand.
@@ -426,6 +427,7 @@ impl KitchenBridge {
             recovery_locks: Mutex::new(HashMap::new()),
             idle: Mutex::new(HashMap::new()),
             bead_lists: Mutex::new(HashMap::new()),
+            unkeyed_lists: Mutex::new(HashMap::new()),
             bead_list_runs: Mutex::new(HashMap::new()),
             bead_list_gap: if cfg!(test) {
                 Duration::ZERO
@@ -8062,6 +8064,63 @@ esac
             before.join().unwrap().unwrap();
         });
         assert_eq!(lists_run(&rig), 4, "or one still running");
+    }
+
+    #[test]
+    fn a_link_is_made_from_the_held_bead_list_without_waiting_for_bd() {
+        use crate::item_share_snapshots::{shared_message, task_snapshot};
+        use crate::item_shares::{Kind, Target};
+        let (rig, local, manifest) = embedded_project(Duration::from_secs(3600));
+        let folder = rig.dir.path().join("far");
+        fs::create_dir_all(&folder).unwrap();
+        let remote = rig.project("box", "chef", folder.to_str().unwrap());
+        for p in [&local, &remote] {
+            let bead = shown(&rig, p).unwrap()[0].id.clone();
+            // Someone else's write, as agents make every few seconds.
+            fs::write(&manifest, format!("root-{}", p.id)).unwrap();
+            let before = lists_run(&rig);
+            let words = format!("See {bead}.");
+            let target = |kind, id: &str| Target {
+                kind,
+                id: id.into(),
+            };
+            let message = target(Kind::Message, "m1");
+            let snapshot =
+                shared_message(&rig.bridge, &p.id, &message, String::new(), words).unwrap();
+            assert_eq!(snapshot.more.refs[0].id, bead, "with its task pills");
+            assert!(!snapshot.more.id_prefixes.is_empty(), "what Hide masks by");
+            assert!(snapshot.more.ids_incomplete, "a prefix may be new since");
+            let task = task_snapshot(&rig.bridge, &p.id, &target(Kind::Task, &bead)).unwrap();
+            assert!(task.more.ids_incomplete);
+            assert_eq!(lists_run(&rig), before, "neither ran bd");
+            // A task the held list lacks is looked for again before the link is refused.
+            let missing = target(Kind::Task, "none-1");
+            assert!(task_snapshot(&rig.bridge, &p.id, &missing).is_err());
+            assert_eq!(lists_run(&rig), before + 1);
+            // Read again just now: known to be all there is, where Yoke can tell that.
+            let message = target(Kind::Message, "m2");
+            let words = "Again.".to_string();
+            let snapshot =
+                shared_message(&rig.bridge, &p.id, &message, String::new(), words).unwrap();
+            assert_eq!(snapshot.more.ids_incomplete, p.id == remote.id);
+        }
+    }
+
+    #[test]
+    fn a_project_moved_off_bd_never_gives_its_old_bead_list_again() {
+        let (rig, p, _) = embedded_project(Duration::from_secs(3600));
+        shown(&rig, &p).unwrap();
+        assert!(crate::beads::held(&rig.bridge, &p).is_some());
+        let linear = |plan| {
+            Ok(crate::storage::Plan {
+                tasks: crate::storage::Tasks::Linear,
+                ..plan
+            })
+        };
+        (rig.bridge.store())
+            .change_storage(&p.id, linear, |_, save| Ok(save()?))
+            .unwrap();
+        assert!(crate::beads::held(&rig.bridge, &p).is_none());
     }
 
     #[test]

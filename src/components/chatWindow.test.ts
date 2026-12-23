@@ -855,6 +855,97 @@ describe("after a slow redraw", () => {
     expect(document.querySelector<HTMLElement>(".chat-new-messages")!.hidden).toBe(false);
   });
 
+  /** Each message is 100 px tall, below `above()` px of something else. */
+  const layOut = (box: HTMLElement, above = () => 0) => {
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      const at = [...box.querySelectorAll("[data-msg]")].indexOf(this);
+      const top = at < 0 ? 0 : above() + at * 100 - box.scrollTop;
+      return { top, bottom: top + 100, height: 100 } as DOMRect;
+    });
+    box.scrollBy = ((by: ScrollToOptions) => { box.scrollTop += by.top!; }) as typeof box.scrollBy;
+  };
+
+  it("leaves a reader where they went when a redraw reads their new place before its scroll event", async () => {
+    const { box, lands, redraw, reader } = await shown();
+    layOut(box);
+    reader(400);
+    box.dispatchEvent(new Event("scroll"));
+    pass(200); // Still for long enough that this place is kept for them.
+    reader(300);
+    await redraw(0);
+    box.dispatchEvent(new Event("scroll"));
+    pass(100);
+    expect(lands()).toBe(true);
+    expect(box.scrollTop).toBe(300);
+  });
+
+  it("puts right a picture that grew above the reader while the page was too busy to at once", async () => {
+    const { box, lands, redraw, reader } = await shown();
+    let picture = 0;
+    layOut(box, () => picture);
+    reader(400);
+    box.dispatchEvent(new Event("scroll"));
+    pass(200);
+    await redraw(1500);
+    pass(50);
+    expect(lands()).toBe(true);
+    // The step's own scroll event comes, then the picture's height, and each pause is held up.
+    box.dispatchEvent(new Event("scroll"));
+    picture = 200;
+    box.dispatchEvent(new Event("load"));
+    for (let i = 0; i < 4; i++) {
+      now += 150;
+      vi.advanceTimersByTime(50);
+    }
+    expect(box.scrollTop).toBe(400);
+    pass(50);
+    expect(box.scrollTop).toBe(600);
+  });
+
+  it("reads a new place when the message kept for the reader is gone", async () => {
+    const { chat } = await import("../chat");
+    const { box, lands, redraw, reader } = await shown();
+    let picture = 0;
+    layOut(box, () => picture);
+    reader(400);
+    box.dispatchEvent(new Event("scroll"));
+    pass(200);
+    // The message at the top of the view, taken away by the redraw.
+    const kept = box.querySelectorAll<HTMLElement>("[data-msg]")[4].dataset.msg!.split("#")[0];
+    await redraw(0);
+    chat.threads.set("w", chat.threads.get("w")!.filter((e) => e.id !== kept));
+    const { chatView } = await import("./chatView");
+    chatView(p as never);
+    await Promise.resolve();
+    pass(100);
+    expect(lands()).toBe(true);
+    expect(box.querySelector(`[data-msg^="${kept}#"]`)).toBeNull();
+    pass(200);
+    picture = 200;
+    box.dispatchEvent(new Event("load"));
+    expect(box.scrollTop).toBe(600);
+  });
+
+  it("goes by the distance from the end when Show earlier's redraw takes away the message being read", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const { box, size, reader } = await shown(40);
+    layOut(box);
+    // The older turns make it 2000 px taller as they are drawn.
+    Object.defineProperty(size, "height", { get: () => (turnIds(box).length > 30 ? 8000 : 6000) });
+    reader(400);
+    box.dispatchEvent(new Event("scroll"));
+    const kept = box.querySelectorAll<HTMLElement>("[data-msg]")[4].dataset.msg!.split("#")[0];
+    box.querySelector<HTMLButtonElement>(".chat-earlier")!.click();
+    chat.threads.set("w", chat.threads.get("w")!.filter((e) => e.id !== kept));
+    chatView(p as never);
+    await Promise.resolve();
+    pass(100);
+    expect(box.querySelector(`[data-msg^="${kept}#"]`)).toBeNull();
+    expect(box.querySelector('[data-msg^="t0#"]')).not.toBeNull();
+    expect(box.scrollTop).toBe(2400);
+  });
+
   it("follows the end for a reader who stayed there", async () => {
     const { box, size, lands, redraw } = await shown();
     await redraw(1500);

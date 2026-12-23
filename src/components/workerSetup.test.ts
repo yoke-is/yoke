@@ -699,3 +699,25 @@ it('keeps the line above the sign-in step still while it checks in the backgroun
   expect(view.querySelector('.worker-error')!.textContent).toBe('');expect(poll.count()).toBe(before+1);
  } finally {poll.stop();}
 });
+describe('once agents run there',()=>{
+ const running={phase:'running',free_gb:40,tools:[],detail:'Workers running',project:'mac-1'};
+ async function started(check:object,add?:(project:string,part:'providers'|'existing')=>Promise<string|null>){
+  const {workerSetup}=await import('./workerSetup');const view=workerSetup(add);document.body.append(view);
+  const inputs=view.querySelectorAll('input');['fake-worker.local','/Users/fake/project','Worker'].forEach((v,i)=>inputs[i].value=v);
+  app.call.mockResolvedValueOnce(check);click(view,'Check this Mac');await flush();return view;}
+ it('offers AI providers and existing agents for that Mac, each opening its own part',async()=>{
+  const add=vi.fn(async()=>null as string|null);const view=await started(running,add);
+  expect(view.querySelector('.worker-more h4')!.textContent).toBe('Add more agents on fake-worker.local');
+  click(view,'Connect AI providers');await flush();click(view,'Connect existing agents');await flush();
+  expect(add.mock.calls).toEqual([['mac-1','providers'],['mac-1','existing']]);
+  expect(view.querySelector('[role="alert"]')?.textContent??'').toBe('');
+ });
+ it('says why when the step could not open',async()=>{
+  const view=await started(running,async()=>'Not listed.');click(view,'Connect AI providers');await flush();expect(view.textContent).toContain('Not listed.');
+ });
+ it('offers neither before agents run, nor without a Mac to add them to',async()=>{
+  const add=vi.fn(async()=>null);
+  expect(buttons(await started({...running,phase:'ready'},add))).not.toContain('Connect AI providers');
+  expect(buttons(await started({...running,project:undefined},add))).not.toContain('Connect AI providers');
+ });
+});
