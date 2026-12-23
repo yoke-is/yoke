@@ -14,6 +14,7 @@ on:
       - "src/mobile/**"
       - "scripts/ios-project.sh"
       - "scripts/ios-check-signing.sh"
+      - "scripts/ios-check-sign-in.sh"
       - "scripts/ios-xcode.sh"
       - "src/dom.ts"
       - "mobile.html"
@@ -125,6 +126,12 @@ jobs:
           test -n "$ipa" || { echo "the build left no .ipa"; exit 1; }
           rm -rf "$RUNNER_TEMP/ipa" && unzip -q "$ipa" -d "$RUNNER_TEMP/ipa"
           scripts/ios-check-signing.sh "$RUNNER_TEMP"/ipa/Payload/*.app production "$GITHUB_RUN_NUMBER"
+          # A fork's pull request gets no repository variables, so its build can't sign in.
+          if [ -n "$YOKE_CLERK_ISSUER$YOKE_CLERK_CLIENT_ID" ]; then
+            scripts/ios-check-sign-in.sh "$RUNNER_TEMP"/ipa/Payload/*.app
+          else
+            echo "::notice::no YOKE_CLERK_ISSUER or YOKE_CLERK_CLIENT_ID here: whether the app can sign in wasn't checked"
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:

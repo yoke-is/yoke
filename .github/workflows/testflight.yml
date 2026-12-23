@@ -51,6 +51,9 @@ jobs:
           done
           [ -z "$missing" ] || { echo "the ios-release environment lacks:$missing"; exit 1; }
       - uses: actions/checkout@v4
+      # Before the build, so a missing value costs seconds. The built app is checked again below.
+      - name: Sign-in is configured
+        run: scripts/ios-check-sign-in.sh
       # App Store Connect takes only apps built with the iOS 26 SDK or later, which the image's
       # default Xcode is too old for: every later step builds with the Xcode named here.
       - name: Xcode 26.3
@@ -115,6 +118,7 @@ jobs:
           app=$(ls -d "$RUNNER_TEMP"/ipa/Payload/*.app)
           [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")" = "$build" ] ||
             { echo "CFBundleVersion isn't $build"; exit 1; }
+          scripts/ios-check-sign-in.sh "$app"
           # It checks the signed app's aps-environment and prints its entitlements when that fails.
           # The archived app, as the Tauri CLI signed it before the export, tells whether the
           # entitlement was lost there or at the export.
