@@ -40,7 +40,47 @@ try {
   await page.waitForFunction(() => document.activeElement?.matches('.drawer .card-discussion textarea'), null, { timeout: 10_000 });
   assert.match(await page.locator('.drawer').innerText(), /Scale the countdown with transcript confidence/);
   assert.deepEqual(await rows(), ['Ana Lee is keeping you informed about epic-7k2 Voice composer']);
+  // What stays on the card doesn't cover the open task's title and buttons, beside it or, with no
+  // room there, under them, wherever the task was scrolled to when the window narrowed.
+  const boxes = () => page.evaluate(() => {
+    const at = (s) => { const { left, top, right, bottom } = document.querySelector(s).getBoundingClientRect(); return { left, top, right, bottom }; };
+    return { card: at('.task-asks'), head: at('.drawer .drawer-head'), drawer: at('.drawer'), width: innerWidth };
+  });
+  const apart = (a, b) => a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top;
+  const clear = async (what) => {
+    await page.locator('.drawer .task-panel-content').evaluate((el) => { el.scrollTop = 0; });
+    await page.waitForTimeout(300);
+    const b = await boxes();
+    assert.ok(apart(b.card, b.head), `${what}: the card covers the open task's header: ${JSON.stringify(b)}`);
+    assert.ok(b.card.left >= 0 && b.card.right <= b.width, `${what}: the card is inside the window: ${JSON.stringify(b)}`);
+    return b;
+  };
+  await page.waitForTimeout(300);
   await page.screenshot({ path: `${out}/asked-chat-opened.png` });
+  const wide = await clear('1280');
+  assert.ok(apart(wide.card, wide.drawer), `1280: the card sits beside the task: ${JSON.stringify(wide)}`);
+  assert.ok(wide.card.top >= wide.drawer.top, `1280: the card leaves the Chat and Board switch clear: ${JSON.stringify(wide)}`);
+  // Widening the sidebar moves the Board's edge but leaves the task's own size as it was.
+  const side = page.locator('.pane-handle:not(.for-panel)');
+  await side.focus();
+  for (let i = 0; i < 6; i++) await page.keyboard.press('ArrowRight');
+  await page.waitForTimeout(300);
+  const board = await page.locator('.board-view').evaluate((el) => el.getBoundingClientRect().left);
+  const pushed = await boxes();
+  assert.ok(board > 240, `the sidebar widened: ${board}`);
+  assert.equal(pushed.drawer.left, wide.drawer.left, 'the task kept its size and place');
+  assert.ok(pushed.card.left >= board, `with the sidebar wider, the card stays off it: ${JSON.stringify({ board, ...pushed })}`);
+  for (let i = 0; i < 6; i++) await page.keyboard.press('ArrowLeft');
+  await page.locator('.drawer .task-panel-content').evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  await page.setViewportSize({ width: 640, height: 860 });
+  await page.waitForTimeout(300);
+  await clear('640');
+  await page.screenshot({ path: `${out}/asked-chat-opened-narrow.png` });
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await page.locator('.drawer button.close').click();
+  await page.locator('.drawer').waitFor({ state: 'hidden' });
+  await page.waitForTimeout(300);
+  assert.equal(await card.evaluate((el) => innerWidth - el.getBoundingClientRect().right), 16, 'with the task closed, the card is back in the corner');
   assert.deepEqual(errors, []);
   console.log('guest asked: OK');
 } finally {

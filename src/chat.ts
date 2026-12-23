@@ -372,10 +372,14 @@ function hostTargets(p: Project, text: string, recipientText: string, context: s
   const reply = decodeReply(context);
   let answering = answeredCook(threadTurns(p.id), p.id, viewerIn(p.id), reply, Date.now());
   const only = limitedChannel(p.id, saidIn(p, inChannel));
+  // Where the Concierge is, it answers what follows a researcher's words, a chosen Reply too.
+  if (!only && projectCooks(p).some((c) => c.researcher && c.name === answering)) answering = undefined;
   // A chosen Reply to what the Concierge or an agent said goes to them, or is refused; never to another agent.
   const toThem = !!reply && !reply.source.startsWith("message|");
   if (only && !toThem) answering = channelAgent(only.agents, projectCooks(p), answering)?.name;
-  const targets = routes(recipientText, p, ownProjects(), chat.bots, projectCooks, groups, answering);
+  // Where the Concierge isn't, a researcher is spoken to like any other agent.
+  const cooks = only ? (q: Project) => projectCooks(q).map(({ name, label }) => ({ name, label })) : projectCooks;
+  const targets = routes(recipientText, p, ownProjects(), chat.bots, cooks, groups, answering);
   if (!isBotRoute(targets)) return targets;
   // Plow keeps its leading-alias rule on the actual outgoing message, including attached text, so
   // that message decides between the bot and the swarm.
