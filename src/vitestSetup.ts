@@ -15,10 +15,42 @@ vi.mock("./scrollStill", (real) => real());
 STILL.ms = 0;
 // The real one: a file can end with its timers still faked.
 const later = setTimeout;
+/** The names a browser page brings that a late redraw may look for. One missing here fails the run: add it. */
+const PAGE_NAMES = new Set([
+  "document", "window", "navigator", "location", "history", "localStorage", "sessionStorage",
+  "requestAnimationFrame", "cancelAnimationFrame", "getComputedStyle", "getSelection", "matchMedia", "CSS",
+  "Node", "NodeFilter", "Element", "HTMLElement", "HTMLButtonElement", "HTMLInputElement", "HTMLTextAreaElement",
+  "HTMLSelectElement", "HTMLDetailsElement", "HTMLImageElement", "SVGElement", "Image", "DOMParser",
+  "CustomEvent", "KeyboardEvent", "MouseEvent", "PointerEvent", "InputEvent", "FocusEvent",
+  "MutationObserver", "ResizeObserver", "IntersectionObserver",
+]);
+/** Whether this file had a page and has ended. */
+let ended = false;
+const pageIsGone = (error: unknown) => {
+  if (!ended || typeof document !== "undefined" || !(error instanceof ReferenceError)) return false;
+  const name = /^(\w+) is not defined$/.exec(error.message)?.[1];
+  return !!name && PAGE_NAMES.has(name);
+};
+// A timer can outlive its file. Looking for a page that is gone then isn't a failure; anything else
+// it throws still is. Not told apart: a late assertion that itself reads the page.
+for (const name of ["setTimeout", "setInterval"] as const) {
+  const real = globalThis[name] as unknown as (...args: unknown[]) => unknown;
+  const kept = (run: unknown, ...rest: unknown[]) =>
+    real(typeof run !== "function" ? run : function (this: unknown, ...args: unknown[]) {
+      try {
+        return run.apply(this, args);
+      } catch (error) {
+        if (!pageIsGone(error)) throw error;
+      }
+    }, ...rest);
+  // With what Node hangs on it, such as its promise form.
+  globalThis[name] = Object.defineProperties(kept, Object.getOwnPropertyDescriptors(real)) as never;
+}
 // A redraw still waiting when the file ends is dropped once its thread is off the page, rather than
 // looking for a DOM that has been torn down.
 afterAll(async () => {
   if (typeof document === "undefined") return;
+  ended = true;
   document.body?.replaceChildren();
   await new Promise((done) => later(done, 20));
 });
