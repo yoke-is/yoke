@@ -198,7 +198,8 @@ fn a_copy_killed_at_any_step_leaves_the_originals_and_starts_again() {
 
 #[test]
 fn an_original_that_changed_meanwhile_or_a_copy_that_came_out_wrong_fails_by_name() {
-    let changes: [(&str, &dyn Fn(&Path, &Place)); 4] = [
+    type Change<'a> = &'a dyn Fn(&Path, &Place);
+    let changes: [(&str, Change); 4] = [
         ("app/threads/p-1.jsonl", &|mac, _| {
             std::fs::write(mac.join("data/threads/p-1.jsonl"), "one more line").unwrap()
         }),
