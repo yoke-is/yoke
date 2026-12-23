@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
+import { encodeReply } from "../replyLogic";
 const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", joined: { name: "Sam", outbox: [] }, projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
 vi.mock("../app", () => app);
 vi.mock("./liveView", () => ({ openLive: vi.fn(), liveCook: () => null, liveView: () => null }));
@@ -37,8 +38,29 @@ it("folds what agents posted unasked under one line between people's messages, b
   expect(folds.map((f) => [f.querySelector("summary")!.textContent, f.open, keysIn(f)])).toEqual([["2 agent updates \u00b7 AD", false, ["n1#0", "n2#0"]]]);
   expect(folds[0].querySelector('.kind[aria-label="Claude Code"]')).not.toBeNull();
   // Order is kept, and nothing people wrote or were answered is folded.
-  expect(keysIn(el)).toEqual(["n1#0", "n2#0", "n3#0", "a", "a#0", "n4#0"]);
-  for (const key of ["n3#0", "a", "a#0", "n4#0"]) expect(el.querySelector(`[data-msg="${key}"]`)!.closest("details"), key).toBeNull();
+  expect(keysIn(el)).toEqual(["n1#0", "n2#0", "n3#0", "a", "n4#0"]);
+  for (const key of ["n3#0", "a", "n4#0"]) expect(el.querySelector(`[data-msg="${key}"]`)!.closest("details"), key).toBeNull();
+});
+
+it("keeps a post with a thread in view, with the line that says who replied", async () => {
+  const reply = { ...asked("r", 35, "Nice"), context: encodeReply({ id: "n2", source: "posted|n2", from: "AD", text: "Version 2 is out." }) };
+  const { draw } = await setup([...NEWS, post("n4", 33, "Version 4 is out."), reply, answer("r", 36, "Thanks.")]);
+  const el = draw();
+  const bar = el.querySelector(".thread-bar")!;
+  expect(bar.textContent).toContain("2 replies");
+  expect(bar.closest("details")).toBeNull();
+  expect(bar.previousElementSibling!.getAttribute("data-msg")).toBe("n2#0");
+  expect(foldsIn(el).map(keysIn)).toEqual([["n1#0"], ["n3#0"]]);
+});
+
+it("keeps a settled question that has a thread in view, its note with it", async () => {
+  const ask = post("q", 20, "<!-- yoke:needs-answer -->\nMonthly or yearly pricing?");
+  const reply = { ...asked("r", 25, "Yearly"), context: encodeReply({ id: "q", source: "posted|q", from: "AD", text: "Monthly or yearly pricing?" }) };
+  const { draw } = await setup([ask, reply, ...NEWS, post("n5", 60, "Going with yearly.\n\n<!-- yoke:resolved msg-q -->")]);
+  const el = draw();
+  expect(el.querySelector('[data-msg="q#0"]')!.closest("details")).toBeNull();
+  expect(el.querySelector(".settled")!.closest("details")).toBeNull();
+  expect(foldsIn(el).map(keysIn)).toEqual([["n1#0", "n2#0", "n3#0"]]);
 });
 
 it("keeps a posted question in view until it is settled, then folds it with its note", async () => {

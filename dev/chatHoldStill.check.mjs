@@ -21,12 +21,12 @@ const failures = [];
 async function seed(page) {
   const events = [
     ...Array.from({ length: 150 }, (_, i) => [
-      { type: 'sent', id: `q${i}`, at: 1_000 + i * 10, to: ID, label: 'Concierge', text: `Question ${i}` },
       {
-        type: 'reply', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, seq: null, is_final: true,
+        // Questions, since plain news from an agent folds under one line.
+        type: 'posted', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`,
         text: i === PICTURED
-          ? `Answer ${i}, with a picture.\n\n![Late picture](data:image/webp;base64,${WEBP})\n\nAfter the picture.`
-          : `Answer ${i}, first paragraph.\n\nAnswer ${i}, second paragraph.`,
+          ? `Question ${i}?\n\nAnswer ${i}, with a picture.\n\n![Late picture](data:image/webp;base64,${WEBP})\n\nAfter the picture.\n\nThe last paragraph.`
+          : `Question ${i}?\n\nAnswer ${i}, first paragraph.\n\nAnswer ${i}, second paragraph.\n\nAnswer ${i}, third paragraph.`,
       },
     ]).flat(),
     { type: 'sent', id: 'w1', at: Date.now(), to: ID, label: 'Concierge', text: 'Still waiting 0' },
@@ -109,7 +109,7 @@ async function run(engine) {
       ['a progress note', 600, () => record(page, { type: 'reply', id: 'w1', at: Date.now(), file: 'w1.1.md', seq: 1, is_final: false, text: 'Looking into it now.\n\nStill looking.' })],
       ['a reply', 600, () => record(page, { type: 'reply', id: 'w1', at: Date.now(), file: 'w1.md', seq: null, is_final: true, text: 'The answer, at last.\n\nWith a second paragraph.' })],
       ['a reaction above the view', 600, async () => { const n = turnOf(await place(page)) - 2; await record(page, { type: 'reaction', id: 'r1', at: Date.now(), target: `reply|q${n}|q${n}.md`, emoji: '👍', on: true, author: { name: 'atlas', role: 'agent' } }); }],
-      ['a reaction on the message being read', 600, async () => { const n = turnOf(await place(page)); await record(page, { type: 'reaction', id: 'r2', at: Date.now(), target: `message|q${n}`, emoji: '✅', on: true, author: { name: 'atlas', role: 'agent' } }); }],
+      ['a reaction on the message being read', 600, async () => { const n = turnOf(await place(page)); await record(page, { type: 'reaction', id: 'r2', at: Date.now(), target: `reply|q${n}|q${n}.md`, emoji: '✅', on: true, author: { name: 'atlas', role: 'agent' } }); }],
       ['a redraw of the whole window', 600, () => page.evaluate(async () => { const { render } = await import('/src/app.ts'); render(); })],
       ['leaving the chat and coming back', 600, () => page.evaluate(async () => { const { setView } = await import('/src/app.ts'); setView('board'); await new Promise((r) => setTimeout(r, 300)); setView('chat'); })],
       ['a message above the view growing in place, as a pill\'s state arrives', 600, () => page.evaluate(() => {

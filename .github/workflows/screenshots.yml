@@ -39,8 +39,19 @@ jobs:
         run: python3 scripts/check-ui.py --timeout 180 -- node scripts/screenshots/capture.mjs "$RUNNER_TEMP/app-images"
       - name: Chat keeps a reader's place through redraws
         run: python3 scripts/check-ui.py --timeout 180 -- node dev/chatRedrawKeepsPlace.check.mjs
+      # A long chat stays responsive: opening 30,000 events, sending and an answer arriving.
+      # The ceilings are about twice main's slower times on these runners (opening 1.5-2.0 s,
+      # sending or an answer 0.7-1.1 s, over two runs), so only a large slowdown fails; the
+      # check's own budget, 100 ms a step, is the target they come down to.
+      - name: A large thread stays responsive
+        env:
+          LARGE_THREAD_OPEN_MS: 4000
+          LARGE_THREAD_ADD_MS: 2000
+        run: python3 scripts/check-ui.py --timeout 300 -- node dev/largeThread.check.mjs
       - name: Chat writes no scroll position while the reader scrolls
         run: python3 scripts/check-ui.py --timeout 240 -- node dev/chatWheelNoWrites.check.mjs
+      - name: Show earlier holds a reader's place as a picture arrives below
+        run: python3 scripts/check-ui.py --timeout 180 -- node dev/chatEarlierPicture.check.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: app-images-${{ github.sha }}

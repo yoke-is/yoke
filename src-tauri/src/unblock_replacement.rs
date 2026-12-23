@@ -231,7 +231,11 @@ mod tests {
         let asks = asks(&rig);
         assert_eq!(asks.len(), 1, "{asks:?}");
         assert_eq!(asks[0].0, CHIEF_OF_STAFF);
-        assert!(asks[0].1.contains("task-ab12") && asks[0].1.ends_with("Unblock: the fixed ask."));
+        let ahead = crate::waiting::ahead(&project.id, CHIEF_OF_STAFF);
+        assert!(asks[0].1.contains("task-ab12"));
+        assert!(asks[0]
+            .1
+            .ends_with(&format!("Unblock: the fixed ask.\n\n{ahead}")));
     }
 
     #[test]
