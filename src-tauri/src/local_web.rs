@@ -11,7 +11,6 @@ use crate::{
 };
 use serde_json::{json, Value};
 use std::{
-    collections::HashSet,
     io::{Read, Write},
     os::unix::fs::OpenOptionsExt,
     sync::{
@@ -100,39 +99,10 @@ fn message(event: Event) -> Option<Value> {
 /// it (`turns` in `src/thread.ts`). A message to several agents goes only once every send of it is
 /// deleted. A delete read from a moved project's server is recorded here the same way.
 fn undeleted(events: Vec<Event>) -> Vec<Event> {
-    let deleted: HashSet<String> = (events.iter())
-        .filter_map(|e| match e {
-            Event::Cancelled {
-                id, deleted: true, ..
-            } => Some(id.clone()),
-            _ => None,
-        })
-        .collect();
-    if deleted.is_empty() {
+    let gone = crate::chat::deleted_messages(&events);
+    if gone.is_empty() {
         return events;
     }
-    let kept_groups: HashSet<String> = (events.iter())
-        .filter_map(|e| match e {
-            Event::Sent {
-                id,
-                group_id: Some(g),
-                ..
-            } if !deleted.contains(id) => Some(g.clone()),
-            _ => None,
-        })
-        .collect();
-    let gone: HashSet<String> = (events.iter())
-        .filter_map(|e| match e {
-            Event::Sent { id, group_id, .. } if deleted.contains(id) => {
-                let kept = group_id.as_ref().is_some_and(|g| kept_groups.contains(g));
-                (!kept).then(|| id.clone())
-            }
-            Event::Posted { id, .. } | Event::Bot { id, .. } if deleted.contains(id) => {
-                Some(id.clone())
-            }
-            _ => None,
-        })
-        .collect();
     (events.into_iter())
         .filter(|e| match e {
             Event::Sent { id, .. }

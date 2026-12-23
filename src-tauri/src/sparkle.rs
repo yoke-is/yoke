@@ -253,6 +253,25 @@ pub enum MemoryState {
     },
 }
 
+impl MemoryState {
+    /// Without the finds that came even in part from a message in `gone`, dismissed ones included.
+    pub fn without(mut self, gone: &HashSet<String>) -> MemoryState {
+        if let MemoryState::Ready {
+            moments, feedback, ..
+        } = &mut self
+        {
+            moments.retain(|m| {
+                let keep = !gone.iter().any(|g| m.is_from(g));
+                if !keep {
+                    feedback.retain(|f| f.moment != m.id);
+                }
+                keep
+            });
+        }
+        self
+    }
+}
+
 /// One project's reading, kept in `memory/<project>.json`.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Cache {

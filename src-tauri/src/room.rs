@@ -5970,13 +5970,17 @@ impl HostRoom {
         self.room.placed_before = None;
     }
 
-    /// The messages `member` can't read: those in private channels they aren't in.
+    /// The messages `member` can't read: those in private channels they aren't in, and those their
+    /// sender deleted.
     fn hidden_from(&self, member: &str) -> crate::bridge::Result<BTreeSet<String>> {
         let view = crate::channels::view(&self.store_dir, &self.room.project)?;
         let closed =
             |id: &String| (view.channels.iter()).any(|c| &c.id == id && !c.open_to(member));
         let placed = (view.placed.iter()).filter(|(_, channel)| closed(channel));
-        Ok(placed.map(|(message, _)| message.clone()).collect())
+        let mut hidden: BTreeSet<String> = placed.map(|(message, _)| message.clone()).collect();
+        let events = crate::chat::Threads::new(&self.store_dir).load(&self.room.project)?;
+        hidden.extend(crate::chat::deleted_messages(&events));
+        Ok(hidden)
     }
 
     /// The key a private channel's messages are sealed with now: its newest. Always at epoch 0: a
@@ -10364,6 +10368,59 @@ pub(crate) mod tests {
         // Without knowing which messages are private, no finds go.
         let channels = dir.path().join("channels").join(format!("{project}.json"));
         std::fs::write(channels, "not json").unwrap();
+        assert_eq!(
+            memory_answer(&mut h, &owner),
+            Some(Reply::Refused {
+                error: MEMORY_UNREADY.into()
+            })
+        );
+    }
+
+    #[test]
+    fn an_owner_gets_no_memory_from_a_message_deleted_after_it_was_read() {
+        use crate::library_room::Reply;
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = host_with_memory(dir.path());
+        let project = h.room.project.clone();
+        h.room.members[0].role = RoomRole::Owner;
+        let mut owner = sam();
+        owner.0[0].role = RoomRole::Owner;
+        let find = |id: &str, turn: &str| {
+            serde_json::json!({
+                "id": id, "kind": "decision", "title": null, "text": id,
+                "speaker": {"key": "person:AD", "name": "AD"}, "at": 1, "turn_ids": [turn],
+            })
+        };
+        let cache = serde_json::json!({"turn_ids": ["sent-s1", "sent-s2"], "moments": [
+            find("deleted", "sent-s1"),
+            find("standing", "sent-s2"),
+        ]});
+        let file = dir.path().join("memory").join(format!("{project}.json"));
+        std::fs::write(file, cache.to_string()).unwrap();
+        let threads = crate::chat::Threads::new(dir.path());
+        let add = |event: serde_json::Value| {
+            let event = serde_json::from_value(event).unwrap();
+            threads.add_from_server(&project, &[event]).unwrap();
+        };
+        for id in ["s1", "s2"] {
+            add(
+                serde_json::json!({"type": "sent", "id": id, "at": 1, "text": "Ship it",
+                "to": project, "label": "AD"}),
+            );
+        }
+        let mut got = || {
+            let Some(Reply::Memory { moments }) = memory_answer(&mut h, &owner) else {
+                panic!("an admitted Owner gets the host's Memory");
+            };
+            moments.into_iter().map(|m| m.id).collect::<Vec<_>>()
+        };
+        assert_eq!(got(), ["deleted", "standing"]);
+        add(serde_json::json!({"type": "cancelled", "id": "s1", "at": 2, "deleted": true}));
+        assert_eq!(got(), ["standing"]);
+
+        // Without knowing which messages were deleted, no finds go.
+        let thread = dir.path().join("threads").join(format!("{project}.jsonl"));
+        std::fs::write(thread, [0xff, 0xfe]).unwrap();
         assert_eq!(
             memory_answer(&mut h, &owner),
             Some(Reply::Refused {

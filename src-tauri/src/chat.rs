@@ -2605,6 +2605,39 @@ fn replied(events: &[Event], sends: &[String]) -> bool {
     })
 }
 
+/// The ids of messages their sender deleted, which no one sees any more. One that went to several
+/// agents is gone only once every send of it is deleted, as in the window.
+pub fn deleted_messages(events: &[Event]) -> HashSet<String> {
+    let mut gone: HashSet<String> = (events.iter())
+        .filter_map(|e| match e {
+            Event::Cancelled {
+                id, deleted: true, ..
+            } => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
+    let grouped = || {
+        events.iter().filter_map(|e| match e {
+            Event::Sent {
+                id,
+                group_id: Some(g),
+                ..
+            } => Some((id, g)),
+            _ => None,
+        })
+    };
+    let kept_groups: HashSet<&String> = (grouped())
+        .filter(|(id, _)| !gone.contains(*id))
+        .map(|(_, g)| g)
+        .collect();
+    for (id, g) in grouped() {
+        if kept_groups.contains(g) {
+            gone.remove(id);
+        }
+    }
+    gone
+}
+
 /// (message id, target project id) of messages with no final reply, sent
 /// within the polling window.
 pub fn open_messages(events: &[Event], now: u64) -> Vec<(String, String)> {
