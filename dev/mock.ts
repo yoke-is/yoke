@@ -2831,6 +2831,9 @@ mockIPC(async (cmd, args) => {
     case "room_canvas_refuse":
       return null;
     // As an Owner guest (?mode=guest&access=owner), the mock host's app answers: Kim waits for Admit.
+    case "guest_start_task":
+      if (params.get("access") !== "owner") throw new Error("Only an Owner can start a task.");
+      return null;
     case "guest_invite":
       await new Promise((r) => setTimeout(r, 300));
       // Shaped like the real single-use invite: the role is the host's record, not in the link.

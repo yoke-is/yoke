@@ -62,7 +62,7 @@ try {
     await page.locator('.drawer').screenshot({ path: `${out}/drawer-${tag}.png` });
     if (check) {
       const text = await page.locator('.drawer').textContent();
-      assert.match(text, /Only the project owner can start this task\./);
+      assert.match(text, /Only an Owner can start this task\./);
       assert.match(text, /Comments stay on the project owner's Mac\./);
       assert.doesNotMatch(text, /\bthe host\b/);
       assert.deepEqual(errors, []);

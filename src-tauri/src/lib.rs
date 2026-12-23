@@ -526,6 +526,7 @@ const GUEST_SAFE: &[&str] = &[
     "dm_unforget",
     // A guest's branch reads the host's snapshot or asks the host's app, which checks their role.
     "accountable_set",
+    "guest_start_task",
     "jobs_list",
     "jobs_set",
     "jobs_status",
@@ -4069,6 +4070,18 @@ async fn idea_undo(b: State<'_, Bridge>, id: String, idea: String) -> R<()> {
 #[tauri::command]
 fn host_name(b: State<'_, Bridge>) -> String {
     b.host_author().name
+}
+
+/// An invited Owner's Start on the Board, checked and handled by the host's app.
+#[tauri::command]
+async fn guest_start_task(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    bead: String,
+) -> R<()> {
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| from_room(g.start_task(&id, &bead))).await
 }
 
 /// Change a bead from the board as the host; returns the name it was recorded under.
@@ -9809,6 +9822,7 @@ pub fn run() {
             bead_comments,
             bead_set_priority,
             bead_write,
+            guest_start_task,
             accountable_list,
             accountable_set,
             project_accountable,

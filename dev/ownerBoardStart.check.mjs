@@ -1,0 +1,29 @@
+import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
+import { chromium } from 'playwright-core';
+
+const out = process.argv[2];
+await mkdir(out, { recursive: true });
+const browser = await chromium.launch({ headless: true });
+try {
+  for (const access of ['owner', 'collaborator', 'viewer']) {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 860 } });
+    try {
+      const page = await context.newPage();
+      await page.goto(`${process.env.YOKE_MOCK_URL}?mode=guest&access=${access}&silent=1&update=none`);
+      await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+      await page.evaluate(async () => (await import('/src/app.ts')).setView('board'));
+      await page.locator('.board-view [data-bead="yoke-7k2.6"]').first().click();
+      const start = page.locator('.drawer .start-task');
+      await start.waitFor();
+      if (access === 'owner') {
+        await page.waitForFunction(() => document.querySelector('.drawer .start-task')?.disabled === false);
+        await start.click();
+        await page.locator('.board-toast', { hasText: 'Asked the Concierge to start task-7k2.6' }).waitFor();
+        assert.equal(await page.locator('[data-column="backlog"] [data-bead="yoke-7k2.6"]').count(), 1);
+      } else assert.equal(await start.isDisabled(), true);
+      await page.locator('.drawer .arci-rows').screenshot({ path: `${out}/${access}.png`, animations: 'disabled' });
+    } finally { await context.close(); }
+  }
+  console.log('PASS: Owner requests Start; Collaborator and Viewer remain read-only; no early In progress.');
+} finally { await browser.close(); }

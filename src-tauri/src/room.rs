@@ -1223,6 +1223,10 @@ struct GuestSend {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
 pub enum OwnerAsk {
+    /// Ask the project's Concierge to start a shared task, under the host's message gates.
+    StartTask {
+        bead: String,
+    },
     /// A single-use invite link for someone who joins as `role`.
     Invite {
         role: RoomRole,
@@ -1407,6 +1411,8 @@ pub struct GuestAsk {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Answer {
+    /// The Concierge took the start request; the task snapshot says when work starts.
+    TaskStarted,
     Link(String),
     Members(Vec<Member>),
     /// The host's secret links: each url carries the room key.
@@ -2760,6 +2766,55 @@ impl HostRoom {
                 .member(member)
                 .is_some_and(|m| m.role == RoomRole::Lead);
             match &a.ask {
+                OwnerAsk::StartTask { .. } if !self.running() => (
+                    Vec::new(),
+                    Err("Everything is stopped. Resume before starting a task.".into()),
+                ),
+                OwnerAsk::StartTask { bead }
+                    if !self.shared.as_ref().is_some_and(|b| b.contains(bead)) =>
+                {
+                    (Vec::new(), Err(NOT_A_TASK.into()))
+                }
+                OwnerAsk::StartTask { bead } => {
+                    let name = self.member(member).map_or("", |m| m.name.as_str());
+                    let author = Author::guest(member, name);
+                    let asked = Held {
+                        member: member.into(),
+                        id: id.into(),
+                        text: format!("Start {bead} from the Board on this project's swarm. Pick someone Responsible if nobody has it, and have its agent start or resume its work."),
+                        context: None,
+                        canvas: None,
+                        cook: Some("sous".into()),
+                        channel: None,
+                        logged: false,
+                        hire: None,
+                        offer: None,
+                        held_at: None,
+                        capped: None,
+                        approved: None,
+                    };
+                    let done = if sous.on_server() {
+                        Err(CHAT_MOVED.to_string())
+                    } else if let Some(approval) = self.passes(member, Some("sous"), sous) {
+                        self.cap(&asked, sous).and_then(|spent| {
+                            let placed = self
+                                .log_gate(&[self.gate_fact(&asked, &approval)])
+                                .map_err(|()| NOT_LOGGED.to_string())
+                                .and_then(|()| self.place(&asked));
+                            if placed.is_err() {
+                                self.refund(spent);
+                            }
+                            placed
+                                .and_then(|message| {
+                                    sous.send_operations(&asked.text, &author, message)
+                                })
+                                .map(|_| Answer::TaskStarted)
+                        })
+                    } else {
+                        Err("The host needs to approve requests to the Concierge. Send this task in chat for approval.".into())
+                    };
+                    (Vec::new(), done)
+                }
                 // A Team lead invites at their own role or below.
                 OwnerAsk::Invite { role } | OwnerAsk::Link { role, .. }
                     if lead && *role == RoomRole::Owner =>
@@ -13484,6 +13539,111 @@ pub(crate) mod tests {
             Event::Reply { id, from: Some(helper), is_final: true, .. }
                 if id == "T1" && helper == "Fern"
         ));
+    }
+
+    #[test]
+    fn an_owners_board_start_reaches_the_host_concierge_once_and_checks_the_current_role() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        *sous.beads.borrow_mut() =
+            serde_json::json!([{"id": "b-1", "title": "A task", "status": "open"}]);
+        h.tick(&sous, true);
+        h.backlog_until = Some(0);
+        let mut relay = sam();
+        relay.0[0].role = RoomRole::Owner;
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &sous, &relay).1.unwrap();
+        assert!(h.member("m1").unwrap().admitted);
+        assert!(
+            h.shared.as_ref().is_some_and(|tasks| tasks.contains("b-1")),
+            "the task must have been shared before testing Start"
+        );
+        let body = |bead: &str| {
+            serde_json::json!({
+                "ask": {"do": "start_task", "bead": bead},
+                "reply": RoomKey::random().encode(),
+            })
+        };
+        let request = send(&h, 1, "m1", "start1", body("b-1"));
+        let out = h.on_frame(request.clone(), &sous, &relay);
+        assert!(
+            matches!(acks(&h, &out)[..], [Ack::Answered { .. }]),
+            "{:?}",
+            acks(&h, &out)
+        );
+        assert_eq!(sous.sent.borrow().len(), 1);
+        assert!(sous.sent.borrow()[0].0.contains("Start b-1 from the Board"));
+        assert_eq!(sous.sent.borrow()[0].1, Author::guest("m1", "Sam"));
+        h.on_frame(request, &sous, &relay);
+        assert_eq!(sous.sent.borrow().len(), 1, "a replay cannot send it twice");
+        let request = send(&h, 2, "m1", "outside", body("other-project-1"));
+        let out = h.on_frame(request, &sous, &relay);
+        assert!(matches!(&acks(&h, &out)[..], [Ack::Refused { error }] if error == NOT_A_TASK));
+        relay.0[0].role = RoomRole::Viewer;
+        h.refresh(&relay).unwrap();
+        h.room.members[0].admitted = false;
+        relay.0[0].role = RoomRole::Owner;
+        h.refresh(&relay).unwrap();
+        let request = send(&h, 3, "m1", "waiting", body("b-1"));
+        let out = h.on_frame(request, &sous, &relay);
+        assert!(matches!(acks(&h, &out)[..], [Ack::Refused { .. }]));
+        h.admit("m1", &sous, &relay).1.unwrap();
+        for (n, role) in [RoomRole::Collaborator, RoomRole::Viewer, RoomRole::Lead]
+            .into_iter()
+            .enumerate()
+        {
+            relay.0[0].role = RoomRole::Owner;
+            h.refresh(&relay).unwrap();
+            h.admit("m1", &sous, &relay).1.unwrap();
+            // The saved host list says admitted Owner when each request arrives.
+            relay.0[0].role = role;
+            let request = send(&h, n as u64 + 4, "m1", &format!("role{n}"), body("b-1"));
+            let out = h.on_frame(request, &sous, &relay);
+            assert!(matches!(acks(&h, &out)[..], [Ack::Refused { .. }]));
+        }
+        assert_eq!(sous.sent.borrow().len(), 1);
+    }
+
+    #[test]
+    fn a_board_start_respects_hold_and_stop() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        *sous.beads.borrow_mut() =
+            serde_json::json!([{"id": "b-1", "title": "A task", "status": "open"}]);
+        h.tick(&sous, true);
+        h.backlog_until = Some(0);
+        let mut relay = sam();
+        relay.0[0].role = RoomRole::Owner;
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &sous, &relay).1.unwrap();
+        assert!(h.member("m1").unwrap().admitted);
+        h.room.auto_approve = false;
+        assert!(
+            h.shared.as_ref().is_some_and(|tasks| tasks.contains("b-1")),
+            "the task must have been shared before testing Hold"
+        );
+        for (n, stopped) in [false, true].into_iter().enumerate() {
+            if stopped {
+                std::fs::write(d.path().join(crate::stop::FILE), "{}").unwrap();
+                h.room.auto_approve = true;
+            }
+            let body = serde_json::json!({"ask": {"do": "start_task", "bead": "b-1"}, "reply": RoomKey::random().encode()});
+            let request = send(&h, n as u64 + 1, "m1", &format!("hold{n}"), body);
+            let out = h.on_frame(request, &sous, &relay);
+            let why = if stopped {
+                "Everything is stopped"
+            } else {
+                "approve requests"
+            };
+            assert!(
+                matches!(&acks(&h, &out)[..], [Ack::Refused { error }] if error.contains(why)),
+                "{:?}",
+                acks(&h, &out)
+            );
+            assert!(sous.sent.borrow().is_empty());
+        }
     }
 
     /// A room whose admitted guest Sam can see bead b-1.

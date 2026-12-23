@@ -677,6 +677,7 @@ pub const HIRE_UNANSWERED: &str = "The host's Yoke didn't answer in time, so the
 const HIRE_WAIT: Duration = Duration::from_secs(60);
 /// A steer the host's app didn't answer: it may have typed it, so a resend could type it twice.
 pub const STEER_UNANSWERED: &str = "The host's Yoke didn't answer in time, so your steer may still have gone. Check the thread before sending it again.";
+const START_UNANSWERED: &str = "The host's Yoke didn't answer, so the start request may still have gone. Check the task and chat before starting it again.";
 
 /// Why an Owner's ask got no answer from the host's app.
 #[derive(Debug, PartialEq)]
@@ -1087,6 +1088,7 @@ impl GuestRoom {
                 }
                 OwnerAsk::Cancel { .. } => "Only an Owner or Collaborator can cancel a message.",
                 OwnerAsk::Jobs { .. } => "Only an Owner can change the project's jobs.",
+                OwnerAsk::StartTask { .. } => "Only an Owner can start a task.",
                 OwnerAsk::Hire { .. } => "Only an Owner can add agents.",
                 OwnerAsk::OfferAgent { .. } | OwnerAsk::WithdrawAgent { .. } => {
                     "Only an Owner can bring their own agents."
@@ -3698,6 +3700,24 @@ impl Guest {
                 let _ = self.with(room, |r| r.note_accountable(bead, after.as_ref()));
                 Ok(None)
             }
+            _ => Err(OTHER_ANSWER.into()),
+        }
+    }
+
+    /// Ask the host's Concierge to start a task; its snapshot reports the resulting progress.
+    pub fn start_task(&self, room: &str, bead: &str) -> Result<(), String> {
+        self.start_task_within(room, bead, ASK_WAIT)
+    }
+
+    fn start_task_within(&self, room: &str, bead: &str, wait: Duration) -> Result<(), String> {
+        if self.halted.load(Ordering::SeqCst) {
+            return Err("Everything is stopped. Resume before starting a task.".into());
+        }
+        let answer = self
+            .wait_for(room, OwnerAsk::StartTask { bead: bead.into() }, wait)
+            .map_err(|e| e.into_text(START_UNANSWERED))?;
+        match answer {
+            Answer::TaskStarted => Ok(()),
             _ => Err(OTHER_ANSWER.into()),
         }
     }
@@ -10007,6 +10027,53 @@ pub(crate) mod tests {
             }
             assert_eq!(g.job_status(), seen, "{snap}");
         }
+    }
+
+    #[test]
+    fn a_desktop_owners_board_start_roundtrips_to_the_host() {
+        use crate::room::RoomRole::{Collaborator, Owner};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let sous = FakeSous::default();
+        *sous.beads.borrow_mut() =
+            serde_json::json!([{"id": "demo-1", "title": "A task", "status": "open"}]);
+        let relay = people(Owner, Collaborator);
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &sous, &relay).1.unwrap();
+        h.tick(&sous, true);
+        g.hello(true, None, Some(Owner));
+        let mut seq = 0;
+        let ask = || OwnerAsk::StartTask {
+            bead: "demo-1".into(),
+        };
+        let (id, _) = ask_with(&mut h, &mut g, &relay, ask(), &mut seq, &sous);
+        assert_eq!(g.answer(&id), Some(Ok(Answer::TaskStarted)));
+        assert_eq!(sous.sent.borrow().len(), 1);
+        for role in [
+            Collaborator,
+            crate::room::RoomRole::Viewer,
+            crate::room::RoomRole::Lead,
+        ] {
+            g.hello(true, None, Some(role));
+            assert!(g.ask(ask()).unwrap_err().contains("Only an Owner"));
+        }
+        assert_eq!(sous.sent.borrow().len(), 1);
+    }
+
+    #[test]
+    fn a_board_start_without_an_answer_says_to_check_before_repeating() {
+        let d = tempfile::tempdir().unwrap();
+        let (_, mut room) = pair(d.path());
+        room.hello(true, None, Some(crate::room::RoomRole::Owner));
+        room.j.relay = "http://127.0.0.1:9".into();
+        let g = Guest::new(d.path().join("guest"));
+        let id = room.j.room.clone();
+        g.connect(room);
+        assert_eq!(
+            g.start_task_within(&id, "demo-1", Duration::ZERO),
+            Err(START_UNANSWERED.into())
+        );
+        crate::stop::Halt::halt(&g);
     }
 
     #[test]

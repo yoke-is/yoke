@@ -81,7 +81,7 @@ export class GuestRoom {
   private stopped = false; private backoff = 1000; private timer?: ReturnType<typeof setTimeout>;
   private heartbeat?: ReturnType<typeof setInterval>; private heard = 0; private sent = new Set<string>();
   private frames = Promise.resolve(); private rejoin = false; private recovered = false;
-  private memberRequests = new Map<string, { key: Uint8Array; finish: (result: Member[] | Error) => void }>();
+  private memberRequests = new Map<string, { key: Uint8Array; finish: (result: unknown) => void; read: (value: any) => unknown; unreadable: string; ownerOnly: string; noAnswer: string }>();
   private library = new LibraryAsks();
   private dmRelay = false; private readsLost = false;
   private canvasParts: Part[] = [];
@@ -357,26 +357,42 @@ export class GuestRoom {
   }
 
   async listMembers(): Promise<Member[]> {
+    return this.askOwner({ do: 'members' }, value => {
+      const members = value?.members;
+      if (!Array.isArray(members) || !members.every(m =>
+        m && typeof m.id === 'string' && typeof m.name === 'string' && typeof m.admitted === 'boolean'
+        && (m.role === undefined || ['owner', 'lead', 'collaborator', 'viewer'].includes(m.role)))) throw new Error();
+      return members;
+    }, "The host's Yoke didn't send a readable member list. Try again.");
+  }
+
+  async startTask(bead: string): Promise<void> {
+    return this.askOwner({ do: 'start_task', bead }, value => {
+      if (value !== 'task_started') throw new Error();
+    }, "The host's Yoke didn't confirm the start request. Check the task before trying again.", "Only an Owner can start a task.", "The host's Yoke didn't answer, so the start request may still have gone. Check the task and chat before starting it again.");
+  }
+
+  private async askOwner<T>(ask: object, read: (value: any) => T, unreadable: string, ownerOnly = MEMBER_OWNER_ONLY, noAnswer = MEMBER_NO_ANSWER): Promise<T> {
     if (!await this.save() || this.stopped) throw new RoomChangedError();
-    if (this.record.access !== 'owner') throw new Error(MEMBER_OWNER_ONLY);
+    if (this.record.access !== 'owner') throw new Error(ownerOnly);
     const key = parseKey(this.record.key);
     if (!this.record.admitted || this.waiting() || !key) throw new Error('Wait for the host to let you in first.');
     const socket = this.socket;
     if (!this.connected || this.removed || !this.host || socket?.readyState !== WebSocket.OPEN) throw new Error(MEMBER_NO_ANSWER);
     const id = crypto.randomUUID().replace(/-/g, '');
     const replyKey = crypto.getRandomValues(new Uint8Array(32));
-    const request = new TextEncoder().encode(JSON.stringify({ ask: { do: 'members' }, reply: encodeBytes(replyKey) }));
+    const request = new TextEncoder().encode(JSON.stringify({ ask, reply: encodeBytes(replyKey) }));
     const body = seal(key, 'guest', 'send', this.record.room, id, request);
     return new Promise((resolve, reject) => {
-      const finish = (result: Member[] | Error) => {
+      const finish = (result: unknown) => {
         this.memberRequests.delete(id);
         clearTimeout(timer);
-        if (result instanceof Error) reject(result); else resolve(result);
+        if (result instanceof Error) reject(result); else resolve(result as T);
       };
-      const timer = setTimeout(() => finish(new Error(MEMBER_NO_ANSWER)), MEMBER_ASK_TIMEOUT);
-      this.memberRequests.set(id, { key: replyKey, finish });
+      const timer = setTimeout(() => finish(new Error(noAnswer)), MEMBER_ASK_TIMEOUT);
+      this.memberRequests.set(id, { key: replyKey, finish, read, unreadable, ownerOnly, noAnswer });
       try { socket.send(JSON.stringify({ v: 1, type: 'send', body })); }
-      catch { finish(new Error(MEMBER_NO_ANSWER)); }
+      catch { finish(new Error(noAnswer)); }
     });
   }
 
@@ -384,7 +400,7 @@ export class GuestRoom {
     const request = this.memberRequests.get(id);
     if (!request) return;
     if (this.record.access !== 'owner' || !this.record.admitted) {
-      request.finish(new Error(MEMBER_OWNER_ONLY));
+      request.finish(new Error(request.ownerOnly));
     } else if (ack?.status === 'refused' || ack?.status === 'failed') {
       const reason = typeof ack.error === 'string' ? ack.error : '';
       request.finish(new Error(reason.startsWith('not a message')
@@ -394,17 +410,14 @@ export class GuestRoom {
       try {
         if (typeof ack.reply !== 'string') throw new Error();
         const opened = open(request.key, 'host', 'answer', this.record.room, ack.reply);
-        const members = JSON.parse(new TextDecoder().decode(opened.plain))?.members;
-        if (opened.id !== id || !Array.isArray(members) || !members.every(m =>
-          m && typeof m.id === 'string' && typeof m.name === 'string' && typeof m.admitted === 'boolean'
-          && (m.role === undefined || ['owner', 'lead', 'collaborator', 'viewer'].includes(m.role)))) throw new Error();
-        request.finish(members);
-      } catch { request.finish(new Error("The host's Yoke didn't send a readable member list. Try again.")); }
+        if (opened.id !== id) throw new Error();
+        request.finish(request.read(JSON.parse(new TextDecoder().decode(opened.plain))));
+      } catch { request.finish(new Error(request.unreadable)); }
     }
   }
 
   private cancelMemberRequests() {
-    for (const request of this.memberRequests.values()) request.finish(new Error(MEMBER_NO_ANSWER));
+    for (const request of this.memberRequests.values()) request.finish(new Error(request.noAnswer));
   }
 
   /** Whether this guest's link had no room key and the host's app hasn't handed it over yet. */

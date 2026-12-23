@@ -58,6 +58,45 @@ it('lists an admitted browser Owner’s roster through the host’s sealed reply
   } finally { f.bridge.dispose(); f.store.db.close(); }
 });
 
+it('sends an Owner’s Board start to the host and waits for its confirmation', async () => {
+  const f = await rosterBridge('owner', true);
+  f.send.mockImplementation(text => {
+    const { id, plain } = open(f.key, 'guest', 'send', f.room, JSON.parse(text).body);
+    const request = JSON.parse(new TextDecoder().decode(plain));
+    expect(request.ask).toEqual({ do: 'start_task', bead: 'demo-1' });
+    const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
+    const reply = seal(parseKey(request.reply)!, 'host', 'answer', f.room, id, bytes('task_started'));
+    f.frame({ type: 'ack', from: f.host, seq: 1, body: seal(f.key, 'host', 'ack', f.room, id,
+      bytes({ id, ack: { status: 'answered', reply } })) });
+  });
+  try {
+    await expect(f.bridge.invoke('guest_start_task', { id: f.room, bead: 'demo-1' })).resolves.toBeUndefined();
+    expect(f.send).toHaveBeenCalledOnce();
+    await expect(f.bridge.invoke('guest_start_task', { id: 'another-room', bead: 'demo-1' })).rejects.toMatchObject({ kind: 'room_changed' });
+    expect(f.send).toHaveBeenCalledOnce();
+  } finally { f.bridge.dispose(); f.store.db.close(); }
+});
+
+it.each([['viewer', true], ['collaborator', true], ['lead', true], ['owner', false]] as const)(
+  'does not send a Board start for %s (admitted: %s)', async (access, admitted) => {
+    const f = await rosterBridge(access, admitted);
+    try {
+      await expect(f.bridge.invoke('guest_start_task', { id: f.room, bead: 'demo-1' })).rejects.toThrow();
+      expect(f.send).not.toHaveBeenCalled();
+    } finally { f.bridge.dispose(); f.store.db.close(); }
+  });
+
+it('an interrupted Board start says it may have gone, rather than inviting a resend', async () => {
+  const f = await rosterBridge('owner', true);
+  f.send.mockImplementation(() => {
+    f.frame({ type: 'hello', host: f.host, member: 'me', admitted: true, access: 'viewer' });
+  });
+  try {
+    await expect(f.bridge.invoke('guest_start_task', { id: f.room, bead: 'demo-1' }))
+      .rejects.toThrow('Check the task and chat before starting it again.');
+  } finally { f.bridge.dispose(); f.store.db.close(); }
+});
+
 it('refuses a roster that names a role this browser doesn’t know', async () => {
   const f = await rosterBridge('owner', true);
   f.send.mockImplementation(text => {
