@@ -940,7 +940,7 @@ pub fn prompts(b: &KitchenBridge, project: &Project, cooks: &[String]) -> Result
     let prompts = cooks
         .iter()
         .filter_map(|c| {
-            let screen = peek(b, project, c, false)
+            let screen = crate::codex_update::screen(b, project, c)
                 .map_err(|_| unread.push(c.clone()))
                 .ok()?;
             let p = asks::prompt(&screen.lines)?
