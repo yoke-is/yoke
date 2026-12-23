@@ -2432,9 +2432,7 @@ impl KitchenBridge {
             }
             let (_, agent) = chief_of_staff(p);
             let body = format!(
-                "{}
-
-{}",
+                "{}\n\n{}",
                 shares_gone_notice(&p.name),
                 crate::waiting::ahead(&p.id, agent)
             );
@@ -6926,6 +6924,7 @@ esac
         assert_eq!((n[0].0.as_str(), n[1].0.as_str()), ("chef", "site"));
         assert!(n[0].1.contains("project \"Docs\""), "{}", n[0].1);
         assert!(n[0].1.contains("no longer paused"), "{}", n[0].1);
+        assert!(n[0].1.contains(crate::waiting::FIRST), "{}", n[0].1);
         let kept = fs::read_to_string(rig.bridge.store().dir().join("allocation.json")).unwrap();
         assert!(kept.contains(":0,"), "an older Yoke still finds its split");
     }
