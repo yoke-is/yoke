@@ -2046,21 +2046,26 @@ class Board {
   /** Show `writes` at once, then store them one by one after any earlier batch, so two quick
    *  moves land in order. A batch that fails partway puts back what it wrote (the failed write
    *  too: it may have landed), and batches queued behind it are dropped, since they assumed it
-   *  landed. Once none is left, the board reads what bd has. */
+   *  landed. One nobody can tell was stored ends its batch the same way, with nothing put back:
+   *  that would undo a change that may have been made. Once none is left, the board reads what
+   *  bd has. */
   private writeRanks(writes: RankWrite[]): Promise<boolean> {
     const before = new Map((this.beads ?? []).map((b) => [b.id, b.rank ?? null]));
     for (const w of writes) this.pendingRanks.set(w.id, w.rank);
     this.beads = this.beads?.map((b) => this.withPending(b));
     this.render();
     this.rankBatches += 1;
+    const unsaid = writes.length > 1 ? ", so the new order may be only partly saved" : "";
     const run = async () => {
       if (this.rankFailed) return false;
       const tried: RankWrite[] = [];
       try {
         for (const w of writes) {
           tried.push(w);
-          if ((await this.write(w.id, { kind: "rank", rank: w.rank })) !== null) continue;
+          const { by, unsure } = await this.attempt(w.id, { kind: "rank", rank: w.rank }, unsaid);
+          if (by !== null) continue;
           this.rankFailed = true;
+          if (unsure) return false;
           for (const u of undoRankWrites(tried, before).reverse()) await this.write(u.id, { kind: "rank", rank: u.rank });
           return false;
         }
@@ -2454,11 +2459,11 @@ class Board {
     if (this.pending.get(id) !== priority) return;
     this.pending.delete(id);
     if (isUnconfirmed(failed)) {
-      this.flash = `Yoke can't tell whether ${id}'s priority was changed.`;
+      this.flash = `Yoke can't tell whether ${this.label(id)}'s priority was changed.`;
       this.render();
     } else if (failed) {
       set(before);
-      this.flash = `Couldn't change ${id}'s priority: ${plainWords(this.call, failed)}`;
+      this.flash = `Couldn't change ${this.label(id)}'s priority: ${plainWords(this.call, failed)}`;
       this.render();
     }
     this.reread();

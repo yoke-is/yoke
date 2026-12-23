@@ -51,6 +51,8 @@ let comments: Record<string, { author: string; text: string; created_at: null }[
 let gate: Promise<void> = Promise.resolve();
 /** Every save fails with this, when set. */
 let failSave = "";
+/** The kind of error `failSave` is. */
+let failKind = "failed";
 /** This project has a room open on the host's Mac. */
 let hosting = false;
 /** On a guest's Mac: answers the guest's canvas parts as the host would. */
@@ -70,7 +72,7 @@ const call = vi.fn(async (cmd: string, a: Record<string, unknown> = {}) => {
   }
   if (cmd === "canvas_save") {
     await gate;
-    if (failSave) throw { kind: "failed", message: failSave };
+    if (failSave) throw { kind: failKind, message: failSave };
     scenes[key] = a.scene as string;
     if (a.linked) return "updated";
     (comments[a.bead as string] ??= []).push({ author: "Pat", text: `Canvas: .yoke/canvas/${key}.excalidraw (drawn in Yoke; opens in Excalidraw).`, created_at: null });
@@ -101,6 +103,7 @@ beforeEach(() => {
   comments = {};
   gate = Promise.resolve();
   failSave = "";
+  failKind = "failed";
   hosting = false;
   hostAnswers = null;
   beads = [bead("t-1", "task"), bead("e-1", "epic"), bead("b-1", "bug")];
@@ -181,6 +184,26 @@ describe("a card's Canvas button", () => {
     expect(addButton(el).disabled).toBe(true);
     await new Promise((r) => setTimeout(r, 1200));
     expect(saves()).toEqual([]);
+  });
+
+  it("says it was saved when nobody can tell whether the task links to it, and Add finishes it", async () => {
+    const el = await openCard("t-1");
+    canvasToggle(el).click();
+    await vi.waitFor(() => expect(editor.mounts).toHaveLength(1));
+    editor.mounts[0].onChange({ text: "drawn", empty: false });
+    failKind = "unconfirmed";
+    failSave = "not confirmed: Yoke couldn't read the project server's answer.";
+    addButton(el).click();
+    const status = () => el.querySelector(".canvas-status")?.textContent;
+    await vi.waitFor(() => expect(status()).toBe("It was saved, but Yoke can't tell whether the task links to it yet. Press Add to task again to finish."));
+    expect(addButton(el).hidden).toBe(false);
+    expect(addButton(el).disabled).toBe(false);
+    failSave = "";
+    addButton(el).click();
+    await vi.waitFor(() => expect(addButton(el).hidden).toBe(true));
+    expect(status()).toBe("Saved in the project folder.");
+    // Still unlinked as far as the panel knows, so the link is looked for and finished.
+    expect(saves().map((s) => s.linked)).toEqual([false, false]);
   });
 
   it("says Add to epic on an epic", async () => {

@@ -84,7 +84,8 @@ impl Refusal {
         self.code.is_none() && self.why == UNREAD_WRITE
     }
 
-    /// Whether the server may have done what was asked all the same.
+    /// Whether the server answered and may have done what was asked all the same. A write that got
+    /// no answer at all may have been made too; that one still counts as not made here.
     pub(crate) fn maybe_done(&self) -> bool {
         self.unread()
     }

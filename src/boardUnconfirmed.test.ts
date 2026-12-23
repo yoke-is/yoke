@@ -31,8 +31,9 @@ const board = async (all: Bead[], makes = true, comments: { author: string; text
       throw unread;
     }
     if (cmd === "bead_write") {
-      const w = args!.write as { kind: string; status?: string; text?: string; assignee?: string };
-      wrote.push(w.kind);
+      const w = args!.write as { kind: string; status?: string; text?: string; assignee?: string; rank?: number | null };
+      wrote.push(w.kind === "rank" ? `${args!.bead}=${w.rank}` : w.kind);
+      if (makes && w.kind === "rank") b!.rank = w.rank;
       if (makes && w.kind === "status") b!.status = w.status!;
       if (makes && w.kind === "assignee") b!.assignee = w.assignee || null;
       if (makes && w.kind === "comment") comments.push({ author: "Pat", text: w.text!, created_at: "2026-12-22T10:00:00Z" });
@@ -65,7 +66,7 @@ it("a priority the server may have taken stays until the next read, and isn't sa
   const { el, hold } = await board([task()]);
   hold.lists = [];
   pickPriority(el, 0);
-  await vi.waitFor(() => expect(el.querySelector(".board-flash")?.textContent).toBe("Yoke can't tell whether yoke-1's priority was changed."));
+  await vi.waitFor(() => expect(el.querySelector(".board-flash")?.textContent).toBe("Yoke can't tell whether task-1's priority was changed."));
   expect(pill(el).textContent).toBe("P0");
   await vi.waitFor(() => expect(hold.lists).toHaveLength(1));
   hold.lists[0]();
@@ -117,4 +118,26 @@ it("an approval that may have been posted shows from the task's own comments, so
   await vi.waitFor(() => expect(approve()).toBeUndefined());
   expect(wrote).toEqual(["comment"]);
   expect(tell).not.toHaveBeenCalled();
+});
+
+it.each([
+  { makes: true, then: ["yoke-c", "yoke-a", "yoke-b"] },
+  { makes: false, then: ["yoke-a", "yoke-b", "yoke-c"] },
+])("an epic's new rank the server may have taken isn't written back (taken: $makes)", async ({ makes, then }) => {
+  const epic = (id: string, rank: number) => task({ id, rank, title: id, issue_type: "epic" });
+  const { el, hold, wrote } = await board([epic("yoke-a", 1), epic("yoke-b", 2), epic("yoke-c", 3)], makes);
+  const order = () => [...el.querySelectorAll<HTMLElement>(".lane .epic-card")].map((e) => e.dataset.epic);
+  await vi.waitFor(() => expect(order()).toEqual(["yoke-a", "yoke-b", "yoke-c"]));
+  hold.lists = [];
+  el.querySelector<HTMLElement>('[data-epic="yoke-c"] .rank')!.click();
+  el.querySelector<HTMLElement>(".rank-menu button")!.click();
+  await vi.waitFor(() => expect(toast(el)).toBe("Yoke can't tell whether that change to epic-c was made, so the new order may be only partly saved."));
+  await vi.waitFor(() => expect(hold.lists!.length).toBeGreaterThan(0));
+  // Until a read says what the server has, the Board keeps the order that was picked.
+  expect(order()).toEqual(["yoke-c", "yoke-a", "yoke-b"]);
+  const waiting = hold.lists;
+  hold.lists = null;
+  waiting.forEach((go) => go());
+  await vi.waitFor(() => expect(order()).toEqual(then));
+  expect(wrote).toEqual(["yoke-c=1"]);
 });

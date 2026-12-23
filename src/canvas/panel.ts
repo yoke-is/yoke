@@ -8,7 +8,7 @@ import { SaveQueue, type SaveState } from "./canvasLogic";
 import { canvasBrief, hasDrawing } from "./brief";
 import { blobToBase64 } from "../base64";
 import { ExportIcon, iconButton } from "../components/icons";
-import { plainWords } from "../logic";
+import { isUnconfirmed, plainWords } from "../logic";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -261,7 +261,10 @@ export class CanvasPanel {
       this.status.textContent = SAVED;
       (this.opts.onAttached ?? (() => {}))();
     } catch (e) {
-      this.status.textContent = `Couldn't add it: ${this.why(e)}`;
+      // The file is written before the task's comment and label, which are all that can be unconfirmed.
+      this.status.textContent = isUnconfirmed(e)
+        ? `It was saved, but Yoke can't tell whether the ${this.opts.kind} links to it yet. Press Add to ${this.opts.kind} again to finish.`
+        : `Couldn't add it: ${this.why(e)}`;
       this.status.classList.add("error");
       this.add.disabled = false;
     } finally {
