@@ -24,8 +24,10 @@ const PAGE_NAMES = new Set([
   "CustomEvent", "KeyboardEvent", "MouseEvent", "PointerEvent", "InputEvent", "FocusEvent",
   "MutationObserver", "ResizeObserver", "IntersectionObserver",
 ]);
+/** Whether this file had a page and has ended. */
+let ended = false;
 const pageIsGone = (error: unknown) => {
-  if (typeof document !== "undefined" || !(error instanceof ReferenceError)) return false;
+  if (!ended || typeof document !== "undefined" || !(error instanceof ReferenceError)) return false;
   const name = /^(\w+) is not defined$/.exec(error.message)?.[1];
   return !!name && PAGE_NAMES.has(name);
 };
@@ -48,6 +50,7 @@ for (const name of ["setTimeout", "setInterval"] as const) {
 // looking for a DOM that has been torn down.
 afterAll(async () => {
   if (typeof document === "undefined") return;
+  ended = true;
   document.body?.replaceChildren();
   await new Promise((done) => later(done, 20));
 });
