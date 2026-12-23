@@ -3,7 +3,8 @@
 // Yoke first sees the agent idle and starts over on any work it sees, and after
 // any gap in its readings (asleep, host unreachable) long enough to hide work.
 // The host app has the last look: an agent still waiting on a job it left running, like a reviewer
-// between reviews, waits `STANDBY_MS` instead.
+// between reviews, waits `STANDBY_MS` instead, and a build agent stays while there is a task it
+// could take.
 // A kept (pinned) agent and the Concierge are never retired, nor, while its project has Keep
 // improving on, the agent named improver: it sits idle between lessons by design, and kitchen
 // pauses the improve schedule once it is gone.

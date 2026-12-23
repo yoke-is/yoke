@@ -5336,6 +5336,8 @@ case "$1" in
   eatstdin) cat >/dev/null; exit 255 ;;
   exit96) exit 96 ;;
   # A `list-delay` file holds how many seconds `list` takes, like bd on a loaded Mac.
+  # A `ready.json` file is what `ready` prints; without one, no work is ready.
+  ready) [ -e {dir}/ready.json ] && exec cat {dir}/ready.json; echo '[]' ;;
   # A `show.json` file is what `show` prints.
   show) [ -e {dir}/show.json ] && exec cat {dir}/show.json ;;
   # A `comments-<id>.json` file is what `comments <id>` prints. Each read is also a line in

@@ -224,10 +224,12 @@ pub(crate) fn room_for_another(b: &KitchenBridge, host: &str) -> std::result::Re
 }
 
 /// Only build workers can take ready beads. Reviewers stay on their own queue.
-pub(crate) fn free(a: &AgentState) -> bool {
-    let builder_role = matches!(a.role.as_str(), "cook" | "eng" | "");
-    builder_role
+pub(crate) fn builder(a: &AgentState) -> bool {
+    matches!(a.role.as_str(), "cook" | "eng" | "")
         && !a.name.to_ascii_lowercase().starts_with("reviewer")
+}
+pub(crate) fn free(a: &AgentState) -> bool {
+    builder(a)
         && a.state == "idle"
         && a.active.is_none()
         && a.queued == Some(0)
@@ -488,7 +490,8 @@ fn hire_change(p: &Pool, h: &Host, name: String, reviewer: bool, at: i64) -> Cha
 fn key(project: &str, name: &str) -> String {
     format!("{project}/{name}")
 }
-fn ready(beads: &[crate::beads::Bead]) -> usize {
+/// How many of `beads` an agent's own pull would take.
+pub(crate) fn ready(beads: &[crate::beads::Bead]) -> usize {
     let open: BTreeSet<_> = beads
         .iter()
         .filter(|b| b.status != "closed")

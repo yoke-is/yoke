@@ -96,7 +96,7 @@ export async function retireAgent(project: string, cook: string, warned: boolean
 }
 
 /** Auto-retire's look at an idle agent: retired, asked for a handoff first, or waiting on a job
- *  it left running. `waited`: it has had the long wait too. `idle`: ms since it went idle. */
+ *  it left running or for a task it could take. `waited`: it has had the long wait too. `idle`: ms since it went idle. */
 async function retireFinished(project: string, cook: string, waited: boolean, idle: number): Promise<"retired" | "asked" | "waiting" | UiError> {
   try {
     return (await call<{ state: "retired" | "asked" | "waiting" }>("agent_retire_finished", { id: project, cook, waited, idle })).state;

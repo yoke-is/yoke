@@ -1,5 +1,6 @@
 //! Auto-retire's last look at an idle agent. The window keeps the clock (`src/autoRetire.ts`);
-//! this decides whether the agent is finished: one waiting on a job it left running is not, and
+//! this decides whether the agent is finished: one waiting on a job it left running is not, nor is
+//! a build agent while the work order has a task it could take, and
 //! one that still has tasks in progress is asked for a short handoff first and retired once it
 //! has answered: the swarm shows a report that ended its turn on that ask. The ask is a line in
 //! the project's chat, and that line is also how the next look knows it was made. The window's clock starts over on a restart, a long sleep or a change to
@@ -19,7 +20,7 @@ pub enum Look {
     Retired,
     /// Asked for a handoff: it is retired after it has answered.
     Asked,
-    /// Left alone until it has been idle for the long wait.
+    /// Left alone for now, and looked at again later.
     Waiting,
 }
 
@@ -81,6 +82,14 @@ enum Asked<'a> {
     Unsure,
     /// With the ticket it became, when the swarm said.
     Yes(Option<&'a str>),
+}
+
+/// Whether `cook` is an agent the idle check hands work to (`keep_busy`) and the work order has a
+/// task it would claim.
+fn has_work_to_take(b: &KitchenBridge, project: &Project, cook: &str) -> Result<bool> {
+    let takes_work = (b.status(project)?.agents.iter())
+        .any(|a| a.name == cook && !a.name.starts_with("improver") && crate::autoscale::builder(a));
+    Ok(takes_work && crate::autoscale::ready(&beads::ready_work(b, project)?) > 0)
 }
 
 /// Whether the last thing `cook`, idle since `since`, was sent is the ask for a handoff. Work sent
@@ -201,6 +210,7 @@ fn ask(tasks: &[&beads::Bead]) -> String {
 /// Retire `cook`, idle for `idle` ms, if it is finished. `waited`: it has been idle for the long
 /// wait too, so a job still running, or a Board that can't be read, no longer keeps it. Such a
 /// Board still keeps one that was ever asked for a handoff, unless its answer to that ask counts.
+/// A task it could take keeps it however long it has been idle.
 /// Nothing is asked or retired once `stopped`, however long the reads before it took.
 pub fn look(
     b: &KitchenBridge,
@@ -227,6 +237,13 @@ pub fn look(
                 .unwrap_or_else(|| has_job_running(&history, cook)))
     {
         return Ok(Look::Waiting);
+    }
+    // However long it has waited: the next idle check gives it that task. After the long wait, a
+    // work order that can't be read no longer keeps it, as with the Board below.
+    match has_work_to_take(b, project, cook) {
+        Ok(false) => {}
+        Err(_) if waited => {}
+        Ok(true) | Err(_) => return Ok(Look::Waiting),
     }
     let ask_now = match asked {
         // Interrupted, or its report isn't in yet. After the long wait it is asked again, unless
@@ -353,6 +370,11 @@ mod tests {
             }
         }
 
+        /// What the tracker says is ready.
+        fn ready(&self, tasks: &str) {
+            std::fs::write(self.rig.dir.path().join("ready.json"), tasks).unwrap();
+        }
+
         fn look(&self, waited: bool) -> Result<Look> {
             self.look_idle(waited, if waited { 2 * 3_600_000 } else { 120_000 })
         }
@@ -430,6 +452,75 @@ mod tests {
         assert_eq!(s.look(false).unwrap(), Look::Retired);
         assert_eq!(s.calls("clock-out").len(), 1);
         assert!(s.calls("ticket").is_empty());
+    }
+
+    #[test]
+    fn a_build_agent_is_kept_while_the_work_order_has_a_task_it_can_take() {
+        let free = r#"{"id":"p-1","title":"Next","issue_type":"task","status":"open"}"#;
+        // With a task of its own in progress too, it isn't asked to hand that off.
+        for board in [EMPTY, TASK] {
+            let s = Swarm::new(board);
+            s.ready(&format!("[{free}]"));
+            for waited in [false, true] {
+                assert_eq!(s.look(waited).unwrap(), Look::Waiting, "waited: {waited}");
+            }
+            assert!(s.calls("clock-out").is_empty());
+            assert!(s.calls("ticket").is_empty());
+        }
+        // Once another agent takes that task, the usual two minutes apply.
+        let s = Swarm::new(EMPTY);
+        s.ready(&format!("[{free}]"));
+        assert_eq!(s.look(false).unwrap(), Look::Waiting);
+        s.ready("[]");
+        assert_eq!(s.look(false).unwrap(), Look::Retired);
+    }
+
+    #[test]
+    fn work_no_agent_can_take_doesnt_keep_one() {
+        for label in ["one-reading", "needs-you", "needs-access", "risk:very-high"] {
+            let s = Swarm::new(EMPTY);
+            s.ready(&format!(
+                r#"[{{"id":"p-1","title":"Held","issue_type":"task","status":"open","labels":["{label}"]}}]"#
+            ));
+            assert_eq!(s.look(false).unwrap(), Look::Retired, "{label}");
+        }
+        // The hold may sit on the epic above it alone.
+        let s = Swarm::new(
+            r#"[{"id":"p-e","title":"Held","issue_type":"epic","status":"open","labels":["one-reading"]}]"#,
+        );
+        s.ready(
+            r#"[{"id":"p-1","title":"Next","issue_type":"task","status":"open","parent":"p-e"}]"#,
+        );
+        assert_eq!(s.look(false).unwrap(), Look::Retired);
+    }
+
+    #[test]
+    fn a_task_for_build_agents_doesnt_keep_a_reviewer_or_the_improver() {
+        let ready = r#"[{"id":"p-1","title":"Next","issue_type":"task","status":"open"}]"#;
+        let s = Swarm::with(EMPTY, r#"{"name":"eng","role":"reviewer","state":"idle"}"#);
+        s.ready(ready);
+        assert_eq!(s.look(false).unwrap(), Look::Retired);
+        let s = Swarm::with(EMPTY, r#"{"name":"improver","role":"cook","state":"idle"}"#);
+        s.ready(ready);
+        let look = look(
+            &s.rig.bridge,
+            &s.threads,
+            &s.project,
+            "improver",
+            false,
+            120_000,
+            &|| false,
+        );
+        assert_eq!(look.unwrap(), Look::Retired);
+    }
+
+    #[test]
+    fn a_work_order_that_cant_be_read_keeps_the_agent_until_the_long_wait() {
+        let s = Swarm::new(EMPTY);
+        s.ready("not json");
+        assert_eq!(s.look(false).unwrap(), Look::Waiting);
+        assert!(s.calls("clock-out").is_empty());
+        assert_eq!(s.look(true).unwrap(), Look::Retired);
     }
 
     #[test]
