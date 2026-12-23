@@ -2245,7 +2245,7 @@ impl KitchenBridge {
 
     /// Writes the copy of `e`, whose own ticket is queued, in its agent's waiting folder. The
     /// message itself went, so one that can't be written only leaves it to wait its turn, or for
-    /// the next poll to write.
+    /// the next look at its ticket to write.
     pub(crate) fn copy_waiting(&self, k: &KitchenRef, e: &crate::waiting::Entry) {
         use crate::waiting::Copied;
         let dir = self.store.dir();
@@ -2266,7 +2266,7 @@ impl KitchenBridge {
             }
             failed => failed,
         };
-        // Once, not at every poll that tries again.
+        // Once, not at every look that tries again.
         if let Err(err) = done.or_else(|err| match e.copy {
             Copied::No => Err(err),
             _ => Ok(()),

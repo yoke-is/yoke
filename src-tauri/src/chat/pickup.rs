@@ -35,6 +35,8 @@ pub(super) struct Looks {
     over: HashMap<String, u64>,
     /// When the swarm was last asked about each ticket kept messages wait on, by project.
     asked: HashMap<(String, String), u64>,
+    /// Kept messages with a ticket of their own that weren't in the thread yet at the last poll.
+    early: HashSet<String>,
 }
 
 #[derive(Default)]
@@ -514,6 +516,7 @@ impl Threads {
             kept.iter()
                 .any(|e| e.project == *project && e.ticket == *ticket)
         });
+        looks.early.retain(|id| kept.iter().any(|e| e.id == *id));
         // Messages that joined one ticket share one read of it.
         let mut statuses: HashMap<(String, String), Option<String>> = HashMap::new();
         let note = |e: &waiting::Entry, what: &str| {
@@ -532,10 +535,17 @@ impl Threads {
                 continue;
             }
             let mut queued = false;
+            let key = (e.project.clone(), e.ticket.clone());
+            // A message is kept just before it is in the thread, where its copy waits for it: a
+            // look in between doesn't make it wait for another.
+            if e.own_ticket() && !shown {
+                looks.early.insert(e.id.clone());
+            } else if looks.early.remove(&e.id) {
+                looks.asked.remove(&key);
+            }
             let live = if answered {
                 false
             } else {
-                let key = (e.project.clone(), e.ticket.clone());
                 let status = match statuses.get(&key) {
                     Some(status) => status.clone(),
                     None => {
@@ -547,7 +557,7 @@ impl Threads {
                         }
                         looks.asked.insert(key.clone(), now);
                         match bridge.ticket_status(&k, &e.ticket) {
-                            Ok(status) => statuses.entry(key).or_insert(status).clone(),
+                            Ok(status) => statuses.entry(key.clone()).or_insert(status).clone(),
                             Err(_) => continue,
                         }
                     }
@@ -567,6 +577,9 @@ impl Threads {
                 // Stop may have been pressed while its ticket was looked up.
                 if crate::remote_recovery::running(bridge).is_ok() {
                     bridge.copy_waiting(&k, e);
+                } else {
+                    // Due again at once after Resume.
+                    looks.asked.remove(&key);
                 }
             } else if e.resent && e.copy != Copied::No && !queued {
                 match bridge.delete_waiting(&k, e) {
@@ -591,6 +604,7 @@ impl Threads {
             // one would be sent beside the other, or lose its file. One going on now is left to
             // finish, and the next pass sees what it left.
             let Ok(_active) = self.agent_enter(thread, &e.id) else {
+                looks.asked.remove(&key);
                 continue;
             };
             let same = self.open_index(thread, |i| i.answered.contains(&e.id) == answered);
@@ -2552,7 +2566,28 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_copy_that_couldnt_be_written_is_written_by_the_next_poll() {
+    fn a_message_looked_at_before_it_is_in_the_thread_is_copied_as_soon_as_it_is() {
+        let s = Swarm::on("box");
+        s.says(&[("sous", idle())], &[("t1", "sous", "queued")]);
+        let author = s.rig.bridge.host_author();
+        s.rig
+            .bridge
+            .send_ticket_with_id(&s.project, "sous", "first words", None, &author, "m1")
+            .unwrap();
+        let (now, before) = (now_ms(), s.status_reads());
+        settle(&s, now);
+        settle(&s, now + 4_000);
+        assert_eq!(s.status_reads() - before, 1);
+        assert!(!waiting_file_of(&s, "m1").exists());
+        s.message("m1", "t1");
+        settle(&s, now + 8_000);
+        assert!(waiting_file_of(&s, "m1").exists());
+        settle(&s, now + 12_000);
+        assert_eq!(s.status_reads() - before, 2);
+    }
+
+    #[test]
+    fn a_copy_that_couldnt_be_written_is_written_by_the_next_look() {
         let s = Swarm::on("box");
         first_sent(&s, "m1", "queued");
         // A file where the folder goes.
@@ -2560,10 +2595,14 @@ pub(crate) mod tests {
         let folder = s.rig.dir.path().join(folder);
         fs::create_dir_all(folder.parent().unwrap()).unwrap();
         fs::write(&folder, "").unwrap();
-        settle(&s, now_ms());
+        let (now, before) = (now_ms(), s.status_reads());
+        settle(&s, now);
         assert!(!waiting_file_of(&s, "m1").exists());
+        // While it can't be, the polls in between ask the swarm nothing.
+        settle(&s, now + 4_000);
+        assert_eq!(s.status_reads() - before, 1);
         fs::remove_file(&folder).unwrap();
-        settle(&s, now_ms());
+        settle(&s, now + LOOK_MS);
         assert!(waiting_file_of(&s, "m1").exists());
     }
 
