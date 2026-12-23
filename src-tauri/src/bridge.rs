@@ -5012,6 +5012,10 @@ HOME={root} ZDOTDIR={root} SHELL=/bin/sh exec /bin/sh -s
                 "{words}"
             );
         }
+        // A Mac's own banner can talk of revoked keys; ssh's refusal always ends in this line.
+        assert!(!host_key_revoked(
+            "REVOKED HOST KEY DETECTED! Permission denied (password)."
+        ));
     }
 
     #[test]

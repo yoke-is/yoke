@@ -40,15 +40,15 @@ pub struct Contact {
 }
 
 /// Why Yoke won't use the person's password for a Mac that wants a login.
-#[derive(Debug, Clone, Copy, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum NoPassword {
     /// The ssh config reaches the Mac through another machine.
     Proxied,
     /// No key in the person's own known_hosts files vouches for the Mac.
     NotOwnKey,
-    /// A known_hosts file can't be read, so it might revoke the Mac's key.
-    CantCheck,
+    /// This known_hosts file can't be read, so it might revoke the Mac's key.
+    CantCheck(PathBuf),
 }
 
 impl NoPassword {
@@ -56,7 +56,7 @@ impl NoPassword {
         refused(match self {
             NoPassword::Proxied => PASSWORD_PROXIED,
             NoPassword::NotOwnKey => PASSWORD_NOT_OWN_KEY,
-            NoPassword::CantCheck => PASSWORD_CANT_CHECK,
+            NoPassword::CantCheck(file) => return refused(&cant_check(&file)),
         })
     }
 }
@@ -70,8 +70,8 @@ fn no_password(
     if target.proxied {
         return Ok(Some(NoPassword::Proxied));
     }
-    if revocations(&target.files()).is_err() {
-        return Ok(Some(NoPassword::CantCheck));
+    if let Err(file) = revocations(&target.files()) {
+        return Ok(Some(NoPassword::CantCheck(file)));
     }
     Ok((!saved_by_person(link, reach, target)?).then_some(NoPassword::NotOwnKey))
 }
@@ -424,13 +424,14 @@ fn pattern_matches(pattern: &str, name: &str) -> bool {
     at(pattern.as_bytes(), name.as_bytes())
 }
 
-/// The type and key of each `@revoked` line in `files`; an error when one that exists can't be read.
-fn revocations(files: &[PathBuf]) -> std::io::Result<Vec<(String, String)>> {
+/// The type and key of each `@revoked` line in `files`, or the first that exists and
+/// can't be read.
+fn revocations(files: &[PathBuf]) -> std::result::Result<Vec<(String, String)>, PathBuf> {
     let mut found = vec![];
     for file in files {
         let bytes = match std::fs::read(file) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            read => read?,
+            read => read.map_err(|_| file.clone())?,
         };
         for entry in String::from_utf8_lossy(&bytes).lines() {
             let fields: Vec<&str> = entry.split_whitespace().collect();
@@ -709,14 +710,20 @@ fn unauthorize_script(line: &str) -> String {
 
 /// That Mac turned the password down, or ssh never sent it, so the script never ran there.
 fn refused_password(e: &BridgeError) -> bool {
-    matches!(e, BridgeError::Refused(m) if m.starts_with(WRONG_PASSWORD) || m.starts_with(NO_PASSWORDS) || m == PASSWORD_REVOKED || m == PASSWORD_CANT_CHECK)
+    matches!(e, BridgeError::Refused(m) if m.starts_with(WRONG_PASSWORD) || m.starts_with(NO_PASSWORDS) || m == PASSWORD_REVOKED || m.starts_with(CANT_READ))
 }
 
 /// What Yoke says when it is asked for a password login on a Mac whose key is revoked here.
 pub(crate) const PASSWORD_REVOKED: &str = "A key that Mac offers is marked revoked on this Mac, so Yoke won't send it your password. Find out why it was revoked before you connect it.";
 
-/// What Yoke says when a known_hosts file it can't read may mark the Mac's key revoked.
-pub(crate) const PASSWORD_CANT_CHECK: &str = "Yoke can't read one of the known_hosts files ssh uses on this Mac, so it can't tell whether that Mac's key was revoked, and won't send it your password. Choose I'll set up the key myself.";
+/// What Yoke says when `file`, a known_hosts file it can't read, may mark the Mac's key revoked.
+pub(crate) fn cant_check(file: &Path) -> String {
+    format!(
+        "{CANT_READ} {}, one of the files ssh uses on this Mac, so it can't tell whether that Mac's key was revoked, and won't send it your password. Make that file readable and check again, or choose I'll set up the key myself.",
+        file.display()
+    )
+}
+const CANT_READ: &str = "Yoke can't read";
 
 /// Why the password isn't used for a Mac the ssh config reaches through another machine: the login
 /// follows no proxy from that config, so it would dial some other machine or none.

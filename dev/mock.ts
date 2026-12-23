@@ -2106,7 +2106,7 @@ mockIPC(async (cmd, args) => {
       const revoked = params.has("worker-revoked-key") && workerContact === (params.get("worker-revoked-key") || "trust");
       const noPassword = workerContact === "login" && !revoked ? params.get("worker-no-password") : null;
       const trust = workerContact === "trust" && !revoked, known = trust && params.has("worker-known-key");
-      return { step: revoked ? "revoked" : noPassword ? "own_key" : workerContact, no_password: noPassword, address: a.host, fingerprint: trust ? "SHA256:q2B8m3cT7yVx1LkPz0FhR9wJdA6sNeUoGi4XbM5tKc" : null, key_type: trust ? "ssh-ed25519" : null, known_key: known, known_as: known ? "100.101.7.12" : null, undo: workerContactUndo };
+      return { step: revoked ? "revoked" : noPassword ? "own_key" : workerContact, no_password: noPassword === "cant_check" ? { cant_check: "/etc/ssh/ssh_known_hosts" } : noPassword, address: a.host, fingerprint: trust ? "SHA256:q2B8m3cT7yVx1LkPz0FhR9wJdA6sNeUoGi4XbM5tKc" : null, key_type: trust ? "ssh-ed25519" : null, known_key: known, known_as: known ? "100.101.7.12" : null, undo: workerContactUndo };
     }
     case "nearby_macs": await new Promise((r) => setTimeout(r, 400)); return params.has("worker-no-macs") ? [] : params.has("worker-one-mac") ? [{name:"Pool House iMac",host:"Pool-House-iMac.local"}] : [{name:"Pool House iMac",host:"Pool-House-iMac.local"},{name:"Studio Mac mini",host:"Studio-Mac-mini.local"},...(params.has("worker-tailnet-mac") ? [{name:"Office iMac",host:"office-imac.tail1234.ts.net",via:"tailscale"}] : [])];
     // Addresses that turn ssh away, for seeing worker setup's words: off.local has Remote Login off,

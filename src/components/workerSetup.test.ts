@@ -546,7 +546,7 @@ describe('a Mac Yoke has never reached', () => {
   expect(app.contact.mock.calls.filter(c=>c[0]==='worker_contact').length,'the password step isn\'t asked again').toBe(1);
   expect(view.querySelector('.worker-password')).toBeNull();
  });
- it.each([['proxied','through another machine'],['not_own_key','shared list'],['cant_check','was revoked']] as const)('never asks for a password a Mac would refuse (%s)', async (no_password, says) => {
+ it.each([['proxied','through another machine'],['not_own_key','shared list'],[{cant_check:'/etc/ssh/ssh_known_hosts'},'read /etc/ssh/ssh_known_hosts,']] as const)('never asks for a password a Mac would refuse (%s)', async (no_password, says) => {
   const view=await form();
   app.contact.mockResolvedValueOnce({...ready,step:'own_key',no_password});
   click(view,'Check this Mac');await flush();

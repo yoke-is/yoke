@@ -932,7 +932,7 @@ fn a_mac_the_password_wont_be_used_for_is_shown_without_asking_for_one() {
     );
     let c = look(&shared, "Mini.local").unwrap();
     assert_eq!(
-        (c.step, c.no_password),
+        (c.step, c.no_password.clone()),
         ("own_key", Some(NoPassword::NotOwnKey))
     );
     assert_eq!(
@@ -1321,21 +1321,18 @@ fn a_known_hosts_file_that_cant_be_read_stops_the_password_and_says_so() {
     for file in ["ssh/known_hosts2", "etc/ssh_known_hosts"] {
         let f = Fake::new(ReachStep::Login);
         // A folder where a file is expected can't be read as one.
-        std::fs::create_dir_all(f.dir.path().join(file)).unwrap();
+        let path = f.dir.path().join(file);
+        std::fs::create_dir_all(&path).unwrap();
         let c = look(&f, "Mini.local").unwrap();
-        assert_eq!(
-            (c.step, c.no_password),
-            ("own_key", Some(NoPassword::CantCheck)),
-            "{file}"
-        );
+        assert_eq!(c.step, "own_key", "{file}");
         assert_eq!(
             serde_json::to_value(&c).unwrap()["no_password"],
-            "cant_check",
-            "the window reads the reason by this name"
+            serde_json::json!({ "cant_check": path }),
+            "the window reads the file by this name"
         );
         let e = authorize(&f, "Mini.local", "hunter2").unwrap_err();
         assert!(
-            matches!(e, BridgeError::Refused(ref m) if m == PASSWORD_CANT_CHECK),
+            matches!(e, BridgeError::Refused(ref m) if *m == cant_check(&path)),
             "{file}: {e:?}"
         );
         assert!(f.authorized.borrow().is_empty());

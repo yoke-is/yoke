@@ -214,7 +214,7 @@ fn login_to(
     let dir = tempfile::Builder::new().prefix("yoke-revoked").tempdir()?;
     let revoked = dir.path().join("known_hosts");
     let lines: String = super::revocations(&target.files())
-        .map_err(|_| failed(super::PASSWORD_CANT_CHECK))?
+        .map_err(|file| failed(&super::cant_check(&file)))?
         .iter()
         .map(|(kind, key)| format!("@revoked * {kind} {key}\n"))
         .collect();
@@ -385,11 +385,12 @@ fn known_in_any(files: &[PathBuf], name: &str) -> Result<bool> {
 /// unquoted, so a word that doesn't start with `/` continues the path before it (a home folder
 /// such as `/Users/Jane Doe`). None when the list can't be read that way.
 fn known_files(value: &str) -> Option<Vec<PathBuf>> {
-    if value == "none" {
+    if value.is_empty() || value == "none" {
         return Some(vec![]);
     }
     let mut paths: Vec<String> = vec![];
-    for word in value.split(' ').filter(|w| !w.is_empty()) {
+    // An empty word is a second space in a row, part of the path before it.
+    for word in value.split(' ') {
         match paths.last_mut() {
             Some(path) if !word.starts_with('/') => {
                 path.push(' ');
@@ -844,6 +845,11 @@ mod tests {
                 PathBuf::from("/Users/Jane Doe/.ssh/known_hosts2")
             ]
         );
+        let t = parse_target("hostname m\nglobalknownhostsfile /a/two  spaces/kh /b\n").unwrap();
+        assert_eq!(
+            t.global_files,
+            [PathBuf::from("/a/two  spaces/kh"), PathBuf::from("/b")]
+        );
         assert_eq!(
             parse_target("hostname m\nuserknownhostsfile hosts\n"),
             None,
@@ -935,7 +941,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(
-            matches!(e, BridgeError::Refused(ref m) if m == super::super::PASSWORD_CANT_CHECK),
+            matches!(e, BridgeError::Refused(ref m) if *m == super::super::cant_check(dir.path())),
             "{e:?}"
         );
     }
