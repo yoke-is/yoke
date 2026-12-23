@@ -36,6 +36,12 @@ export function handsTaskIds(project: string): Set<string> {
   return new Set(snapshot.items.filter(i => i.active && i.source.startsWith(prefix)).map(i => i.source.slice(prefix.length)));
 }
 
+/** Those of them the person marked handled: listed only under Only you can do, for its Undo. */
+export function handledTaskIds(project: string): Set<string> {
+  const waiting = new Set(pending().map(i => i.source));
+  return new Set([...handsTaskIds(project)].filter(id => !waiting.has(`task/${project}/${id}`)));
+}
+
 /** Marks handled the unhandled checklist item that stands for this task; null when there is none. */
 export function markTaskHandled(project: string, task: string): (() => void) | null {
   const item = pending().find(i => i.source === `task/${project}/${task}`);

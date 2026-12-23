@@ -1,0 +1,163 @@
+// @vitest-environment happy-dom
+import { beforeEach, expect, it, vi } from "vitest";
+import type { Bead } from "../boardLogic";
+import { NEEDS_ANSWER_MARKER, type ChatEvent } from "../thread";
+
+const project = (id: string, name: string) => ({ id, name, subtitle: "", folder: `/${id}`, chief: "AD", kitchen: { host: "local", name: id } });
+const app = vi.hoisted(() => ({
+  state: { role: "host", loaded: true, loadError: null as unknown, projects: [] as unknown[], mode: { kind: "inbox" }, view: "chat", selected: null as string | null },
+  call: vi.fn(),
+  render: vi.fn(),
+  select: vi.fn(),
+  setMode: vi.fn(),
+  setView: vi.fn(),
+  inboxShown: () => app.state.mode.kind === "inbox",
+}));
+vi.mock("../app", () => app);
+vi.mock("../board", () => ({ landOn: vi.fn(), openBead: vi.fn() }));
+const world = vi.hoisted(() => ({
+  beads: [] as unknown[], threads: new Map<string, unknown[]>(), hands: [] as unknown[], prompts: [] as string[],
+  held: [] as unknown[], red: false,
+}));
+vi.mock("../chat", () => ({
+  chat: { threads: new Map(), viewer: { name: "", role: "host" }, beadIds: new Map(), beadMarks: new Map(), beadColumns: new Map(), beadNeedsYou: new Map(), beadPriority: new Map(), beadSizes: new Map() },
+  savedThread: (p: string) => world.threads.get(p),
+  writableAgents: () => new Set<string>(),
+  notedBeads: (p: string) => (p === "p" ? world.beads : []),
+  beadTitle: (_p: string, id: string) => (world.beads as Bead[]).find((b) => b.id === id)?.title,
+  beadPriority: (_p: string, id: string) => (world.beads as Bead[]).find((b) => b.id === id)?.priority,
+}));
+vi.mock("./needsYouTasks", () => ({ needsYouTasks: (p: string) => (p === "p" ? (world.beads as Bead[]).filter((b) => b.labels.includes("needs-you")).map((b) => b.id) : []) }));
+vi.mock("./chatView", () => ({ showInChat: vi.fn(), showAnswerInChat: vi.fn(), ownHandles: () => [], selfHandles: () => [] }));
+vi.mock("./inboxCard", () => ({ openInboxCard: vi.fn() }));
+vi.mock("./agentChatLogPanel", () => ({ agentChatLogOpen: () => false }));
+vi.mock("../statusLights", () => ({ lightOf: () => null, lightBesidesInbox: (p: { id: string }) => (world.red && p.id === "q" ? { color: "red", why: "Can't reach imac" } : null) }));
+vi.mock("../room", () => ({ heldRequests: () => world.held, answerHeld: vi.fn(), roomMembers: () => [] }));
+vi.mock("../agentPrompts", () => ({ realPrompts: (p: string) => (p === "p" ? world.prompts : []) }));
+vi.mock("./promptCard", () => ({ promptCards: () => world.prompts.map((t) => { const d = document.createElement("div"); d.className = "prompt"; d.textContent = t; return d; }) }));
+
+const bead = (id: string, title: string): Bead => ({ id, title, description: "", status: "blocked", issue_type: "task", priority: 2, assignee: null, labels: ["needs-you"], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null });
+const hand = (id: string, source: string, done = false) => ({ id, project: "p", source, need: { title: `Do ${id}`, steps: ["Open it."] }, done, active: true });
+const UNBLOCK = "Unblock:\nThe blocker: It changes what people see.\nProposed fix: Merge it; a revert undoes it.\nWhat you can do: Approve merging PR #12.";
+
+beforeEach(() => {
+  vi.resetModules();
+  localStorage.clear();
+  localStorage.setItem("yoke.inbox.read", JSON.stringify({ host: { p: { k: "", n: 0 }, q: { k: "", n: 0 } } }));
+  app.state.projects = [project("p", "Orchard"), project("q", "Harbor")];
+  Object.assign(world, { beads: [], threads: new Map(), hands: [], prompts: [], held: [], red: false });
+  app.setMode.mockReset();
+  app.call.mockReset();
+  app.call.mockImplementation(async (cmd: string, args: Record<string, unknown>) => {
+    if (cmd === "host_name") return "Robin";
+    if (cmd === "hands_list" || cmd === "hands_refresh") return { items: world.hands };
+    if (cmd === "bead_blocked_comments") return Object.fromEntries((args.beads as string[]).map((id) => [id, id === "t-merge" ? [{ author: "kim", text: UNBLOCK, created_at: "2026-12-18T09:00:00Z" }] : []]));
+    if (cmd === "pull_request") return { repo: "acme/orchard", url: "", state: "open" };
+    return null;
+  });
+});
+
+const ROWS = ".inbox-item, .inbox-request, .merge-ask:not(.handled), .hands-list > li:not(.handled), .prompt";
+const text = (el: Element | null | undefined) => el?.textContent ?? "";
+/** Each section's heading count and how many rows wait in it. */
+const counts = (el: HTMLElement) => Object.fromEntries([...el.querySelectorAll("section")].map((s) => [s.getAttribute("aria-label"), [Number(text(s.querySelector(".inbox-count"))), s.querySelectorAll(ROWS).length]]));
+const jumps = (el: HTMLElement) => [...el.querySelectorAll(".inbox-sum button")].map(text);
+
+/** The Inbox once everything it asks for has been read. */
+async function read() {
+  const view = await import("./inboxView");
+  const { refreshHands } = await import("./hands");
+  await refreshHands(true);
+  view.inboxView();
+  await new Promise((r) => setTimeout(r));
+  return view;
+}
+
+/** Something in every section. */
+async function everything() {
+  world.beads = [bead("t-merge", "Show the total"), bead("t-hands", "Sign in"), bead("t-blocked", "Pick a colour"), bead("t-label", "Pick a name")];
+  world.hands = [hand("a", "task/p/t-hands"), hand("b", "reply-1"), hand("c", "reply-2", true)];
+  world.prompts = ["Allow this command?"];
+  world.held = [{ project: { id: "p", name: "Orchard" }, who: "Sam", admitted: true, held: { member: "m", id: "h1", text: "Please look" } }];
+  world.red = true;
+  world.threads = new Map<string, ChatEvent[]>([["p", [
+    { type: "sent", id: "s1", at: 10, text: "Ship it", to: "p", label: "AD" },
+    { type: "reply", id: "s1", at: 20, file: "f", seq: 1, is_final: true, text: "Shipped." },
+    { type: "sent", id: "s2", at: 30, text: "And the docs?", to: "p", label: "AD" },
+    { type: "reply", id: "s2", at: 40, file: "g", seq: 1, is_final: true, text: "@Robin the docs are up." },
+    { type: "posted", id: "q1", at: 50, file: "h", text: `${NEEDS_ANSWER_MARKER}\nDeploy now?` },
+  ]]]);
+  const { addTaskNews } = await import("../taskNews");
+  // One task that is blocked news, labelled needs-you, and listed once; and one the checklist has too.
+  addTaskNews("p", ["t-blocked", "t-hands"].map((id) => ({ change: { id, title: id, to: "blocked" as const }, why: "accountable" as const })), Date.now());
+  const { dmLists } = await import("../dm");
+  dmLists.set("p", { me: "me", conversations: [{ with: "kim", unread: 2, last: { id: "d1", from: "kim", text: "Hi", when: 5 } }] } as never);
+}
+
+it("the badge is the sum of the sections' counts, each count is its rows, and an item two could list counts once", async () => {
+  await everything();
+  const view = await read();
+  expect(counts(view.inboxView())).toEqual({
+    "Merge approvals": [1, 1],
+    "Needs you": [1, 1],
+    "Only you can do": [3, 3],
+    "Tasks that need you": [2, 2],
+    "Requests to your agents": [1, 1],
+    "Projects that need you": [1, 1],
+    "Direct messages": [1, 1],
+    Mentions: [1, 1],
+    "New in your threads": [1, 1],
+  });
+  expect(view.inboxBadge()).toBe(12);
+});
+
+it("a merge marked handled leaves Merge approvals as it leaves the badge", async () => {
+  world.beads = [bead("t-merge", "Show the total"), bead("t-label", "Pick a name")];
+  world.hands = [hand("a", "task/p/t-merge")];
+  let view = await read();
+  expect(counts(view.inboxView())).toEqual({ "Merge approvals": [1, 1], "Tasks that need you": [1, 1] });
+  expect(view.inboxBadge()).toBe(2);
+  world.hands = [hand("a", "task/p/t-merge", true)];
+  view = await read();
+  // Only you can do keeps it, for its Undo, and doesn't count it.
+  expect(counts(view.inboxView())).toEqual({ "Only you can do": [0, 0], "Tasks that need you": [1, 1] });
+  expect(view.inboxBadge()).toBe(1);
+});
+
+it("the Inbox says what its count is made of, and each part goes to its section, opening it", async () => {
+  await everything();
+  const view = await read();
+  const el = view.inboxView();
+  document.body.replaceChildren(el);
+  expect(text(el.querySelector(".inbox-sum > span"))).toBe("12 waiting:");
+  expect(jumps(el)).toEqual(["Merge approvals 1", "Needs you 1", "Only you can do 3", "Tasks that need you 2", "Requests to your agents 1", "Projects that need you 1", "Direct messages 1", "Mentions 1", "New in your threads 1"]);
+  const section = el.querySelector<HTMLElement>("section[aria-label='Only you can do']")!;
+  const scrolled = vi.fn();
+  section.scrollIntoView = scrolled;
+  expect(section.classList.contains("collapsed")).toBe(true);
+  [...el.querySelectorAll<HTMLButtonElement>(".inbox-sum button")][2].click();
+  expect(section.classList.contains("collapsed")).toBe(false);
+  expect(scrolled).toHaveBeenCalledOnce();
+  // Pressed again, it stays open.
+  [...el.querySelectorAll<HTMLButtonElement>(".inbox-sum button")][2].click();
+  expect(section.classList.contains("collapsed")).toBe(false);
+});
+
+it("a filter that hides some says how many of the badge's count it shows", async () => {
+  await everything();
+  const view = await read();
+  view.openInboxFor("q");
+  const el = view.inboxView();
+  expect(text(el.querySelector(".inbox-sum > span"))).toBe("1 of 12 waiting shown:");
+  expect(jumps(el)).toEqual(["Projects that need you 1"]);
+  expect(view.inboxBadge()).toBe(12);
+});
+
+it("an Inbox with nothing in it, or a search, has no such line", async () => {
+  let view = await read();
+  expect(view.inboxView().querySelector(".inbox-sum")).toBeNull();
+  await everything();
+  view = await read();
+  view.searchInbox("docs");
+  expect(view.inboxView().querySelector(".inbox-sum")).toBeNull();
+});

@@ -1519,6 +1519,12 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .inbox .inbox-filter-chip.on { background: var(--ink, #1f1e1a); border-color: var(--ink, #1f1e1a); color: var(--white, #fff); }
 .inbox .inbox-filter-project { margin-left: 8px; font-size: 12px; }
 .inbox .inbox-filter-note { margin-left: 8px; color: var(--muted); font-size: 12px; }
+/* What the Inbox's count is made of: each part goes to its section. */
+.inbox .inbox-sum { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; margin: 12px 0 0; color: var(--muted); font-size: 12px; }
+.inbox .inbox-sum-part { padding: 2px 0; color: var(--ink); font-size: 12px; cursor: pointer; }
+.inbox .inbox-sum-part:hover { text-decoration: underline; }
+.inbox .inbox-sum-part:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 4px; }
+.inbox .inbox-sum-n { color: var(--muted); font-variant-numeric: tabular-nums; }
 /* The priority chiclet, as on the Board: P0 red … P3 gray, P4 outlined, "P–" dashed for none. */
 .inbox .prio { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; padding: 2px 4px; border-radius: var(--radius-chip); white-space: nowrap; font: 700 10.5px/1 system-ui, sans-serif; font-variant-numeric: tabular-nums; color: #fff; background: var(--pc); border: 1px solid var(--pc); }
 .inbox .prio.outline { background: #fff; color: var(--muted); border: 1px solid #cfccc4; }
