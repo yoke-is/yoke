@@ -64,6 +64,7 @@ Open, decided here so implementation doesn't stall (change them in review if wro
 - A pairing mailbox for K3, keyed by Clerk user id: two sockets of the same user exchange at most 4 frames within 5 minutes, then it is deleted. It lives in a per-user DO or in the existing account DO; the implementation chunk picks one.
 - `Remove` (`room.ts:520`) also deletes that member's `room_keys` and `device_chain` rows.
 - A `devask` frame type, sent unsealed, accepted like `KEY_ASK` (`room.ts:70`) from an existing member with no invite, and counted against the same `HELD_MAX`.
+- Frames in the pairing mailbox can come late: it numbers a frame when it lands, so one of an exchange the member cancelled can land after the next one's commit. An answer and a reveal therefore name the commit they belong to (it is a hash already), and each Mac ignores one that names any other. When a newer commit arrives, the old Mac drops the exchange it had open, its code on screen included, so a press on that code confirms and counts nothing; a commit it has already answered is ignored. A relay that commits can work out the old Mac's code from the answer, so each answered commit is one guess: the old Mac answers at most 3 each time the member opens Link a device there, and then refuses until they open it again.
 
 ## 7. App changes
 
