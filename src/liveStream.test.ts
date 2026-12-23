@@ -5,6 +5,8 @@ import type { StreamView } from "./liveStreamLogic";
 const calls: { cmd: string; args: Record<string, unknown> }[] = [];
 let streams: StreamView[] = [];
 let stopConfirms = true;
+/** The stream whose stop the Mac refuses. */
+let stopFails = "";
 let ended: { project: string; reached_end: boolean } | null = null;
 /** The next stream_state finds, as the Mac's read of the server does, that the server ended the
  *  streams: it drops them and writes the note only once that read has answered. */
@@ -38,6 +40,7 @@ vi.mock("./app", () => ({
       return { ...s };
     }
     if (cmd === "stream_stop") {
+      if (args.stream === stopFails) throw new Error("no");
       const s = streams.find((x) => x.id === args.stream)!;
       if (stopConfirms) { streams = streams.filter((x) => x !== s); return null; }
       s.state = "stopping";
@@ -52,6 +55,7 @@ beforeEach(async () => {
   calls.length = 0;
   streams = [];
   stopConfirms = true;
+  stopFails = "";
   ended = null;
   serverEndsOnRead = false;
   localStorage.clear();
@@ -326,4 +330,19 @@ it("says so from the status too, and says nothing when a stream was really stopp
   streams = [elsewhere()];
   await press("Forget");
   expect(vi.mocked(showNotice).mock.calls).toEqual([[FORGOTTEN]]);
+});
+
+it("says one was forgotten when stopping the next fails", async () => {
+  const { showNotice } = await import("./app");
+  vi.mocked(showNotice).mockClear();
+  streams = [elsewhere(), { ...elsewhere(), id: "s2", other_server: false }];
+  stopFails = "s2";
+  const { liveStreamStatus } = await import("./liveStream");
+  const { element: status, dispose } = liveStreamStatus("p");
+  disposers.push(dispose);
+  document.body.append(status);
+  await vi.waitFor(() => expect(buttonIn(status, "Stop all")).toBeDefined());
+  buttonIn(status, "Stop all").click();
+  await vi.waitFor(() => expect(vi.mocked(showNotice).mock.calls).toEqual([[`${FORGOTTEN} Couldn't stop the live stream. Try again.`]]));
+  expect(streams.map((s) => s.id)).toEqual(["s2"]);
 });
