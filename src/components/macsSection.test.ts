@@ -243,6 +243,7 @@ it("Forget this Mac asks first, then forgets only the Mac records on that Mac, n
   expect(forget).not.toHaveBeenCalled();
   const asked = row("mini.local").querySelector(".mac-forget-ask")!.textContent;
   expect(asked).toContain("deletes the Library and past sketches kept here for it.");
+  expect(asked).toContain("Links you shared from it stop working.");
   expect(asked).toContain("Its agents keep running there.");
   row("mini.local").querySelector<HTMLButtonElement>("button.mac-forget-keep")!.click();
   await settle();
