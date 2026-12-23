@@ -549,10 +549,12 @@ describe("another Mac's agent's claim on the panel's board", () => {
     expect(rowTask(null, undefined, "yoke", "yoke", ids, "yoke-1")).toBeNull();
   });
   it("says why a row shows no task, or not its priority and size", () => {
-    expect(taskGap({ busy: true, task: false, listRead: true, ticketRead: true })).toBe("No task found");
+    expect(taskGap({ busy: true, task: false, listRead: true, ticketRead: true })).toBe("No task found in this project");
     expect(taskGap({ busy: true, task: false, listRead: true, ticketRead: true, unsure: true })).toBe("Can't tell which task");
     expect(taskGap({ busy: true, task: false, listRead: false, ticketRead: true })).toBe("Task not read");
     expect(taskGap({ busy: true, task: false, listRead: true, ticketRead: false })).toBe("Task not read");
+    // The unread ticket may name the task, whatever the claims say.
+    expect(taskGap({ busy: true, task: false, listRead: true, ticketRead: false, unsure: true })).toBe("Task not read");
     expect(taskGap({ busy: false, task: false, listRead: false, ticketRead: true })).toBeNull();
     expect(taskGap({ busy: true, task: true, listRead: true, ticketRead: false })).toBeNull();
     expect(taskGap({ busy: false, task: true, listRead: false, ticketRead: true })).toBe("Priority and size not read");

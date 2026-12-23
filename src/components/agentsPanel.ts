@@ -36,7 +36,7 @@ import { trashButton } from "./trash";
 import { markColor } from "./agentColor";
 import { questionsLink } from "./agentQuestions";
 import { atTip } from "../agentPrompts";
-import { macClaim, othersSign, taskGap, type LightColor, type OtherAgents } from "../agentLogic";
+import { macClaim, taskGap, type LightColor, type OtherAgents } from "../agentLogic";
 import { isRemote } from "../logic";
 import { limitedChannel } from "./channelsPanel";
 import { openAutonomy, openDialog, openInstructions, openSessionSetup } from "./dialogs";
@@ -253,40 +253,12 @@ export function remoteAgentRow(r: Project, a: AgentState, panel: string | null =
 function rowTaskOf(p: Project, a: AgentState, remote = false, panel: string | null = null) {
   const tickets = agents.briefs.get(p.id)?.tickets;
   const first = a.active ? tickets?.[a.active] : undefined;
-  const board = remote && panel !== p.id ? panel : null;
-  const claims = chat.beadClaims.get(p.id);
-  const mine = board ? ownClaim(board, p, a) : { bead: null, unsure: false };
-  const own = taskBead(a, tickets, chat.beadIds.get(p.id) ?? new Set(), mine.unsure ? undefined : claims);
-  const claim = board && !own ? claimOn(board, p, a) : null;
-  const task = rowTask(own, first, p.id, board, chat.beadIds.get(board ?? "") ?? new Set(), claim?.bead) ?? (mine.bead ? { bead: mine.bead, project: p.id } : null);
-  return { tickets, first, task, unsure: !task && (mine.unsure || !!claim?.unsure) };
-}
-
-/** Whether two projects' task lists are known to be separate boards: both hold tasks, and share none.
- *  Every row asks at each redraw, so the answer is kept until either list is read again (a new Set). */
-function apart(x: string, y: string): boolean {
-  const [xs, ys] = [chat.beadIds.get(x), chat.beadIds.get(y)];
-  if (!xs?.size || !ys?.size) return false;
-  const kept = apartOf.get(xs) ?? new WeakMap<Set<string>, boolean>();
-  apartOf.set(xs, kept);
-  let answer = kept.get(ys);
-  if (answer === undefined) kept.set(ys, (answer = ![...ys].some((id) => xs.has(id))));
-  return answer;
-}
-const apartOf = new WeakMap<Set<string>, WeakMap<Set<string>, boolean>>();
-
-/** What the claims in another Mac `r`'s own list say of `a`: `unsure` when one is under its bare name
- *  and another agent may have signed it; else the task it claimed after its Mac's name, if any. On
- *  `panel`'s own board any Mac's agent may use a bare name. A list not known to be apart may be the same. */
-function ownClaim(panel: string, r: Project, a: AgentState): ReturnType<typeof macClaim> {
-  const claims = chat.beadClaims.get(r.id);
-  const board = chat.beadIds.get(panel);
-  const others = otherAgents(panel, r, a, (x) => !apart(x.id, r.id) && (x.id === panel || !!agentNames(x)));
-  if (claims?.has(a.name)) {
-    const same = !!board?.size && !apart(panel, r.id);
-    return { bead: null, unsure: same || othersSign(a.name, a.name, others) };
-  }
-  return macClaim(a.name, macOf(r), claims, others);
+  const own = taskBead(a, tickets, chat.beadIds.get(p.id) ?? new Set(), chat.beadClaims.get(p.id));
+  const board = remote ? panel : null;
+  // `remote` also covers this Mac's agents in a project that isn't open: only another Mac's sign after their Mac.
+  const claim = board && board !== p.id && !own && isRemote(p.kitchen.host) ? claimOn(board, p, a) : null;
+  const task = rowTask(own, first, p.id, board, chat.beadIds.get(board ?? "") ?? new Set(), claim?.bead);
+  return { tickets, first, task, unsure: !task && !!claim?.unsure };
 }
 
 /** The task `a`, on another Mac `r`, claimed on `panel`'s board. */
@@ -301,23 +273,23 @@ const agentNames = (p: Project): string[] | null => {
   return st && typeof st === "object" && "agents" in st ? st.agents.map((x) => x.name) : null;
 };
 
-/** The agents `panel`'s panel lists beside `a` on another Mac `r`, by Mac, of the projects `counts` picks.
+/** The agents `panel`'s panel lists beside `a` on another Mac `r`, by Mac.
  *  A project that shares `r`'s swarm lists `a` itself again. */
-function otherAgents(panel: string, r: Project, a: AgentState, counts: (x: Project) => boolean = () => true): OtherAgents {
+function otherAgents(panel: string, r: Project, a: AgentState): OtherAgents {
   const here = state.projects.find((x) => x.id === panel);
   if (!here) return [{ mac: null, agents: null }];
   const names = (x: Project) => {
     const same = x.kitchen.host === r.kitchen.host && x.kitchen.name === r.kitchen.name;
     return same ? (agentNames(x) ?? []).filter((n) => n !== a.name) : agentNames(x);
   };
-  return [here, ...otherMacs(here)].filter(counts).map((x) => ({ mac: x.id === panel && !isRemote(x.kitchen.host) ? null : macOf(x), agents: names(x) }));
+  return [here, ...otherMacs(here)].map((x) => ({ mac: x.id === panel && !isRemote(x.kitchen.host) ? null : macOf(x), agents: names(x) }));
 }
 
 /** The colour an agent's square is drawn in, and why, given the task its row shows: its row's mark
  *  and the counts over it both read it here, so they agree whichever rows a folded tree leaves out.
  *  A borrowed task's state comes from the panel's board, so another Mac's square can stay a calmer colour. */
 function agentMark(p: Project, a: AgentState, task: ReturnType<typeof rowTaskOf>["task"]): { color: LightColor; why: string } {
-  return markColor(p, a, task);
+  return markColor(p, a, task && task.project !== p.id ? task : undefined);
 }
 
 /** How many of `list`, agents of project `p`, are drawn in each colour, and how many gray ones are stopped. */
@@ -398,7 +370,7 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
     : null;
   // Another Mac's row says so, on a line of its own, when it can't show its task as this Mac's rows do.
   const gap = remote && !sous
-    ? taskGap({ busy: a.state === "busy", task: !!bead, listRead: (bead ? [beadProject] : [panel ?? p.id, p.id]).every((id) => chat.beadClaims.has(id)), ticketRead: !a.active || first !== undefined, unsure })
+    ? taskGap({ busy: a.state === "busy", task: !!bead, listRead: chat.beadClaims.has(bead ? beadProject : panel ?? p.id), ticketRead: !a.active || first !== undefined, unsure })
     : null;
   // The Concierge answers people's messages a turn at a time: how long the oldest has waited.
   const oldest = sous ? oldestWaiting(threadTurns(p.id), p.id, Date.now()) : null;

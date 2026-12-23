@@ -25,7 +25,8 @@ try {
         agent_brief: (a) => agents[a.id] && { tickets: Object.fromEntries(agents[a.id].map((x) => [x.active, '#2481 merged, so carry on with the draft'])), last_reports: {} },
         beads_list: (a) => {
           if (listFails) throw { kind: 'failed', message: 'no answer' };
-          return a.id === HERE ? { version: 'v1', beads: board } : { version: 'v0', beads: [] };
+          if (a.id === HERE) return { version: 'v1', beads: board };
+          throw { kind: 'failed', message: 'no beads database found' };
         },
       };
       let internals;
@@ -64,7 +65,7 @@ try {
   assert.equal(here, 'task-a1 P1 S');
   assert.equal(await says(cook('ph-61')), 'task-a2 P1 S');
   assert.equal(await says(cook('101')), 'task-a3 P1 S');
-  assert.equal(await cook('ph-62').locator('.task-gap').innerText(), 'No task found');
+  assert.equal(await cook('ph-62').locator('.task-gap').innerText(), 'No task found in this project');
   // The reason leaves the name and its state whole.
   const whole = (row) => row.locator('.name').evaluate((el) => el.scrollWidth <= el.clientWidth);
   assert.ok(await whole(cook('ph-62')), 'the name is not cut');

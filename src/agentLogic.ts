@@ -217,7 +217,7 @@ export type OtherAgents = readonly { mac: MacNames | null; agents: readonly stri
 
 /** Whether another agent may have signed a claim `name`: one in `others`, by its bare name or after its
  *  Mac's; a Mac that can't be read may have one called `agent` too. */
-export function othersSign(name: string, agent: string, others: OtherAgents): boolean {
+function othersSign(name: string, agent: string, others: OtherAgents): boolean {
   return others.some((o) => (o.agents ?? [agent]).some((x) => x === name || (!!o.mac && claimNames(x, o.mac).includes(name))));
 }
 
@@ -236,13 +236,14 @@ export function macClaim(
 }
 
 /** Why another Mac's agent's row lacks its task, or its task's priority and size; null when it lacks
- *  nothing. `listRead`: the task list was read last time it was asked for; `ticketRead`: so was the
- *  agent's ticket, if it has one. `unsure`: from `macClaim`. */
+ *  nothing. `listRead`: the task's list, or the open project's when no task is known, was read
+ *  last time it was asked for; `ticketRead`: so was the agent's ticket, if it has one. `unsure`: from
+ *  `macClaim`. */
 export function taskGap(f: { busy: boolean; task: boolean; listRead: boolean; ticketRead: boolean; unsure?: boolean }): string | null {
   if (f.task) return f.listRead ? null : "Priority and size not read";
   if (!f.busy) return null;
-  if (f.unsure) return "Can't tell which task";
-  return f.listRead && f.ticketRead ? "No task found" : "Task not read";
+  if (!f.listRead || !f.ticketRead) return "Task not read";
+  return f.unsure ? "Can't tell which task" : "No task found in this project";
 }
 
 /** A guest's line for a busy agent: the Board's title for its task, never the host's ticket id. */
