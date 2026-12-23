@@ -295,7 +295,7 @@ function toChannel(p: Project) {
   const live = built && current?.id === p.id ? built : null;
   if (live) drafts.set(p.id, live.text.value);
   swapPlace(p.id, "");
-  if (live) take(live, p);
+  if (live) take(live, p, "");
 }
 
 /** The one on its way from each project. */
@@ -385,12 +385,14 @@ export function composer(p: Project, place = ""): HTMLElement {
   shownPlace = place;
   syncTerminalIcon(built.terminal, p);
   showRef(built);
-  showAttached(built, p);
   built.vc.refresh();
-  if (!current) take(built, p);
-  else if ((current.id !== p.id || placeOf(p.id) !== place) && !switching) void switchTo(built);
-  // Each draw: switching channels can change who the box writes to.
-  else if (current.id === p.id) label(built, (current = p));
+  if (!current) take(built, p, landing(p.id, place));
+  if (current?.id === p.id) {
+    // Each draw: switching channels can change who the box writes to.
+    label(built, (current = p));
+    showAttached(built, p);
+  }
+  if ((current?.id !== p.id || placeOf(p.id) !== place) && !switching) void switchTo(built);
   return built.wrap;
 }
 
@@ -405,7 +407,11 @@ function showAttached(b: Built, p: Project) {
   b.wrap.classList.toggle("sketching", !!sketch);
 }
 
-function take(b: Built, p: Project, place = shownPlace) {
+/** Where project `id`'s box can go now to get to `place`: a message on its way may still come back to
+ *  the words it was sent from, so until it is sent the box stays with those. */
+const landing = (id: string, place: string) => (going.has(id) ? placeOf(id) : place);
+
+function take(b: Built, p: Project, place: string) {
   current = p;
   wordsOf = p.id;
   swapPlace(p.id, place);
@@ -577,11 +583,15 @@ async function switchTo(b: Built) {
   b.vc.setDisabled(true);
   try {
     while (current && shown && (current.id !== shown.id || placeOf(current.id) !== shownPlace)) {
-      // One on its way may still come back to the words it was sent from.
-      while (placeOf(shown.id) !== shownPlace && going.has(shown.id)) await going.get(shown.id)!.over;
       const old = current;
       // The person can move on while the box lets go; the next time round takes them there.
-      const [to, place] = [shown, shownPlace];
+      const [to, place] = [shown, landing(shown.id, shownPlace)];
+      if (old.id === to.id && going.has(to.id)) {
+        b.note.textContent = "Sending your last message…";
+        b.note.hidden = false;
+        await going.get(to.id)!.over;
+        continue;
+      }
       handedOff += 1;
       b.note.textContent = `Finishing what you said${old.id === to.id ? "" : ` to ${old.name}`}…`;
       b.note.hidden = false;

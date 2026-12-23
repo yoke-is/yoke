@@ -40,8 +40,9 @@ async function start() {
   chat.threads.set("p", events as never);
   let beside = "";
   const draw = () => {
-    const main = chatView(p as never);
-    const panel = threadPanel(p as never, beside);
+    const on = app.state.projects.find((x) => x.id === app.state.selected)! as never;
+    const main = chatView(on);
+    const panel = threadPanel(on, beside);
     document.body.replaceChildren(...[main, panel].filter((x) => x !== null));
   };
   app.render.mockImplementation(draw);
@@ -193,9 +194,8 @@ describe("the thread panel", () => {
     expect(box().placeholder).toMatch(/^Reply to AD…/);
   });
 
-  it.each([true, false])("finishes a thread's message where it was written, after another project was open (sent: %s)", async (ok) => {
-    const { chatView } = await import("./chatView");
-    const { to } = await start();
+  it.each([[true, true], [false, true], [true, false], [false, false]])("finishes a thread's message where it was written, after another project was open (sent: %s, its box had settled: %s)", async (ok, settle) => {
+    const { draw, to } = await start();
     const q = { ...p, id: "q", name: "Other" };
     app.state.projects.push(q);
     let done!: () => void;
@@ -211,12 +211,17 @@ describe("the thread panel", () => {
       const { dropThread } = await import("../threadOpen");
       dropThread();
       app.state.selected = "q";
-      document.body.replaceChildren(chatView(q as never));
-      await flush();
+      draw();
+      if (settle) {
+        await vi.waitFor(() => expect(box().placeholder).toContain("Message"));
+        write("for the other project");
+      }
       app.state.selected = "p";
       await to(null);
       // Long enough for the box to have moved, had it not waited.
       await new Promise((r) => setTimeout(r, 300));
+      expect(box().value).not.toContain("other project");
+      expect(document.querySelector(".composer-wrap")!.textContent).toContain("Sending your last message…");
       done();
       await flush();
       await vi.waitFor(() => expect(box().value).toBe("for the channel"));
@@ -226,6 +231,28 @@ describe("the thread panel", () => {
       app.state.selected = "p";
       app.state.projects.pop();
     }
+  });
+
+  it("comes back from being lent out to the thread a message is still being sent from", async () => {
+    const { draw, to } = await start();
+    const { parkComposer, unparkComposer } = await import("./composer");
+    let fail!: () => void;
+    call.mockImplementation((cmd) => (cmd === "chat_send" ? new Promise((_, reject) => { fail = () => reject(new Error("offline")); }) : Promise.resolve(null)));
+    write("for the channel");
+    await to("a");
+    write("in the thread");
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await flush();
+    const by = {};
+    await parkComposer(by);
+    await to(null);
+    await unparkComposer(by, async () => {});
+    draw();
+    await flush();
+    fail();
+    await vi.waitFor(() => expect(box().value).toBe("for the channel"));
+    await to("a");
+    expect(box().value).toBe("in the thread");
   });
 
   it("writes a changed decision in the thread of the message it is about", async () => {
