@@ -122,7 +122,7 @@ describe("sign-in", () => {
     click(roomFacts({ ...project, id: "p9" }, "t-1"), "Create secret link");
     if (signInOverlay()) await signInFromStep("Share the Site project");
     await settle();
-    expect(app.call).toHaveBeenCalledWith("room_link", { id: "p9", role: "owner", name: "Site" });
+    expect(app.call).toHaveBeenCalledWith("room_link", { id: "p9", role: "owner", name: "Site", lasts: null });
     expect(copy).toHaveBeenCalledWith("https://yoke.is/join/r#k=x&i=s&b=t-1");
   });
 

@@ -318,12 +318,13 @@ export function statusWriter(id: string) {
   };
 }
 
-export async function refreshProject(id: string) {
+/** Read a project's status again. `draw` is false for a caller that redraws right after. */
+export async function refreshProject(id: string, draw = true) {
   if (!isGuestIn(id) && (state.swarmFailures.has(id) || swarmPreparing(id))) return;
   const seq = (refreshSeq.get(id) ?? 0) + 1;
   refreshSeq.set(id, seq);
   if (!state.status.has(id)) state.status.set(id, "loading");
-  render();
+  if (draw) render();
   const [st, beads] = await Promise.allSettled([
     call<KitchenStatus>("kitchen_status", { id }),
     call<boolean>("has_beads", { id }),
@@ -342,8 +343,12 @@ export function select(id: string) {
   state.selected = id;
   state.mode = { kind: "view" };
   state.notice = null;
+  // Started, not waited for, and before the draw: it marks an unread status as loading, so the
+  // switch is drawn once. A second redraw of a long chat would keep the first off the screen.
+  void refreshProject(id, false);
   render();
-  refreshProject(id);
+  // After the draw: it holds the task list as empty until it's read, and a draw then would call
+  // every answered ask not filed yet.
   ensureBeadIds(id);
 }
 

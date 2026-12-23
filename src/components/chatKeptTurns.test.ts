@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
-const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", joined: { name: "Sam", outbox: [] }, projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
+const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", joined: [] as unknown[], projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
 vi.mock("../app", () => app);
 vi.mock("./liveView", () => ({ openLive: vi.fn(), liveCook: () => null, liveView: () => null }));
 const railUpdates: { text: string }[][] = [];
@@ -47,13 +47,13 @@ it("puts the host's photo on their messages to a guest, also on ones drawn befor
   let arrive = (_: string) => {};
   app.call.mockImplementation(((cmd: string) => (cmd === "person_photo" ? new Promise<string>((r) => (arrive = r)) : Promise.resolve(null))) as never);
   const { viewer } = chat;
-  const joined = app.state.joined;
+  const joined = { room: "p", member: "m1", name: "Sam", outbox: [] };
   try {
     // The host sees no avatar on their own messages; a guest's carries their initials.
     expect(face("a")).toBeNull();
     expect(face("b")!.textContent).toBe("K");
     chat.viewer = { id: "m1", name: "Sam", role: "guest" };
-    Object.assign(app.state, { role: "guest", joined: { ...joined, host: { name: "DROdio", photo: "https://img.clerk.com/dan" } } });
+    Object.assign(app.state, { role: "guest", joined: [{ ...joined, host: { name: "DROdio", photo: "https://img.clerk.com/dan" } }] });
     expect(face("a")!.textContent).toBe("D");
     expect(face("b")!.textContent).toBe("K");
     arrive(photo);
@@ -62,14 +62,14 @@ it("puts the host's photo on their messages to a guest, also on ones drawn befor
     // The name beside it says who it is; the picture says nothing more to a screen reader.
     expect(face("a")!.getAttribute("aria-hidden")).toBe("true");
     // A host whose Yoke doesn't share who they are, until it is updated: their initials. This one has no photo.
-    Object.assign(app.state, { joined: { ...joined, host: null } });
+    Object.assign(app.state, { joined: [{ ...joined, host: null }] });
     expect(face("a")!.textContent).toBe("D");
     expect(face("a")!.querySelector("img")).toBeNull();
-    Object.assign(app.state, { joined: { ...joined, host: { name: "DROdio", photo: null } } });
+    Object.assign(app.state, { joined: [{ ...joined, host: { name: "DROdio", photo: null } }] });
     expect(face("a")?.textContent).toBe("D");
   } finally {
     chat.viewer = viewer;
-    Object.assign(app.state, { role: "host", joined });
+    Object.assign(app.state, { role: "host", joined: [] });
     app.call.mockImplementation(async () => null);
   }
 });

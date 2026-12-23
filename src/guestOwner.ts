@@ -12,7 +12,7 @@ import { initials } from "./memberAvatarsLogic";
 import { memberAvatar, photoAt } from "./photos";
 import { joinedIn } from "./role";
 import { ROLES, type Member, type RoomRole } from "./room";
-import { ASKED_AGAIN, ROLE_CARDS, joinedText, linkFor, type LinkView } from "./shareLogic";
+import { ASKED_AGAIN, LINK_LASTS, ROLE_CARDS, joinedText, lastsFrom, lastsValue, linkExpiry, linkFor, liveLinks, type LinkView } from "./shareLogic";
 
 const label = (r: RoomRole | undefined) => ROLES.find((x) => x.role === r)?.label ?? "Collaborator";
 
@@ -162,9 +162,12 @@ const listLinks = (at: At) =>
     s.links = await call<LinkView[]>("guest_links", { id: at.room, name: at.name });
   });
 
+/** How long the links this Owner makes last, per room, as they last chose; Never until they do. */
+const newLasts = new Map<string, number | null>();
+
 const createLink = (at: At, r: RoomRole) =>
   linkAsk(at, async (s) => {
-    const url = call<LinkView[]>("guest_link", { id: at.room, name: at.name, role: r }).then((links) => {
+    const url = call<LinkView[]>("guest_link", { id: at.room, name: at.name, role: r, lasts: newLasts.get(at.room) ?? null }).then((links) => {
       s.links = links;
       const l = linkFor(links, r);
       if (!l) throw new Error("The project owner's Yoke didn't make the link; try again.");
@@ -193,17 +196,21 @@ export function ownerLinks(at: At): HTMLElement {
   const show = button(links ? "Check again" : "See secret links", () => void listLinks(at), "link");
   show.disabled = busy;
   const row = (card: (typeof ROLE_CARDS)[number]) => {
-    const l = linkFor(links ?? undefined, card.role);
+    const l = linkFor(liveLinks(links ?? undefined), card.role);
     const acts = l
-      ? [button([icon(Link, 14), `Copy ${card.label} link`], () => void copyLink(at, l), "link link-action"), " · ", button(`Revoke ${card.label} link`, () => void revokeLink(at, l), "link"), l.joined === null ? null : ` · ${joinedText(l.joined)}`]
+      ? [button([icon(Link, 14), `Copy ${card.label} link`], () => void copyLink(at, l), "link link-action"), " · ", button(`Revoke ${card.label} link`, () => void revokeLink(at, l), "link"), ` · ${linkExpiry(l)}`, l.joined === null ? null : ` · ${joinedText(l.joined)}`]
       : [button([icon(Link, 14), `Create ${card.label} link`], () => void createLink(at, card.role), "link link-action")];
     for (const b of acts) if (b instanceof HTMLButtonElement) b.disabled = busy;
     return h("div", {}, `${card.label} · `, ...acts);
   };
+  const lasts = h("select", { class: "share-lasts", "aria-label": "New links last" }, ...LINK_LASTS.map((l) => h("option", { value: lastsValue(l.ms) }, l.label))) as HTMLSelectElement;
+  lasts.value = lastsValue(newLasts.get(at.room) ?? null);
+  lasts.addEventListener("change", () => newLasts.set(at.room, lastsFrom(lasts.value)));
   return h(
     "div",
     { class: "room" },
     h("div", {}, show, busy ? " · Asking the project owner's Yoke…" : null),
+    links ? h("label", { class: "share-lasts-row" }, "New links last ", lasts) : null,
     ...(links ? ROLE_CARDS.map(row) : []),
     linkNote ? h("div", { class: "room-note" }, linkNote) : null,
   );

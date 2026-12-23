@@ -860,9 +860,10 @@ function build(): Built {
       const reply = replyFor(p.id);
       mine = { pasted, mentions: mentions ?? [], about, reply, sent: outgoing.sent, returning: false, over: new Promise((done) => (over = done)) };
       going.set(p.id, mine);
-      before = "";
-      // What is written while it goes is the next message's, unless it was already there.
-      boxEmptied(p.id);
+      // What is written while it goes is the next message's, unless it was already there: an earlier
+      // message this one waited for may have come back to the box.
+      before = built?.text.value ?? "";
+      if (!before.trim()) boxEmptied(p.id);
       const refuse = (message: string) => {
         back();
         return { kind: "send", message };

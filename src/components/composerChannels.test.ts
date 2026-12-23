@@ -751,6 +751,27 @@ describe("content written in more than one channel, or after the chat moved", ()
     expect(box().value).toContain("First");
   });
 
+  it("refused while a later message waits for it, words changed with no key pressed first still ask where they go", async () => {
+    let refuse!: (e: unknown) => void;
+    answer = () => new Promise((_, no) => (refuse = no));
+    type("First");
+    await enter();
+    await lendOut();
+    type("Second");
+    await enter();
+    answer = async () => null;
+    refuse({ kind: "failed", message: "no" });
+    await flush();
+    await flush();
+    expect(went()).toEqual([["First", "c1"], ["Second", "c1"]]);
+    expect(box().value).toBe("First");
+    jump("m9");
+    type("First!");
+    await enter();
+    expect(went()).toHaveLength(2);
+    expect(asks()).toBe("You wrote this message for secret. Choose where it goes:");
+  });
+
   it("words waiting for an earlier message hold up an update", async () => {
     let take!: (e: unknown) => void;
     answer = () => new Promise((yes) => (take = yes));
