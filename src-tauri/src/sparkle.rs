@@ -545,7 +545,11 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                         .unwrap_or(text);
                     said.push((
                         format!("agent-{id}"),
-                        format!("agent:{}", from.name),
+                        format!(
+                            "{}:{}",
+                            if from.person { "person" } else { "agent" },
+                            from.name
+                        ),
                         if from.person {
                             text.to_string()
                         } else {
@@ -553,7 +557,7 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                         },
                         *at,
                         id.clone(),
-                        None,
+                        from.person.then(|| from.name.clone()),
                     ));
                 }
             }
@@ -2191,9 +2195,13 @@ mod tests {
         };
         from.person = true;
         let events = [sent("m1", 1000, text, Author::default(), None), posted];
-        let (out, _) = turns(&events, "Pat");
-        let said: Vec<_> = out.iter().map(|t| t.text.as_str()).collect();
-        assert_eq!(said, [text, text]);
+        let (out, origins) = turns(&events, "Pat");
+        let said: Vec<_> = (out.iter())
+            .map(|t| (t.speaker.as_str(), t.text.as_str()))
+            .collect();
+        // The view keeps a find's markup only when a person said it.
+        assert_eq!(said, [("person:Pat", text), ("person:Pat", text)]);
+        assert_eq!(origins["agent-a1"].human.as_deref(), Some("Pat"));
     }
 
     #[test]
