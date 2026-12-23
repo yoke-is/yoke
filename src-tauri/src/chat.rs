@@ -1805,9 +1805,11 @@ impl Threads {
         deleting: Option<&[String]>,
         member: Option<&str>,
     ) -> Result<()> {
-        let _active = self
-            .agent_enter(thread, message)
-            .map_err(|_| BridgeError::Invalid("that message is already being cancelled".into()))?;
+        let _active = self.agent_enter(thread, message).map_err(|_| {
+            BridgeError::Invalid(
+                "that message is being asked again or cancelled. Try again in a moment.".into(),
+            )
+        })?;
         let _route = front_desk::lock_route(bridge, message)?;
         let events = self.load(thread)?;
         if deleting.is_some_and(|sends| replied(&events, sends)) {
@@ -5454,7 +5456,10 @@ exit 5
         let held = t.agent_enter(&p.id, &id).unwrap();
         assert_eq!(
             t.cancel(&rig.bridge, &p.id, &id).unwrap_err().to_string(),
-            BridgeError::Invalid("that message is already being cancelled".into()).to_string()
+            BridgeError::Invalid(
+                "that message is being asked again or cancelled. Try again in a moment.".into()
+            )
+            .to_string()
         );
         drop(held);
         let events = t.cancel(&rig.bridge, &p.id, &id).unwrap();

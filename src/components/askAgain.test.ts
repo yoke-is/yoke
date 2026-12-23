@@ -147,6 +147,23 @@ describe("Ask again", () => {
     vi.useRealTimers();
   });
 
+  it("doesn't say an agent has yet to pick the message up, or is on it, once a wait has lasted ten minutes", async () => {
+    const sous = status.agents[0];
+    const note = (at: number) => [{ type: "reply", id: "m1", at: at - MINUTE, file: "m1.1.md", seq: 1, is_final: false, text: "Looking into it" }];
+    const wait = (el: HTMLElement) => [...el.querySelectorAll(".working")].at(-1)!.textContent;
+    try {
+      sous.state = "idle";
+      expect(wait((await retried(6, 1000)).draw())).toBe("Waiting for Dragon to pick it up, 1 s");
+      expect(wait((await retried(6, 11 * MINUTE)).draw())).toBe("Waiting for Dragon, 11 min 0 s");
+      sous.state = "busy";
+      expect(wait((await retried(6, 1000, note)).draw())).toBe("Dragon is working on it, 1 s");
+      expect(wait((await retried(6, 11 * MINUTE, note)).draw())).toBe("Waiting for Dragon, 11 min 0 s");
+    } finally {
+      sous.state = "busy";
+      vi.useRealTimers();
+    }
+  });
+
   it("says an agent that wrote a progress note hasn't finished answering", async () => {
     const note = (at: number) => [{ type: "reply", id: "m1", at: at - MINUTE, file: "m1.1.md", seq: 1, is_final: false, text: "Looking into it" }];
     // The note is drawn between the message and its wait.
@@ -172,7 +189,7 @@ describe("Ask again", () => {
 
   it("says Yoke has stopped after its last try, and a day after the message when tries came late", async () => {
     const last = await retried(13, 1000);
-    expect(lines(last.draw(), "m1")[0]).toBe("Dragon hadn't answered when Yoke stopped asking. It asked again 13 times.Ask again");
+    expect(lines(last.draw(), "m1")).toEqual(["Dragon hadn't answered when Yoke stopped asking. It asked again 13 times.Ask again"]);
     const day = 24 * 60 * MINUTE;
     const before = await retried(5, day - 311_000);
     expect(lines(before.draw(), "m1")[0]).toBe(told);
