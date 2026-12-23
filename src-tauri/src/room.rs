@@ -6222,9 +6222,10 @@ impl HostRoom {
 
     /// As `snapshot`; the beads carry `accountable`, the host's name and picks, when given:
     /// `{host, people, chosen, defaults, viewers}`, `people` being who may be Accountable by the
-    /// host's record and `viewers` the rest of those let in, to @mention. `defaults` holds, for each task whose default turns on a chat message it cites,
-    /// that default as the host's Mac works it out from `events`: a guest's copy of the chat may
-    /// lack the message or read its author differently.
+    /// host's record and `viewers` the Viewers to @mention (`viewer_names`). `defaults` holds, for
+    /// each task whose default turns on a chat message it cites, that default as the host's Mac
+    /// works it out from `events`: a guest's copy of the chat may lack the message or read its
+    /// author differently.
     fn snapshot_with(
         &mut self,
         kind: &str,
