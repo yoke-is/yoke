@@ -129,9 +129,13 @@ pub struct Machine {
 /// The default of [`Machine::stop_grace_secs`].
 pub const STOP_GRACE_SECS: u64 = 5;
 
-/// Why `agent.stop` fails: some of the agent's processes outlived the stop. The app shows it after
-/// "NAME didn't stop: ", so it reads as the rest of that sentence.
-pub const STILL_RUNNING: &str = "some of its processes are still running.";
+/// Why `agent.stop` fails: some of the agent's processes outlived the stop, or this Mac's couldn't
+/// be listed to tell. The app shows it after "NAME didn't stop: ", so it reads as the rest of that
+/// sentence.
+pub const STILL_RUNNING: &str = "some of its processes may still be running.";
+
+/// [`STILL_RUNNING`] as a node from an older Yoke says it.
+pub const STILL_RUNNING_BEFORE: &str = "some of its processes are still running.";
 
 impl Machine {
     /// `Ok(None)` when there is no `machine.json`.
