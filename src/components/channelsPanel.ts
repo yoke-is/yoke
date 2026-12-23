@@ -47,6 +47,8 @@ const change = (channel: string, by: 1 | -1) => {
   if (n) changing.set(channel, n);
   else changing.delete(channel);
 };
+/** Whether `channel` is being changed, saved or removed, so removing it has to wait. */
+const inUse = (channel: string) => goingOut.has(channel) || changing.has(channel) || [...saving].some((s) => s.channel === channel);
 /** A choice of every one, or only those ticked: the ticks are kept while every one is chosen. */
 interface Pick {
   every: boolean;
@@ -398,7 +400,7 @@ async function add(project: string) {
 }
 
 async function undo(project: string, channel: string) {
-  if (goingOut.has(channel)) return;
+  if (inUse(channel)) return;
   goingOut.add(channel);
   problems.delete(project);
   render();
@@ -417,7 +419,7 @@ async function undo(project: string, channel: string) {
 /** Remove `channel` from its settings: the backend refuses once anything was sent in it. Not while who
  *  is in it is being changed, or Undo could let back in someone just taken out. */
 async function removeChannel(project: string, channel: Channel) {
-  if (goingOut.has(channel.id) || changing.has(channel.id)) return;
+  if (inUse(channel.id)) return;
   goingOut.add(channel.id);
   problems.delete(project);
   if (settings) delete settings.error;
@@ -469,11 +471,11 @@ function removedLine(project: string): HTMLElement | null {
 }
 
 /** The end of a channel's settings: Remove while nothing was sent in it, else why it stays. */
-function removePart(project: string, channel: Channel, saving: boolean): HTMLElement {
+function removePart(project: string, channel: Channel): HTMLElement {
   if (Object.values(channelsOf(project).placed).includes(channel.id)) return h("p", { class: "channel-note channel-stays" }, `Messages were sent in ${channel.name}, so it stays.`);
   const going = goingOut.has(channel.id);
   const b = button(going ? "Removing…" : "Remove channel", () => void removeChannel(project, channel), "btn channel-remove");
-  b.disabled = going || saving || changing.has(channel.id);
+  b.disabled = inUse(channel.id);
   return h("div", { class: "channel-remove-part" }, b, h("p", { class: "channel-note" }, "Nothing was sent in it yet, so it can be removed."));
 }
 
@@ -565,7 +567,7 @@ export function channelsPanel(p: Project, turns: readonly { id: string; posted?:
     const titles = [whom ? (invited ? `Only ${whom.full} can read what's said here.` : `Meant for ${whom.full}. ${ONLY_THEM}`) : "", only ? `Only ${only} can be asked here.` : ""].filter(Boolean);
     if (titles.length) row.title = titles.join(" ");
     if (c.id === current) row.setAttribute("aria-current", "true");
-    const undoable = added.get(p.id) === c.id && !used.has(c.id) && !goingOut.has(c.id);
+    const undoable = added.get(p.id) === c.id && !used.has(c.id) && !inUse(c.id);
     // Not during a settings save: Undo would mix its changes with the save's, which brings its own.
     const last = goingOut.has(c.id) || [...saving].some((s) => s.project === p.id) ? undefined : changed.get(p.id);
     const edit = (part: Part, label: string, some: boolean) => !invited && c.id === current && c.id !== GENERAL && some && editing?.project !== p.id ? button(label, () => {
@@ -829,7 +831,7 @@ export function channelSettingsPanel(p: Project): HTMLElement | null {
     e.preventDefault();
     void save();
   });
-  form.append(removePart(p.id, channel, now.saving === true));
+  form.append(removePart(p.id, channel));
   if (goingOut.has(channel.id)) for (const b of form.querySelectorAll<HTMLButtonElement>(".channel-settings-actions button")) b.disabled = true;
   const panel = sidePanel({ name: "channel-settings", label: `${channel.name} settings`, kicker: "Channel settings", icon: channel.people ? Lock : Hash, title: channel.name, onClose: closeChannelSettings }, form);
   panel.classList.add("channel-settings-panel");

@@ -1495,6 +1495,57 @@ describe("removing a channel from its settings", () => {
     expect(document.querySelector(".channel-error")).toBeNull();
   });
 
+  it("doesn't start while a save is only beginning, even from a button drawn before it", async () => {
+    await start();
+    const before = remove()!;
+    // The people stay as they are, so the save's first request is for the agents.
+    const every = document.querySelector<HTMLInputElement>(".channel-settings-panel .channel-every")!;
+    every.checked = true;
+    every.dispatchEvent(new Event("change"));
+    drawBoth();
+    find(".channel-settings-save")!.click();
+    before.click();
+    await flush();
+    expect(ran("channel_remove")).toEqual([]);
+    expect(ran("channel_agents")).toEqual([{ id: "p", channel: ideas.id }]);
+  });
+
+  it("keeps a new channel's Undo waiting for a change to it", async () => {
+    await start();
+    find(".channel-add")!.click();
+    drawBoth();
+    const name = document.querySelector<HTMLInputElement>(".channel-input")!;
+    name.value = "plan";
+    name.dispatchEvent(new Event("input"));
+    find(".channel-form .btn.primary")!.click();
+    await flush();
+    panel.openChannelSettings("p", "c-plan");
+    drawBoth();
+    const row = find(".channel-undo")!;
+    const held = hold("channel_people");
+    try {
+      find(".channel-access-private")!.click();
+      drawBoth();
+      const bo = document.querySelector<HTMLInputElement>('.channel-settings-panel .channel-person[value="m1"]')!;
+      bo.checked = true;
+      bo.dispatchEvent(new Event("change"));
+      find(".channel-settings-save")!.click();
+      await flush();
+      drawBoth();
+      expect(find(".channel-undo")).toBeNull();
+      row.click();
+      await flush();
+      expect(ran("channel_remove")).toEqual([]);
+      held.answer();
+      await flush();
+    } finally {
+      held.real();
+    }
+    drawBoth();
+    await press(find(".channel-undo"));
+    expect(shown()).not.toContain("plan");
+  });
+
   it("stops saying a channel was removed once there is one of that name again", async () => {
     await start();
     await press(remove());
