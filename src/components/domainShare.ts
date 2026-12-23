@@ -8,13 +8,8 @@ import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
 import { roleLabel } from "../directoryLogic";
+import { ROLES } from "../room";
 import { domainHelp, joinedLabel, NOT_SET_UP, removeQuestion, removedNote, typedDomain, type SharingDomain, type SharingDomains } from "../domainShareLogic";
-
-const ROLES = [
-  { role: "owner", label: "Owner" },
-  { role: "collaborator", label: "Collaborator" },
-  { role: "viewer", label: "Viewer" },
-] as const;
 
 /** Project id → its domains; "off" when it isn't on the server; null while a first read failed. */
 const lists = new Map<string, SharingDomains | "off" | null>();

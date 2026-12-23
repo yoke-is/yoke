@@ -542,6 +542,18 @@ mod tests {
             "port 22 is another entry"
         );
         assert!(known_in(&file, "hashed.local").unwrap());
+        // The name a Mac was typed by keeps its capitals; ssh looks its key up without them.
+        let target = Target {
+            user: None,
+            host: "10.0.0.7".into(),
+            port: 22,
+            alias: None,
+            proxied: false,
+            user_files: vec![file.clone()],
+            global_files: vec![],
+        };
+        let name = super::super::known_name(&at(Some("Hashed.local")), &target);
+        assert!(known_in(&file, &name).unwrap(), "{name} is hashed here");
         assert!(!known_in(&file, "other.local").unwrap());
         assert!(!known_in(&dir.path().join("none"), "plain.local").unwrap());
         let files = [dir.path().join("missing"), file.clone()];
