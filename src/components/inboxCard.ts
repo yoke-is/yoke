@@ -19,6 +19,7 @@ import { kitchenLabel, type Project, type UiError } from "../logic";
 import type { InboxItem } from "../inboxLogic";
 import type { TaskNews } from "../taskNews";
 import { closeX } from "./closeX";
+import { leaveInboxFor } from "./inboxArrival";
 
 /** `approved` runs once Approve has recorded the approval, even if the card was closed by then.
  *  `card` is set on a question asked inside another card's conversation: it opens that one. */
@@ -296,6 +297,7 @@ export async function takeToChat(source: CardSource): Promise<boolean> {
     return true;
   }
   closeInboxCard();
+  leaveInboxFor(p.id);
   setMode({ kind: "view" });
   select(p.id);
   showChannel(p.id, channel || GENERAL);

@@ -1,0 +1,100 @@
+// Headless check: opening another project's task from the Inbox names that project over its Board and
+// its chat, in a wide and a narrow window, and Back to Inbox returns to the same search and scroll.
+//   python3 scripts/check-ui.py -- node dev/inboxArrival.check.mjs OUT_DIR
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright-core';
+
+const out = process.argv[2] ?? '.';
+const tag = process.env.SHOT_TAG ? `-${process.env.SHOT_TAG}` : '';
+const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
+try {
+  for (const width of [1280, 760]) {
+    const page = await browser.newPage({ viewport: { width, height: 620 }, deviceScaleFactor: 2 });
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.goto(`${process.env.YOKE_MOCK_URL}?shared&drodio=needs&needs=30&signedin=1&silent=1&update=none`);
+    await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+    // A project's tasks are read once it has been opened (or a minute after launch): open the other, then the first.
+    await page.evaluate(async () => {
+      const app = await import('/src/app.ts');
+      const first = app.state.selected;
+      app.select('01SEEDSHARED');
+      app.select(first);
+    });
+    await page.locator('nav.side').getByRole('button', { name: /^Inbox/ }).click();
+    const list = page.locator('main.inbox');
+    const theirs = list.locator("section[aria-label='Tasks that need you'] .inbox-item").filter({ has: page.locator('.inbox-project', { hasText: /^DROdio$/ }) }).first();
+    await theirs.waitFor();
+    const bar = page.locator('.inbox-arrival');
+
+    // Scrolled: the row is brought to the middle of the list, and Back finds it there again.
+    // Not scrollIntoView, which can scroll the page behind the window too.
+    const top = await theirs.evaluate((el) => {
+      const main = el.closest('main');
+      main.scrollTop += el.getBoundingClientRect().top - main.getBoundingClientRect().top - main.clientHeight / 2;
+      return main.scrollTop;
+    });
+    await page.screenshot({ path: `${out}/${width}-1-inbox${tag}.png` });
+    await theirs.click();
+    await page.locator('main.board').waitFor();
+    // The card opens once the Board has read its tasks.
+    await page.locator('.drawer').first().waitFor();
+    await page.screenshot({ path: `${out}/${width}-2-task${tag}.png` });
+    if (tag === '-before') { await page.close(); continue; }
+    assert.ok(top > 100, `the Inbox was scrolled (${top})`);
+    assert.equal(await bar.locator('strong').textContent(), 'DROdio');
+    const seen = await bar.locator('strong').evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return { shown: el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)), size: parseFloat(getComputedStyle(el).fontSize) };
+    });
+    assert.deepEqual(seen, { shown: true, size: 20 }, 'the name is on top, in large type');
+    await page.getByRole('button', { name: 'Chat', exact: true }).click();
+    await page.locator('main.chat').waitFor();
+    assert.equal(await bar.locator('strong').textContent(), 'DROdio', 'it stays over the chat');
+    await page.screenshot({ path: `${out}/${width}-3-chat${tag}.png` });
+    await bar.getByRole('button', { name: 'Back to Inbox' }).click();
+    await list.waitFor();
+    await page.waitForTimeout(500);
+    assert.equal(await list.evaluate((el) => el.scrollTop), top, 'Back returns to the same scroll');
+    assert.equal(await bar.count(), 0);
+    await page.screenshot({ path: `${out}/${width}-4-back${tag}.png` });
+
+    // Searched: leaving the Inbox ends its search, and Back brings it back.
+    await list.getByRole('searchbox').fill('DROdio');
+    const rows = await list.locator('.inbox-item').count();
+    await theirs.click();
+    await bar.waitFor();
+    await bar.getByRole('button', { name: 'Back to Inbox' }).click();
+    assert.equal(await list.getByRole('searchbox').inputValue(), 'DROdio');
+    assert.equal(await list.locator('.inbox-item').count(), rows);
+    await list.getByRole('searchbox').fill('');
+
+    // An item in the project that was already open says nothing.
+    await list.locator("section[aria-label='Tasks that need you'] .inbox-item").filter({ has: page.locator('.inbox-project', { hasText: /^Yoke$/ }) }).first().click();
+    await page.locator('main.board').waitFor();
+    assert.equal(await bar.count(), 0, 'no strip for the project already open');
+
+    // A project's own row opens it on whatever view was up: the strip has its row over each of them.
+    for (const view of ['chat', 'board', 'library', 'memory', 'deploy', 'shipped']) {
+      await page.evaluate(async (v) => {
+        const app = await import('/src/app.ts');
+        app.select('01SEEDLOCAL');
+        app.setView(v);
+        app.setMode({ kind: 'inbox' });
+      }, view);
+      await list.locator("section[aria-label='Projects that need you'] .inbox-item").filter({ hasText: /DROdio/ }).click();
+      await bar.waitFor();
+      const at = await page.evaluate(() => {
+        const box = (s) => document.querySelector(s).getBoundingClientRect();
+        const [strip, tools, main, back] = [box('.inbox-arrival'), box('.app-bar'), box('.window > main'), box('.inbox-arrival-back')];
+        return { left: strip.left - tools.left, right: strip.right - tools.right, above: strip.top - tools.bottom, height: strip.height, below: main.top - strip.bottom, bottom: main.bottom - innerHeight, backInside: back.right < strip.right };
+      });
+      assert.deepEqual(at, { left: 0, right: 0, above: 0, height: 48, below: 0, bottom: 0, backInside: true }, `${width}px ${view}`);
+    }
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+  console.log('ok inbox arrival');
+} finally {
+  await browser.close();
+}
