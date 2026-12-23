@@ -87,16 +87,30 @@ async function check(kind, name) {
     }
 
     // The keyboard: onto the name, Tab to Message, Shift+Tab back, and Enter on Message opens the conversation.
+    // A Mac's WebKit reaches buttons with Option+Tab.
+    const [tab, back] = name === 'webkit' ? ['Alt+Tab', 'Alt+Shift+Tab'] : ['Tab', 'Shift+Tab'];
     await pill.evaluate((el) => { el.previousElementSibling.tabIndex = -1; el.previousElementSibling.focus(); });
-    await page.keyboard.press(name === 'webkit' ? 'Alt+Tab' : 'Tab');
+    await page.keyboard.press(tab);
     assert.equal(await pill.evaluate((el) => el === document.activeElement), true, 'Tab lands on the name');
     await card.waitFor();
-    await page.keyboard.press('Tab');
+    await page.keyboard.press(tab);
     assert.equal(await card.getByRole('button').evaluate((el) => el === document.activeElement), true, 'Tab reaches Message');
     await page.screenshot({ path: join(output, `${name}-3-keyboard.png`) });
-    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press(back);
     assert.equal(await pill.evaluate((el) => el === document.activeElement), true, 'Shift+Tab goes back to the name');
-    await page.keyboard.press('Tab');
+    // Tab from Message goes on to what follows the name, as if the card weren't there.
+    await page.keyboard.press(tab);
+    await page.keyboard.press(tab);
+    await gone('Tab from Message closes the card');
+    const next = await page.evaluate(() => { window.__after = document.activeElement; return document.activeElement.outerHTML.slice(0, 120); });
+    await page.keyboard.press(back);
+    assert.equal(await pill.evaluate((el) => el === document.activeElement), true, `Shift+Tab from what followed comes back to the name: ${next}`);
+    await page.keyboard.press(tab);
+    assert.equal(await page.evaluate(() => document.activeElement === window.__after && document.activeElement !== document.body), true, 'the same control follows the name with no card up');
+    console.log(`${name}: after Message comes ${next}`);
+    await page.keyboard.press(back);
+    await card.waitFor();
+    await page.keyboard.press(tab);
     await page.keyboard.press('Enter');
     await page.locator('aside.dm-panel').waitFor();
     await gone('Message closes the card');

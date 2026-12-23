@@ -303,6 +303,35 @@ describe("a person's card", () => {
     expect(card()).toBeNull();
   });
 
+  it("moves off the names an @ offers above the message box", () => {
+    const { pill } = line(sam, 400);
+    const names = document.createElement("ul");
+    names.className = "mentions";
+    document.body.append(names);
+    over(pill);
+    rest();
+    expect(card()!.style.top).toBe("234px");
+    at(names, 200, 200, 600, 180);
+    names.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    expect(card()!.style.top).toBe("426px");
+  });
+
+  it.each(["menu", "dialog"])("closes when a %s opens from the keyboard, but not for the message box", (role) => {
+    const { pill } = line(sam);
+    const box = document.createElement("textarea");
+    const popup = document.createElement("div");
+    const item = document.createElement("button");
+    popup.setAttribute("role", role);
+    popup.append(item);
+    document.body.append(box, popup);
+    over(pill);
+    rest();
+    box.focus();
+    expect(card()).not.toBeNull();
+    item.focus();
+    expect(card()).toBeNull();
+  });
+
   it("leaves the name itself as it was drawn, with no tooltip to show over the card", () => {
     const { pill } = line(sam);
     const drawn = pill.cloneNode(true);
@@ -378,6 +407,21 @@ describe("a person's card by keyboard", () => {
     expect(card()).toBeNull();
     rest(5000);
     expect(card()).toBeNull();
+  });
+
+  it("takes Option+Tab too, which is how a Mac's web view reaches buttons", () => {
+    const { pill } = line(sam);
+    tabTo(pill);
+    rest();
+    const message = card()!.querySelector("button")!;
+    expect(key(pill, "Tab", { altKey: true }).defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(message);
+    key(message, "Tab", { altKey: true, shiftKey: true });
+    expect(document.activeElement).toBe(pill);
+    // ⌘Tab and ⌃Tab are the system's and the app's.
+    expect(key(pill, "Tab", { ctrlKey: true }).defaultPrevented).toBe(false);
+    expect(key(pill, "Tab", { metaKey: true }).defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(pill);
   });
 
   it("still opens when the pointer moves elsewhere meanwhile", () => {

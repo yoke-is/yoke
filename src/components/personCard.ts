@@ -21,8 +21,8 @@ export const CARD_LEAVE_MS = 250;
 const PILL = ":is(.person-pill, .person-mention)[data-person-role]";
 /** The picture beside a name on a message. */
 const FACE = ".who > .member-avatar";
-/** Where words are written: the card never covers these. */
-const WRITING = ".composer-wrap, .dm-compose, .vc";
+/** Where words are written, and the names an @ offers there: the card never covers these. */
+const WRITING = ".composer-wrap, .dm-compose, .vc, .mentions";
 const FIELD = "input, textarea, [contenteditable=''], [contenteditable='true']";
 
 /** Which of a person's names in the page one is: the same message can be in the chat and in the thread
@@ -212,8 +212,8 @@ function press(e: Event) {
 function focusIn(e: FocusEvent) {
   if (shown && e.target instanceof Node && shown.el.contains(e.target)) return dontLeave();
   const name = nameAt(e.target);
-  // A dialog that opens takes the focus with it.
-  if (shown && name?.pill !== shown.pill && (shown.keys || (e.target instanceof Element && e.target.closest("dialog, [role='dialog']")))) close();
+  // A dialog or menu that opens takes the focus with it.
+  if (shown && name?.pill !== shown.pill && (shown.keys || (e.target instanceof Element && e.target.closest("dialog, [role='dialog'], [role='menu']")))) close();
   if (name) elsewhere(name.pill);
   if (name && name.pill === name.beside && name.pill.matches(":focus-visible")) want(name.pill, name.pill, true);
   else if (!name) {
@@ -241,18 +241,19 @@ function keyDown(e: KeyboardEvent) {
     if (next) quiet = keyOf(next);
     return;
   }
-  if (e.key !== "Tab" || e.metaKey || e.ctrlKey || e.altKey) return;
+  // With Option too: that is how a Mac's web view reaches buttons.
+  if (e.key !== "Tab" || e.metaKey || e.ctrlKey) return;
   if (document.activeElement === pill && !e.shiftKey) {
     const message = el.querySelector("button");
     if (!message) return;
     e.preventDefault();
     message.focus();
   } else if (el.contains(document.activeElement)) {
-    // The card is last in the page, so the browser goes on from the name, where the reader was.
-    if (e.shiftKey) {
-      e.preventDefault();
-      pill.focus();
-    } else close(true);
+    // The card is last in the page. Back on the name before the browser acts on the key, Tab goes on
+    // to what follows the name.
+    pill.focus();
+    if (e.shiftKey) e.preventDefault();
+    else close(true);
   }
 }
 
