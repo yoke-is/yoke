@@ -456,6 +456,8 @@ export function textBox(opts: { label: string; className?: string; marks?: (word
     disabled: {
       get: () => off,
       set: (d: unknown) => {
+        // Every draw of the chat says it again, and Chromium lays the whole page out at each write.
+        if (off === !!d) return;
         off = !!d;
         box.setAttribute("contenteditable", off ? "false" : "plaintext-only");
         if (off) box.setAttribute("aria-disabled", "true");

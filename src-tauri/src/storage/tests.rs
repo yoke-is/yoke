@@ -220,6 +220,31 @@ fn postgres_round_trip() {
     assert_eq!(store.storage(id).unwrap(), Plan::default());
 }
 
+#[test]
+fn forgetting_a_project_unasked_removes_its_own_keychain_entry_only() {
+    let rig = crate::bridge::tests::Rig::new();
+    let b = &rig.bridge;
+    let plan = Plan {
+        chat: Chat::WebDav,
+        ..Plan::default()
+    };
+    // As an add leaves them once `prepare` has saved the credentials.
+    for id in ["NEW", "OTHER"] {
+        let kitchen = KitchenRef {
+            host: "local".into(),
+            name: "example".into(),
+        };
+        b.store()
+            .add_with_storage(id.into(), id, &format!("/{id}"), kitchen, plan)
+            .unwrap();
+        keychain::set(SERVICE, id, b"{}").unwrap();
+    }
+    // What an add that can't be logged runs.
+    crate::project_forget::remove_unasked(b, "NEW").unwrap();
+    assert!(keychain::get(SERVICE, "NEW").unwrap().is_none());
+    assert!(keychain::get(SERVICE, "OTHER").unwrap().is_some());
+}
+
 fn responses(
     replies: Vec<(&'static str, &'static str)>,
 ) -> (String, std::sync::mpsc::Receiver<String>) {
