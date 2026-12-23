@@ -6,13 +6,13 @@ export interface ReplyReference {
   id: string;
   /** Stable event identity, independent of the reply's current position in the thread. */
   source: string;
+  /** The quote a thread gives every message written in it, not a message the person chose to answer:
+   *  `free_of_agents` in src-tauri/src/chat/people.rs reads it. */
+  thread?: true;
   from: string;
   text: string;
   /** Which image of the message (from 1) the reply is about, when it is about one. */
   image?: number;
-  /** The quote a thread gives every message written in it, not a message the person chose to answer:
-   *  `free_of_agents` in src-tauri/src/chat/people.rs reads it. */
-  thread?: true;
 }
 
 export const MAX_QUOTE = 8000;
@@ -35,8 +35,8 @@ export function decodeReply(context: string | undefined): ReplyReference | null 
       || typeof meta.from !== "string" || meta.from.length > 256 || typeof meta.text !== "string" || meta.text.length > MAX_QUOTE
       || (meta.image !== undefined && !(Number.isInteger(meta.image) && meta.image >= 1 && meta.image <= 999))) return null;
     const ref: ReplyReference = { id: meta.id, source: meta.source, from: meta.from, text: meta.text };
-    if (meta.image !== undefined) ref.image = meta.image;
     if (meta.thread === true) ref.thread = true;
+    if (meta.image !== undefined) ref.image = meta.image;
     return ref;
   } catch {
     return null;
