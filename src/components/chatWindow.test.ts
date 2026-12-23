@@ -127,6 +127,33 @@ it("reaches back to an old message shown from elsewhere", async () => {
   expect(view.querySelector(".chat-later")?.textContent).toBe(`Show ${CHAT_PAGE} later (${500 - CHAT_PAGE} more)`);
 });
 
+it("takes a shown message's highlight away after two seconds, and does nothing once the page is gone", async () => {
+  const { chat } = await import("../chat");
+  const { chatView, showInChat, dropScrollers } = await import("./chatView");
+  dropScrollers(new Set());
+  chat.threads.set("w", thread(3));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const highlit = () => chatView(p as never).querySelector('[data-msg="t1#0"]')!.classList.contains("shown");
+    chatView(p as never);
+    // A message is shown only once the project's channels are read.
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    showInChat("w", "t1#0");
+    expect(highlit()).toBe(true);
+    vi.advanceTimersByTime(2000);
+    expect(highlit()).toBe(false);
+    showInChat("w", "t1#0");
+    expect(highlit()).toBe(true);
+    // As a test file's environment is torn down: what was scheduled still runs, with no page to look at.
+    vi.stubGlobal("document", undefined);
+    vi.stubGlobal("CSS", undefined);
+    expect(() => vi.advanceTimersByTime(2000)).not.toThrow();
+  } finally {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+});
+
 it("keeps grouped recipients together at the page edge and follows each recipient's links", async () => {
   const { chat } = await import("../chat");
   const { chatView, CHAT_OPENING, showInChat, dropScrollers } = await import("./chatView");

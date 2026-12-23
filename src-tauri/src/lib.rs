@@ -1731,32 +1731,11 @@ async fn remove_project(
                 };
                 format!("Its Library couldn't be deleted; you can delete its files in {shown}.")
             });
+        // Only here, where the person was asked: a past sketch can be the only copy.
         if let Err(e) = sketch_history::forget_project(b.store().dir(), &id) {
             eprintln!("yoke: couldn't delete the removed project's sketch history: {e}");
         }
-        // The project is gone either way; stale names only take a little space.
-        let _ = agents::forget_project(b.store(), &id);
-        if let Err(e) = channels::forget(b.store().dir(), &id) {
-            eprintln!("yoke: couldn't forget the removed project's channels: {e}");
-        }
-        if let Err(e) = session_members::forget_project(b.store(), &id, &b.host_author().name) {
-            eprintln!("yoke: couldn't disconnect the removed project's sessions: {e}");
-        }
-        if let Err(e) = owners::forget_project(b.store(), &id) {
-            eprintln!("yoke: couldn't move the removed project's owners to the past: {e}");
-        }
-        if let Err(e) = hired_on::forget_project(b.store(), &id) {
-            eprintln!("yoke: couldn't forget the removed project's agents' accounts: {e}");
-        }
-        if let Err(e) = agent_autonomy::forget_project(b.store().dir(), &id) {
-            eprintln!("yoke: couldn't clear the removed project's agents' autonomy: {e}");
-        }
-        if let Err(e) = limit_move::forget_ticket_routes(b.store(), &id) {
-            eprintln!("yoke: couldn't forget the removed project's ticket routes: {e}");
-        }
-        if let Err(e) = agent_models::forget_project(b.store(), &id) {
-            eprintln!("yoke: couldn't forget the removed project's model choices: {e}");
-        }
+        project_forget::forget_records(b, &id);
         close_removed_project(r, shares, live_streams, stop_streams, id);
         Ok(library)
     })
@@ -11815,6 +11794,7 @@ mod tests {
         let kept = crate::sketch::Draft {
             scene: r#"{"type":"excalidraw","elements":[],"files":{}}"#.into(),
             note: "Move the heading".into(),
+            channel: None,
             entry: None,
         };
         let id = super::sketch_project(&store, &g, room).unwrap();

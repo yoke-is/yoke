@@ -297,6 +297,8 @@ jobs:
         run: python3 scripts/check-ui.py --timeout 300 -- node dev/largeThread.check.mjs
       - name: Chat writes no scroll position while the reader scrolls
         run: python3 scripts/check-ui.py --timeout 240 -- node dev/chatWheelNoWrites.check.mjs
+      - name: Show earlier holds a reader's place as a picture arrives below
+        run: python3 scripts/check-ui.py --timeout 180 -- node dev/chatEarlierPicture.check.mjs
       - name: Every release scene captures
         run: python3 scripts/check-ui.py --timeout 300 -- node scripts/screenshots/release-features.mjs --all --out "$RUNNER_TEMP/release-scenes"
       - uses: actions/upload-artifact@v4
@@ -346,6 +348,8 @@ jobs:
           node dev/webMacBanner.check.mjs "$RUNNER_TEMP/web-app/banner" || failed="$failed webMacBanner"
           node dev/webStart.check.mjs "$RUNNER_TEMP/web-app/start" || failed="$failed webStart"
           python3 scripts/check-ui.py --timeout 120 -- node dev/webPhoneTaps.check.mjs "$RUNNER_TEMP/web-app/phone" || failed="$failed webPhoneTaps"
+          node dev/webArrival.check.mjs "$RUNNER_TEMP/web-app/arrival" || failed="$failed webArrival"
+          node dev/webShell.check.mjs "$RUNNER_TEMP/web-app/shell" || failed="$failed webShell"
           [ -z "$failed" ] || { echo "::error::Failed:$failed"; exit 1; }
       - name: Web project check
         if: github.event_name != 'pull_request'
@@ -402,7 +406,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.app_bar_fit == 'true'
     runs-on: macos-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -422,6 +426,8 @@ jobs:
       # macOS goes on scrolling a page a slow redraw froze; only the Mac's own WebKit does that.
       - name: Chat keeps the reader's scroll through a slow redraw
         run: python3 scripts/check-ui.py --timeout 240 -- node dev/chatFrozenScroll.check.mjs
+      - name: The message being read stays put through long glides while everything arrives
+        run: python3 scripts/check-ui.py --timeout 240 -- node dev/chatLongStill.check.mjs
 
   build-and-test:
     name: build-and-test (${{ matrix.name }})

@@ -271,15 +271,15 @@ app_checks_case() { # the check that fails, or none; then the status the step sh
   ) > /dev/null
   local got=$? ran
   ran=$(sort "$output" | paste -sd' ' -)
-  if [ "$got" = "$2" ] && [ "$ran" = "webMacBanner.check webPhoneTaps.check webStart.check" ]; then
-    echo "ok   web app checks with $1 broken: all three run, exit $2"
+  if [ "$got" = "$2" ] && [ "$ran" = "webArrival.check webMacBanner.check webPhoneTaps.check webShell.check webStart.check" ]; then
+    echo "ok   web app checks with $1 broken: all five run, exit $2"
   else
-    echo "FAIL web app checks with $1 broken must run all three and exit $2, ran [$ran] and exited $got"
+    echo "FAIL web app checks with $1 broken must run all five and exit $2, ran [$ran] and exited $got"
     fail=1
   fi
 }
 app_checks_case none 0
-for name in webMacBanner webStart webPhoneTaps; do app_checks_case "$name" 1; done
+for name in webMacBanner webStart webPhoneTaps webArrival webShell; do app_checks_case "$name" 1; done
 # The slowest check needs the relay and stays in the merge queue, which keeps a PR's run short.
 if grep -A1 'name: Web project check' <<<"$web_job" | grep -qF "if: github.event_name != 'pull_request'"; then
   echo "ok   web-project leaves the web project check to the merge queue"
