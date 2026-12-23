@@ -444,6 +444,7 @@ const HOST_ONLY: &[&str] = &[
     "memories_list",
     "memory_feedback",
     "memory_forget",
+    "memory_keep",
     "memory_noise",
     "memory_others",
     "memory_read",
@@ -5705,6 +5706,30 @@ async fn memory_save(
     .await
 }
 
+/// Save a memory Sparkle found, because the host pressed Keep: the only way a find reaches agents.
+/// Returns it as saved.
+#[tauri::command]
+async fn memory_keep(
+    b: State<'_, Bridge>,
+    id: String,
+    provider: storage::Memories,
+    moment: String,
+    key: String,
+    text: String,
+) -> R<beads::SavedMemory> {
+    blocking(&b, move |b| {
+        let (dir, _) = memory_store::current(b.store().dir()).map_err(BridgeError::Invalid)?;
+        let host = b.host_author().name;
+        let kept = sparkle::to_keep(&dir, &id, &moment, &key, &text, &host, chat::now_ms())
+            .map_err(BridgeError::Invalid)?;
+        b.store().with_memory(&id, provider, || {
+            beads::keep(b, &b.store().get_project(&id)?, &kept, &host)
+        })?;
+        Ok(kept)
+    })
+    .await
+}
+
 /// Delete a saved memory under the host's name, returning it as it was for Undo.
 #[tauri::command]
 async fn memory_forget(
@@ -9642,6 +9667,7 @@ pub fn run() {
             memories_list,
             memory_save,
             memory_forget,
+            memory_keep,
             memory_restore,
             memory_feedback,
             memory_noise,

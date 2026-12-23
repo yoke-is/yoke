@@ -9,7 +9,7 @@ import type { Bead } from "../boardLogic";
 import { button, focusKeyed, h } from "../dom";
 import type { Project, UiError } from "../logic";
 import { isGuestIn } from "../role";
-import { categoryOf, chatKey, creatorsIn, creditLine, kindLabel, kindsIn, memoryItems, passes, passesKind, missingNote, savedItems, type Category, type Filter, type Item, type MemoryState, type MomentFeedback, type SavedMemory } from "../memoryLogic";
+import { categoryOf, chatKey, creatorsIn, creditLine, keptKey, kindLabel, kindsIn, memoryItems, passes, passesKind, missingNote, savedItems, type Category, type Filter, type Item, type MemoryState, type MomentFeedback, type SavedMemory } from "../memoryLogic";
 import { mapGraph, visit, type MemoryGraph, type MemoryNavigation, type Thought } from "../memoryMapLogic";
 import { keepFocus, memoryMap, disposeMemoryMap, thoughtPanel, type ThoughtActions } from "./memoryMap";
 import { memoryLinks } from "../memoryLinksLogic";
@@ -398,6 +398,36 @@ function undoForget(p: Project): Promise<void> {
   }).finally(() => restoring.delete(id));
 }
 
+/** Finds being kept, by project and moment, so a second click doesn't save twice. */
+const keeping = new Set<string>();
+
+/** Save a find as a memory, which agents read from then on. Its row becomes the saved one. */
+function keep(p: Project, it: Item): Promise<void> {
+  const id = draftKey(p.id, it.id);
+  if (keeping.has(id)) return Promise.resolve();
+  keeping.add(id);
+  render();
+  const who = account();
+  const key = keptKey(it.id);
+  return queue(p, async () => {
+    // The find is this account's: it isn't there for whoever signed in meanwhile.
+    if (who !== account()) return;
+    let memory: SavedMemory;
+    try {
+      memory = await call<SavedMemory>("memory_keep", { id: p.id, provider: provider(p), moment: it.id, key, text: it.text });
+    } catch (e) {
+      const got = who === account() ? loaded.get(p.id) : undefined;
+      if (got) (got.failed ??= new Map()).set(key, `Couldn't keep "${it.text}": ${(e as UiError).message}`);
+      return;
+    }
+    const got = loaded.get(p.id);
+    got?.failed?.delete(key);
+    if (got && Array.isArray(got.saved)) got.saved = [...got.saved.filter((m) => m.key !== key), memory];
+    // A read that began before the save would land without it.
+    if (got?.refreshing) await reloadSaved(p, "Kept", who);
+  }).finally(() => { keeping.delete(id); render(); });
+}
+
 function save(p: Project, key: string, text: string, priority: number | null): Promise<void> {
   const mine = session;
   const who = account();
@@ -537,7 +567,9 @@ export function memoryView(p: Project): HTMLElement {
   const got = loaded.get(p.id) ?? { memory: "loading", beads: [], saved: "loading" };
   const m = got.memory;
   const known = new Set(got.beads.map((b) => b.id));
-  const found = m !== "loading" && m.state === "ready" ? memoryItems(m.moments.filter((item) => !m.feedback?.some((action) => action.moment === item.id)), known, "all") : [];
+  // A find someone kept shows once, as the saved memory; deleting that brings the find back.
+  const kept = new Set(Array.isArray(got.saved) ? got.saved.map((s) => s.key) : []);
+  const found = m !== "loading" && m.state === "ready" ? memoryItems(m.moments.filter((item) => !kept.has(keptKey(item.id)) && !m.feedback?.some((action) => action.moment === item.id)), known, "all") : [];
   const allSaved = Array.isArray(got.saved) ? savedItems(got.saved, known, "all") : [];
   const everything = [...allSaved, ...found];
   const graphFor = (items: Item[]) => mapGraph(items, got.beads, here.turns, chat.threads.get(p.id) ?? [], p.name, p.id);
@@ -901,6 +933,13 @@ function timeline(p: Project, items: Item[], selected: string | null, guest: boo
       dismiss.disabled = feedbackPending.has(p.id) || !!loaded.get(p.id)?.finding;
       dismiss.title = "Hide this find locally. You can undo it in Dismissed finds.";
     }
+    const got = loaded.get(p.id);
+    const keepIt = guest ? null : focusKeyed(button(keeping.has(draftKey(p.id, it.id)) ? "Keeping…" : "Keep", () => void keep(p, it), "mem-keep"), `mem-keep-${it.id}`, `mem-row-${it.id}`);
+    if (keepIt) {
+      // Until the saved memories are read, this one may be kept already, and edited since.
+      keepIt.disabled = !Array.isArray(got?.saved) || !!got.old || keeping.has(draftKey(p.id, it.id));
+      keepIt.title = "Save this as a memory. Every agent on this project reads saved memories; finds you don't keep never reach them.";
+    }
     const row = h(
       "li",
       { class: `mem-row ${it.category}${selected === `item:${it.id}` ? " on" : ""}`, "data-id": it.id, "data-thought": `item:${it.id}` },
@@ -911,7 +950,7 @@ function timeline(p: Project, items: Item[], selected: string | null, guest: boo
           explore(p.id, `item:${it.id}`);
         }, { project: p.id, source: "sparkle", text: it.text }) : null,
         credit(it, true),
-        dismiss,
+        guest ? null : h("div", { class: "mem-find-actions" }, keepIt, dismiss),
       ),
     );
     list.append(keyedRow(row, it.id));
@@ -922,6 +961,7 @@ function timeline(p: Project, items: Item[], selected: string | null, guest: boo
 /** For tests. */
 export function resetMemory() {
   dismissedOpen = false;
+  keeping.clear();
   readFor = undefined;
   draftsOf = null;
   parked = null;

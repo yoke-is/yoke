@@ -3065,6 +3065,13 @@ mockIPC(async (cmd, args) => {
       localStorage.setItem(MEMORIES_KEY, JSON.stringify([...rest, { key: a.key, text, priority: a.priority ?? null, said }]));
       return null;
     }
+    case "memory_keep": {
+      const found = foundMoments(String(a.id)).find((moment) => moment.id === a.moment);
+      if (!found) throw { kind: "invalid", message: "That found moment is no longer available." };
+      const kept: SavedMemory = { key: String(a.key), text: String(a.text), priority: null, said: { by: found.human ?? "AD", at: found.at, message: found.message ?? null } };
+      localStorage.setItem(MEMORIES_KEY, JSON.stringify([...memories().filter((m) => m.key !== a.key), kept]));
+      return kept;
+    }
     case "memory_forget": {
       const was = memories().find((m) => m.key === a.key);
       if (!was) throw { kind: "invalid", message: `nothing is saved as mem:${a.key}` };

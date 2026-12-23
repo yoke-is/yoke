@@ -1323,6 +1323,43 @@ pub fn cached(dir: &Path, project: &str) -> MemoryState {
     }
 }
 
+/// Find `moment` as a memory to save as `key`, worded as it was shown: credited to the person
+/// behind it, or to `host`, who chose to keep it, when an agent said it unasked.
+pub fn to_keep(
+    dir: &Path,
+    project: &str,
+    moment: &str,
+    key: &str,
+    text: &str,
+    host: &str,
+    now: u64,
+) -> Result<crate::beads::SavedMemory, String> {
+    let MemoryState::Ready {
+        moments, feedback, ..
+    } = cached(dir, project)
+    else {
+        return Err("No found moments are available yet.".into());
+    };
+    let found = moments
+        .into_iter()
+        .find(|m| m.id == moment && !feedback.iter().any(|f| f.moment == moment))
+        .ok_or("That found moment is no longer available.")?;
+    let (by, at) = match found.human {
+        Some(human) => (human, found.at),
+        None => (host.to_string(), now),
+    };
+    Ok(crate::beads::SavedMemory {
+        key: key.into(),
+        text: text.into(),
+        priority: None,
+        said: Some(crate::said::Said {
+            by,
+            at: at - at % 60_000,
+            message: found.message,
+        }),
+    })
+}
+
 /// The chat without the agents' conversations with each other: what goes for a project whose
 /// host hasn't allowed them to be sent. Replies in the project's own chat stay.
 pub fn without_agent_chat(events: Vec<Event>) -> Vec<Event> {
@@ -2773,6 +2810,45 @@ mod tests {
             })
         }
     }
+    #[test]
+    fn a_kept_find_credits_its_person_or_whoever_kept_what_an_agent_said() {
+        let dir = tempfile::tempdir().unwrap();
+        let moment = |id: &str, human: Option<&str>| Moment {
+            id: id.into(),
+            kind: "decision".into(),
+            title: None,
+            text: "Ship at 5%".into(),
+            speaker: ViewSpeaker {
+                key: "agent:Eng".into(),
+                name: "Eng".into(),
+            },
+            at: 90_000,
+            turn_ids: vec![],
+            human: human.map(String::from),
+            message: Some("m1".into()),
+            library_item: None,
+        };
+        let cache = Cache {
+            moments: vec![moment("a", Some("Kim")), moment("b", None)],
+            ..Cache::default()
+        };
+        write_json(&dir.path().join("memory/p.json"), &cache).unwrap();
+        let keep = |id: &str| to_keep(dir.path(), "p", id, "find-x", "Ship at 5%", "Pat", 200_000);
+        let said = |by: &str, at| {
+            Some(crate::said::Said {
+                by: by.into(),
+                at,
+                message: Some("m1".into()),
+            })
+        };
+        assert_eq!(keep("a").unwrap().said, said("Kim", 60_000));
+        assert_eq!(keep("b").unwrap().said, said("Pat", 180_000));
+        // One that is gone, or was dismissed, can't be kept from a page drawn before that.
+        assert!(keep("c").is_err());
+        feedback(dir.path(), "p", "a", true, None, "Ada", ON).unwrap();
+        assert!(keep("a").is_err());
+    }
+
     #[test]
     fn feedback_survives_stream_replay_restart_and_opt_out() {
         let dir = tempfile::tempdir().unwrap();

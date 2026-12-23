@@ -25,6 +25,7 @@ let saved: { key: string; text: string; priority: number | null; said: Said }[] 
 ];
 /** Who signedInPerson() says is signed in, by user id; null is signed out. */
 let account: string | null = "ana";
+let keepFails = false;
 /** What an earlier launch read of the saved memories, and what a new read of them waits for. */
 let kept: typeof saved | null = null;
 let holdList: Promise<void> | null = null;
@@ -82,6 +83,13 @@ vi.mock("../app", () => ({
       const was = saved.find((m) => m.key === a?.key)!;
       saved = saved.filter((m) => m !== was);
       return was;
+    }
+    if (cmd === "memory_keep") {
+      if (holdForget) await holdForget;
+      if (keepFails) throw { kind: "failed", message: "bd is locked" };
+      const m = { key: String(a?.key), text: String(a?.text), priority: null, said: { by: "Pat", at: 1_000, message: null } };
+      saved = [...saved, m];
+      return m;
     }
     if (cmd === "memory_restore") {
       if (holdForget) await holdForget;
@@ -518,6 +526,69 @@ describe("the Memory view", () => {
     expect(el.querySelectorAll(".mem-timeline .mem-row.saved")).toHaveLength(2);
     answer();
     await flush();
+  });
+
+  describe("keeping a find", () => {
+    const before = saved;
+    let land = () => {};
+    beforeEach(() => {
+      calls.length = 0;
+      memory = { state: "ready", moments: [moment("mom_A", "decision", "Ship at 5%", "person:Pat", 1_000, "Pat")] };
+      holdForget = new Promise<void>((done) => { land = done; });
+    });
+    afterEach(() => { land(); holdForget = null; keepFails = false; saved = before; });
+    const keep = () => memoryView(p).querySelector<HTMLButtonElement>('[data-id="mom_A"] .mem-keep');
+    const savedRow = () => memoryView(p).querySelector('[data-id="mem:find-mom-a"]');
+
+    it("saves it only when someone presses Keep, then shows it once, as saved, until it is deleted", async () => {
+      await drawn();
+      expect(calls.some(([c]) => c === "memory_keep")).toBe(false);
+      keep()!.click();
+      expect([keep()!.textContent, keep()!.disabled]).toEqual(["Keeping…", true]);
+      land();
+      await flush();
+      expect(calls.filter(([c]) => c === "memory_keep")).toEqual([["memory_keep", { id: "p1", provider: "beads", moment: "mom_A", key: "find-mom-a", text: "Ship at 5%" }]]);
+      expect(keep()).toBeNull();
+      expect(savedRow()!.textContent).toContain("Ship at 5%");
+      savedRow()!.querySelector<HTMLButtonElement>(".mem-delete")!.click();
+      await flush();
+      expect(savedRow()).toBeNull();
+      expect(keep()!.disabled).toBe(false);
+    });
+
+    it("says why when it can't be saved, and leaves the find to try again", async () => {
+      keepFails = true;
+      await drawn();
+      keep()!.click();
+      land();
+      await flush();
+      expect(memoryView(p).textContent).toContain('Couldn\'t keep "Ship at 5%": bd is locked');
+      expect([keep()!.textContent, keep()!.disabled]).toEqual(["Keep", false]);
+    });
+
+    it("waits for the saved memories, which may hold it already", async () => {
+      let answer = () => {};
+      holdList = new Promise<void>((done) => { answer = done; });
+      try {
+        await drawn();
+        expect(keep()!.disabled).toBe(true);
+        answer();
+        await flush();
+        expect(keep()!.disabled).toBe(false);
+      } finally { answer(); holdList = null; }
+    });
+
+    it("is the host's: an invited Owner sees the find without Keep", async () => {
+      const { state } = await import("../app");
+      const as = state as { role: string };
+      const was = as.role;
+      as.role = "guest";
+      try {
+        await drawn();
+        expect(memoryView(p).querySelector('[data-id="mom_A"]')).not.toBeNull();
+        expect(keep()).toBeNull();
+      } finally { as.role = was; }
+    });
   });
 
   describe("the first read after Yoke opens", () => {

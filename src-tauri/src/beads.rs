@@ -1563,6 +1563,39 @@ fn remember_on(
 ) -> Result<()> {
     let said = credit(&saved(b, project, server)?, key, host, now);
     let args = remember_args(key, text, priority, Some(&said), host)?;
+    put(b, project, server, key, &args)
+}
+
+/// Save found memory `m`, which someone chose to keep, with who said it as `m` records. Agents
+/// read it from then on, as any memory `bd remember` saved.
+pub fn keep(b: &KitchenBridge, project: &Project, m: &SavedMemory, host: &str) -> Result<()> {
+    reaching(b, |moved| keep_with(b, project, m, host, moved))
+}
+
+fn keep_with(
+    b: &KitchenBridge,
+    project: &Project,
+    m: &SavedMemory,
+    host: &str,
+    moved: &Moved,
+) -> Result<()> {
+    let server = memory_server(b, project, moved.servers)?;
+    let args = remember_args(&m.key, &m.text, m.priority, m.said.as_ref(), host)?;
+    put(b, project, server.as_deref(), &m.key, &args)?;
+    if server.is_some() {
+        (moved.catch_up)(project);
+    }
+    Ok(())
+}
+
+/// Write the memory `args` (from `remember_args`) saves, wherever the project keeps them.
+fn put(
+    b: &KitchenBridge,
+    project: &Project,
+    server: Option<&dyn project_tasks::Server>,
+    key: &str,
+    args: &[String],
+) -> Result<()> {
     if let Some(server) = server {
         return project_tasks::board::remember(server, key, Some(&args[6]))
             .map_err(BridgeError::Refused);
@@ -4217,12 +4250,30 @@ mod tests {
         assert_eq!(caught.get(), 5);
         restore_with(&rig.bridge, &p, &was, "Pat", &moved).unwrap();
         assert_eq!(caught.get(), 6);
+        let found = SavedMemory {
+            key: "find-a".into(),
+            text: "[P0] Cap it at 2x (said by Boss, 2026-12-13 01:20 UTC)".into(),
+            priority: None,
+            said: Some(Said {
+                by: "Kim".into(),
+                at: 1_797_124_800_000,
+                message: Some("m1".into()),
+            }),
+        };
+        keep_with(&rig.bridge, &p, &found, "Pat", &moved).unwrap();
+        assert_eq!(caught.get(), 7);
+        // Words in the find itself can't give it a priority or another person's name.
+        assert_eq!(
+            server.memories()["find-a"],
+            "Cap it at 2x (said by Kim, 2026-12-13 01:20 UTC, yoke message m1)"
+        );
         // A change the server didn't take changed nothing to catch up with.
         server.refuse("viewer");
         assert!(write_with(&rig.bridge, &p, "p-1", &title, "Pat", &moved).is_err());
         assert!(set_priority_with(&rig.bridge, &p, "p-1", 1, &moved).is_err());
         assert!(remember_with(&rig.bridge, &p, "k", "x", None, "Pat", 0, &moved).is_err());
-        assert_eq!(caught.get(), 6);
+        assert!(keep_with(&rig.bridge, &p, &found, "Pat", &moved).is_err());
+        assert_eq!(caught.get(), 7);
         assert!(rig.calls().is_empty(), "bd was asked: {:?}", rig.calls());
     }
 

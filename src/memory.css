@@ -149,5 +149,6 @@
 }
 
 .memory .mem-feedback { padding: 8px 16px; font-size: 12.5px; }
-.memory .mem-dismiss, .memory .mem-feedback button { border-radius: 5px; padding: 4px 8px; background: var(--ink); color: var(--white); cursor: pointer; }
-.memory .mem-dismiss { margin-top: 6px; }
+.memory .mem-keep, .memory .mem-dismiss, .memory .mem-feedback button { border-radius: 5px; padding: 4px 8px; background: var(--ink); color: var(--white); cursor: pointer; }
+.memory .mem-find-actions { display: flex; gap: 6px; margin-top: 6px; }
+.memory .mem-find-actions button:disabled { opacity: .5; cursor: default; }
