@@ -593,8 +593,11 @@ mod tests {
         let config = dir.path().join("yoke/a-broken/.git/config");
         std::fs::write(config, "[remote \"origin\nurl").unwrap();
         let project = rig.project(LOCAL, "k", dir.path().join("yoke").to_str().unwrap());
-        let inside = github_repos(&inner_origins(&rig.bridge, &project).unwrap());
-        assert_eq!(inside, ["team/tools"]);
+        assert!(repos_in(&rig.bridge, &project).is_err());
+        assert_eq!(
+            found(LOCAL, &dir, Some("tools")).unwrap(),
+            "https://github.com/team/tools/pull/952"
+        );
     }
 
     #[test]
