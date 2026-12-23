@@ -118,8 +118,6 @@ function answer(cmd: string, a: Record<string, unknown>, opts: Opts): unknown {
     if (adders.get(String(a.item)) !== "member") throw { kind: "invalid", message: "A Team lead can't change or remove what an Owner or the host added" };
   }
   if (g?.access === "viewer" && cmd === "library_add") throw { kind: "invalid", message: "Viewers can only look." };
-  // The room's add carries no card: an invited person's that names one is refused, as add_ask does.
-  if (g && cmd === "library_add" && (a.item as { card?: string }).card) throw { kind: "invalid", message: "Files go on a card from the project owner's Mac only." };
   switch (cmd) {
     case "library_list":
       return shelf.map((s) => s.item).sort((x, y) => y.added_at - x.added_at);

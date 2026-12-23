@@ -1030,6 +1030,12 @@ export function libraryItemsIn(p: Project, fresh = false): LibraryItem[] | "load
   return Array.isArray(s.items) || s.items === "loading" ? s.items : s.items.message;
 }
 
+/** Read the list once for an invited person whose Library hasn't been opened, so what they just
+ *  added elsewhere shows: `libraryItemsIn` never asks the host for them. */
+export function readLibrary(p: Project): void {
+  void load(p, true);
+}
+
 /** An item as a small tile outside the Library: the picture the Library draws unasked on this Mac,
  *  else its kind's icon, with its title. Pressing it shows the item in the Library. */
 export function libraryTile(p: Project, i: LibraryItem): HTMLElement {

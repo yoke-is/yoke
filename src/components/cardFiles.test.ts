@@ -1,19 +1,20 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const app = vi.hoisted(() => ({ render: vi.fn(), call: vi.fn(), state: { joined: null } }));
+const app = vi.hoisted(() => ({ render: vi.fn(), call: vi.fn(), state: { joined: null as { access: string } | null } }));
 vi.mock("../app", () => app);
-const role = vi.hoisted(() => ({ is: "host" }));
-vi.mock("../role", () => ({ roleIn: () => role.is }));
+const role = vi.hoisted(() => ({ is: "host", library: true }));
+vi.mock("../role", () => ({ roleIn: () => role.is, featuresIn: () => ({ library: role.library }) }));
 const platform = vi.hoisted(() => ({ browserGuest: false }));
 vi.mock("../platform", () => platform);
 type Item = { id: string; title: string; card?: string; added_at: number };
-const library = vi.hoisted(() => ({ items: [] as Item[] | string, kept: [] as Item[], fresh: 0 }));
+const library = vi.hoisted(() => ({ items: [] as Item[] | string, kept: [] as Item[], fresh: 0, read: 0 }));
 vi.mock("./libraryView", async () => {
   const { h } = await import("../dom");
   return {
     libraryItemsIn: (_p: unknown, fresh?: boolean) => (fresh && library.fresh++, library.items),
     libraryTile: (_p: unknown, i: Item) => h("button", { class: "lib-tile", "data-item": i.id }, i.title),
+    readLibrary: () => library.read++,
     keptInLibrary: (_p: string, i: Item) => {
       library.kept.push(i);
       if (Array.isArray(library.items)) library.items = [i, ...library.items];
@@ -36,11 +37,19 @@ beforeEach(() => {
   app.call.mockReset();
   app.render.mockReset();
   role.is = "host";
+  role.library = true;
+  app.state.joined = null;
   platform.browserGuest = false;
   library.items = [];
   library.kept = [];
   library.fresh = 0;
+  library.read = 0;
 });
+
+const invited = (access: string) => {
+  role.is = "guest";
+  app.state.joined = { access };
+};
 
 describe("a card's Files", () => {
   it("adds a file to the Library on the card, and the card shows it", async () => {
@@ -95,8 +104,36 @@ describe("a card's Files", () => {
     expect(library.kept.map((i) => i.card)).toEqual(["yoke-t1"]);
   });
 
-  it("an invited person sees the files but adds none; with none there, nothing", async () => {
-    role.is = "guest";
+  it.each(["owner", "lead", "collaborator"])("an invited %s adds a file on the card", async (access) => {
+    invited(access);
+    const { addToCard, cardFiles } = await import("./cardFiles");
+    expect(cardFiles(p, "yoke-t1", false)!.querySelector("button.card-files-add")).not.toBeNull();
+    app.call.mockResolvedValueOnce({ id: "i1", title: "a.png", card: "yoke-t1", added_at: 1 });
+    await addToCard(p, "yoke-t1", [file("a.png")]);
+    expect(app.call.mock.calls[0]).toMatchObject(["library_add", { item: { card: "yoke-t1", title: "a.png" } }]);
+    expect(cardFiles(p, "yoke-t1", false)!.querySelector(".lib-tile")!.textContent).toBe("a.png");
+  });
+
+  it("an invited person's Library not opened yet is read once after their add, so the file shows", async () => {
+    invited("collaborator");
+    library.items = "unread";
+    const { addToCard, cardFiles } = await import("./cardFiles");
+    expect(cardFiles(p, "yoke-t1", false)!.querySelector("p.muted")!.textContent).toBe("Files added here are kept in the Library, labelled with this task. Open the Library to see any already here.");
+    expect(library.read).toBe(0);
+    app.call.mockResolvedValueOnce({ id: "i1", title: "a.png", card: "yoke-t1", added_at: 1 });
+    await addToCard(p, "yoke-t1", [file("a.png")]);
+    expect(library.read).toBe(1);
+  });
+
+  it("a project on the server has no Library, so its cards take no files", async () => {
+    invited("collaborator");
+    role.library = false;
+    const { cardFiles } = await import("./cardFiles");
+    expect(cardFiles(p, "yoke-t1", false)).toBeNull();
+  });
+
+  it("an invited Viewer sees the files but adds none; with none there, nothing", async () => {
+    invited("viewer");
     const { cardFiles } = await import("./cardFiles");
     expect(cardFiles(p, "yoke-t1", false)).toBeNull();
     library.items = [{ id: "i1", title: "a.png", card: "yoke-t1", added_at: 1 }];
