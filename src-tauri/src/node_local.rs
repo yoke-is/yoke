@@ -2218,6 +2218,25 @@ mod tests {
     }
 
     #[test]
+    fn a_start_that_must_ask_never_reaches_an_older_node() {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        let (open, gate) = std::sync::mpsc::channel();
+        drop(open);
+        let (seen, _) = node_without_count(h, gate, "not_found");
+        let none = h.join("none");
+        let start = |level: &str| {
+            let params = json!({"autonomy": level});
+            start_from(h, &none, &none, Duration::from_secs(5), params, &|| true)
+        };
+        let e = start("teammate").unwrap_err();
+        assert!(e.contains("can't ask you to confirm Teammate"), "{e}");
+        assert!(seen.lock().unwrap().is_empty());
+        start("intern").unwrap();
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[test]
     fn a_node_isnt_resumed_while_it_has_a_start_from_before_the_stop() {
         let home = tempfile::tempdir().unwrap();
         let h = home.path().to_path_buf();
