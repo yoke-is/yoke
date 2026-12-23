@@ -161,12 +161,14 @@ it.each(Object.entries(others))("shows a support ticket asked for over the setti
 it("shows a support ticket asked for over a conversation with the Yoke team, and the other way round", () => {
   support.openSupportConversation(1);
   expect(draw()).toBe("support-dm");
+  document.querySelector("textarea")!.value = "half a thought";
   room.roomForTicket("p");
   tickets.startTicket(p, "I need support for...");
   expect(draw()).toBe("ticket");
   supportPanel.clearForSupport();
   support.openSupportConversation(1);
   expect(draw()).toBe("support-dm");
+  expect(document.querySelector("textarea")!.value, "what was typed and not sent").toBe("half a thought");
   support.closeSupport();
   expect(draw()).toBe("ticket");
 });
