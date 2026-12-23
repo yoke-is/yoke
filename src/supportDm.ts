@@ -30,6 +30,8 @@ export interface SupportOpen {
   /** Why the last read or send failed, shown in the panel. */
   error: string | null;
   sending: boolean;
+  /** The conversation this one replaced, which yoke.is had deleted: the panel stays the same one. */
+  replaced?: number;
 }
 let open: SupportOpen | null = null;
 
@@ -236,8 +238,16 @@ export async function sendSupport(text: string): Promise<string | null> {
   if (!me) return (o.error = SIGN_IN);
   o.sending = true;
   o.error = null;
+  const was = o.conversation;
+  // Who to write to if yoke.is has deleted the conversation: a member, never someone who wrote to one.
+  const c = openConversation();
+  const to = c?.as === "user" && c.with.handle ? { handle: c.with.handle, name: c.with.name } : o.to;
   try {
-    const sent = await call<{ conversation: number }>("support_dm_send", { expectedUser: me, to: o.to?.handle ?? null, conversation: o.conversation, message: text });
+    const sent = await call<{ conversation: number }>("support_dm_send", { expectedUser: me, to: to?.handle ?? null, conversation: was, message: text });
+    if (was !== null && sent.conversation !== was) {
+      if (sameAccount() === me) conversations = conversations.filter((x) => x.id !== was);
+      Object.assign(o, { to, replaced: was });
+    }
     if (open === o) o.conversation = sent.conversation;
   } catch (e) {
     o.sending = false;

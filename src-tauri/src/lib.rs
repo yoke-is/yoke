@@ -1224,7 +1224,7 @@ async fn support_dm_team(expected_user: String) -> R<serde_json::Value> {
 }
 
 /// As `expected_user`, refused once someone else is signed in: write to a member of the group
-/// (`to`, a handle), or answer in conversation `conversation`.
+/// (`to`, a handle), or answer in conversation `conversation`, which `to` replaces once it's gone.
 #[tauri::command]
 async fn support_dm_send(
     expected_user: String,
@@ -1234,12 +1234,9 @@ async fn support_dm_send(
 ) -> R<serde_json::Value> {
     on_auth(move || {
         let token = auth::token_of(&expected_user)?;
-        match (conversation, to) {
-            (Some(id), _) => support_dm::reply(support_dm::SITE, &token, id, &message),
-            (None, Some(to)) => support_dm::write(support_dm::SITE, &token, &to, &message),
-            (None, None) => Err("Pick who to write to.".into()),
-        }
-        .map_err(auth::AuthError::Account)
+        let to = to.as_deref();
+        support_dm::send(support_dm::SITE, &token, conversation, to, &message)
+            .map_err(auth::AuthError::Account)
     })
     .await
 }

@@ -59,6 +59,33 @@ try {
   await panel.locator('.support-dm-line .dm-text', { hasText: 'The Inbox could show the team here too.' }).waitFor();
   assert.equal(await box.inputValue(), '');
   await panel.screenshot({ path: `${out}/support-dm-3-sent${tag}.png` });
+
+  // yoke.is deleted the conversation (an admin did, or the yearly purge): the next message starts a
+  // new one in the same panel, and what was typed meanwhile stays in the box.
+  await page.evaluate(() => {
+    const site = window.__TAURI_INTERNALS__;
+    const mock = site.invoke.bind(site);
+    let made = null;
+    site.invoke = async (cmd, args) => {
+      if (cmd === 'support_dm_send') {
+        if (args.conversation === 1 && !args.to) throw { kind: 'account', message: "That person can't be reached here any more." };
+        await new Promise((r) => setTimeout(r, 400));
+        made = { id: 50, from: 'me', body: args.message, created_at: new Date().toISOString() };
+        return { ok: true, conversation: 9, message: 50 };
+      }
+      if (cmd === 'support_dm_list' && made) return { ok: true, member: null, conversations: [{ id: 9, as: 'user', with: { handle: args.to, name: 'DROdio' }, messages: [made] }], last: 50, next: null };
+      return mock(cmd, args);
+    };
+  });
+  await box.fill('Is this still the right place?');
+  await panel.locator('button.support-dm-send').click();
+  await box.fill('Is this still the right place? One more thing');
+  await panel.locator('.support-dm-line .dm-text', { hasText: 'Is this still the right place?' }).waitFor({ timeout: 5000 });
+  assert.equal(await panel.locator('.support-dm-line').count(), 1, 'only the new conversation shows');
+  assert.equal(await panel.locator('.support-dm-error').isVisible(), false);
+  assert.equal(await box.inputValue(), 'Is this still the right place? One more thing');
+  assert.equal(await panel.locator('.side-panel-head h3').innerText(), 'DROdio');
+  await panel.screenshot({ path: `${out}/support-dm-4-started-again${tag}.png` });
   assert.deepEqual(errors, []);
   console.log('ok', { out });
 } finally {

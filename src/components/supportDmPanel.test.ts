@@ -50,6 +50,28 @@ describe("the Yoke team panel", () => {
     expect(panel()).toBe(first);
   });
 
+  it("keeps the panel and what is typed when the message starts a new conversation in place of a deleted one", async () => {
+    const { s, panel } = await load();
+    const conv = (id: number, body: string) => ({ id, as: "user", with: DRODIO, messages: [{ id, from: "me", body, created_at: at }] });
+    app.call.mockResolvedValueOnce(page([conv(7, "Hey")]));
+    await s.refreshSupport();
+    s.openSupportConversation(7);
+    const first = panel();
+    first.querySelector("textarea")!.value = "typed while it went";
+    let list!: (v: unknown) => void;
+    app.call.mockResolvedValueOnce({ ok: true, conversation: 8, message: 8 }).mockReturnValueOnce(new Promise((r) => (list = r)));
+    const sending = s.sendSupport("Still there?");
+    await vi.waitFor(() => expect(app.call).toHaveBeenLastCalledWith("support_dm_list", expect.anything()));
+    // Drawn before the new conversation is read, and after.
+    expect(panel()).toBe(first);
+    expect(panel().querySelector("h3")!.textContent).toBe("DROdio");
+    list(page([conv(8, "Still there?")]));
+    await sending;
+    expect(panel()).toBe(first);
+    expect(first.querySelector("textarea")!.value).toBe("typed while it went");
+    expect([...first.querySelectorAll(".dm-text")].map((x) => x.textContent)).toEqual(["Still there?"]);
+  });
+
   it("marks a conversation read only once it is drawn", async () => {
     const { s, panel } = await load();
     app.call.mockResolvedValueOnce(page([{ id: 7, as: "user", with: DRODIO, messages: [{ id: 1, from: "them", body: "hi", created_at: at }] }]));
