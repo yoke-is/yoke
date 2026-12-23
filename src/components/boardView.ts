@@ -1,5 +1,5 @@
 import { call, render, setView, showNotice, state } from "../app";
-import { cardFiles, cardFilesKey } from "./cardFiles";
+import { cardFiles, cardFilesKey, cardTiles } from "./cardFiles";
 import { agents } from "../agents";
 import { agentName, taskBead } from "../agentLogic";
 import { chat, lightFactsChange, messageAuthor, noteBeads, projectCooks, sendMessage, tellConcierge, threadTurns } from "../chat";
@@ -78,6 +78,7 @@ function content(p: Project, presentation?: DetailPresentation) {
     mayDiscuss: () => accessIn(p.id) !== "viewer",
     cardFiles: (id, epic) => cardFiles(p, id, epic),
     cardFilesKey: (id) => cardFilesKey(p, id),
+    cardTiles: (id) => cardTiles(p, id),
     discuss: async (id, words, epic, holder) => {
       const { message, recipient } = discussionMessage(id, words, projectCooks(p), epic, holder);
       // The chat says why a message didn't go; the panel says it too, never an earlier send's reason.
