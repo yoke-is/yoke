@@ -198,8 +198,8 @@ export function queuedBehind(all: Turn[], mine: { id?: string; at: number; to?: 
 /** How the front desk's handoff receipt starts: the desk is no longer working the message. */
 const RECEIPT = "<!-- yoke:front-desk-receipt -->";
 
-/** After this long with no answer the thread says so and offers "Ask again", if Yoke's own tries
- *  haven't made it say so already (`noAnswerYet`). */
+/** After this long with no answer the thread says so and offers "Ask again", unless Yoke still sees to
+ *  the message on its own. */
 export const SLOW_MS = 10 * 60 * 1000;
 
 export function turns(events: ChatEvent[]): Turn[] {
@@ -320,17 +320,13 @@ function buildTurns(events: ChatEvent[]): Turn[] {
 /** How many times Yoke asks again on its own for an unanswered message (`RETRIES` in
  *  src-tauri/src/chat/ask_again.rs). */
 export const AUTO_RETRIES = 13;
-/** After this many the thread says there is no answer: about five minutes after the message. */
-const TELL_AFTER = 5;
 
-/** What the thread says of a message Yoke has asked for again on its own often enough with no final
- *  answer; else null. `started`: its agent has written something on it. `stopped`: Yoke asks no more,
- *  after its last try or once it no longer looks for the answer (`over`). */
-export function noAnswerYet(t: Turn, now: number): { tries: number; at: number; started: boolean; stopped: boolean; over: boolean } | null {
-  const { retry, at } = t.askedAgain ?? {};
-  if (!retry || !at || retry < TELL_AFTER) return null;
-  const over = !lookedFor(t, now);
-  return { tries: retry, at, started: t.replies.some((r) => !r.note && !r.from), stopped: over || retry >= AUTO_RETRIES, over };
+/** What came of Yoke's own tries for a message whose day is over with no final answer; null before
+ *  that, or when it made none. `started`: its agent has written something on it. */
+export function triesOver(t: Turn, now: number): { tries: number; started: boolean } | null {
+  const retry = t.askedAgain?.retry;
+  if (!retry || t.answered || t.cancelled || lookedFor(t, now)) return null;
+  return { tries: retry, started: t.replies.some((r) => !r.note && !r.from) };
 }
 
 export function waitState(t: Turn, now: number): "answered" | "cancelled" | "working" | "slow" {
@@ -345,7 +341,7 @@ export function waitingSince(t: Turn): number {
 }
 
 /** Whether Yoke still looks for `t`'s answer: for a day after it was sent or a person last asked. */
-const lookedFor = (t: Turn, now: number) => now - (t.askedByHand ?? t.at) < 24 * 3600 * 1000;
+export const lookedFor = (t: Turn, now: number) => now - (t.askedByHand ?? t.at) < 24 * 3600 * 1000;
 
 /** How long the oldest message a person sent `project`'s Concierge has waited for its answer, or
  *  null when none waits. Messages to one of its agents by name, steers and Yoke's notices aren't

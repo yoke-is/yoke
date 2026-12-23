@@ -42,6 +42,9 @@ export const chat = {
   agentRequests: new Map<string, AgentRequestState[]>(),
   /** Why a thread or message couldn't be checked on the last poll, by project or message id. */
   pollError: new Map<string, string>(),
+  /** The host's unanswered messages Yoke still sees to on its own, by project id, as the last reply
+   *  poll to say did; none for a project no poll has said it of. */
+  stillAsking: new Map<string, ReadonlySet<string>>(),
   /** Why a project's agent activity couldn't be read, until a read works, by project id. */
   activityError: new Map<string, string>(),
   sendError: new Map<string, string>(),
@@ -710,7 +713,7 @@ export async function deleteMessage(p: Project, group: readonly Turn[]) {
   render();
 }
 
-interface AgentSnapshot extends Polled { agent_requests?: AgentRequestState[] }
+interface AgentSnapshot extends Polled { agent_requests?: AgentRequestState[]; still_asking?: string[] }
 const agentActions = new Set<string>();
 export const agentRequestBusy = (project: string, id: string) => agentActions.has(`${project}/${id}`);
 
@@ -1042,6 +1045,13 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
       const replyErrors = errors.filter(([, why]) => !why.startsWith(REVIEW_PREFIX));
       for (const [m, why] of replyErrors) chat.pollError.set(m, why);
       errorsChanged ||= before !== JSON.stringify(replyErrors);
+      // A browser's or a phone's poll may not say.
+      const asking = polled.still_asking;
+      if (asking) {
+        const was = chat.stillAsking.get(id);
+        errorsChanged ||= !was || JSON.stringify([...was]) !== JSON.stringify(asking);
+        chat.stillAsking.set(id, new Set(asking));
+      }
     }
     // Nothing recorded since the last poll: the thread as shown stands.
     if (!events) {

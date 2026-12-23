@@ -89,7 +89,7 @@ import { splitLibraryRefs } from "../libraryRefLogic";
 import { libraryPill } from "./libraryPill";
 import { focusMemory, savedMemory, savedMemoryList, savedTrail } from "./memoryView";
 import { connectionsRunning } from "../stopSignal";
-import { noAnswerYet } from "../thread";
+import { lookedFor, triesOver } from "../thread";
 import { aiStatusNow } from "./listenButton";
 import { readAloudOffered } from "../speech/speaker";
 import type { AgentState } from "../logic";
@@ -1279,12 +1279,14 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     return f;
   }
   // A reaction is feedback: an answer may come, but nobody waits on one.
-  const wait = isReaction(t) && !t.cancelled ? "answered" : waitState(t, Date.now());
+  const waited = isReaction(t) && !t.cancelled ? "answered" : waitState(t, Date.now());
+  // However long it has been, nothing is asked of the person while Yoke sees to the message itself.
+  // Past its day no poll says otherwise, so what the last one said no longer counts.
+  const ours = lookedFor(t, Date.now()) && yokeSeesTo(p, t, mine);
+  const wait = ours && waited === "slow" ? "working" : waited;
   // Shown above the wait it restarted, so the person sees their press took.
-  const again = wait === "working" || wait === "slow" ? askedAgainNote(t, name, grouped) : [];
-  // After a few of Yoke's own tries, in that line's place: that there is still no answer.
-  const none = wait === "working" || wait === "slow" ? noAnswerYet(t, Date.now()) : null;
-  const told = none && !isAskingAgain(t.id) ? triesLine(p, t, none, mine, name, grouped) : null;
+  const again = wait === "working" || wait === "slow" ? askedAgainNote(t, name, grouped, ours && connectionsRunning()) : [];
+  const over = (wait === "working" || wait === "slow") && !isAskingAgain(t.id) ? triesOver(t, Date.now()) : null;
   if (server) {
     // Only a message to an agent waits on anything; what people write to each other doesn't.
     const line = t.cook ? requestLine(server.requests[t.id], name, t.answered) : null;
@@ -1300,16 +1302,15 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     }
   }
   else if ((wait === "working" || wait === "slow") && t.cook && stoppedSince(chat.threads.get(p.id) ?? [], t)) f.append(...again, interruptedWait(p, t, name, wait === "slow" && mine, grouped));
-  else if (told && none?.over) f.append(told);
-  // While Yoke looks for the answer, the wait goes on, with its Cancel.
-  else if (wait === "working" || (wait === "slow" && none)) f.append(...(told ? [told] : again), working(p, t, target, mine, name, grouped));
+  else if (over) f.append(triesLine(p, t, over, mine, name, grouped));
+  else if (wait === "working") f.append(...again, working(p, t, target, mine, name, grouped));
   else if (wait === "slow") {
     f.append(
       ...again,
       h(
         "div",
         { class: "working slow" },
-        `No answer from ${name} after 10 minutes.`,
+        `No answer from ${name} after ${lookedFor(t, Date.now()) ? "10 minutes" : "24 hours"}.`,
         // Only on the viewer's own message, and only for the host (askAgainButton checks that).
         mine ? askAgainButton(p, t, name, grouped) : null,
       ),
@@ -1318,16 +1319,21 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   return f;
 }
 
-/** That there is no answer though Yoke has asked again a few times, with the press to ask now. It says
- *  when Yoke last asked, not when it asks next: a try that falls due can still be held back. Once
- *  stopped it speaks of that moment, since an answer that came later may not have been looked for. */
-function triesLine(p: Project, t: Turn, none: NonNullable<ReturnType<typeof noAnswerYet>>, mine: boolean, name: string, grouped: boolean): HTMLElement {
-  const count = `${none.tries} times${t.askedByHand ? " since you did" : ""}`;
-  const answered = none.started ? "finished answering" : "answered";
+/** Whether Yoke still sees to `t`, a message of the host's, on its own. Until a first poll says which it
+ *  does, it's taken to: a launch mustn't call a message given up that Yoke is about to ask about. */
+function yokeSeesTo(p: Project, t: Turn, mine: boolean): boolean {
+  const known = chat.stillAsking.get(p.id);
+  return known ? known.has(t.id) : mine && roleIn(p.id) === "host";
+}
+
+/** That Yoke's day of asking ended with no answer, with the press to ask once more. It speaks of that
+ *  moment, since an answer that came later may not have been looked for. */
+function triesLine(p: Project, t: Turn, { tries, started }: NonNullable<ReturnType<typeof triesOver>>, mine: boolean, name: string, grouped: boolean): HTMLElement {
+  const count = `${tries === 1 ? "once" : `${tries} times`}${t.askedByHand ? " since you did" : ""}`;
   return h(
     "div",
-    { class: "working slow", ...(none.stopped ? {} : { title: `Yoke asks again on its own, less and less often, for about a day. It waits while everything is stopped or ${name} can't take it.` }) },
-    none.stopped ? `${name} hadn't ${answered} when Yoke stopped asking. It asked again ${count}.` : `${name} hasn't ${answered}. Yoke has asked again ${count}, last at ${time(none.at)}.`,
+    { class: "working slow" },
+    `${name} hadn't ${started ? "finished answering" : "answered"} when Yoke stopped asking. It asked again ${count}.`,
     mine ? askAgainButton(p, t, name, grouped) : null,
   );
 }
@@ -1342,14 +1348,15 @@ function askAgainButton(p: Project, t: Turn, name: string, grouped: boolean): HT
   return b;
 }
 
-/** That `t` was asked again, and when: what the person sees right after pressing Ask again. */
-function askedAgainNote(t: Turn, name: string, grouped: boolean): HTMLElement[] {
+/** That `t` was asked again, and when: what the person sees right after pressing Ask again.
+ *  `trying`: Yoke goes on asking on its own, which it does until its last retry. */
+function askedAgainNote(t: Turn, name: string, grouped: boolean, trying: boolean): HTMLElement[] {
   const who = grouped ? `${name}: ` : "";
   if (isAskingAgain(t.id)) return [h("div", { class: "working note asked-again" }, `${who}Asking again…`)];
   if (!t.askedAgain) return [];
   const { at, resent, retry } = t.askedAgain;
   const how = resent ? `${name} no longer had it, so it was sent again` : `${name} still had it, so it was reminded of it`;
-  if (retry) return [h("div", { class: "working note asked-again", title: `Yoke asked again on its own: ${how}` }, `${who}Retry ${retry} of ${AUTO_RETRIES} at ${time(at)}`)];
+  if (retry) return [h("div", { class: "working note asked-again", title: `Yoke asked again on its own: ${how}` }, `${who}${trying && retry < AUTO_RETRIES ? "Still trying: retry" : "Retry"} ${retry} of ${AUTO_RETRIES} at ${time(at)}`)];
   return [h("div", { class: "working note asked-again", title: how }, `${who}Asked again at ${time(at)}`)];
 }
 

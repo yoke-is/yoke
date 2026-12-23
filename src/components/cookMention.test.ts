@@ -310,6 +310,7 @@ describe("@ a cook", () => {
       { type: "sent", id: "m2", at: Date.now() - 60_000, text: "@codex-1 and the docs", to: "p", label: "Builder", cook: "codex-1" },
       { type: "interrupted", id: "i1", at: Date.now(), to: "p", label: "Builder", cook: "codex-1" },
     ] as never);
+    m.chat.stillAsking.set("p", new Set());
     const el = m.draw();
     // The 11-minute-old message says it was interrupted, not "no answer after 10 minutes".
     expect(el.textContent).not.toContain("No answer from");
@@ -331,6 +332,7 @@ describe("@ a cook", () => {
   it("asks again about the same message, without sending a new one", async () => {
     const m = await load();
     m.chat.threads.set("p", [{ type: "sent", id: "m1", at: Date.now() - 11 * 60_000, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1" }]);
+    m.chat.stillAsking.set("p", new Set());
     const again = [...m.draw().querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Ask again")!;
     again.click();
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("chat_ask_again", { id: "p", message: "m1", text: "@codex-1 fix it" }));

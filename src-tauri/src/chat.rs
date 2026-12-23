@@ -348,6 +348,9 @@ pub struct Polled {
     pub errors: Vec<(String, String)>,
     /// The host's controls for this thread's outgoing agent requests; empty for a guest's room.
     pub agent_requests: Vec<AgentRequestState>,
+    /// The host's unanswered messages Yoke is still seeing to on its own. Only a reply poll in the
+    /// process that sends the retries fills it.
+    pub still_asking: Vec<String>,
     /// Where the next poll picks up: a byte offset into the thread's file, just past its last
     /// whole line. None when there is no file to point into (a guest's room).
     pub cursor: Option<u64>,
@@ -366,6 +369,7 @@ impl Polled {
             events,
             errors: Vec::new(),
             agent_requests: Vec::new(),
+            still_asking: Vec::new(),
             cursor: None,
             full: true,
             lines: Vec::new(),
@@ -994,6 +998,7 @@ impl Threads {
             events,
             errors: Vec::new(),
             agent_requests: Vec::new(),
+            still_asking: Vec::new(),
             cursor: Some(cursor),
             full: true,
             lines,
@@ -1062,6 +1067,7 @@ impl Threads {
             events,
             errors,
             agent_requests: Vec::new(),
+            still_asking: Vec::new(),
             cursor: Some(cursor),
             full,
             lines,
@@ -1976,7 +1982,9 @@ impl Threads {
             .unwrap_or_else(|e| e.into_inner())
             .insert(thread.to_string())
         {
-            return self.snapshot(thread, since, Vec::new());
+            let mut polled = self.snapshot(thread, since, Vec::new())?;
+            polled.still_asking = self.still_asking(thread, now_ms());
+            return Ok(polled);
         }
         struct Done<'a>(&'a Mutex<HashSet<String>>, &'a str);
         impl Drop for Done<'_> {
@@ -2019,7 +2027,9 @@ impl Threads {
                 eprintln!("yoke: moving reply files left behind in {thread}: {e}");
             }
         }
-        self.snapshot(thread, since, errors)
+        let mut polled = self.snapshot(thread, since, errors)?;
+        polled.still_asking = self.still_asking(thread, now_ms());
+        Ok(polled)
     }
 
     /// Post the project's outbox files into its thread (a thread is its project's; one that
@@ -2869,21 +2879,25 @@ impl OpenIndex {
         }
     }
 
-    /// The host's messages due a retry at `now`, each with its project and retry number: still
-    /// unanswered, sent to a swarm, not Yoke's own setup, their agent not interrupted since, and
-    /// the gap after their last ask passed.
+    /// The host's messages that are Yoke's to ask about on its own at `now`, its last retry gone or
+    /// not: unanswered, sent to a swarm less than a day ago, not Yoke's own setup, and their agent
+    /// not interrupted since.
+    fn yokes_to_ask(&self, now: u64) -> impl Iterator<Item = &Asked> {
+        self.asked.iter().filter(move |m| {
+            m.host
+                && !m.unwatched
+                && m.session.is_none()
+                && !m.interrupted
+                && !self.answered.contains(&m.id)
+                && now.saturating_sub(m.at) < POLL_FOR_MS
+        })
+    }
+
+    /// Those whose next retry is due at `now`, the gap after their last ask having passed, each
+    /// with its project and retry number.
     fn retries_due(&self, now: u64) -> Vec<(String, String, u8)> {
-        self.asked
-            .iter()
-            .filter(|m| {
-                m.host
-                    && !m.unwatched
-                    && m.session.is_none()
-                    && !m.interrupted
-                    && !self.answered.contains(&m.id)
-                    && now.saturating_sub(m.at) < POLL_FOR_MS
-                    && ask_again::retry_due(m.retries, m.asked, now)
-            })
+        self.yokes_to_ask(now)
+            .filter(|m| ask_again::retry_due(m.retries, m.asked, now))
             .map(|m| (m.id.clone(), m.to.clone(), m.retries + 1))
             .collect()
     }

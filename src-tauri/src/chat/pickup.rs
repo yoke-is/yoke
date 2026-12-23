@@ -259,8 +259,11 @@ pub(super) enum Holding {
     Has,
     /// The swarm says its delivery failed, and its agent is there and neither blocked nor paused.
     Failed,
-    /// Anything else: interrupted, paused, held, gone, its agent left, or the swarm can't be read
-    /// or doesn't say. It may have arrived, or its agent may be held, so nothing goes on its own.
+    /// Not to be told or sent now, but at a later look: the swarm can't be read, or its delivery
+    /// failed to an agent that is blocked or paused.
+    NotYet,
+    /// Anything else: interrupted, paused, gone, its agent left, or the swarm doesn't say. It may
+    /// have arrived, so nothing goes on its own.
     Unknown,
 }
 
@@ -269,24 +272,19 @@ pub(super) fn holding(bridge: &KitchenBridge, project: &Project, ticket: &str) -
         Ok(record) => record,
         Err(e) => {
             eprintln!("yoke: reading ticket {ticket} in {}: {e}", project.id);
-            return Holding::Unknown;
+            return Holding::NotYet;
         }
     };
     let pickup = record.pickup(ticket);
     if held(&pickup) {
         return Holding::Has;
     }
-    let failed = record.tickets.iter().any(|t| {
-        t.id == ticket
-            && t.status == "failed"
-            && (record.agents.iter()).any(|v| {
-                v.agent.name == t.cook && v.agent.blocked.is_none() && v.agent.paused.is_none()
-            })
-    });
-    if failed {
-        Holding::Failed
-    } else {
-        Holding::Unknown
+    let failed = (record.tickets.iter()).find(|t| t.id == ticket && t.status == "failed");
+    let agent = failed.and_then(|t| record.agents.iter().find(|v| v.agent.name == t.cook));
+    match agent {
+        Some(v) if v.agent.blocked.is_none() && v.agent.paused.is_none() => Holding::Failed,
+        Some(_) => Holding::NotYet,
+        None => Holding::Unknown,
     }
 }
 
