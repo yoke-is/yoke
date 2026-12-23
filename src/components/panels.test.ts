@@ -871,6 +871,7 @@ describe("agents panel", () => {
     const { readsSame } = await import("../arrivalRedraw");
     const start = Date.now();
     chat.threads.set("p", [{ type: "sent", id: "m1", at: start - 60_000, text: "m1", to: "p", label: "Concierge" }]);
+    autoRetire.projects = new Set(["p"]);
     autoRetire.idleSince.set("p:rev", { since: start - 60_000, seen: start });
     let step = 0, at = start;
     const clock = vi.spyOn(Date, "now").mockImplementation(() => (at += step));
