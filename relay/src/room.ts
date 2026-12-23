@@ -488,7 +488,7 @@ export class Room extends DurableObject<RoomEnv> {
    *  the room knew them by another name, photo or colour. */
   private remember(user: string, p: Person | null, asked?: string): boolean {
     const had = this.sql.exec<{ name: string; photo: string | null; ring: string | null }>("SELECT name, photo, ring FROM people WHERE id = ?", user).toArray()[0];
-    // An answer that doesn't say, and a refusal, leave it as it was.
+    // An answer without it, and a refusal, leave it as it was.
     const ring = p?.ring === undefined ? had?.ring ?? null : p.ring;
     this.sql.exec(
       `INSERT INTO people (id, role, name, email, checked, photo, issuer, addresses, ring) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, coalesce(?8, '[]'), ?10)
@@ -626,8 +626,6 @@ export class Room extends DurableObject<RoomEnv> {
     const asked = askedOf(this.env, issuer);
     if (!fresh && row?.role && row.issuer === asked && row.checked > Date.now() - MEMBER_TTL_MS) return { ...row, name: personName(row.name) };
     const p = guest ? await profile(this.env, user, issuer) : await membership(this.env, this.meta("org")!, user, issuer);
-    // Only the person's own record says their colour, so it is read when they say they changed something.
-    if (fresh && p && !guest) p.ring = (await profile(this.env, user, issuer).catch(() => null))?.ring;
     // Read again: a guest who left or was removed while Clerk answered must not be written back.
     if (gone()) return null;
     // Let in by a domain: only while they still hold a mailbox there. Clerk unreachable throws, and they
@@ -1962,7 +1960,7 @@ export class Room extends DurableObject<RoomEnv> {
     );
     const admitted = !hold && (by !== "link" || was?.admitted === 1);
     const { name, email, photo } = person;
-    // As kept: not every answer from Clerk says it.
+    // As kept: it may not have been read just now.
     const ring = this.sql.exec<{ ring: string | null }>("SELECT ring FROM people WHERE id = ?", member).toArray()[0]?.ring;
     const moved = !was || was.role !== role || admitted !== (was.admitted === 1);
     if (moved) {
@@ -2023,7 +2021,10 @@ export class Room extends DurableObject<RoomEnv> {
     const token = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], this.env);
     if (!token) return error("unauthorized", 401);
     try {
-      return (await this.person(token.user, token.issuer, true)) ? new Response(null, { status: 204 }) : error("not_member", 403);
+      const p = await this.person(token.user, token.issuer, true);
+      if (!p) return error("not_member", 403);
+      // The change may be the colour, so not having read it isn't done.
+      return p.ring === undefined ? error("identity_unavailable", 503) : new Response(null, { status: 204 });
     } catch (e) {
       if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
       throw e;

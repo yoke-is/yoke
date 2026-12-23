@@ -221,15 +221,16 @@ describe("once a member's instance no longer counts", () => {
     await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("DELETE FROM meta WHERE k = 'guest_scope'"));
     await p.set(undefined);
     await p.stale(ada);
-    // Held at the second ask, for their verified addresses, which comes after the room read how they joined.
+    // Held at the ask for their verified addresses, which comes after the room read how they joined. Their
+    // membership and their own record, asked for together, come before it.
     let first!: () => void, second!: () => void;
     clerk.gate = new Promise((r) => (first = r));
     const asked = clerk.asked;
     const read = withRoom(p, (room) => room.nodeSince(ada.user, 0, "n1"));
-    await vi.waitFor(() => expect(clerk.asked).toBe(asked + 1));
+    await vi.waitFor(() => expect(clerk.asked).toBe(asked + 2));
     clerk.gate = new Promise((r) => (second = r));
     first();
-    await vi.waitFor(() => expect(clerk.asked).toBe(asked + 2));
+    await vi.waitFor(() => expect(clerk.asked).toBe(asked + 3));
     await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("DELETE FROM members WHERE id = ?", ada.user));
     clerk.gate = null;
     second();

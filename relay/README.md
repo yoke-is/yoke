@@ -177,7 +177,7 @@ teams which one to use, since Clerk's consent screen, where that question is oth
 off; with consent off, Clerk sends a signed-out person back to the page from
 `/oauth/authorize/continue`, which the page resumes too. The relay then asks Clerk's Backend API whether
 that user is a member of the room's org and caches the answer (role, name,
-email, photo address) for 5 minutes, for that Clerk instance only. A room
+email, photo address, colour) for 5 minutes, for that Clerk instance only. A room
 belongs to one org. Its **host** is the person who created it, and no one else:
 an org admin who didn't create the room is an ordinary member of it.
 

@@ -59,7 +59,7 @@ export async function ownProfile(request: Request, env: Env): Promise<Response> 
   if (method === "PATCH") {
     const body = await bodyWithin(NAME_MAX_BYTES, request);
     const sent = body && (await new Response(body).json<{ name?: unknown; ring?: unknown } | null>().catch(() => null));
-    if (sent && "ring" in sent) {
+    if (sent && typeof sent === "object" && "ring" in sent) {
       // Null goes back to the colour they started with.
       const ring = ringChoice(sent.ring);
       if ("name" in sent || (sent.ring !== null && !ring)) return refuse("bad_ring", 400);

@@ -79,8 +79,7 @@ export interface Person {
   email: string;
   /** Where the person's photo is, when they have one. */
   photo?: string | null;
-  /** The colour they chose, null when they haven't; absent when the answer doesn't say, as an
-   *  organization's never does. */
+  /** The colour they chose, null when they haven't; absent when it couldn't be read. */
   ring?: string | null;
   /** The issuer of the instance that said so. */
   issuer?: string;
@@ -251,13 +250,16 @@ function refused(token: string, why: string): null {
   return null;
 }
 
-/** The user's role, name, email and photo in the org, from Clerk's Backend API; null if not a member.
+/** The user's role, name, email, photo and colour in the org, from Clerk's Backend API; null if not a member.
+ *  An organization doesn't give the colour, so that comes from their own record, read beside it: a failure
+ *  there leaves it out and refuses no one.
  *  `issuer` is their token's: the instance that holds both the user and the org. */
 export async function membership(settings: ClerkEnv, org: string, user: string, issuer: string | undefined): Promise<Person | null> {
   const env = instanceFor(settings, issuer);
   if (!env.CLERK_SECRET_KEY) throw new ClerkUnavailable("no secret key");
   const url = new URL(`/v1/organizations/${org}/memberships`, env.CLERK_API_URL ?? "https://api.clerk.com");
   url.searchParams.set("user_id", user);
+  const own = profile(settings, user, issuer).then((p) => p?.ring ?? null, () => undefined);
   let res: Response;
   try {
     res = await fetch(url, { headers: { authorization: `Bearer ${env.CLERK_SECRET_KEY}` }, signal: AbortSignal.timeout(5_000) });
@@ -275,7 +277,7 @@ export async function membership(settings: ClerkEnv, org: string, user: string, 
   if (!m) return null;
   const u = m.public_user_data!;
   const email = u.identifier ?? "";
-  const person: Person = { role: m.role, name: personName([u.first_name, u.last_name].filter(Boolean).join(" ")), email, photo: photoOf(u), issuer: trimmed(env.CLERK_ISSUER) };
+  const person: Person = { role: m.role, name: personName([u.first_name, u.last_name].filter(Boolean).join(" ")), email, photo: photoOf(u), ring: await own, issuer: trimmed(env.CLERK_ISSUER) };
   const org_name = typeof m.organization?.name === "string" ? m.organization.name.trim() : "";
   if (org_name) person.org_name = org_name;
   return person;

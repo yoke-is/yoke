@@ -113,6 +113,7 @@ describe("PATCH /api/account with a colour", () => {
       expect([r.status, await r.text()], JSON.stringify(ring)).toEqual([400, '{"error":"bad_ring"}']);
     }
     expect((await recolour("#7c3aed", { name: "Ada" })).status).toBe(400);
+    for (const body of ['5', 'true', '"ring"', '["ring"]']) expect((await call("PATCH", "/api/account", body)).status, body).toBe(400);
     expect(seen).toEqual([]);
   });
 
