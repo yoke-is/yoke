@@ -2830,13 +2830,13 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
     }
 
     #[test]
-    fn the_preamble_sends_long_shell_to_a_script_but_never_a_delete_or_a_refused_command() {
+    fn the_preamble_sends_long_shell_to_a_script_but_only_work_that_can_be_undone() {
         let t = render("01J", "P", &host("Pat"), "x");
         let (head, _) = t.split_once("[End of Yoke preamble").unwrap();
         let head = head.split_whitespace().collect::<Vec<_>>().join(" ");
         for rule in [
             "Put shell with loops, arrays or nested $(...) in a script file and run it with bash",
-            "Never put a delete or a refused command in it. Say so in tickets.",
+            "Only local work you can undo goes in it: never a delete, push, merge, publish, send, install or refused command. Put this whole rule in tickets.",
         ] {
             assert!(head.contains(rule), "{rule}");
         }
