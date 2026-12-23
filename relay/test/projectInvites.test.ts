@@ -1,6 +1,6 @@
 import { SELF, env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { BASE, addresses, call, clerk, gone, mockClerk, person, project, requestId, socket, type Msg, type Someone } from "./projectFixture";
+import { BASE, addresses, call, clerk, gone, joinTeam, mockClerk, person, project, requestId, socket, type Msg, type Someone } from "./projectFixture";
 import { inviteAddress } from "../src/clerk";
 import { INVITE_KEEP_MS } from "../src/room";
 import { Directory } from "../src/mail";
@@ -342,11 +342,14 @@ it("still lets someone waiting for Admit after a single-use link take the invite
 
 it("ends the invite to someone who joins a team's project by a link, as Clerk reads their addresses", async () => {
   const host = await person("host");
-  const { body: { room } } = await call(host, "POST", "/api/rooms", { org: "org_t" });
+  joinTeam("org_t", host);
+  const { status, body: { room } } = await call(host, "POST", "/api/rooms", { org: "org_t" });
+  expect(status).toBe(201);
   const api = (method: string, path: string, body?: Msg) => call(host, method, `/api/projects/${room}${path}`, body && { id: requestId(), ...body });
   const held = (await api("POST", "/import", { tasks: [], first: true })).body;
   expect((await api("POST", "/import/finish", held)).status).toBe(200);
   const ada = await person("ada");
+  joinTeam("org_t", ada);
   expect((await api("POST", "/invites", { email: mail(ada), role: "owner" })).status).toBe(201);
   const reusable = (await call(host, "POST", `/api/rooms/${room}/invites`, { role: "viewer", reusable: true })).body;
   expect((await call(ada, "POST", `/api/rooms/${room}/redeem`, { invite: reusable.secret })).body).toMatchObject({ role: "viewer", admitted: true });
