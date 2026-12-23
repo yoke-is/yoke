@@ -46,7 +46,7 @@ jobs:
             Either the web app on app.yoke.is is missing changes that merged more than 2 days ago, or the
             check couldn't tell (app.yoke.is didn't answer, it names no commit on main, or the run itself
             failed). Read the run's log first: it says which, and lists what is waiting. If a deploy is
-            needed, the steps are under Web app in .yoke/deploy.md, and a person approves it first. This
+            needed, the steps are under Web app in .yoke/deploy.md, including when to ask first. This
             issue closes at the next check that passes.
         run: bash scripts/ci/health-notice.sh red
       - name: Close the issue once it passes

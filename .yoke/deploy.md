@@ -28,9 +28,7 @@ Checked 2026-12-19 against main. Each claim names the file it comes from. This i
    ```
 4. `.github/workflows/release.yml` can do the same build in CI when started by hand; started from a `v*` tag, it attaches the build to that tag's *draft* release. A tag alone starts no run. The local build is the path in use (`AGENTS.md`).
 
-**Relay** (`relay/README.md`, `relay/package.json`): `cd relay && npm ci && npm test && npm run typecheck`, then `npm run deploy:staging` (staging only) or `npm run deploy:production`. Both stamp the Worker with the commit, which `GET /api/health` returns as `commit`. Before a production deploy, `npm run check:production-access` says whether this Mac and folder can reach the production Worker. `npm run check:release-compat`, given the commit `/api/health` reports, lists the relay changes since that deploy that the newest release may not work with. Deploy the relay before an app release that needs a new route. Agent mail is marked "not deployed" in `relay/README.md` and has no production route. Account deletion is routed, but answers 503 until the production Worker has both `SPARKLE_PARTNER_KEY` and `CLERK_SECRET_KEY`. `npx wrangler secret list --env production`, run in `relay/`, names the secrets that are set, never their values.
-
-**Web app** (`web/wrangler.toml`): app-staging.yoke.is deploys itself on merge (`.github/workflows/web-staging.yml`). app.yoke.is is deployed by hand, and a person approves it first:
+**Web app** (`web/wrangler.toml`): app-staging.yoke.is deploys itself on merge (`.github/workflows/web-staging.yml`). app.yoke.is is deployed by hand. It can be undone, so whether to ask first follows the current Autonomy policy (`AGENTS.md`, "Before you ask a person"):
 
 1. Pick the commit. The web app calls the relay, so the relay live on yoke.is must have what it calls: `curl -s https://yoke.is/api/health` names the relay's commit. Deploy that same commit of the web app, or deploy the relay first when a newer one is wanted.
 2. Check that commit out in a clean worktree, with the dependencies of the root and of `relay/` installed.
@@ -40,13 +38,15 @@ Checked 2026-12-19 against main. Each claim names the file it comes from. This i
 
 The way back is `./relay/node_modules/.bin/wrangler rollback VERSION_ID --env production --config web/wrangler.toml`. `.github/workflows/web-live-health.yml` checks every day and opens an issue once a merged change to the web app has waited more than 2 days (`node scripts/ci/web-live.mjs` runs the same check here).
 
+**Relay** (`relay/README.md`, `relay/package.json`): `cd relay && npm ci && npm test && npm run typecheck`, then `npm run deploy:staging` (staging only) or `npm run deploy:production`. Both stamp the Worker with the commit, which `GET /api/health` returns as `commit`. Before a production deploy, `npm run check:production-access` says whether this Mac and folder can reach the production Worker. `npm run check:release-compat`, given the commit `/api/health` reports, lists the relay changes since that deploy that the newest release may not work with. Deploy the relay before an app release that needs a new route. Agent mail is marked "not deployed" in `relay/README.md` and has no production route. Account deletion is routed, but answers 503 until the production Worker has both `SPARKLE_PARTNER_KEY` and `CLERK_SECRET_KEY`. `npx wrangler secret list --env production`, run in `relay/`, names the secrets that are set, never their values.
+
 **yoke.is site** (yoke-site `.github/workflows/test.yml`): merging to that repo's main deploys it. The `Test` workflow runs the tests, then `wrangler deploy` (skipped if a newer main exists), then `ops/verify-live.mjs`. No build step. A manual `npx wrangler@4 deploy` with a Cloudflare API token also works (yoke-site `README.md`).
 
 ## Verify what's live
 
 - Desktop: `gh release list -R yoke-is/yoke` (latest published release). The app checks `https://github.com/yoke-is/yoke/releases/latest/download/latest.json` (`src-tauri/tauri.conf.json`, `requireSignedVersion: true`). The download link `…/releases/latest/download/Yoke.dmg` moves only when a release is published, never for a draft (`release.yml` header).
-- Relay: `GET https://yoke.is/api/health` and `https://relay-staging.yoke.is/api/health` return `{service: "yoke-relay", protocol}` (`relay/src/index.ts`). They report the protocol, not the deployed commit, so the deployed relay commit is **unknown**.
 - Web app: `GET https://app.yoke.is/health.json` returns `{service: "yoke-web", commit}`, the commit it was deployed from (`web/worker.mjs`).
+- Relay: `GET https://yoke.is/api/health` and `https://relay-staging.yoke.is/api/health` return `{service: "yoke-relay", protocol}` (`relay/src/index.ts`). They report the protocol, not the deployed commit, so the deployed relay commit is **unknown**.
 - Site: the `deploy` job of yoke-site's `Test` run for the merge commit (`gh run list -R yoke-is/yoke-site -w test.yml -b main`), whose last step checks the production files, and the page itself.
 
 ## Human actions required
