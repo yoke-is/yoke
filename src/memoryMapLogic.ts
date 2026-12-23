@@ -89,9 +89,10 @@ export function visit(nav: MemoryNavigation, id: string) {
   nav.focus = id;
 }
 
-/** Compact labels preserve the recorded words; the detail always keeps the full text. */
+/** Compact labels preserve the recorded words; the detail always keeps the full text. A kept
+ *  find's key is only an id, so its words name it. */
 export function thoughtTitle(node: Thought): string {
-  const text = (node.item?.key ? node.item.key.replace(/[-_]+/g, " ") : node.title).replace(/\s+/g, " ").trim();
+  const text = (node.item?.key && !node.item.key.startsWith("find-") ? node.item.key.replace(/[-_]+/g, " ") : node.title).replace(/\s+/g, " ").trim();
   if (text.length <= 56) return text;
   const cut = text.slice(0, 53);
   return `${cut.slice(0, cut.lastIndexOf(" ") > 25 ? cut.lastIndexOf(" ") : cut.length)}…`;

@@ -1344,8 +1344,13 @@ pub fn to_keep(
         .into_iter()
         .find(|m| m.id == moment && !feedback.iter().any(|f| f.moment == moment))
         .ok_or("That found moment is no longer available.")?;
-    let (by, at) = match found.human {
-        Some(human) => (human, found.at),
+    // As the page credits it: a read Yoke couldn't trace to a message has only its speaker.
+    let person = found.human.or_else(|| {
+        let untraced = found.message.is_none() && found.speaker.key.starts_with("person:");
+        untraced.then_some(found.speaker.name)
+    });
+    let (by, at) = match person {
+        Some(person) => (person, found.at),
         None => (host.to_string(), now),
     };
     Ok(crate::beads::SavedMemory {
@@ -2828,8 +2833,16 @@ mod tests {
             message: Some("m1".into()),
             library_item: None,
         };
+        let untraced = Moment {
+            speaker: ViewSpeaker {
+                key: "person:Lee".into(),
+                name: "Lee".into(),
+            },
+            message: None,
+            ..moment("u", None)
+        };
         let cache = Cache {
-            moments: vec![moment("a", Some("Kim")), moment("b", None)],
+            moments: vec![moment("a", Some("Kim")), moment("b", None), untraced],
             ..Cache::default()
         };
         write_json(&dir.path().join("memory/p.json"), &cache).unwrap();
@@ -2843,6 +2856,9 @@ mod tests {
         };
         assert_eq!(keep("a").unwrap().said, said("Kim", 60_000));
         assert_eq!(keep("b").unwrap().said, said("Pat", 180_000));
+        let from = keep("u").unwrap().said.unwrap();
+        assert_eq!((from.by.as_str(), from.at), ("Lee", 60_000));
+        assert_eq!(from.message, None);
         // One that is gone, or was dismissed, can't be kept from a page drawn before that.
         assert!(keep("c").is_err());
         feedback(dir.path(), "p", "a", true, None, "Ada", ON).unwrap();

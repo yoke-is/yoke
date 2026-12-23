@@ -66,9 +66,10 @@ vi.mock("../app", () => ({
     }
     if (cmd === "memories_last") return kept;
     if (cmd === "memories_list") {
+      const read = saved;
       if (holdList) await holdList;
       if (listFails) throw { kind: "failed", message: "bd is busy" };
-      return saved;
+      return read;
     }
     if (cmd === "memory_save") {
       if (holdSave) await holdSave;
@@ -576,6 +577,45 @@ describe("the Memory view", () => {
         await flush();
         expect(keep()!.disabled).toBe(false);
       } finally { answer(); holdList = null; }
+    });
+
+    it("isn't undone by a list read from before it was kept", async () => {
+      await drawn();
+      const { leaveMemory, savedMemoryList } = await import("./memoryView");
+      leaveMemory();
+      let answer = () => {};
+      holdList = new Promise<void>((done) => { answer = done; });
+      try {
+        memoryView(p);
+        await flush();
+        // Only the read already running is held: the one after Keep answers at once.
+        holdList = null;
+        keep()!.click();
+        land();
+        await flush();
+        answer();
+        await flush();
+        expect(savedRow()).not.toBeNull();
+        expect(savedMemoryList("p1")!.map((m) => m.key)).toContain("find-mom-a");
+      } finally { answer(); holdList = null; }
+    });
+
+    it("moves the keyboard and the open detail to the saved memory", async () => {
+      const { render } = await import("../app");
+      const { keepingFocus } = await import("../dom");
+      vi.mocked(render).mockImplementation(() => keepingFocus(() => document.body.replaceChildren(memoryView(p))));
+      try {
+        document.body.replaceChildren(memoryView(p));
+        await flush();
+        document.querySelector<HTMLButtonElement>('[data-id="mom_A"] .mem-history-select')!.click();
+        const button = document.querySelector<HTMLButtonElement>('[data-id="mom_A"] .mem-keep')!;
+        button.focus();
+        button.click();
+        land();
+        await flush();
+        expect(document.activeElement?.closest("[data-id]")?.getAttribute("data-id")).toBe("mem:find-mom-a");
+        expect(document.querySelector('[data-id="mem:find-mom-a"]')!.classList.contains("on")).toBe(true);
+      } finally { vi.mocked(render).mockReset(); }
     });
 
     it("is the host's: an invited Owner sees the find without Keep", async () => {

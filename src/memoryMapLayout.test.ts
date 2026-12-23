@@ -51,6 +51,9 @@ it("clamps a stale page after data shrinks and keeps full text behind compact la
   node.title = "A very long recorded thought with a lot of words that should not become a paragraph on the map";
   expect(thoughtTitle(node).length).toBeLessThanOrEqual(56);
   expect(thoughtTitle(node)).toMatch(/…$/);
+  const saved = (key: string) => thoughtTitle({ ...node, title: "Ship at 5%", item: { ...node.item!, key } });
+  expect(saved("ship-rate")).toBe("ship rate");
+  expect(saved("find-mom-01abcd")).toBe("Ship at 5%");
   expect(node.title).toContain("paragraph on the map");
 });
 

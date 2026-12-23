@@ -244,6 +244,7 @@ async function load(p: Project, redraw = true) {
     }); },
     () => undefined,
   );
+  const keptSoFar = keeps.get(p.id) ?? 0;
   await Promise.all([
     call<MemoryState>(guest ? "room_memory" : "memory_read", { id: p.id }).then(
       (memory) => land((got) => { got.memory = memory; got.finding = false; }),
@@ -255,7 +256,11 @@ async function load(p: Project, redraw = true) {
     ),
     call<Bead[]>("beads_list", { id: p.id }).then((beads) => land((got) => { got.beads = beads; noteBeads(p.id, beads, read); }), () => undefined),
     guest ? land((got) => { got.saved = []; }) : call<SavedMemory[]>("memories_list", { id: p.id }).then(
-      (saved) => land((got) => { got.saved = saved; delete got.old; delete got.stale; forPills.set(p.id, { list: saved, read: Date.now() }); }),
+      (saved) => land((got) => {
+        // It may lack a find kept while it was being read; the reload after that has it.
+        if (keptSoFar !== (keeps.get(p.id) ?? 0)) return;
+        got.saved = saved; delete got.old; delete got.stale; forPills.set(p.id, { list: saved, read: Date.now() });
+      }),
       (e) => land((got) => {
         if (Array.isArray(got.saved)) got.stale = couldntRefresh(e as UiError);
         else got.saved = e as UiError;
@@ -403,6 +408,8 @@ function undoForget(p: Project): Promise<void> {
 
 /** Finds being kept, by project and moment, so a second click doesn't save twice. */
 const keeping = new Set<string>();
+/** How many finds each project has had kept, so a list read from before one is known to be. */
+const keeps = new Map<string, number>();
 
 /** Save a find as a memory, which agents read from then on. Its row becomes the saved one. */
 function keep(p: Project, it: Item): Promise<void> {
@@ -423,10 +430,18 @@ function keep(p: Project, it: Item): Promise<void> {
       if (got) (got.failed ??= new Map()).set(key, `Couldn't keep "${it.text}": ${(e as UiError).message}`);
       return;
     }
+    keeps.set(p.id, (keeps.get(p.id) ?? 0) + 1);
+    const withIt = (list: SavedMemory[]) => [...list.filter((m) => m.key !== key), memory];
+    const pills = forPills.get(p.id);
+    if (pills) forPills.set(p.id, { ...pills, list: withIt(pills.list) });
     const got = loaded.get(p.id);
     got?.failed?.delete(key);
-    if (got && Array.isArray(got.saved)) got.saved = [...got.saved.filter((m) => m.key !== key), memory];
-    // A read that began before the save would land without it.
+    if (got && Array.isArray(got.saved)) got.saved = withIt(got.saved);
+    // The find is the saved memory now, so what was open or focused on it moves there.
+    const nav = navFor(p.id);
+    if (nav.focus === `item:${it.id}`) nav.focus = `item:mem:${key}`;
+    const focused = document.activeElement as HTMLElement | null;
+    if ([`mem-keep-${it.id}`, `mem-row-${it.id}`].includes(focused?.dataset.focusKey ?? "")) focused!.dataset.focusFallback = `mem-row-mem:${key}`;
     if (got?.refreshing) await reloadSaved(p, "Kept", who);
   }).finally(() => { keeping.delete(id); render(); });
 }
