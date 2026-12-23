@@ -1086,6 +1086,12 @@ const record = (id: string, e: ChatEvent) => {
   else localStorage.setItem(threadKey(id), JSON.stringify([...thread(id), e]));
   if (!params.has("nopush")) void emit("thread-changed", id);
 };
+/** Post `text` in the project's chat unasked, as an outbox file does: it names no channel, so it is in General. */
+(window as unknown as { __agentPosts?: (project: string, text: string) => string }).__agentPosts = (project, text) => {
+  const id = `01POST${Date.now()}`;
+  record(project, { type: "posted", id, at: Date.now(), file: `${id}.md`, text, by_concierge: true } as ChatEvent);
+  return id;
+};
 // window.__agentMentions(project, text): Sam asks something and the agent Dragon answers with
 // `text`, which can @-mention the host, as a check of mention banners needs.
 (window as unknown as { __agentMentions?: (project: string, text: string) => string }).__agentMentions = (project, text) => {

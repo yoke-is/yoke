@@ -47,6 +47,7 @@ const asksUnmarked = (text: string) =>
 export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concierge", me: readonly string[] = []): Item[] {
   const { talk } = talkIn(events);
   const quiet = (e: ChatEvent) => ["reply", "posted", "agent_chat"].includes(e.type) && "text" in e && readOnce(e, e.text, "quiet", isQuiet);
+  const whole = talk;
   // The same array when nothing in it is quiet: its turns are then the ones the chat draws.
   events = talk.some(quiet) ? talk.filter((e) => !quiet(e)) : talk;
   const all = turns(events);
@@ -55,10 +56,12 @@ export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concie
   // Kept per message, for these handles.
   const names = `names ${JSON.stringify(me)}`;
   const namesMe = (text: string) => mentionsAny(text, me);
-  const mention = (named: boolean, message: string) => (named ? { mentionsYou: true, message } : {});
-  /** Where an agent's answer sits in its turn, as `showInChat` names it. */
+  const mention = (named: boolean, message: string) => ({ message, ...(named ? { mentionsYou: true } : {}) });
+  /** Where an agent's answer sits in its turn, as `showInChat` names it: the chat draws quiet
+   *  answers too, so they count. */
+  const drawn = whole === events ? byId : new Map(turns(whole).map((t) => [t.id, t]));
   const replyAt = (t: (typeof all)[number], e: ChatEvent) => {
-    const n = t.replies.findIndex((r) => r.key === eventKey(e));
+    const n = (drawn.get(t.id) ?? t).replies.findIndex((r) => r.key === eventKey(e));
     return n < 0 ? t.id : `${t.id}#${n}`;
   };
   const out: Item[] = all
@@ -143,7 +146,7 @@ export class Attention {
     this.bannerAt.set(thread, o.now);
     const last = ask ?? fresh[fresh.length - 1];
     const more = fresh.length > 1 ? ` (+${fresh.length - 1} more)` : "";
-    return { thread, title: `${last.who}${more}`, body: firstLine(last.text) };
+    return { thread, title: `${last.who}${more}`, body: firstLine(last.text), ...(last.message ? { message: last.message } : {}) };
   }
 
   read(thread: string) {

@@ -42,7 +42,7 @@ describe("itemsIn", () => {
   // presence.rs reads the same cases, so Away texts exactly the posts this Mac announces.
   it.each(JSON.parse(readFileSync(new URL("../test-fixtures/unasked-posts.json", import.meta.url), "utf8")) as { name: string; text: string; notifies: boolean }[])(
     "a post nobody asked for: $name", ({ text, notifies }) => {
-      expect(itemsIn([posted("p1", text)], HOST, "AD")).toEqual(notifies ? [{ key: "posted|p1", who: "AD", text }] : []);
+      expect(itemsIn([posted("p1", text)], HOST, "AD")).toEqual(notifies ? [{ key: "posted|p1", who: "AD", text, message: "p1#0" }] : []);
     });
 });
 
@@ -178,7 +178,7 @@ describe("Attention", () => {
     expect(a.observe("Y", [sent("a"), reply("a", "Old answer.")], HOST, away)).toBeNull();
     expect(a.count()).toBe(0);
     const banner = a.observe("Y", [sent("a"), reply("a", "Old answer."), sent("b"), reply("b", "# Shipped it\nDetails.")], HOST, away);
-    expect(banner).toEqual({ thread: "Y", title: "AD", body: "Shipped it" });
+    expect(banner).toEqual({ thread: "Y", title: "AD", body: "Shipped it", message: "b#0" });
     expect(a.count()).toBe(1);
     // The same events again change nothing.
     expect(a.observe("Y", [sent("a"), reply("a", "Old answer."), sent("b"), reply("b", "# Shipped it")], HOST, away)).toBeNull();
@@ -275,7 +275,7 @@ describe("Attention", () => {
     expect(a.observe("Y", routine, HOST, away)).toBeNull();
     expect(a.count()).toBe(0);
     const asked = [...routine, posted("p3", "<!-- yoke:needs-answer -->\nApprove the release?"), posted("p4", "Tests pass.")];
-    expect(a.observe("Y", asked, HOST, { ...away, now: away.now + 1 })).toEqual({ thread: "Y", title: "Concierge", body: "Approve the release?" });
+    expect(a.observe("Y", asked, HOST, { ...away, now: away.now + 1 })).toEqual({ thread: "Y", title: "Concierge", body: "Approve the release?", message: "p3#0" });
     expect(a.count()).toBe(1);
   });
 
@@ -285,9 +285,26 @@ describe("Attention", () => {
     const first = [sent("a", sam)];
     expect(a.observe("Y", first, HOST, away)?.title).toBe("Sam");
     const then = [...first, posted("p1", "<!-- yoke:needs-answer -->\nApprove the release?"), sent("b", sam)];
-    expect(a.observe("Y", then, HOST, { ...away, now: away.now + 1 })).toEqual({ thread: "Y", title: "Concierge (+1 more)", body: "Approve the release?" });
+    expect(a.observe("Y", then, HOST, { ...away, now: away.now + 1 })).toEqual({ thread: "Y", title: "Concierge (+1 more)", body: "Approve the release?", message: "p1#0" });
     // So does a question whose agent left the marker out.
     expect(a.observe("Y", [...then, posted("p2", "Should I tag it?")], HOST, { ...away, now: away.now + 2 })?.body).toBe("Should I tag it?");
+  });
+
+  it("names the message a banner is about, so a click opens it: a post, an answer or a person's message", () => {
+    const a = new Attention();
+    a.observe("Y", [], HOST, away);
+    const events: ChatEvent[] = [posted("p1", "<!-- yoke:needs-answer -->\nApprove the release?")];
+    const next = (now: number, ...more: ChatEvent[]) => a.observe("Y", (events.push(...more), [...events]), HOST, { ...away, now })?.message;
+    expect(next(away.now)).toBe("p1#0");
+    expect(next(away.now + QUIET_MS, sent("b", sam))).toBe("b");
+    expect(next(away.now + 2 * QUIET_MS, sent("c"), reply("c", "Started.", false, "c.1.md"), reply("c", "Done."))).toBe("c#1");
+  });
+
+  it("counts an answer's place as the chat does, quiet notes before it included", () => {
+    const events = [sent("a"), reply("a", "<!-- yoke:quiet -->\nA note for the record.", true, "note.md"), reply("a", "Which one, @Me?")];
+    const at = turns(events)[0].replies.findIndex((r) => r.text === "Which one, @Me?");
+    expect(at).toBe(1);
+    for (const me of [[], ["Me"]]) expect(itemsIn(events, HOST, "AD", me).at(-1)).toMatchObject({ text: "Which one, @Me?", message: "a#1" });
   });
 
   it("gives a thread one banner per quiet spell, naming how many more came", () => {
