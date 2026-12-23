@@ -313,13 +313,29 @@ function buildTurns(events: ChatEvent[]): Turn[] {
   return out.filter((t) => !deleted.has(t.id) || kept.has(t.group_id));
 }
 
-/** How many times Yoke asks again on its own for an unanswered message (`RETRY_MINUTES` in
+/** How many times Yoke asks again on its own for an unanswered message (`RETRIES` in
  *  src-tauri/src/chat/ask_again.rs). */
-export const AUTO_RETRIES = 6;
+export const AUTO_RETRIES = 13;
+/** After this many the thread says there is no answer: about five minutes after the message. */
+const TELL_AFTER = 5;
+
+/** How many times Yoke has asked again on its own for `t`, once that is worth telling the person;
+ *  else null. Word from an agent it was handed to starts the wait over. */
+export function triesToTell(t: Turn): number | null {
+  const asked = t.askedAgain;
+  return asked?.retry && asked.retry >= TELL_AFTER && asked.at >= (t.foundAt ?? 0) ? asked.retry : null;
+}
+
+/** When Yoke asks again next, after its own ask `tries` at `at`: twice the wait before that one
+ *  (`retry_gap` in src-tauri/src/chat/ask_again.rs). Null after the last. */
+export function nextAsk(tries: number, at: number): number | null {
+  return tries < AUTO_RETRIES ? at + 10_000 * 2 ** tries : null;
+}
 
 export function waitState(t: Turn, now: number): "answered" | "cancelled" | "working" | "slow" {
   if (t.answered) return "answered";
   if (t.cancelled) return "cancelled";
+  if (triesToTell(t)) return "slow";
   return now - waitingSince(t) >= SLOW_MS ? "slow" : "working";
 }
 

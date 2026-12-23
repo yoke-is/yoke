@@ -5,34 +5,54 @@
 //! is gone, its agent left, or the swarm can't be read or doesn't say, so that delivery failed or
 //! isn't known, do its words go again, under the same id.
 //!
-//! Yoke also asks again on its own for the host's unanswered messages, after each gap in
-//! [`RETRY_MINUTES`] counted from the last ask, until the agent answers, the message is
-//! cancelled, its agent is interrupted, or the retries run out about an hour after it was sent.
+//! Yoke also asks again on its own for the host's unanswered messages, after gaps that double from
+//! 10 seconds ([`retry_gap`]), each counted from the last ask, until the agent answers, the message
+//! is cancelled, its agent is interrupted, or the retries run out about a day after it was sent.
+//! A person's Ask again starts the gaps over.
 //! On its own it only reminds an agent that has the message, or sends the words again when the
 //! swarm says their delivery failed to an agent that is free to take them. It sends nothing while
 //! delivery isn't known, the agent is paused, held or was interrupted, or a helper has the
-//! message; those wait for a person's Ask again. A retry whose own send fails or can't be
-//! confirmed ends this process's retries of that message (known limit: until Yoke restarts).
+//! message; those wait for a person's Ask again. A retry whose own send fails is tried again after
+//! the gap that follows. When that send may have arrived all the same, the next words say they may
+//! be a second copy (known limit: not after Yoke restarts, which forgets it).
 
 use super::*;
 
 /// What a reminder quotes of the message, so an agent that lost track of the id still knows it.
 const QUOTED: usize = 200;
 
-/// The minutes Yoke waits before each of its own retries, each counted from the ask before it.
-const RETRY_MINUTES: [u64; 6] = [1, 2, 4, 8, 16, 32];
+/// How long Yoke waits before the first of its own retries; each later wait is twice the last.
+const FIRST_GAP_MS: u64 = 10 * 1000;
+
+/// How many retries Yoke makes on its own. The 13th falls 22 h 45 min after the message; one more
+/// would fall after its replies stop being looked for (`POLL_FOR_MS`).
+const RETRIES: u8 = 13;
 
 /// How long a retry that was due but held back waits before it is looked at again.
 const HELD_MS: u64 = 30 * 1000;
 
-/// What `retry_held` keeps for a message whose own retry failed to send: never looked at again.
-const STOPPED: u64 = u64::MAX;
+/// Ahead of a message's words when an earlier send of them may have arrived.
+const MAYBE_SENT: &str = "(Note from Yoke: this message may have reached you before. If it did, this is that same message, not a new request: do its work once.)";
+
+/// A message whose own retry was due and didn't go.
+#[derive(Default)]
+pub(super) struct Held {
+    /// When it may be looked at again.
+    until: u64,
+    /// How many sends in a row failed.
+    failed: u8,
+    /// One of those may have arrived.
+    maybe_sent: bool,
+}
+
+/// The wait before retry `retries + 1`, or `None` when there is none.
+fn retry_gap(retries: u8) -> Option<u64> {
+    (retries < RETRIES).then(|| FIRST_GAP_MS << retries)
+}
 
 /// Whether retry `retries + 1` is due at `now` for a message last asked for at `asked`.
 pub(super) fn retry_due(retries: u8, asked: u64, now: u64) -> bool {
-    RETRY_MINUTES
-        .get(usize::from(retries))
-        .is_some_and(|gap| now.saturating_sub(asked) >= gap * 60_000)
+    retry_gap(retries).is_some_and(|gap| now.saturating_sub(asked) >= gap)
 }
 
 /// The reminder's words, `now` being when it goes. Its ticket answers under the message's own id,
@@ -43,9 +63,12 @@ fn reminder(id: &str, sent_at: u64, now: u64, text: &str) -> String {
         Some((cut, _)) => format!("{}…", &words[..cut]),
         None => words,
     };
-    let minutes = now.saturating_sub(sent_at) / 60_000;
+    let ago = match now.saturating_sub(sent_at) / 1000 {
+        s @ 0..60 => format!("{s} s"),
+        s => format!("{} min", s / 60),
+    };
     format!(
-        "Reminder: msg-{id}, sent {minutes} min ago, is still waiting for your answer. This is that same message, not a new request: do its work once. If you have already answered it, end this turn with no reply.\n\nIt began: “{quoted}”"
+        "Reminder: msg-{id}, sent {ago} ago, is still waiting for your answer. This is that same message, not a new request: do its work once. If you have already answered it, end this turn with no reply.\n\nIt began: “{quoted}”"
     )
 }
 
@@ -81,17 +104,21 @@ impl Threads {
         })?;
         let events = self.load(thread)?;
         // Only Yoke's own retries are ever held back.
-        self.ask(
-            bridge,
-            thread,
-            &events,
-            message,
-            text,
-            context,
-            None,
-            now_ms(),
-        )?
-        .ok_or_else(|| BridgeError::Invalid("that message wasn't asked again".into()))
+        let asked = self
+            .ask(
+                bridge,
+                thread,
+                &events,
+                message,
+                text,
+                context,
+                None,
+                now_ms(),
+            )?
+            .ok_or_else(|| BridgeError::Invalid("that message wasn't asked again".into()))?;
+        let mut held = self.retry_held.lock().unwrap_or_else(|e| e.into_inner());
+        held.remove(&format!("{thread}/{message}"));
+        Ok(asked)
     }
 
     /// Yoke's own retries: asks again for each of the host's messages in `thread` whose next
@@ -120,32 +147,45 @@ impl Threads {
                 continue;
             }
             let key = format!("{thread}/{id}");
-            {
+            let maybe_sent = {
                 let held = self.retry_held.lock().unwrap_or_else(|e| e.into_inner());
-                if held
-                    .get(&key)
-                    .is_some_and(|at| *at == STOPPED || now.saturating_sub(*at) < HELD_MS)
-                {
+                let held = held.get(&key);
+                if held.is_some_and(|h| now < h.until) {
                     continue;
                 }
-            }
-            // A send that failed or can't be confirmed may have queued the words anyway: it is
-            // never tried again on its own, so a retry can't go twice or every 30 seconds.
-            let sent = self.retry(bridge, thread, &id, retry, now).map_err(|e| {
-                eprintln!("yoke: asking again for {id} in {thread}: {e}");
-            });
-            let mut held = self.retry_held.lock().unwrap_or_else(|e| e.into_inner());
-            match sent {
-                Ok(true) => held.remove(&key),
-                Ok(false) => held.insert(key, now),
-                Err(()) => held.insert(key, STOPPED),
+                held.is_some_and(|h| h.maybe_sent)
             };
+            let sent = self.retry(bridge, thread, &id, retry, now, maybe_sent);
+            let mut all = self.retry_held.lock().unwrap_or_else(|e| e.into_inner());
+            if matches!(sent, Ok(true)) {
+                all.remove(&key);
+                continue;
+            }
+            let held = all.entry(key).or_default();
+            match sent {
+                Ok(_) => held.until = now + HELD_MS,
+                Err(e) => {
+                    eprintln!("yoke: asking again for {id} in {thread}: {e}");
+                    // As long as if this one had gone, so a Mac that takes none isn't tried
+                    // every few seconds for a day.
+                    held.failed = held.failed.saturating_add(1);
+                    let gap = retry - 1 + held.failed.min(RETRIES);
+                    held.until = now + retry_gap(gap.min(RETRIES - 1)).unwrap_or(POLL_FOR_MS);
+                    // Lost after the ticket command ran, the send may have been queued.
+                    held.maybe_sent |= matches!(
+                        e,
+                        BridgeError::Unconfirmed(_)
+                            | BridgeError::Unreachable(_)
+                            | BridgeError::Timeout(_)
+                    );
+                }
+            }
         }
     }
 
     /// Retry number `retry` for the host's message `message`, unless it was asked again by hand,
     /// answered or cancelled since it fell due, or is being asked again or cancelled now. Whether
-    /// it went.
+    /// it went. `maybe_sent`: an earlier try's send may have arrived.
     fn retry(
         &self,
         bridge: &KitchenBridge,
@@ -153,6 +193,7 @@ impl Threads {
         message: &str,
         retry: u8,
         now: u64,
+        maybe_sent: bool,
     ) -> Result<bool> {
         let Ok(_active) = self.agent_enter(thread, message) else {
             return Ok(false);
@@ -170,12 +211,13 @@ impl Threads {
         }) else {
             return Ok(false);
         };
+        let noted = maybe_sent.then(|| format!("{MAYBE_SENT}\n\n{text}"));
         let e = self.ask(
             bridge,
             thread,
             &events,
             message,
-            text,
+            noted.as_deref().unwrap_or(text),
             context,
             Some(retry),
             now,
@@ -524,18 +566,23 @@ mod tests {
         );
     }
 
-    /// Steps Yoke's own retries every 30 seconds from `from` to `to` minutes after `m1` was sent,
-    /// returning the minute of each ticket that went.
-    fn retries(s: &Swarm, from: u64, to: u64) -> Vec<f64> {
+    /// Looks for Yoke's own retries at each of `at`, in seconds after `m1` was sent, returning
+    /// the second of each ticket that went.
+    fn went(s: &Swarm, at: impl IntoIterator<Item = u64>) -> Vec<u64> {
         s.threads.ask_again_on_its_own();
         let mut went = Vec::new();
-        for step in from * 2..=to * 2 {
+        for second in at {
             let before = tickets(s).len();
-            let now = s.sent + step * MINUTE / 2;
+            let now = s.sent + second * 1000;
             (s.threads).retry_unanswered(&s.rig.bridge, &s.project.id, &HashSet::new(), now);
-            went.extend((before..tickets(s).len()).map(|_| step as f64 / 2.0));
+            went.extend((before..tickets(s).len()).map(|_| second));
         }
         went
+    }
+
+    /// `went`, looking every 10 seconds from `from` to `to`.
+    fn retries(s: &Swarm, from: u64, to: u64) -> Vec<u64> {
+        went(s, (from..=to).step_by(10))
     }
 
     /// The retry number of each line Yoke recorded for `m1` on its own, oldest first.
@@ -557,13 +604,18 @@ mod tests {
     }
 
     #[test]
-    fn an_unanswered_message_is_asked_for_again_at_1_2_4_8_16_and_32_minute_gaps() {
+    fn an_unanswered_message_is_asked_for_again_at_gaps_doubling_from_10_seconds_for_a_day() {
         let s = Swarm::on(LOCAL);
         s.message("m1", "t0");
         // The swarm says each delivery failed, so each retry sends its words again.
         failed(&s);
-        assert_eq!(retries(&s, 0, 120), vec![1.0, 3.0, 7.0, 15.0, 31.0, 63.0]);
-        assert_eq!(retry_lines(&s), vec![1, 2, 3, 4, 5, 6]);
+        let due = [
+            10, 30, 70, 150, 310, 630, 1270, 2550, 5110, 10230, 20470, 40950, 81910,
+        ];
+        // Just before each is due, when it is, and well past the last.
+        let looks = due.iter().flat_map(|at| [at - 1, *at]);
+        assert_eq!(went(&s, looks.chain([86_399, 86_401, 200_000])), due);
+        assert_eq!(retry_lines(&s), (1..=13).collect::<Vec<u8>>());
         assert!(tickets(&s).iter().all(|t| t.contains("Fix the login page")));
         assert_eq!(sends(&s.threads.load(&s.project.id).unwrap()), 1);
     }
@@ -576,7 +628,7 @@ mod tests {
         let now = s.sent + 5 * MINUTE;
         (s.threads).retry_unanswered(&s.rig.bridge, &s.project.id, &HashSet::new(), now);
         assert!(tickets(&s).is_empty());
-        assert_eq!(retries(&s, 5, 5), vec![5.0]);
+        assert_eq!(retries(&s, 300, 300), vec![300]);
     }
 
     #[test]
@@ -584,17 +636,17 @@ mod tests {
         let s = Swarm::on(LOCAL);
         s.message("m1", "t0");
         failed(&s);
-        assert_eq!(retries(&s, 0, 4), vec![1.0, 3.0]);
+        assert_eq!(retries(&s, 0, 40), vec![10, 30]);
         s.add(Event::Reply {
             id: "m1".into(),
-            at: s.sent + 4 * MINUTE,
+            at: s.sent + 40_000,
             file: "m1.md".into(),
             seq: None,
             is_final: true,
             text: "Done".into(),
             from: None,
         });
-        assert_eq!(retries(&s, 4, 120), Vec::<f64>::new());
+        assert_eq!(retries(&s, 40, 7200), Vec::<u64>::new());
     }
 
     #[test]
@@ -604,31 +656,31 @@ mod tests {
         failed(&s);
         s.add(Event::Cancelled {
             id: "m1".into(),
-            at: s.sent + 30_000,
+            at: s.sent + 5_000,
             deleted: false,
         });
-        assert_eq!(retries(&s, 0, 120), Vec::<f64>::new());
+        assert_eq!(retries(&s, 0, 7200), Vec::<u64>::new());
 
         let s = Swarm::on(LOCAL);
         s.message("m1", "t0");
         failed(&s);
-        assert_eq!(retries(&s, 0, 1), vec![1.0]);
+        assert_eq!(retries(&s, 0, 20), vec![10]);
         s.add(Event::Interrupted {
             id: "i1".into(),
-            at: s.sent + 2 * MINUTE,
+            at: s.sent + 25_000,
             to: s.project.id.clone(),
             label: "AP".into(),
             cook: "sous".into(),
             author: Author::default(),
         });
-        assert_eq!(retries(&s, 2, 120), Vec::<f64>::new());
+        assert_eq!(retries(&s, 30, 7200), Vec::<u64>::new());
 
         let s = Swarm::on(LOCAL);
         s.message("m1", "t0");
         failed(&s);
         let stop = s.rig.bridge.store().dir().join(crate::stop::FILE);
         fs::write(&stop, "{}").unwrap();
-        assert_eq!(retries(&s, 0, 120), Vec::<f64>::new());
+        assert_eq!(retries(&s, 0, 7200), Vec::<u64>::new());
     }
 
     #[test]
@@ -636,19 +688,19 @@ mod tests {
         let s = Swarm::on(LOCAL);
         s.message("m1", "t0");
         s.says(&[("sous", idle())], &[("t0", "sous", "delivered")]);
-        assert_eq!(retries(&s, 0, 1), vec![1.0]);
-        assert!(tickets(&s)[0].contains("Reminder: msg-m1"));
+        assert_eq!(retries(&s, 0, 10), vec![10]);
+        assert!(tickets(&s)[0].contains("Reminder: msg-m1, sent 10 s ago,"));
         // The reminder went as t1, still queued when the next retry falls due.
         s.says(
             &[("sous", idle())],
             &[("t0", "sous", "delivered"), ("t1", "sous", "queued")],
         );
-        assert_eq!(retries(&s, 2, 5), Vec::<f64>::new());
+        assert_eq!(retries(&s, 20, 300), Vec::<u64>::new());
         s.says(
             &[("sous", idle())],
             &[("t0", "sous", "delivered"), ("t1", "sous", "completed")],
         );
-        assert_eq!(retries(&s, 6, 7), vec![6.0]);
+        assert_eq!(retries(&s, 330, 340), vec![330]);
         assert_eq!(retry_lines(&s), vec![1, 2]);
     }
 
@@ -671,25 +723,31 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(retries(&s, 0, 120), Vec::<f64>::new());
+        assert_eq!(retries(&s, 0, 7200), Vec::<u64>::new());
     }
 
     #[test]
-    fn asking_again_by_hand_restarts_the_gap_without_using_up_a_retry() {
+    fn asking_again_by_hand_starts_the_gaps_over_for_another_day() {
         let s = Swarm::on(LOCAL);
         s.message("m1", "t0");
         failed(&s);
-        assert_eq!(retries(&s, 0, 2), vec![1.0]);
-        s.add(Event::AskedAgain {
-            id: "m1".into(),
-            at: s.sent + 2 * MINUTE,
-            resent: true,
-            ticket: Some("t1".into()),
-            retry: None,
-            author: Author::default(),
-        });
-        assert_eq!(retries(&s, 2, 5), vec![4.0]);
-        assert_eq!(retry_lines(&s), vec![1, 2]);
+        assert_eq!(retries(&s, 0, 100), vec![10, 30, 70]);
+        let by_hand = |second: u64| {
+            s.add(Event::AskedAgain {
+                id: "m1".into(),
+                at: s.sent + second * 1000,
+                resent: true,
+                ticket: Some("t1".into()),
+                retry: None,
+                author: Author::default(),
+            })
+        };
+        by_hand(100);
+        assert_eq!(retries(&s, 100, 180), vec![110, 130, 170]);
+        assert_eq!(retry_lines(&s), vec![1, 2, 3, 1, 2, 3]);
+        // Also once Yoke's own have run out.
+        by_hand(100_000);
+        assert_eq!(retries(&s, 100_000, 100_040), vec![100_010, 100_030]);
     }
 
     #[test]
@@ -730,7 +788,7 @@ mod tests {
         let s = Swarm::on(LOCAL);
         s.message("m1", "t0");
         s.says(&[("sous", idle())], &[]);
-        assert_eq!(retries(&s, 0, 120), Vec::<f64>::new());
+        assert_eq!(retries(&s, 0, 7200), Vec::<u64>::new());
         // A person asking again still sends the words.
         assert!(resent(&ask(&s).unwrap()));
 
@@ -738,18 +796,54 @@ mod tests {
         let s = Swarm::on(LOCAL);
         s.message("m1", "t0");
         s.unreadable(true);
-        assert_eq!(retries(&s, 0, 120), Vec::<f64>::new());
+        assert_eq!(retries(&s, 0, 7200), Vec::<u64>::new());
     }
 
     #[test]
-    fn a_retry_whose_send_cant_be_confirmed_is_not_tried_again() {
+    fn a_retry_that_fails_to_send_is_tried_again_at_doubling_gaps_until_one_goes() {
         let s = Swarm::on(LOCAL);
         s.message("m1", "t0");
         failed(&s);
-        fs::write(s.rig.dir.path().join("ticket-fails"), "timed out").unwrap();
-        // One attempt at the first retry, then none: not every 30 seconds, not at later gaps.
-        assert_eq!(retries(&s, 0, 120), vec![1.0]);
+        let fails = s.rig.dir.path().join("ticket-fails");
+        // Refused before it was queued, so it can't have arrived: the plain words go again.
+        fs::write(&fails, "ERR_KITCHEN unknown cook sous").unwrap();
+        assert_eq!(retries(&s, 0, 100), vec![10, 30, 70]);
         assert_eq!(retry_lines(&s), Vec::<u8>::new());
+        fs::remove_file(&fails).unwrap();
+        assert_eq!(retries(&s, 110, 150), vec![150]);
+        assert_eq!(retry_lines(&s), vec![1]);
+        assert!(tickets(&s).iter().all(|t| !t.contains(MAYBE_SENT)));
+    }
+
+    #[test]
+    fn asking_by_hand_ends_the_wait_after_failed_sends() {
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t0");
+        failed(&s);
+        let fails = s.rig.dir.path().join("ticket-fails");
+        fs::write(&fails, "ERR_KITCHEN unknown cook sous").unwrap();
+        // The next try would come at 5110; the press is an hour after the message, as is now.
+        assert_eq!(retries(&s, 0, 3590).last(), Some(&2550));
+        fs::remove_file(&fails).unwrap();
+        ask(&s).unwrap();
+        assert_eq!(retries(&s, 3620, 3620), vec![3620]);
+    }
+
+    #[test]
+    fn words_that_may_have_arrived_go_again_saying_so_until_a_send_is_confirmed() {
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t0");
+        failed(&s);
+        let fails = s.rig.dir.path().join("ticket-fails");
+        fs::write(&fails, "timed out").unwrap();
+        assert_eq!(retries(&s, 0, 20), vec![10]);
+        fs::remove_file(&fails).unwrap();
+        assert_eq!(retries(&s, 30, 50), vec![30, 50]);
+        let sent = tickets(&s);
+        assert!(!sent[0].contains(MAYBE_SENT));
+        assert!(sent[1].contains(MAYBE_SENT) && sent[1].contains("Fix the login page"));
+        // That one was confirmed, and the swarm says it failed: it can't have arrived.
+        assert!(!sent[2].contains(MAYBE_SENT));
     }
 
     #[test]
@@ -766,7 +860,7 @@ mod tests {
             let s = Swarm::on(LOCAL);
             s.message("m1", "t0");
             s.says(&[("sous", agent.clone())], &[("t0", "sous", status)]);
-            assert_eq!(retries(&s, 0, 120), Vec::<f64>::new(), "{status} {agent}");
+            assert_eq!(retries(&s, 0, 7200), Vec::<u64>::new(), "{status} {agent}");
         }
     }
 
@@ -783,9 +877,9 @@ mod tests {
             r#"{"file":"h.md","helper":"fern","label":"Fern","outcome":{"queued":{"ticket":"t5"}}}"#,
         )
         .unwrap();
-        assert_eq!(retries(&s, 0, 120), Vec::<f64>::new());
+        assert_eq!(retries(&s, 0, 7200), Vec::<u64>::new());
         // The same message with no helper is asked for again, once its last hold has passed.
         fs::remove_file(desk.join(format!("{id}.handoff.json"))).unwrap();
-        assert_eq!(retries(&s, 121, 122), vec![121.0]);
+        assert_eq!(retries(&s, 7230, 7230), vec![7230]);
     }
 }

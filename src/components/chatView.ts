@@ -33,6 +33,7 @@ import { conciergeName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
 import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, canDelete, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
+import { nextAsk, triesToTell } from "../thread";
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { sendingTurns } from "./sendingTurns";
 import { projectAccountableHost } from "./projectAccountable";
@@ -1298,18 +1299,30 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   else if ((wait === "working" || wait === "slow") && t.cook && stoppedSince(chat.threads.get(p.id) ?? [], t)) f.append(...again, interruptedWait(p, t, name, wait === "slow" && mine, grouped));
   else if (wait === "working") f.append(...again, working(p, t, target, mine, name, grouped));
   else if (wait === "slow") {
+    const tries = triesToTell(t);
     f.append(
-      ...again,
+      // The line that counts Yoke's own tries says it already.
+      ...(tries && !isAskingAgain(t.id) ? [] : again),
       h(
         "div",
         { class: "working slow" },
-        `No answer from ${name} after 10 minutes.`,
+        tries ? triesLine(name, tries, t.askedAgain!.at) : `No answer from ${name} after 10 minutes.`,
         // Only on the viewer's own message, and only for the host (askAgainButton checks that).
         mine ? askAgainButton(p, t, name, grouped) : null,
       ),
     );
   }
   return f;
+}
+
+/** That `name` hasn't answered though Yoke asked again `tries` times, last at `at`. It says when Yoke
+ *  asks next only while that is still to come: one held back, or due while everything is stopped,
+ *  has no time. */
+function triesLine(name: string, tries: number, at: number): string {
+  const next = nextAsk(tries, at);
+  if (next === null) return `${name} hasn't answered. Yoke asked again ${tries} times over about a day and has stopped. `;
+  const when = connectionsRunning() && Date.now() < next ? `, next at ${time(next)}` : "";
+  return `${name} hasn't answered. Yoke has asked again ${tries} times${when}. `;
 }
 
 /** The press that asks `name` again for an answer to `t`; held while that is under way. The host's

@@ -780,9 +780,9 @@ pub struct Threads {
     /// The host's messages being sent now (thread, project and words), so the same words can't
     /// go twice at once.
     sending: Mutex<HashSet<String>>,
-    /// When each message (thread/id) last had a retry due that Yoke didn't send, so one held back
-    /// is looked at again only every so often.
-    retry_held: Mutex<HashMap<String, u64>>,
+    /// Each message (thread/id) with a retry due that didn't go, so it is looked at again only every
+    /// so often.
+    retry_held: Mutex<HashMap<String, ask_again::Held>>,
     /// Whether this process asks again on its own for unanswered messages. Only the app does: a
     /// second process polling the same thread (yoke-chat) could otherwise send the same retry.
     retrying: std::sync::atomic::AtomicBool,
@@ -2707,7 +2707,7 @@ struct Asked {
     cook: Option<String>,
     /// When it was last asked for, by its sending or any ask since, Yoke's own included.
     asked: u64,
-    /// How many times Yoke has asked again on its own.
+    /// How many times Yoke has asked again on its own since a person last asked.
     retries: u8,
     /// Its agent was interrupted since it was last asked for.
     interrupted: bool,
@@ -2816,7 +2816,7 @@ impl OpenIndex {
                 if let Some(m) = self.asked.iter_mut().find(|m| m.id == *id) {
                     match retry {
                         Some(n) => m.retries = m.retries.max(*n),
-                        None => m.at = m.at.max(*at),
+                        None => (m.at, m.retries) = (m.at.max(*at), 0),
                     }
                     m.asked = m.asked.max(*at);
                     m.interrupted = false;

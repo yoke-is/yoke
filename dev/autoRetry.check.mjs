@@ -1,6 +1,6 @@
 // Run with: python3 scripts/check-ui.py [--base origin/main] -- node dev/autoRetry.check.mjs OUT_DIR
 // A message Yoke has asked again for on its own says, under that message, which retry it is on,
-// and its wait counts from that retry.
+// and its wait counts from that retry. After a few it says there is no answer, and when Yoke asks next.
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -25,6 +25,8 @@ try {
     sessionStorage.setItem('auto-retry-seeded', '1');
     const now = Date.now();
     localStorage.setItem(`yoke-mock-thread-${project}`, JSON.stringify([
+      { type: 'sent', id: '01NOANSWER', at: now - 6 * 60_000, text: 'Is the login page live?', to: project, label: 'AD' },
+      { type: 'asked_again', id: '01NOANSWER', at: now - 50_000, resent: false, ticket: 't4', retry: 5, author: { role: 'notice', name: 'Yoke' } },
       { type: 'sent', id: '01AUTORETRY', at: now - 3.5 * 60_000, text: 'Ship the login fix to staging.', to: project, label: 'AD' },
       { type: 'asked_again', id: '01AUTORETRY', at: now - 2.5 * 60_000, resent: true, ticket: 't2', retry: 1, author: { role: 'notice', name: 'Yoke' } },
       { type: 'asked_again', id: '01AUTORETRY', at: now - 30_000, resent: false, ticket: 't3', retry: 2, author: { role: 'notice', name: 'Yoke' } },
@@ -43,11 +45,15 @@ try {
     return out;
   });
   console.log(`Under the message: ${JSON.stringify(under)}`);
-  assert.match(under[0] ?? '', /^Retry 2 of 6 at /, `The message says which retry it is on: ${JSON.stringify(under)}`);
+  assert.match(under[0] ?? '', /^Retry 2 of 13 at /, `The message says which retry it is on: ${JSON.stringify(under)}`);
   assert.match(under[1] ?? '', /^Waiting for /, `Its wait counts from that retry: ${JSON.stringify(under)}`);
+  const told = await thread.locator('.working.slow').innerText();
+  console.log(`After five tries: ${JSON.stringify(told)}`);
+  assert.match(told, /^AD hasn't answered\. Yoke has asked again 5 times, next at \d+:\d\d.*\. Ask again$/);
+  assert.equal(await thread.getByRole('button', { name: 'Ask again', exact: true }).isEnabled(), true, 'Ask again stays available');
   const title = await thread.locator('.asked-again').getAttribute('title');
   assert.match(title ?? '', /^Yoke asked again on its own: /);
-  assert.equal(await thread.locator('[data-msg]').count(), 1, 'Retries add no second copy of the message');
+  assert.equal(await thread.locator('[data-msg]').count(), 2, 'Retries add no second copy of a message');
   await thread.screenshot({ path: join(output, `auto-retry-${tag}.png`), animations: 'disabled' });
   assert.deepEqual(errors, []);
 } finally {

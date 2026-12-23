@@ -107,8 +107,50 @@ describe("Ask again", () => {
       { type: "asked_again", id: "m1", at: askedAt, resent: false, ticket: "t3", retry: 2 },
     ]);
     const note = m.draw().querySelector(".asked-again")!;
-    expect(note.textContent).toBe("Retry 2 of 6 at 2:07 PM");
+    expect(note.textContent).toBe("Retry 2 of 13 at 2:07 PM");
     expect(note.getAttribute("title")).toBe("Yoke asked again on its own: Dragon still had it, so it was reminded of it");
+    vi.useRealTimers();
+  });
+
+  /** `m1` with Yoke's own retry `n` at 2:07 PM, seen `after` ms later. */
+  async function retried(n: number, after: number) {
+    const m = await load();
+    (await import("../stopSignal")).observeStop(false);
+    const askedAt = new Date(2026, 11, 21, 14, 7).getTime();
+    vi.setSystemTime(askedAt + after);
+    m.chat.threads.set("p", [
+      { type: "sent", id: "m1", at: askedAt - (10_000 * 2 ** n - 10_000), text: "Ship the fix", to: "p", label: "Dragon" },
+      { type: "asked_again", id: "m1", at: askedAt, resent: false, ticket: "t3", retry: n },
+    ]);
+    return m;
+  }
+
+  it("says plainly after five of Yoke's own tries that there is no answer, when Yoke asks next, and offers the press", async () => {
+    const waiting = await retried(4, 1000);
+    expect(lines(waiting.draw(), "m1")).toEqual(["Retry 4 of 13 at 2:07 PM", "Waiting for Dragon, who is busy, 1 s"]);
+
+    // The fifth: 320 s until the next.
+    const m = await retried(5, 1000);
+    const el = m.draw();
+    expect(lines(el, "m1")).toEqual(["Dragon hasn't answered. Yoke has asked again 5 times, next at 2:12 PM. Ask again"]);
+    [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Ask again")!.click();
+    await vi.waitFor(() => expect(answer).not.toBeNull());
+    expect(lines(m.draw(), "m1")[0]).toBe("Asking again…");
+    vi.useRealTimers();
+  });
+
+  it("names no next time once that has passed or everything is stopped, and says when Yoke has stopped asking", async () => {
+    const late = await retried(5, 320_000);
+    expect(lines(late.draw(), "m1")).toEqual(["Dragon hasn't answered. Yoke has asked again 5 times. Ask again"]);
+
+    const halted = await retried(5, 1000);
+    const { observeStop } = await import("../stopSignal");
+    observeStop(true);
+    expect(lines(halted.draw(), "m1")).toEqual(["Dragon hasn't answered. Yoke has asked again 5 times. Ask again"]);
+    observeStop(false);
+
+    const last = await retried(13, 1000);
+    expect(lines(last.draw(), "m1")).toEqual(["Dragon hasn't answered. Yoke asked again 13 times over about a day and has stopped. Ask again"]);
     vi.useRealTimers();
   });
 
