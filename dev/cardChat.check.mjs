@@ -275,13 +275,17 @@ async function needsYou(browser, engine, size) {
     return [...document.querySelectorAll('.drawer .unblock.needs-you button, .drawer .arci-toggle')]
       .filter((b) => { const r = b.getBoundingClientRect(); return r.height && r.top >= meta.top - 0.5 && r.bottom <= meta.bottom + 0.5; }).map((b) => b.textContent.trim());
   });
+  const opened = await answers();
+  // The shortest panels show only the start of this area as the card opens.
+  if (['wide', 'narrow'].includes(size[0])) for (const part of ['Approve', 'ARCI']) assert.ok(opened.includes(part), `${name}: ${part} is in view: ${opened}`);
+  // Focus scrolls the heading into view where it wasn't.
+  await page.locator('.drawer .arci-toggle').focus();
   const before = await answers();
-  assert.ok(before.length > 1, `${name}: an answer and ARCI's heading are in view: ${before}`);
-  const toggle = page.locator('.drawer .arci-toggle');
-  await toggle.focus();
   await page.keyboard.press('Enter');
   await page.locator('.drawer .arci-row').first().waitFor({ state: 'detached' });
-  assert.deepEqual(await answers(), before, `${name}: they stay in view with ARCI folded`);
+  const after = await answers();
+  assert.deepEqual(before.filter((b) => !after.includes(b)), [], `${name}: what was in view stays with ARCI folded: ${after}`);
+  assert.ok(after.includes('ARCI'), `${name}: the heading just pressed is in view: ${after}`);
   if (out) await page.screenshot({ path: `${out}/${engine}-${size[0]}-needs-you-folded.png` });
   assert.deepEqual(errors, [], name);
   await context.close();
@@ -295,7 +299,7 @@ await Promise.all(Object.entries(engines).map(async ([engine, type]) => {
     const jobs = [
       ...SIZES.flatMap((size) => KINDS.map((kind) => () => layout(browser, engine, size, kind))),
       ...SIZES.map((size) => () => states(browser, engine, size)),
-      ...SIZES.slice(0, 2).map((size) => () => needsYou(browser, engine, size)),
+      ...SIZES.map((size) => () => needsYou(browser, engine, size)),
       () => redraw(browser, engine),
       () => saved(browser, engine),
       () => beside(browser, engine),
