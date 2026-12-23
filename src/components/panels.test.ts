@@ -1244,6 +1244,26 @@ describe("remote agents", () => {
     expect(agentsPanel(p as never).querySelector(".owner-head .agent-counts")!.getAttribute("aria-label")).toBe("0 working, 5 stopped");
   });
 
+  it("lists the person once over all their Macs when their agents were recorded under two sign-ins", async () => {
+    const signin = await import("../signin");
+    vi.spyOn(signin, "signedInPerson").mockReturnValue({ user_id: "user_now", name: "DROdio", email: "drodio@example.com", org: null, org_name: null });
+    const by = (user_id: string, name: string) => ({ name, user_id, this_mac: false });
+    app.state.status.set("p", { kitchen_id: "k", agents: [
+      { name: "sous", role: "sous", state: "busy", active: null, owner: by("user_now", "drodio@example.com") },
+      { name: "researcher-1", role: "researcher", state: "idle", active: null, owner: by("user_before", "drodio@example.com") },
+      { name: "eng1", role: "eng", state: "idle", active: null, owner: by("user_before", "DROdio") },
+      { name: "eng2", role: "eng", state: "idle", active: null, owner: { name: "DROdio", this_mac: true } },
+    ] } as never);
+    app.state.status.set("ph", { kitchen_id: "k2", agents: [
+      { name: "sous", role: "sous", state: "busy", active: null, owner: by("user_before", "drodio@example.com") },
+    ] } as never);
+    const { agentsPanel } = await import("./agentsPanel");
+    const panel = agentsPanel(p as never);
+    expect([...panel.querySelectorAll(".owner-head .owner-name")].map((n) => n.textContent)).toEqual(["DROdio"]);
+    expect([...panel.querySelectorAll(".mac-head .name")].map((n) => n.textContent)).toEqual(["This Mac", "Pool House iMac"]);
+    expect(panel.querySelectorAll(".agent.on-mac")).toHaveLength(4);
+  });
+
   it("folds the person's row and each Mac's from its caret, keeping its counts, and the rows that need them under the person alone, and keeps the choice", async () => {
     app.state.status.set("p", { kitchen_id: "k", agents: [
       { name: "sous", role: "sous", state: "busy", active: null, owner: { name: "DROdio", this_mac: true } },

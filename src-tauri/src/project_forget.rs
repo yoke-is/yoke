@@ -73,6 +73,7 @@ pub(crate) mod tests {
                 text: Some("the only copy".into()),
                 url: None,
                 titled: true,
+                card: None,
             };
             crate::library::Library::add_for(b.store(), id, new, "Host", 1).unwrap();
         } else {
