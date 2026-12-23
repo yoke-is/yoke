@@ -103,13 +103,14 @@ and the frame that would undo it, handled later on the same socket loop, can't r
    "signed out".
 2. **A row that owes a person action is never hidden.** No cap, collapse or "+N more"
    applies to it; caps are only for rows that need nothing. If that makes a list tall,
-   it scrolls. The exceptions, which the host asked for, are in `AGENTS.md` ("Honesty in
-   the UI"): how Needs you and Only you can do collapse, and what stays shown; and folding
-   the agents panel away, and what its Open button keeps showing.
+   it scrolls. The one exception, which the host asked for, is in `AGENTS.md` ("Honesty in
+   the UI"): how Needs you and Only you can do collapse, and what stays shown.
    A rule that clears or hides such a row on its own is replayed over the host's saved
    history first, and the PR gives both counts: the rows it rightly clears and the rows it
    would close while they are still owed. Evidence tied to the item, such as a marker
    naming its id, beats inference from other activity in the chat.
+   The host also asked that the whole agents panel can be folded away: `AGENTS.md` says what
+   its Open button keeps showing, the red count among it.
 3. **An acknowledgement that only queues says so.** "Sent" means the other side has it.
    If a call only queued the work, its result and its UI say "queued", and there is a
    way to see whether it landed.
