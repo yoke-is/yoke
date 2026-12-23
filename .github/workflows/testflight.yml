@@ -115,6 +115,7 @@ jobs:
           app=$(ls -d "$RUNNER_TEMP"/ipa/Payload/*.app)
           [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")" = "$build" ] ||
             { echo "CFBundleVersion isn't $build"; exit 1; }
+          scripts/ios-check-icon.sh "$app"
           # It checks the signed app's aps-environment and prints its entitlements when that fails.
           # The archived app, as the Tauri CLI signed it before the export, tells whether the
           # entitlement was lost there or at the export.

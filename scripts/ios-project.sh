@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run after `npx tauri ios init`: merges src-tauri-ios/signing.yml into the Xcode project it
-# generated, so a Release device build carries production APNs and every other build the sandbox.
+# generated, so a Release device build carries production APNs and every other build the sandbox, and
+# puts Yoke's icon in place of the one every project from Tauri starts with.
 #   scripts/ios-project.sh [--app-store]
 # --app-store, for a build signed for App Store Connect: also writes `production` into the
 # entitlements file itself. `tauri ios build` with an App Store Connect key archives with Xcode's
@@ -21,6 +22,12 @@ if ! grep -q '^include:' "$spec"; then
   { printf 'include:\n  - ../../signing.yml\n'; cat "$spec"; } > "$spec.tmp"
   mv "$spec.tmp" "$spec"
 fi
+icons="$apple/Assets.xcassets/AppIcon.appiconset"
+names=$(sed -n 's/.*"filename" *: *"\([^"]*\)".*/\1/p' "$icons/Contents.json")
+[ -n "$names" ] || { echo "$icons/Contents.json names no icons" >&2; exit 1; }
+for name in $names; do
+  cp "$apple/../../icons/ios/$name" "$icons/$name" || { echo "src-tauri-ios/icons/ios has no $name: Tauri's own icon would ship" >&2; exit 1; }
+done
 command -v xcodegen >/dev/null || { echo "xcodegen is missing: brew install xcodegen" >&2; exit 1; }
 (cd "$apple" && xcodegen --quiet)
 grep -q 'YOKE_APNS_ENVIRONMENT = production;' "$apple/yoke-ios.xcodeproj/project.pbxproj" &&
