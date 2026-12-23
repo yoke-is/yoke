@@ -76,7 +76,8 @@ export function readDensity(saved: string | null): Density {
   return DENSITIES.some((d) => d.key === saved) ? (saved as Density) : "normal";
 }
 
-const sameLabel = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+/** The same label, however it is cased. */
+export const sameLabel = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 /** The labels Yoke gives an item by itself, from what it is. A sketch is a picture too. */
 export function autoLabels(i: LibraryItem): string[] {

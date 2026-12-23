@@ -2,7 +2,7 @@
 import { Pencil, Tag, Trash2, X } from "lucide";
 import { render } from "../app";
 import { button, focusKeyed, h } from "../dom";
-import { labelCounts, labelsOf, toggled, type LabelCount, type LibraryItem } from "../libraryLogic";
+import { labelCounts, labelsOf, sameLabel, toggled, type LabelCount, type LibraryItem } from "../libraryLogic";
 import { icon, iconButton } from "./icons";
 
 /** The label filter of one project's Library, kept across redraws. */
@@ -75,7 +75,7 @@ export function labelsPanel(f: LabelFilter, all: LibraryItem[], may: (i: Library
   const typed = f.search.value.trim().toLowerCase();
   const found = labels.filter((l) => l.name.toLowerCase().includes(typed));
   const row = (l: LabelCount) => {
-    if (f.renaming?.from === l.name) return h("li", {}, renameForm(f, l, relabel));
+    if (f.renaming && sameLabel(f.renaming.from, l.name)) return h("li", {}, renameForm(f, l, relabel));
     const pick = button([h("span", { class: "lib-label" }, l.name), h("span", { class: "lib-muted" }, items(l.count))], () => {
       f.chosen = toggled(f.chosen, l.name);
       render();
@@ -115,7 +115,12 @@ function renameForm(f: LabelFilter, l: LabelCount, relabel: (l: LabelCount, to: 
     render();
     document.querySelector<HTMLElement>(`[aria-label="Rename the label ${CSS.escape(l.name)}"]`)?.focus();
   };
-  const save = button(f.saving ? "Saving…" : "Save", () => (to.value.trim() === l.name ? end() : relabel(l, to.value.trim())), "lib-btn primary");
+  const submit = () => {
+    const name = to.value.trim();
+    if (l.given.every((i) => i.labels?.includes(name))) end();
+    else relabel(l, name);
+  };
+  const save = button(f.saving ? "Saving…" : "Save", submit, "lib-btn primary");
   save.disabled = f.saving;
   const form = h("div", { class: "lib-row" }, to, save, button("Cancel", end, "lib-btn"));
   form.addEventListener("keydown", (ev) => {

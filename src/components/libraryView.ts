@@ -9,7 +9,7 @@ import { button, focusKeyed, h } from "../dom";
 import { plainWords, type Project, type UiError } from "../logic";
 import { browserGuest } from "../platform";
 import { isGuestIn, roleIn } from "../role";
-import { clock, DENSITIES, focusAfterRemove, isMemoryFile, isMemoryPdfFile, isMemorySource, isMemoryText, kindWord, libraryRights, mayChange, loadsContent, localThumbnailKind, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, setAside, sizeLabel, undoable, labelCounts, relabelled, typedLabels, withLabels, type LabelCount, webAddress, type Density, type LibraryItem, type Removal, canSaveEdit, readAnswers, type EditState, type EditVersion, type UndoEdit, applyChange, withLocalChanges, type LocalChange } from "../libraryLogic";
+import { clock, DENSITIES, focusAfterRemove, isMemoryFile, isMemoryPdfFile, isMemorySource, isMemoryText, kindWord, libraryRights, mayChange, loadsContent, localThumbnailKind, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, setAside, sizeLabel, undoable, labelCounts, relabelled, sameLabel, typedLabels, withLabels, type LabelCount, webAddress, type Density, type LibraryItem, type Removal, canSaveEdit, readAnswers, type EditState, type EditVersion, type UndoEdit, applyChange, withLocalChanges, type LocalChange } from "../libraryLogic";
 import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
 import { chosenLabels, labelChips, labelFilter, labelsButton, labelsPanel, type LabelFilter } from "./libraryLabels";
 import { libraryRef, refState, type Reads } from "../libraryRefLogic";
@@ -436,13 +436,15 @@ async function relabel(p: Project, l: LabelCount, to: string | null) {
   render();
   // Trying again after a failure adds to what the first try changed, so one Undo takes back both.
   const again = s.edited?.unfinished;
-  const edits: { item: string; edit: UndoEdit }[] = again?.name === l.name && again.to === to ? [...s.edited!.edits] : [];
-  let left = l.given.length;
+  const edits: { item: string; edit: UndoEdit }[] = again && sameLabel(again.name, l.name) && again.to === to ? [...s.edited!.edits] : [];
+  // One a first try changed only in case still has the label: it isn't changed, or counted, twice.
+  const todo = l.given.map((i) => ({ i, labels: relabelled(i.labels ?? [], l.name, to) })).filter(({ i, labels }) => labels.join() !== (i.labels ?? []).join());
+  let left = todo.length;
   let unfinished: { name: string; to: string | null } | undefined;
   try {
-    for (const i of l.given) {
+    for (const { i, labels } of todo) {
       const before = { labels: i.labels ?? [] };
-      const after = await call<LibraryItem>("library_edit", { id: p.id, item: i.id, change: { labels: relabelled(before.labels, l.name, to), expected: before } });
+      const after = await call<LibraryItem>("library_edit", { id: p.id, item: i.id, change: { labels, expected: before } });
       confirmed(s, { put: after });
       edits.push({ item: i.id, edit: { before, expected: { labels: after.labels ?? [] } } });
       left--;
@@ -1157,13 +1159,16 @@ export function libraryView(p: Project): HTMLElement {
   else body = h("ul", { class: `lib-items ${density}`, "aria-label": "Library items" }, ...shown.map((i) => card(p, i)));
   const last = undoable(s.removed, Date.now()).at(-1)?.item;
   const found = s.found;
+  // A label change being tried again adds to this Undo when it ends.
+  const undo = button("Undo", () => void undoEdit(p), "lib-btn");
+  undo.disabled = !!s.labels.saving;
   const status = [
     s.saving.length ? h("p", { class: "lib-status", role: "status" }, `Adding ${s.saving[0]}…`) : null,
     s.error ? h("p", { class: "lib-status error", role: "alert" }, s.error) : null,
     last ? h("p", { class: "lib-status", role: "status" }, `Removed ${last.title}.`, button("Undo", () => void undoRemove(p), "lib-btn lib-undo")) : null,
     s.downloaded ? h("p", { class: "lib-status", role: "status" }, `Saved to Downloads as ${s.downloaded}.`) : null,
     s.copied ? h("p", { class: "lib-status", role: "status" }, `Copied a reference to ${s.copied}. Paste it in a memory or a message to show it as a pill.`) : null,
-    s.edited ? h("p", { class: "lib-status", role: "status" }, s.edited.says, button("Undo", () => void undoEdit(p), "lib-btn")) : null,
+    s.edited ? h("p", { class: "lib-status", role: "status" }, s.edited.says, undo) : null,
     ...[...s.finding.values()].map((title) => h("p", { class: "lib-status", role: "status" }, `Finding memories in ${title}…`)),
     found ? h("p", { class: "lib-status", role: "status" }, found.count ? `Found ${found.count} ${found.count === 1 ? "memory" : "memories"} from ${found.title}.` : `Sparkle found no memories in ${found.title}.`,
       found.count ? button("Open Memory", () => setView("memory"), "lib-btn") : null) : null,

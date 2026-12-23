@@ -131,6 +131,48 @@ it("undoes both tries when a rename goes through on the second", async () => {
   expect(shelf.map((i) => i.labels)).toEqual([["Launch"], ["Launch", "Q1"], undefined]);
 });
 
+it("counts a second try once per item when only a label's case changes, with Undo off meanwhile", async () => {
+  shelf = [file("a", "Plan", { labels: ["launch"] }), file("b", "Shot", { labels: ["Launch"] })];
+  view.forgetLibrary("p");
+  draw();
+  await vi.waitFor(() => expect(titles()).toHaveLength(2));
+  refused.add("b");
+  named("Labels").click();
+  named("Rename the label launch").click();
+  (named("New name for the label launch") as HTMLInputElement).value = "LAUNCH";
+  named("Save").click();
+  await settle();
+  refused.clear();
+  named("Save").click();
+  expect((named("Undo") as HTMLButtonElement).disabled).toBe(true);
+  await settle();
+  expect(document.body.textContent).toContain("on 2 items.");
+  expect(shelf.map((i) => i.labels)).toEqual([["LAUNCH"], ["LAUNCH"]]);
+  named("Undo").click();
+  await settle();
+  expect(shelf.map((i) => i.labels)).toEqual([["launch"], ["Launch"]]);
+});
+
+it("keeps the rename form and one Undo when the items spell the label differently", async () => {
+  shelf = [file("a", "Plan", { labels: ["launch"] }), file("b", "Shot", { labels: ["Launch"] })];
+  view.forgetLibrary("p");
+  draw();
+  await vi.waitFor(() => expect(titles()).toHaveLength(2));
+  refused.add("b");
+  named("Labels").click();
+  named("Rename the label launch").click();
+  (named("New name for the label launch") as HTMLInputElement).value = "Release";
+  named("Save").click();
+  await settle();
+  refused.clear();
+  named("Save").click();
+  await settle();
+  expect(document.body.textContent).toContain("Renamed the label Launch to Release on 2 items.");
+  named("Undo").click();
+  await settle();
+  expect(shelf.map((i) => i.labels)).toEqual([["launch"], ["Launch"]]);
+});
+
 it("leaves an item's labels out of a change to its title, however others spell them", async () => {
   shelf = [file("a", "Plan", { labels: ["image"] }), file("b", "Shot", { mime: "image/png", file: "b.png" })];
   view.forgetLibrary("p");
