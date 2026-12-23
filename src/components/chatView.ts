@@ -43,6 +43,7 @@ import { browserStore, markOpened, mentionKey, mentionMarks, openedIn } from "..
 import { initials } from "../memberAvatarsLogic";
 import { photoKey, rosterKey } from "../ownerRoster";
 import { memberAvatar, photoAt } from "../photos";
+import { ownPhoto } from "../profile";
 import { signedInPerson } from "../signin";
 import { composer, replyTo, writeDecisionChange } from "./composer";
 import { unblockDecision } from "./unblockDecision";
@@ -615,22 +616,24 @@ function lastReplyAt(at: number): string {
   return today ? time(at) : new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
-/** A person's photo or initials, or the mark of what runs an agent. */
+/** A person's photo or initials, or the mark of what runs an agent, each named as its messages are. */
 function participantFace(p: Project, who: ThreadSummary["who"][number]): HTMLElement {
   if ("person" in who) {
     const viewer = viewerIn(p.id);
     const self = who.person.role === viewer.role && (viewer.role === "host" || who.person.id === viewer.id) ? signedInPerson() : null;
     const face = factsIn(p, who.person);
     const name = self?.name || face.name;
-    const el = memberAvatar(initials(name), name, photoAt(face.photo), null);
+    const el = memberAvatar(initials(name), name, self ? ownPhoto() : photoAt(face.photo), null);
     el.title = name;
     return el;
   }
-  const agent = agentFor(state.projects.find((x) => x.id === who.turn.to) ?? p, who.turn, who.agent || undefined);
-  const name = agent?.name ?? (who.agent || who.turn.label);
+  const { turn } = who;
+  const target = state.projects.find((x) => x.id === turn.to);
+  const agent = agentFor(target ?? p, turn, who.agent || undefined);
+  const name = who.agent && who.agent !== turn.cook ? who.agent : turn.bot || turn.cook || !target ? turn.label : conciergeName(target);
   const kind = kindOf(agent?.backend);
   if (!kind) return memberAvatar(initials(name), name, null, null);
-  return h("span", { class: "thread-agent", title: name }, kindIcon(kind));
+  return h("span", { class: "thread-agent" }, kindIcon(kind, name));
 }
 
 /** The open thread's messages: the first, what answers it, and what is still being sent. How the
@@ -1551,7 +1554,7 @@ const openFolds = new Set<string>();
 function updatesFold(keys: string[], names: string[], senders: (AgentState | undefined)[], nodes: Node[]): HTMLElement {
   const key = keys[0];
   const kinds = [...new Map(senders.flatMap((a) => { const k = kindOf(a?.backend); return k ? [[k.key, k] as const] : []; })).values()];
-  const summary = focusKeyed(h("summary", { class: "chat-fold-line" }, ...kinds.map(kindIcon), h("span", {}, foldLabel(names))), `chat-fold:${key}`);
+  const summary = focusKeyed(h("summary", { class: "chat-fold-line" }, ...kinds.map((k) => kindIcon(k)), h("span", {}, foldLabel(names))), `chat-fold:${key}`);
   const box = h("details", { class: "chat-fold", "data-fold": key }, summary, h("div", { class: "chat-fold-body" }, ...nodes)) as HTMLDetailsElement;
   box.open = keys.some((k) => openFolds.has(k));
   const keep = (open: boolean) => void (open ? openFolds.add(key) : keys.forEach((k) => openFolds.delete(k)));

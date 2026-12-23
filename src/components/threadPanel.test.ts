@@ -331,6 +331,48 @@ describe("the thread panel", () => {
     expect(document.querySelector(".attach-note")!.textContent).toContain("isn't a readable PNG");
   });
 
+  it("shows your own picture on the closed thread's line, and names each agent rather than what runs it", async () => {
+    const signin = await import("../signin");
+    const me = vi.spyOn(signin, "signedInPerson").mockReturnValue({ user_id: "u1", name: "Ana Lee" } as never);
+    let photo: string | null = "data:me";
+    call.mockImplementation(async (cmd) => (cmd === "auth_photo" ? photo : null));
+    app.state.status.set("p", { agents: [{ name: "sous", role: "sous", state: "idle", backend: "claude" }, { name: "researcher-1", role: "eng", state: "idle", backend: "codex" }] });
+    const faces = () => [...document.querySelectorAll<HTMLElement>(".thread .thread-bar[data-thread='a'] .thread-faces > *")];
+    const you = () => faces().find((f) => f.classList.contains("member-avatar"))!;
+    const context = encodeReply({ id: "b", source: "message|b", from: "You", text: "Nice" });
+    const more = [sent("r", 6, "And the font?", { cook: "researcher-1", label: "researcher-1", context }), answer("r", 7, "Inter.")];
+    const open = async () => {
+      const { chat, draw } = await start();
+      chat.threads.set("p", [...events, ...more] as never);
+      draw();
+    };
+    try {
+      await open();
+      await vi.waitFor(() => expect(you().querySelector("img")?.getAttribute("src")).toBe("data:me"));
+      expect(you().title).toBe("Ana Lee");
+      // As their messages are headed: the Concierge by its name in the project, another agent by its own.
+      const said = (attr: string) => faces().filter((f) => f.classList.contains("thread-agent"))
+        .map((f) => [f, ...f.querySelectorAll("*")].map((e) => e.getAttribute(attr)).filter(Boolean));
+      expect(said("title")).toEqual([["AD"], ["researcher-1"]]);
+      expect(said("aria-label")).toEqual([["AD"], ["researcher-1"]]);
+
+      // Without a picture, the letters.
+      vi.resetModules();
+      document.body.replaceChildren();
+      vi.spyOn(await import("../signin"), "signedInPerson").mockReturnValue({ user_id: "u1", name: "Ana Lee" } as never);
+      photo = null;
+      call.mockClear();
+      await open();
+      await vi.waitFor(() => expect(call.mock.calls.some(([cmd]) => cmd === "auth_photo")).toBe(true));
+      await flush();
+      expect(you().querySelector("img")).toBeNull();
+      expect(you().textContent).toBe("AL");
+    } finally {
+      me.mockRestore();
+      app.state.status.clear();
+    }
+  });
+
   it("says on the closed thread's line that a reply is going, or got no answer", async () => {
     const { chat, to } = await start();
     const bar = () => document.querySelector<HTMLElement>(".thread .thread-bar[data-thread='a']")!.textContent;
