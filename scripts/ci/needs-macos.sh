@@ -13,10 +13,10 @@ full+='|(^|/)Cargo\.(toml|lock)$|(^|/)rust-toolchain(\.toml)?$'
 full+='|^src/assets/yoke-lockup-line\.svg$|^src/voice/voiceLog\.json$|^src/limitPauseCases\.json$|^src/shortcuts\.json$|^test-fixtures/|^relay/test/fixtures/import-contract\.json$'
 # Bundled into the app by src-tauri/tauri*.json; the build fails if one is missing.
 full+='|^NOTICE-(sparkle|kitchen)$|^LICENSES/'
-# CI's own workflow defines the legs, and a Rust test reads it; the other script builds the bundled tmux.
-full+='|^\.github/workflows/ci\.yml$|^scripts/build-tmux\.sh$'
 # Embedded in the app through include_str!, which runs it on each Mac.
 full+='|^scripts/worktree-cleanup\.py$'
+# CI's own workflow defines the legs, and a Rust test reads it; the other script builds the bundled tmux.
+full+='|^\.github/workflows/ci\.yml$|^scripts/build-tmux\.sh$'
 # The script tests, and the Tauri CLI the release-script tests run.
 scripts='^(scripts/|\.github/)|^package(-lock)?\.json$'
 # The changelog scripts' tests (*.test.mjs) run in the web job's npm test, through vitest's default include.

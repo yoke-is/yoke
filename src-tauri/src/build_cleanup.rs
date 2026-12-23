@@ -1380,6 +1380,22 @@ echo '{"mode":"apply","items":[{"worktree":"/w","artifact":"node_modules","actio
             .next()
             .unwrap()
             .contains("--swarm"));
+        // One project there whose tasks aren't in bd leaves the folder out, for the others too.
+        let plan = crate::storage::Plan {
+            tasks: crate::storage::Tasks::Linear,
+            ..Default::default()
+        };
+        let kitchen = crate::store::KitchenRef {
+            host: "local".into(),
+            name: "red".into(),
+        };
+        let store = rig.bridge.store();
+        store
+            .add_with_storage(crate::store::new_id(), "Red", "/one", kitchen, plan)
+            .unwrap();
+        let left = Live(&rig.bridge).targets().unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].host, "box");
         let d = tempfile::tempdir().unwrap();
         let mut w = fake(&[]);
         w.targets = vec![target("local", "/one"), target("local", "/gone")];
