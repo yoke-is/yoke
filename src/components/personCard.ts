@@ -44,6 +44,8 @@ interface Shown {
 }
 
 let shown: Shown | null = null;
+/** Watches what the card keeps clear of, while one is up: it grows by more than typing. */
+let growing: ResizeObserver | null = null;
 let opening: { pill: HTMLElement; keys: boolean; timer: ReturnType<typeof setTimeout> } | null = null;
 let leaving: ReturnType<typeof setTimeout> | null = null;
 /** The person whose card was just sent away: it stays away until the pointer or focus has been elsewhere. */
@@ -111,6 +113,8 @@ function away(hush = false) {
   // Handing focus back to the name must not open its card again.
   if (hush || focused) quiet = keyOf(pill);
   shown = null;
+  growing?.disconnect();
+  growing = null;
   if (focused && pill.isConnected) pill.focus();
   el.remove();
 }
@@ -164,6 +168,9 @@ function open(pill: HTMLElement, beside: HTMLElement, keys: boolean) {
   fill(s);
   document.body.append(el);
   place(s);
+  if (!shown || typeof ResizeObserver === "undefined") return;
+  growing = new ResizeObserver(typed);
+  for (const x of document.querySelectorAll(WRITING)) growing.observe(x);
 }
 
 function want(pill: HTMLElement, beside: HTMLElement, keys: boolean) {

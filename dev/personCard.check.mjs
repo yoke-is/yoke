@@ -86,6 +86,26 @@ async function check(kind, name) {
       await gone('the card closes when the pointer leaves');
     }
 
+    // The names an @ offers grow as they are read, with nothing more typed: the card and the list never overlap.
+    await pill.hover();
+    await card.waitFor();
+    const names = page.locator('.composer-wrap .mentions');
+    await names.evaluate((el) => { el.style.maxHeight = '80px'; });
+    await page.keyboard.insertText(' @');
+    await names.waitFor();
+    assert.equal(await card.count(), 1, 'a short list leaves the card where it is');
+    await names.evaluate((el) => { el.style.maxHeight = ''; });
+    await page.waitForTimeout(300);
+    const over = await page.evaluate(() => {
+      const c = document.querySelector('.person-card')?.getBoundingClientRect(), m = document.querySelector('.composer-wrap .mentions').getBoundingClientRect();
+      return !!c && c.left < m.right && m.left < c.right && c.top < m.bottom && m.top < c.bottom;
+    });
+    assert.equal(over, false, 'the card covers the names an @ offers');
+    await page.screenshot({ path: join(output, `${name}-5-names.png`) });
+    await page.keyboard.press('Backspace');
+    await away();
+    await gone('the card closes when the pointer leaves');
+
     // The keyboard: onto the name, Tab to Message, Shift+Tab back, and Enter on Message opens the conversation.
     // A Mac's WebKit reaches buttons with Option+Tab.
     const [tab, back] = name === 'webkit' ? ['Alt+Tab', 'Alt+Shift+Tab'] : ['Tab', 'Shift+Tab'];

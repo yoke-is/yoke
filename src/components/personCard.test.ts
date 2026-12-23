@@ -316,6 +316,29 @@ describe("a person's card", () => {
     expect(card()!.style.top).toBe("426px");
   });
 
+  it("moves when those names, or the box, grow with nothing typed", () => {
+    const watched = new Set<Element>();
+    let grown = () => {};
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(run: () => void) { grown = run; }
+      observe(el: Element) { watched.add(el); }
+      disconnect() { watched.clear(); }
+    });
+    const { pill } = line(sam, 400);
+    const names = document.createElement("ul");
+    names.className = "mentions";
+    document.body.append(names);
+    over(pill);
+    rest();
+    expect(watched.has(names)).toBe(true);
+    at(names, 200, 200, 600, 180);
+    grown();
+    expect(card()!.style.top).toBe("426px");
+    leave();
+    expect(watched.size).toBe(0);
+    vi.unstubAllGlobals();
+  });
+
   it.each(["menu", "dialog"])("closes when a %s opens from the keyboard, but not for the message box", (role) => {
     const { pill } = line(sam);
     const box = document.createElement("textarea");
