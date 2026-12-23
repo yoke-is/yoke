@@ -2549,12 +2549,21 @@ mod tests {
         crate::hired_on::stamp_in(store, &p, &mut st, &root).unwrap();
         let on: Vec<_> = st.agents.iter().map(|a| a.account.as_deref()).collect();
         assert_eq!(on, [Some("01one"), Some("01two"), None]);
-        let views = accounts::list(store, &[]).unwrap();
+        // This Mac's own login is listed too, so its home is a stand-in with a reading of its own.
+        let mac = tempfile::tempdir().unwrap();
+        let day = mac.path().join(".codex/sessions/2026/12/23");
+        std::fs::create_dir_all(&day).unwrap();
+        let line = serde_json::json!({"payload": {"rate_limits": {"primary": {
+            "used_percent": 41, "window_minutes": 300, "resets_at": 4_000_000_000_i64}}}});
+        std::fs::write(day.join("rollout-1.jsonl"), format!("{line}\n")).unwrap();
+        let no_keychain = |_: &str| panic!("a Codex login has no token");
+        let views = accounts::list_with(store, &[], no_keychain, 0, mac.path()).unwrap();
         let used = |id: &str| {
             let view = views.iter().find(|v| v.account.id == id).unwrap();
             view.meter.as_ref().unwrap().windows[0].used_percent
         };
         assert_eq!((used("01one"), used("01two")), (12.0, 88.0));
+        assert_eq!(used("codex-default"), 41.0);
     }
 
     #[test]

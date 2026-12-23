@@ -794,7 +794,7 @@ pub fn list(store: &Store, readings: &[(Option<String>, Value)]) -> io::Result<V
 
 /// [`list`] with the Keychain read ([`crate::account_launch::token_filed`]), the time and this
 /// Mac's home folder passed in.
-fn list_with(
+pub(crate) fn list_with(
     store: &Store,
     readings: &[(Option<String>, Value)],
     token_filed: impl Fn(&str) -> Option<Option<i64>>,
