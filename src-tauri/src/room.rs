@@ -521,6 +521,10 @@ pub struct Room {
     /// Thread events already broadcast.
     #[serde(default)]
     shown: usize,
+    /// How long the thread was when sharing began: what was said before stays the host's. In a
+    /// room from before this was kept, how much was broadcast when this version first ran it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_from: Option<usize>,
     #[serde(default)]
     snapshots: BTreeMap<String, u64>,
     /// What became blocked or done, sent with the beads to tell the members it concerns.
@@ -1793,10 +1797,12 @@ impl HostRoom {
             return Ok(());
         }
         let previous = std::mem::replace(&mut self.room.shown, shown);
+        let from = self.room.shared_from.replace(shown);
         self.room.item_shares_only = false;
         if let Err(error) = self.save() {
             self.room.item_shares_only = true;
             self.room.shown = previous;
+            self.room.shared_from = from;
             return Err(error);
         }
         Ok(())
@@ -3606,14 +3612,20 @@ impl HostRoom {
                 let project = &self.room.project;
                 let view = crate::channels::view(&self.store_dir, project).map_err(unread)?;
                 let open = view.channels.iter().filter(|c| c.open_to(member));
-                let items = lib.list().map_err(guest_library_error)?;
+                // The role the relay just confirmed.
+                let owner = self
+                    .member(member)
+                    .is_some_and(|m| m.role == RoomRole::Owner);
+                let items = if owner {
+                    Vec::new()
+                } else {
+                    lib.list().map_err(guest_library_error)?
+                };
                 let sources = crate::library_room::MemorySources {
                     channels: open.map(|c| c.id.clone()).collect(),
+                    since: self.room.shared_from,
                     library: items.into_iter().map(|i| i.id).collect(),
-                    // The role the relay just confirmed.
-                    unknown: self
-                        .member(member)
-                        .is_some_and(|m| m.role == RoomRole::Owner),
+                    unknown: owner,
                 };
                 let moments =
                     crate::library_room::memory_for_guest(&dir, project, &hidden, &sources);
@@ -5834,6 +5846,7 @@ impl HostRoom {
             }
         };
         let from = self.room.shown.min(events.len());
+        self.room.shared_from.get_or_insert(from);
         if self.room.placed_before.is_none() {
             let placed = (events[..from].iter().rev())
                 .filter_map(|e| Some((crate::channels::message_of(e)?, e)))
@@ -6973,6 +6986,25 @@ fn kind_name(runtime: &str) -> &'static str {
     }
 }
 
+/// How long `project`'s thread was when its sharing began (`Room::shared_from`), as saved; None
+/// when it isn't shared, or that isn't recorded yet.
+pub fn shared_from(app_dir: &Path, project: &str) -> io::Result<Option<usize>> {
+    #[derive(Deserialize)]
+    struct Saved {
+        #[serde(default)]
+        item_shares_only: bool,
+        #[serde(default)]
+        shared_from: Option<usize>,
+    }
+    let saved: Saved = match std::fs::read_to_string(path(app_dir, project)) {
+        Ok(s) => serde_json::from_str(&s)
+            .map_err(|e| crate::seal::unreadable("this project's saved sharing details", e))?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    Ok(saved.shared_from.filter(|_| !saved.item_shares_only))
+}
+
 /// A new room's key and record. `shown`: the thread's length now; what was
 /// said before the room opened stays the host's.
 pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize) -> Room {
@@ -6998,6 +7030,7 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         links: Vec::new(),
         done: Vec::new(),
         shown,
+        shared_from: Some(shown),
         snapshots: BTreeMap::new(),
         changes: Changes::default(),
         asking: Vec::new(),
@@ -10137,7 +10170,7 @@ pub(crate) mod tests {
             Some(crate::library_room::Reply::Memory { moments }) => {
                 for m in &moments {
                     // Neither a channel's id nor a Library item's leaves the host's Mac.
-                    assert_eq!((&m.channel, &m.library_item), (&None, &None), "{}", m.id);
+                    assert_eq!((&m.source, &m.library_item), (&None, &None), "{}", m.id);
                 }
                 moments.into_iter().map(|m| m.id).collect()
             }
@@ -10159,7 +10192,8 @@ pub(crate) mod tests {
         serde_json::json!({
             "id": id, "kind": "decision", "title": null, "text": id,
             "speaker": {"key": "person:AD", "name": "AD"}, "at": 1,
-            "turn_ids": turns, "message": message, "channel": channel,
+            "turn_ids": turns, "message": message,
+            "source": channel.map(|c| serde_json::json!({"channel": c, "since": 0})),
         })
     }
 
@@ -10307,6 +10341,88 @@ pub(crate) mod tests {
         for role in NOT_OWNERS {
             assert_eq!(finds_for(&mut h, role), ["library"], "{role:?}");
         }
+    }
+
+    /// What was said before the project was shared stays the host's, in Memory as in the chat.
+    #[test]
+    fn a_member_gets_no_find_from_before_this_sharing_began() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = host_with_memory(dir.path());
+        let project = h.room.project.clone();
+        let lines = [("s1", "Said alone"), ("s2", "Said to all")];
+        let said_to = |h: &mut HostRoom, role| {
+            let relay = sam_as(h, role);
+            let answer = serde_json::to_string(&memory_answer(h, &relay)).unwrap();
+            lines.map(|(_, words)| answer.contains(words))
+        };
+        // Memory was on while the host worked alone, and is read again once shared.
+        std::fs::remove_file(path(dir.path(), &project)).unwrap();
+        write_finds(&h, dir.path(), &[]);
+        crate::sparkle::read_echo_for_test(dir.path(), &project, &lines[..1]);
+        h.room.shared_from = Some(1);
+        h.save().unwrap();
+        crate::sparkle::read_echo_for_test(dir.path(), &project, &lines);
+        assert_eq!(said_to(&mut h, RoomRole::Owner), [true, true]);
+        for role in NOT_OWNERS {
+            assert_eq!(said_to(&mut h, role), [false, true], "{role:?}");
+        }
+        // Memory turned on only once shared reads the earlier lines then.
+        write_finds(&h, dir.path(), &[]);
+        crate::sparkle::read_echo_for_test(dir.path(), &project, &lines);
+        for role in NOT_OWNERS {
+            assert_eq!(said_to(&mut h, role), [false, true], "{role:?}");
+        }
+        // Shared again after Stop sharing: what the earlier room was sent stays the host's too.
+        h.room.shared_from = Some(2);
+        assert_eq!(said_to(&mut h, RoomRole::Owner), [true, true]);
+        for role in NOT_OWNERS {
+            assert_eq!(said_to(&mut h, role), [false, false], "{role:?}");
+        }
+        // Nor is anything answered while it isn't known when sharing began.
+        h.room.shared_from = None;
+        for role in NOT_OWNERS {
+            assert_eq!(said_to(&mut h, role), [false, false], "{role:?}");
+        }
+    }
+
+    #[test]
+    fn a_room_keeps_where_sharing_began() {
+        let dir = tempfile::tempdir().unwrap();
+        let of = |dir: &Path| shared_from(dir, "P").unwrap();
+        assert_eq!(of(dir.path()), None, "not shared");
+        let mut room = new_room("P", "https://relay.test", "r1", "org_1", 3);
+        room.item_shares_only = true;
+        let mut h = HostRoom::new(dir.path(), room).unwrap();
+        assert_eq!(of(dir.path()), None, "only a link is shared");
+        h.enable_project_sharing(4).unwrap();
+        assert_eq!(of(dir.path()), Some(4));
+        // Sharing what is said next doesn't move it, nor does moving the room.
+        let line = serde_json::json!({
+            "type": "sent", "id": "s1", "at": 1, "text": "One", "to": "P", "label": "Concierge",
+        });
+        let events = vec![serde_json::from_value::<Event>(line).unwrap(); 6];
+        h.broadcast(&events);
+        assert_eq!((h.shown(), of(dir.path())), (6, Some(4)));
+        let moved = h
+            .room
+            .clone()
+            .moved_to("https://b.test", "r2", "org_1", "me", 1);
+        assert_eq!(moved.shared_from, Some(4));
+        // A room from before this was kept counts from what it had already sent.
+        h.room.shared_from = None;
+        h.broadcast(&events);
+        assert_eq!(of(dir.path()), Some(6));
+    }
+
+    #[test]
+    fn an_owner_gets_finds_while_the_librarys_list_cant_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = host_with_memory(dir.path());
+        let project = h.room.project.clone();
+        let list = dir.path().join("library").join(&project);
+        std::fs::create_dir_all(&list).unwrap();
+        std::fs::write(list.join("items.json"), "{ no").unwrap();
+        assert_eq!(finds_for(&mut h, RoomRole::Owner), ["kept"]);
     }
 
     #[test]

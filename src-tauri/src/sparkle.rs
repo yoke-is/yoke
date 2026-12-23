@@ -200,12 +200,11 @@ pub struct Moment {
     /// The host's Library item that supplied this memory, kept only on this Mac.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub library_item: Option<String>,
-    /// The channel everything it came from was said in: Sparkle was sent that channel's lines
-    /// alone. None when that isn't known (one found among agents' own conversations and
-    /// sessions, or before Yoke kept each channel's lines apart), so it is shown only to those
-    /// who may read all of Memory.
+    /// Where everything it came from was said: Sparkle was sent those lines alone. None when
+    /// that isn't known, or not everyone in the project's room could have read it (`lane`), so it
+    /// is shown only to those who may read all of Memory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub channel: Option<String>,
+    pub source: Option<Source>,
 }
 
 impl Moment {
@@ -279,10 +278,10 @@ struct Cache {
     /// from before channels had their own holds lines of every channel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     open: Option<Open>,
-    /// Each channel's own conversation, by channel id, so that what is found in one never carries
-    /// words said in another.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    channels: BTreeMap<String, Open>,
+    /// Each channel's own conversation, so that what is found in one never carries words said in
+    /// another.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    channels: Vec<(Source, Open)>,
     /// Explicit Library reads, keyed by item and prepared text, separate from the project's chat.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     library: HashMap<String, LibraryJob>,
@@ -334,16 +333,59 @@ pub struct Origin {
     pub shared: bool,
 }
 
-/// Which of a project's Sparkle conversations a line goes to: its channel's own, by channel id,
-/// or none for the one that takes the rest.
-type Lane = Option<String>;
+/// A channel of a project while it is shared: what is said there reaches everyone in the room who
+/// can read the channel.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Source {
+    /// The channel, by id.
+    pub channel: String,
+    /// How long the thread was when that sharing began (`room::Room::shared_from`), so what was
+    /// said while an earlier room was open isn't taken as said in this one.
+    pub since: usize,
+}
 
-/// The lane of the line that came from `origin`. A message in no added channel is in General.
-/// Without `placed` (which channel each message is in), no line's channel is known.
-fn lane(origin: Option<&Origin>, placed: Option<&BTreeMap<String, String>>) -> Lane {
+/// What tells which of a shared project's lines its room was sent, and in which channel.
+pub struct Shared {
+    /// The channel of each message outside General (`channels::View`).
+    pub placed: BTreeMap<String, String>,
+    pub since: usize,
+    /// The turns from before sharing began, which stay with the person who shared it.
+    pub before: HashSet<String>,
+}
+
+impl Shared {
+    /// For `project`, whose whole thread is `thread`; None when it isn't shared. Called once the
+    /// thread is read, as the room does: a message is recorded in its channel before it is
+    /// written there.
+    pub fn of(app_dir: &Path, project: &str, thread: &[Event]) -> std::io::Result<Option<Shared>> {
+        let Some(since) = crate::room::shared_from(app_dir, project)? else {
+            return Ok(None);
+        };
+        let view = crate::channels::view(app_dir, project)
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        let (before, _) = turns(&thread[..since.min(thread.len())], "");
+        Ok(Some(Shared {
+            placed: view.placed,
+            since,
+            before: before.into_iter().map(|t| t.id).collect(),
+        }))
+    }
+}
+
+/// Which of a project's Sparkle conversations a line goes to: its channel's own, or none for the
+/// one that takes the rest.
+type Lane = Option<Source>;
+
+/// The lane of turn `id`, which came from `origin`. A message in no added channel is in General.
+/// In a project that isn't shared, or whose sharing can't be read, no line has a lane.
+fn lane(id: &str, origin: Option<&Origin>, shared: Option<&Shared>) -> Lane {
     let origin = origin.filter(|o| o.shared)?;
-    let channel = placed?.get(&origin.message).map(String::as_str);
-    Some(channel.unwrap_or(crate::channels::GENERAL).to_string())
+    let shared = shared.filter(|s| !s.before.contains(id))?;
+    let channel = shared.placed.get(&origin.message).map(String::as_str);
+    Some(Source {
+        channel: channel.unwrap_or(crate::channels::GENERAL).to_string(),
+        since: shared.since,
+    })
 }
 
 /// A thread's turns, oldest first, keyed `person:<name>` or `agent:<name>`, with each
@@ -642,7 +684,7 @@ pub fn place(raw: Vec<RawMoment>, origins: &HashMap<String, Origin>) -> Vec<Mome
                 human: first.and_then(|o| o.human.clone()),
                 message: first.map(|o| o.message.clone()),
                 library_item: None,
-                channel: None,
+                source: None,
             }
         })
         .collect()
@@ -916,7 +958,7 @@ pub fn classify_library_held(
             human: Some(job.human.clone()),
             message: None,
             library_item: Some(input.item.clone()),
-            channel: None,
+            source: None,
         };
         if let Some(previous) = job
             .moments
@@ -966,9 +1008,9 @@ fn merge(
 ) {
     for mut m in place(got, origins) {
         let known = kept.iter_mut().find(|k| k.id == m.id);
-        // One found in two conversations has no one channel.
-        if known.as_ref().is_none_or(|k| k.channel == *lane) {
-            m.channel.clone_from(lane);
+        // One found in two conversations has no one source.
+        if known.as_ref().is_none_or(|k| k.source == *lane) {
+            m.source.clone_from(lane);
         }
         match known {
             // One whose lines have scrolled out keeps the credit and time it was placed with.
@@ -991,20 +1033,26 @@ impl Cache {
     /// The lanes with a conversation open.
     fn lanes(&self) -> Vec<Lane> {
         let rest = self.open.iter().map(|_| None);
-        rest.chain(self.channels.keys().cloned().map(Some))
+        rest.chain(self.channels.iter().map(|(s, _)| Some(s.clone())))
             .collect()
     }
 
     fn take(&mut self, lane: &Lane) -> Option<Open> {
         match lane {
-            Some(channel) => self.channels.remove(channel),
+            Some(source) => {
+                let at = self.channels.iter().position(|(s, _)| s == source)?;
+                Some(self.channels.remove(at).1)
+            }
             None => self.open.take(),
         }
     }
 
     fn put(&mut self, lane: &Lane, open: Open) {
         match lane {
-            Some(channel) => drop(self.channels.insert(channel.clone(), open)),
+            Some(source) => {
+                self.take(lane);
+                self.channels.push((source.clone(), open));
+            }
             None => self.open = Some(open),
         }
     }
@@ -1031,7 +1079,7 @@ impl Cache {
 }
 
 /// Each of `n` conversations' part of `wait`, long enough to be worth asking.
-fn shared(wait: Duration, n: usize) -> Duration {
+fn part_of(wait: Duration, n: usize) -> Duration {
     (wait / n.max(1) as u32).max(LEAST_CATCH_UP.min(wait))
 }
 
@@ -1066,9 +1114,8 @@ pub fn read(
 }
 
 /// `read`, with every change to `dir` made through `hold`, so nothing is written to (or
-/// deleted from) a person's folder once they are no longer the one reading. `placed` is the
-/// channel each message outside General is in (`channels::View`), read after `events`; without
-/// it, no channel is recorded for what is found.
+/// deleted from) a person's folder once they are no longer the one reading. `shared_with` is
+/// what the project's room was sent; without it, no source is recorded for what is found.
 #[allow(clippy::too_many_arguments)]
 pub fn read_held(
     api: &dyn Api,
@@ -1077,7 +1124,7 @@ pub fn read_held(
     title: &str,
     events: &[Event],
     host: &str,
-    placed: Option<&BTreeMap<String, String>>,
+    shared_with: Option<&Shared>,
     wait: Duration,
     still_on: StillOn,
     hold: Holder,
@@ -1154,7 +1201,7 @@ pub fn read_held(
     let idle: Vec<(Lane, Open)> = (cache.lanes().into_iter())
         .filter_map(|lane| Some((lane.clone(), cache.take_idle(&lane, now)?)))
         .collect();
-    let long = shared(CATCH_UP, idle.len());
+    let long = part_of(CATCH_UP, idle.len());
     for (lane, old) in idle {
         changed = true;
         // What Sparkle found since the last read is collected before the conversation goes. If
@@ -1176,7 +1223,7 @@ pub fn read_held(
     }
     let mut lanes: BTreeMap<Lane, Vec<Turn>> = BTreeMap::new();
     for t in new {
-        let lane = lane(origins.get(&t.id), placed);
+        let lane = lane(&t.id, origins.get(&t.id), shared_with);
         lanes.entry(lane).or_default().push(t);
     }
     if !lanes.is_empty() {
@@ -1238,9 +1285,9 @@ pub fn read_held(
     for lane in &open {
         let sent = lanes.contains_key(lane);
         let long = if sent {
-            shared(wait, lanes.len())
+            part_of(wait, lanes.len())
         } else {
-            shared(CATCH_UP, quiet)
+            part_of(CATCH_UP, quiet)
         };
         let Some(mut open) = cache.take(lane) else {
             continue;
@@ -1651,18 +1698,18 @@ impl Api for Http {
 pub(crate) fn read_echo_for_test(dir: &Path, project: &str, lines: &[(&str, &str)]) {
     use std::cell::RefCell;
     #[derive(Default)]
-    struct Echo(RefCell<Vec<Vec<Turn>>>);
+    struct Echo(RefCell<HashMap<String, Vec<Turn>>>);
     impl Api for Echo {
         fn open(&self, _: &str) -> Result<String, String> {
-            self.0.borrow_mut().push(Vec::new());
-            Ok((self.0.borrow().len() - 1).to_string())
+            Ok(crate::store::new_id())
         }
         fn add(&self, id: &str, turns: &[Turn]) -> Result<(), String> {
-            self.0.borrow_mut()[id.parse::<usize>().unwrap()].extend_from_slice(turns);
+            let mut said = self.0.borrow_mut();
+            said.entry(id.into()).or_default().extend_from_slice(turns);
             Ok(())
         }
         fn follow(&self, id: &str, _: Option<&str>, _: Duration) -> Result<Followed, String> {
-            let turns = &self.0.borrow()[id.parse::<usize>().unwrap()];
+            let turns = self.0.borrow().get(id).cloned().unwrap_or_default();
             let words: Vec<&str> = turns.iter().map(|t| t.text.as_str()).collect();
             let found = |t: &Turn| RawMoment {
                 id: format!("{id}/{}", t.id),
@@ -1689,7 +1736,7 @@ pub(crate) fn read_echo_for_test(dir: &Path, project: &str, lines: &[(&str, &str
             .unwrap()
         })
         .collect();
-    let placed = crate::channels::view(dir, project).unwrap().placed;
+    let shared = Shared::of(dir, project, &events).unwrap();
     read_held(
         &Echo::default(),
         dir,
@@ -1697,7 +1744,7 @@ pub(crate) fn read_echo_for_test(dir: &Path, project: &str, lines: &[(&str, &str
         "P",
         &events,
         "Dan",
-        Some(&placed),
+        shared.as_ref(),
         WAIT,
         &|| true,
         &|change| change(),
@@ -3304,10 +3351,12 @@ mod tests {
         events: &[Event],
         placed: Option<&[(&str, &str)]>,
     ) -> Result<BTreeMap<String, Option<String>>, String> {
-        let placed: Option<BTreeMap<String, String>> = placed.map(|p| {
-            p.iter()
+        let shared = placed.map(|p| Shared {
+            placed: (p.iter())
                 .map(|(m, c)| (m.to_string(), c.to_string()))
-                .collect()
+                .collect(),
+            since: 0,
+            before: HashSet::new(),
         });
         let got = read_held(
             api,
@@ -3316,13 +3365,13 @@ mod tests {
             "Search",
             events,
             "Dan",
-            placed.as_ref(),
+            shared.as_ref(),
             WAIT,
             ON,
             &|change| change(),
         )?;
         Ok((got.moments.into_iter())
-            .map(|m| (m.turn_ids[0].clone(), m.channel))
+            .map(|m| (m.turn_ids[0].clone(), m.source.map(|s| s.channel)))
             .collect())
     }
     fn channels_of(of: &[(&str, Option<&str>)]) -> BTreeMap<String, Option<String>> {
@@ -3405,8 +3454,12 @@ mod tests {
         };
         let mut cache = Cache::default();
         let mut found_by = |channel: &str| {
-            cache.found(vec![raw()], &HashMap::new(), &Some(channel.into()));
-            cache.moments[0].channel.clone()
+            let source = Source {
+                channel: channel.into(),
+                since: 0,
+            };
+            cache.found(vec![raw()], &HashMap::new(), &Some(source));
+            cache.moments[0].source.clone().map(|s| s.channel)
         };
         assert_eq!(found_by("secret").as_deref(), Some("secret"));
         assert_eq!(found_by("secret").as_deref(), Some("secret"));
@@ -3498,7 +3551,13 @@ mod tests {
         found_in(&api, dir.path(), &events, Some(&placed)).unwrap();
         let mut old = kept(dir.path());
         for c in channels {
-            old["channels"][c]["added_at"] = (crate::chat::now_ms() - IDLE_MS - 1).into();
+            let of = |o: &serde_json::Value| o[0]["channel"] == c;
+            let open = old["channels"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|o| of(o));
+            open.unwrap()[1]["added_at"] = (crate::chat::now_ms() - IDLE_MS - 1).into();
         }
         std::fs::write(dir.path().join("memory/p1.json"), old.to_string()).unwrap();
         found_in(&api, dir.path(), &events, Some(&placed)).unwrap();
@@ -3515,7 +3574,7 @@ mod tests {
         let late = ("cnv_1".into(), "sent-late".into(), "Found late".into());
         api.said.borrow_mut().push(late);
         let mut old = kept(dir.path());
-        old["channels"]["secret"]["added_at"] = (crate::chat::now_ms() - IDLE_MS - 1).into();
+        old["channels"][0][1]["added_at"] = (crate::chat::now_ms() - IDLE_MS - 1).into();
         std::fs::write(dir.path().join("memory/p1.json"), old.to_string()).unwrap();
         let got = found_in(&api, dir.path(), &events, Some(placed)).unwrap();
         assert_eq!(got["sent-late"].as_deref(), Some("secret"));

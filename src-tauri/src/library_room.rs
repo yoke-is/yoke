@@ -223,16 +223,23 @@ pub fn add_ask(new: crate::library::NewItem) -> Result<(Ask, Vec<u8>), String> {
 pub struct MemorySources {
     /// The channels they can read, by id.
     pub channels: std::collections::BTreeSet<String>,
+    /// When this sharing began (`Room::shared_from`): what was said before stays with Owners.
+    /// None when that isn't known.
+    pub since: Option<usize>,
     /// The Library's items, by id, which everyone let in can read.
     pub library: std::collections::BTreeSet<String>,
-    /// Whether they are an Owner, who reads a find with no known channel too.
+    /// Whether they are an Owner, who also reads what was found before this sharing began, and
+    /// what has no known source.
     pub unknown: bool,
 }
 
 impl MemorySources {
     fn has(&self, m: &crate::sparkle::Moment) -> bool {
-        match (&m.channel, &m.library_item) {
-            (Some(channel), _) => self.channels.contains(channel),
+        match (&m.source, &m.library_item) {
+            (Some(source), _) => {
+                self.channels.contains(&source.channel)
+                    && (self.unknown || self.since.is_some_and(|since| source.since >= since))
+            }
             (None, Some(item)) => self.unknown || self.library.contains(item),
             (None, None) => self.unknown,
         }
@@ -264,7 +271,7 @@ pub fn memory_for_guest(
         .filter(|m| sources.has(m))
         .map(|mut m| {
             m.library_item = None;
-            m.channel = None;
+            m.source = None;
             m
         })
         .collect()

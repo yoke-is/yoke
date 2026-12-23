@@ -466,7 +466,7 @@ export function memoryView(p: Project): HTMLElement {
  *  a channel or a Library item they can read (`MemorySources` in library_room.rs). */
 const guestNote = (p: Project) => admittedOwner(p.id)
   ? "What the host's Memory has found in this chat. Saved memories, and dismissing a find, stay on the host's Mac."
-  : "What Memory has found in the channels and Library you can read. Anything it found before Yoke kept track of the channel, or in agents' own conversations, isn't shown here.";
+  : "What Memory has found in the channels and Library you can read. Anything it found from before the project was shared, before Yoke kept track of the channel, or in agents' own conversations, isn't shown here.";
 
 /** What the empty timeline says: what is happening, or what would fill it. */
 function emptyNote(m: MemoryState | "loading", guest: Project | null): string {

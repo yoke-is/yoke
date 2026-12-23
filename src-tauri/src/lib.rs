@@ -5898,7 +5898,8 @@ async fn memory_read(
             return Ok(state);
         }
         let p = b.store().get_project(&id)?;
-        let (events, ask_agents) = config.sparkle_events(&id, t.load(&id)?);
+        let thread = t.load(&id)?;
+        let (events, ask_agents) = config.sparkle_events(&id, thread.clone());
         // A sign-out or account change mid-read must not write into, or delete from, the
         // folder it left; the identity is held steady while each change is made.
         let hold = |change: &mut dyn FnMut() -> Result<(), String>| {
@@ -5940,15 +5941,13 @@ async fn memory_read(
             Err(message) => return Ok(asking(sparkle::paused(&dir, &id, &message))),
         };
         let key = matches!(credential, memory_credits::Credential::Own(_)).then_some("own");
-        // Read after the thread, as the room does: a message is recorded in its channel before it
-        // is written there. Without them the read goes on, and what it finds has no channel.
-        let placed = match channels::view(b.store().dir(), &id) {
-            Ok(view) => Some(view.placed),
-            Err(e) => {
-                applog::write(&format!("Memory: the channels of {id} can't be read: {e}"));
-                None
-            }
-        };
+        // Without it the read goes on, and what it finds is kept with no source.
+        let shared = sparkle::Shared::of(b.store().dir(), &id, &thread).unwrap_or_else(|e| {
+            applog::write(&format!(
+                "Memory: what {id}'s room was sent can't be read: {e}"
+            ));
+            None
+        });
         let state = memory_read_in(
             credential.api(),
             &|| credential.missing(),
@@ -5958,7 +5957,7 @@ async fn memory_read(
             &p.name,
             &events,
             &host,
-            placed.as_ref(),
+            shared.as_ref(),
             sparkle::WAIT,
             &|| b.config().sparkle_projects.contains(&id),
             &hold,
@@ -6079,13 +6078,13 @@ fn memory_read_in(
     name: &str,
     events: &[Event],
     host: &str,
-    placed: Option<&std::collections::BTreeMap<String, String>>,
+    shared: Option<&sparkle::Shared>,
     wait: std::time::Duration,
     still_on: sparkle::StillOn,
     hold: sparkle::Holder,
 ) -> sparkle::MemoryState {
     match sparkle::read_held(
-        api, dir, id, name, events, host, placed, wait, still_on, hold,
+        api, dir, id, name, events, host, shared, wait, still_on, hold,
     ) {
         Ok(sparkle::Read {
             moments,
