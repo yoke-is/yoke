@@ -98,6 +98,27 @@ it('names the project’s people from its tasks, before and after the host’s o
   } finally { f.bridge.dispose(); f.store.db.close(); }
 });
 
+it('names the project’s Viewers from its tasks too, and this Viewer by the name they have now', async () => {
+  const f = await rosterBridge('owner', true);
+  let seq = 0;
+  const say = (type: string, body: unknown) => f.frame({ type, from: f.host, seq: ++seq,
+    body: seal(f.key, 'host', type, f.room, `${type}${seq}`, new TextEncoder().encode(JSON.stringify(body))) });
+  const view = () => f.bridge.invoke<{ people?: string[]; name: string }>('guest_view');
+  const tasks = (choices: unknown[] | undefined, viewers: unknown) => ({ beads: [], omitted: 0, accountable: { host: 'Dana Mac', people: ['Dana Mac', 'Kim'], choices, viewers, chosen: {} } });
+  const named = ['Dana Mac', { id: 'm1', name: 'Kim' }];
+  try {
+    say('beads', tasks(named, [{ id: 'm4', name: 'Vera' }, null, 'x', { id: 'm5' }, { id: 'm6', name: ' ' }]));
+    await vi.waitFor(async () => expect((await view()).people).toEqual(['Dana Mac', 'Kim', 'Vera']));
+    // This person is a Viewer, under a name they have changed since they joined.
+    say('beads', tasks(named, [{ id: 'm4', name: 'Vera' }, { id: 'me', name: 'Newname' }]));
+    await vi.waitFor(async () => expect((await view()).name).toBe('Newname'));
+    expect((await view()).people).toEqual(['Dana Mac', 'Kim', 'Vera']);
+    // Not a list, as from no Yoke there is: the others stay.
+    say('beads', tasks(named, { id: 'm4' }));
+    await vi.waitFor(async () => expect((await view()).people).toEqual(['Dana Mac', 'Kim']));
+  } finally { f.bridge.dispose(); f.store.db.close(); }
+});
+
 it('refuses a roster that names a role this browser doesn’t know', async () => {
   const f = await rosterBridge('owner', true);
   f.send.mockImplementation(text => {

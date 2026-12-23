@@ -1,7 +1,7 @@
 // The people in a project, as this window knows them: on the host's Mac, the host and everyone
 // admitted to the project's room; in a guest's window, the host, the guest, and the Owners and
-// Collaborators the host's app sends with the tasks (Viewers aren't sent). A project on the server
-// lists everyone in it.
+// Collaborators the host's app sends with the tasks, then the Viewers (none from an older Yoke). A
+// project on the server lists everyone in it.
 
 import { call, render, state } from "./app";
 import type { Project } from "./logic";
