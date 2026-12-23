@@ -2874,10 +2874,10 @@ mockIPC(async (cmd, args) => {
     // Your rooms: one for an open project, one opened elsewhere, one on the test server; ?quota=full refuses a new one.
     case "room_owned":
       if (params.get("sharedlist") === "down" || (params.get("sharedlist") === "once" && ownedReads++ > 0))
-        throw { kind: "failed", message: "Projects shared on Yoke's server aren't listed: Yoke can't reach the sharing service. Check your connection, then try again." };
-      return { rooms: ownedRooms, quota: 50, unlisted: [] };
+        return { rooms: [], quota: null, asked: ["https://yoke.is"], unlisted: [{ relay: "https://yoke.is", server: "Yoke's server", kind: "passing", message: "Yoke can't reach the sharing service. Check your connection, then try again." }] };
+      return { rooms: ownedRooms, quota: 50, asked: ["https://yoke.is", "https://relay-staging.yoke.is"], unlisted: [] };
     case "room_delete":
-      if (params.get("stopsharing") === "lost") throw { kind: "failed", message: "Yoke can't reach the sharing service. Check your connection, then try again." };
+      if (params.get("stopsharing") === "lost") throw { kind: "passing", message: "Yoke can't reach the sharing service. Check your connection, then try again." };
     {
       const old = ownedRooms.some((r) => r.room === a.room && "old_room" in r);
       ownedRooms = ownedRooms.filter((r) => r.room !== a.room);

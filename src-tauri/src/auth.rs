@@ -39,6 +39,16 @@ pub enum LocalUser {
 
 /// What a saved session that no longer works reads as; the window asks the person to sign in again.
 pub const SIGNED_OUT: &str = "signed out; sign in again";
+/// How `Failed` begins when Clerk didn't answer, or answered with a failure of its own.
+const CLERK_UNREACHABLE: &str = "couldn't reach Clerk";
+const CLERK_ANSWERED: &str = "Clerk answered";
+
+/// Whether `error`, an `AuthError` in words, says Clerk was down: the saved sign-in may be fine.
+pub fn clerk_down(error: &str) -> bool {
+    [CLERK_UNREACHABLE, CLERK_ANSWERED]
+        .iter()
+        .any(|why| error.starts_with(&AuthError::Failed(why.to_string()).to_string()))
+}
 /// Sign out when the Keychain won't let go of the saved sign-in.
 pub const SIGN_OUT_KEPT: &str =
     "The Keychain kept your saved sign-in, so you're still signed in on this Mac. Try Sign out again.";
@@ -584,11 +594,11 @@ fn why(e: ureq::Error) -> AuthError {
             });
             match err {
                 Some(e) if code < 500 => AuthError::Refused(e),
-                _ => AuthError::Failed(format!("Clerk answered {code}")),
+                _ => AuthError::Failed(format!("{CLERK_ANSWERED} {code}")),
             }
         }
         ureq::Error::Transport(t) => {
-            AuthError::Failed(format!("couldn't reach Clerk ({})", t.kind()))
+            AuthError::Failed(format!("{CLERK_UNREACHABLE} ({})", t.kind()))
         }
     }
 }
@@ -1355,6 +1365,10 @@ pub(crate) mod tests {
             err.contains("couldn't reach Clerk (Connection Failed)"),
             "{err}"
         );
+        assert!(clerk_down(&err));
+        assert!(clerk_down("sign-in failed: Clerk answered 502"));
+        assert!(!clerk_down("sign-in failed: Keychain read failed (-25300)"));
+        assert!(!clerk_down(SIGNED_OUT));
         assert_eq!(*waits.lock().unwrap(), CLERK_RETRY_WAITS);
     }
 

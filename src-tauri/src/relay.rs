@@ -199,7 +199,7 @@ fn identity(e: ureq::Error) -> String {
             let body = r.into_json::<serde_json::Value>().unwrap_or_default();
             match body["error"].as_str() {
                 Some("not_member") => NOT_MEMBER.into(),
-                Some("host_only") => "Only the person who shared this project can do that.".into(),
+                Some("host_only") => HOST_ONLY.into(),
                 Some("org_refused") => "Yoke couldn't set up sharing for your account. Use Report a problem so we can fix it.".into(),
                 // The relay words this one, so its limit and advice stay in step with what it enforces.
                 Some("room_quota") => match body["message"].as_str().map(str::trim) {
@@ -226,10 +226,112 @@ fn identity(e: ureq::Error) -> String {
         ureq::Error::Status(503, r) if r.header("x-yoke-error") == Some("room_unavailable") => {
             ROOM_UNAVAILABLE.into()
         }
-        ureq::Error::Status(503, _) => {
-            "Yoke's sign-in service can't be reached right now. Try again in a minute.".into()
-        }
+        ureq::Error::Status(503, _) => SIGN_IN_SERVICE_DOWN.into(),
         e => why(e),
+    }
+}
+
+/// The relay's 403 `host_only`.
+const HOST_ONLY: &str = "Only the person who shared this project can do that.";
+
+/// The relay couldn't ask Clerk about the access token.
+const SIGN_IN_SERVICE_DOWN: &str =
+    "Yoke's sign-in service can't be reached right now. Try again in a minute.";
+
+/// Clerk couldn't renew the sign-in, so nothing was sent to the relay.
+pub const SIGN_IN_UNREACHABLE: &str =
+    "Yoke can't reach its sign-in service. Check your connection, then try again.";
+
+/// The saved sign-in couldn't be used, so nothing was sent to the relay.
+pub const SIGN_IN_UNUSABLE: &str =
+    "Yoke couldn't use your saved sign-in. Try again; if it keeps failing, use Report a problem.";
+
+/// What a failure to list or delete the host's rooms means, for the window to go by.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+#[serde(into = "&'static str")]
+pub enum RoomErrorKind {
+    /// No saved sign-in; nothing was sent.
+    SignedOut,
+    /// The sign-in couldn't be renewed just now; nothing was sent.
+    SignInUnreachable,
+    /// Refused, by the relay or before it was asked: nothing was done.
+    Refused,
+    /// Stop sharing a moved project: its old room may not be deleted, and the new one is untouched.
+    OldRoomKept,
+    /// No clear answer, which may come within seconds. The relay may have acted.
+    Passing,
+    /// No clear answer. The relay may have acted.
+    Unclear,
+}
+
+/// The name the window knows it by.
+impl From<RoomErrorKind> for &'static str {
+    fn from(kind: RoomErrorKind) -> &'static str {
+        match kind {
+            RoomErrorKind::SignedOut => "signed_out",
+            RoomErrorKind::SignInUnreachable => "sign_in_unreachable",
+            RoomErrorKind::Refused => "refused",
+            RoomErrorKind::OldRoomKept => "old_room_kept",
+            RoomErrorKind::Passing => "passing",
+            RoomErrorKind::Unclear => "unclear",
+        }
+    }
+}
+
+/// Why the host's rooms couldn't be listed, or one couldn't be deleted, in words fit to show.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RoomError {
+    pub kind: RoomErrorKind,
+    pub message: String,
+}
+
+impl RoomError {
+    pub fn new(kind: RoomErrorKind, message: impl Into<String>) -> RoomError {
+        RoomError {
+            kind,
+            message: message.into(),
+        }
+    }
+
+    pub fn refused(message: impl Into<String>) -> RoomError {
+        RoomError::new(RoomErrorKind::Refused, message)
+    }
+
+    /// Getting the access token failed.
+    fn before_sending(why: String) -> RoomError {
+        if why == crate::auth::SIGNED_OUT {
+            return RoomError::new(RoomErrorKind::SignedOut, why);
+        }
+        eprintln!("yoke: no sign-in for the relay: {why}");
+        if crate::auth::clerk_down(&why) {
+            RoomError::new(RoomErrorKind::SignInUnreachable, SIGN_IN_UNREACHABLE)
+        } else {
+            RoomError::refused(SIGN_IN_UNUSABLE)
+        }
+    }
+
+    /// The request was sent and failed, as `identity` says.
+    fn answered(message: String) -> RoomError {
+        let kind = match message.as_str() {
+            SIGN_IN_REFUSED | HOST_ONLY | NOT_MEMBER | SHARING_THROTTLED | KEPT_ON_SERVER => {
+                RoomErrorKind::Refused
+            }
+            UNREACHABLE | SHARING_FAILED | SIGN_IN_SERVICE_DOWN => RoomErrorKind::Passing,
+            _ => RoomErrorKind::Unclear,
+        };
+        RoomError { kind, message }
+    }
+}
+
+impl std::fmt::Display for RoomError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl From<RoomError> for String {
+    fn from(e: RoomError) -> String {
+        e.message
     }
 }
 
@@ -264,30 +366,40 @@ pub struct OwnedRooms {
     pub quota: u32,
 }
 
-pub fn owned_rooms(base: &str, token: &Token) -> Result<OwnedRooms, String> {
+pub fn owned_rooms(base: &str, token: &Token) -> Result<OwnedRooms, RoomError> {
     agent()
         .get(&format!("{base}/api/rooms"))
-        .set("Authorization", &bearer(token)?)
+        .set(
+            "Authorization",
+            &bearer(token).map_err(RoomError::before_sending)?,
+        )
         .call()
-        .map_err(identity)?
+        .map_err(|e| RoomError::answered(identity(e)))?
         .into_json()
-        .map_err(|e| e.to_string())
+        .map_err(|e| {
+            eprintln!("yoke: the relay's list of rooms couldn't be read ({e})");
+            RoomError::answered(SHARING_FAILED.into())
+        })
 }
 
 /// Delete one of the signed-in person's rooms for good: every socket in it closes with
 /// [`CLOSE_DELETED`] and its links stop working. One already gone is fine.
-pub fn delete_room(base: &str, token: &Token, room: &str) -> Result<(), String> {
+pub fn delete_room(base: &str, token: &Token, room: &str) -> Result<(), RoomError> {
     if room.len() != 32 || !room.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err("that isn't a shared project's id".into());
+        return Err(RoomError::refused("that isn't a shared project's id"));
     }
     gone(
         agent()
             .delete(&format!("{base}/api/rooms/{room}"))
-            .set("Authorization", &bearer(token)?)
+            .set(
+                "Authorization",
+                &bearer(token).map_err(RoomError::before_sending)?,
+            )
             .call(),
         &["no_room"],
     )
     .map(drop)
+    .map_err(RoomError::answered)
 }
 
 /// Tell a room the signed-in guest left it, so a host who hadn't admitted them yet stops
