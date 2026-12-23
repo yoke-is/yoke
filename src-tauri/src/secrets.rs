@@ -228,12 +228,12 @@ const PROSE: [&str; 17] = [
 /// password, so one people do use as a password ("secret", "correct") isn't here.
 const SENTENCE: &str = "
     a about against allowed already also always an and any asked at available being below blank
-    by case-sensitive changed checked copied created empty encrypted entered expired expiring for
-    from generated given good handled hashed hidden in incorrect invalid it kept left loaded
-    longer masked missing needed never no not of off ok okay on only optional or out passed
-    printed read redacted refused rejected required reset revoked rotated safe saved sent set
-    shared shown still stored that the there this to too typed typically unchanged unknown unset
-    used valid what when where wrong yours";
+    by case-sensitive changed checked copied created currently empty encrypted entered expired
+    expiring for from generated given good handled hashed here hidden in incorrect invalid it
+    just kept left loaded longer masked missing needed never no not now of off ok okay on only
+    optional or out passed printed read redacted refused rejected required reset revoked rotated
+    safe saved sent set shared shown still stored that the there this to too typed typically
+    unchanged unknown unset used valid what when where wrong yours";
 /// What [`redact_for_memory`] hides by its shape: a labelled value, a sign-in in a link, a
 /// header or option that carries one, and a link that opens something for whoever holds it. The
 /// value is the group with a name in [`GROUPS`], else the match.
@@ -247,6 +247,8 @@ static LABELLED: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     .join("|");
     // Quoted in escaped JSON, in quotes (a backslash keeps the next character in), or bare.
     let quoted = r#"\\"(?P<u>(?:\\\\(?:\\.)?|[^"\\\n])+)|"(?P<v>(?:\\.|[^"\\\n])+)|'(?P<w>(?:\\.|[^'\\\n])+)|`(?P<x>[^`\n]+)"#;
+    // After "the password is", a quote before a space closes one opened earlier.
+    let opened = r#"\\"(?P<u>(?:\\\\(?:\\.)?|[^"\\\s])(?:\\\\(?:\\.)?|[^"\\\n])*)|"(?P<v>(?:\\.|[^"\\\s])(?:\\.|[^"\\\n])*)|'(?P<w>(?:\\.|[^'\\\s])(?:\\.|[^'\\\n])*)|`(?P<x>[^`\s][^`\n]*)"#;
     let value = &format!(r#"(?:{quoted}|(?P<y>[^\s"'`,;]+(?:["'`][^\s"'`,;]+)*))"#);
     let user = r"(?:-[a-z]{0,6}u|--user)[\s=]*";
     let sep = r#"(?:\\?["'`*_]){0,4}\s*(?::=|=>|=|:)[*_]{0,3}\s*"#;
@@ -254,9 +256,9 @@ static LABELLED: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         &format!("(?i)(?:{label}){sep}{value}"),
         // `PWD=/folder` is where a shell is.
         r#"(?i)(?:\b|_)pwd["']?\s*(?::=|=>|=|:)\s*["']?(?P<v>[^\s"'/~=>][^\s"']*)"#,
-        // `the password is x`, `the API key was changed to x`; `c` is a colon.
+        // `the password is x`, `the API key was changed to: x`; `c` and `d` are colons.
         &format!(
-            r#"(?i)\b(?:password|passcode|passphrase|api key|secret key|access token)\s+(?:is|was)\b\s*(?P<c>:)?\s*(?:(?:now|still|currently|just|set\s+to|changed\s+to|reset\s+to)\s+)*\**(?:{quoted}|["'`*]*(?P<p>(?:[^\s"'`*]|\*+[^\s"'`*])+(?:["'`][^\s"'`*,;]+)*))"#
+            r#"(?i)\b(?:password|passcode|passphrase|api key|secret key|access token)\s+(?:is|was)\b\s*(?P<c>:)?\s*(?:(?:now|still|currently|just|set\s+to|changed\s+to|reset\s+to)(?:\s*(?P<d>:)\s*|\s+))*\**(?:{opened}|["'`*]*(?P<p>(?:[^\s"'`*]|\*+[^\s"'`*])+(?:["'`][^\s"'`*,;]+)*))"#
         ),
         &format!(
             r#"(?i)--(?:password|passwd|token|secret|api-?key)\s+(?:{quoted}|(?P<o>[^\s"'`-]\S*))"#
@@ -344,11 +346,14 @@ pub fn redact_for_memory(text: &str) -> String {
                 continue;
             }
             // "The password is required." goes on with a sentence, not a password.
-            if c.name("c").is_none()
+            if c.name("c").or(c.name("d")).is_none()
                 && c.name("p").is_some_and(|p| {
                     let ends = |c: char| ".,;:?)]…—_\"'`".contains(c);
                     let word = p.as_str().trim_matches(ends).to_lowercase();
-                    word.is_empty() || SENTENCE.split_whitespace().any(|w| w == word)
+                    word.is_empty()
+                        || SENTENCE
+                            .split_whitespace()
+                            .any(|w| w == word.trim_end_matches('!'))
                 })
             {
                 continue;
@@ -581,6 +586,10 @@ mod tests {
             "the password is ab\"swordfish",
             "the password is now swordfish",
             "the password was changed to swordfish",
+            "the password was changed to: swordfish",
+            "the password is set to: swordfish",
+            "the password is now: swordfish",
+            r#"{\"text\": \"the password is \\\"swordfish\\\"\"}"#,
             "the api key is swordfish",
             "the access token is swordfish",
         ] {
@@ -658,6 +667,8 @@ mod tests {
             "The password is wrong, and the API key is not set.",
             "the access token is expired; the password was changed and sent",
             "the password isn't saved, and the password is.",
+            "tell me what the password is now? The password is here, and that password is wrong!",
+            r#"let s = "the password is " + pw; the label "Your password is" appears twice"#,
             "the passphrase is stored in the Keychain and the password is never sent",
             "base64EncodeSha256Digest and sha256WithRsa2048Signature",
             "a_long_snake_case_function_name_that_keeps_every_word_readable_v2",
