@@ -79,7 +79,7 @@ const app = {
 };
 vi.mock("../app", () => app);
 vi.mock("../chat", async (real) => ({ ...(await real<typeof import("../chat")>()), loadBots: vi.fn(async () => {}) }));
-vi.mock("../statusLights", () => ({ BLOCK: "agent ", redFacts: () => [], ensureLights: () => {}, lightOf: () => ({ color: "green", why: "All going" }), lightBesidesInbox: () => null }));
+vi.mock("../statusLights", () => ({ redFacts: () => [], unreadFacts: () => new Set(), ensureLights: () => {}, lightOf: () => ({ color: "green", why: "All going" }), lightBesidesInbox: () => null }));
 vi.mock("./versionLabel", () => ({ updateMenuItems: () => [], updateReady: () => false }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(async () => "/Users/me/picked") }));
 

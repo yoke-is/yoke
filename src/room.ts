@@ -1026,10 +1026,13 @@ export function waitingToJoin(p: Project): Member[] {
 }
 
 /** Who asked to join `p` from a shared item and waits on the host's answer. */
-export function askingToJoin(p: Project): string[] {
+export function askingToJoin(p: Project): { member: string; name: string }[] {
   if (isGuestIn(p.id)) return [];
-  return (rooms.get(p.id)?.requests ?? []).filter((x) => x.status === "open").map((x) => x.name);
+  return (rooms.get(p.id)?.requests ?? []).filter((x) => x.status === "open");
 }
+
+/** Whether who waits to join `p` is known: its room has been read, or isn't this Mac's to let into. */
+export const joinersRead = (p: Project): boolean => isGuestIn(p.id) || rooms.has(p.id);
 
 /** One card at the end of the host's chat for each person waiting to join, with the Share dialog's
  *  actions, and for each open request to join from a shared item, with Admit and Dismiss. */

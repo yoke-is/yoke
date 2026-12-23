@@ -57,8 +57,8 @@ vi.mock("./chatView", () => ({ showInChat: vi.fn(), showAnswerInChat: vi.fn(), o
 vi.mock("./agentChatLogPanel", () => ({ agentChatLogOpen: () => false }));
 vi.mock("./liveView", () => ({ liveCook: () => null, openLive: vi.fn() }));
 vi.mock("../attention", async (original) => ({ ...(await original<object>()), tellAboutTask: vi.fn() }));
-const outside = vi.hoisted(() => ({ light: null as { color: string; why: string } | null, facts: [] as string[], held: [] as object[] }));
-vi.mock("../statusLights", () => ({ BLOCK: "agent ", redFacts: () => outside.facts, lightOf: () => null, lightBesidesInbox: () => outside.light }));
+const outside = vi.hoisted(() => ({ light: null as { color: string; why: string } | null, facts: [] as string[], unread: [] as string[], held: [] as object[] }));
+vi.mock("../statusLights", () => ({ redFacts: () => outside.facts, unreadFacts: () => new Set(outside.unread), lightOf: () => null, lightBesidesInbox: () => outside.light }));
 vi.mock("../room", () => ({ heldRequests: () => outside.held, answerHeld: vi.fn(async () => null) }));
 
 const live = vi.hoisted(() => ({ read: new Set<string>(), open: new Map<string, { id: string; agent: string; question: string; options: string[]; optional?: boolean }[]>(), sending: new Set<string>(), note: new Map<string, string>() }));
@@ -100,6 +100,7 @@ beforeEach(() => {
   chat.beadNeedsYou = new Map([["p", new Set()]]);
   outside.light = null;
   outside.facts = [];
+  outside.unread = [];
   outside.held = [];
   live.read.clear();
   live.open.clear();
@@ -219,18 +220,21 @@ it("keeps a dismissal while what waits can't be read yet", async () => {
 });
 
 it("a project row stays dismissed when a restart first reads only part of why it needs the person", async () => {
-  outside.light = { color: "red", why: "Wren is waiting to join" };
+  red("joining u7");
   let w = await open();
   dismissButtons()[0].click();
   await w.settle();
-  // An agent at a prompt reads as blocked until its screen is read.
-  outside.light = { color: "red", why: "2 agents are blocked" };
+  // An agent at a prompt reads as blocked until its screen is read, and the room is read last.
+  red("agent bee");
+  outside.unread = ["joining"];
   w = await open();
-  outside.light = { color: "red", why: "Wren is waiting to join" };
+  expect(core.items.size).toBe(1);
+  red("joining u7");
+  outside.unread = [];
   await w.settle();
   expect(w.badge()).toBe(0);
   // Once it needs nothing, the same reason later is new.
-  outside.light = null;
+  red();
   await w.settle();
   outside.light = { color: "red", why: "Wren is waiting to join" };
   expect(w.badge()).toBe(1);
@@ -323,10 +327,77 @@ it("a search doesn't match the Dismiss button's own word", async () => {
   expect(inboxView().querySelector(".inbox-search-note")?.textContent).toContain("Nothing in the Inbox matches");
 });
 
-const blocked = (...facts: string[]) => {
-  outside.facts = facts.map((f) => `agent ${f}`);
-  outside.light = facts.length ? { color: "red", why: facts.length === 1 ? "1 agent is blocked" : `${facts.length} agents are blocked` } : null;
-};
+/** The row's reasons, with words that only count them. */
+function red(...facts: string[]) {
+  outside.facts = facts;
+  outside.light = facts.length ? { color: "red", why: `${facts.length} reasons` } : null;
+}
+const blocked = (...names: string[]) => red(...names.map((n) => `agent ${n}`));
+
+for (const fact of ["unreachable imac", "joining u7", "asking u7", "task t-1", "question q1"]) {
+  it(`${fact.split(" ")[0]}: one dismissed that cleared while the row asked something else is new when it returns`, async () => {
+    red(fact);
+    let w = await open();
+    dismissButtons()[0].click();
+    await w.settle();
+    expect(w.badge()).toBe(0);
+    red("agent ant");
+    await w.settle();
+    expect(w.badge()).toBe(1);
+    expect(core.items.size).toBe(0);
+    red(fact);
+    expect(w.badge()).toBe(1);
+    // It came back while Yoke was closed.
+    w = await open();
+    expect(w.badge()).toBe(1);
+  });
+
+  it(`${fact.split(" ")[0]}: one dismissed that a restart finds cleared is new when it returns`, async () => {
+    red(fact);
+    let w = await open();
+    dismissButtons()[0].click();
+    await w.settle();
+    red();
+    outside.unread = [fact.split(" ")[0]];
+    w = await open();
+    // Not read yet: it may still hold.
+    expect(core.items.size).toBe(1);
+    outside.unread = [];
+    await w.settle();
+    expect(core.items.size).toBe(0);
+    red(fact);
+    await w.settle();
+    expect(w.badge()).toBe(1);
+  });
+}
+
+it("a dismissed block that can't be read for a while is the same one when it is read again", async () => {
+  blocked("ant");
+  const w = await open();
+  dismissButtons()[0].click();
+  await w.settle();
+  red("unreachable imac");
+  outside.unread = ["agent"];
+  await w.settle();
+  expect(w.badge()).toBe(1);
+  blocked("ant");
+  outside.unread = [];
+  await w.settle();
+  expect(w.badge()).toBe(0);
+});
+
+it("an answered choice's dismissal ends though another agent's screen can't be read", async () => {
+  kinds["on-screen choice"].wait();
+  const asked = live.open.get("p")!;
+  const w = await open();
+  dismissButtons()[0].click();
+  await w.settle();
+  live.open.clear();
+  await w.settle();
+  expect(core.items.size).toBe(0);
+  live.open.set("p", asked);
+  expect(w.badge()).toBe(1);
+});
 
 it("another agent's block isn't taken for the one dismissed, though both read '1 agent is blocked'", async () => {
   blocked("ant");

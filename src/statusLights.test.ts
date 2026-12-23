@@ -6,10 +6,10 @@ const app = vi.hoisted(() => {
   return { call: vi.fn(), render: vi.fn(), state, statusWriter: (id: string) => (st: unknown) => state.status.set(id, st) };
 });
 vi.mock("./app", () => app);
-const room = vi.hoisted(() => ({ waitingToJoin: vi.fn((): { name: string; id?: string }[] => []), askingToJoin: vi.fn((): string[] => []) }));
+const room = vi.hoisted(() => ({ waitingToJoin: vi.fn((): { name: string; id?: string }[] => []), askingToJoin: vi.fn((): { member: string; name: string }[] => []), joinersRead: vi.fn(() => true) }));
 vi.mock("./room", () => room);
 
-const { BEADS_EVERY, LIGHT_MS, lightBesidesInbox, lightOf, redFacts, startLights } = await import("./statusLights");
+const { BEADS_EVERY, LIGHT_MS, lightBesidesInbox, lightOf, redFacts, startLights, unreadFacts } = await import("./statusLights");
 const { prompts, waitingAgents } = await import("./agentPrompts");
 const { chat, loadBeadIds, noteBeads } = await import("./chat");
 
@@ -34,6 +34,40 @@ afterEach(() => {
 });
 
 describe("status lights", () => {
+  it("tells one block from the next by its id, start and reason, and two people of one name apart", () => {
+    const p = app.state.projects[0] as never;
+    const at = (blocked: unknown) => {
+      app.state.status.set("p", { kitchen_id: "k", agents: [{ name: "a", role: "eng", state: "blocked", active: null, blocked }] });
+      return redFacts(p, false);
+    };
+    const first = at({ id: "48aa", reason: "Waiting.", reported: false, since: 17 });
+    expect(first).toEqual(['agent a ["48aa",17,"Waiting."]']);
+    expect(at({ since: 17, reported: true, reason: "Waiting.", id: "48aa" })).toEqual(first);
+    expect(at({ id: "51bb", reason: "Waiting.", reported: false, since: 90 })).not.toEqual(first);
+    expect(at("Waiting.")).toEqual(['agent a [null,null,"Waiting."]']);
+    app.state.status.clear();
+    room.askingToJoin.mockReturnValueOnce([{ member: "u1", name: "Alex" }, { member: "u2", name: "Alex" }]);
+    expect(redFacts(p, false)).toEqual(["asking u1", "asking u2"]);
+  });
+
+  it("says which reasons aren't read: a Mac that doesn't answer hides its agents, a slow one says nothing", () => {
+    const p = app.state.projects[0] as never;
+    const unread = (st?: unknown, whole = false) => {
+      if (st) app.state.status.set("p", st);
+      return [...unreadFacts(p, whole)];
+    };
+    expect(unread()).toEqual(["agent", "unreachable"]);
+    expect(unread("loading")).toEqual(["agent", "unreachable"]);
+    expect(unread({ kind: "timeout", message: "slow" })).toEqual(["agent", "unreachable"]);
+    expect(unread({ kind: "unreachable", message: "no route" })).toEqual(["agent"]);
+    expect(unread(busy)).toEqual([]);
+    room.joinersRead.mockReturnValueOnce(false);
+    expect(unread()).toEqual(["joining", "asking"]);
+    const had = [chat.beadNeedsYou.has("p"), chat.threads.has("p")];
+    expect(had).toEqual([false, false]);
+    expect(unread(busy, true)).toEqual(["task", "question"]);
+  });
+
   it("names each thing that makes a row red, where its words only count them", () => {
     const p = app.state.projects[0] as never;
     const blockedAt = (...names: string[]) => app.state.status.set("p", { kitchen_id: "k", agents: ["a", "b", "c"].map((name) => ({ name, role: "eng", state: names.includes(name) ? "blocked" : "busy", active: null, blocked: names.includes(name) ? { reason: "prompt" } : null })) });
@@ -42,15 +76,15 @@ describe("status lights", () => {
     expect(lightBesidesInbox(p)?.why).toBe("1 agent is blocked");
     blockedAt("b");
     expect(lightBesidesInbox(p)?.why).toBe("1 agent is blocked");
-    expect([first, redFacts(p, false)]).toEqual([['agent a {"reason":"prompt"}'], ['agent b {"reason":"prompt"}']]);
+    expect([first, redFacts(p, false)]).toEqual([['agent a [null,null,"prompt"]'], ['agent b [null,null,"prompt"]']]);
     // One at a prompt of its own is listed by that, and one at an optional tip waits on nobody.
     blockedAt("a", "b", "c");
     prompts.open.set("p", [{ id: "x", project: "p", agent: "a", question: "Go on?" }, { id: "y", project: "p", agent: "b", question: "A tip", optional: true }]);
-    expect(redFacts(p, false)).toEqual(['agent c {"reason":"prompt"}']);
+    expect(redFacts(p, false)).toEqual(['agent c [null,null,"prompt"]']);
     // A joined project's row stands for its prompts and tasks too, and work coming or going says nothing.
     chat.beadNeedsYou.set("p", new Set(["t-1"]));
     chat.inProgress.set("p", 4);
-    expect(redFacts(p, true)).toEqual(['agent c {"reason":"prompt"}', "prompt a", "task t-1"]);
+    expect(redFacts(p, true)).toEqual(['agent c [null,null,"prompt"]', "prompt a", "task t-1"]);
     chat.beadNeedsYou.delete("p");
     room.waitingToJoin.mockReturnValueOnce([{ name: "Wren", id: "mw" }]);
     app.state.status.set("p", { kind: "unreachable", message: "no route" });
@@ -139,7 +173,7 @@ describe("status lights", () => {
   it("turns red, by name, while someone who asked to join from a shared item waits for an answer", () => {
     const p = app.state.projects[0] as never;
     app.state.status.set("p", busy);
-    room.askingToJoin.mockReturnValueOnce(["Lena Fischer"]);
+    room.askingToJoin.mockReturnValueOnce([{ member: "u1", name: "Lena Fischer" }]);
     expect(lightOf(p)).toEqual({ color: "red", why: "Lena Fischer is waiting on you" });
   });
 

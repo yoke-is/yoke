@@ -9,7 +9,7 @@ import type { KeptAsk } from "../mergeAskStore";
 import type { AgentPrompt } from "../promptLogic";
 import type { HeldRequest } from "../room";
 import { isGuestIn } from "../role";
-import { BLOCK, redFacts } from "../statusLights";
+import { redFacts, unreadFacts } from "../statusLights";
 import { readTaskNews } from "../taskNews";
 import { stripMarkers } from "../thread";
 import { unblockNote } from "./mergeApprovals";
@@ -57,27 +57,40 @@ export const requestItem = (x: HeldRequest): DismissItem => ({ key: itemKey("req
 /** A conversation with unread messages: a newer message asks anew. */
 export const dmItem = (i: DmInboxItem): DismissItem => ({ key: itemKey("dm", i.project, i.with), ask: String(i.at), title: `${i.who}: ${firstLine(i.text, TITLE)}`, where: i.projectName, logged: `A direct message in ${i.projectName}` });
 
-/** A project's row: it asks each thing that makes it red, and an agent blocking anew asks again. */
+/** A project's row: it asks each thing that makes it red, and one that cleared and came back is new. */
 export function projectItem(i: { project: string; name: string; why: string }): DismissItem {
   const p = state.projects.find((x) => x.id === i.project);
   const facts = p ? redFacts(p, isGuestIn(p.id)) : [];
-  const anew = facts.flatMap((f) => blocksSince.get(i.project)?.get(f) ?? []);
-  return { key: itemKey("project", i.project), ask: (facts.length ? facts : [i.why]).map(fingerprint).join(" "), since: anew.length ? Math.max(...anew) : undefined, title: i.why, where: i.name, logged: `${i.name} needs you` };
+  const anew = facts.flatMap((f) => noted.get(i.project)?.since.get(f) ?? []);
+  return { key: itemKey("project", i.project), ask: (facts.length ? facts : [i.why]).map(fingerprint).join(" "), since: anew.length ? Math.max(...anew) : undefined, whole: factsRead(i.project), title: i.why, where: i.name, logged: `${i.name} needs you` };
 }
 
-/** Each project's blocks at its last read, with when each one appeared: null for those the first read
- *  after a launch found, which has nothing to compare with. */
-const blocksSince = new Map<string, Map<string, number | null>>();
+/** Whether all that could make project `id`'s row red has been read. */
+export function factsRead(id: string): boolean {
+  const p = state.projects.find((x) => x.id === id);
+  return !!p && !unreadFacts(p, isGuestIn(p.id)).size;
+}
 
-/** Note when each agent's block appears: one dismissed earlier that cleared and came back is new. */
-export function noteBlocks(now = Date.now()) {
+/** What makes each project's row red, with when each thing appeared: null for one that the first read
+ *  of its kind after a launch found, which has nothing to compare with. */
+const noted = new Map<string, { read: Set<string>; since: Map<string, number | null> }>();
+
+const factKind = (fact: string) => fact.split(" ", 1)[0];
+
+/** Note when each thing that makes a project's row red appears. */
+export function noteFacts(now = Date.now()) {
   for (const p of state.projects) {
-    const st = state.status.get(p.id);
-    if (!st || typeof st !== "object" || !("agents" in st)) continue;
-    const last = blocksSince.get(p.id);
-    blocksSince.set(p.id, new Map(redFacts(p, false).filter((f) => f.startsWith(BLOCK)).map((f) => [f, last ? (last.has(f) ? last.get(f)! : now) : null])));
+    const whole = isGuestIn(p.id);
+    const unread = unreadFacts(p, whole);
+    const last = noted.get(p.id) ?? { read: new Set<string>(), since: new Map<string, number | null>() };
+    // One that can't be read now may still hold, so it isn't new when it is read again.
+    const since = new Map([...last.since].filter(([f]) => unread.has(factKind(f))));
+    for (const f of redFacts(p, whole)) since.set(f, last.since.has(f) ? last.since.get(f)! : last.read.has(factKind(f)) ? now : null);
+    const read = new Set([...last.read, ...FACT_KINDS.filter((k) => !unread.has(k))]);
+    noted.set(p.id, { read, since });
   }
 }
+const FACT_KINDS = ["agent", "unreachable", "joining", "asking", "prompt", "task", "question"];
 
 /** A merge approval whose project left Yoke. */
 export const orphanItem = (a: KeptAsk): DismissItem => ({ key: itemKey("orphan", a.project, a.id), ask: fingerprint(JSON.stringify(a.prs)), title: firstLine(a.title, TITLE), where: "Project unavailable", logged: `Task ${a.id}` });

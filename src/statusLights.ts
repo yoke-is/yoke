@@ -4,13 +4,13 @@
 // the project on screen).
 
 import { call, render, state, statusWriter } from "./app";
-import { statusLight, stuckAgents, type Light, type LightFacts } from "./agentLogic";
+import { blockReason, statusLight, stuckAgents, type Light, type LightFacts } from "./agentLogic";
 import { chat, loadBeadIds, writableAgents } from "./chat";
 import { eventKey, waitingAsks, waitingOnYou } from "./thread";
 import { readPrompts, tipAgents, waitingAgents, waitingNames } from "./agentPrompts";
-import { isRemote, isRemoteAgent, isUnreachable, type KitchenStatus, type Project, type UiError } from "./logic";
+import { isRemote, isRemoteAgent, isUnreachable, type AgentState, type KitchenStatus, type Project, type UiError } from "./logic";
 import { lastSeenRemote, remoteProblem } from "./remoteStatus";
-import { askingToJoin, waitingToJoin } from "./room";
+import { askingToJoin, joinersRead, waitingToJoin } from "./room";
 import { viewerIn } from "./role";
 
 export const LIGHT_MS = 15000;
@@ -45,16 +45,16 @@ const unreachable = (p: Project, st: ReturnType<typeof state.status.get>) => !!s
 
 /** Each thing that makes `p`'s Inbox row red, one by one: its words only count them, so one agent's
  *  block would read as another's. `whole` for a joined project, whose row stands for its tasks,
- *  questions and prompts too. */
+ *  questions and prompts too. Each starts with the kind of fact it is. */
 export function redFacts(p: Project, whole: boolean): string[] {
   const st = state.status.get(p.id);
   const answered = !!st && typeof st === "object" && "agents" in st;
   const tips = new Set(tipAgents(p));
   return [
-    ...(answered ? stuckAgents(st.agents, new Set(waitingAgents(p))).filter((a) => !tips.has(a.name)).map((a) => `${BLOCK}${a.name} ${JSON.stringify(a.blocked)}`) : []),
+    ...(answered ? stuckAgents(st.agents, new Set(waitingAgents(p))).filter((a) => !tips.has(a.name)).map((a) => `agent ${a.name} ${blockOf(a)}`) : []),
     ...(unreachable(p, st) ? [`unreachable ${p.kitchen.host}`] : []),
     ...waitingToJoin(p).map((m) => `joining ${m.id}`),
-    ...askingToJoin(p).map((name) => `asking ${name}`),
+    ...askingToJoin(p).map((x) => `asking ${x.member}`),
     ...(whole ? [
       ...waitingAgents(p).map((name) => `prompt ${name}`),
       ...[...(chat.beadNeedsYou.get(p.id) ?? [])].map((id) => `task ${id}`),
@@ -63,13 +63,29 @@ export function redFacts(p: Project, whole: boolean): string[] {
   ];
 }
 
-/** How a blocked agent's line in `redFacts` starts. */
-export const BLOCK = "agent ";
+/** One block told from the next: not the runtime's other fields, which can change while it lasts. */
+function blockOf(a: Pick<AgentState, "blocked">): string {
+  const b = a.blocked && typeof a.blocked === "object" ? (a.blocked as { id?: unknown; since?: unknown }) : {};
+  return JSON.stringify([b.id ?? null, b.since ?? null, blockReason(a)]);
+}
+
+/** The kinds of `redFacts` not read as yet, or not readable now: one missing there may still hold. */
+export function unreadFacts(p: Project, whole: boolean): Set<string> {
+  const st = state.status.get(p.id);
+  const answered = !!st && typeof st === "object" && "agents" in st;
+  return new Set([
+    ...(answered ? [] : ["agent"]),
+    ...(answered || unreachable(p, st) ? [] : ["unreachable"]),
+    ...(joinersRead(p) ? [] : ["joining", "asking"]),
+    ...(whole && !chat.beadNeedsYou.has(p.id) ? ["task"] : []),
+    ...(whole && !chat.threads.has(p.id) ? ["question"] : []),
+  ]);
+}
 
 function lightFrom(p: Project, prompted: string[], work: Pick<LightFacts, "blockedTasks" | "blockedForYou" | "needsYou" | "questions" | "inProgress">): Light | null {
   const facts = {
     ...work,
-    waiting: [...prompted, ...waitingToJoin(p).map((m) => m.name), ...askingToJoin(p)],
+    waiting: [...prompted, ...waitingToJoin(p).map((m) => m.name), ...askingToJoin(p).map((x) => x.name)],
     waitingAgents: waitingAgents(p),
     tipAgents: tipAgents(p),
     kitchen: p.kitchen.name,

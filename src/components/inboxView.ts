@@ -34,7 +34,7 @@ import { anyDismissed, endDismissNotice, isDismissed, settleDismissed } from "..
 import { kindOf, type DismissItem } from "../inboxDismissLogic";
 import { prompts } from "../agentPrompts";
 import { dismissButton, dismissItem, dismissedNote, dismissedSection } from "./inboxDismiss";
-import { dmItem, messageItem, orphanItem, noteBlocks, projectItem, questionItem, requestItem, taskItem } from "./inboxItems";
+import { dmItem, messageItem, factsRead, orphanItem, noteFacts, projectItem, questionItem, requestItem, taskItem } from "./inboxItems";
 import { NEEDS_YOU_TITLE, endNeedsSearch, needsDisclosure, revealNeedsDisclosure } from "./needsDisclosure";
 
 const FILTER_KEY = "yoke.inbox.filter";
@@ -256,8 +256,8 @@ function waitingItems(now = Date.now()): DismissItem[] {
 /** The gone projects' merge approvals still waiting for the person to look at them. */
 const waitingOrphans = (now = Date.now()) => orphanMergeAsks(now).filter((a) => a.handled === undefined);
 
-/** The items listed since launch: why a project needs the person is read in parts, so its going away
- *  is known only by having seen it. */
+/** The items listed since launch: one of them that went away stopped, even where not everything its
+ *  kind is read from has been. */
 const seenItems = new Set<string>();
 
 /** Whether the item `key` names, which isn't waiting now, is known to have stopped: not merely
@@ -269,8 +269,8 @@ function stopped(key: string): boolean {
   switch (kindOf(key)) {
     case "ask": return answered && !!savedThread(project);
     case "task": return chat.beadNeedsYou.has(project);
-    case "prompt": return prompts.read.has(project);
-    case "project": return answered && seenItems.has(key);
+    case "prompt": return prompts.read.has(project) || (answered && seenItems.has(key));
+    case "project": return factsRead(project) || (answered && seenItems.has(key));
     default: return false;
   }
 }
@@ -278,7 +278,7 @@ function stopped(key: string): boolean {
 /** Forget the dismissals that are over, reading what the dismissed tasks ask now. */
 function settle(now: number) {
   if (anyDismissed("task")) readMergeAsks(waitingTasks(), now);
-  noteBlocks(now);
+  noteFacts(now);
   const waiting = waitingItems(now);
   for (const i of waiting) seenItems.add(i.key);
   settleDismissed(waiting, stopped);
