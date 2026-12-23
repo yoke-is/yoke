@@ -2910,7 +2910,9 @@ impl HostRoom {
                         capped: None,
                         approved: None,
                     };
-                    // It is done as it is asked, so what counts is what the channel is now.
+                    // A steer waits seconds at most, so what the channel is now stands for what it was
+                    // when asked. An Owner whose window hasn't heard yet that it was opened can't
+                    // say so: an older host refuses an ask with a field it doesn't know.
                     asked.in_private = self.in_private(&asked);
                     let refused = match sous.on_server() {
                         true => Some(CHAT_MOVED.to_string()),
