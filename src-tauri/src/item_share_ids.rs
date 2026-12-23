@@ -249,10 +249,11 @@ fn numbers(text: &str) -> String {
 }
 
 /// `text`, its ids and numbers hidden, with each number that goes straight on from one masked too,
-/// though it has a single digit: the `#2` of `a/b#1/c#2`, or the `#4` of `yoke-7k2.5#4`.
+/// though it has a single digit: the `#2` of `a/b#1/c#2`, the `#9` of `PR #8/#9`, or the `#4` of
+/// `yoke-7k2.5#4`.
 fn chained(text: &str) -> String {
     static NEXT: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"((?:/[\w.-]+)?#)([0-9]+)\b").unwrap());
+        LazyLock::new(|| Regex::new(r"((?:/[\w.-]*)?#)([0-9]+)\b").unwrap());
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
     for found in NEXT.captures_iter(text) {
@@ -502,6 +503,7 @@ mod tests {
             ("a/b#1/c#2", "a/b#•••/c#•••"),
             ("a/b#1/c#2/d#3, a/b#4#5", "a/b#•••/c#•••/d#•••, a/b#•••#•••"),
             ("PR #1#2#34", "PR #•••#•••#•••"),
+            ("PR #8/#9/#10", "PR #•••/#•••/#•••"),
         ] {
             assert_eq!(ids().text(text), want);
             assert_eq!(ids().masked(text), want);
