@@ -253,6 +253,54 @@ describe("DELETE /api/account", () => {
     /** The log's tables the room has. */
     const tables = async (r: { stub: DurableObjectStub }) => (await all(r)).filter((t) => logTables().includes(t));
 
+    const keyTables = ["room_keys", "epochs", "device_chain", "chain_revocations"] as const;
+    const keyCounts = (r: { stub: DurableObjectStub }) => runInDurableObject(r.stub, (_, state) =>
+      keyTables.map((table) => state.storage.sql.exec<{ n: number }>(`SELECT count(*) AS n FROM ${table}`).one().n));
+    const seedKeys = async (r: { stub: DurableObjectStub }, member = "user_me") => {
+      await runInDurableObject(r.stub, (_, state) => {
+        state.storage.sql.exec("INSERT INTO room_keys VALUES (0, ?, 'device', 'wrapped', 'signer', 'signature', 0, 1)", member);
+        state.storage.sql.exec("INSERT INTO epochs VALUES (0, 'announcement', 0)");
+        state.storage.sql.exec("INSERT INTO device_chain VALUES (?, 'device', 'statement', 'signature', 'signer', NULL, 0, 1)", member);
+        state.storage.sql.exec("INSERT INTO chain_revocations VALUES (?, 'device', 'revocation', 0)", member);
+      });
+      expect(await keyCounts(r), "the room holds every kind of key data").toEqual([1, 1, 1, 1]);
+    };
+    const keyRead = (r: { stub: DurableObjectStub }, path: string) => r.stub.fetch(`https://relay.test${path}`, {
+      headers: { authorization: `Bearer ${bearer}` },
+    });
+
+    it("erase every room key table when its owner deletes their account", async () => {
+      const r = await owned();
+      await seedKeys(r);
+      for (const path of ["/keys", "/epochs", "/chain"]) expect((await keyRead(r, path)).status).toBe(200);
+      expect((await call()).status).toBe(204);
+      expect(await keyCounts(r)).toEqual([0, 0, 0, 0]);
+      for (const path of ["/keys", "/epochs", "/chain"]) {
+        const res = await keyRead(r, path);
+        expect(res.status, path).toBe(404);
+        expect(await res.json()).toEqual({ error: "not_found" });
+      }
+    });
+
+    it("erase room key data lazily when the deleted owner's directory never listed the room", async () => {
+      const r = await owned({ claim: false });
+      await seedKeys(r);
+      expect((await call()).status).toBe(204);
+      expect(await keyCounts(r), "the deletion did not reach the unlisted room yet").toEqual([1, 1, 1, 1]);
+      expect((await keyRead(r, "/keys")).status).toBe(404);
+      expect(await keyCounts(r)).toEqual([0, 0, 0, 0]);
+    });
+
+    it.each(["/keys", "/epochs", "/chain"])("erase leftover room key data on %s in a room closed before cleanup existed", async (path) => {
+      const r = await owned();
+      await seedKeys(r);
+      await runInDurableObject(r.stub, (_, state) => void state.storage.sql.exec("INSERT INTO meta VALUES ('shares_closed', '1')"));
+      const res = await keyRead(r, path);
+      expect(res.status).toBe(404);
+      expect(await res.json()).toEqual({ error: "not_found" });
+      expect(await keyCounts(r)).toEqual([0, 0, 0, 0]);
+    });
+
     it("erase the project's server log before the Clerk user is deleted, and it isn't made again", async () => {
       const r = await owned();
       // The room's own tables, before the log makes any.
@@ -424,9 +472,11 @@ describe("DELETE /api/account", () => {
       const other = env.ROOMS.get(env.ROOMS.idFromName(theirs));
       await other.init("org_me", "user_other", { role: "org:admin", name: "Other", email: "other@example.com", issuer: env.CLERK_ISSUER }, "project", theirs, true);
       await runInDurableObject(other, (_, state) => void state.storage.sql.exec("CREATE TABLE events (seq INTEGER PRIMARY KEY)"));
+      await seedKeys({ stub: other }, "user_other");
       await other.closeItemShares("user_me");
       expect((await call()).status).toBe(204);
       expect(await tables({ stub: other })).toEqual(["events"]);
+      expect(await keyCounts({ stub: other })).toEqual([1, 1, 1, 1]);
     });
 
     it("are turned off before the Clerk user is deleted, and no new one can be made", async () => {

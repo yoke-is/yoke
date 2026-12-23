@@ -1185,6 +1185,10 @@ To keep a copy, its creator reads the project through `/events`, `/tasks`, `/cha
    channels, messages and requests, which everyone let in loses. Such a room checks the mark on every project route
    too, erases its log the first time it finds it, and from then on answers 404 `not_found`, so no log is made there
    again. What the person wrote in projects others created stays in those projects' logs, under their user id.
+   The room's key rows, epoch announcements, device chains and pending device revocations are erased too,
+   for everyone in it. `/keys`, `/epochs` and `/chain` answer 404 `not_found` and accept no new rows,
+   including a write already waiting for its identity check or body. An older closed room clears any
+   leftover key data when it next checks the deletion mark.
    If that fails the answer is 502 `item_shares_revoke_failed` and Clerk is not
    touched; a retry finishes the rest.
 5. Only then is the Clerk user deleted (`DELETE {CLERK_API_URL}/v1/users/<user>`,

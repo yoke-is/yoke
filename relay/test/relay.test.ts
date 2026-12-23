@@ -3806,6 +3806,42 @@ describe("room keys and epochs", () => {
     expect(((await list.json()) as Msg).epochs).toEqual([{ epoch: 0, announcement: "A0" }, { epoch: 1, announcement: "A1" }]);
   });
 
+  it("refuses key-data reads and writes after the room owner deletes their account", async () => {
+    const r = await createRoom();
+    const ada = await guest(r);
+    expect((await put(r, r.hostToken, [row(1, ada.member, device(1))])).status).toBe(204);
+    await env.DIRECTORY.get(env.DIRECTORY.idFromName(r.host)).markDeleted();
+    await stub(r.room).closeItemShares(r.host);
+    for (const tok of [r.hostToken, ada.token, undefined]) {
+      for (const [path, method, body] of [
+        ["/keys", "GET", undefined], ["/keys", "PUT", { rows: [row(1, ada.member, device(2))] }],
+        ["/epochs", "GET", undefined], ["/epochs/2", "PUT", { announcement: "A2" }],
+        ["/chain", "GET", undefined], ["/chain", "PUT", { rows: [] }],
+        ["/chain", "DELETE", {}],
+      ] as const) {
+        const res = await call(`/api/rooms/${r.room}${path}`, { method, token: tok, body });
+        expect(res.status, `${method} ${path}`).toBe(404);
+        expect(await res.json()).toEqual({ error: "not_found" });
+      }
+    }
+  });
+
+  it("does not recreate an epoch when owner deletion lands while Clerk checks the write", async () => {
+    const r = await createRoom();
+    await ageCache(r.room, r.host);
+    const release = holdClerk(r.host);
+    const asked = lookupOf(r.host);
+    const writing = call(`/api/rooms/${r.room}/epochs/2`, { method: "PUT", token: r.hostToken, body: { announcement: "A2" } });
+    try {
+      await asked;
+      await env.DIRECTORY.get(env.DIRECTORY.idFromName(r.host)).markDeleted();
+      await stub(r.room).closeItemShares(r.host);
+    } finally { release(); }
+    const res = await writing;
+    expect(res.status).toBe(404);
+    expect(await runInDurableObject(stub(r.room), (_, state) => state.storage.sql.exec("SELECT count(*) AS n FROM epochs").one().n)).toBe(0);
+  });
+
   it("isn't in a control room", async () => {
     const control = await createControlRoom();
     expect((await call(`/api/rooms/${control.room}/keys`, { method: "GET", token: control.hostToken })).status).toBe(404);
