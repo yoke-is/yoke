@@ -275,6 +275,27 @@ describe("on a real checkout", () => {
     expect(list(dir, "main~1").stdout).toContain("5 files changed since main~1");
   });
 
+  it("counts a file its parent deleted and main changed, whichever way the branch settled it", () => {
+    for (const kept of [true, false]) {
+      const dir = checkout();
+      git(dir, "switch", "-q", "-c", "parent");
+      git(dir, "rm", "-q", "src/price.ts");
+      git(dir, "commit", "-q", "-m", "parent");
+      git(dir, "switch", "-q", "main");
+      write(dir, { "src/price.ts": "export const price = 2;", "src/pill.css": ".pill { color: blue }" });
+      git(dir, "commit", "-q", "-am", "main moves on");
+      git(dir, "update-ref", "refs/remotes/origin/main", "main");
+      git(dir, "switch", "-q", "-C", "work", "parent");
+      expect(() => git(dir, "merge", "-q", "main")).toThrow();
+      git(dir, ...(kept ? ["add"] : ["rm", "-q"]), "src/price.ts");
+      git(dir, "commit", "-q", "--no-edit");
+      const { stdout } = list(dir, "parent");
+      expect(stdout).toContain("1 file changed since parent");
+      expect(stdout).toContain("Left out 1 file that only changed by merging main in since this branch left parent.");
+      expect(stdout).toMatch(/UI test files: 3 of \d+: src\/cart\.test\.ts src\/colors\.test\.ts src\/price\.test\.ts$/m);
+    }
+  });
+
   it("runs what it picked, and fails by name when a part fails or can't run", () => {
     const dir = checkout({ "package.json": '{"scripts":{"test":"echo ui:"}}', "scripts/cargo-slot.sh": '#!/bin/sh\necho "cargo: $*"\nexit "${CARGO_STATUS:-0}"\n' });
     const run = (env = {}) => spawnSync("node", [script, "--base", "main"], { cwd: dir, encoding: "utf8", env: gitFixtureEnv(env) });
