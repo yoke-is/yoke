@@ -959,6 +959,7 @@ fn sync_tasks_at(
     // not saved): its steps are on the task instead.
     let mut unkept = false;
     let mut warnings = Vec::new();
+    let mut round = crate::reply_review::Round::default();
     for project in bridge.store().load_projects()?.unwrap_or_default() {
         if stopped() {
             return read(bridge);
@@ -1046,8 +1047,7 @@ fn sync_tasks_at(
             // Asked before the review is read: a verdict, once written, stays, so this outcome
             // is the verdict's even if a late one lands while the review is read.
             let decided = crate::reply_review::decided(bridge, &hash).unwrap_or(false);
-            let reviewed =
-                crate::reply_review::reviewed_text(bridge, threads, &project, &source, &candidate);
+            let reviewed = round.reviewed_text(bridge, &project, &source, &candidate);
             if stopped() {
                 return read(bridge);
             }
@@ -1123,6 +1123,9 @@ fn sync_tasks_at(
                 wanted.contains(&item.id) || item.active && unknown.contains(&item.source);
         }
         store::write_json(&path(bridge), &saved)?;
+    }
+    if let Err(error) = round.send(bridge, threads, &stopped) {
+        crate::report::record(&format!("Could not ask for task reviews: {error}"));
     }
     let _lock = bridge.store().lock();
     if stopped() {
@@ -1490,6 +1493,37 @@ mod task_intake_tests {
         fs::write(rig.dir.path().join("list.json"), "[]").unwrap();
         sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(122)).unwrap();
         assert!(!read(&rig.bridge).unwrap().items[0].active);
+    }
+
+    #[test]
+    fn one_sweep_asks_about_every_task_in_one_ticket() {
+        let _sweep = lock_task_sweeps();
+        let (rig, _) = sign_in_task();
+        let task = |id: &str| serde_json::json!({"id":id,"title":format!("Finish {id}"),"status":"blocked","issue_type":"task","labels":["needs-you"]});
+        let ids = ["yoke-a", "yoke-b", "yoke-c"];
+        fs::write(
+            rig.dir.path().join("list.json"),
+            serde_json::json!(ids.map(task)).to_string(),
+        )
+        .unwrap();
+        for id in ids {
+            let show = serde_json::json!([task(id)]).to_string();
+            fs::write(rig.dir.path().join(format!("bead-{id}.json")), show).unwrap();
+        }
+        rig.kitchen_cases(
+            "  show) cat \"$(dirname \"$0\")/bead-$2.json\" ;;\n  comments) echo '[]' ;;",
+        );
+        let now = Instant::now();
+        for minute in 0..3 {
+            let at = now + Duration::from_secs(61 * minute);
+            let swept = sync_tasks_at(&rig.bridge, &|| true, at).unwrap();
+            assert!(swept.problem.is_some(), "they are still being reviewed");
+        }
+        let calls = rig.calls();
+        let tickets: Vec<_> = calls.iter().filter(|c| c[0] == "ticket").collect();
+        assert_eq!(tickets.len(), 1);
+        let text = tickets[0].join(" ");
+        assert!(ids.iter().all(|id| text.contains(&format!("Finish {id}"))));
     }
 
     #[test]
