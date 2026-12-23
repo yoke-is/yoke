@@ -2704,7 +2704,7 @@ struct Asked {
     session: Option<String>,
     /// Polled for its reply, but not looked up for pickup.
     unwatched: bool,
-    /// The host's own message, the only kind Yoke asks again for on its own.
+    /// The host's own message that wants an answer, the only kind Yoke asks again for on its own.
     host: bool,
     /// The agent it was sent to by name, if any.
     cook: Option<String>,
@@ -2714,6 +2714,12 @@ struct Asked {
     retries: u8,
     /// Its agent was interrupted since it was last asked for.
     interrupted: bool,
+}
+
+/// Whether a message is a bare thumbs up or down quoting an image: feedback nobody waits on an
+/// answer to (`isReaction` in src/imageFeedbackLogic.ts).
+fn image_reaction(text: &str, context: Option<&str>) -> bool {
+    matches!(text.trim(), "👍" | "👎") && context.is_some_and(|c| c.contains("\"image\":"))
 }
 
 impl Asked {
@@ -2761,6 +2767,8 @@ impl OpenIndex {
                 unwatched,
                 author,
                 cook,
+                text,
+                context,
                 ..
             } if author.role != Role::Notice
                 && !(self.on_server && crate::project_chat::from_server(id)) =>
@@ -2772,7 +2780,7 @@ impl OpenIndex {
                     ticket: ticket.clone(),
                     session: None,
                     unwatched: *unwatched,
-                    host: author.role == Role::Host,
+                    host: author.role == Role::Host && !image_reaction(text, context.as_deref()),
                     cook: cook.clone(),
                     asked: *at,
                     retries: 0,

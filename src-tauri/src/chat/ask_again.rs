@@ -934,6 +934,35 @@ mod tests {
     }
 
     #[test]
+    fn a_bare_thumbs_up_or_down_on_an_image_is_never_asked_about() {
+        let react = |text: &str, image: &str| {
+            let s = Swarm::on(LOCAL);
+            s.add(Event::Sent {
+                id: "m1".into(),
+                at: s.sent,
+                text: text.into(),
+                to: s.project.id.clone(),
+                label: "AP".into(),
+                cook: None,
+                context: Some(format!(
+                    r#"{{"id":"m0","source":"message|m0","from":"AP","text":"[Image 1]"{image}}}"#
+                )),
+                author: Author::default(),
+                ticket: Some("t0".into()),
+                group_id: None,
+                unwatched: false,
+            });
+            failed(&s);
+            retries(&s, 0, 10)
+        };
+        assert_eq!(react("👍", r#","image":1"#), Vec::<u64>::new());
+        assert_eq!(react("👎", r#","image":1"#), Vec::<u64>::new());
+        // Words about an image, or a thumbs up to a question, do want an answer.
+        assert_eq!(react("Crop it", r#","image":1"#), vec![10]);
+        assert_eq!(react("👍", ""), vec![10]);
+    }
+
+    #[test]
     fn a_reminder_quotes_only_the_message_also_when_its_words_may_have_arrived_twice() {
         let s = Swarm::on(LOCAL);
         s.message("m1", "t0");
