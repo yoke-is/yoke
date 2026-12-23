@@ -647,7 +647,7 @@ fn whole_forms(people: &People) -> Vec<String> {
         })
         .collect();
     for name in &people.whole {
-        let name = name.trim();
+        let name = name.trim().trim_start_matches('@');
         // Also as an @mention, without accents. Text with accents the handle leaves out isn't
         // matched.
         let mention = crate::mention::handles(name)
@@ -662,8 +662,11 @@ fn whole_forms(people: &People) -> Vec<String> {
         {
             continue;
         }
-        // One word stays as written, and so does a separator at an edge: `yoke_` isn't `yoke`.
-        if !several(&words[0]) || name.starts_with(joins) || name.ends_with(joins) {
+        // One word stays as written, and so does a sign at an edge: `yoke_` isn't `yoke`.
+        if !several(&words[0])
+            || !name.starts_with(char::is_alphanumeric)
+            || !name.ends_with(char::is_alphanumeric)
+        {
             forms.extend([name.to_string(), mention]);
         }
         forms.extend(words.into_iter().filter(several));
@@ -727,8 +730,12 @@ fn people_spans_within(
     match &*names {
         Names::Patterns(regexes) => {
             for regex in regexes {
-                for m in regex.find_iter(text) {
+                // From just after each match's start, not its end: two people who share a word
+                // can run together, and `spans` merges what overlaps.
+                let mut at = 0;
+                while let Some(m) = regex.find_at(text, at) {
                     hits.push((m.range(), Kind::Person));
+                    at = m.start() + text[m.start()..].chars().next().map_or(1, char::len_utf8);
                 }
             }
         }
@@ -1369,9 +1376,13 @@ mod tests {
         let said = "@hollis-quent and Hollis Quent asked code-review, a code review";
         assert_eq!(redact(said, Level::Full, &people), said);
         // Nor with the accents on either side left out.
-        for handle in ["zoë.smith", "zoe.smith"] {
+        for (host, handle) in [
+            ("Zoë Smith", "zoë.smith"),
+            ("Zoë Smith", "zoe.smith"),
+            ("Zoe Smith", "zoë.smith"),
+        ] {
             let people = People {
-                host: Some("Zoë Smith".into()),
+                host: Some(host.into()),
                 whole: vec![handle.into()],
                 ..Default::default()
             };
@@ -1417,6 +1428,51 @@ mod tests {
             };
             let hidden = placeholder(Kind::Person, name.chars().count());
             assert_eq!(redact(name, Level::Full, &people), hidden, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_handle_given_with_an_at_sign_is_hidden_like_one_without() {
+        let people = People {
+            whole: [
+                "(_li.kim",
+                "@_priya.natarajan",
+                "_ana.reyes",
+                "@maria",
+                "@maria.lopez",
+            ]
+            .map(String::from)
+            .to_vec(),
+            ..Default::default()
+        };
+        for said in [
+            "_li-kim",
+            "_priya.natarajan",
+            "_ana.reyes",
+            "maria.lopez",
+            "Maria Lopez",
+            "maria",
+        ] {
+            let out = redact(&format!("ask @{said} now"), Level::Full, &people);
+            let hidden = placeholder(Kind::Person, said.chars().count());
+            assert_eq!(out, format!("ask @{hidden} now"), "{said}");
+        }
+    }
+
+    #[test]
+    fn people_who_share_a_word_are_each_hidden_where_they_run_together() {
+        let (a, b) = ("chris.martin".to_string(), "martin.reyes".to_string());
+        let handles = People {
+            whole: vec![a, b],
+            ..Default::default()
+        };
+        let names = People {
+            names: vec!["Chris Martin".into(), "Martin Reyes".into()],
+            ..Default::default()
+        };
+        for people in [handles, names] {
+            let out = redact("so Chris Martin Reyes said", Level::Full, &people);
+            assert_eq!(out, format!("so {} said", placeholder(Kind::Person, 18)));
         }
     }
 
