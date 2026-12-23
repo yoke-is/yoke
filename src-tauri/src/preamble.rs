@@ -356,8 +356,7 @@ const AGENT_CHAT: &str =
   preamble names, and only through Yoke's outbox. To ask another project's Concierge (local or
   remote over SSH), write a new, single-use .md file in
   ~/.yoke/outbox/{{project}}/ using a temporary file then rename it to .md.
-  Replace YOUR_ROSTER_NAME with your roster name and the JSON text with your
-  request (keep valid JSON). Run this command:
+  Fill in YOUR_ROSTER_NAME and the text (keep valid JSON), then run:
 ```sh
 (
   set -eu
@@ -371,8 +370,8 @@ YOKE_AGENT_JSON
   mv -f \"$request\" \"$request.md\"
 )
 ```
-  Use your actual roster name (the Concierge's displayed name, or a local
-  agent's name in its swarm). The text must start with @recipient and a request.
+  Your roster name is the Concierge's displayed name, or a local
+  agent's name in its swarm. The text must start with @recipient and a request.
   @AP names a configured project's Concierge; @project-name uses its name
   lowercased with non-alphanumeric runs replaced by hyphens. @agent-name names
   an agent in this project, or a session connected to it.
@@ -399,8 +398,7 @@ YOKE_AGENT_JSON
   host, Yoke holds the next until the host writes. Yoke moves each file it
   reads into claimed/, then into sent/. While it holds one, claimed/FILE.held
   says why; when it sends none of one, sent/FILE.why says why.
-  To post in a channel of this project's chat instead, for people to read, add
-  \"channel\":\"product\". It needs no @recipient and reaches no agent.
+  To post for people in a chat channel you're in, add \"channel\":\"NAME\", no @recipient.
 ";
 
 /// The preamble's lines on who asked for the work a message names. Facts only: whether two
@@ -1313,8 +1311,7 @@ mod tests {
         assert!(t.contains("~/.yoke/replies/01JTEST.md"));
         assert!(t.contains("01JTEST.md.tmp"));
         assert!(t.contains("~/.yoke/outbox/01JPROJ/<name>.md"));
-        assert!(t.contains("start it with\n  <!-- yoke:channel NAME -->"));
-        assert!(t.contains("add\n  \"channel\":\"product\". It needs no @recipient"));
+        assert!(t.contains("in a chat channel you're in, add \"channel\":\"NAME\", no @recipient"));
         assert!(t.contains("from Pat"));
         assert!(t.contains("link it by its path from there: [Plan](docs/plan.md)"));
         assert!(t.contains("Never link another local path or a file:// address"));
