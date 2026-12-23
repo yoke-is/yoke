@@ -48,8 +48,8 @@ GitHub App ──▶ review Worker ──▶ one instance per person or team ─
 - **One sandbox per review**: a Cloudflare Container with a new random name, no snapshot, and one hour
   at most. The clone, prompts and working files exist only there, and it is destroyed when the review
   ends, whatever the result. The instance keeps the sandbox's name and an alarm from before it starts,
-  so after a crash it destroys the sandbox, marks the review "didn't finish", settles it once and
-  releases the rest of its hold.
+  so after a crash it marks the review "didn't finish", settles it by the rule under Metering, and
+  keeps trying until the sandbox is confirmed gone.
 
 ### Keeping a review's code harmless
 A pull request's code and text are untrusted, a teammate's included. KnightWatch runs Codex with its own
@@ -163,10 +163,9 @@ the rest (`relay/src/credits.ts`). A review does the same:
    arrives, the reservation stands. The sandbox never reports its own usage.
 3. **Settle once**, under the review's own id, so a retry can't charge twice. Then release the rest.
 
-**Who pays when there is no verdict:** the payer pays for what was used, because a hostile pull request
-could cause it again and again: someone stopped the review, it reached its maximum or time limit, a step
-timed out, or the model refused or gave an unusable answer. Yoke pays only when the Worker itself saw our
-service or the provider fail (a crash, an error reply), with one free retry for a commit.
+**Who pays when there is no verdict:** the payer pays for what was used, whatever happened in the sandbox,
+because a hostile pull request could cause it again and again. Yoke pays, and the payer nothing, only for
+a failure outside the sandbox: a fault in our Worker or instance, or a server error from the provider.
 
 **The payer's own limits.** When turning it on, the payer approves a maximum for one review, a limit for
 the month, and who may ask. A request in Yoke shows the maximum again first. One made by a comment, or
@@ -196,8 +195,8 @@ want to use their own sign-ins and pay no credits.
 
 ## Steps
 Each one stops if the one before doesn't earn it.
-1. **Measure.** After yes 1 and 2: the image, sandbox and a bare instance on staging, run by hand on five of our own
-   pull requests, posting nothing: three small, one of middle size and one large, smallest first. All five
+1. **Measure.** After yes 1 and 2: the image, sandbox and a bare instance on staging, run by hand on five
+   of our own pull requests, posting nothing: three small, one of middle size and one large, smallest first. All five
    run on `gpt-6.2-sol`, and all but the large one on KnightWatch's models too. By the estimates that is
    under $90; it stops at $100 whatever is left. Record tokens, cost, time and which findings were
    right, beside a vendor's own review of the same five. Test that the refusals above
