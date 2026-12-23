@@ -13,7 +13,7 @@ import { connectionsRunning } from "../stopSignal";
 import { beadChip } from "./beadChip";
 import { agentContext, controlContext, withContext } from "../context";
 import { button, h } from "../dom";
-import { agentRow, isUnreachable, orderAgents, type AgentState, type Project } from "../logic";
+import { agentRow, isRemote, isUnreachable, orderAgents, type AgentState, type Project } from "../logic";
 import { ownerGroups, rowOwnerLine, ownerTitle, withViewerFirst, type OwnerGroup } from "../ownerLogic";
 import { modelText } from "../addAgent";
 import { shownName, signedInPerson } from "../signin";
@@ -254,25 +254,39 @@ function rowTaskOf(p: Project, a: AgentState, remote = false, panel: string | nu
   const first = a.active ? tickets?.[a.active] : undefined;
   const board = remote && panel !== p.id ? panel : null;
   const claims = chat.beadClaims.get(p.id);
-  // Another Mac's project may list the panel's own board, where a bare name isn't only this agent's.
-  const shared = !!board && !!chat.beadIds.get(board)?.has(claims?.get(a.name) ?? "");
-  const own = taskBead(a, tickets, chat.beadIds.get(p.id) ?? new Set(), shared ? undefined : claims);
+  const trusted = !board || ownClaim(board, p, a);
+  const own = taskBead(a, tickets, chat.beadIds.get(p.id) ?? new Set(), trusted ? claims : undefined);
   const claim = board && !own ? claimOn(board, p, a) : null;
   const task = rowTask(own, first, p.id, board, chat.beadIds.get(board ?? "") ?? new Set(), claim?.bead);
-  return { tickets, first, task, unsure: !task && !!claim?.unsure };
+  return { tickets, first, task, unsure: !task && (!trusted || !!claim?.unsure) };
+}
+
+/** Whether a claim under `a`'s bare name in its own project's list, on another Mac `r`, is its own:
+ *  never when that list is `panel`'s board too, where any Mac's agent may have signed it. Until the
+ *  panel's list is read that isn't known, and only a name no other agent here has will do. */
+function ownClaim(panel: string, r: Project, a: AgentState): boolean {
+  if (!chat.beadClaims.get(r.id)?.has(a.name)) return true;
+  const board = chat.beadIds.get(panel) ?? new Set<string>();
+  if (!board.size && !chat.beadClaims.has(panel)) return !otherAgents(panel, r, a).some((o) => !o.agents || o.agents.includes(a.name));
+  return ![...(chat.beadIds.get(r.id) ?? [])].some((id) => board.has(id));
 }
 
 /** The task `a`, on another Mac `r`, claimed on `panel`'s board. */
-function claimOn(panel: string, r: Project, a: AgentState): ReturnType<typeof macClaim> | null {
+function claimOn(panel: string, r: Project, a: AgentState): ReturnType<typeof macClaim> {
+  return macClaim(a.name, macOf(r), chat.beadClaims.get(panel), otherAgents(panel, r, a));
+}
+
+const macOf = (p: Project) => ({ host: p.kitchen.host, name: p.name });
+
+/** The agents `panel`'s panel lists beside `a` on another Mac `r`, by Mac, for `macClaim`. */
+function otherAgents(panel: string, r: Project, a: AgentState): Parameters<typeof macClaim>[3] {
   const here = state.projects.find((x) => x.id === panel);
-  if (!here) return null;
+  if (!here) return [{ mac: null, agents: null }];
   const names = (p: Project) => {
     const st = state.status.get(p.id);
     return st && typeof st === "object" && "agents" in st ? st.agents.map((x) => x.name) : null;
   };
-  const macOf = (p: Project) => ({ host: p.kitchen.host, name: p.name });
-  const others = [{ mac: null, agents: names(here) }, ...otherMacs(here).map((x) => ({ mac: macOf(x), agents: x.id === r.id ? names(x)?.filter((n) => n !== a.name) ?? [] : names(x) }))];
-  return macClaim(a.name, macOf(r), chat.beadClaims.get(panel), others);
+  return [{ mac: isRemote(here.kitchen.host) ? macOf(here) : null, agents: names(here) }, ...otherMacs(here).map((x) => ({ mac: macOf(x), agents: x.id === r.id ? names(x)?.filter((n) => n !== a.name) ?? [] : names(x) }))];
 }
 
 /** The colour an agent's square is drawn in, and why, given the task its row shows: its row's mark

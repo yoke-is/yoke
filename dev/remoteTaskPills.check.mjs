@@ -64,7 +64,7 @@ try {
   assert.equal(here, 'task-a1 P1 S');
   assert.equal(await says(cook('ph-61')), 'task-a2 P1 S');
   assert.equal(await says(cook('101')), 'task-a3 P1 S');
-  assert.equal(await cook('ph-62').locator('.task-gap').innerText(), 'No task named');
+  assert.equal(await cook('ph-62').locator('.task-gap').innerText(), 'No task found');
   // The reason leaves the name and its state whole.
   const whole = (row) => row.locator('.name').evaluate((el) => el.scrollWidth <= el.clientWidth);
   assert.ok(await whole(cook('ph-62')), 'the name is not cut');

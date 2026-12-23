@@ -236,7 +236,7 @@ export function taskGap(f: { busy: boolean; task: boolean; listRead: boolean; ti
   if (f.task) return f.listRead ? null : "Priority and size not read";
   if (!f.busy) return null;
   if (f.unsure) return "Can't tell which task";
-  return f.listRead && f.ticketRead ? "No task named" : "Task not read";
+  return f.listRead && f.ticketRead ? "No task found" : "Task not read";
 }
 
 /** A guest's line for a busy agent: the Board's title for its task, never the host's ticket id. */

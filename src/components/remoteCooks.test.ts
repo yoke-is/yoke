@@ -33,7 +33,7 @@ beforeEach(() => {
   const saved = new Map<string, string>();
   vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v) });
   app.state.role = "host"; app.state.selected = "local"; app.state.projects = [local, other, remote]; app.state.joined = null; app.state.view = "chat";
-  app.state.status = new Map([["remote", { kitchen_id: "r", agents: structuredClone(cooks) }]]);
+  app.state.status = new Map<string, unknown>([["local", { kitchen_id: "l", agents: [] }], ["remote", { kitchen_id: "r", agents: structuredClone(cooks) }]]);
   app.select.mockImplementation((id: string) => { app.state.selected = id; });
   app.selectedProject.mockImplementation(() => app.state.projects.find((p) => (p as { id: string }).id === app.state.selected));
   app.call.mockImplementation(async (cmd: unknown) => cmd === "agent_brief" ? brief : cmd === "beads_list" ? beads : null);
@@ -289,7 +289,7 @@ it("another Mac's agent's claimed task opens over the project on screen", async 
 
 it("another Mac's working row says when it has no task, or when its task couldn't be read", async () => {
   const said = (el: Element) => el.querySelector('[data-cook="ph-1"] .task-gap')?.textContent;
-  expect(said(await threeMacs([]))).toBe("No task named");
+  expect(said(await threeMacs([]))).toBe("No task found");
   vi.resetModules();
   expect(said(await threeMacs(null))).toBe("Task not read");
   vi.resetModules();
@@ -339,6 +339,33 @@ it("a bare name isn't trusted either when the other Mac's project lists the same
   for (const id of ["local", "remote"]) noteBeads(id, held as never);
   const row = (await import("./agentsPanel")).agentsPanel(local as never).querySelector('[data-cook="ph-1"]');
   expect(row?.classList).toContain("mark-green");
+});
+
+it("a bare name in the other Mac's own list is its agent's only if that list isn't this board, or no agent here shares the name", async () => {
+  const shown = async (here: unknown[] | null, theirs: unknown[], hereNames = ["ph-1"]) => {
+    vi.resetModules();
+    await threeMacs(here, undefined, () => { if (!here) throw new Error("no answer"); return { version: null, beads: here }; });
+    app.state.status.set("local", roster(...hereNames));
+    (await import("../chat")).noteBeads("remote", theirs as never);
+    const row = (await import("./agentsPanel")).agentsPanel(local as never).querySelector('[data-cook="ph-1"]');
+    return [pillOf(row)[0], row?.querySelector(".task-gap")?.textContent];
+  };
+  const theirs = [claimed("site-1", "ph-1"), claimed("site-2", "x")];
+  expect(await shown([claimed("yoke-a1", "ph-1")], theirs), "another board").toEqual(["task-1", undefined]);
+  expect(await shown([claimed("site-2", "x")], theirs), "this board, its newest task not here yet").toEqual(unsure);
+  expect(await shown(null, theirs), "this board not read").toEqual(unsure);
+  expect(await shown(null, theirs, ["hazel"]), "not read, but no one else has the name").toEqual(["task-1", undefined]);
+});
+
+it("the open project's own agents sign after their Mac too when it is another Mac", async () => {
+  const list = [claimed("yoke-a2", "imac-ph-1")];
+  await threeMacs(list, undefined, () => ({ version: null, beads: list }));
+  const here = { ...local, kitchen: { host: "imac", name: "yoke" } };
+  const office = { ...remote, name: "Office iMac", kitchen: { host: "10.0.0.5", name: "office" } };
+  app.state.projects = [here, office];
+  app.state.status.set("local", roster("ph-1"));
+  const row = (await import("./agentsPanel")).agentsPanel(here as never).querySelector('.remote-cook[data-cook="ph-1"]');
+  expect([pillOf(row)[0], row?.querySelector(".task-gap")?.textContent]).toEqual(unsure);
 });
 
 it("a working Concierge on another Mac says nothing of tasks", async () => {
