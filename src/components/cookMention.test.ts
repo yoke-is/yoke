@@ -39,7 +39,7 @@ async function load() {
   const chat = await import("../chat");
   const { agents } = await import("../agents");
   agents.aliases = { p: { "codex-1": "Builder" } };
-  const view = await import("./chatView");
+  const view = await import("./threadTestHelpers");
   return { ...chat, draw: () => view.chatView(p as never) };
 }
 
@@ -104,7 +104,7 @@ describe("@ a cook", () => {
     }
     expect(pills(asCollaborator, "h1")).toEqual(["@codex-1", "@AD"]);
     expect(pills(asCollaborator, "g1")).toEqual(["@codex-1", "@AD"]);
-    const { knownMentions } = await import("./chatView");
+    const { knownMentions } = await import("./threadTestHelpers");
     // Then the groups, and the room's people, here only the guest themself.
     expect(knownMentions(p as never).map((x) => x.handle)).toEqual(["AD", "yoke", "codex-1", "claude-1", "all", "all-people", "all-agents", "Sam"]);
   });

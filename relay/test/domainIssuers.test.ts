@@ -416,6 +416,12 @@ it.each(["eve+clerk_test@ibm.com", "eve+CLERK_Test@IBM.com", "eve+a+clerk_test2@
     }
   });
 
+it("counts only an address whose mail its owner was shown to read", () => {
+  const at = (email_address: string, strategy: string, status = "verified") => ({ id: "a", email_address, verification: { status, strategy } });
+  expect(verifiedDomains([at("eve@ibm.com", "from_oauth_microsoft"), at("eve@acme.example", "admin"), at("eve@hooli.example", "email_code", "unverified"), at("eve+clerk_test@pied.example", "email_code")])).toEqual([]);
+  expect(verifiedDomains([at("ada@ibm.com", "email_link"), at("ada@acme.example", "from_oauth_google")])).toEqual(["ibm.com", "acme.example"]);
+});
+
 it("still counts ordinary addresses, tagged ones too", () => {
   const address = (email_address: string) => ({ id: "a", email_address, verification: { status: "verified", strategy: "email_code" } });
   expect(verifiedDomains(["ada+work@ibm.com", "clerk_test@acme.example", "ada@clerk-test.example"].map(address))).toEqual(["ibm.com", "acme.example", "clerk-test.example"]);

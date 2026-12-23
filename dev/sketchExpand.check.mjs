@@ -3,6 +3,7 @@
 //   python3 scripts/check-ui.py -- node dev/sketchExpand.check.mjs OUT_DIR   (ENGINE=webkit for WebKit)
 import * as engines from 'playwright-core';
 import assert from 'node:assert/strict';
+import { openReplies } from './threadFixture.mjs';
 
 const out = process.argv[2] ?? '.';
 const engine = process.env.ENGINE === 'webkit' ? 'webkit' : 'chromium';
@@ -12,6 +13,7 @@ try {
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(`${process.env.YOKE_MOCK_URL}?media`);
+  await openReplies(page, 'Option A');
   const media = page.locator('.message-media', { has: page.locator('img[alt="Option A"]') }).first();
   await media.waitFor();
   await media.locator('img').hover();

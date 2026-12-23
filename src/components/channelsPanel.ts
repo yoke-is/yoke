@@ -21,6 +21,8 @@ const names = new Map<string, Map<string, string>>();
 /** The channels what a project's message box holds was written in: noted as each piece is written,
  *  said or attached, never worked out later from the channel on screen. */
 const written = new Map<string, string[]>();
+/** For the message box, whose words in a thread are its own. */
+export const swapWritten = (swap: (map: Map<string, string[]>) => void) => swap(written);
 /** Told before the chat shows another channel, or the person says where their words go: a send
  *  asked for but not started stops, so only a new press sends. */
 let leaving: (project: string) => void = () => {};
@@ -261,15 +263,16 @@ function moveTo(project: string, channel: string) {
   if (settings?.project === project && settings.channel !== channel) shutSettings();
 }
 
-/** Asks where words written for `was` go, with a button for each channel; `pick` gets the answer. */
-export function whereLine(project: string, was: { channel: string; gone: boolean }, words: boolean, pick: (channel: string) => void): HTMLElement {
+/** Asks where words written for `was` go, with a button for each channel, or for `only`, where they
+ *  can go nowhere else (a thread's channel); `pick` gets the answer. */
+export function whereLine(project: string, was: { channel: string; gone: boolean }, words: boolean, pick: (channel: string) => void, only?: string): HTMLElement {
   const name = channelName(project, was.channel);
   const said = was.channel === UNPLACED
     ? "Yoke doesn’t know which channel this sketch was drawn in. Choose where your message goes:"
     : was.gone
     ? `${name} is gone, or you’re not in it any more. ${words ? "Your message is still here and hasn’t been sent. Choose where it goes:" : "Choose another channel:"}`
     : `You wrote this message for ${name}. Choose where it goes:`;
-  const channels = (known(project) ?? ONLY_GENERAL).channels;
+  const channels = (known(project) ?? ONLY_GENERAL).channels.filter((c) => only === undefined || c.id === only);
   return h("div", { class: "words-for", role: "group", "aria-label": "Choose a channel" },
     h("p", { class: "words-for-said", role: "status" }, said),
     h("div", { class: "words-for-channels" }, ...channels.map((c) => {

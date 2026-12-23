@@ -104,7 +104,7 @@ describe("@-mentioning the project's people", () => {
 
   it("draws the mentions in an agent's reply as pills too: a person's name written out, and an agent's", async () => {
     const { chat } = await import("../chat");
-    const view = await import("./chatView");
+    const view = await import("./threadTestHelpers");
     const draw = () => document.body.replaceChildren(view.chatView(p as never));
     chat.threads.set("p", [
       { type: "sent", id: "s1", at: 1, text: "who can check the copy?", to: "p", label: "AD" },
@@ -142,7 +142,7 @@ describe("@-mentioning the project's people", () => {
 
   it("leaves addresses and link words as written in a reply, and draws a group by its name", async () => {
     const { chat } = await import("../chat");
-    const view = await import("./chatView");
+    const view = await import("./threadTestHelpers");
     const draw = () => document.body.replaceChildren(view.chatView(p as never));
     chat.threads.set("p", [
       { type: "sent", id: "s1", at: 1, text: "who?", to: "p", label: "AD" },
@@ -161,7 +161,7 @@ describe("@-mentioning the project's people", () => {
 
   it("shows a person's mention as a person pill with their face, and an agent's as its agent pill", async () => {
     const { chat } = await import("../chat");
-    const view = await import("./chatView");
+    const view = await import("./threadTestHelpers");
     const draw = () => document.body.replaceChildren(view.chatView(p as never));
     chat.threads.set("p", [
       { type: "sent", id: "s1", at: 1, text: "@Ana-Lee and @mark, ask @marble", to: "p", label: "AD", author: { id: "m1", name: "Mark Smith", role: "guest" } },
@@ -193,7 +193,7 @@ describe("@-mentioning the project's people", () => {
   it("draws an agent's pill whatever case its @name is written in; a name no one has stays text; an agent's name is the agent's", async () => {
     app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }, { name: "marble", role: "eng" }, { name: "mary", role: "eng" }] });
     const { chat } = await import("../chat");
-    const view = await import("./chatView");
+    const view = await import("./threadTestHelpers");
     const draw = () => document.body.replaceChildren(view.chatView(p as never));
     chat.threads.set("p", [{ type: "sent", id: "s3", at: 1, text: "@Marble, @nobody and @Mary", to: "p", label: "AD" }] as never);
     for (let i = 0; i < 3; i++) {
@@ -219,7 +219,7 @@ describe("@-mentioning the project's people", () => {
     agents.aliases.p = { marble: "Pebble" };
     try {
       const { chat } = await import("../chat");
-      const view = await import("./chatView");
+      const view = await import("./threadTestHelpers");
       const draw = () => document.body.replaceChildren(view.chatView(p as never));
       chat.threads.set("p", [{ type: "sent", id: "s5", at: 1, text: "ask @Pebble", to: "p", label: "AD" }] as never);
       for (let i = 0; i < 3; i++) {
@@ -239,7 +239,7 @@ describe("@-mentioning the project's people", () => {
   it("doesn't guess between two agents whose names differ only in case", async () => {
     app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }, { name: "Fern", role: "eng" }, { name: "fern", role: "eng" }] });
     const { chat } = await import("../chat");
-    const view = await import("./chatView");
+    const view = await import("./threadTestHelpers");
     const draw = () => document.body.replaceChildren(view.chatView(p as never));
     chat.threads.set("p", [{ type: "sent", id: "s4", at: 1, text: "@fern and @FERN", to: "p", label: "AD" }] as never);
     for (let i = 0; i < 3; i++) {
@@ -259,7 +259,7 @@ describe("@-mentioning the project's people", () => {
       await type("hi @Zoë");
       expect(rows()).toEqual(["Zoë"]);
       const { chat } = await import("../chat");
-      const view = await import("./chatView");
+      const view = await import("./threadTestHelpers");
       const draw = () => document.body.replaceChildren(view.chatView(p as never));
       chat.threads.set("p", [{ type: "sent", id: "s2", at: 1, text: "@Lukasz and @Zoë", to: "p", label: "AD" }] as never);
       for (let i = 0; i < 3; i++) {
@@ -279,7 +279,7 @@ describe("@-mentioning the project's people", () => {
       await type("note to self @an");
       expect(rows()).toEqual(["Ana Lee You"]);
       const { chat } = await import("../chat");
-      const view = await import("./chatView");
+      const view = await import("./threadTestHelpers");
       chat.threads.set("p", [{ type: "sent", id: "r1", at: 1, text: "@Ana renew the domain", to: "p", label: "AD" }] as never);
       for (let i = 0; i < 3; i++) {
         document.body.replaceChildren(view.chatView(p as never));
