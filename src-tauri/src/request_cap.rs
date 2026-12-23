@@ -1,6 +1,6 @@
 //! A limit the host can put, per project, on how many requests from other people each of its
-//! agents on the host's own Claude or Codex sign-in takes in a day. There is none until the host
-//! sets one in Project details, and with none nothing is counted or held.
+//! agents on the host's own Claude or Codex sign-in, or run by Hermes, takes in a day. There is
+//! none until the host sets one in Project details, and with none nothing is counted or held.
 //!
 //! With a limit on, an invited person's request that goes to an agent counts once, when it goes:
 //! with the host's Approve, or on its own when the agent lets it through. At the limit it isn't
@@ -274,7 +274,7 @@ pub fn full_note(agent: &str, host: &str, limit: u32) -> String {
     };
     let requests = if limit == 1 { "request" } else { "requests" };
     format!(
-        "{agent} has taken {limit} {requests} from other people today on {host}'s own subscription. It takes more tomorrow, or when {host} raises or turns off the limit in Project details."
+        "{agent} has taken {limit} {requests} from other people today. It takes more tomorrow, or when {host} raises or turns off the limit in Project details."
     )
 }
 
