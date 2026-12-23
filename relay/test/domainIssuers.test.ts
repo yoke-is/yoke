@@ -5,9 +5,9 @@ import { exportSPKI, generateKeyPair, SignJWT } from "jose";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { verifiedDomains } from "../src/clerk";
 import worker, { type Env } from "../src/index";
-import type { Room } from "../src/room";
+import { Room } from "../src/room";
 import { connect, nodeKey, pair } from "./nodeFixture";
-import { addresses, clerk, gone, mockClerk, person, project, socket, type Msg, type Someone } from "./projectFixture";
+import { addresses, clerk, gone, joinTeam, mockClerk, person, project, socket, type Msg, type Someone } from "./projectFixture";
 
 const NEXT = "https://clerk.next.test";
 const FIRST = env.CLERK_ISSUER;
@@ -205,6 +205,69 @@ describe("once a member's instance no longer counts", () => {
     expect(await withRoom(p, (room) => room.nodeSince(ada.user, 0, "n1"))).toHaveProperty("page");
   });
 
+  it("their Mac still hears of a Stop in a project it no longer follows, once they can be judged again", async () => {
+    const { p, ada } = await member();
+    await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("UPDATE members SET role = 'collaborator' WHERE id = ?", ada.user));
+    const task = (await p.api(p.host, "POST", "/tasks", { title: "Ship it" })).body.id as string;
+    const k = await nodeKey();
+    const { body: { node } } = await pair(ada, k);
+    const mac = await connect(ada.user, node.id, k);
+    mac.send({ type: "attach", project: p.room, since: 0 });
+    await mac.until("live");
+    mac.send({ type: "take", project: p.room, id: "a".repeat(20), task, agent: "app" });
+    expect(await mac.until("answer")).toMatchObject({ status: 200 });
+    mac.send({ type: "detach", project: p.room });
+    mac.send({ type: "ping" });
+    await mac.until("pong");
+
+    await p.set(undefined);
+    await p.stale(ada);
+    const left = vi.spyOn(Room.prototype, "nodeLeft");
+    await p.api(p.host, "POST", `/tasks/${task}/stop`, {});
+    await vi.waitFor(() => expect(left).toHaveBeenCalled(), { timeout: 3000 });
+    expect(await Promise.all(left.mock.results.map((r) => r.value))).toEqual(left.mock.results.map(() => ({ holding: true, stops: [] })));
+    expect(mac.got.filter((m) => m.type === "leases")).toEqual([]);
+
+    await p.set(FIRST);
+    await p.api(p.host, "POST", "/tasks", { title: "Another change" });
+    expect(await mac.until("leases")).toMatchObject({ project: p.room, stops: [{ task, fence: 1 }] });
+  });
+
+  it.each(["the Mac itself", "another Mac of theirs"])("their Mac still hears of a Stop though the project, followed by %s, let go of them meanwhile", async (follower) => {
+    const { p, ada } = await member();
+    await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("UPDATE members SET role = 'collaborator' WHERE id = ?", ada.user));
+    const task = (await p.api(p.host, "POST", "/tasks", { title: "Ship it" })).body.id as string;
+    const mac = async () => {
+      const k = await nodeKey();
+      const { body: { node } } = await pair(ada, k);
+      const conn = await connect(ada.user, node.id, k);
+      conn.send({ type: "attach", project: p.room, since: 0 });
+      await conn.until("live");
+      return conn;
+    };
+    const works = await mac();
+    works.send({ type: "take", project: p.room, id: "a".repeat(20), task, agent: "app" });
+    expect(await works.until("answer")).toMatchObject({ status: 200 });
+    const unfollow = async () => {
+      works.send({ type: "detach", project: p.room });
+      works.send({ type: "ping" });
+      await works.until("pong");
+    };
+    const follows = follower === "the Mac itself" ? works : await mac();
+    if (follows !== works) await unfollow();
+
+    await p.set(undefined);
+    await p.stale(ada);
+    await p.api(p.host, "POST", "/tasks", { title: "A change" });
+    expect(await follows.until("detached")).toMatchObject({ project: p.room, reason: "unread" });
+    if (follows === works) await unfollow();
+    else follows.ws.close(1000);
+
+    await p.set(FIRST);
+    await p.api(p.host, "POST", `/tasks/${task}/stop`, {});
+    expect(await works.until("leases", (m) => (m.stops as Msg[]).length > 0)).toMatchObject({ project: p.room, stops: [{ task, fence: 1 }] });
+  });
+
   it("their node is told they are gone once they are really removed, judged or not", async () => {
     const { p, ada } = await member();
     await p.set(undefined);
@@ -219,6 +282,7 @@ describe("once a member's instance no longer counts", () => {
     const { p, ada } = await member();
     // An org's room asks Clerk for org membership, not for a guest, so only the members row says who was removed.
     await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("DELETE FROM meta WHERE k = 'guest_scope'"));
+    joinTeam("org_t", ada);
     await p.set(undefined);
     await p.stale(ada);
     // Held at the second ask, for their verified addresses, which comes after the room read how they joined.
@@ -281,6 +345,59 @@ describe("once a member's instance no longer counts", () => {
     clerk.answers = 0;
     await expect(can()).rejects.toThrow();
   });
+});
+
+describe("a member who joined through the second instance", () => {
+  const member = async () => {
+    const p = await open(NEXT);
+    const ada = await person("ada");
+    holds(ada, "ada@ibm.com");
+    expect((await p.join(await next(ada))).status).toBe(201);
+    await p.stale(ada);
+    const view = () => runInDurableObject(p.stub as never, (room) => (room as unknown as Room).canViewDeploy(p.host.user, ada.user));
+    const reads = () => runInDurableObject(p.stub as never, (room) => (room as unknown as Room).nodeSince(ada.user, 0, "n1"));
+    return { p, view, reads };
+  };
+
+  it("opens a preview, which asks that instance and not the first", async () => {
+    const { p, view } = await member();
+    expect(await view()).toBe(true);
+    expect(await p.joined()).toBe(1);
+  });
+
+  it("is refused, and stays a member, while that instance is out of the server's settings", async () => {
+    const { p, view, reads } = await member();
+    const settings = (value: object) => runInDurableObject(p.stub, (room) => void ((room as unknown as { env: object }).env = value));
+    await settings({ ...env, CLERK_DOMAIN_ISSUERS: NEXT });
+    expect(await view()).toBe(false);
+    // The server can't judge them, so their node isn't told they have left.
+    expect(await reads()).toEqual({ error: "unread" });
+    expect(await p.joined()).toBe(1);
+    await p.set(NEXT);
+    expect(await view()).toBe(true);
+    expect(await reads()).toHaveProperty("page");
+  });
+});
+
+it("opens nothing through a domain once the creator's account is deleted", async () => {
+  const p = await open(FIRST);
+  const ada = await person("ada");
+  holds(ada, "ada@ibm.com");
+  expect(await p.offered(ada)).toBe(true);
+  await runInDurableObject(p.stub as never, (room) => (room as unknown as Room).closeItemShares(p.host.user));
+  expect(await p.offered(ada)).toBe(false);
+  expect(await p.join(ada)).toEqual({ status: 404, body: { error: "project_erased" } });
+  for (const [method, path] of [["GET", "/domains"], ["DELETE", "/domains/ibm.com"], ["POST", "/domains"]]) {
+    expect(await p.api(p.host, method, path, method === "POST" ? { domain: "acme.example" } : undefined)).toMatchObject({ status: 404, body: { error: "project_erased" } });
+  }
+});
+
+it("lists and removes domains whatever holds the tasks, and adds one only when the server does", async () => {
+  const p = await open(FIRST);
+  await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("DELETE FROM meta WHERE k = 'tasks_on_server'"));
+  expect(await p.api(p.host, "POST", "/domains", { domain: "acme.example" })).toMatchObject({ status: 409, body: { error: "tasks_not_here" } });
+  expect((await p.api(p.host, "GET", "/domains")).body.domains).toMatchObject([{ domain: "ibm.com" }]);
+  expect(await p.api(p.host, "DELETE", "/domains/ibm.com")).toMatchObject({ status: 200, body: { domain: "ibm.com" } });
 });
 
 it.each(["eve@evil.example,x@ibm.com", "eve@evil.example x@ibm.com", "<eve@evil.example>x@ibm.com", "eve@evil.example@ibm.com", "@ibm.com"])(

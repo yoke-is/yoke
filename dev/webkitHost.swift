@@ -4,7 +4,7 @@
 // off every screen, see-through and takes no input, and the process never becomes an app.
 //
 // One JSON object a line. In: {"id":1,"js":"..."} runs a script and answers with its value;
-// {"id":2,"glide":[steps,px]} sends a trackpad scroll, one step each 25 ms (px > 0 scrolls up).
+// {"id":2,"glide":[px,...]} sends a trackpad scroll, one step each 25 ms (px > 0 scrolls up).
 // Out: {"id":1,"value":...} or {"id":1,"error":"..."}, and {"said":...} for what the page posts to
 // webkit.messageHandlers.check. Closing stdin ends it.
 import AppKit
@@ -58,12 +58,12 @@ func wheel(_ px: Int32, _ phase: Int64) {
     do { out(["id": id, "value": try await web.evaluateJavaScript(js) as Any? ?? NSNull()]) } catch { out(["id": id, "error": "\(error)"]) }
   } else if let glide = order["glide"] as? [Int] {
     wheel(0, 1)
-    for _ in 0..<glide[0] {
-      wheel(Int32(glide[1]), 2)
+    for px in glide {
+      wheel(Int32(px), 2)
       try? await Task.sleep(nanoseconds: 25_000_000)
     }
     wheel(0, 4)
-    out(["id": id, "value": glide[0] * glide[1]])
+    out(["id": id, "value": glide.reduce(0, +)])
   }
 }
 
