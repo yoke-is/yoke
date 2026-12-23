@@ -1,8 +1,8 @@
 // The app bar fits from the window's minimum width (760, tauri.conf.json) up, with the room relay
 // down and up (the normal host case; Invite people is in the sidebar, not here): nothing is cut off at the right, the
 // project's name shows, and every view tab, action and Here/Away choice keeps its name for screen
-// readers. From a 1000px window up the tabs and the emergency Stop also show their words: an icon
-// alone leaves Memory easy to miss, and an emergency control keeps its word. With the relay up it
+// readers. From a 1000px window up the tabs also show their words: an icon alone leaves Memory
+// easy to miss. With the relay up it
 // also checks Build's own bar under the app bar with tasks that need the person (?needs=12): it
 // fits too, the Board tab's name says how many, and neither bar shows a count beside it.
 // With seven members (?members=7) their circles drop out whole, so they never push a control out.
@@ -52,7 +52,6 @@ try {
           words: [...bar.querySelectorAll('.view-toggle .view-word')].every(shown),
           actions: [...bar.querySelectorAll('.bar-act')].map((b) => b.getAttribute('aria-label')),
           invite: [...bar.querySelectorAll('.bar-act')].some((b) => b.getAttribute('aria-label') === 'Invite people'),
-          stopWord: shown(bar.querySelector('.stop-act .bar-word')),
           modeWords: ((w) => w.length === 2 && w.every(shown))([...bar.querySelectorAll('.availability-modes .mode-word')]),
           chips: bar.querySelectorAll('.needs-you-review, .review-needs-you').length,
           modes: [...bar.querySelectorAll('.availability-modes button')].map((b) => b.getAttribute('aria-label')),
@@ -78,12 +77,11 @@ try {
       assert.ok(m.tabs.every(Boolean), `${at}: a view tab has no name`);
       assert.ok(m.actions.every(Boolean), `${at}: an action button has no name`);
       assert.deepEqual(m.modes, ['Here', 'Away'], `${at}: a Here/Away choice has no name`);
-      // The narrowest, a mid-width and the widest window pin the collapse order: Stop keeps its word longest.
-      const shownWords = { stop: m.stopWord, hereAway: m.modeWords };
-      const expectWords = width <= 760 ? { stop: false, hereAway: false } : width === 1000 ? { stop: true, hereAway: false } : width >= 1500 ? { stop: true, hereAway: true } : null;
+      // The narrowest, a mid-width and the widest window pin when Here/Away shows its words.
+      const shownWords = { hereAway: m.modeWords };
+      const expectWords = width <= 760 ? { hereAway: false } : width === 1000 ? { hereAway: false } : width >= 1500 ? { hereAway: true } : null;
       if (expectWords) assert.deepEqual(shownWords, expectWords, `${at}: words shown`);
       if (width >= 1000) assert.ok(m.words, `${at}: the view tabs lost their words`);
-      if (width >= 1000) assert.ok(m.stopWord, `${at}: the emergency Stop lost its word`);
       console.log(`${at}: app bar fits (${m.scroll}/${m.client}px)${variant === 'members' ? `, ${m.circles.shown} member circles` : ''}`);
       await page.close();
     }

@@ -45,6 +45,12 @@ export function holdForPress(run: () => void): boolean {
   return true;
 }
 
+/** Whether a click or a text selection is in progress that taking its element off the page would lose. */
+export function pressInProgress(): boolean {
+  const now = performance.now();
+  return (press !== null && press.at + PRESS_HOLD_MS > now) || (selecting !== null && selecting + SELECT_HOLD_MS > now);
+}
+
 /** A press on text that may become a selection drag: redraws wait until the press ends. */
 export function holdWhileSelecting() {
   selecting = performance.now();

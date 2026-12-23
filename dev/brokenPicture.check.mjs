@@ -27,14 +27,15 @@ for (const engine of [chromium, webkit]) {
     const name = engine.name(), page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
     await page.addInitScript(seed);
     await page.goto(`${process.env.YOKE_MOCK_URL}?silent&signedin=1&update=none`);
-    const picture = (label) => page.locator('.thread .message-media', { has: page.locator(`button[aria-label="Enlarge ${label}"]`) });
-    const said = (label) => picture(label).locator('.media-caption').textContent();
+    const picture = (label) => page.locator('.thread .message-media', { has: page.locator('.media-caption').getByText(label, { exact: true }) });
+    const said = (label) => picture(label).locator('.media-missing').allTextContents();
+    const NOTE = ["This image can't be shown."];
     await picture('After (actual)').locator('.message-image.missing').waitFor({ timeout: 5000 });
-    assert.equal(await said('After (actual)'), "After (actual) (couldn't load)", `${name}: the broken picture says so`);
+    assert.deepEqual(await said('After (actual)'), NOTE, `${name}: the broken picture says so`);
     assert.equal(await picture('After (actual)').locator('.message-image').isDisabled(), true, `${name}: there is nothing to enlarge`);
     await page.waitForFunction(() => [...document.querySelectorAll('.thread .message-image img')].at(-2).naturalWidth === 300);
-    assert.equal(await said('Before (actual)'), 'Before (actual)', `${name}: a picture that draws isn't flagged`);
-    assert.equal(await said('Far (actual)'), 'Far (actual)', `${name}: one far out of view isn't read yet`);
+    assert.deepEqual(await said('Before (actual)'), [], `${name}: a picture that draws isn't flagged`);
+    assert.deepEqual(await said('Far (actual)'), [], `${name}: one far out of view isn't read yet`);
     // A redraw makes the picture again: it is flagged from the start, not once it has failed again.
     const redrawn = await page.evaluate(async () => {
       const last = () => [...document.querySelectorAll('.thread .message-media')].at(-1);
@@ -42,16 +43,16 @@ for (const engine of [chromium, webkit]) {
       const { parseMarkdown } = await import('/src/markdown.ts');
       const events = JSON.parse(localStorage.getItem('yoke-mock-thread-01SEEDLOCAL'));
       const src = window.__broken = parseMarkdown(events.at(-1).text).findLast((b) => b.kind === 'image').src;
-      const draw = () => { const el = messageImage(src, 'After (actual)', null); last().after(el); const said = el.querySelector('.media-caption').textContent; return { el, said }; };
+      const draw = () => { const el = messageImage(src, 'After (actual)', null); last().after(el); const said = el.querySelector('.media-missing')?.textContent ?? null; return { el, said }; };
       const first = draw();
       await new Promise((ok) => setTimeout(ok, 500));
-      const failed = first.el.querySelector('.media-caption').textContent;
+      const failed = first.el.querySelector('.media-missing')?.textContent ?? null;
       first.el.remove();
       const again = draw();
       again.el.remove();
       return [first.said, failed, again.said];
     });
-    assert.deepEqual(redrawn, ['After (actual)', "After (actual) (couldn't load)", "After (actual) (couldn't load)"], `${name}: a redraw stays flagged`);
+    assert.deepEqual(redrawn, [null, ...NOTE, ...NOTE], `${name}: a redraw stays flagged`);
     // In a task's Media grid it takes a thumbnail's room.
     const height = await page.evaluate(async () => {
       const { messageImage } = await import('/src/components/messageImage.ts');
@@ -66,7 +67,7 @@ for (const engine of [chromium, webkit]) {
     await page.screenshot({ path: join(out, `broken-picture-${name}.png`) });
     await picture('Far (actual)').scrollIntoViewIfNeeded();
     await picture('Far (actual)').locator('.message-image.missing').waitFor({ timeout: 5000 });
-    assert.equal(await said('Far (actual)'), "Far (actual) (couldn't load)", `${name}: scrolled to, it is flagged`);
+    assert.deepEqual(await said('Far (actual)'), NOTE, `${name}: scrolled to, it is flagged`);
     assert.equal(await page.locator('.thread .message-image.missing').count(), 2, `${name}: only the two broken pictures are flagged`);
     console.log(`${name}: broken pictures flagged, near and once scrolled to`);
   } finally { await browser.close(); }

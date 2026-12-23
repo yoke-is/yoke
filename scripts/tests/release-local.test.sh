@@ -153,9 +153,22 @@ mkdir -p "$tmp/site/tools"
 stub "$tmp/fake/python3" 'while [ "$1" != -- ]; do shift; done; shift; YOKE_MOCK_URL=http://127.0.0.1:1/dev/mock.html exec "$@"'
 stub "$tmp/fake/node" 'echo "$YOKE_APP_DIR $YOKE_APP_URL $PLAYWRIGHT_MODULE $*"'
 app="$(cd "$repo" && pwd -P)"
-check "the export step runs yoke-site's exporter on this checkout, with the tag and the notes" \
+check "the export step runs yoke-website's exporter on this checkout, with the tag and the notes" \
   "$app http://127.0.0.1:1/dev/mock.html $app/node_modules/playwright-core/index.mjs $tmp/site/tools/export-release-visuals.mjs vX.Y.Z $tmp/notes.md" \
-  "$(cd "$app" && step export-release-visuals.mjs | sed "s|YOKE_SITE_CHECKOUT|$tmp/site|" | PATH="$tmp/fake:$PATH" /bin/bash)"
+  "$(cd "$app" && step export-release-visuals.mjs | sed "s|YOKE_WEBSITE_CHECKOUT|$tmp/site|" | PATH="$tmp/fake:$PATH" /bin/bash)"
+tip=0123456789abcdef0123456789abcdef01234567
+stub "$tmp/fake/gh" 'if [ "$1" = api ]; then echo '"$tip"'; fi'
+: > "$log"; step 'gh workflow run' | PATH="$tmp/fake:$PATH" /bin/bash
+check "the deploy step dispatches yoke-site's Deploy with yoke-website main's full sha" \
+  "gh api repos/yoke-is/yoke-website/commits/main -q .sha
+gh workflow run deploy.yml -R yoke-is/yoke-site -f sha=$tip" "$(cat "$log")"
+# GH_REPO, or another remote's default, would send a release step without -R to another repository.
+check "every release step names Yoke's repository" \
+  "create yes, upload yes, view yes, edit yes" \
+  "$(for s in create upload view edit; do
+    [ "$(step "gh release $s" | grep -c .)" = 1 ] && step "gh release $s" | sed 's/ *#.*//' | grep -qE ' -R yoke-is/yoke( |$)' && r=yes || r=no
+    printf '%s %s' "$s" "$r"; [ "$s" = edit ] || printf ', '
+  done)"
 stub "$tmp/fake/node" ''
 stub "$tmp/fake/curl" '[ -n "$LIVE" ] || exit 22
 printf "{\n  \"tag\": \"vX.Y.Z\",\n  \"source\": \"%s\",\n" "$LIVE"'
@@ -166,7 +179,7 @@ live=https://yoke.is/release-visuals/vX.Y.Z.json
 check "the publish step holds the release while its export isn't live" "$live" "$(published '')"
 check "an export from another commit holds it too" "$live" "$(published 0123abc)"
 check "with this commit's export live, it publishes" "$live
-gh release edit vX.Y.Z --draft=false" "$(published BUMP_COMMIT_SHA)"
+gh release edit vX.Y.Z --draft=false -R yoke-is/yoke" "$(published BUMP_COMMIT_SHA)"
 check "the zip that carried the app to Apple is gone" no "$([ -e "$repo/src-tauri/target/release/bundle/macos/Yoke.zip" ] && echo yes || echo no)"
 K="--key AuthKey.p8 --key-id ABC --issuer iss"
 check "an App Store Connect key notarizes both, and the build never sees it" "0

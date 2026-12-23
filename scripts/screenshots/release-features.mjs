@@ -124,6 +124,25 @@ export async function measured(page, steps, clip) {
   return out;
 }
 
+/**
+ * Where a scene's picture goes and its notes' points in it. The app replaces its whole window when
+ * a poll answers, so a control found just before that is gone by the time its place is read. So
+ * all of it is measured again, for up to `forMs`, until nothing was taken away meanwhile. What
+ * frame() marked never comes back, so that fails at once.
+ */
+export async function framed(page, id, selector, pad, steps, forMs = 5000) {
+  for (const end = Date.now() + forMs; ;) {
+    try {
+      const clip = await sceneClip(page, id, selector, pad);
+      return { clip, steps: await measured(page, steps, clip) };
+    } catch (e) {
+      if (Date.now() >= end || !/^Nothing (to capture|in the picture) for |not attached to the DOM/.test(e.message)) throw e;
+      if (selector.includes('[data-release-frame]') && !(await page.locator(selector).count())) throw e;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  }
+}
+
 /** Whether a Playwright wait ran out, also when ready() wrapped it to say which control it was for. */
 const timedOut = (e) => !!e && (e.name === 'TimeoutError' || timedOut(e.cause));
 
@@ -131,8 +150,8 @@ const timedOut = (e) => !!e && (e.name === 'TimeoutError' || timedOut(e.cause));
  * Runs one scene on a page `open` loads and returns what `shoot` makes of it. A failure a new page
  * can undo gets one more try from one: the page navigated after the mock was ready (a dev-server
  * reload throws away everything the scene did, and a picture taken after one can't be trusted), a
- * redraw dropped what frame() marked, or a wait timed out, as any can on a loaded Mac. A control
- * that's really missing fails both times. `flaky` gets a line for a scene that needed its second try.
+ * redraw dropped what frame() marked or took a control away as it was measured, or a wait timed
+ * out, as any can on a loaded Mac. A control that's really missing fails both times. `flaky` gets a line for a scene that needed its second try.
  */
 export async function captureScene(id, scene, open, shoot, flaky = [], retried = false) {
   let page, navigated = null;
@@ -157,6 +176,10 @@ export async function captureScene(id, scene, open, shoot, flaky = [], retried =
         again = 'the page redrew what frame() marked; give this scene a stable selector instead of frame()';
       } else if (timedOut(e)) {
         again = `timed out (${e.message.split('\n')[0]})`;
+      } else if (/^Nothing (to capture|in the picture) for /.test(e.message)) {
+        again = `something in it had no size when it was measured (${e.message})`;
+      } else if (/not attached to the DOM/.test(e.message)) {
+        again = `the page redrew what the scene was using (${e.message.split('\n')[0]})`;
       }
     }
     if (again && !retried) {
@@ -230,10 +253,9 @@ async function main() {
     // localStorage) never shows in the next.
     const fresh = (query = '') => openMock(browser, url, csp, query);
     const shoot = async (page, id, selector, pad, steps) => {
-      const clip = await sceneClip(page, id, selector, pad);
-      const file = `${id}.png`;
       // Measured first, right after the waits, so there's less time for a redraw to drop a mark.
-      const measuredSteps = await measured(page, steps, clip);
+      const { clip, steps: measuredSteps } = await framed(page, id, selector, pad, steps);
+      const file = `${id}.png`;
       await page.screenshot({ path: join(out, file), clip });
       return { id, file, alt: SCENES[id].alt, steps: measuredSteps };
     };
