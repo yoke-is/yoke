@@ -250,3 +250,57 @@ it("deduplicates ticket and task reads across repeated renders", async () => {
   expect(app.call.mock.calls.filter(([cmd]) => cmd === "agent_brief")).toHaveLength(1);
   expect(app.call.mock.calls.filter(([cmd]) => cmd === "beads_list")).toHaveLength(1);
 });
+
+/** One working task, held by an agent here, on the iMac and on the Mini, whose tickets open with no task id. */
+const mini = { id: "mini", name: "Pool House Mac Mini", folder: "/Users/me/Plow/agents/mini", kitchen: { host: "DROdio-Mac-Mini.local", name: "mini" }, chief: "MM" };
+const claimed = (id: string, assignee: string) => ({ ...beads[0], id, assignee, priority: 1, labels: ["size:S"] });
+const onBoard = [claimed("yoke-a1", "hazel"), claimed("yoke-a2", "imac-ph-1"), claimed("yoke-a3", "mini-101")];
+
+async function threeMacs(list: unknown[] | null = onBoard, tickets: Record<string, string> = { t: "#2481 merged, so carry on" }) {
+  const working = (name: string) => ({ kitchen_id: name, agents: [{ name, role: "eng", state: "busy", active: "t", backend: "claude" }] });
+  app.state.projects = [local, remote, mini];
+  app.state.status = new Map([["local", working("hazel")], ["remote", working("ph-1")], ["mini", working("101")]]);
+  const { agents } = await import("../agents");
+  const { noteBeads } = await import("../chat");
+  for (const id of ["local", "remote", "mini"]) agents.briefs.set(id, { tickets, last_reports: {} });
+  for (const id of ["remote", "mini"]) noteBeads(id, []);
+  if (list) noteBeads("local", list as never);
+  app.call.mockImplementation(async (cmd: unknown) => { if (cmd === "beads_list") throw new Error("no answer"); return null; });
+  const { agentsPanel } = await import("./agentsPanel");
+  return agentsPanel(local as never);
+}
+const pillOf = (row: Element | null | undefined) => [".pill-id", ".prio", ".size"].map((s) => row?.querySelector(`.who > .task-pill ${s}`)?.textContent);
+
+it("a working agent's pill, priority and size read the same here, on the iMac and on the Mini", async () => {
+  const el = await threeMacs();
+  const rows = [el.querySelector(".agent.busy:not(.remote-cook)"), el.querySelector('[data-cook="ph-1"]'), el.querySelector('[data-cook="101"]')];
+  expect(rows.map(pillOf)).toEqual(["a1", "a2", "a3"].map((n) => [`task-${n}`, "P1", "S"]));
+  expect(rows.map((r) => r?.querySelector(".name, .agent-state, .task-gap"))).toEqual([null, null, null]);
+});
+
+it("another Mac's agent's claimed task opens over the project on screen", async () => {
+  const el = await threeMacs();
+  el.querySelector<HTMLButtonElement>('[data-cook="ph-1"] .task-pill .pill-open')!.click();
+  expect([app.state.selected, app.select.mock.calls.length, app.setView.mock.calls.length]).toEqual(["local", 0, 0]);
+  const { chatTask, clearChatTask } = await import("./chatTaskPanel");
+  expect(chatTask("local")).toBe("yoke-a2");
+  clearChatTask();
+});
+
+it("another Mac's working row says when it has no task, or when its task couldn't be read", async () => {
+  const said = (el: Element) => el.querySelector('[data-cook="ph-1"] .task-gap')?.textContent;
+  expect(said(await threeMacs([]))).toBe("No task named");
+  vi.resetModules();
+  expect(said(await threeMacs(null))).toBe("Task not read");
+  vi.resetModules();
+  expect(said(await threeMacs([], {}))).toBe("Task not read");
+});
+
+it("a pill whose task list can no longer be read says its details aren't there", async () => {
+  await threeMacs(onBoard, { t: "yoke-a2: Build it" });
+  const { loadBeadIds } = await import("../chat");
+  await loadBeadIds("local");
+  const { agentsPanel } = await import("./agentsPanel");
+  const row = agentsPanel(local as never).querySelector('[data-cook="ph-1"]');
+  expect([pillOf(row)[0], row?.querySelector(".task-gap")?.textContent]).toEqual(["yoke-a2", "Priority and size not read"]);
+});

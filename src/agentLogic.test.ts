@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cooksOf, enterFailed, typedOutcome, agentName, retireQuestion, agentTone, blockReason, heldDetails, heldLine, inYokeWords, notTakingTickets, stateWord, heldTone, clockSeconds, conciergeName, displayName, duration, tickClock, kindOf, liveHeader, shouldFollow, statusLight, toneColor, agentColor, colorWhy, unknownTickets, workingLine, leadingBead, taskBead, claimsOf, guestWorkingLine, rowTask, waitingOnYouLine } from "./agentLogic";
+import { cooksOf, enterFailed, typedOutcome, agentName, retireQuestion, agentTone, blockReason, heldDetails, heldLine, inYokeWords, notTakingTickets, stateWord, heldTone, clockSeconds, conciergeName, displayName, duration, tickClock, kindOf, liveHeader, shouldFollow, statusLight, toneColor, agentColor, colorWhy, unknownTickets, workingLine, leadingBead, taskBead, claimsOf, guestWorkingLine, rowTask, claimNames, macClaim, taskGap, waitingOnYouLine } from "./agentLogic";
 import { readFileSync } from "node:fs";
 import type { AgentState } from "./logic";
 
@@ -503,6 +503,51 @@ describe("rowTask", () => {
     expect(rowTask(null, undefined, "imac", "yoke", panelIds)).toBeNull();
     expect(rowTask(null, "yoke-7k2.4: Detect", "yoke", "yoke", panelIds)).toBeNull();
     expect(rowTask(null, "yoke-7k2.4: Detect", "imac", null, panelIds)).toBeNull();
+  });
+});
+
+describe("another Mac's agent's claim on the panel's board", () => {
+  const imac = { host: "imac", name: "Pool House iMac" };
+  const mini = { host: "me@DROdio-Mac-Mini.local", name: "Pool House Mac Mini" };
+  const claims = new Map([["imac-ph-61", "yoke-1"], ["mini-101", "yoke-2"], ["improver", "yoke-3"], ["mini-improver", "yoke-4"]]);
+  it("names an agent as its Mac's agents sign the shared board: bare, or after the Mac's host or last word", () => {
+    expect(claimNames("ph-61", imac)).toEqual(["ph-61", "imac-ph-61"]);
+    expect(claimNames("101", mini)).toEqual(["101", "DROdio-Mac-Mini-101", "mini-101"]);
+    // The Mac renamed in Yoke still answers to its host, and a host that says nothing to its name.
+    expect(claimNames("ph-61", { host: "imac", name: "Upstairs" })).toContain("imac-ph-61");
+    expect(claimNames("ph-61", { host: "10.0.0.5", name: "Pool House iMac" })).toContain("imac-ph-61");
+  });
+  it("finds the claim under the Mac's name", () => {
+    expect(macClaim("ph-61", imac, claims, [])).toBe("yoke-1");
+    expect(macClaim("101", mini, claims, [])).toBe("yoke-2");
+    expect(macClaim("mini-101", mini, claims, [{ mac: imac, agents: ["ph-61"] }])).toBe("yoke-2");
+    expect(macClaim("ph-6", imac, claims, [])).toBeNull();
+    expect(macClaim("ph-61", imac, undefined, [])).toBeNull();
+  });
+  it("takes no claim another agent could have made, or might have while its Mac can't be read", () => {
+    const here = { mac: null, agents: ["improver"] };
+    expect(macClaim("improver", imac, claims, [here])).toBeNull();
+    expect(macClaim("improver", imac, claims, [{ mac: null, agents: null }])).toBeNull();
+    expect(macClaim("improver", imac, claims, [{ mac: mini, agents: null }])).toBeNull();
+    // Its Mac's own prefix tells it apart.
+    expect(macClaim("improver", mini, claims, [here, { mac: imac, agents: ["improver"] }])).toBe("yoke-4");
+    expect(macClaim("ph-61", imac, claims, [{ mac: mini, agents: null }])).toBe("yoke-1");
+    // Two Macs with one name and one agent name can't be told apart.
+    expect(macClaim("ph-61", imac, claims, [{ mac: { host: "imac.office", name: "Office iMac" }, agents: ["ph-61"] }])).toBeNull();
+  });
+  it("shows it when the ticket opens with no task the panel knows, and the ticket's task first", () => {
+    const ids = new Set(["yoke-1", "yoke-2"]);
+    expect(rowTask(null, "#2481 merged, so do yoke-2 next", "imac", "yoke", ids, "yoke-1")).toEqual({ bead: "yoke-1", project: "yoke" });
+    expect(rowTask(null, "yoke-2: Build it", "imac", "yoke", ids, "yoke-1")).toEqual({ bead: "yoke-2", project: "yoke" });
+    expect(rowTask(null, undefined, "yoke", "yoke", ids, "yoke-1")).toBeNull();
+  });
+  it("says why a row shows no task, or not its priority and size", () => {
+    expect(taskGap({ busy: true, task: false, listRead: true, ticketRead: true })).toBe("No task named");
+    expect(taskGap({ busy: true, task: false, listRead: false, ticketRead: true })).toBe("Task not read");
+    expect(taskGap({ busy: true, task: false, listRead: true, ticketRead: false })).toBe("Task not read");
+    expect(taskGap({ busy: false, task: false, listRead: false, ticketRead: true })).toBeNull();
+    expect(taskGap({ busy: true, task: true, listRead: true, ticketRead: false })).toBeNull();
+    expect(taskGap({ busy: false, task: true, listRead: false, ticketRead: true })).toBe("Priority and size not read");
   });
 });
 

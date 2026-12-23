@@ -179,18 +179,61 @@ export function taskBead(
 
 /** The task an agent row shows, and the project it belongs to: the agent's own project's task,
  *  else, for another Mac's agent, its ticket's leading id among the panel's project's tasks, since
- *  that Mac's project often has no task list while its agents work the panel's. */
+ *  that Mac's project often has no task list while its agents work the panel's; failing that, the
+ *  task it claimed there (`claim`, from `macClaim`), as this Mac's rows fall back to theirs. */
 export function rowTask(
   own: string | null,
   ticket: string | undefined,
   project: string,
   panel: string | null,
   panelIds: ReadonlySet<string>,
+  claim: string | null = null,
 ): { bead: string; project: string } | null {
   if (own) return { bead: own, project };
   if (!panel || panel === project) return null;
-  const bead = leadingBead(ticket, panelIds);
+  const bead = leadingBead(ticket, panelIds) ?? claim;
   return bead ? { bead, project: panel } : null;
+}
+
+/** A Mac as Yoke saved it: its ssh host, and its name in Yoke. */
+export interface MacNames {
+  host: string;
+  name: string;
+}
+
+/** The names `agent` on `mac` may claim tasks under on a board several Macs share: its own, or its
+ *  own after the Mac's, as in "imac-ph-1": the host, or the last word of the host or the Mac's name. */
+export function claimNames(agent: string, mac: MacNames): string[] {
+  const host = mac.host.replace(/^.*@/, "").split(".")[0];
+  const lastWord = (s: string) => s.split(/[^A-Za-z0-9]+/).filter(Boolean).at(-1)?.toLowerCase();
+  const prefixes = [host, lastWord(host), lastWord(mac.name)].filter((x): x is string => !!x);
+  return [...new Set([agent, ...prefixes.map((x) => `${x}-${agent}`)])];
+}
+
+/** The task another Mac's agent claimed on the panel's board, under a name only it can have used.
+ *  `others` are the board's other agents by Mac (null for the panel's own, who sign their bare
+ *  name); a Mac whose agents can't be read (null) may have one of any name. */
+export function macClaim(
+  agent: string,
+  mac: MacNames,
+  claims: ReadonlyMap<string, string> | undefined,
+  others: readonly { mac: MacNames | null; agents: readonly string[] | null }[],
+): string | null {
+  if (!claims) return null;
+  const shared = (name: string) =>
+    others.some((o) => (!o.agents || o.agents.includes(agent)) && (o.mac ? claimNames(agent, o.mac) : [agent]).includes(name));
+  // The Mac's own prefix says more than a bare name.
+  const name = claimNames(agent, mac).reverse().find((n) => claims.has(n) && !shared(n));
+  return name ? claims.get(name)! : null;
+}
+
+/** Why another Mac's agent's row lacks its task, or its task's priority and size; null when it lacks
+ *  nothing. `listRead`: the task list was read last time it was asked for; `ticketRead`: so was the
+ *  agent's ticket, if it has one. */
+export function taskGap(f: { busy: boolean; task: boolean; listRead: boolean; ticketRead: boolean }): string | null {
+  if (f.task) return f.listRead ? null : "Priority and size not read";
+  if (!f.busy) return null;
+  return f.listRead && f.ticketRead ? "No task named" : "Task not read";
 }
 
 /** A guest's line for a busy agent: the Board's title for its task, never the host's ticket id. */

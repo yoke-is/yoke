@@ -36,7 +36,7 @@ import { trashButton } from "./trash";
 import { markColor } from "./agentColor";
 import { questionsLink } from "./agentQuestions";
 import { atTip } from "../agentPrompts";
-import type { LightColor } from "../agentLogic";
+import { macClaim, taskGap, type LightColor } from "../agentLogic";
 import { limitedChannel } from "./channelsPanel";
 import { openAutonomy, openDialog, openInstructions, openSessionSetup } from "./dialogs";
 import { browserGuest } from "../platform";
@@ -253,8 +253,22 @@ function rowTaskOf(p: Project, a: AgentState, remote = false, panel: string | nu
   const tickets = agents.briefs.get(p.id)?.tickets;
   const first = a.active ? tickets?.[a.active] : undefined;
   const own = taskBead(a, tickets, chat.beadIds.get(p.id) ?? new Set(), chat.beadClaims.get(p.id));
-  const task = rowTask(own, first, p.id, remote ? panel : null, chat.beadIds.get(panel ?? "") ?? new Set());
+  const board = remote && panel !== p.id ? panel : null;
+  const task = rowTask(own, first, p.id, board, chat.beadIds.get(board ?? "") ?? new Set(), board && !own ? claimOn(board, p, a) : null);
   return { tickets, first, task };
+}
+
+/** The task `a`, on another Mac `r`, claimed on `panel`'s board. */
+function claimOn(panel: string, r: Project, a: AgentState): string | null {
+  const here = state.projects.find((x) => x.id === panel);
+  if (!here) return null;
+  const names = (p: Project) => {
+    const st = state.status.get(p.id);
+    return st && typeof st === "object" && "agents" in st ? st.agents.map((x) => x.name) : null;
+  };
+  const macOf = (p: Project) => ({ host: p.kitchen.host, name: p.name });
+  const others = [{ mac: null, agents: names(here) }, ...otherMacs(here).filter((x) => x.id !== r.id).map((x) => ({ mac: macOf(x), agents: names(x) }))];
+  return macClaim(a.name, macOf(r), chat.beadClaims.get(panel), others);
 }
 
 /** The colour an agent's square is drawn in, and why, given the task its row shows: its row's mark
@@ -340,6 +354,10 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const status = !opened && !closedPill && tone === "ok"
     ? h("span", { class: "agent-state" }, stateWord(a), roleLine ? " ·" : null)
     : null;
+  // Another Mac's row says so, on a line of its own, when it can't show its task as this Mac's rows do.
+  const gap = remote && !sous
+    ? taskGap({ busy: a.state === "busy", task: !!bead, listRead: chat.beadClaims.has(bead ? beadProject : panel ?? p.id), ticketRead: !a.active || first !== undefined })
+    : null;
   // The Concierge answers people's messages a turn at a time: how long the oldest has waited.
   const oldest = sous ? oldestWaiting(threadTurns(p.id), p.id, Date.now()) : null;
   const waited = oldest === null ? null : h("span", { class: "oldest-wait" }, "Oldest message waiting ", h("span", { "data-since": String(Date.now() - oldest) }, elapsed(oldest)));
@@ -408,6 +426,7 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
     h("span", { class: "acts" }, more?.button),
     waited,
     opened ? pill : null,
+    gap ? h("span", { class: "now task-gap" }, gap) : null,
     more?.menu,
     owner,
     peek,
