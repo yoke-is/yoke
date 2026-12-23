@@ -256,9 +256,11 @@ export class CanvasPanel {
     if (this.attached) return this.queue.push(s);
     this.draft = s;
     this.add.disabled = s.empty || this.adding;
+    const asked = !this.discard.hidden;
     this.discard.hidden = true;
     if (this.adding) this.status.textContent = ADDING;
     else if (this.unlinked !== null) this.sayUnadded(s);
+    else if (asked) this.status.textContent = "";
   }
 
   /** Add a new canvas to the bead: saved with its picture, and named in a comment on the bead. */

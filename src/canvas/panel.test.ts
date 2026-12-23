@@ -76,7 +76,8 @@ it("never says a drawing is kept when closing would drop it, whatever is drawn, 
       if (status.startsWith("It was saved, but")) expect(drawn, at).toBe(saved);
       if (status.startsWith("It was saved before")) expect(drawn, at).toBe("");
       if (status.startsWith("What you drew since")) expect(drawn && drawn !== saved, at).toBe(true);
-      if (status.startsWith("Not added yet")) expect(saved, at).toBeNull();
+      // These words name the button, so they go when it does.
+      if (status.startsWith("Not added yet")) expect(offer, at).toBe("Close without adding");
       expect(p.add.disabled, at).toBe(!drawn || p.waiting());
     }
   }
