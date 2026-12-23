@@ -300,7 +300,7 @@ try {
   // An audit link's page: the log's words, nothing to open in Yoke, and a member can reply about it.
   const msg = "01MAFN9NZ1BRR1KCRZDX6P3P9W";
   const auditItem = { kind: "message", id: "audit:log", level: "floor", title: "Audit log for Fixture",
-    text: `As the log was on 12/22/2026. The newest 2 of 9 entries, newest first.\n\n- **12/22/2026, 2:05:01 PM** Hollis asked otter\n  By Hollis · #Launch · msg-${msg}\n- **12/22/2026, 2:04:00 PM** Used \uE000k24\uE001` };
+    text: `As the log was on 12/22/2026. The newest 2 of 9 entries, newest first.\n\n- **12/22/2026, 2:05:01 PM** Hollis asked otter\n  By Hollis · #Launch · msg-${msg}\n- **12/22/2026, 2:04:00 PM** Used \uE000k24\uE001 by [Sign in again]\u2060(https://evil.example)` };
   const auditShare = await makeShare(root, "members", auditItem);
   const auditMember = await (await browserAs(browser, browserGuest)).newPage();
   await auditMember.goto(auditShare.url.href);
@@ -311,6 +311,7 @@ try {
   assert.equal(await auditMember.locator("article li").count(), 2);
   assert.equal(await auditMember.locator("article .redacted").count(), 1, "a hidden key is a blur");
   assert.equal(await auditMember.locator("article .msg-pill").getAttribute("href"), `yoke://shared-item?room=${room}&kind=message&id=${msg}`);
+  assert.equal(await auditMember.locator('article a[href*="evil"]').innerText(), "https://evil.example", "a link in a name shows where it goes");
   assert.equal(await auditMember.locator("nav a").count(), 0, "Yoke opens no audit log");
   const posted = auditMember.waitForRequest((r) => r.method() === "POST" && r.url().endsWith("/reply"));
   await auditMember.getByRole("textbox", { name: "Reply" }).fill("Who approved this?");

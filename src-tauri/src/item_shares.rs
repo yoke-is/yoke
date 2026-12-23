@@ -3786,6 +3786,10 @@ mod tests {
             assert_eq!(page["level"], level, "{sent}");
             assert_eq!(requests.len(), copies, "{sent} at {level}");
             assert!(!shown.contains("ghp_"), "{sent} sealed {key}: {shown}");
+            assert!(
+                !shown.contains("EEEEFFFF"),
+                "{sent} sealed an invite: {shown}"
+            );
             assert!(shown.contains("Hollis Quent"));
             assert!(shown.contains("otter"));
             for person in ["Dana", "Rowan", "maple@example.com"] {

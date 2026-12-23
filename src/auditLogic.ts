@@ -170,8 +170,9 @@ export const WHOLE_LOG = "log";
 const SHARED_BYTES = 150_000;
 
 /** Words for a link's page, which draws no backslash escapes. They would also split a key or an
- *  address, and the Mac would no longer find it to hide. */
-const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
+ *  address, and the Mac would no longer find it to hide. Between `](` goes a word joiner, which shows
+ *  nothing: a person picks their own name, so it mustn't draw as a link under words of their choosing. */
+const oneLine = (text: string) => text.replace(/\s+/g, " ").replace(/\](?=\()/g, "]\u2060").trim();
 
 /** An entry as a link tells it. Its readers may be in none of the project's private channels and in
  *  no other project of the host's, so it names neither; `channel` gives the channels it may name. */
@@ -213,11 +214,12 @@ export function sharedLog(log: AuditLog, rows: AuditRow[], channel: (r: AuditRow
 }
 
 /** The people an entry names, who may have left the project since: Hide sensitive data hides only
- *  the names it is given. An agent asks other agents in its own name, so that isn't one. */
+ *  the names it is given. An agent asks other agents in its own name, so that isn't one, and nor is
+ *  Yoke, whose notices the log files under a person. */
 export function peopleIn(e: AuditEntry): string[] {
   const a = e.approval;
   const by = !a ? "" : a.mode === "yolo" || a.mode === "rule" ? a.by : "name" in a ? a.name : "";
-  const actor = e.actor.kind === "person" ? e.actor.name : "";
+  const actor = e.actor.kind === "person" && e.kind !== "notice" ? e.actor.name : "";
   const requester = e.requester === e.agent || (!actor && e.requester === e.actor.name) ? "" : e.requester;
   return [...new Set([actor, e.agent_owner?.name, requester, e.accountable, by].filter((n): n is string => !!n))];
 }

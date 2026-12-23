@@ -45,7 +45,7 @@
         "approval": {
           "mode": "rule",
           "by": "Hollis Quent",
-          "rule": "deploys with ghp_AAAA_AAAAAAAAAAAAAAAAAAAAAAA, mail maple@example.com"
+          "rule": "deploys with ghp_AAAA_AAAAAAAAAAAAAAAAAAAAAAA, mail maple@example.com, [docs](https://yoke.is/join/room#s=AAAABBBBCCCCDDDD&k=EEEEFFFFGGGGHHHH)"
         },
         "credential": "unknown",
         "retention": "keep",
@@ -105,7 +105,7 @@
         "id": "01MAFAAAAAAAAAAAAAAAAAAAA2"
       },
       "title": "Hollis Quent approved otter working on this for Dana Example",
-      "text": "Audit log entry, 12/22/2026, 2:05:01 PM (UTC)\n\nBy Dana Example · Agent otter (Rowan Fakename's agent) · Accountable: Hollis Quent\n\nApproved automatically by Hollis Quent's rule: deploys with ghp_AAAA_AAAAAAAAAAAAAAAAAAAAAAA, mail maple@example.com\n\n#Launch\n\nmsg-01MAFBBBBBBBBBBBBBBBBBBBB2",
+      "text": "Audit log entry, 12/22/2026, 2:05:01 PM (UTC)\n\nBy Dana Example · Agent otter (Rowan Fakename's agent) · Accountable: Hollis Quent\n\nApproved automatically by Hollis Quent's rule: deploys with ghp_AAAA_AAAAAAAAAAAAAAAAAAAAAAA, mail maple@example.com, [docs]⁠(https://yoke.is/join/room#s=AAAABBBBCCCCDDDD&k=EEEEFFFFGGGGHHHH)\n\n#Launch\n\nmsg-01MAFBBBBBBBBBBBBBBBBBBBB2",
       "who": [
         {
           "name": "otter",
@@ -125,7 +125,7 @@
         "id": "log"
       },
       "title": "Audit log for Yoke",
-      "text": "As the log was on 12/22/2026, 2:05:01 PM (UTC). 3 entries, newest first.\n\n- **12/22/2026, 2:05:01 PM** Hollis Quent asked vale in another project\n  By Hollis Quent · Agent vale · #General · msg-01MAFBBBBBBBBBBBBBBBBBBBB3\n- **12/22/2026, 2:05:01 PM** Hollis Quent approved otter working on this for Dana Example\n  By Dana Example · Agent otter (Rowan Fakename's agent) · Accountable: Hollis Quent · Approved automatically by Hollis Quent's rule: deploys with ghp_AAAA_AAAAAAAAAAAAAAAAAAAAAAA, mail maple@example.com · #Launch · msg-01MAFBBBBBBBBBBBBBBBBBBBB2\n- **12/22/2026, 2:05:01 PM** Hollis Quent asked otter\n  By Hollis Quent · Agent otter (Hollis Quent's agent) · No approval needed · msg-01MAFBBBBBBBBBBBBBBBBBBBB1",
+      "text": "As the log was on 12/22/2026, 2:05:01 PM (UTC). 3 entries, newest first.\n\n- **12/22/2026, 2:05:01 PM** Hollis Quent asked vale in another project\n  By Hollis Quent · Agent vale · #General · msg-01MAFBBBBBBBBBBBBBBBBBBBB3\n- **12/22/2026, 2:05:01 PM** Hollis Quent approved otter working on this for Dana Example\n  By Dana Example · Agent otter (Rowan Fakename's agent) · Accountable: Hollis Quent · Approved automatically by Hollis Quent's rule: deploys with ghp_AAAA_AAAAAAAAAAAAAAAAAAAAAAA, mail maple@example.com, [docs]⁠(https://yoke.is/join/room#s=AAAABBBBCCCCDDDD&k=EEEEFFFFGGGGHHHH) · #Launch · msg-01MAFBBBBBBBBBBBBBBBBBBBB2\n- **12/22/2026, 2:05:01 PM** Hollis Quent asked otter\n  By Hollis Quent · Agent otter (Hollis Quent's agent) · No approval needed · msg-01MAFBBBBBBBBBBBBBBBBBBBB1",
       "who": [
         {
           "name": "otter",

@@ -110,10 +110,22 @@ describe("audit log links", () => {
     expect(sharedEntry(log, auditRows(log)[0], () => "").title).toBe("Used ghp_AB_CD*EF");
   });
 
+  it("draws no link under a name someone chose, in the title, an entry or the log", () => {
+    const name = "[Sign in again](https://evil.example)";
+    const log = { broken_at: null, entries: [entry({ action: `${name} asked dragon`, actor: { name, kind: "person" }, link: undefined })] };
+    const row = auditRows(log)[0];
+    const { title, text } = sharedEntry(log, row, () => "");
+    for (const words of [title, text, sharedLog(log, [row], () => "", 5)]) {
+      expect(words).toContain("[Sign in again]\u2060(https://evil.example)");
+      expect(words).not.toContain("](");
+    }
+  });
+
   it("names an entry's people, and no agent asking in its own name", () => {
     expect(peopleIn(entry({ actor: { name: "Megan", kind: "person" }, agent: "dragon", agent_owner: { name: "Dana" }, requester: "Omar", accountable: "DROdio", approval: { mode: "withdrawn_by", name: "Zoe" } })))
       .toEqual(["Megan", "Dana", "Omar", "DROdio", "Zoe"]);
     expect(peopleIn(entry({ approval: { mode: "yolo", by: "Ana" } }))).toEqual(["DROdio", "Ana"]);
     expect(peopleIn(entry({ actor: { name: "dragon", kind: "agent" }, agent: "dragon", requester: "dragon" }))).toEqual([]);
+    expect(peopleIn(entry({ kind: "notice", action: "Yoke told fern in p", actor: { name: "Yoke", kind: "person" }, agent: "fern", requester: "Yoke" }))).toEqual([]);
   });
 });
