@@ -70,16 +70,17 @@ async function ask(fields, token, fetcher) {
   };
 }
 
-const usersOf = (commits) => commits.flatMap((c) => c.authors.nodes.map((a) => a.user)).filter(Boolean);
-// The PR a squash commit's subject names, as "(#12)" at its end. It can also be an issue's number.
-const squashOf = (c) => Number(c.message?.split("\n")[0].match(/\(#(\d+)\)\s*$/)?.[1]) || null;
+const usersOf = (commits) => commits.flatMap((c) => c.authors.nodes.map((a) => a?.user)).filter(Boolean);
+// The PR a squash commit's subject names, as "(#12)" at its end. It can also be an issue's number, or no
+// number GitHub takes: past 9 digits it could fail the whole request.
+const squashOf = (c) => Number(c?.message?.split("\n")[0].match(/\(#(\d{1,9})\)\s*$/)?.[1]) || null;
 // Whether a PR only carries this commit: it is the squash of a PR that landed on main before this one, or was in
 // one. A PR merged into this PR's branch reaches main only here, so its commits count here.
 const carried = (c, pull, named) => [...(c.associatedPullRequests?.nodes ?? []), named.get(squashOf(c))]
   .some((p) => p && p.number !== pull.number && p.baseRefName === "main" && p.mergedAt && p.mergedAt < pull.mergedAt);
 
 // The commits people wrote for a PR that was merged, each with its authors.
-const writtenIn = (pull, named = new Map()) => (pull?.mergedAt ? pull.commits.nodes.map((n) => n.commit) : [])
+const writtenIn = (pull, named = new Map()) => (pull?.mergedAt ? pull.commits.nodes.map((n) => n?.commit).filter(Boolean) : [])
   .filter((c) => c.parents.totalCount < 2 && !carried(c, pull, named)).map((c) => ({ authors: c.authors ?? { nodes: [c.author] } }));
 
 // The commits written for each entry ({ sha, pr }), in the order given; none when GitHub can't show any.
@@ -88,16 +89,18 @@ export async function lookup(entries, token, fetcher = fetch, { shared, agents }
     `c${i}: object(oid: "${sha}") { ... on Commit { parents { totalCount } authors(first: 50) { nodes { ${USER} } } } }`,
     ...(pr ? [`p${i}: ${commitsOf(pr, ONE)}`] : []),
   ]), token, fetcher);
-  const written = entries.map(({ pr }, i) => (pr ? writtenIn(first(`p${i}`)) : [first(`c${i}`)].filter((c) => c?.parents.totalCount < 2)));
+  // A commit pushed without a PR can end in an issue's number, which is no PR's.
+  const landed = entries.map(({ pr }, i) => Boolean(pr && first(`p${i}`)));
+  const written = entries.map((_, i) => (landed[i] ? writtenIn(first(`p${i}`)) : [first(`c${i}`)].filter((c) => c?.parents.totalCount < 2)));
   // Where that, or the commit on main, names anyone but the shared accounts and agents, the PR's commits are read
   // closely: the commit on main names co-authors and people who only merged or were carried in, all alike.
-  const close = entries.flatMap(({ pr }, i) =>
-    (pr && usersOf([first(`c${i}`), ...written[i]].filter(Boolean)).some((u) => ![shared, agents].some((l) => l.has(u.databaseId))) ? [i] : []));
+  const close = entries.flatMap((_, i) =>
+    (landed[i] && usersOf([first(`c${i}`), ...written[i]].filter(Boolean)).some((u) => ![shared, agents].some((l) => l.has(u.databaseId))) ? [i] : []));
   for (let at = 0; at < close.length; at += 5) {
     const part = close.slice(at, at + 5);
     const second = await ask(part.map((i) => `p${i}: ${commitsOf(entries[i].pr, ALL)}`), token, fetcher);
     const pulls = part.map((i) => second(`p${i}`));
-    const numbers = [...new Set(pulls.flatMap((p) => p?.commits.nodes.map((c) => squashOf(c.commit)) ?? []).filter(Boolean))];
+    const numbers = [...new Set(pulls.flatMap((p) => p?.commits.nodes.map((c) => squashOf(c?.commit)) ?? []).filter(Boolean))];
     const third = numbers.length ? await ask(numbers.map((n) => `n${n}: pullRequest(number: ${n}) { ${LANDED} }`), token, fetcher) : null;
     const named = new Map(numbers.map((n) => [n, third(`n${n}`)]));
     part.forEach((i, k) => { written[i] = writtenIn(pulls[k], named); });
@@ -107,20 +110,27 @@ export async function lookup(entries, token, fetcher = fetch, { shared, agents }
 
 export async function syncCredits({ stale, lookup, post, lists = LISTS, log = console.log, warn = (m) => console.log(`::warning::${m}`) }) {
   const unlisted = new Set();
-  let stored = 0, unknown = 0;
+  let stored = 0, unknown = 0, failed = 0, why;
   for (let i = 0; i < stale.length; i += BATCH) {
     const part = stale.slice(i, i + BATCH);
-    const written = await lookup(part);
-    const credits = part.map(({ sha }, n) => {
-      const c = creditFor(written[n], lists);
-      c.unlisted.forEach((login) => unlisted.add(login));
-      return { sha, contributors: c.contributors };
-    });
-    stored += await post(credits);
-    unknown += credits.filter((c) => !c.contributors.length).length;
+    // One batch that keeps failing must not hold up the others, which come in the same order every run.
+    try {
+      const written = await lookup(part);
+      const credits = part.map(({ sha }, n) => {
+        const c = creditFor(written[n], lists);
+        c.unlisted.forEach((login) => unlisted.add(login));
+        return { sha, contributors: c.contributors };
+      });
+      stored += await post(credits);
+      unknown += credits.filter((c) => !c.contributors.length).length;
+    } catch (err) {
+      failed += part.length;
+      why ??= err.message;
+    }
   }
   if (unlisted.size) warn(`Not credited, on no list in scripts/changelog/credits.mjs: ${[...unlisted].join(", ")}. Add each to PEOPLE if it is one person's own account.`);
   log(`Stored who shipped ${stored} entries, ${unknown} of them unknown.`);
+  if (failed) throw new Error(`${failed} entries not credited, tried again next run: ${why}`);
   return { stored, unknown };
 }
 

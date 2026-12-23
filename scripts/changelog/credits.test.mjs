@@ -108,6 +108,19 @@ describe("lookup", () => {
     expect(await credited(direct, commit(person))).toEqual(["gh-11"]);
     expect(await credited(direct, null)).toEqual([]);
   });
+  it("goes by the commit itself when its number is an issue's, not a PR's", async () => {
+    expect(await credited(byPr, null)).toEqual(["gh-11"]);
+  });
+  it("never asks about a number GitHub can't take", async () => {
+    const asked = [];
+    await lookup([byPr], "t", github(commit(person), pull([{ ...commit(person), message: "Import ticket (#4294967296)" }]), asked), lists);
+    expect(asked.join()).not.toContain("4294967296");
+  });
+  it("takes a commit or an author GitHub leaves out as nobody", async () => {
+    const gaps = { number: 7, mergedAt: "2026-12-10T00:00:00Z", commits: { nodes: [null, { commit: null }, { commit: { parents: { totalCount: 1 }, author: null, authors: { nodes: [null] } } }, { commit: commit(person) }] } };
+    const answer = async (_url, init) => Response.json({ data: { repository: init.body.includes("c0:") ? { c0: commit(person), p0: gaps } : { p0: gaps } } });
+    expect(ids(...(await lookup([byPr], "t", answer, lists))[0])).toEqual(["gh-11"]);
+  });
   it("asks for no email or name, nor a message in the first look", async () => {
     let body;
     await lookup([byPr, { sha: sha("b"), pr: null }], "t", async (_url, init) => { body = init.body; return Response.json({ data: { repository: { c0: null, p0: null, c1: null } } }); });
@@ -143,6 +156,12 @@ describe("syncCredits", () => {
     const { posts } = await run(shas.map((s) => ({ sha: s, pr: null })), async (part) => part.map(() => [commit(shared)]));
     expect(posts.map((p) => p.length)).toEqual([40, 40, 10]);
     expect(posts.flat().map((c) => c.sha)).toEqual(shas);
+  });
+  it("goes on past a request that fails, then fails the run", async () => {
+    const posts = [], shas = Array.from({ length: 90 }, (_, i) => ({ sha: i.toString(16).padStart(40, "0"), pr: null }));
+    const look = async (part) => { if (part[0] === shas[0]) throw new Error("down"); return part.map(() => [commit(shared)]); };
+    await expect(syncCredits({ stale: shas, lookup: look, post: async (c) => { posts.push(c); return c.length; }, lists, log() {}, warn() {} })).rejects.toThrow(/40 entries not credited.*down/);
+    expect(posts.flat().map((c) => c.sha)).toEqual(shas.slice(40).map((e) => e.sha));
   });
   it("stores nothing for a request that failed", async () => {
     const posts = [];
