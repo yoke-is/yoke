@@ -12,7 +12,7 @@ import { icon } from "./icons";
 import { sidePanel } from "./sidePanel";
 import { dmLists, dmName, dmOpen, openDm } from "../dm";
 import { dmRows } from "../dmLogic";
-import { putSettingsBehind, putSettingsInFront, settingsInFront } from "../settingsFront";
+import { putSettingsBehind, putSettingsInFront, settingsInFront, settingsUnderTask } from "../settingsFront";
 
 const views = new Map<string, ChannelsView>();
 const chosen = new Map<string, string>();
@@ -526,6 +526,16 @@ export function channelsPanel(p: Project, turns: readonly { id: string; posted?:
   );
 }
 
+/** Take the open marks off the gear and the conversation's row in `view` unless `shown`, the panel
+ *  that has the column on the right, is theirs: either can be open under another panel. */
+export function markOnlyShown(view: HTMLElement, shown: string | undefined) {
+  if (shown !== "channel-settings") view.querySelector(".channel-settings")?.setAttribute("aria-expanded", "false");
+  if (shown !== "dm") for (const row of view.querySelectorAll(".dm-row[aria-current]")) {
+    row.classList.remove("current");
+    row.removeAttribute("aria-current");
+  }
+}
+
 /** This project's direct-message conversations, above its channels; each opens beside the chat. */
 function dmSection(project: string): HTMLElement | null {
   const rows = dmRows(dmLists.get(project), settingsInFront(project) ? null : dmOpen(project));
@@ -641,7 +651,7 @@ function editForm(p: Project, cooks: Cooks, people: People): HTMLElement | null 
 export function openChannelSettings(project: string, channel: string) {
   const c = channelsOf(project).channels.find((x) => x.id === channel);
   if (!c) return;
-  const behind = settings?.project === project && settings.channel === channel && !settingsInFront(project);
+  const behind = settings?.project === project && settings.channel === channel && (!settingsInFront(project) || settingsUnderTask());
   if (!behind) settings = { project, channel, agents: pickOf(c.agents), people: pickOf(c.people), opened: { agents: c.agents ?? null, people: c.people ?? null } };
   putSettingsInFront(project);
   moveTo(project, channel);
@@ -677,6 +687,7 @@ export function channelSettingsPanel(p: Project): HTMLElement | null {
     shutSettings();
     return null;
   }
+  if (settingsUnderTask()) return null;
   const { cooks, people } = offered.get(p.id) ?? { cooks: [], people: [] };
   const isPrivate = !now.people.every;
   const there = onServer(p.id, now.channel);

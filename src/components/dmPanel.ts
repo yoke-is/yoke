@@ -135,8 +135,9 @@ export function dmPanel(p: Project): HTMLElement | null {
   d.list.replaceChildren(...(gone ? [gone] : []), ...(messages.length
     ? messages.map((m) => line(m, me, name, d))
     : gone ? [] : [h("li", { class: "note" }, t ? `No messages with ${name} yet.` : "Loading…")]));
-  // Only a new message scrolls to the newest, so a redraw never pulls someone reading back down.
-  if (messages.length !== d.count) {
+  // Only a new message scrolls to the newest, so a redraw never pulls someone reading back down. So
+  // does coming back to the page, where taking the panel off it left the list at its oldest.
+  if (messages.length !== d.count || !d.panel.isConnected) {
     d.count = messages.length;
     queueMicrotask(() => {
       const body = d.list.parentElement;

@@ -1,5 +1,6 @@
 // Headless check: the gear of the channel on screen puts its settings in front of a side panel already
-// open, which is back once they close; a panel opened after them comes in front.
+// open, which is back once they close; a panel opened after them comes in front. The gear and a
+// conversation's row are marked open only while theirs is the panel on screen.
 //   python3 scripts/check-ui.py -- node dev/channelSettingsFront.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -21,11 +22,14 @@ try {
     assert.equal(await page.locator('.side-panel').count(), 1, `only ${name} has the column`);
   };
 
+  const open = () => gear.getAttribute('aria-expanded');
+  assert.equal(await open(), 'false');
   await page.locator('.agent-log-button').first().click();
   await only('agent-chat-log');
   await page.screenshot({ path: `${out}/settings-front-1-log.png` });
   await gear.click();
   await only('channel-settings');
+  assert.equal(await open(), 'true');
   await page.screenshot({ path: `${out}/settings-front-2-gear.png` });
   await page.keyboard.press('Escape');
   await only('agent-chat-log');
@@ -35,8 +39,51 @@ try {
   await only('channel-settings');
   await page.evaluate(async () => { const { openDm } = await import('/src/dm.ts'); openDm('01SEEDLOCAL', 'm0'); });
   await only('dm');
+  assert.equal(await open(), 'false');
   await page.screenshot({ path: `${out}/settings-front-3-conversation.png` });
   await panel('dm').locator('.side-panel-close').click();
+  await only('channel-settings');
+  assert.equal(await open(), 'true');
+  await panel('channel-settings').locator('.side-panel-close').click();
+  await panel('channel-settings').waitFor({ state: 'detached' });
+
+  // A conversation long enough to scroll: its row is marked only while it shows, and it comes back
+  // at its newest message.
+  await page.evaluate(async () => {
+    const { openDm, sendDm, refreshDms } = await import('/src/dm.ts');
+    openDm('01SEEDLOCAL', 'm0');
+    for (let i = 0; i < 25; i++) await sendDm(`Line ${i}`);
+    await refreshDms();
+  });
+  const row = page.locator('.dm-row[data-with="m0"]');
+  const fromEnd = () => panel('dm').locator('.side-panel-body').evaluate((el) => [el.scrollHeight > el.clientHeight, Math.round(el.scrollHeight - el.clientHeight - el.scrollTop) <= 1]);
+  await page.locator('.dm-row[data-with="m0"][aria-current="true"]').waitFor();
+  assert.deepEqual(await fromEnd(), [true, true]);
+  await gear.click();
+  await only('channel-settings');
+  assert.equal(await row.getAttribute('aria-current'), null);
+  await panel('channel-settings').locator('.side-panel-close').click();
+  await only('dm');
+  assert.equal(await row.getAttribute('aria-current'), 'true');
+  assert.deepEqual(await fromEnd(), [true, true]);
+  await page.evaluate(async () => { const { openAgentChatLog } = await import('/src/components/agentChatLogPanel.ts'); openAgentChatLog('01SEEDLOCAL'); });
+  await only('agent-chat-log');
+  assert.equal(await row.getAttribute('aria-current'), null);
+  await page.screenshot({ path: `${out}/settings-front-4-log-over-conversation.png` });
+  await panel('agent-chat-log').locator('.side-panel-close').click();
+  await only('dm');
+  await panel('dm').locator('.side-panel-close').click();
+  await panel('dm').waitFor({ state: 'detached' });
+
+  // A task opened after the settings has the column until it closes.
+  await gear.click();
+  await only('channel-settings');
+  await page.evaluate(async () => { const { openChatTask } = await import('/src/components/chatTaskPanel.ts'); openChatTask('01SEEDLOCAL', 'yoke-1', null); });
+  await page.locator('.window.with-task-panel').waitFor();
+  assert.equal(await page.locator('.side-panel').count(), 0);
+  assert.equal(await open(), 'false');
+  await page.screenshot({ path: `${out}/settings-front-5-task.png` });
+  await page.evaluate(async () => { const { clearChatTask } = await import('/src/components/chatTaskPanel.ts'); const { render } = await import('/src/app.ts'); clearChatTask(); render(); });
   await only('channel-settings');
   await panel('channel-settings').locator('.side-panel-close').click();
   await panel('channel-settings').waitFor({ state: 'detached' });
