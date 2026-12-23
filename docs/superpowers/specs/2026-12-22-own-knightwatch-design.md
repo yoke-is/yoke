@@ -86,9 +86,9 @@ A verdict counts for `H` and no other commit. A push needs a new review; main mo
 
 Each review and post is a line in the payer's history, with its cost. Undo deletes the comment.
 
-Stop is kept in the instance, on the server, so it holds when every Mac is off. The payer's Stop, or an
-Owner's of that team, ends its running reviews and starts none until one of them resumes. Yoke retries
-until the server confirms, and says so while it hasn't.
+Stop is kept in the instance, on the server, so it holds when every Mac is off. The payer's Stop ends its
+running reviews and starts none until the payer resumes. Yoke retries until the server confirms, and says
+so while it hasn't. Someone who asked for a review can cancel that one, and nobody else's.
 
 ### Posting as Yoke
 The GitHub App exists: `yoke-knightwatch`, owned by yoke-is, made on 2026-12-16 for #1007. It can
@@ -99,8 +99,9 @@ for pull requests and comments, and later a
 so that others can install it. Its key lives in the Worker only, so #1007, which puts one on each Mac,
 should close.
 
-Installing the App doesn't prove who is asking in Yoke. Before a Yoke account can use an installation
-or pay for it, that person signs in with GitHub and the Worker checks that they can administer it.
+Installing the App doesn't prove who is asking in Yoke, so people sign in with GitHub there. To set up an
+instance or pay for it, the Worker checks that they can administer the installation. To ask for a review
+or see one, it checks that they are on the payer's list and have write access to that repository.
 
 ### Not a required check
 The merge queue tests a new commit and waits for each required check on that commit. This service
@@ -141,13 +142,14 @@ the rest (`relay/src/credits.ts`). A review does the same:
    arrives, the reservation stands. The sandbox never reports its own usage.
 3. **Settle once**, under the review's own id, so a retry can't charge twice. Then release the rest.
 
-**Who pays when there is no verdict:** the payer pays for what was used if they stopped it, or if it
+**Who pays when there is no verdict:** the payer pays for what was used if someone stopped it, or if it
 reached its maximum, its time limit or an unusable answer, since a hostile pull request could cause those
 again and again. Yoke pays when our service or the provider failed, with one free retry for a commit.
 
 **The payer's own limits.** When turning it on, the payer approves a maximum for one review, a limit for
 the month, and who may ask. A request in Yoke shows the maximum again first. One made by a comment, or
-an automatic one, runs under that approval, and is refused past either limit.
+an automatic one, runs under that approval. The month's limit is checked against what was charged plus
+every hold still open, in the same step that places the new hold.
 
 Memory's code allows one hold at a time for each person. Reviews need several, so this adds a hold of
 its own beside it. Credits belong to a person, and there is no team balance: a team's instance names
