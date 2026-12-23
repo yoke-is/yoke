@@ -417,5 +417,40 @@ describe("reading comment times", () => {
       expect(age(el, "t-1")).toBe("Last update 1 hour ago");
       expect(filters().querySelector(".board-stale-reading")).toBeNull();
     });
+
+    const warning = () => filters().querySelector(".board-stale-reading")?.textContent ?? null;
+    const FAILED = "Couldn't read last updates. Trying again…";
+
+    it("says so too beside a task that has no comments to read, which keeps its age", async () => {
+      const { el, store, poll } = await reading([task("t-1", old), task("t-2", old), task("t-none", { updated_at: ago(HOUR) })], { "t-1": null, "t-2": null });
+      expect(warning()).toBe(FAILED);
+      expect(age(el, "t-1")).toBeNull();
+      expect(age(el, "t-none")).toBe("Last update 1 hour ago");
+      await poll();
+      expect(warning(), "nor does a second failed read end it").toBe(FAILED);
+      store.answers = { "t-1": null, "t-2": ago(HOUR) };
+      await poll();
+      expect(warning(), "one was read").toBeNull();
+      expect(age(el, "t-1")).toBeNull();
+    });
+
+    it("says so when the reads stop working while a card still has no age, and not once each has one", async () => {
+      const { el, store, poll } = await reading([task("t-1", old), task("t-2", old)], { "t-1": null, "t-2": ago(HOUR) });
+      expect(warning()).toBeNull();
+      store.answers = { "t-1": null, "t-2": null };
+      await poll();
+      expect(warning()).toBe(FAILED);
+      expect(age(el, "t-2")).toBe("Last update 1 hour ago");
+      store.answers = { "t-1": null, "t-2": ago(HOUR) };
+      await poll();
+      expect(warning(), "the same times as before, but read").toBeNull();
+      store.answers = { "t-1": ago(HOUR), "t-2": ago(HOUR) };
+      await poll();
+      store.version = "v2";
+      store.answers = { "t-1": null, "t-2": null };
+      await poll();
+      expect(warning(), "every card keeps the time it had").toBeNull();
+      expect(age(el, "t-1")).toBe("Last update 1 hour ago");
+    });
   });
 });
