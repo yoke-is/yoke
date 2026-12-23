@@ -20,24 +20,35 @@ fn path(dir: &Path, project: &str) -> PathBuf {
     dir.join("saved-memories").join(format!("{project}.json"))
 }
 
-/// How many times Yoke has changed each project's saved memories since it opened, by kept file.
-/// Its lock also orders writing a kept file with deleting it.
-static CHANGES: Mutex<BTreeMap<PathBuf, u64>> = Mutex::new(BTreeMap::new());
+/// Yoke's own changes to a project's saved memories since it opened.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Changes {
+    done: u64,
+    running: u32,
+}
 
-fn changes() -> MutexGuard<'static, BTreeMap<PathBuf, u64>> {
+/// Each project's changes, by kept file. The lock also orders writing that file with deleting it.
+static CHANGES: Mutex<BTreeMap<PathBuf, Changes>> = Mutex::new(BTreeMap::new());
+
+fn changes() -> MutexGuard<'static, BTreeMap<PathBuf, Changes>> {
     CHANGES.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Make a change to the project's saved memories. Whether or not it says it worked, the kept
-/// list may now show what was deleted, and so may one still being read: neither is kept.
+/// list may now show what was deleted, and so may one still being read: neither is kept, even
+/// if Yoke quits partway.
 pub fn change<T>(store: &Store, project: &str, work: impl FnOnce() -> T) -> T {
-    // Before too, so Yoke quitting partway leaves no list from before the change.
-    forget(store.dir(), project);
-    let done = work();
     let at = path(store.dir(), project);
+    {
+        let mut changes = changes();
+        changes.entry(at.clone()).or_default().running += 1;
+        forget(store.dir(), project);
+    }
+    let done = work();
     let mut changes = changes();
-    *changes.entry(at).or_default() += 1;
-    forget(store.dir(), project);
+    let these = changes.entry(at).or_default();
+    these.running -= 1;
+    these.done += 1;
     done
 }
 
@@ -51,14 +62,15 @@ pub fn read(
 ) -> Result<Vec<SavedMemory>> {
     let provider = store.storage(project)?.memories;
     let at = path(store.dir(), project);
-    let before = changes().get(&at).copied();
+    let so_far = |all: &BTreeMap<PathBuf, Changes>| all.get(&at).copied().unwrap_or_default();
+    let before = so_far(&changes());
     let last = Last {
         provider,
         memories: work()?,
     };
     let kept = store.with_memory(project, provider, || {
         let changes = changes();
-        if changes.get(&at).copied() == before {
+        if before.running == 0 && so_far(&changes) == before {
             write_json(&at, &last)?;
         }
         Ok(())
@@ -143,6 +155,9 @@ mod tests {
         read(&store, "P", || Ok(cap())).unwrap();
         // One that says it failed may still have reached storage.
         let failed: std::result::Result<(), ()> = change(&store, "P", || {
+            assert_eq!(last(&store, "P"), None);
+            // A read that begins and ends during the change isn't kept either.
+            read(&store, "P", || Ok(cap())).unwrap();
             assert_eq!(last(&store, "P"), None);
             Err(())
         });
