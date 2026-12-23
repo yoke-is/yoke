@@ -88,8 +88,9 @@ Each review and post is a line in the payer's history, with its cost. Undo delet
 
 Stop is kept in the instance, on the server, so it holds when every Mac is off. The payer's Stop cancels
 every queued and running review, releases what they held and didn't use, and starts none until the payer
-resumes. Anyone else's does that for the reviews they asked for, and nobody else's. Yoke retries until
-the server confirms, and says so while it hasn't. A person can also cancel one review they asked for.
+resumes. Anyone else's Stop cancels the reviews they asked for, and starts none for them until they
+resume. Yoke retries until the server confirms, and says so while it hasn't. A person can also cancel
+one review they asked for.
 
 ### Posting as Yoke
 The GitHub App exists: `yoke-knightwatch`, owned by yoke-is, made on 2026-12-16 for #1007. It can
