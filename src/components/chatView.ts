@@ -619,8 +619,8 @@ function threadBar(p: Project, top: TurnGroup, replies: TurnGroup[], answerIds: 
   return el;
 }
 
-/** The replies in the thread under `root` as its preview shows them: who, when and the plain words. An
- *  answer's progress is among them only until the answer comes. */
+/** The replies in the thread under `root` as its preview shows them: who, when and the plain words. The
+ *  latest progress on an answer is among them until the answer comes. */
 function threadPreviewRows(p: Project, root: string): { rows: PreviewRow[]; count: number } {
   const { groups, threads } = channelThreads(p);
   const top = groups.find(([t]) => t.id === root);
@@ -635,7 +635,7 @@ function threadPreviewRows(p: Project, root: string): { rows: PreviewRow[]; coun
     for (const t of group) {
       const said = answersInThread(t) ? t.replies.filter((r) => !r.note) : [];
       const answered = said.some((r) => r.isFinal);
-      for (const r of said) if (r.isFinal || !answered) add(r.from || answererOf(p, t), r.at, quoteText(withoutTicket(r.text)), !r.isFinal);
+      for (const r of said) if (r.isFinal || (!answered && r === said.at(-1))) add(r.from || answererOf(p, t), r.at, quoteText(withoutTicket(r.text)), !r.isFinal);
     }
   }
   rows.sort((a, b) => a.at - b.at);

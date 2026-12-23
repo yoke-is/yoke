@@ -28,7 +28,8 @@ const GAP_PX = 4;
 const EDGE_PX = 12;
 export const PREVIEW_ID = "thread-preview";
 
-interface Open { source: PreviewSource; line: HTMLElement; card: HTMLElement; by: "pointer" | "focus"; version: unknown; drawn: string; at: number; end: AbortController }
+/** `onLine`: the pointer that opened it is still on the line. `at`: where the line was when it was last laid out. */
+interface Open { source: PreviewSource; line: HTMLElement; card: HTMLElement; by: "pointer" | "focus"; onLine: boolean; version: unknown; replies: ReturnType<PreviewSource["read"]>; at: number; end: AbortController }
 let open: Open | null = null;
 let resting: ReturnType<typeof setTimeout> | undefined;
 let leaving: ReturnType<typeof setTimeout> | undefined;
@@ -38,32 +39,51 @@ let dismissed: { key: string; by: Open["by"] } | null = null;
 let tabbing = false;
 document.addEventListener("keydown", (e) => { tabbing = e.key === "Tab"; }, true);
 document.addEventListener("pointerdown", () => { tabbing = false; }, true);
+/** Where the pointer was last seen. */
+let pointer = { x: 0, y: 0 };
+for (const type of ["pointermove", "pointerover"] as const) document.addEventListener(type, (e) => {
+  pointer = { x: e.clientX, y: e.clientY };
+  // Not by the line's own pointerleave: one that a redraw put under the pointer may not get it.
+  const on = e.target instanceof Element ? e.target.closest<HTMLElement>(".thread-bar") : null;
+  if (dismissed?.by === "pointer" && on?.dataset.focusKey !== dismissed.key) dismissed = null;
+}, { capture: true, passive: true });
 
 const covered = (line: HTMLElement) => !!line.closest("[inert]") || !!document.querySelector('[aria-modal="true"], dialog[open]:not([aria-modal="false"])');
+
+/** The line on the page now for `key`. */
+const lineFor = (key: string) => [...document.querySelectorAll<HTMLElement>(".thread .thread-bar")].find((line) => line.dataset.focusKey === key);
+
+/** Whether the pointer or focus is on `line`. A browser may not say that the pointer is on a line that
+ *  a redraw put under it. */
+function restsOn(line: HTMLElement, by: Open["by"]): boolean {
+  if (by === "focus") return document.activeElement === line;
+  const r = line.getBoundingClientRect();
+  return pointer.x >= r.left && pointer.x <= r.right && pointer.y >= r.top && pointer.y <= r.bottom;
+}
 
 /** Give `line` its preview. */
 export function previewOn(line: HTMLElement, source: PreviewSource) {
   line.setAttribute("aria-describedby", PREVIEW_ID);
-  const undismiss = (by: Open["by"]) => { if (dismissed?.key === source.key && dismissed.by === by) dismissed = null; };
   const rest = (by: Open["by"]) => {
     if (open?.source.key === source.key || (dismissed?.key === source.key && dismissed.by === by)) return;
     clearTimeout(resting);
-    resting = setTimeout(() => { if (line.isConnected && !source.shown() && !covered(line)) show(line, source, by); }, REST_MS);
+    resting = setTimeout(() => {
+      // A redraw may have put a new line in its place meanwhile.
+      const now = line.isConnected ? line : lineFor(source.key);
+      if (now && (now === line || restsOn(now, by)) && !source.shown() && !covered(now)) show(now, source, by);
+    }, REST_MS);
   };
   const pointed = (e: PointerEvent) => { if (e.pointerType !== "touch" && !e.buttons) rest("pointer"); };
   line.addEventListener("pointerenter", pointed);
   line.addEventListener("pointermove", pointed);
-  line.addEventListener("pointerleave", () => {
-    clearTimeout(resting);
-    undismiss("pointer");
-  });
+  line.addEventListener("pointerleave", () => clearTimeout(resting));
   line.addEventListener("focus", () => { if (tabbing) rest("focus"); });
   // A redraw that replaces the line hands its focus to the new one, a moment later.
   line.addEventListener("blur", () => setTimeout(() => {
     const on = document.activeElement;
     if (on instanceof HTMLElement && on.dataset.focusKey === source.key) return;
     clearTimeout(resting);
-    undismiss("focus");
+    if (dismissed?.key === source.key && dismissed.by === "focus") dismissed = null;
     if (open?.source.key === source.key && open.by === "focus") close();
   }));
   // Before the press opens the thread.
@@ -72,6 +92,7 @@ export function previewOn(line: HTMLElement, source: PreviewSource) {
 
 function close() {
   clearTimeout(leaving);
+  leaving = undefined;
   open?.end.abort();
   open?.card.remove();
   open = null;
@@ -81,10 +102,11 @@ function show(line: HTMLElement, source: PreviewSource, by: Open["by"]) {
   close();
   const end = new AbortController();
   const card = h("div", { class: "thread-preview", id: PREVIEW_ID, role: "tooltip" });
-  const o: Open = (open = { source, line, card, by, version: undefined, drawn: "", at: 0, end });
+  const o: Open = (open = { source, line, card, by, onLine: true, version: undefined, replies: { rows: [], count: 0 }, at: 0, end });
   document.body.append(card);
-  if (!draw(o)) return close();
-  place(o);
+  read(o);
+  if (!o.replies.rows.length) return close();
+  lay(o);
   card.addEventListener("click", () => {
     close();
     source.open();
@@ -95,6 +117,7 @@ function show(line: HTMLElement, source: PreviewSource, by: Open["by"]) {
     if (o.by === "pointer") leaving ??= setTimeout(() => { leaving = undefined; close(); }, AWAY_MS);
   };
   document.addEventListener("pointermove", (e) => {
+    o.onLine = e.target instanceof Node && o.line.contains(e.target);
     if (!inside(e)) return left();
     clearTimeout(leaving);
     leaving = undefined;
@@ -108,7 +131,7 @@ function show(line: HTMLElement, source: PreviewSource, by: Open["by"]) {
     if (covered(o.line)) return close();
     e.preventDefault();
     e.stopImmediatePropagation();
-    dismissed = { key: source.key, by };
+    if (by === "focus" || o.onLine) dismissed = { key: source.key, by };
     close();
   }, on);
   window.addEventListener("resize", close, { signal: end.signal });
@@ -126,14 +149,18 @@ function show(line: HTMLElement, source: PreviewSource, by: Open["by"]) {
 /** The page changed: keep to the line, which may be a new one, and to what the thread holds. */
 function update(o: Open) {
   if (!o.line.isConnected) {
-    const now = [...document.querySelectorAll<HTMLElement>(".thread .thread-bar")].find((line) => line.dataset.focusKey === o.source.key);
+    const now = lineFor(o.source.key);
     if (!now) return close();
     o.line = now;
   }
   // Taken off the page with its focus, a line may not say that it lost it.
   if (covered(o.line) || o.source.shown() || (o.by === "focus" && document.activeElement !== o.line)) return close();
-  if (o.version !== o.source.version() && !draw(o)) return close();
-  moved(o);
+  if (o.version !== o.source.version() && read(o)) {
+    if (!o.replies.rows.length) return close();
+    // Under the pointer it stays where it is.
+    if (o.card.matches(":hover")) draw(o);
+    else lay(o);
+  } else moved(o);
 }
 
 /** The line moved. The preview goes with it, unless the pointer is on the preview, or was on the
@@ -143,37 +170,41 @@ function moved(o: Open) {
   if (Math.abs(top - o.at) < 1 || o.card.matches(":hover")) return;
   const view = o.line.closest(".thread")!.getBoundingClientRect();
   if (o.by === "pointer" || top < view.top || top > view.bottom) return close();
+  lay(o);
+}
+
+/** Read the replies. True when they changed. */
+function read(o: Open): boolean {
+  const was = JSON.stringify(o.replies);
+  o.version = o.source.version();
+  o.replies = o.source.read();
+  return JSON.stringify(o.replies) !== was;
+}
+
+/** Put it beside its line, on the side with more room, with the replies that fit there. */
+function lay(o: Open) {
+  side(o);
+  draw(o);
   place(o);
 }
 
-/** Draw the replies anew when they changed. False when there are none. */
-function draw(o: Open): boolean {
-  o.version = o.source.version();
-  const { rows, count } = o.source.read();
-  const now = JSON.stringify([rows, count]);
-  if (now === o.drawn) return true;
-  o.drawn = now;
-  if (!rows.length) return false;
+/** Draw the newest replies. The oldest that don't fit are left out; the newest stays, cut short when
+ *  it alone is too long. */
+function draw(o: Open) {
+  const { rows, count } = o.replies;
   const list = h("div", { class: "thread-preview-list" }, ...rows.slice(-MOST).map((r) =>
     h("div", { class: "thread-preview-row", ...(r.progress ? { "data-progress": "" } : {}) }, h("div", { class: "thread-preview-who" }, h("b", {}, r.who), h("span", {}, r.when)), h("p", {}, r.text))));
-  o.card.replaceChildren(h("div", { class: "thread-preview-count" }), list);
-  fit(o, count);
-  return true;
-}
-
-/** Leave out the oldest that don't fit. The newest stays, cut short when it alone is too long. */
-function fit(o: Open, count: number) {
-  const list = o.card.querySelector<HTMLElement>(".thread-preview-list")!;
-  // First, since it takes its height from the replies.
-  const head = () => {
+  const head = h("div", { class: "thread-preview-count" });
+  o.card.replaceChildren(head, list);
+  const say = () => {
     const replies = list.querySelectorAll(".thread-preview-row:not([data-progress])").length;
-    o.card.firstElementChild!.textContent = !count ? "Progress so far" : replies < count ? `Latest ${replies} of ${repliesLabel(count)}` : repliesLabel(count);
+    head.textContent = !replies ? `Progress so far${count ? `, after ${repliesLabel(count)}` : ""}` : replies < count ? `Latest ${replies} of ${repliesLabel(count)}` : repliesLabel(count);
   };
-  if (!o.card.style.maxHeight) side(o);
-  head();
+  // First, since it takes its height from the replies.
+  say();
   while (list.children.length > 1 && list.scrollHeight > list.clientHeight) {
     list.firstElementChild!.remove();
-    head();
+    say();
   }
   list.classList.toggle("cut", list.scrollHeight > list.clientHeight);
 }

@@ -39,6 +39,8 @@ const bar = (root = "a") => document.querySelector<HTMLButtonElement>(`.thread .
 const card = () => document.querySelector<HTMLElement>(".thread-preview");
 const rows = () => [...document.querySelectorAll<HTMLElement>(".thread-preview-row")].map((r) => [r.querySelector("b")!.textContent, r.querySelector("p")!.textContent]);
 const pointer = (type: string, on: EventTarget, more: object = {}) => on.dispatchEvent(new PointerEvent(type, { bubbles: type !== "pointerleave" && type !== "pointerenter", pointerType: "mouse", ...more }));
+/** The pointer leaves the line, for elsewhere on the page. */
+const leave = () => { pointer("pointerleave", bar()); pointer("pointerover", document.body, { clientX: 500, clientY: 500 }); };
 const key = (k: string, on: EventTarget = document.body) => {
   const e = new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true });
   on.dispatchEvent(e);
@@ -47,6 +49,12 @@ const key = (k: string, on: EventTarget = document.body) => {
 const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 const rest = async (root = "a") => { pointer("pointerenter", bar(root)); pointer("pointermove", bar(root)); await wait(600); };
 const tabTo = async (root = "a") => { key("Tab"); bar(root).focus(); await wait(600); };
+
+/** Give the list room for `n` rows, which happy-dom doesn't lay out. */
+const roomFor = (n: () => number) => {
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) { return this.matches(".thread-preview-list") ? n() * 10 : 0; });
+  vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) { return this.matches(".thread-preview-list") ? Math.max(n(), this.children.length) * 10 : 0; });
+};
 
 describe("the preview of a thread", () => {
   beforeEach(() => {
@@ -59,6 +67,7 @@ describe("the preview of a thread", () => {
     // Listeners on the document outlive a test's modules: an open preview closes first.
     key("Escape");
     vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
   it("opens once the pointer rests on the line, with the replies in order as plain words", async () => {
@@ -77,13 +86,34 @@ describe("the preview of a thread", () => {
     await start();
     pointer("pointerenter", bar());
     await wait(100);
-    pointer("pointerleave", bar());
+    leave();
     await wait(600);
     expect(card()).toBeNull();
     pointer("pointerenter", bar(), { pointerType: "touch" });
     await wait(600);
     expect(card()).toBeNull();
     pointer("pointerenter", bar(), { buttons: 1 });
+    await wait(600);
+    expect(card()).toBeNull();
+  });
+
+  it("opens on the line that replaced the one rested on, unless the pointer has gone", async () => {
+    const t = await start();
+    const more = (n: number) => { t.chat.threads.set("p", [...base, ...Array.from({ length: n }, (_, i) => answer("b", later + 1 + i, `More ${i}`))] as never); t.draw(); };
+    // The browser may say nothing about a pointer that lies still over the new one.
+    const was = bar();
+    pointer("pointerenter", was);
+    await wait(100);
+    more(1);
+    expect(bar()).not.toBe(was);
+    await wait(600);
+    expect(rows().at(-1)).toEqual(["AD", "More 0"]);
+    key("Escape");
+    leave();
+    pointer("pointerenter", bar());
+    await wait(100);
+    more(2);
+    pointer("pointermove", document.body, { clientX: 500, clientY: 500 });
     await wait(600);
     expect(card()).toBeNull();
   });
@@ -131,7 +161,7 @@ describe("the preview of a thread", () => {
     expect(card()).toBeNull();
     expect(key("Escape").defaultPrevented, "the next one is the app's").toBe(false);
     document.body.removeEventListener("keydown", others);
-    pointer("pointerleave", bar());
+    leave();
     await rest();
     expect(card()).not.toBeNull();
   });
@@ -150,6 +180,45 @@ describe("the preview of a thread", () => {
     bar().focus();
     await wait(600);
     expect(card(), "as closing a thread does").toBeNull();
+  });
+
+  it("closes for a pointer that flicks away after a preview that something else closed", async () => {
+    await start();
+    await rest();
+    pointer("pointermove", document.body);
+    await wait(100);
+    pointer("pointerdown", document.body);
+    expect(card()).toBeNull();
+    leave();
+    await rest();
+    expect(card()).not.toBeNull();
+    pointer("pointermove", document.body);
+    await wait(600);
+    expect(card()).toBeNull();
+  });
+
+  it("opens at the next rest on the line after Escape with the pointer on the preview", async () => {
+    await start();
+    await rest();
+    leave();
+    pointer("pointermove", card()!);
+    key("Escape");
+    expect(card()).toBeNull();
+    await rest();
+    expect(card()).not.toBeNull();
+  });
+
+  it("opens at the next rest after Escape on a line that was replaced, which hears of no pointer leaving", async () => {
+    const t = await start();
+    await rest();
+    t.chat.threads.set("p", [...base, answer("b", later + 1, "One more.")] as never);
+    t.draw();
+    await wait(50);
+    pointer("pointermove", bar());
+    key("Escape");
+    pointer("pointermove", document.body, { clientX: 500, clientY: 500 });
+    await rest();
+    expect(card()).not.toBeNull();
   });
 
   it("still opens for the pointer on a line whose preview the keyboard closed", async () => {
@@ -208,6 +277,13 @@ describe("the preview of a thread", () => {
     expect(card()!.querySelector(".thread-preview-count")!.textContent).toBe("Progress so far");
   });
 
+  it("shows the latest progress of each message still unanswered, not every note", async () => {
+    await start([...base, sent("c", 7, "And the icon?", under("a")), ...Array.from({ length: 30 }, (_, i) => answer("c", later + i, `Step ${i}`, { is_final: false }))]);
+    await rest();
+    expect(rows().map(([, text]) => text)).toEqual(["This one.\n\n[Image: Logo]", "Nice", "And the icon?", "Thanks.", "Step 29"]);
+    expect(card()!.querySelector(".thread-preview-count")!.textContent).toBe("4 replies");
+  });
+
   it("keeps to the newest of a long thread and says how many there are", async () => {
     await start([sent("a", 1, "Go"), ...Array.from({ length: 60 }, (_, i) => answer("a", 10 + i, `Reply ${i}`))]);
     await rest();
@@ -215,6 +291,14 @@ describe("the preview of a thread", () => {
     const n = rows().length;
     expect(n).toBeLessThan(60);
     expect(card()!.querySelector(".thread-preview-count")!.textContent).toBe(`Latest ${n} of 60 replies`);
+  });
+
+  it("never says it shows none of the replies", async () => {
+    roomFor(() => 1);
+    await start([...base, sent("c", 7, "And the icon?", under("a")), answer("c", later + 1, "Drawing it.", { is_final: false })]);
+    await rest();
+    expect(rows()).toEqual([["AD", "Drawing it."]]);
+    expect(card()!.querySelector(".thread-preview-count")!.textContent).toBe("Progress so far, after 4 replies");
   });
 
   it("closes under a dialog, which then has Escape", async () => {

@@ -112,15 +112,21 @@ async function run(engine) {
 
     // The line is replaced while the pointer rests on it: the preview still opens, with no other move.
     await page.waitForTimeout(500);
-    await bar('few').evaluate((el) => { window.oldLine = el; });
-    await bar('few').hover();
     await page.evaluate(async ([id, e]) => {
       const { chat, replaceThread } = await import('/src/chat.ts');
-      replaceThread(id, [...chat.threads.get(id), e]);
-      (await import('/src/app.ts')).render();
+      const { render } = await import('/src/app.ts');
+      const line = document.querySelector('.thread .thread-bar[data-thread="few"]');
+      window.oldLine = line;
+      // From the page itself, so it lands within the rest however slow this Mac is.
+      line.addEventListener('pointerenter', () => setTimeout(() => {
+        window.openedFirst = !!document.querySelector('.thread-preview');
+        replaceThread(id, [...chat.threads.get(id), e]);
+        render();
+      }, 50), { once: true });
     }, [ID, answer('few2', soon + 2, 'And on the phone.')]);
+    await bar('few').hover();
     await card.getByText('And on the phone.').waitFor();
-    assert.ok(await page.evaluate(() => !window.oldLine.isConnected), 'the line was replaced');
+    assert.deepEqual(await page.evaluate(() => [window.openedFirst, window.oldLine.isConnected]), [false, false], 'the line was replaced before the preview opened');
     await page.keyboard.press('Escape');
     await card.waitFor({ state: 'detached' });
     await away();
@@ -132,6 +138,12 @@ async function run(engine) {
     assert.ok(await bar('few').evaluate((el) => el === document.activeElement), 'Tab reaches the line');
     await card.waitFor();
     await shot('keyboard');
+    // The chat scrolls under it: it goes with its line, onto the side with room, and still fits.
+    for (const at of [0.12, 0.85, 0.12]) {
+      await put('few', at);
+      assert.ok(await card.isVisible(), `open with its line at ${at}`);
+      assert.deepEqual(await lies('few'), [], `opened by the keyboard, then scrolled to ${at}`);
+    }
     await page.keyboard.press('Escape');
     await card.waitFor({ state: 'detached' });
     assert.ok(await bar('few').evaluate((el) => el === document.activeElement), 'focus stays on the line');
