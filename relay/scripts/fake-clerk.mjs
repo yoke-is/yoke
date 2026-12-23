@@ -73,7 +73,7 @@ const server = createServer((req, res) => {
     const p = person(id);
     console.log(`profile ${id}: ${p ? "found" : "not found"}`);
     if (!p) return send(404, { errors: [{ code: "resource_not_found" }] });
-    const email = { id: `idn_${id}`, email_address: p.identifier, verification: { status: "verified" } };
+    const email = { id: `idn_${id}`, email_address: p.identifier, verification: { status: "verified", strategy: "email_code" } };
     return send(200, { id, first_name: p.first_name, last_name: p.last_name, primary_email_address_id: email.id, email_addresses: [email] });
   }
   if (!m) return send(404, { errors: [{ code: "resource_not_found" }] });
@@ -94,6 +94,7 @@ server.listen(Number(port), "127.0.0.1", async () => {
     `CLERK_JWT_KEY="${pem.trim().replace(/\n/g, "\\n")}"`,
     `CLERK_SECRET_KEY=${SECRET}`,
     `CLERK_API_URL=http://127.0.0.1:${port}`,
+    `CLERK_DOMAIN_ISSUERS=${ISSUER}`,
   ];
   if (browserOrigin) {
     relayEnv.push(`DEPLOY_LOGIN_ORIGIN=${browserOrigin}`);

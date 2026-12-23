@@ -21,6 +21,7 @@ import { isGuestIn } from "../role";
 import { openAutonomy } from "./dialogs";
 import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
+import { resumeBox } from "./pausedThread";
 import { questionsLink } from "./agentQuestions";
 import { withoutStatusLine } from "../previewLogic";
 import { attachInTerminal } from "./terminalDrawer";
@@ -43,6 +44,8 @@ interface Live {
   title: HTMLElement;
   autonomy: HTMLElement;
   error: HTMLElement;
+  /** Says the box below doesn't resume a paused agents' thread. */
+  paused: HTMLElement;
   control: HTMLElement;
   timer: number;
   briefTimer: number;
@@ -92,6 +95,7 @@ export function openLive(p: Project, cook: string) {
   const error = h("p", { class: "live-error", role: "status" });
   // The pop-out's own note: each screen read clears `error`, which would wipe it.
   const popNote = h("p", { class: "live-error live-pop-note", role: "status" });
+  const paused = h("p", { class: "live-paused", id: "live-paused", hidden: "" });
   const control = typeBox(p, cook, who);
   const el = withContext(
     h(
@@ -102,12 +106,13 @@ export function openLive(p: Project, cook: string) {
       screen,
       error,
       popNote,
+      paused,
       control,
     ),
     controlContext(`Live view of ${who}'s screen; the box below types into it`, p),
   );
   el.addEventListener("animationend", () => el.classList.remove("entering"), { once: true });
-  live = { project: p, cook, el, screen, header, title, autonomy, error, control, timer: 0, briefTimer: 0, peeking: false, lastState: null, follow: true, top: 0, fresh: false, clock: null };
+  live = { project: p, cook, el, screen, header, title, autonomy, error, paused, control, timer: 0, briefTimer: 0, peeking: false, lastState: null, follow: true, top: 0, fresh: false, clock: null };
   live.timer = window.setInterval(() => void peek(), PEEK_MS);
   live.briefTimer = window.setInterval(() => void refreshBrief(p.id), BRIEF_MS);
   void peek();
@@ -184,6 +189,10 @@ function paint() {
   const kind = kindOf(a?.backend);
   live.title.className = `live-name ${a ? `${heldTone(a, atTip(live.project, a.name))} mark-${markColor(live.project, a).color}` : "idle mark-gray"}`;
   const shown = agentName(live.project, a ?? { name: live.cook }, agents.aliases[live.project.id]);
+  const opened = live.project;
+  const box = resumeBox(state.projects.find((x) => x.id === opened.id) ?? opened);
+  live.paused.hidden = !box;
+  live.paused.textContent = box ? `Agents' thread paused. Typing here goes to ${shown}'s terminal and doesn't resume it. Write in ${box}.` : "";
   const guest = isGuestIn(live.project.id);
   const owned = liveOwnerLine(a?.owner, live.project.kitchen.host, guest);
   live.title.replaceChildren(kind ? kindIcon(kind) : "", h("b", shown === live.cook ? {} : { title: `Agent name: ${live.cook}` }, shown), owned && a?.owner ? h("span", { class: "live-owner", title: ownerTitle(a.owner, guest) }, ` · ${owned}`) : "");
@@ -204,12 +213,12 @@ function paint() {
   const line = liveHeader({ busy, ticket, seconds, lastReport: brief?.last_reports[live.cook] ?? null }).replace(/[\r\n]+/g, " ");
   if (line !== live.headerText) {
     const header = live.header;
-    const next = h("div", {}, ...markdown(line));
+    const next = h("div", {}, ...markdown(line, undefined, undefined, undefined, undefined, live.project.id));
     // Clock updates keep an unchanged link's element and keyboard focus.
-    const links = [...header.querySelectorAll<HTMLElement>("a[data-href]")];
+    const links = [...header.querySelectorAll<HTMLElement>('a[role="link"]')];
     keepingFocus(() => {
-      for (const link of next.querySelectorAll<HTMLElement>("a[data-href]")) {
-        const at = links.findIndex((old) => old.dataset.href === link.dataset.href && old.innerHTML === link.innerHTML);
+      for (const link of next.querySelectorAll<HTMLElement>('a[role="link"]')) {
+        const at = links.findIndex((old) => old.dataset.href === link.dataset.href && old.title === link.title && old.innerHTML === link.innerHTML);
         if (at !== -1) link.replaceWith(links.splice(at, 1)[0]);
       }
       header.replaceChildren(next);
@@ -282,7 +291,7 @@ function popOut(opened: Project, cook: string, who: string, note: HTMLElement): 
  * button when the Enter after typing failed. One action at a time.
  */
 function typeBox(p: Project, cook: string, who: string): HTMLElement {
-  const input = h("input", { class: "live-input", placeholder: `Type to ${who}, then Enter · paste an image to send it`, "aria-label": `Line to type into ${who}` });
+  const input = h("input", { class: "live-input", "aria-describedby": "live-paused", placeholder: `Type to ${who}, then Enter · paste an image to send it`, "aria-label": `Line to type into ${who}` });
   const send = h("button", { type: "submit", class: "btn" }, "Send");
   const form = h("form", { class: "live-type" }, input, send);
   const text = h("span", {});
