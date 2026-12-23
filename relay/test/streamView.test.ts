@@ -588,7 +588,7 @@ it("sends every change the creator's controls make to the stream, none of them w
     log.streamChange(by, () => createStream(sql, id, { visibility: "anyone", hide: true, token_hash: hash }, 1));
     log.streamChange(by, () => createStream(sql, other, { visibility: "members", hide: false, token_hash: "cd".repeat(32) }, 1));
     change({ state: "paused" });
-    change({ state: "live", change: 2 });
+    change({ state: "live", undoes: 1 });
     change({ visibility: "members" });
     log.streamChange(by, () => endStream(sql, id, 1));
     const event = { seq: expect.any(Number), at: expect.any(Number), kind: "stream", by: HOST };
