@@ -293,7 +293,12 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
 
   if (!onChange.has(thread)) {
     thread.addEventListener("scroll", () => onChange.get(thread)?.scroll());
-    if (typeof ResizeObserver !== "undefined") new ResizeObserver(() => onChange.get(thread)?.resize()).observe(thread);
+    // On the next frame, not in the observer: placing the marks measures the page, and in WebKit that
+    // can correct a size it has just reported, which it raises as a "ResizeObserver loop" error.
+    let frame = 0;
+    if (typeof ResizeObserver !== "undefined") new ResizeObserver(() => {
+      frame ||= requestAnimationFrame(() => { frame = 0; onChange.get(thread)?.resize(); });
+    }).observe(thread);
   }
   // The thread's events and the keyboard go to this rail.
   const claim = () => {

@@ -3,19 +3,21 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { markNarrowChat } from "./chatNarrow";
 
 describe("markNarrowChat", () => {
-  const observed: (() => void)[] = [];
+  type Told = (entries: { contentRect: { width: number } }[]) => void;
+  const observed: Told[] = [];
   afterEach(() => { observed.length = 0; vi.unstubAllGlobals(); });
 
-  function chat(width: number) {
-    vi.stubGlobal("ResizeObserver", class { constructor(cb: () => void) { observed.push(cb); } observe() {} disconnect() {} });
+  function chat() {
+    vi.stubGlobal("ResizeObserver", class { constructor(cb: Told) { observed.push(cb); } observe() {} disconnect() {} });
     const main = document.createElement("main");
     main.className = "chat";
-    Object.defineProperty(main, "clientWidth", { configurable: true, get: () => width });
-    return { main, resize(to: number) { width = to; for (const cb of observed) cb(); } };
+    // Measuring in the observer is what WebKit answers with a "ResizeObserver loop" error.
+    Object.defineProperty(main, "clientWidth", { get: () => { throw new Error("measured the chat"); } });
+    return { main, resize(width: number) { for (const cb of observed) cb([{ contentRect: { width } }]); } };
   }
 
   it("marks a chat under 568px narrow, and puts the mark back when its classes were reset", () => {
-    const { main, resize } = chat(900);
+    const { main, resize } = chat();
     markNarrowChat(main);
     expect(main.className).toBe("chat");
     resize(567);
@@ -31,7 +33,7 @@ describe("markNarrowChat", () => {
   });
 
   it("observes each chat once and leaves other views alone", () => {
-    const { main } = chat(400);
+    const { main } = chat();
     markNarrowChat(main);
     markNarrowChat(main);
     expect(observed).toHaveLength(1);
