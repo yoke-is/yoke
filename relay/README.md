@@ -215,7 +215,7 @@ reads no body; the error itself goes only to the Worker's log.
 | `POST /api/rooms` `{org, kind?}` | any member of `org` (rate-limited per IP) | 201 `{room, org, kind}`; the caller is the host. `kind` is `project` (the default) or `control`; anything else is 400 `bad_kind`. One account may own 50 project rooms across all its orgs (control rooms don't count); past that it is 403 `{error: "room_quota", message}`, where `message` is the copy the app shows |
 | `GET /api/rooms` | signed in (rate-limited per person) | 200 `{rooms: [{room, org, kind, created}], quota: 50}`: the rooms the caller created and hasn't deleted, oldest first. A project room whose project is kept on the server also has `on_server: true` and its `name` (or `null`): its delete needs `?erase=project`. Rooms created before the quota existed aren't listed or counted |
 | `DELETE /api/rooms/<room>` | host | 204: the room is deleted for good (members, invites, devices, backlog), every socket closes with 4005, and its quota slot is free. The room's links stop working (404), and a websocket that connects later closes with 4005 at once. A room that holds a moved project is its only live copy, so it is 409 `tasks_on_server` unless the request says it means to erase it, with `?erase=project` |
-| `POST /api/rooms/<room>/invites` `{role?, reusable?, lasts?}` | host | 201 `{id, secret, expires, role, reusable, created, email}`. `email` says whether this relay is set up to email the invite: it is single use and the Worker has a `RESEND_API_KEY` (a send can still be refused or fail). The app hands over an address only after a `true`. `role` is `owner`, `lead` (Team lead: here it writes as a Collaborator does), `collaborator` (the default) or `viewer`; anything else is 400 `bad_role`. Without `reusable` (or `false`) the invite is single use, for 7 days, and the member it lets in waits for Admit. With `reusable: true` it is a secret link that works for anyone who opens it, and adds each of them at once, admitted, with its role; anything but a boolean is 400 `bad_reusable`. `lasts` is how long the link works, in milliseconds from now: one of 60000 (a minute), 3600000 (an hour), 86400000 (a day), 604800000 (a week), 2592000000 (30 days) or 31536000000 (365 days); absent or `null` keeps it until the host revokes it (`expires` is `null`). Anything else, or any `lasts` on a single-use invite, is 400 `bad_lasts`. Once it runs out, opening it is 410 `invite_expired` |
+| `POST /api/rooms/<room>/invites` `{role?, reusable?, lasts?, until?}` | host | 201 `{id, secret, expires, role, reusable, created, email}`. `email` says whether this relay is set up to email the invite: it is single use and the Worker has a `RESEND_API_KEY` (a send can still be refused or fail). The app hands over an address only after a `true`. `role` is `owner`, `lead` (Team lead: here it writes as a Collaborator does), `collaborator` (the default) or `viewer`; anything else is 400 `bad_role`. Without `reusable` (or `false`) the invite is single use, for 7 days, and the member it lets in waits for Admit. With `reusable: true` it is a secret link that works for anyone who opens it, and adds each of them at once, admitted, with its role; anything but a boolean is 400 `bad_reusable`. `lasts` is how long the link works, in milliseconds from now: one of 60000 (a minute), 3600000 (an hour), 86400000 (a day), 604800000 (a week), 2592000000 (30 days) or 31536000000 (365 days); absent or `null` keeps it until the host revokes it (`expires` is `null`). Anything else, or any `lasts` on a single-use invite, is 400 `bad_lasts`. `until`, in place of `lasts`, is the exact time a secret link stops, in milliseconds since 1970, for one made again in place of another: the `expires` this relay gave that one. It is 409 `ended` once that time has passed, and 400 `bad_until` when it is more than 365 days off, comes with a valid `lasts` or on a single-use invite, or isn't a time. Once it runs out, opening it is 410 `invite_expired` |
 | `GET /api/rooms/<room>/invites` | host | `{invites: [{id, role, created, reusable, expires, used, joined}]}`: every invite not yet cleaned up, oldest first. `expires` is when it stops working (in the past for one that ran out), `null` for a secret link kept until revoked. `joined` counts current members whose latest redeem was this invite; `created` is `null` for invites made before it was recorded |
 | `PATCH /api/rooms/<room>/invites/<id>` `{lasts}` | host | 200 `{id, expires}`: the secret link now works for `lasts` from now, as above (`null` until revoked, `expires` `null`), whether it was still working or had run out. 400 `bad_lasts`; 404 `no_invite`; 409 `not_reusable` for a single-use invite. Reusable links are never cleaned up, so one that ran out can be renewed |
 | `DELETE /api/rooms/<room>/invites/<id>` | host | 204; a revoked link lets no one else in, and the members it let in stay until the host removes them |
@@ -320,7 +320,7 @@ To see the page after changing it, run `scripts/slot.sh -- node dev/sharedItemSh
 repo root. It needs no relay and no Clerk: it writes screenshots of a made-up task, epic and message, and of the
 sign-in tab, at desktop and phone widths, light and dark. Add a snapshot's JSON file to shoot that item alone.
 
-A project room advertises `registry: true` in the host hello. Only the host can send a sealed `registry` frame. The Durable Object replaces its single registry value and forwards it to admitted guests. On connection or admission it replays that value independently of `since` and backlog limits. This frame has no sequence number and says nothing about current host presence. Room deletion removes the value with the room. The [project registry](../docs/project-sharing.md#project-registry) describes the contents.
+A project room advertises `registry: true` in the host hello. Only the host can send a sealed `registry` frame. The Durable Object replaces its single registry value and forwards it to admitted guests. On connection or admission it replays that value independently of `since` and backlog limits. This frame has no sequence number and says nothing about current host presence. Room deletion removes the value with the room. [Project details](../docs/project-sharing.md#project-details) describes the contents.
 
 Device routes on a project room get 409 `not_control_room`. A device name is
 cleaned to one line of at most 40 characters with no brackets.
@@ -554,11 +554,12 @@ deleted room (404 `no_room`).
 | `GET /channels` | `{channels, seq}`: the channels the caller can read, each `{id, name, agents, people}`. `general` is always first and for everyone |
 | `GET /channels/<id>/messages?before=<seq>` | `{messages, more}`: the newest 100 before `before`, as events, oldest first |
 | `POST /messages` | 201 `{id, seq}`. Takes `text`, `channel` (default `general`), `re`, the id of the message it answers, and `to`, `{member, agent}`, to ask an agent of that member's ([Mailbox](#mailbox)). The message's id is the request's |
+| `DELETE /messages/<id>` | `{id, seq}`. Whoever wrote the message only (403 `not_yours`), with a JSON body holding the request's own `id`. Removes its stored words, from every read and replay, and adds a `message_deleted` event; asked again it answers the same. One still waiting for an agent is cancelled; an agent that took it keeps what it was sent, and `GET /requests` stops listing it. 404 `no_message` for one that doesn't exist or is in a channel the caller can't read |
 | `GET /requests` | `{requests, seq}`: those the caller sent or whose agent is theirs, each `{id, seq, channel, by, to, at, state, text}`, with `expires` while it waits and `reason` when it has one |
 | `PATCH /requests/<id>` | Takes `state`: `taken` or `done` from the agent's owner, or `cancelled` from them, or from whoever sent it while it waits. 403 `not_yours`; 409 `request_<state>` when it is past that |
 | `POST /requests/stop` | `{expired}`: the ids of the caller's agents' waiting requests, which now never run; with `name`, that agent's alone |
 | `POST /channels`, `PATCH /channels/<id>` | An Owner only (403 `owner_only`). Takes `name`, `agents` (null for every agent) and `people` (null for everyone, else member ids; 409 `private` to open a private one to everyone). At most 50 |
-| `DELETE /channels/<id>` | `{id, seq}`. An Owner only, with a JSON body holding the request's own `id`. Removes a channel nothing was said in, which undoes adding it; 409 `channel_used` once it holds a message. Everyone who could read it gets `channel_left` |
+| `DELETE /channels/<id>` | `{id, seq}`. An Owner only, with a JSON body holding the request's own `id`. Removes a channel nothing was said in, which undoes adding it; 409 `channel_used` once it has held a message, deleted since or not. Everyone who could read it gets `channel_left` |
 | `POST /import` | The creator only. Holds a batch, out of everyone's sight: `tasks`, at most 200 and 2 MB, each with its own `id` and `comments` (`{author, text, created_at}`, the text up to 1 MiB) and, besides the fields above, `created_at`, `created_by`, `updated_at`, `started_at`, `closed_at`. And `memories`, at most 200, each `{key, text}`. With `first`, drops what an earlier try left and starts a new import. `{tasks, comments, memories, import}`: how many it holds now, and the import's random id, made at its first batch. A refusal names the `task`, or the memory's key there |
 | `GET /import?after=<n>` | The creator only. `{tasks, memories, next}`: what it holds, as it will be kept, about 1 MiB a page, the tasks first and then the memories. Ask again from `next` until it is null |
 | `POST /import/finish` | The creator only. Takes the `import` id its batches were answered with and the `tasks`, `comments` and `memories` counts that were compared; 409 `import_unknown` for no id or another import's (so a finish with nothing sent moves nothing), `import_differs` if it holds anything else, and `room_deleting` while the room is being deleted. Makes them the project's tasks and memories and answers the counts with `seq`, the last event of theirs |
@@ -577,7 +578,8 @@ Sent again by the same person it answers as it first did and does nothing; from 
 
 **An event** is `{seq, at, by, agent?, kind, ref, data}`. `seq` only goes up, and a client may see gaps in it. `task`: `ref` is the task
 and `data` the fields that changed (all of them for a new task). `comment`: `ref` is the task. `memory`: `ref` is its key and `data` is `{text}`, null when forgotten. `message`,
-`channel` and `request`: `ref` is the channel. `member`: `ref` is who, and `data` is `{role, name?}`, their role now,
+`message_deleted`, `channel` and `request`: `ref` is the channel. `message_deleted`: `data` is `{id}`, and the message's own event is gone, so a
+client that kept it drops it. `member`: `ref` is who, and `data` is `{role, name?}`, their role now,
 or null when they are no longer let in. `domain`: `ref` is the domain and `data` is `{role}` when the creator opens the
 project to it, or `{role: null, removed}` when they close it, `removed` counting the people it took out. `lease.taken`, `lease.takeover`, `lease.ended`, `lease.done`, `stop` and `stop.lifted`: `ref` is the task
 ([below](#leases-takeover-and-stop)). What the server does by itself has `by` `server`.
@@ -606,8 +608,8 @@ invite stands and `emailed` is false. Sent again with the same `id`, it makes an
 The creator can open a project on the server to everyone who signs in with an email at a domain, at one role:
 `POST /api/projects/<room>/domains` `{domain, role?}` (201 `{domain, role, created}`; the role defaults to Collaborator),
 `GET /api/projects/<room>/domains` (`{domains: [{domain, role, created, joined}]}`, `joined` counting the members it let in)
-and `DELETE /api/projects/<room>/domains/<domain>` (200 `{domain, removed}`). These are the creator's alone (403 `host_only`),
-and only for a project whose tasks are here (409 `tasks_not_here`). The domain is stored trimmed, lower case and in its
+and `DELETE /api/projects/<room>/domains/<domain>` (200 `{domain, removed}`). These are the creator's alone (403 `host_only`).
+Adding one is only for a project whose tasks are here (409 `tasks_not_here`); listing and removing aren't. The domain is stored trimmed, lower case and in its
 `xn--` form; 400 `bad_domain` for one that isn't a host name of two or more labels, 400 `free_domain` for a free-mail or
 disposable one (`src/emailDomain.ts`, with the vendored lists' licenses in `LICENSES/`). Up to 10 (409 `too_many_domains`).
 Where no sign-in counts for domains (`CLERK_DOMAIN_ISSUERS`, below), adding one is refused (409 `domains_not_set_up`) and the
@@ -627,6 +629,8 @@ A member let in by a domain is checked again at each membership refresh (every 5
 no longer has a verified mailbox of theirs there, they are taken out, and the creator's app gets a `member` frame with
 `left: true` and `left_domain`. While Clerk can't be asked they stay, as they do (with 503 `identity_unavailable`) when they come with a sign-in that
 doesn't count for domains or isn't from the instance that knew them here, and then their open sockets close with 4013.
+So it goes when the second Clerk instance (`CLERK_ALT_*`) is taken out of the settings: those who joined through it are
+refused, but stay members and count in `joined` until the creator removes them or their domain, and are back in if it returns.
 Their Macs' nodes are then told `detached` with reason `unread` and sent nothing there: what a node holds there is lost,
 and what it writes is 503 `unread`. They attach again after a wait, so they follow the project again once the server can
 judge them. Removing the domain takes out everyone it let in
@@ -717,7 +721,11 @@ client's through. Either way an IPv6 client goes on as its /64 (`2001:db8:aa:1::
 holds whole, so the limits per address count it once (`clientKey`). `ROOMS_RL` and `SPEECH_RL` are Cloudflare's, so `selfhost/ratelimit.js` stands in for them: the
 same limits, counted in memory. Set `NODE_SERVER_ORIGIN` to the origin nodes dial (`https://yoke.example`): workerd
 takes any `Host` a caller sends, so with it set `front.mjs` answers any other `Host` with 421.
-The bundle's `.wasm` module (the redactor) is embedded as `wasm`, the rest of its extra modules as `text`.
+The launcher embeds a `.wasm` module as `wasm` and the bundle's other extra modules as `text`. The redactor isn't in
+the bundle yet, and packaging refuses it until its notices are added.
+`THIRD-PARTY-LICENSES.txt` holds the license notices of the packages, lists and icons the bundle includes. npm packages
+are found from the build itself; `noticesFor` lists the rest, and packaging fails on an icon file or `.wasm` module it
+doesn't list. It can't see work pasted into Yoke's own files, so add that there by hand.
 `npm run test:selfhost` packages it, unpacks the tarball and runs it as a self-hoster would.
 
 ## Nodes
@@ -770,15 +778,15 @@ so it misses nothing, a Stop included, and its other projects go on.
 
 **Work.** `{"type":"take","project","id","task","agent"}` takes a task for one of the person's agents;
 `{"type":"finish","project","id","task","fence"}` says it is done; `{"type":"stopped","project","id","task","fence","outcome"}`
-says how its Stop ended. Each is answered `{"type":"answer","id","project","status","body"}`, the status and body a route
+says how its Stop ended. A finish that comes after a Stop is taken, and answered `{task, stopped: true}`: end the agent. Each is answered `{"type":"answer","id","project","status","body"}`, the status and body a route
 would give (a project that isn't a room id is `refused`, `bad_project`). A take's body is `{task, fence, expires}`, or 409 `leased`, `stopping`, `stopped`, `done`, `not_open`, or `not_live` until the project it is in is live on this connection. The `id` runs once, as a
-write's does: with no answer, or 503 `unavailable`, send the same one again; after 503 `unread`, send it again once the project is live again. A `take` sent again after its task was stopped,
+write's does: with no answer, or 503 `unavailable`, send the same one again; after 503 `unread`, send it again once the project is live again or, in one the node no longer follows, after a wait (Yoke's node waits 30 seconds either way). A `take` sent again after its task was stopped,
 taken over or finished is 409, `stopping` or `stale_lease`: start nothing for it. A Viewer's node may only send `stopped`.
 
 Name what the node holds in each ping, `"held":[{"project","task","fence"}]` (at most 200: a ping naming more is `refused`, `bad_held`, and renews nothing), to renew it. Each project
-answers `{"type":"leases","project","lost","stops"}`: end the agents of the tasks in `lost`, and stop those in `stops`, each
-`{task, fence}`. No answer means nothing was renewed. The same message comes when a followed project has Stops the node hasn't
-answered, before its events and `live`, so after connecting run nothing in a project until it is live.
+answers `{"type":"leases","project","lost","stops"}`, with `"ping"` the ping's `"id"` when it gave a whole number as one: end the agents of the tasks in `lost`, and stop those in `stops`, each
+`{task, fence}`. No answer means nothing was renewed. The same message, with no `ping`, renews nothing and comes when a followed project has Stops the node hasn't
+answered, before its events and `live`, and, for a project it took work in and no longer follows, when it connects or that project changes, so after connecting run nothing in a project until it is live.
 
 One connection per node: a new one closes the one before with 4009. Revoking closes it with 4003; a node
 told 4003 pairs again with a new key rather than reconnecting. Connecting is limited per address (`ROOMS_RL`), apart from data connections.
@@ -1056,6 +1064,15 @@ Do not set the partner secret until that upstream contract and migration are dep
   Reusing a settled operation refuses. Callers cannot supply a price, usage count,
   member, scope or expiration. Requested content seconds can only lower the
   funded ceiling; authoritative counts determine the actual charge.
+- Before `authorize` answers, the relay puts Yoke's enabled moments
+  ([docs/moment-catalog.md](../docs/moment-catalog.md)) in the member's organization, once
+  per catalog version. It uses a separate key that permits only custom-moment
+  view/create/edit, expires in a minute, is never returned, stored or logged, and is
+  revoked afterwards. Twelve seconds after `authorize` began it stops,
+  apart from revoking that key, and a failure never fails the read: the relay logs which moments are still
+  missing (no person, organization or key), and the first `authorize` ten minutes or
+  more later goes on from there. Set the var `SPARKLE_MOMENTS` to `dry-run` to log what each
+  organization needs and write nothing.
 - `POST /api/memory/settle` takes the same operation. It closes the upstream ceiling
   and revokes keys before releasing unused credit. Ledger reservation and settlement
   entries together equal Sparkle's authoritative incremental seconds. An uncertain
@@ -1111,17 +1128,21 @@ Production routes `yoke.is/api/account/photo` and `yoke.is/api/account/projects`
 ### Account deletion
 
 Production routes `yoke.is/api/account` to the relay (since 2026-12-14). Until
-`SPARKLE_PARTNER_KEY` and `CLERK_SECRET_KEY` are both set on the production Worker
-(`npx wrangler secret list --env production` names the ones that are), a signed-in
-request gets 503 `account_deletion_unavailable` and nothing is deleted; without a
-token it gets 401. The desktop app's default relay is `https://yoke.is`, so
+`CLERK_SECRET_KEY` is set on the production Worker (`npx wrangler secret list --env
+production` names the secrets that are), a signed-in request gets 503
+`account_deletion_unavailable` and nothing is deleted; without a token it gets 401. The desktop app's default relay is `https://yoke.is`, so
 production's secrets decide what people on the current release see.
 
 `DELETE /api/account` deletes the caller's Yoke account and cannot be undone. It
 requires a valid Clerk OAuth bearer token; the verified subject is the account,
 and any id in the URL or body is ignored. Requests are rate-limited per person.
-Both the `SPARKLE_PARTNER_KEY` and `CLERK_SECRET_KEY` Worker secrets are required;
-without either the route answers 503 `account_deletion_unavailable` and calls no one.
+The `CLERK_SECRET_KEY` Worker secret is required; without it the route answers 503
+`account_deletion_unavailable` and calls no one. Without `SPARKLE_PARTNER_KEY` the relay
+can't purge a Sparkle member, so it reads the person's credit ledger first: if Memory was
+ever funded (a `memory_reserve` entry, made before the first request to Sparkle), the answer
+is the same 503 and nothing is deleted; if it never was, Yoke made no member for them, and
+the deletion goes on without step 1. Before removing a partner key that has been in use, note
+that keys issued before the ledger (the retired `POST /api/memory/keys`) left no entry.
 
 Deleting an account erases the [project log](#project-server) of every project the person created, for
 everyone in it, so the app warns first. `GET /api/account/projects` answers `{projects: [{project, name,
@@ -1130,9 +1151,11 @@ the ones the person was shown, `{"erases": ["<project>", …]}`. If any is missi
 `projects_not_confirmed` and nothing is deleted, so an older app, or a project begun since, can't skip the
 warning. When a room can't answer, both routes give 503 `projects_unavailable` and nothing is deleted. A
 room made before rooms were listed in its creator's directory is listed there at the first write to its log.
+The domains such a project was [open to](#sharing-by-domain) stay stored with its room but let no one in, and every project route,
+theirs included, answers 404 `project_erased`.
 To keep a copy, its creator reads the project through `/events`, `/tasks`, `/channels` and `/members`.
 
-1. The person's Memory is purged first, through their `CreditAccount` (the same path
+1. With the partner key set, the person's Memory is purged first, through their `CreditAccount` (the same path
    as `DELETE /api/memory/member`). If that fails the answer is 502
    `memory_purge_failed` and Clerk is not touched, so the same token can retry.
 2. Next, every preview the person has live is taken down and what the relay kept for
