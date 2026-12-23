@@ -138,7 +138,9 @@ pub(super) struct Gate {
     /// While a change runs, countersignatures are kept here unsigned.
     pub(super) staging: bool,
     pub(super) staged: Vec<CounterBody>,
-    /// And here those an earlier change released, asked for again: this one holds none up.
+    /// And here those asked for again that wait for nothing. What adds trust stops waiting only
+    /// once the Keychain holds its number, and what takes it away never waits (K2a), so these are
+    /// signed whether or not this change's own number gets there.
     pub(super) again: Vec<CounterBody>,
     /// The Keychain is behind the file after a removal went ahead; when to try again.
     retry_at: Option<u64>,
