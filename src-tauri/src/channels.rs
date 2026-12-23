@@ -107,6 +107,17 @@ struct Private {
     people: Vec<String>,
 }
 
+impl Saved {
+    /// The channels open to everyone whose private time has no end noted yet.
+    fn opened(&self) -> Vec<String> {
+        (self.channels.iter())
+            .filter(|c| c.people.is_none())
+            .filter(|c| (self.private.get(&c.id)).is_some_and(|p| p.since.is_some()))
+            .map(|c| c.id.clone())
+            .collect()
+    }
+}
+
 impl Private {
     /// Whether `e`, line `at` of the thread, was written in private.
     fn holds(&self, at: usize, e: &crate::chat::Event) -> bool {
@@ -208,20 +219,23 @@ fn save(dir: &Path, project: &str, saved: &Saved) -> Result<()> {
     (saved.private).retain(|id, _| channels.iter().any(|c| &c.id == id));
     write_json(&path, &saved)?;
 
-    let opened: Vec<String> = (saved.channels.iter())
-        .filter(|c| c.people.is_none())
-        .filter(|c| saved.private.get(&c.id).is_some_and(|p| p.since.is_some()))
-        .map(|c| c.id.clone())
-        .collect();
+    note_opened(dir, project, &mut saved, &before.placed);
+    Ok(())
+}
+
+/// Note where the thread was for each channel of `saved`, as it is kept, that was just opened, and
+/// which of the messages `placed` in it by then aren't there yet. Runs with `WRITING` held, and
+/// only once the channel is kept as open: a line written meanwhile counts as private. If this
+/// fails, so does all that follows, until the next save or `written` notes it.
+fn note_opened(dir: &Path, project: &str, saved: &mut Saved, placed: &BTreeMap<String, String>) {
+    let opened = saved.opened();
     if opened.is_empty() {
-        return Ok(());
+        return;
     }
-    // Read only now that it is saved as opened: a line written meanwhile counts as private. The
-    // change stands if this fails, with all that follows private too, until the next save.
-    let noted = thread().and_then(|events| {
+    let noted = (crate::chat::Threads::new(dir).load(project)).and_then(|events| {
         let there: BTreeSet<&str> = events.iter().filter_map(says).collect();
         for id in &opened {
-            let coming = (before.placed.iter())
+            let coming = (placed.iter())
                 .filter(|(m, c)| *c == id && !there.contains(m.as_str()))
                 .map(|(m, _)| m.clone());
             let p = saved.private.entry(id.clone()).or_default();
@@ -230,12 +244,11 @@ fn save(dir: &Path, project: &str, saved: &Saved) -> Result<()> {
             }
             p.coming.extend(coming);
         }
-        write_json(&path, &saved)
+        write_json(&file(dir, project).map_err(std::io::Error::other)?, saved)
     });
     if let Err(e) = noted {
         eprintln!("yoke: where a channel was opened isn't noted yet: {e}");
     }
-    Ok(())
 }
 
 fn general() -> Channel {
@@ -261,19 +274,22 @@ pub fn view(dir: &Path, project: &str) -> Result<View> {
     Ok(view_of(load(dir, project)?))
 }
 
-/// The project's channels, with what of each was written in private.
-pub struct Record {
-    pub view: View,
-    private: BTreeMap<String, Private>,
-}
+/// What of each of a project's channels was written in private.
+#[derive(Default)]
+pub struct Written(BTreeMap<String, Private>);
 
-/// The project's channels and what of each was written in private, as they were at one moment.
-pub fn record(dir: &Path, project: &str) -> Result<Record> {
+/// What of each of the project's channels was written in private. Read after the `View` it is used
+/// with: what was private stays in it, so a later one never lacks any.
+pub fn written(dir: &Path, project: &str) -> Result<Written> {
+    let saved = load(dir, project)?;
+    if saved.opened().is_empty() {
+        return Ok(Written(saved.private));
+    }
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-    Ok(Record {
-        view: view(dir, project)?,
-        private: load(dir, project)?.private,
-    })
+    let mut saved = load(dir, project)?;
+    let placed = saved.placed.clone();
+    note_opened(dir, project, &mut saved, &placed);
+    Ok(Written(saved.private))
 }
 
 /// A name as it is kept: its words, single-spaced, without a leading `#`.
@@ -898,18 +914,19 @@ pub fn private_of<'a>(view: &'a View, e: &crate::chat::Event) -> Option<&'a Chan
 /// The channel whose people alone may read `e`, line `at` of the thread: the private one it is in,
 /// or the one that was private when it was written and is open to everyone now.
 pub fn private_at<'a>(
-    record: &'a Record,
+    view: &'a View,
+    written: &Written,
     at: usize,
     e: &crate::chat::Event,
 ) -> Option<&'a Channel> {
-    let was = |c: &&Channel| record.private.get(&c.id).is_some_and(|p| p.holds(at, e));
-    private_of(&record.view, e).or_else(|| added_of(&record.view, e).filter(was))
+    let was = |c: &&Channel| written.0.get(&c.id).is_some_and(|p| p.holds(at, e));
+    private_of(view, e).or_else(|| added_of(view, e).filter(was))
 }
 
 /// Who may read what was written in private in channel `c`, besides the host: its people, or once
 /// it is open to everyone those it was for last. None when it never was private.
-pub fn private_people<'a>(record: &'a Record, c: &'a Channel) -> Option<&'a [String]> {
-    let was = || record.private.get(&c.id).map(|p| p.people.as_slice());
+pub fn private_people<'a>(written: &'a Written, c: &'a Channel) -> Option<&'a [String]> {
+    let was = || written.0.get(&c.id).map(|p| p.people.as_slice());
     c.people.as_deref().or_else(was)
 }
 
@@ -1080,9 +1097,10 @@ mod tests {
             from: None,
         };
         let private = |at: usize, e: &Event| {
-            let r = record(d.path(), "p1").unwrap();
-            let c = private_at(&r, at, e)?;
-            Some(private_people(&r, c).unwrap().to_vec())
+            let v = view(d.path(), "p1").unwrap();
+            let w = written(d.path(), "p1").unwrap();
+            let c = private_at(&v, &w, at, e)?;
+            Some(private_people(&w, c).unwrap().to_vec())
         };
         // A folder where the thread's file goes: it can't be read.
         let thread = d.path().join("threads/p1.jsonl");
@@ -1091,13 +1109,13 @@ mod tests {
         assert_eq!(view(d.path(), "p1").unwrap().channels[1].people, None);
         assert_eq!(private(7, &answer("m1")), Some(vec!["m1".to_string()]));
 
-        // The next change to the channels notes it: what was there by then stays private.
+        // The next read notes it: what was there by then stays private.
         std::fs::remove_dir(&thread).unwrap();
         crate::chat::Threads::new(d.path())
             .add_from_server("p1", &[answer("m1")])
             .unwrap();
-        place(d.path(), "p1", "m2", &c.id).unwrap();
         assert!(private(0, &answer("m1")).is_some());
+        place(d.path(), "p1", "m2", &c.id).unwrap();
         assert_eq!(private(1, &answer("m1")), None);
         assert_eq!(private(2, &answer("m2")), None);
     }
