@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
 vi.mock("../app", () => app);
@@ -188,7 +188,7 @@ describe("a message Yoke says wasn't picked up", () => {
     const wait = (id = "m1") => chatView(p as never).querySelector(`.working[data-for="${id}"]`)!.textContent;
     // Busy may be on someone else's message: only a pickup note or a progress reply says it's this one.
     chat.threads.set("p", [sent]);
-    expect(wait()).toMatch(/^Waiting for Concierge, who is busy, /);
+    expect(wait()).toMatch(/^Concierge has it and is busy, /);
     chat.threads.set("p", [sent, note]);
     expect(wait()).toMatch(/^Waiting for Concierge, \d/);
     const pickedUp = { ...yoke, id: "picked-up-m1", text: "Concierge has now picked up your message." } as const;
@@ -204,7 +204,7 @@ describe("a message Yoke says wasn't picked up", () => {
     const m3 = { ...sent, id: "m3", at: Date.now() + 3, text: "Now the footer" } as const;
     chat.threads.set("p", [sent, progress, m2, m2Done, m3]);
     expect([...chatView(p as never).querySelectorAll<HTMLElement>(".working")].map((w) => w.dataset.for)).toEqual(["m1", "m3"]);
-    for (const id of ["m1", "m3"]) expect(wait(id), id).toMatch(/^Waiting for Concierge, who is busy, /);
+    for (const id of ["m1", "m3"]) expect(wait(id), id).toMatch(/^Concierge has it and is busy, /);
     // Idle or blocked again with no answer, the lead isn't working on it, but it did pick it up.
     for (const state of ["idle", "blocked"]) {
       app.state.status = new Map([["p", { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state, active: null }] }]]);
@@ -281,13 +281,54 @@ describe("an invited person's message the lead has picked up", () => {
   });
 });
 
+describe("a host's message to a lead that is mid-turn", () => {
+  afterEach(() => {
+    app.state.status = new Map();
+    delete (app.state as Record<string, unknown>).statusReadAt;
+  });
+
+  it("says at once that the lead has it and how much waits behind its turn, until a turn starts on it", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    app.state.role = "host";
+    const now = Date.now();
+    const sent = { type: "sent", id: "m1", at: now - 1_000, text: "Is the relay up?", to: "p", label: "Concierge" } as const;
+    const lead = (state: string, queued?: number) => new Map([["p", { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state, active: null, queued }] }]]);
+    const line = () => chatView(p as never).querySelector('.working[data-for="m1"]')!.textContent!.replace(/, \d+ s$/, "");
+    chat.threads.set("p", [sent]);
+    const readAt = (at: number) => ((app.state as Record<string, unknown>).statusReadAt = new Map([["p", at]]));
+
+    // Read after the send: the swarm's count of tickets behind the lead's turn holds this one.
+    readAt(now);
+    app.state.status = lead("busy", 1);
+    expect(line()).toBe("Concierge has it, busy with 1 ticket waiting");
+    app.state.status = lead("busy", 3);
+    expect(line()).toBe("Concierge has it, busy with 3 tickets waiting");
+    app.state.status = lead("busy", 0);
+    expect(line()).toBe("Concierge has it and is busy");
+    // A read from before the send doesn't count this message yet, so it says nothing about the queue.
+    readAt(now - 5_000);
+    app.state.status = lead("busy", 1);
+    expect(line()).toBe("Concierge has it and is busy");
+    // An idle lead hasn't got to it: no line says it has it.
+    readAt(now);
+    app.state.status = lead("idle", 1);
+    expect(line()).toBe("Waiting for Concierge to pick it up");
+    // Once a turn starts on it, the line says so instead.
+    app.state.status = lead("busy", 0);
+    chat.threads.set("p", [sent, { type: "agent_chat", id: "picked-up-m1", at: now, from: { name: "Yoke", project: "p" }, to: { name: "you", project: "p" }, reply_to: "m1", is_final: false, text: "Concierge has now picked up your message." }] as never);
+    expect(line()).toBe("Concierge is working on it");
+  });
+});
+
 describe("the line under a waiting message", () => {
   // Every agent state against the last word on the message. `past`: the agent has answered a later
   // message since its progress; `past cut`: since Yoke's note that it cut the ticket short.
   const words = ["none", "progress", "picked up", "not picked up", "cut short", "past", "past cut"] as const;
   type Word = (typeof words)[number];
   const all = (line: string) => Object.fromEntries(words.map((w) => [w, line])) as Record<Word, string>;
-  const [plain, busy, pick, on] = ["Waiting for X", "Waiting for X, who is busy", "Waiting for X to pick it up", "X is working on it"];
+  const [plain, busy, pick, on, has] = ["Waiting for X", "Waiting for X, who is busy", "Waiting for X to pick it up", "X is working on it", "X has it and is busy"];
   const idle = { none: pick, progress: plain, "picked up": plain, "not picked up": pick, "cut short": plain, past: pick, "past cut": pick };
   const queued = "Queued behind DROdio's message";
   const grid: Record<string, Record<string, Record<Word, string>>> = {
@@ -295,7 +336,7 @@ describe("the line under a waiting message", () => {
     lead: {
       unknown: all(plain),
       gone: all(plain),
-      busy: { none: busy, progress: on, "picked up": on, "not picked up": plain, "cut short": plain, past: busy, "past cut": plain },
+      busy: { none: has, progress: on, "picked up": on, "not picked up": plain, "cut short": plain, past: has, "past cut": plain },
       idle,
       blocked: idle,
     },

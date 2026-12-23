@@ -33,6 +33,8 @@
 //   autonomy-unreadable Settings can't read the saved autonomy instructions
 //   calm                HIDES every blocked agent from status, so a blocked agent looks gone
 //                       and can't be routed to or listed in @-menus
+//   busylead            the Concierge is mid-turn: busy, with each message sent to it waiting as a ticket
+//                       behind that turn (with silent, so no reply takes them)
 //   capacity-unavailable  no Mac's agent capacity could be read
 //   bdcopy              the first project moved to its server, and its bd copy put a task back
 //   blogs               one blog is connected for Share's Draft on
@@ -154,8 +156,9 @@
 //                       pending; failed: a copy failed), no chat chosen yet, or one copy pending
 //   pressfail=timeout|unreachable|failed  the page's first Press Enter fails that way
 //   project=NAME        the name of the room a guest sees
-//   prompt[=cut|multi|offer]  the Concierge waits at a prompt (cut: its options are missing;
-//                       offer: an optional tip, dismissed by its Not now); __promptLeaves() clears it
+//   prompt[=cut|multi|offer|two]  the Concierge waits at a prompt (cut: its options are missing;
+//                       offer: an optional tip, dismissed by its Not now; two: ops waits at one too,
+//                       which stays); __promptLeaves() clears the Concierge's
 //   prompts=N           the local thread starts with N answered prompts
 //   prs[=unavailable]   PR references in chat and tasks, in all three states (or unreadable)
 //   bareprs             an agent's reply names pull requests by bare number, in bold and in list items
@@ -2083,6 +2086,8 @@ mockIPC(async (cmd, args) => {
       const resting = (x: KitchenStatus["agents"][number]) => (suspended ? { ...x, state: "stopped" } : x);
       // `?limitpause`: kitchen's pause on a spend limit, as the 2026-12 one read, for the red banner.
       const limitPaused = (x: KitchenStatus["agents"][number]) => (params.has("limitpause") && !limitMoved && x.role !== "sous" ? { ...x, state: "paused", paused: "rate_limit: You've hit your monthly spend limit · your weekly limit resets 3pm" } : x);
+      // `?busylead`: the lead in a turn of its own, each message sent to it a ticket behind that turn.
+      const busyLead = (x: KitchenStatus["agents"][number]) => (params.has("busylead") && x.role === "sous" ? { ...x, state: "busy", queued: tickets.filter((t) => t.to === a.id && !t.cook).length } : x);
       // `?researchers`: the lead's researchers, one on a person's question and one waiting.
       const researchers = params.has("researchers") && !added(a.id) ? [
         { name: "researcher-1", role: "researcher", state: "busy", active: "424d9c61", backend: "claude", owner: DROdio },
@@ -2096,7 +2101,7 @@ mockIPC(async (cmd, args) => {
         const task = /^\s*([A-Za-z0-9_.-]+)/.exec(MOCK_TICKETS[x.active ?? ""] ?? "")?.[1].replace(/\.+$/, "");
         return task && SAMPLE_BEADS.some((b) => b.id === task) ? { ...x, task } : x;
       };
-      return { ...(remoteSample(a.id) ? remoteStatus : status), agents: listed.filter((x) => !retired.has(x.name) && calm(x)).map(atPrompt).map(resting).map(limitPaused).map(shared).map((x) => (guestIn(a.id) ? x : { ...x, autonomy: rowAutonomy(a.id, x.name) })) };
+      return { ...(remoteSample(a.id) ? remoteStatus : status), agents: listed.filter((x) => !retired.has(x.name) && calm(x)).map(busyLead).map(atPrompt).map(resting).map(limitPaused).map(shared).map((x) => (guestIn(a.id) ? x : { ...x, autonomy: rowAutonomy(a.id, x.name) })) };
     }
     case "has_beads":
       return remoteSample(a.id) || find(a.id)?.kitchen.host === "local";
@@ -3504,7 +3509,7 @@ mockIPC(async (cmd, args) => {
     }
     case "plugin:dialog|open": {
       const options = a.options as { directory?: boolean; title?: string; defaultPath?: string } | undefined;
-      if (options?.title === "Choose a product folder") return `${options.defaultPath}/dashboard`;
+      if (options?.title === "Choose a product folder") return `${options.defaultPath}/${siteMode === "worker" ? "apps/api" : "dashboard"}`;
       if (options?.directory === false) return ["/Users/me/agents/yoke/notes/design review.pdf"];
       return "/Users/me/projects/new-thing";
     }
@@ -3653,6 +3658,13 @@ mockIPC(async (cmd, args) => {
       return { local: find(project)?.kitchen.host === "local", access: previewAccess.get(id) ?? "permissioned", site: named?.folder ?? (siteMode === "none" || siteMode === "unreadable" ? null : siteMode === "worker" || siteMode === "without-worker" ? "public" : "dist"), worker: siteMode === "worker" && !named ? "wrangler.jsonc" : null, without_worker: siteMode === "without-worker" && !named ? "wrangler.jsonc" : null, refused: siteMode === "unreadable" && !named ? "wrangler.jsonc couldn't be read as a wrangler config." : null, live: live ? url : null, skipped: live ? ["/credentials.js"] : [], history, can_roll_back: live, pack, products: id === project ? namedProducts(project) : [],
         unlisted: siteMode === "unlisted" && id === project && previewOnline.get(`${project}.0123456789abcdef`) !== false
           ? [{ id: `${project}.0123456789abcdef`, url: previewUrl(`${project}.0123456789abcdef`), state: "live", paid_until: Date.now() + 27 * 86_400_000, price_credits: 5 }] : [] };
+    }
+    // A picked product folder: one with a wrangler config in its name deploys as that Worker.
+    case "site_product_plan": {
+      const prefix = `${find(String(a.id))?.folder}/`, folder = String(a.folder);
+      if (!folder.startsWith(prefix)) throw { kind: "invalid", message: "Pick a folder inside this project." };
+      const picked = folder.slice(prefix.length);
+      return /worker|api/i.test(picked) ? { site: `${picked}/public`, worker: "wrangler.toml", refused: null, without_worker: null } : { site: picked, worker: null, refused: null, without_worker: null };
     }
     // Shipped: three sample products; `?shipped=none` ships nothing, `?shipped=slow` answers after 3 s.
     case "products": {

@@ -249,6 +249,7 @@ const HOST_ONLY: &[&str] = &[
     "site_deploy",
     "site_deploy_state",
     "site_preview_open",
+    "site_product_plan",
     "site_roll_back",
     "site_take_down",
     "starter_ci_close",
@@ -2034,6 +2035,37 @@ async fn site_deploy_state(
             },
             unlisted,
         })
+    })
+    .await
+}
+
+/// What adding `folder` as a product of local project `id` would deploy, for the Add a product form
+/// to say before a name is given. The relay is asked whether it hosts Workers only for a Worker
+/// project. While everything is stopped it asks nothing and is refused, as a deploy is.
+#[tauri::command]
+async fn site_product_plan(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    folder: String,
+) -> R<site_deploy::Shown> {
+    let stop = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        let p = preview_project(b.store(), &id)?;
+        if let Some(err) = stopped_refusal(stop.is_stopped(), "site_product_plan") {
+            return Err(err);
+        }
+        let invalid = |message: String| UiError {
+            kind: "invalid".into(),
+            message,
+        };
+        if p.kitchen.host != "local" {
+            return Err(invalid(
+                "Deploy works for projects on this Mac for now.".into(),
+            ));
+        }
+        let hosts = || site_deploy::hosts_workers_at(&relay::base(), &relay::clerk_token(), &p.id);
+        site_deploy::picked_shown(&p, &folder, &hosts).map_err(invalid)
     })
     .await
 }
@@ -9239,6 +9271,7 @@ pub fn run() {
         follower.set(true);
     }
     stop.subscribe(move |stopped| follower.set(stopped));
+    node_server::follow_each_node(store_dir.clone());
     let cleanup_bridge = Arc::clone(&bridge);
     let cleanup_stop = Arc::downgrade(&stop);
     stop.subscribe(move |stopped| {
@@ -9688,6 +9721,7 @@ pub fn run() {
             deploy_note_save,
             deploy_merged_count,
             site_deploy_state,
+            site_product_plan,
             site_access_set,
             site_preview_open,
             site_deploy,
@@ -11817,6 +11851,16 @@ mod tests {
             "Everything is stopped. Resume to read your Macs' agents."
         );
         assert!(super::stopped_refusal(false, "fleet_read").is_none());
+    }
+
+    #[test]
+    fn while_stopped_a_picked_product_folder_asks_the_relay_nothing() {
+        let e = super::stopped_refusal(true, "site_product_plan").unwrap();
+        assert_eq!(e.kind, "stopped");
+        assert_eq!(
+            e.message,
+            "Everything is stopped. Resume to check what a folder deploys."
+        );
     }
 
     #[test]

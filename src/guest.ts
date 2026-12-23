@@ -644,10 +644,14 @@ async function refreshGuest(room: string) {
     w.hostWasOnline = v.host_online;
     void import("./canvas/live").then((m) => m.guestHostOnline(room, v.host_online));
   }
+  const began = Date.now();
   const [thread, status] = await Promise.allSettled([call<ChatEvent[]>("chat_history", { id: room }), call<KitchenStatus>("kitchen_status", { id: room })]);
   if (!joinedIn(room) || (browserGuest && state.selected !== room)) return;
   if (thread.status === "fulfilled") replaceThread(room, thread.value);
-  if (status.status === "fulfilled") state.status.set(room, status.value);
+  if (status.status === "fulfilled") {
+    state.status.set(room, status.value);
+    state.statusReadAt?.set(room, began);
+  }
   render();
   // What was missed while away comes in frame by frame, and only the last says what still holds. A
   // busy room is never quiet, though, so this waits 10 s at most.
