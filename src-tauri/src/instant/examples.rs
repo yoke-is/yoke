@@ -1937,6 +1937,81 @@ fn a_saved_reply_isn_t_shown_to_someone_who_lost_access_while_yoke_was_down() {
 }
 
 #[test]
+fn an_agent_gone_quiet_that_goes_on_needs_no_one() {
+    let d = tempfile::tempdir().unwrap();
+    let mut w = World::new(d.path(), None);
+    w.target = agent("researcher-1");
+    w.hand_over();
+    w.takes();
+    w.now += TAKEN_QUIET;
+    w.turns.insert(1, Turn::Unknown);
+    w.tick();
+    assert!(w.record().attention);
+    w.turns.insert(1, Turn::Running);
+    w.tick();
+    assert!(!w.record().attention, "at work again");
+    w.turns.insert(1, Turn::Unknown);
+    w.tick();
+    assert!(w.record().attention);
+    w.posts(Outcome::Findings);
+    assert!(!w.record().attention);
+    assert_eq!((w.state(), w.lead_asks), (Some(FindingsIn), 1));
+    w.lead_answers();
+    w.ends(Answered);
+    w.holds();
+}
+
+#[test]
+fn a_file_gone_from_the_queue_is_sent_again_only_when_a_person_asks() {
+    // Its agent may have taken it and deleted it, so what it posted is looked at first.
+    let gone = || {
+        let d = tempfile::tempdir().unwrap();
+        let mut w = World::new(d.path(), None);
+        w.target = agent("eng1");
+        w.hand_over();
+        w.files.delete("eng1", ID, 1).unwrap();
+        (d, w)
+    };
+    let (_d, mut w) = gone();
+    w.seats.insert("eng1".into(), Seat::Replaced(agent("eng2")));
+    w.tick();
+    assert_eq!((w.state(), w.n()), (Some(Queued), 1));
+    assert!(w.record().attention);
+    w.person(&|r, w| r.ask_again(w).map(|asked| assert!(asked)));
+    assert_eq!((w.state(), w.n(), w.to()), (Some(Queued), 3, "eng2".into()));
+    assert_eq!(w.tickets(), 2);
+
+    // Its turn is running, so it may have it: that turn finishes first, whoever lost access.
+    for lost in [false, true] {
+        let (_d, mut w) = gone();
+        w.author = sam();
+        w.turns.insert(1, Turn::Running);
+        if lost {
+            w.access = Access::Removed;
+        } else {
+            w.person(&|r, w| r.ask_again(w).map(|asked| assert!(asked)));
+        }
+        w.tick();
+        assert_eq!((w.state(), w.n()), (Some(Queued), 1));
+        assert!(!w.record().attention);
+        w.turns.insert(1, Turn::Over);
+        w.tick();
+        let (state, n) = if lost { (Ended, 1) } else { (Queued, 2) };
+        assert_eq!((w.state(), w.n()), (Some(state), n));
+    }
+
+    let (_d, mut w) = gone();
+    w.posted.insert(1, Outcome::Answer);
+    w.person(&|r, w| r.ask_again(w).map(|_| ()));
+    assert_eq!((w.state(), w.n(), w.tickets()), (Some(Answered), 1, 1));
+
+    let (_d, mut w) = gone();
+    w.posted.insert(1, Outcome::Findings);
+    w.person(&|r, w| r.ask_again(w).map(|_| ()));
+    assert_eq!((w.state(), w.n(), w.lead_asks), (Some(FindingsIn), 1, 1));
+}
+
+#[test]
 fn an_unapproved_message_isn_t_said_to_be_passed_on_while_everything_is_stopped() {
     example(&sent(1), |w| {
         w.author = sam();

@@ -945,7 +945,6 @@ impl Record {
             Standing::Unsure => None,
             _ => self.elsewhere(a, stands, h),
         };
-        let moving = next.is_some();
         let place = if self.last_turn {
             h.withdraw(&a.to.name, &self.id, a.n, false)
         } else if let Some(next) = next {
@@ -960,8 +959,22 @@ impl Record {
         } else {
             h.look(&a.to.name, &self.id, a.n)
         };
+        // Its agent can take the file and delete it between two looks: then only its turn and
+        // what it posted, read in that order, show that it had it.
+        let mut turn = Turn::Unknown;
+        let place = if place == Place::Nowhere {
+            turn = h.turn(&a.to.name, &self.id, a.n);
+            match h.outcome(self, &a.to.name, a.n) {
+                Outcome::Nothing => Place::Nowhere,
+                _ => Place::Taken,
+            }
+        } else {
+            place
+        };
+        let asked = a.next.is_some() && self.asked_again_at == a.n;
         match place {
             Place::Taken => {
+                self.attention = false;
                 if let Some(a) = self.handoff.as_mut() {
                     a.next = None;
                     a.taken_at = Some(h.now());
@@ -969,8 +982,10 @@ impl Record {
                 self.to(State::Taken, h)
             }
             Place::Withdrawn => self.to(State::Withdrawn, h),
-            // Its file is gone, so no agent can take it, and it has somewhere to go.
-            Place::Nowhere if moving && !self.last_turn => self.to(State::Withdrawn, h),
+            // It may be at work on it, so that turn finishes first.
+            Place::Nowhere if turn == Turn::Running => Ok(()),
+            // Nobody can take it now, and a person asked for it again.
+            Place::Nowhere if asked && !self.last_turn => self.to(State::Withdrawn, h),
             Place::Nowhere if self.last_turn => self.end(Why::Unanswered, h),
             Place::Nowhere if !self.attention => {
                 // Someone deleted it: no agent can get the words, so a person has to say.
@@ -986,7 +1001,7 @@ impl Record {
         let turn = h.turn(&a.to.name, &self.id, a.n);
         match h.outcome(self, &a.to.name, a.n) {
             Outcome::Answer => self.answered(h),
-            Outcome::Findings => self.to(State::FindingsIn, h),
+            Outcome::Findings => self.found(h),
             Outcome::Nothing if self.last_turn && turn == Turn::Over => {
                 self.end(Why::Unanswered, h)
             }
@@ -999,7 +1014,7 @@ impl Record {
         let turn = h.turn(&a.to.name, &self.id, a.n);
         match h.outcome(self, &a.to.name, a.n) {
             Outcome::Answer => return self.answered(h),
-            Outcome::Findings => return self.to(State::FindingsIn, h),
+            Outcome::Findings => return self.found(h),
             Outcome::Nothing => {}
         }
         if turn != Turn::Over {
@@ -1007,6 +1022,10 @@ impl Record {
             let quiet = turn == Turn::Unknown && h.now() >= since.saturating_add(TAKEN_QUIET);
             if quiet && !self.last_turn && !self.attention {
                 self.attention = true;
+                return h.save(self);
+            }
+            if turn == Turn::Running && self.attention {
+                self.attention = false;
                 return h.save(self);
             }
             return Ok(());
@@ -1051,6 +1070,11 @@ impl Record {
                 h.save(self)
             }
         }
+    }
+
+    fn found(&mut self, h: &mut dyn Hands) -> io::Result<()> {
+        self.attention = false;
+        self.to(State::FindingsIn, h)
     }
 
     /// The findings are in, and the lead owes the answer.
