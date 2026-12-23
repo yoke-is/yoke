@@ -1528,6 +1528,21 @@ mod tests {
     }
 
     #[test]
+    fn a_room_another_one_replaced_no_longer_changes_the_facts_kept() {
+        let d = tempfile::tempdir().unwrap();
+        let (_facts, mut old, _g, _) = shared(d.path());
+        let dir = d.path().join("host");
+        old.retire();
+        note_room(&crate::room::path(&dir, "P"), None);
+        old.forget_snapshots();
+        let _ = old.snapshot(
+            "beads",
+            &json!([{"id": "y-1", "title": "Old", "status": "open"}]),
+        );
+        assert!(!lock(&ROOMS).contains_key(&crate::room::path(&dir, "P")));
+    }
+
+    #[test]
     fn the_leads_note_goes_only_where_nobody_but_the_host_can_read() {
         let d = tempfile::tempdir().unwrap();
         let facts = facts_in(d.path());

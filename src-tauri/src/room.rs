@@ -1664,13 +1664,6 @@ pub fn path(app_dir: &Path, project: &str) -> PathBuf {
     app_dir.join("rooms").join(format!("{project}.json"))
 }
 
-/// Delete the project's saved room, and what is kept in memory of it.
-pub(crate) fn remove_file(app_dir: &Path, project: &str) -> io::Result<()> {
-    let path = path(app_dir, project);
-    crate::front_facts::note_room(&path, None);
-    std::fs::remove_file(path)
-}
-
 /// Write `room` to `path` in one step: a temp file (0600), then a rename over the old one.
 fn write_room(path: &Path, room: &Room) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -1710,6 +1703,13 @@ pub fn forget_members(app_dir: &Path, project: &str) {
             _ => {}
         }
     }
+}
+
+/// Delete the project's saved room, and what is kept in memory of it.
+pub(crate) fn remove_file(app_dir: &Path, project: &str) -> io::Result<()> {
+    let path = path(app_dir, project);
+    crate::front_facts::note_room(&path, None);
+    std::fs::remove_file(path)
 }
 
 /// One member as the relay's member list gave them.
@@ -1826,16 +1826,41 @@ impl HostRoom {
     }
 
     fn save(&self) -> io::Result<()> {
+        // What the app goes by is the room as it is now, whether or not the disk takes it.
+        self.note_facts();
         if self.closed {
             return Ok(());
         }
-        // What the app goes by is the room as it is now, whether or not the disk takes it.
-        self.note_facts();
         write_room(&self.path, &self.room)
     }
 
+    /// Stop handling anything and saving, and keep the record: another room now writes it.
+    pub(crate) fn retire(&mut self) {
+        self.closed = true;
+    }
+
+    /// Stop handling anything and forget the record (token and key).
+    pub fn close(&mut self) -> io::Result<()> {
+        // Closed already: the file at this path may now be a newer room's for the same project.
+        if self.closed {
+            return Ok(());
+        }
+        self.closed = true;
+        crate::front_facts::note_room(&self.path, None);
+        if let Some(dir) = self.rooms_parent() {
+            forget_members(dir, &self.room.project);
+        }
+        match std::fs::remove_file(&self.path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+
     fn note_facts(&self) {
-        crate::front_facts::note_room(&self.path, Some(self.facts()));
+        // A closed room's path may be another room's by now.
+        if !self.closed {
+            crate::front_facts::note_room(&self.path, Some(self.facts()));
+        }
     }
 
     /// Who is in the room and what it has sent them, for the front line's facts.
@@ -1881,28 +1906,6 @@ impl HostRoom {
             _ => return,
         }
         self.note_facts();
-    }
-
-    /// Stop handling anything and saving, and keep the record: another room now writes it.
-    pub(crate) fn retire(&mut self) {
-        self.closed = true;
-    }
-
-    /// Stop handling anything and forget the record (token and key).
-    pub fn close(&mut self) -> io::Result<()> {
-        // Closed already: the file at this path may now be a newer room's for the same project.
-        if self.closed {
-            return Ok(());
-        }
-        self.closed = true;
-        crate::front_facts::note_room(&self.path, None);
-        if let Some(dir) = self.rooms_parent() {
-            forget_members(dir, &self.room.project);
-        }
-        match std::fs::remove_file(&self.path) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        }
     }
 
     fn persist(&self) {
