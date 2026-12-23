@@ -86,10 +86,10 @@ A verdict counts for `H` and no other commit. A push needs a new review; main mo
 
 Each review and post is a line in the payer's history, with its cost. Undo deletes the comment.
 
-Stop is kept in the instance, on the server, so it holds when every Mac is off. The payer's Stop ends its
-running reviews and starts none until the payer resumes. Yoke retries until the server confirms, and says
-so while it hasn't. Anyone else's Stop does the same for the
-reviews they asked for, queued or running, and for nobody else's.
+Stop is kept in the instance, on the server, so it holds when every Mac is off. The payer's Stop cancels
+every queued and running review, releases what they held and didn't use, and starts none until the payer
+resumes. Anyone else's does that for the reviews they asked for, and nobody else's. Yoke retries until
+the server confirms, and says so while it hasn't. A person can also cancel one review they asked for.
 
 ### Posting as Yoke
 The GitHub App exists: `yoke-knightwatch`, owned by yoke-is, made on 2026-12-16 for #1007. It can
