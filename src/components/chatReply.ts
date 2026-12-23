@@ -1,7 +1,7 @@
 import type { ChatEvent } from "../thread";
 import { decodeReply, type ReplyReference } from "../replyLogic";
 import { sourceAnchor, sourceAt, sourceImage } from "../replySources";
-import { Reply } from "lucide";
+import type { IconNode } from "lucide";
 import { button, h } from "../dom";
 import { decodeCardChat } from "../cardChatLogic";
 import { maskUrl } from "./icons";
@@ -15,12 +15,22 @@ export interface ReplyThread {
   project: string;
   events: () => ChatEvent[];
   choose: (ref: ReplyReference) => void;
+  /** Whether a reply here opens a thread; Help's messages have none. */
+  thread?: boolean;
   show: (anchor: string) => void;
+  /** Drawn in the open thread, not the channel. */
+  inPanel?: boolean;
 }
 
-document.documentElement.style.setProperty("--reply-icon", maskUrl(Reply));
+/** A round speech bubble with two lines of words, as Slack marks a thread. */
+export const ThreadIcon: IconNode = [
+  ["path", { d: "M12 3a9 9 0 1 0 0 18h7.6c.8 0 1.2-.9.7-1.5L18.9 18A9 9 0 0 0 12 3Z" }],
+  ["path", { d: "M8.5 10h7" }],
+  ["path", { d: "M8.5 14h5" }],
+];
+document.documentElement.style.setProperty("--reply-icon", maskUrl(ThreadIcon));
 
-/** Reply quotes this message in yours. The Secret link sits between Reply and More. */
+/** Reply in thread opens the thread under this message. The Secret link sits between Reply and More. */
 export function replyActions(
   key: string, text: () => string | Promise<string>, thread: ReplyThread,
   { share, addToLibrary, remove }: { share?: HTMLButtonElement | null; addToLibrary?: (() => void) | null; remove?: MessageMenuDelete | null } = {},
@@ -30,9 +40,10 @@ export function replyActions(
     const ref = sourceAt(thread.events(), key);
     if (ref) thread.choose(ref);
   }, "message-reply");
-  reply.setAttribute("aria-label", "Reply");
-  reply.dataset.tip = "Reply";
-  return [reply, ...(share ? [share] : []), msgMenu(text, { key, show: thread.show }, addToLibrary, remove)];
+  const words = thread.thread === false ? "Reply" : "Reply in thread";
+  reply.setAttribute("aria-label", words);
+  reply.dataset.tip = words;
+  return [reply, ...(share ? [share] : []), msgMenu(text, { key, show: thread.show, inPanel: thread.inPanel }, addToLibrary, remove)];
 }
 
 /** Persisted quotes remain readable even when their source has left the loaded history. */

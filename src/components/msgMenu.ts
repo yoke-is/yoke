@@ -19,6 +19,8 @@ export const openIn = (app: DesktopApp, text: string | Promise<string> | null) =
 export interface MessageMenuReference {
   key: string;
   show: (key: string) => void;
+  /** Drawn in the open thread, whose first message the channel shows too. */
+  inPanel?: boolean;
 }
 
 /** Delete in the menu: offered each time it opens while `allowed` says so. */
@@ -47,7 +49,7 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
   const summary = h("summary", { class: "more", "aria-label": "More", title: "More" }, icon(Ellipsis, 14));
   const items = h("div", { class: "items", role: "menu" }, item("grok"), item("codex"));
   // A redraw that replaces the menu hands focus to the same control in the new one.
-  const focusKey = reference && `msg-menu ${reference.key}`;
+  const focusKey = reference && `msg-menu ${reference.inPanel ? "thread " : ""}${reference.key}`;
   if (focusKey) focusKeyed(summary, focusKey);
   const menu = h("details", { class: "msg-menu" }, summary, items) as HTMLDetailsElement;
   // A long thread has one menu per message; the rest of its markup is built on opening.

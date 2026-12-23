@@ -1,5 +1,5 @@
 // python3 scripts/check-ui.py -- node dev/chatEarlierPicture.check.mjs
-// Show earlier, pressed as an answer with a picture arrives below the message being read: the
+// Show earlier, pressed as an agent's post with a picture arrives below the message being read: the
 // message stays where it is, within 1 px, in every frame until the picture is there and drawn. The
 // picture's stand-in takes its height only once it is decoded, after the redraw. In Chromium and WebKit.
 import assert from 'node:assert/strict';
@@ -20,8 +20,7 @@ async function run(engine) {
       const text = 'A paragraph of the answer. '.repeat(8);
       // A question still waits for its answer in every turn, the oldest one drawn included.
       localStorage.setItem(`yoke-mock-thread-${ID}`, JSON.stringify(Array.from({ length: TURNS }, (_, i) => [
-        { type: 'sent', id: `q${i}`, at: 1_000 + i * 10, to: ID, label: 'Concierge', text: `Question ${i}` },
-        { type: 'reply', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, seq: null, is_final: true, text: `Answer ${i}. ${text}` },
+        { type: 'posted', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, text: `Post ${i}. ${text}` },
         { type: 'sent', id: `w${i}`, at: Date.now() - 3_600_000 + i, to: ID, label: 'Concierge', text: `Still waiting on ${i}` },
       ]).flat()));
     }, [ID, TURNS]);
@@ -44,8 +43,11 @@ async function run(engine) {
       const reading = messages[first].dataset.msg;
       // A question a little below it, so near that its picture is fetched.
       const asked = messages.slice(first + 1).find((m) => /^w\d+/.test(m.dataset.msg)).dataset.msg.replace(/#.*/, '');
-      await call('chat_record', { id: ID, event: { type: 'reply', id: asked, at: Date.now(), file: `${asked}.md`, seq: null, is_final: true, text: `Here it is.\n\n![Picture](${c.toDataURL('image/png')})\n\nAnd more.` } });
-      // The answer is in, not drawn yet, when Show earlier is pressed: one redraw brings both.
+      // An answer would go in the question's thread, so it comes as a post, in its place in the history.
+      const history = await call('chat_history', { id: ID });
+      const near = history.findIndex((e) => e.id === asked);
+      localStorage.setItem(`yoke-mock-thread-${ID}`, JSON.stringify(history.toSpliced(near + 1, 0, { type: 'posted', id: 'late', at: history[near].at, file: 'late.md', text: `Here it is.\n\n![Picture](${c.toDataURL('image/png')})\n\nAnd more.` })));
+      // The post is in, not drawn yet, when Show earlier is pressed: one redraw brings both.
       chat.threads.set(ID, await call('chat_history', { id: ID }));
       const at = () => t.querySelector(`[data-msg="${reading}"]`).getBoundingClientRect().top;
       const turns = t.querySelectorAll('[data-msg]').length;
@@ -55,7 +57,7 @@ async function run(engine) {
       const frame = () => { frames++; moves.push(at() - from); if (going) requestAnimationFrame(frame); };
       t.querySelector('.chat-earlier:not(.chat-later)').click();
       requestAnimationFrame(frame);
-      const picture = () => t.querySelector(`[data-msg="${asked}#0"] .message-image img`);
+      const picture = () => t.querySelector(`[data-msg="late#0"] .message-image img`);
       const seen = [];
       for (let i = 0; i < 60; i++) {
         await new Promise((r) => setTimeout(r, 50));

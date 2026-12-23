@@ -3,6 +3,7 @@
 //   python3 scripts/check-ui.py -- node dev/keepInLibrary.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
+import { openReplies } from './threadFixture.mjs';
 
 const out = process.argv[2] ?? '.';
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
@@ -51,7 +52,7 @@ try {
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   // The app reopens the view it was on: back to the chat.
   await page.evaluate(async () => (await import('/src/app.ts')).setView('chat'));
-  const reply = page.locator('.msg:has(> .reply-body)').first();
+  const reply = (await openReplies(page, 'The map is ready for a look.')).locator('.msg:has(> .reply-body)').first();
   assert.equal(await reply.locator('.reply-keep').count(), 0, 'the standalone control is gone');
   await reply.locator('.msg-menu > summary').click();
   const add = reply.getByRole('menuitem', { name: 'Add to Library', exact: true });

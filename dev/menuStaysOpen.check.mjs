@@ -48,6 +48,36 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
     await page.keyboard.press('Escape');
     await page.waitForTimeout(500);
     assert.equal(await msg.locator('.msg-menu[open]').count(), 0, 'Escape closes it');
+
+    // The same in the message's thread, whose first message the channel shows too.
+    await page.locator('main.chat .thread-bar').last().click();
+    const inThread = page.locator('.thread-panel .msg.me', { hasText: asked });
+    await inThread.hover();
+    await inThread.locator('.msg-menu > summary').last().click();
+    await inThread.locator('.msg-menu[open] .draft-label').waitFor();
+    await inThread.locator('.msg-menu[open] button.item', { hasText: 'Add to Library' }).focus();
+    const thread = await page.evaluate(async (text) => {
+      const { chat } = await import('/src/chat.ts');
+      const { render } = await import('/src/app.ts');
+      const nodes = new Set(), states = new Set();
+      const [id, events] = [...chat.threads].find(([, all]) => all.some((e) => e.type === 'sent' && e.text === text));
+      const last = events.findLast((e) => e.type === 'reply' && e.text.includes(text));
+      for (let n = 0; n < 4; n++) {
+        chat.threads.set(id, [...chat.threads.get(id), { ...last, at: Date.now(), file: `more-${n}.md`, text: `One more thing, ${n}.` }]);
+        render();
+        for (let f = 0; f < 10; f++) {
+          await new Promise(requestAnimationFrame);
+          const menu = [...document.querySelectorAll('.thread-panel .msg.me')].find((x) => x.textContent.includes(text)).querySelector('.msg-menu');
+          nodes.add(menu);
+          states.add(`${menu.open ? 'open' : 'closed'}, ${menu.querySelector('.draft-label') ? 'filled in' : 'bare'}, focus on ${menu.contains(document.activeElement) ? document.activeElement.textContent : 'nothing in it'}`);
+        }
+      }
+      return { drawn: nodes.size, states: [...states] };
+    }, asked);
+    console.log(name, 'thread', thread);
+    await page.screenshot({ path: `${out}/menu-stays-open-thread-${name}${tag}.png` });
+    assert.ok(thread.drawn > 1, 'the replies redrew the message in its thread');
+    assert.deepEqual(thread.states, ['open, filled in, focus on Add to Library'], `${name}: nor in the thread`);
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();
