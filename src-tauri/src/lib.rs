@@ -9119,12 +9119,11 @@ pub fn run() {
             }
             // Only this Mac's own: a remote project's list costs a `bd` run over SSH each time, so
             // its tasks are looked at when the window reads them.
-            let projects = b.store().load_projects().ok().flatten().unwrap_or_default();
             let read = |p: &store::Project| {
                 let here = p.is_local() && g.hosts(&p.id) && running();
                 here.then(|| beads::list_in_turn(&b, p).ok()).flatten()
             };
-            if let Err(e) = block_starts::tick(b.store().dir(), &projects, read) {
+            if let Err(e) = block_starts::tick(b.store(), read) {
                 applog::write(&format!("when tasks were blocked: {e}"));
             }
             if let Err(e) = task_informed::tick(&b, &t, &r, &|id| g.hosts(id), &running) {
