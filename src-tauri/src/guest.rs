@@ -12069,6 +12069,12 @@ pub(crate) mod tests {
             if older {
                 // As a Yoke that didn't note it left the outbox.
                 g.j.outbox[0].private = false;
+            } else {
+                // Their own window has heard that it was opened by the time it can send this.
+                set(None);
+                for f in delivered_to(h.broadcast(&[]), "m1", &mut seq) {
+                    g.on_frame(f, Instant::now());
+                }
             }
             let (_, f) = g.unacked().remove(0);
             // `to` is what a host's Yoke that doesn't know this ignores, rather than refuses.
@@ -12163,6 +12169,34 @@ pub(crate) mod tests {
             let kinds = shared_as(&host_dir, &mut h, &mut g, &mut seq, "wait");
             assert_eq!(kinds, [kind]);
         }
+    }
+
+    #[test]
+    fn a_message_held_while_the_channels_cant_be_read_isnt_taken_for_a_private_one() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut seq, mut sent) = (0, 0);
+        let (mut h, mut g, plans) = shown_channel(d.path(), &["m1"], &mut seq);
+        let host_dir = d.path().join("host");
+        crate::channels::set_people(&host_dir, "P", &plans, None, "Dan").unwrap();
+        forget_private(&host_dir);
+        for f in delivered_to(h.broadcast(&[]), "m1", &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        g.queue_for("wait", None, None, None, Some(&plans)).unwrap();
+        let (_, f) = g.unacked().remove(0);
+        // Waiting for Admit, so it is held whatever can be read.
+        h.room.members[0].admitted = false;
+        let file = host_dir.join("channels/P.json");
+        let kept = std::fs::read(&file).unwrap();
+        std::fs::write(&file, "not json").unwrap();
+        let sous = FakeSous::default();
+        h.on_frame(relayed(vec![f], "m1", &mut sent).remove(0), &sous, &sam());
+        assert_eq!(h.room.held.len(), 1);
+        std::fs::write(&file, kept).unwrap();
+        h.admit("m1", &sous, &sam()).1.unwrap();
+        assert_eq!(sous.sent.borrow().len(), 1);
+        let kinds = shared_as(&host_dir, &mut h, &mut g, &mut seq, "wait");
+        assert_eq!(kinds, ["event"]);
     }
 
     /// The channels' file of `host_dir` as a Yoke that doesn't note what was private leaves it.
