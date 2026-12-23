@@ -6,11 +6,7 @@ let running = false;
 let known = false;
 /** Connections stay closed until the saved stop state has been read. */
 export function connectionsRunning(): boolean { return running; }
-export function observeStop(stopped: boolean) {
-  const resumed = known && !running && !stopped;
-  known = true; running = !stopped;
-  if (resumed) for (const fn of [...resumeListeners]) fn();
-}
+export function observeStop(stopped: boolean) { known = true; running = !stopped; }
 export function connectionPauseReason(action: string): string {
   return known ? `Stopped. Resume before ${action}.` : "Checking connection status. Try again shortly.";
 }
@@ -25,6 +21,11 @@ export function onStop(fn: () => void): () => void {
 export function onResume(fn: () => void): () => void {
   resumeListeners.add(fn);
   return () => void resumeListeners.delete(fn);
+}
+
+export function resumed() {
+  running = true;
+  for (const fn of [...resumeListeners]) fn();
 }
 
 export function stopped() {
